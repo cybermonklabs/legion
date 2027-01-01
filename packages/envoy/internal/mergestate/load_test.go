@@ -175,6 +175,13 @@ type loadBucket struct {
 	revision uint64
 	keys     []string
 	values   map[string]memValue
+	writes   *Writes
+}
+
+func (b *loadBucket) wrote(key string, value []byte) {
+	if b.writes != nil && wakes(key, value) {
+		b.writes.Wrote()
+	}
 }
 
 func (b *loadBucket) Get(key string) ([]byte, uint64, error) {
@@ -187,6 +194,8 @@ func (b *loadBucket) Get(key string) ([]byte, uint64, error) {
 	return kept.value, kept.revision, nil
 }
 
+func (b *loadBucket) GetFromLeader(key string) ([]byte, uint64, error) { return b.Get(key) }
+
 func (b *loadBucket) Create(key string, value []byte) (uint64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -197,6 +206,7 @@ func (b *loadBucket) Create(key string, value []byte) (uint64, error) {
 	b.keys = slices.Insert(b.keys, at, key)
 	b.revision++
 	b.values[key] = memValue{value, b.revision}
+	b.wrote(key, value)
 	return b.revision, nil
 }
 
@@ -208,6 +218,7 @@ func (b *loadBucket) Update(key string, value []byte, last uint64) (uint64, erro
 	}
 	b.revision++
 	b.values[key] = memValue{value, b.revision}
+	b.wrote(key, value)
 	return b.revision, nil
 }
 
@@ -427,6 +438,8 @@ func (p *loadProcess) Get(key string) ([]byte, uint64, error) {
 	return p.load.bucket.Get(key)
 }
 
+func (p *loadProcess) GetFromLeader(key string) ([]byte, uint64, error) { return p.Get(key) }
+
 func (p *loadProcess) Create(key string, value []byte) (uint64, error) {
 	if err := p.reach(true); err != nil {
 		return 0, err
@@ -541,13 +554,13 @@ func newLoadSimulation(t *testing.T, row loadRow) *loadSimulation {
 	began := time.Now()
 	l := &loadSimulation{
 		row: row, began: began,
-		bucket:   &loadBucket{values: map[string]memValue{}},
+		bucket:   &loadBucket{values: map[string]memValue{}, writes: &Writes{}},
 		github:   &loadGitHub{row: row, began: began, slots: map[string]chan struct{}{}, pulls: map[PullRequest]*loadPull{}, pushed: map[loadBase]int{}, requests: map[string][]loadRequest{}},
 		stream:   &loadStream{began: began, first: map[string]time.Duration{}},
 		sessions: &loadSubscribers{sessions: map[PullRequest][]string{}},
 		conflict: map[PullRequest]time.Duration{},
 	}
-	l.listener = &Listener{Bucket: l.bucket, Subscribers: l.sessions, Publisher: l.stream, Log: slog.New(slog.DiscardHandler), scanned: map[PullRequest]bool{}}
+	l.listener = &Listener{Bucket: l.bucket, Subscribers: l.sessions, Publisher: l.stream, Log: slog.New(slog.DiscardHandler)}
 	for number, starts := range []time.Duration{1700300 * time.Microsecond, 4300700 * time.Microsecond} {
 		l.processes = append(l.processes, &loadProcess{number: number, starts: starts, load: l})
 	}
@@ -579,7 +592,7 @@ func (l *loadSimulation) add(t *testing.T, p PullRequest, base string, closed bo
 	l.github.pulls[p] = &loadPull{seed: uint64(len(l.github.pulls)), base: loadBase{p.Owner, p.Repo, base}, closed: closed}
 	l.sessions.sessions[p] = []string{session}
 	l.sessions.list = append(l.sessions.list, Subscription{PullRequest: p, Sessions: []string{session}})
-	l.listener.scanned[p] = true
+	l.listener.scanned.Store(p, true)
 	kept := Record{PullRequest: p, Base: base, Owed: l.row.unknown, OwedSeq: 1, Observed: []string{session}, InterestUntil: ms(l.began.Add(3 * time.Hour))}
 	if closed {
 		kept.Closed, kept.ClosedAt = true, ms(l.began)
@@ -660,6 +673,7 @@ func runLoad(t *testing.T, row loadRow) loadResult {
 		if !row.unknown {
 			running.Go(func() { load.listener.Run(ctx) })
 		}
+		running.Go(func() { load.listener.RunPushes(ctx) })
 		shared := &loadShared{}
 		for _, process := range load.processes {
 			ctx, stop := context.WithCancel(ctx)
@@ -856,8 +870,29 @@ func TestMergeStateReadsKeepTheirHourlyLimitOverManyRepositoriesAtTwice(t *testi
 //nolint:paralleltest // runLoad sets the process's garbage collector (debug.SetGCPercent).
 func TestMergeStateReadsKeepTheirHourlyLimitWithAPullRequestThatAlwaysFails(t *testing.T) {
 	row := tenTimesThePushes()
-	row.fails = func(pulls []PullRequest, _ time.Duration) bool { return slices.Contains(pulls, legionPull(57)) }
-	checkHourlyLimit(t, row, runLoad(t, row), loadMain.owner, 60)
+	bad := legionPull(57)
+	row.fails = func(pulls []PullRequest, _ time.Duration) bool { return slices.Contains(pulls, bad) }
+	result := runLoad(t, row)
+	checkHourlyLimit(t, row, result, loadMain.owner, 60)
+	if len(result.asked(bad)) == 0 {
+		t.Errorf("no query named #%s, which always fails", bad.Number)
+	}
+}
+
+//nolint:paralleltest // runLoad sets the process's garbage collector (debug.SetGCPercent).
+func TestManyThatFailLeaveTheOthersTheirTurn(t *testing.T) {
+	const least = 60
+	fails := func(p PullRequest) bool {
+		return p.Owner == loadMain.owner && (strings.HasSuffix(p.Number, "0") || strings.HasSuffix(p.Number, "5"))
+	}
+	row := recordedHour()
+	row.order, row.failTook = 1, 10*time.Second
+	row.fails = func(pulls []PullRequest, _ time.Duration) bool { return slices.ContainsFunc(pulls, fails) }
+	told := runLoad(t, row).delays(func(p PullRequest) bool { return !fails(p) })
+	t.Logf("%d conflicts told beside every fifth pull request that fails, half of them within %s", len(told), shareOf(told, 0.5))
+	if len(told) < least {
+		t.Errorf("%d conflicts were told, want at least %d", len(told), least)
+	}
 }
 
 //nolint:paralleltest // runLoad sets the process's garbage collector (debug.SetGCPercent).

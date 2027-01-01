@@ -3,37 +3,19 @@ package topology
 import (
 	"fmt"
 	"regexp"
-	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
 )
 
 const (
 	holdEnv          = "ENVOY_TOPOLOGY_HOLD"
 	reportEnv        = "ENVOY_TOPOLOGY_REPORT"
-	generationsEnv   = "ENVOY_TOPOLOGY_AUTH_GENERATIONS"
-	switchEnv        = "ENVOY_TOPOLOGY_AUTH_SWITCH"
-	standUpEnv       = "ENVOY_TOPOLOGY_STAND_UP"
-	cutStateEnv      = "ENVOY_TOPOLOGY_CUT_STATE"
 	accountsBlockEnv = "ENVOY_TOPOLOGY_ACCOUNTS_BLOCK"
 	authConfEnv      = "ENVOY_TOPOLOGY_AUTH_CONF"
+	standUpEnv       = "ENVOY_TOPOLOGY_STAND_UP"
 )
-
-type grant int
-
-const (
-	preCut grant = iota + 1
-	postCut
-)
-
-func (g grant) String() string {
-	if g == postCut {
-		return "post-cut grant, with no create of " + probeSubject
-	}
-	return "pre-cut grant, with the create of " + probeSubject
-}
 
 type configMapName struct {
 	namespace, name string
@@ -41,22 +23,18 @@ type configMapName struct {
 
 func (n configMapName) String() string { return n.namespace + "/" + n.name }
 
-type generation struct {
-	deployment string
-	value      int64
+type podInput struct {
+	hold bool
+	// repair is restore where word is set: what the word does not name stays as restore leaves it.
+	repair        bus.CopiedBucketRepair
+	word          createWord
+	report        *configMapName
+	accountsBlock string
+	authConf      *configMapName
 }
 
-type podInput struct {
-	hold           bool
-	holdValue      string
-	repair         bus.CopiedBucketRepair
-	expect         grant
-	refusal        string
-	generationsDue bool
-	report         *configMapName
-	generations    []generation
-	accountsBlock  string
-	authConf       *configMapName
+func (p podInput) options() reconcile.Options {
+	return reconcile.Options{Hold: p.hold, MakeMissing: p.repair == "create", Restoring: p.repair == "restore", LowerEmpty: true}
 }
 
 const accountsBlockNone = "none"
@@ -78,32 +56,22 @@ func readPodInput(lookup func(string) (string, bool)) (podInput, error) {
 	hold, _ := lookup(holdEnv)
 	switch hold {
 	case "", "reserved":
-		input.hold, input.holdValue = true, "reserved"
+		input.hold = true
 	case "off":
-		input.holdValue = "off"
 	default:
 		return podInput{}, fmt.Errorf("%s is %q: want reserved, off or unset", holdEnv, hold)
 	}
-	value, _ := lookup(bus.CopiedBucketRepairEnvVar)
-	repair, err := bus.ParseCopiedBucketRepair(value)
-	if err != nil {
-		return podInput{}, err
-	}
-	input.repair = repair
-	switchValue, _ := lookup(switchEnv)
-	if !slices.Contains([]string{"", "on", "off", "mixed"}, switchValue) {
-		return podInput{}, fmt.Errorf("%s is %q: want on, off, mixed or empty", switchEnv, switchValue)
-	}
-	standUp, _ := lookup(standUpEnv)
-	if standUp != "" && standUp != "1" {
+	if standUp, set := lookup(standUpEnv); set && standUp != "1" {
 		return podInput{}, fmt.Errorf("%s is %q: want 1 or unset", standUpEnv, standUp)
 	}
-	cutState, cutPassed := lookup(cutStateEnv)
-	if cutPassed && cutState != "set" && cutState != "unset" {
-		return podInput{}, fmt.Errorf("%s is %q: want set or unset", cutStateEnv, cutState)
+	value, _ := lookup(bus.CopiedBucketRepairEnvVar)
+	word, isWord := readCreateWord(value)
+	var err error
+	if isWord {
+		input.word, input.repair = word, "restore"
+	} else if input.repair, err = bus.ParseCopiedBucketRepair(value); err != nil {
+		return podInput{}, fmt.Errorf("%w; a topology run also takes %s<name>[,<name>]... and %s%s", err, createWordPrefix, createWordPrefix, createWordAll)
 	}
-	input.expect, input.refusal = expectedGrant(switchValue, standUp == "1", cutState)
-	input.generationsDue = standUp != "1" && !(cutState == "unset" && switchValue == "")
 	block, _ := lookup(accountsBlockEnv)
 	if block != "" && block != accountsBlockNone && !blockDigest.MatchString(block) {
 		return podInput{}, fmt.Errorf("%s is %q: want none or the 64 lowercase hex digits of the applied accounts block", accountsBlockEnv, block)
@@ -116,8 +84,11 @@ func readPodInput(lookup func(string) (string, bool)) (podInput, error) {
 		}
 		input.authConf = &name
 	}
-	report, ok := lookup(reportEnv)
-	if !ok || report == "" {
+	report, _ := lookup(reportEnv)
+	if report == "" {
+		if isWord {
+			return podInput{}, fmt.Errorf("%s is %q, and %s is unset: a run makes a lost store only where it can record that", bus.CopiedBucketRepairEnvVar, value, reportEnv)
+		}
 		return input, nil
 	}
 	name, ok := namespaced(report)
@@ -125,53 +96,5 @@ func readPodInput(lookup func(string) (string, bool)) (podInput, error) {
 		return podInput{}, fmt.Errorf("%s is %q: want <namespace>/<name> of a ConfigMap", reportEnv, report)
 	}
 	input.report = &name
-	raw, _ := lookup(generationsEnv)
-	generations, err := parseGenerations(raw)
-	if err != nil {
-		return podInput{}, err
-	}
-	input.generations = generations
 	return input, nil
-}
-
-func parseGenerations(raw string) ([]generation, error) {
-	if raw == "" {
-		return nil, nil
-	}
-	var generations []generation
-	for _, entry := range strings.Split(raw, ",") {
-		deployment, value, ok := strings.Cut(entry, "=")
-		name, named := namespaced(deployment)
-		number, err := strconv.ParseInt(value, 10, 64)
-		if !ok || !named || err != nil || number < 1 {
-			return nil, fmt.Errorf("%s holds %q: want <namespace>/<deployment>=<generation>, comma-separated, each generation a whole number of 1 or more", generationsEnv, entry)
-		}
-		if slices.ContainsFunc(generations, func(held generation) bool { return held.deployment == name.String() }) {
-			return nil, fmt.Errorf("%s names %s twice", generationsEnv, name)
-		}
-		generations = append(generations, generation{deployment: name.String(), value: number})
-	}
-	return generations, nil
-}
-
-func expectedGrant(switchValue string, standUp bool, cutState string) (grant, string) {
-	switch {
-	case standUp && cutState == "set":
-		return postCut, ""
-	case standUp && cutState == "unset":
-		return preCut, ""
-	case standUp:
-		return 0, "the stand-up input passes no cut state"
-	case cutState == "unset" && switchValue == "":
-		return preCut, ""
-	case cutState == "set" && switchValue == "":
-		return 0, "the cut state is set and the pod input passes no switch value"
-	case cutState == "" && switchValue == "":
-		return 0, "the pod input passes no switch value, stand-up value or cut state, so its render predates them"
-	case switchValue == "on":
-		return postCut, ""
-	case switchValue == "off":
-		return preCut, ""
-	}
-	return 0, "the auth services' switch reads mixed"
 }

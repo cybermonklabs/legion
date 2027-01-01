@@ -66,7 +66,8 @@ func TestNoGrantButTopologyJSReadAndBackupReachesTheCIEventsStream(t *testing.T)
 	)
 	lists := []string{streamNames, "$JS.API.STREAM.LIST", "$JS.API.CONSUMER.LIST." + stream}
 	census := append(slices.Clone(lists), "$JS.API.CONSUMER.NAMES."+stream, "$JS.API.CONSUMER.INFO."+stream+".*")
-	held := append(slices.Clone(lists), "$JS.API.STREAM.DELETE."+stream, "$JS.API.CONSUMER.DELETE."+stream+".*")
+	shared := append(slices.Clone(lists), "$JS.API.STREAM.DELETE."+stream, "$JS.API.CONSUMER.DELETE."+stream+".*")
+	held := append(slices.Clone(shared), info, "$JS.API.STREAM.CREATE."+stream, "$JS.API.STREAM.UPDATE."+stream)
 	createOnly := []string{info, "$JS.API.STREAM.CREATE." + stream,
 		"$JS.API.CONSUMER.INFO." + durable, "$JS.API.CONSUMER.CREATE." + durable, "$JS.API.CONSUMER.CREATE." + durable + ".>"}
 	rows := map[string][]string{
@@ -76,7 +77,7 @@ func TestNoGrantButTopologyJSReadAndBackupReachesTheCIEventsStream(t *testing.T)
 		"ClickHouse()":                        {"$JS.API.CONSUMER.INFO." + durable, "$JS.API.CONSUMER.MSG.NEXT." + durable, "$JS.ACK." + durable + ".>"},
 		"ConsumerAge()":                       {"$JS.API.CONSUMER.INFO." + durable, "$JS.API.STREAM.MSG.GET." + stream},
 		"Operator(held)":                      held,
-		"OperatorHeldIn(ENVOY_NOTIFICATIONS)": held,
+		"OperatorHeldIn(ENVOY_NOTIFICATIONS)": shared,
 	}
 	webhook := append(slices.Clone(createOnly), streamNames, topology.CIEventsSubjects)
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
@@ -94,10 +95,17 @@ func TestNoGrantButTopologyJSReadAndBackupReachesTheCIEventsStream(t *testing.T)
 	for name, grant := range grants {
 		require.ElementsMatch(t, rows[name], ciEventsReach(grant), "%s reaches the CI events stream by other subjects than its row", name)
 	}
+	narrowed := []string{info, "$JS.API.CONSUMER.INFO." + durable, streamNames, topology.CIEventsSubjects}
+	for _, name := range []string{"WebhookListener(example-hub)", "WebhookListenerHost(example-hub)"} {
+		require.ElementsMatch(t, narrowed, ciEventsReach(natsgrant.ForCallout(grants[name])), "%s, narrowed, reaches the CI events stream by other subjects", name)
+	}
+	for _, name := range []string{"ClickHouse()", "ConsumerAge()"} {
+		require.ElementsMatch(t, rows[name], ciEventsReach(natsgrant.ForCallout(grants[name])), "%s, narrowed, lost a call it reads the CI events stream by", name)
+	}
 
 	measure := natsgrant.Measure()
 	measure.PublishDeny = nil
-	listener := natsgrant.Listener("example-hub")
+	listener := natsgrant.Listener("example-hub", storeWords)
 	listener.Publish = append(listener.Publish, "$JS.API.STREAM.MSG.GET."+stream)
 	prepare := natsgrant.Operator(natsgrant.OperatorPhasePrepare)
 	prepare.Publish = append(prepare.Publish, "$JS.API.STREAM.UPDATE."+stream)

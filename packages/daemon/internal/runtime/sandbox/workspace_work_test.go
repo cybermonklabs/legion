@@ -446,7 +446,7 @@ func TestAnUnknownLauncherStateIsAnOrdinaryFailedRead(t *testing.T) {
 	}
 
 	conn.FailWorkspaceWork(cannotRead{unknownCommand})
-	launcherSessionOf(g, workerToken).close()
+	launcherSessionOf(g, workerToken).Close()
 	work, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken, nil)
 	if err == nil || errors.Is(err, runtime.ErrNoWorkspaceReader) || !strings.Contains(err.Error(), "cannot tell yet") ||
 		!strings.Contains(err.Error(), unknownCommand) || work.HoldsWork() || work.PodUID != tester.Sandbox.PodUID {
@@ -475,7 +475,7 @@ func TestAFallbackReadCannotUseAnotherPodsLauncher(t *testing.T) {
 		t.Fatalf("the read = %v, which names the launcher of another pod", err)
 	}
 
-	launcherSessionOf(g, workerToken).close()
+	launcherSessionOf(g, workerToken).Close()
 	_, err = g.r.WorkspaceWork(g.ctx, testTree, workerToken, nil)
 	if err == nil || errors.Is(err, runtime.ErrNoWorkspaceReader) || !strings.Contains(err.Error(), "cannot tell yet") {
 		t.Fatalf("the read with no launcher of pod %s connected = %v, want an ordinary error", pod, err)

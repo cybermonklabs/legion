@@ -1,8 +1,7 @@
 package topology
 
-// The control store, which holds fan-out's pass copies and partition 0's control fence and validation
-// records, and catch-up's witness and confirmation records: its stream, and the subjects it captures
-// under one prefix, which Stream does not capture.
+// The control store's stream and the prefix of its subjects. No row declares the store, and no stream
+// of the table captures the prefix: the grants and the account layout still name both.
 const (
 	ControlStream = "ENVOY_CONTROL"
 	ControlPrefix = "notifications.envoy.control."

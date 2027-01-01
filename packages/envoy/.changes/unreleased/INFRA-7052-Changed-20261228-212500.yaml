@@ -1,5 +1,0 @@
-kind: Changed
-body: 'gcp:ClusteredNatsHub: a hub that sets `maxFileStoreGb` without `streamMaxBytes` runs nats-server with `GOMEMLIMIT` at 70% of `natsMemory` less 2,271 MiB, as a hub with `streamMaxBytes` does, so dropping `streamMaxBytes` no longer changes the value and restarts the servers; a hub below 6,489 MiB keeps 80%, and so does one with neither input'
-time: 2026-12-28T21:25:00.000000Z
-custom:
-  Issue: INFRA-7052

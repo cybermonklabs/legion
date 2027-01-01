@@ -1,0 +1,14 @@
+# nats-catchup-mailbox-publish-on-the-log: the placement of the storage grant's publishes does not know the mailbox stream's families, so the store login gets a publish into a session's mailbox.
+# package: ./natslayout/
+# must fail: TestEachCatchupPublishGoesToTheStreamWhoseCaptureHoldsIt/a-mailbox-family
+--- a/packages/envoy/natslayout/catchup.go
++++ b/packages/envoy/natslayout/catchup.go
+@@ -28,7 +28,7 @@
+ 		}
+ 		stream, _ := jsNames(subject)
+ 		if !strings.HasPrefix(subject, jsSubjects) {
+-			if i := slices.IndexFunc(families, func(f writerFamily) bool { return natsgrant.SubjectsOverlap(f.subject, subject) }); i >= 0 {
++			if i := slices.IndexFunc(families, func(f writerFamily) bool { return f.stream != native.MailboxStream && natsgrant.SubjectsOverlap(f.subject, subject) }); i >= 0 {
+ 				return Inputs{}, fmt.Errorf("natslayout: catch-up's storage grant permits %s, which reaches %s of %s, and %s alone writes that", subject, families[i].subject, families[i].stream, families[i].account)
+ 			}
+ 			if stream, err = capturingStream(captures, subject); err != nil {

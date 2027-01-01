@@ -1,6 +1,7 @@
 package gcp_test
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -77,8 +78,29 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		a.StreamMaxBytes = pulumi.IntRef(infra546StreamMaxBytes)
 		return a
 	}
+	gke := func(drop string) func(*A) {
+		return func(a *A) {
+			g := &gcp.ClusteredHubGkeClusterArgs{Endpoint: pulumi.String(exampleGkeEndpoint), ClusterCaCertificate: pulumi.String("example-ca"), Name: pulumi.String(exampleGkeName)}
+			switch drop {
+			case "endpoint":
+				g.Endpoint = nil
+			case "clusterCaCertificate":
+				g.ClusterCaCertificate = nil
+			case "name":
+				g.Name = nil
+			default:
+				a.GkeCluster = g
+				return
+			}
+			a.Kubeconfig, a.GkeCluster = nil, g
+		}
+	}
 	requireClusteredRefusals(t, []clusteredRefusal{
-		{"no kubeconfig", func(a *A) { a.Kubeconfig = nil }, "kubeconfig", []string{"kubeconfig is required"}},
+		{"no kubeconfig", func(a *A) { a.Kubeconfig = nil }, "kubeconfig", []string{"kubeconfig or gkeCluster is required"}},
+		{"kubeconfig and gkeCluster", gke(""), "gkeCluster", []string{"kubeconfig and gkeCluster are both set"}},
+		{"gkeCluster without an endpoint", gke("endpoint"), "gkeCluster.endpoint", []string{"gkeCluster.endpoint is required with gkeCluster"}},
+		{"gkeCluster without a CA certificate", gke("clusterCaCertificate"), "gkeCluster.clusterCaCertificate", []string{"gkeCluster.clusterCaCertificate is required with gkeCluster"}},
+		{"gkeCluster without a name", gke("name"), "gkeCluster.name", []string{"gkeCluster.name is required with gkeCluster"}},
 
 		{"no name", func(a *A) { a.Name = "" }, "name", []string{`name ""`, "DNS-1035 label of at most 43 bytes"}},
 		{"a 44-byte name", func(a *A) { a.Name = strings.Repeat("a", 44) }, "name", []string{"at most 43 bytes"}},
@@ -111,29 +133,38 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		{"maxFileStoreGb a GiB below the topology table's need", func(a *A) {
 			a.DiskSizeGb, a.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB+1), pulumi.IntRef(tableStoreGiB-1)
 		},
-			"maxFileStoreGb", []string{"maxFileStoreGb 2291 is below the 2291.3 GiB the topology table needs", "set it to at least 2292"}},
+			"maxFileStoreGb", []string{fmt.Sprintf("maxFileStoreGb %d is below the ", tableStoreGiB-1), fmt.Sprintf("set it to at least %d", tableStoreGiB)}},
 		{"maxFileStoreGb at the need above the default disk", func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB) }, "maxFileStoreGb",
-			[]string{"maxFileStoreGb 2292 must be below diskSizeGb 10"}},
+			[]string{fmt.Sprintf("maxFileStoreGb %d must be below diskSizeGb 10", tableStoreGiB)}},
 		{"maxFileStoreGb above diskSizeGb", func(a *A) {
 			a.DiskSizeGb, a.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB), pulumi.IntRef(tableStoreGiB+1)
 		}, "maxFileStoreGb",
-			[]string{"maxFileStoreGb 2293 must be below diskSizeGb 2292"}},
+			[]string{fmt.Sprintf("maxFileStoreGb %d must be below diskSizeGb %d", tableStoreGiB+1, tableStoreGiB)}},
 		{"diskSizeGb 1, at its default store", func(a *A) { a.DiskSizeGb = pulumi.IntRef(1) }, "diskSizeGb",
 			[]string{"diskSizeGb 1 must be above maxFileStoreGb 1"}},
 		{"diskSizeGb 0", func(a *A) { a.DiskSizeGb = pulumi.IntRef(0) }, "diskSizeGb", []string{"diskSizeGb 0 must be above maxFileStoreGb 1"}},
 		{"diskSizeGb at an explicit store", func(a *A) {
 			a.DiskSizeGb, a.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB), pulumi.IntRef(tableStoreGiB)
 		}, "maxFileStoreGb",
-			[]string{"maxFileStoreGb 2292 must be below diskSizeGb 2292"}},
+			[]string{fmt.Sprintf("maxFileStoreGb %[1]d must be below diskSizeGb %[1]d", tableStoreGiB)}},
 		{"maxFileStoreGb below the need with streamMaxBytes", func(a *A) { limit(a).MaxFileStoreGb = pulumi.IntRef(tableStoreGiB - 1) }, "maxFileStoreGb",
-			[]string{"maxFileStoreGb 2291 is below the 2291.3 GiB the topology table needs", "leave it unset for 2292"}},
+			[]string{fmt.Sprintf("maxFileStoreGb %d is below the ", tableStoreGiB-1), fmt.Sprintf("leave it unset for %d", tableStoreGiB)}},
 		{"diskSizeGb at the store streamMaxBytes needs", func(a *A) { limit(a).DiskSizeGb = pulumi.IntRef(tableStoreGiB) }, "diskSizeGb",
-			[]string{"diskSizeGb 2292 must be above maxFileStoreGb 2292, its default for streamMaxBytes 44023414784"}},
-		{"natsMemory 64Gi below F", func(a *A) { limit(a).NatsCpu, a.NatsMemory = str(sizedCPU), str("64Gi") }, "natsMemory",
-			[]string{`natsMemory "64Gi" is below the 84.71 GiB that streamMaxBytes 44023414784 and the topology table need`, "21170387 messages", "261.57 B each", "320.11 B for each of the 174023207 subjects",
-				"runs with GOMEMLIMIT at 70% of natsMemory less 2271 MiB", "leave it unset for 85Gi"}},
-		{"natsMemory a MiB below F", func(a *A) { limit(a).NatsCpu, a.NatsMemory = str(sizedCPU), str("86735Mi") }, "natsMemory",
-			[]string{`natsMemory "86735Mi" is below the 84.71 GiB that streamMaxBytes 44023414784 and the topology table need`}},
+			[]string{fmt.Sprintf("diskSizeGb %[1]d must be above maxFileStoreGb %[1]d, its default for streamMaxBytes 44023414784", tableStoreGiB)}},
+		{"natsMemory 32Gi below F", func(a *A) { limit(a).NatsCpu, a.NatsMemory = str(sizedCPU), str("32Gi") }, "natsMemory",
+			[]string{`natsMemory "32Gi" is below the 44.01 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B and the rest of the topology table need`, "52872518 messages", "261.57 B each", "320.11 B for each of the 25628449 subjects",
+				"runs with GOMEMLIMIT at 70% of natsMemory less 2271 MiB", "leave it unset for 45Gi"}},
+		{"streamMaxBytes above ENVOY_NOTIFICATIONS' declared limit, whose floor no Autopilot pod holds", func(a *A) {
+			a.StreamMaxBytes, a.NatsCpu = pulumi.IntRef(500_000_000_000), str("18")
+		}, "natsMemory",
+			[]string{`natsMemory "110Gi" must be at most 112448Mi`}},
+		{"natsMemory a MiB below F", func(a *A) { limit(a).NatsCpu, a.NatsMemory = str(sizedCPU), str("45058Mi") }, "natsMemory",
+			[]string{`natsMemory "45058Mi" is below the 44.01 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B`}},
+		{"natsMemory a MiB below F without streamMaxBytes", func(a *A) {
+			a.DiskSizeGb, a.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB+1), pulumi.IntRef(tableStoreGiB)
+			a.NatsCpu, a.NatsMemory = str(sizedCPU), str("45058Mi")
+		}, "natsMemory",
+			[]string{`natsMemory "45058Mi" is below the 44.01 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B`}},
 
 		{"an empty storage class", func(a *A) { a.StorageClassName = str("") }, "storageClassName", []string{"storageClassName"}},
 		{"a storage class with an underscore", func(a *A) { a.StorageClassName = str("premium_rwo") }, "storageClassName", []string{`storageClassName "premium_rwo"`}},
@@ -156,6 +187,21 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			[]string{`natsCpu "4" and natsMemory "2Gi"`, "between 1 and 6.5 GiB of memory per CPU"}},
 		{"too much memory per CPU", func(a *A) { a.NatsCpu, a.NatsMemory = str("500m"), str("8Gi") }, "natsCpu",
 			[]string{`natsCpu "500m" and natsMemory "8Gi"`, "between 1 and 6.5 GiB of memory per CPU"}},
+
+		{"48 GiB at 5 CPUs with no compute class", func(a *A) { a.NatsCpu, a.NatsMemory = str("5"), str("48Gi") }, "natsCpu",
+			[]string{`natsCpu "5" and natsMemory "48Gi"`, "between 1 and 6.5 GiB of memory per CPU"}},
+		{"too little memory per CPU on a compute class", func(a *A) {
+			a.NatsComputeClassName, a.NatsCpu, a.NatsMemory = str("example-class"), str("4"), str("2Gi")
+		}, "natsMemory", []string{`natsCpu "4" and natsMemory "2Gi"`, "at least 1 GiB of memory per CPU"}},
+		{"a natsMemory above Autopilot's ceiling on a compute class", func(a *A) {
+			a.NatsComputeClassName, a.NatsCpu, a.NatsMemory = str("example-class"), str("5"), str("110Gi")
+		}, "natsMemory", []string{`natsMemory "110Gi" must be at most 112448Mi`}},
+		{"an empty compute class", func(a *A) { a.NatsComputeClassName = str("") }, "natsComputeClassName", []string{`natsComputeClassName ""`}},
+		{"a compute class that GKE builds in", func(a *A) { a.NatsComputeClassName = str("Balanced") }, "natsComputeClassName",
+			[]string{`natsComputeClassName "Balanced" must be a DNS subdomain`}},
+		{"a compute class longer than a node label's value", func(a *A) {
+			a.NatsComputeClassName = str(strings.Repeat("a", 40) + "." + strings.Repeat("b", 40))
+		}, "natsComputeClassName", []string{"at most 63 characters"}},
 
 		{"an empty priority class", func(a *A) { a.PriorityClassName = str("") }, "priorityClassName", []string{"priorityClassName is empty"}},
 		{"a priority class with an uppercase letter", func(a *A) { a.PriorityClassName = str("Envoy") }, "priorityClassName", []string{"DNS subdomain"}},
@@ -219,6 +265,13 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		}, "tailnetIdentity.googleServiceAccount", []string{"tailnetIdentity.googleServiceAccount"}},
 		{"natsReplicas without a listener", func(a *A) { withoutTailnet(a).NatsReplicas = pulumi.IntRef(3) }, "natsReplicas",
 			[]string{"natsReplicas is given without a session listener (listener or tailnet.listener)"}},
+		{"streamsOperatorMade without a listener or a callout", func(a *A) { withoutTailnet(a).StreamsOperatorMade = pulumi.BoolRef(true) }, "streamsOperatorMade",
+			[]string{"streamsOperatorMade is given without a session listener (listener or tailnet.listener) or authCallout"}},
+		{"streamsOperatorMade with an auth service that may update a stream", func(a *A) {
+			service := authServiceUser()
+			service.Permissions.Publish.Allow = append(service.Permissions.Publish.Allow, "$JS.API.STREAM.UPDATE.KV_example")
+			a.Users, a.AuthCallout, a.StreamsOperatorMade = append(a.Users, service), authCallout(), pulumi.BoolRef(true)
+		}, "streamsOperatorMade", []string{`callout.serviceUser "example-auth": publish.allow[1] "$JS.API.STREAM.UPDATE.KV_example"`}},
 		{"notificationsRetention without a listener", func(a *A) { withoutTailnet(a).NotificationsRetention = str("interest") }, "notificationsRetention",
 			[]string{"notificationsRetention is given without a session listener (listener or tailnet.listener)", "ENVOY_NOTIFICATIONS_RETENTION"}},
 		{"a tailnet service name with an uppercase letter", func(a *A) { a.Tailnet.ServiceName = "Envoy-hub" }, "tailnet.serviceName",
@@ -368,10 +421,12 @@ func clusteredSeedRows() []clusteredSeedRow {
 		{"natsCpu", "natsCpu", "natsCpu", func(a *A, s string) { a.NatsCpu = str(s) }},
 		{"natsMemory", "natsMemory", "natsMemory", func(a *A, s string) { a.NatsMemory = str(s + "Gi") }},
 		{"priorityClassName", "priorityClassName", "priorityClassName", func(a *A, s string) { a.PriorityClassName = str("envoy-" + strings.ToLower(s)) }},
+		{"natsComputeClassName", "natsComputeClassName", "natsComputeClassName", func(a *A, s string) { a.NatsComputeClassName = str(strings.ToLower(s)) }},
 		{"notificationsRetention", "notificationsRetention", "notificationsRetention", func(a *A, s string) { a.NotificationsRetention = str("interest-" + s) }},
 		{"clientNamespaces", "clientNamespaces[1]", "clientNamespaces", func(a *A, s string) { a.ClientNamespaces[1] = strings.ToLower(s) }},
 		{"monitorNamespaces", "monitorNamespaces[0]", "monitorNamespaces", func(a *A, s string) { a.MonitorNamespaces = []string{splitSeed(s, "-")} }},
 		{"metricsNamespaces", "metricsNamespaces[0]", "metricsNamespaces", func(a *A, s string) { a.MetricsNamespaces = []string{s} }},
+		{"privateProjectsDaemon", "privateProjectsDaemon", "privateProjectsDaemon", func(a *A, s string) { a.PrivateProjectsDaemon = s }},
 		{"accountLayout", "accountLayout", "accountLayout", func(a *A, s string) { a.AccountLayout = s }},
 		{"accountLayoutEdgeMachines", "accountLayoutEdgeMachines[0]", "accountLayoutEdgeMachines", func(a *A, s string) {
 			a.AccountLayoutEdgeMachines = []string{s}

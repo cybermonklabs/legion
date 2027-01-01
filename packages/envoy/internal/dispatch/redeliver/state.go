@@ -1,5 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7179
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/kvwatch dispatch://INFRA-7179
 package redeliver
 
 import (
@@ -12,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -42,6 +41,78 @@ func (r record) closed() bool { return r.Delivered || r.Expired }
 
 func (r record) open() bool { return !r.closed() && r.Delivery.GUID != "" }
 
+func (r record) asked() bool { return r.Attempts+r.Refusals > 0 || r.InFlight }
+
+type bucket struct {
+	bus.KeyValue
+	reconnected func(lost error) bool
+}
+
+func (b bucket) Get(key string) (nats.KeyValueEntry, error) {
+	return overReconnects(b, connectionLost, func() (nats.KeyValueEntry, error) { return b.KeyValue.Get(key) })
+}
+
+func (b bucket) Put(key string, value []byte) (uint64, error) {
+	return overReconnects(b, connectionLost, func() (uint64, error) { return b.KeyValue.Put(key, value) })
+}
+
+func (b bucket) Create(key string, value []byte) (uint64, error) {
+	return overReconnects(b, neverSent, func() (uint64, error) { return b.KeyValue.Create(key, value) })
+}
+
+func (b bucket) Update(key string, value []byte, last uint64) (uint64, error) {
+	return overReconnects(b, neverSent, func() (uint64, error) { return b.KeyValue.Update(key, value, last) })
+}
+
+func (b bucket) Delete(key string) error {
+	_, err := overReconnects(b, connectionLost, func() (struct{}, error) { return struct{}{}, b.KeyValue.Delete(key) })
+	return err
+}
+
+func overReconnects[T any](b bucket, repeatable func(error) bool, call func() (T, error)) (T, error) {
+	value, err := call()
+	for repeatable(err) && b.reconnected != nil && b.reconnected(err) {
+		value, err = call()
+	}
+	return value, err
+}
+
+func neverSent(err error) bool {
+	return errors.Is(err, bus.ErrReconnecting) || bus.RequestUnsent(err)
+}
+
+func connectionLost(err error) bool {
+	return neverSent(err) || errors.Is(err, bus.ErrRequestLostWithConnection)
+}
+
+// notWritten reports a first write that the connection's loss kept from the stream: never sent, or
+// ended at one of the guard's own reads.
+func notWritten(err error) bool {
+	var notApplied *bus.GuardedWriteNotAppliedError
+	return neverSent(err) || errors.As(err, &notApplied) && connectionLost(err)
+}
+
+func (s *Sweeper) reconnects(ctx context.Context) func(lost error) bool {
+	left := reconnectWait
+	return func(lost error) bool {
+		if s.AwaitNATS == nil || left <= 0 {
+			return false
+		}
+		from := s.now()
+		waitCtx, cancel := s.clock().WithTimeout(ctx, left)
+		defer cancel()
+		if s.clock().Sleep(waitCtx, reconnectPause) != nil {
+			return false
+		}
+		connected := s.AwaitNATS(waitCtx)
+		waited := s.now().Sub(from)
+		left -= waited
+		s.Logger.Info("webhook redelivery sweep waited for its NATS connection",
+			append(s.hookAttrs(), "connected", connected, "waited_seconds", waited.Seconds(), "error", lost)...)
+		return connected
+	}
+}
+
 type cursorRecord struct {
 	At      time.Time `json:"at"`
 	Indexed bool      `json:"indexed"`
@@ -66,7 +137,7 @@ func ValidHook(name string) error {
 	return nil
 }
 
-var appHookTokens = []string{strings.TrimSuffix(recordPrefix, "."), strings.TrimSuffix(pendingPrefix, "."), cursorKey, indexKey, progressKey, sinceProgressKey}
+var appHookTokens = []string{strings.TrimSuffix(recordPrefix, "."), strings.TrimSuffix(pendingPrefix, "."), cursorKey, indexKey, progressKey, sinceProgressKey, finishedKey}
 
 type openRecord struct {
 	guid     string
@@ -78,7 +149,7 @@ func (s *Sweeper) scanOpenRecords() ([]openRecord, error) {
 	var open []openRecord
 	var stops kvwatch.ScanStops
 	prefix := s.key(recordPrefix)
-	_, err := kvwatch.ScanExistingKeys(stops.Context(context.Background()), s.state, prefix+"*", "webhook redelivery records", kvwatch.ScanIdleTimeout, s.Logger, func(entry kvwatch.Entry) error {
+	visit := func(entry kvwatch.Entry) error {
 		guid := strings.TrimPrefix(entry.Key, prefix)
 		var current record
 		if err := json.Unmarshal(entry.Value, &current); err != nil {
@@ -92,6 +163,10 @@ func (s *Sweeper) scanOpenRecords() ([]openRecord, error) {
 		}
 		open = append(open, openRecord{guid: guid, record: current, revision: entry.Revision})
 		return nil
+	}
+	_, err := overReconnects(s.state, connectionLost, func() (kvwatch.KeyScan, error) {
+		open = nil
+		return kvwatch.ScanExistingKeys(stops.Context(context.Background()), s.state.KeyValue, prefix+"*", "webhook redelivery records", kvwatch.ScanIdleTimeout, s.Logger, visit)
 	})
 	stops.Wait()
 	if err != nil {
@@ -100,9 +175,10 @@ func (s *Sweeper) scanOpenRecords() ([]openRecord, error) {
 	return open, nil
 }
 
-func readState[T any](kv bus.KeyValue, key, what string) (T, uint64, error) {
+func readState[T any](kv bucket, key, what string) (T, uint64, error) {
 	var value T
 	entry, err := kv.Get(key)
+	eventline.APIError("readState", "DIRECT.GET", err)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return value, 0, nil
 	}
@@ -121,7 +197,9 @@ func readConfirmed[T any](s *Sweeper, key, what string) (T, uint64, error) {
 		return value, revision, err
 	}
 	stream, subject := s.guarded(key)
-	read, err := bus.ReadSubject(context.Background(), s.subjectGuard(), stream, subject, stateWriter)
+	read, err := overReconnects(s.state, connectionLost, func() (bus.SubjectRead, error) {
+		return bus.ReadSubject(context.Background(), s.subjectGuard(), stream, subject, stateWriter)
+	})
 	switch {
 	case err != nil:
 		return value, 0, fmt.Errorf("read the redelivery %s: %w", what, bucketErr(err))
@@ -144,8 +222,10 @@ func (s *Sweeper) writeState(key string, value any, revision uint64) (uint64, er
 		return s.state.Update(key, data, revision)
 	}
 	stream, subject := s.guarded(key)
-	created, err := bus.CreateIfAbsent(context.Background(), s.subjectGuard(), stream, subject, stateWriter, func(_ context.Context, expected uint64) (uint64, error) {
-		return s.state.Update(key, data, expected)
+	created, err := overReconnects(s.state, notWritten, func() (uint64, error) {
+		return bus.CreateIfAbsent(context.Background(), s.subjectGuard(), stream, subject, stateWriter, func(_ context.Context, expected uint64) (uint64, error) {
+			return s.state.KeyValue.Update(key, data, expected)
+		})
 	})
 	if errors.Is(err, bus.ErrSubjectExists) {
 		return 0, fmt.Errorf("%w: %w", err, nats.ErrKeyExists)
@@ -189,7 +269,7 @@ func (s *Sweeper) openState(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.state = state
+	s.state.KeyValue = state
 	return nil
 }
 

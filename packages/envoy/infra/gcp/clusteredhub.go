@@ -11,10 +11,14 @@ import (
 	"github.com/pulumi/pulumi-go-provider/infer"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
+	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/hubfile"
+	"github.com/sjawhar/envoy/infra/internal/providers"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
 const clusteredHubType = "envoy-infra:gcp:ClusteredNatsHub"
@@ -38,25 +42,26 @@ const (
 	clusteredHubExporterMemory = "128Mi"
 )
 
-// clusteredHubMessageIDBytes and clusteredHubSubjectEntryBytes are the largest heap rise, on any
-// one of three nats-server 2.15.4 servers, for each retained message id of the listener's longest
-// length, 127 bytes (dispatch://INFRA-7052/artifact/storage-v-memory-127-byte-ids-20261227-tar-gz,
-// result-b.json), and for each subject-index entry
-// (dispatch://INFRA-7052/artifact/storage-v-memory-evidence-20261224-tar-gz, result-b.json), so the
-// floor bounds every count they were read at.
+// clusteredHubMessageIDBytes, clusteredHubShortMessageIDBytes and clusteredHubSubjectEntryBytes are
+// the largest heap rise, on any one of three nats-server 2.15.4 servers, for each retained message
+// id of 127 bytes, for each one of clusteredHubShortMessageID bytes, and for each subject-index
+// entry, so the floor bounds every count they were read at. No longer id was measured: the 137 bytes
+// of ENVOY_CI_COPIES' ids take a little more than the cost they count at.
 var (
-	clusteredHubMeanMessageBytes  = big.NewRat(1682300, 809)
-	clusteredHubMessageIDBytes    = big.NewRat(539932264, 2064165)
-	clusteredHubSubjectEntryBytes = big.NewRat(512179135, 1600000)
-	clusteredHubRaftHeadroom      = big.NewRat(1, 10)
-	clusteredHubServerMemory      = new(big.Rat).SetInt64(32 << 30)
+	clusteredHubMeanMessageBytes    = big.NewRat(1682300, 809)
+	clusteredHubMessageIDBytes      = big.NewRat(539932264, 2064165)
+	clusteredHubShortMessageIDBytes = big.NewRat(343525786, 2064165)
+	clusteredHubSubjectEntryBytes   = big.NewRat(512179135, 1600000)
+	clusteredHubRaftHeadroom        = big.NewRat(1, 10)
+	clusteredHubServerMemory        = new(big.Rat).SetInt64(48 << 30)
 )
+
+const clusteredHubShortMessageID = 36
 
 // clusteredHubResidentFraction is the part of natsMemory that the resident memory of a hub with
 // streamMaxBytes or maxFileStoreGb may take, and clusteredHubNonHeapMemory the most of it measured
 // outside nats-server 2.15.4's heap, at 32 GiB, so its GOMEMLIMIT is the first less the second.
-// clusteredHubGoMemLimitFraction is the GOMEMLIMIT of a hub with neither input, and of one so small
-// that the first rule would leave its heap less than clusteredHubNonHeapMemory.
+// clusteredHubGoMemLimitFraction is the GOMEMLIMIT of a hub with neither input.
 var (
 	clusteredHubIdleMemory         = new(big.Rat).SetInt64(38486016)
 	clusteredHubGoMemLimitFraction = big.NewRat(4, 5)
@@ -80,20 +85,72 @@ func clusteredHubSelector(release string) map[string]string {
 
 // ClusteredNatsHubArgs are the inputs of gcp:ClusteredNatsHub.
 //
+// Kubeconfig and GkeCluster each name the cluster the hub's Kubernetes providers reach; set exactly
+// one. Kubeconfig is a secret input, and the providers take it as a secret however the caller gave
+// it. GkeCluster is the GKE cluster's endpoint, CA certificate and name: the hub checks each value
+// and renders from them the kubeconfig whose user runs gke-gcloud-auth-plugin, which holds no
+// credential, and the providers take that kubeconfig plain, also where the CA certificate came as a
+// secret, so a preview can read the namespace of each object through its provider.
+//
+// Give GkeCluster as an object of three values, each of which may be an output of another resource.
+// GkeCluster as one output of another resource fails before the hub builds anything, with "expected
+// destination type to implement pulumi.Input", as the hub's other object inputs do. A move from
+// Kubeconfig to GkeCluster replaces no object of the hub only where the old kubeconfig's current
+// cluster entry equals the one GkeCluster renders after parsing: the same server, the same decoded
+// CA certificate bytes, and the same value for every other field, such as proxy-url or
+// disable-compression, since the Kubernetes provider compares that whole parsed entry. Where it
+// differs, or a GkeCluster value is unknown in the preview, the provider plans to replace every
+// object of the hub; read the preview first.
+//
+// StreamsOperatorMade says that the operator and the topology Job make the hub's streams: true
+// renders ENVOY_STREAMS_OPERATOR_MADE=1 on the session listener, whose start then reads its streams
+// and makes none, and beside AuthCallout it narrows the static users
+// (core.Authorization.StreamsOperatorMade). It is refused with neither a session listener nor
+// AuthCallout, where nothing takes it. Unset or false, the render is as if the input did not exist.
+//
+// SyncAlways sets JetStream's sync_interval to always on every server, so an acknowledged write to a
+// store of three copies is on disk on two servers. No nats-server build released so far may have it
+// on where the hub has more than one server (docs/nats-hub.md, "Synced writes"). Unset or false, the
+// render is as if the input did not exist. Either change rolls the pods.
+//
 // AccountLayout is the account layout step the hub's auth.conf declares, as natslayout.ParseStep
-// reads it: unset or "", the single-account text with no step tag; first-hold or containment, that
-// step's accounts block, its callout account and its server tag, which need AuthCallout. Any other
-// value is refused. A change of step rolls the pods, since the step's tag sits in the callout lines
-// the pod template's annotation hashes. AccountLayoutEdgeMachines are the machine ids of the edge
-// listeners whose inbox prefixes the step's delivery exports name; refused without AccountLayout.
+// reads it: unset or "", the single-account text with no step tag; first-hold or containment,
+// that step's accounts block, its callout account and its server tag, which need AuthCallout. Any
+// other value is refused. With a step, auth.conf stands in an immutable ConfigMap of its own whose
+// name holds its hash, and nats.conf in the pod template, so each change of either rolls the pods
+// and no server reloads it. An auth.conf with a step or a LoginLevel also names itself to the
+// servers, by natslayout.FileEntryKey; without a step that entry rolls no pod. A step is refused beside
+// Listener and Tailnet, in the preview too: the hub's own session listener starts with the servers, so
+// before a deploy can compare their accounts with the file (docs/nats-hub.md, "The comparison in a
+// deploy"). Websocket needs neither.
+// AccountLayoutEdgeMachines are the machine ids of the edge listeners whose inbox prefixes the
+// step's delivery exports name; refused without AccountLayout.
 //
 // HeldRender is the held render (core.Authorization.Held): the static writers with no stop path,
 // the session user, each daemon user and each permissions user whose publish allow overlaps the
 // JetStream API or the acknowledgements, hold their held grants for a hold's length. Unset or
 // false, it is the release render, which gives each such grant back. Either change rolls the pods,
 // since only the held render's pod template carries core.HeldRenderAnnotation.
+//
+// PrivateProjectsDaemon names the one user, beside AuthCallout's, that PrivateProjects takes
+// (core.Authorization.PrivateProjectsDaemon): the login that daemons share until its key is gone. It
+// is refused without PrivateProjects, and with a user that has more rights than a daemon.
+//
+// LoginLevel is the login level of the hub (core.Authorization.LoginLevel): only an auth service that
+// offers this level answers a sign-in. It needs AuthCallout, and a level that this release has no
+// record of is refused. Unset, auth.conf names no level, and every auth service answers. A change
+// rolls the pods, since a server takes a level only when it starts. Lower a hub that has had a level
+// to 0, never to unset, except to take its first raise back (infra/docs/nats-hub.md, "The login level").
+//
+// DropSharedAuthConf takes auth.conf out of the chart's own ConfigMap on a hub with an AccountLayout.
+// The servers read it there before the roll that brings the first step, so the component leaves it there
+// until this is set. It is refused, in a preview too, while a server can still need it: until the key
+// natsproof.LayoutKey of the ConfigMap natsproof.ProofsConfigMap is the digest of the file that
+// the StatefulSet names, and the StatefulSet's status shows that every server has its pod template. Once
+// the text is gone, nothing asks again.
 type ClusteredNatsHubArgs struct {
-	Kubeconfig                pulumi.StringInput                  `pulumi:"kubeconfig" provider:"secret"`
+	Kubeconfig                pulumi.StringInput                  `pulumi:"kubeconfig,optional" provider:"secret"`
+	GkeCluster                *ClusteredHubGkeClusterArgs         `pulumi:"gkeCluster,optional"`
 	Namespace                 string                              `pulumi:"namespace"`
 	Name                      string                              `pulumi:"name"`
 	ServiceName               string                              `pulumi:"serviceName"`
@@ -102,6 +159,7 @@ type ClusteredNatsHubArgs struct {
 	ExporterImage             string                              `pulumi:"exporterImage"`
 	NatsReplicas              *int                                `pulumi:"natsReplicas,optional"`
 	StreamMaxBytes            *int                                `pulumi:"streamMaxBytes,optional"`
+	StreamsOperatorMade       *bool                               `pulumi:"streamsOperatorMade,optional"`
 	NotificationsRetention    *string                             `pulumi:"notificationsRetention,optional"`
 	MaxFileStoreGb            *int                                `pulumi:"maxFileStoreGb,optional"`
 	SyncAlways                bool                                `pulumi:"syncAlways,optional"`
@@ -109,6 +167,7 @@ type ClusteredNatsHubArgs struct {
 	StorageClassName          *string                             `pulumi:"storageClassName,optional"`
 	NatsCpu                   *string                             `pulumi:"natsCpu,optional"`
 	NatsMemory                *string                             `pulumi:"natsMemory,optional"`
+	NatsComputeClassName      *string                             `pulumi:"natsComputeClassName,optional"`
 	PriorityClassName         *string                             `pulumi:"priorityClassName,optional"`
 	ClientNamespaces          []string                            `pulumi:"clientNamespaces"`
 	MonitorNamespaces         []string                            `pulumi:"monitorNamespaces,optional"`
@@ -118,17 +177,22 @@ type ClusteredNatsHubArgs struct {
 	AuthCallout               *nats.AuthCalloutArgs               `pulumi:"authCallout,optional"`
 	Websocket                 *ClusteredHubWebsocketArgs          `pulumi:"websocket,optional"`
 	PrivateProjects           bool                                `pulumi:"privateProjects,optional"`
+	PrivateProjectsDaemon     string                              `pulumi:"privateProjectsDaemon,optional"`
 	AccountLayout             string                              `pulumi:"accountLayout,optional"`
 	AccountLayoutEdgeMachines []string                            `pulumi:"accountLayoutEdgeMachines,optional"`
 	HeldRender                bool                                `pulumi:"heldRender,optional"`
 	RouteAuthorization        *ClusteredHubRouteAuthorizationArgs `pulumi:"routeAuthorization,optional"`
 	Listener                  *ClusteredHubListenerArgs           `pulumi:"listener,optional"`
+	BucketProvisioning        *BucketProvisioningArgs             `pulumi:"bucketProvisioning,optional"`
 	Tailnet                   *ClusteredHubTailnetArgs            `pulumi:"tailnet,optional"`
 	TailnetAuthKey            pulumi.StringInput                  `pulumi:"tailnetAuthKey,optional" provider:"secret"`
 	TailnetIdentity           *TailnetIdentityArgs                `pulumi:"tailnetIdentity,optional"`
 	ProtectedConsumers        *ProtectedConsumersArgs             `pulumi:"protectedConsumers,optional"`
 
 	StaticPublishDeny []string `pulumi:"staticPublishDeny,optional"`
+	LoginLevel        *int     `pulumi:"loginLevel,optional"`
+
+	DropSharedAuthConf bool `pulumi:"dropSharedAuthConf,optional"`
 }
 
 type ClusteredHubWebsocketArgs struct {
@@ -170,7 +234,10 @@ type ClusteredHubListenerArgs struct {
 	Cpu                     *string  `pulumi:"cpu,optional"`
 	Memory                  *string  `pulumi:"memory,optional"`
 	ConsumerNames           string   `pulumi:"consumerNames,optional"`
+	SourceCheck             bool     `pulumi:"sourceCheck,optional"`
 	ReplaceUnderHold        bool     `pulumi:"replaceUnderHold,optional"`
+
+	Alarms *ListenerAlarmsArgs `pulumi:"alarms,optional"`
 }
 
 func (l *ClusteredHubListenerArgs) Annotate(a infer.Annotator) {
@@ -187,13 +254,25 @@ func (r *ClusteredHubRouteAuthorizationArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "ClusteredHubRouteAuthorization")
 }
 
+type ClusteredHubGkeClusterArgs struct {
+	Endpoint             pulumi.StringInput `pulumi:"endpoint"`
+	ClusterCaCertificate pulumi.StringInput `pulumi:"clusterCaCertificate"`
+	Name                 pulumi.StringInput `pulumi:"name"`
+}
+
+func (g *ClusteredHubGkeClusterArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "ClusteredHubGkeCluster")
+}
+
 type ClusteredNatsHub struct {
 	pulumi.ResourceState
-	ServiceUrl      pulumi.StringOutput    `pulumi:"serviceUrl"`
-	PodSelector     pulumi.StringMapOutput `pulumi:"podSelector"`
-	StatefulSetName pulumi.StringOutput    `pulumi:"statefulSetName"`
-	TailnetNatsUrl  pulumi.StringPtrOutput `pulumi:"tailnetNatsUrl"`
-	TailnetEnvoyUrl pulumi.StringPtrOutput `pulumi:"tailnetEnvoyUrl"`
+	ServiceUrl        pulumi.StringOutput    `pulumi:"serviceUrl"`
+	PodSelector       pulumi.StringMapOutput `pulumi:"podSelector"`
+	StatefulSetName   pulumi.StringOutput    `pulumi:"statefulSetName"`
+	TailnetNatsUrl    pulumi.StringPtrOutput `pulumi:"tailnetNatsUrl"`
+	TailnetEnvoyUrl   pulumi.StringPtrOutput `pulumi:"tailnetEnvoyUrl"`
+	Accounts          pulumi.StringOutput    `pulumi:"accounts"`
+	FileConfigMapName pulumi.StringOutput    `pulumi:"fileConfigMapName"`
 }
 
 type clusteredHubSettings struct {
@@ -205,17 +284,22 @@ type clusteredHubSettings struct {
 	syncAlways                   bool
 	size                         clusteredHubSize
 	storageClassName             string
+	natsComputeClassName         string
 	priorityClassName            string
 	clientNamespaces             []string
 	monitorNamespaces            []string
 	metricsNamespaces            []string
 	authConf                     string
+	fileConfigMap                string
+	dropSharedAuthConf           bool
 	podAnnotations               map[string]string
 	privateProjects              bool
 	websocket                    *ClusteredHubWebsocketArgs
 	route                        *clusteredHubRoute
 	tailnet                      *clusteredHubTailnet
 	listener                     *clusteredHubListener
+	listenerAlarms               *ListenerAlarmsArgs
+	bucketProvisioning           *BucketProvisioningArgs
 }
 
 type clusteredHubSize struct {
@@ -238,6 +322,16 @@ type clusteredHubTailnet struct {
 }
 
 func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
+	if args.Listener != nil {
+		if input, ok := args.Listener.Alarms.seededInput("listener.alarms"); ok {
+			return input, true
+		}
+	}
+	if args.Tailnet != nil && args.Tailnet.Listener != nil {
+		if input, ok := args.Tailnet.Listener.Alarms.seededInput("tailnet.listener.alarms"); ok {
+			return input, true
+		}
+	}
 	type field struct{ path, value string }
 	fields := []field{
 		{"namespace", args.Namespace}, {"name", args.Name}, {"serviceName", args.ServiceName},
@@ -256,18 +350,19 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	opt("storageClassName", args.StorageClassName)
 	opt("natsCpu", args.NatsCpu)
 	opt("natsMemory", args.NatsMemory)
+	opt("natsComputeClassName", args.NatsComputeClassName)
 	opt("priorityClassName", args.PriorityClassName)
 	opt("notificationsRetention", args.NotificationsRetention)
 	list("clientNamespaces", args.ClientNamespaces)
 	list("monitorNamespaces", args.MonitorNamespaces)
 	list("metricsNamespaces", args.MetricsNamespaces)
-	fields = append(fields, field{"accountLayout", args.AccountLayout})
+	fields = append(fields, field{"privateProjectsDaemon", args.PrivateProjectsDaemon}, field{"accountLayout", args.AccountLayout})
 	list("accountLayoutEdgeMachines", args.AccountLayoutEdgeMachines)
 	list("staticPublishDeny", args.StaticPublishDeny)
 	for i, u := range args.Users {
-		for _, kind := range userKinds(u) {
-			if kind.id != nil {
-				fields = append(fields, field{fmt.Sprintf("users[%d].%s", i, kind.input), *kind.id})
+		for _, id := range userMachineIDs(u) {
+			if id.value != nil {
+				fields = append(fields, field{fmt.Sprintf("users[%d].%s", i, id.name), *id.value})
 			}
 		}
 	}
@@ -318,12 +413,35 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	return "", false
 }
 
+func refuseClusteredHubCluster(args *ClusteredNatsHubArgs) error {
+	g := args.GkeCluster
+	switch {
+	case args.Kubeconfig != nil && g != nil:
+		return core.InputErrorf("gkeCluster", "kubeconfig and gkeCluster are both set: the hub builds its own Kubernetes provider from one of them, so set one alone")
+	case args.Kubeconfig == nil && g == nil:
+		return core.InputErrorf("kubeconfig", "kubeconfig or gkeCluster is required: the hub builds its own Kubernetes provider from one of them")
+	case g == nil:
+		return nil
+	}
+	for _, in := range []struct {
+		input string
+		value pulumi.StringInput
+	}{
+		{"gkeCluster.endpoint", g.Endpoint}, {"gkeCluster.clusterCaCertificate", g.ClusterCaCertificate}, {"gkeCluster.name", g.Name},
+	} {
+		if in.value == nil {
+			return core.InputErrorf(in.input, "%s is required with gkeCluster: the hub renders its kubeconfig from the cluster's endpoint, CA certificate and name", in.input)
+		}
+	}
+	return nil
+}
+
 func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, error) {
 	if input, ok := clusteredHubSeededInput(args); ok {
 		return clusteredHubSettings{}, core.InputErrorf(seedInput(input), "%w", core.SeedRefusal(input))
 	}
-	if args.Kubeconfig == nil {
-		return clusteredHubSettings{}, core.InputErrorf("kubeconfig", "kubeconfig is required: the hub builds its own Kubernetes provider from it")
+	if err := refuseClusteredHubCluster(args); err != nil {
+		return clusteredHubSettings{}, err
 	}
 	if len(args.Name) > maxClusteredHubNameBytes || !dns1035LabelRule.MatchString(args.Name) {
 		return clusteredHubSettings{}, core.InputErrorf("name", "name %q must be a DNS-1035 label of at most %d bytes, a letter first: the chart renders the Service <name>-headless and the component the Service <name>-listener, which Kubernetes holds to that shape, and <name>-listener must stay within the 52 bytes a StatefulSet's or Deployment's name may have",
@@ -391,6 +509,12 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 		}
 		s.storageClassName = *args.StorageClassName
 	}
+	if class := args.NatsComputeClassName; class != nil {
+		if !dnsSubdomain(*class) || len(*class) > 63 {
+			return clusteredHubSettings{}, core.InputErrorf("natsComputeClassName", "natsComputeClassName %q must be a DNS subdomain of at most 63 characters, the shape of a ComputeClass's name in a node label; leave it unset for the cluster's default nodes", *class)
+		}
+		s.natsComputeClassName = *class
+	}
 	if s.priorityClassName, err = podPriorityClass("priorityClassName", args.PriorityClassName); err != nil {
 		return clusteredHubSettings{}, err
 	}
@@ -423,6 +547,12 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if err != nil {
 		return clusteredHubSettings{}, err
 	}
+	if listenerArgs != nil {
+		if err := listenerArgs.Alarms.check(listenerPath + ".alarms"); err != nil {
+			return clusteredHubSettings{}, err
+		}
+		s.listenerAlarms = listenerArgs.Alarms
+	}
 	if s.tailnet, err = newClusteredHubTailnet(args); err != nil {
 		return clusteredHubSettings{}, err
 	}
@@ -430,6 +560,10 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if s.listener, listener, err = newClusteredHubListenerSettings(args, listenerArgs, listenerPath, s); err != nil {
 		return clusteredHubSettings{}, err
 	}
+	if err := validateBucketProvisioning(args, s.listener); err != nil {
+		return clusteredHubSettings{}, err
+	}
+	s.bucketProvisioning = args.BucketProvisioning
 	if args.PrivateProjects && s.listener != nil && s.listener.natsAudience != "" && s.listener.credential == nil {
 		return clusteredHubSettings{}, openListenerBesidePrivateProjects()
 	}
@@ -437,14 +571,36 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if err != nil {
 		return clusteredHubSettings{}, err
 	}
+	auth.StreamsOperatorMade = args.StreamsOperatorMade != nil && *args.StreamsOperatorMade
 	if auth.Layout, err = natslayout.ParseStep(args.AccountLayout); err != nil {
 		return clusteredHubSettings{}, core.InputErrorf("accountLayout", "accountLayout: %w", err)
 	}
+	if auth.Layout != natslayout.StepNone && listenerArgs != nil {
+		return clusteredHubSettings{}, listenerBesideAccounts(listenerPath)
+	}
 	auth.EdgeMachines = args.AccountLayoutEdgeMachines
 	auth.Held = args.HeldRender
+	auth.LoginLevel = args.LoginLevel
+	auth.PrivateProjectsDaemon = args.PrivateProjectsDaemon
 	auth.StaticUsersTCPOnly = s.websocket != nil
 	if s.authConf, err = auth.Render([]string{confHeader}); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
+	}
+	if auth.Layout != natslayout.StepNone {
+		if s.fileConfigMap, err = hubfile.ConfigMapName(s.name, []byte(s.authConf)); err != nil {
+			return clusteredHubSettings{}, err
+		}
+	}
+	if auth.LoginLevel != nil || auth.Layout != natslayout.StepNone {
+		named, err := natslayout.WithFileEntry(s.fileHolder(), []byte(s.authConf))
+		if err != nil {
+			return clusteredHubSettings{}, err
+		}
+		s.authConf = string(named)
+	}
+	s.dropSharedAuthConf = args.DropSharedAuthConf
+	if err := refuseClusteredHubFile(s, natsversion.CurrentHubRule()); err != nil {
+		return clusteredHubSettings{}, err
 	}
 	if s.podAnnotations, err = core.PodTemplateAnnotations(auth); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
@@ -464,24 +620,24 @@ func openListenerBesidePrivateProjects() error {
 		"declare it as listener, or give it clientNamespaces with oidcIssuer, oidcAudience and oidcAccounts: either way the listener requires every caller's projected ServiceAccount token")
 }
 
+func listenerBesideAccounts(path string) error {
+	return core.InputErrorf(path, "%s and accountLayout: the hub's own session listener starts with the servers, makes the stream of all messages or waits for it, and so comes before the deploy can compare the accounts of the servers (AccountGate); "+
+		"a hub with accounts runs without listener and tailnet", path)
+}
+
 func hubSizing(args *ClusteredNatsHubArgs) (clusteredHubSize, error) {
 	defaultMemoryGi := int64(defaultClusteredHubNatsMemoryGi)
-	var limit, subjectIndex, memoryFloor, memoryFloorGiB *big.Rat
-	var subjectsOwed []string
-	if args.StreamMaxBytes != nil {
-		var err error
-		if subjectIndex, subjectsOwed, err = clusteredHubSubjectIndex(); err != nil {
-			return clusteredHubSize{}, err
-		}
-		limit = new(big.Rat).SetInt64(int64(*args.StreamMaxBytes))
-		memoryFloor = clusteredHubMemoryFloor(limit, subjectIndex)
-		memoryFloorGiB = new(big.Rat).Quo(memoryFloor, gibibyte)
-		defaultMemoryGi = max(defaultMemoryGi, ceilRat(memoryFloorGiB).Int64())
-	}
 	holdsTable := args.MaxFileStoreGb != nil || args.StreamMaxBytes != nil
-	var needGiB *big.Rat
+	var table clusteredHubTable
+	var memoryFloor, needGiB *big.Rat
 	var owed []string
 	if holdsTable {
+		var err error
+		if table, err = readClusteredHubTable(); err != nil {
+			return clusteredHubSize{}, err
+		}
+		memoryFloor = clusteredHubMemoryFloor(table.notificationsLimit(args.StreamMaxBytes), table.memory)
+		defaultMemoryGi = max(defaultMemoryGi, ceilRat(new(big.Rat).Quo(memoryFloor, gibibyte)).Int64())
 		need, owedTerms, err := clusteredHubStoreNeed(args.StreamMaxBytes)
 		if err != nil {
 			return clusteredHubSize{}, err
@@ -528,7 +684,7 @@ func hubSizing(args *ClusteredNatsHubArgs) (clusteredHubSize, error) {
 	}
 	memory, _ := quantityValue(size.natsMemory)
 	if memoryFloor != nil && memory.Cmp(memoryFloor) < 0 {
-		return clusteredHubSize{}, memoryBelowFloor(size.natsMemory, *args.StreamMaxBytes, memoryFloor, subjectIndex, subjectsOwed, defaultMemoryGi)
+		return clusteredHubSize{}, memoryBelowFloor(size.natsMemory, args.StreamMaxBytes, memoryFloor, table, defaultMemoryGi)
 	}
 	size.goMemLimit = clusteredHubGoMemLimit(memory, holdsTable)
 	return size, nil
@@ -539,8 +695,8 @@ func storeBelowNeed(store int, needGiB *big.Rat, owed []string, streamMaxBytes b
 	if streamMaxBytes {
 		fix = fmt.Sprintf("leave it unset for %s", ceilRat(needGiB))
 	}
-	text := fmt.Sprintf("maxFileStoreGb %d is below the %s GiB the topology table needs: every declared byte limit, ENVOY_NOTIFICATIONS' at the larger of streamMaxBytes and its own, "+
-		"a tenth of their sum for the Raft log, and the held raise's headroom for 3 raising holds and the other holds in 72 hours, and JetStream refuses a store past max_file_store; %s",
+	text := fmt.Sprintf("maxFileStoreGb %d is below the %s GiB the topology table needs: every declared byte limit, ENVOY_NOTIFICATIONS' at the larger of streamMaxBytes and its own, the last one of each retired stream, "+
+		"and a tenth of their sum for the Raft log, and JetStream refuses a store past max_file_store; %s",
 		store, ceilDecimals(needGiB, 1), fix)
 	if len(owed) > 0 {
 		text += fmt.Sprintf(". The need is a lower bound while %d of its terms are owed, each counted at the least the spec or the table states: %s", len(owed), strings.Join(owed, "; "))
@@ -548,32 +704,50 @@ func storeBelowNeed(store int, needGiB *big.Rat, owed []string, streamMaxBytes b
 	return core.InputErrorf("maxFileStoreGb", "%s", text)
 }
 
-func memoryBelowFloor(natsMemory string, streamMaxBytes int, floor, subjectIndex *big.Rat, owed []string, defaultMemoryGi int64) error {
-	messages := new(big.Rat).Quo(big.NewRat(int64(streamMaxBytes), 1), clusteredHubMeanMessageBytes)
-	subjects := new(big.Rat).Quo(subjectIndex, clusteredHubSubjectEntryBytes)
-	text := fmt.Sprintf("natsMemory %q is below the %s GiB that streamMaxBytes %d and the topology table need: nats-server holds the id of each of the stream's %s messages at that limit for its duplicate window, %s B each, "+
-		"and a subject-index entry of %s B for each of the %s subjects the table's stores hold at ten times, beside its idle memory, and runs with GOMEMLIMIT at 70%% of natsMemory less 2271 MiB, the most memory measured outside its heap; leave it unset for %dGi",
-		natsMemory, ceilDecimals(new(big.Rat).Quo(floor, gibibyte), 2), streamMaxBytes, messages.FloatString(0), clusteredHubMessageIDBytes.FloatString(2),
-		clusteredHubSubjectEntryBytes.FloatString(2), subjects.FloatString(0), defaultMemoryGi)
-	if floor.Cmp(clusteredHubServerMemory) > 0 {
-		text += ". That is above the 32 GiB each server of the clustered hub runs with (dispatch://INFRA-7052/spec#b-storage-headroom)"
+func memoryBelowFloor(natsMemory string, streamMaxBytes *int, floor *big.Rat, table clusteredHubTable, defaultMemoryGi int64) error {
+	notifications := table.notificationsLimit(streamMaxBytes)
+	limit := fmt.Sprintf("its declared limit of %d B", notifications)
+	if notifications > table.notifications {
+		limit = fmt.Sprintf("streamMaxBytes %d", notifications)
 	}
-	if len(owed) > 0 {
+	text := fmt.Sprintf("natsMemory %q is below the %s GiB that ENVOY_NOTIFICATIONS at %s and the rest of the topology table need: nats-server holds the id of each of the stream's %s messages at that limit for its duplicate window, %s B each, "+
+		"the ids in the duplicate windows of %s, "+
+		"and a subject-index entry of %s B for each of the %s subjects the table's stores hold at ten times, beside its idle memory, and runs with GOMEMLIMIT at 70%% of natsMemory less 2271 MiB, the most memory measured outside its heap; leave it unset for %dGi",
+		natsMemory, ceilDecimals(new(big.Rat).Quo(floor, gibibyte), 2), limit, clusteredHubStreamMessages(notifications).FloatString(0), clusteredHubMessageIDBytes.FloatString(2),
+		strings.Join(table.memory.windows, ", "), clusteredHubSubjectEntryBytes.FloatString(2), table.memory.subjects.FloatString(0), defaultMemoryGi)
+	if floor.Cmp(clusteredHubServerMemory) > 0 {
+		text += ". That is above the 48 GiB each server of the clustered hub runs with: before you give a server more, make sure that its node can hold it, or lower streamMaxBytes where that is the limit counted"
+	}
+	// natsMemory's default is in whole GiB, so a placeholder that takes less than one explains nothing.
+	if placeholder := table.memory.placeholder; placeholder.store != "" {
+		part := new(big.Rat).Mul(placeholder.subjects, clusteredHubSubjectEntryBytes)
+		part.Quo(part, clusteredHubResidentFraction).Quo(part, gibibyte)
+		if part.Cmp(big.NewRat(1, 1)) >= 0 {
+			text += fmt.Sprintf(". %s GiB of the floor is for %s alone: its %s subjects are a placeholder, and its real count, still owed, takes that part's place",
+				part.FloatString(2), placeholder.store, placeholder.subjects.FloatString(0))
+		}
+	}
+	if owed := table.memory.subjectsOwed; len(owed) > 0 {
 		text += fmt.Sprintf(". The floor is a lower bound while %d subject counts are owed: %s", len(owed), strings.Join(owed, "; "))
 	}
 	return core.InputErrorf("natsMemory", "%s", text)
 }
 
-func clusteredHubMemoryFloor(limit, subjectIndex *big.Rat) *big.Rat {
-	floor := new(big.Rat).Quo(limit, clusteredHubMeanMessageBytes)
-	floor.Mul(floor, clusteredHubMessageIDBytes).Add(floor, subjectIndex).Add(floor, clusteredHubIdleMemory).Add(floor, clusteredHubNonHeapMemory)
+func clusteredHubStreamMessages(notifications int64) *big.Rat {
+	return new(big.Rat).Quo(big.NewRat(notifications, 1), clusteredHubMeanMessageBytes)
+}
+
+func clusteredHubMemoryFloor(notifications int64, table clusteredHubTableMemory) *big.Rat {
+	floor := new(big.Rat).Mul(clusteredHubStreamMessages(notifications), clusteredHubMessageIDBytes)
+	floor.Add(floor, table.messageIDs).Add(floor, new(big.Rat).Mul(table.subjects, clusteredHubSubjectEntryBytes))
+	floor.Add(floor, clusteredHubIdleMemory).Add(floor, clusteredHubNonHeapMemory)
 	return floor.Quo(floor, clusteredHubResidentFraction)
 }
 
 func clusteredHubGoMemLimit(memory *big.Rat, holdsTable bool) string {
 	limit := new(big.Rat).Mul(memory, clusteredHubResidentFraction)
 	limit.Sub(limit, clusteredHubNonHeapMemory)
-	if !holdsTable || limit.Cmp(clusteredHubNonHeapMemory) < 0 {
+	if !holdsTable {
 		limit.Mul(memory, clusteredHubGoMemLimitFraction)
 	}
 	limit.Quo(limit, new(big.Rat).SetInt64(1<<20))
@@ -626,6 +800,7 @@ func clusteredHubPod(args *ClusteredNatsHubArgs, defaultMemory string) (cpu, mem
 			{name: "the reloader", cpu: clusteredHubReloaderCPU, memory: clusteredHubReloaderMemory},
 			{name: "the exporter", cpu: clusteredHubExporterCPU, memory: clusteredHubExporterMemory},
 		},
+		namedMachines: args.NatsComputeClassName != nil,
 	})
 }
 
@@ -708,6 +883,16 @@ func NewClusteredNatsHub(ctx *pulumi.Context, name string, args *ClusteredNatsHu
 	if err != nil {
 		return nil, fmt.Errorf("%s %s: %w", clusteredHubType, name, err)
 	}
+	if s.listenerAlarms != nil {
+		if err := providers.Require(ctx.Context(), clusteredHubType, "gcp", opts...); err != nil {
+			return nil, err
+		}
+	}
+
+	accounts, err := accountgate.AccountsOf([]byte(s.authConf))
+	if err != nil {
+		return nil, fmt.Errorf("%s %s: %w", clusteredHubType, name, err)
+	}
 
 	comp := &ClusteredNatsHub{}
 	if err := ctx.RegisterComponentResource(clusteredHubType, name, comp, opts...); err != nil {
@@ -716,6 +901,8 @@ func NewClusteredNatsHub(ctx *pulumi.Context, name string, args *ClusteredNatsHu
 	comp.ServiceUrl = pulumi.String(s.serviceURL).ToStringOutput()
 	comp.PodSelector = pulumi.ToStringMap(clusteredHubSelector(s.name)).ToStringMapOutput()
 	comp.StatefulSetName = pulumi.String(s.name).ToStringOutput()
+	comp.Accounts = pulumi.String(accounts).ToStringOutput()
+	comp.FileConfigMapName = pulumi.String(s.fileHolder()).ToStringOutput()
 	comp.TailnetNatsUrl = pulumi.ToOutput((*string)(nil)).(pulumi.StringPtrOutput)
 	comp.TailnetEnvoyUrl = pulumi.ToOutput((*string)(nil)).(pulumi.StringPtrOutput)
 	if t := s.tailnet; t != nil {

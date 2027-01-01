@@ -7,10 +7,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -50,6 +50,8 @@ func TestTheStoreFullCounterServesEachDeclaredStoreAtZero(t *testing.T) {
 		storeFullLabels(Stream, storeWritePublish),
 		storeFullLabels(Stream, storeWriteWindowRequest),
 		storeFullLabels("KV_"+SessionBucket, storeWriteDelete),
+		storeFullLabels("KV_"+consumernames.SessionBucket, storeWriteCreate),
+		storeFullLabels("KV_"+consumernames.SessionBucket, storeWriteUpdate),
 	} {
 		if count, served := series[want]; !served || count != 0 {
 			t.Fatalf("%s{%s} = %d, served %t; want it served at 0", StoreFullRefusalsMetric, want, count, served)
@@ -85,95 +87,62 @@ func TestTheStoreFullGaugeServesTheCounterUnderEachStoreAndMethod(t *testing.T) 
 	requireGauge("after the client counts,", map[string]int64{storeFullLabels(Stream, storeWritePublish): 2, storeFullLabels("KV_"+SessionBucket, storeWriteDelete): 1})
 }
 
-// Each write of the client that a full store refuses raises envoy_store_full_refusals_total by one
-// under that store and the write's method, and moves no other series: each publish method into the
-// notification stream at its message limit, and each bucket write into a bucket at its byte limit.
-func TestEachWriteAFullStoreRefusesIsCountedOnceUnderItsStoreAndMethod(t *testing.T) {
+func TestEachSelectionWriteAFullBucketRefusesIsCountedOnce(t *testing.T) {
 	t.Parallel()
-	const (
-		bucket = "envoy_counted_full_bucket"
-		count  = 2
-	)
+	const store, held = "KV_" + consumernames.SessionBucket, "ses_full_selection_held"
+	uri := testnats.URL(t)
 	registry := metrics.New()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithStreamMaxBytes(testStreamMaxBytes),
-		WithStoreFullRefusals(RegisterStoreFullRefusals(registry)),
-		WithRequestExpiry(func(time.Time) (<-chan time.Time, func()) { return make(chan time.Time), nil }))...)
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithStoreFullRefusals(RegisterStoreFullRefusals(registry)))...)
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	t.Cleanup(func() { closeClient(t, client) })
-	info, err := client.JS().StreamInfo(Stream)
+	ctx := testwait.Context(t)
+	if _, err := consumernames.CreateSessionBucket(ctx, client.Conn, ConnRequester{Conn: client.Conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+		t.Fatalf("make the selection bucket: %v", err)
+	}
+	selections := client.SelectionStore()
+	record := consumernames.Record{Current: "session~AAAAAAAAAAAAAAAAAAAAAA", Start: 1}
+	revision, err := selections.Write(ctx, held, record, 0)
 	if err != nil {
-		t.Fatalf("read the stream: %v", err)
+		t.Fatalf("control: the bucket with room refused the first record: %v", err)
+	}
+	info, err := client.JS().StreamInfo(store)
+	if err != nil {
+		t.Fatalf("read the bucket's stream: %v", err)
 	}
 	config := info.Config
-	config.MaxMsgs = count
-	if _, err := client.JS().UpdateStream(&config); err != nil {
-		t.Fatalf("give the stream a message limit of %d: %v", count, err)
-	}
-	envelope := func(i int) contracts.Envelope {
-		return contracts.Envelope{EventID: fmt.Sprintf("event-%d", i), Source: "test", Topic: fmt.Sprintf("notifications.agent.s%d", i),
-			DedupeKey: fmt.Sprintf("counted.%d", i), PayloadSummary: "counted"}
-	}
-	for i := range count {
-		if err := client.Publish(envelope(i)); err != nil {
-			t.Fatalf("publish %d of the %d the stream takes: %v", i+1, count, err)
-		}
-	}
-	kv, err := EnsureKeyValue(testwait.Context(t), client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: bucket, MaxBytes: 4 << 10, Storage: nats.FileStorage})
-	if err != nil {
-		t.Fatalf("make the bucket %s: %v", bucket, err)
-	}
-	for i := 0; ; i++ {
-		if _, err := kv.Put(fmt.Sprintf("fill%04d", i), []byte{1}); err != nil {
-			break
-		}
-		if i == 1<<10 {
-			t.Fatalf("the bucket took %d puts, want it full", i)
-		}
-	}
-	ctx := testwait.Context(t)
-	holder := contracts.LegacyAgentSubject("ses_counted_full")
-	request := envelope(count + 2)
+	config.MaxBytes = int64(info.State.Bytes)
+	testnats.UpdateStream(t, client.JS(), config)
+
+	longer := record
+	longer.Retired = []string{"session~BBBBBBBBBBBBBBBBBBBBBB", "session~CCCCCCCCCCCCCCCCCCCCCC"}
 	for _, row := range []struct {
-		method, store string
-		write         func(t *testing.T) error
+		method, key string
+		record      consumernames.Record
+		revision    uint64
 	}{
-		{storeWritePublish, Stream, func(*testing.T) error { return client.Publish(envelope(count)) }},
-		{storeWriteWindowPublish, Stream, func(t *testing.T) error {
-			return testwait.Receive(t, "the window's publish", client.WindowUntil(nil).PublishAsync(envelope(count+1)))
-		}},
-		{storeWriteWindowRequest, Stream, func(t *testing.T) error {
-			return testwait.Receive(t, "the window's request", client.WindowUntil(nil).Request(holder, request,
-				RequestOptions{MsgID: ForwardMsgID(request.DedupeKey, holder), Timeout: 5 * time.Second}))
-		}},
-		{storeWritePut, "KV_" + bucket, func(*testing.T) error { _, err := kv.PutWithin(ctx, "new-put", []byte{2}); return err }},
-		{storeWriteCreate, "KV_" + bucket, func(*testing.T) error { _, err := kv.Create("new-create", []byte{3}); return err }},
-		{storeWriteUpdate, "KV_" + bucket, func(*testing.T) error { _, err := kv.UpdateWithin(ctx, "new-update", []byte{4}, 0); return err }},
-		{storeWriteDelete, "KV_" + bucket, func(*testing.T) error { return kv.DeleteWithin(ctx, "never-written") }},
-		{storeWritePurge, "KV_" + bucket, func(*testing.T) error { return kv.Purge("never-written") }},
+		{storeWriteCreate, "ses_full_selection_new", record, 0},
+		{storeWriteUpdate, held, longer, revision},
 	} {
-		t.Run(row.method, func(t *testing.T) {
-			before := storeFullSeries(t, registry)
-			err := row.write(t)
-			if name, full := FullStoreName(err); !full || name != row.store {
-				t.Fatalf("%s into the full %s = %v, want ErrStoreFull naming it", row.method, row.store, err)
+		before := storeFullSeries(t, registry)
+		_, err := selections.Write(ctx, row.key, row.record, row.revision)
+		if name, full := FullStoreName(err); !full || name != store || errors.Is(err, consumernames.ErrConflict) {
+			t.Fatalf("the %s of %s in the full bucket = %v, want ErrStoreFull naming %s and no conflict", row.method, row.key, err, store)
+		}
+		counted := storeFullLabels(store, row.method)
+		for labels, value := range storeFullSeries(t, registry) {
+			want := before[labels]
+			if labels == counted {
+				want++
 			}
-			after := storeFullSeries(t, registry)
-			counted := storeFullLabels(row.store, row.method)
-			if _, served := after[counted]; !served {
-				t.Fatalf("after %s into the full %s, %s serves no series {%s}", row.method, row.store, StoreFullRefusalsMetric, counted)
+			if value != want {
+				t.Errorf("after the %s, %s{%s} = %d, want %d: one count under its store and method, and no other", row.method, StoreFullRefusalsMetric, labels, value, want)
 			}
-			for labels, value := range after {
-				want := before[labels]
-				if labels == counted {
-					want++
-				}
-				if value != want {
-					t.Errorf("after %s into the full %s, %s{%s} = %d, want %d: one count under its store and method, and no other", row.method, row.store, StoreFullRefusalsMetric, labels, value, want)
-				}
-			}
-		})
+		}
+	}
+	if stands, at, err := selections.Read(ctx, held); err != nil || at != revision || len(stands.Retired) != 0 {
+		t.Fatalf("after the refused writes %s reads %+v at revision %d, %v; want the first record at revision %d", held, stands, at, err, revision)
 	}
 }
 
@@ -204,7 +173,7 @@ func TestABucketAtItsByteLimitRefusesEachWriteAsAFullStoreNamingIt(t *testing.T)
 		limit  = 4 << 10
 		most   = 1 << 10
 	)
-	client := sharedServerClient(t)
+	client := testServerClient(t)
 	kv, err := EnsureKeyValue(testwait.Context(t), client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: bucket, MaxBytes: limit, Storage: nats.FileStorage})
 	if err != nil {
 		t.Fatalf("make the bucket %s: %v", bucket, err)

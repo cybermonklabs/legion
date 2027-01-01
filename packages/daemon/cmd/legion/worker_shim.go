@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-const workerShimUsage = "legion worker-shim --connect <unix:///path|tcp://host:port> --boot-token-file <path> [--path <PATH>] [--dir <workspace>] [--provider-env-dir <dir>] [--pod-safety] [--stop-grace <duration>] [--warm-codegraph] [--reap-orphans] [--agent-secrets-key-dir <dir> --pod-token-file <path> --agent-secrets-bin <path>] -- <omp argv…>"
+const workerShimUsage = "legion worker-shim --connect <unix:///path|tcp://host:port> --boot-token-file <path> [--path <PATH>] [--dir <workspace>] [--provider-env-dir <dir>] [--pod-safety] [--stop-grace <duration>] [--resumed-session <id>] [--warm-codegraph] [--reap-orphans] [--agent-secrets-key-dir <dir> --pod-token-file <path> --agent-secrets-bin <path>] -- <omp argv…>"
 
 var workerShimGrace = shim.DefaultGrace
 
@@ -43,12 +43,14 @@ func newWorkerShimCommand(stdout, stderr io.Writer) *cobra.Command {
 	flags.StringVar(&given.bootTokenFile, "boot-token-file", "", "the file holding the pane's boot token")
 	flags.StringVar(&given.providerEnvDir, "provider-env-dir", "", "a directory whose files become NAME=contents in OMP's environment only")
 	flags.StringVar(&given.sessionEvidenceID, shimwire.SessionEvidenceFlag, "", "record the appended prompt and raw turn evidence for this native session")
+	flags.StringVar(&given.resumedSession, shimwire.ResumedSessionFlag, "", "the id of the session whose file the command resumes, which the file's name need not hold")
 	flags.StringVar(&given.path, "path", "", "the PATH every process of this shim runs under, set before anything else (a tmux pane's, which the pane's command exports too)")
 	flags.StringVar(&given.dir, "dir", "", "the directory this shim changes to before anything else (a tmux pane's workspace)")
 	podSafety := flags.Bool("pod-safety", false, "start OMP on a pod's baseline (internal/podsafety)")
 	flags.DurationVar(&given.stopGrace, "stop-grace", 0, "how long the runtime gives this shim to exit after its stop signal before killing it (a pod's terminationGracePeriodSeconds, which the launcher passes); the wait for an in-flight CodeGraph warm-up stays inside it and is never under 3s, so the daemon refuses a worker_stop_timeout_seconds under 9 for pods; unset is the daemon's default worker_stop_timeout_seconds")
 	flags.BoolVar(&given.warmCodegraph, "warm-codegraph", false, "once Oh My Pi has started, build the CodeGraph index of the workspace LEGION_WORKSPACE names, in the background (a role's shim in an issue pod; never a tmux pane's or the controller's)")
-	flags.BoolVar(&given.reapOrphans, shimwire.ReapOrphansFlag, false, "become the child subreaper of everything this shim starts and reap their orphans (Linux; the controller pod's launcher passes it when no role-init is above the shim, internal/shim's Config.ReapOrphans)")
+	flags.BoolVar(&given.taskScope, shimwire.TaskScopeFlag, false, "report when the shim has ended everything in the task process scope")
+	flags.BoolVar(&given.reapOrphans, shimwire.ReapOrphansFlag, false, "become the child subreaper of everything this shim starts and reap their orphans (Linux; a launcher without --roles-dir passes it, since no role-init is above its shim, internal/shim's Config.ReapOrphans)")
 	flags.BoolVar(&given.freezeWriters, shimwire.FreezeWritersFlag, false, "stop every process this shim's worker started before ending the worker (every tmux pane's shim)")
 	flags.StringVar(&given.keyDir, "agent-secrets-key-dir", "", "the pod's tmpfs directory for its agent-secrets key and enrollment id")
 	flags.StringVar(&given.tokenFile, "pod-token-file", "", "the projected service-account token for the secrets broker's audience")
@@ -56,7 +58,9 @@ func newWorkerShimCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, args []string) int {
 		return runWorkerShim(ctx, cmd, given, *podSafety, args, stdout, stderr)
 	})
-	cmd.AddCommand(newWorkerShimHostCommand(stdout, stderr))
+	// A tmux pane starts its launcher by this name, because the sudo rule of runtime.tmux.pane_user admits
+	// only the command worker-shim.
+	cmd.AddCommand(newWorkerShimHostCommand(stdout, stderr), newLauncherCommand(stdout, stderr))
 	return cmd
 }
 
@@ -108,7 +112,8 @@ func podSafeEnvironment(environ []string) ([]string, error) {
 
 type workerShimFlags struct {
 	connect, bootTokenFile, providerEnvDir, path, dir, keyDir, tokenFile, agentSecretsBin string
-	sessionEvidenceID                                                                     string
+	sessionEvidenceID, resumedSession                                                     string
+	taskScope                                                                             bool
 	warmCodegraph, reapOrphans, freezeWriters                                             bool
 	stopGrace                                                                             time.Duration
 }
@@ -181,8 +186,10 @@ func workerShimConfig(set map[string]bool, given workerShimFlags, argv []string)
 		Grace:             programbound.Of(&workerShimGrace),
 		StopGrace:         given.stopGrace,
 		ReapOrphans:       given.reapOrphans,
+		TaskScope:         given.taskScope,
 		FreezeWriters:     given.freezeWriters,
 		SessionEvidenceID: given.sessionEvidenceID,
+		ResumedSession:    given.resumedSession,
 	}
 	if given.warmCodegraph {
 		cfg.WarmCodegraph = workspace.WarmCodegraphIndex

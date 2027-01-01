@@ -1,0 +1,14 @@
+# nats-session-path-read-gives-up-beside-a-login: GET answers an error where a login changed the row while GET waited for it.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAReadWaitsForALoginThatRenewsThePath
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -439,7 +439,7 @@
+ 	for {
+ 		state, err := s.readHeld(ctx, session)
+ 		var refused *pgconn.PgError
+-		if !errors.As(err, &refused) || refused.Code != "40001" {
++		if !errors.As(err, &refused) || refused.Code != "" {
+ 			return state, err
+ 		}
+ 	}

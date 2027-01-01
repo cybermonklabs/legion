@@ -1,0 +1,14 @@
+# nats-catchup-log-knows-no-lane-it-can-take: a lane that the log can take, and does not carry yet, counts as one that nobody captures
+# package: ./natslayout/
+# must fail: TestEachCatchupPublishGoesToTheStreamWhoseCaptureHoldsIt/a-lane-the-log-can-take
+--- a/packages/envoy/natslayout/catchup.go
++++ b/packages/envoy/natslayout/catchup.go
+@@ -110,7 +110,7 @@
+ 	captures[topology.ControlStream] = slices.Clone(topology.ControlSubjects)
+ 	for _, s := range topology.Declared() {
+ 		if s.Stream != nil {
+-			captures[s.Name()] = slices.Clone(s.Config().Subjects)
++			captures[s.Name()] = slices.DeleteFunc(slices.Clone(s.Config().Subjects), func(subject string) bool { return slices.Contains(s.HeldSubjects, subject) })
+ 		}
+ 	}
+ 	for _, s := range intakestores.Declared(intakestores.Copies) {

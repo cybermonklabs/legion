@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/topology/rows_infra-8633.go b/packages/envoy/topology/rows_infra-8633.go
+--- a/packages/envoy/topology/rows_infra-8633.go
++++ b/packages/envoy/topology/rows_infra-8633.go
+@@ -141,7 +141,7 @@
+ 			Replicas:     Replicas,
+ 		},
+ 		Consumers:   fanoutRowsReaders(),
+-		AllowMsgTTL: true,
++		AllowMsgTTL: false,
+ 		NoRollup:    true,
+ 		Owner:       "INFRA-8633",
+ 		Writer:      "fan-out, with its operator's sign command",

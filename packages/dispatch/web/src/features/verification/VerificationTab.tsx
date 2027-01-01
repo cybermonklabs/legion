@@ -24,7 +24,11 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
-import { NO_PULL_REQUEST_ON_BRANCHES_REASON, resultRoleWords } from "../issue-page/check-facts";
+import {
+  NO_GITHUB_READER_REASON,
+  NO_PULL_REQUEST_ON_BRANCHES_REASON,
+  resultRoleWords,
+} from "../issue-page/check-facts";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { AgentName } from "../refs/AgentName";
 import { BlockReferences } from "../refs/ReferencedBy";
@@ -46,6 +50,10 @@ const REASON_WORDS: Record<
   NonNullable<CheckBlock["compared_nothing"]>,
   (repo: string | undefined) => string
 > = {
+  no_github_reader: (repo) =>
+    repo === undefined
+      ? NO_GITHUB_READER_REASON
+      : `Dispatch has no GitHub reader configured, so it could not read ${repo}.`,
   no_pull_request_on_branches: () => NO_PULL_REQUEST_ON_BRANCHES_REASON,
   no_pull_request_or_branch: () => "This issue holds no pull request and no branch.",
   not_merged: () => "Dispatch knows of no merge into a default branch.",
@@ -300,7 +308,15 @@ function Heads({ check }: { check: CheckBlock }): ReactNode {
   );
 }
 
-function Check({ check, issueKey }: { check: CheckBlock; issueKey: string }): ReactNode {
+function Check({
+  active,
+  check,
+  issueKey,
+}: {
+  active: boolean;
+  check: CheckBlock;
+  issueKey: string;
+}): ReactNode {
   const stands = check.pass_stands.answer;
   const label = PASS_STANDS_LABELS[stands];
   const tone = PASS_STANDS_TEXT[stands];
@@ -361,16 +377,27 @@ function Check({ check, issueKey }: { check: CheckBlock; issueKey: string }): Re
         </Fact>
       </dl>
       <BlockReferences reference={check.ref} />
-      <CheckResults check={check} issueKey={issueKey} />
+      <CheckResults active={active} check={check} issueKey={issueKey} />
     </li>
   );
 }
 
-function CheckResults({ check, issueKey }: { check: CheckBlock; issueKey: string }): ReactNode {
+function CheckResults({
+  active,
+  check,
+  issueKey,
+}: {
+  active: boolean;
+  check: CheckBlock;
+  issueKey: string;
+}): ReactNode {
   const kept = check.results ?? [];
   const earlier = Math.max(0, (check.result_count ?? kept.length) - kept.length);
   const [open, setOpen] = useState(false);
-  const history = useQuery({ ...checkHistoryQuery(issueKey, check.block_id), enabled: open });
+  const history = useQuery({
+    ...checkHistoryQuery(issueKey, check.block_id),
+    enabled: active && open,
+  });
   const opened = open
     ? history.data?.checks?.find((row) => row.block_id === check.block_id)
     : undefined;
@@ -468,7 +495,7 @@ function Checks({
   return (
     <ul aria-label="Checks" className="space-y-3" data-testid="verification-checks">
       {(results.data.checks ?? []).map((check) => (
-        <Check check={check} issueKey={issueKey} key={check.block_id} />
+        <Check active={active} check={check} issueKey={issueKey} key={check.block_id} />
       ))}
     </ul>
   );
@@ -486,15 +513,12 @@ export function VerificationTab({
       <div data-testid="verification-empty">
         <EmptyState
           elementTiming="issue-panel-empty"
-          action={
-            <>
-              <code>{`dispatch artifact --issue ${issueKey} --name verification.md`}</code>
-              <ReplacingUploadNote />
-            </>
-          }
           label="Verification empty state"
           message={`${issueKey} has no Verification document. Make one with:`}
-        />
+        >
+          <code>{`dispatch artifact --issue ${issueKey} --name verification.md`}</code>
+          <ReplacingUploadNote />
+        </EmptyState>
       </div>
     );
   }

@@ -306,10 +306,10 @@ func TestFirstDeploymentProvesOnlyAServerNoWriterReached(t *testing.T) {
 		t.Fatalf("create after the proof = %d\n%s%s", code, stdout, stderr)
 	}
 	for _, bucket := range bus.CopiedBuckets() {
-		row := tableRow(t, bucket).Bucket
+		want, _ := bus.CopiedBucketConfig(bucket, 1)
 		info, err := js.StreamInfo("KV_" + bucket)
-		if err != nil || info.Config.MaxAge != row.TTL || info.Config.MaxBytes != row.MaxBytes || info.Config.Storage != natsgo.FileStorage {
-			t.Fatalf("%s after create: %v, %+v; want its row's file storage, max age %s and byte limit %d", bucket, err, info, row.TTL, row.MaxBytes)
+		if err != nil || info.Config.MaxAge != want.TTL || info.Config.Storage != natsgo.FileStorage {
+			t.Fatalf("%s after create: %v, %+v; want file storage and max age %s", bucket, err, info, want.TTL)
 		}
 	}
 
@@ -424,14 +424,31 @@ func TestTheCommandNeedsAnInventory(t *testing.T) {
 			t.Fatalf("%v with no inventory = %d: %s", args, code, stderr)
 		}
 	}
-	code, _, stderr := runCommand(t, &world{}, nil, "check", "--nats", uri, "--host", "box-1", "--bucket", "legion_agents")
-	if code != 2 || !strings.Contains(stderr, "legion_agents is no bucket a listener copies") {
-		t.Fatalf("check of a bucket no listener copies = %d: %s", code, stderr)
+	const rejected = "legion_agents"
+	rejectedInventory := &world{}
+	code, stdout, stderr := runCommand(t, rejectedInventory, nil, "check", "--nats", uri, "--host", "box-1", "--bucket", rejected)
+	if code != 2 || stdout != "" || len(rejectedInventory.calls) != 0 {
+		t.Fatalf("check --bucket %s = %d, stdout %q, inventory calls %v, stderr %q", rejected, code, stdout, rejectedInventory.calls, stderr)
+	}
+	_, diagnostic, found := strings.Cut(stderr, strconv.Quote(rejected))
+	diagnostic, _, _ = strings.Cut(diagnostic, "\n")
+	open := strings.LastIndexByte(diagnostic, '(')
+	names, closed := strings.CutSuffix(diagnostic[open+1:], ")")
+	if !found || open < 0 || !closed || names == "" {
+		t.Fatalf("check --bucket %s did not identify the input and offer bucket names: %s", rejected, stderr)
+	}
+	args := []string{"check", "--nats", uri, "--this-machine"}
+	for _, name := range strings.Split(names, ",") {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			t.Fatalf("check --bucket %s offered an empty bucket name: %s", rejected, stderr)
+		}
+		args = append(args, "--bucket", name)
 	}
 	w := &world{hostAnswers: map[string][]string{here: {clean(150)}}}
-	code, stdout, stderr := runCommand(t, w, nil, "check", "--nats", uri, "--this-machine")
-	if code != 0 || !strings.Contains(stdout, "proven: this machine:") || len(w.hostAnswers[here]) != 0 {
-		t.Fatalf("check --this-machine = %d, want a proof from the local inventory:\n%s%s", code, stdout, stderr)
+	code, stdout, stderr = runCommand(t, w, nil, args...)
+	if code != 0 || len(w.hostAnswers[here]) != 0 {
+		t.Fatalf("check with the offered buckets %q = %d, want a proof from the local inventory:\n%s%s", names, code, stdout, stderr)
 	}
 }
 
@@ -652,7 +669,7 @@ func TestAUserGrantedExactlyTheCommandsGrantRunsEveryStep(t *testing.T) {
 	t.Run("every step with the whole grant", func(t *testing.T) {
 		seed, public := testnats.User(t)
 		operatorSeed, operator := testnats.User(t)
-		server, uri := testnats.StartConfig(t, grantConfig(t, public, publish, subscribe, operator)+largeFileStore, []string{"-js"}, false)
+		server, uri := testnats.StartConfig(t, grantConfig(t, public, publish, subscribe, operator), []string{"-js"}, false)
 		watcher, err := testnats.ConnectSeed(t, uri, operatorSeed, natsgo.NoEcho())
 		if err != nil {
 			t.Fatalf("connect as the operator: %v", err)

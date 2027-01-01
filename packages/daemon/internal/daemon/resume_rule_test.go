@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,11 +12,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -115,7 +115,7 @@ func implementerStartHolds(task, resume, branch string) bool {
 		return false
 	}
 	inserted = strings.TrimSuffix(inserted, rest)
-	return strings.HasPrefix(inserted, "Run `legion working-copy --branch "+branch+" ") && !strings.Contains(rest, "`legion working-copy --branch ")
+	return strings.HasPrefix(inserted, "Run `\"$(which legion)\" working-copy --branch "+branch+" ") && !strings.Contains(rest, "working-copy --branch ")
 }
 
 func TestABootRuleResumeThatSpendsTheLaunchBudgetFinishes(t *testing.T) {
@@ -153,8 +153,8 @@ func TestABootRuleResumeThatSpendsTheLaunchBudgetFinishes(t *testing.T) {
 		clock = clock.Add(2 * time.Minute)
 	}
 	limit := sup.deps.Limits.LaunchFailures
-	if got := machine.Claim().State; got != supervise.StateFailed || len(resumesOf(rt, tester)) != limit || outboxRows(t, pool) != 0 {
-		t.Fatalf("after six ticks the tester is %s after %d launches with %d rows left; want failed after its budget of %d launches and the row finished",
+	if got := machine.Claim().State; got != supervise.StateExhausted || len(resumesOf(rt, tester)) != limit || outboxRows(t, pool) != 0 {
+		t.Fatalf("after six ticks the tester is %s after %d launches with %d rows left; want exhausted after its budget of %d launches and the row finished",
 			got, len(resumesOf(rt, tester)), outboxRows(t, pool), limit)
 	}
 }
@@ -188,6 +188,11 @@ func TestTheLingersEndWaitsForTheArchitectsTurnToEnd(t *testing.T) {
 	if got := machine.Claim().State; got != supervise.StateWorking || len(rt.CallsOf("Stop")) != 0 {
 		t.Fatalf("three stop timeouts into the turn the architect is %s after %d stops, want its turn still running",
 			got, len(rt.CallsOf("Stop")))
+	}
+	var pendingEnd int
+	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'end_session'`,
+		root.Key).Scan(&pendingEnd); err != nil || pendingEnd != 1 {
+		t.Fatalf("the running architect has %d pending end rows (%v), want the original end held for retry", pendingEnd, err)
 	}
 	endTurn(ctx, t, machine, architect)
 	if _, err := pool.Exec(ctx, `update outbox set next_at = now()`); err != nil {
@@ -253,7 +258,7 @@ func TestTheControllerKeeperResumesAControllerSuspendedBeforeItsSourceWasRecorde
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	token := suspendedBefore0038(t, sup, "", "", claim.RoleController)
 	machine, _ := sup.Machine(token)
-	keeper := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 0, quietLogger())
+	keeper := newControllerKeeper(context.Background(), sup, "legion", time.Minute, quietLogger())
 	if err := keeper.keep(); err != nil {
 		t.Fatalf("keep the controller: %v", err)
 	}
@@ -263,76 +268,60 @@ func TestTheControllerKeeperResumesAControllerSuspendedBeforeItsSourceWasRecorde
 	}
 }
 
-func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *fake.Runtime, sup *supervisor, architect, implementer claim.Token, readmit func(), tick func(time.Duration)) {
-	t.Helper()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	ctx := context.Background()
-	until := time.Now().Add(time.Hour)
-	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 3, Status: "done", Rank: "U",
-		LingerUntil: &until, LastDispatchSeq: 5, HandedOver: true}
-	putOutboxIssue(t, pool, records, root)
-	parent := root.Key
-	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key, Parent: &parent, Title: "Child",
-		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"})
-	sup, rt = newOutboxSupervisor(t, "legion", t.TempDir())
-	architect = launchedClaim(t, sup, root.Key, root.Key, claim.RoleArchitect)
-	implementer = launchedClaim(t, sup, root.Key, "LEGION-209", claim.RoleImplementer)
-	suspend(sup, architect)
-	suspend(sup, implementer)
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
-	var clock time.Time
-	runner := &outbox{
-		dispatchProject: "LEGION",
-		pool:            pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		githubAPI: newBranchGitHub(t, nil, branchExists).url,
-		dispatch:  &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}, handlers: []intake.Handler{engine, admission},
-		now: func() time.Time { return clock }, log: quietLogger(),
-		acts: outboxActs{
-			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-			},
-		},
-		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
-	}
-	tick = func(by time.Duration) {
-		t.Helper()
-		clock = time.Now().Add(by)
-		if err := runner.RunOnce(ctx); err != nil {
-			t.Fatalf("run the outbox: %v", err)
-		}
-		for _, token := range []claim.Token{architect, implementer} {
-			machine, _ := sup.Machine(token)
-			testwait.Returns(t, "the decisions in flight of "+string(token)+"'s machine to end", machine.Wait)
-		}
-	}
-	readmit = func() {
-		t.Helper()
-		confirmOutboxNeverMerged(t, pool, root.Key)
-		applyFact(t, pool, "dispatch", "todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "todo",
-			Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission)
-		applyFact(t, pool, "controller", "tick-after-the-readmission", intake.ControllerTick{}, engine, admission)
-		tick(0)
-		tick(0)
-	}
-	return rt, sup, architect, implementer, readmit, tick
-}
-
+// The tree's close ends each worker at the linger and keeps its session (RequestEnd). A person's todo
+// then re-admits the root. Neither the re-admission nor Dispatch's new attempt starts a worker: the
+// issue's task launch on that attempt (takeTaskReadmission) resumes the worker the close ended, once,
+// in the session the close kept. This holds for the architect's task as for a working role's.
 func TestReadmissionResumesTheClaimsTheTreesCloseSuspended(t *testing.T) {
 	t.Parallel()
-	rt, sup, architect, implementer, readmit, _ := readmissionRig(t, func(sup *supervisor, token claim.Token) {
-		machine, _ := sup.Machine(token)
-		if err := machine.Handle(context.Background(), supervise.RequestEnd{Claim: token, Reason: "the tree of LEGION-208 lingers"}); err != nil {
-			t.Fatalf("the linger's end of %s: %v", token, err)
-		}
-	})
-	readmit()
-	for _, token := range []claim.Token{architect, implementer} {
-		machine, _ := sup.Machine(token)
-		if got := machine.Claim().State; got != supervise.StateLaunching || len(resumesOf(rt, token)) != 1 {
-			t.Fatalf("after re-admission %s is %s with %d resumes, want its session relaunched once", token, got, len(resumesOf(rt, token)))
-		}
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleArchitect} {
+		t.Run(string(role), func(t *testing.T) {
+			t.Parallel()
+			r := newReadmitTaskRig(t)
+			r.definition.Role, r.definition.Agent = string(role), string(role)
+			r.take()
+			r.launch()
+			machine := r.worker()
+			token := machine.Claim().Token
+			readyClaimAs(t, r.sup, token, machine.Claim().Role, "ses-closed-worker")
+			if err := machine.Handle(r.ctx, supervise.RequestEnd{Claim: token, Reason: "the tree of " + r.root + " lingers"}); err != nil {
+				t.Fatalf("the linger's end of %s: %v", token, err)
+			}
+			testwait.Returns(t, "the worker's decisions in flight to end", machine.Wait)
+			closed := machine.Claim()
+			if closed.State != supervise.StateQueued || closed.Session != "ses-closed-worker" || closed.SessionFile == "" || len(resumesOf(r.rt, token)) != 0 {
+				t.Fatalf("after the close %s is %s in session %q (%q) with %d resumes, want it queued with its session kept and nothing resumed",
+					token, closed.State, closed.Session, closed.SessionFile, len(resumesOf(r.rt, token)))
+			}
+			spawns := len(r.rt.CallsOf("Spawn"))
+			startsSinceTheClose := func() (int, int) {
+				return len(resumesOf(r.rt, token)), len(r.rt.CallsOf("Spawn")) - spawns
+			}
+
+			r.stopByPerson()
+			r.todoByPerson()
+			readmitted := r.readmission()
+			if resumed, spawned := startsSinceTheClose(); resumed != 0 || spawned != 0 {
+				t.Fatalf("the re-admission alone resumed %s %d times and spawned %d workers, want no start before the task launch", token, resumed, spawned)
+			}
+			r.take()
+			if resumed, spawned := startsSinceTheClose(); resumed != 0 || spawned != 0 {
+				t.Fatalf("Dispatch's new attempt alone resumed %s %d times and spawned %d workers, want no start before the task launch", token, resumed, spawned)
+			}
+			r.launch()
+			resumes := resumesOf(r.rt, token)
+			if resumed, spawned := startsSinceTheClose(); resumed != 1 || spawned != 0 || resumes[0].Spec.ResumeSessionFile != closed.SessionFile {
+				t.Fatalf("after the task launch %s was resumed %d times (%+v) and %d workers spawned, want one resume of %s and no spawn",
+					token, resumed, resumes, spawned, closed.SessionFile)
+			}
+			if c := machine.Claim(); c.State != supervise.StateLaunching || !c.Readmissions.Took(readmitted) {
+				t.Fatalf("%s is %s and took the re-admissions %v, want it launching with %+v taken", token, c.State, c.Readmissions, readmitted)
+			}
+			r.launch()
+			if resumed, spawned := startsSinceTheClose(); resumed != 1 || spawned != 0 {
+				t.Fatalf("a second task launch of the same attempt left %s resumed %d times and %d workers spawned, want the one resume and no spawn", token, resumed, spawned)
+			}
+		})
 	}
 }
 
@@ -388,34 +377,91 @@ func seedWorkflowTreeIn(t *testing.T, st *store.Store, project string, root reco
 
 func TestABootResumesASuspendedClaimThatOwnsItsIssuesPhase(t *testing.T) {
 	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	cfg := workflowConfig(t, workflowNATS(t))
-	cfg.PostgresDSN = pool.Config().ConnString()
-	project, err := claim.ProjectToken(cfg.Project)
+	r := newBusRig(t)
+	ctx := t.Context()
+	root := r.key(1)
+	const revision = 6
+	issue := r.rootAt(root, phase.Admitted)
+	issue.LastDispatchSeq = revision
+	r.seedRoot(issue)
+	r.board.sequence(root, issue.Rank, revision)
+	holdSlot(t, r.st.Pool(), root)
+	worker, err := claim.NewToken(r.project, root, claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := cfg.Project + "-1"
-	implementer, err := claim.NewToken(project, root, claim.RoleImplementer)
+	sessionFile := filepath.Join(r.cfg.StateDir, "implementer.jsonl")
+	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
+		Token: worker, Project: r.project, Tree: root, Issue: root, Role: claim.RoleImplementer, Generation: 1,
+		State: supervise.StateQueued, Session: "ses_implementer", SessionFile: sessionFile,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writePrompt(t, r.cfg, worker)
+	hostWorkspace(t, r.cfg.StateDir, liveRepo, root)
+
+	const task, attempt = "build", custodyTestAttempt
+	take, err := r.st.ReserveTaskTake(ctx, root, task, revision-1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	seedWorkflowTree(t, cfg.PostgresDSN, project, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: cfg.Project, Tree: root, Title: "Workflow",
-		Phase: phase.Implementing, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U"},
-		supervise.Claim{Token: implementer, Project: project, Tree: root, Issue: root, Role: claim.RoleImplementer, Generation: 1,
-			State: supervise.StateQueued, Session: "ses_implementer", SessionFile: filepath.Join(cfg.StateDir, "implementer.jsonl")})
-	writePrompt(t, cfg, implementer)
-	rt := fake.NewRuntime()
-	rt.InPod = true
-	o := fakeRuntime(rt, &built{})
-	o.workflowTokens = &workflowTokenRecorder{}
-
-	startDaemon(t, cfg, o)
-
-	testwait.Eventually(t, "the booted daemon to resume the implementer that owns its issue's phase", func() bool {
-		return len(resumesOf(rt, implementer)) == 1
+	if err := r.st.RecordTaskTake(ctx, take, attempt); err != nil {
+		t.Fatal(err)
+	}
+	key := claim.TaskLaunch{Issue: root, Task: task, Attempt: attempt, Launch: 1}
+	saved, err := r.st.ReserveTaskLaunch(ctx, key, take.TeamRun, worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition := dispatch.WorkflowTask{ID: task, Role: string(claim.RoleImplementer), Type: "implementation"}
+	snapshot := dispatch.WorkflowSnapshot{
+		Issue: root, Project: r.cfg.Project, Open: true, Labeled: true, Status: "in_progress", Revision: revision,
+		Repository: new(liveRepo),
+		Plan:       &dispatch.WorkflowPlan{ID: "selected", Generation: 1, Source: "owner", Tasks: []dispatch.WorkflowTask{definition}},
+		Tasks:      []dispatch.WorkflowTaskSlot{{ID: task, Key: task, TeamRun: take.TeamRun, Attempt: attempt, ReadinessRevision: revision, LaunchReady: true}},
+		Attempts: []dispatch.WorkflowAttempt{{ID: attempt, TaskKey: task, Task: task, Definition: definition,
+			TeamRun: take.TeamRun, TeamProject: r.cfg.Project, PlanID: "selected", Current: true}},
+	}
+	launchPath := "/api/v2/issues/" + root + "/runs/" + attempt + "/launches/1"
+	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
+		var body any
+		switch {
+		case cutoverSnapshot(req, root):
+			body = snapshot
+		case req.Method == http.MethodPut && req.URL.Path == launchPath:
+			var binding report.Binding
+			if err := json.NewDecoder(req.Body).Decode(&binding); err != nil || binding.TeamRun != take.TeamRun ||
+				binding.BindingID != saved.BindingID || binding.ReadinessRevision != revision {
+				t.Errorf("confirm resumed worker launch = %+v, %v, want its retained task binding", binding, err)
+				w.WriteHeader(http.StatusConflict)
+				return true
+			}
+			body = report.Confirmation{
+				ReportWriteRoute: report.DurableWriteRoute,
+				Placement: &report.Placement{
+					Workspace: "issue", PlaceKey: root, Repository: liveRepo, Revision: "0123456789abcdef0123456789abcdef01234567",
+				},
+			}
+		default:
+			return false
+		}
+		writeOutsideTaskTestJSON(t, w, body)
+		return true
 	})
-	if resume := resumesOf(rt, implementer)[0]; resume.Spec.ResumeSessionFile != filepath.Join(cfg.StateDir, "implementer.jsonl") {
-		t.Fatalf("resumed %+v, want the implementer's own session", resume.Spec)
+
+	r.boot()
+	resume := testwait.Until(t, "the booted daemon to resume the selected task's queued claim", func() (fake.Call, bool) {
+		if calls := resumesOf(r.rt, worker); len(calls) > 0 {
+			return calls[0], true
+		}
+		return fake.Call{}, false
+	})
+	if resume.Spec.ResumeSessionFile != sessionFile || resume.Spec.ResumeSessionID != "ses_implementer" {
+		t.Fatalf("resumed %+v, want the queued worker's own session and file", resume.Spec)
+	}
+	launch, found, err := r.st.LatestTaskLaunch(ctx, root, task, attempt)
+	if err != nil || !found || launch.BindingID != saved.BindingID || launch.Claim != worker || launch.ProcessGeneration != resume.Spec.Generation {
+		t.Fatalf("boot bound the resumed process to %+v, found %t, %v, want the original task launch and process generation %d",
+			launch, found, err, resume.Spec.Generation)
 	}
 }

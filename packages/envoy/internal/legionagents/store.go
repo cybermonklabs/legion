@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -146,37 +148,47 @@ func issuePrefix(issue string) string { return "issue." + issue + "." }
 
 func rolePrefix(token string) string { return "role." + token + "." }
 
-func (s *Store) Get(ctx context.Context, sessionID string) (Agent, error) {
+// Entry reads the entry of one session and no other record.
+func (s *Store) Entry(ctx context.Context, sessionID string) (Entry, error) {
 	if err := ValidateSessionID(sessionID); err != nil {
-		return Agent{}, err
+		return Entry{}, err
 	}
 	entry, _, err := s.read(ctx, sessionID)
 	if err != nil {
-		return Agent{}, err
+		return Entry{}, err
 	}
 	if entry.SessionID != sessionID {
 		s.log.Warn("legion agent registry passed over an entry that names another key than the one it is stored under",
 			slog.String("key", sessionKey(sessionID)), slog.String("session_id", entry.SessionID))
-		return Agent{}, fmt.Errorf("%w %s", ErrNotFound, sessionID)
+		return Entry{}, fmt.Errorf("%w %s", ErrNotFound, sessionID)
 	}
-	siblings, err := s.list(ctx, rolePrefix(entry.RoleToken), func(sibling Entry) bool { return sibling.RoleToken == entry.RoleToken })
-	if err != nil {
-		return Agent{}, err
+	return entry, nil
+}
+
+// WithReplacement lists the agents of entry's role to name the one that took over from it. Beside a
+// MalformedEntriesError it answers from the entries that decode, as ByRoleToken and ByIssue do. An entry
+// whose issue is not that of its role token is no agent of the role, and none took over from it.
+func (s *Store) WithReplacement(ctx context.Context, entry Entry) (Agent, error) {
+	if !ofRole(entry.RoleToken)(entry) {
+		return Agent{LegionAgentEntry: entry}, nil
 	}
-	siblings = slices.DeleteFunc(siblings, func(sibling Entry) bool { return sibling.SessionID == sessionID })
+	siblings, err := s.list(ctx, rolePrefix(entry.RoleToken), ofRole(entry.RoleToken))
+	siblings = slices.DeleteFunc(siblings, func(sibling Entry) bool { return sibling.SessionID == entry.SessionID })
 	agents := succession(append(siblings, entry))
-	return agents[slices.IndexFunc(agents, func(agent Agent) bool { return agent.SessionID == sessionID })], nil
+	return agents[slices.IndexFunc(agents, func(agent Agent) bool { return agent.SessionID == entry.SessionID })], err
 }
 
 func (s *Store) ByRoleToken(ctx context.Context, token string) ([]Agent, error) {
 	if err := ValidateRoleToken(token); err != nil {
 		return nil, err
 	}
-	entries, err := s.list(ctx, rolePrefix(token), func(entry Entry) bool { return entry.RoleToken == token })
-	if err != nil {
-		return nil, err
-	}
-	return succession(entries), nil
+	entries, err := s.list(ctx, rolePrefix(token), ofRole(token))
+	return succession(entries), err
+}
+
+func ofRole(token string) func(Entry) bool {
+	_, issue := RoleTokenParts(token)
+	return func(entry Entry) bool { return entry.RoleToken == token && entry.Issue == issue }
 }
 
 func (s *Store) ByIssue(ctx context.Context, issue string) ([]Agent, error) {
@@ -184,10 +196,7 @@ func (s *Store) ByIssue(ctx context.Context, issue string) ([]Agent, error) {
 		return nil, err
 	}
 	entries, err := s.list(ctx, issuePrefix(issue), func(entry Entry) bool { return entry.Issue == issue })
-	if err != nil {
-		return nil, err
-	}
-	return issueOrder(entries), nil
+	return issueOrder(entries), err
 }
 
 func (s *Store) read(ctx context.Context, sessionID string) (Entry, uint64, error) {
@@ -197,6 +206,7 @@ func (s *Store) read(ctx context.Context, sessionID string) (Entry, uint64, erro
 	callCtx, cancel := context.WithTimeout(ctx, s.readWait)
 	defer cancel()
 	found, err := s.bucket().GetWithin(callCtx, sessionKey(sessionID))
+	eventline.APIError("Store.read", "DIRECT.GET", err)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return Entry{}, 0, fmt.Errorf("%w %s", ErrNotFound, sessionID)
 	}
@@ -215,15 +225,20 @@ func (s *Store) list(ctx context.Context, prefix string, of func(Entry) bool) ([
 		return nil, err
 	}
 	var entries []Entry
+	var malformed MalformedEntriesError
 	_, err := kvwatch.ScanExistingKeysOn(ctx, s.bucket(), prefix+"*", "list legion agents under "+prefix, ReadTimeout, s.scanClock, s.log, func(found kvwatch.Entry) error {
 		var entry Entry
 		if err := json.Unmarshal(found.Value, &entry); err != nil {
-			return fmt.Errorf("%w: key %s: %w", ErrMalformedRecord, found.Key, err)
+			malformed = append(malformed, MalformedEntry{
+				SessionID: strings.TrimPrefix(found.Key, prefix),
+				Err:       fmt.Errorf("%w: key %s: %w", ErrMalformedRecord, found.Key, err),
+			})
+			return nil
 		}
 		if found.Key != prefix+entry.SessionID || !of(entry) {
-			s.log.Warn("legion agent registry passed over an entry that names another key than the one it is stored under",
+			s.log.Warn("legion agent registry passed over an entry that names another session, role or issue than the key it is stored under",
 				slog.String("key", found.Key), slog.String("session_id", entry.SessionID),
-				slog.String("issue", entry.Issue))
+				slog.String("role_token", entry.RoleToken), slog.String("issue", entry.Issue))
 			return nil
 		}
 		entries = append(entries, entry)
@@ -231,6 +246,9 @@ func (s *Store) list(ctx context.Context, prefix string, of func(Entry) bool) ([
 	})
 	if err != nil {
 		return nil, err
+	}
+	if len(malformed) > 0 {
+		return entries, malformed
 	}
 	return entries, nil
 }
@@ -327,7 +345,10 @@ func (s *Store) write(ctx context.Context, next prepared) (Entry, error) {
 			return Entry{}, err
 		}
 		if attempt == claimAttempts {
-			return Entry{}, fmt.Errorf("claim legion agent %s: no claim landed in %d attempts: %w", next.entry.SessionID, claimAttempts, err)
+			if errors.Is(err, bus.ErrWriteUnknown) {
+				return Entry{}, fmt.Errorf("claim legion agent %s: no claim landed in %d attempts: %w", next.entry.SessionID, claimAttempts, err)
+			}
+			return Entry{}, fmt.Errorf("claim legion agent %s: its key moved under %d claims in a row: %w", next.entry.SessionID, claimAttempts, err)
 		}
 		if next, err = s.prepare(ctx, next.entry, nil); err != nil {
 			return Entry{}, err

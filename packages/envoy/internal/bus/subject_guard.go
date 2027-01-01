@@ -2,9 +2,9 @@ package bus
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/nats-io/nats.go"
@@ -20,6 +20,25 @@ var ErrUnreadableSubject = errors.New("the stream's leader lists a message on th
 
 type UnreadableSubjectError struct {
 	Stream, Subject string
+	unreported      func()
+}
+
+// Report writes the ERROR line of the read that ended on e and counts it, where the read did not because
+// its caller asked for that (WithUnreadableUnreported). It does so once for each such read.
+func (e *UnreadableSubjectError) Report() {
+	if report := e.unreported; report != nil {
+		e.unreported = nil
+		report()
+	}
+}
+
+type unreportedKey struct{}
+
+// WithUnreadableUnreported makes a stored-message read under ctx that ends on ErrUnreadableSubject write
+// and count nothing, for a caller that finds out first what lies there and then reports it: with the
+// error's own Report, or with CountUnreadKept and a line of its own.
+func WithUnreadableUnreported(ctx context.Context) context.Context {
+	return context.WithValue(ctx, unreportedKey{}, true)
 }
 
 func (e *UnreadableSubjectError) Error() string {
@@ -31,8 +50,8 @@ func (e *UnreadableSubjectError) Is(target error) bool { return target == ErrUnr
 // ErrNoLeaderAnswer is the guard's answer when its read's four leader requests are spent before
 // the stream's leader has answered each read it needs. A filtered STREAM.INFO answer counts as the
 // leader's only where it names a leader, its replicas list leaves that leader out, and, on a
-// stream of more than one copy, it carries leader_since; any other answer is asked again and
-// spends one request. The guard has written nothing, read the subject neither absent nor present
+// stream of more than one copy, it carries leader_since. That answer, or a message, which belongs to
+// another request (ErrOtherAnswer) counts no more. Either is asked again and spends one request. The guard has written nothing, read the subject neither absent nor present
 // and counted nothing, so the writer answers unavailable and a later attempt reads again.
 var ErrNoLeaderAnswer = errors.New("the stream's leader did not answer within the guard's four requests")
 
@@ -75,7 +94,7 @@ func RegisterUnreadableSubjects(registry *metrics.Registry, series ...Unreadable
 		return nil
 	}
 	counter := registry.NewCounter("envoy_unreadable_subject_total",
-		"Reads for which the stream's leader lists a message on the subject that it does not return, by stream and writer")
+		"Reads of a value that the stream's leader lists and does not return, by stream and writer")
 	JetStreamAPI{Unreadable: counter}.RegisterUnreadableSeries(series...)
 	registry.NewGaugeSetFunc("envoy_unreadable_subjects",
 		"Each series of envoy_unreadable_subject_total at its count, read at each scrape",
@@ -88,11 +107,15 @@ type Requester interface {
 	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
 }
 
-// JetStreamAPI supplies the leader reads and counter of the expected-empty guard.
+// JetStreamAPI supplies the leader reads and counter of the expected-empty guard. Indexed, where set,
+// is given the store and last number of each index in which LastValue or ReadSubject looks a subject up,
+// since their answer that the subject holds nothing is true of that store at that number alone. The ID
+// is empty where the stream names none.
 type JetStreamAPI struct {
 	Requests   Requester
 	Prefix     string
 	Unreadable *metrics.Counter
+	Indexed    func(StreamInfo)
 }
 
 func (api JetStreamAPI) subject(kind, stream string) string {
@@ -107,6 +130,11 @@ func (api JetStreamAPI) RegisterUnreadableSeries(series ...UnreadableSeries) {
 	for _, s := range series {
 		api.Unreadable.Declare(unreadableLabels(s.Stream, s.Writer)...)
 	}
+}
+
+// CountUnreadable counts one value of stream that writer read and could not use.
+func (api JetStreamAPI) CountUnreadable(stream, writer string) {
+	api.Unreadable.Inc(unreadableLabels(stream, writer)...)
 }
 
 func unreadableLabels(stream, writer string) [][2]string {
@@ -167,25 +195,52 @@ type SubjectRead struct {
 	Listed bool
 	Seq    uint64
 	Marker bool
+	// FromServer says that the server can have written the value: its header block is none that a client
+	// writes (WrittenByClient). A value without a header says nothing of it.
+	FromServer bool
+	Value      string
 }
 
 func ReadSubject(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (SubjectRead, error) {
+	stored, err := listedValue(ctx, api, stream, subject, writer)
+	return SubjectRead{Listed: stored.Seq > 0, Seq: stored.Seq, Marker: stored.Marker, FromServer: stored.FromServer, Value: string(stored.Data)}, err
+}
+
+func listedValue(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (StreamValue, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, RequestTimeout)
 		defer cancel()
 	}
 	reads := &subjectReads{api: api, stream: stream, subject: subject, left: leaderRequests}
-	read, err := reads.once(ctx)
-	if !errors.Is(err, jetstream.ErrMsgNotFound) {
-		return read, err
+	stored, err := reads.once(ctx)
+	if !LeaderReturnedNoMessage(err) {
+		return stored, err
 	}
-	read, err = reads.once(ctx)
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
-		api.Unreadable.Inc(unreadableLabels(stream, writer)...)
-		return SubjectRead{}, &UnreadableSubjectError{Stream: stream, Subject: subject}
+	stored, err = reads.once(ctx)
+	if LeaderReturnedNoMessage(err) {
+		api.CountUnreadable(stream, writer)
+		return StreamValue{}, &UnreadableSubjectError{Stream: stream, Subject: subject}
 	}
-	return read, err
+	return stored, err
+}
+
+const streamReadFailed = 10051
+
+// LeaderReturnedNoMessage reports whether err is how a stream's leader answers the read of a message
+// that it does not hold or cannot read: "no message found", nats.ErrKeyNotFound where the read was of
+// a bucket's key, or its store's error (500 with err_code 10051). Whether it holds the message is for
+// its list or its state to say.
+func LeaderReturnedNoMessage(err error) bool {
+	if errors.Is(err, nats.ErrMsgNotFound) || errors.Is(err, jetstream.ErrMsgNotFound) || errors.Is(err, nats.ErrKeyNotFound) {
+		return true
+	}
+	var stored *nats.APIError
+	if errors.As(err, &stored) {
+		return stored.Code == http.StatusInternalServerError && stored.ErrorCode == streamReadFailed
+	}
+	var value *jetstream.APIError
+	return errors.As(err, &value) && value.Code == http.StatusInternalServerError && value.ErrorCode == streamReadFailed
 }
 
 const leaderRequests = 4
@@ -196,99 +251,41 @@ type subjectReads struct {
 	left            int
 }
 
-func (r *subjectReads) once(ctx context.Context) (SubjectRead, error) {
+func (r *subjectReads) once(ctx context.Context) (StreamValue, error) {
 	listed, err := r.listed(ctx)
 	if err != nil || !listed {
-		return SubjectRead{}, err
+		return StreamValue{}, err
 	}
-	if r.left == 0 {
-		return SubjectRead{}, r.noLeaderAnswer()
+	for r.left > 0 {
+		r.left--
+		stored, err := lastStored(ctx, r.api, r.stream, r.subject)
+		if !errors.Is(err, ErrOtherAnswer) {
+			return stored, err
+		}
 	}
-	r.left--
-	read, err := lastOnSubject(ctx, r.api, r.stream, r.subject)
-	if err != nil && !errors.Is(err, jetstream.ErrMsgNotFound) {
-		return SubjectRead{}, fmt.Errorf("bus: read stream %s's last message on %s: %w", r.stream, r.subject, err)
-	}
-	return read, err
+	return StreamValue{}, r.noLeaderAnswer()
 }
 
 func (r *subjectReads) listed(ctx context.Context) (bool, error) {
 	for r.left > 0 {
 		r.left--
-		listed, led, err := subjectListed(ctx, r.api, r.stream, r.subject)
+		info, err := subjectsInfo(ctx, r.api, r.stream, r.subject, 0)
+		if errors.Is(err, ErrNotFromLeader) || errors.Is(err, ErrOtherAnswer) {
+			continue
+		}
 		if err != nil {
 			return false, fmt.Errorf("bus: read stream %s's index of %s: %w", r.stream, r.subject, err)
 		}
-		if led {
-			return listed, nil
+		if r.api.Indexed != nil {
+			r.api.Indexed(info.StreamInfo())
 		}
+		return len(info.State.Subjects) > 0, nil
 	}
 	return false, r.noLeaderAnswer()
 }
 
 func (r *subjectReads) noLeaderAnswer() error {
 	return fmt.Errorf("bus: stream %s, subject %s: %w", r.stream, r.subject, ErrNoLeaderAnswer)
-}
-
-func subjectListed(ctx context.Context, api JetStreamAPI, stream, subject string) (listed, led bool, err error) {
-	request, err := json.Marshal(struct {
-		SubjectsFilter string `json:"subjects_filter"`
-	}{subject})
-	if err != nil {
-		return false, false, err
-	}
-	answer, err := api.Requests.RequestWithContext(ctx, api.subject("STREAM.INFO", stream), request)
-	if err != nil {
-		return false, false, err
-	}
-	page, err := decodeSubjectsPage(answer.Data)
-	if err != nil {
-		return false, false, err
-	}
-	if !leaderRuleHolds(page.Cluster, page.Config.Replicas) {
-		return false, false, nil
-	}
-	return page.State.Subjects[subject] > 0, true, nil
-}
-
-func leaderRuleHolds(cluster *jetstream.ClusterInfo, replicas int) bool {
-	return answeredByLeader(cluster) == nil && (cluster.LeaderSince != nil || replicas <= 1)
-}
-
-func lastOnSubject(ctx context.Context, api JetStreamAPI, stream, subject string) (SubjectRead, error) {
-	request, err := json.Marshal(lastStoredMessageRequest{LastFor: subject})
-	if err != nil {
-		return SubjectRead{}, err
-	}
-	answer, err := api.Requests.RequestWithContext(ctx, api.subject("STREAM.MSG.GET", stream), request)
-	if err != nil {
-		return SubjectRead{}, err
-	}
-	var got struct {
-		Error   *jetstream.APIError `json:"error,omitempty"`
-		Message *struct {
-			Sequence uint64 `json:"seq"`
-			Header   []byte `json:"hdrs,omitempty"`
-		} `json:"message,omitempty"`
-	}
-	if err := json.Unmarshal(answer.Data, &got); err != nil {
-		return SubjectRead{}, fmt.Errorf("decode the stream's answer: %w", err)
-	}
-	if got.Error != nil {
-		return SubjectRead{}, got.Error
-	}
-	if got.Message == nil {
-		return SubjectRead{}, errors.New("the stream's answer holds no message")
-	}
-	read := SubjectRead{Listed: true, Seq: got.Message.Sequence}
-	if len(got.Message.Header) > 0 {
-		header, err := nats.DecodeHeadersMsg(got.Message.Header)
-		if err != nil {
-			return SubjectRead{}, fmt.Errorf("decode the headers of message %d: %w", got.Message.Sequence, err)
-		}
-		read.Marker = kvOperation(header) != nats.KeyValuePut
-	}
-	return read, nil
 }
 
 // CreateIfAbsent sends write only where the guard's reads (ReadSubject) find subject empty: at

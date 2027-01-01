@@ -11,9 +11,17 @@ import (
 )
 
 type listing struct {
-	Version   string        `json:"version"`
-	FileStore int64         `json:"fileStore"`
-	Stores    []listedStore `json:"stores"`
+	Version   string          `json:"version"`
+	FileStore int64           `json:"fileStore"`
+	Stores    []listedStore   `json:"stores"`
+	Retired   []listedRetired `json:"retired"`
+}
+
+type listedRetired struct {
+	Name      string   `json:"name"`
+	MaxBytes  int64    `json:"maxBytes"`
+	Replicas  int      `json:"replicas"`
+	Consumers []string `json:"consumers"`
 }
 
 type listedStore struct {
@@ -34,6 +42,8 @@ func list(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet(program, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	asJSON := flags.Bool("json", false, "print the table as JSON")
+	set := flags.String("set", todaySet, "the set of servers whose rows to print: today, native or one")
+	webhookIntake := flags.Bool("webhook-intake", false, "include the webhook repeat guard's bucket")
 	usage := func(problem string) int {
 		stderrf(stderr, "%s: %s\n", program, problem)
 		stderrf(stderr, "%s", usageText)
@@ -44,7 +54,7 @@ func list(args []string, stdout, stderr io.Writer) int {
 			stderrf(stderr, "%s", usageText)
 			return 0
 		}
-		return usage("a flag it does not take")
+		return usage("a flag it does not take, or a value it cannot parse")
 	}
 	if flags.NArg() > 0 {
 		return usage("it takes no words after its flags")
@@ -52,7 +62,13 @@ func list(args []string, stdout, stderr io.Writer) int {
 	if !*asJSON {
 		return usage("--json is required: list prints JSON alone")
 	}
-	data, err := listingJSON(topology.Declared())
+	if !isSet(*set) {
+		return usage(setRefusal)
+	}
+	if *webhookIntake && *set == nativeSet {
+		return usage(wrongSet(*set, "KV_"+topology.WebhookHandledBucket))
+	}
+	data, err := setListing(*set, *webhookIntake)
 	if err != nil {
 		stderrf(stderr, "%s: %v\n", program, err)
 		return 1
@@ -64,11 +80,27 @@ func list(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func listingJSON(rows []topology.Store) ([]byte, error) {
+func setListing(set string, webhookIntake bool) ([]byte, error) {
+	rows, _, err := divideRows(set, topology.Declared())
+	if err != nil {
+		return nil, err
+	}
+	retired, err := retiredOn(set)
+	if err != nil {
+		return nil, err
+	}
+	return listingJSON(selectedStores(rows, webhookIntake), retired)
+}
+
+func listingJSON(rows []topology.Store, retired []topology.RetiredStream) ([]byte, error) {
 	out := listing{
 		Version:   topology.Version,
-		FileStore: reconcile.FileStore(rows),
+		FileStore: reconcile.FileStore(rows, retired),
 		Stores:    make([]listedStore, 0, len(rows)),
+		Retired:   make([]listedRetired, 0, len(retired)),
+	}
+	for _, stream := range retired {
+		out.Retired = append(out.Retired, listedRetired{Name: stream.Name, MaxBytes: stream.MaxBytes, Replicas: stream.Replicas, Consumers: stream.Consumers})
 	}
 	for _, row := range rows {
 		config := row.Config()
@@ -94,6 +126,7 @@ func listingJSON(rows []topology.Store) ([]byte, error) {
 			Subjects: append(make([]string, 0, len(config.Subjects)), config.Subjects...), MaxMsgsPerSubject: perSubject,
 		})
 	}
+
 	data, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
 		return nil, err

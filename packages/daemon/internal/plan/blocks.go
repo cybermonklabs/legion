@@ -29,6 +29,10 @@ func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan,
 	parents := map[string]string{}
 	var taskBlocks []Block
 	var read []Task
+	runnable := slices.ContainsFunc(blocks, func(block Block) bool {
+		_, named := block.Attributes["role"]
+		return block.Type == TaskBlockType && named
+	})
 	for _, block := range blocks {
 		if block.Type != TaskBlockType && block.Type != RoleBlockType {
 			continue
@@ -74,16 +78,49 @@ func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan,
 	for i, task := range read {
 		block, place := taskBlocks[i], places[task.ID]
 		if place.Kind == PlaceElement {
+			if task.Authored != nil {
+				return Plan{}, fmt.Errorf("detail block %s cannot declare a runnable role", task.ID)
+			}
 			p.Elements = append(p.Elements, elementOf(block, task, place, parents[block.ID]))
 			continue
 		}
 		if parent := parents[block.ID]; parent != "" && !held[parent] {
 			task.MissingParent = parent
 		}
+		if runnable && task.Authored == nil && checksWithoutRole(block) {
+			if task.Authored, err = authoredTask(block, string(claim.RoleReviewer)); err != nil {
+				return Plan{}, err
+			}
+		}
 		task.PartOf = place.Task
 		p.Tasks = append(p.Tasks, task)
 	}
-	return resolveNeeds(elementNeeds(p, document), document), nil
+	p = resolveNeeds(elementNeeds(p, document), document)
+	if err := readTaskAttestations(p, document); err != nil {
+		return Plan{}, err
+	}
+	return p, nil
+}
+
+func readTaskAttestations(p Plan, document string) error {
+	if !p.TaskForm() {
+		return nil
+	}
+	ids := make(map[string]bool, len(p.Tasks))
+	for _, task := range p.Tasks {
+		ids[task.ID] = true
+	}
+	for _, task := range p.Tasks {
+		if task.Authored == nil {
+			return fmt.Errorf("task %s needs one role in a task-form plan", task.ID)
+		}
+		attests, unresolved, outside := resolved(task.Authored.Attests, ids, document, issueOf(document))
+		if len(unresolved) > 0 || len(outside) > 0 {
+			return fmt.Errorf("task %s attests a task outside this plan: %s", task.ID, strings.Join(slices.Concat(unresolved, outside), ", "))
+		}
+		task.Authored.Attests = attests
+	}
+	return nil
 }
 
 func taskOf(block Block) (Task, error) {
@@ -99,8 +136,20 @@ func taskOf(block Block) (Task, error) {
 	if needs := strings.Fields(attributes["needs"]); len(needs) > 0 {
 		task.Needs = needs
 	}
-	if merges, ok := attributes["merges"]; ok && merges != "false" {
-		task.Merges = true
+	if merges, ok := attributes["merges"]; ok {
+		task.Merges, task.DoesNotMerge = merges != "false", merges == "false"
+	}
+	role, taskForm := attributes["role"]
+	if taskForm {
+		if role == "" || strings.TrimSpace(attributes["steps"]) != "" || task.Owner != "" {
+			return Task{}, fmt.Errorf("task %s needs one role without steps or an owner attribute", task.ID)
+		}
+		authored, err := authoredTask(block, role)
+		if err != nil {
+			return Task{}, err
+		}
+		task.Authored = authored
+		return task, nil
 	}
 	steps, err := ParseSteps(attributes["steps"])
 	if err != nil {
@@ -110,6 +159,31 @@ func taskOf(block Block) (Task, error) {
 		task.Steps = steps
 	}
 	return task, nil
+}
+
+func checksWithoutRole(block Block) bool {
+	attributes := block.Attributes
+	_, named := attributes["role"]
+	return !named && len(strings.Fields(attributes["attests"])) > 0 && strings.TrimSpace(attributes["steps"]) == "" && attributes["owner"] == ""
+}
+
+func authoredTask(block Block, role string) (*AuthoredTask, error) {
+	attributes := block.Attributes
+	authored := AuthoredTask{
+		Role: role, Agent: attributes["agent"], Model: attributes["model"],
+		Attests: strings.Fields(attributes["attests"]), PullRequest: attributes["pull_request"],
+	}
+	if workspace, explicit := attributes["workspace"]; explicit {
+		authored.Workspace = &workspace
+	}
+	if merge, explicit := attributes["merges"]; explicit {
+		value, err := strconv.ParseBool(merge)
+		if err != nil {
+			return nil, fmt.Errorf("task %s needs merges to be true or false", block.ID)
+		}
+		authored.Merge = &value
+	}
+	return &authored, nil
 }
 
 func elementOf(block Block, task Task, place Place, under string) Element {
@@ -279,58 +353,6 @@ func CompareTasks(held, next Plan, keepsHeld func(slug string) bool) (Plan, Task
 	return next, TaskChanges{Changed: changed, present: after, replaced: replaced}
 }
 
-func OwnershipRefusals(held, next Plan, changed []string, giver Giver) []Refusal {
-	before, after := writersOf(held), writersOf(next)
-	var refusals []Refusal
-	for _, id := range changed {
-		heldWriter, inHeld := before[id]
-		writer, inNext := after[id]
-		switch {
-		case !inNext && removedWithItsTask(heldWriter, before, after):
-		case inHeld && heldWriter != giver:
-			refusals = append(refusals, ownershipRefusal(id, heldWriter, giver))
-		case inNext && writer != giver:
-			refusals = append(refusals, ownershipRefusal(id, writer, giver))
-		}
-	}
-	return refusals
-}
-
-func writersOf(p Plan) map[string]Giver {
-	writers := make(map[string]Giver, len(p.Tasks))
-	for _, task := range p.Tasks {
-		writers[task.ID] = Giver(task.PartOf)
-	}
-	return writers
-}
-
-func ownershipRefusal(task string, writer, giver Giver) Refusal {
-	if writer == "" {
-		return Refusal{Task: task, Reason: fmt.Sprintf("task %s is a task of the top level, and only the owner of the issue changes it. "+
-			"The sub-owner of task %s changes only the parts of %s.", task, giver, giver)}
-	}
-	reason := fmt.Sprintf("task %s is a part of task %s, and only the sub-owner of task %s changes the parts of %s.", task, writer, writer, writer)
-	if giver == "" {
-		reason += fmt.Sprintf(" Leave the parts of %s to its sub-owner, which writes them, or write this work as tasks of your own, with needs, outside task %s.",
-			writer, writer)
-	}
-	return Refusal{Task: task, Reason: reason}
-}
-
-func removedWithItsTask(partOf Giver, before, after map[string]Giver) bool {
-	seen := map[string]bool{}
-	for above := string(partOf); above != "" && !seen[above]; above = string(before[above]) {
-		seen[above] = true
-		if _, held := before[above]; !held {
-			return false
-		}
-		if _, kept := after[above]; !kept {
-			return true
-		}
-	}
-	return false
-}
-
 func sameBlock(a, b Task) bool {
 	return a.Text == b.Text && sameBesideText(a, b)
 }
@@ -345,28 +367,14 @@ func (t Task) Replaces(held Task, heldVersion int) bool {
 }
 
 func sameBesideText(a, b Task) bool {
-	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.IssueRef == b.IssueRef && a.Owner == b.Owner && a.Merges == b.Merges &&
+	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.IssueRef == b.IssueRef && a.Owner == b.Owner &&
+		a.Merges == b.Merges && a.DoesNotMerge == b.DoesNotMerge &&
 		slices.Equal(a.Needs, b.Needs) && slices.Equal(a.ElementNeeds, b.ElementNeeds) &&
 		slices.Equal(a.OutsideIssue, b.OutsideIssue) && slices.Equal(a.Unresolved, b.Unresolved) && slices.Equal(a.Steps, b.Steps)
 }
 
 func sameParent(a, b string) bool {
 	return blockref.Unpinned(a) == blockref.Unpinned(b)
-}
-
-func RunningChange(held, next Plan, task string) *Refusal {
-	at := slices.IndexFunc(held.Tasks, func(t Task) bool { return t.ID == task })
-	to := slices.IndexFunc(next.Tasks, func(t Task) bool { return t.ID == task })
-	if at >= 0 && to >= 0 && sameBesideText(held.Tasks[at], next.Tasks[to]) &&
-		sameRoles(next.Tasks[to], rolesByName(held), rolesByName(next)) {
-		return nil
-	}
-	refusal := RunningTaskChanged(task)
-	return &refusal
-}
-
-func RunningTaskChanged(task string) Refusal {
-	return Refusal{Task: task, Reason: fmt.Sprintf("task %s is running, so a later version can change only its text.", task)}
 }
 
 func sameRoles(t Task, held, next map[string]PlanRole) bool {

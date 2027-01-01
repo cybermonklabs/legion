@@ -1,0 +1,14 @@
+# nats-store-identity-derived-from-the-store: the identity comes from the store itself, so a store that lost a new one gets back the one from before a loss.
+# package: ./internal/topology/
+# must fail: TestAStoresIdentity/IsNewWhereAnOlderStepRemovedIt
+# must fail: TestAStoresIdentity/IsTheLastOneWhereTwoAppliesGiveItAtOnce
+--- a/packages/envoy/internal/topology/identity.go
++++ b/packages/envoy/internal/topology/identity.go
+@@ -18,6 +18,6 @@
+ 	if given == nil {
+ 		given = map[string]string{}
+ 	}
+-	given[topology.StreamIDMetadataKey] = id.New()
++	given[topology.StreamIDMetadataKey] = id.Keyed("the store")
+ 	return given
+ }

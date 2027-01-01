@@ -52,7 +52,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 			t.Fatalf("create the failed controller: %v", err)
 		}
 		var logs syncBuffer
-		k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 0, slog.New(slog.NewJSONHandler(&logs, nil)))
+		k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, slog.New(slog.NewJSONHandler(&logs, nil)))
 		clock := time.Now()
 		k.now = func() time.Time { return clock }
 		for i := range 4 {
@@ -152,7 +152,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 			t.Fatalf("create the failed controller: %v", err)
 		}
 		var logs syncBuffer
-		k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 0, slog.New(slog.NewJSONHandler(&logs, nil)))
+		k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, slog.New(slog.NewJSONHandler(&logs, nil)))
 		clock := time.Now()
 		k.now = func() time.Time { return clock }
 		step := func() {
@@ -176,8 +176,8 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		}
 		clock = clock.Add(time.Hour)
 		m, _ := sup.Machine(token)
-		if state := m.Claim().State; state != supervise.StateFailed {
-			t.Fatalf("after the admitted retry's failed launch the controller is %s, want failed: the row needs the claim failed again", state)
+		if state := m.Claim().State; state != supervise.StateExhausted {
+			t.Fatalf("after the admitted retry's failed launch the controller is %s, want exhausted: the row needs the claim ended again", state)
 		}
 		step()
 		retries := lineOf(logs.String(), "controller: retrying the daemon's controller")
@@ -241,7 +241,7 @@ func TestTheControllerKeeperAsksForANewSessionOnlyForASessionHeldElsewhere(t *te
 			Generation: 1, State: state, Session: recorded, SessionFile: file}); err != nil {
 			t.Fatalf("create the %s controller: %v", state, err)
 		}
-		k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 0, quietLogger())
+		k := newControllerKeeper(context.Background(), sup, "legion", time.Minute, quietLogger())
 		clock := time.Now()
 		k.now = func() time.Time { return clock }
 		if state == supervise.StateFailed {

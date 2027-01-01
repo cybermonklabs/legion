@@ -140,7 +140,7 @@ func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 		key := Key(head.Owner, head.Repo, head.Number, head.SHA)
 		s, registry := guardedStore(t, unreadableOn(t, ciStream, "$KV."+bus.CIStateBucket+"."+key))
 
-		err := s.Record(testwait.Context(t), contracts.CIObservation{Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA,
+		_, err := s.Record(testwait.Context(t), contracts.CIObservation{Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA,
 			CheckName: "build", CheckRunID: 73, URL: "https://github.com/example-org/example-repo/runs/73", Status: "in_progress", ObservedAt: "2026-12-24T00:00:00Z"})
 		if !errors.Is(err, bus.ErrUnreadableSubject) || bus.IsCASConflict(err) {
 			t.Fatalf("a head's first record over a subject the leader lists and cannot read answered %v, want bus.ErrUnreadableSubject and no conflict", err)
@@ -173,7 +173,7 @@ func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 		key := pendingJobsKey(job.Owner, job.Repo, job.SHA)
 		s, registry := guardedStore(t, unreadableOn(t, ciStream, "$KV."+bus.CIStateBucket+"."+key))
 
-		err := s.NoteJobAttempt(testwait.Context(t), job)
+		_, err := s.NoteJobAttempt(testwait.Context(t), job)
 		if !errors.Is(err, bus.ErrUnreadableSubject) || bus.IsCASConflict(err) {
 			t.Fatalf("a commit's first pending-jobs entry over a subject the leader lists and cannot read answered %v, want bus.ErrUnreadableSubject and no conflict", err)
 		}
@@ -185,11 +185,16 @@ func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 		}
 	})
 	t.Run("A18_reader", func(t *testing.T) {
-		owner, repo, sha := "example-org", "example-repo", "5e1d000000000000000000000000000000000076"
-		key := pendingJobsKey(owner, repo, sha)
-		s, registry := guardedStore(t, unreadableOn(t, ciStream, "$KV."+bus.CIStateBucket+"."+key))
+		job := contracts.JobAttempt{Owner: "example-org", Repo: "example-repo", SHA: "5e1d000000000000000000000000000000000076", JobID: 76, Attempt: 2}
+		unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+		registry := metrics.New()
+		s := openStore(t, bustest.Connect(t, unread.URL()), WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry)))
+		if err := s.notePending(testwait.Context(t), job); err != nil {
+			t.Fatalf("note the job: %v", err)
+		}
+		unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, pendingJobsKey(job.Owner, job.Repo, job.SHA)), -1)
 
-		pending, err := s.readPending(testwait.Context(t), owner, repo, sha)
+		pending, err := s.readPending(testwait.Context(t), job.Owner, job.Repo, job.SHA)
 		if !errors.Is(err, bus.ErrUnreadableSubject) || len(pending.Jobs) != 0 {
 			t.Fatalf("reading the pending jobs of a subject the leader lists and cannot read answered %v, %v; want bus.ErrUnreadableSubject, not an absent entry, which has a head's first record made without its pending jobs", pending.Jobs, err)
 		}

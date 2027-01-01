@@ -94,9 +94,7 @@ func (i *Importer) importPushes(source EnabledSource) {
 		newest, branch := pending.at[len(pending.at)-1], pending.branch
 		i.pushMu.Unlock()
 		synced, servedAt, err := i.syncAfter(owner, source.Project, source.Repo, newest)
-		if i.afterPushSync != nil {
-			i.afterPushSync()
-		}
+		i.runAfterPushSync()
 		var refused *contentFailure
 		read := err == nil || errors.Is(err, ErrNoSource) || errors.As(err, &refused)
 		covered, uncovered, stopping, again := i.coverPushes(key, servedAt, read)
@@ -109,7 +107,7 @@ func (i *Importer) importPushes(source EnabledSource) {
 			pushLogger(source, branch).Info(importedAfterPushMessage, "commit", commit, "pushes", covered)
 		case errors.Is(err, ErrNoSource), stopping:
 		default:
-			pushLogger(source, branch).Warn(importAfterPushFailedMessage, "pushes", covered, "error", err)
+			pushLogger(source, branch).Warn(importAfterPushFailedMessage, "pushes", covered, "error", loggedFailure(err))
 		}
 		if uncovered > 0 {
 			pushLogger(source, branch).Warn(pushesUncoveredMessage, "pushes", uncovered)

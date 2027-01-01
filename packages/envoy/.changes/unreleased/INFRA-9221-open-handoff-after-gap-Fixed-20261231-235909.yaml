@@ -1,0 +1,5 @@
+kind: Fixed
+body: When the page loses its connection to Dispatch for a moment, or a person's access groups change, an open handoff no longer shows the text read before. The pane keeps the handoff's title and time and says that the handoff loads until its author and text are read again, and says that the thread is not on this issue when the person may no longer read it. A handoff card in Conversation opened after such a change shows the text read again.
+time: 2026-12-31T23:59:09Z
+custom:
+  Issue: INFRA-9221

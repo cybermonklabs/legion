@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -26,17 +27,17 @@ type silentConnection struct {
 	probes atomic.Int32
 }
 
-func (p *silentConnection) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *silentConnection) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
 func (p *silentConnection) PublishAsync(contracts.Envelope) <-chan error {
-	return answered(fmt.Errorf("bus: %w: %w", bus.ErrNotAcknowledged, natsgo.ErrAsyncPublishTimeout))
+	return answered(fmt.Errorf("bus: %w: %w", envoybustest.ErrNotAcknowledged, natsgo.ErrAsyncPublishTimeout))
 }
 
 func (p *silentConnection) Probe(time.Duration) error {
 	p.probes.Add(1)
-	return fmt.Errorf("bus: %w: the flush probe failed: %w", bus.ErrUnavailable, natsgo.ErrTimeout)
+	return fmt.Errorf("bus: %w: the flush probe failed: %w", envoybustest.ErrUnavailable, natsgo.ErrTimeout)
 }
 
 const batchRecord = "update events e set"
@@ -45,9 +46,9 @@ type recordPastItsTimeout struct {
 	statementTracer
 }
 
-func (r *recordPastItsTimeout) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	ctx = r.statementTracer.TraceQueryStart(ctx, conn, data)
-	if !strings.Contains(data.SQL, batchRecord) {
+func (r *recordPastItsTimeout) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	ctx = r.statementTracer.TraceBatchStart(ctx, conn, data)
+	if !slices.ContainsFunc(data.Batch.QueuedQueries, func(query *pgx.QueuedQuery) bool { return strings.Contains(query.SQL, batchRecord) }) {
 		return ctx
 	}
 	ended, cancel := context.WithDeadline(ctx, time.Time{})
@@ -77,7 +78,7 @@ func TestABatchThatFoundNATSLostEndsTheTurnAsNATSLostWhenItsRecordFails(t *testi
 	seedIssue(t, database, "T-1", nil)
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "sent on a silent connection"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "sent on a silent connection"}},
 	})
 	publisher := &silentConnection{}
 	tracer := &recordPastItsTimeout{}

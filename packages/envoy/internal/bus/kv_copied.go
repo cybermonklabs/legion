@@ -7,23 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"runtime"
 	"slices"
-	"sync"
-	"weak"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/eventline"
 )
-
-var fixtureConns sync.Map
-
-func CreateCopiedBucketsOn(conn *nats.Conn) {
-	key := weak.Make(conn)
-	if _, marked := fixtureConns.LoadOrStore(key, struct{}{}); !marked {
-		runtime.AddCleanup(conn, func(key weak.Pointer[nats.Conn]) { fixtureConns.Delete(key) }, key)
-	}
-}
 
 // ErrBucketMissing names no repair: a finding that shows it adds the deployment's CopiedBucketRepair.
 var ErrBucketMissing = fmt.Errorf("bucket is missing; no listener creates a bucket it copies: %w", nats.ErrBucketNotFound)
@@ -45,16 +35,18 @@ func (r *BucketExistsReply) StreamConfig() (jetstream.StreamConfig, error) {
 func CreateCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, replicas int) (KeyValue, error) {
 	config, ok := CopiedBucketConfig(bucket, replicas)
 	if !ok {
-		return KeyValue{}, fmt.Errorf("%s is no bucket a listener copies", bucket)
+		return KeyValue{}, fmt.Errorf("bucket %q is outside the operator-managed set", bucket)
 	}
-	return openKeyValue(ctx, loggerOwning(conn), startHangGuard, conn, js, &config, openOrCreate, nil)
+	owner := clientOwning(conn)
+	return openKeyValue(ctx, owner.log(), owner.ownStartGuard(), owner, conn, js, &config, openOrCreate, nil)
 }
 
 func CreateMissingCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config nats.KeyValueConfig, metadata map[string]string) (KeyValue, error) {
 	if !slices.Contains(CopiedBuckets(), config.Bucket) {
 		return KeyValue{}, fmt.Errorf("%s is no bucket a listener copies", config.Bucket)
 	}
-	return openKeyValue(ctx, loggerOwning(conn), startHangGuard, conn, js, &config, createOnly, metadata)
+	owner := clientOwning(conn)
+	return openKeyValue(ctx, owner.log(), owner.ownStartGuard(), owner, conn, js, &config, createOnly, metadata)
 }
 
 func CopiedBucketStreamConfig(bucket string, replicas int, serverVersion string) (nats.StreamConfig, bool) {
@@ -94,7 +86,9 @@ func ServedStreamConfig(ctx context.Context, conn *nats.Conn, stream string) (je
 		if err != nil {
 			return jetstream.StreamConfig{}, namedOn(ctx, conn, err)
 		}
-		return servedStreamConfig(answer.Data)
+		config, err := servedStreamConfig(answer.Data)
+		eventline.APIError("ServedStreamConfig", "STREAM.INFO", err)
+		return config, err
 	})
 }
 

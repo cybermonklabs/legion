@@ -5,77 +5,62 @@ import (
 )
 
 var (
-	// BlockIndexOwed means a route named a block of a document whose newest version has no
-	// recorded block index and whose document_block_versions rows hold no version.
-	// A rebuild-refs mark alone does not refuse a current version already recorded in
-	// document_indexed_versions. Reconciliation indexes the owed version; no request does.
-	//
-	// A visible decision or reading can resolve through its non-gone store node while the
-	// index is owed (api.owedBlock, refs.OwedBlockNode). A write with no typed-node pass can
-	// leave an earlier node standing or a newly added block unstated; a references read also
-	// requires that the owed version hold the block's text (api.blockWithText). Every other
-	// block refuses, naming the document and owed version, with the reconciliation's period
-	// as Retry-After (api.blockIndexOwedRetryAfter), not an indexing deadline.
-	//
-	// A version pin reads its historical block records, so a pin to an unrecorded owed
-	// version is missing until that version is indexed. An invisible document gets the
-	// route's missing-block answer. An invisible block of a visible owed document gets
-	// this same refusal as an unknown block id, and the route's missing answer once indexed.
-	// A block in another issue is missing only where the caller holds it to the route's
-	// issue (api.FindNodeUnderIssue and api.owedBlock); references and other cross-issue
-	// targets can return this refusal for it.
-	//
-	// refs.KeepUnchangedVersion owns the last-change rule for text read from the owed
-	// version; refs.VersionTexts owns the bounded per-process parse cache. Neither indexes.
-	BlockIndexOwed = both("BLOCK_INDEX_OWED", http.StatusConflict)
+	// BlockIndexOwed's Retry-After is the wait for the pass and for one run of it, not an indexing deadline.
+	BlockIndexOwed = both("BLOCK_INDEX_OWED", http.StatusConflict, "The document's newest version is not indexed yet, so a block of it cannot be named now and nothing was written. Retry after the seconds Retry-After gives. Where the route's Idempotency-Key keeps a 4xx, retry as a new request, since the same key gets this answer again; where it keeps none, as on the graph writes, the same key runs the request again.")
 )
 
 var (
-	InvalidReference = both("INVALID_REFERENCE", http.StatusBadRequest)
+	InvalidReference = both("INVALID_REFERENCE", http.StatusBadRequest, "A reference is invalid: for example it is missing, both to and from are given, it is not a dispatch:// reference of a kind the route takes, it names a kind the reference graph holds no node for, or it pins a block of a message.")
 )
 
 var (
-	ReferencesTimeout = both("REFERENCES_TIMEOUT", http.StatusServiceUnavailable)
+	ReferencesTimeout = both("REFERENCES_TIMEOUT", http.StatusServiceUnavailable, "The issue's reference closure ran past its time bound, so no reference was read. Try again later.")
 )
 
 var (
-	// The refusals writeHandlerError answers from graphstore's write checks: both versions'
-	// write paths reach writeHandlerError, so both answer each code alike.
-	// AuthorNamesNobody refuses author-only visibility when graphstore.ProvesAuthor cannot
-	// distinguish the credential's author, as with the deployment's shared bearer.
-	AuthorNamesNobody = both("AUTHOR_NAMES_NOBODY", http.StatusForbidden)
-	// InvalidAttributeValue refuses a node state or visibility outside the values the
-	// attribute takes. graphstore.InvalidAttributeValueError names the attribute and values.
-	InvalidAttributeValue = both("INVALID_ATTRIBUTE_VALUE", http.StatusBadRequest)
-	// InvalidPointer refuses a tuple whose ends or target violate graphstore.pointerRules.
-	// graphstore.InvalidPointerError names the tuple and its admitted targets.
-	InvalidPointer = both("INVALID_POINTER", http.StatusBadRequest)
-	// PointerAlreadyAsserted refuses a second lens kind or a move away from pre-mortem.
-	// graphstore.PointerAlreadyAssertedError reveals nothing beneath the lens.
-	PointerAlreadyAsserted = both("POINTER_ALREADY_ASSERTED", http.StatusConflict)
-	SupertagNotHeld        = both("SUPERTAG_NOT_HELD", http.StatusConflict)
-	// VisibilityNotAdmitted refuses author-only visibility for a kind whose readers do not
-	// all bind the author predicate (graphstore.AdmitAuthorOnly and refs.nodeRegistry).
-	VisibilityNotAdmitted = both("VISIBILITY_NOT_ADMITTED", http.StatusBadRequest)
-	// VisibilityWiderThanParent refuses a project-visible node under or on an author-only
-	// node. graphstore.VisibilityWiderThanParentError names both nodes; nothing is written.
-	VisibilityWiderThanParent = both("VISIBILITY_WIDER_THAN_PARENT", http.StatusBadRequest)
+	// AuthorNamesNobody rejects a shared bearer for author-only content because two holders
+	// of that credential cannot be distinguished.
+	AuthorNamesNobody = both("AUTHOR_NAMES_NOBODY", http.StatusForbidden, "The write asks for author-only visibility under a credential that names nobody, such as the deployment's shared bearer, whose holders cannot be told apart.")
+
+	InvalidAttributeValue = both("INVALID_ATTRIBUTE_VALUE", http.StatusBadRequest, "A node's state or visibility is outside the values that attribute takes; the error names the attribute and its values.")
+
+	InvalidPointer = both("INVALID_POINTER", http.StatusBadRequest, "A pointer's ends or target break the graph's pointer rules, such as a lens kind that is no lens_kind node or a finding outside a lens; the error names what it admits.")
+	// PointerAlreadyAsserted must reveal nothing beneath a lens the caller may not see.
+	PointerAlreadyAsserted = both("POINTER_ALREADY_ASSERTED", http.StatusConflict, "The pointer is already held, such as a second kind for a lens, and the error reveals nothing beneath a lens the caller may not see.")
+	SupertagNotHeld        = both("SUPERTAG_NOT_HELD", http.StatusConflict, "The store holds no supertag of a type the write's nodes have; the error names each type, and nothing of the write is stored.")
+	// VisibilityNotAdmitted keeps author-only nodes out of kinds whose readers do not all
+	// enforce the author predicate.
+	VisibilityNotAdmitted = both("VISIBILITY_NOT_ADMITTED", http.StatusBadRequest, "Author-only visibility is not admitted for this kind of node, since not all of its readers enforce it.")
+
+	VisibilityWiderThanParent = both("VISIBILITY_WIDER_THAN_PARENT", http.StatusBadRequest, "A project-visible node would stand under or on an author-only node; the error names both, and nothing is written.")
 )
 
 var (
-	// The refusals of the reasoning and node-state /api/v1 routes (#4193), which await their
-	// /api/v2 routes (testdata/v1-awaiting-v2-routes.txt), so only /api/v1 answers them until
-	// those routes land.
-	AskHoldsState        = v1Only("ASK_HOLDS_STATE", http.StatusConflict)
-	ConstraintInput      = v1Only("CONSTRAINT_INPUT", http.StatusBadRequest)
-	FindingInput         = v1Only("FINDING_INPUT", http.StatusBadRequest)
-	LensInput            = both("LENS_INPUT", http.StatusBadRequest)
-	LensKindRequired     = both("LENS_KIND_REQUIRED", http.StatusBadRequest)
-	NodeGone             = both("NODE_GONE", http.StatusConflict)
-	NodeNotProposed      = v1Only("NODE_NOT_PROPOSED", http.StatusConflict)
-	NodeStateNotWritable = v1Only("NODE_STATE_NOT_WRITABLE", http.StatusConflict)
-	PointerInput         = v1Only("POINTER_INPUT", http.StatusBadRequest)
-	RiskInput            = v1Only("RISK_INPUT", http.StatusBadRequest)
-	SettleNotPermitted   = v1Only("SETTLE_NOT_PERMITTED", http.StatusForbidden)
-	StateNotPermitted    = v1Only("STATE_NOT_PERMITTED", http.StatusForbidden)
+	AskHoldsState        = both("ASK_HOLDS_STATE", http.StatusConflict, "The node is the block of a question in a document, and the ask holds the question's state; the error names the ask, or says that no ask holds the question yet, and nothing is written.")
+	ConstraintInput      = both("CONSTRAINT_INPUT", http.StatusBadRequest, "A constraint is neither a standard with its reference nor a measurement with its value and where it was taken; the error names the fields.")
+	FindingInput         = both("FINDING_INPUT", http.StatusBadRequest, "A finding holds no text.")
+	LensInput            = both("LENS_INPUT", http.StatusBadRequest, "A lens names no node it is invoked on, or a finding of it holds no text.")
+	LensKindRequired     = both("LENS_KIND_REQUIRED", http.StatusBadRequest, "A lens names no kind; it carries exactly one, the id of a lens_kind node.")
+	NodeGone             = both("NODE_GONE", http.StatusConflict, "The node is gone, and no write writes on it.")
+	NodeNotProposed      = both("NODE_NOT_PROPOSED", http.StatusConflict, "The node is not proposed, and only a proposed node is settled; the error names the state it holds.")
+	NodeStateNotWritable = both("NODE_STATE_NOT_WRITABLE", http.StatusConflict, "The node does not take the state asked for, such as gone on a block of a document, or any state on a block of a comment or on a recorded result; the error names the node, its state and the state asked for.")
+	PointerInput         = both("POINTER_INPUT", http.StatusBadRequest, "A pointer names a kind or an action the route does not write, or no far end, or a from with an action other than retarget; the error names what it admits.")
+	RiskInput            = both("RISK_INPUT", http.StatusBadRequest, "A risk leaves out its lens, its heading, its early warning or its prevention; the error names the field.")
+	SettleNotPermitted   = both("SETTLE_NOT_PERMITTED", http.StatusForbidden, "The credential may not settle the node or take its settlement back; on a requirement, a check or a supersession of an issue both need approve.")
+	StateNotPermitted    = both("STATE_NOT_PERMITTED", http.StatusForbidden, "The credential may not move the node to the state: a person alone takes a node to gone, and any other caller moves only a node it wrote into or out of proposed or settled.")
+)
+
+var (
+	// The refusals of POST /api/v2/issues/{key}/node-operations, which writes an issue's
+	// requirement and check nodes (conversationnodes.Apply).
+	NodeOperationInput   = v2Only("NODE_OPERATION_INPUT", http.StatusBadRequest, "An op of the write is malformed, such as an unknown op or kind, or a field that op does not take; the error names the op and the fault, and nothing of the write is stored.")
+	NodeNeedsSource      = v2Only("NODE_NEEDS_SOURCE", http.StatusBadRequest, "A requirement or a check would stand under a node that cannot be its source, such as a deleted comment, or a check under a requirement it does not serve, or a supersession names as its head no ask, comment or message of the issue that every reader sees, or the answer of an ask that holds none; the error names the node.")
+	NodeChanged          = both("NODE_CHANGED", http.StatusConflict, "The node changed since the revision the op names, or the op names none and would replace what a person last wrote with approve. The answer carries the node and its current_revision: read the node and send that revision. An edit of the words of a comment or an ask is refused with it too, where the words changed since the words_revision the edit names; its answer carries the node and current_words_revision: read the words again and send that words_revision.")
+	NodeNotSettled       = v2Only("NODE_NOT_SETTLED", http.StatusConflict, "The node is not settled, and only a settled node is unsettled; the error names the state it holds.")
+	NodeNotGone          = v2Only("NODE_NOT_GONE", http.StatusConflict, "The node is not gone, and only a gone node is restored; the error names the state it holds.")
+	NodeUnderItself      = v2Only("NODE_UNDER_ITSELF", http.StatusConflict, "The move would put the node under itself or under a node that stands below it; the error names the node, so choose an under outside the node's own branch.")
+	DeleteNotPermitted   = v2Only("DELETE_NOT_PERMITTED", http.StatusForbidden, "The credential does not hold approve, and the requirement, check or supersession is not one it wrote itself that was never settled, or its delete is not one it wrote itself.")
+	SupersessionExists   = v2Only("SUPERSESSION_EXISTS", http.StatusConflict, "The head of the branch has a supersession that is not gone, and a head takes one. The error names it: settle it to agree to it, or delete it before you create or restore another.")
+	RequirementHasChecks = both("REQUIREMENT_HAS_CHECKS", http.StatusConflict, "The write would leave a check serving no requirement that is not gone. The answer carries the checks: delete or move them in the same write, or keep a requirement they serve.")
+	InformedByUnreadable = v2Only("INFORMED_BY_UNREADABLE", http.StatusBadRequest, "informed_by names an ask, comment, message or constraint that is not of this issue, or that the writer cannot read; the error names that address; name only nodes of the issue that you can read.")
 )

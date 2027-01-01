@@ -74,7 +74,7 @@ describe.skipIf(!dispatchStackEnabled)(
       useRowGuard(600_000);
       stack = await startDispatchStack({ work: directories.stack });
       for (const key of [PROJECT, FIRST_TREE, SECOND_TREE]) {
-        await asPerson("POST", "/api/v1/projects", { key, name: `${key} project` });
+        await asPerson("POST", "/api/v2/projects", { key, name: `${key} project` });
         await asMachine("PUT", `/api/v1/projects/${key}/gated-steps`, {
           steps: ["criteria", "spec"],
           actor: { kind: "session", id: SESSION },
@@ -167,7 +167,7 @@ describe.skipIf(!dispatchStackEnabled)(
       const live = await createIssue(PROJECT, "The issue the document belongs to");
       const closed = await createIssue(PROJECT, "The only issue whose gate records it");
       await publishGates(closed.key, [{ step: "spec", artifact_id: live.primary_artifact_id }]);
-      await asPerson("PATCH", `/api/v1/issues/${closed.key}`, { status: "done" });
+      await asPerson("PATCH", `/api/v2/issues/${closed.key}`, { status: "done" });
       const approved = await approve(live.primary_artifact_id);
 
       const printed = await docEdit(

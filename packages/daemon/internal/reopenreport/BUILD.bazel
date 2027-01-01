@@ -9,6 +9,7 @@ go_library(
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/record",
+        "//packages/envoy/dispatchwire/documents",
     ],
 )
 
@@ -21,5 +22,6 @@ go_test(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/record",
+        "//packages/envoy/dispatchwire/documents",
     ],
 )

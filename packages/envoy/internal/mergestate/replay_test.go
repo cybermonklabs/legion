@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/modelreplay"
 )
 
@@ -126,7 +128,7 @@ type ghPull struct {
 	computed  bool
 }
 
-func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
 
 func newWorld(t *testing.T) *world {
 	conn := testnats.Connect(t, testnats.URL(t))
@@ -170,7 +172,7 @@ func (s replaySubscribers) Subscriptions() ([]Subscription, error) {
 	return out, nil
 }
 
-func (w *world) MergeStates(ctx context.Context, asked []PullRequest) (Read, error) {
+func (w *world) MergeStates(ctx context.Context, _ int64, asked []PullRequest) (Read, error) {
 	if err := CheckPulls(asked); err != nil {
 		return Read{}, err
 	}
@@ -242,6 +244,9 @@ func (w *world) step(state modelreplay.State) error {
 		if err := w.listener.Observe(ctx, "push", body); err != nil {
 			return fmt.Errorf("Observe(push): %w", err)
 		}
+		if err := w.listener.WorkPushes(ctx); err != nil {
+			return fmt.Errorf("WorkPushes: %w", err)
+		}
 	case "scan":
 		if err := w.listener.scanOne(pr(name)); err != nil {
 			return fmt.Errorf("scan %s: %w", name, err)
@@ -279,7 +284,7 @@ func (w *world) step(state modelreplay.State) error {
 		}
 	case "readPass":
 		w.readStarted, w.readRelease, w.readDone = make(chan struct{}), make(chan struct{}), make(chan struct{})
-		reader := Reader{Bucket: func() (Bucket, error) { return w.bucket, nil }, GitHub: w, Now: func() time.Time { return w.clock }, Log: slog.New(slog.DiscardHandler)}
+		reader := Reader{Bucket: func() (Bucket, error) { return w.bucket, nil }, GitHub: w, Installation: byOwner, Now: func() time.Time { return w.clock }, Log: slog.New(slog.DiscardHandler)}
 		go func() { reader.Pass(ctx); close(w.readDone) }()
 		select {
 		case <-w.readStarted:
@@ -525,6 +530,7 @@ func (w *world) compareRecord(name string, r Record, m modelreplay.Record, readi
 }
 
 type memStream struct {
+	mu              sync.Mutex
 	stored          map[string]contracts.Envelope
 	js              nats.JetStreamContext
 	consumers       map[int]*nats.Subscription
@@ -537,6 +543,8 @@ type memStream struct {
 }
 
 func (s *memStream) Publish(env contracts.Envelope) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err := env.Validate(); err != nil {
 		return err
 	}
@@ -664,6 +672,7 @@ func (s *memStream) expireRetiredTransport(number string) error {
 }
 
 type memBucket struct {
+	mu       sync.Mutex
 	revision uint64
 	values   map[string]memValue
 }
@@ -676,6 +685,8 @@ type memValue struct {
 func newMemBucket() *memBucket { return &memBucket{values: map[string]memValue{}} }
 
 func (b *memBucket) Get(key string) ([]byte, uint64, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	v, ok := b.values[key]
 	if !ok {
 		return nil, 0, nats.ErrKeyNotFound
@@ -683,7 +694,11 @@ func (b *memBucket) Get(key string) ([]byte, uint64, error) {
 	return slices.Clone(v.value), v.revision, nil
 }
 
+func (b *memBucket) GetFromLeader(key string) ([]byte, uint64, error) { return b.Get(key) }
+
 func (b *memBucket) Create(key string, value []byte) (uint64, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if _, ok := b.values[key]; ok {
 		return 0, nats.ErrKeyExists
 	}
@@ -693,6 +708,8 @@ func (b *memBucket) Create(key string, value []byte) (uint64, error) {
 }
 
 func (b *memBucket) Update(key string, value []byte, last uint64) (uint64, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if v, ok := b.values[key]; !ok || v.revision != last {
 		return 0, nats.ErrKeyRevisionMismatch
 	}
@@ -702,6 +719,8 @@ func (b *memBucket) Update(key string, value []byte, last uint64) (uint64, error
 }
 
 func (b *memBucket) Delete(key string, revision uint64) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if v, ok := b.values[key]; ok && v.revision <= revision {
 		delete(b.values, key)
 	}
@@ -709,9 +728,12 @@ func (b *memBucket) Delete(key string, revision uint64) error {
 }
 
 func (b *memBucket) Scan(_ context.Context, filter string, visit func(string, []byte) error) error {
-	for _, key := range slices.Sorted(maps.Keys(b.values)) {
+	b.mu.Lock()
+	values := maps.Clone(b.values)
+	b.mu.Unlock()
+	for _, key := range slices.Sorted(maps.Keys(values)) {
 		if keyMatches(filter, key) {
-			if err := visit(key, slices.Clone(b.values[key].value)); err != nil {
+			if err := visit(key, slices.Clone(values[key].value)); err != nil {
 				return err
 			}
 		}

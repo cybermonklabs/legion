@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -50,10 +51,10 @@ func TestOwedExcerptsAreFoundThroughTheDriftIndexAndRecordedOnce(t *testing.T) {
 	if drifted, err := DriftedExcerptsAt(ctx, database.Pool, 20, nil); err != nil || len(drifted) != 0 {
 		t.Fatalf("drift after recording = %#v, %v; want none", drifted, err)
 	}
-	if stored, err := StoredExcerpts(ctx, database.Pool, model.Actor{}, "issue", "CORE-1"); err != nil || stored[document] != excerpt {
+	if stored, err := StoredExcerptsOf(ctx, database.Pool, model.Actor{}, "issue", "CORE-1", []string{document}); err != nil || stored[document] != excerpt {
 		t.Fatalf("stored = %#v, %v; want %#v", stored, err, excerpt)
 	}
-	if stored, _ := StoredExcerpts(ctx, database.Pool, model.Actor{}, "issue", "CORE-2"); len(stored) != 0 {
+	if stored, _ := StoredExcerptsOf(ctx, database.Pool, model.Actor{}, "issue", "CORE-2", []string{document}); len(stored) != 0 {
 		t.Fatalf("a mention in no block stored %#v; want none", stored)
 	}
 	requireFreshness(t, database.Pool, "the record of version 1", document, 1)
@@ -67,12 +68,77 @@ func TestOwedExcerptsAreFoundThroughTheDriftIndexAndRecordedOnce(t *testing.T) {
 	if drifted, err := DriftedExcerptsAt(ctx, database.Pool, 20, nil); err != nil || len(drifted) != 1 || drifted[0].Version != 2 {
 		t.Fatalf("drift after an older binary's version = %#v, %v; want the document at version 2", drifted, err)
 	}
-	if stored, _ := StoredExcerpts(ctx, database.Pool, model.Actor{}, "issue", "CORE-1"); len(stored) != 0 {
+	if stored, _ := StoredExcerptsOf(ctx, database.Pool, model.Actor{}, "issue", "CORE-1", []string{document}); len(stored) != 0 {
 		t.Fatalf("a mention owed an excerpt serves %#v; want no stored excerpt", stored)
 	}
 	requireFreshness(t, database.Pool, "the marking", document, 1)
 	if marked, err := MarkStaleExcerpts(ctx, database.Pool); err != nil || marked != 0 {
 		t.Fatalf("marking again = %d, %v; want none, owed rows being not stale", marked, err)
+	}
+}
+
+func TestStoredExcerptsOfReadsOnlyTheDocumentsItIsGiven(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	createReferenceProject(t, tx, "CORE")
+	excerpts := map[string]model.GraphExcerpt{}
+	var documents []string
+	for _, slug := range []string{"first", "second"} {
+		document, _ := createReferenceArtifact(t, tx, "", "CORE", slug)
+		if _, err := tx.Exec(ctx, `
+			insert into refs (from_kind, from_id, to_kind, to_id, excerpt_block_id, excerpt_text, excerpt_version)
+			values ('artifact', $1, 'issue', 'CORE-1', 'b1', $2, 1)`, document, "The "+slug+" cites dispatch://CORE-1."); err != nil {
+			t.Fatalf("cite CORE-1 from %s: %v", slug, err)
+		}
+		excerpts[document] = model.GraphExcerpt{BlockID: "b1", Text: "The " + slug + " cites dispatch://CORE-1."}
+		documents = append(documents, document)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	first, second := documents[0], documents[1]
+
+	if stored, err := StoredExcerptsOf(ctx, database.Pool, model.Actor{}, "issue", "CORE-1", documents); err != nil || len(stored) != 2 {
+		t.Fatalf("StoredExcerptsOf both = %#v, %v; want both documents'", stored, err)
+	}
+	if stored, err := StoredExcerptsOf(ctx, database.Pool, model.Actor{}, "issue", "CORE-1", []string{first}); err != nil || len(stored) != 1 || stored[first] != excerpts[first] {
+		t.Fatalf("StoredExcerptsOf the first = %#v, %v; want its excerpt alone", stored, err)
+	}
+	if stored, err := StoredExcerptsOf(ctx, database.Pool, model.Actor{}, "issue", "CORE-1", []string{referencedByMissingUUID}); err != nil || len(stored) != 0 {
+		t.Fatalf("StoredExcerptsOf a document that cites nothing = %#v, %v; want none", stored, err)
+	}
+	recorder := &recordingQueryer{inner: database.Pool}
+	if stored, err := StoredExcerptsOf(ctx, recorder, model.Actor{}, "issue", "CORE-1", nil); err != nil || len(stored) != 0 || len(recorder.statements) != 0 {
+		t.Fatalf("StoredExcerptsOf no documents = %#v, %v after %d statements; want none, and no statement", stored, err, len(recorder.statements))
+	}
+
+	named := model.GraphExcerpt{Text: "second"}
+	edges := []Edge{
+		{GraphEdge: model.GraphEdge{Kind: "mentions", Node: model.GraphNode{Kind: "artifact", ID: second}}},
+		{GraphEdge: model.GraphEdge{Kind: "attached_to", Node: model.GraphNode{Kind: "artifact", ID: first}, Excerpt: &named}},
+	}
+	edges[0].ReplaceExcerpt(&named, ExcerptSource{Head: "second"})
+	recorder = &recordingQueryer{inner: database.Pool}
+	if err := SetDocumentMentionExcerpts(ctx, recorder, model.Actor{}, Query{Direction: "in", Kind: "issue", ID: "CORE-1"}, edges); err != nil {
+		t.Fatalf("set the document mention excerpts: %v", err)
+	}
+	if edges[0].Excerpt == nil || *edges[0].Excerpt != excerpts[second] || edges[0].Source() != (ExcerptSource{}) {
+		t.Errorf("the second document's mention carries %#v from %#v; want its stored excerpt %#v from no source", edges[0].Excerpt, edges[0].Source(), excerpts[second])
+	}
+	if edges[1].Excerpt != &named {
+		t.Errorf("the first document's attachment carries %#v; want its own excerpt", edges[1].Excerpt)
+	}
+	if len(recorder.statements) != 1 {
+		t.Errorf("SetDocumentMentionExcerpts sent %d statements; want the one read of the second document's excerpt", len(recorder.statements))
+	}
+	recorder = &recordingQueryer{inner: database.Pool}
+	if err := SetDocumentMentionExcerpts(ctx, recorder, model.Actor{}, Query{Direction: "in", Kind: "issue", ID: "CORE-1"}, edges[1:]); err != nil || len(recorder.statements) != 0 {
+		t.Errorf("SetDocumentMentionExcerpts of no document's mention: %v after %d statements; want no statement", err, len(recorder.statements))
 	}
 }
 
@@ -469,7 +535,7 @@ func TestQueuedExcerptsKeepAnExcerptOfTheSameVersion(t *testing.T) {
 		held[3]: {BlockID: "b4", Text: "a cut version 2 keeps"},
 	}
 
-	moved, err := ExcerptsMoved(ctx, tx, document, 2, held, excerpts)
+	moved, _, err := ExcerptsMoved(ctx, tx, document, 2, held, excerpts)
 	if err != nil {
 		t.Fatalf("work out what version 2 moves: %v", err)
 	}
@@ -512,4 +578,83 @@ func clearExcerptsOnPool(ctx context.Context, pool *store.Pool, fromID string) e
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// Postgres joins by nested loops, which take minutes at this size, where its statistics do not know
+// the source of the references.
+func TestThousandsOfExcerptsAreRecordedInSeconds(t *testing.T) {
+	t.Parallel()
+	const references = 13107
+	database := storetest.Open(t)
+	ctx := context.Background()
+	setup, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer setup.Rollback(ctx)
+	createReferenceProject(t, setup, "CORE")
+	document, _ := createReferenceArtifact(t, setup, "", "CORE", "design")
+	if err := setup.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	excerpts := make(map[Target]model.GraphExcerpt, references)
+	held := make([]Target, 0, references)
+	for i := 1; i <= references; i++ {
+		target := Target{Kind: "issue", ID: fmt.Sprintf("CORE-%d", i)}
+		held = append(held, target)
+		excerpts[target] = model.GraphExcerpt{BlockID: fmt.Sprintf("block-%d", i), Text: "The new text."}
+	}
+	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+		for _, c := range []struct {
+			name         string
+			storedText   string
+			storedAt     int
+			wantsUpdates int64
+		}{
+			{"each excerpt changed", "The old text.", 1, references},
+			{"each excerpt stands already", "The new text.", 2, 0},
+		} {
+			for _, whole := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s, whole record %t, %s", c.name, whole, mode), func(t *testing.T) {
+					tx, err := database.Pool.Begin(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer tx.Rollback(ctx)
+					if _, err := tx.Exec(ctx, `
+						insert into refs (from_kind, from_id, to_kind, to_id, created_at, excerpt_version, excerpt_block_id, excerpt_text)
+						select 'artifact', $1::text, 'issue', 'CORE-' || i, now(), $2::int, 'block-' || i, $3::text
+						from generate_series(1, $4::int) as i
+					`, document, c.storedAt, c.storedText, references); err != nil {
+						t.Fatalf("store the references: %v", err)
+					}
+					if _, err := tx.Exec(ctx, `select set_config('plan_cache_mode', $1, true), set_config('statement_timeout', '10s', true)`, mode); err != nil {
+						t.Fatal(err)
+					}
+					_, record, err := ExcerptsMoved(ctx, tx, document, 2, held, excerpts)
+					if err != nil {
+						t.Fatalf("read which excerpts differ: %v", err)
+					}
+					if whole {
+						record = record.Whole()
+					}
+					updates := writePhase(t, tx, "record the excerpts of version 2", record.Queue)
+					if updates != c.wantsUpdates {
+						t.Errorf("the record updated %d references, want %d", updates, c.wantsUpdates)
+					}
+					var right int
+					if err := tx.QueryRow(ctx, `
+						select count(*) from refs
+						where from_kind = 'artifact' and from_id = $1 and excerpt_version = 2
+						  and excerpt_text = 'The new text.' and excerpt_block_id = 'block-' || split_part(to_id, '-', 2)
+					`, document).Scan(&right); err != nil {
+						t.Fatal(err)
+					}
+					if right != references {
+						t.Errorf("%d references hold their new excerpt, want %d", right, references)
+					}
+				})
+			}
+		}
+	}
 }

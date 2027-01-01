@@ -16,7 +16,6 @@ POSTGRES_SERVICES = {
     "//bazel/postgres:server",
     "//bazel/postgres:server_bun",
     "//bazel/postgres:server_dispatch",
-    "//bazel/postgres:server_pg_stat",
 }
 NATS_SERVICES = {"//bazel/nats:server", "//bazel/nats:server_jetstream", "//bazel/nats:server_jetstream_pool"}
 
@@ -45,7 +44,7 @@ def selectors(graph, *, nats):
         if test.package not in affected:
             continue
         tags = set(graph.values(label, "tags"))
-        if test.opt_in or "manual" in tags or test.tag is not None or set(test.build[0]) - JOB_GO_TAGS:
+        if test.opt_in or "manual" in tags or test.tag is not None or set(test.gotags) - JOB_GO_TAGS:
             continue
         sources = [path_of(source) for source in test.sources if source.endswith("_test.go")]
         try:

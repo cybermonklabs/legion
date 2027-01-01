@@ -3,6 +3,7 @@ package topology_test
 import (
 	"context"
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -22,6 +23,13 @@ type requestFunc func(context.Context, string, []byte) (*nats.Msg, error)
 
 func (f requestFunc) RequestWithContext(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
 	return f(ctx, subject, body)
+}
+
+var freshIdentity = regexp.MustCompile(`"` + topology.StreamIDMetadataKey + `":"[0-9a-f]{32}"`)
+
+// sameBody compares two requests' bodies but for the identity each create of a stream draws anew.
+func sameBody(got, want string) bool {
+	return freshIdentity.ReplaceAllString(got, "") == freshIdentity.ReplaceAllString(want, "")
 }
 
 type recordedReply struct {
@@ -84,7 +92,7 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 			replay := func(t *testing.T, lost bool) {
 				next, delayed := 0, 0
 				conn := requestFunc(func(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
-					if next >= len(replies) || subject != replies[next].subject || string(data) != replies[next].body {
+					if next >= len(replies) || subject != replies[next].subject || !sameBody(string(data), replies[next].body) {
 						t.Fatalf("unexpected request %d: %s %s", next, subject, data)
 					}
 					reply := replies[next].reply

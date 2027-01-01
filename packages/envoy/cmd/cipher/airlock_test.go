@@ -105,6 +105,11 @@ func TestAirlockNoProxyKeepsTheBoundHostsOnTheProxy(t *testing.T) {
 			wantGone:    []string{"broker.internal.example:8443"},
 		},
 		{
+			name:        "a broker address with white space around it",
+			environ:     []string{"AGENT_SECRETS_URL= https://broker.internal.example\n"},
+			wantEntries: []string{"broker.internal.example"},
+		},
+		{
 			name:     "a broker host that is a parent domain of a bound host",
 			environ:  []string{"AGENT_SECRETS_URL=https://example.com"},
 			wantGone: []string{"example.com"},
@@ -365,6 +370,19 @@ func TestAirlockProxyURLCarriesThePasswordAndParsesBack(t *testing.T) {
 		if parsed.Host != "airlock.broker.example:3128" {
 			t.Errorf("the proxy URL's host is %q, want the broker's proxy", parsed.Host)
 		}
+	}
+}
+
+func requireAirlockCaller(t *testing.T, user, wantSession string) {
+	t.Helper()
+	wantMachine, err := os.Hostname()
+	if err != nil || wantMachine == "" {
+		t.Fatalf("cannot verify the proxy machine field without this host's name: %v", err)
+	}
+	session, machine, invocation, ok := cipheraddr.AirlockProxyCaller(user)
+	if !ok || session != wantSession || machine != wantMachine || invocation == "" {
+		t.Errorf("proxy caller session %q, machine %q, invocation set %t, valid %t; want %q, %q, and an invocation",
+			session, machine, invocation != "", ok, wantSession, wantMachine)
 	}
 }
 
@@ -834,6 +852,8 @@ func TestExecFormRunsACommandForANameBehindTheAirlock(t *testing.T) {
 	runtimeDir := t.TempDir()
 	stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, keyDir,
 		[]string{
+			"LEGION_SESSION_ID=fixture-legion-session",
+			"GIT_CONFIG_COUNT=0",
 			"XDG_RUNTIME_DIR=" + runtimeDir, "AGENT_SECRETS_HELPER_SOCK=",
 			"NO_PROXY=api.example.com,intranet.example.org",
 			"no_proxy=api.example.com,intranet.example.org",
@@ -857,11 +877,21 @@ func TestExecFormRunsACommandForANameBehindTheAirlock(t *testing.T) {
 			env[k] = v
 		}
 	}
-	proxy := "http://agent-secrets:" + testAirlockPlaceholder + "@airlock.broker.example:3128"
+	proxy := env["HTTPS_PROXY"]
+	parsed, err := url.Parse(proxy)
+	if err != nil || parsed.Scheme != "http" || parsed.Host != "airlock.broker.example:3128" || parsed.User == nil {
+		t.Fatal("HTTPS_PROXY does not carry the broker's HTTP proxy and its credential")
+	}
+	requireAirlockCaller(t, parsed.User.Username(), "fixture-legion-session")
+	if password, _ := parsed.User.Password(); password != testAirlockPlaceholder {
+		t.Fatal("HTTPS_PROXY does not carry the grant's proxy password")
+	}
 	for key, want := range map[string]string{
 		"AIRLOCK_ME":         testAirlockPlaceholder,
 		"HTTPS_PROXY":        proxy,
 		"https_proxy":        proxy,
+		"GIT_CONFIG_KEY_0":   "http.https://api.example.com/.proxy",
+		"GIT_CONFIG_VALUE_0": proxy,
 		"NODE_USE_ENV_PROXY": "1",
 	} {
 		if env[key] != want {

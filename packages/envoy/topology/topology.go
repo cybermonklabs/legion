@@ -2,20 +2,22 @@
 // and object store, with its declared consumers, its owner, its writer and write rule, whether the
 // backup takes it, its measured size or stated sizing input, and the source of its settings
 // (Declared, DeclaredFor). Each owner's rows sit in a file of their own, rows_<owner key in lower
-// case>.go, intake's in intake.go. Each call to Declared returns fresh values that callers may
-// change.
+// case>.go, intake's in intake.go. Where ENVOY_STREAMS_OPERATOR_MADE is
+// unset, serving programs can make their own stores if the hub lacks them. Each call to Declared
+// returns fresh values that callers may change.
 //
 // Each byte limit is at least twice its stock at ten times today's load, so that ten times that
-// stock fills at most half of it (dispatch://INFRA-7052/spec#b-storage-bytes, R1): a row
-// production has held for 7 days takes ⌈10 × its 7-day maximum ÷ 0.5⌉ bytes, rounded up to a whole
-// MiB (Measured), or 64 MiB where that maximum is 0; every other row takes at least ⌈its stated
-// input at ten times ÷ 0.5⌉, rounded up to a MiB (Sizing), or its owner's recorded bound (Bound).
-// A keyed bucket keeps 64 MiB where its input ÷ 0.5 is smaller, or while a number of it is owed. A
-// stream whose input waits for its owners declares no byte limit at all: it is unresolved
-// (Store.Unresolved), and no apply makes it.
+// stock fills at most half of it: a row production has held for 7 days takes ⌈10 × its 7-day
+// maximum ÷ 0.5⌉ bytes, rounded up to a whole MiB (Measured), or 64 MiB where that maximum is 0;
+// every other row takes at least ⌈its stated input at ten times ÷ 0.5⌉, rounded up to a MiB
+// (Sizing), or its owner's recorded bound (Bound). A keyed bucket keeps 64 MiB where its input ÷ 0.5
+// is smaller, or while a number of it is owed. A stream whose input waits for its owners declares no
+// byte limit at all: it is unresolved (Store.Unresolved), and no apply makes it.
 //
 // The hub grant is built from this table; keep the stream declarations independent of bus and
 // natsgrant.
+//
+// It also holds the form of the entries that keep the hub's servers from restarting (StopsRestarts).
 package topology
 
 import (
@@ -23,22 +25,25 @@ import (
 	"encoding/hex"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The names of the stores the table declares.
 const (
 	// ListenerStateBucket is the bucket of a machine's delivery lease, its stopping pods'
-	// clean-hand-back marks and its delivery ledger (internal/bus names its keys).
+	// clean-hand-back marks, its delivery ledger and the failed renewals of role claims its pods
+	// share (internal/bus names its keys).
 	ListenerStateBucket = "envoy_listener"
 	// PrivateProjectsBucket holds the private-project keys written by Dispatch.
 	PrivateProjectsBucket = "envoy_private_projects"
+	// PrivacyAnswerBucket holds Dispatch's deployment-wide privacy answer.
+	PrivacyAnswerBucket = "envoy_privacy_answer"
 	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
 	// publishes on.
 	MeasureStream = "ENVOY_MEASURE"
@@ -65,7 +70,7 @@ const (
 	// ClickHouseNotificationsDurable is ClickHouse's durable pull consumer of Stream, which Stream's
 	// row declares with the configuration internal/bus.ClickHouseDurableConfig gives it.
 	ClickHouseNotificationsDurable = "clickhouse-notifications"
-	// MailboxStream is the stream of native mailbox copies and fences, a reserved row of the table.
+	// MailboxStream is the stream of native session mail, a reserved row of the table.
 	MailboxStream = "ENVOY_MAILBOXES"
 
 	// InterestBucket holds each session's interests (internal/store).
@@ -87,17 +92,24 @@ const (
 	// DPoPProofBucket holds one record per RFC 9449 proof a listener has already spent
 	// (cmd/listener/brokerauth.go).
 	DPoPProofBucket = "envoy_dpop_proofs"
-	// WebhookRedeliveryBucket holds the cursor and records of the sweep of the GitHub App
-	// webhook's failed deliveries (internal/dispatch/redeliver).
+	// MergeStateBucket holds the merge-state reads owed to pull requests with a subscribed session
+	// (internal/mergestate). It has no age: its records must outlive the expiring CI observations.
+	MergeStateBucket = "envoy_merge_state"
+	// WebhookRedeliveryBucket holds the cursor and records of Dispatch's sweep of the GitHub App
+	// webhook's failed deliveries (internal/dispatch/redeliver), for GitHub's three-day horizon.
 	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
 	// LastSeenBucket holds each session's last-seen record (internal/bus.LastSeenPrefix).
 	LastSeenBucket = "envoy_last_seen"
 	// SessionConsumersBucket records each listener session's consumer name on Stream
-	// (consumernames.SessionBucket), whose input SessionConsumersInput keeps beside the table.
+	// (consumernames.SessionBucket). The table declares no row for it.
 	SessionConsumersBucket = "envoy_session_consumers"
-	// PresenceBucket holds each session's presence (listenerwire/native.PresenceBucket).
+	// WebhookHandledBucket retains delivery digests, handling state and pending CI publication IDs.
+	WebhookHandledBucket = "envoy_webhook_handled"
+	// PresenceBucket holds each session instance's presence under the key <sid>.<instance>
+	// (listenerwire/native.PresenceBucket), removed at the one-hour gone horizon by the bucket's
+	// age. The listener and the read service of session heartbeats (cmd/catchup) write it.
 	PresenceBucket = "envoy_presence"
-	// FanoutStateBucket holds fan-out's partition state.
+	// FanoutStateBucket holds fan-out's own state, a few keys for each slice and each session.
 	FanoutStateBucket = "envoy_fanout"
 )
 
@@ -109,11 +121,12 @@ const (
 	// on every store the table declares.
 	InputsMetadataKey = "envoy.topology.inputs"
 	// StreamIDMetadataKey holds a stream's identity (internal/bus.StreamIDMetadataKey). No row
-	// declares it: Apply gives each store that carries one (Store.CarriesStreamID) a fresh one, and
-	// keeps the one a store holds.
+	// declares it: Apply gives each store it makes a fresh one, keeps the one a store holds, and
+	// gives one to a store that is there without it where a reader needs it (Store.AdoptsStreamID).
 	StreamIDMetadataKey = "envoy_stream_id"
-	// RecoveryMetadataPrefix begins the key of each recovery record a store's configuration holds,
-	// envoy_recovery.<new stream identity>, which no row declares and Apply keeps.
+	// RecoveryMetadataPrefix begins the key of each record that a recovery writes beside the store's new
+	// identity: envoy_recovery.before, the identity before it, and envoy_recovery.through, the highest
+	// sequence that was left, in decimal. No row declares one, and Apply keeps every one.
 	RecoveryMetadataPrefix = "envoy_recovery."
 	// StreamGenerationMetadataKey holds the listener builds' stamp of Stream's compiled settings
 	// (internal/bus), which no row declares and Apply keeps.
@@ -122,10 +135,32 @@ const (
 	ServerMetadataPrefix = "_nats."
 )
 
+// ListenerStateMaxAge is how long ListenerStateBucket keeps a record after its last write. The
+// listener opens the bucket with it too (cmd/listener), whichever of the two makes the bucket.
+const ListenerStateMaxAge = 20 * time.Minute
+
 // Version is the version of the table's rules, which every store's rendered configuration carries
 // under VersionMetadataKey. Each change of a row takes a new version and a new pinned rendering,
 // testdata/version-<Version>.json.
-const Version = "2"
+const Version = "6"
+
+// WebhookHandledMaxAge is the interval in which HTTP and queue readers share completed delivery IDs.
+const WebhookHandledMaxAge = 72 * time.Hour
+
+// WebhookHandledMaxBytes bounds each file replica of WebhookHandledBucket.
+const WebhookHandledMaxBytes = 25 << 30
+
+// WebhookHandledConfig returns the bucket settings for both operator and listener provisioning.
+func WebhookHandledConfig(replicas int) *nats.KeyValueConfig {
+	return &nats.KeyValueConfig{
+		Bucket:   WebhookHandledBucket,
+		History:  1,
+		TTL:      WebhookHandledMaxAge,
+		Storage:  nats.FileStorage,
+		Replicas: replicas,
+		MaxBytes: WebhookHandledMaxBytes,
+	}
+}
 
 // Replicas is the copies the table keeps of every store, on file storage.
 const Replicas = 3
@@ -184,6 +219,9 @@ type Store struct {
 	// Subjects is the store's subject count at ten times, where its row states one with its
 	// source; SubjectCount takes it where the stream has no message-count limit.
 	Subjects *Number
+	// MessageIDs is the ids a stream's duplicate window holds, for a row whose writers give each
+	// message one. Stream states none: its count follows the byte limit a hub gives it.
+	MessageIDs *MessageIDs
 	// AllowMsgTTL is, for a bucket, whether its stream takes a per-message TTL (Nats-TTL) on its
 	// keys, with no subject delete-marker TTL; Config renders it.
 	AllowMsgTTL bool
@@ -192,24 +230,29 @@ type Store struct {
 	// AllowAtomic is whether the store takes atomic batch publishes (allow_atomic), which
 	// nats.go's StreamConfig cannot carry: each create sends it (CreateConfig).
 	AllowAtomic bool
-	// AllowBatched is whether the stream takes fast batch publishes (allow_batched), which
-	// nats.go's StreamConfig cannot carry. Apply creates the stream without it and never changes
-	// it, since a listener build that updates the stream with nats.go's StreamConfig turns it off;
-	// the held streams update turns it on, and Check reports a stream without it as owed.
-	AllowBatched bool
-	// HeldSubjects are the keyed lanes of Stream's, subjects that only the held streams update adds
-	// to the stream, with the stack's lane key set: Apply makes and updates the stream without each
+	// HeldSubjects are the keyed lanes of Stream's: Apply makes and updates the stream without each
 	// one the stream does not hold, and keeps each one it holds, and Check reports one the stream
 	// lacks as owed.
 	HeldSubjects []string
-	// Reserved is whether the row is one the topology Job holds until its stack's cut,
-	// ENVOY_MAILBOXES' or ENVOY_NOTIFICATIONS': under the hold, an apply sends no create or update
-	// of its store or of its consumers, and makes only each declared consumer the store lacks.
+	// Reserved is whether the topology Job's hold (ENVOY_TOPOLOGY_HOLD) covers the row,
+	// ENVOY_MAILBOXES' or ENVOY_NOTIFICATIONS': under the hold, an apply sends no update of its
+	// store or of its consumers, and makes only each declared consumer the store lacks. An apply makes
+	// a missing one only where the deployment says that a missing store is made again.
 	Reserved bool
-	// Copied is whether the row's bucket is one a listener copies (internal/bus.CopiedBuckets): no
-	// apply makes it, since a bucket made again empty loses each write a listener acknowledged; an
-	// apply adopts one the hub holds and reports a missing one.
+	// Copied is whether the row's bucket is one a listener copies (internal/bus.CopiedBuckets). A
+	// bucket made again empty loses each write a listener acknowledged, so an apply makes a missing
+	// one only where the deployment says so, as with Reserved.
 	Copied bool
+	// LowersWhenEmpty is whether the topology Job may give the store's stream a smaller byte limit while the
+	// stream holds no message. A store that is often empty in use, as one of role mail is, must not set it:
+	// an apply of an older release would lower its limit.
+	LowersWhenEmpty bool
+	// Global is whether production's hub holds the store in $G, its one account until it has others. One that is
+	// missing lost what it held, so a topology Job makes none while a person restores the hub.
+	Global bool
+	// MaxBytesCap is a run's cap on this store's byte limit, 0 for none. The table sets none. A store made
+	// under a cap below its declared limit gets the cap, and one that stands between the two is as declared.
+	MaxBytesCap int64
 
 	stamps map[string]string
 }
@@ -296,18 +339,6 @@ func oneRecordPerKey() *Number {
 	return &Number{Value: "1", Source: "the bucket's History, 1: one record per key, a write replacing the record before it"}
 }
 
-func holdBarrier(bucket string) Term {
-	return Term{
-		What: "the hold barrier",
-		Size: Number{
-			Value:  strconv.Itoa(StoredRecordBytes(len("$KV."+bucket+".hold.barrier"), 0, 22)),
-			Source: "the writer hold's barrier (cybermonklabs/legion#6707, internal/holdrecord Barrier): a plain put on $KV.<bucket>.hold.barrier of a 22-character nuid hold id, in nats-server 2.15.3's file store record (server/filestore.go fileStoreMsgSizeRaw)",
-		},
-		Count:   &Number{Value: "1", Source: "the writer hold writes the one key hold.barrier in each bucket for every hold (cybermonklabs/legion#6707, internal/holdrecord Barrier)"},
-		History: oneRecordPerKey(),
-	}
-}
-
 func Declared() []Store { return DeclaredFor(DefaultInputs()) }
 
 // DeclaredFor is the table for inputs, each unset input at its default, in its owners' order. Its
@@ -324,9 +355,12 @@ func DeclaredFor(inputs Inputs) []Store {
 		rowsINFRA7051(),
 		rowsINFRA7056(),
 		intake[:],
-		rowsINFRA557(),
+		rowsINFRA557(inputs),
 		rowsINFRA9386(),
+		rowsINFRA10021(),
 		rowsINFRA8376(),
+		rowsINFRA8494(),
+		[]Store{SessionRecords()},
 		rowsINFRA8633(),
 	)
 	for i := range stores {
@@ -367,8 +401,8 @@ func (s Store) Config() nats.StreamConfig {
 	return config
 }
 
-// CreateConfig is the configuration a create of the row's store sends: Config without the
-// subjects only a held update adds (HeldSubjects), with the row's AllowAtomic.
+// CreateConfig is the configuration a create of the row's store sends: Config without its keyed
+// lanes (HeldSubjects), with the row's AllowAtomic.
 func (s Store) CreateConfig() WireConfig {
 	config := s.Config()
 	config.Subjects = slices.DeleteFunc(config.Subjects, func(subject string) bool { return slices.Contains(s.HeldSubjects, subject) })
@@ -433,11 +467,29 @@ func (s Store) OwedBy() []string {
 	return owners
 }
 
-// CarriesStreamID reports whether the row's store carries its identity in StreamIDMetadataKey,
-// which a reader records positions against: Stream and PresenceBucket's.
+// AdoptsStreamID reports whether Apply gives the row's store an identity in StreamIDMetadataKey
+// where it is there without one: Stream and PresenceBucket's, against which a reader records
+// positions; SessionRecordsBucket's, MailboxStream's and the transfer records', which the read
+// service refuses without one; FanoutBucket's, which fan-out refuses without one; and
+// PrivateProjectsBucket's, by which a reader tells a list made again from the one it replaced. Apply
+// gives one only where the stream's leader answers that the store holds none, and has led for a minute.
+func (s Store) AdoptsStreamID() bool {
+	switch s.Name() {
+	case Stream, "KV_" + PresenceBucket, "KV_" + SessionRecordsBucket, MailboxStream, "KV_" + native.TransfersBucket,
+		"KV_" + PrivateProjectsBucket, "KV_" + native.FanoutBucket:
+		return true
+	}
+	return false
+}
+
+// CarriesStreamID reports whether Apply takes the configuration of the row's store, its identity among
+// it, from the stream's leader alone, and updates it only where that leader has led for a minute, also
+// where the store holds an identity.
 func (s Store) CarriesStreamID() bool {
 	switch s.Name() {
-	case Stream, "KV_" + PresenceBucket:
+	case "KV_" + PrivateProjectsBucket,
+		"KV_" + SessionRecordsBucket,
+		"KV_" + native.FanoutBucket:
 		return true
 	}
 	return false
@@ -511,29 +563,6 @@ func objectStream(object *nats.ObjectStoreConfig) nats.StreamConfig {
 		Metadata:    object.Metadata,
 		Compression: compression,
 	}
-}
-
-// FanoutReaders are fan-out's reader durables on bucket's stream, one for each partition below
-// partitions, as provisioning makes them and fan-out reads them (fan-out's scan.ReaderDurable and
-// scan.ReaderConsumerConfig): envoy-fanout-<bucket>-p<partition>, each a pull consumer filtered on
-// the bucket's keys, delivering every message the stream holds, with no acknowledgement and no
-// inactive threshold, at the stream's copies.
-func FanoutReaders(bucket string, partitions int) []Consumer {
-	readers := make([]Consumer, 0, partitions)
-	for partition := range partitions {
-		index := strconv.Itoa(partition)
-		readers = append(readers, Consumer{
-			Config: nats.ConsumerConfig{
-				Durable:       "envoy-fanout-" + bucket + "-p" + index,
-				DeliverPolicy: nats.DeliverAllPolicy,
-				AckPolicy:     nats.AckNonePolicy,
-				FilterSubject: "$KV." + bucket + ".>",
-			},
-			Owner:  "INFRA-8633",
-			Source: "dispatch://INFRA-7052/spec, Design, \"Fan-out's readers\": one durable for each partition, pull, ack_policy none, deliver_policy all and no inactive_threshold; named and filtered as fan-out's scan.ReaderDurable and scan.ReaderConsumerConfig (legion/INFRA-8633 at c6b1625c)",
-		})
-	}
-	return readers
 }
 
 // SubjectsOverlap reports whether some literal subject matches both a and b, each a subject or a

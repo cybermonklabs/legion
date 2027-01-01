@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/big"
 	"os"
 	"reflect"
@@ -170,6 +171,10 @@ func filtersOf(config nats.ConsumerConfig) []string {
 
 func unstated(stores []topology.Store, digest string) []string {
 	var found []string
+	replays := map[string]bool{}
+	for _, reader := range topology.FanoutReaders() {
+		replays[reader.Stream+"/"+reader.Consumer.Config.Durable] = true
+	}
 	add := func(name, setting string) { found = append(found, name+": "+setting) }
 	for _, store := range stores {
 		if kinds(store) != 1 {
@@ -207,8 +212,11 @@ func unstated(stores []topology.Store, digest string) []string {
 		}
 		for _, consumer := range store.Consumers {
 			c := consumer.Config
-			if c.Durable == "" || consumer.Owner == "" || consumer.Source == "" || len(filtersOf(c)) == 0 ||
-				c.AckPolicy != nats.AckExplicitPolicy || c.AckWait <= 0 || (c.Replicas != 0 && c.Replicas != topology.Replicas) || c.MemoryStorage {
+			settled := len(filtersOf(c)) > 0 && c.AckPolicy == nats.AckExplicitPolicy && c.AckWait > 0
+			if replays[name+"/"+c.Durable] {
+				settled = c.AckPolicy == nats.AckNonePolicy && c.DeliverPolicy == nats.DeliverAllPolicy
+			}
+			if c.Durable == "" || consumer.Owner == "" || consumer.Source == "" || !settled || (c.Replicas != 0 && c.Replicas != topology.Replicas) || c.MemoryStorage {
 				add(name, "consumer "+c.Durable)
 			}
 		}
@@ -248,17 +256,22 @@ func TestEveryBucketRowNamesItsOwnerWriterRuleTTLsAndLimit(t *testing.T) {
 		topology.LegionAgentBucket:       {"INFRA-7052", 0, 64 * mib, false},
 		"legion_tasks":                   {"INFRA-7052", 0, 64 * mib, false},
 		topology.InterestBucket:          {"INFRA-7053", 0, 90 * mib, true},
-		topology.SessionBucket:           {"INFRA-7053", bus.SessionBucketMaxAge, 45 * mib, true},
+		topology.SessionBucket:           {"INFRA-7053", bus.SessionBucketMaxAge, 96 * mib, true},
 		topology.KnownSessionBucket:      {"INFRA-7053", bus.KnownSessionBucketMaxAge, 290 * mib, true},
+		topology.PresenceBucket:          {"INFRA-7053", time.Hour, 64 * mib, false},
+		native.TransfersBucket:           {"INFRA-7053", 0, 1024 * mib, true},
 		topology.RoleClaimBucket:         {"INFRA-7051", 0, 118 * mib, true},
 		topology.CIStateBucket:           {"INFRA-7056", bus.CIStateBucketMaxAge, 22_723 * mib, true},
 		topology.CIEvidenceBucket:        {"INFRA-8376", 192 * time.Hour, 198_676 * mib, true},
+		topology.MergeStateBucket:        {"INFRA-8494", 0, 67 * mib, false},
 		topology.WebhookRedeliveryBucket: {"INFRA-7056", 72 * time.Hour, 115 * mib, true},
 		topology.ListenerStateBucket:     {"INFRA-557", 20 * time.Minute, 64 * mib, false},
 		topology.LastSeenBucket:          {"INFRA-557", 4*time.Hour + 15*time.Minute, 64 * mib, false},
-		topology.PrivateProjectsBucket:   {"INFRA-9386", 0, 64 * mib, false},
-		topology.FanoutStateBucket:       {"INFRA-8633", 0, 64 * mib, true},
-		topology.FanoutLivenessBucket:    {"INFRA-8633", 10 * time.Second, 64 * mib, false},
+		topology.PrivateProjectsBucket:   {"INFRA-6179", 0, 64 * mib, false},
+		topology.PrivacyAnswerBucket:     {"INFRA-10021", 0, 64 * mib, false},
+		topology.WebhookHandledBucket:    {"INFRA-7056", 72 * time.Hour, 25_600 * mib, false},
+		topology.FanoutStateBucket:       {"INFRA-8633", 0, 16_558 * mib, true},
+		topology.FanoutLivenessBucket:    {"INFRA-8633", 7 * time.Second, 64 * mib, false},
 	}
 	seen := map[string]bool{}
 	for _, store := range topology.Declared() {
@@ -313,6 +326,7 @@ func TestTheTableNamesTheStoresItsProgramsOpen(t *testing.T) {
 		{topology.CIEvidenceBucket, cievidence.EvidenceBucketName},
 		{topology.LegionAgentBucket, bus.LegionAgentBucket},
 		{topology.DPoPProofBucket, bus.DPoPProofBucket},
+		{topology.MergeStateBucket, bus.MergeStateBucket},
 		{topology.WebhookRedeliveryBucket, bus.WebhookRedeliveryBucket},
 		{topology.LastSeenBucket, bus.LastSeenBucket},
 		{topology.SessionConsumersBucket, consumernames.SessionBucket},
@@ -364,8 +378,8 @@ func TestEveryStoreHasAByteLimitOrNamesTheInputsItWaitsFor(t *testing.T) {
 			unresolved = append(unresolved, store.Name())
 		}
 	}
-	if !slices.Equal(unresolved, []string{topology.MailboxStream, topology.ControlStream}) {
-		t.Errorf("the unresolved rows are %v, want ENVOY_MAILBOXES' and ENVOY_CONTROL's", unresolved)
+	if len(unresolved) > 0 {
+		t.Errorf("the rows %v wait for a byte limit, so no apply makes their stores", unresolved)
 	}
 	faulted := topology.Declared()
 	i := rowIndex(t, faulted, "KV_"+topology.InterestBucket)
@@ -387,21 +401,16 @@ func TestTheMessageStreamsDeclareNoMaxMsgSize(t *testing.T) {
 	}
 }
 
-const intakeQueueMessages = 1_600_000
-
-func TestEveryStoreDiscardsNewAndOnlyIntakesQueueHasACountLimit(t *testing.T) {
+func TestEveryStoreDiscardsNewAndHasTheCountLimitOfItsOwner(t *testing.T) {
 	t.Parallel()
+	limits := map[string]int64{topology.IntakeDeliveriesStream: 1_600_000}
 	for _, store := range topology.Declared() {
 		config := store.Config()
 		if config.Discard != nats.DiscardNew {
 			t.Errorf("%s discards %s, want %s", store.Name(), config.Discard, nats.DiscardNew)
 		}
-		count := int64(0)
-		if store.Name() == topology.IntakeDeliveriesStream {
-			count = intakeQueueMessages
-		}
-		if got := max(config.MaxMsgs, 0); got != count {
-			t.Errorf("%s has a count limit of %d, want %d", store.Name(), got, count)
+		if got, want := max(config.MaxMsgs, 0), limits[store.Name()]; got != want {
+			t.Errorf("%s has a count limit of %d, want %d", store.Name(), got, want)
 		}
 	}
 }
@@ -434,10 +443,8 @@ func ageFaults(stores []topology.Store) []string {
 			if len(store.Consumers) == 0 {
 				found = append(found, store.Name()+" declares no consumer, so it would keep nothing")
 			}
-		case store.Name() == topology.Stream && config.MaxAge != 72*time.Hour:
+		case slices.Contains([]string{topology.Stream, topology.MailboxStream}, store.Name()) && config.MaxAge != 72*time.Hour:
 			found = append(found, fmt.Sprintf("%s keeps messages for %s, want 72h", store.Name(), config.MaxAge))
-		case store.Name() == topology.ControlStream && config.MaxAge != 48*time.Hour:
-			found = append(found, fmt.Sprintf("%s keeps messages for %s, want 48h", store.Name(), config.MaxAge))
 		}
 	}
 	return found
@@ -454,7 +461,7 @@ func TestOnlyTheDeclaredInterestStreamsHaveInterestRetentionAndNoAge(t *testing.
 	}{
 		{topology.IntakeDeliveriesStream, func(c *nats.StreamConfig) { c.MaxAge = time.Hour }},
 		{topology.Stream, func(c *nats.StreamConfig) { c.MaxAge = 24 * time.Hour }},
-		{topology.ControlStream, func(c *nats.StreamConfig) { c.MaxAge = 72 * time.Hour }},
+		{topology.MailboxStream, func(c *nats.StreamConfig) { c.MaxAge = 0 }},
 		{topology.MeasureStream, func(c *nats.StreamConfig) { c.Retention = nats.InterestPolicy }},
 	} {
 		faulted := topology.Declared()
@@ -471,7 +478,7 @@ func TestOnlyTheDeclaredInterestStreamsHaveInterestRetentionAndNoAge(t *testing.
 
 const notificationsAll = bus.NotificationTopicPrefix + ">"
 
-func notificationStreamFaults(stores []topology.Store, exceptions map[string]string) []string {
+func notificationStreamFaults(stores []topology.Store, exceptions map[string][]string) []string {
 	var found []string
 	for _, store := range stores {
 		config := store.Config()
@@ -480,7 +487,7 @@ func notificationStreamFaults(stores []topology.Store, exceptions map[string]str
 		}
 		under := slices.ContainsFunc(config.Subjects, func(subject string) bool { return topology.SubjectsOverlap(subject, notificationsAll) })
 		if want, excepted := exceptions[config.Name]; excepted {
-			if !slices.Equal(config.Subjects, []string{want}) {
+			if !slices.Equal(config.Subjects, want) {
 				found = append(found, config.Name)
 			}
 			continue
@@ -492,47 +499,39 @@ func notificationStreamFaults(stores []topology.Store, exceptions map[string]str
 	return found
 }
 
-func declaredExceptions(t *testing.T) map[string]string {
-	t.Helper()
-	exceptions := map[string]string{}
-	for _, name := range []string{topology.CIEventsStream, topology.ControlStream, topology.MailboxStream} {
-		subjects := rowNamed(t, name).Stream.Subjects
-		if len(subjects) != 1 {
-			t.Fatalf("%s's declared row holds %v, want one subject", name, subjects)
-		}
-		exceptions[name] = subjects[0]
+func carriedButNotDeclared(declared []string) []string {
+	return slices.DeleteFunc(bus.StreamCarriedSubjects(), func(carried string) bool { return slices.Contains(declared, carried) })
+}
+
+func TestTheNotificationsRowDeclaresEachSubjectThatTheStreamCarries(t *testing.T) {
+	t.Parallel()
+	declared := rowNamed(t, topology.Stream).Stream.Subjects
+	if lacked := carriedButNotDeclared(declared); len(lacked) > 0 {
+		t.Fatalf("ENVOY_NOTIFICATIONS' row lacks %q, which internal/bus's stream carries", lacked)
 	}
-	return exceptions
+	for _, carried := range bus.StreamCarriedSubjects() {
+		without := slices.DeleteFunc(slices.Clone(declared), func(subject string) bool { return subject == carried })
+		if lacked := carriedButNotDeclared(without); !slices.Equal(lacked, []string{carried}) {
+			t.Errorf("control: a row without %s lacks %q, want that subject alone", carried, lacked)
+		}
+	}
 }
 
 func TestTheTopologyHoldsOneNotificationStream(t *testing.T) {
 	t.Parallel()
 	stores := topology.Declared()
-	exceptions := declaredExceptions(t)
-	if got := exceptions[topology.ControlStream]; got != "notifications.envoy.control.>" {
-		t.Fatalf("ENVOY_CONTROL's declared row holds %q, want notifications.envoy.control.>", got)
+	exceptions := map[string][]string{
+		topology.CIEventsStream: {"notifications.ci.>"},
+		topology.MailboxStream:  {"notifications.envoy.mailbox.session.>"},
 	}
 	if found := notificationStreamFaults(stores, exceptions); len(found) > 0 {
 		t.Fatalf("the streams %v hold subjects under notifications.", found)
 	}
 	subjects := rowNamed(t, topology.Stream).Stream.Subjects
-	for _, carried := range bus.StreamCarriedSubjects() {
-		if !slices.Contains(subjects, carried) {
-			t.Errorf("ENVOY_NOTIFICATIONS lacks %s, which internal/bus's stream carries", carried)
-		}
-	}
-	const privateWake = "private.*.notifications.legion.*.wake"
-	privateCount := 0
 	for _, subject := range subjects {
-		if strings.HasPrefix(subject, "private.") {
-			privateCount++
-			if subject != privateWake {
-				t.Errorf("ENVOY_NOTIFICATIONS carries private pattern %q, want only %q", subject, privateWake)
-			}
+		if strings.HasPrefix(subject, "private.") && subject != bus.PrivateLegionWakeSubjects() {
+			t.Errorf("ENVOY_NOTIFICATIONS carries the private pattern %q, want none but the private wakes", subject)
 		}
-	}
-	if privateCount != 1 {
-		t.Errorf("ENVOY_NOTIFICATIONS carries %d private patterns, want exactly one", privateCount)
 	}
 	captures := func(patterns []string, topic string) int {
 		count := 0
@@ -543,54 +542,40 @@ func TestTheTopologyHoldsOneNotificationStream(t *testing.T) {
 		}
 		return count
 	}
-	control := rowNamed(t, topology.ControlStream).Stream.Subjects
 	for _, topic := range []string{
-		"notifications.envoy.fanout.owner.0",
-		"notifications.envoy.context.ses_a.ctx_a",
-		"notifications.envoy.authority.repository.acme.widgets",
-		"notifications.envoy.authority.pass",
 		"notifications.envoy.deadletter.ses_a.ctx_a",
-		"notifications.envoy.deadletter.r.INFRA.reviewer",
 		"notifications.envoy.deadletter.r.ctx_a",
-		"notifications.envoy.retire.ses_a",
 		"notifications.envoy.agentinput.cut",
-		"notifications.envoy.catchup.visibility",
-		"notifications.envoy.catchup.witness",
-		"notifications.envoy.hold.barrier",
 		"notifications.envoy.brokerwake.INFRA",
 		"notifications.envoy.notice.INFRA.ses_a",
 		"notifications.legion.infra.input.v1.ses_a.message",
-		"private.INFRA.notifications.legion.infra.wake",
+		"private.INFRA.notifications.legion.wake",
 	} {
 		if count := captures(subjects, topic); count != 1 {
 			t.Errorf("ENVOY_NOTIFICATIONS captures %s with %d subjects, want exactly one", topic, count)
-		}
-		if captures(control, topic) != 0 {
-			t.Errorf("ENVOY_CONTROL captures %s, which ENVOY_NOTIFICATIONS holds", topic)
-		}
-	}
-	for _, topic := range []string{
-		"notifications.envoy.control.catchup.witness",
-		"notifications.envoy.control.catchup.visibility",
-		"notifications.envoy.control.fanout.pass",
-		"notifications.envoy.control.fanout.fence.0",
-	} {
-		if captures(control, topic) != 1 || captures(subjects, topic) != 0 {
-			t.Errorf("%s is captured by ENVOY_CONTROL %d times and by ENVOY_NOTIFICATIONS %d times, want once by ENVOY_CONTROL alone", topic, captures(control, topic), captures(subjects, topic))
 		}
 	}
 	for _, topic := range []string{
 		"notifications.envoy.mailbox.ses_a.ctx_a",
 		"notifications.envoy.agentinput.cut.extra",
+		"notifications.envoy.fanout.owner.0",
+		"notifications.envoy.context.ses_a.ctx_a",
+		"notifications.envoy.authority.repository.acme.widgets",
+		"notifications.envoy.authority.pass",
 		"notifications.envoy.retire",
-		"notifications.envoy.retire.ses_a.extra",
+		"notifications.envoy.retire.ses_a",
+		"notifications.envoy.catchup.visibility",
+		"notifications.envoy.catchup.witness",
+		"notifications.envoy.control.catchup.witness",
+		"notifications.envoy.control.fanout.pass",
 		"notifications.envoy.deadletter.ses_a",
+		"notifications.envoy.deadletter.r.INFRA.reviewer",
 		"notifications.envoy.mark.ses_a",
 		"notifications.envoy.mark.owner.daemon.ses_a",
 		"notifications.envoy.ownerwake.daemon",
 		"notifications.role.INFRA.reviewer",
 		"private.INFRA.notifications.agent.ses_a",
-		"private.INFRA.notifications.legion.wake",
+		"private.INFRA.notifications.legion.infra.wake",
 		"private.IN.FRA.notifications.legion.infra.wake",
 	} {
 		if captures(subjects, topic) != 0 {
@@ -605,25 +590,21 @@ func TestTheTopologyHoldsOneNotificationStream(t *testing.T) {
 	stream := func(name string, subjects ...string) topology.Store {
 		return topology.Store{Stream: &nats.StreamConfig{Name: name, Subjects: subjects}}
 	}
-	if got := notificationStreamFaults(append(slices.Clone(stores), stream("ENVOY_THIRD", "notifications.envoy.control.third.>")), exceptions); !slices.Equal(got, []string{"ENVOY_THIRD"}) {
-		t.Fatalf("control: a third stream under ENVOY_CONTROL's family is named %v", got)
+	if got := notificationStreamFaults(append(slices.Clone(stores), stream("ENVOY_THIRD", "notifications.envoy.mailbox.third.>")), exceptions); !slices.Equal(got, []string{"ENVOY_THIRD"}) {
+		t.Fatalf("control: a third stream under ENVOY_MAILBOXES' family is named %v", got)
 	}
 	widened := topology.Declared()
-	i := rowIndex(t, widened, topology.ControlStream)
+	i := rowIndex(t, widened, topology.MailboxStream)
 	config := *widened[i].Stream
-	config.Subjects = append(slices.Clone(config.Subjects), "notifications.envoy.controlled.>")
+	config.Subjects = append(slices.Clone(config.Subjects), "notifications.envoy.mailbox.role.>")
 	widened[i].Stream = &config
-	if got := notificationStreamFaults(widened, exceptions); !slices.Equal(got, []string{topology.ControlStream}) {
-		t.Fatalf("control: a second subject on ENVOY_CONTROL is named %v", got)
+	if got := notificationStreamFaults(widened, exceptions); !slices.Equal(got, []string{topology.MailboxStream}) {
+		t.Fatalf("control: role mail on ENVOY_MAILBOXES is named %v", got)
 	}
-	undeclared := map[string]string{}
-	for name, subject := range exceptions {
-		if name != topology.ControlStream {
-			undeclared[name] = subject
-		}
-	}
-	if got := notificationStreamFaults(stores, undeclared); !slices.Equal(got, []string{topology.ControlStream}) {
-		t.Fatalf("control: without ENVOY_CONTROL's declared row the check names %v, want ENVOY_CONTROL", got)
+	undeclared := maps.Clone(exceptions)
+	delete(undeclared, topology.MailboxStream)
+	if got := notificationStreamFaults(stores, undeclared); !slices.Equal(got, []string{topology.MailboxStream}) {
+		t.Fatalf("control: with no exception for ENVOY_MAILBOXES the check names %v, want ENVOY_MAILBOXES", got)
 	}
 }
 
@@ -645,17 +626,17 @@ func overlaps(stores []topology.Store) []string {
 
 func TestTheDeclaredStreamsOverlapNoSubject(t *testing.T) {
 	t.Parallel()
-	stores := append(topology.Declared(), topology.TransfersFixedSettings())
-	if found := overlaps(stores); len(found) > 0 {
+	if found := overlaps(topology.Declared()); len(found) > 0 {
 		t.Fatalf("declared subjects overlap: %v", found)
 	}
 	widened := topology.Declared()
 	i := rowIndex(t, widened, topology.Stream)
 	config := *widened[i].Stream
-	config.Subjects = append(slices.Clone(config.Subjects), topology.ControlSubjects...)
+	const copies = "notifications.envoy.mailbox.session.>"
+	config.Subjects = append(slices.Clone(config.Subjects), copies)
 	widened[i].Stream = &config
-	if found, want := overlaps(widened), []string{topology.Stream + " " + topology.ControlSubjects[0] + " overlaps " + topology.ControlStream + " " + topology.ControlSubjects[0]}; !slices.Equal(found, want) {
-		t.Fatalf("control: ENVOY_NOTIFICATIONS on %s is found overlapping %v, want %v", topology.ControlSubjects[0], found, want)
+	if found, want := overlaps(widened), []string{topology.Stream + " " + copies + " overlaps " + topology.MailboxStream + " " + copies}; !slices.Equal(found, want) {
+		t.Fatalf("control: ENVOY_NOTIFICATIONS on %s is found overlapping %v, want %v", copies, found, want)
 	}
 	for _, row := range []struct {
 		a, b string
@@ -690,8 +671,8 @@ func notificationFaults(row topology.Store) []string {
 	if config.AllowRollup || config.AllowDirect || config.DenyDelete || config.DenyPurge || config.AllowMsgTTL {
 		fault("roll-ups %t, direct gets %t, deny delete %t, deny purge %t and message TTLs %t, want all false until the switch", config.AllowRollup, config.AllowDirect, config.DenyDelete, config.DenyPurge, config.AllowMsgTTL)
 	}
-	if row.AllowAtomic || !row.AllowBatched {
-		fault("allow_atomic %t and allow_batched %t, want false and true", row.AllowAtomic, row.AllowBatched)
+	if row.AllowAtomic {
+		fault("allow_atomic true, want false")
 	}
 	if config.SubjectDeleteMarkerTTL != 0 {
 		fault("a subject delete-marker TTL %s", config.SubjectDeleteMarkerTTL)
@@ -723,7 +704,6 @@ func TestTheNotificationRowHoldsItsBehavioralContract(t *testing.T) {
 	}{
 		{"one message a subject", func(row *topology.Store) { row.Stream.MaxMsgsPerSubject = 1 }},
 		{"direct gets", func(row *topology.Store) { row.Stream.AllowDirect = true }},
-		{"no fast batches", func(row *topology.Store) { row.AllowBatched = false }},
 		{"atomic batches", func(row *topology.Store) { row.AllowAtomic = true }},
 		{"a held capture applied", func(row *topology.Store) { row.HeldSubjects = row.HeldSubjects[1:] }},
 	} {
@@ -732,78 +712,6 @@ func TestTheNotificationRowHoldsItsBehavioralContract(t *testing.T) {
 		faulted.Stream = &stream
 		control.change(&faulted)
 		if got := notificationFaults(faulted); len(got) != 1 {
-			t.Errorf("control: %s names %v, want one fault", control.name, got)
-		}
-	}
-}
-
-func controlFaults(row, notifications topology.Store) []string {
-	config := row.Config()
-	var found []string
-	fault := func(format string, args ...any) { found = append(found, fmt.Sprintf(format, args...)) }
-	if !slices.Equal(config.Subjects, []string{"notifications.envoy.control.>"}) {
-		fault("subjects %v, want notifications.envoy.control.>", config.Subjects)
-	}
-	if !config.DenyDelete || !config.DenyPurge {
-		fault("deny delete %t and deny purge %t, want both", config.DenyDelete, config.DenyPurge)
-	}
-	if config.AllowMsgTTL || config.SubjectDeleteMarkerTTL != 0 {
-		fault("message TTLs %t and a delete-marker TTL %s, want neither", config.AllowMsgTTL, config.SubjectDeleteMarkerTTL)
-	}
-	if config.MaxMsgsPerSubject > 0 {
-		fault("a per-subject message limit of %d, want none", config.MaxMsgsPerSubject)
-	}
-	if config.Discard != nats.DiscardNew {
-		fault("discard %s, want new", config.Discard)
-	}
-	if want := notifications.Config(); config.Replicas != want.Replicas || config.Storage != want.Storage || !reflect.DeepEqual(config.Placement, want.Placement) {
-		fault("%d copies on %s storage placed %v, want ENVOY_NOTIFICATIONS' %d on %s placed %v", config.Replicas, config.Storage, config.Placement, want.Replicas, want.Storage, want.Placement)
-	}
-	if config.MaxAge != 48*time.Hour {
-		fault("an age of %s, want 48h", config.MaxAge)
-	}
-	if config.Retention != nats.LimitsPolicy {
-		fault("%s retention, want limits", config.Retention)
-	}
-	if !row.BackedUp {
-		fault("not marked for backup")
-	}
-	if !row.Unresolved() {
-		fault("a byte limit of %d, which its owners have not stated", config.MaxBytes)
-	}
-	owed := strings.Join(row.Owed(), "\n")
-	for _, owner := range []string{"INFRA-8633", "INFRA-8632"} {
-		if !strings.Contains(owed, owner) {
-			fault("names no input %s owes", owner)
-		}
-	}
-	return found
-}
-
-func TestTheControlRowHoldsItsBehavioralContract(t *testing.T) {
-	t.Parallel()
-	row, notifications := rowNamed(t, topology.ControlStream), rowNamed(t, topology.Stream)
-	if found := controlFaults(row, notifications); len(found) > 0 {
-		t.Fatalf("ENVOY_CONTROL's row breaks its contract: %v", found)
-	}
-	for _, control := range []struct {
-		name   string
-		change func(*topology.Store)
-	}{
-		{"deny_purge false", func(row *topology.Store) { row.Stream.DenyPurge = false }},
-		{"deny_delete false", func(row *topology.Store) { row.Stream.DenyDelete = false }},
-		{"its subject dropped", func(row *topology.Store) { row.Stream.Subjects = nil }},
-		{"message TTLs allowed", func(row *topology.Store) { row.Stream.AllowMsgTTL = true }},
-		{"one message a subject", func(row *topology.Store) { row.Stream.MaxMsgsPerSubject = 1 }},
-		{"a 72-hour age", func(row *topology.Store) { row.Stream.MaxAge = 72 * time.Hour }},
-		{"a guessed capacity", func(row *topology.Store) { row.Stream.MaxBytes = 1 << 30 }},
-		{"no backup", func(row *topology.Store) { row.BackedUp = false }},
-	} {
-		faulted := rowNamed(t, topology.ControlStream)
-		stream := *faulted.Stream
-		faulted.Stream = &stream
-		control.change(&faulted)
-		if got := controlFaults(faulted, notifications); len(got) != 1 {
 			t.Errorf("control: %s names %v, want one fault", control.name, got)
 		}
 	}
@@ -818,8 +726,8 @@ func TestTheClickHouseNotificationsDurableIsTheListenersDeclaration(t *testing.T
 			declared = &consumer.Config
 		}
 	}
-	if declared == nil || len(row.Consumers) != 1 {
-		t.Fatalf("ENVOY_NOTIFICATIONS declares %v, want clickhouse-notifications alone", row.Consumers)
+	if readers := len(topology.FanoutLogReaders()); declared == nil || len(row.Consumers) != 1+readers {
+		t.Fatalf("ENVOY_NOTIFICATIONS declares %v, want clickhouse-notifications and fan-out's %d readers", row.Consumers, readers)
 	}
 	sameAsListener := func(config nats.ConsumerConfig) bool {
 		want := bus.ClickHouseDurableConfig()
@@ -840,40 +748,18 @@ func TestTheClickHouseNotificationsDurableIsTheListenersDeclaration(t *testing.T
 	}
 }
 
-func TestFanoutReadersArePullDurablesOfEveryPartition(t *testing.T) {
+func TestOnlyTheStoresWhoseReadersNeedAStreamIDAdoptOne(t *testing.T) {
 	t.Parallel()
-	readers := topology.FanoutReaders(topology.PresenceBucket, 3)
-	if len(readers) != 3 {
-		t.Fatalf("FanoutReaders gives %d readers for 3 partitions", len(readers))
-	}
-	for i, reader := range readers {
-		c := reader.Config
-		want := nats.ConsumerConfig{
-			Durable:       fmt.Sprintf("envoy-fanout-envoy_presence-p%d", i),
-			DeliverPolicy: nats.DeliverAllPolicy,
-			AckPolicy:     nats.AckNonePolicy,
-			FilterSubject: "$KV.envoy_presence.>",
-		}
-		if !reflect.DeepEqual(c, want) {
-			t.Errorf("reader %d is %+v, want %+v", i, c, want)
-		}
-		if reader.Owner == "" || reader.Source == "" {
-			t.Errorf("reader %s names no owner or source", c.Durable)
+	var adopting []string
+	for _, store := range topology.Declared() {
+		if store.AdoptsStreamID() {
+			adopting = append(adopting, store.Name())
 		}
 	}
-}
-
-func TestOnlyThePresenceBucketAndTheNotificationStreamCarryAStreamID(t *testing.T) {
-	t.Parallel()
-	var carrying []string
-	stores := append(topology.Declared(), topology.Store{Bucket: &nats.KeyValueConfig{Bucket: topology.PresenceBucket}})
-	for _, store := range stores {
-		if store.CarriesStreamID() {
-			carrying = append(carrying, store.Name())
-		}
-	}
-	if want := []string{topology.Stream, "KV_" + topology.PresenceBucket}; !slices.Equal(carrying, want) {
-		t.Fatalf("the stores that carry a stream id are %v, want %v", carrying, want)
+	want := []string{topology.Stream, topology.MailboxStream, "KV_" + topology.PresenceBucket, "KV_envoy_transfers",
+		"KV_" + topology.PrivateProjectsBucket, "KV_" + topology.SessionRecordsBucket, "KV_" + topology.FanoutStateBucket}
+	if !slices.Equal(adopting, want) {
+		t.Fatalf("the stores that are given a stream id where they hold none are %v, want %v", adopting, want)
 	}
 }
 
@@ -882,7 +768,6 @@ type pinnedStore struct {
 	BackedUp     bool                  `json:"backed_up,omitempty"`
 	Config       nats.StreamConfig     `json:"config"`
 	AllowAtomic  bool                  `json:"allow_atomic,omitempty"`
-	AllowBatched bool                  `json:"allow_batched,omitempty"`
 	HeldSubjects []string              `json:"held_subjects,omitempty"`
 	Reserved     bool                  `json:"reserved,omitempty"`
 	Copied       bool                  `json:"copied,omitempty"`
@@ -899,7 +784,7 @@ func render(t *testing.T, stores []topology.Store, inputs topology.Inputs) pinne
 	t.Helper()
 	rendering := pinnedRendering{Version: topology.Version, Inputs: topology.InputsDigest(inputs)}
 	for _, store := range stores {
-		pinned := pinnedStore{Name: store.Name(), BackedUp: store.BackedUp, Config: store.Config(), AllowAtomic: store.AllowAtomic, AllowBatched: store.AllowBatched,
+		pinned := pinnedStore{Name: store.Name(), BackedUp: store.BackedUp, Config: store.Config(), AllowAtomic: store.AllowAtomic,
 			HeldSubjects: store.HeldSubjects, Reserved: store.Reserved, Copied: store.Copied}
 		for _, consumer := range store.Consumers {
 			pinned.Consumers = append(pinned.Consumers, consumer.Config)
@@ -1166,7 +1051,7 @@ func TestEveryDeclaredBucketKeepsOneRecordPerKey(t *testing.T) {
 	t.Parallel()
 	stores := topology.Declared()
 	if kept := historyRows(stores); len(kept) > 0 {
-		t.Fatalf("the bucket rows %v keep more than one record per key, which needs a barrier reserve reviewed for them", kept)
+		t.Fatalf("the bucket rows %v keep more than one record per key, and each row counts one", kept)
 	}
 	faulted := topology.Declared()
 	bucket := rowIndex(t, faulted, "KV_"+topology.InterestBucket)
@@ -1274,7 +1159,7 @@ func TestTheCopiedRowsAreTheBucketsAListenerCopies(t *testing.T) {
 
 // The rows marked Reserved are ENVOY_MAILBOXES' and ENVOY_NOTIFICATIONS', the two that the topology
 // Job holds until its stack's cut, and no other. The controls unmark the notification stream and
-// mark the control stream.
+// mark the CI events stream.
 func TestTheReservedRowsAreTheMailboxAndNotificationStreams(t *testing.T) {
 	t.Parallel()
 	reserved := func(store topology.Store) bool { return store.Reserved }
@@ -1288,7 +1173,7 @@ func TestTheReservedRowsAreTheMailboxAndNotificationStreams(t *testing.T) {
 		change    func(*topology.Store)
 	}{
 		{"the notification stream unmarked", topology.Stream, func(row *topology.Store) { row.Reserved = false }},
-		{"the control stream marked", topology.ControlStream, func(row *topology.Store) { row.Reserved = true }},
+		{"the CI events stream marked", topology.CIEventsStream, func(row *topology.Store) { row.Reserved = true }},
 	} {
 		changed := rows()
 		setRow(changed, control.row, control.change)
@@ -1298,24 +1183,26 @@ func TestTheReservedRowsAreTheMailboxAndNotificationStreams(t *testing.T) {
 	}
 }
 
-// ENVOY_NOTIFICATIONS and ENVOY_MAILBOXES each count the barrier messages of the writer holds of
-// 72 hours: two for each of the 147 holds, the backup schedule's and R1's raising holds,
-// each a put of the 22-character hold id, 84 B on ENVOY_NOTIFICATIONS' subject and 127 B on
-// ENVOY_MAILBOXES', whose put carries Nats-TTL 72h. The role service's copies are no input of
-// ENVOY_MAILBOXES. The breaks it catches are a reserved row that leaves the barriers out of its
-// input, and one that waits for the role service's copies.
-func TestTheReservedRowsCountTheHoldBarriers(t *testing.T) {
+// An empty stream of any other row keeps its larger limit: one of role mail is often empty, and an apply
+// of an older release would lower its limit. The control allows it for the mailbox stream.
+func TestOnlyTheCICopiesRowLowersAnEmptyStreamsLimit(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ stream, size string }{{topology.Stream, "84"}, {topology.MailboxStream, "127"}} {
-		store := rowNamed(t, row.stream)
-		if !slices.ContainsFunc(store.Sizing.Terms, func(term topology.Term) bool {
-			return strings.HasPrefix(term.What, "the hold barriers ") && term.Size.Value == row.size && term.Count != nil && term.Count.Value == "294"
-		}) {
-			t.Errorf("%s's input holds no term of 294 hold barriers of %s B", row.stream, row.size)
-		}
+	lowers := func(store topology.Store) bool { return store.LowersWhenEmpty }
+	want := []string{topology.CICopiesStream}
+	if got := markedRows(topology.Declared(), lowers); !slices.Equal(got, want) {
+		t.Fatalf("the rows marked LowersWhenEmpty are %v, want %v", got, want)
 	}
-	if owed := rowNamed(t, topology.MailboxStream).Owed(); slices.ContainsFunc(owed, func(input string) bool { return strings.Contains(input, "role service's retained copies") }) {
-		t.Errorf("ENVOY_MAILBOXES waits for the role service's copies: %v", owed)
+	changed := topology.Declared()
+	setRow(changed, topology.MailboxStream, func(row *topology.Store) { row.LowersWhenEmpty = true })
+	if got := markedRows(changed, lowers); slices.Equal(got, want) {
+		t.Errorf("control: the mailbox stream marked still reads as %v", got)
+	}
+}
+
+func TestTheMailboxStreamOwesNoNumber(t *testing.T) {
+	t.Parallel()
+	if owed := rowNamed(t, topology.MailboxStream).Owed(); len(owed) > 0 {
+		t.Errorf("ENVOY_MAILBOXES waits for %v, want no owed number", owed)
 	}
 }
 
@@ -1334,5 +1221,50 @@ func TestABucketRowCanRefuseRollups(t *testing.T) {
 	plain.AllowRollup = false
 	if !reflect.DeepEqual(plain, rendered) {
 		t.Fatalf("NoRollup changes another bucket setting: got %+v, want %+v", rendered, plain)
+	}
+}
+
+// The presence row holds its owner's settings: a bucket named envoy_presence of history 1, an age
+// of one hour, file storage and 3 replicas, at the 64 MiB floor, with rollup headers refused, which
+// a bucket row allows by default, and no subject delete marker.
+func TestThePresenceRowHoldsItsOwnersSpec(t *testing.T) {
+	t.Parallel()
+	row := rowNamed(t, "KV_envoy_presence")
+	if row.Bucket == nil || row.Stream != nil {
+		t.Fatalf("the presence row sets a stream (%t) and a bucket (%t), want the bucket form alone", row.Stream != nil, row.Bucket != nil)
+	}
+	got := row.Config()
+	want := topology.Store{Bucket: &nats.KeyValueConfig{
+		Bucket: "envoy_presence", History: 1, TTL: time.Hour, MaxBytes: 64 * mib, Storage: nats.FileStorage, Replicas: 3,
+	}}.Config()
+	want.AllowRollup = false
+	want.Metadata = got.Metadata
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the presence row renders\n%+v\nwant the bucket's stream with rollup headers refused\n%+v", got, want)
+	}
+}
+
+func TestTheOwningCodeBucketsKeepTheirStorageAndHistory(t *testing.T) {
+	t.Parallel()
+	for _, want := range []nats.KeyValueConfig{
+		{Bucket: "envoy_merge_state", Storage: nats.FileStorage, History: 1, Replicas: 3},
+		{Bucket: "envoy_webhook_redelivery", Storage: nats.FileStorage, History: 1, Replicas: 3, TTL: 72 * time.Hour},
+	} {
+		t.Run(want.Bucket, func(t *testing.T) {
+			row := rowNamed(t, "KV_"+want.Bucket)
+			if row.Bucket == nil || row.Stream != nil || row.Object != nil {
+				t.Fatal("the owning code's store must be a bucket row")
+			}
+			got := row.Bucket
+			if got.Storage != want.Storage || got.History != want.History || got.Replicas != want.Replicas || got.TTL != want.TTL {
+				t.Errorf("bucket settings = %+v; want storage %v, history %d, replicas %d, age %s",
+					*got, want.Storage, want.History, want.Replicas, want.TTL)
+			}
+			cfg := row.Config()
+			if cfg.Storage != nats.FileStorage || cfg.MaxMsgsPerSubject != 1 {
+				t.Errorf("stream storage = %v, history = %d; want file storage and one value per key",
+					cfg.Storage, cfg.MaxMsgsPerSubject)
+			}
+		})
 	}
 }

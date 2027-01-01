@@ -16,6 +16,7 @@ import {
   deleteRelayCapturingStreams,
   deliveryFor,
   messageStream,
+  natsConnection,
   type OmpNatsGuard,
   ompNatsGuard,
   ompRoot,
@@ -30,8 +31,10 @@ import {
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { endsWhole, writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { settled, timeLeft, until as waitUntil } from "@legion/test-fixtures/wait";
-import { connect, createInbox, headers, type NatsConnection, StringCodec } from "nats";
+import { createInbox, errors, headers, type NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
+import { LISTENER_LONGEST_WAIT_MS } from "../src/ended-subagent-mail";
 import { readCardLines } from "./card-entries";
 
 export function createCardDeliveryFixture() {
@@ -264,10 +267,13 @@ export default function heldCommand(pi) {
 `;
 }
 
+function relativeSpecifier(file: string, target: string): string {
+  const relative = path.relative(path.dirname(file), target);
+  return JSON.stringify(relative.startsWith("../") ? relative : `./${relative}`);
+}
+
 function untypedHostExtension(entry: string, file: string): string {
-  const relative = path.relative(path.dirname(file), entry);
-  const specifier = relative.startsWith("../") ? relative : `./${relative}`;
-  return `import plugin from ${JSON.stringify(specifier)};
+  return `import plugin from ${relativeSpecifier(file, entry)};
 
 export default function untypedHost(pi) {
   const host = new Proxy(pi, {
@@ -281,6 +287,38 @@ export default function untypedHost(pi) {
     },
   });
   return plugin(host);
+}
+`;
+}
+
+export function subagentNoticeFile(root: string, state: "idle" | "working", session: string) {
+  return path.join(root, `notice-${state}-${encodeURIComponent(session)}`);
+}
+
+function subagentNoticeExtension(root: string, file: string): string {
+  const inbox = path.join(import.meta.dir, "../src/subagent-inbox.ts");
+  return `
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { showSubagentNotice } from ${relativeSpecifier(file, inbox)};
+export default function (pi) {
+  const shown = new Map();
+  pi.on("session_start", (_event, ctx) => {
+    const session = encodeURIComponent(ctx.sessionManager.getSessionId());
+    ctx.setInterval(() => {
+      const state = ctx.isIdle() ? "idle" : "working";
+      const asked = ${JSON.stringify(path.join(root, "notice-"))} + state + "-" + session;
+      if (shown.has(asked) || !existsSync(asked)) return;
+      shown.set(asked, readFileSync(asked, "utf8"));
+      showSubagentNotice(pi, ctx, shown.get(asked));
+      writeFileSync(asked + "-sent", "");
+    }, 50);
+  });
+  pi.on("message_end", (event) => {
+    if (event.message.role !== "custom") return;
+    for (const [asked, notice] of shown) {
+      if (event.message.content === notice) writeFileSync(asked + "-written", "");
+    }
+  });
 }
 `;
 }
@@ -358,6 +396,7 @@ async function startSession(
     readonly subagentDirect?: boolean;
     readonly watchAgentParking?: boolean;
     readonly probeTaskThreads?: boolean;
+    readonly showsSubagentNotices?: boolean;
   } = {}
 ): Promise<CardSession> {
   const {
@@ -442,6 +481,18 @@ async function startSession(
         delivery: stored?.mode ?? "steer",
         accepted_as: "user_turn",
         attempt: Number(take[2]),
+      });
+    }
+    const read = url.pathname.match(/^\/api\/v1\/messages\/([^/]+)$/);
+    if (read !== null && request.method === "GET") {
+      const messageID = read[1] as string;
+      return Response.json({
+        message: {
+          id: messageID,
+          body: sends.get(messageID)?.body ?? "",
+          deliveries: [{ attempt: 1, session_id: sid, state: "sent", reply_id: null }],
+        },
+        replies: [],
       });
     }
     if (/^\/api\/v1\/messages\/[^/]+\/reply$/.test(url.pathname)) {
@@ -579,6 +630,11 @@ export default function (pi) {
       );
       loaded.push(probe);
     }
+    if (options.showsSubagentNotices) {
+      const teller = path.join(root, "subagent-notice.ts");
+      await writeFile(teller, subagentNoticeExtension(root, teller));
+      loaded.push(teller);
+    }
     return loaded;
   };
 
@@ -637,28 +693,50 @@ export default function (pi) {
   await start([]);
   let sid = await registered(0);
 
-  const connection: NatsConnection = await connect({ servers: nats });
+  const connection: NatsConnection = await natsConnection(connect, nats, "the card deliveries");
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
-  const codec = StringCodec();
+  const encoder = new TextEncoder();
   const stored = (): string => `notifications.agent.${sid}`;
+
+  const listener: Pick<NatsConnection, "request"> = {
+    request(subject, payload, options) {
+      const reply = createInbox();
+      const answers = connection.subscribe(reply);
+      const sent = options?.headers ?? headers();
+      void (async () => {
+        let delivered = 1;
+        for await (const answer of answers) {
+          if (answer.string() !== "nak") continue;
+          await Bun.sleep(Math.min(LISTENER_LONGEST_WAIT_MS, 1_000 * 2 ** (delivered - 1)));
+          if (connection.isClosed()) return;
+          delivered += 1;
+          sent.set(RelayHeader.delivered, String(delivered));
+          connection.publish(subject, payload, { headers: sent, reply });
+        }
+      })();
+      const timeout = options?.timeout ?? 1_000;
+      return connection.request(subject, payload, { timeout, headers: sent, noMux: true, reply });
+    },
+  };
 
   let streamSeq = 0;
   const relayFrame = async (
     what: string,
     envelope: string,
     storedAt?: string,
-    subject = stored()
+    subject = stored(),
+    over: Pick<NatsConnection, "request"> = connection
   ): Promise<void> => {
     streamSeq += 1;
     const within = Math.floor(timeLeft());
     try {
       await sendRelayFrame({
-        connection,
+        connection: over,
         newHeaders: headers,
         sessionID: sid,
         subject,
-        payload: codec.encode(envelope),
+        payload: encoder.encode(envelope),
         seq: streamSeq,
         ...(storedAt === undefined ? {} : { storedAt }),
         withinMs: within,
@@ -725,13 +803,16 @@ export default function (pi) {
         `the session ${recipient} to take agent message ${envelope.event_id}`,
         JSON.stringify(envelope),
         undefined,
-        envelope.topic
+        envelope.topic,
+        listener
       );
     },
     async expectNoNativeRelay(id) {
-      await expect(connection.request(deliverSubject(id), codec.encode(""))).rejects.toMatchObject({
-        code: "503",
-      });
+      const refusal = await connection.request(deliverSubject(id), "").then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      expect(refusal instanceof errors.RequestError && refusal.isNoResponders()).toBe(true);
     },
     async send(label, message = personMessage("SEND", label), sendOptions = {}) {
       const { mode = "steer", storedAt } = sendOptions;
@@ -819,11 +900,11 @@ export default function (pi) {
       const answers = connection.subscribe(inbox);
       const words: string[] = [];
       void (async () => {
-        for await (const word of answers) words.push(codec.decode(word.data));
+        for await (const word of answers) words.push(word.string());
       })();
       connection.publish(
         deliverSubject(sid),
-        codec.encode(dispatchMessageEnvelope(sid, randomUUID(), body, label, "btw")),
+        encoder.encode(dispatchMessageEnvelope(sid, randomUUID(), body, label, "btw")),
         { headers: frame, reply: inbox }
       );
       await until(

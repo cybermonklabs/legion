@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { createHmac, generateKeyPairSync, randomBytes } from "node:crypto";
 import {
   closeSync,
   mkdirSync,
@@ -13,16 +13,19 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { goOutput } from "@legion/test-fixtures/go-command";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { timeLeft } from "@legion/test-fixtures/wait";
+import { timeLeft, until } from "@legion/test-fixtures/wait";
 import { SQL, type Subprocess } from "bun";
 import { z } from "zod";
+import { dispatchJsonLogLine } from "../../../scripts/e2e/lib/dispatch-log-line";
 import { type DispatchStack, startDispatchStack, testDatabaseServer } from "./dispatch-stack";
 import {
   checkoutBinaries,
   ENVOY_MODULE,
+  type EnvoyStack,
   prebuiltStackBin,
   reportStartFailure,
   type StartFailureReporter,
+  startEnvoyStack,
   stopProcess,
   untilServing,
 } from "./envoy-stack";
@@ -73,7 +76,8 @@ export const PROBE_CHECK = "probe-passes";
 const OTHER_JOBS_CHECK = "second-probe-passes";
 
 const DPOP_KEY_LINE = "broker: the proxy's DPoP key";
-const ACCESS_LINE = 'msg="dispatch: request"';
+const ACCESS_LINE = "dispatch: request";
+const LOG_READ_AGENT = "ci-results-stack-log-read/";
 
 const PROBE_SPEC = `---
 type: requirement
@@ -155,7 +159,7 @@ export interface LogMark {
 
 export interface LogLines {
   readonly brokers: readonly (readonly Record<string, unknown>[])[];
-  readonly access: readonly string[];
+  readonly access: readonly Record<string, unknown>[];
 }
 
 const IntrospectionSchema = z.object({
@@ -181,11 +185,12 @@ export interface CIResultsStack {
   readonly person: string;
   readonly resultSession: string;
   readonly resultPrincipal: string;
-  jobEnv(run: JobRun): Record<string, string>;
+  jobEnv(run: JobRun): Promise<Record<string, string>>;
   jobCommand(argv: readonly string[]): string[];
   setFiles(sha: string, dir: string): void;
   results(commit: string): Promise<StoredResult[]>;
-  logMark(): LogMark;
+  accessWritten(): Promise<void>;
+  logMark(): Promise<LogMark>;
   linesSince(mark: LogMark): LogLines;
   endResultGrants(checkRunId: number): Promise<number>;
   resultTokenBindings(checkRunId: number): Promise<string[]>;
@@ -279,11 +284,71 @@ function linesAfter(file: string, from: number): string[] {
   return text.subarray(from, end).toString("utf8").split("\n").slice(0, -1);
 }
 
+function accessLinesAfter(file: string, from: number): Record<string, unknown>[] {
+  return linesAfter(file, from).flatMap((line) => {
+    const read = dispatchJsonLogLine(line);
+    return read?.message === ACCESS_LINE
+      ? [{ ...read.fields, message: read.message, severity: read.severity }]
+      : [];
+  });
+}
+
 interface Front {
   readonly child: Subprocess;
   readonly address: string;
   readonly backends: string;
   readonly log: string;
+}
+
+async function deliverCheckRun(
+  listener: EnvoyStack,
+  server: DispatchStack,
+  secret: string,
+  run: JobRun
+): Promise<void> {
+  const now = new Date().toISOString();
+  const body = JSON.stringify({
+    action: "created",
+    repository: { id: 1, full_name: REPOSITORY, default_branch: "main" },
+    sender: { login: "github-actions[bot]", type: "Bot" },
+    check_run: {
+      id: run.checkRunId,
+      head_sha: run.sha,
+      name: run.job,
+      status: "in_progress",
+      started_at: now,
+      check_suite: { id: run.checkRunId, created_at: now },
+      app: { id: 15368, slug: "github-actions" },
+    },
+  });
+  const response = await fetch(`${listener.envoyUrl}/webhook/github`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-GitHub-Event": "check_run",
+      "X-GitHub-Delivery": crypto.randomUUID(),
+      "X-Hub-Signature-256": `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`,
+    },
+    body,
+    signal: AbortSignal.timeout(timeLeft()),
+  });
+  if (!response.ok) {
+    throw new Error(`Check run webhook returned ${response.status}: ${await response.text()}`);
+  }
+  await server.readDatabase((database) =>
+    until(`Dispatch to commit check run ${run.checkRunId}`, async () => {
+      const [record] = await database<{ repo: string; sha: string; name: string }[]>`
+        select repo, head_sha as sha, name from ci_check_runs where check_run_id = ${run.checkRunId}
+      `;
+      if (record === undefined) return false;
+      if (record.repo !== REPOSITORY || record.sha !== run.sha || record.name !== run.job) {
+        throw new Error(
+          `Check run ${run.checkRunId} already has different evidence: ${JSON.stringify(record)}`
+        );
+      }
+      return true;
+    })
+  );
 }
 
 export async function startCIResultsStack(options: CIResultsStackOptions): Promise<CIResultsStack> {
@@ -300,9 +365,11 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
   const fronts: Subprocess[] = [];
   const brokers: Subprocess[] = [];
   let dispatch: DispatchStack | undefined;
+  let envoy: EnvoyStack | undefined;
   let created = false;
   const stop = async (): Promise<void> => {
     await dispatch?.stop();
+    await envoy?.stop();
     for (const broker of brokers) await stopProcess(broker, "SIGTERM");
     for (const front of fronts) await stopProcess(front, "SIGTERM");
     if (issuer !== undefined) await stopProcess(issuer, "SIGTERM");
@@ -390,8 +457,22 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
       type: "pkcs8",
       format: "pem",
     });
+    const listenerWork = path.join(work, "listener");
+    mkdirSync(listenerWork);
+    const webhookSecret = randomBytes(32).toString("hex");
+    const listener = await startEnvoyStack({
+      work: listenerWork,
+      listenerEnv: {
+        ENVOY_WEBHOOKS: "github",
+        ENVOY_GITHUB_WEBHOOK_SECRET: webhookSecret,
+        ENVOY_GITHUB_CI_COPIES: "on",
+        ENVOY_VERDICT_APP_ID: "1",
+      },
+    });
+    envoy = listener;
     dispatch = await startDispatchStack({
       work: dispatchWork,
+      natsUrl: listener.natsUrl,
       env: {
         DISPATCH_SERVER_URL: DISPATCH_PUBLIC_URL,
         DISPATCH_AGENT_SECRETS_URL: brokerUrl,
@@ -502,18 +583,37 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
     const store = brokerDatabase;
 
     const server = dispatch;
-    const asPerson = async (method: string, route: string, body?: unknown): Promise<unknown> => {
+    const asPerson = async (
+      method: string,
+      route: string,
+      body?: unknown,
+      headers: Readonly<Record<string, string>> = {}
+    ): Promise<unknown> => {
       const response = await fetch(`${server.url}${route}`, {
         method,
-        headers: { "Content-Type": "application/json", "X-Dispatch-User": PERSON },
+        headers: { "Content-Type": "application/json", "X-Dispatch-User": PERSON, ...headers },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
       const text = await response.text();
       if (!response.ok) throw new Error(`${method} ${route}: ${response.status} ${text}`);
       return JSON.parse(text);
     };
-    await asPerson("POST", "/api/v1/projects", { key: PROJECT, name: `${PROJECT} project` });
-    await asPerson("PUT", `/api/v1/projects/${PROJECT}/default-repository`, { repo: REPOSITORY });
+    await asPerson("POST", "/api/v2/projects", { key: PROJECT, name: `${PROJECT} project` });
+    await asPerson("PATCH", `/api/v2/projects/${PROJECT}`, { default_repository: REPOSITORY });
+
+    const accessWritten = async (): Promise<void> => {
+      const agent = `${LOG_READ_AGENT}${crypto.randomUUID()}`;
+      await asPerson(
+        "GET",
+        `/api/v1/projects/${PROJECT}/results?commit=${"0".repeat(40)}`,
+        undefined,
+        { "User-Agent": agent }
+      );
+      await until(
+        "Dispatch's log to hold the line of the stack's own read, which it writes after each line of a request answered before",
+        () => accessLinesAfter(dispatchLog, 0).find((line) => line.user_agent === agent)
+      );
+    };
 
     const runIds = new Map<string, number>();
     return {
@@ -528,7 +628,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
       person: PERSON,
       resultSession: RESULT_SESSION,
       resultPrincipal: RESULT_PRINCIPAL,
-      jobEnv(run: JobRun): Record<string, string> {
+      async jobEnv(run: JobRun): Promise<Record<string, string>> {
         const push = `${run.ref}@${run.sha}`;
         const runId = runIds.get(push) ?? 1000 + runIds.size;
         runIds.set(push, runId);
@@ -541,9 +641,9 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
           runId,
           runAttempt: run.runAttempt,
           checkRunId: run.checkRunId,
-          checkRunName: run.job,
           forged: run.forged === true,
         });
+        await deliverCheckRun(listener, server, webhookSecret, run);
         return {
           DISPATCH_URL: DISPATCH_PUBLIC_URL,
           AGENT_SECRETS_URL: brokerUrl,
@@ -573,7 +673,9 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
         )) as { results: StoredResult[] };
         return read.results;
       },
-      logMark(): LogMark {
+      accessWritten,
+      async logMark(): Promise<LogMark> {
+        await accessWritten();
         return { brokers: brokerLogs.map(wholeLinesEnd), dispatch: wholeLinesEnd(dispatchLog) };
       },
       linesSince(mark: LogMark): LogLines {
@@ -581,8 +683,8 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
           brokers: brokerLogs.map((log, i) =>
             records(linesAfter(log, mark.brokers[i] ?? 0).join("\n"))
           ),
-          access: linesAfter(dispatchLog, mark.dispatch).filter((line) =>
-            line.includes(ACCESS_LINE)
+          access: accessLinesAfter(dispatchLog, mark.dispatch).filter(
+            (line) => !String(line.user_agent).startsWith(LOG_READ_AGENT)
           ),
         };
       },
@@ -642,7 +744,6 @@ async function forgeOnly(): Promise<void> {
     runId: 1,
     runAttempt: 1,
     checkRunId: 1,
-    checkRunName: "go-checks",
     forged: true,
   });
   console.log(`export ACTIONS_ID_TOKEN_REQUEST_URL='${request.requestUrl}'`);
@@ -676,8 +777,8 @@ async function wholeStack(): Promise<void> {
       runAttempt: 1,
       checkRunId: 1,
     };
-    const job = stack.jobEnv(run);
-    const forged = stack.jobEnv({ ...run, checkRunId: 2, forged: true });
+    const job = await stack.jobEnv(run);
+    const forged = await stack.jobEnv({ ...run, checkRunId: 2, forged: true });
     const result = `${shellWord(stack.agentSecrets)} result-grant -- ${CLI} result --project ${stack.project} --verdict pass`;
     console.log("# One job of a push run of local-org/local-repo at the commit below:");
     for (const [name, value] of Object.entries(job)) console.log(`export ${name}='${value}'`);

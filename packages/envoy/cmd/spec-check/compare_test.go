@@ -433,17 +433,13 @@ func approvedOf(t *testing.T, name string) specgraph.Approved {
 
 func approvedCopy(t *testing.T, name string, edit func(n *specgraph.ApprovedNode)) string {
 	t.Helper()
-	a := approvedOf(t, name)
-	for id, n := range a.Nodes {
-		edit(&n)
-		a.Nodes[id] = n
-	}
-	var changed bytes.Buffer
-	if err := specgraph.WriteApproved(&changed, a); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "approved.json")
-	writeFile(t, path, changed.Bytes())
+	path := filepath.Join(copyOf(t, fixture(t, "compare", name)), "approved.json")
+	editApproved(t, path, func(nodes []specgraph.ApprovedNode) []specgraph.ApprovedNode {
+		for i := range nodes {
+			edit(&nodes[i])
+		}
+		return nodes
+	})
 	return path
 }
 

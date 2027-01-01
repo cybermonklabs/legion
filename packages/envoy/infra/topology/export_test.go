@@ -6,8 +6,6 @@ import (
 	"io"
 	"maps"
 	"strconv"
-	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
@@ -15,15 +13,15 @@ import (
 
 var ApplyWhileMomentary = applyWhileMomentary
 
-const MomentaryPause = momentaryPause
+var InTableOrder = inTableOrder
 
-const ProbeSubject = probeSubject
+const MomentaryPause = momentaryPause
 
 var ErrConflict = errConflict
 
 var ListingJSON = listingJSON
 
-func CommandWithClock(ctx context.Context, args []string, stdout, stderr io.Writer, c waitClock) int {
+func CommandWithClock(ctx context.Context, args []string, stdout, stderr io.Writer, c admissionClock) int {
 	return run(ctx, args, stdout, stderr, surroundings{clock: c, configMap: inClusterConfigMap})
 }
 
@@ -107,39 +105,20 @@ var (
 	GrantedUser = grantedUser
 )
 
-func ShortenProbeWait(t *testing.T, wait time.Duration) {
-	t.Helper()
-	held := probeWait
-	probeWait = wait
-	t.Cleanup(func() { probeWait = held })
-}
-
-// ExpectedGrantOf is the grant the pod input env expects, "pre-cut" or "post-cut", or "" where the
-// run exits without acting, read as apply reads its environment.
-func ExpectedGrantOf(env map[string]string) (string, error) {
+// OptionsOf is what apply gives the reconciler under the pod input env, read as apply reads its
+// environment.
+func OptionsOf(env map[string]string) (reconcile.Options, error) {
 	input, err := readPodInput(func(key string) (string, bool) {
 		value, ok := env[key]
 		return value, ok
 	})
-	switch {
-	case err != nil:
-		return "", err
-	case input.expect == preCut:
-		return "pre-cut", nil
-	case input.expect == postCut:
-		return "post-cut", nil
-	}
-	return "", nil
+	return input.options(), err
 }
 
-// WrittenRecord is the record a run leaves after its first write, with its job-hold where
-// generations is not nil, and its end write over changes and err.
-func WrittenRecord(runID, digest, hold string, generations map[string]int64, changes []reconcile.Change, err error) map[string]string {
-	var held *jobHold
-	if generations != nil {
-		held = &jobHold{Hold: hold, RunID: runID, Generations: generations}
-	}
-	return endData(startData(nil, runID, digest, held), outcomeOf(changes, err))
+// WrittenRecord is the record a run without a create word leaves after its first write and its end
+// write over changes and err.
+func WrittenRecord(runID, digest string, changes []reconcile.Change, err error) map[string]string {
+	return endData(startData(nil, runID, digest, created{}), outcomeOf(changes, err))
 }
 
 var NewRunID = newRunID
@@ -166,3 +145,5 @@ func (c *ClusterRecord) Write(ctx context.Context, data map[string]string) error
 	object.data = data
 	return c.client.write(ctx, object)
 }
+
+var RefuseCluster = refuseCluster

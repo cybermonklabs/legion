@@ -33,6 +33,7 @@ bazel test --config=ci --nozip_undeclared_test_outputs \
 Bazel supplies Node.js, Chromium, Bun and a fresh PostgreSQL server.
 Under the directory printed by `bazel info --config=ci bazel-testlogs`, look in
 `docs/site/build/test.outputs/docs/site/` for `dist/`, `public/media/` and `media/.work/time-elements/`.
+Each run of `//docs/site:build`, with or without the setting, fails if the build leaves out `dist/` or `media/.work/time-elements/`, or leaves no nonempty PNG screenshot in `public/media/dispatch/` or in `public/media/legion/`.
 
 Run `bazel test //docs/site:typecheck` to check the site's types.
 Run `bun run lint` in this directory to check formatting and lint rules.
@@ -55,7 +56,7 @@ refuses relative links (`errorOnRelativeLinks`, its default) or, with that off, 
 | `generators/` | The reference generators: `<section>-<name>.ts` or `.sh`, run by `scripts/generate.ts`. |
 | `scripts/generate.ts` | Runs every generator before the build, under the contract it documents. |
 | `BUILD.bazel` | Builds the reference generators' inputs: the Go binaries and the broker's source-derived pages. |
-| `media/` | The scripts that make screenshots and narrated walkthroughs, and the walkthroughs' sources, with a README saying how to run and extend them. A section with a rig of its own keeps its scripts and sources in `media/<section>/` with a README of its own (`media/broker/`). Nothing here is published. |
+| `media/` | The scripts that make screenshots and narrated walkthroughs, and the walkthroughs' sources, with a README saying how to run them. A section with a rig of its own keeps its scripts and sources in `media/<section>/` with a README of its own (`media/broker/`). Nothing here is published. |
 | `public/media/` | Where those scripts' output goes, served at `/legion/media/`: the screenshots, which CI takes before every build (the broker's are committed), and the finished videos. |
 | `astro.config.mjs` | Site URL and base, sidebar, and plugins (Mermaid, the link validator, sidebar labels). |
 

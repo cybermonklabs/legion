@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Dispatch reads the text of a document's block at a past version only through the new view
+  `document_block_history`, over `document_block_texts`, which this release leaves as it is. A later
+  release changes how that table stores old texts, and a server of this release reads them right
+  then too, so it is the oldest release a rollback from that one may go to.
+  `envoy-dispatch census --store --sizing` reads the view, so it runs only on a database this
+  release has migrated.
+  The hourly compaction sweep logs a new line, `dispatch: documents whose stored updates do not
+  fold`, with the count of those documents, their rows and their bytes.
+time: 2026-12-28T09:30:00Z
+custom:
+    Issue: INFRA-7288

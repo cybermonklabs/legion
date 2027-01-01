@@ -12,6 +12,7 @@ func rowsINFRA7051() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: Replicas,
 			},
+			Global:    true,
 			Owner:     "INFRA-7051",
 			Writer:    "every listener's role lane (internal/store)",
 			WriteRule: "one key per role holding its claim, the holder session, replaced on a takeover; the role's marker is purged (INFRA-7051)",

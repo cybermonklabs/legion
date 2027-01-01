@@ -5,6 +5,7 @@ import {
   alice,
   deliver,
   deliverRaw,
+  deliverShown,
   newSubscription,
   notifications,
   optInOnDevice,
@@ -105,7 +106,7 @@ pushTest(
       const latest = push("first", ["first", "second"], 2_000, "First ask waits again");
 
       await deliverRacing(page, worker, latest, older);
-      await deliver(page, middle);
+      await deliverShown(page, worker, middle);
       await expect.poll(() => tags(worker)).toEqual(["ask-first", "ask-second"]);
       expect((await notifications(worker)).find((row) => row.tag === "ask-first")).toMatchObject({
         body: latest.notification.body,

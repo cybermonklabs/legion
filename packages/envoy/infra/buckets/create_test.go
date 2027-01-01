@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -119,6 +120,9 @@ func TestACreateOfAnAbsentBucketTakesNoWriterProof(t *testing.T) {
 			t.Fatalf("KV_%s after create carries the metadata %v, want %s=%s, the stamp the topology Job compares", bus.KnownSessionBucket, info.Config.Metadata, key, value)
 		}
 	}
+	if identity := info.Config.Metadata[topology.StreamIDMetadataKey]; !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(identity) {
+		t.Fatalf("KV_%s after create carries the identity %q, want a fresh one of 32 hex digits", bus.KnownSessionBucket, identity)
+	}
 
 	for _, flags := range [][]string{
 		{"--host", "box-1"},
@@ -138,6 +142,21 @@ func TestACreateOfAnAbsentBucketTakesNoWriterProof(t *testing.T) {
 	}
 }
 
+func TestBucketsCreateMakesTheCopiedBucketsWithTheVariableSet(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	t.Setenv(bus.StreamsOperatorMadeEnvVar, "1")
+	uri, js := server(t)
+	code, stdout, stderr := runCreate(t, "create", "--nats", uri)
+	if code != 0 || stderr != "" {
+		t.Fatalf("create with %s=1 = %d, want 0 and nothing on standard error\nstdout: %s\nstderr: %s", bus.StreamsOperatorMadeEnvVar, code, stdout, stderr)
+	}
+	for _, bucket := range bus.CopiedBuckets() {
+		if _, err := js.StreamInfo("KV_" + bucket); err != nil {
+			t.Errorf("KV_%s after create with %s=1: %v, want it made", bucket, bus.StreamsOperatorMadeEnvVar, err)
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestACreateMetByAnIdenticalCreateSaysWhatTheServerAnswered(t *testing.T) {
 	t.Parallel()
@@ -148,7 +167,7 @@ func TestACreateMetByAnIdenticalCreateSaysWhatTheServerAnswered(t *testing.T) {
 		want   string
 	}{
 		{"cluster", 3, bucket + " present at 3 copies with its own configuration, made by another client after the read: left as it is\n"},
-		{"single server", 1, "created " + bucket + " (1 copies)" + uncertainCreateSuffix},
+		{"single server", 1, bucket + " present at 1 copies with its own configuration, made by another client after the read: left as it is\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -312,7 +331,7 @@ func TestTheTopologyJobFindsNothingToChangeOnTheBucketsCreateMakes(t *testing.T)
 		t.Fatalf("the table marks %d rows copied, want one for each of the %d buckets a listener copies", len(rows), len(bus.CopiedBuckets()))
 	}
 	conn, _ := jetStream(t, uri)
-	differences, err := reconcile.Check(t.Context(), conn, rows, nil)
+	differences, err := reconcile.Check(t.Context(), conn, rows, reconcile.Options{})
 	if err != nil || len(differences) != 0 {
 		var found []string
 		for _, difference := range differences {
@@ -512,6 +531,12 @@ func TestBucketDifferencesNamesEveryFieldButThoseLeftOut(t *testing.T) {
 		{"a byte limit", bus.KnownSessionBucket, func(stream *jetstream.StreamConfig) { stream.MaxBytes = 417 << 20 }, nil},
 		{"the topology stamps", bus.KnownSessionBucket, func(stream *jetstream.StreamConfig) {
 			stream.Metadata = map[string]string{topology.VersionMetadataKey: "1", topology.InputsMetadataKey: "sha256:0"}
+		}, nil},
+		{"an identity and its recovery records", bus.KnownSessionBucket, func(stream *jetstream.StreamConfig) {
+			stream.Metadata = map[string]string{
+				topology.StreamIDMetadataKey:                "0123456789abcdef0123456789abcdef",
+				topology.RecoveryMetadataPrefix + "through": "7",
+			}
 		}, nil},
 		{"a key of its own beside the topology stamps", bus.KnownSessionBucket, func(stream *jetstream.StreamConfig) {
 			stream.Metadata = map[string]string{topology.VersionMetadataKey: "1", "owner": "operator"}
@@ -1112,14 +1137,27 @@ func (r *reconnectingJetStream) AccountInfo(opts ...natsgo.JSOpt) (*natsgo.Accou
 
 func (r *reconnectingJetStream) AddStream(cfg *natsgo.StreamConfig, opts ...natsgo.JSOpt) (*natsgo.StreamInfo, error) {
 	r.creates.Add(1)
-	if r.at == "stream create" {
+	if r.at == "stream create refused under the grant" {
+		if r.creates.Load() > 1 {
+			return nil, bus.ErrPublishDenied
+		}
+		if _, err := r.JetStreamContext.AddStream(cfg, opts...); err != nil {
+			return nil, err
+		}
+		return nil, natsgo.ErrTimeout
+	}
+	if r.at == "stream create" || r.at == "stream create answered" {
 		info, err := r.JetStreamContext.AddStream(cfg, opts...)
 		if err != nil {
 			return info, err
 		}
-		if dropped := r.answered("stream create"); dropped != nil {
+		if dropped := r.answered(r.at); dropped != nil {
 			return nil, dropped
 		}
+		if r.at == "stream create answered" {
+			return info, nil
+		}
+		r.conn.Close()
 		return nil, natsgo.ErrTimeout
 	}
 	if r.dial != nil {
@@ -1207,7 +1245,7 @@ func TestACreateWhoseConnectionReconnectsAfterItsLookupIsRefusedForNoServerVersi
 // If this test fails because it is brittle, delete it.
 func TestACreateWhoseSentStreamCreateLosesItsAnswerSaysTheBucketMayBeThere(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
-	refusal := wantNoServerVersionRefusal("KV_" + bus.KnownSessionBucket + " may have been created: a create of it was sent and its answer was never read")
+	refusal := wantNoServerVersionRefusal("KV_" + bus.KnownSessionBucket + " may have been created: a create of it was sent")
 	code, stdout, stderr, reconnecting, js := reconnectingRun(t, "stream create", true, 1)
 	if code != 1 || stdout != "" || stderr != refusal {
 		t.Fatalf("the run = %d, want 1\nstdout: %q\nstderr: %q\nwant:   %q", code, stdout, stderr, refusal)
@@ -1217,6 +1255,49 @@ func TestACreateWhoseSentStreamCreateLosesItsAnswerSaysTheBucketMayBeThere(t *te
 	}
 	if _, err := js.StreamInfo("KV_" + bus.KnownSessionBucket); err != nil {
 		t.Fatalf("the hub holds no KV_%s, so the run's line is right and this test proves nothing: %v", bus.KnownSessionBucket, err)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestACreateWhoseConnectionDropsAfterItsStreamCreateIsAnsweredSaysTheBucketMayBeThere(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	refusal := wantNoServerVersionRefusal("KV_" + bus.KnownSessionBucket + " may have been created: a create of it was sent")
+	code, stdout, stderr, reconnecting, js := reconnectingRun(t, "stream create answered", true, 1)
+	if code != 1 || stdout != "" || stderr != refusal {
+		t.Fatalf("the run = %d, want 1\nstdout: %q\nstderr: %q\nwant:   %q", code, stdout, stderr, refusal)
+	}
+	if creates := reconnecting.creates.Load(); creates != 1 {
+		t.Fatalf("the create sent %d STREAM.CREATE, want the one the server answered", creates)
+	}
+	if _, err := js.StreamInfo("KV_" + bus.KnownSessionBucket); err != nil {
+		t.Fatalf("the hub holds no KV_%s, so the run's line is right and this test proves nothing: %v", bus.KnownSessionBucket, err)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestACreateSentBeforeARefusalUnderTheGrantIsNamedAsThisRunsOwn(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	uri, js := server(t)
+	conn, connJS := jetStream(t, uri)
+	refused := &reconnectingJetStream{JetStreamContext: connJS, conn: conn, at: "stream create refused under the grant"}
+	fake := clocktest.New(time.Time{})
+	var out, errOut strings.Builder
+	done := make(chan int, 1)
+	go func() {
+		done <- createBuckets(t.Context(), fake, &out, &errOut, conn, refused, []string{bus.KnownSessionBucket}, 1, topology.Declared(), func(string) {})
+	}()
+	fake.AwaitArmedAt(t, "the retry after the grant refuses the create sent again", fake.Now().Add(refusalRetry))
+	fake.Advance(refusalRetry)
+	code := testwait.Receive(t, "the run's end after its retry", done)
+	stdout, stderr := out.String(), errOut.String()
+	if code != 0 || !strings.Contains(stdout, "after this run sent a create whose answer was lost") || strings.Contains(stdout+stderr, "another client") {
+		t.Fatalf("the run = %d, want 0 naming the bucket as made by this run's own create\nstdout: %q\nstderr: %q", code, stdout, stderr)
+	}
+	if creates := refused.creates.Load(); creates != 2 {
+		t.Fatalf("the run sent %d STREAM.CREATE, want the one whose answer was lost and the one the grant refused", creates)
+	}
+	if _, err := js.StreamInfo("KV_" + bus.KnownSessionBucket); err != nil {
+		t.Fatalf("the hub holds no KV_%s, so this test proves nothing: %v", bus.KnownSessionBucket, err)
 	}
 }
 

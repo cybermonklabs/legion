@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 )
 
 // settingsResponse is GET /v1/settings's answer: the store the agent secrets live in, its prefix
@@ -42,6 +43,9 @@ type settingsResponse struct {
 	// field and reads no type tag, so it serves a secret that carries type alone as a stored
 	// secret, and `agent-secrets` writes no typed secret through a broker that does not say this.
 	SecretTypeTag bool `json:"secret_type_tag"`
+	// True when the store can report the exact version returned with a fresh value read.
+	// Omitted when the store cannot confirm a version.
+	SecretVersionReadback bool `json:"secret_version_readback,omitempty"`
 	// Always true: this broker takes approver_issuer, approver_subject and
 	// approver_session_generation in a machine login's approve (decideBody), records the account on
 	// the login it mints and refuses an approval they place before a replacement (403
@@ -51,11 +55,9 @@ type settingsResponse struct {
 	ApproverFields bool `json:"approver_fields"`
 	// Kinds is each kind the profiles file declares, in the file's order, with the variables it
 	// declares, [] for a kind that declares none: a client reads it to find a dotted name's kind,
-	// and where that name's placeholder goes, before it asks for the name. It lists neither the
-	// kind a file that declares no kind serves each transitional proxy block behind nor a dpop
-	// block's inline rule, since no dotted name may start with one, and so it is [] for such a
-	// file, as for a broker with no profiles file or no policy. Always written: a broker from
-	// before this field writes none.
+	// and where that name's placeholder goes, before it asks for the name. It is [] for a file that
+	// declares no kind, as for a broker with no profiles file or no policy. Always written: a broker
+	// from before this field writes none.
 	Kinds []settingsKind `json:"kinds"`
 	// PersonDomain is BROKER_PERSON_DOMAIN, the domain whose people store their own containers
 	// through PUT /v1/operator/containers/{name}: what `agent-secrets container set` reads to name
@@ -130,6 +132,7 @@ type settingsKind struct {
 func (s *server) readSettings(w http.ResponseWriter, r *http.Request) {
 	resp := settingsResponse{Store: s.deps.SecretsStore, SecretsPrefix: s.deps.SecretsPrefix,
 		SecretTypeTag: true, ApproverFields: true, Kinds: []settingsKind{}, Fields: s.deps.SettingsFields}
+	resp.SecretVersionReadback = s.deps.Policy != nil && s.deps.Policy.VersionReadback()
 	if s.deps.PersonContainers.Writer != nil {
 		resp.PersonDomain, resp.PersonContainers = s.deps.PersonContainers.Domain, s.deps.PersonContainers.Kinds
 	}
@@ -176,6 +179,9 @@ type rereadResponse struct {
 	// secret to a type reads it here before storing the key the type mints from: a stale store read
 	// can still serve the secret as stored.
 	Type string `json:"type,omitempty"`
+	// The full store version resource read fresh and validated by the answering broker.
+	// Omitted unless the caller requests confirmation and policy permits it to use the secret.
+	Version string `json:"version,omitempty"`
 }
 
 // rereadAccepted is POST /v1/secrets/{name}/reread's answer to a caller that sends no Proof
@@ -276,6 +282,19 @@ func (s *server) rereadSecret(w http.ResponseWriter, r *http.Request) {
 	resp := rereadResponse{Name: name, Served: lk.Served, Reason: lk.Reason}
 	if lk.Served {
 		resp.Type = lk.Secret.Type()
+		if r.URL.Query().Get("confirm_version") == "true" && s.deps.Machine != nil {
+			version, err := s.deps.Policy.ConfirmedVersion(r.Context(), name, lk, func(set *policy.Set, names []string) (bool, error) {
+				return s.deps.Machine.MayConfirmSecretVersion(r.Context(), who.enrollment, set, names)
+			})
+			if err != nil && !errors.Is(r.Context().Err(), context.Canceled) {
+				var membership *projectaccess.MemberKindUncheckable
+				if errors.As(err, &membership) {
+					err = fmt.Errorf("check membership of %s: %w", membership.Person, membership.Err)
+				}
+				slog.WarnContext(r.Context(), "broker: confirm secret version failed", "name", name, "error", err)
+			}
+			resp.Version = version
+		}
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

@@ -5,15 +5,14 @@ import (
 	"strings"
 )
 
-// SubjectCount is the store's subject count at ten times today's load, by the rule of
-// dispatch://INFRA-7052/spec#b-storage-memory (R2), with its source: the stream's message-count
-// limit where it has one; else the count its row states (Subjects); else, for a store production
-// holds, ten times its measured subject count, or the messages its Sizing's rates write in their
-// hold at ten times where that is larger; else, for a new store, its byte limit ÷ the mean size of
-// the messages its Sizing counts, rounded up. Where an input it needs is owed and the row's
-// declared byte limit is a placeholder below what its stated terms hold (StatedLimit), the count
-// is the messages those terms count, the least the row states; else its declared byte limit ÷
-// their mean size. Owed then names what it waits for.
+// SubjectCount is the store's subject count at ten times today's load, with its source: the
+// stream's message-count limit where it has one; else the count its row states (Subjects); else,
+// for a store production holds, ten times its measured subject count, or the messages its Sizing's
+// rates write in their hold at ten times where that is larger; else, for a new store, its byte
+// limit ÷ the mean size of the messages its Sizing counts, rounded up. Where an input it needs is
+// owed and the row's declared byte limit is a placeholder below what its stated terms hold
+// (StatedLimit), the count is the messages those terms count, the least the row states; else its
+// declared byte limit ÷ their mean size. Owed then names what it waits for.
 func (s Store) SubjectCount() Number {
 	name, config := s.Name(), s.Config()
 	if config.MaxMsgs > 0 {

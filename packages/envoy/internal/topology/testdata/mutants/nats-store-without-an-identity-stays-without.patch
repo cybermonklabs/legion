@@ -1,0 +1,17 @@
+# nats-store-without-an-identity-stays-without: a store that stood before this rule never gets an identity, and no check says so.
+# package: ./internal/topology/
+# must fail: TestAStoresIdentity/IsGivenToAStoreThatHoldsNone
+# must fail: TestAStoresIdentity/IsGivenBesideTheKeysAndTheirMarker
+# must fail: TestAStoresIdentity/IsNewWhereAnOlderStepRemovedIt
+# must fail: TestTheNotificationStreamsIdentity/IsGivenOnceItsLeaderHasLedForAMinute
+--- a/packages/envoy/internal/topology/check.go
++++ b/packages/envoy/internal/topology/check.go
+@@ -295,7 +295,7 @@
+ 			}
+ 		}
+ 	}
+-	if identifies {
++	if false {
+ 		f.add(metadataPrefix+topology.StreamIDMetadataKey, shown("a fresh identity"), shown("absent"), "", func(c *nats.StreamConfig) {
+ 			c.Metadata = withFreshIdentity(c.Metadata)
+ 		})

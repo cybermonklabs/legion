@@ -11,16 +11,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-func requireNativeFixedMetadata(t *testing.T, store topology.Store) {
-	t.Helper()
-	if kinds(store) != 1 || store.Owner != "INFRA-7053" || store.Source == "" || store.Writer == "" || store.WriteRule == "" || !store.BackedUp {
-		t.Fatalf("incomplete fixed declaration: %+v", store)
-	}
-	if store.Measured != nil || store.Sizing != nil || len(store.Consumers) != 0 {
-		t.Fatalf("fixed settings declare sizing or consumers: %+v", store)
-	}
-}
-
 func mailboxRow(t *testing.T) topology.Store {
 	t.Helper()
 	for _, store := range topology.Declared() {
@@ -32,8 +22,9 @@ func mailboxRow(t *testing.T) topology.Store {
 	return topology.Store{}
 }
 
-// ENVOY_MAILBOXES' row keeps the native fixed settings, is reserved, takes atomic batch publishes,
-// and declares no byte limit while a count of fan-out's part of its input is owed.
+// ENVOY_MAILBOXES' row holds session mail alone, is reserved, and its create
+// sends none of the settings that nats-server cannot take back: no per-message TTL and no denied
+// purge.
 func TestTheMailboxRowKeepsItsFixedSettings(t *testing.T) {
 	t.Parallel()
 	store := mailboxRow(t)
@@ -41,15 +32,15 @@ func TestTheMailboxRowKeepsItsFixedSettings(t *testing.T) {
 		t.Fatalf("incomplete mailbox row: %+v", store)
 	}
 	want := nats.StreamConfig{
-		Name:        "ENVOY_MAILBOXES",
-		Subjects:    []string{"notifications.envoy.mailbox.>"},
-		Retention:   nats.LimitsPolicy,
-		Discard:     nats.DiscardNew,
-		Storage:     nats.FileStorage,
-		Replicas:    3,
-		Duplicates:  72 * time.Hour,
-		AllowMsgTTL: true,
-		DenyPurge:   true,
+		Name:       "ENVOY_MAILBOXES",
+		Subjects:   []string{"notifications.envoy.mailbox.session.>"},
+		Retention:  nats.LimitsPolicy,
+		MaxBytes:   20_000_000_000,
+		Discard:    nats.DiscardNew,
+		MaxAge:     72 * time.Hour,
+		Storage:    nats.FileStorage,
+		Replicas:   3,
+		Duplicates: 2 * time.Minute,
 		RePublish: &nats.RePublish{
 			Source:      "notifications.envoy.mailbox.session.>",
 			Destination: "envoy.live.session.>",
@@ -63,19 +54,17 @@ func TestTheMailboxRowKeepsItsFixedSettings(t *testing.T) {
 	if got := store.CreateConfig(); !reflect.DeepEqual(got, wire) {
 		t.Fatalf("mailbox create = %+v, want %+v", got, wire)
 	}
-	if !store.Unresolved() || len(store.Owed()) == 0 || store.Sizing == nil {
-		t.Fatalf("the mailbox row reads resolved (%t) owing %v, want it unresolved while fan-out's counts are owed", !store.Unresolved(), store.Owed())
-	}
 }
 
-func TestTransfersFixedSettingsContract(t *testing.T) {
+// KV_envoy_transfers' row holds one record for each session that moves, at most 96 KiB beside the
+// header block of its conditional write and the line that its import adds, within 1 GiB.
+func TestTheTransfersRowKeepsItsFixedSettings(t *testing.T) {
 	t.Parallel()
-	store := topology.TransfersFixedSettings()
-	requireNativeFixedMetadata(t, store)
-	bucket := nats.KeyValueConfig{Bucket: "envoy_transfers", History: 1, Storage: nats.FileStorage, Replicas: 3}
-	if store.Bucket == nil || !reflect.DeepEqual(*store.Bucket, bucket) {
-		t.Fatalf("transfers fixed settings = %+v, want %+v", store.Bucket, bucket)
+	store := rowNamed(t, "KV_envoy_transfers")
+	if store.Owner != "INFRA-7053" || store.Source == "" || store.Writer == "" || store.WriteRule == "" || !store.BackedUp || len(store.Consumers) != 0 || len(store.Owed()) != 0 {
+		t.Fatalf("incomplete transfers row: %+v", store)
 	}
+	header := len("NATS/1.0\r\nNats-Expected-Last-Subject-Sequence: \r\n\r\n") + 20 + topology.RequestInfoHeaderMaxBytes
 	want := topology.WireConfig{StreamConfig: nats.StreamConfig{
 		Name:              "KV_envoy_transfers",
 		Subjects:          []string{"$KV.envoy_transfers.>"},
@@ -84,17 +73,18 @@ func TestTransfersFixedSettingsContract(t *testing.T) {
 		Storage:           nats.FileStorage,
 		Replicas:          3,
 		MaxMsgsPerSubject: 1,
-		MaxBytes:          -1,
-		MaxMsgSize:        -1,
+		MaxBytes:          1 << 30,
+		MaxMsgSize:        int32(96<<10 + header),
 		MaxMsgs:           -1,
 		MaxConsumers:      -1,
 		Duplicates:        2 * time.Minute,
 		AllowRollup:       true,
 		AllowDirect:       true,
 		DenyDelete:        true,
+		Metadata:          map[string]string{topology.VersionMetadataKey: topology.Version, topology.InputsMetadataKey: topology.InputsDigest(topology.DefaultInputs())},
 	}}
 	if got := store.CreateConfig(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("transfers create = %+v, want bucket defaults %+v", got, want)
+		t.Fatalf("transfers create = %+v, want %+v", got, want)
 	}
 }
 
@@ -113,7 +103,7 @@ func TestNativeFixedSettingsAreIndependentlyMutable(t *testing.T) {
 			store.Stream.RePublish.HeadersOnly = true
 			store.Stream.MaxBytes = 1 << 20
 		}},
-		{"transfers", topology.TransfersFixedSettings, func(store topology.Store) {
+		{"transfers", func() topology.Store { return rowNamed(t, "KV_envoy_transfers") }, func(store topology.Store) {
 			store.Bucket.Bucket = "changed"
 			store.Bucket.History = 2
 			store.Bucket.TTL = time.Minute
@@ -160,7 +150,7 @@ func TestNativeFixedSettingsStayOutsideDeclaredTable(t *testing.T) {
 				t.Fatal("the active table is empty")
 			}
 			for _, store := range table.stores {
-				if name := store.Name(); name == "KV_envoy_transfers" || name == "KV_envoy_session_consumers" {
+				if name := store.Name(); name == "KV_envoy_session_consumers" {
 					t.Errorf("%s became provisionable before its owner supplied capacity", name)
 				}
 			}

@@ -1,0 +1,15 @@
+# nats-store-recovery-keys-removed: a run removes the keys that a recovery wrote beside the new identity.
+# package: ./internal/topology/
+# must fail: TestAStoresIdentity/StaysWithTheRecoveryKeysAndNoOtherUndeclaredOne
+--- a/packages/envoy/internal/topology/check.go
++++ b/packages/envoy/internal/topology/check.go
+@@ -303,8 +303,7 @@
+ // KeptStreamMetadata reports whether a stream may hold the metadata key though no row declares it:
+ // the server's own, the stream's identity, its recovery records and the listener builds' stamp.
+ func KeptStreamMetadata(key string) bool {
+-	return strings.HasPrefix(key, topology.ServerMetadataPrefix) || key == topology.StreamIDMetadataKey || key == topology.StreamGenerationMetadataKey ||
+-		strings.HasPrefix(key, topology.RecoveryMetadataPrefix) && len(key) > len(topology.RecoveryMetadataPrefix)
++	return strings.HasPrefix(key, topology.ServerMetadataPrefix) || key == topology.StreamIDMetadataKey || key == topology.StreamGenerationMetadataKey
+ }
+ 
+ func serverMetadata(key string) bool {

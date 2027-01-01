@@ -4,7 +4,6 @@ package topology_test
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"maps"
@@ -42,6 +41,14 @@ func rowOf(t *testing.T, name string) topology.Store {
 	return topology.Store{}
 }
 
+func durablesOf(store topology.Store) []string {
+	durables := make([]string, 0, len(store.Consumers))
+	for _, consumer := range store.Consumers {
+		durables = append(durables, consumer.Config.Durable)
+	}
+	return durables
+}
+
 func (h *commandHub) streamOf(t *testing.T, name string) (nats.StreamConfig, bool) {
 	t.Helper()
 	info, err := h.admin.StreamInfo(name, nats.Context(testwait.Context(t)))
@@ -65,6 +72,16 @@ func (h *commandHub) delete(t *testing.T, name string) {
 	require.NoError(t, h.admin.DeleteStream(name, nats.Context(testwait.Context(t))))
 }
 
+// without deletes each of the streams that the hub holds.
+func (h *commandHub) without(t *testing.T, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		if _, there := h.streamOf(t, name); there {
+			h.delete(t, name)
+		}
+	}
+}
+
 func heldLine(stdout, stream string) bool {
 	return slices.ContainsFunc(lines(stdout), func(line string) bool { return strings.HasPrefix(line, "held stream "+stream+": ") })
 }
@@ -76,16 +93,14 @@ func readRecordOf(t *testing.T, record *command.FakeRecord) readRecord {
 	return read
 }
 
-// Under ENVOY_TOPOLOGY_HOLD unset or reserved, on a stack that has not cut, apply makes a reserved
-// row's missing stream only where its create captures no protected family: it makes nothing of
-// ENVOY_NOTIFICATIONS, prints it and its declared consumer owed, refuses neither, makes every other
-// row, and exits 0, its record reading passed with the owed reasons waiting for the auth service
-// and topology job.
-// Once the operator has made the stream, the held apply makes the declared consumer it lacks, sends
-// nothing for the stream, owes its keyed lanes and fast batches, and refuses a raise it would make
-// without the hold, exiting 0. Under off it makes the raise. The breaks it catches are a reserved
-// stream made with its protected captures or changed under the hold, a missing declared consumer
-// left unmade, and a non-zero exit for the hold's skip.
+// Under ENVOY_TOPOLOGY_HOLD unset, apply makes no ENVOY_NOTIFICATIONS where the hub lacks it and no
+// variable says that it may: it names the stream as missing with its repair, makes every other row and
+// exits 1, its record reading refused.
+// Once the stream stands, the held apply makes the declared consumer it lacks, sends nothing for the
+// stream, owes the held row and its keyed lanes, and refuses a raise it would make
+// without the hold, exiting 0. Under off it makes the raise. The breaks it catches are a lost message
+// log that passes as a normal deploy, a reserved stream changed under the hold, a missing declared
+// consumer left unmade, and a non-zero exit for the hold's skip.
 func applyHoldsTheReservedRows(t *testing.T, h *commandHub) {
 	h.delete(t, topology.Stream)
 	t.Setenv("ENVOY_TOPOLOGY_REPORT", "envoy/envoy-topology-report")
@@ -93,21 +108,19 @@ func applyHoldsTheReservedRows(t *testing.T, h *commandHub) {
 	row := rowOf(t, topology.Stream)
 	record := &command.FakeRecord{}
 	var stdout, stderr bytes.Buffer
-	require.Equal(t, 0, command.CommandWithRecord(testwait.Context(t), h.args("apply"), &stdout, &stderr, record), stderr.String())
-	require.False(t, heldLine(stdout.String(), topology.Stream), stdout.String())
+	require.Equal(t, 1, command.CommandWithRecord(testwait.Context(t), h.args("apply"), &stdout, &stderr, record), stdout.String())
+	require.NotContains(t, stdout.String(), "stream ENVOY_NOTIFICATIONS")
 	_, there := h.streamOf(t, topology.Stream)
-	require.False(t, there, "the held apply made the reserved stream with its protected captures")
+	require.False(t, there, "the apply made the lost stream again, empty")
 	_, there = h.streamOf(t, topology.MeasureStream)
 	require.True(t, there, "the held apply left another row unmade")
-	require.Contains(t, stdout.String(), "left stream ENVOY_NOTIFICATIONS unmade: waiting for the auth service: ")
-	require.Contains(t, stdout.String(), "left consumer clickhouse-notifications on stream ENVOY_NOTIFICATIONS unmade: ")
+	require.Len(t, lines(stderr.String()), 1)
+	require.Contains(t, stderr.String(), "stream ENVOY_NOTIFICATIONS is missing: ")
+	require.Contains(t, stderr.String(), "follow Recovery of the hub in the hub's manual, packages/envoy/infra/docs/nats-hub.md#recovery-of-the-hub")
 	read := readRecordOf(t, record)
-	require.Equal(t, "passed", read.result)
-	require.Empty(t, read.refused)
-	require.Equal(t, []map[string]string{
-		{"store": "ENVOY_NOTIFICATIONS", "reason": "waiting for the auth service"},
-		{"store": "ENVOY_NOTIFICATIONS", "consumer": "clickhouse-notifications", "reason": "topology job"},
-	}, slices.DeleteFunc(read.owed, func(owed map[string]string) bool { return owed["store"] != topology.Stream }))
+	require.Equal(t, "refused", read.result)
+	require.Equal(t, []map[string]string{{"store": "ENVOY_NOTIFICATIONS", "consumer": "", "field": "", "hub": "absent", "row": "declared"}}, read.refused)
+	require.False(t, slices.ContainsFunc(read.owed, func(owed map[string]string) bool { return owed["store"] == topology.Stream }), "%v", read.owed)
 
 	made := row.CreateConfig().StreamConfig
 	made.Metadata[topology.StreamIDMetadataKey] = "0123456789abcdef0123456789abcdef"
@@ -120,17 +133,21 @@ func applyHoldsTheReservedRows(t *testing.T, h *commandHub) {
 	stderr.Reset()
 	require.Equal(t, 0, command.CommandWithRecord(testwait.Context(t), h.args("apply"), &stdout, &stderr, record), stderr.String())
 	require.Empty(t, stderr.String())
-	testnats.AwaitConsumerCopies(t, h.admin, topology.Stream, topology.ClickHouseNotificationsDurable, made.Replicas)
+	h.settle(t, row)
 	for _, subject := range watch.take(t) {
-		require.True(t, strings.HasPrefix(subject, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications"),
-			"the held apply sent %s, want only the create of the reserved stream's missing consumer", subject)
+		require.True(t, strings.HasPrefix(subject, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."),
+			"the held apply sent %s, want only creates of the reserved stream's missing consumers", subject)
 	}
 	require.Equal(t, []string{
-		`ENVOY_NOTIFICATIONS allow_batched true`,
 		`ENVOY_NOTIFICATIONS subjects "notifications.envoy.brokerwake.>"`,
 		`ENVOY_NOTIFICATIONS subjects "notifications.envoy.notice.>"`,
 	}, owedFields(stdout.String()))
-	require.Equal(t, "passed", readRecordOf(t, record).result)
+	read = readRecordOf(t, record)
+	require.Equal(t, "passed", read.result)
+	require.Equal(t, []map[string]string{
+		{"store": "ENVOY_NOTIFICATIONS", "reason": "topology hold"},
+		{"store": "ENVOY_NOTIFICATIONS", "field": "subjects", "reason": "lane key"},
+	}, slices.DeleteFunc(read.owed, func(owed map[string]string) bool { return owed["store"] != topology.Stream }))
 
 	h.update(t, topology.Stream, func(config *nats.StreamConfig) { config.MaxBytes = 64 << 20 })
 	watch.take(t)
@@ -155,7 +172,7 @@ func applyHoldsTheReservedRows(t *testing.T, h *commandHub) {
 	require.Equal(t, "passed", readRecordOf(t, record).result)
 }
 
-// A limit above its row is refused and keeps the hub's value while the store's other fields
+// A setting apply may not change is refused and keeps the hub's value while the store's other fields
 // apply; the run exits 0 under the hold and 1 under off. The break it catches is an exit that does
 // not follow the hold.
 func applyExitsByTheHoldAfterARefusal(t *testing.T, h *commandHub) {
@@ -164,34 +181,66 @@ func applyExitsByTheHoldAfterARefusal(t *testing.T, h *commandHub) {
 		code int
 	}{{"reserved", 0}, {"off", 1}} {
 		h.update(t, topology.MeasureStream, func(config *nats.StreamConfig) {
-			config.MaxBytes, config.Duplicates = 2<<20, time.Minute
+			config.AllowMsgTTL, config.Duplicates = true, time.Minute
 		})
 		t.Setenv("ENVOY_TOPOLOGY_HOLD", row.hold)
 		var stdout, stderr bytes.Buffer
 		require.Equal(t, row.code, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), "%s: %s", row.hold, stderr.String())
-		require.Contains(t, stderr.String(), "stream ENVOY_MEASURE: max_bytes is 2097152, declared 1048576")
+		require.Contains(t, stderr.String(), "stream ENVOY_MEASURE: allow_msg_ttl is true, declared false")
 		config, _ := h.streamOf(t, topology.MeasureStream)
-		require.EqualValues(t, 2<<20, config.MaxBytes, row.hold)
+		require.True(t, config.AllowMsgTTL, row.hold)
 		require.Equal(t, 2*time.Minute, config.Duplicates, "%s: the store's other field did not apply", row.hold)
 	}
 }
 
-// apply makes no bucket a listener copies: it names each missing one, envoy_roles as any other, with
-// the repair that ENVOY_COPIED_BUCKET_REPAIR selects; it applies every other row and exits 1 under
-// every hold value. Once the buckets are made, it exits 0. Any other value of the variable exits 2.
-// The breaks it catches are an apply that makes a copied bucket again, empty, a repair that names a
-// command the hub cannot run, and a repair on check's line: the deployment's reader of check's
-// output knows a missing row by that whole line, and reads a longer one as no verdict.
-func applyNamesTheRepairOfAMissingCopiedBucket(t *testing.T, h *commandHub) {
-	interests, roles := "KV_"+topology.InterestBucket, "KV_"+topology.RoleClaimBucket
-	for _, name := range []string{interests, roles, topology.MeasureStream} {
-		h.delete(t, name)
+// A row that makes something smaller than the hub holds is named with both values and sent no update,
+// under the hold and under off: the run passes, records it owed, and still sets the store's
+// other field, and check exits 0 for it. The breaks it catches are a lowering sent, and one that keeps
+// every run from passing.
+func applyNamesWhatMakesSomethingSmallerAndPasses(t *testing.T, h *commandHub) {
+	for _, hold := range []string{"reserved", "off"} {
+		recordInput(t, hold)
+		h.update(t, topology.MeasureStream, func(config *nats.StreamConfig) {
+			config.MaxBytes, config.Duplicates = 2<<20, time.Minute
+		})
+		record := &command.FakeRecord{}
+		var stdout, stderr bytes.Buffer
+		require.Equal(t, 0, command.CommandWithRecord(testwait.Context(t), h.args("apply"), &stdout, &stderr, record), "%s: %s", hold, stderr.String())
+		require.Empty(t, stderr.String())
+		require.Contains(t, stdout.String(), "left stream ENVOY_MEASURE: max_bytes is 2097152, declared 1048576: owed, ")
+		config, _ := h.streamOf(t, topology.MeasureStream)
+		require.EqualValues(t, 2<<20, config.MaxBytes, hold)
+		require.Equal(t, 2*time.Minute, config.Duplicates, "%s: the store's other field did not apply", hold)
+		read := readRecordOf(t, record)
+		require.Equal(t, "passed", read.result)
+		require.False(t, read.hasRefused)
+		require.Contains(t, read.owed, map[string]string{"store": "ENVOY_MEASURE", "field": "max_bytes", "reason": "smaller value"})
 	}
-	for _, repair := range []struct{ value, want string }{
-		{"", "make it with `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover, by the runbook at packages/envoy/infra/README.md#envoy-infra-buckets"},
-		{"create", "make it with plain `envoy-infra buckets create`, by the runbook at packages/envoy/infra/README.md#envoy-infra-buckets"},
-		{"restore", "follow Recovery of the hub in the hub's manual, packages/envoy/infra/docs/nats-hub.md#recovery-of-the-hub"},
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
+	require.Contains(t, stdout.String(), "stream ENVOY_MEASURE: max_bytes is 2097152, declared 1048576: owed, ")
+}
+
+// ENVOY_COPIED_BUCKET_REPAIR says what a missing store gets that an empty one would hide, under every
+// hold value. Unset, apply sends no create of a bucket a listener copies, names it with its repair,
+// envoy_roles as any other, applies every other row and exits 1. Under restore it does so for each store
+// that production's hub holds in $G, and still makes one that is new there. Under create it makes each
+// again and exits 0. Any other value exits 2. The breaks it catches are a store made again, empty, where
+// a person has to restore it, a repair that names a command the hub cannot run, and a repair on check's
+// line: the deployment's reader of check's output knows a missing row by that whole line, and reads a
+// longer one as no verdict.
+func applyNamesOrMakesAMissingCopiedBucket(t *testing.T, h *commandHub) {
+	interests, roles, seen := "KV_"+topology.InterestBucket, "KV_"+topology.RoleClaimBucket, "KV_"+topology.LastSeenBucket
+	for _, repair := range []struct {
+		value, want   string
+		missing, made []string
+	}{
+		{"", "make it with `envoy-infra buckets create --nats <hub> --inbox-prefix _INBOX. --bucket <bucket>`, run as a listener's NATS user (NATS_NKEY_SEED_FILE), or without --inbox-prefix as the bucket operator, by the runbook at packages/envoy/infra/README.md#envoy-infra-buckets",
+			[]string{interests, roles}, []string{topology.MeasureStream, seen}},
+		{"restore", "follow Recovery of the hub in the hub's manual, packages/envoy/infra/docs/nats-hub.md#recovery-of-the-hub",
+			[]string{interests, roles, topology.MeasureStream}, []string{seen}},
 	} {
+		h.without(t, slices.Concat(repair.missing, repair.made)...)
 		for _, hold := range []string{"reserved", "off"} {
 			t.Run("repair "+repair.value+", hold "+hold, func(t *testing.T) {
 				if repair.value == "" {
@@ -200,28 +249,36 @@ func applyNamesTheRepairOfAMissingCopiedBucket(t *testing.T, h *commandHub) {
 					t.Setenv("ENVOY_COPIED_BUCKET_REPAIR", repair.value)
 				}
 				t.Setenv("ENVOY_TOPOLOGY_HOLD", hold)
+				watch := h.watchWrites(t)
 				var stdout, stderr bytes.Buffer
 				require.Equal(t, 1, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
-				for _, bucket := range []string{interests, roles} {
+				require.Len(t, lines(stderr.String()), len(repair.missing))
+				for _, name := range repair.missing {
 					require.True(t, slices.ContainsFunc(lines(stderr.String()), func(line string) bool {
-						return strings.Contains(line, "stream "+bucket+" is missing") && strings.Contains(line, repair.want)
-					}), "no line names %s missing with %q: %s", bucket, repair.want, stderr.String())
-					_, there := h.streamOf(t, bucket)
-					require.False(t, there, "apply made the copied bucket %s", bucket)
+						return strings.Contains(line, "stream "+name+" is missing") && strings.Contains(line, repair.want)
+					}), "no line names %s missing with %q: %s", name, repair.want, stderr.String())
+					_, there := h.streamOf(t, name)
+					require.False(t, there, "apply made %s again, empty", name)
+				}
+				for _, subject := range watch.take(t) {
+					require.Contains(t, repair.made, strings.TrimPrefix(subject, "$JS.API.STREAM.CREATE."), "apply sent more than the creates of the missing stores it may make")
 				}
 				if repair.value == "restore" {
 					require.NotContains(t, stderr.String(), "envoy-infra buckets", "the repair names a command that this hub cannot run")
 				}
-				_, there := h.streamOf(t, topology.MeasureStream)
-				require.True(t, there, "apply stopped at a missing copied bucket")
+				for _, name := range repair.made {
+					_, there := h.streamOf(t, name)
+					require.True(t, there, "apply stopped at a missing store and left %s unmade", name)
+				}
 			})
 		}
 	}
 	t.Setenv("ENVOY_COPIED_BUCKET_REPAIR", "restore")
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
-	for _, bucket := range []string{interests, roles} {
-		require.Contains(t, lines(stdout.String()), "stream "+bucket+" is missing")
+	missing := []string{interests, roles, topology.MeasureStream}
+	for _, name := range missing {
+		require.Contains(t, lines(stdout.String()), "stream "+name+" is missing")
 	}
 
 	t.Setenv("ENVOY_COPIED_BUCKET_REPAIR", "recreate")
@@ -229,12 +286,20 @@ func applyNamesTheRepairOfAMissingCopiedBucket(t *testing.T, h *commandHub) {
 	require.Contains(t, stderr.String(), "ENVOY_COPIED_BUCKET_REPAIR")
 
 	t.Setenv("ENVOY_COPIED_BUCKET_REPAIR", "create")
-	for _, name := range []string{interests, roles} {
-		h.makeCopied(t, rowOf(t, name))
+	for _, hold := range []string{"reserved", "off"} {
+		t.Setenv("ENVOY_TOPOLOGY_HOLD", hold)
+		h.without(t, missing...)
+		stdout.Reset()
+		stderr.Reset()
+		require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
+		require.Empty(t, stderr.String())
+		for _, name := range missing {
+			require.Contains(t, lines(stdout.String()), "made stream "+name, hold)
+			_, there := h.streamOf(t, name)
+			require.True(t, there, "%s: apply left %s missing", hold, name)
+		}
 	}
 	h.settle(t)
-	stderr.Reset()
-	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
 }
 
 func listingDigest(t *testing.T) string {
@@ -248,23 +313,18 @@ func listingDigest(t *testing.T) string {
 func recordInput(t *testing.T, hold string) {
 	t.Helper()
 	t.Setenv("ENVOY_TOPOLOGY_REPORT", "envoy/envoy-topology-report")
-	t.Setenv("ENVOY_TOPOLOGY_AUTH_SWITCH", "off")
-	t.Setenv("ENVOY_TOPOLOGY_CUT_STATE", "set")
-	t.Setenv("ENVOY_TOPOLOGY_AUTH_GENERATIONS", "envoy/envoy-broker=7,legion/cipherd=3")
 	t.Setenv("ENVOY_TOPOLOGY_HOLD", hold)
 }
 
 // apply records its run in the ConfigMap ENVOY_TOPOLOGY_REPORT names. Its first write replaces the
-// shared fields, a fresh run id, the digest of the listing that list --json prints, no result,
-// refused, owed or failure, with job-hold, and keeps every other key; its end write sets the
-// result: passed, ENVOY_CONTROL left owed as unresolved; refused, naming the difference; failed,
-// naming the error. Outside the stand-up input, on a stack with a callout, generations that are
-// empty or missing write no job-hold and fail the run, naming the input; under the stand-up input
-// and on a stack with no callout the run writes no job-hold, no failure for it, and passes. A run
-// whose id another run's replaced writes no result, and so does an end write that meets another
-// write: under another run's id it exits by its other rules, under its own it exits 1. A first
-// write that another run's write meets ends the run, which leaves that run's record and the hub as
-// they are. A run with the variable unset reads and writes no record.
+// shared fields, a fresh run id, the digest of the listing that list --json prints for its set, no result,
+// refused, owed, failure or created, and no job-hold of an earlier release, and keeps every other key;
+// its end write sets the result: passed, the keyed lanes left owed; refused, naming the
+// difference; failed, naming the error. A run whose id another run's replaced writes no result, and
+// so does an end write that meets another write: under another run's id it exits by its other
+// rules, under its own it exits 1. A first write that another run's write meets ends the run, which
+// leaves that run's record and the hub as they are. A run with the variable unset reads and writes
+// no record.
 func applyWritesItsRecord(t *testing.T, h *commandHub) {
 	digest := listingDigest(t)
 	other := strings.Repeat("e", 32)
@@ -278,7 +338,7 @@ func applyWritesItsRecord(t *testing.T, h *commandHub) {
 	t.Run("passed", func(t *testing.T) {
 		recordInput(t, "off")
 		record := &command.FakeRecord{Data: map[string]string{"run-id": other, "digest": digest, "result": "refused", "refused": "[]",
-			"owed": "[]", "failure": "earlier", "job-hold": "earlier", "kept": "a key of another writer"}}
+			"owed": "[]", "failure": "earlier", "created": "earlier", "job-hold": "earlier", "kept": "a key of another writer"}}
 		code, stderr := apply(t, record)
 		require.Equal(t, 0, code, stderr)
 		require.Equal(t, "envoy/envoy-topology-report", record.Named)
@@ -288,8 +348,8 @@ func applyWritesItsRecord(t *testing.T, h *commandHub) {
 		require.Equal(t, digest, read.digest)
 		require.Equal(t, "passed", read.result)
 		require.False(t, read.hasRefused)
-		require.Contains(t, read.owed, map[string]string{"store": "ENVOY_CONTROL", "reason": "unresolved"})
-		require.Equal(t, &heldJob{Hold: "off", RunID: read.runID, Generations: map[string]int64{"envoy/envoy-broker": 7, "legion/cipherd": 3}}, read.jobHold)
+		require.Contains(t, read.owed, map[string]string{"store": "ENVOY_NOTIFICATIONS", "field": "subjects", "reason": "lane key"})
+		require.Nil(t, read.created, "a run without a create word keeps an earlier word's list")
 		require.Equal(t, "a key of another writer", record.Data["kept"])
 		require.True(t, liftable(read, digest))
 	})
@@ -298,8 +358,7 @@ func applyWritesItsRecord(t *testing.T, h *commandHub) {
 		recordInput(t, "off")
 		var started map[string]string
 		record := &command.FakeRecord{
-			Data: map[string]string{"run-id": other, "digest": digest, "result": "passed",
-				"job-hold": `{"hold":"reserved","runId":"` + other + `","generations":{"envoy/envoy-broker":6}}`},
+			Data: map[string]string{"run-id": other, "digest": digest, "result": "passed", "owed": "[]", "job-hold": "earlier"},
 			BeforeWrite: func(f *command.FakeRecord, write int) {
 				if write == 2 {
 					started = maps.Clone(f.Data)
@@ -312,7 +371,6 @@ func applyWritesItsRecord(t *testing.T, h *commandHub) {
 		require.NoError(t, err)
 		require.NotEqual(t, other, read.runID)
 		require.Empty(t, read.result, "a run stopped here leaves the earlier run's result")
-		require.Equal(t, &heldJob{Hold: "off", RunID: read.runID, Generations: map[string]int64{"envoy/envoy-broker": 7, "legion/cipherd": 3}}, read.jobHold)
 	})
 
 	t.Run("another run's write at the start", func(t *testing.T) {
@@ -331,36 +389,6 @@ func applyWritesItsRecord(t *testing.T, h *commandHub) {
 		require.Equal(t, first, record.Data)
 		require.Empty(t, watch.take(t), "the run wrote to the hub though it holds no record")
 	})
-
-	for _, row := range []struct {
-		name string
-		env  map[string]string
-		code int
-	}{
-		{"empty generations with the switch read", map[string]string{"ENVOY_TOPOLOGY_AUTH_GENERATIONS": ""}, 1},
-		{"missing generations with the switch read", nil, 1},
-		{"no generations under the stand-up input", map[string]string{"ENVOY_TOPOLOGY_STAND_UP": "1", "ENVOY_TOPOLOGY_CUT_STATE": "unset", "ENVOY_TOPOLOGY_AUTH_SWITCH": ""}, 0},
-		{"no generations on a stack with no callout", map[string]string{"ENVOY_TOPOLOGY_CUT_STATE": "unset", "ENVOY_TOPOLOGY_AUTH_SWITCH": ""}, 0},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			recordInput(t, "off")
-			unsetenv(t, "ENVOY_TOPOLOGY_AUTH_GENERATIONS")
-			for key, value := range row.env {
-				t.Setenv(key, value)
-			}
-			record := &command.FakeRecord{Data: map[string]string{"job-hold": `{"hold":"off"}`}}
-			code, stderr := apply(t, record)
-			require.Equal(t, row.code, code, stderr)
-			require.Equal(t, `{"hold":"off"}`, record.Data["job-hold"], "a run with no generations wrote job-hold")
-			if row.code == 0 {
-				require.Equal(t, "passed", record.Data["result"])
-				require.NotContains(t, record.Data, "failure")
-				return
-			}
-			require.Equal(t, "failed", record.Data["result"])
-			require.Contains(t, record.Data["failure"], "ENVOY_TOPOLOGY_AUTH_GENERATIONS names no auth-service Deployment")
-		})
-	}
 
 	t.Run("another run's id at the end", func(t *testing.T) {
 		recordInput(t, "off")
@@ -411,14 +439,14 @@ func applyWritesItsRecord(t *testing.T, h *commandHub) {
 
 	t.Run("refused", func(t *testing.T) {
 		recordInput(t, "reserved")
-		h.update(t, topology.MeasureStream, func(config *nats.StreamConfig) { config.MaxBytes = 2 << 20 })
+		h.update(t, topology.MeasureStream, func(config *nats.StreamConfig) { config.AllowMsgTTL = true })
 		record := &command.FakeRecord{}
 		code, stderr := apply(t, record)
 		require.Equal(t, 0, code, stderr)
 		read := readRecordOf(t, record)
 		require.Equal(t, "refused", read.result)
-		require.Contains(t, read.refused, map[string]string{"store": "ENVOY_MEASURE", "consumer": "", "field": "max_bytes", "hub": "2097152", "row": "1048576"})
-		require.Equal(t, "reserved", read.jobHold.Hold)
+		require.Contains(t, read.refused, map[string]string{"store": "ENVOY_MEASURE", "consumer": "", "field": "allow_msg_ttl", "hub": "true", "row": "false"})
+		require.Contains(t, read.owed, map[string]string{"store": "ENVOY_NOTIFICATIONS", "reason": "topology hold"})
 		require.False(t, liftable(read, digest))
 	})
 
@@ -437,43 +465,38 @@ func applyWritesItsRecord(t *testing.T, h *commandHub) {
 	})
 }
 
-// apply's first request probes the grant: the pre-cut grant answers the probe's create with a
-// JetStream error, and a grant without that create refuses it. A run goes on only where the probe
-// shows the grant its pod input expects, and otherwise exits 1 without acting: it writes no
-// record and sends no write. The break it catches is a run that acts under a grant it did not
-// expect.
-func applyGoesOnOnlyUnderTheGrantItsPodInputExpects(t *testing.T, h *commandHub) {
-	preCut := h.args("apply")
-	postCut := []string{"apply", "--servers", h.url, "--seed-file", h.postCutSeedFile}
-	for _, row := range []struct {
-		name, switchValue string
-		args              []string
-		shows             string
-	}{
-		{"the topology grant, expecting it", "off", preCut, ""},
-		{"the topology grant, expecting the post-cut grant", "on", preCut, "the pre-cut grant"},
-		{"the post-cut grant, expecting it", "on", postCut, ""},
-		{"the post-cut grant, expecting the pre-cut grant", "off", postCut, "the post-cut grant"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			recordInput(t, "reserved")
-			t.Setenv("ENVOY_TOPOLOGY_AUTH_SWITCH", row.switchValue)
-			watch := h.watchWrites(t)
-			record := &command.FakeRecord{}
-			var stdout, stderr bytes.Buffer
-			code := command.CommandWithRecord(testwait.Context(t), row.args, &stdout, &stderr, record)
-			if row.shows == "" {
-				require.Equal(t, 0, code, stderr.String())
-				require.Equal(t, 2, record.Writes)
-				return
-			}
-			require.Equal(t, 1, code, stderr.String())
-			require.Contains(t, stderr.String(), "exits without acting: the probe shows "+row.shows)
-			require.Equal(t, command.FakeRecord{}, *record)
-			require.Empty(t, stdout.String())
-			require.Empty(t, watch.take(t))
-		})
+func (h *commandHub) streamNames(t *testing.T) []string {
+	t.Helper()
+	var names []string
+	for name := range h.admin.StreamNames(nats.Context(testwait.Context(t))) {
+		names = append(names, name)
 	}
+	slices.Sort(names)
+	return names
+}
+
+// The Job changes stores after its stack's cut as before it, in the whole environment a deployment gives
+// it there: it makes a missing store, raises a limit, and records no failure. The break it catches is a
+// rule that differs by the cut.
+func applyChangesStoresInACutStacksOwnEnvironment(t *testing.T, h *commandHub) {
+	for key, value := range map[string]string{
+		"ENVOY_COPIED_BUCKET_REPAIR": "create", "ENVOY_SESSION_MAX_AGE": "2h", "ENVOY_TOPOLOGY_ACCOUNTS_BLOCK": "none",
+		"ENVOY_TOPOLOGY_STAND_UP": "1", "ENVOY_TOPOLOGY_HOLD": "off", "ENVOY_TOPOLOGY_REPORT": "envoy/envoy-topology-report",
+	} {
+		t.Setenv(key, value)
+	}
+	h.delete(t, topology.MeasureStream)
+	tasks := rowOf(t, "KV_legion_tasks")
+	h.update(t, tasks.Name(), func(config *nats.StreamConfig) { config.MaxBytes = tasks.Config().MaxBytes / 2 })
+	record := &command.FakeRecord{}
+	var stdout, stderr bytes.Buffer
+	require.Equal(t, 0, command.CommandWithRecord(testwait.Context(t), h.args("apply"), &stdout, &stderr, record), stderr.String())
+	require.Empty(t, stderr.String())
+	_, there := h.streamOf(t, topology.MeasureStream)
+	require.True(t, there, "the run made no missing store")
+	config, _ := h.streamOf(t, tasks.Name())
+	require.Equal(t, tasks.Config().MaxBytes, config.MaxBytes, "the run raised no limit")
+	require.Equal(t, "passed", readRecordOf(t, record).result)
 }
 
 // The run has a second URL, and the hub still takes connections when the run's own ends, so nothing
@@ -495,56 +518,6 @@ func applyConnectsOnce(t *testing.T, h *commandHub) {
 	require.Equal(t, "failed", record.Data["result"])
 }
 
-// A probe that gets neither a JetStream answer nor the server's refusal within its wait, or any
-// other outcome, such as no responder, ends the run without acting: it exits 1, sends no request
-// after the probe and writes nothing.
-//
-//nolint:paralleltest // it sets the environment and the probe's wait.
-func TestTopologyApplyExitsWithoutActingWhenItsProbeShowsNoGrant(t *testing.T) {
-	todaysApply(t)
-	t.Setenv("ENVOY_TOPOLOGY_REPORT", "envoy/envoy-topology-report")
-	command.ShortenProbeWait(t, 200*time.Millisecond)
-	_, url := testnats.StartConfig(t, "", nil, true)
-	token := writeFile(t, t.TempDir(), listedAccount, listedToken)
-	for _, row := range []struct {
-		name, swallow, want string
-	}{
-		{"no answer within the wait", command.ProbeSubject, "had neither a JetStream answer nor the server's refusal within 200ms"},
-		{"no responder", "", "no responders"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(testwait.Context(t), 30*time.Second)
-			defer cancel()
-			var watcher *nats.Conn
-			var requests chan *nats.Msg
-			if row.swallow != "" {
-				var err error
-				watcher, err = nats.Connect(url, nats.Name(t.Name()))
-				require.NoError(t, err)
-				t.Cleanup(watcher.Close)
-				requests = make(chan *nats.Msg, 16)
-				_, err = watcher.ChanSubscribe("$JS.API.>", requests)
-				require.NoError(t, err)
-				require.NoError(t, watcher.FlushWithContext(ctx))
-			}
-			record := &command.FakeRecord{}
-			var stdout, stderr bytes.Buffer
-			require.Equal(t, 1, command.CommandWithRecord(ctx, []string{"apply", "--servers", url, "--token-file", token}, &stdout, &stderr, record))
-			require.Contains(t, stderr.String(), "exits without acting")
-			require.Contains(t, stderr.String(), row.want)
-			require.Equal(t, command.FakeRecord{}, *record)
-			if watcher != nil {
-				require.NoError(t, watcher.FlushWithContext(ctx))
-				var subjects []string
-				for len(requests) > 0 {
-					subjects = append(subjects, (<-requests).Subject)
-				}
-				require.Equal(t, []string{command.ProbeSubject}, subjects)
-			}
-		})
-	}
-}
-
 // The rows run in order on one three-member hub. The first takes the hub as startHub leaves it
 // unprepared, with only the copied buckets and the reserved streams made; each later one takes it
 // as startHub's prepare leaves it (prepare). The session age's row runs last: its apply restamps
@@ -552,7 +525,7 @@ func TestTopologyApplyExitsWithoutActingWhenItsProbeShowsNoGrant(t *testing.T) {
 //
 //nolint:paralleltest // it sets the environment, and each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyAndDenyCheckOnOneHub(t *testing.T) {
-	h := startHub(t, calloutBinary(t), false)
+	h := startHub(t, calloutBinary(t), false, "")
 	t.Run("apply holds the reserved rows", func(t *testing.T) { applyHoldsTheReservedRows(t, h) })
 	for _, row := range []struct {
 		name string
@@ -561,11 +534,11 @@ func TestTopologyApplyAndDenyCheckOnOneHub(t *testing.T) {
 		{"apply withholds protected captures", applyWithholdsProtectedCaptures},
 		{"deny-check judges each family the run would capture", denyCheckJudgesEachFamilyTheRunWouldCapture},
 		{"apply exits by the hold after a refusal", applyExitsByTheHoldAfterARefusal},
-		{"apply names the repair of a missing copied bucket", applyNamesTheRepairOfAMissingCopiedBucket},
+		{"apply names what makes something smaller and passes", applyNamesWhatMakesSomethingSmallerAndPasses},
+		{"apply names or makes a missing copied bucket", applyNamesOrMakesAMissingCopiedBucket},
 		{"apply writes its record", applyWritesItsRecord},
-		{"apply goes on only under the grant its pod input expects", applyGoesOnOnlyUnderTheGrantItsPodInputExpects},
+		{"apply changes stores in a cut stack's own environment", applyChangesStoresInACutStacksOwnEnvironment},
 		{"apply connects once", applyConnectsOnce},
-		{"apply leaves the control stream unmade and exits zero", applyLeavesTheControlStreamUnmadeAndExitsZero},
 		{"apply takes the session age from the environment", takesTheSessionAgeFromTheEnvironment},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -576,88 +549,64 @@ func TestTopologyApplyAndDenyCheckOnOneHub(t *testing.T) {
 }
 
 // prepare makes the hub as startHub's prepare leaves it, whatever the row before left: it deletes
-// each stream the table does not declare and each declared one that differs from its row in
-// anything its owners do not owe, makes each copied bucket and reserved stream the hub then lacks
-// as startHub does, applies the table and waits for every copy.
+// each stream that is none of defaultRows and each of those that differs from its row in anything
+// its owners do not owe, a setting that no apply sets among them, applies the table and waits for every
+// copy.
 func (h *commandHub) prepare(t *testing.T) {
 	t.Helper()
-	rows := topology.Declared()
+	rows := defaultRows()
 	declared := map[string]bool{}
 	for _, store := range rows {
 		declared[store.Name()] = true
 	}
-	differences, err := reconcile.Check(testwait.Context(t), h.adminConn, rows, nil)
+	differences, err := reconcile.Check(testwait.Context(t), h.adminConn, rows, reconcile.Options{})
 	require.NoError(t, err)
 	stale := map[string]bool{}
 	for _, difference := range differences {
-		if difference.Owed == "" {
+		switch difference.Owing {
+		case 0, reconcile.OwedSmaller, reconcile.OwedFirstLimit, reconcile.OwedFirstAge, reconcile.OwedNewerRelease:
 			stale[difference.Stream] = true
 		}
 	}
-	var names []string
-	for name := range h.admin.StreamNames(nats.Context(testwait.Context(t))) {
-		names = append(names, name)
-	}
-	for _, name := range names {
+	for _, name := range h.streamNames(t) {
 		if !declared[name] || stale[name] {
 			h.delete(t, name)
 		}
 	}
-	for _, store := range topology.Declared() {
-		if _, there := h.streamOf(t, store.Name()); there {
-			continue
-		}
-		switch {
-		case store.Copied:
-			h.makeCopied(t, store)
-		case store.Reserved:
-			h.makeReserved(t, store)
-		}
-	}
-	_, err = reconcile.Apply(testwait.Context(t), h.adminConn, topology.Declared(), reconcile.Options{})
+	_, err = reconcile.Apply(testwait.Context(t), h.adminConn, rows, reconcile.Options{MakeMissing: true})
 	require.NoError(t, err)
 	h.settle(t)
-	differences, err = reconcile.Check(testwait.Context(t), h.adminConn, rows, nil)
+	differences, err = reconcile.Check(testwait.Context(t), h.adminConn, rows, reconcile.Options{})
 	require.NoError(t, err)
 	for _, difference := range differences {
 		require.NotEmpty(t, difference.Owed, "after its preparation the hub holds %v, which its owners do not owe", difference)
 	}
 }
 
-// A malformed pod input exits 2 before apply connects; a pod input under which the run expects no
-// grant exits 1 without acting, also before it connects.
+// A malformed pod input exits 2 before apply connects.
 //
 //nolint:paralleltest // it sets the environment.
 func TestTopologyApplyReadsItsPodInputBeforeItConnects(t *testing.T) {
 	for _, row := range []struct {
-		name string
-		env  map[string]string
-		code int
+		name, key, value string
 	}{
-		{"a hold of another value", map[string]string{"ENVOY_TOPOLOGY_HOLD": "on", "ENVOY_TOPOLOGY_CUT_STATE": "unset"}, 2},
-		{"a repair of another value", map[string]string{"ENVOY_COPIED_BUCKET_REPAIR": "recreate", "ENVOY_TOPOLOGY_CUT_STATE": "unset"}, 2},
-		{"a malformed switch", map[string]string{"ENVOY_TOPOLOGY_AUTH_SWITCH": "yes"}, 2},
-		{"a malformed record name", map[string]string{"ENVOY_TOPOLOGY_REPORT": "envoy-topology-report", "ENVOY_TOPOLOGY_CUT_STATE": "unset"}, 2},
-		{"malformed generations", map[string]string{"ENVOY_TOPOLOGY_REPORT": "envoy/envoy-topology-report", "ENVOY_TOPOLOGY_AUTH_GENERATIONS": "envoy/envoy-broker", "ENVOY_TOPOLOGY_CUT_STATE": "unset"}, 2},
-		{"the cut state set with no switch value", map[string]string{"ENVOY_TOPOLOGY_CUT_STATE": "set"}, 1},
-		{"a render that predates the pod input", map[string]string{}, 1},
-		{"the switch mixed", map[string]string{"ENVOY_TOPOLOGY_AUTH_SWITCH": "mixed", "ENVOY_TOPOLOGY_CUT_STATE": "set"}, 1},
+		{"a hold of another value", "ENVOY_TOPOLOGY_HOLD", "on"},
+		{"a repair of another value", "ENVOY_COPIED_BUCKET_REPAIR", "recreate"},
+		{"a create word without a record", "ENVOY_COPIED_BUCKET_REPAIR", "create:envoy_interests"},
+		{"a malformed record name", "ENVOY_TOPOLOGY_REPORT", "envoy-topology-report"},
+		{"a stand-up of another value", "ENVOY_TOPOLOGY_STAND_UP", "0"},
+		{"an empty stand-up", "ENVOY_TOPOLOGY_STAND_UP", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			for _, key := range []string{"ENVOY_TOPOLOGY_HOLD", "ENVOY_COPIED_BUCKET_REPAIR", "ENVOY_TOPOLOGY_REPORT", "ENVOY_TOPOLOGY_AUTH_GENERATIONS",
-				"ENVOY_TOPOLOGY_AUTH_SWITCH", "ENVOY_TOPOLOGY_STAND_UP", "ENVOY_TOPOLOGY_CUT_STATE"} {
+			for _, key := range []string{"ENVOY_TOPOLOGY_HOLD", "ENVOY_COPIED_BUCKET_REPAIR", "ENVOY_TOPOLOGY_REPORT", "ENVOY_TOPOLOGY_STAND_UP"} {
 				unsetenv(t, key)
 			}
-			for key, value := range row.env {
-				t.Setenv(key, value)
-			}
+			t.Setenv(row.key, row.value)
 			url, finish := connectionProbe(t)
 			var stdout, stderr bytes.Buffer
-			require.Equal(t, row.code, command.Command(testwait.Context(t), []string{"apply", "--servers", url, "--token-file", "unread-token"}, &stdout, &stderr))
+			require.Equal(t, 2, command.Command(testwait.Context(t), []string{"apply", "--servers", url, "--token-file", "unread-token"}, &stdout, &stderr))
 			require.Empty(t, stdout.String())
-			if row.code == 1 {
-				require.Contains(t, stderr.String(), "exits without acting")
-			}
+			require.Contains(t, stderr.String(), row.key)
 			finish()
 		})
 	}

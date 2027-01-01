@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The card of a side question that came late says that it needs no answer, and its top no longer asks
+  for one or names the command that answers.
+time: 2026-12-30T10:20:00Z
+custom:
+  Issue: INFRA-8612

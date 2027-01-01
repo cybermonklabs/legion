@@ -263,6 +263,52 @@ func valueStripCases() map[string]valueStripCase {
 			},
 			undeclaredIssue: Issue{Key: "SHAPES-6", Architect: &ClaimView{Session: "ses_architect_shapes_6", State: undeclaredValue}},
 		},
+		droppedExhaustedClaim: {
+			state: func(*testing.T) State { return exhaustedState() },
+			low:   entryNumber(claimsExhaustedContract) - 1, high: entryNumber(claimsExhaustedContract),
+			carries: func(t *testing.T, body []byte) bool {
+				return slices.Contains(slices.Collect(maps.Values(exhaustedClaimsServed(t, body))), string(ClaimExhausted))
+			},
+			stays: func(t *testing.T, whole, below []byte) {
+				served := exhaustedClaimsServed(t, below)
+				for at, state := range exhaustedClaimsServed(t, whole) {
+					want := state
+					if state == string(ClaimExhausted) {
+						want = string(ClaimFailedToStart)
+					}
+					if served[at] != want {
+						t.Errorf("a caller at %d is served %s as %q, want %q: the strip rewrites the state that caller refuses and nothing else",
+							entryNumber(claimsExhaustedContract)-1, at, served[at], want)
+					}
+				}
+			},
+			undeclaredIssue: Issue{Key: "SHAPES-7", Workers: map[claim.Role]PhaseView{
+				claim.RoleImplementer: {Claim: ClaimView{Session: "ses_implementer_shapes_7", State: undeclaredValue}},
+			}},
+		},
+		droppedExhaustedReleaseEnd: {
+			state: func(*testing.T) State { return exhaustedState() },
+			low:   entryNumber(claimsExhaustedContract) - 1, high: entryNumber(claimsExhaustedContract),
+			carries: func(t *testing.T, body []byte) bool {
+				return slices.Contains(slices.Collect(maps.Values(releasedEndsServed(t, body))), string(supervise.StateExhausted))
+			},
+			stays: func(t *testing.T, whole, below []byte) {
+				served := releasedEndsServed(t, below)
+				for token, ended := range releasedEndsServed(t, whole) {
+					want := ended
+					if ended == string(supervise.StateExhausted) {
+						want = string(supervise.StateFailed)
+					}
+					if served[token] != want {
+						t.Errorf("a caller at %d is served the end of %s as %q, want %q: the strip rewrites the word that caller refuses and nothing else",
+							entryNumber(claimsExhaustedContract)-1, token, served[token], want)
+					}
+				}
+			},
+			undeclaredState: State{ProjectRelease: &ProjectReleaseResponse{Result: ProjectReleaseResult{Claims: []ReleasedClaim{
+				{Token: "legion-shapes-shapes-8-implementer", Role: claim.RoleImplementer, Ended: undeclaredValue},
+			}}}},
+		},
 	}
 }
 
@@ -661,8 +707,13 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				if !shaped.Settings.reviewRoundCapShown {
 					t.Error("the state served at the floor carries no `review_round_cap` stand-in")
 				}
+				if !shaped.Settings.blockerMergeEndsWaitShown {
+					t.Error("the state served at the floor carries no `blocker_merge_ends_wait` stand-in")
+				}
 			case AnswerIssueRecord:
-				body, _ := shapeAnswer(AnswerIssueRecord, state.Issues[recordGoldenIssue], ServingFloor, ServingFloor)
+				recorded := state.Issues[recordGoldenIssue]
+				recorded.PullRequest = pullRequestFieldsState().Issues["LEGION-208"].PullRequest
+				body, _ := shapeAnswer(AnswerIssueRecord, recorded, ServingFloor, ServingFloor)
 				shaped, isIssue := body.(Issue)
 				if !isIssue {
 					t.Fatalf("the record answer was shaped to %T, want an Issue", body)
@@ -736,6 +787,16 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				}
 				if shaped, _ := shapeAnswer(AnswerOwed, owed, entryNumber(stepRunWaitsContract), entryNumber(stepRunWaitsContract)); !reflect.DeepEqual(shaped, any(owed)) {
 					t.Errorf("the owed answer was shaped to %+v at the step-run waits entry's number, want the body it was given", shaped)
+				}
+				identified := owedWorkIDContractBody()
+				beforeID := entryNumber(owedWorkIdContract) - 1
+				withoutID := identified
+				withoutID.WorkID = ""
+				if shaped, _ := shapeAnswer(AnswerOwed, identified, beforeID, beforeID); !reflect.DeepEqual(shaped, any(withoutID)) {
+					t.Errorf("the owed answer was shaped to %+v below the owed-work-id entry, want it without `workId`, which owedWorkIdContract added, and with `wait`", shaped)
+				}
+				if shaped, _ := shapeAnswer(AnswerOwed, identified, entryNumber(owedWorkIdContract), entryNumber(owedWorkIdContract)); !reflect.DeepEqual(shaped, any(identified)) {
+					t.Errorf("the owed answer was shaped to %+v at the owed-work-id entry's number, want the body it was given", shaped)
 				}
 			default:
 				body := map[string]string{"shape": "unmoved"}

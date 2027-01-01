@@ -28,9 +28,11 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/core"
 	command "github.com/sjawhar/envoy/infra/topology"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -41,21 +43,16 @@ import (
 )
 
 var (
-	serverPath   = flag.String("nats-server", "", "Bazel data path of nats-server 2.15.4")
-	infraPath    = flag.String("envoy-infra", "", "Bazel data path of envoy-infra")
-	calloutPath  = flag.String("calloutd", "", "Bazel data path of calloutd")
-	receiverPath = flag.String("envoy-intake-receiver", "", "Bazel data path of envoy-intake-receiver")
+	serverPath  = flag.String("nats-server", "", "Bazel data path of nats-server 2.15.4")
+	infraPath   = flag.String("envoy-infra", "", "Bazel data path of envoy-infra")
+	calloutPath = flag.String("calloutd", "", "Bazel data path of calloutd")
 )
 
-// TestMain runs every test, and each envoy-infra it starts, under the pod input of a stack with no
-// callout before its cut, under the hold, the production default: apply expects the pre-cut grant
-// and withholds ENVOY_NOTIFICATIONS for its protected captures.
+// TestMain runs every test, and each envoy-infra it starts, under the hold, the production default.
 func TestMain(m *testing.M) {
-	for _, setting := range [][2]string{{"ENVOY_TOPOLOGY_CUT_STATE", "unset"}, {"ENVOY_TOPOLOGY_HOLD", "reserved"}} {
-		if err := os.Setenv(setting[0], setting[1]); err != nil {
-			fmt.Fprintf(os.Stderr, "set %s: %v\n", setting[0], err)
-			os.Exit(1)
-		}
+	if err := os.Setenv("ENVOY_TOPOLOGY_HOLD", "reserved"); err != nil {
+		fmt.Fprintf(os.Stderr, "set ENVOY_TOPOLOGY_HOLD: %v\n", err)
+		os.Exit(1)
 	}
 	os.Exit(testwait.Run(m))
 }
@@ -104,6 +101,7 @@ type hub struct {
 	bin      binaries
 	dir      string
 	keys     string
+	auth     core.Authorization
 	seeds    map[string]string
 	tokens   map[string]string
 	urls     []string
@@ -115,7 +113,15 @@ type hub struct {
 	ctx      context.Context
 }
 
+// newHub starts the hub with each bucket a listener copies already made.
 func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
+	t.Helper()
+	h := newEmptyHub(t, bin, natsgrant.Topology(), cutConsumerCreate)
+	h.makeCopiedBuckets(t)
+	return h
+}
+
+func newEmptyHub(t *testing.T, bin binaries, topologyGrant natsgrant.Permissions, cutConsumerCreate bool) *hub {
 	t.Helper()
 	h := &hub{bin: bin, dir: t.TempDir(), seeds: map[string]string{}, tokens: map[string]string{}, ctx: testwait.Context(t)}
 	h.http = &http.Client{Transport: &http.Transport{}}
@@ -125,7 +131,7 @@ func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 	h.keys = filepath.Join(h.dir, "keys")
 	require.NoError(t, os.Mkdir(h.keys, 0o700))
 	require.NoError(t, keys.WriteSeeds(h.keys))
-	seededGrant := natsgrant.Topology()
+	seededGrant := topologyGrant
 	if cutConsumerCreate {
 		before := len(seededGrant.Publish)
 		seededGrant.Publish = slices.DeleteFunc(seededGrant.Publish, func(subject string) bool {
@@ -140,16 +146,20 @@ func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 		{"admin", natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}},
 		{"topology", seededGrant},
 	}
-	var users []testnats.StaticUser
+	hubUser := func(name, public string, grant natsgrant.Permissions) core.User {
+		return core.User{Name: name, NKey: public, HasSeed: true,
+			Publish: &core.Rules{Allow: grant.Publish, Deny: grant.PublishDeny}, Subscribe: &core.Rules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny}}
+	}
+	h.auth = core.Authorization{Callout: &core.AuthCallout{Issuer: keys.IssuerPublic, XKey: keys.XKeyPublic, ServiceUser: "auth"}}
+	h.auth.Users = []core.User{hubUser("auth", keys.ServicePublic, natsgrant.Permissions{Publish: []string{"$SYS._INBOX.>"}, Subscribe: []string{"$SYS.REQ.USER.AUTH"}})}
 	for _, row := range grants {
-		require.Empty(t, row.grant.PublishDeny, "StaticUser cannot render a deny list")
-		require.Empty(t, row.grant.SubscribeDeny, "StaticUser cannot render a deny list")
 		seed, public := testnats.User(t)
 		path := filepath.Join(h.dir, row.name+".seed")
 		require.NoError(t, os.WriteFile(path, []byte(seed), 0o600))
 		h.seeds[row.name] = path
-		users = append(users, testnats.StaticUser{NKey: public, Publish: row.grant.Publish, Subscribe: row.grant.Subscribe})
+		h.auth.Users = append(h.auth.Users, hubUser(row.name, public, row.grant))
 	}
+	authConf := h.authConf(t)
 	require.NoError(t, os.Mkdir(filepath.Join(h.dir, "tokens"), 0o700))
 	for _, kind := range append(slices.Clone(serviceKinds), "unlisted") {
 		path := filepath.Join(h.dir, "tokens", account(kind))
@@ -190,7 +200,7 @@ cluster {
   routes: [ %s ]
 }
 %s`, i+1, address(ports[3*i]), address(ports[3*i+2]), filepath.Join(dir, "store"),
-				int64(testnats.LargeFileStoreLimit), address(ports[3*i+1]), strings.Join(routes, ", "), testnats.CalloutAuthorization(keys, users...))
+				int64(testnats.LargeFileStoreLimit), address(ports[3*i+1]), strings.Join(routes, ", "), authConf)
 			path := filepath.Join(dir, "nats.conf")
 			require.NoError(t, os.WriteFile(path, []byte(conf), 0o600))
 			h.confs = append(h.confs, path)
@@ -233,12 +243,11 @@ cluster {
 	})
 	require.NoError(t, err, "start three external nats-server processes")
 	h.awaitCluster(t)
-	h.makeCopiedBuckets(t)
 	return h
 }
 
-// makeCopiedBuckets makes each bucket a listener copies with its row's configuration, as the
-// operator's buckets create does before a stack's first apply, since apply makes none.
+// makeCopiedBuckets makes each bucket a listener copies with its row's configuration, as a stack that
+// ran before its first apply holds it.
 func (h *hub) makeCopiedBuckets(t *testing.T) {
 	t.Helper()
 	admin := h.open(t, user("admin"))
@@ -251,7 +260,7 @@ func (h *hub) makeCopiedBuckets(t *testing.T) {
 
 func account(kind string) string { return "system:serviceaccount:realhub:" + kind }
 
-func (h *hub) startCallout(t *testing.T, omitTopology bool) {
+func (h *hub) startCallout(t *testing.T, omitTopology bool, flags ...string) {
 	t.Helper()
 	var entries []string
 	for _, kind := range serviceKinds {
@@ -270,7 +279,7 @@ func (h *hub) startCallout(t *testing.T, omitTopology bool) {
 		entries = append(entries, kind+"/"+machine+"/*="+account(kind))
 	}
 	args := []string{"-keys", h.keys, "-nats", h.urls[0], "-services", strings.Join(entries, " "), "-service-tokens", filepath.Join(h.dir, "tokens")}
-	cmd := exec.Command(h.bin.callout, args...)
+	cmd := exec.Command(h.bin.callout, append(args, flags...)...)
 	cmd.Env = cleanEnvironment()
 	t.Logf("$ %s", cmd.String())
 	h.callout = cmdtest.Start(t, "calloutd", cmd)
@@ -566,6 +575,34 @@ func (h *hub) request(reads *testnats.ReadLimit, conn *nats.Conn, subject string
 	})
 }
 
+func (h *hub) authConf(t *testing.T) string {
+	t.Helper()
+	conf, err := h.auth.Render(nil)
+	require.NoError(t, err)
+	return conf
+}
+
+func (h *hub) reloadOperatorMade(t *testing.T) {
+	t.Helper()
+	before := h.authConf(t)
+	h.auth.StreamsOperatorMade = true
+	for i := range h.members {
+		h.reload(t, i, before, h.authConf(t))
+	}
+}
+
+func (h *hub) reload(t *testing.T, i int, before, after string) {
+	t.Helper()
+	held, err := os.ReadFile(h.confs[i])
+	require.NoError(t, err)
+	conf := strings.Replace(string(held), before, after, 1)
+	require.NotEqual(t, string(held), conf, "member n%d's configuration does not hold the replaced text, or the new text is the same", i+1)
+	require.NoError(t, os.WriteFile(h.confs[i], []byte(conf), 0o600))
+	t.Logf("$ kill -HUP <member n%d>, whose configuration now holds:\n%s", i+1, after)
+	require.NoError(t, h.members[i].Cmd.Process.Signal(syscall.SIGHUP))
+	h.members[i].WaitForOutput(t, "Reloaded server configuration")
+}
+
 func (h *hub) reloadPoolSize(t *testing.T, i, size int) {
 	t.Helper()
 	pooled := func(member int) ([]uint64, error) {
@@ -587,14 +624,7 @@ func (h *hub) reloadPoolSize(t *testing.T, i, size int) {
 		require.NoError(t, err)
 		before[member] = rids
 	}
-	held, err := os.ReadFile(h.confs[i])
-	require.NoError(t, err)
-	conf := strings.Replace(string(held), "cluster {\n", fmt.Sprintf("cluster {\n  pool_size: %d\n", size), 1)
-	require.NotEqual(t, string(held), conf, "member n%d's configuration holds no cluster block", i+1)
-	require.NoError(t, os.WriteFile(h.confs[i], []byte(conf), 0o600))
-	t.Logf("$ kill -HUP <member n%d>, its cluster block now naming pool_size: %d", i+1, size)
-	require.NoError(t, h.members[i].Cmd.Process.Signal(syscall.SIGHUP))
-	h.members[i].WaitForOutput(t, "Reloaded server configuration")
+	h.reload(t, i, "cluster {\n", fmt.Sprintf("cluster {\n  pool_size: %d\n", size))
 	for member := range before {
 		testwait.Until(t, fmt.Sprintf("member n%d's %d pooled routes to n%d registered again", member+1, size, i+1), func() (string, bool) {
 			rids, err := pooled(member)
@@ -716,10 +746,42 @@ func (p *probe) refused(t *testing.T, subject string, value any) {
 	}
 }
 
-func webhookCreates() bool {
-	grant := natsgrant.WebhookListener(webhookHost)
-	admits := func(pattern string) bool { return bus.SubjectContains(pattern, createSubject) }
-	return slices.ContainsFunc(grant.Publish, admits) && !slices.ContainsFunc(grant.PublishDeny, admits)
+func (p *probe) streamNames(t *testing.T) []string {
+	t.Helper()
+	var inventory struct {
+		Total   int      `json:"total"`
+		Streams []string `json:"streams"`
+	}
+	p.api(t, jsAPI+"STREAM.NAMES", nil, &inventory)
+	require.Len(t, inventory.Streams, inventory.Total)
+	return inventory.Streams
+}
+
+var defaultDurables = map[string][]string{
+	topology.Stream:     {topology.ClickHouseNotificationsDurable},
+	"ENVOY_CI_EVENTS":   {"clickhouse-ci"},
+	"ENVOY_CI_COPIES":   {"dispatch-ci"},
+	"ENVOY_CI_RECEIPTS": {"dispatch-ci-receipts"},
+	intakeStream:        {githubDurable, slackDurable},
+	"KV_envoy_fanout": {
+		"fanout-rows-0", "fanout-rows-1", "fanout-rows-2", "fanout-rows-3",
+		"fanout-rows-4", "fanout-rows-5", "fanout-rows-6", "fanout-rows-7",
+	},
+}
+
+func (h *hub) settle(t *testing.T) {
+	t.Helper()
+	admin := h.open(t, user("admin"))
+	js, err := admin.conn.JetStream()
+	require.NoError(t, err)
+	names := admin.streamNames(t)
+	require.NotEmpty(t, names, "apply left no streams to settle")
+	for _, name := range names {
+		testnats.AwaitStreamCopies(t, js, name, len(h.members))
+		for _, durable := range defaultDurables[name] {
+			testnats.AwaitConsumerCopies(t, js, name, durable, len(h.members))
+		}
+	}
 }
 
 func cleanEnvironment() []string {
@@ -783,7 +845,7 @@ func (h *hub) topology(t *testing.T, word string, id identity, extra ...string) 
 
 func (h *hub) topologyThrough(t *testing.T, servers []string, stderrLine func(string), word string, id identity, extra ...string) result {
 	t.Helper()
-	args := []string{"topology", word, "--servers", strings.Join(servers, ",")}
+	args := []string{"topology", word, "--set", "one", "--servers", strings.Join(servers, ",")}
 	if id.seeded {
 		args = append(args, "--seed-file", h.seeds[id.name])
 	} else {
@@ -794,7 +856,7 @@ func (h *hub) topologyThrough(t *testing.T, servers []string, stderrLine func(st
 
 func (h *hub) topologyAdmission(t *testing.T, word, tokenFile, wait string, stderrLine func(string)) result {
 	t.Helper()
-	args := []string{word, "--servers", strings.Join(h.urls, ","), "--token-file", tokenFile, "--admit-wait", wait}
+	args := []string{word, "--set", "one", "--servers", strings.Join(h.urls, ","), "--token-file", tokenFile, "--admit-wait", wait}
 	var got result
 	synctest.Test(t, func(t *testing.T) {
 		var stdout bytes.Buffer
@@ -832,39 +894,53 @@ func (got result) wantBesideOwed(t *testing.T, exit int, lines ...string) {
 		}
 	}
 	require.Equal(t, lines, rest)
-	require.Positive(t, owed, "the table's unresolved row and held settings print as owed")
+	require.Positive(t, owed, "the notification stream's keyed lanes print as owed")
 }
 
-// notificationFamilies are the protected families a create of ENVOY_NOTIFICATIONS captures.
+// notificationFamilies are the protected families a create of ENVOY_NOTIFICATIONS captures, in the
+// order of natsgrant.ProtectedFamilies.
 var notificationFamilies = []string{
-	"private.*.notifications.legion.*.wake",
 	"notifications.envoy.agentinput.cut",
-	"notifications.envoy.context.>",
-	"notifications.envoy.retire.*",
-	"notifications.envoy.fanout.owner.>",
-	"notifications.envoy.authority.>",
 	"notifications.envoy.deadletter.*.*",
-	"notifications.envoy.deadletter.r.*.*",
-	"notifications.envoy.catchup.visibility",
-	"notifications.envoy.catchup.witness",
-	"notifications.envoy.hold.barrier",
 }
 
-// ENVOY_NOTIFICATIONS' row is the table's first, so its owed lines come before the others.
-func (got result) wantWithheld(t *testing.T, lines ...string) {
+// wantFamiliesOwed requires one line for each protected family that ENVOY_NOTIFICATIONS was made without.
+func (got result) wantFamiliesOwed(t *testing.T) {
 	t.Helper()
-	got.wantBesideOwed(t, 0, append([]string{"left consumer " + topology.ClickHouseNotificationsDurable + " on stream " + topology.Stream +
-		" unmade: its stream is withheld, and only the topology Job makes this consumer, once the stream stands"}, lines...)...)
-	require.Contains(t, strings.Split(got.stdout, "\n"), "left stream "+topology.Stream+" unmade: waiting for the auth service: this release cannot read that it denies "+
-		strings.Join(notificationFamilies, ", "))
+	for _, family := range notificationFamilies {
+		require.Contains(t, strings.Split(got.stdout, "\n"), "left stream "+topology.Stream+`: subjects is absent, declared "`+family+
+			`": owed, waiting for the auth service: this release cannot read that it denies `+family)
+	}
+}
+
+// takesAMessage connects as a listener does to a hub whose streams an operator made, publishes one stored
+// message and reads it back from the hub.
+func (h *hub) takesAMessage(t *testing.T) {
+	t.Helper()
+	environment := map[string]string{natscred.NkeySeedFileEnvVar: h.seeds["admin"], bus.StreamsOperatorMadeEnvVar: "1"}
+	client, err := bus.Connect(h.urls, bus.WithName(t.Name()), bus.WithEnvironment(func(key string) (string, bool) {
+		value, ok := environment[key]
+		return value, ok
+	}))
+	require.NoError(t, err, "a client's start on the hub")
+	t.Cleanup(client.Close)
+	const topic = "notifications.dispatch.issue.T-1.comment.created"
+	require.NoError(t, client.Publish(contracts.Envelope{
+		EventID: "event-first", Source: "dispatch", SourceEventID: "first", Topic: topic, DedupeKey: "dispatch.event.first",
+	}))
+	js, err := h.open(t, user("admin")).conn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	stored, err := js.GetLastMsg(topology.Stream, topic)
+	require.NoError(t, err)
+	require.Contains(t, string(stored.Data), "event-first")
 }
 
 func heldLines() []string {
-	return []string{"held stream " + topology.Stream + ": the row is reserved, and the hold (ENVOY_TOPOLOGY_HOLD) leaves it to its stack's Envoy operator, who makes and changes it by held provisioning"}
+	return []string{"held stream " + topology.Stream + ": the row is reserved, and the hold (ENVOY_TOPOLOGY_HOLD) leaves it as the hub holds it"}
 }
 
 // makeReserved makes ENVOY_NOTIFICATIONS with its complete row but its keyed lanes and a stream
-// identity, as the stack's Envoy operator's held provisioning does, outside the topology Job.
+// identity, as a hub that ran before its first apply holds it.
 func (h *hub) makeReserved(t *testing.T) {
 	t.Helper()
 	for _, row := range topology.Declared() {
@@ -906,7 +982,7 @@ func (h *hub) makeReservedConsumers(t *testing.T) {
 func madeLines() []string {
 	var made []string
 	for _, store := range topology.Declared() {
-		if store.Unresolved() || store.Copied || store.Reserved {
+		if store.Unresolved() || store.Copied || store.Reserved || store.Name() == handledStream {
 			continue
 		}
 		made = append(made, "made stream "+store.Name())

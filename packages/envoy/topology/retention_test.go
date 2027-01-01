@@ -53,7 +53,7 @@ func TestOnlyTheDeclaredInterestStreamsHaveInterestRetention(t *testing.T) {
 		retention nats.RetentionPolicy
 	}{
 		{topology.Stream, nats.InterestPolicy},
-		{topology.ControlStream, nats.WorkQueuePolicy},
+		{topology.MailboxStream, nats.WorkQueuePolicy},
 		{topology.IntakeDeliveriesStream, nats.LimitsPolicy},
 	} {
 		faulted := topology.Declared()

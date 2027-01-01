@@ -11,40 +11,49 @@ const keyedSizingSource = "dispatch://INFRA-7052/artifact/plan-md, s-limits step
 
 const keyedRowsDecision = "dispatch://INFRA-7052/comment/c4e29965-8206-4afa-9679-7994672ba44f"
 
-const listenerStateNoWriterDecision = "dispatch://INFRA-6725/comment/62aaf842-7f7f-404a-93db-a2bb24f1034a (dispatch://INFRA-7052/artifact/plan-md@v126, decision 74 (2))"
+const listenerStateDecision = "dispatch://INFRA-6725/comment/62aaf842-7f7f-404a-93db-a2bb24f1034a (dispatch://INFRA-7052/artifact/plan-md@v126, decision 74 (2))"
 
-const (
-	leaseBranch = "cybermonklabs/legion#2404 at 27931d48"
-	partFBranch = "cybermonklabs/legion#6206 at 0e2fb846"
-)
-
-const listenerStateMaxAge = 20 * time.Minute
-
-const lastSeenMaxAge = 4*time.Hour + 15*time.Minute
+const partFBranch = "cybermonklabs/legion#6206 at 0e2fb846"
 
 const maxSessionToken = 128
 
 var lastSeenRecordBytes = StoredRecordBytes(len("$KV."+LastSeenBucket+".seen.")+maxSessionToken, 0, len(`{"at":`)+20+len(`}`))
 
 func listenerStateSizing() *Sizing {
-	const none = "no code of this build writes the bucket: no listener opens it yet (internal/bus ListenerStateBucket), so it holds no lease, delivery-ledger key or hand-back mark until " + partFBranch + " merges, which brings their bound (" + listenerStateNoWriterDecision + ")"
+	const none = "no code of this build writes a delivery-ledger key or a hand-back mark: the listener writes its lease (cmd/listener/lease.go) and its shared renewal failures (internal/store/role_renewal_shared.go) alone, until " + partFBranch + " merges, which brings their bound (" + listenerStateDecision + ")"
 	return &Sizing{
 		Terms: []Term{
 			{
-				What:    "ledger keys, leases and hand-back marks",
+				What:    "leases",
+				Size:    Number{Owed: "INFRA-7052: the largest lease record (cmd/listener/lease_record.go), which names its pod's instance, ENVOY_INSTANCE_ID or the host name, at a length that no code bounds"},
+				Count:   &Number{Owed: "INFRA-7052: ten times the 7-day maximum of distinct machine ids in the session store, once each lease key is shown to be one of them (" + listenerStateDecision + ")"},
+				History: oneRecordPerKey(),
+			},
+			{
+				What:    "shared renewal failures",
+				Size:    Number{Owed: "INFRA-7052: the largest record of a role claim's failed renewal (internal/store/role_renewal_shared.go sharedRenewalRecord), which holds the error's text at a length that no code bounds"},
+				Count:   &Number{Owed: "INFRA-7052: ten times the most role claims whose renewal fails in one 20-minute age (ListenerStateMaxAge), one key for each machine, role and session: at most every claim that a live session renews, once the role bucket refuses writes"},
+				History: oneRecordPerKey(),
+			},
+			{
+				What:    "ledger keys and hand-back marks",
 				Size:    Number{Value: "0", Source: none},
 				Count:   &Number{Value: "0", Source: none},
 				History: oneRecordPerKey(),
 			},
-			holdBarrier(ListenerStateBucket),
 		},
 		Source: keyedSizingSource,
 	}
 }
 
-func lastSeenSizing() *Sizing {
+// lastSeenAge is how long LastSeenBucket keeps a record after its last write: the listener's last-seen
+// window, two session ages, and its interest reaper's 15 minutes. A shorter one would lose the time of a
+// session that the listener still answers for.
+func lastSeenAge(inputs Inputs) time.Duration { return 2*inputs.SessionMaxAge + 15*time.Minute }
+
+func lastSeenSizing(age time.Duration) *Sizing {
 	window := 2 * time.Hour
-	hold := (lastSeenMaxAge + window - 1) / window * window
+	hold := (age + window - 1) / window * window
 	return &Sizing{
 		Terms: []Term{
 			{
@@ -64,47 +73,47 @@ func lastSeenSizing() *Sizing {
 				},
 				Hold: &Number{
 					Value:  strconv.Itoa(int(hold / time.Second)),
-					Source: "nothing deletes a key, and the bucket's age, 4 h 15 min, removes it after its last write: the age the listener creates the bucket at or raises it to (" + partFBranch + ", cmd/listener/last_seen_bucket.go lastSeenMaxAge: the 4-hour last-seen window and the interest reaper's 15 minutes); rounded up to the whole 2-hour windows the rate is read over",
+					Source: "nothing deletes a key, and the bucket's age, twice the session age and 15 minutes, 4 h 15 min at the default, removes it after its last write (" + partFBranch + ", cmd/listener/last_seen_bucket.go lastSeenAge: the last-seen window and the interest reaper's 15 minutes); rounded up to the whole 2-hour windows the rate is read over",
 				},
 				History: oneRecordPerKey(),
 			},
-			holdBarrier(LastSeenBucket),
 		},
 		Source: keyedSizingSource,
 	}
 }
 
-func rowsINFRA557() []Store {
+func rowsINFRA557(inputs Inputs) []Store {
 	return []Store{
 		{
 			Bucket: &nats.KeyValueConfig{
 				Bucket:   ListenerStateBucket,
 				History:  1,
-				TTL:      listenerStateMaxAge,
+				TTL:      ListenerStateMaxAge,
 				MaxBytes: floorMaxBytes,
 				Storage:  nats.FileStorage,
 				Replicas: Replicas,
 			},
+			Global:    true,
 			Owner:     "INFRA-557",
 			Writer:    "each machine's listener pods (internal/bus)",
-			WriteRule: "a machine's delivery lease, its stopping pods' clean-hand-back marks and its delivery ledger, each expiring with the bucket's TTL",
-			Source:    leaseBranch + ", cmd/listener/lease_bucket.go, ensureAgedBucket and listenerStateMaxAge; the byte limit is Sizing's 64 MiB floor, since no code of this build writes the bucket (" + listenerStateNoWriterDecision + ")",
+			WriteRule: "a machine's delivery lease, its stopping pods' clean-hand-back marks, its delivery ledger and the failed renewals of role claims that its pods share, each expiring with the bucket's TTL",
+			Source:    "cmd/listener/lease_bucket.go, openListenerState, at ListenerStateMaxAge; the byte limit is Sizing's 64 MiB floor until the size and count of its leases and of its shared renewal failures stand (" + listenerStateDecision + ")",
 			Sizing:    listenerStateSizing(),
 		},
 		{
 			Bucket: &nats.KeyValueConfig{
 				Bucket:   LastSeenBucket,
 				History:  1,
-				TTL:      lastSeenMaxAge,
+				TTL:      lastSeenAge(inputs),
 				MaxBytes: floorMaxBytes,
 				Storage:  nats.FileStorage,
 				Replicas: Replicas,
 			},
 			Owner:     "INFRA-557",
 			Writer:    "every listener pod of the fleet (internal/bus)",
-			WriteRule: "one seen.<session token> key per session, outliving the session's 4-hour last-seen window by the interest reaper's 15 minutes",
-			Source:    partFBranch + ", cmd/listener/last_seen_bucket.go lastSeenMaxAge: 4 h 15 min at the listener's default session settings (" + keyedRowsDecision + ", item 1); the byte limit is Sizing's, ⌈94,650 keys × 210 B + the hold barrier's 84 B ÷ 0.5⌉ = 38 MiB, so the 64 MiB floor",
-			Sizing:    lastSeenSizing(),
+			WriteRule: "one seen.<session token> key per session, outliving the session's last-seen window, two session ages (Inputs.SessionMaxAge), by the interest reaper's 15 minutes",
+			Source:    partFBranch + ", cmd/listener/last_seen_bucket.go lastSeenAge: 4 h 15 min at the listener's default session settings (" + keyedRowsDecision + ", item 1); the byte limit is Sizing's at that age, ⌈94,650 keys × 210 B ÷ 0.5⌉ = 38 MiB, so the 64 MiB floor",
+			Sizing:    lastSeenSizing(lastSeenAge(inputs)),
 		},
 	}
 }

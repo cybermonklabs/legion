@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Dispatch's web app draws a control's sign as a shape where an ordinary text font has no character
+  for it, so the sign shows on a device without a symbol font. Before, such a device showed an empty
+  box or nothing in its place. The signs are the grip, Open beside and Open agents of the agent
+  workspace, New message, Mark all read, Done and Agreed in the Inbox, the tick of a More menu item,
+  of a list's chosen row and of an answered question's chosen option, the fold arrow of a list's
+  group, the live link beside an agent, the remove mark of a chosen agent, the Shift key in a menu's
+  key hint, the outline handle beside a document block, the tick of a completed background job, the
+  warning of a route that cannot be reached and the mark of a handoff.
+time: 2026-12-30T02:04:11Z
+custom:
+  Issue: INFRA-6758

@@ -165,8 +165,8 @@ func added(got, base []string) []string {
 }
 
 var keyedBuckets = []string{
-	topology.ListenerStateBucket, topology.LastSeenBucket, topology.SessionConsumersBucket, topology.PrivateProjectsBucket, "legion_tasks",
-	topology.FanoutStateBucket, topology.FanoutLivenessBucket,
+	topology.ListenerStateBucket, topology.LastSeenBucket, topology.PrivateProjectsBucket, topology.PrivacyAnswerBucket, "legion_tasks",
+	topology.FanoutStateBucket, topology.FanoutLivenessBucket, topology.MergeStateBucket, topology.PresenceBucket,
 }
 
 func keyed(store topology.Store) bool {
@@ -267,13 +267,14 @@ func TestEveryNewStoreRowNamesTheSourceOfEachNumber(t *testing.T) {
 	t.Parallel()
 	readings, _ := measured(t)
 	held := heldFor7Days(readings)
-	table := append(topology.Declared(), topology.SessionConsumersInput())
+	table := topology.Declared()
 	found := newStoreFaults(table, held)
 	if len(found) > 0 {
 		t.Errorf("rows sized by their stated input leave a number unknown or without its source:\n%s", strings.Join(found, "\n"))
 	}
 	listener := "KV_" + topology.ListenerStateBucket
 	proofs := "KV_" + topology.DPoPProofBucket
+	presence := "KV_" + topology.PresenceBucket
 	for _, control := range []struct {
 		name, row string
 		change    func(sizing *topology.Sizing)
@@ -281,10 +282,10 @@ func TestEveryNewStoreRowNamesTheSourceOfEachNumber(t *testing.T) {
 	}{
 		{"its rate's source dropped", proofs, func(sizing *topology.Sizing) { sizing.Terms[0].Rate.Source = "" }, proofs + ": the rate of spent proofs names no source"},
 		{"its rate's basis dropped", proofs, func(sizing *topology.Sizing) { sizing.Terms[0].Rate.Basis = "" }, proofs + ": the rate of spent proofs names no basis, today or ten times"},
-		{"its hold barrier's cap's source dropped", listener, func(sizing *topology.Sizing) { sizing.Terms[len(sizing.Terms)-1].Count.Source = "" }, listener + ": the count of the hold barrier names no source"},
-		{"an owed count's owner dropped", topology.ControlStream, func(sizing *topology.Sizing) { sizing.Terms[0].Count.Owed = "" }, topology.ControlStream + ": the count of " + rowNamed(t, topology.ControlStream).Sizing.Terms[0].What + " states no value and names no one who owes it"},
+		{"its last count's source dropped", listener, func(sizing *topology.Sizing) { sizing.Terms[len(sizing.Terms)-1].Count.Source = "" }, listener + ": the count of ledger keys and hand-back marks names no source"},
+		{"an owed count's owner dropped", presence, func(sizing *topology.Sizing) { sizing.Terms[0].Count.Owed = "" }, presence + ": the count of presence records states no value and names no one who owes it"},
 	} {
-		changed := append(topology.Declared(), topology.SessionConsumersInput())
+		changed := topology.Declared()
 		control.change(changed[rowIndex(t, changed, control.row)].Sizing)
 		if got := added(newStoreFaults(changed, held), found); !slices.Equal(got, []string{control.want}) {
 			t.Errorf("control: with the %s row's %s the check adds %q, want %q", control.row, control.name, got, control.want)
@@ -304,13 +305,13 @@ func TestEveryNewStoreRowNamesTheSourceOfEachNumber(t *testing.T) {
 			subjects.Source = ""
 			store.Subjects = &subjects
 		}, topology.CIEventsStream + ": the subject count names no source"},
-		{"its input dropped beside its source", topology.ControlStream, func(store *topology.Store) { store.Sizing = nil },
-			topology.ControlStream + " (INFRA-7052): states no input, the size of one message, its rate and how long the store holds it, each with its source"},
-		{"its input dropped for a bound of its own", topology.ControlStream, func(store *topology.Store) {
+		{"its input dropped beside its source", topology.MailboxStream, func(store *topology.Store) { store.Sizing = nil },
+			topology.MailboxStream + " (INFRA-7052): states no input, the size of one message, its rate and how long the store holds it, each with its source"},
+		{"its input dropped for a bound of its own", topology.MailboxStream, func(store *topology.Store) {
 			store.Sizing, store.Bound = nil, &topology.SourcedBound{Owner: store.Owner, Source: store.Source}
 		}, ""},
 	} {
-		changed := append(topology.Declared(), topology.SessionConsumersInput())
+		changed := topology.Declared()
 		i := rowIndex(t, changed, control.row)
 		bound := changed[i].Bound
 		if bound != nil {
@@ -397,9 +398,9 @@ func limitFaults(stores []topology.Store, bytes map[string]*big.Rat, held map[st
 }
 
 // Every finite byte limit is at least twice its stock at ten times today's load, so that ten times
-// that stock fills at most half of it (dispatch://INFRA-7052/spec#b-storage-bytes, R1): ⌈10 × the
-// 7-day maximum ÷ 0.5⌉ for a store production holds, ⌈the stated input at ten times ÷ 0.5⌉ for
-// any other, each rounded up to a MiB, a keyed bucket at the 64 MiB floor where that is larger.
+// that stock fills at most half of it: ⌈10 × the 7-day maximum ÷ 0.5⌉ for a store production holds,
+// ⌈the stated input at ten times ÷ 0.5⌉ for any other, each rounded up to a MiB, a keyed bucket at
+// the 64 MiB floor where that is larger.
 // The breaks it catches: a limit put back at ÷ 0.7, and a limit below twice its stock.
 func TestEveryFiniteLimitHoldsTwiceItsTenTimesStock(t *testing.T) {
 	t.Parallel()
@@ -409,7 +410,7 @@ func TestEveryFiniteLimitHoldsTwiceItsTenTimesStock(t *testing.T) {
 		bytes[name] = exact(t, value)
 	}
 	held := heldFor7Days(readings)
-	table := append(topology.Declared(), topology.SessionConsumersInput())
+	table := topology.Declared()
 	found := limitFaults(table, bytes, held)
 	if len(found) > 0 {
 		t.Errorf("byte limits that do not keep their share free at ten times:\n%s", strings.Join(found, "\n"))
@@ -439,15 +440,23 @@ func TestEveryFiniteLimitHoldsTwiceItsTenTimesStock(t *testing.T) {
 		{"a MiB below twice its input", topology.IntakeDeliveriesStream, func(int64) int64 { return limitOver(deliveries) - mib }},
 		{"halved", "KV_" + topology.LegionAgentBucket, func(limit int64) int64 { return limit / 2 }},
 		{"halved", "KV_" + topology.LastSeenBucket, func(limit int64) int64 { return limit / 2 }},
-		{"set while its input is owed", topology.ControlStream, func(int64) int64 { return floorBytes }},
 		{"taken away while its input owes nothing", "KV_" + topology.InterestBucket, func(int64) int64 { return 0 }},
 	} {
-		changed := append(topology.Declared(), topology.SessionConsumersInput())
+		changed := topology.Declared()
 		i := rowIndex(t, changed, control.row)
 		setMaxBytes(&changed[i], control.limit(changed[i].Config().MaxBytes))
 		if got := added(limitFaults(changed, bytes, held), found); len(got) != 1 || !strings.HasPrefix(got[0], control.row+": ") {
 			t.Errorf("control: with %s's limit %s the check adds %q, want one fault of that row", control.row, control.name, got)
 		}
+	}
+	owing := rowNamed(t, topology.MailboxStream)
+	owing.Sizing.Terms[0].Count = &topology.Number{Owed: "INFRA-7052: a stand-in of this test"}
+	if got := limitFaults([]topology.Store{owing}, bytes, held); len(got) != 1 || !strings.Contains(got[0], "such a row declares none") {
+		t.Errorf("control: a stream whose input is owed keeps its byte limit, and the check finds %q, want that fault alone", got)
+	}
+	setMaxBytes(&owing, 0)
+	if got := limitFaults([]topology.Store{owing}, bytes, held); len(got) != 0 {
+		t.Errorf("control: a stream whose input is owed declares no byte limit, and the check finds %q", got)
 	}
 }
 

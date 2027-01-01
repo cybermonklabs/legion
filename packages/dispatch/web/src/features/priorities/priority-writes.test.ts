@@ -4,19 +4,20 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { jump, onFakeClock, settle, tick } from "../../__tests__/fake-clock";
+import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import { answerPriorityPatches, PRIORITY_TITLE_CHANGED } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { PatchPriorityInput, Priorities, Priority } from "../../api/types";
+import type { PatchPriorityInput, PrioritiesV2, Priority } from "../../api/types";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { ofKind, type Write, writesOf } from "../writes/write-store";
 import type { WriteAnswer } from "./field-arrival";
+import { priorityTextWrite } from "./priority-write-kinds";
 import {
   aheadOf,
   expectedText,
   pressedText,
-  priorityTextWrite,
   settledText,
   type TextChain,
   usePriorityWrites,
@@ -68,12 +69,6 @@ test("a write that ends any way but landing leaves the chain", () => {
   expect(press(settledText(second.chain, first.press), "Three", "Old").expected).toBe("Old");
 });
 
-const BODY: Priorities = {
-  priorities: [],
-  work_under_no_priority: { by_project: null, count: 0, issues: null },
-  priority_work_parked: { by_priority: null, count: 0, issues: null },
-};
-
 const SAVED: Priority = {
   id: "p1",
   title: "One",
@@ -85,7 +80,7 @@ const SAVED: Priority = {
   made_by: { kind: "user", id: "alice" },
 };
 
-function showing(title: string): Priorities {
+function showing(title: string): PrioritiesV2 {
   const work = {
     by_status: null,
     claimed: 0,
@@ -93,7 +88,7 @@ function showing(title: string): Priorities {
     newest_event_at: null,
     open_asks: 0,
   };
-  return { ...BODY, priorities: [{ ...SAVED, title, work }] };
+  return prioritiesAnswer([{ ...SAVED, title, work }]);
 }
 
 const restores: (() => void)[] = [];
@@ -105,9 +100,9 @@ afterEach(() => {
 function pageWrites(shown: readonly string[] = [], Client: typeof QueryClient = QueryClient) {
   const whoami = { event_head: "0", kind: "user" as const, login: "alice" };
   const viewer = spyOn(api, "whoAmI").mockResolvedValue(whoami);
-  const reads: { resolve: (body: Priorities) => void }[] = [];
+  const reads: { resolve: (body: PrioritiesV2) => void }[] = [];
   const listing = spyOn(api, "listPriorities").mockImplementation(() => {
-    const read = Promise.withResolvers<Priorities>();
+    const read = Promise.withResolvers<PrioritiesV2>();
     reads.push(read);
     return read.promise;
   });
@@ -198,7 +193,7 @@ function pageWrites(shown: readonly string[] = [], Client: typeof QueryClient = 
     read: async (index: number, title?: string) => {
       await waitFor(() => expect(reads.length).toBeGreaterThan(index));
       await act(async () => {
-        reads[index]?.resolve(title === undefined ? BODY : showing(title));
+        reads[index]?.resolve(title === undefined ? prioritiesAnswer() : showing(title));
         await settle();
       });
     },
@@ -296,7 +291,13 @@ const inputRefused = () =>
   new ApiError(400, { code: "PRIORITY_INPUT", error: "the title is longer than a title may be" });
 
 const writerRefused = () =>
-  new ApiError(403, { code: "FORBIDDEN", error: "this credential may not write priorities" });
+  new ApiError(
+    403,
+    { code: "FORBIDDEN", error: "this credential may not write priorities" },
+    undefined,
+    undefined,
+    true
+  );
 
 const UNAVAILABLE = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
 
@@ -371,7 +372,7 @@ test("a write refused after an attempt of it went unanswered: the next names the
     void rename("Mine", "Old");
     await answer(0, UNAVAILABLE);
     await tick(FIRST_BACKOFF_MS);
-    await answer(1, inputRefused());
+    await answer(1, writerRefused());
     void rename("Mine, more", "Old");
     expect(await sentAt(2)).toEqual({ expected: { title: ["Old", "Mine"] }, title: "Mine, more" });
   });

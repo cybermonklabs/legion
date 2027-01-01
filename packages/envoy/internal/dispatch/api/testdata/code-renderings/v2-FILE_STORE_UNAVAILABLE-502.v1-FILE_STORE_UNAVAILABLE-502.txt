@@ -1,0 +1,3 @@
+v1 v2 FILE_STORE_UNAVAILABLE 502, v1 FILE_STORE_UNAVAILABLE 502	502	application/json	{}	{"code":"FILE_STORE_UNAVAILABLE","error":"m"}
+v2 problem v2 FILE_STORE_UNAVAILABLE 502, v1 FILE_STORE_UNAVAILABLE 502	502	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#file_store_unavailable","title":"Bad Gateway","status":502,"detail":"m","code":"FILE_STORE_UNAVAILABLE","error":"m"}
+v2 v2 FILE_STORE_UNAVAILABLE 502, v1 FILE_STORE_UNAVAILABLE 502	502	application/json	{}	{"code":"FILE_STORE_UNAVAILABLE","error":"m"}

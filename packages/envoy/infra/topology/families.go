@@ -7,31 +7,30 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/staticcensus"
 	"github.com/sjawhar/envoy/topology"
 )
 
-// gatedFamilies are the families production does not capture: no run adds a capture of one before
-// the auth service denies the family to each client that is no writer of it.
-var gatedFamilies = []string{
-	"notifications.envoy.mailbox.>",
-	"notifications.envoy.mailbox.hold.barrier",
-	"private.*.notifications.legion.*.wake",
-	"notifications.envoy.agentinput.cut",
-	"notifications.envoy.context.>",
-	"notifications.envoy.retire.*",
-	"notifications.envoy.fanout.owner.>",
-	"notifications.envoy.authority.>",
-	"notifications.envoy.deadletter.*.*",
-	"notifications.envoy.deadletter.r.*.*",
-	"notifications.envoy.catchup.visibility",
-	"notifications.envoy.catchup.witness",
-	"notifications.envoy.hold.barrier",
-	"notifications.envoy.brokerwake.>",
-	"notifications.envoy.notice.>",
-	"notifications.envoy.control.>",
+// gatedFamilies are the protected families that no run adds a capture of before the auth service
+// denies the family to each client that is no writer of it. Two kinds need no such wait: a family
+// that a subject of every released listener's stream covers, since production captures it, and the
+// keys of a bucket, since a grant names each bucket that it writes.
+var gatedFamilies = familiesToGate(natsgrant.ProtectedFamilies(), bus.StreamCarriedSubjects())
+
+const bucketKeys = "$KV."
+
+func familiesToGate(families []natsgrant.ProtectedFamily, carried []string) []string {
+	var gated []string
+	for _, family := range families {
+		captured := slices.ContainsFunc(carried, func(subject string) bool { return contracts.FilterCovers(subject, family.Capture) })
+		if !captured && !strings.HasPrefix(family.Capture, bucketKeys) {
+			gated = append(gated, family.Capture)
+		}
+	}
+	return gated
 }
 
 type familyTable struct {

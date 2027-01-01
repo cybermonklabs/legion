@@ -3,6 +3,7 @@ import type { PartWords } from "./page-words-parts";
 export default {
   add: {
     EMPTY_STATE_LINES: {
+      no_activity: "No activity yet.",
       no_collaborators: "No one has worked this issue yet.",
     },
     STATE_LINES: {
@@ -16,7 +17,6 @@ export default {
       steps_unreadable: "Could not load the steps.",
       loading_collaborators: "Loading collaborators…",
       collaborators_unreadable: "Couldn't load who worked this issue.",
-      unsubscribe_failed: "Could not unsubscribe this agent.",
       ask_thread_unreadable: "Could not load this question's edits and who it reaches.",
     },
     CONTROL_LABELS: {
@@ -83,7 +83,6 @@ export default {
         schemaVersion: "Format version",
       },
       unnamed_recipient: "an agent",
-      unsubscribed_from: "unsubscribed from",
       handoff_for_step: "for",
     },
   },

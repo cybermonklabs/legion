@@ -20,6 +20,7 @@ type diffSide struct {
 	correct                        bool
 	renders                        bool
 	engineOnly                     bool
+	tree                           *Node
 	ReadsAsEngine, EngineReadsBack bool
 }
 
@@ -30,11 +31,11 @@ type diffRenderings struct {
 }
 
 func judge(dump diffDump, source *Node, reading diffRenderings) diffSide {
-	side := diffSide{dump: dump}
 	var tree *Node
 	if dump.Tree != nil {
 		tree, _ = FromJSON(dump.Tree)
 	}
+	side := diffSide{dump: dump, tree: tree}
 	side.stores = dump.Write == "" && tree != nil && dump.Render != nil && len(dump.Panics) == 0
 	engineBack := diffTree(reading.Render)
 	side.EngineReadsBack = tree != nil && engineBack != nil && StripAnchorMarks(tree).Equal(engineBack)
@@ -48,6 +49,25 @@ func judge(dump diffDump, source *Node, reading diffRenderings) diffSide {
 
 func differs(base, head *string) bool {
 	return base == nil || head == nil || *base != *head
+}
+
+func linkedImages(doc *Node) []*Node {
+	var images []*Node
+	if doc == nil {
+		return nil
+	}
+	Walk(doc, func(node *Node) bool {
+		if _, _, linked := imageLink(node); linked {
+			images = append(images, node)
+		}
+		return true
+	})
+	return images
+}
+
+func keepsLink(image, kept *Node) bool {
+	want, got := attrsOf[ImageAttrs](image.Attrs.Core), attrsOf[ImageAttrs](kept.Attrs.Core)
+	return equalAttr(want.Link, got.Link) && equalAttr(want.LinkTitle, got.LinkTitle)
 }
 
 func flagAgainstBase(sides [2]diffSide, writerRefuses bool, flag func(class string, sides [2]diffSide)) {
@@ -233,6 +253,19 @@ func TestDifferentialCompare(t *testing.T) {
 				counts[name+" panics"]++
 			}
 		}
+		engineLinks := linkedImages(source)
+		counts["engine links a whole image"] += len(engineLinks)
+		if len(engineLinks) > 0 && !head.correct {
+			flag("head loses a whole-image link", sides)
+		}
+		if head.correct {
+			kept := linkedImages(head.tree)
+			for index, image := range engineLinks {
+				if index < len(kept) && keepsLink(image, kept[index]) {
+					counts["linked image kept"]++
+				}
+			}
+		}
 		if len(head.dump.Panics) > 0 {
 			flag("head panic", sides)
 		}
@@ -277,9 +310,11 @@ func TestDifferentialCompare(t *testing.T) {
 		{label: "head panics in the gate's re-read of a refused write", key: "head panic in the gate's re-read"},
 		{label: "lost fixed points (base reads the markdown as the engine and writes it back as read, head does not)", key: "lost fixed point", rendering: true, base: true},
 		{label: "newly refused by the writer (base stores, head refuses the rendering it would store)", key: "newly refused by the writer", base: true},
+		{label: "newly refused (base stores, head does not, other than newly refused by the writer)", key: "newly refused", base: true},
 		{label: "engine readings Go's schema refuses (FromJSON cannot hold what the engine read)", key: "engine reading Go's schema refuses"},
 		{label: "display readings unlike the read-only engine's (the head alone, block ids ignored)", key: "display differs from the read-only engine"},
 		{label: "version readings unlike the editing engine's (the head alone, block ids ignored)", key: "version differs from the editing engine"},
+		{label: "head loses a whole-image link (the engine reads an image with a link of its own, the head does not store the document correctly)", key: "head loses a whole-image link"},
 	}
 	for _, line := range gates {
 		if noBase && line.base {
@@ -301,7 +336,8 @@ func TestDifferentialCompare(t *testing.T) {
 		base       bool
 	}{
 		{label: "refused by the writer (head reads it as the engine, and refuses the rendering it would store)", key: "refused by the writer"},
-		{label: "newly refused (base stores, head does not, other than newly refused by the writer)", key: "newly refused", base: true},
+		{label: "engine links a whole image (images, not documents: each the engine reads with a link of its own)", key: "engine links a whole image"},
+		{label: "linked image kept (images: each of those in a document the head stores correctly, with its link and link title)", key: "linked image kept"},
 	} {
 		if noBase && line.base {
 			noBaseLine(line.label)
@@ -348,6 +384,8 @@ func TestDifferentialCompareWithNoBase(t *testing.T) {
 				read = `{"pm":{"type":"no_such_node"}}`
 			case "display-differs":
 				shown, dumped = `{"pm":`+paragraph("shown")+`}`, `,"display":`+paragraph("displayed")
+			case "loses-image-link":
+				read = `{"pm":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"image","attrs":{"src":"i.png","alt":"x","link":"https://u.test"}}]}]}}`
 			}
 			corpus = append(corpus, fmt.Sprintf(`{"id":%q,"md":"text\n"}`, id))
 			engine = append(engine, fmt.Sprintf(`{"id":%q,"md":%s}`, id, read))
@@ -381,8 +419,8 @@ func TestDifferentialCompareWithNoBase(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the comparison with no base of a clean head failed: %v\n%s%s", err, out, stderr)
 	}
-	if gates, noBase := lines(out, "GATE "), lines(out, "NO-BASE "); gates != 5 || noBase != 8 {
-		t.Errorf("the comparison with no base printed %d GATE and %d NO-BASE lines, want 5 and 8:\n%s", gates, noBase, out)
+	if gates, noBase := lines(out, "GATE "), lines(out, "NO-BASE "); gates != 6 || noBase != 8 {
+		t.Errorf("the comparison with no base printed %d GATE and %d NO-BASE lines, want 6 and 8:\n%s", gates, noBase, out)
 	}
 	if want := "\nno base (PMDOC_DIFF_NO_BASE=1, the run's CI_COMPARISON_KIND=none): the head alone is judged, and each NO-BASE line compares nothing\n"; !strings.Contains(out, want) {
 		t.Errorf("the comparison with no base printed no line saying so (%q):\n%s", want, out)
@@ -392,6 +430,7 @@ func TestDifferentialCompareWithNoBase(t *testing.T) {
 		{id: "panics", class: "head panic"},
 		{id: "schema-refused", class: "engine reading Go's schema refuses"},
 		{id: "display-differs", class: "display differs from the read-only engine"},
+		{id: "loses-image-link", class: "head loses a whole-image link"},
 	} {
 		out, stderr, err := testwait.RunChild(t, os.Args[0], 0, "^TestDifferentialCompare$", append(files(failing.id, "clean", failing.id), "PMDOC_DIFF_NO_BASE=1")...)
 		if err == nil {

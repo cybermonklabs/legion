@@ -70,6 +70,7 @@ type PriorityMembersReport struct {
 	tableWalkReport[PriorityMemberDifference]
 	FieldsDiffering         int64
 	ReportedFieldsDiffering []PriorityMemberFieldsDifference
+	IssueGone               int64
 }
 
 func (r *PriorityMembersReport) Differences() int64 {
@@ -82,7 +83,7 @@ func (r *PriorityMembersReport) Equal() bool {
 
 func (r *PriorityMembersReport) Write(w io.Writer) {
 	r.writeSides(w)
-	fmt.Fprintf(w, "census: priority_members fields_differing=%s\n", pgmigrate.Thousands(r.FieldsDiffering))
+	_, _ = fmt.Fprintf(w, "census: priority_members fields_differing=%s issue_gone=%s\n", pgmigrate.Thousands(r.FieldsDiffering), pgmigrate.Thousands(r.IssueGone))
 	for _, d := range r.ReportedFieldsDiffering {
 		fmt.Fprintf(w, "census: priority_members fields_differ priority=%s issue=%s stored=(%s) issue=(%s)\n",
 			d.PriorityID, d.IssueKey, d.Stored, d.Issue)
@@ -131,7 +132,7 @@ const priorityMemberFieldsDifferingQuery = `
 	      is distinct from (i.project_key, i.status, i.closed_at, i.claimed_by is not null, i.last_seq, i.last_event_at, i.last_event_at_seq,
 	                        ` + issueNewestEventHour + `, i.rank, i.created_at)`
 
-func CensusPriorityMembers(ctx context.Context, database *store.Store) (*PriorityMembersReport, error) {
+func CensusPriorityMembers(ctx context.Context, database store.Snapshots) (*PriorityMembersReport, error) {
 	tx, err := beginCensus(ctx, database, priorityMembersCensus.table)
 	if err != nil {
 		return nil, err
@@ -142,9 +143,12 @@ func CensusPriorityMembers(ctx context.Context, database *store.Store) (*Priorit
 		return nil, err
 	}
 	report := &PriorityMembersReport{tableWalkReport: *walk}
-	if err := tx.QueryRow(ctx, `select count(*) from (`+priorityMemberFieldsDifferingQuery+`
-		) fields_differing`).Scan(&report.FieldsDiffering); err != nil {
-		return nil, fmt.Errorf("read priority_members fields_differing: %w", err)
+	if err := tx.QueryRow(ctx, `select
+		(select count(*) from (`+priorityMemberFieldsDifferingQuery+`
+		) fields_differing),
+		(select count(*) from priority_members m where not exists (select from issues i where i.key = m.issue_key))`,
+	).Scan(&report.FieldsDiffering, &report.IssueGone); err != nil {
+		return nil, fmt.Errorf("read priority_members fields_differing and issue_gone: %w", err)
 	}
 	if report.FieldsDiffering > 0 {
 		diffs, err := readPriorityMemberFieldsDiffs(ctx, tx)

@@ -1,7 +1,8 @@
+//go:build testhooks
+
 package main
 
 import (
-	"context"
 	"strings"
 	"sync"
 	"testing"
@@ -22,7 +23,7 @@ func stopRig(t *testing.T, prefix string, setup func(*sessionRelays)) (*relayRig
 	ends := &flushEnds{}
 	rig.deps.consumers.consumers.SetFlushObserver(ends.add)
 	setup(rig.relays)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	sessionID := prefix + id.New()
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
@@ -52,11 +53,6 @@ func (f *flushEnds) require(t *testing.T, want bus.SessionPullFlushEnd) {
 	}
 }
 
-func stopRelays(t *testing.T, rig *relayRig) {
-	t.Helper()
-	testwait.Returns(t, "the relays' stop to return", func() { rig.relays.stop(context.Background()) })
-}
-
 func requireStopEndedHandOver(t *testing.T, rig *relayRig, sessionID string, reason relayCancelReason) {
 	t.Helper()
 	_, failed := relayHandOverLines(reason)
@@ -84,19 +80,19 @@ func TestAStopEndsAHandOverAnotherCancellationBegan(t *testing.T) {
 	began := make(chan string, 1)
 	rig, srv, sessionID, ends := stopRig(t, "ses_stop_under_way_", func(relays *sessionRelays) {
 		relays.handOverBegins = func(sessionID string, reason relayCancelReason) {
-			if reason == relayCancelBindingLost {
+			if reason == relayCancelTermEnded {
 				began <- sessionID
 			}
 		}
 	})
 	t.Cleanup(srv.Freeze(t))
-	rig.relays.setOwned(false)
-	if got := testwait.Receive(t, "the hand-over the lost binding began", began); got != sessionID {
-		t.Fatalf("the lost binding began the hand-over of session %s, want %s", got, sessionID)
+	rig.relays.clearOwned(nil)
+	if got := testwait.Receive(t, "the hand-over the ended receive term began", began); got != sessionID {
+		t.Fatalf("the ended receive term began the hand-over of session %s, want %s", got, sessionID)
 	}
 	stopRelays(t, rig)
 	ends.require(t, bus.SessionPullFlushEndedByCaller)
-	requireStopEndedHandOver(t, rig, sessionID, relayCancelBindingLost)
+	requireStopEndedHandOver(t, rig, sessionID, relayCancelTermEnded)
 }
 
 func TestAStopOnALiveHubConfirmsItsHandOvers(t *testing.T) {

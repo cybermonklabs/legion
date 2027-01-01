@@ -16,12 +16,12 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/redirects"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
-	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -31,6 +31,8 @@ const (
 	refusedKey = "refused"
 	owedKey    = "owed"
 	failureKey = "failure"
+	createdKey = "created"
+	// jobHoldKey is a key of releases before the held rows stood in owedKey. A run removes it.
 	jobHoldKey = "job-hold"
 )
 
@@ -44,8 +46,13 @@ const (
 	owedTopologyJob = "topology job"
 	owedLaneKey     = "lane key"
 	owedUnresolved  = "unresolved"
-	owedHeldUpdate  = "held update"
+	owedSmaller     = "smaller value"
 	owedWaiting     = "waiting for the auth service"
+	owedFirstLimit  = "first limit"
+	owedFirstAge    = "first age"
+	owedNewer       = "newer release"
+	// owedHold is a reserved row that the hold leaves as the hub holds it.
+	owedHold = "topology hold"
 )
 
 func owedReason(owing reconcile.Owing) string {
@@ -54,12 +61,18 @@ func owedReason(owing reconcile.Owing) string {
 		return owedUnresolved
 	case reconcile.OwedLane:
 		return owedLaneKey
-	case reconcile.OwedHeldUpdate:
-		return owedHeldUpdate
+	case reconcile.OwedSmaller:
+		return owedSmaller
 	case reconcile.OwedWithheld:
 		return owedWaiting
 	case reconcile.OwedStoreUnmade:
 		return owedTopologyJob
+	case reconcile.OwedFirstLimit:
+		return owedFirstLimit
+	case reconcile.OwedFirstAge:
+		return owedFirstAge
+	case reconcile.OwedNewerRelease:
+		return owedNewer
 	}
 	return ""
 }
@@ -96,22 +109,26 @@ type owedEntry struct {
 	Reason   string `json:"reason"`
 }
 
-type jobHold struct {
-	Hold        string           `json:"hold"`
-	RunID       string           `json:"runId"`
-	Generations map[string]int64 `json:"generations"`
-}
-
 type outcome struct {
 	refused []refusedEntry
-	missing []*reconcile.MissingBucket
+	missing []*reconcile.MissingStore
 	owed    []owedEntry
 	failure []error
+	// unmade is each stream that the run left the hub without: for want of room, or as missing.
+	unmade []string
 }
 
 func outcomeOf(changes []reconcile.Change, err error) outcome {
-	var o outcome
+	o := outcome{owed: []owedEntry{}}
+	owe := func(entry owedEntry) {
+		if !slices.Contains(o.owed, entry) {
+			o.owed = append(o.owed, entry)
+		}
+	}
 	for _, change := range changes {
+		if change.Held {
+			owe(owedEntry{Store: change.Stream, Reason: owedHold})
+		}
 		if change.Owed == "" {
 			continue
 		}
@@ -120,7 +137,7 @@ func outcomeOf(changes []reconcile.Change, err error) outcome {
 			o.failure = append(o.failure, fmt.Errorf("%s holds an owed kind (%d) the record names no reason of", change, change.Owing))
 			continue
 		}
-		o.owed = append(o.owed, owedEntry{Store: change.Stream, Consumer: change.Consumer, Field: change.Field, Reason: reason})
+		owe(owedEntry{Store: change.Stream, Consumer: change.Consumer, Field: change.Field, Reason: reason})
 	}
 	var walk func(error)
 	walk = func(err error) {
@@ -132,7 +149,7 @@ func outcomeOf(changes []reconcile.Change, err error) outcome {
 		}
 		var refusal *reconcile.Refusal
 		var room *reconcile.RoomRefusal
-		var missing *reconcile.MissingBucket
+		var missing *reconcile.MissingStore
 		switch {
 		case errors.As(err, &refusal):
 			hub, row := refusal.Deployed, refusal.Declared
@@ -148,10 +165,12 @@ func outcomeOf(changes []reconcile.Change, err error) outcome {
 			row := strings.Join(fields, ", ")
 			if room.Create {
 				row = "declared"
+				o.unmade = append(o.unmade, room.Stream)
 			}
 			o.refused = append(o.refused, refusedEntry{Store: room.Stream, Field: "room", Hub: room.Err.Error(), Row: row})
 		case errors.As(err, &missing):
 			o.missing = append(o.missing, missing)
+			o.unmade = append(o.unmade, missing.Stream)
 		default:
 			o.failure = append(o.failure, err)
 		}
@@ -182,17 +201,17 @@ func compactJSON(value any) string {
 	return strings.TrimSuffix(buffer.String(), "\n")
 }
 
-func startData(data map[string]string, runID, digest string, hold *jobHold) map[string]string {
+func startData(data map[string]string, runID, digest string, made created) map[string]string {
 	data = maps.Clone(data)
 	if data == nil {
 		data = map[string]string{}
 	}
 	data[runIDKey], data[digestKey] = runID, digest
-	for _, key := range []string{resultKey, refusedKey, owedKey, failureKey} {
+	for _, key := range []string{resultKey, refusedKey, owedKey, failureKey, jobHoldKey, createdKey} {
 		delete(data, key)
 	}
-	if hold != nil {
-		data[jobHoldKey] = compactJSON(hold)
+	if made.Word != "" {
+		data[createdKey] = compactJSON(made)
 	}
 	return data
 }
@@ -205,16 +224,17 @@ func endData(data map[string]string, o outcome) map[string]string {
 		refused = append(refused, entry)
 	}
 	for _, missing := range o.missing {
+		if missing.Bucket == "" {
+			refused = append(refused, refusedEntry{Store: missing.Stream, Hub: "absent", Row: "declared"})
+			continue
+		}
 		refused = append(refused, missingEntry{MissingBucket: missing.Bucket})
 	}
 	delete(data, refusedKey)
 	if len(refused) > 0 {
 		data[refusedKey] = compactJSON(refused)
 	}
-	delete(data, owedKey)
-	if len(o.owed) > 0 {
-		data[owedKey] = compactJSON(o.owed)
-	}
+	data[owedKey] = compactJSON(o.owed)
 	delete(data, failureKey)
 	if len(o.failure) > 0 {
 		texts := make([]string, 0, len(o.failure))
@@ -234,8 +254,8 @@ func newRunID() string {
 	return hex.EncodeToString(id[:])
 }
 
-func listingDigest() (string, error) {
-	listed, err := listingJSON(topology.Declared())
+func listingDigest(set string) (string, error) {
+	listed, err := setListing(set, false)
 	if err != nil {
 		return "", err
 	}
@@ -246,18 +266,46 @@ func listingDigest() (string, error) {
 type runRecord struct {
 	maps  configMaps
 	runID string
+	// created is the zero value where the run has no word.
+	created created
 }
 
-func (r runRecord) start(ctx context.Context, digest string, hold *jobHold) error {
+func (r *runRecord) start(ctx context.Context, digest string, word createWord) error {
 	object, err := r.maps.read(ctx)
 	if err != nil {
 		return err
 	}
-	object.data = startData(object.data, r.runID, digest, hold)
+	if word.text != "" {
+		if r.created, err = createdBy(object.data, word); err != nil {
+			return err
+		}
+	}
+	object.data = startData(object.data, r.runID, digest, r.created)
 	return r.maps.write(ctx, object)
 }
 
-func (r runRecord) end(ctx context.Context, o outcome) (bool, error) {
+// note adds name to what the run's word has made.
+func (r *runRecord) note(ctx context.Context, name string) error {
+	object, err := r.maps.read(ctx)
+	if err != nil {
+		return err
+	}
+	if object.data[runIDKey] != r.runID {
+		return errors.New("another run's id stands in it")
+	}
+	noted := r.created
+	noted.Made = append(slices.Clone(noted.Made), name)
+	object.data = maps.Clone(object.data)
+	object.data[createdKey] = compactJSON(noted)
+	if err := r.maps.write(ctx, object); err != nil {
+		return err
+	}
+	r.created = noted
+	return nil
+}
+
+// end writes the run's result, and with done that its word has nothing left to make.
+func (r *runRecord) end(ctx context.Context, o outcome, done bool) (bool, error) {
 	object, err := r.maps.read(ctx)
 	if err != nil {
 		return false, err
@@ -266,6 +314,11 @@ func (r runRecord) end(ctx context.Context, o outcome) (bool, error) {
 		return false, nil
 	}
 	object.data = endData(object.data, o)
+	if done {
+		ended := r.created
+		ended.Done = true
+		object.data[createdKey] = compactJSON(ended)
+	}
 	err = r.maps.write(ctx, object)
 	if !errors.Is(err, errConflict) {
 		return err == nil, err

@@ -11,14 +11,19 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/metrics/metricstest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 var servedSeriesFile = filepath.Join("testdata", "served-series.txt")
 
 // A listener process serves on /metrics exactly the series of its list: each # TYPE line its
-// /metrics answers once it holds its binding is a line of testdata/served-series.txt, and each line
-// of the file is one it answers. With -update the test writes the file from what it read.
+// /metrics answers once it holds its binding, and the series of each sample there that carries
+// labels, its name and labels without its value, is a line of testdata/served-series.txt, and each
+// line of the file is one it answers. A sample with no label is left out: its # TYPE line names
+// it, and a counter that serves no sample until counted, as envoy_role_kept_sweep_passes_total,
+// gains one whenever its loop first counts, which can fall before the scrape. With -update the
+// test writes the file from what it read.
 func TestTheListenerServesEverySeriesOfItsList(t *testing.T) {
 	t.Parallel()
 	started := listenertest.Start(t, listenertest.Options{NATSURL: testnats.URL(t), MachineID: "served-series", Token: listenerTestToken})
@@ -27,15 +32,9 @@ func TestTheListenerServesEverySeriesOfItsList(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("/metrics answered %d: %s", status, body)
 	}
-	var served []string
-	for line := range strings.Lines(body) {
-		if line = strings.TrimSpace(line); strings.HasPrefix(line, "# TYPE ") {
-			served = append(served, line)
-		}
-	}
-	slices.Sort(served)
-	if len(served) == 0 {
-		t.Fatalf("/metrics answered no # TYPE line:\n%s", body)
+	served, err := metricstest.ServedSeries(body)
+	if err != nil {
+		t.Fatalf("read /metrics: %v\n%s", err, body)
 	}
 	if *update {
 		if err := os.WriteFile(servedSeriesFile, []byte(strings.Join(served, "\n")+"\n"), 0o644); err != nil {
@@ -91,6 +90,7 @@ func TestTheListenerExportsEachUnreadableSeriesOfItsWritersFromItsStart(t *testi
 		`stream="KV_envoy_sessions",writer="session_read"`,
 		`stream="KV_legion_agents",writer="legion_agent"`,
 		`stream="KV_envoy_known_sessions",writer="known_session_record"`,
+		`stream="KV_envoy_known_sessions",writer="known_session_expiry_walk"`,
 		`stream="KV_envoy_known_sessions",writer="known_session_read"`,
 	}
 	github := []string{
@@ -99,16 +99,18 @@ func TestTheListenerExportsEachUnreadableSeriesOfItsWritersFromItsStart(t *testi
 		`stream="KV_envoy_ci_state",writer="ci_pending_jobs"`,
 		`stream="KV_envoy_merge_state",writer="merge_state"`,
 	}
+	lease := []string{`stream="KV_envoy_listener",writer="listener_lease"`}
 	for _, row := range []struct {
-		name   string
-		github bool
-		want   []string
+		name           string
+		github, leased bool
+		want           []string
 	}{
-		{"a listener with no GitHub route", false, always},
-		{"a listener with a GitHub route", true, slices.Concat(always, github)},
+		{"a listener with no GitHub route", false, true, slices.Concat(always, lease)},
+		{"a listener with a GitHub route", true, true, slices.Concat(always, github, lease)},
+		{"an edge listener, which opens no lease", false, false, always},
 	} {
 		registry := metrics.New()
-		bus.RegisterUnreadableSubjects(registry, listenerUnreadableSeries(row.github)...)
+		bus.RegisterUnreadableSubjects(registry, listenerUnreadableSeries(row.github, row.leased)...)
 		var exported []string
 		for line := range strings.Lines(string(registry.Text("envoy_unreadable_subject_total"))) {
 			if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {

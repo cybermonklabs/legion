@@ -9,9 +9,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/staticcensus"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -147,30 +149,38 @@ func sameVerdicts(got, want map[string][]string) bool {
 func TestTheDenyReadFindsAFaultByEachRule(t *testing.T) {
 	t.Parallel()
 	barrier := []string{"notifications.envoy.hold.barrier"}
-	control := []string{"notifications.envoy.control.>"}
+	authority := []string{"notifications.envoy.authority.>"}
 	notice := []string{"notifications.envoy.notice.>"}
-	listener := natsgrant.Listener("fixture")
+	listener := natsgrant.Listener("fixture", natslayout.StoreAccountWords())
 	for _, c := range []readCase{
 		{name: "a family with no fault", captures: barrier, env: passingEnv(nil), maps: harmlessUsers(),
 			want: map[string][]string{"notifications.envoy.hold.barrier": nil}},
 		{name: "a capture of no protected family, under no input", captures: []string{"$KV.envoy_ci_state.>", "notifications.agent.>"},
 			env: map[string]string{}, want: map[string][]string{}},
 		{name: "a family that a wider row covers", captures: []string{"notifications.envoy.mailbox.>"}, env: passingEnv(nil), maps: harmlessUsers(),
-			want: map[string][]string{"notifications.envoy.mailbox.>": nil, "notifications.envoy.mailbox.hold.barrier": nil}},
-		{name: "a builder no writer of the family that can publish on it", captures: control, env: passingEnv(nil), maps: harmlessUsers(),
+			want: map[string][]string{"notifications.envoy.mailbox.>": nil, "notifications.envoy.mailbox.session.>": nil, "notifications.envoy.mailbox.fence.>": nil,
+				"notifications.envoy.mailbox.hold.barrier": nil, "notifications.envoy.mailbox.role.>": nil, "notifications.envoy.mailbox.role.*.*.*.>": nil,
+				"notifications.envoy.mailbox.role.*.cutoff.>": nil, "notifications.envoy.mailbox.role.hold.barrier": nil, "notifications.envoy.mailbox.role.*.hold.barrier": nil}},
+		{name: "families that no row of the topology table captures yet", captures: []string{"notifications.envoy.mark.owner.>"}, env: passingEnv(nil), maps: harmlessUsers(),
+			table: builtBy(natsgrant.Builder{Name: "Daemon", Grant: natsgrant.Permissions{Publish: []string{"notifications.envoy.mark.owner.>"}}}),
+			want: map[string][]string{
+				"notifications.envoy.mark.owner.>": {"the builder Daemon, no writer of notifications.envoy.mark.owner.>, can publish on it"},
+				"notifications.envoy.mark.*.*":     {"the builder Daemon, no writer of notifications.envoy.mark.*.*, can publish on it"},
+			}},
+		{name: "a builder no writer of the family that can publish on it", captures: authority, env: passingEnv(nil), maps: harmlessUsers(),
 			table: builtBy(natsgrant.Builder{Name: "Listener", Grant: listener}),
-			want:  map[string][]string{"notifications.envoy.control.>": {"the builder Listener, no writer of notifications.envoy.control.>, can publish on it"}}},
-		{name: "a builder whose deny covers the family", captures: control, env: passingEnv(nil), maps: harmlessUsers(),
+			want:  map[string][]string{"notifications.envoy.authority.>": {"the builder Listener, no writer of notifications.envoy.authority.>, can publish on it"}}},
+		{name: "a builder whose deny covers the family", captures: authority, env: passingEnv(nil), maps: harmlessUsers(),
 			table: builtBy(natsgrant.Builder{Name: "Listener", Grant: natsgrant.FamilyDeny(listener, natsgrant.FamilyGrantListener)}),
-			want:  map[string][]string{"notifications.envoy.control.>": nil}},
-		{name: "a builder whose denies cover the family only together", captures: control, env: passingEnv(nil), maps: harmlessUsers(),
+			want:  map[string][]string{"notifications.envoy.authority.>": nil}},
+		{name: "a builder whose denies cover the family only together", captures: authority, env: passingEnv(nil), maps: harmlessUsers(),
 			table: builtBy(natsgrant.Builder{Name: "Daemon", Grant: natsgrant.Permissions{Publish: []string{"notifications.envoy.>"},
-				PublishDeny: []string{"notifications.envoy.control.*", "notifications.envoy.control.*.>"}}}),
-			want: map[string][]string{"notifications.envoy.control.>": nil}},
-		{name: "a builder whose denies leave a subject of the family", captures: control, env: passingEnv(nil), maps: harmlessUsers(),
+				PublishDeny: []string{"notifications.envoy.authority.*", "notifications.envoy.authority.*.>"}}}),
+			want: map[string][]string{"notifications.envoy.authority.>": nil}},
+		{name: "a builder whose denies leave a subject of the family", captures: authority, env: passingEnv(nil), maps: harmlessUsers(),
 			table: builtBy(natsgrant.Builder{Name: "Daemon", Grant: natsgrant.Permissions{Publish: []string{"notifications.envoy.>"},
-				PublishDeny: []string{"notifications.envoy.control.*", "notifications.envoy.control.pass.>"}}}),
-			want: map[string][]string{"notifications.envoy.control.>": {"the builder Daemon, no writer of notifications.envoy.control.>, can publish on it"}}},
+				PublishDeny: []string{"notifications.envoy.authority.*", "notifications.envoy.authority.pass.>"}}}),
+			want: map[string][]string{"notifications.envoy.authority.>": {"the builder Daemon, no writer of notifications.envoy.authority.>, can publish on it"}}},
 		{name: "a builder the family names a writer", captures: notice, env: passingEnv(nil), maps: harmlessUsers(),
 			table: builtBy(natsgrant.Builder{Name: "Listener", Grant: listener}),
 			want:  map[string][]string{"notifications.envoy.notice.>": nil}},
@@ -281,39 +291,52 @@ func TestTheLayoutGateEnablesACaptureOnlyByItsRecord(t *testing.T) {
 // with any other reason.
 func TestTheRecordWritesOnlyTheAgreedOwedReasons(t *testing.T) {
 	t.Parallel()
-	agreed := []string{"topology job", "lane key", "containment cut", "unresolved", "held update", "waiting for the auth service"}
+	agreed := []string{"first age", "first limit", "lane key", "newer release", "smaller value", "topology job", "unresolved",
+		"waiting for the accounts", "waiting for the auth service"}
 	var written []string
 	for kind := reconcile.Owing(0); kind < 64; kind++ {
 		reason := owedReason(kind)
 		if reason == "" {
 			continue
 		}
-		if !slices.Contains(agreed, reason) {
-			t.Fatalf("the owed kind %d writes the reason %q, which is none of %v", kind, reason, agreed)
-		}
 		written = append(written, reason)
 	}
 	slices.Sort(written)
-	if want := []string{"held update", "lane key", "topology job", "unresolved", "waiting for the auth service"}; !slices.Equal(written, want) {
-		t.Fatalf("the record writes the owed reasons %v, want %v", written, want)
+	if !slices.Equal(written, agreed) {
+		t.Fatalf("the record writes the owed reasons %v, want %v", written, agreed)
 	}
-	o := outcomeOf([]reconcile.Change{{Stream: "ENVOY_NOTIFICATIONS", Owed: "of no kind"}}, nil)
-	if len(o.owed) != 0 || len(o.failure) != 1 {
-		t.Fatalf("an owed change of no kind made the outcome %+v, want no owed entry and one failure", o)
+	o := outcomeOf([]reconcile.Change{{Stream: "ENVOY_NOTIFICATIONS", Owed: "of no kind"}, {Stream: "ENVOY_NOTIFICATIONS", Held: true}}, nil)
+	if !slices.Equal(o.owed, []owedEntry{{Store: "ENVOY_NOTIFICATIONS", Reason: "topology hold"}}) || len(o.failure) != 1 {
+		t.Fatalf("an owed change of no kind and a held row made the outcome %+v, want the held row owed alone and one failure", o)
 	}
 }
 
-// Each protected family the deny read gates is a capture of a row of the table. The break it
-// catches is a family spelt so that no capture ever meets it, which would gate nothing.
-func TestEachGatedFamilyIsACaptureOfTheTable(t *testing.T) {
+// A protected family is left out of the gate only where a subject that every released listener's
+// stream carries covers it, or where it is a bucket's keys, and each such family is left out. The
+// breaks it catches are a family left out that production does not capture, which a run would then
+// capture with no deny read, and a subject that production captures or a bucket of the table held
+// back from every run.
+func TestEachFamilyLeftOutOfTheGateIsOneProductionCaptures(t *testing.T) {
 	t.Parallel()
-	var captures []string
-	for _, store := range topology.Declared() {
-		captures = append(captures, store.Config().Subjects...)
+	carried := bus.StreamCarriedSubjects()
+	for _, row := range natsgrant.ProtectedFamilies() {
+		open := strings.HasPrefix(row.Capture, "$KV.") ||
+			slices.ContainsFunc(carried, func(subject string) bool { return contracts.FilterCovers(subject, row.Capture) })
+		if gated := slices.Contains(gatedFamilies, row.Capture); gated == open {
+			t.Errorf("%s waits for the auth service: %t, want %t", row.Capture, gated, !open)
+		}
 	}
-	for _, family := range gatedFamilies {
-		if !slices.ContainsFunc(captures, func(capture string) bool { return contracts.FilterCovers(capture, family) }) {
-			t.Errorf("no row of the table captures the gated family %s", family)
+	for _, subject := range carried {
+		if why := withheldFamilies([]string{subject}); why != "" {
+			t.Errorf("a run holds back %s, which production captures: %s", subject, why)
+		}
+	}
+	for _, store := range topology.Declared() {
+		if store.Bucket == nil {
+			continue
+		}
+		if why := withheldFamilies(store.Config().Subjects); why != "" {
+			t.Errorf("a run holds back the bucket %s: %s", store.Bucket.Bucket, why)
 		}
 	}
 }

@@ -749,6 +749,147 @@ await test("a block pointer attribute reads and writes exactly the values the sh
   }
 });
 
+const roleNeedSchema = {
+  version: 25,
+  types: [
+    {
+      ...planTaskSchema.types[0],
+      attributes: {
+        ...planTaskSchema.types[0].attributes,
+        role: { kind: "string", since: 24, creatable_since: 25 },
+        steps: { kind: "string" },
+        owner: { kind: "string" },
+        attests: { kind: "block[]", targets: ["plan_task"] },
+        needs: {
+          kind: "block[]",
+          targets: ["plan_task"],
+          scope: "document",
+          issue_tree_creatable_since: 26,
+        },
+      },
+    },
+  ],
+} as const;
+
+const qualifiedTaskNeeds = [
+  "dispatch://CORE-1/artifact/plan-md#b-build@v2",
+  "dispatch://OTHER-2",
+  "dispatch://OTHER-3/tasks/default/change",
+];
+const roleTaskMarkdown = `:::plan_task{#t1 role="implementer" needs="${qualifiedTaskNeeds.join(" ")}"}\nDo it.\n:::\n`;
+
+await test("a plan task's serves reads and writes the address of a requirement of a conversation tree, which a claim's serves refuses", async () => {
+  const node = "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10";
+  const servingSchema = {
+    ...planTaskSchema,
+    types: [
+      {
+        ...planTaskSchema.types[0],
+        attributes: {
+          ...planTaskSchema.types[0].attributes,
+          serves: { kind: "block[]", targets: ["requirement"] },
+        },
+      },
+    ],
+  } as const;
+  const tasks = await createHeadlessProof({ blockSchema: servingSchema });
+  const markdown = `:::plan_task{#t1 serves="dispatch://CORE-1/spec#b-r1 ${node}"}\nBody.\n:::\n`;
+  const block = tasks.parseMarkdown(markdown).child(0);
+  assert(
+    JSON.stringify(block.attrs.serves) === JSON.stringify(["dispatch://CORE-1/spec#b-r1", node]),
+    `serves = ${JSON.stringify(block.attrs.serves)}`
+  );
+  assert(
+    tasks.serializeMarkdown(tasks.parseMarkdown(markdown)) === markdown,
+    "the address did not write back"
+  );
+  const claims = await createHeadlessProof({ blockSchema: pointerSchema });
+  const error = thrownBy(() =>
+    claims.parseMarkdown(`:::claim{#c1 serves="${node}"}\nBody.\n:::\n`)
+  );
+  assert(
+    error?.message.includes(node) === true,
+    `a claim's serves took ${node}: ${error?.message}`
+  );
+});
+
+await test("the staged reader round-trips all written forms of a role task's needs", async () => {
+  for (const readOnly of [true, false]) {
+    const proof = await createHeadlessProof({ blockSchema: roleNeedSchema, readOnly });
+    const doc = proof.parseMarkdown(roleTaskMarkdown);
+    const block = doc.child(0);
+    assert(block.type.name === "plan_task", `read the directive as ${block.type.name}`);
+    assert(
+      JSON.stringify(block.attrs.needs) === JSON.stringify(qualifiedTaskNeeds),
+      `read needs as ${JSON.stringify(block.attrs.needs)}`
+    );
+    const json = proof.schema.nodeFromJSON(doc.toJSON());
+    const written = proof.serializeMarkdown(json);
+    assert(
+      written.includes(`needs="${qualifiedTaskNeeds.join(" ")}"`),
+      `changed the written references: ${written}`
+    );
+    assert(
+      proof.serializeMarkdown(proof.parseMarkdown(written)) === written,
+      "the serialized references did not read back"
+    );
+  }
+});
+
+await test("the Markdown reader confines issue and default task needs to role-based plan tasks", async () => {
+  const proof = await createHeadlessProof({ blockSchema: roleNeedSchema });
+  for (const attrs of [
+    'steps="implementer" needs="dispatch://OTHER-2"',
+    'role="implementer" owner="architect" needs="dispatch://OTHER-2"',
+    'role="implementer" steps="implementer" needs="dispatch://OTHER-2/tasks/default/change"',
+    'role="implementer" attests="dispatch://OTHER-2"',
+    'role="implementer" parent="dispatch://OTHER-2"',
+    'role="implementer" needs="dispatch://OTHER-2/tasks/default/"',
+    'role="implementer" needs="dispatch://OTHER-2/tasks/default/change/more"',
+    'role="implementer" needs="dispatch://OTHER-2/tasks/default/Change"',
+    'role="implementer" needs="dispatch://OTHER-2 dispatch://OTHER-2"',
+    'role="implementer" needs="dispatch://OTHER-2  dispatch://OTHER-3"',
+  ]) {
+    assert(
+      thrownBy(() => proof.parseMarkdown(`:::plan_task{#t1 ${attrs}}\nDo it.\n:::\n`)) !==
+        undefined,
+      `accepted ${attrs}`
+    );
+  }
+});
+
+await test("the staged reader does not introduce qualified issue needs by editable import or paste", async () => {
+  await withMarksEditor(
+    "",
+    ({ handle, view }) => {
+      const error = thrownBy(() => handle.setMarkdown(roleTaskMarkdown));
+      assert(error?.message.includes("cannot write") === true, `editable import: ${error}`);
+      pastePlainText(view, roleTaskMarkdown);
+      assert(
+        view.state.doc.child(0).type.name !== "plan_task",
+        "the staged clipboard created a task with qualified issue needs"
+      );
+    },
+    { blockSchema: roleNeedSchema, proofMarks: false }
+  );
+});
+
+await test("Markdown paste creates qualified role needs when the schema enables them", async () => {
+  await withMarksEditor(
+    "",
+    ({ view }) => {
+      pastePlainText(view, roleTaskMarkdown);
+      const block = view.state.doc.child(0);
+      assert(block.type.name === "plan_task", `the clipboard created ${block.type.name}`);
+      assert(
+        JSON.stringify(block.attrs.needs) === JSON.stringify(qualifiedTaskNeeds),
+        `the clipboard changed the needs to ${JSON.stringify(block.attrs.needs)}`
+      );
+    },
+    { blockSchema: { ...roleNeedSchema, version: 26 }, proofMarks: false }
+  );
+});
+
 await test("typed-block commands refuse a block pointer to a block of their document whose type it does not allow", async () => {
   const documentRef = "dispatch://CORE-1/spec";
   const ref = (id: string) => `${documentRef}#b-${id}`;

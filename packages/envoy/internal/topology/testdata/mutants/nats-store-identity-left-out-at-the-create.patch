@@ -1,0 +1,14 @@
+# nats-store-identity-left-out-at-the-create: a store is made without its identity, so the next run finds a difference at a store that it has just made.
+# package: ./internal/topology/
+# must fail: TestAStoresIdentity/IsMadeWithTheStoreAndKeptByTheNextApply
+# must fail: TestAStoresIdentity/IsMadeByCreateOnly
+--- a/packages/envoy/internal/topology/identity.go
++++ b/packages/envoy/internal/topology/identity.go
+@@ -10,7 +10,6 @@
+ func createConfig(store topology.Store) topology.WireConfig {
+ 	config := store.CreateConfig()
+ 	config.MaxBytes = cappedBytes(config.MaxBytes, store.MaxBytesCap, 0)
+-	config.Metadata = withFreshIdentity(config.Metadata)
+ 	return config
+ }
+ 

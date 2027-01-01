@@ -1,5 +1,5 @@
 /** @stack stub the audits measure a synthetic DOM without reading the Dispatch API. */
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 
 import { DESIGN_AUDITS, type DesignAudit, designFindings } from "./design-audits";
 
@@ -38,7 +38,12 @@ async function findings(page: Page): Promise<Partial<Record<DesignAudit, string[
 }
 
 const faults = [
-  { audit: "controls", name: "a 40 px control", patch: { button: "40px" }, text: "40 px, not 28 px" },
+  {
+    audit: "controls",
+    name: "a 40 px control",
+    patch: { button: "40px" },
+    text: "40 px, not 28 px",
+  },
   { audit: "spacing", name: "a 13 px gap", patch: { gap: "13px" }, text: "columnGap 13px" },
   { audit: "type", name: "15 px text", patch: { text: "15px" }, text: "font-size 15px" },
   {

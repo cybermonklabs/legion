@@ -6,12 +6,17 @@ const RaftHeadroom = 0.10
 
 const raftHeadroomPercent = int64(RaftHeadroom * 100)
 
-func FileStore(rows []topology.Store) int64 {
+// FileStore is the bytes each hub member's file store needs for the byte limits of rows and of the
+// retired streams a hub can still hold, with RaftHeadroom more.
+func FileStore(rows []topology.Store, retired []topology.RetiredStream) int64 {
 	var sum int64
 	for _, row := range rows {
 		if limit := row.Config().MaxBytes; limit > 0 {
 			sum += limit
 		}
+	}
+	for _, stream := range retired {
+		sum += stream.MaxBytes
 	}
 	return sum + (sum*raftHeadroomPercent+99)/100
 }

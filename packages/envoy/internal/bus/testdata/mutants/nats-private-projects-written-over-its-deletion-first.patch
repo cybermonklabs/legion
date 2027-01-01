@@ -1,0 +1,15 @@
+# nats-private-projects-written-over-its-deletion-first: a project that is made private again is written over the number of its deletion alone, which a leader that cannot open the block refuses for as long as it leads.
+# package: ./internal/bus/
+# must fail: TestAProjectIsMadePrivateAgainWhereTheLeaderCannotOpenItsDeletion
+--- a/packages/envoy/internal/bus/private_projects_writer.go
++++ b/packages/envoy/internal/bus/private_projects_writer.go
+@@ -367,9 +367,6 @@
+ 	value := []byte(strconv.FormatInt(says.Newest, 10) + " " + says.NewestState)
+ 	if read := cmp.Or(at, deletedAt); read != 0 {
+ 		_, err := p.kv.UpdateWithin(ctx, project, value, read)
+-		if at == 0 && WrongLastSequenceAtZero(err) {
+-			_, err = p.kv.UpdateWithin(ctx, project, value, 0)
+-		}
+ 		return err
+ 	}
+ 	series, subject := PrivateProjectsUnreadableSeries(), "$KV."+PrivateProjectsBucket+"."+project

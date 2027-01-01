@@ -47,10 +47,6 @@ type Client struct {
 
 type Option func(*Client)
 
-func WithTimeout(timeout time.Duration) Option {
-	return func(c *Client) { c.http.Timeout = timeout }
-}
-
 func WithBearer(token string) Option {
 	return func(c *Client) { c.bearer = token }
 }

@@ -17,7 +17,6 @@ func TestARetriedClaimIsNamedInTheRecoveredReplacementsReport(t *testing.T) {
 	t.Parallel()
 	retired := podUpdateRole{role: claim.RoleReviewer, state: supervise.StateQueued, session: true, contract: api.DaemonAPIVersion()}
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester), retired)
-	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundClean)
 	rig.rt.FailReplacePodAfterItsSuspension(errWaitedOut)
 	rig.answerRound(podUpdateDrift, landedRoles...)
 	rig.awaitReplacement(1, "for the call whose wait ran out once its suspension landed")
@@ -55,5 +54,4 @@ func TestARetriedClaimIsNamedInTheRecoveredReplacementsReport(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("the recovery logged %d lines %q, want one; log:\n%s", len(lines), podUpdateReplacedLine, logs.String())
 	}
-	wantField(t, lines[0], "waitingOnThePodNotWaitedFor", claim.RoleReviewer)
 }

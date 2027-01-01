@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -271,6 +272,60 @@ func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 		}
 		if count, _ := writerSeries(t, registry, Stream, "kept_role_cursor"); count != 1 {
 			t.Fatalf("the series of the kept-role cursor's writer reads %d, want 1", count)
+		}
+	})
+	t.Run("private_projects", func(t *testing.T) {
+		t.Parallel()
+		const stream, unreadable, readable = "KV_" + PrivateProjectsBucket, "XX", "YY"
+		subject := "$KV." + PrivateProjectsBucket + "." + unreadable
+		fixture := &writerGuardFixture{stream: stream, subject: subject, answers: map[string][]string{
+			writerStreamInfo: {writerLeaderInfo(t, stream, subject, true)},
+			writerMessageGet: {writerNoMessage},
+		}}
+		kv, err := writerClient(t, metrics.New(), fixture).JS().CreateKeyValue(&nats.KeyValueConfig{Bucket: PrivateProjectsBucket, History: 1})
+		if err != nil {
+			t.Fatalf("create the private-projects bucket: %v", err)
+		}
+		first, err := kv.Put(readable, []byte("1 committed"))
+		if err != nil {
+			t.Fatalf("put %s: %v", readable, err)
+		}
+
+		// The server holds nothing on the unreadable key's subject, so it accepts a write at revision 0,
+		// as a leader that cannot open the record's block does.
+		writer, err := ConnectPrivateProjects([]string{testnats.URL(t)})
+		if err != nil {
+			t.Fatalf("connect the private-projects writer: %v", err)
+		}
+		t.Cleanup(writer.Close)
+		writer.client.subjectGuard.Requests = fixture
+		synced, err := writer.Sync(testwait.Context(t), func(context.Context, map[string]int64) (map[string]ProjectPrivacy, error) {
+			return map[string]ProjectPrivacy{
+				unreadable: {Explained: true, Newest: 5, NewestState: switchCommitted},
+				readable:   {Explained: true, Newest: 2, NewestState: switchCommitted},
+			}, nil
+		})
+		if !errors.Is(err, ErrUnreadableSubject) || IsCASConflict(err) {
+			t.Fatalf("a Sync over a key the leader lists and cannot read answered %v, want ErrUnreadableSubject and no conflict", err)
+		}
+		if info, get := fixture.askedFor(writerStreamInfo), fixture.askedFor(writerMessageGet); info == 0 || get == 0 {
+			t.Fatalf("the Sync made %d filtered stream info reads and %d last-message gets of the key, want both reads", info, get)
+		}
+		if synced.Unreadable != 1 {
+			t.Fatalf("the Sync counts %d unreadable keys, want 1", synced.Unreadable)
+		}
+		if entry, err := kv.Get(unreadable); !errors.Is(err, nats.ErrKeyNotFound) {
+			t.Fatalf("the bucket holds %v under %s (%v), want nothing: the write was sent over an unreadable key", entry, unreadable, err)
+		}
+		entry, err := kv.Get(readable)
+		if err != nil {
+			t.Fatalf("read %s: %v", readable, err)
+		}
+		if string(entry.Value()) != "2 committed" || entry.Revision() <= first || !slices.Equal(synced.Put, []string{readable}) {
+			t.Fatalf("%s reads %q at revision %d, and the Sync says that it put %q; want its update over revision %d beside the refused key", readable, entry.Value(), entry.Revision(), synced.Put, first)
+		}
+		if _, err := kv.Get(PrivateProjectsSyncedKey); !errors.Is(err, nats.ErrKeyNotFound) {
+			t.Fatalf("the read of the completion marker answered %v, want none while a private project has no key that a listener can read", err)
 		}
 	})
 	const sendMessage = "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a"

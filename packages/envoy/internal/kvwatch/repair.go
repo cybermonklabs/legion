@@ -23,6 +23,8 @@ const (
 	unconfirmedCause  = "a read whose stream could not be confirmed"
 	unsettledCause    = "a read that did not reach the records stored while it scanned"
 	newestUnreadCause = "a read that could not read the newest record of its keys"
+	heldUnreadCause   = "a read that could not list the keys its bucket holds"
+	lostFencesCause   = "a read of a recreated bucket that missed a record"
 	scheduledCause    = "a scheduled read"
 )
 
@@ -60,6 +62,7 @@ func (w *Watcher) readIncomplete(generation uint64, cause string, err error) {
 		w.incompleteErr = err
 	}
 	if generation == w.generation {
+		w.clearIdleArm()
 		w.waitSince = time.Time{}
 	}
 	w.readAgainLater(generation, w.rereadDelay(counted), cause)

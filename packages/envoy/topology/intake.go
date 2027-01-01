@@ -54,6 +54,7 @@ func Intake(copies int) [2]Store {
 				durable(IntakeGitHubDurable, IntakeGitHubSubjects, intakeGitHubUnacknowledged),
 				durable(IntakeSlackDurable, IntakeSlackSubjects, intakeSlackUnacknowledged),
 			},
+			Global:    true,
 			Owner:     owner,
 			Source:    source,
 			Writer:    "intake's receiver; the processor reads",
@@ -62,6 +63,7 @@ func Intake(copies int) [2]Store {
 		},
 		{
 			Object:    &nats.ObjectStoreConfig{Bucket: IntakeBodiesBucket, Storage: nats.FileStorage, Replicas: copies, MaxBytes: IntakeBodiesBytes},
+			Global:    true,
 			Owner:     owner,
 			Source:    source,
 			Writer:    "intake's receiver puts and deletes its own attempt's object; the processor reads, lists and deletes",

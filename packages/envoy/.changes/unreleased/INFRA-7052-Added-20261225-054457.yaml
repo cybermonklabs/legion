@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  The deny read of `envoy-infra topology deny-check` judges the hub's static users by the rule of
-  `StaticUserCensus` (`github.com/sjawhar/envoy/staticcensus`), over the release's own family table,
-  `natsgrant.ProtectedFamilies`. An `auth.conf` that the census refuses to read is a fault of every
-  protected family.
-time: 2026-12-25T05:44:57Z
-custom:
-  Issue: INFRA-7052

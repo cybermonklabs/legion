@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nats-io/nats-server/v2/conf"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi/internals"
 	"github.com/stretchr/testify/require"
@@ -18,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -95,11 +95,13 @@ func TestClusteredNatsHubOutputs(t *testing.T) {
 		var outputs map[string]any
 		m, err := runClustered(t, "example-clustered-hub", args, func(h *gcp.ClusteredNatsHub) {
 			outputs = map[string]any{
-				"serviceUrl":      awaitAny(t, h.ServiceUrl),
-				"podSelector":     awaitAny(t, h.PodSelector),
-				"statefulSetName": awaitAny(t, h.StatefulSetName),
-				"tailnetNatsUrl":  awaitAny(t, h.TailnetNatsUrl),
-				"tailnetEnvoyUrl": awaitAny(t, h.TailnetEnvoyUrl),
+				"serviceUrl":        awaitAny(t, h.ServiceUrl),
+				"podSelector":       awaitAny(t, h.PodSelector),
+				"statefulSetName":   awaitAny(t, h.StatefulSetName),
+				"tailnetNatsUrl":    awaitAny(t, h.TailnetNatsUrl),
+				"tailnetEnvoyUrl":   awaitAny(t, h.TailnetEnvoyUrl),
+				"accounts":          awaitAny(t, h.Accounts),
+				"fileConfigMapName": awaitAny(t, h.FileConfigMapName),
 			}
 		})
 		require.NoError(t, err)
@@ -113,9 +115,11 @@ func TestClusteredNatsHubOutputs(t *testing.T) {
 			"podSelector": map[string]string{
 				"app.kubernetes.io/name": "nats", "app.kubernetes.io/instance": "envoy-nats", "app.kubernetes.io/component": "nats",
 			},
-			"statefulSetName": "envoy-nats",
-			"tailnetNatsUrl":  (*string)(nil),
-			"tailnetEnvoyUrl": (*string)(nil),
+			"statefulSetName":   "envoy-nats",
+			"tailnetNatsUrl":    (*string)(nil),
+			"tailnetEnvoyUrl":   (*string)(nil),
+			"accounts":          "none",
+			"fileConfigMapName": "envoy-nats-config",
 		}
 		if tailnet {
 			want["tailnetNatsUrl"] = pulumi.StringRef("nats://envoy-hub.example-tailnet.ts.net:4222")
@@ -223,23 +227,27 @@ func TestClusteredNatsHubSizingDefaults(t *testing.T) {
 
 	args := clusteredArgs()
 	args.DiskSizeGb, args.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB+7), pulumi.IntRef(tableStoreGiB)
-	args.NatsCpu, args.NatsMemory = pulumi.StringRef("2"), pulumi.StringRef("6Gi")
+	args.NatsCpu, args.NatsMemory = pulumi.StringRef(sizedCPU), pulumi.StringRef("45Gi")
 	args.StorageClassName, args.PriorityClassName = pulumi.StringRef("premium-rwo"), pulumi.StringRef("envoy-critical")
 	s, err = gcp.ResolveClusteredNatsHub(args)
 	require.NoError(t, err)
-	require.Equal(t, []any{tableStoreGiB + 7, tableStoreGiB, "2", "6Gi", "premium-rwo", "envoy-critical"},
+	require.Equal(t, []any{tableStoreGiB + 7, tableStoreGiB, sizedCPU, "45Gi", "premium-rwo", "envoy-critical"},
 		[]any{s.DiskSizeGb, s.MaxFileStoreGb, s.NatsCPU, s.NatsMemory, s.StorageClassName, s.PriorityClassName})
 }
 
 const infra546StreamMaxBytes = 44023414784
 
 // tableStoreGiB is the file store the topology table needs, in whole GiB, where ENVOY_NOTIFICATIONS
-// counts at its declared limit: ⌈2,291.28 GiB⌉ (TestClusteredNatsHubStoreHoldsTheSumOfEveryDeclaredLimit).
-const tableStoreGiB = 2292
+// counts at its declared limit, and tableDiskGiB the volume a hub takes for it by default.
+var (
+	tableStoreGiB = int((reconcile.FileStore(topology.Declared(), topology.Retired()) + 1<<30 - 1) >> 30)
+	tableDiskGiB  = (10*tableStoreGiB + 8) / 9
+)
 
-// sizedCPU is the natsCpu at which Autopilot runs the memory a hub with streamMaxBytes needs, at
-// most 6.5 GiB for each CPU (TestClusteredNatsHubMemoryTakesTheMeasuredCostOfAnID).
-const sizedCPU = "14"
+// sizedCPU is the natsCpu at which Autopilot runs the memory a hub with streamMaxBytes or
+// maxFileStoreGb needs, at most 6.5 GiB for each CPU
+// (TestClusteredNatsHubMemoryTakesTheMeasuredCostOfAnID).
+const sizedCPU = "7"
 
 func TestClusteredNatsHubSizingFollowsStreamMaxBytes(t *testing.T) {
 	t.Parallel()
@@ -251,14 +259,14 @@ func TestClusteredNatsHubSizingFollowsStreamMaxBytes(t *testing.T) {
 		disk, store    int
 		memory         string
 	}{
-		{"S = 20.3 GiB", 18839288366, nil, 2547, tableStoreGiB, "81Gi"},
-		{"INFRA-546's limit", infra546StreamMaxBytes, nil, 2547, tableStoreGiB, "85Gi"},
-		{"S above ENVOY_NOTIFICATIONS' declared limit raises the store", 120_000_000_000, func(a *A) { a.NatsCpu = pulumi.StringRef("16") }, 2558, 2302, "98Gi"},
-		{"an explicit store at the need", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB) }, 2547, tableStoreGiB, "85Gi"},
-		{"an explicit store above the need sizes the volume", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(2295) }, 2550, 2295, "85Gi"},
-		{"an explicit volume just above the default store", infra546StreamMaxBytes, func(a *A) { a.DiskSizeGb = pulumi.IntRef(tableStoreGiB + 1) }, tableStoreGiB + 1, tableStoreGiB, "85Gi"},
-		{"an explicit natsMemory above F", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("86Gi") }, 2547, tableStoreGiB, "86Gi"},
-		{"an explicit natsMemory at F rounded up to a MiB", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("86736Mi") }, 2547, tableStoreGiB, "86736Mi"},
+		{"S = 20.3 GiB", 18839288366, nil, tableDiskGiB, tableStoreGiB, "45Gi"},
+		{"INFRA-546's limit", infra546StreamMaxBytes, nil, tableDiskGiB, tableStoreGiB, "45Gi"},
+		{"an explicit store at the need", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB) }, tableDiskGiB, tableStoreGiB, "45Gi"},
+		{"an explicit store above the need sizes the volume", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(3460) }, 3845, 3460, "45Gi"},
+		{"an explicit volume just above the default store", infra546StreamMaxBytes, func(a *A) { a.DiskSizeGb = pulumi.IntRef(tableStoreGiB + 1) }, tableStoreGiB + 1, tableStoreGiB, "45Gi"},
+		{"a preallocated volume stays at its configured size", infra546StreamMaxBytes, func(a *A) { a.DiskSizeGb = pulumi.IntRef(4000) }, 4000, tableStoreGiB, "45Gi"},
+		{"an explicit natsMemory above F", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("45100Mi") }, tableDiskGiB, tableStoreGiB, "45100Mi"},
+		{"an explicit natsMemory at F rounded up to a MiB", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("45059Mi") }, tableDiskGiB, tableStoreGiB, "45059Mi"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := clusteredArgs()
@@ -275,18 +283,20 @@ func TestClusteredNatsHubSizingFollowsStreamMaxBytes(t *testing.T) {
 	}
 }
 
-// With streamMaxBytes, GOMEMLIMIT is 70% of natsMemory less 2,271 MiB, the most memory measured
-// outside nats-server's heap, so its resident memory stays at or under 70% of the container's
-// limit. Every hub with streamMaxBytes refuses 32 GiB, below its memory floor, so this reads the
-// rule by itself.
+// With streamMaxBytes or maxFileStoreGb, GOMEMLIMIT is 70% of natsMemory less 2,271 MiB, the most
+// memory measured outside nats-server's heap, so its resident memory stays at or under 70% of the
+// container's limit, at every size. Such a hub refuses each of these sizes but 48 GiB, below its memory
+// floor, so this reads the rule by itself.
 func TestClusteredNatsHubGoMemLimitWithStreamMaxBytesHoldsResidentMemoryAt70Percent(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, "20666MiB", gcp.ClusteredHubGoMemLimit(big.NewRat(32<<30, 1), true))
+	for mebibytes, want := range map[int64]string{32 << 10: "20666MiB", 48 << 10: "32135MiB", 6489: "2271MiB", 6488: "2270MiB"} {
+		require.Equal(t, want, gcp.ClusteredHubGoMemLimit(big.NewRat(mebibytes<<20, 1), true), "%d MiB", mebibytes)
+	}
 }
 
 // agent-infra stops passing streamMaxBytes at a stack's cut to the streams operator and keeps
 // maxFileStoreGb, so a GOMEMLIMIT that followed streamMaxBytes alone would change at the cut and
-// restart every server. The memory floor refuses 48Gi with streamMaxBytes, so that size stands alone.
+// restart every server.
 func TestClusteredNatsHubKeepsItsGoMemLimitWithoutStreamMaxBytes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -294,11 +304,10 @@ func TestClusteredNatsHubKeepsItsGoMemLimitWithoutStreamMaxBytes(t *testing.T) {
 		streamMaxBytes    *int
 		want              string
 	}{
-		{"85Gi with streamMaxBytes", sizedCPU, "85Gi", pulumi.IntRef(infra546StreamMaxBytes), "58657MiB"},
-		{"85Gi without it", sizedCPU, "85Gi", nil, "58657MiB"},
-		{"48Gi without it", "8", "48Gi", nil, "32135MiB"},
-		{"the least memory whose heap gets 2271 MiB", "2", "6489Mi", nil, "2271MiB"},
-		{"1 MiB less keeps 80%", "2", "6488Mi", nil, "5190MiB"},
+		{"45Gi with streamMaxBytes", sizedCPU, "45Gi", pulumi.IntRef(infra546StreamMaxBytes), "29985MiB"},
+		{"45Gi without it", sizedCPU, "45Gi", nil, "29985MiB"},
+		{"64Gi with streamMaxBytes", "10", "64Gi", pulumi.IntRef(infra546StreamMaxBytes), "43604MiB"},
+		{"64Gi without it", "10", "64Gi", nil, "43604MiB"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := clusteredArgs()
@@ -311,115 +320,76 @@ func TestClusteredNatsHubKeepsItsGoMemLimitWithoutStreamMaxBytes(t *testing.T) {
 	}
 }
 
-// Each server's file store holds every byte limit the topology table declares, the CI state
-// bucket's 16,231 MiB among them, ENVOY_NOTIFICATIONS' at the larger of streamMaxBytes and its own;
-// a tenth of that sum for the Raft log; and the held raise's headroom: 3 raising holds × (their
-// W + P_src_max), each at R7's lower bound of 173,520 heads × (87,207 B + the 4,608-byte source
-// header) while the table holds no context bucket, plus the barriers of the other 144 holds in 72
-// hours on ENVOY_NOTIFICATIONS and ENVOY_MAILBOXES. Each owed term is named, so a row or an input
-// that lands fails this test until it is updated. An explicit maxFileStoreGb below the need is
-// refused, and one at it is not. The breaks it catches: the buckets' fixed 1 GiB in place of the
-// table's limits, the headroom of one hold or of none, P_src_max without the source header, and an
-// account storage limit without 3 × (the largest W + P_src_max).
+// Each server's file store holds every byte limit the topology table declares, ENVOY_NOTIFICATIONS' at
+// the larger of streamMaxBytes and its own, the last limit of each retired stream, which a hub can still
+// hold, and a tenth of that sum for the Raft log: the fileStore that `envoy-infra topology list --set one
+// --webhook-intake` prints. Each owed term is named. An explicit maxFileStoreGb below the need is refused,
+// and one at it is not. The breaks it catches: a store or a retired stream left out, streamMaxBytes counted
+// where the declared limit is larger, and no room for the Raft log.
 func TestClusteredNatsHubStoreHoldsTheSumOfEveryDeclaredLimit(t *testing.T) {
 	t.Parallel()
-	const (
-		notifications = 109_947_387_904
-		declared      = 1_992_079_424_000
-		fanout        = 157_049_421_824
-		mailboxes     = 1_048_576
-		control       = 618_659_840
-		placeholders  = fanout - 64<<20 + mailboxes + control
-		heads         = 8 * 10 * 2_169
-		pSrcMax       = heads*87_207 + heads*4_608
-		largestW      = pSrcMax
-		otherHolds    = 144 * 2 * (84 + 127)
-		headroom      = 3*(largestW+pSrcMax) + otherHolds
-	)
-	var sum int64
-	limits := map[string]int64{}
-	for _, store := range append(topology.Declared(), topology.SessionConsumersInput()) {
-		limits[store.Name()] = store.Config().MaxBytes
-		sum += max(store.Config().MaxBytes, 0)
+	at := func(name string, bytes int64, owners string) string {
+		return fmt.Sprintf("%s at %d B, the larger of its declared byte limit and the one its stated terms give, while its input is owed to %s", name, bytes, owners)
 	}
-	require.EqualValues(t, declared, sum, "the topology table's byte limits")
-	require.EqualValues(t, 22_723<<20, limits["KV_"+topology.CIStateBucket], "the CI state bucket's limit is among them")
-	require.EqualValues(t, notifications, limits[topology.Stream])
-
-	owed := func(counted int64) []string {
-		at := func(name string, bytes int64, owners string) string {
-			return fmt.Sprintf("%s at %d B, the larger of its declared byte limit and the one its stated terms give, while its input is owed to %s", name, bytes, owners)
-		}
-		return []string{
-			at("ENVOY_NOTIFICATIONS", counted, "INFRA-7049, INFRA-8632, INFRA-8633"),
-			at("ENVOY_MAILBOXES", mailboxes, "INFRA-7049, INFRA-8633"),
-			at("ENVOY_CONTROL", control, "INFRA-8632, INFRA-8633"),
-			at("KV_envoy_fanout", fanout, "INFRA-7049, INFRA-8633"),
-			at("KV_envoy_session_consumers", 64<<20, "INFRA-7052"),
-			"P_src_max at 15931738800 B, R7's lower bound: the table declares no KV_envoy_context_records row and no context source",
-			"the largest W of a raising hold at P_src_max, 15931738800 B (R7)",
-		}
+	owed := []string{
+		at("KV_envoy_presence", 64<<20, "INFRA-7053"),
+		at("KV_envoy_listener", 64<<20, "INFRA-7052"),
 	}
 	for _, row := range []struct {
 		name           string
 		streamMaxBytes *int
-		counted        int64
+		raised         int64
 	}{
-		{"streamMaxBytes unset", nil, notifications},
-		{"streamMaxBytes below ENVOY_NOTIFICATIONS' limit", pulumi.IntRef(infra546StreamMaxBytes), notifications},
+		{"streamMaxBytes unset", nil, 0},
+		{"streamMaxBytes below ENVOY_NOTIFICATIONS' limit", pulumi.IntRef(infra546StreamMaxBytes), 0},
 		{"streamMaxBytes above ENVOY_NOTIFICATIONS' limit", pulumi.IntRef(120_000_000_000), 120_000_000_000},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			limits := big.NewRat(declared-notifications+row.counted+placeholders, 1)
-			want := new(big.Rat).Mul(limits, big.NewRat(11, 10))
-			want.Add(want, big.NewRat(headroom, 1))
+			rows := topology.Declared()
+			i := slices.IndexFunc(rows, func(store topology.Store) bool { return store.Name() == topology.Stream })
+			rows[i].Stream.MaxBytes = max(rows[i].Stream.MaxBytes, row.raised)
 			need, gotOwed, err := gcp.ClusteredHubStoreNeed(row.streamMaxBytes)
 			require.NoError(t, err)
-			require.Equal(t, want.FloatString(1), need.FloatString(1), "the need: 1.1 × the limits + 3 × (W + P_src_max) + the other holds' W")
-			require.Equal(t, owed(row.counted), gotOwed)
+			whole := new(big.Int).Div(new(big.Int).Add(need.Num(), new(big.Int).Sub(need.Denom(), big.NewInt(1))), need.Denom())
+			require.Equal(t, reconcile.FileStore(rows, topology.Retired()), whole.Int64())
+			require.Equal(t, owed, gotOwed)
 		})
 	}
 
-	need, _, err := gcp.ClusteredHubStoreNeed(nil)
-	require.NoError(t, err)
-	require.Equal(t, "2291.28", new(big.Rat).Quo(need, big.NewRat(1<<30, 1)).FloatString(2))
 	for _, store := range []int{tableStoreGiB - 1, tableStoreGiB} {
 		args := clusteredArgs()
-		args.MaxFileStoreGb, args.DiskSizeGb = pulumi.IntRef(store), pulumi.IntRef(tableStoreGiB+1)
+		args.MaxFileStoreGb, args.DiskSizeGb, args.NatsCpu = pulumi.IntRef(store), pulumi.IntRef(tableStoreGiB+1), pulumi.StringRef(sizedCPU)
 		s, err := gcp.ResolveClusteredNatsHub(args)
 		if store < tableStoreGiB {
 			var input *core.InputError
 			require.ErrorAs(t, err, &input, "maxFileStoreGb %d, a GiB below the need", store)
 			require.Equal(t, "maxFileStoreGb", input.Input)
-			require.ErrorContains(t, err, fmt.Sprintf("maxFileStoreGb %d is below the 2291.3 GiB the topology table needs", store))
+			require.ErrorContains(t, err, fmt.Sprintf("maxFileStoreGb %d is below the ", store))
 			continue
 		}
 		require.NoError(t, err, "maxFileStoreGb %d, at the need", store)
 		require.Equal(t, store, s.MaxFileStoreGb)
 	}
-
-	for _, args := range []*gcp.ClusteredNatsHubArgs{clusteredArgs(), calloutClusteredHub()} {
-		s, err := gcp.ResolveClusteredNatsHub(args)
-		require.NoError(t, err)
-		for account, limit := range accountStoreLimits(t, s.AuthConf) {
-			require.GreaterOrEqual(t, limit, int64(topology.Replicas*(largestW+pSrcMax)),
-				"account %s's storage limit holds R × (the largest W + P_src_max)", account)
-		}
-	}
 }
 
-// With streamMaxBytes, each server's memory holds the stream's ids at the largest heap cost of a
-// 127-byte id that nats-server 2.15.4 showed, 539,932,264 B over 2,064,165 ids, and the subject index of
-// every declared store at its R2 count (topology.Store.SubjectCount) × the largest cost of an
-// entry, 512,179,135 B over 1,600,000 entries, beside the idle memory and the 2,271 MiB outside
-// the heap, over the 0.7 of natsMemory that resident memory may take.
-// At production's inputs the floor is above the 32 GiB servers, and the hub is refused. The
-// breaks it catches: a 36-byte id's 166.42 B back for an id, the subject index left out or counted for the
-// delivery stream alone, envoy_ci_evidence left out, ENVOY_CI_EVENTS at one subject per
-// message, and the 2,271 MiB left out.
+// With streamMaxBytes or maxFileStoreGb, each server's memory holds the ids of ENVOY_NOTIFICATIONS
+// at the larger of streamMaxBytes and its declared limit, at the largest heap cost of a 127-byte id
+// that nats-server 2.15.4 showed, 539,932,264 B over 2,064,165 ids; the ids of each stream whose row
+// states them, those its busiest duplicate window holds at ten times, at that cost or, where they
+// have at most 36 bytes, at such an id's, 343,525,786 B over as many; and the subject index of every
+// declared store at its R2 count (topology.Store.SubjectCount) × the largest cost of an entry,
+// 512,179,135 B over 1,600,000 entries, beside the idle memory and the 2,271 MiB outside the heap,
+// over the 0.7 of natsMemory that resident memory may take.
+// A refusal names which of the two limits counted, the 48 GiB servers where the floor is above them,
+// and the largest owed count where it takes a GiB of the floor. The breaks it catches: a hub without
+// streamMaxBytes that has no floor, a streamMaxBytes below the declared limit counted in its place,
+// a 36-byte id's 166.42 B back for the stream's ids, the CI streams' ids left out, counted at one
+// cost or over their whole age, the subject index left out or counted for the delivery stream alone,
+// envoy_ci_evidence left out, ENVOY_CI_EVENTS at one subject per message, and the 2,271 MiB left out.
 func TestClusteredNatsHubMemoryTakesTheMeasuredCostOfAnID(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, "539932264/2064165", gcp.ClusteredHubMessageIDBytes.RatString(), "the cost of an id")
+	require.Equal(t, "343525786/2064165", gcp.ClusteredHubShortMessageIDBytes.RatString(), "the cost of an id of at most 36 bytes")
 	require.Zero(t, gcp.ClusteredHubSubjectEntryBytes.Cmp(big.NewRat(512179135, 1600000)), "the cost of a subject-index entry")
 
 	counts := map[string]int64{}
@@ -430,61 +400,67 @@ func TestClusteredNatsHubMemoryTakesTheMeasuredCostOfAnID(t *testing.T) {
 		counts[store.Name()] = count
 		subjects += count
 	}
-	require.EqualValues(t, 174_023_207, subjects, "the subject counts of every declared store")
+	require.EqualValues(t, 25_628_449, subjects, "the subject counts of every declared store")
 	require.EqualValues(t, 15_099_203, counts["KV_"+topology.CIEvidenceBucket], "envoy_ci_evidence: its byte limit ÷ its mean message size")
 	require.EqualValues(t, 12_120, counts[topology.CIEventsStream], "ENVOY_CI_EVENTS: the census model's count its row states")
-	require.EqualValues(t, 151_001_859, counts["KV_"+topology.FanoutStateBucket], "envoy_fanout: the messages its stated terms count")
+	require.EqualValues(t, 255_687, counts["KV_"+topology.FanoutStateBucket], "envoy_fanout: one for each key its terms count")
 
-	floor, owed, err := gcp.ClusteredHubMemoryFloor(infra546StreamMaxBytes)
-	require.NoError(t, err)
-	want := new(big.Rat).Quo(big.NewRat(infra546StreamMaxBytes, 1), big.NewRat(1682300, 809))
-	want.Mul(want, big.NewRat(539932264, 2064165))
-	want.Add(want, new(big.Rat).Mul(big.NewRat(subjects, 1), big.NewRat(512179135, 1600000)))
-	want.Add(want, big.NewRat(38486016, 1)).Add(want, big.NewRat(2271<<20, 1)).Quo(want, big.NewRat(7, 10))
-	require.Equal(t, want.FloatString(1), floor.FloatString(1), "the floor: (ids × the cost of an id + subjects × the cost of an entry + idle + 2,271 MiB) ÷ 0.7")
-	require.Equal(t, "90949055067.4", floor.FloatString(1))
-	var owedCounts []string
-	for _, entry := range owed {
-		count, _, _ := strings.Cut(entry, " while")
-		owedCounts = append(owedCounts, count)
+	floorAt := func(notifications int64) *big.Rat {
+		want := new(big.Rat).Quo(big.NewRat(notifications, 1), big.NewRat(1682300, 809))
+		want.Mul(want, big.NewRat(539932264, 2064165))
+		want.Add(want, new(big.Rat).Mul(big.NewRat(18_683_902, 1), big.NewRat(343525786, 2064165)))
+		want.Add(want, new(big.Rat).Mul(big.NewRat(21_065_083, 1), big.NewRat(539932264, 2064165)))
+		want.Add(want, new(big.Rat).Mul(big.NewRat(subjects, 1), big.NewRat(512179135, 1600000)))
+		return want.Add(want, big.NewRat(38486016, 1)).Add(want, big.NewRat(2271<<20, 1)).Quo(want, big.NewRat(7, 10))
 	}
-	require.Equal(t, []string{
-		"ENVOY_MAILBOXES at 806 subjects", "ENVOY_CONTROL at 5760 subjects", "ENVOY_CI_COPIES at 0 subjects",
-		"ENVOY_CI_RECEIPTS at 0 subjects", "KV_envoy_fanout at 151001859 subjects",
-	}, owedCounts)
-
-	production := clusteredArgs()
-	production.StreamMaxBytes, production.NatsCpu, production.NatsMemory = pulumi.IntRef(infra546StreamMaxBytes), pulumi.StringRef("1"), pulumi.StringRef("5Gi")
-	_, err = gcp.ResolveClusteredNatsHub(production)
-	var input *core.InputError
-	require.ErrorAs(t, err, &input, "production's 5Gi on 1 CPU")
-	require.Equal(t, "natsMemory", input.Input)
-	require.ErrorContains(t, err, `natsMemory "5Gi" is below the 84.71 GiB that streamMaxBytes 44023414784 and the topology table need`)
-	require.ErrorContains(t, err, "above the 32 GiB each server of the clustered hub runs with")
-	require.ErrorContains(t, err, "5 subject counts are owed")
-}
-
-// accountStoreLimits is each account's JetStream file-store limit that authConf declares, under any
-// of the keys nats-server takes for it.
-func accountStoreLimits(t *testing.T, authConf string) map[string]int64 {
-	t.Helper()
-	config, err := conf.Parse(authConf)
-	require.NoError(t, err)
-	accounts, _ := config["accounts"].(map[string]any)
-	limits := map[string]int64{}
-	for name, account := range accounts {
-		block, _ := account.(map[string]any)
-		jetstream, _ := block["jetstream"].(map[string]any)
-		for key, value := range jetstream {
-			switch strings.ToLower(key) {
-			case "max_store", "max_file", "max_disk", "store", "disk":
-				limit, ok := value.(int64)
-				require.True(t, ok, "account %s's %s is %v, a size", name, key, value)
-				limits[name] = limit
+	const declared = 109_947_387_904
+	require.Negative(t, floorAt(infra546StreamMaxBytes).Cmp(big.NewRat(33<<30, 1)), "33 GiB hold the ids that streamMaxBytes %d alone gives", infra546StreamMaxBytes)
+	for _, row := range []struct {
+		name           string
+		streamMaxBytes *int
+		notifications  int64
+		floor, refusal string
+		above48        bool
+	}{
+		{"streamMaxBytes unset", nil, declared, "47247692449.2", "44.01 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B", false},
+		{"streamMaxBytes below ENVOY_NOTIFICATIONS' limit", pulumi.IntRef(infra546StreamMaxBytes), declared, "47247692449.2", "44.01 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B", false},
+		{"streamMaxBytes above ENVOY_NOTIFICATIONS' limit", pulumi.IntRef(140_000_000_000), 140_000_000_000, "52648070112.9", "49.04 GiB that ENVOY_NOTIFICATIONS at streamMaxBytes 140000000000", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			floor, owed, err := gcp.ClusteredHubMemoryFloor(row.streamMaxBytes)
+			require.NoError(t, err)
+			require.Equal(t, floorAt(row.notifications).FloatString(1), floor.FloatString(1), "the floor: (each stream's ids × the cost of one + subjects × the cost of an entry + idle + 2,271 MiB) ÷ 0.7")
+			require.Equal(t, row.floor, floor.FloatString(1))
+			var owedCounts []string
+			for _, entry := range owed {
+				count, _, _ := strings.Cut(entry, " while")
+				owedCounts = append(owedCounts, count)
 			}
-		}
+			require.Equal(t, []string{
+				"ENVOY_CI_COPIES at 0 subjects", "ENVOY_CI_RECEIPTS at 0 subjects",
+				"KV_envoy_presence at 0 subjects", "KV_envoy_listener at 808541 subjects",
+			}, owedCounts)
+
+			for memory, cpu := range map[string]string{"5Gi": "1", "33Gi": sizedCPU} {
+				args := clusteredArgs()
+				args.DiskSizeGb, args.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB+400), pulumi.IntRef(tableStoreGiB+100)
+				args.StreamMaxBytes, args.NatsCpu, args.NatsMemory = row.streamMaxBytes, &cpu, &memory
+				_, err = gcp.ResolveClusteredNatsHub(args)
+				var input *core.InputError
+				require.ErrorAs(t, err, &input, memory)
+				require.Equal(t, "natsMemory", input.Input)
+				require.ErrorContains(t, err, fmt.Sprintf("natsMemory %q is below the %s and the rest of the topology table need", memory, row.refusal))
+				require.ErrorContains(t, err, "the ids in the duplicate windows of ENVOY_CI_EVENTS (18683902 ids at 166.42 B each), ENVOY_CI_COPIES (21065083 ids at 261.57 B each), ENVOY_CI_RECEIPTS (0 ids at 166.42 B each)")
+				require.Equal(t, row.above48, strings.Contains(err.Error(), "above the 48 GiB each server of the clustered hub runs with: before you give a server more, make sure that its node can hold it, or lower streamMaxBytes where that is the limit counted"), err)
+				require.NotContains(t, err.Error(), "of the floor is for")
+				require.ErrorContains(t, err, "4 subject counts are owed")
+			}
+		})
 	}
-	return limits
+
+	refusal := gcp.ClusteredHubMemoryRefusal("5Gi", infra546StreamMaxBytes, "KV_owed", 151_001_859)
+	require.ErrorContains(t, refusal, "64.31 GiB of the floor is for KV_owed alone: its 151001859 subjects are a placeholder")
+	require.NotContains(t, refusal.Error(), "above the 48 GiB", "a floor of 32.86 GiB")
 }
 
 // If this test fails because it is brittle, delete it.

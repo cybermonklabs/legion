@@ -7,6 +7,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -19,29 +20,26 @@ type Capture struct {
 // AddedCaptures reads each store of stores through conn and returns, without a write, the subjects
 // Apply would add to its stream under options: every subject of a stream it would make, its keyed
 // lanes left out, and each subject its update would set on a stream that lacks it. A reserved stream
-// Apply holds or does not make, a copied bucket and an unresolved store add nothing. It reads as
-// Apply does, and does not ask options.Withheld.
+// Apply holds, a store it names missing, one that waits for the hub's accounts and an unresolved one add
+// nothing. It reads as Apply does, and does not ask options.Withheld.
 func AddedCaptures(ctx context.Context, conn Requester, stores []topology.Store, options Options) ([]Capture, error) {
 	var added []Capture
 	for _, store := range stores {
 		name := store.Name()
-		held, found, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
+		held, found, code, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
+		eventline.APIErrorCode("AddedCaptures", "STREAM.INFO", code)
 		if err != nil {
 			return added, fmt.Errorf("read %s: %w", named(name, ""), err)
 		}
 		var subjects []string
 		switch {
 		case !found && store.Unresolved():
-		case !found && store.Reserved:
-			if options.Hold && options.BeforeCut {
-				subjects = store.CreateConfig().Subjects
-			}
 		case !found:
-			if !store.Copied {
+			if options.makes(store) {
 				subjects = store.CreateConfig().Subjects
 			}
 		case !store.Reserved || !options.Hold:
-			deployed, err := legacyConfig[nats.StreamConfig](held)
+			deployed, err := legacyConfig[nats.StreamConfig](held.config)
 			if err != nil {
 				return added, fmt.Errorf("read %s: %w", named(name, ""), err)
 			}

@@ -153,10 +153,11 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 	return isolationService{entry: entries[0], token: "test-token-" + string(kind), inbox: inbox}
 }
 
-// Applying as the topology service, under the hold before its stack's cut as the topology Job does,
-// creates every declared store and durable but the buckets a listener copies, which the operator
-// makes before it and the grant holds no create of. Removing only clickhouse-ci's create permission
-// from a copy of the grant makes Apply fail at that publish.
+// On an empty hub, applying as the topology service, with nothing held and missing stores made as a
+// stack that stands up from nothing does, creates every declared store and durable: the reserved
+// streams and the buckets a listener copies included, and the unresolved stores alone left out.
+// Removing only clickhouse-ci's create permission from a copy of the grant makes Apply fail at that
+// publish.
 func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	t.Parallel()
 	binary := isolationBinary(t)
@@ -171,21 +172,11 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	control := staticIdentity(t, "topology-without-consumer-create", natsgrant.TopologyInbox, restricted)
 	h := startIsolationHub(t, binary, []isolationService{service}, control)
 	conn, _ := service.connect(t, h.cluster.Servers[0].URL())
-	for _, store := range topology.Declared() {
-		if store.Copied {
-			config := store.CreateConfig().StreamConfig
-			_, err := h.admin.AddStream(&config, nats.Context(testwait.Context(t)))
-			require.NoError(t, err)
-		}
-	}
-	changes, err := reconcile.Apply(testwait.Context(t), conn, topology.Declared(), reconcile.Options{Hold: true, BeforeCut: true})
+	changes, err := reconcile.Apply(testwait.Context(t), conn, topology.Declared(), reconcile.Options{MakeMissing: true})
 	require.NoError(t, err)
 	var made []reconcile.Change
 	var unresolved, owed []string
 	for _, store := range topology.Declared() {
-		if store.Copied {
-			continue
-		}
 		if store.Unresolved() {
 			unresolved = append(unresolved, store.Name())
 			continue
@@ -204,10 +195,10 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	require.Equal(t, made, changes)
 	require.Equal(t, unresolved, owed)
 	h.settle(t, topology.Declared())
-	differences, err := reconcile.Check(testwait.Context(t), conn, topology.Declared(), nil)
+	differences, err := reconcile.Check(testwait.Context(t), conn, topology.Declared(), reconcile.Options{})
 	require.NoError(t, err)
 	for _, difference := range differences {
-		require.NotEmpty(t, difference.Owed, "Check returned %v, which no input or held step owes", difference)
+		require.NotEmpty(t, difference.Owed, "Check returned %v, which nothing owes", difference)
 	}
 
 	require.NoError(t, h.admin.DeleteConsumer(topology.CIEventsStream, topology.ClickHouseCIDurable, nats.Context(testwait.Context(t))))

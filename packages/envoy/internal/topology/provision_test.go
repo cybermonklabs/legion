@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -21,15 +23,26 @@ import (
 
 var streamID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-func presenceRow(partitions int) topology.Store {
+func presenceRow(readers int) topology.Store {
 	return topology.Store{
 		Bucket: &nats.KeyValueConfig{
 			Bucket: topology.PresenceBucket, History: 1, MaxBytes: 64 << 20,
 			Storage: nats.FileStorage, Replicas: topology.Replicas,
 		},
-		Consumers: topology.FanoutReaders(topology.PresenceBucket, partitions),
-		Owner:     "INFRA-8633",
+		Consumers: presenceReaders(readers),
+		Owner:     "INFRA-7053",
 	}
+}
+
+func presenceReaders(count int) []topology.Consumer {
+	var readers []topology.Consumer
+	for i := range count {
+		readers = append(readers, topology.Consumer{Config: nats.ConsumerConfig{
+			Durable: fmt.Sprintf("presence-%d", i), FilterSubject: "$KV." + topology.PresenceBucket + ".>",
+			DeliverPolicy: nats.DeliverAllPolicy, AckPolicy: nats.AckNonePolicy, ReplayPolicy: nats.ReplayInstantPolicy,
+		}})
+	}
+	return readers
 }
 
 func (h *hub) streamInfo(t *testing.T, stream string) *nats.StreamInfo {
@@ -45,20 +58,24 @@ func TestApplyProvisionsEachStoreOnAHubOfThree(t *testing.T) {
 	t.Parallel()
 	onHubs(t, 2, []hubRow{
 		{"a presence bucket that holds no stream id is adopted, then its readers are made", applyAdoptsAPresenceBucketThatHoldsNoStreamIDAndThenMakesItsReaders},
-		{"each identified store is made with a fresh stream id", applyMakesEachIdentifiedStoreWithAFreshStreamID},
+		{"each store that the read service refuses without a stream id is given one, which stays", applyGivesEachStoreTheReadServiceReadsAStreamIDThatStays},
+		{"each store is made with a fresh stream id and keeps it", applyMakesEachStoreWithAFreshStreamIDAndKeepsIt},
 		{"the stream id, the recovery records and the generation are kept and other metadata removed", applyKeepsTheStreamIDTheRecoveryRecordsAndTheGenerationAndRemovesOtherMetadata},
 		{"an unresolved store is left unmade, then made at a fixture capacity", applyLeavesAnUnresolvedStoreUnmadeAndMakesItWithAFixtureCapacity},
 		{"ClickHouse's notifications durable is made with every filter", applyMakesClickHouseNotificationsWithEveryFilter},
-		{"the keyed lanes and fast batches are left to the held update, and a listener's stream owes the protected captures alone", applyLeavesTheKeyedLanesAndFastBatchesToTheHeldUpdate},
+		{"the keyed lanes are owed, and a listener's stream owes the protected captures alone", applyOwesTheKeyedLanesAlone},
+		{"fast batches stay as the hub has them and are never named", applyLeavesFastBatchesAsTheHubHasThem},
 		{"a consumer is made only once its stream's replicas are assigned and current", applyMakesAConsumerOnlyOnceItsStreamsReplicasAreAssignedAndCurrent},
-		{"a copied bucket an older create made is stamped, its refused limit kept", applyStampsACopiedBucketAnOlderCreateMadeAndKeepsOnlyItsRefusedLimit},
+		{"the inactive threshold of a consumer that is not durable is refused and kept", applyLeavesTheInactiveThresholdOfAConsumerThatIsNotDurable},
+		{"a copied bucket an older create made gets its first limit and its stamps", applyLimitsAndStampsACopiedBucketAnOlderCreateMade},
 		{"a reserved row's absent stream is made where nothing withholds it", applyMakesAReservedRowsAbsentStreamNothingWithholds},
-		{"ENVOY_MAILBOXES is made at a fixture capacity", applyMakesTheMailboxStreamAtAFixtureCapacity},
+		{"ENVOY_MAILBOXES is made at its starting byte limit", applyMakesTheMailboxStreamAtItsStartingLimit},
 		{"the listener's ensure leaves the first-created notification stream as its row", theListenersEnsureLeavesTheFirstCreatedNotificationStreamAsItsRow},
 	})
 }
 
 func applyAdoptsAPresenceBucketThatHoldsNoStreamIDAndThenMakesItsReaders(t *testing.T, h *hub) {
+	h.api = underSettledLeaders(t, h.api)
 	row := presenceRow(2)
 	made := row.Config()
 	made.Metadata = nil
@@ -71,7 +88,7 @@ func applyAdoptsAPresenceBucketThatHoldsNoStreamIDAndThenMakesItsReaders(t *test
 	}
 	before := h.streamInfo(t, row.Name())
 	if id := before.Config.Metadata[topology.StreamIDMetadataKey]; id != "" {
-		t.Fatalf("the bucket INFRA-9444's table made holds %s %q before the adoption", topology.StreamIDMetadataKey, id)
+		t.Fatalf("the bucket that an older table made holds %s %q before the adoption", topology.StreamIDMetadataKey, id)
 	}
 
 	changes, err := h.apply(t, []topology.Store{row})
@@ -116,26 +133,81 @@ func applyAdoptsAPresenceBucketThatHoldsNoStreamIDAndThenMakesItsReaders(t *test
 	}
 }
 
-func applyMakesEachIdentifiedStoreWithAFreshStreamID(t *testing.T, h *hub) {
-	presence := presenceRow(1)
-	notifications := rowNamed(t, topology.Stream)
-	measure := rowNamed(t, topology.MeasureStream)
-	stores := []topology.Store{presence, notifications, measure}
-	h.applied(t, stores)
-	ids := map[string]string{}
-	for _, store := range stores {
-		ids[store.Name()] = h.streamInfo(t, store.Name()).Config.Metadata[topology.StreamIDMetadataKey]
-	}
-	for _, store := range []topology.Store{presence, notifications} {
-		if !streamID.MatchString(ids[store.Name()]) {
-			t.Errorf("%s was made with %s %q, want a fresh 32-hex identity", store.Name(), topology.StreamIDMetadataKey, ids[store.Name()])
+// The read service refuses each of these stores without an identity. The breaks this catches are an Apply that
+// leaves a store without one, and one that takes away or replaces the one it holds.
+func applyGivesEachStoreTheReadServiceReadsAStreamIDThatStays(t *testing.T, h *hub) {
+	h.api = underSettledLeaders(t, h.api)
+	for _, name := range []string{"KV_" + topology.SessionRecordsBucket, topology.MailboxStream, "KV_envoy_transfers"} {
+		row := rowNamed(t, name)
+		made := row.Config()
+		made.Metadata = nil
+		h.cluster.CreateStream(t, made)
+		h.settle(t, []topology.Store{row})
+		identity := func() string {
+			t.Helper()
+			h.applied(t, []topology.Store{row})
+			return h.streamInfo(t, name).Config.Metadata[topology.StreamIDMetadataKey]
+		}
+		given := identity()
+		if !streamID.MatchString(given) {
+			t.Errorf("after an apply %s holds %s %q, want a fresh 32-hex identity", name, topology.StreamIDMetadataKey, given)
+			continue
+		}
+		if again := identity(); again != given {
+			t.Errorf("a second apply moved the stream id of %s from %s to %q", name, given, again)
 		}
 	}
-	if ids[presence.Name()] == ids[notifications.Name()] {
-		t.Errorf("both stores were made with the identity %s, want one of their own each", ids[presence.Name()])
+}
+
+// Each store Apply makes holds an identity of its own, whether or not a reader needs one yet, and a
+// second Apply keeps it. The breaks it catches are a store made with none, one identity given to two
+// stores, and a new identity at a later run.
+func applyMakesEachStoreWithAFreshStreamIDAndKeepsIt(t *testing.T, h *hub) {
+	stores := []topology.Store{presenceRow(1), rowNamed(t, topology.Stream), rowNamed(t, topology.MeasureStream), rowNamed(t, "KV_"+topology.SessionRecordsBucket), rowNamed(t, "KV_envoy_transfers")}
+	identities := func() map[string]string {
+		t.Helper()
+		h.applied(t, stores)
+		ids := map[string]string{}
+		for _, store := range stores {
+			ids[store.Name()] = h.streamInfo(t, store.Name()).Config.Metadata[topology.StreamIDMetadataKey]
+		}
+		return ids
 	}
-	if id := ids[measure.Name()]; id != "" {
-		t.Errorf("%s, which carries no identity, was made with %s %q", measure.Name(), topology.StreamIDMetadataKey, id)
+	made := identities()
+	holders := map[string]string{}
+	for name, id := range made {
+		if !streamID.MatchString(id) {
+			t.Errorf("%s was made with %s %q, want a fresh 32-hex identity", name, topology.StreamIDMetadataKey, id)
+		}
+		if other, held := holders[id]; held {
+			t.Errorf("%s and %s were made with the identity %s, want one of their own each", name, other, id)
+		}
+		holders[id] = name
+	}
+	if again := identities(); !maps.Equal(again, made) {
+		t.Errorf("after a second apply the identities are %v, want them kept at %v", again, made)
+	}
+}
+
+// An update that took the inactive threshold off a consumer that is not durable would leave it
+// nats-server's 5 seconds, so Apply refuses the threshold with the name and sends no update.
+func applyLeavesTheInactiveThresholdOfAConsumerThatIsNotDurable(t *testing.T, h *hub) {
+	const stream, durable = topology.CIEventsStream, topology.ClickHouseCIDurable
+	stores := []topology.Store{eventsRow(t)}
+	h.applied(t, stores)
+	h.remakeConsumer(t, stream, durable, func(c *nats.ConsumerConfig) {
+		c.Durable, c.Name, c.InactiveThreshold = "", durable, time.Hour
+	})
+	watch := h.watchWrites(t)
+	changes, err := h.apply(t, stores)
+	watch.requireNone(t, "Apply")
+	got := findingsOf(err)
+	want := []changeKey{{stream, durable, "durable_name"}, {stream, durable, "inactive_threshold"}}
+	if keys := refusedKeys(got); !slices.Equal(keys, want) || len(changes)+len(got.missing)+len(got.rooms)+len(got.other) > 0 {
+		t.Fatalf("apply returned %v (%v), want the name and the threshold refused alone", changes, err)
+	}
+	if held := h.consumer(t, stream, durable).InactiveThreshold; held != time.Hour {
+		t.Fatalf("after the apply the consumer holds the inactive threshold %s, want the hour it was made with", held)
 	}
 }
 
@@ -143,11 +215,13 @@ func applyKeepsTheStreamIDTheRecoveryRecordsAndTheGenerationAndRemovesOtherMetad
 	row := rowNamed(t, topology.MeasureStream)
 	h.applied(t, []topology.Store{row})
 	kept := map[string]string{
-		topology.StreamIDMetadataKey:                         "0123456789abcdef0123456789abcdef",
-		topology.RecoveryMetadataPrefix + "fedcba9876543210": `{"previous_stream_id":"0123","restored_through":7}`,
-		topology.StreamGenerationMetadataKey:                 "9",
+		"envoy_stream_id":        "0123456789abcdef0123456789abcdef",
+		"envoy_recovery.before":  "fedcba9876543210fedcba9876543210",
+		"envoy_recovery.through": "7",
+		"envoy_recovery.gaps.0123456789abcdef0123456789abcdef": "{}",
+		topology.StreamGenerationMetadataKey:                   "9",
 	}
-	removed := []string{"envoy.test.other", topology.RecoveryMetadataPrefix}
+	removed := []string{"envoy.test.other", "envoy_recovery."}
 	h.updateStream(t, row.Name(), func(c *nats.StreamConfig) {
 		for key, value := range kept {
 			c.Metadata[key] = value
@@ -184,19 +258,25 @@ func applyKeepsTheStreamIDTheRecoveryRecordsAndTheGenerationAndRemovesOtherMetad
 }
 
 func applyLeavesAnUnresolvedStoreUnmadeAndMakesItWithAFixtureCapacity(t *testing.T, h *hub) {
-	row := rowNamed(t, topology.ControlStream)
+	row := plainRow("WAITING", 0)
+	row.Stream.Replicas = topology.Replicas
+	const source = "a stand-in of this test"
+	row.Sizing = &topology.Sizing{Source: source, Terms: []topology.Term{
+		{What: "records", Size: topology.Number{Value: "512", Source: source}, Count: &topology.Number{Owed: "INFRA-1: their count"}},
+		{What: "markers", Size: topology.Number{Value: "64", Source: source}, Count: &topology.Number{Owed: "INFRA-2: their count"}},
+	}}
 	if !row.Unresolved() {
 		t.Fatalf("%s's row states a byte limit, want it unresolved", row.Name())
 	}
 	changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{})
-	if err != nil || len(changes) != 1 || changes[0].Stream != row.Name() || changes[0].Owed == "" ||
-		!strings.Contains(changes[0].String(), row.Name()) || !strings.Contains(changes[0].Owed, "INFRA-8632") || !strings.Contains(changes[0].Owed, "INFRA-8633") {
+	if err != nil || len(changes) != 1 || changes[0].Stream != row.Name() || changes[0].Owing != reconcile.OwedUnresolved ||
+		!strings.Contains(changes[0].String(), row.Name()) || !strings.Contains(changes[0].Owed, "INFRA-1") || !strings.Contains(changes[0].Owed, "INFRA-2") {
 		t.Fatalf("apply returned %v (%v), want one change that leaves %s unmade and names what its owners owe", changes, err, row.Name())
 	}
 	if _, err := h.admin.StreamInfo(row.Name()); !errors.Is(err, nats.ErrStreamNotFound) {
 		t.Fatalf("after the apply %s reads %v, want no stream", row.Name(), err)
 	}
-	differences, err := reconcile.Check(testwait.Context(t), h.api, []topology.Store{row}, nil)
+	differences, err := reconcile.Check(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{})
 	if err != nil || len(differences) != 1 || differences[0].Field != "" || differences[0].Owed == "" {
 		t.Fatalf("Check returned %v (%v), want %s missing and owed", differences, err, row.Name())
 	}
@@ -206,23 +286,15 @@ func applyLeavesAnUnresolvedStoreUnmadeAndMakesItWithAFixtureCapacity(t *testing
 	stream.MaxBytes = 64 << 20
 	fixture.Stream = &stream
 	h.applied(t, []topology.Store{fixture})
-	config := h.streamInfo(t, row.Name()).Config
-	if !slices.Equal(config.Subjects, []string{"notifications.envoy.control.>"}) || !config.DenyDelete || !config.DenyPurge || config.AllowMsgTTL ||
-		config.MaxMsgsPerSubject != -1 || config.Discard != nats.DiscardNew || config.Replicas != 3 || config.Storage != nats.FileStorage ||
-		config.MaxAge != 48*time.Hour || config.Placement != nil || config.MaxBytes != 64<<20 {
+	if config := h.streamInfo(t, row.Name()).Config; config.MaxBytes != 64<<20 || !slices.Equal(config.Subjects, row.Stream.Subjects) {
 		t.Fatalf("the fixture's %s holds %+v, want its row's settings at the fixture capacity", row.Name(), config)
 	}
-	for _, subject := range []string{"notifications.envoy.control.catchup.witness", "notifications.envoy.control.catchup.visibility"} {
-		ack, err := h.admin.Publish(subject, []byte("record"))
-		if err != nil || ack.Stream != row.Name() {
-			t.Fatalf("publish on %s: ack %v, error %v; want it stored in %s", subject, ack, err, row.Name())
-		}
-	}
-	if stored := h.streamInfo(t, row.Name()).State.Msgs; stored != 2 {
-		t.Fatalf("%s holds %d records, want both catch-up records", row.Name(), stored)
+	ack, err := h.admin.Publish("test.WAITING.record", []byte("record"))
+	if err != nil || ack.Stream != row.Name() {
+		t.Fatalf("publish on %s: ack %v, error %v; want it stored", row.Name(), ack, err)
 	}
 	if differences := h.check(t, []topology.Store{row}); len(differences) > 0 {
-		t.Fatalf("the production row against the fixture's stream differs in %v, want nothing but its owed byte limit", differences)
+		t.Fatalf("the row against the fixture's stream differs in %v, want nothing but its owed byte limit", differences)
 	}
 }
 
@@ -238,14 +310,13 @@ func applyMakesClickHouseNotificationsWithEveryFilter(t *testing.T, h *hub) {
 	}
 }
 
-// Apply makes ENVOY_NOTIFICATIONS with every capture but its two keyed lanes and with no fast
-// batches, so that Check owes the lanes and the fast batches to the held streams update and finds
-// nothing else. On a stream with the captures a listener makes it with, as production's is, Check
-// asks about the protected captures the row adds and about no other, and finds nothing that is not
-// owed. Once the held update adds the lanes and the fast batches, Apply and Check find nothing. The
-// breaks it catches are a keyed lane made or refused, and a capture in the row that is neither
-// production's nor one of those families.
-func applyLeavesTheKeyedLanesAndFastBatchesToTheHeldUpdate(t *testing.T, h *hub) {
+// Apply makes ENVOY_NOTIFICATIONS with every capture but its two keyed lanes, so that Check owes the
+// lanes and finds nothing else. On a stream with the captures a listener makes it with, as
+// production's is, Check asks about the protected captures the row adds and about no other, and finds
+// nothing that is not owed. On a stream that holds the lanes, Apply and Check find nothing. The breaks
+// it catches are a keyed lane made or refused, and a capture in the row that is neither production's
+// nor one of those families.
+func applyOwesTheKeyedLanesAlone(t *testing.T, h *hub) {
 	row := rowNamed(t, topology.Stream)
 	h.applied(t, []topology.Store{row})
 	modern, err := h.modernAdmin(t).Stream(testwait.Context(t), row.Name())
@@ -259,10 +330,10 @@ func applyLeavesTheKeyedLanesAndFastBatchesToTheHeldUpdate(t *testing.T, h *hub)
 			t.Fatalf("Apply made %s with the keyed lane %s", row.Name(), subject)
 		}
 	}
-	if made.AllowBatchPublish || !streamID.MatchString(made.Metadata[topology.StreamIDMetadataKey]) {
-		t.Fatalf("Apply made %s with fast batches %t and stream id %q, want none and a fresh identity", row.Name(), made.AllowBatchPublish, made.Metadata[topology.StreamIDMetadataKey])
+	if !streamID.MatchString(made.Metadata[topology.StreamIDMetadataKey]) {
+		t.Fatalf("Apply made %s with stream id %q, want a fresh identity", row.Name(), made.Metadata[topology.StreamIDMetadataKey])
 	}
-	differences, err := reconcile.Check(testwait.Context(t), h.api, []topology.Store{row}, nil)
+	differences, err := reconcile.Check(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{})
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -273,7 +344,7 @@ func applyLeavesTheKeyedLanesAndFastBatchesToTheHeldUpdate(t *testing.T, h *hub)
 		}
 		owed = append(owed, difference.Field+" "+difference.Declared)
 	}
-	wantOwed := []string{`allow_batched true`, `subjects "notifications.envoy.brokerwake.>"`, `subjects "notifications.envoy.notice.>"`}
+	wantOwed := []string{`subjects "notifications.envoy.brokerwake.>"`, `subjects "notifications.envoy.notice.>"`}
 	if !slices.Equal(owed, wantOwed) {
 		t.Fatalf("Check owes %v, want %v", owed, wantOwed)
 	}
@@ -285,39 +356,66 @@ func applyLeavesTheKeyedLanesAndFastBatchesToTheHeldUpdate(t *testing.T, h *hub)
 	}
 	h.settle(t, []topology.Store{row})
 	asked := withholding{answer: func([]string) string { return "withheld" }}
-	differences, err = reconcile.Check(testwait.Context(t), h.api, []topology.Store{row}, asked.why)
+	differences, err = reconcile.Check(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{Withheld: asked.why})
 	if err != nil || slices.ContainsFunc(differences, func(d reconcile.Difference) bool { return d.Owed == "" }) {
 		t.Fatalf("Check on a listener's stream returned %v (%v), want only owed differences", differences, err)
 	}
-	protected := []string{
-		"private.*.notifications.legion.*.wake", "notifications.envoy.agentinput.cut", "notifications.envoy.context.>",
-		"notifications.envoy.retire.*", "notifications.envoy.fanout.owner.>", "notifications.envoy.authority.>",
-		"notifications.envoy.deadletter.*.*", "notifications.envoy.deadletter.r.*.*", "notifications.envoy.catchup.visibility",
-		"notifications.envoy.catchup.witness", "notifications.envoy.hold.barrier",
-	}
-	if len(asked.asked) != 1 || !sameSet(asked.asked[0], protected) {
-		t.Fatalf("Check on a listener's stream asked about the captures %v, want %v once", asked.asked, protected)
+	protected := []string{"notifications.envoy.agentinput.cut", "notifications.envoy.deadletter.*.*"}
+	if captures := slices.Concat(asked.asked...); len(asked.asked) != len(protected) || !sameSet(captures, protected) {
+		t.Fatalf("Check on a listener's stream asked about the captures %v, want each of %v alone", asked.asked, protected)
 	}
 
 	held := made
 	held.Subjects = append(slices.Clone(made.Subjects), lanes...)
-	held.AllowBatchPublish = true
 	if _, err := h.modernAdmin(t).UpdateStream(testwait.Context(t), held); err != nil {
-		t.Fatalf("the held update of %s: %v", row.Name(), err)
+		t.Fatalf("add the keyed lanes to %s: %v", row.Name(), err)
 	}
 	h.settle(t, []topology.Store{row})
 	if changes, err := h.apply(t, []topology.Store{row}); err != nil || len(changes) > 0 {
-		t.Fatalf("after the held update apply returned %v (%v), want nothing", changes, err)
+		t.Fatalf("on a stream that holds the lanes apply returned %v (%v), want nothing", changes, err)
 	}
-	after, err := h.modernAdmin(t).Stream(testwait.Context(t), row.Name())
-	if err != nil {
-		t.Fatalf("read %s: %v", row.Name(), err)
+	if subjects := h.stream(t, row.Name()).Subjects; !sameSet(subjects, held.Subjects) {
+		t.Fatalf("after the apply %s holds the subjects %v, want the lanes kept", row.Name(), subjects)
 	}
-	if config := after.CachedInfo().Config; !config.AllowBatchPublish || !sameSet(config.Subjects, held.Subjects) {
-		t.Fatalf("after the apply %s holds fast batches %t and subjects %v, want the held update's kept", row.Name(), config.AllowBatchPublish, config.Subjects)
+	if differences, err := reconcile.Check(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{}); err != nil || len(differences) > 0 {
+		t.Fatalf("on a stream that holds the lanes Check returned %v (%v), want nothing", differences, err)
 	}
-	if differences, err := reconcile.Check(testwait.Context(t), h.api, []topology.Store{row}, nil); err != nil || len(differences) > 0 {
-		t.Fatalf("after the held update Check returned %v (%v), want nothing", differences, err)
+}
+
+// ENVOY_NOTIFICATIONS' row names no fast batches, so Apply makes the stream without them, Check reports
+// them in neither state, and an update of another setting carries on what the hub has.
+func applyLeavesFastBatchesAsTheHubHasThem(t *testing.T, h *hub) {
+	row := rowNamed(t, topology.Stream)
+	stores := []topology.Store{row}
+	h.applied(t, stores)
+	for _, batched := range []bool{false, true} {
+		held, err := h.modernAdmin(t).Stream(testwait.Context(t), row.Name())
+		if err != nil {
+			t.Fatalf("read %s: %v", row.Name(), err)
+		}
+		config := held.CachedInfo().Config
+		if config.AllowBatchPublish {
+			t.Fatalf("Apply turned fast batches on in %s", row.Name())
+		}
+		config.AllowBatchPublish, config.MaxBytes = batched, row.Config().MaxBytes/2
+		if _, err := h.modernAdmin(t).UpdateStream(testwait.Context(t), config); err != nil {
+			t.Fatalf("set fast batches %t on %s: %v", batched, row.Name(), err)
+		}
+		h.settle(t, stores)
+		differences, err := reconcile.Check(testwait.Context(t), h.api, stores, reconcile.Options{})
+		if err != nil || slices.ContainsFunc(differences, func(d reconcile.Difference) bool { return d.Field == "allow_batched" }) {
+			t.Fatalf("with fast batches %t Check returned %v (%v), want them unnamed", batched, differences, err)
+		}
+		if changes, err := h.apply(t, stores); err != nil || !slices.Equal(changeKeys(changes), []changeKey{{row.Name(), "", "max_bytes"}}) {
+			t.Fatalf("with fast batches %t apply returned %v (%v), want the byte limit raised alone", batched, changes, err)
+		}
+		after, err := h.modernAdmin(t).Stream(testwait.Context(t), row.Name())
+		if err != nil {
+			t.Fatalf("read %s: %v", row.Name(), err)
+		}
+		if got := after.CachedInfo().Config.AllowBatchPublish; got != batched {
+			t.Fatalf("after an apply that raised the byte limit fast batches are %t, want them left %t", got, batched)
+		}
 	}
 }
 

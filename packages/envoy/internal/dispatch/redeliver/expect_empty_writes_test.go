@@ -35,6 +35,7 @@ type guardFixture struct {
 
 	mu      sync.Mutex
 	answers map[string]map[string][]string
+	lost    int
 }
 
 func (f *guardFixture) RequestWithContext(_ context.Context, subject string, data []byte) (*natsgo.Msg, error) {
@@ -56,6 +57,10 @@ func (f *guardFixture) RequestWithContext(_ context.Context, subject string, dat
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.lost > 0 {
+		f.lost--
+		return nil, bus.ErrRequestLostWithConnection
+	}
 	answers := f.answers[of][kind]
 	if len(answers) == 0 {
 		return nil, fmt.Errorf("the fixture holds no answer to %s for %s", subject, of)
@@ -187,6 +192,26 @@ func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 		}
 		if current, revision, err := s.readRecord(absent); err != nil || revision != 0 || current.open() {
 			t.Fatalf("the read of a record the leader does not list answered %+v at revision %d, %v; want it absent", current, revision, err)
+		}
+	})
+	t.Run("A13_reconnect", func(t *testing.T) {
+		const guid = "guid-over-a-reconnect"
+		key := (&Sweeper{}).recordKey(guid)
+		fixture := &guardFixture{stream: stateStream, answers: map[string]map[string][]string{
+			stateSubject(key): {guardStreamInfo: {guardLeaderInfo(t, stateStream, stateSubject(key), false)}},
+		}}
+		s, _ := guardedSweeper(t, fixture)
+		waits := 0
+		s.state.reconnected = func(error) bool { waits++; return true }
+
+		fixture.lost = 1
+		if current, revision, err := s.readRecord(guid); err != nil || revision != 0 || waits != 1 {
+			t.Fatalf("the read whose confirmation the connection lost answered %+v at revision %d, %v after %d waits; want it absent after one", current, revision, err, waits)
+		}
+		fixture.lost = 1
+		claim := record{InFlight: true, ClaimedAt: time.Now().UTC(), Delivery: githubapp.Delivery{GUID: guid}}
+		if _, claimed, err := s.putRecord(guid, claim, 0); err != nil || !claimed || waits != 2 {
+			t.Fatalf("the first claim whose guard's read the connection lost answered claimed %t, %v after %d waits; want it claimed after one more", claimed, err, waits)
 		}
 	})
 }

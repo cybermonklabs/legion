@@ -1,0 +1,3 @@
+v1 v2 DEFINITION_ANSWER_LATE 409, v1 DEFINITION_ANSWER_LATE 409	409	application/json	{}	{"code":"DEFINITION_ANSWER_LATE","error":"m"}
+v2 problem v2 DEFINITION_ANSWER_LATE 409, v1 DEFINITION_ANSWER_LATE 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#definition_answer_late","title":"Conflict","status":409,"detail":"m","code":"DEFINITION_ANSWER_LATE","error":"m"}
+v2 v2 DEFINITION_ANSWER_LATE 409, v1 DEFINITION_ANSWER_LATE 409	409	application/json	{}	{"code":"DEFINITION_ANSWER_LATE","error":"m"}

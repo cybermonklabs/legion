@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -44,7 +45,7 @@ func provisionedNotifications(t *testing.T, uri string, maxBytes int64) {
 	row.Stream = &stream
 	conn := testnats.Connect(t, uri)
 	defer conn.Close()
-	if _, err := reconcile.Apply(testwait.Context(t), conn, []topology.Store{row}, reconcile.Options{Hold: true, BeforeCut: true}); err != nil {
+	if _, err := reconcile.Apply(testwait.Context(t), conn, []topology.Store{row}, reconcile.Options{Hold: true, MakeMissing: true}); err != nil {
 		t.Fatalf("provision %s from its row: %v", bus.Stream, err)
 	}
 }
@@ -274,11 +275,26 @@ func TestALegionAgentWriteAFullBucketRefusesIsAnsweredFull(t *testing.T) {
 	}
 	var answer listenerwire.APIError
 	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil || !strings.HasPrefix(answer.Error, streamFullPrefix) ||
-		!strings.Contains(answer.Error, "bucket "+bus.LegionAgentBucket+" is full") {
-		t.Fatalf("a write into the full bucket answered %s, want an error that opens with %q and names the full bucket", recorder.Body.String(), streamFullPrefix)
+		!strings.Contains(answer.Error, "bucket "+bus.LegionAgentBucket+" is full") || answer.Code != listenerwire.CodeStreamFull {
+		t.Fatalf("a write into the full bucket answered %s, want the code %s and an error that opens with %q and names the full bucket", recorder.Body.String(), listenerwire.CodeStreamFull, streamFullPrefix)
 	}
 	if bucket, all := counts(); bucket != 1 || all != 1 {
 		t.Fatalf("after the write %s counts %d under %s and %d in all, want 1 for both", bus.StoreFullRefusalsMetric, bucket, stream, all)
+	}
+}
+
+// No other test drives a broker token's check into a full spent-proof store, so without this one a
+// 503 with no code there would pass.
+func TestABrokerTokenCheckAFullStoreRefusesIsAnsweredFull(t *testing.T) {
+	t.Parallel()
+	recorder := httptest.NewRecorder()
+	refuseBrokerToken(recorder, logging.NewWithWriter("test", io.Discard), httptest.NewRequest(http.MethodGet, "/v1/sessions", nil), nil, nil,
+		fmt.Errorf("record the spent proof: %w", bus.ErrStoreFull))
+	var answer listenerwire.APIError
+	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil || recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" ||
+		answer.Code != listenerwire.CodeStreamFull || !strings.HasPrefix(answer.Error, streamFullPrefix+": ") {
+		t.Fatalf("a token's check that met a full store answered %d (Retry-After %q) %s, want 503 with Retry-After: 1, the code %s and an error that opens with %q",
+			recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String(), listenerwire.CodeStreamFull, streamFullPrefix)
 	}
 }
 
@@ -306,6 +322,37 @@ func TestARoleClaimAFullBucketRefusesIsAnsweredFullAndNotWritten(t *testing.T) {
 	}
 	if bucket, all := storeFullCounts(t, met, stream); bucket != 1 || all != 1 {
 		t.Fatalf("after the claim %s counts %d under %s and %d in all, want 1 for both", bus.StoreFullRefusalsMetric, bucket, stream, all)
+	}
+}
+
+func TestARegistrationAFullSelectionBucketRefusesIsAnsweredFull(t *testing.T) {
+	t.Parallel()
+	met := metrics.New()
+	uri := testnats.URL(t)
+	client := setupPublishTestClientOn(t, uri, bus.WithConsumerNames(consumernames.ModeFresh))
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), client.Conn, bus.ConnRequester{Conn: client.Conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+		t.Fatalf("make the selection bucket: %v", err)
+	}
+	fresh := bus.WithConsumerNames(consumernames.ModeFresh)
+	rig := newSessionConsumerRigWithConnections(t, client, uri, uri, []bus.ConnectOption{fresh},
+		[]bus.ConnectOption{fresh, bus.WithStoreFullRefusals(bus.RegisterStoreFullRefusals(met))})
+	rig.subscribe(t, consumerRegistration("ses_selection_with_room", "epoch-1"))
+	stream := fillBucket(t, client, consumernames.SessionBucket)
+
+	recorder := httptest.NewRecorder()
+	rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(consumerRegistration("ses_selection_full", "epoch-1"))))
+
+	var answer listenerwire.APIError
+	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+		t.Fatalf("decode the registration's answer %s: %v", recorder.Body.String(), err)
+	}
+	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" ||
+		!strings.HasPrefix(answer.Error, streamFullPrefix) || !strings.Contains(answer.Error, "bucket "+consumernames.SessionBucket+" is full") {
+		t.Fatalf("a registration into the full selection bucket = %d (Retry-After %q) %+v, want 503 with Retry-After: 1 and an error that opens with %q and names the full bucket",
+			recorder.Code, recorder.Header().Get("Retry-After"), answer, streamFullPrefix)
+	}
+	if bucket, all := storeFullCounts(t, met, stream); bucket != 1 || all != 1 {
+		t.Fatalf("after the registration %s counts %d under %s and %d in all, want 1 for both", bus.StoreFullRefusalsMetric, bucket, stream, all)
 	}
 }
 

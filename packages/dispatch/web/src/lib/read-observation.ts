@@ -17,6 +17,8 @@ const reads: ObservedRead[] = [];
 const frames: LiveFrame[] = [];
 let lastEnd = Number.NEGATIVE_INFINITY;
 let observingResources = false;
+let loadBegan: number | undefined;
+let loadEnded = false;
 
 function forgetOld<T extends { readonly at: number }>(entries: T[], now: number): void {
   let old = 0;
@@ -30,7 +32,14 @@ function noteRead(path: string, bytes: number, at: number): void {
   lastEnd = Math.max(lastEnd, at);
 }
 
+export function pageStillLoads(): boolean {
+  if (loadEnded || loadBegan === undefined) return !loadEnded;
+  loadEnded = readsAreQuiet() || performance.now() - loadBegan >= FIRST_LOAD_CAP_MS;
+  return !loadEnded;
+}
+
 export function beginRead(path: string): number {
+  if (pageStillLoads()) loadBegan ??= performance.now();
   nextRead += 1;
   inFlight.set(nextRead, path);
   return nextRead;
@@ -76,6 +85,15 @@ export function lastReadEnd(): number {
   return lastEnd;
 }
 
+export const READS_QUIET_MS = 1_500;
+
+export const FIRST_LOAD_CAP_MS = 15_000;
+
+export function readsAreQuiet(): boolean {
+  const quietMs = performance.now() - lastEnd;
+  return inFlight.size === 0 && Number.isFinite(quietMs) && quietMs >= READS_QUIET_MS;
+}
+
 export function observedBetween(
   from: number,
   to: number
@@ -90,4 +108,6 @@ export function resetReadObservation(): void {
   reads.length = 0;
   frames.length = 0;
   lastEnd = Number.NEGATIVE_INFINITY;
+  loadBegan = undefined;
+  loadEnded = false;
 }

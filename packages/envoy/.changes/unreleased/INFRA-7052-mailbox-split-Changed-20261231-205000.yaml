@@ -1,0 +1,29 @@
+kind: Changed
+body: |-
+  **Before you deploy,** check each `gcp:ClusteredNatsHub` that sets `streamMaxBytes` or `maxFileStoreGb`.
+  The topology table now needs 44.01 GiB of memory and 3,397.61 GiB of file store on each server. So the
+  hub refuses a `natsMemory` of `44Gi` or less and a `maxFileStoreGb` below 3398. The defaults are `45Gi`
+  and, with `streamMaxBytes`, 3398 with a `diskSizeGb` of 3776. GKE Autopilot runs `45Gi` with a `natsCpu`
+  of at least `6852m`.
+
+  **`ENVOY_MAILBOXES` holds session mail alone.** Its row takes `notifications.envoy.mailbox.session.>`
+  alone, keeps a message for 72 hours and holds 20 GB, enough at ten times
+  today's load while at most one session in ten has moved. It turns on neither a life for one message nor
+  the refusal of purges, since NATS takes neither setting back.
+
+  No run of this release makes that stream. A later release makes it, once it can read that the auth
+  service denies the stream's subject to other clients. Until then the topology Job names the
+  stream as owed and exits 0. If a hub already holds an `ENVOY_MAILBOXES` that captures
+  `notifications.envoy.mailbox.>` or has `allow_msg_ttl` on, delete that stream before you deploy, since
+  no run can update it to this row.
+
+  The table now declares the bucket `envoy_transfers`, which holds the records of session moves, at
+  1 GiB. It no longer declares `ENVOY_CONTROL`, which no program of this release uses, and
+  `ENVOY_NOTIFICATIONS` no longer declares seven subjects of fan-out and catch-up. The table's version is 5.
+
+  `topology apply` gives `envoy_transfers` an `envoy_stream_id` where it stands without one, since the
+  read service refuses a store without one. An `ENVOY_MAILBOXES` that stands without one gets it only
+  under `ENVOY_TOPOLOGY_HOLD=off`.
+time: 2026-12-31T20:50:00Z
+custom:
+  Issue: INFRA-7052

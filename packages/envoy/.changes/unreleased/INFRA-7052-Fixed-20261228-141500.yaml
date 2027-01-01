@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The webhook redelivery sweep no longer fails at a delivery record that the NATS server lists and
-  cannot read. It leaves the record and its index entry to a later sweep, names the delivery in a WARN,
-  and decides the other deliveries.
-time: 2026-12-28T14:15:00Z
-custom:
-  Issue: INFRA-7052

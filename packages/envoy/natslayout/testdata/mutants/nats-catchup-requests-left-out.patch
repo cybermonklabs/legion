@@ -1,4 +1,4 @@
-# nats-catchup-requests-left-out: the store table leaves ENVOY_CATCHUP_REQUESTS out of every step.
+# nats-catchup-requests-left-out: session records are omitted from every step.
 # package: ./natslayout/
 # must fail: TestOnlyStoreAccountsHoldJetStream
 # must fail: TestEachStepDeclaresItsMoves
@@ -7,12 +7,17 @@
 # must fail: TestTheCatchupStoreReachesItsStorageThroughItsImports
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -108,7 +108,7 @@
- 	bucket(topology.CIEvidenceBucket, StoreAccount, flowReplies)
+@@ -111,11 +111,11 @@
  	deliveries, bodies, _ := intakeStores()
  	rows = append(rows, store{deliveries, StoreAccount, noCalls}, store{bodies, StoreAccount, noCalls})
--	for _, stream := range catchupStores() {
-+	for _, stream := range catchupStores()[1:] {
- 		rows = append(rows, store{stream, StoreAccount, noCalls})
+ 	for _, stream := range catchupStores() {
+-		rows = append(rows, store{stream, StoreAccount, noCalls})
++		if stream != kvStream + topology.SessionRecordsBucket { rows = append(rows, store{stream, StoreAccount, noCalls}) }
  	}
  	for _, declared := range topology.Declared() {
+ 		name := declared.Name()
+-		if !slices.ContainsFunc(rows, func(st store) bool { return st.stream == name }) {
++		if name != kvStream + topology.SessionRecordsBucket && !slices.ContainsFunc(rows, func(st store) bool { return st.stream == name }) {
+ 			rows = append(rows, store{name, StoreAccount, todaysCalls})
+ 		}
+ 	}
