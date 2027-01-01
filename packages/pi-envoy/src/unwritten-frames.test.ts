@@ -67,6 +67,7 @@ interface Handed {
   readonly deliverAs: CardDelivery;
   readonly identity: HandledIdentity;
   readonly dispatchMessageId?: string;
+  readonly tag?: string;
 }
 
 function notingClaim(saved: boolean | Promise<boolean> = true) {
@@ -115,7 +116,11 @@ function harness() {
     refuseRecord: false,
     refuseTell: false,
     matched: undefined as string | undefined,
+    tagsCards: false,
+    answer: undefined as "given-back" | "taken" | undefined,
+    hasLine: false,
   };
+  const asked: string[] = [];
   const written: HandledIdentity[] = [];
   const notShown: { session: string; identity: HandledIdentity }[] = [];
   const handed: Handed[] = [];
@@ -138,13 +143,20 @@ function harness() {
     hostIsOn: (id) => id === (state.hostSession ?? state.session),
     settled: () => state.settled,
     recordsAnswer: () => state.answers,
-    handCard: (content, deliverAs, identity, dispatchMessageId) => {
+    cardTag: () => (state.tagsCards ? "card-tag" : undefined),
+    withdraw: (tag) => {
+      asked.push(tag);
+      return state.answer;
+    },
+    hasLine: () => state.hasLine,
+    handCard: (content, deliverAs, identity, dispatchMessageId, tag) => {
       if (state.refuseHand) throw new Error("the host refused the card");
       handed.push({
         content,
         deliverAs,
         identity,
         ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
+        ...(tag === undefined ? {} : { tag }),
       });
     },
     cardNotShown: (session, identity) => notShown.push({ session, identity }),
@@ -183,6 +195,7 @@ function harness() {
   return {
     frames,
     state,
+    asked,
     written,
     notShown,
     handed,
@@ -309,6 +322,57 @@ describe("a card the host withdrew unwritten", () => {
     frames.handBackWithdrawn();
 
     expect(handed).toHaveLength(2);
+  });
+
+  test.each([
+    { where: "the host gives back", answer: "given-back", hasLine: false, times: 2 },
+    { where: "a run of the host has taken", answer: "taken", hasLine: false, times: 1 },
+    { where: "neither the host nor the session has", answer: undefined, hasLine: false, times: 2 },
+    { where: "the session has a line of", answer: undefined, hasLine: true, times: 1 },
+  ] as const)(
+    "under a tag is asked for by it, and one that $where is handed $times time(s) in all",
+    ({ answer, hasLine, times }) => {
+      const { frames, state, asked, handed } = harness();
+      Object.assign(state, { tagsCards: true, answer, hasLine });
+      frames.sendCard("s1", "card", "card", frameOf(1), notingClaim().claim);
+
+      frames.runAborted();
+      frames.handBackWithdrawn();
+
+      expect(asked).toEqual(["card-tag"]);
+      expect(handed.map(({ tag }) => tag)).toEqual(Array.from({ length: times }, () => "card-tag"));
+    }
+  );
+
+  test("that a run of the host took and then dropped is handed again", () => {
+    const { frames, state, handed } = harness();
+    Object.assign(state, { tagsCards: true, answer: "taken" });
+    frames.sendCard("s1", "card", "card", frameOf(1), notingClaim().claim);
+    frames.runAborted();
+    frames.handBackWithdrawn();
+    expect(handed).toHaveLength(1);
+
+    state.answer = undefined;
+    frames.handBackWithdrawn();
+    expect(handed).toHaveLength(2);
+  });
+
+  test("is not asked for at a moment that could not hand it again", () => {
+    const { frames, state, asked } = harness();
+    state.tagsCards = true;
+    frames.sendCard("s1", "card", "card", frameOf(1), notingClaim().claim);
+    frames.runAborted();
+
+    state.answers = false;
+    frames.handBackWithdrawn();
+    state.answers = true;
+    state.settled = false;
+    frames.handBackWithdrawn();
+    expect(asked).toEqual([]);
+
+    state.settled = true;
+    frames.handBackWithdrawn();
+    expect(asked).toEqual(["card-tag"]);
   });
 
   test("of another session is not handed back", () => {
@@ -820,6 +884,25 @@ describe("a person's turn handed to the host", () => {
     expect(withdrawn).toEqual([["s1", "m-1"]]);
     expect(typed.became).toEqual(["released"]);
     expect(handed).toEqual([]);
+  });
+
+  test("that a run of the host has taken is released only once the host no longer has it", () => {
+    const { frames, state, asked, withdrawn } = harness();
+    const { claim, became } = notingClaim();
+    frames.awaitTurn("m-1", turnOf(frameOf(1), claim));
+    frames.turnSubmitted("m-1");
+    frames.runAborted();
+
+    state.answer = "taken";
+    frames.handBackWithdrawn();
+    expect(asked).toEqual(["m-1"]);
+    expect(withdrawn).toEqual([]);
+    expect(became).toEqual([]);
+
+    state.answer = "given-back";
+    frames.handBackWithdrawn();
+    expect(withdrawn).toEqual([["s1", "m-1"]]);
+    expect(became).toEqual(["released"]);
   });
 });
 

@@ -2261,7 +2261,8 @@ function installCards(
     content: string | readonly ContentBlock[],
     deliverAs: CardDelivery,
     identity: HandledIdentity,
-    dispatchMessageId: string | undefined
+    dispatchMessageId: string | undefined,
+    tag: string | undefined
   ): void => {
     const known = {
       ...ledgerIdentity({
@@ -2289,6 +2290,7 @@ function installCards(
       content,
       display: true,
       details: { ...known, ...details },
+      ...(tag === undefined ? {} : { tag }),
     };
     void pi.sendMessage(message, options);
   };
@@ -2411,7 +2413,18 @@ function installUnwrittenFrames(
     hostIsOn: (card) => hostSessionID() === card,
     settled: hostSettled,
     recordsAnswer: () => recordsFor({ vars, session: vars.sessionID })?.answering() !== false,
+    cardTag: () =>
+      vars.activeSessionContext?.withdrawsQueuedCards === true ? crypto.randomUUID() : undefined,
     handCard,
+    withdraw: (tag) => {
+      const asked = vars.activeSessionContext?.withdrawQueued?.([tag]);
+      if (asked?.withdrawn.some((input) => input.tag === tag) === true) return "given-back";
+      return asked?.taken.includes(tag) === true ? "taken" : undefined;
+    },
+    hasLine: (tag) =>
+      vars.activeSessionContext?.sessionManager
+        .getEntries()
+        .some((entry) => storedTag(entry) === tag) === true,
     cardNotShown,
     handNotice: (notice) => {
       void pi.sendMessage(

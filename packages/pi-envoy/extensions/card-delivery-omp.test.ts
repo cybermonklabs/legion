@@ -305,7 +305,43 @@ test.skipIf(skip)(
 const CardEntrySchema = z.object({
   type: z.literal("custom_message"),
   customType: z.literal("envoy-message"),
+  content: z.unknown(),
   details: z.object({ handOver: z.string() }),
+});
+
+test.skipIf(skip).each([
+  { card: "a card that Oh My Pi still has at the next heartbeat", heartbeatMs: 200, then: [] },
+  {
+    card: "a card that Oh My Pi drops with a cleared context",
+    heartbeatMs: 1_000,
+    then: ["clear_context"],
+  },
+])("an RPC abort leaves $card in the conversation once", async ({ heartbeatMs, then }) => {
+  const session = await startSession({ heartbeatMs });
+  await session.command({ type: "prompt", message: "Start case h." });
+  await session.nextTurn("the request that the abort cuts");
+  const card = await session.card("h1");
+  const copies = (written: string) => written.split(card).length - 1;
+  const lines = async () =>
+    (await session.cardEntries())
+      .filter((entry) => entry.includes(card))
+      .map((entry) => CardEntrySchema.parse(JSON.parse(entry)));
+  await session.heartbeats(1);
+  for (const type of ["abort", ...then]) await session.command({ type });
+
+  const woken = await session.nextTurn("the turn that the card gets");
+  expect(conversation(woken.request)).toContain(card);
+  woken.reply([text("Read the card.")]);
+  await session.until("the session to settle or to ask the model again", async () =>
+    session.turns.length > woken.index + 1 || (await session.state()).isSettled ? true : undefined
+  );
+  expect((await lines()).map(({ details }) => details.handOver)).toEqual(["startup"]);
+
+  await session.heartbeats(2);
+  const last = await probe(session, woken.index + 1);
+  const stored = await lines();
+  expect(stored.map(({ details }) => details.handOver)).toEqual(["startup"]);
+  expect(copies(conversation(last))).toBe(copies(JSON.stringify(stored[0]?.content)));
 });
 
 test.skipIf(skip)(

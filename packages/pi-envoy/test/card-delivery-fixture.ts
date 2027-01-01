@@ -367,6 +367,7 @@ export interface CardSession {
   startupEnded(): string | undefined;
   setupHeld(): Promise<void>;
   releaseSetup(): void;
+  heartbeats(count: number): Promise<void>;
 }
 
 async function until<T>(
@@ -397,6 +398,7 @@ async function startSession(
     readonly watchAgentParking?: boolean;
     readonly probeTaskThreads?: boolean;
     readonly showsSubagentNotices?: boolean;
+    readonly heartbeatMs?: number;
   } = {}
 ): Promise<CardSession> {
   const {
@@ -658,6 +660,9 @@ export default function (pi) {
           DISPATCH_URL: base,
           DISPATCH_TOKEN,
           ...(holdStartup ? { ENVOY_PASS_DEADLINE_MS: String(Math.floor(timeLeft())) } : {}),
+          ...(options.heartbeatMs === undefined
+            ? {}
+            : { ENVOY_HEARTBEAT_MS: String(options.heartbeatMs) }),
         },
         args,
         onFrame: (frame) => {
@@ -982,6 +987,14 @@ export default function (pi) {
       );
     },
     releaseSetup,
+    async heartbeats(count) {
+      const due = registrations().length + count;
+      await until(
+        `${count} more heartbeats`,
+        () => (registrations().length >= due ? true : undefined),
+        closed
+      );
+    },
   };
   return session;
 }
