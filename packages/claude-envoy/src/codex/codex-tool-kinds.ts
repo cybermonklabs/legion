@@ -291,6 +291,9 @@ function resultView(
   }
 }
 
+const STOPPED_OUTPUT =
+  /^(?:aborted by user after \d+\.\ds|Wall time: \d+\.\d seconds\naborted by user|aborted before dispatch)$/
+
 export function codexToolDescriber(
   lookup: (callId: string) => CodexCallFacts | undefined,
 ): AgentStreamToolDescriber {
@@ -306,12 +309,17 @@ export function codexToolDescriber(
       const view = callView(kind, name, args)
       return { kind, ...(view === undefined ? {} : { view }) }
     },
-    result: ({ isError, toolCallId, toolName }) => {
+    result: ({ content, isError, toolCallId, toolName }) => {
+      const output = Array.isArray(content) && content.length === 1 ? content[0] : undefined
+      const stopped = STOPPED_OUTPUT.test(text(fields(output)?.["text"]) ?? "")
       const found = facts(toolCallId, toolName)
-      if (found === undefined) return {}
-      const view = resultView(codexToolKind(found.name, found.namespace), found, isError)
+      const view =
+        found === undefined
+          ? undefined
+          : resultView(codexToolKind(found.name, found.namespace), found, isError)
       return {
-        ...(found.endedAt === undefined ? {} : { endedAt: found.endedAt }),
+        ...(stopped && { status: "incomplete" as const }),
+        ...(found?.endedAt === undefined ? {} : { endedAt: found.endedAt }),
         ...(view === undefined ? {} : { view }),
       }
     },
