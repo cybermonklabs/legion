@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -47,6 +48,21 @@ func (r *WindowReconcile) RecordEnvelope(ctx context.Context, payload string) (b
 // CaughtUp gives r a feed whose events are all applied (CaughtUpWindowEventFeed).
 func (r *WindowReconcile) CaughtUp() *WindowReconcile {
 	return r.WithEventFeed(CaughtUpWindowEventFeed())
+}
+
+// SweepGitHubReadinessForTest runs one GitHub readiness sweep.
+func (r *WindowReconcile) SweepGitHubReadinessForTest(ctx context.Context) error {
+	return r.sweepGitHubReadiness(ctx)
+}
+
+// ApplyWindowEnvelopeForTest applies a GitHub envelope through the window intake.
+func ApplyWindowEnvelopeForTest(ctx context.Context, pool *store.Pool, repo string, envelope *contracts.Envelope) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(envelope.Payload), &fields); err != nil {
+		return err
+	}
+	intake := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{repo}}
+	return intake.applyWindow(ctx, envelope, flatPayload(fields), fields)
 }
 
 // RecordWindowEnvelope records ordinary facts and invalidates observations in one transaction, read
