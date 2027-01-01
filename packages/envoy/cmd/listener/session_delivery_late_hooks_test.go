@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -20,7 +21,7 @@ func TestARegistrationWhoseLookIsRefusedTheGrantIsRefusedWhileACreateIsUnderWay(
 	r := startUnansweredCreate(t, "ses_look_refused")
 	consumers := r.deps.consumers.consumers
 	consumers.SetInfoFault(noGrantFault)
-	r.refusedSubscribe(t, consumerRegistration(r.sessionID, "epoch-1")).requireRefused(t, http.StatusServiceUnavailable, string(refusedNoGrant))
+	r.refusedSubscribe(t, consumerRegistration(r.sessionID, "epoch-1")).requireRefused(t, http.StatusServiceUnavailable, refusal.NoGrant.String())
 	if !consumers.CreateUnderWay(r.sessionID) {
 		t.Error("the refused look settled the create, which the server can still make")
 	}

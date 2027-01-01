@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -84,13 +85,13 @@ func TestARegistrationReadsItsConsumerAgainAfterALeaderlessAnswer(t *testing.T) 
 		if err := json.Unmarshal([]byte(consumerRegistration(sessionID, "epoch-1")), &registration); err != nil {
 			t.Fatalf("decode the registration: %v", err)
 		}
-		outcome, refusal, unlock := rig.deps.consumers.consumerFor(ctx, nil, registration, []string{contracts.LegacyAgentSubject(sessionID)}, false, nil)
+		outcome, refused, unlock := rig.deps.consumers.consumerFor(ctx, nil, registration, []string{contracts.LegacyAgentSubject(sessionID)}, false, nil)
 		unlock()
-		if refusal == nil || outcome.answer != nil {
-			t.Fatalf("the registration whose every read was answered 10008 = %+v, refusal %+v; want a refusal", outcome, refusal)
+		if refused == nil || outcome.answer != nil {
+			t.Fatalf("the registration whose every read was answered 10008 = %+v, refusal %+v; want a refusal", outcome, refused)
 		}
-		if refusal.unanswered != nil || refusal.filtered || refusal.status != http.StatusServiceUnavailable || refusal.Reason != refusedConsumerError {
-			t.Fatalf("the refusal = %+v; want 503 %s for an answered call, with no filter settle", refusal, refusedConsumerError)
+		if refused.unanswered != nil || refused.filtered || refused.status != http.StatusServiceUnavailable || refused.Reason != refusal.ConsumerError {
+			t.Fatalf("the refusal = %+v; want 503 %s for an answered call, with no filter settle", refused, refusal.ConsumerError)
 		}
 		if got := reads.Load(); got > 2 {
 			t.Fatalf("the registration read its consumer %d times; want no read once its context ended", got)
@@ -235,8 +236,8 @@ func TestARegistrationWhoseCreateIsAnsweredLeaderlessCountsItAsMaybeWritten(t *t
 				if end.refusal == nil || end.outcome.answer != nil {
 					t.Fatalf("the registration whose every create was answered 10008 = %+v, refusal %+v; want a refusal", end.outcome, end.refusal)
 				}
-				if refusal := end.refusal; !refusal.filtered || refusal.unanswered != nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != refusedConsumerError {
-					t.Fatalf("the refusal after creates answered 10008 = %+v; want 503 %s with filtered set, since such a create may have been made", refusal, refusedConsumerError)
+				if got := end.refusal; !got.filtered || got.unanswered != nil || got.status != http.StatusServiceUnavailable || got.Reason != refusal.ConsumerError {
+					t.Fatalf("the refusal after creates answered 10008 = %+v; want 503 %s with filtered set, since such a create may have been made", got, refusal.ConsumerError)
 				}
 				if starting {
 					t.Fatalf("a create at start %d is under way after every create was answered; want none", underWay.StartSeq)

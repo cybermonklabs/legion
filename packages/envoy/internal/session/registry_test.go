@@ -202,7 +202,7 @@ func TestARegistrationKeepsAnEarlierStartThatTheRecordItReplacesPromised(t *test
 				t.Fatalf("write the record before: %v", err)
 			}
 			next := SessionEntry{MachineID: "example-listener", AdmissionToken: "after", Delivery: DeliveryConsumer, ConsumerStart: 7, ConsumerCreatedAt: created, Projects: []string{}}
-			if _, _, err := reg.PutWithin(t.Context(), row.sessionID, next, nil); err != nil {
+			if _, err := reg.PutWithin(t.Context(), row.sessionID, next, nil); err != nil {
 				t.Fatalf("write the registration: %v", err)
 			}
 			stored, err := reg.RefreshFromLeader(t.Context(), row.sessionID)
@@ -728,7 +728,7 @@ func putForInstanceDelete(t *testing.T, reg *SessionRegistry, sessionID, instanc
 	t.Helper()
 	entry := SessionEntry{Port: 13381, MachineID: "test-machine", Dir: "/test", ClientInstanceID: instanceID}
 	if err := testnats.AwaitWrite(t, "the registration of "+sessionID, func(ctx context.Context) error {
-		_, _, err := reg.PutWithin(ctx, sessionID, entry, nil)
+		_, err := reg.PutWithin(ctx, sessionID, entry, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("Put %s: %v", sessionID, err)

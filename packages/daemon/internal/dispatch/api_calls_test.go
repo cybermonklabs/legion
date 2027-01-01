@@ -445,6 +445,13 @@ var documentedCalls = map[string]documentedCall{
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.RetireReportLaunch(ctx, callIssue, callUUID, 1))
 		},
+		refusals: []string{"RUN_REPORT_NOT_FOUND"},
+		routes:   []string{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}"},
+	},
+	"SealReportLaunch": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.SealReportLaunch(ctx, callIssue, callUUID, 1))
+		},
 		routes: []string{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}"},
 	},
 	"CancelReportLaunch": {
@@ -506,8 +513,9 @@ var documentedCalls = map[string]documentedCall{
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.EndTaskCheckoutMismatch(ctx, callLaunch, callProof))
 		},
-		answer: map[string]any{"result": "checkout_mismatch"},
-		routes: []string{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}"},
+		answer:   map[string]any{"result": "checkout_mismatch"},
+		refusals: []string{"RUN_REPORT_NOT_FOUND"},
+		routes:   []string{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}"},
 	},
 	"DeclareTaskWait": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {

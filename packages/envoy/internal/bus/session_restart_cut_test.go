@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"testing"
 	"time"
@@ -102,12 +103,13 @@ func holdOneUnderAWaitingPull(t *testing.T, owner *Client, consumers *SessionCon
 	return held
 }
 
-func requireMadeAgain(t *testing.T, consumers *SessionConsumers, session string, filters []string) {
+func requireMadeAgain(t *testing.T, consumers *SessionConsumers, session string, filters []string) SessionConsumerStart {
 	t.Helper()
 	start, err := consumers.RestartAtFloor(testwait.Context(t), session, append(filters, "notifications.github.o.r.push"))
 	if err != nil || !start.Created {
 		t.Fatalf("control: RestartAtFloor = %+v, %v; want the consumer made again", start, err)
 	}
+	return start
 }
 
 func TestALaterCreateAfterARestartHandsNoFinishedMessageAgain(t *testing.T) {
@@ -241,9 +243,16 @@ func TestARestartKeepsADeregistrationRecordedUnderItsRead(t *testing.T) {
 		once.Do(func() { _, written = other.recordResumeFloorAt(ctx, session, held-1, time.Time{}) })
 		return nil
 	}
-	requireMadeAgain(t, consumers, session, filters)
+	start := requireMadeAgain(t, consumers, session, filters)
 	if written != nil {
 		t.Fatalf("write the deregistration's record: %v", written)
+	}
+	kinds := map[SessionConsumerStepKind]int{}
+	for _, step := range start.Steps {
+		kinds[step.Kind]++
+	}
+	if want := map[SessionConsumerStepKind]int{ConsumerFound: 2, ConsumerReplaced: 1, ConsumerCreateSent: 1}; !maps.Equal(kinds, want) {
+		t.Errorf("the restart whose record came second took %v steps of each kind, want %v: its consumer read twice, and replaced once", kinds, want)
 	}
 	if _, err := other.delete(ctx, fixedName(t, session)); err != nil {
 		t.Fatalf("the deregistration's delete: %v", err)
@@ -315,24 +324,17 @@ func TestARestartDoesNotPutBackARecordAnEarlierRestartLeft(t *testing.T) {
 	requireResumeFloor(t, next, session, 0, false)
 }
 
-func TestARestartTakesBackOnlyItsOwnRecordAtASequenceTakenAgain(t *testing.T) {
+func TestACreateAfterAFailedRestartLeavesAnotherWritersResumeRecord(t *testing.T) {
 	t.Parallel()
 	const session = "ses_restart_record_sequence_taken_again"
-	owner, consumers, filters, _ := heldRestartSession(t, session)
+	_, consumers, filters, _ := heldRestartSession(t, session)
 	ctx := testwait.Context(t)
 	restartWhoseCreateFails(t, consumers, session, filters)
 	if _, err := consumers.recordResumeFloorAt(ctx, session, 0, time.Time{}); err != nil {
 		t.Fatalf("record another listener's deregistration: %v", err)
 	}
-	stored, err := owner.LastStoredMessage(ctx, SessionResumeSubject(session))
-	if err != nil {
-		t.Fatalf("read the deregistration's record: %v", err)
-	}
-	name := fixedName(t, session)
 	consumers.pendingMu.Lock()
-	record, ok := consumers.restartRecords[name]
-	record.at = stored.Sequence
-	consumers.restartRecords[name] = record
+	_, ok := consumers.restartRecords[fixedName(t, session)]
 	consumers.pendingMu.Unlock()
 	if !ok {
 		t.Fatal("control: the failed restart kept nothing of its record")
@@ -408,18 +410,24 @@ func TestAStartOnePastTheStreamsEndStaysPastItAfterTheRestartsOwnRecord(t *testi
 
 func TestALostCreateAfterALossIsMadeAgainAsAStartAfterALoss(t *testing.T) {
 	t.Parallel()
+	type makesAgain = func(consumers *SessionConsumers) func(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error)
+	byRestart := func(consumers *SessionConsumers) func(context.Context, string, []string) (SessionConsumerStart, error) {
+		return consumers.RestartAtFloor
+	}
+	byRegistration := func(consumers *SessionConsumers) func(context.Context, string, []string) (SessionConsumerStart, error) {
+		return func(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
+			return consumers.Ensure(ctx, sessionID, subjects, 0)
+		}
+	}
 	for _, row := range []struct {
 		name, session string
-		again         func(consumers *SessionConsumers) func(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error)
+		again         makesAgain
+		told          bool
 	}{
-		{"by the relay's next restart", "ses_loss_create_lost_restart", func(consumers *SessionConsumers) func(context.Context, string, []string) (SessionConsumerStart, error) {
-			return consumers.RestartAtFloor
-		}},
-		{"by a registration", "ses_loss_create_lost_registration", func(consumers *SessionConsumers) func(context.Context, string, []string) (SessionConsumerStart, error) {
-			return func(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
-				return consumers.Ensure(ctx, sessionID, subjects, 0)
-			}
-		}},
+		{"by the relay's next restart", "ses_loss_create_lost_restart", byRestart, false},
+		{"by a registration", "ses_loss_create_lost_registration", byRegistration, false},
+		{"by the relay's next restart, once an answer told the session", "ses_loss_create_lost_told_restart", byRestart, true},
+		{"by a registration, once an answer told the session", "ses_loss_create_lost_told_registration", byRegistration, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -447,12 +455,18 @@ func TestALostCreateAfterALossIsMadeAgainAsAStartAfterALoss(t *testing.T) {
 				t.Errorf("the restart's create names the consumer of %s as the one that it replaces, want the one made at %s", start.PriorCreated, replaced)
 			}
 
+			if row.told {
+				consumers.LossTold(row.session)
+			}
 			fake.Set(fake.Now().Add(unansweredCreateSettles))
 			start, err := row.again(consumers)(testwait.Context(t), row.session, filters)
 			if err != nil || !start.Created || start.StartSeq != first {
 				t.Fatalf("the start after the lost create = %+v, %v; want the consumer made at the stream's first message %d", start, err, first)
 			}
-			if !start.Clamped {
+			switch {
+			case row.told && start.Clamped:
+				t.Errorf("the start after the lost create = %+v; want no loss told, since an answer told the session of the one before", start)
+			case !row.told && !start.Clamped:
 				t.Errorf("the start after the lost create = %+v; want it told as a start after a loss, since nobody has told the session of the one before", start)
 			}
 		})
@@ -660,13 +674,12 @@ func TestARestartKeepsTheConsumerOfASessionThatReturnedAfterItsRead(t *testing.T
 		t.Fatalf("ensure: %v", err)
 	}
 	confirmed := confirmedThenHeld(t, owner, other, session, filters[0])
+	delivered := consumerInfo(t, other, session).Delivered.Stream
 
 	record := proxy.WithholdPublishAck(Stream, lastSeqOf(t, other)+1)
-	restarted := make(chan error, 1)
-	go func() {
-		_, err := restarting.RestartAtFloor(ctx, session, append(filters, "notifications.github.o.r.push"))
-		restarted <- err
-	}()
+	restart := runCall(func() (SessionConsumerStart, error) {
+		return restarting.RestartAtFloor(ctx, session, append(filters, "notifications.github.o.r.push"))
+	})
 	testwait.Receive(t, "the restart to wait for the answer to its resume record", record.Held())
 	if _, err := other.Delete(ctx, session, nil); err != nil {
 		t.Fatalf("stop the session at the other listener: %v", err)
@@ -677,8 +690,12 @@ func TestARestartKeepsTheConsumerOfASessionThatReturnedAfterItsRead(t *testing.T
 	}
 	waitForStoredState(t, owner, session)
 	record.Release()
-	if err := testwait.Receive(t, "the restart to end", restarted); err != nil {
+	start, err := restart.await(t, "the restart to end")
+	if err != nil {
 		t.Fatalf("the restart: %v", err)
+	}
+	if start.LostDelivered != delivered {
+		t.Errorf("the restart answers that the consumer before this one had delivered up to %d, want %d: the relay counts the messages that come again by it", start.LostDelivered, delivered)
 	}
 
 	requireConsumerStart(t, other, session, confirmed, "the session asked for its confirmed message again")
