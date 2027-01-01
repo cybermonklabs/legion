@@ -44,6 +44,7 @@ var wayACarriers = map[string][]string{
 	"nobody: the service does not answer the call mail": {
 		"hbAnswer", "hbStop", "qConnectAt", "qDeliver", "qForward", "qJudge", "qPause", "qRead", "qResume", "qSend", "sessRead",
 	},
+	// One heartbeat of the model is the service's look, its write and, where both stores lost the list, the program's own calls.
 	"nobody: the one step of the model is several calls of a program": {"heartbeat", "signIn"},
 	"nobody: only a planted fault of the model takes it":              {"noteBid"},
 }

@@ -19,12 +19,12 @@ module wayAListSteps {
 
   def standing(s: str): int = listNum(s, log.last + 1)
 
-  // A difference between model and code: the model rests a change on the renewal's own number, and the service on the
-  // number of the list's first writing. So no change of a session comes after a renewal of its list.
+  // The model rests a change on the last entry's own number and the service on that of the list's first writing, while
+  // each reader asks only whether there is one, so no change of a session comes after a renewal here.
   def firstWritten(s: str): bool = ent(standing(s)).fw == standing(s)
 
-  // A difference between model and code: the model lets a session without the right to P take on P's topic after the
-  // closing, and the service refuses that topic.
+  // The model lets a session follow a topic that is closed to it and withholds each copy, and the service refuses or
+  // removes the topic, so no history here takes that step.
   def mayFollow(s: str, ts: Set[str]): bool =
     not(closed) or ses.get(s).sees.contains("P") or ent(standing(s)).topics.contains("A") or not(ts.contains("A"))
 
@@ -37,7 +37,8 @@ module wayAListReplay {
 
   action init: bool = initProfile("logCut")
 
-  // s1 loses P before its list is renewed, since no change comes after a renewal.
+  // s1 loses P before its list is renewed, since no change comes after a renewal. loseStart is left out: the model finds
+  // a lost list at the next heartbeat, and the service only once fan-out's place has reached the list's number.
   action step: bool = any {
     allow,
     all {

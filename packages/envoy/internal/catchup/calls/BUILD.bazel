@@ -45,7 +45,7 @@ go_test(
         "move_test.go",
         "rig_test.go",
         "stands_live_test.go",
-        "way_a_arm_test.go",
+        "way_a_carriers_test.go",
         "way_a_replay_live_test.go",
     ],
     data = glob(["testdata/**"]),
