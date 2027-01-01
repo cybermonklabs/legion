@@ -5,10 +5,6 @@ file held3.py 3b70f528e0a70c5668c9968b958361a719d814024926e956065c5bcb3f643614
 file autovac.sql 77f3f27726e27dcc6d6ef5b6e41b647894e9482c2c585fcaa0e51a7594107db9
 step script layout.py stands db=z_own_copied check=parts fail=1
 step program copied 4d39494acad337ca8c8e23ea086167b5d5dfea09
-step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
-step script server187.py is is=18.7 db=z_own_copied
-step script readers.py readers3 is=3
-step lane m3c copied 1 slots=8
 step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=435200
 step script server187.py is is=18.7 db=z_own_copied
 step script readers.py readers3 is=3

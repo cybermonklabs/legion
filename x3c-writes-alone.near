@@ -1,0 +1,11 @@
+file words-alone.py 49a34157bb0f4c49cb565cabeecc26933844e4914a875319636eb0a4c6b2b1e7
+file words-load4.py bf33573f24442220337b8ca7cf482928f674f4a78eaac81bcba40f26dd672dec
+file words-step3.py f42bfabe8de1c6c8ac5b77aee0d5cf97f37ae7c8f193a63fb44072c69f09e5d0
+file words-whole.sql 060844077432c633f42b9595f2caab97de717602519e202d7d529a28640d8fc2
+file server187.py 4c59af6ed90b6a70eb4d2e1b27beba987fa703f564e50266909def06d8f9dac6
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608 autovacuum=on checkpoint_timeout=300 max_wal_size=8192 maintenance_work_mem=65536 autovacuum_naptime=60
+step script server187.py is is=18.7 db=z_own_ends
+step script words-alone.py alone db=z_own_ends most=60
+step sql words-whole.sql z_own_ends
+step sizes z_own_ends z_places.document_words
+step sizes z_own_ends z_places.documents
