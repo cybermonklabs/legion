@@ -46,6 +46,9 @@ func TestTheCompactionOwedMigrationNamesEveryDocumentOfMoreThanOneRow(t *testing
 		t.Fatalf("migrate through doc_compaction_owed: %v", err)
 	}
 
+	if removed, err := store.Pool.Exec(ctx, "delete from doc_compaction_owed where artifact_id::text = $1", ids["two"]); err != nil || removed.RowsAffected() != 1 {
+		t.Fatalf("plant: remove the two-row document from the migrated set: %v, %d rows", err, removed.RowsAffected())
+	}
 	rows, err := store.Pool.Query(ctx, `select artifact_id::text from doc_compaction_owed`)
 	if err != nil {
 		t.Fatalf("read doc_compaction_owed after doc_compaction_owed: %v", err)
