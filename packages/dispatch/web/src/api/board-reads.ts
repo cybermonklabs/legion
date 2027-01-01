@@ -41,6 +41,11 @@ export const boardFilterKey = (project: string, filters: BoardFilters) =>
 const cellKey = (project: string, filters: BoardFilters, { status, lane }: BoardCellAddress) =>
   [...boardFilterKey(project, filters), status, lane === undefined ? "all" : lane] as const;
 
+type BoardPageKey = readonly [...ReturnType<typeof cellKey>, "page"];
+
+const boardPageKey = (project: string, filters: BoardFilters, cell: BoardCellAddress) =>
+  [...cellKey(project, filters, cell), "page"] as const;
+
 export type BoardClaimWarning = "refilling" | "unreachable";
 export type BoardPage = Omit<IssueListPageV2, "items" | "total"> & {
   readonly items: IssueSummary[] | null;
@@ -144,22 +149,12 @@ export function boardReadIsFallback(data: unknown): boolean {
   return (data as BoardCount | undefined)?.claimWarning !== undefined;
 }
 
-const populationStart = (pages: readonly BoardPage[]) =>
-  Math.max(0, pages.map(({ offset }) => offset).lastIndexOf(0));
-
-export function moreCardsToLoad(pages: readonly BoardPage[]): boolean {
-  const population = pages.slice(populationStart(pages));
-  const last = population.at(-1);
-  if (last === undefined) return false;
-  const loaded = population.reduce((sum, { items }) => sum + (items?.length ?? 0), 0);
-  return loaded < last.total && last.offset + last.limit < last.total;
-}
-
 function keepOneBoardPopulation(cached: unknown, next: unknown): unknown {
   if (hasBoardPages(next) && next.pages.length > 1) {
     // A later page may have restarted from zero after losing the roster. Drop
     // the earlier population before React Query publishes this window.
-    const start = populationStart(next.pages);
+    let start = next.pages.length - 1;
+    while (start > 0 && next.pages[start]?.offset !== 0) start -= 1;
     if (start > 0) {
       return replaceEqualDeep(cached, {
         pages: next.pages.slice(start),
@@ -184,7 +179,7 @@ export function boardCountQuery(project: string, filters: BoardFilters, cell: Bo
 
 export function boardPageQuery(project: string, filters: BoardFilters, cell: BoardCellAddress) {
   return infiniteQueryOptions({
-    queryKey: [...cellKey(project, filters, cell), "page"] as const,
+    queryKey: boardPageKey(project, filters, cell),
     initialPageParam: 0 as BoardPageParam,
     structuralSharing: keepOneBoardPopulation,
     queryFn: async (context) => {
@@ -196,23 +191,34 @@ export function boardPageQuery(project: string, filters: BoardFilters, cell: Boa
         readCell(project, filters, cell, BOARD_PAGE_ROWS, offset, context.signal, warning)
       );
     },
-    getNextPageParam: ({ limit, offset, claimWarning }, pages): BoardPageParam | undefined => {
-      if (!moreCardsToLoad(pages)) return undefined;
+    getNextPageParam: ({ limit, offset, total, claimWarning }): BoardPageParam | undefined => {
       const next = offset + limit;
+      if (next >= total) return undefined;
       return claimWarning === undefined ? next : { offset: next, warning: claimWarning };
     },
   });
 }
 
-export function cachedLanes(client: QueryClient) {
+export interface CachedLane {
+  readonly data: BoardPages | undefined;
+  readonly lane: BoardCellLane;
+  readonly sibling: (lane: BoardCellLane) => BoardPageKey;
+}
+
+export function cachedLanes(client: QueryClient): CachedLane[] {
   return client
     .getQueryCache()
     .findAll({ queryKey: ["issues", "board"] })
     .flatMap(({ queryKey, state }) => {
-      const [, , project, filters, status, lane, kind] = queryKey as ReturnType<
-        typeof boardPageQuery
-      >["queryKey"];
+      const [, , project, filters, status, lane, kind] = queryKey as BoardPageKey;
       if (kind !== "page" || lane === "all") return [];
-      return [{ data: state.data as BoardPages | undefined, filters, lane, project, status }];
+      return [
+        {
+          data: state.data as BoardPages | undefined,
+          lane,
+          sibling: (other: BoardCellLane) =>
+            boardPageKey(project, filters, { lane: other, status }),
+        },
+      ];
     });
 }

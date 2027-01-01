@@ -1,12 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 
-import {
-  type BoardPages,
-  boardPageQuery,
-  cachedLanes,
-  moreCardsToLoad,
-} from "../../api/board-reads";
-import { setDataKeepingError } from "../../api/query-client";
+import { type BoardPages, cachedLanes } from "../../api/board-reads";
 import type { IssueSummary } from "../../api/types";
 import { issuePriority } from "../issue/issue-priority";
 
@@ -35,28 +29,29 @@ function standsBelow(row: IssueSummary, card: IssueSummary): boolean {
 
 function withCard(data: BoardPages, card: IssueSummary): BoardPages | undefined {
   if (cardsInPages(data).some(({ key }) => key === card.key)) return undefined;
+  const last = data.pages.length - 1;
   const below = data.pages.findIndex(({ items }) => items?.some((row) => standsBelow(row, card)));
-  if (below < 0 && moreCardsToLoad(data.pages)) return undefined;
-  const into = below < 0 ? data.pages.length - 1 : below;
+  const end = data.pages[last];
+  if (end === undefined || (below < 0 && end.offset + end.limit < end.total)) return undefined;
   return {
     ...data,
     pages: data.pages.map((page, index) => ({
       ...page,
-      items: index === into ? withCardByRank(page.items ?? [], card) : page.items,
+      items:
+        index === (below < 0 ? last : below) ? withCardByRank(page.items ?? [], card) : page.items,
       total: page.total + 1,
     })),
   };
 }
 
 export function placeInNewLanes(client: QueryClient, picked: ReadonlySet<string>): void {
-  for (const { data, filters, lane, project, status } of cachedLanes(client)) {
+  for (const { data, lane, sibling } of cachedLanes(client)) {
     for (const card of cardsInPages(data)) {
       const { level } = issuePriority(card);
       if (level === lane || !picked.has(card.key)) continue;
-      const { queryKey } = boardPageQuery(project, filters, { lane: level, status });
-      const target = client.getQueryData<BoardPages>(queryKey);
-      const placed = target && withCard(target, card);
-      if (placed !== undefined) setDataKeepingError(client, queryKey, placed);
+      const target = client.getQueryCache().find<BoardPages>({ queryKey: sibling(level) });
+      const placed = target?.state.data && withCard(target.state.data, card);
+      if (placed !== undefined) target?.setState({ data: placed });
     }
   }
 }
