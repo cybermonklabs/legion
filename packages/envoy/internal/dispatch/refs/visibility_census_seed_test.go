@@ -46,8 +46,8 @@ func seedRun(t *testing.T, ctx context.Context, database *store.Store) {
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		var id string
 		if err := tx.QueryRow(ctx, `
-			insert into going_requests (author, project, words, ends_at)
-			values ('{"kind":"user","id":"alice"}', 'CENSUS', 'What did the census ask?', now() + interval '30 seconds')
+			insert into going_requests (author, project, words, created_at, ends_at)
+			values ('{"kind":"user","id":"alice"}', 'CENSUS', 'What did the census ask?', now(), now() + interval '30 seconds')
 			returning id::text
 		`).Scan(&id); err != nil {
 			return err

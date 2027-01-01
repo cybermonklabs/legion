@@ -21,7 +21,7 @@ func DeclineBody(note *string) map[string]any {
 func StoredAskResolution(t *testing.T, database *store.Store, askID string) model.AskResolution {
 	t.Helper()
 	var raw []byte
-	if err := database.Pool.QueryRow(context.Background(), `select resolution from asks where id = $1`, askID).Scan(&raw); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select resolution from ask_answers where ask_id = $1`, askID).Scan(&raw); err != nil {
 		t.Fatalf("read ask %s's resolution: %v", askID, err)
 	}
 	var resolution model.AskResolution

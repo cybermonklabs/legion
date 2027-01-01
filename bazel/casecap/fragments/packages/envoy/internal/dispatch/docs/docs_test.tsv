@@ -295,7 +295,6 @@
 ["TestAReaderOpeningSecondOnTheOtherProcessSeesTheFirstReadersAwareness"]	300
 ["TestAReadersHeartbeatRecordedOverItsOwnRemovalStillLeavesTheOtherProcess"]	300
 ["TestAReadingInACopyOfAnAnsweredAskIsKept"]	300
-["TestAReadingInAnAnsweredAskWhoseRowNamesNoNodeIsTaken"]	300
 ["TestAReadingInAnAskWithNoAnswerIsRefused"]	300
 ["TestAReanchorErrorIsTheCallersOnlyWhenTheMarkIsNotAllowed"]	300
 ["TestARebuildADeletionAndARemovalClearTheMarkers"]	300
