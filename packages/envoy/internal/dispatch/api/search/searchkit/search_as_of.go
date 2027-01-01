@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -42,7 +41,7 @@ func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds 
 	}
 	wanted := " and " + kinds.versionsOn("v.kind")
 	if ranksFirst {
-		wanted += core.SearchAsOfTextsOfProject
+		wanted += SearchAsOfTextsOfProject
 	}
 	projection, ordinary, projected := "", "", ""
 	if kinds&(1<<searchCommentKind) == 0 {
@@ -285,11 +284,11 @@ func joinedJSON(a, b json.RawMessage) json.RawMessage {
 func (s *Server) rankWordsAtACut(ctx context.Context, tx pgx.Tx, parameters SearchParameters, kinds SearchKinds) (rankedWords, error) {
 	var words rankedWords
 	batch := &pgx.Batch{}
-	batch.Queue(core.SearchWordsMemory)
+	batch.Queue(SearchWordsMemory)
 	batch.Queue(searchAsOfWordsQuery(*parameters.Versions, kinds), searchAsOfWordsArguments(parameters)...).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&words.standing, &words.bounds, &words.documents, &words.others)
 	})
-	batch.Queue(core.SearchWordsMemoryReset)
+	batch.Queue(SearchWordsMemoryReset)
 	err := s.SendInOneTrip(ctx, tx, batch).Close()
 	return words, err
 }
@@ -389,19 +388,19 @@ var (
          i.title, i.status, p.key, a.slug, a.name,
          coalesce(i.updated_at, c.created_at),
          false, c.r
-    from text_posts c` + core.SearchAsOfIssueOf("c") + `
+    from text_posts c` + SearchAsOfIssueOf("c") + `
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key`
 	searchAsOfAskArm = `  select 'ask' as kind, 'keyword', k.issue_key, null::uuid, null::uuid, k.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, coalesce(i.updated_at, k.created_at),
          false, k.r
-    from text_posts k` + core.SearchAsOfIssueOf("k")
+    from text_posts k` + SearchAsOfIssueOf("k")
 	searchAsOfMessageArm = `  select 'message' as kind, 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
          false, m.r
-    from text_posts m` + core.SearchAsOfIssueOf("m")
+    from text_posts m` + SearchAsOfIssueOf("m")
 )
 
 var searchAsOfPostArms = [...]string{
@@ -455,7 +454,7 @@ var searchAsOfBoundedDocumentArm = `  select 'document' as kind, 'keyword', d.is
          i.title, i.status, d.project_key, d.slug, d.name,
          coalesce(i.updated_at, d.created_at),
          false, d.r
-    from document_matched d join text_bounds b on b.kind = 'document' and d.r >= b.r` + core.SearchAsOfIssueOf("d")
+    from document_matched d join text_bounds b on b.kind = 'document' and d.r >= b.r` + SearchAsOfIssueOf("d")
 
 func searchAsOfMatchedDocuments(cut string) string {
 	return searchAsOfDocumentsThen(cut, `  select a.id, a.issue_key, a.project_key, a.slug, a.name, v.created_at, `+searchKeywordRank("v.search")+` as r`, "", "", "")

@@ -70,7 +70,7 @@ func (s *Server) shareSearchReads(ctx, apart context.Context, snapshot string, p
 		}
 	}()
 	trace := SearchTraceOf(ctx)
-	step := trace.startRead(core.SearchStepSecondConn)
+	step := trace.startRead(SearchStepSecondConn)
 	outcome, err := shared.begin(apart, cmp.Or(s.SearchBesideWait, searchBesideWait), snapshot)
 	trace.outsideStatement(step.end(outcome))
 	if outcome != core.SearchOutcomeOK {
