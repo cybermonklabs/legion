@@ -76,8 +76,7 @@ func (t Task) form() reportForm {
 	kind := cmp.Or(t.Type, t.RoleType)
 	switch {
 	case t.Role == "retro":
-		// Its role has the type of a review, and Dispatch takes its rating instead of a verdict.
-		return retroForm()
+		return t.retroForm()
 	case t.Production:
 		return t.productionForm()
 	case t.Role == "merger" && t.Delivers && t.PullRequest != 0:
@@ -145,14 +144,26 @@ func plannerForm() reportForm {
 	}}
 }
 
-// retroForm is the report of a retro. Dispatch takes both fields of the rating together or neither.
-func retroForm() reportForm {
-	return reportForm{fields: []reportField{
+// retroForm adds the rating of the plan to what the task itself needs. Dispatch takes both fields of the
+// rating together or neither. The retro that Dispatch makes has no type of its own and checks no task, so
+// it needs no verdict and no commit, although its role has the type of a review.
+func (t Task) retroForm() reportForm {
+	form := reportForm{fields: []reportField{
 		{"summary", "Three lessons are in a comment on the issue. No defect is open.", "what you recorded, and where."},
-		{"rating", 4, fmt.Sprintf("a whole number from %d, the plan hindered the work, to %d, the plan fit the work.", steprecord.RatingLeast, steprecord.RatingMost)},
-		{"rating_reason", "The tester's task found the missing case before the review, as the plan meant it to.",
-			fmt.Sprintf("one sentence of at most %d characters. Name the tasks or reports behind the rating.", steprecord.RatingReasonMax)},
 	}}
+	switch {
+	case t.producesWork():
+		form = t.judgedForm(t.withoutHandoff(workForm()))
+	case t.Type == "testing":
+		form = t.testForm()
+	case report.IsReviewTaskRole(t.Role, t.Type), len(t.Judges) != 0:
+		form = t.reviewForm()
+	}
+	form.fields = append(form.fields,
+		reportField{"rating", 4, fmt.Sprintf("a whole number from %d, the plan hindered the work, to %d, the plan fit the work.", steprecord.RatingLeast, steprecord.RatingMost)},
+		reportField{"rating_reason", "The tester's task found the missing case before the review, as the plan meant it to.",
+			fmt.Sprintf("one sentence of at most %d characters. Name the tasks or reports behind the rating.", steprecord.RatingReasonMax)})
+	return form
 }
 
 func (t Task) testForm() reportForm {
