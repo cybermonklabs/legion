@@ -193,19 +193,40 @@ _BUN_COMMANDS = frozenset((
     "a", "add", "audit", "build", "c", "create", "exec", "i", "info", "init", "install", "link", "outdated", "patch",
     "patch-commit", "pm", "publish", "remove", "repl", "rm", "unlink", "update", "upgrade", "why", "x",
 ))
-# Words that run the rest of their simple command as another command.
-_COMMAND_PREFIXES = frozenset(("command", "env", "exec", "nice", "nohup", "time"))
-_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.S)
 _REDIRECTION = re.compile(r"[0-9]*(?:<|<<|>|>>|>&|<&|&>|&>>|>\|)")
+_SEPARATORS = frozenset(";&|()`")
+# After these characters, outside quotes, a `#` starts a comment.
+_WORD_BREAKS = frozenset(" \t;&|()<>`")
+
+
+def _uncommented(line):
+    """`line` without its comment. The shell starts a comment at a `#` that begins a word outside quotes; shlex
+    would also start one at a `#` inside a word, as in `a#b`."""
+    quote, escaped, starts_word = None, False, True
+    for index, char in enumerate(line):
+        if escaped:
+            escaped, starts_word = False, False
+        elif char == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            quote = None if char == quote else quote
+        elif char in "'\"":
+            quote, starts_word = char, False
+        elif char == "#" and starts_word:
+            return line[:index]
+        else:
+            starts_word = char in _WORD_BREAKS
+    return line
 
 
 def script_commands(script):
-    """The simple commands of a package script, as lists of words, split at the shell's list and pipe operators.
-    A line the shell tokenizer cannot read yields None."""
-    for line in script.splitlines():
-        lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|()<>")
+    """The simple commands of a package script, as lists of words, split at the shell's list and pipe operators
+    and at backquotes. A line that ends in a backslash continues on the next one. A line the shell tokenizer cannot
+    read yields None."""
+    for line in script.replace("\\\n", "").splitlines():
+        lexer = shlex.shlex(_uncommented(line), posix=True, punctuation_chars=";&|()<>`")
         lexer.whitespace_split = True
-        lexer.commenters = "#"
+        lexer.commenters = ""
         words, redirected = [], False
         try:
             for token in lexer:
@@ -213,7 +234,7 @@ def script_commands(script):
                     redirected = False
                 elif _REDIRECTION.fullmatch(token):
                     redirected = True
-                elif token and set(token) <= set(";&|()"):
+                elif token and set(token) <= _SEPARATORS:
                     yield words
                     words = []
                 else:
@@ -233,46 +254,58 @@ def _after_options(words, index):
 
 
 def _command_runs_bun_test(words, scripts, seen):
-    words = list(words)
-    while words and (_ASSIGNMENT.fullmatch(words[0]) or words[0] in _COMMAND_PREFIXES):
-        prefix = words.pop(0)
-        while prefix == "env" and words and words[0].startswith("-"):
-            words.pop(0)
-    if not words or words[0] != "bun":
+    """Whether a simple command runs `bun test`. Each `bun` word may start the command that runs, because the words
+    before it can be assignments or a command that runs the rest: `cross-env CI=1`, `timeout 600`, `nice -n 5`,
+    `env -u CI`, `xvfb-run`, `if`. Each word that holds a blank is read as a script, as `sh -c`, `env -S` and
+    `bun exec` run it."""
+    for index, word in enumerate(words):
+        if any(char.isspace() for char in word) and _text_runs_bun_test(word, scripts, seen):
+            return True
+        if posixpath.basename(word) == "bun" and _bun_runs_test(words[index + 1:], scripts, seen):
+            return True
+    return False
+
+
+def _bun_runs_test(arguments, scripts, seen):
+    """Whether `bun` with these arguments runs `bun test`."""
+    index = _after_options(arguments, 0)
+    if index >= len(arguments) or arguments[index] in _BUN_COMMANDS:
         return False
-    index = _after_options(words, 1)
-    if index >= len(words) or words[index] in _BUN_COMMANDS:
-        return False
-    if words[index] == "test":
+    if arguments[index] == "test":
         return True
-    if words[index] == "run":
-        index = _after_options(words, index + 1)
-        if index >= len(words) or words[index] == "test" and "test" not in scripts:
+    if arguments[index] == "run":
+        index = _after_options(arguments, index + 1)
+        if index >= len(arguments) or arguments[index] == "test" and "test" not in scripts:
             return False
-    name = words[index]
+    name = arguments[index]
     # `bun run unit` and `bun unit` run the script `unit`, with its `preunit` and `postunit` scripts.
     return any(_script_runs_bun_test(script, scripts, seen) for script in (f"pre{name}", name, f"post{name}"))
+
+
+def _text_runs_bun_test(text, scripts, seen):
+    for words in script_commands(text):
+        # When the tokenizer cannot read a line, the text counts if it names `bun test` anywhere: it fails safe.
+        if words is None:
+            if _BUN_TEST.search(text):
+                return True
+        elif _command_runs_bun_test(words, scripts, seen):
+            return True
+    return False
 
 
 def _script_runs_bun_test(name, scripts, seen):
     script = scripts.get(name)
     if name in seen or not isinstance(script, str):
         return False
-    for words in script_commands(script):
-        # When the tokenizer cannot read a line, the script counts if it names `bun test` anywhere: it fails safe.
-        if words is None:
-            if _BUN_TEST.search(script):
-                return True
-        elif _command_runs_bun_test(words, scripts, seen | {name}):
-            return True
-    return False
+    return _text_runs_bun_test(script, scripts, seen | {name})
 
 
 def runs_bun_test(command, manifest):
     """Whether a Bun runner's command runs `bun test`: as itself, or in the package script it names with
     `bun run <script>` or `bun <script>`, following the scripts that script runs. Bun's options before and after
     `run` are passed over. A script runs each simple command of its lines, so `biome check . && bun test` counts
-    and `echo "bun test"` does not."""
+    and `biome check . # bun test` does not. The check reads more than runs rather than less: a `bun` word after any
+    other words counts, and so does a quoted word that runs `bun test`, also in `echo "bun test"`."""
     scripts = (manifest_of("a manifest", manifest)[0] or {}).get("scripts", {})
     return _command_runs_bun_test(command, scripts if isinstance(scripts, dict) else {}, frozenset())
 

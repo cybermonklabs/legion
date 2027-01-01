@@ -270,12 +270,63 @@ def tracked_files(base=None):
     return set(subprocess.check_output(["git", *args], text=True).rstrip("\0").split("\0")) - {""}
 
 
+_OCTAL = frozenset(b"01234567")
+
+
+def tree_entries(tree, size, where):
+    """Yield the (mode, name, object id) of each entry of the bytes of a Git tree whose ids take `size` bytes, as
+    git's tree reader reads them (decode_tree_entry in tree-walk.c). The mode is the canonical one that `git ls-tree`
+    prints, as six octal digits: 040000 for a directory, 100644 or 100755 for a file, 120000 for a symbolic link
+    and 160000 for anything else. An entry that git refuses raises ValueError naming `where`: an entry cut short,
+    a mode that is empty or not octal, or an empty name."""
+    position = 0
+    while position < len(tree):
+        space = tree.find(b" ", position)
+        end = tree.find(b"\0", position)
+        if end < 0 or end + 1 + size > len(tree):
+            raise ValueError(f"{where} is cut short")
+        if not position < space < end or not set(tree[position:space]) <= _OCTAL:
+            raise ValueError(f"{where} has a malformed mode in an entry")
+        if space + 1 == end:
+            raise ValueError(f"{where} has an entry with an empty name")
+        # git keeps the mode in 16 bits, then makes it canonical (canon_mode in cache.h).
+        mode = int(tree[position:space], 8) & 0xFFFF
+        kind = mode & 0o170000
+        if kind == 0o100000:
+            mode = 0o100755 if mode & 0o100 else 0o100644
+        elif kind not in (0o120000, 0o040000):
+            mode = 0o160000
+        else:
+            mode = kind
+        yield b"%06o" % mode, tree[space + 1:end], tree[end + 1:end + 1 + size].hex()
+        position = end + 1 + size
+
+
+class GitProcessError(subprocess.CalledProcessError):
+    """`git cat-file --batch` ended, or wrote an answer that GitRevisions cannot follow. It is a CalledProcessError,
+    so the checks report it as they report a git command that failed: as an UNKNOWN of the whole run, which fails
+    in every package, and not as an UNKNOWN about one target."""
+
+    def __init__(self, message, returncode=None):
+        super().__init__(returncode, list(GitRevisions.COMMAND))
+        self.message = message
+
+    def __str__(self):
+        return self.message
+
+
 class GitRevisions:
-    """Read Git revisions through one `git cat-file --batch` process, started at the first read.
+    """Read Git revisions through one `git cat-file --batch -z` process, started at the first read.
 
     The action check reads its two revisions in about fifteen steps: their file lists, the files it compares,
     the tree ids, the recorder and the changed paths. A git process for each step took up to a second to start
-    on a loaded machine. Use it as a context manager or call close(), which ends the process."""
+    on a loaded machine. Use it as a context manager or call close(), which ends the process. The names go to git
+    ended by NUL bytes (`-z`), so a name that holds a newline or ends in a carriage return reads as itself."""
+
+    COMMAND = ("git", "cat-file", "--batch", "-z")
+    _OBJECT = re.compile(rb"([0-9a-f]{40}|[0-9a-f]{64}) (blob|tree|commit|tag) ([0-9]+)\n")
+    # From Git 2.51, git answers a path that names a gitlink with `<oid> submodule` (builtin/cat-file.c).
+    _GITLINK = re.compile(rb"(?:[0-9a-f]{40}|[0-9a-f]{64}) submodule\n")
 
     def __init__(self):
         self.process = None
@@ -289,52 +340,84 @@ class GitRevisions:
 
     def close(self):
         if self.process is not None:
-            with contextlib.suppress(BrokenPipeError):
-                self.process.stdin.close()
-            self.process.wait()
-            self.process.stdout.close()
-            self.process = None
+            self._discard()
+
+    def _discard(self):
+        """Stop using the process and return its exit status. Its pipes close before the wait, so a process that
+        still has answers to write ends instead of waiting for a reader."""
+        process, self.process = self.process, None
+        with contextlib.suppress(OSError):
+            process.stdin.close()
+        process.stdout.close()
+        return process.wait()
 
     def objects(self, names):
-        """The (kind, id, bytes) of each object that a name of `names` gives, in order. A name that git
-        cannot resolve raises ValueError, after every answer of the batch is read."""
+        """The (kind, id, bytes) of each object that a name of `names` gives, in order. A name that gives no
+        object raises ValueError, after every answer of the batch is read, so the process stays in step with its
+        answers. When git ends, or writes an answer this reader cannot follow, the process is killed and
+        GitProcessError is raised."""
         names = list(names)
         if not names:
             return []
-        if any("\n" in name for name in names):
-            raise ValueError("git cannot read a name that holds a newline")
+        if any("\0" in name for name in names):
+            raise ValueError("git cannot read a name that holds a NUL byte")
         if self.process is None:
-            self.process = subprocess.Popen(["git", "cat-file", "--batch"], stdin=subprocess.PIPE,
-                                            stdout=subprocess.PIPE)
-        # A writer thread sends the names while this thread reads the answers, so that neither pipe fills.
-        writer = threading.Thread(target=self._send, args=("".join(f"{name}\n" for name in names).encode(),))
+            self.process = subprocess.Popen(self.COMMAND, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        process = self.process
+        # git answers each name before it reads the next one, and stops while its output pipe is full. A writer
+        # thread sends the names while this thread reads the answers, so a batch larger than a pipe cannot stop
+        # both processes.
+        writer = threading.Thread(target=self._send, args=(process, "".join(f"{name}\0" for name in names).encode()))
         writer.start()
         try:
-            answers = [self._receive(name) for name in names]
-        finally:
+            answers = [self._receive(process, name) for name in names]
+        except BaseException as error:
+            # The answers after this one cannot be matched to their names any more. Kill the process, so that
+            # neither the writer nor close() waits for it.
+            process.kill()
             writer.join()
+            returncode = self._discard()
+            if isinstance(error, GitProcessError):
+                error.returncode = returncode
+            raise
+        writer.join()
         for answer in answers:
             if isinstance(answer, ValueError):
                 raise answer
         return answers
 
-    def _send(self, data):
+    @staticmethod
+    def _send(process, data):
         try:
-            self.process.stdin.write(data)
-            self.process.stdin.flush()
+            process.stdin.write(data)
+            process.stdin.flush()
         except BrokenPipeError:
             pass  # _receive reports that the process ended.
 
-    def _receive(self, name):
-        header = self.process.stdout.readline()
+    def _receive(self, process, name):
+        echo = name.encode()
+        header = process.stdout.readline()
+        if b"\n" in echo and header == echo.partition(b"\n")[0] + b"\n":
+            # git echoes a name that gives no object, newlines and all: read the rest of the echo.
+            for _ in range(echo.count(b"\n")):
+                line = process.stdout.readline()
+                header += line
+                if not line.endswith(b"\n"):
+                    break
         if not header.endswith(b"\n"):
-            raise ValueError(f"git cat-file ended before it read {name}")
-        if header.endswith((b" missing\n", b" ambiguous\n")):
+            raise GitProcessError(f"git cat-file ended before it read {name}")
+        if header in (echo + b" missing\n", echo + b" ambiguous\n") or self._GITLINK.fullmatch(header):
             return ValueError(f"{name}: {header.rsplit(b' ', 1)[1].decode().strip()}")
-        oid, kind, size = header.split()
-        data = self.process.stdout.read(int(size) + 1)
-        if len(data) != int(size) + 1:
-            raise ValueError(f"git cat-file ended inside {name}")
+        answer = self._OBJECT.fullmatch(header)
+        if answer is None:
+            raise GitProcessError(f"git cat-file answered {name} with {header[:200]!r}, which this reader cannot "
+                                  "follow")
+        oid, kind, size = answer[1], answer[2], int(answer[3])
+        data = process.stdout.read(size + 1)
+        if len(data) != size + 1:
+            raise GitProcessError(f"git cat-file ended inside {name}")
+        if not data.endswith(b"\n"):
+            raise GitProcessError(f"git cat-file wrote more than the {size} bytes it gave for {name}")
         return kind.decode(), oid.decode(), data[:-1]
 
     def tree_id(self, revision):
@@ -342,23 +425,17 @@ class GitRevisions:
 
     def listing(self, revision):
         """Map each path in the tree of `revision`, below every directory, to its mode and object id: the
-        paths that `git ls-tree -r` lists. A tree that does not parse, or a directory entry that names no
-        tree, raises ValueError, as a path whose name is no UTF-8 text does."""
+        paths and the canonical modes that `git ls-tree -r` lists. A tree that git's tree reader refuses raises
+        ValueError, as do a directory entry that names no tree and a path whose name is no UTF-8 text."""
         [(_, root, data)] = self.objects([f"{revision}^{{tree}}"])
         if root not in self.listings:
-            size, result, level = len(root) // 2, {}, [("", root, data)]
+            result, level = {}, [("", root, data)]
             while level:
                 directories = []
                 for prefix, oid, tree in level:
-                    position = 0
-                    while position < len(tree):
-                        space = tree.find(b" ", position)
-                        end = tree.find(b"\0", space + 1) if space > position else -1
-                        if end < 0 or end + 1 + size > len(tree):
-                            raise ValueError(f"{revision}: tree {oid} does not parse")
-                        mode, path = tree[position:space], prefix + tree[space + 1:end].decode()
-                        entry, position = tree[end + 1:end + 1 + size].hex(), end + 1 + size
-                        if mode == b"40000":
+                    for mode, name, entry in tree_entries(tree, len(root) // 2, f"{revision}: tree {oid}"):
+                        path = prefix + name.decode()
+                        if mode == b"040000":
                             directories.append((f"{path}/", entry))
                         else:
                             result[path] = mode, entry

@@ -82,6 +82,27 @@ tool_harness_test(
     tools = ["bun"],
 )
 
+# The reader that the Bun checks read both revisions through, compared with git's own commands. It runs in its
+# own target because each of its git processes can take a second to start on a loaded machine.
+tool_harness_test(
+    name = "git_revisions_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "casecap.git_revisions_test",
+    ],
+    data = [
+        "bun_timeouts.py",
+        "git_revisions_test.py",
+        "graph.py",
+        "registrations.py",
+        "//bazel:bazel_patterns.py",
+        "//bazel:ratchet_moves.py",
+    ],
+    tools = ["git"],
+)
+
 # Graph controls using the pinned TypeScript syntax tree reader. The registration tests import a
 # helper from capture_bun_registrations_test.py. The source controls send their syntax-tree batches to
 # one node process (ast_server_test_helper.py), as the action controls below do.

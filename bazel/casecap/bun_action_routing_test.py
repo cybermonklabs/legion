@@ -98,6 +98,11 @@ def changed_callback(entry, number):
                           f'function run() {{ void "{side} {number}"; }}\n', [planted_row(entry, 20000)])
                    for side in ("base", "head")}
 
+# A helper that registers a case through a parameter, so its budget is no literal at the call.
+HELPER = ('import { test } from "bun:test";\n'
+          "export function slow(name: string, budget = 10000) {\n"
+          "  test(name, async () => {}, budget);\n}\n")
+
 
 class BunActionRoutingTest(TestCase):
     def compiler(self):
@@ -107,7 +112,7 @@ class BunActionRoutingTest(TestCase):
             else Path(os.environ["BUN_TIMEOUT_TYPESCRIPT"])
         )
 
-    def action_main_runs(self, runs, *, files=None, inputs=None, directories=None):
+    def action_main_runs(self, runs, *, files=None, inputs=None, directories=None, extra_rules=()):
         """Run the action check's command once per run, in one repository, and return its status, output lines,
         findings and step summary.
 
@@ -117,8 +122,9 @@ class BunActionRoutingTest(TestCase):
         A run's optional "files" maps "base" and "head" to other paths and their text at that revision.
         Every run names the same targets. `files` are committed before the first run. `inputs` maps a target
         to its other rule inputs. `directories` maps a target to its Bun directory, by default its entry's.
-        The base and head commits of every run are written before the first run, and HEAD moves to the head
-        commit of each run before the check reads it."""
+        `extra_rules` are other rules of both graphs, as the graph file holds them. The base and head commits of
+        every run are written before the first run, and HEAD moves to the head commit of each run before the
+        check reads it."""
         compiler = self.compiler().resolve()
         targets = {label: entry for label, (entry, _) in runs[0]["targets"].items()}
 
@@ -169,7 +175,8 @@ class BunActionRoutingTest(TestCase):
                     "$(rlocationpath @bun//:bun)", "members", launch_of(target, entry)[0] or ".", "--junit", "--",
                     "bun", "test", launch_of(target, entry)[1],
                 ]}],
-            }}) + "\n" for target, entry in targets.items()))
+            }}) + "\n" for target, entry in targets.items()) + "".join(
+                json.dumps({"type": "RULE", "rule": rule}) + "\n" for rule in extra_rules))
             with contextlib.chdir(root):
                 local_compiler = Path("node_modules/typescript/lib/typescript.js")
                 local_compiler.parent.mkdir(parents=True)
@@ -257,6 +264,116 @@ class BunActionRoutingTest(TestCase):
         self.assertFalse(status)
         self.assertEqual([line for line in lines if line.startswith("::notice::")],
                          [f"::notice::Bun action budget (not enforced in {package}): {unknown}"])
+
+    def test_a_git_process_that_ends_during_the_comparison_fails_the_run(self):
+        """The comparison of a target outside the list reads an imported helper after the check lists the changed
+        paths. When git ends before that read, the check fails the run in every package, as it did when a git
+        command failed, and prints no notice. An UNKNOWN about the target would only print a notice here. The first
+        run, with git left running, is the control: it fails nothing. After each run the check has waited for its
+        git process and closed both of its pipes."""
+        listed = "# Packages where an UNKNOWN fails.\npackages/activity\n"
+        package, target = "packages/other", "//packages/other:test"
+        entry, helper = f"{package}/phase.test.ts", f"{package}/helper.ts"
+        source = 'import { test } from "bun:test";\nimport { slow } from "./helper";\nslow("planted");\n'
+        rows = [planted_row(entry, 10000, site=[helper, 3, 3], caller=[entry, 3, 1])]
+        run = {"lists": (listed, listed), "targets": {target: (entry, {
+            "base": (source, rows), "head": (source + "// changed\n", rows)})}}
+        changed, calls = GitRevisions.changed, []
+
+        def changed_then_end(git, base, head):
+            result = changed(git, base, head)
+            calls.append((git, git.process))
+            if len(calls) == 2:
+                git.process.kill()
+                git.process.wait()
+            return result
+
+        with mock.patch.object(GitRevisions, "changed", changed_then_end):
+            control, ended = self.action_main_runs(
+                [run, run], inputs={target: [f"//{package}:helper.ts"]},
+                files={helper: HELPER})
+        self.assertEqual(len(calls), 2)
+        (status, lines, findings, _), notice = control, (
+            f"::notice::Bun action budget (not enforced in {package}): UNKNOWN: {target}: indistinguishable Bun "
+            f"callbacks in {entry} have unequal or above-default timeouts and their inputs changed.")
+        self.assertEqual((status, findings), (False, []), lines)
+        self.assertEqual([line[:len(notice)] for line in lines if line.startswith("::notice::")], [notice])
+        status, lines, findings, _ = ended
+        self.assertEqual((status, findings), (True, [f"UNKNOWN: git cat-file ended before it read HEAD:{helper}"]),
+                         lines)
+        self.assertEqual([line for line in lines if line.startswith("::notice::")], [])
+        for git, process in calls:
+            self.assertIsNone(git.process)
+            self.assertIsNotNone(process.returncode)
+            self.assertTrue(process.stdin.closed)
+            self.assertTrue(process.stdout.closed)
+
+    def test_each_revision_is_read_at_that_revision(self):
+        """The check reads each revision's package scripts, recorder and imported sources at that revision.
+
+        - A change that adds `bun test` to the package script a rule runs without JUnit is reported, and the same
+          rule with the script unchanged is not: the head's scripts are read at the head.
+        - A change that edits the recorder compares receipts that the base's recorder captured, and fails nothing
+          while the base holds the receipt driver. Without the driver at the base the check reads the recorder at
+          the head, and the receipts no longer match it.
+        - The comparison of a listed target reads the helper that the base's callbacks run, which the change
+          deletes. The two head registrations keep the default, and the base ones had 5000 and 20000 ms: only the
+          base's helper, read at the base where it exists, ties the 20000 ms budget to the changed input, and the
+          check reports that it cannot tell the registrations apart. Read at the head, the helper would end the
+          comparison with an UNKNOWN that names the missing path."""
+        listed = "# Packages where an UNKNOWN fails.\npackages/activity\n"
+        quiet, entry = "//packages/quiet:test", "packages/quiet/phase.test.ts"
+        source = 'import { test } from "bun:test";\ntest("planted", async () => {}, 1000);\n'
+        sides = {side: (source, [planted_row(entry, 1000)]) for side in ("base", "head")}
+        script = "packages/activity/package.json"
+        runner = {"name": "//tools/runs:unit", "ruleClass": "sh_test", "attribute": [{
+            "name": "args", "stringListValue": ["$(rlocationpath @bun//:bun)", "members", "packages/activity", "--",
+                                                "bun", "run", "unit"]}]}
+        driver, registrations = "bazel/casecap/capture_bun_registrations.py", "bazel/bun/registrations.ts"
+        scripts = {"biome": json.dumps({"scripts": {"unit": "biome check ."}}),
+                   "bun test": json.dumps({"scripts": {"unit": "biome check . && bun test"}})}
+        runs = {
+            "a script that gains bun test": {"base": {script: scripts["biome"]}, "head": {script: scripts["bun test"]}},
+            "a script that stays the same": {"base": {script: scripts["biome"]}, "head": {script: scripts["biome"]}},
+            "a recorder edit beside the driver": {"base": {registrations: "export {};\n"},
+                                                  "head": {registrations: "export { changed };\n"}},
+            "a recorder edit with no driver at the base": {
+                "base": {driver: None, registrations: "export {};\n"},
+                "head": {driver: None, registrations: "export { changed };\n"}},
+        }
+        results = self.action_main_runs(
+            [{"lists": (listed, listed), "targets": {quiet: (entry, sides)}, "files": files} for files in runs.values()],
+            files={script: scripts["biome"], driver: "# driver\n"}, extra_rules=[runner])
+        expected = {
+            "a script that gains bun test": ["UNKNOWN: head //tools/runs:unit: runs bun test without JUnit, so this "
+                                             "check records and compares none of its timeouts"],
+            "a script that stays the same": [],
+            "a recorder edit beside the driver": [],
+            "a recorder edit with no driver at the base": [
+                "UNKNOWN: base Bun registration receipt does not identify the trusted recorder"],
+        }
+        for (shape, _), (status, lines, findings, _) in zip(runs.items(), results, strict=True):
+            with self.subTest(shape=shape):
+                self.assertEqual(findings, expected[shape], lines)
+                self.assertEqual(bool(status), bool(expected[shape]))
+
+        package, target = "packages/activity", "//packages/activity:test"
+        entry, helper = f"{package}/phase.test.ts", f"{package}/helper.ts"
+        source = ('import { test } from "bun:test";\nimport { slow } from "./helper";\n'
+                  'slow("planted");\nslow("planted");\n')
+
+        def rows(*budgets):
+            return [{**planted_row(entry, budget, site=[helper, 3, 3], caller=[entry, 3 + index, 1]),
+                     "occurrence": 1 + index} for index, budget in enumerate(budgets)]
+
+        [(status, lines, findings, _)] = self.action_main_runs(
+            [{"lists": (listed, listed), "targets": {target: (entry, {
+                "base": (source, rows(5000, 20000)), "head": (source, rows(5000, 5000))})},
+              "files": {"base": {helper: HELPER}, "head": {helper: None}}}],
+            inputs={target: [f"//{package}:helper.ts"]})
+        self.assertEqual(findings, [f"UNKNOWN: {target}: indistinguishable Bun case registrations for 'planted' in "
+                                    f"{entry} have unequal or above-default timeouts and their inputs changed. Use "
+                                    "direct literal callbacks whose inputs can be verified."], lines)
 
     def test_a_changed_rule_input_that_no_scanned_source_holds_reaches_the_comparison(self):
         """The check compares the two revisions' files to find the inputs a change touched. Here the entry's text and
@@ -508,15 +625,25 @@ class BunActionRoutingTest(TestCase):
     def test_a_bun_test_run_outside_bun_test_is_an_unknown_where_it_runs(self):
         """A test rule whose Bun runner runs `bun test` without JUnit, as a bun_script_test can, records no receipts.
         The check reports an UNKNOWN about it, which routes by the rule's Bun directory. It follows the package
-        scripts the command names, through other scripts and their pre and post scripts, past Bun's options. A rule
-        whose command runs no `bun test`, also one whose script only names it, is no finding."""
+        scripts the command names, through other scripts and their pre and post scripts, past Bun's options, past
+        the words of a command that runs the rest, and into quoted words and backquotes. It reads more than runs
+        rather than less, so a quoted mention counts. A rule whose command runs no `bun test`, also one whose script
+        names it in a comment, is no finding."""
+        wrapped = {"cross_env": "cross-env NODE_ENV=test bun test", "timeout": "timeout 600 bun test",
+                   "nice": "nice -n 5 bun test", "env_unset": "env -u CI bun test", "env_split": "env -S 'bun test'",
+                   "shell": "sh -c 'bun test'", "dotenv": "dotenv -- bun test", "xvfb": "xvfb-run bun test",
+                   "hash": "echo a#b; bun test", "backquotes": "echo `bun test`", "subshell": "(cd web && bun test)",
+                   "if": "if true; then bun test; fi", "exec": "bun exec 'bun test'", "cwd": "bun --cwd web test",
+                   "continued": "bun \\\n  test", "mention": 'echo "use bun test later"',
+                   "wrapped_script": "cross-env CI=1 bun run unit", "quoted_script": 'sh -c "bun run unit"'}
         manifest = {"packages/activity/package.json": json.dumps({"scripts": {
             "unit": "bun test ./phase.test.ts", "both": "biome check . && bun test", "lint": "biome check .",
             "ci": "bun run unit", "deep": "bun run --silent ci", "short": "bun unit", "env": "CI=1 env -i bun test",
             "piped": "bun --bun test 2>&1 | tee out.txt", "precheck": "bun test", "check": "biome check .",
             "postpack": "cd web; bun test", "pack": "true", "broken": "bun test 'unclosed",
-            "mention": 'echo "use bun test later"', "loop": "bun run loop", "files": "bun run perf/preview.ts",
-            "tool": "bun x tsgo && bun test-results.ts", "comment": "biome check . # bun test later"}})}
+            "loop": "bun run loop", "files": "bun run perf/preview.ts", "tool": "bun x tsgo && bun test-results.ts",
+            "comment": "biome check . # bun test later", "quoted_comment": "sh -c 'biome check . # bun test'",
+            "assigned": "x=bun test", "quoted_loop": 'sh -c "bun run quoted_loop"', **wrapped}})}
 
         def rule(name, command):
             return json.dumps({"type": "RULE", "rule": {"name": name, "ruleClass": "sh_test", "attribute": [
@@ -533,11 +660,15 @@ class BunActionRoutingTest(TestCase):
                 "//packages/other:assignments": ["bun", "run", "env"],
                 "//packages/other:piped": ["bun", "run", "piped"],
                 "//packages/other:pre": ["bun", "run", "check"], "//packages/other:post": ["bun", "run", "pack"],
-                "//packages/other:unreadable": ["bun", "run", "broken"]}
+                "//packages/other:unreadable": ["bun", "run", "broken"],
+                **{f"//packages/other:{name}": ["bun", "run", name] for name in wrapped}}
         quiet = {"//packages/other:lint": ["bun", "run", "lint"], "//packages/other:types": ["bun", "x", "tsgo"],
-                 "//packages/other:mention": ["bun", "run", "mention"], "//packages/other:loop": ["bun", "run", "loop"],
-                 "//packages/other:file": ["bun", "run", "files"], "//packages/other:tool": ["bun", "run", "tool"],
+                 "//packages/other:loop": ["bun", "run", "loop"], "//packages/other:file": ["bun", "run", "files"],
+                 "//packages/other:tool": ["bun", "run", "tool"],
                  "//packages/other:comment": ["bun", "run", "comment"],
+                 "//packages/other:quoted_comment": ["bun", "run", "quoted_comment"],
+                 "//packages/other:assigned": ["bun", "run", "assigned"],
+                 "//packages/other:quoted_loop": ["bun", "run", "quoted_loop"],
                  "//packages/other:no_script": ["bun", "run", "test"],
                  "//packages/other:missing": ["bun", "run", "absent"]}
         graph = RuleGraph([rule(name, command) for name, command in (runs | quiet).items()])
