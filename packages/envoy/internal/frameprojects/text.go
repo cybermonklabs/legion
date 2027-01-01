@@ -7,9 +7,11 @@ package frameprojects
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
@@ -153,14 +155,26 @@ func dispatchEventProjects(event map[string]json.RawMessage) (owner, second stri
 	return owner, second, nil, nil
 }
 
-// UndeliveredProjects returns the projects of the event that a notice says reached no session
-// (UndeliveredEventType), with "" for one that the notice does not tell. A session that may not see each of
-// them does not get the notice. It returns nil for every other message.
-func (t Text) UndeliveredProjects() []string {
-	if roleframe.JSONText(t.Event["type"]) != UndeliveredEventType {
+// UndeliveredProjects returns the projects, beside the event's own, that the delivery of which the event tells is of. A session that
+// may not see each of them does not get the message. For a notice that an event reached no session (UndeliveredEventType) they are
+// those of that event, with "" for one that the notice does not tell. For an event that tells what became of a delivery to a role
+// (contracts.IsDispatchReceiptEvent) they are those that the role's name gives, with "" where its payload cannot be read, and none for
+// the reader whom the delivery reached. It returns nil for every other message.
+func (t Text) UndeliveredProjects(reader Reader) []string {
+	switch kind := roleframe.JSONText(t.Event["type"]); {
+	case contracts.IsDispatchReceiptEvent(kind):
+		payload, err := roleframe.JSONObject(t.Event["payload"])
+		if err != nil {
+			return []string{""}
+		}
+		role, routed := strings.CutPrefix(roleframe.JSONText(payload["target"]), "role:")
+		if session := roleframe.JSONText(payload["session_id"]); !routed || session != "" && reader.is(session) {
+			return nil
+		}
+		return slices.DeleteFunc(legionclaim.RoleProjects(role), func(project string) bool { return project == t.Owner })
+	case kind != UndeliveredEventType:
 		return nil
-	}
-	if len(t.Undelivered) == 0 {
+	case len(t.Undelivered) == 0:
 		return []string{""}
 	}
 	return t.Undelivered
