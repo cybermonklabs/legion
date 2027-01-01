@@ -161,6 +161,20 @@ func TestAWorkerWaitsUnchargedWhileItsIssuesPreviousTreeHoldsTheSandbox(t *testi
 	}
 }
 
+func TestAPassSettlesWhereThePreviousTreeHoldsTheSandboxOfALaunchThatEnded(t *testing.T) {
+	t.Parallel()
+	p := newProducingLaunchRig(t)
+	p.sup.deps.Runtime = podWithoutTheWorkersLauncher{p.rt}
+	p.rt.OnSpawn = func(ctx context.Context) error {
+		_, err := p.st.Pool().Exec(ctx, `update task_agent_launches set ended_at = now() where issue = $1`, p.issue)
+		return errors.Join(err, fmt.Errorf("launch the worker: %w", runtime.ErrPreviousTreeInUse))
+	}
+	p.deliverSettled()
+	if warnings := loggedLines(t, p.logs.String(), "task launch: another tree holds its issue's Sandbox"); len(warnings) != 1 || !p.w.taskIssues.owesRetry() {
+		t.Fatalf("the pass logged %d waits for the previous tree and owes a paced read: %t; want one and a read", len(warnings), p.w.taskIssues.owesRetry())
+	}
+}
+
 type sandboxTaskSpecs struct{ prompt string }
 
 func (s sandboxTaskSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {

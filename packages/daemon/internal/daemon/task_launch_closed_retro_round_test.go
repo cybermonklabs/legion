@@ -204,6 +204,7 @@ func (p *pacedLaunchRig) podsAreBuiltForTheirLaunch(held func(claim.Token) bool)
 			held = func(slot claim.Token) bool { return slot == token || slices.Contains(retros, slot) }
 			p.rt.ScriptIssuePod(p.issue, pod)
 		}
+		pod, _ = p.rt.IssuePod(p.issue)
 		process := podUpdateLocator(token, p.issue, pod)
 		process.Incarnation, process.Sandbox.Generation = runtime.SandboxIncarnation(pod, generation), generation
 		if held(token) {
@@ -339,6 +340,37 @@ func TestARetroAtWorkAndOneThatWaitsRunInThePodOfOneRound(t *testing.T) {
 				t.Fatalf("the retro at work was resumed by %+v, want once in its session %s", resumed, runningRetroSession)
 			}
 			p.bothRunAfterOneRound(s)
+		})
+	}
+}
+
+func TestAWithdrawnRetroHoldsUpNoRoundOfThePodMadeAgain(t *testing.T) {
+	t.Parallel()
+	for name, root := range map[string]string{"a root": "", "a child": closedRetroRoot} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := newTwoRetrosRig(t, root)
+			p.podsAreBuiltForTheirLaunch(func(claim.Token) bool { return false })
+			s := p.supervisionOf(p.sup)
+			p.waitsForItsPodsRound()
+			p.takeTheClose(verifiedClose)
+			p.runTheClosesStops()
+			p.dispatch.change(func() { p.dispatch.snapshot.Attempts[0].Current = false })
+			p.rt.ScriptIssuePod(p.issue, "pod-made-again")
+			p.nextPacedRead(p.dispatch.asked())
+			testwait.Eventually(t, "the sweeps to replace the pod the other retro waits on", func() bool {
+				s.sweepOnce(p.ctx)
+				return p.replacements() == 1
+			})
+			p.nextPacedRead(p.dispatch.asked())
+			launch := p.secondLaunch()
+			worker, found, err := p.st.ReadClaim(p.ctx, launch.Claim)
+			if err != nil || !found || worker.Locator == nil || launch.ProcessGeneration != worker.Generation {
+				t.Fatalf("after the round the other retro's claim is %+v with launch %+v, found %t, %v; want its process running", worker, launch, found, err)
+			}
+			if p.supervises() {
+				t.Fatal("the supervisor still holds the machine of the withdrawn retro")
+			}
 		})
 	}
 }
