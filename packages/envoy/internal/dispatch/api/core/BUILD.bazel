@@ -81,6 +81,7 @@ go_library(
         "covered_repositories.go",
         "credential_requests.go",
         "database_test_hooks.go",
+        "decisions.go",
         "decode_v2.go",
         "definition_run.go",
         "definitions.go",

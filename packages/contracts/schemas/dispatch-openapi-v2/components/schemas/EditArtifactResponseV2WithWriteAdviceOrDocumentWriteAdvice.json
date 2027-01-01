@@ -1,6 +1,16 @@
 {
   "additionalProperties": false,
   "properties": {
+    "advice": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/WriteAdvice"
+        },
+        {
+          "$ref": "#/components/schemas/DocumentWriteAdvice"
+        }
+      ]
+    },
     "applied": {
       "type": "integer"
     },
@@ -17,6 +27,7 @@
       ]
     },
     "token": {
+      "description": "The document's token after the edit. Absent unless the edit carried the document's token in precondition.document.",
       "type": "string"
     },
     "unchanged_ops": {
@@ -44,6 +55,9 @@
         }
       ]
     },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    },
     "written": {
       "type": "string"
     }
@@ -52,7 +66,6 @@
     "applied",
     "changed",
     "lost_ops",
-    "token",
     "unchanged_ops",
     "version",
     "written"
