@@ -119,6 +119,10 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 	"legion_reads": {
 		rows: []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
 	},
+	"merge_bot_landing_stacks.chain":    {literal: `'[{"number":1,"head":"seed-head"}]'`},
+	"merge_bot_stack_conversions.chain": {literal: `'[{"number":1,"head":"seed-head"}]'`},
+	"merge_bot_stagings.commits":        {literal: `'["seed-commit"]'`},
+	"merge_bot_stagings.members":        {literal: `'[{"number":1,"head":"seed-head"}]'`},
 	"message_blocks": {
 		rows: []map[string]string{{"removed_at": "null"}, {"removed_at": "'2026-01-03 00:00:00+00'"}},
 	},
