@@ -167,6 +167,7 @@ BROWSER_REAL_GROUPS = [
         "specs": [
             "e2e/agent-view-settings.e2e.ts",
             "e2e/issue-page-k.e2e.ts",
+            "e2e/plan-order.e2e.ts",
         ],
     },
     {

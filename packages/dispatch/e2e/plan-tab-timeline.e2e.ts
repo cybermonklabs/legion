@@ -126,7 +126,7 @@ function topOf(part: Locator): Promise<number> {
 
 // SLOW(>=2s): seeds a plan of three tasks with two runs, loads today's Plan tab twice and presses
 // a task's name twice.
-test("today's Plan tab opens on the timeline above the plan's text and steps, its rows in the steps' order, a press on a task goes to its step, and a reload keeps it there @phone", async ({
+test("today's Plan tab opens on the timeline above the plan's steps and text, its rows in the steps' order, a press on a task goes to its step, and a reload keeps it there @phone", async ({
   page,
 }) => {
   const { key } = await seedPlan();
@@ -141,12 +141,12 @@ test("today's Plan tab opens on the timeline above the plan's text and steps, it
     () => Promise.all([chart.boundingBox(), text.boundingBox(), steps.boundingBox()])
   );
   if (written === null || drawn === null || listed === null) throw new Error("a part has no box");
-  expect(drawn.y + drawn.height).toBeLessThanOrEqual(written.y);
-  expect(written.y + written.height).toBeLessThanOrEqual(listed.y);
+  expect(drawn.y + drawn.height).toBeLessThanOrEqual(listed.y);
+  expect(listed.y + listed.height).toBeLessThanOrEqual(written.y);
   const order = await steps
     .getByTestId("plan-task")
     .evaluateAll((cards) => cards.map((card) => card.getAttribute("data-plan-task")));
-  expect(order).toEqual(["t2", "t1", "t3"]);
+  expect(order).toEqual(["t1", "t2", "t3"]);
   await expect.poll(() => rowKeys(chart)).toEqual(order);
   await assertPageFits(page);
 
@@ -266,7 +266,7 @@ test("a link to a heading of the plan's text keeps the heading where the page pu
 
 // SLOW(>=2s): seeds a plan of three tasks with two runs, loads today's Plan tab and presses
 // keys through it.
-test("on today's Plan tab Tab reaches the timeline before the plan's text, a focused row of the timeline takes its keys, and the page and the written plan keep theirs", async ({
+test("on today's Plan tab Tab reaches the timeline, then the steps, then the plan's text, a focused row of the timeline takes its keys, and the page and the written plan keep theirs", async ({
   page,
 }) => {
   const { key } = await seedPlan();
@@ -312,7 +312,7 @@ test("on today's Plan tab Tab reaches the timeline before the plan's text, a foc
   await expect(rows).toHaveCount(3);
   await viewButton(page, "Plan").focus();
   const reached: string[] = [];
-  for (let press = 0; press < 40 && !reached.includes("text"); press += 1) {
+  for (let press = 0; press < 80 && !reached.includes("text"); press += 1) {
     await page.keyboard.press("Tab");
     const part = await page.evaluate(() => {
       const focused = document.activeElement;
@@ -323,7 +323,7 @@ test("on today's Plan tab Tab reaches the timeline before the plan's text, a foc
     });
     if (part !== "other" && reached.at(-1) !== part) reached.push(part);
   }
-  expect(reached).toEqual(["timeline", "text"]);
+  expect(reached).toEqual(["timeline", "steps", "text"]);
 
   await rows.nth(0).focus();
   await page.keyboard.press("ArrowDown");

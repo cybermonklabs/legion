@@ -25,8 +25,11 @@ import type {
 } from "../../api/types";
 import { theReaderIsScrolling } from "../doc/readers-scroll";
 import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
+import { PLAN_WORDS } from "../issue-page/page-words";
 import {
+  childIssue,
   pullRequest,
+  childTask as timelineChildTask,
   timelineDocument,
   timelineRead,
   timelineTask,
@@ -37,6 +40,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { stepRecord } from "../steps/step-record-fixture";
 import { PlanTab } from "./PlanTab";
+import type { PlanTreePage } from "./plan-tree";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -109,15 +113,24 @@ interface TabOptions {
   readonly issue?: IssueDetails;
   readonly onOpenStep?: (stepId: string) => void;
   readonly timeline?: IssueTimeline | Promise<IssueTimeline> | (() => Promise<IssueTimeline>);
+  readonly tree?: readonly (PlanTreePage | Promise<PlanTreePage>)[];
 }
+
+const TREE_PATH = "/api/v2/issues/{key}/tree";
 
 function renderTab(
   artifact: Artifact | undefined,
   artifactBlocks: readonly ArtifactBlock[] | ApiError = blocks,
   path = "/",
   navigation = false,
-  { children, issue, onOpenStep, timeline = timelineRead() }: TabOptions = {}
+  { children, issue, onOpenStep, timeline = timelineRead(), tree = [] }: TabOptions = {}
 ) {
+  const original = api.get.bind(api);
+  let page = 0;
+  const get = spyOn(api, "get").mockImplementation(((path: string, ...rest: unknown[]) =>
+    path === TREE_PATH
+      ? Promise.resolve(tree[page++] ?? { cursor: null, nodes: [], tuples: [] })
+      : (original as (...args: unknown[]) => unknown)(path, ...rest)) as typeof api.get);
   const getArtifactBlocks = spyOn(api, "getArtifactBlocks");
   if (artifactBlocks instanceof ApiError) getArtifactBlocks.mockRejectedValue(artifactBlocks);
   else getArtifactBlocks.mockResolvedValue([...artifactBlocks]);
@@ -160,12 +173,13 @@ function renderTab(
   );
   restore = () => {
     view.unmount();
+    get.mockRestore();
     getIssueTimeline.mockRestore();
     names.mockRestore();
     getReferences.mockRestore();
     getArtifactBlocks.mockRestore();
   };
-  return { client, getArtifactBlocks, getIssueTimeline, getReferences, names };
+  return { client, get, getArtifactBlocks, getIssueTimeline, getReferences, names };
 }
 
 function IssueScope(): ReactNode {
@@ -966,7 +980,7 @@ function chartRows(): HTMLElement[] {
   ];
 }
 
-test("the timeline stands above the plan's text and its steps", async () => {
+test("the timeline stands above the ordered steps, and the plan's text below them", async () => {
   renderTab(plan(), blocks, "/issues/CORE-1/plan", false, {
     children: <p data-testid="plan-text">How CORE-1 is built.</p>,
     timeline: timelineRead([timelineTask("t1")]),
@@ -974,12 +988,12 @@ test("the timeline stands above the plan's text and its steps", async () => {
   const drawn = await chart();
   const steps = await screen.findByTestId("plan-tasks");
   const following = Node.DOCUMENT_POSITION_FOLLOWING;
-  for (const below of [
-    screen.getByTestId("plan-approval"),
-    screen.getByTestId("plan-text"),
-    steps,
-  ]) {
-    expect(drawn.compareDocumentPosition(below) & following).toBe(following);
+  const under = steps.parentElement;
+  expect(under?.previousElementSibling?.contains(drawn)).toBe(true);
+  expect(drawn.compareDocumentPosition(steps) & following).toBe(following);
+  for (const below of [screen.getByTestId("plan-approval"), screen.getByTestId("plan-text")]) {
+    expect(under?.contains(below)).toBe(true);
+    expect(steps.compareDocumentPosition(below) & following).toBe(following);
   }
 });
 
@@ -993,7 +1007,202 @@ test("without a plan the timeline stands above the command that makes one", asyn
   expect(drawn.compareDocumentPosition(command) & following).toBe(following);
 });
 
-test("the chart's rows stand in the order of the steps, also where a step comes before the step it needs", async () => {
+function sizedBlock(id: string, minutes: number | undefined, from: number): ArtifactBlock {
+  return {
+    ...taskBlock(id, [], from),
+    attributes: minutes === undefined ? [] : [{ kind: "minutes", name: "size", value: minutes }],
+  };
+}
+
+function sizes(): string[] {
+  return screen.getAllByTestId("plan-task-size").map((size) => size.textContent ?? "");
+}
+
+test("each step says its size, and No estimate where the plan gives none", async () => {
+  const { get } = renderTab(plan(), [sizedBlock("t0", 90, 0), sizedBlock("t1", undefined, 5)]);
+  await screen.findAllByTestId("plan-task");
+  expect(sizes()).toEqual(["1h30m", PLAN_WORDS.no_estimate]);
+  expect(get.mock.calls.filter(([path]) => path === TREE_PATH)).toEqual([]);
+});
+
+test("tasks that need each other stand as one line that lists them, above their steps", async () => {
+  renderTab(plan(), [taskBlock("t0", ["t1"], 0), taskBlock("t1", ["t0"], 5)]);
+  const cycle = await waitFor(() => {
+    const line = document.querySelector<HTMLElement>("[data-plan-cycle]");
+    if (line === null) throw new Error("no cycle line");
+    return line;
+  });
+  expect(cycle.textContent).toContain(PLAN_WORDS.cycle);
+  expect(
+    within(cycle)
+      .getAllByRole("link")
+      .map((link) => link.textContent)
+  ).toEqual(["Add the routes.", "Draw the panel."]);
+  const cards = screen.getAllByTestId("plan-task");
+  expect(cards.map((card) => card.dataset.planTask)).toEqual(["t0", "t1"]);
+  expect(cycle.compareDocumentPosition(cards[0] as Node) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+    Node.DOCUMENT_POSITION_FOLLOWING
+  );
+});
+
+test("the words of ?q= keep only the steps and the chart's rows that hold them", async () => {
+  renderTab(
+    plan(),
+    [taskBlock("t0", [], 0), taskBlock("t1", ["t0"], 5)],
+    "/issues/CORE-1/plan?q=PANEL",
+    false,
+    { timeline: timelineRead([timelineTask("t0"), timelineTask("t1", { needs: ["t0"] })]) }
+  );
+  await chart();
+  await waitFor(() =>
+    expect(screen.getAllByTestId("plan-task").map((card) => card.dataset.planTask)).toEqual(["t1"])
+  );
+  await waitFor(() => expect(chartRows().map((row) => row.dataset.timelineTask)).toEqual(["t1"]));
+});
+
+function childTask(block: string, position: number, needs: readonly string[] = []) {
+  const id = `CORE-2/plan-md#${block}`;
+  return {
+    node: {
+      attributes: {},
+      author: [],
+      block_id: block,
+      child_count: 0,
+      document: { artifact_id: "artifact-child", position, slug: "plan-md" },
+      id,
+      issue: "CORE-2",
+      kind: "block",
+      made_at: null,
+      parent: null,
+      rank: null,
+      role: "query" as const,
+      state: "live" as const,
+      supertag: "plan_task",
+      text: `Child step ${block}`,
+      visibility: "project" as const,
+    },
+    tuples: needs.map((need) => ({
+      from: { id, kind: "block" },
+      kind: "needs",
+      to: { id: need, kind: "block" },
+    })),
+  };
+}
+
+test("a parent's steps hold its child's tasks in the plan's order, each naming the child", async () => {
+  const second = childTask("c2", 1, ["CORE-2/plan-md#c1"]);
+  const first = childTask("c1", 0, ["CORE-1/plan-md#t1"]);
+  const { get } = renderTab(
+    plan(),
+    [taskBlock("t0", ["t1"], 0), taskBlock("t1", [], 5)].map((block) =>
+      block.id === "t0"
+        ? {
+            ...block,
+            attributes: [
+              { kind: "block[]", name: "needs", value: "dispatch://CORE-2/artifact/plan-md#b-c2" },
+            ],
+          }
+        : block
+    ),
+    "/issues/CORE-1/plan",
+    false,
+    {
+      issue: {
+        ...issueDetails(),
+        children: [{ key: "CORE-2" }] as unknown as IssueDetails["children"],
+        key: "CORE-1",
+      },
+      tree: [
+        {
+          cursor: null,
+          nodes: [second.node, first.node],
+          tuples: [...second.tuples, ...first.tuples],
+        },
+      ],
+    }
+  );
+  await waitFor(() =>
+    expect(screen.getAllByTestId("plan-task").map((card) => card.dataset.planTask)).toEqual([
+      "t1",
+      "CORE-2/c1",
+      "CORE-2/c2",
+      "t0",
+    ])
+  );
+  expect(screen.getAllByTestId("plan-task-child").map((child) => child.textContent)).toEqual([
+    "CORE-2",
+    "CORE-2",
+  ]);
+  expect(get.mock.calls.filter(([path]) => path === TREE_PATH)).toHaveLength(1);
+});
+
+function withChild(): IssueDetails {
+  return {
+    ...issueDetails(),
+    children: [{ key: "CORE-2" }] as unknown as IssueDetails["children"],
+    key: "CORE-1",
+  };
+}
+
+test("a parent whose plan marks no task of its own draws its child's tasks, and says it marks none only once its children's plans are read and hold none", async () => {
+  for (const nodes of [[childTask("c1", 0).node], []]) {
+    restore?.();
+    const tree = Promise.withResolvers<PlanTreePage>();
+    const { get } = renderTab(plan(), [], "/issues/CORE-1/plan", false, {
+      issue: withChild(),
+      tree: [tree.promise],
+    });
+    await waitFor(() => expect(get.mock.calls.some(([path]) => path === TREE_PATH)).toBe(true));
+    await waitFor(() => expect(screen.queryByTestId("plan-loading")).toBeNull());
+    expect(screen.queryByTestId("plan-no-tasks")).toBeNull();
+    tree.resolve({ cursor: null, nodes, tuples: [] });
+    if (nodes.length === 0) {
+      await screen.findByTestId("plan-no-tasks");
+      continue;
+    }
+    await waitFor(() =>
+      expect(screen.getAllByTestId("plan-task").map((card) => card.dataset.planTask)).toEqual([
+        "CORE-2/c1",
+      ])
+    );
+    expect(screen.queryByTestId("plan-no-tasks")).toBeNull();
+  }
+});
+
+test("?q= keeps the chart's row of a child whose task holds its words, and no child's row without one", async () => {
+  const read = timelineRead(
+    [timelineTask("t0"), timelineTask("t1"), timelineChildTask("CORE-2", "c1")],
+    { child_issues: [{ ...childIssue("CORE-2", "in_progress", { tasks: 1 }), spans: [] }] }
+  );
+  for (const [words, cards, rows] of [
+    ["STEP C1", ["CORE-2/c1"], ["#CORE-2"]],
+    ["PANEL", ["t1"], ["t1"]],
+  ] as const) {
+    restore?.();
+    renderTab(
+      plan(),
+      [taskBlock("t0", [], 0), taskBlock("t1", [], 5)],
+      `/issues/CORE-1/plan?q=${encodeURIComponent(words)}`,
+      false,
+      {
+        issue: withChild(),
+        timeline: read,
+        tree: [{ cursor: null, nodes: [childTask("c1", 0).node], tuples: [] }],
+      }
+    );
+    await chart();
+    await waitFor(() =>
+      expect(screen.getAllByTestId("plan-task").map((card) => card.dataset.planTask)).toEqual([
+        ...cards,
+      ])
+    );
+    await waitFor(() =>
+      expect(chartRows().map((row) => row.dataset.timelineTask)).toEqual([...rows])
+    );
+  }
+});
+
+test("the steps and the chart's rows stand in the plan's order, each step after the step it needs", async () => {
   renderTab(
     plan(),
     [taskBlock("t2", ["t1"], 0), taskBlock("t1", [], 5)],
@@ -1009,9 +1218,9 @@ test("the chart's rows stand in the order of the steps, also where a step comes 
   );
   await chart();
   const cards = await screen.findAllByTestId("plan-task");
-  expect(cards.map((card) => card.dataset.planTask)).toEqual(["t2", "t1"]);
+  expect(cards.map((card) => card.dataset.planTask)).toEqual(["t1", "t2"]);
   await waitFor(() =>
-    expect(chartRows().map((row) => row.dataset.timelineTask)).toEqual(["t2", "t1", "t9"])
+    expect(chartRows().map((row) => row.dataset.timelineTask)).toEqual(["t1", "t2", "t9"])
   );
 });
 

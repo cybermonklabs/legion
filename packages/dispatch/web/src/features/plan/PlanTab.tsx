@@ -10,9 +10,9 @@ import {
   useRef,
   useState,
 } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 
-import { artifactBlocksQuery, heldIssueQuery, issueTimelineQuery } from "../../api/queries";
+import { heldIssueQuery, issueTimelineQuery } from "../../api/queries";
 import type {
   Artifact,
   IssueDetails,
@@ -28,13 +28,14 @@ import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import { keptConversationSwitch } from "../issue/conversation-switch";
+import { EMPTY_STATE_LINES, PLAN_WORDS } from "../issue-page/page-words";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { plainHeadlineText } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
-import { EVENT_FRESH, useReferenceHeadline, useReferenceLabel } from "../refs/reference-target";
+import { useReferenceHeadline, useReferenceLabel } from "../refs/reference-target";
 import { parseNodeReference } from "../refs/routes";
 import {
   StepHistory,
@@ -46,8 +47,11 @@ import {
 import { stepVariant } from "../steps/steps-model";
 import { useChartPlaceHeld, useTextStaysUnder } from "./chart-above-text";
 import { ownDocumentRefs, showsWork } from "./own-documents";
+import type { PlanEntry } from "./plan-order";
 import { newestRun, planRuns } from "./plan-runs";
-import { type PlanTask, planTaskNamesQuery, planTasks } from "./plan-tasks";
+import { type PlanSteps, usePlanSteps } from "./plan-steps";
+import { type PlanTask, planTaskKey } from "./plan-tasks";
+import { estimateWords } from "./task-size";
 
 const Timeline = lazy(() =>
   import("../issue-page/timeline/Timeline").then((module) => ({ default: module.Timeline }))
@@ -208,7 +212,7 @@ function Task({
   task,
   targets,
 }: {
-  children: ReactNode;
+  children?: ReactNode;
   recordedNeeds: boolean;
   task: PlanTask;
   targets: ReadonlyMap<string, ReferenceTarget>;
@@ -216,10 +220,24 @@ function Task({
   return (
     <li
       className={`space-y-2 rounded-lg p-3 ${card}`}
-      data-plan-task={task.id}
+      data-plan-task={planTaskKey(task)}
       data-testid="plan-task"
     >
-      <BlockLink reference={task.reference} target={targets.get(task.reference)} />
+      <div className="flex flex-wrap items-baseline gap-x-2">
+        {task.child === undefined ? null : (
+          <Link
+            className={`dispatch-inline-link text-xs font-medium ${textMutedOnSurface}`}
+            data-testid="plan-task-child"
+            to={buildIssuePath({ key: task.child, kind: "plan" })}
+          >
+            {task.child}
+          </Link>
+        )}
+        <BlockLink reference={task.reference} target={targets.get(task.reference)} />
+        <span className={`text-xs ${textMutedOnSurface}`} data-testid="plan-task-size">
+          {task.size === undefined ? PLAN_WORDS.no_estimate : estimateWords(task.size)}
+        </span>
+      </div>
       <Pointers
         label="Serves"
         references={task.serves}
@@ -237,6 +255,62 @@ function Task({
       <BlockReferences reference={task.reference} />
       {children}
     </li>
+  );
+}
+
+function OrderedSteps({
+  children,
+  entries,
+  kept,
+  recordedNeeds,
+  targets,
+}: {
+  children: (task: PlanTask) => ReactNode;
+  entries: readonly PlanEntry<PlanTask>[];
+  kept: ReadonlySet<string> | undefined;
+  recordedNeeds: (task: PlanTask) => boolean;
+  targets: ReadonlyMap<string, ReferenceTarget>;
+}): ReactNode {
+  const card = (task: PlanTask): ReactNode => {
+    const key = planTaskKey(task);
+    if (kept !== undefined && !kept.has(key)) return null;
+    if (task.child !== undefined) {
+      return <Task key={key} recordedNeeds={false} task={task} targets={targets} />;
+    }
+    return (
+      <Task key={key} recordedNeeds={recordedNeeds(task)} task={task} targets={targets}>
+        {children(task)}
+      </Task>
+    );
+  };
+  return (
+    <ul aria-label="Plan tasks" className="space-y-3" data-testid="plan-tasks">
+      {entries.map((entry) => {
+        if (entry.kind === "row") return card(entry.row);
+        const shown = entry.rows.filter(
+          (task) => kept === undefined || kept.has(planTaskKey(task))
+        );
+        if (shown.length === 0) return null;
+        const key = entry.rows.map((task) => planTaskKey(task)).join(" ");
+        return [
+          <li
+            className={`flex flex-wrap items-baseline gap-x-2 text-sm ${textMutedOnCanvas}`}
+            data-plan-cycle={key}
+            key={`cycle ${key}`}
+          >
+            <span>{PLAN_WORDS.cycle}</span>
+            {shown.map((task) => (
+              <BlockLink
+                key={planTaskKey(task)}
+                reference={task.reference}
+                target={targets.get(task.reference)}
+              />
+            ))}
+          </li>,
+          ...shown.map(card),
+        ];
+      })}
+    </ul>
   );
 }
 
@@ -287,22 +361,17 @@ function ChartPlace({ children, held }: { children: ReactNode; held: boolean }):
 }
 
 function PlanChart({
-  artifact,
   box,
   issueKey,
   onOpenStep,
+  steps,
 }: {
-  artifact: Artifact | undefined;
   box: PlanChartState["box"];
   issueKey: string;
   onOpenStep: ((stepId: string) => void) | undefined;
+  steps: PlanSteps;
 }): ReactNode {
-  const blocks = useQuery({
-    ...artifactBlocksQuery(artifact?.id ?? ""),
-    enabled: artifact !== undefined,
-  });
-  const data = blocks.isError ? undefined : blocks.data;
-  const order = useMemo(() => planTasks(artifact, data).map((task) => task.id), [artifact, data]);
+  const { kept, order } = steps;
   const navigate = useNavigate();
   const { search } = useLocation();
   const openRow = (row: TimelineTask): void => {
@@ -321,6 +390,7 @@ function PlanChart({
           issueKey={issueKey}
           onEnterRow={openRow}
           onPressRow={openRow}
+          only={kept}
           order={order}
           pageKeys={false}
         />
@@ -339,6 +409,7 @@ function Tasks({
   documentPending = false,
   legacy,
   markEmpty,
+  steps,
 }: {
   active: boolean;
   addressed: string | undefined;
@@ -349,6 +420,7 @@ function Tasks({
   documentPending?: boolean;
   legacy: boolean;
   markEmpty: boolean;
+  steps: PlanSteps;
 }): ReactNode {
   const [runsRequested, setRunsRequested] = useState(legacy || addressed !== undefined);
   const query = useStepRecords(
@@ -356,18 +428,7 @@ function Tasks({
     active && (runsRequested || legacy || addressed !== undefined)
   );
   const receiveRuns = () => setRunsRequested(true);
-  const blocks = useQuery({
-    ...artifactBlocksQuery(artifact?.id ?? ""),
-    enabled: artifact !== undefined,
-  });
-  const data = blocks.isError ? undefined : blocks.data;
-  const tasks = useMemo(() => planTasks(artifact, data), [artifact, data]);
-  const names = useMemo(() => planTaskNamesQuery(tasks), [tasks]);
-  const named = useQuery({ ...names, ...EVENT_FRESH }).data;
-  const targets = useMemo(
-    () => new Map(named?.targets.map((target) => [target.ref, target])),
-    [named]
-  );
+  const { all, entries, kept, own: tasks, targets } = steps;
 
   const [legacyTarget, setLegacyTarget] = useState<{
     arrival: string;
@@ -394,7 +455,7 @@ function Tasks({
     addressed !== undefined
       ? (targetRows?.length ?? 0) === 0
       : addressedRun !== undefined && !targetRows?.some((row) => row.id === addressedRun.id);
-  const loadingCards = artifact !== undefined && blocks.isPending;
+  const loadingCards = steps.loading;
   const otherTarget =
     active &&
     !loadingCards &&
@@ -421,7 +482,7 @@ function Tasks({
   const placement = (addressed: boolean) =>
     loadingRuns
       ? "loading"
-      : addressed && (documentPending || chart.pending)
+      : addressed && (documentPending || chart.pending || steps.pending)
         ? "before-text"
         : "ready";
   const variant = query.data === undefined ? null : stepVariant(query.data);
@@ -447,54 +508,60 @@ function Tasks({
         Loading tasks…
       </p>
     );
-  } else if (artifact !== undefined && blocks.isError) {
+  } else if (steps.failed) {
     cards = (
       <p className={dangerText} data-testid="plan-error">
         Could not load the plan's tasks.
       </p>
     );
-  } else if (artifact !== undefined && tasks.length === 0) {
+  } else if (all.length === 0) {
+    cards =
+      artifact === undefined || steps.pending ? null : (
+        <div data-testid="plan-no-tasks">
+          <EmptyState
+            elementTiming={markEmpty ? "issue-panel-empty" : undefined}
+            key={markEmpty ? "marked" : "unmarked"}
+            label="Plan tasks empty state"
+            message="This plan marks no tasks."
+          />
+        </div>
+      );
+  } else if (kept !== undefined && kept.size === 0) {
     cards = (
-      <div data-testid="plan-no-tasks">
-        <EmptyState
-          elementTiming={markEmpty ? "issue-panel-empty" : undefined}
-          key={markEmpty ? "marked" : "unmarked"}
-          label="Plan tasks empty state"
-          message="This plan marks no tasks."
-        />
-      </div>
+      <p className={`text-sm ${textMutedOnCanvas}`} data-testid="plan-no-match">
+        {EMPTY_STATE_LINES.no_match}
+      </p>
     );
-  } else if (tasks.length > 0) {
+  } else {
     cards = (
-      <ul aria-label="Plan tasks" className="space-y-3" data-testid="plan-tasks">
-        {tasks.map((task) => {
+      <OrderedSteps
+        entries={entries}
+        kept={kept}
+        recordedNeeds={(task) => {
+          const runs = cardRuns.get(task.id);
+          return runs !== undefined && taskNeedsLine(runs) !== null;
+        }}
+        targets={targets}
+      >
+        {(task) => {
           const runs = cardRuns.get(task.id);
           const cardAddressed = active && target === task.id && otherTarget === undefined;
           return (
-            <Task
-              key={task.id}
-              recordedNeeds={runs !== undefined && taskNeedsLine(runs) !== null}
-              task={task}
-              targets={targets}
+            <RunDisclosure
+              addressPosition={cardAddressed ? addressPosition : undefined}
+              addressReplaced={otherTarget === task.id}
+              label="Steps and runs"
+              onOpen={receiveRuns}
+              placement={placement(cardAddressed)}
             >
-              <RunDisclosure
-                addressPosition={cardAddressed ? addressPosition : undefined}
-                addressReplaced={otherTarget === task.id}
-                label="Steps and runs"
-                onOpen={receiveRuns}
-                placement={placement(cardAddressed)}
-              >
-                {disclosureNotice}
-                {query.data === undefined ? null : (
-                  <TaskSection
-                    task={runs ?? { needs: null, planned: [], rows: [], task: task.id }}
-                  />
-                )}
-              </RunDisclosure>
-            </Task>
+              {disclosureNotice}
+              {query.data === undefined ? null : (
+                <TaskSection task={runs ?? { needs: null, planned: [], rows: [], task: task.id }} />
+              )}
+            </RunDisclosure>
           );
-        })}
-      </ul>
+        }}
+      </OrderedSteps>
     );
   }
 
@@ -509,31 +576,26 @@ function Tasks({
 }
 
 function ChartAbove({
-  artifact,
   chart,
   held,
   issueKey,
   onOpenStep,
   placed,
+  steps,
 }: {
-  artifact: Artifact | undefined;
   chart: PlanChartState;
   held: boolean;
   issueKey: string;
   onOpenStep: ((stepId: string) => void) | undefined;
   placed: (box: HTMLDivElement | null) => void;
+  steps: PlanSteps;
 }): ReactNode {
   const drawn = chart.shown || held;
   return (
     <div className="mb-4" hidden={!drawn} ref={placed}>
       {drawn ? (
         <ChartPlace held={held}>
-          <PlanChart
-            artifact={artifact}
-            box={chart.box}
-            issueKey={issueKey}
-            onOpenStep={onOpenStep}
-          />
+          <PlanChart box={chart.box} issueKey={issueKey} onOpenStep={onOpenStep} steps={steps} />
         </ChartPlace>
       ) : null}
     </div>
@@ -570,17 +632,21 @@ export function PlanTab({
     });
   }, [addressPosition]);
   const chart = usePlanChart(issueKey, artifact);
+  const steps = usePlanSteps(issueKey, artifact, active);
+  const above = (
+    <ChartAbove
+      chart={chart}
+      issueKey={issueKey}
+      onOpenStep={onOpenStep}
+      held={held}
+      placed={setChartAbove}
+      steps={steps}
+    />
+  );
   if (artifact === undefined) {
     return (
       <div data-testid="plan-empty">
-        <ChartAbove
-          artifact={artifact}
-          chart={chart}
-          issueKey={issueKey}
-          onOpenStep={onOpenStep}
-          held={held}
-          placed={setChartAbove}
-        />
+        {above}
         <EmptyState
           elementTiming="issue-panel-empty"
           label="Plan empty state"
@@ -598,6 +664,7 @@ export function PlanTab({
           issueKey={issueKey}
           legacy={legacy}
           markEmpty={false}
+          steps={steps}
         />
       </div>
     );
@@ -605,29 +672,25 @@ export function PlanTab({
 
   return (
     <section className="space-y-4" data-testid="plan-tab">
-      <ChartAbove
-        artifact={artifact}
-        chart={chart}
-        issueKey={issueKey}
-        onOpenStep={onOpenStep}
-        held={held}
-        placed={setChartAbove}
-      />
-      <div className="flex flex-wrap items-center gap-2" data-testid="plan-approval">
-        <ApprovalChip artifact={artifact} />
+      {above}
+      <div className="space-y-4">
+        <Tasks
+          active={active}
+          addressed={addressed}
+          addressPosition={addressPosition}
+          artifact={artifact}
+          chart={chart}
+          documentPending={documentHasWords === undefined}
+          issueKey={issueKey}
+          legacy={legacy}
+          markEmpty={documentHasWords === false}
+          steps={steps}
+        />
+        <div className="flex flex-wrap items-center gap-2" data-testid="plan-approval">
+          <ApprovalChip artifact={artifact} />
+        </div>
+        {children}
       </div>
-      {children}
-      <Tasks
-        active={active}
-        addressed={addressed}
-        addressPosition={addressPosition}
-        artifact={artifact}
-        chart={chart}
-        documentPending={documentHasWords === undefined}
-        issueKey={issueKey}
-        legacy={legacy}
-        markEmpty={documentHasWords === false}
-      />
     </section>
   );
 }

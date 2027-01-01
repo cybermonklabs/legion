@@ -19,6 +19,8 @@ import type { ArtifactBlock, IssueDetails, TimelineTask } from "../../../api/typ
 import { textMutedOnCanvas } from "../../../theme/classes";
 import { pageMutedText, pressClearance } from "../../../theme/shell-classes";
 import { ownDocumentRefs, showsWork } from "../../plan/own-documents";
+import { planOrder } from "../../plan/plan-order";
+import { estimateWords } from "../../plan/task-size";
 import { PublishedReferenceNames, type PublishedReferences } from "../../refs/reference-names";
 import { parseNodeReference, referenceHref } from "../../refs/routes";
 import { conversationPath } from "../decisions-filter/decisions-parts";
@@ -34,8 +36,8 @@ import { CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-w
 import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
 import { Timeline } from "../timeline/Timeline";
 import type { FailedRead } from "../tree-read-state";
-import { estimateWords, planTaskRows } from "./gantt-rows";
-import { planOrder, taskDocumentIds, writtenOrder } from "./plan-order";
+import { planTaskRows } from "./gantt-rows";
+import { taskDocumentIds, writtenOrder } from "./plan-order";
 
 export type PlanRead = "plan" | "statements" | "steps";
 

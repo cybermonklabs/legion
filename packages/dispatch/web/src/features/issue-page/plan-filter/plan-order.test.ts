@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
 
 import type { Artifact } from "../../../api/types";
+import { planOrder } from "../../plan/plan-order";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
 import type { NodeChip, TreeNode } from "../issue-tree";
 import { BLOCK_ATTRIBUTE_LABELS, type NodeType } from "../page-words";
 import { blockNodeId } from "../statement-rules";
 import { planTaskRows } from "./gantt-rows";
-import { type GanttEntry, planOrder, writtenOrder } from "./plan-order";
+import { type GanttEntry, writtenOrder } from "./plan-order";
 
 const KEY = "CORE-1";
 const PLAN = "plan-md";
@@ -77,79 +78,6 @@ function drawn(entries: readonly GanttEntry[]): string[] {
 function blockOf(id: string): string {
   return id.slice(id.lastIndexOf("#b-") + 3);
 }
-
-test("a task stands after every task in its needs, wherever the plan writes it", () => {
-  const entries = taskOrder([task("t3", ["t2"]), task("t4"), task("t1"), task("t2", ["t1"])]);
-  expect(drawn(entries)).toEqual(["t1", "t2", "t3", "t4"]);
-});
-
-test("a chain written in the order its needs allow is drawn in that order", () => {
-  const entries = taskOrder([task("t1"), task("t2", ["t1"]), task("t3", ["t2"]), task("t4")]);
-  expect(drawn(entries)).toEqual(["t1", "t2", "t3", "t4"]);
-});
-
-test("a task needed by two tasks stands before both, each of them in the plan's own order", () => {
-  const entries = taskOrder([task("t2", ["t1"]), task("t3", ["t1"]), task("t1")]);
-  expect(drawn(entries)).toEqual(["t1", "t2", "t3"]);
-});
-
-test("a task stands just above the first task that needs it, so a chain reads down the page", () => {
-  const needs: Record<string, readonly string[]> = {
-    c: ["b"],
-    d: ["c"],
-    e: ["a"],
-  };
-  const order = drawn(taskOrder(["a", "b", "c", "d", "e"].map((id) => task(id, needs[id]))));
-  expect(order).toEqual(["b", "c", "d", "a", "e"]);
-  for (const [later, needed] of Object.entries(needs)) {
-    for (const earlier of needed) {
-      expect(order.indexOf(earlier), `${later} stands after ${earlier}`).toBeLessThan(
-        order.indexOf(later)
-      );
-    }
-  }
-  for (const earlier of new Set(Object.values(needs).flat())) {
-    const firstNeeding = Math.min(
-      ...Object.entries(needs)
-        .filter(([, needed]) => needed.includes(earlier))
-        .map(([later]) => order.indexOf(later))
-    );
-    expect(order.indexOf(earlier) + 1, `${earlier} stands right before what first needs it`).toBe(
-      firstNeeding
-    );
-  }
-});
-
-test("tasks that need each other are one cycle, and nothing of theirs is a step", () => {
-  const entries = taskOrder([task("t1", ["t2"]), task("t2", ["t1"])]);
-  expect(drawn(entries)).toEqual(["cycle t1 t2"]);
-  expect(entries.every((entry) => entry.kind === "cycle")).toBe(true);
-});
-
-test("a cycle of three holds all three, in the plan's own order", () => {
-  const entries = taskOrder([task("t1", ["t3"]), task("t2", ["t1"]), task("t3", ["t2"])]);
-  expect(drawn(entries)).toEqual(["cycle t1 t2 t3"]);
-});
-
-test("a task that needs itself is a cycle of one, and no step", () => {
-  const entries = taskOrder([task("t1", ["t1"]), task("t2")]);
-  expect(drawn(entries)).toEqual(["cycle t1", "t2"]);
-});
-
-test("what a cycle holds up keeps its place after the cycle, and what it waits on stands before", () => {
-  const entries = taskOrder([
-    task("t4", ["t2"]),
-    task("t2", ["t1", "t3"]),
-    task("t3", ["t2"]),
-    task("t1"),
-  ]);
-  expect(drawn(entries)).toEqual(["t1", "cycle t2 t3", "t4"]);
-});
-
-test("a task whose needs names a task the plan does not hold waits on nothing", () => {
-  const entries = taskOrder([task("t2", ["t9"]), task("t3", ["t1", "t9"]), task("t1")]);
-  expect(drawn(entries)).toEqual(["t2", "t1", "t3"]);
-});
 
 test("a foreign need does not order the task after a local task with the same block id", () => {
   const foreign = unboundNeed("dispatch://CORE-2/artifact/plan-md#b-build");
@@ -251,41 +179,6 @@ test("tasks given grouped by statement come back in the order the plan writes th
     "t1",
     "t2",
     "t1",
-  ]);
-});
-
-test("a plan with no tasks draws nothing", () => {
-  expect(planOrder([])).toEqual([]);
-});
-
-test("dependencies place each row after what it needs and group a cycle, and duplicate keys keep their first row", () => {
-  const rows = [
-    { dependsOn: ["b"], key: "c", label: "C" },
-    { dependsOn: [], key: "free", label: "Free" },
-    { dependsOn: [], key: "a", label: "A" },
-    { dependsOn: ["a"], key: "b", label: "B" },
-    { dependsOn: ["missing"], key: "a", label: "Duplicate" },
-  ];
-  const entries = planOrder(rows);
-  expect(entries.map((entry) => (entry.kind === "row" ? entry.row.label : "cycle"))).toEqual([
-    "A",
-    "B",
-    "C",
-    "Free",
-  ]);
-  expect(
-    planOrder([
-      { dependsOn: ["b"], key: "a", label: "A" },
-      { dependsOn: ["a"], key: "b", label: "B" },
-    ])
-  ).toEqual([
-    {
-      kind: "cycle",
-      rows: [
-        { dependsOn: ["b"], key: "a", label: "A" },
-        { dependsOn: ["a"], key: "b", label: "B" },
-      ],
-    },
   ]);
 });
 

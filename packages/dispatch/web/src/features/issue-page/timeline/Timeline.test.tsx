@@ -2731,6 +2731,30 @@ test("with only children the counts line names them, says how many the read left
   ]);
 });
 
+test("a filtered chart keeps the row of each child one of whose task ids it holds, and no other child", () => {
+  const read = timelineRead(
+    [timelineTask("a"), timelineTask("b"), childTask("A-1", "a1"), childTask("B-1", "b1")],
+    {
+      child_issues: [
+        { ...childIssue("A-1", "testing", { tasks: 1 }), spans: [] },
+        { ...childIssue("B-1", "in_progress", { tasks: 1 }), spans: [] },
+      ],
+    }
+  );
+  const rows = (only: ReadonlySet<string>) => {
+    const view = renderTimeline(read, { only });
+    try {
+      return [...view.container.querySelectorAll("[data-timeline-task]")].map((row) =>
+        row.getAttribute("data-timeline-task")
+      );
+    } finally {
+      view.unmount();
+    }
+  };
+  expect(rows(new Set(["b", "A-1/a1"]))).toEqual(["b", "#A-1"]);
+  expect(rows(new Set(["b", "a1", "A-1"]))).toEqual(["b"]);
+});
+
 test("the axis starts at the first child span when it is earlier than every own run, and a window switch cuts the child bars too", async () => {
   const user = userEvent.setup();
   const view = renderTimeline(

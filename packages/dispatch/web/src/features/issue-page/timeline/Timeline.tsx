@@ -405,12 +405,6 @@ function TimelineChart({
   }, [all, only, order]);
   const outputs = only === undefined ? read.outputs : [];
   const own = useMemo(() => tasks.filter((task) => !isChild(task)), [tasks]);
-  const children = useMemo(
-    () => (only === undefined ? (read.child_issues ?? []) : []),
-    [only, read.child_issues]
-  );
-  const groups = useMemo(() => childGroups(children, now), [children, now]);
-  const closes = useMemo(() => closeDays(groups.finished, clock), [clock, groups.finished]);
   const childTasks = useMemo(() => {
     const byIssue = new Map<string, TimelineTask[]>();
     for (const task of all) {
@@ -419,6 +413,16 @@ function TimelineChart({
     }
     return byIssue;
   }, [all]);
+  const children = useMemo(
+    () =>
+      (read.child_issues ?? []).filter(
+        (child) =>
+          only === undefined || (childTasks.get(child.key) ?? []).some((task) => only.has(task.key))
+      ),
+    [childTasks, only, read.child_issues]
+  );
+  const groups = useMemo(() => childGroups(children, now), [children, now]);
+  const closes = useMemo(() => closeDays(groups.finished, clock), [clock, groups.finished]);
   const due = read.due_date === null ? undefined : dayEnd(read.due_date, clock);
   const finish = useMemo(
     () => (closed === undefined ? finishOf(all, planned, due, now, ratio) : undefined),

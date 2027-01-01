@@ -92,7 +92,7 @@ export function agentCount(task: TimelineTask): number {
   return new Set(task.runs.flatMap((run) => agentOf(run) ?? [])).size;
 }
 
-export function timelineTaskId(task: TimelineTask): string {
+export function timelineTaskId(task: Pick<TimelineTask, "issue_key" | "key">): string {
   return task.issue_key === undefined ? task.key : `${task.issue_key}/${task.key}`;
 }
 

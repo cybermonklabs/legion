@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 import type { ArtifactBlock, BlockAttributeValue, IssueDetails } from "../../../api/types";
+import { estimateWords } from "../../plan/task-size";
 import { artifact, issueDetails, node } from "../decisions-filter/decisions-fixtures";
 import type { NodeChip, TreeNode } from "../issue-tree";
 import { BLOCK_ATTRIBUTE_LABELS } from "../page-words";
 import { blockNodeId } from "../statement-rules";
-import { estimateMinutes, estimateWords, planTaskRows } from "./gantt-rows";
+import { planTaskRows } from "./gantt-rows";
 
 const PLAN_SLUG = "plan-md";
 
@@ -129,26 +130,4 @@ test("plan task blocks whose size item reads 0, 10001 and 9007199254740991", () 
     tasks: ["a", "b", "c"].map((id) => task(id)),
   });
   expect(rows.map((row) => row.estimate)).toEqual([undefined, undefined, undefined]);
-});
-
-test("an estimate is a whole number of minutes from 1 to 10,000, as the blocks read's JSON number", () => {
-  for (const value of [
-    undefined,
-    "",
-    "1m",
-    "45m",
-    "45",
-    0,
-    -1,
-    1.5,
-    10_001,
-    Number.MAX_SAFE_INTEGER,
-    Number.NaN,
-    Number.POSITIVE_INFINITY,
-  ]) {
-    expect(estimateMinutes(value), String(value)).toBeUndefined();
-  }
-  expect(estimateMinutes(1)).toBe(1);
-  expect(estimateMinutes(10_000)).toBe(10_000);
-  expect(estimateWords(10_000)).toBe("166h40m");
 });
