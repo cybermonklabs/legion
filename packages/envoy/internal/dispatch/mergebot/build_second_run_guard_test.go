@@ -115,8 +115,13 @@ func TestBuildSecondRunDespiteAMemberNotReady(t *testing.T) {
 func TestBuildFullSecondRunIsTheSecondRun(t *testing.T) {
 	t.Parallel()
 	r := newBuildRig(t)
+	failed := func() map[string][]byte {
+		objects := r.partObjects(1, 3, map[string]string{"//a:a_test": "failed"})
+		objects[BuildFailedObject] = rigFailedTargetFile("//a:a_test", "FAILED", "", "", false)
+		return objects
+	}
 	parts := r.toParts(jobRun{})
-	r.run(parts[0], jobRun{objects: r.partObjects(1, 3, map[string]string{"//a:a_test": "failed"})})
+	r.run(parts[0], jobRun{objects: failed()})
 	other := r.partObjects(2, 0, nil)
 	delete(other, "testlogs/b/b_test/test.xml")
 	r.run(parts[1], jobRun{objects: other})
@@ -127,7 +132,7 @@ func TestBuildFullSecondRunIsTheSecondRun(t *testing.T) {
 		t.Fatalf("ends %v %v, pushes %+v; want a full second run after push 1", stagings.ended, stagings.unknown, stagings.pushes)
 	}
 	r.push = stagings.pushes[0]
-	if read := r.partsRun(map[int]jobRun{1: {objects: r.partObjects(1, 3, map[string]string{"//a:a_test": "failed"})}}); read.State != BuildFailed {
+	if read := r.partsRun(map[int]jobRun{1: {objects: failed()}}); read.State != BuildFailed {
 		t.Fatalf("full second run: state %v (%s); want a failure", read.State, read.Reason)
 	}
 	r.stepBot(b)
