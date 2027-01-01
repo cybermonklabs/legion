@@ -18,9 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/sync/errgroup"
-
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"golang.org/x/sync/errgroup"
 )
 
 type reconstruction struct {
@@ -757,7 +756,10 @@ func (f *replayFetcher) fetchBlockMaps(ctx context.Context, st *replayState, win
 	g.SetLimit(f.conc)
 	for _, id := range ids {
 		g.Go(func() error {
-			rel := filepath.Join("blocks", id+".json")
+			rel, err := pathOfArtifact("blocks", id, ".json")
+			if err != nil {
+				return err
+			}
 			body, ok, err := orUnavailable(f, rel, func() ([]byte, error) {
 				return f.cached(gctx, rel, "/api/v2/artifacts/{id}?include=blocks", "/api/v2/artifacts/"+url.PathEscape(id)+"?include=blocks")
 			})

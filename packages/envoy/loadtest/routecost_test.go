@@ -118,7 +118,7 @@ func TestRouteCostReportsRequiredRoutes(t *testing.T) {
 			return srv
 		}
 		issue := seedIssue{Key: "LGA-1", Project: "LGA", ArtifactID: "artifact-1"}
-		if err := mix.readLaterPages(t.Context(), newAPI(serve(new(logtest.Buffer)).URL, "fixture-token", 1), []seedIssue{issue}); err != nil {
+		if err := mix.readLaterPages(t.Context(), newAPI(serve(new(logtest.Buffer)).URL, "fixture-token", 1), []seedIssue{issue}, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		want := map[string]routeCostRoute{}

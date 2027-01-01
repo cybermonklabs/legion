@@ -129,44 +129,46 @@ func readSeedObservation(ctx context.Context, a *api, c askSeedCheck) (seedObser
 	if err != nil || !strings.HasPrefix(base.Path, "/api/v2/") {
 		return obs, fmt.Errorf("not a verification route: %q", c.Path)
 	}
-	var answer map[string]any
-	var rows []any
-	path := c.Path
-	for {
-		res := a.call(ctx, "GET", path, who{person: c.Login}, nil)
-		if !res.ok() {
-			return obs, fmt.Errorf("GET %s: %d %s %v", path, res.status, trunc(res.body), res.err)
-		}
-		obs.Bytes += len(res.body)
-		dec := json.NewDecoder(bytes.NewReader(res.body))
-		dec.UseNumber()
-		answer = nil
-		if err := dec.Decode(&answer); err != nil {
-			return obs, err
-		}
-		if len(bytes.TrimSpace(res.body[dec.InputOffset():])) != 0 {
-			return obs, fmt.Errorf("unexpected data after JSON answer")
-		}
-		if c.TextBytes > 0 {
-			obs.TextBytes += seedAnswerTextBytes(answer)
-		}
-		page, isList := answer["items"].([]any)
-		if !isList {
-			break
-		}
-		rows = append(rows, page...)
-		answer["items"] = rows
-		next, err := nextSeedPage(base, answer, page, len(rows))
+	answer, err := obs.read(ctx, a, c.Path)
+	if err != nil {
+		return obs, err
+	}
+	if _, isList := answer["items"].([]any); isList {
+		query := base.Query()
+		query.Set("limit", strconv.Itoa(listPageLimit(c.Path)))
+		rows, err := wholeList(func(held int) (page listPage[any], err error) {
+			if held > 0 {
+				if answer, err = obs.read(ctx, a, base.Path+"?"+query.Encode()); err != nil {
+					return page, err
+				}
+			}
+			page.Items, _ = answer["items"].([]any)
+			read := held + len(page.Items)
+			if total, counted := answer["total"].(json.Number); counted {
+				query.Set("offset", strconv.Itoa(read))
+				count, err := strconv.Atoi(total.String())
+				page.Total = &count
+				return page, err
+			}
+			page.Total = &read
+			if len(page.Items) == 0 {
+				return page, nil
+			}
+			read++
+			last, _ := page.Items[len(page.Items)-1].(map[string]any)
+			at, _ := last["dismissed_at"].(string)
+			id, _ := last["thread_id"].(string)
+			before := at + "," + id
+			if at == "" || id == "" || query.Get("before") == before {
+				return page, fmt.Errorf("a list with no total, whose last row has no new position: %q", before)
+			}
+			query.Set("before", before)
+			return page, nil
+		})
 		if err != nil {
-			return obs, fmt.Errorf("GET %s: %w", path, err)
+			return obs, fmt.Errorf("the list %s: %w", c.Path, err)
 		}
-		if next == "" {
-			break
-		}
-		if next == path {
-			return obs, fmt.Errorf("GET %s: its next page is itself after %d rows", path, len(rows))
-		}
-		path = next
+		answer["items"] = rows
 	}
 	for i, want := range c.Counts {
 		got, err := seedFieldCount(answer, want.Field)
@@ -178,31 +180,25 @@ func readSeedObservation(ctx context.Context, a *api, c askSeedCheck) (seedObser
 	return obs, nil
 }
 
-func nextSeedPage(base *url.URL, answer map[string]any, page []any, read int) (string, error) {
-	total, counted := answer["total"].(json.Number)
-	query := base.Query()
-	query.Set("limit", strconv.Itoa(listPageLimit(base.String())))
-	switch {
-	case len(page) == 0:
-		if counted && total.String() != strconv.Itoa(read) {
-			return "", fmt.Errorf("the list ends at %d of its %s rows", read, total)
-		}
-		return "", nil
-	case counted:
-		if total.String() == strconv.Itoa(read) {
-			return "", nil
-		}
-		query.Set("offset", strconv.Itoa(read))
-	default:
-		last, _ := page[len(page)-1].(map[string]any)
-		at, _ := last["dismissed_at"].(string)
-		id, _ := last["thread_id"].(string)
-		if at == "" || id == "" {
-			return "", fmt.Errorf("a list with no total, whose last row has no position")
-		}
-		query.Set("before", at+","+id)
+func (o *seedObservation) read(ctx context.Context, a *api, path string) (map[string]any, error) {
+	res := a.call(ctx, "GET", path, who{person: o.Check.Login}, nil)
+	if !res.ok() {
+		return nil, fmt.Errorf("GET %s: %d %s %v", path, res.status, trunc(res.body), res.err)
 	}
-	return base.Path + "?" + query.Encode(), nil
+	o.Bytes += len(res.body)
+	dec := json.NewDecoder(bytes.NewReader(res.body))
+	dec.UseNumber()
+	var answer map[string]any
+	if err := dec.Decode(&answer); err != nil {
+		return nil, err
+	}
+	if len(bytes.TrimSpace(res.body[dec.InputOffset():])) != 0 {
+		return nil, fmt.Errorf("unexpected data after JSON answer")
+	}
+	if o.Check.TextBytes > 0 {
+		o.TextBytes += seedAnswerTextBytes(answer)
+	}
+	return answer, nil
 }
 
 func seedAnswerTextBytes(value any) int {
