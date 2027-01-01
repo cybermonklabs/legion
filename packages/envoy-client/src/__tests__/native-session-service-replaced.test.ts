@@ -232,6 +232,45 @@ describe("a replaced session that runs again", () => {
     ).toEqual(["maybe", "no", "maybe", "no"]);
   });
 
+  test("keeps the higher number of two readers until its own place has reached it", async () => {
+    const all = bench();
+    const { program, service, another } = all;
+    for (const session of [A, B]) service.predecessor(session, "gone", RIGHTS);
+    for (const n of [1, 2, 3, 4]) service.storeForAll([A, B, D], { id: digest(n), body: "{}" });
+    const finishes = async (reader: Program, n: number) => {
+      const copy = (await reader.page()).copies.find(({ message_id }) => message_id === digest(n));
+      if (copy === undefined) throw new Error(`no event ${n}`);
+      const { message_id, log_id, log_seq } = copy;
+      await reader.receipt({ handled: { message_id, log_id, log_seq } });
+    };
+    const runsAgain = async () => {
+      const again = another(A);
+      await again.stored({ base: service.list(A) ?? null });
+      return again;
+    };
+    const words = async (reader: Program) =>
+      (await reader.page()).copies.map(
+        (copy) => "handled_elsewhere" in copy && copy.handled_elsewhere
+      );
+    await program.replaces([B, A]);
+    await finishes(program, 3);
+    expect(await words(await runsAgain())).toEqual(["maybe", "maybe", "maybe", "no"]);
+
+    service.predecessor(A, "gone", RIGHTS);
+    const second = another(D);
+    await second.replaces([A]);
+    await finishes(second, 1);
+    const last = await runsAgain();
+    expect(await words(last)).toEqual(["maybe", "maybe", "maybe", "no"]);
+    const noted = () => service.snapshot().records.sessions.get(A)?.former_handled;
+    expect(noted()).toBeDefined();
+    const third = (await last.page()).copies[2];
+    if (third === undefined) throw new Error("no third copy");
+    const { seq, log_id, log_seq } = third;
+    await last.receipt({ place: { seq, log_id, log_seq } });
+    expect([service.place(A).seq, noted()]).toEqual([seq, undefined]);
+  });
+
   test("after its own end it hears no_list, and an end over the handover ends nothing", async () => {
     const all = bench();
     const before = all.another(A);
