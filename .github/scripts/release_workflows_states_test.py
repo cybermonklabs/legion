@@ -175,6 +175,16 @@ class ReleaseWorkflowCliChecksTest(ReleaseWorkflowTestCase):
         self.assertEqual(run.results["reserve_releases"]["result"], "skipped")
         self.assertEqual(run.ledger("reserve"), [])
 
+    def test_cli_plan_refuses_a_listed_plugin_no_release_step_carries(self):
+        world = self.world("uncarried-plugin")
+        world.cli = ("pi-enovy",)
+        run = WorkflowRun("uncarried-plugin", world, workflow_name="dispatch-grant-backfill.yaml",
+                          workflow_ref="example/project/.github/workflows/release.yaml@refs/heads/main")
+        self.assertEqual(run.results["plan_releases"]["result"], "failure")
+        self.assertIn("lists the plugin pi-enovy, which no release step carries", str(run.ledger("failure")))
+        self.assertEqual(run.results["reserve_releases"]["result"], "skipped")
+        self.assertEqual(run.ledger("reserve"), [])
+
     def test_cli_image_takes_only_packages_the_release_attested(self):
         # SHA256SUMS keeps the release's own attestation, so the plan resolves the release and each case
         # reaches image-assets in both image jobs.
