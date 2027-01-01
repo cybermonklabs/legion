@@ -118,7 +118,9 @@ async function readCell(
   }
 }
 
-type BoardPageParam = number | { readonly offset: number; readonly warning: BoardClaimWarning };
+export type BoardPageParam =
+  | number
+  | { readonly offset: number; readonly warning: BoardClaimWarning };
 export type BoardPages = InfiniteData<BoardPage, BoardPageParam>;
 
 function hasBoardPages(value: unknown): value is BoardPages {
