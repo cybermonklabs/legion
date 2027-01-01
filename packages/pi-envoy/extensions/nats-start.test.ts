@@ -11,6 +11,8 @@ import { until } from "@legion/test-fixtures/wait";
 import { type ConnectionOptions, errors, nkeys } from "@nats-io/nats-core";
 import type { connect as realConnect } from "@nats-io/transport-node";
 import { version as packageVersion } from "../package.json" with { type: "json" };
+import { RecordLoopSlice } from "../src/host-records";
+import { MESSAGE_TAKEN_ENTRY } from "../src/untaken-messages";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   createPi,
@@ -37,8 +39,6 @@ import {
   standInFetch,
   stillOn,
 } from "../test/listener-stand-in";
-import { RecordLoopSlice } from "../src/host-records";
-import { MESSAGE_TAKEN_ENTRY } from "../src/untaken-messages";
 import type { SessionContext } from "../test/stand-in-host";
 
 useExtensionHarness();
@@ -676,7 +676,7 @@ describe("envoy OMP extension", () => {
         await until(
           "the outage notice",
           rowProbe(() => {
-            intervals.at(-1)?.();
+            for (const tick of [...intervals, ...plainIntervals()]) tick();
             return notifications.some((m) => m.includes("inbound messages are unavailable"));
           })
         );
@@ -685,7 +685,7 @@ describe("envoy OMP extension", () => {
         await until(
           "the restored notice",
           rowProbe(() => {
-            intervals.at(-1)?.();
+            for (const tick of [...intervals, ...plainIntervals()]) tick();
             return notifications.some((m) => m.includes("inbound messages are back"));
           })
         );

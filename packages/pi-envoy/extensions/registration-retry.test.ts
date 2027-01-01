@@ -29,8 +29,8 @@ import {
   onPassClock,
   type PiFixture,
   plainIntervals,
-  rowProbe,
   routePlainIntervals,
+  rowProbe,
   sessionContext,
   settle,
   UNRACED_PASS_DEADLINE_MS,
@@ -48,11 +48,7 @@ import {
   standInFetch,
   TEST_STREAM_ID,
 } from "../test/listener-stand-in";
-import {
-  managedTimersStandIn,
-  type SessionContext,
-  type ToolResult,
-} from "../test/stand-in-host";
+import { managedTimersStandIn, type SessionContext, type ToolResult } from "../test/stand-in-host";
 import { followsIn } from "../test/stored-records";
 
 useExtensionHarness();
@@ -713,6 +709,7 @@ describe("envoy OMP extension", () => {
         await envoyExtension(fixture.pi);
         await fixture.handlers.get("session_start")?.({}, context);
         expect(notes).not.toContain(REGISTERED_NOTE);
+        expect(host.live()).toContain(`every ${START_CADENCE_MS} ms`);
         expect(host.pendingWork().earliestWakeup).not.toBeNull();
 
         available = true;
@@ -721,6 +718,12 @@ describe("envoy OMP extension", () => {
           "the start's retry to register",
           rowProbe(() => notes.includes(REGISTERED_NOTE))
         );
+        // A one-shot timer ends when it runs, as Oh My Pi's does at its deadline.
+        for (let round = 0; round < 3; round += 1) {
+          host.runTimeouts();
+          await settle();
+        }
+        expect(host.live()).toEqual([]);
         expect(host.pendingWork().earliestWakeup).toBeNull();
         expect(plainIntervals()).toHaveLength(1);
       })
@@ -1455,7 +1458,7 @@ describe("envoy OMP extension", () => {
           expect(claims).toBe(0);
           branch.push({ type: "custom", customType: "envoy-role-claim", data: { role } });
 
-          intervals[0]?.();
+          plainIntervals()[0]?.();
           await until(
             "the pass's claim",
             rowProbe(() => claims === 1)
@@ -1526,7 +1529,7 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("session_start")?.({}, context);
       await fixture.tools.find((tool) => tool.name === "envoy_role_set")?.execute("", { role });
       parkRoleRead = true;
-      intervals[0]?.();
+      plainIntervals()[0]?.();
       await settled("the tick's pass to park in its read of the role", parked.promise);
       resolving = false;
       const owedFrom = timers.length;

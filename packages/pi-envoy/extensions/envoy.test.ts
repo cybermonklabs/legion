@@ -2673,8 +2673,10 @@ async function bootSessionPod(
       notify: (message: string, level: string) => notices.push(`${level}: ${message}`),
     },
   };
+  const othersBeats = new Set(plainIntervals());
   await envoyExtension(fixture.pi);
   await fixture.handlers.get("session_start")?.({}, context);
+  const ownBeats = plainIntervals().filter((beat) => !othersBeats.has(beat));
   return {
     fixture,
     context,
@@ -2686,7 +2688,7 @@ async function bootSessionPod(
     },
     heartbeat: async () => {
       const before = listener.registrations(manager.id);
-      plainIntervals()[0]?.();
+      (ownBeats[0] ?? plainIntervals().find((beat) => !othersBeats.has(beat)))?.();
       await until(
         "the heartbeat's registration",
         () => listener.registrations(manager.id) > before

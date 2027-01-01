@@ -304,7 +304,8 @@ export function standInListenerFetch(
 
 interface ManagedTimer {
   readonly run: () => void;
-  readonly everyMs: number | undefined;
+  readonly delayMs: number;
+  readonly repeats: boolean;
   dueAt: number;
 }
 
@@ -312,18 +313,26 @@ interface ManagedTimer {
  * Oh My Pi's timers for extensions (`ctx.setInterval`, `ctx.setTimeout`, `ctx.clearTimer`) with
  * the host's `pendingWork()` answer: as in the host's managed-timers.ts, `earliestWakeup` is the
  * next deadline among these timers alone, and a plain timer never shows in it. Nothing runs until
- * `tick` runs the live ones.
+ * `tick` runs the live ones, or `runTimeouts` the live one-shot ones.
  */
 export function managedTimersStandIn(now: () => number = Date.now) {
   const timers = new Map<object, ManagedTimer>();
-  const start = (run: () => void, delayMs: number, everyMs: number | undefined): Timer => {
+  const start = (run: () => void, delayMs: number, repeats: boolean): Timer => {
     const handle = {};
-    timers.set(handle, { run, everyMs, dueAt: now() + delayMs });
+    timers.set(handle, { run, delayMs, repeats, dueAt: now() + delayMs });
     return handle as unknown as Timer;
   };
+  const runLive = (which: (timer: ManagedTimer) => boolean): void => {
+    for (const [handle, timer] of [...timers]) {
+      if (!timers.has(handle) || !which(timer)) continue;
+      if (timer.repeats) timer.dueAt = now() + timer.delayMs;
+      else timers.delete(handle);
+      timer.run();
+    }
+  };
   return {
-    setInterval: (run: () => void, everyMs: number): Timer => start(run, everyMs, everyMs),
-    setTimeout: (run: () => void, delayMs: number): Timer => start(run, delayMs, undefined),
+    setInterval: (run: () => void, everyMs: number): Timer => start(run, everyMs, true),
+    setTimeout: (run: () => void, delayMs: number): Timer => start(run, delayMs, false),
     clearTimer: (handle: Timer): void => void timers.delete(handle),
     pendingWork: () => {
       const dueAt = Math.min(...[...timers.values()].map((timer) => timer.dueAt));
@@ -333,13 +342,12 @@ export function managedTimersStandIn(now: () => number = Date.now) {
         earliestWakeup: Number.isFinite(dueAt) ? new Date(dueAt).toISOString() : null,
       };
     },
-    tick: (): void => {
-      for (const [handle, timer] of [...timers]) {
-        if (!timers.has(handle)) continue;
-        if (timer.everyMs === undefined) timers.delete(handle);
-        else timer.dueAt = now() + timer.everyMs;
-        timer.run();
-      }
-    },
+    /** Each live timer, as `every <ms> ms` or `once after <ms> ms`. */
+    live: (): string[] =>
+      [...timers.values()].map(({ repeats, delayMs }) =>
+        repeats ? `every ${delayMs} ms` : `once after ${delayMs} ms`
+      ),
+    tick: (): void => runLive(() => true),
+    runTimeouts: (): void => runLive((timer) => !timer.repeats),
   };
 }
