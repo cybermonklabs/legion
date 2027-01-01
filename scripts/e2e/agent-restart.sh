@@ -278,8 +278,8 @@ waits() {
   done
 }
 
-# frozen does the run of $what. The controller hears after three starts that failed, and a second notice would come
-# after as many more.
+# frozen does the run of $what. The controller hears after three failures of the pod in a row, and nothing of the issue
+# starts after that, so no second notice may come.
 frozen() {
   faulty=yes
   fault on || unknown "the fault did not start"
