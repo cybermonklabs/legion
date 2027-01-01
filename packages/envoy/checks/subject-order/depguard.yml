@@ -3074,7 +3074,6 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/store/integration/check_constraints_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/access' is"}
       - {linters: [depguard], path: "internal/dispatch/store/integration/check_constraints_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
       - {linters: [depguard], path: "internal/dispatch/store/integration/check_constraints_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githubreads' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/listener_triggers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
       - {linters: [depguard], path: "internal/dispatch/store/pool_one_trip_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/accesslog' is"}
       - {linters: [depguard], path: "internal/dispatch/store/qualified_need_reader_floor_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/workflowstore' is"}
       - {linters: [depguard], path: "internal/dispatch/store/question_map_revisions_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/graphstore' is"}
