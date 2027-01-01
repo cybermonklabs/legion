@@ -3,6 +3,7 @@ package intake
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -51,6 +52,53 @@ func TestVerifiedCloseRecoveryUsesOnlyTheCurrentAuthorizedAdmission(t *testing.T
 			if err != nil || got.Reopen.Event != 117 || got.Hint.Event != 120 || got.Issue.PersonActor != "latest-admitter" ||
 				len(got.Failures) != 1 || got.Failures[0].Event != 116 {
 				t.Fatalf("recovery returned %+v, %v, want reopen 117, admission 120, and closed result 116", got, err)
+			}
+		})
+	}
+}
+
+// TestVerifiedCloseRecoveryReadsPastTheDaemonsOwnTodo: a person reopens a verified close to backlog,
+// and the daemon then writes todo for a person (its own session's move, as after the person's
+// approval of the primary spec). The daemon's todo is no person's admission, so it neither admits the
+// root nor ends the reopen: after a later park, the person's own todo admits the root. With no
+// person's todo after it, the history has no authorized admission. The control: another status after
+// the reopen still ends it.
+func TestVerifiedCloseRecoveryReadsPastTheDaemonsOwnTodo(t *testing.T) {
+	const issue = "ACME-1"
+	closedAt := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	closed := json.RawMessage(`{"id":115,"seq":15,"type":"issue.closed","issue_key":"ACME-1","payload":{"key":"ACME-1","status":"done","closed_at":"2026-12-10T12:00:00Z","close":{"disposition":"verified","request_id":"a45df778-7cbd-44bf-88a8-904d3f019d26"}}}`)
+	reopen := json.RawMessage(`{"id":116,"seq":16,"type":"issue.updated","issue_key":"ACME-1","actor":{"kind":"user","id":"opener"},"payload":{"key":"ACME-1","status":"backlog","labels":["legion"],"changed":["status","closed_at"]}}`)
+	daemonTodo := json.RawMessage(`{"id":117,"seq":17,"type":"issue.updated","issue_key":"ACME-1","actor":{"kind":"session","id":"legion-daemon:ACME"},"payload":{"key":"ACME-1","status":"todo","labels":["legion"],"changed":["status"]}}`)
+	park := json.RawMessage(`{"id":118,"seq":18,"type":"issue.updated","issue_key":"ACME-1","actor":{"kind":"user","id":"parker"},"payload":{"key":"ACME-1","status":"backlog","labels":["legion"],"changed":["status"]}}`)
+	personTodo := json.RawMessage(`{"id":119,"seq":19,"type":"issue.updated","issue_key":"ACME-1","actor":{"kind":"user","id":"admitter"},"payload":{"key":"ACME-1","status":"todo","labels":["legion"],"changed":["status"]}}`)
+	inProgress := json.RawMessage(`{"id":117,"seq":17,"type":"issue.updated","issue_key":"ACME-1","actor":{"kind":"user","id":"mover"},"payload":{"key":"ACME-1","status":"in_progress","labels":["legion"],"changed":["status"]}}`)
+	for _, tc := range []struct {
+		name    string
+		tail    []json.RawMessage
+		through int64
+		wantErr string
+		waits   bool
+	}{
+		{name: "the person's todo after the daemon's todo and a park", tail: []json.RawMessage{daemonTodo, park, personTodo}, through: 19},
+		{name: "the daemon's todo with no person's todo after it", tail: []json.RawMessage{daemonTodo}, through: 17, wantErr: "no authorized admission", waits: true},
+		{name: "control: an in_progress after the reopen", tail: []json.RawMessage{inProgress}, through: 17, wantErr: "does not continue its authorized reopen"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := func(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
+				if key != issue || after != 14 {
+					t.Fatalf("read %s after %d, want %s after 14", key, after, issue)
+				}
+				return dispatch.EventPage{Events: append([]json.RawMessage{closed, reopen}, tc.tail...), Last: tc.through}, nil
+			}
+			got, err := ReadTaskReopenRecovery(t.Context(), read, issue, 15, tc.through, closedAt)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || errors.Is(err, ErrTaskReopenNotAdmitted) != tc.waits {
+					t.Fatalf("recovery returned %+v, %v, want %q (a wait for a person's todo: %t)", got, err, tc.wantErr, tc.waits)
+				}
+				return
+			}
+			if err != nil || got.Reopen.Event != 116 || got.Hint.Event != 119 || got.Issue.PersonActor != "admitter" {
+				t.Fatalf("recovery returned %+v, %v, want reopen 116 and the person's admission 119", got, err)
 			}
 		})
 	}

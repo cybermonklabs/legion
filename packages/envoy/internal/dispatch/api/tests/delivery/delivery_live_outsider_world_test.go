@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -288,6 +290,14 @@ func (world *outsiderViewWorld) merge(t *testing.T, pull outsiderMerge) {
 	}
 }
 
+func (world *outsiderViewWorld) loseFetch(t *testing.T, number int) {
+	t.Helper()
+	if err := delivery.MarkPullRequestUnfetchable(t.Context(), world.rig.Database.Pool, "acme/widgets", number, "the pull request is gone"); err != nil {
+		t.Fatalf("mark pull request %d unfetchable: %v", number, err)
+	}
+	world.hub.PassQuiet(t)
+}
+
 func (world *outsiderViewWorld) fail(t *testing.T, message string) {
 	t.Helper()
 	apitest.SeedExec(t, world.rig.Database, "the last error and event of the deliveries", `update delivery_settings set last_error = $1, last_event_at = now()`, message)
@@ -389,14 +399,28 @@ type outsiderPage struct {
 
 func (world *outsiderViewWorld) open(t *testing.T, who string, as http.Header) *outsiderPage {
 	t.Helper()
+	return world.openViews(t, who, as, map[string]core.DeliveryLiveView{
+		"timeline": testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, ""),
+		"measures": testserver.PresetView(core.DeliveryLiveMeasuresForTest, 7, ""),
+		"pipeline": testserver.LivePipelineView(nil),
+	})
+}
+
+func (world *outsiderViewWorld) openViews(t *testing.T, who string, as http.Header, views map[string]core.DeliveryLiveView) *outsiderPage {
+	t.Helper()
 	page := &outsiderPage{who: who, client: world.rig.DialBuild(t, "dev", as), bodies: map[string]json.RawMessage{}, frames: map[string]int{}}
-	page.client.Send(t, testserver.DeliverySubscribe("timeline", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
-	page.client.Send(t, testserver.DeliverySubscribe("measures", testserver.PresetView(core.DeliveryLiveMeasuresForTest, 7, "")))
-	page.client.Send(t, testserver.DeliverySubscribe("pipeline", testserver.LivePipelineView(nil)))
-	for len(page.bodies) < len(outsiderViews) {
+	for _, view := range slices.Backward(slices.Sorted(maps.Keys(views))) {
+		page.client.Send(t, testserver.DeliverySubscribe(view, views[view]))
+	}
+	for len(page.bodies) < len(views) {
 		page.take(t, who+"'s first snapshot of each view")
 	}
 	return page
+}
+
+func (page *outsiderPage) leave(t *testing.T, view string) {
+	t.Helper()
+	page.client.Send(t, apiaccess.LiveUnsubscribe{Type: "unsubscribe", Sub: view})
 }
 
 func (world *outsiderViewWorld) openListed(t *testing.T) *outsiderPage {
@@ -498,6 +522,39 @@ func (page *outsiderPage) takeUntilError(t *testing.T, words string) {
 	}
 }
 
+func (page *outsiderPage) takeUntilUnfetchable(t *testing.T, want int) {
+	t.Helper()
+	for {
+		frame := page.take(t, fmt.Sprintf("%s's freshness with %d unfetchable pull requests", page.who, want))
+		if frame.view == "" && unfetchableIn(t, frame.sent) == want {
+			return
+		}
+	}
+}
+
+func unfetchableIn(t *testing.T, sent []byte) int {
+	t.Helper()
+	var shown struct {
+		Freshness delivery.DeliveryFreshnessView
+	}
+	if err := json.Unmarshal(sent, &shown); err != nil {
+		t.Fatalf("read the freshness of %s: %v", sent, err)
+	}
+	return shown.Freshness.UnfetchableCount
+}
+
+func positionIn(t *testing.T, sent []byte) (seq string, changedAt *time.Time) {
+	t.Helper()
+	var shown struct {
+		Seq       string     `json:"seq"`
+		ChangedAt *time.Time `json:"changed_at"`
+	}
+	if err := json.Unmarshal(sent, &shown); err != nil {
+		t.Fatalf("read the position of %s: %v", sent, err)
+	}
+	return shown.Seq, shown.ChangedAt
+}
+
 func (page *outsiderPage) takeFirstVerdicts(t *testing.T) {
 	t.Helper()
 	page.takeUntil(t, "the freshness of each view it opened", func(page *outsiderPage) bool {
@@ -506,13 +563,15 @@ func (page *outsiderPage) takeFirstVerdicts(t *testing.T) {
 	clear(page.frames)
 }
 
-func (page *outsiderPage) takeWhatWasSent(t *testing.T) {
+func (page *outsiderPage) takeWhatWasSent(t *testing.T) (came map[string]int) {
 	t.Helper()
 	page.client.Send(t, testserver.DeliverySubscribe("fence", core.DeliveryLiveView{Kind: "a view that no socket serves"}))
 	for refused := (*dispatchwire.LiveError)(nil); refused == nil; {
 		_, refused = page.next(t, "the refusal behind the frames that "+page.who+" was sent so far")
 	}
+	came = maps.Clone(page.frames)
 	clear(page.frames)
+	return came
 }
 
 func (page *outsiderPage) shows(view, words string) bool {
