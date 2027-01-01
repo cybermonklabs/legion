@@ -10,7 +10,7 @@ export TEST_STAND_INS=$scratch/stand-ins
 running_stand_ins() {
   local pid
   while read -r pid; do
-    ! kill -0 "$pid" 2>/dev/null || printf '%s\n' "$pid"
+    ! grep -qsaF -- "$scratch/" "/proc/$pid/environ" || printf '%s\n' "$pid"
   done <"$TEST_STAND_INS"
 }
 part_runs=()
