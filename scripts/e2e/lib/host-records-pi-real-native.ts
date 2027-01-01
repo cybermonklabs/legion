@@ -4,11 +4,11 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { jetstreamManager } from "@nats-io/jetstream";
 import type { PiHost } from "./host-records-pi-host";
-import { asJsonl, piRows } from "./host-records-pi-rows";
+import { asJsonl, piEntries, piRows } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
 import { claimedRole } from "./host-records-role";
 import { confirmedPlace, newestOf } from "./host-records-real-native-pace";
-import { type Json, jsonl, matching, Refusal, record, until } from "./host-records-runtime";
+import { type Json, jsonl, matching, Refusal, record, text, until } from "./host-records-runtime";
 
 /**
  * A real Oh My Pi on Envoy's native path, at the real services of scripts/e2e/native-services.sh. The sessions reach project NAT alone,
@@ -465,6 +465,38 @@ async function registersForThePodOf(services: string, host: PiHost, session: str
   if (signedIn.code !== 0) throw new Refusal(`The new conversation is not registered at the broker: ${signedIn.err.slice(0, 800)}`);
 }
 
+const NAMED_IN_THE_LOG = /no registration for this pod's session ([0-9a-f-]{36}) yet/g;
+
+interface Cleared {
+  readonly session: string;
+  readonly clearedAt: number;
+  readonly registeredAt: number;
+  /** Ends once the program has answered the person, with how long that took. */
+  readonly answered: Promise<number>;
+}
+
+/**
+ * The person starts a new conversation, and the pod's watch registers it `afterMs` later, or at once. The program signs the new session in
+ * before it answers the person, so the new session's id comes from the line that it writes when the broker refuses it.
+ */
+async function clearsAndRegisters(scenarios: PiScenarios, host: PiHost, known: readonly string[], afterMs: number): Promise<Cleared> {
+  const clearedAt = Date.now();
+  const answered = host.omp({ type: "new_session" }).then((data) => {
+    assert.notEqual(data.cancelled, true, "The program did not open a new conversation");
+    return Date.now() - clearedAt;
+  });
+  answered.catch((error: unknown) => console.error(`native-clear: the program did not answer the /clear: ${String(error).slice(0, 600)}`));
+  const session = await until(
+    "the program to name its new session",
+    async () => [...(await host.file("stderr")).matchAll(NAMED_IN_THE_LOG)].map(([, id]) => id!).find((id) => !known.includes(id)),
+    60_000,
+    () => host.programLog().slice(-3_000)
+  );
+  await Bun.sleep(Math.max(0, clearedAt + afterMs - Date.now()));
+  await registersForThePodOf(scenarios.rig.realServices!, host, session);
+  return { session, clearedAt, registeredAt: Date.now(), answered };
+}
+
 /**
  * The person starts a new conversation in a session on native. An agent on the relay writes to the new conversation and to the one before it.
  * The first message shows once in the new conversation and nowhere else, and the second shows once.
@@ -561,15 +593,13 @@ export async function piClearsAgainOnNative(scenarios: PiScenarios, dir: string)
     const listed = (await before.newest())?.seq ?? 0;
     const left = number > CLEARS ? marker(`under-way-at-clear-${number}`) : undefined;
     const leftSeq = left === undefined ? undefined : (await scenarios.relay.publish(old, left)).ack.seq;
-    const clearedAt = Date.now();
-    assert.notEqual((await host.omp({ type: "new_session" })).cancelled, true);
-    const session = (await host.state()).session as string;
-    assert(!sessions.includes(session), "The program did not open a new conversation");
+    const { session, clearedAt, registeredAt, answered: cleared } = await clearsAndRegisters(scenarios, host, sessions, 0);
     sessions.push(session);
-    await registersForThePodOf(scenarios.rig.realServices!, host, session);
-    const answered = host.promptStarted(`HOST-RECORDS-START-AGAIN-${number}`).then((ended) => ended());
+    const answered = cleared.then(async (ms) => {
+      await (await host.promptStarted(`HOST-RECORDS-START-AGAIN-${number}`))();
+      return ms;
+    });
     answered.catch((error: unknown) => console.error(`native-clear-again: the first prompt of ${session} failed: ${String(error).slice(0, 600)}`));
-    const registeredAfterMs = Date.now() - clearedAt;
     await until(
       `the log to hold the handover of ${old}`,
       async () => {
@@ -598,7 +628,8 @@ export async function piClearsAgainOnNative(scenarios: PiScenarios, dir: string)
             () => host.programLog().slice(-3_000)
           ),
     ]);
-    await answered;
+    const answeredAfterMs = await answered;
+    assert.equal((await host.state()).session, session, "The program is in another conversation than the one that it named");
     const firstHandover = (await before.lists()).find(({ seq, isHandover }) => seq > listed && isHandover === true);
     assert(firstHandover !== undefined, `The log holds no handover of ${old} any more`);
     const handover = { seq: firstHandover.seq as number, at: Date.parse(String(firstHandover.at)) };
@@ -622,7 +653,8 @@ export async function piClearsAgainOnNative(scenarios: PiScenarios, dir: string)
       leftSeq,
       placeOfTheOld,
       leftSinceHandoverMs: leftShownAt === undefined ? undefined : leftShownAt - handover.at,
-      registeredAfterMs,
+      registeredAfterMs: registeredAt - clearedAt,
+      answeredAfterMs,
       mailboxCopies: (await fresh.copies(words)).length,
     };
     times.push(timed);
@@ -661,6 +693,100 @@ export async function piClearsAgainOnNative(scenarios: PiScenarios, dir: string)
   if (times.slice(0, CLEARS).some(({ storedSinceHandoverMs }) => storedSinceHandoverMs > SENT_LATE_MS)) throw new Refusal(`The driver sent a message later than ${SENT_LATE_MS} ms after the handover`);
   const slow = shown.filter((ms) => ms > FIRST_MAIL_MS).length;
   assert.equal(slow, 0, `${slow} of ${CLEARS} first messages showed more than ${FIRST_MAIL_MS} ms after the handover`);
+}
+
+const REGISTERED_AFTER_MS = [0, 5_000, 120_000];
+const FIRST_MAIL_MAX_MS = 240_000;
+
+/** What the agent or the person reads in a conversation that is none of `words`, and the program's own lines since `from`. */
+async function toldMeanwhile(host: PiHost, session: string, words: string, from: number): Promise<Json> {
+  const entries = piEntries(await host.journal(session));
+  const shown = entries
+    .filter(({ type }) => type === "custom_message" || type === "message")
+    .map(({ type, customType, display, timestamp, content, message }) => ({
+      at: timestamp,
+      kind: customType ?? message?.role ?? type,
+      display,
+      text: text(content ?? message?.content ?? "").slice(0, 600),
+    }))
+    .filter(({ text: said }) => !said.includes(words));
+  const asked = jsonl(await host.file("output"))
+    .slice(from)
+    .filter(({ type, method }) => type === "extension_ui_request" && method !== "setWidget")
+    .map(({ method, message, title, statusText }) => ({ method, text: String(message ?? statusText ?? title ?? "").slice(0, 600) }));
+  return { shown, asked };
+}
+
+/** One host's three new conversations, each registered later than the one before it. */
+async function clearsRegisteredLate(scenarios: PiScenarios, host: PiHost, path: "relay" | "native"): Promise<readonly Json[]> {
+  const sessions = [host.id];
+  const found: Json[] = [];
+  const rowsIn = async (of: string, words: string): Promise<number> => matching(asJsonl(piRows(await host.journal(of), of)), of, words).length;
+  for (const afterMs of REGISTERED_AFTER_MS) {
+    const mark = `HOST-RECORDS-late-${path}-${afterMs}-${randomUUID()}`;
+    const outputFrom = jsonl(await host.file("output")).length;
+    const errorsFrom = (await host.file("stderr")).length;
+    const { session, clearedAt, registeredAt, answered } = await clearsAndRegisters(scenarios, host, sessions, afterMs);
+    sessions.push(session);
+    const prompted = answered.then(async (ms) => {
+      await (await host.promptStarted(`HOST-RECORDS-START-LATE-${afterMs}`))();
+      return ms;
+    });
+    prompted.catch(() => undefined);
+    const sent: { readonly words: string; readonly at: number }[] = [];
+    let firstShownAt: number | undefined;
+    for (const end = registeredAt + FIRST_MAIL_MAX_MS; firstShownAt === undefined && Date.now() < end; await Bun.sleep(100)) {
+      if (Date.now() - (sent.at(-1)?.at ?? 0) >= 1_000) {
+        const words = `${mark}-${String(sent.length + 1).padStart(3, "0")}`;
+        sent.push({ words, at: Date.now() });
+        await scenarios.relay.publish(session, words);
+      }
+      if ((await rowsIn(session, mark).catch(() => 0)) > 0) firstShownAt = Date.now();
+    }
+    const answeredAfterMs = await prompted;
+    await Bun.sleep(LATE_COPY_MS);
+    const counts = await Promise.all(sent.map(async ({ words }) => ({ number: words.slice(-3), here: await rowsIn(session, words), before: (await Promise.all(sessions.slice(0, -1).map((each) => rowsIn(each, words)))).reduce((sum, rows) => sum + rows, 0) })));
+    const line = {
+      path,
+      afterMs,
+      registeredAfterMs: registeredAt - clearedAt,
+      answeredAfterMs,
+      firstShownSinceRegisteredMs: firstShownAt === undefined ? null : firstShownAt - registeredAt,
+      firstShownSinceClearedMs: firstShownAt === undefined ? null : firstShownAt - clearedAt,
+      sent: sent.length,
+      notShown: counts.filter(({ here, before }) => here + before === 0).map(({ number }) => number),
+      shownTwice: counts.filter(({ here, before }) => here + before > 1).map(({ number }) => number),
+    };
+    console.log(`clear-registered-late ${JSON.stringify(line)}`);
+    const told = await toldMeanwhile(host, session, mark, outputFrom);
+    record(join(host.dir, "registered-late.jsonl"), { at: Date.now(), ...line, session, sent, counts, told, errors: (await host.file("stderr")).slice(errorsFrom).slice(0, 8_000) });
+    console.log(`clear-registered-late-told ${JSON.stringify({ path, afterMs, told }).slice(0, 3_000)}`);
+    writeFileSync(join(host.dir, `conversation-${sessions.length - 1}.jsonl`), await host.journal(session), { mode: 0o600 });
+    found.push(line);
+  }
+  await host.capture("final-native");
+  return found;
+}
+
+/**
+ * How long a person waits for a new conversation, and the conversation for its first message, where the pod's watch registers it at once, 5 s
+ * or 120 s later. The same on the relay and on native. Nothing is judged but that each host shows a message in the end, and none twice.
+ */
+export async function piClearsRegisteredLate(scenarios: PiScenarios, dir: string): Promise<void> {
+  servicesOf(scenarios);
+  const native = scenarios.pi(join(dir, "native"));
+  const relay = scenarios.pi(join(dir, "relay"), { environment: onRelay() });
+  const stores = await startNative(scenarios, native);
+  await relay.start();
+  await until("the first conversation to have its list on native", async () => ((await stores.list()) !== undefined ? true : undefined), 180_000, () => native.programLog().slice(-3_000));
+  await Bun.sleep(Number(process.env.HOST_RECORDS_SERVICES_AGE_MS ?? "0"));
+  const ended = await Promise.allSettled([clearsRegisteredLate(scenarios, relay, "relay"), clearsRegisteredLate(scenarios, native, "native")]);
+  for (const each of ended) if (each.status === "rejected") throw each.reason;
+  const lines = ended.flatMap((each) => (each.status === "fulfilled" ? each.value : []));
+  for (const line of lines) {
+    assert(line.firstShownSinceRegisteredMs !== null, `No message came into the new conversation: ${JSON.stringify(line)}`);
+    assert.equal(line.shownTwice.length, 0, `A message shows twice: ${JSON.stringify(line)}`);
+  }
 }
 
 /**

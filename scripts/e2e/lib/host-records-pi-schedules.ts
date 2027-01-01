@@ -84,7 +84,7 @@ import {
   piRetriedInTheOtherMode,
   piRetryKilledAtTheRow,
 } from "./host-records-retry-in-the-other-mode";
-import { piBeginsOnNative, piClearsAgainOnNative, piClearsOnNative, piKilledOnNative, piMovesToNative } from "./host-records-pi-real-native";
+import { piBeginsOnNative, piClearsAgainOnNative, piClearsOnNative, piClearsRegisteredLate, piKilledOnNative, piMovesToNative } from "./host-records-pi-real-native";
 import { roleMessage } from "./host-records-role";
 
 export type PiSchedule = Schedule & { readonly host: "pi" };
@@ -264,6 +264,7 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   { case: "follows", name: "native-killed", placement: ["local"], run: piKilledOnNative },
   { case: "follows", name: "native-clears", placement: ["local"], run: piClearsOnNative },
   { case: "follows", name: "native-clears-again", placement: ["local"], run: piClearsAgainOnNative },
+  { case: "follows", name: "clears-registered-late", placement: ["local"], run: piClearsRegisteredLate },
   { case: "follows", name: "native-paced", placement: ["local"], run: piPacedOnNative },
   { case: "follows", name: "topics-asked-by-name", placement: ["local"] },
   { case: "follows", name: "asked-while-a-person-ends", placement: ["local"] },
