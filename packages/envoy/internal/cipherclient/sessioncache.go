@@ -148,13 +148,13 @@ func (c *lockedSessionCache) load(name string) (*sessionCacheEntry, error) {
 		return nil, err
 	}
 	defer func() { c.lookup.failed("close entry", file.Close()) }()
-	data, err := io.ReadAll(io.LimitReader(file, sessionCacheEntryLimit+1))
+	data, err := io.ReadAll(io.LimitReader(file, 8<<20))
 	if err != nil {
 		c.lookup.failed("read entry", err)
 		return nil, err
 	}
 	var entry sessionCacheEntry
-	if len(data) > sessionCacheEntryLimit || !uniqueJSON(data) || json.Unmarshal(data, &entry) != nil {
+	if !uniqueJSON(data) || json.Unmarshal(data, &entry) != nil {
 		return nil, nil
 	}
 	return &entry, nil
