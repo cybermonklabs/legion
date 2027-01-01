@@ -35,8 +35,18 @@ func bepLines(t *testing.T, bep *bepRead) []byte {
 		lines = append(lines, v)
 	}
 	add(`{"id":{"started":{}},"started":{"uuid":"invocation-1","command":"test"}}`)
-	add(fmt.Sprintf(`{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":%q}}}`, bep.Commit))
-	options := []string{fmt.Sprintf(`{"optionName":"repo_env","optionValue":"LEGION_BASE_SHA=%s"}`, bep.Base)}
+	metadata := map[string]string{"COMMIT_SHA": bep.Commit}
+	var options []string
+	if bep.BaseMetadata {
+		metadata["BASE_SHA"] = bep.Base
+	} else {
+		options = append(options, fmt.Sprintf(`{"optionName":"repo_env","optionValue":"LEGION_BASE_SHA=%s"}`, bep.Base))
+	}
+	b, err := json.Marshal(map[string]any{"id": map[string]any{"buildMetadata": map[string]any{}}, "buildMetadata": map[string]any{"metadata": metadata}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	add(string(b))
 	for name, value := range bep.Options {
 		options = append(options, fmt.Sprintf(`{"optionName":%q,"optionValue":%q}`, name, value))
 	}

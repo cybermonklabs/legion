@@ -223,6 +223,12 @@ type bepRead struct {
 	Built       []string           `json:"built"`
 	Failed      map[string]string  `json:"failed,omitempty"`
 	Tests       map[string]bepTest `json:"tests"`
+	// BaseMetadata says the stream names its base as --build_metadata=BASE_SHA alone. The planner
+	// (mergebot/build_command/common.sh) names it so where the repository has no
+	// bazel/stage-change-base.py, and then stages no base file.
+	BaseMetadata bool `json:"base_metadata,omitempty"`
+	// The forms in which the stream named its base.
+	baseAsMetadata, baseAsOption bool
 }
 
 type bepTest struct {
@@ -872,7 +878,8 @@ func checkTested(out *result, r *buildRunRecord) {
 		if part.BEP.Base != s.BaseSHA {
 			out.fail("part %s's BEP names base %q, not the staging's base %s", part.Job, part.BEP.Base, s.BaseSHA)
 		}
-		if len(part.BaseFiles) == 0 {
+		// A part whose BEP names the base as build metadata alone stages no base file (common.sh).
+		if len(part.BaseFiles) == 0 && !part.BEP.BaseMetadata {
 			out.unread("part %s records no staged base file", part.Job)
 			continue
 		}
@@ -1144,10 +1151,12 @@ func (bep *bepRead) commandLine(line *runner.BazelCommandLine) error {
 					bep.SizeFilters = append(bep.SizeFilters, option.Value)
 				}
 			case "repo_env":
-				// The bot reads a run's comparison base from this option
-				// (mergebotgithub's ownCIBaseSHAOption); the check reads the same one.
+				// The bot reads a run's comparison base from this option and from the build
+				// metadata BASE_SHA (mergebot/build_result.go); the check reads the same two.
 				if base, ok := strings.CutPrefix(option.Value, "LEGION_BASE_SHA="); ok {
-					bep.Base = base
+					if err := bep.nameBase(base, false); err != nil {
+						return err
+					}
 				}
 			case "remote_cache":
 				endpoint, err := recordedCacheEndpoint(option.Value)
@@ -1163,12 +1172,30 @@ func (bep *bepRead) commandLine(line *runner.BazelCommandLine) error {
 	return nil
 }
 
+// nameBase takes a base the stream names. As the bot's reader does, it takes build metadata only
+// when it names a base, and it refuses a stream that names two.
+func (bep *bepRead) nameBase(base string, metadata bool) error {
+	if metadata && base == "" {
+		return nil
+	}
+	if bep.Base != "" && bep.Base != base {
+		return fmt.Errorf("the BEP names two bases, %s and %s", bep.Base, base)
+	}
+	bep.Base = base
+	bep.baseAsMetadata = bep.baseAsMetadata || metadata
+	bep.baseAsOption = bep.baseAsOption || !metadata
+	return nil
+}
+
 func readBEP(r io.Reader) (bepRead, error) {
 	bep := bepRead{Options: map[string]string{}, Built: []string{}, Failed: map[string]string{}, Tests: map[string]bepTest{}}
 	built := map[string]bool{}
 	run, err := runner.ScanBazelBEP[bepEvent](r, func(e *bepEvent) error {
 		if e.BuildMetadata != nil {
 			bep.Commit = e.BuildMetadata.Metadata["COMMIT_SHA"]
+			if err := bep.nameBase(e.BuildMetadata.Metadata["BASE_SHA"], true); err != nil {
+				return err
+			}
 		}
 		if err := bep.commandLine(e.CommandLine); err != nil {
 			return err
@@ -1206,5 +1233,6 @@ func readBEP(r io.Reader) (bepRead, error) {
 		return bep, err
 	}
 	bep.Complete, bep.Command, bep.Built = run.Complete, run.Command, slices.Sorted(maps.Keys(built))
+	bep.BaseMetadata = bep.baseAsMetadata && !bep.baseAsOption
 	return bep, nil
 }
