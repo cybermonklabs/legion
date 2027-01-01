@@ -210,6 +210,69 @@ func TestAHandedBackStartThatWaitsStartsOnceAfterTheWait(t *testing.T) {
 	}
 }
 
+// A start that the roster's pass handed back to the machine (AnswerTaskStart) and whose launch waits is kept, and made
+// once, when a later pass answers it again during the wait (INFRA-10393). The roster's pass keeps an ask whose answer
+// returned an error (answerTaskStarts), as the answer of a handed-back start whose launch waits can, so the next pass
+// answers the same start again. That answer must launch nothing and keep the start standing (TaskStartWait), since the
+// machine's retry after the wait makes it (handedBackLaunchUnderWay), and the retry must then make the start exactly
+// once. The sibling test TestAHandedBackStartThatWaitsStartsOnceAfterTheWait has no second answer. The round-6 tester
+// found this gap with a probe, which this test reuses. The test fails while a later answer during the wait goes past
+// the early return for a handed-back launch under way.
+func TestAHandedBackStartAnsweredAgainWhileItsLaunchWaitsIsMadeOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		claim  func() Claim
+		spawns []fake.SpawnResult
+		waited int
+		wait   func(h *harness) (time.Duration, bool)
+	}{
+		{name: "the launch waits for its pod's update round", claim: queuedClaim, waited: 1, wait: podRoundRetryWait,
+			spawns: []fake.SpawnResult{{Err: fmt.Errorf("launch %s: %w", testToken, runtime.ErrAwaitingPodRound)}}},
+		{name: "the launch waits out the hour that its failed launches fill", claim: queuedWithinTheHour, wait: launchFailureHoldWait},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, _ := refusingHarness(t, tc.claim(), func(h *harness) {
+				windowLimits(&h.deps)
+				h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return token == testToken, nil }
+				h.deps.TaskStartDue = func(Claim) {}
+			})
+			h.rt.ScriptSpawn(tc.spawns...)
+			h.m.mu.Lock()
+			h.m.taskStartAsked = &askedTaskStart{requested: true, cause: "a by-command start row's retry"}
+			h.m.mu.Unlock()
+
+			still, err := h.m.AnswerTaskStart(h.ctx, false)
+			wait, waits := tc.wait(h)
+			if c := h.claim(); launchesOf(h) != tc.waited || c.Locator != nil || !waits || h.m.TaskStartWait() == nil {
+				t.Fatalf("the premise: the handed-back start = (%t, %v) made %d launch attempts, and the claim is %s over %+v, waits %t, and "+
+					"TaskStartWait = %v; want %d attempts, no process, the launch's wait and the start standing", still, err, launchesOf(h),
+					c.State, c.Locator, waits, h.m.TaskStartWait(), tc.waited)
+			}
+
+			again, err := h.m.AnswerTaskStart(h.ctx, false)
+			if c := h.claim(); again || err != nil || launchesOf(h) != tc.waited || c.Locator != nil || h.m.TaskStartWait() == nil {
+				t.Fatalf("a later pass's answer while the handed-back launch waits = (%t, %v); the claim made %d launch attempts, is %s over "+
+					"%+v, and TaskStartWait = %v; want (false, nil), no new attempt, no process and the start still standing",
+					again, err, launchesOf(h), c.State, c.Locator, h.m.TaskStartWait())
+			}
+
+			h.advance(wait)
+
+			c := h.claim()
+			if launchesOf(h) != tc.waited+1 || c.Locator == nil {
+				t.Fatalf("after the wait (%s) the handed-back start made %d launch attempts in all, and the claim is %s over %+v; want exactly "+
+					"one more attempt and a process: the later pass's answer during the wait lost the start", wait, launchesOf(h), c.State,
+					c.Locator)
+			}
+			if err := h.m.TaskStartWait(); err != nil {
+				t.Fatalf("after the start TaskStartWait = %v; want nil: the start row finishes once a process started", err)
+			}
+		})
+	}
+}
+
 // A start that the roster's pass handed back to the machine (AnswerTaskStart) is made exactly once when the wake pacing
 // holds its launch, also for a task worker whose process died (INFRA-10393). The death of an exact task claim's process
 // queues the claim over its ended process for the roster (taskProcessDied); a start row's retry then asks the roster for
@@ -596,6 +659,81 @@ func TestAnEndBeforeTheRostersAnswerEndsTheStartTheMachineAskedFor(t *testing.T)
 			if left != nil || still || launchesOf(h) != 0 || c.Locator != nil {
 				t.Fatalf("after an end newer than the start the machine asked the roster for, TaskStartWait = %v, and the roster's answer = (%t, %v) made %d launch "+
 					"attempts (the claim is %s over %+v); want no standing start and no launch: the end ended the start", left, still, err, launchesOf(h), c.State, c.Locator)
+			}
+		})
+	}
+}
+
+// An end of the session of a queued exact task claim whose boot relaunch is owed ends the start that the machine asked
+// the task roster for (INFRA-10393). Such an end goes to endSession, not to the queued claim's end (endQueuedSession
+// reads the owed boot relaunch and hands the end on), so endSession must drop the ask too, after its fences, and the
+// roster's answer must start nothing. The controls: an end of another pod's process is fenced and leaves the start
+// standing, and the roster's answer makes it once, as with no end. The round-6 tester found this gap with a probe,
+// which this test reuses. The test fails while endSession keeps the ask, and the fenced control fails while endSession
+// drops the ask before its fences.
+func TestAnEndOfAQueuedClaimOwedABootRelaunchEndsTheStartTheMachineAskedFor(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		end    func(h *harness)
+		stands bool
+	}{
+		{name: "the daemon ends the claim's session", end: func(h *harness) {
+			h.must(RequestEnd{Claim: h.token, Reason: "the workflow ends the session"})
+		}},
+		{name: "control: an end of another pod's process", stands: true, end: func(h *harness) {
+			_ = h.handle(RequestEnd{Claim: h.token, PodUID: "pod-of-another-launch", Reason: "the workflow ends the session"})
+		}},
+		{name: "control: no end", stands: true, end: func(*harness) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := queuedClaim()
+			c.Generation, c.BootRelaunchOwed = 1, true
+			asks := &atomic.Int32{}
+			h, _ := refusingHarness(t, c, func(h *harness) {
+				h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return token == testToken, nil }
+				h.deps.TaskStartDue = func(Claim) { asks.Add(1) }
+			})
+			h.m.mu.Lock()
+			h.m.claim.LastStartRow = 42
+			err := h.m.launchGated(h.ctx, false, false, true, nil, "a start row's retry", false)
+			asked := h.m.taskStartAsked
+			h.m.mu.Unlock()
+			stored, found, rerr := h.store.ReadClaim(h.ctx, h.token)
+			if err != nil || asks.Load() != 1 || asked == nil || asked.handedBack || h.m.TaskStartWait() == nil || launchesOf(h) != 0 ||
+				rerr != nil || !found || !stored.BootRelaunchOwed || stored.State != StateQueued {
+				t.Fatalf("the premise: the requested start returned %v, asked the roster %d times, keeps %+v, waits %v and made %d launches; "+
+					"the stored claim is %s, boot relaunch owed %t (found %t, %v); want one plain ask kept and standing, no launch and the "+
+					"boot relaunch owed", err, asks.Load(), asked, h.m.TaskStartWait(), launchesOf(h), stored.State, stored.BootRelaunchOwed,
+					found, rerr)
+			}
+
+			tc.end(h)
+			after, left := h.claim(), h.m.TaskStartWait()
+			// An end that goes past endSession's fences ends the session (ended), and that end writes the boot relaunch as no
+			// longer owed. The machine's mark of the cancel (BootRelaunchCancelled) is in memory only, and the end's own write
+			// clears it (writeClaim), so the premise reads the stored claim.
+			stored, found, rerr = h.store.ReadClaim(h.ctx, h.token)
+			if !tc.stands && (rerr != nil || !found || stored.BootRelaunchOwed) {
+				t.Fatalf("the premise: the end did not reach endSession: the stored claim is %s, its boot relaunch owed %t (found %t, %v); "+
+					"the claim is %s over %+v", stored.State, stored.BootRelaunchOwed, found, rerr, after.State, after.Locator)
+			}
+			still, err := h.m.AnswerTaskStart(h.ctx, false)
+			done := h.claim()
+			t.Logf("after the end: the claim %s, the stored boot relaunch owed %t; TaskStartWait %v; the roster's answer = (%t, %v); %d launch "+
+				"attempts; the claim %s over %+v", after.State, stored.BootRelaunchOwed, left, still, err, launchesOf(h), done.State, done.Locator)
+			if tc.stands {
+				if left == nil || launchesOf(h) != 1 {
+					t.Fatalf("control: after an end that does not act, TaskStartWait = %v, and the roster's answer = (%t, %v) made %d launch "+
+						"attempts; want the start standing and made once", left, still, err, launchesOf(h))
+				}
+				return
+			}
+			if left != nil || launchesOf(h) != 0 {
+				t.Fatalf("after an end of the queued claim whose boot relaunch was owed (endSession), TaskStartWait = %v, and the roster's "+
+					"answer = (%t, %v) made %d launch attempts; want no standing start and no launch: the end ended the start", left, still,
+					err, launchesOf(h))
 			}
 		})
 	}
