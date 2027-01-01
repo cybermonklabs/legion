@@ -15,23 +15,29 @@ import (
 )
 
 type heldWhileWaiting struct {
-	PID   uint32
-	Holds bool
+	PID      uint32
+	Holds    bool
+	Started  *time.Time
+	Age      time.Duration
+	Observed time.Time
 }
 
 func runnerHoldsWhileItWaits(t *testing.T, store *Store, waited, mode, read string) heldWhileWaiting {
 	t.Helper()
 	ctx := context.Background()
 	return testwait.Until(t, fmt.Sprintf("a session to queue for %s's %s", waited, mode), func() (heldWhileWaiting, bool) {
-		var reading heldWhileWaiting
+		reading := heldWhileWaiting{Observed: time.Now()}
+		var ageMicros int64
 		err := store.Pool.QueryRow(ctx, `
 			with locks as materialized (select * from pg_locks)
 			select w.pid, exists(select 1 from locks h where h.pid = w.pid and h.granted
-				and h.relation = $3::regclass and h.mode = 'AccessExclusiveLock')
+				and h.relation = $3::regclass and h.mode = 'AccessExclusiveLock'), w.waitstart,
+				coalesce((extract(epoch from clock_timestamp() - w.waitstart) * 1000000)::bigint, 0)
 			from locks w where w.relation = $1::regclass and w.mode = $2 and not w.granted
 				and w.database = (select oid from pg_database where datname = current_database())
 			limit 1
-		`, waited, mode, read).Scan(&reading.PID, &reading.Holds)
+		`, waited, mode, read).Scan(&reading.PID, &reading.Holds, &reading.Started, &ageMicros)
+		reading.Age = time.Duration(ageMicros) * time.Microsecond
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return reading, false
@@ -40,6 +46,24 @@ func runnerHoldsWhileItWaits(t *testing.T, store *Store, waited, mode, read stri
 		}
 		return reading, true
 	})
+}
+
+func logLockProbeDuration(t *testing.T, store *Store, waiting heldWhileWaiting) {
+	t.Helper()
+	elapsed := waiting.Age + time.Since(waiting.Observed)
+	if waiting.Started == nil {
+		t.Log("store lock probe: UNKNOWN (missing PostgreSQL wait start)")
+		return
+	}
+	var sameWait bool
+	err := store.Pool.QueryRow(context.Background(), `
+		select exists(select 1 from pg_locks where pid = $1 and waitstart = $2 and not granted)
+	`, waiting.PID, *waiting.Started).Scan(&sameWait)
+	if err != nil || !sameWait {
+		t.Logf("store lock probe: UNKNOWN (original wait ended or lookup failed: %v)", err)
+		return
+	}
+	t.Logf("store lock probe: duration=%s same_wait=%t", elapsed, sameWait)
 }
 
 func readWhileTheRunnerWaits(t *testing.T, store *Store, read string) int {
@@ -81,12 +105,15 @@ func TestSearchMigrationsLockOneTableAtATime(t *testing.T) {
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.Migrate(ctx) }()
 
-	if waiting := runnerHoldsWhileItWaits(t, store, "messages", "AccessExclusiveLock", "issues"); waiting.Holds {
+	waiting := runnerHoldsWhileItWaits(t, store, "messages", "AccessExclusiveLock", "issues")
+	if waiting.Holds {
 		t.Fatalf("while the runner (pid %d) waited for messages, it held issues' ACCESS EXCLUSIVE lock, which a read of issues waits behind", waiting.PID)
 	}
 	if version := readWhileTheRunnerWaits(t, store, "issues"); version != 60 {
 		t.Errorf("while the runner waited for messages, schema_migrations was at %d, want 60 (0056-0060 committed one by one)", version)
 	}
+
+	logLockProbeDuration(t, store, waiting)
 
 	movePastEveryPause(t, fake)
 	err = testwait.Receive(t, "the runner to give up on 0061 after its last attempt", migrated)
