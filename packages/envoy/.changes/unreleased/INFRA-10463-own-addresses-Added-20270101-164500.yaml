@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Nine routes of `/api/v2` that only Dispatch's own programs call also answer under `/api/internal`: the record of a
+  verdict on a task (`PUT /issues/{key}/attestations/…`) and on its pull request (`PUT /issues/{key}/pull-request-attestations/…`),
+  `GET /access/person`, `GET /projects/{key}/membership`, `GET /projects/{key}/exclusion-roster`, `GET /search-coverage` and
+  `GET /merge-bot/shadow` at the same path, `GET /access/projects/{key}/repositories` as `GET /projects/{key}/repositories`,
+  and `GET /projects/{key}/privacy-state` as `GET /projects/{key}/privacy`. The old addresses still answer.
+time: 2027-01-01T16:45:00Z
+custom:
+  Issue: INFRA-10463

@@ -25,6 +25,7 @@ const (
 	Worker          Program = "the worker of the launch"
 	LegionTool      Program = "the plugins' legion tool"
 	PrivacyStore    Program = "a store that holds a copy"
+	CtxMemory       Program = "ctx-memory"
 	SecretsBroker   Program = "the secrets broker"
 	SearchMeasure   Program = "scripts/search-measure"
 	CoverageProbe   Program = "the probe of the search index"
