@@ -123,7 +123,13 @@ func TestTheProofFindsWhatASecondCutLoses(t *testing.T) {
 		"revoke execute on function kept() from " + app + ";\n" +
 		"create function encoding_refuse() returns void language plpgsql as $$ begin if current_setting('server_encoding') <> 'UTF8' then raise exception 'not UTF8'; end if; end $$;\n" +
 		"select encoding_refuse();\n" +
-		"drop function encoding_refuse();\n"
+		"drop function encoding_refuse();\n" +
+		"create sequence numbers;\n" +
+		"revoke all on numbers from public, " + app + ";\n" +
+		"create view shown as select id from t;\n" +
+		"revoke all on shown from public, " + app + ";\n" +
+		"create table parted (id integer primary key) partition by range (id);\n" +
+		"revoke all on parted from public, " + app + ";\n"
 	refusing := []string{"create function encoding_refuse()", "select encoding_refuse()", "drop function encoding_refuse()"}
 	lists.guards = append(lists.guards, guard{file: refusal, statements: refusing})
 	cut := cutTwice(t, newScratchRepo(t), server, covered, crafted{
@@ -147,6 +153,7 @@ func TestTheProofFindsWhatASecondCutLoses(t *testing.T) {
 	statement := func(line string) string { return strings.TrimSuffix(line, ";\n") }
 	onGrouped := lineOf(t, cut.text, "REVOKE", "grouped", app)
 	onLater := lineOf(t, cut.text, "REVOKE", "later", "public", app)
+	onEachKind := []string{lineOf(t, cut.text, "REVOKE", "numbers", app), lineOf(t, cut.text, "REVOKE", "shown", app), lineOf(t, cut.text, "REVOKE", "parted", app)}
 	onAllTables := lineOf(t, cut.text, "revoke all on all tables", reader)
 	onKept := lineOf(t, cut.text, "REVOKE", "kept()", app)
 	onG := lineOf(t, cut.text, "REVOKE", " g()", app)
@@ -165,6 +172,11 @@ func TestTheProofFindsWhatASecondCutLoses(t *testing.T) {
 		note       string
 	}{
 		{name: "the revoke on a view", text: cut.without(t, onGrouped), lists: lists, want: []finding{{"rights", app + "|INSERT, SELECT|public.grouped"}}},
+		{name: "the revokes on a sequence, a plain view and a partitioned table", text: cut.without(t, onEachKind...), lists: lists, want: []finding{
+			{"rights", "PUBLIC|USAGE|public.numbers"}, {"rights", app + "|USAGE|public.numbers"},
+			{"rights", "PUBLIC|SELECT|public.shown"}, {"rights", app + "|SELECT|public.shown"},
+			{"rights", "PUBLIC|SELECT|public.parted"}, {"rights", app + "|SELECT|public.parted"},
+		}},
 		{name: "the word public in the revoke on a table", text: strings.Replace(cut.text, onLater, strings.Replace(onLater, "public, ", "", 1), 1), lists: lists, want: []finding{{"rights", "PUBLIC|SELECT|public.later"}}},
 		{name: "the revoke on all tables", text: cut.without(t, onAllTables), lists: lists, want: []finding{{"coverage", statement(onAllTables)}, {"rights", reader + "|INSERT|public.t"}, {"rights", reader + "|INSERT|public.grouped"}}},
 		{name: "the revoke on a function that no newer file names", text: cut.without(t, onKept), lists: lists, want: []finding{{"coverage", statement(onKept)}}},
