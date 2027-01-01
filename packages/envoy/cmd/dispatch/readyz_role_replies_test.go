@@ -156,8 +156,8 @@ func TestReadyzNamesARefusedRoleReply(t *testing.T) {
 		t.Parallel()
 		worker := startTaggedRole(t, storetest.Open(t), "role-replies", "worker", dispatchOptions{})
 		worker.waitHealthy(t)
-		if told, _ := worker.roleHealth(t); told.Delivery != roleDeliveryListener || told.Replies != nil {
-			t.Errorf("/healthz says %+v with the setting unset, want %q and no state", told, roleDeliveryListener)
+		if told, _ := worker.roleHealth(t); told.Delivery != deliveryListener || told.Replies != nil {
+			t.Errorf("/healthz says %+v with the setting unset, want %q and no state", told, deliveryListener)
 		}
 	})
 	t.Run("refused after it was given", func(t *testing.T) {

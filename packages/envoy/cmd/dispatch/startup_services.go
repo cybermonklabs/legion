@@ -288,6 +288,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.TrustedProxyRanges = boot.TrustedProxyRanges
 	built.InsecureCookie = boot.InsecureCookie
 	built.EnvoyURL = boot.EnvoyURL
+	built.EnvoyDirectory = state.envoyDirectory
 	built.EnvoyToken = boot.EnvoyToken
 	built.EnvoyAccountTokenFile = boot.EnvoyAccountTokenFile
 	built.EnvoyGoogleAudience = boot.EnvoyGoogleAudience
