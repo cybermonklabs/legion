@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 import { act, render, screen } from "@testing-library/react";
 
-import { LOADING_HOLD_MS, useLoadingHold } from "./useLoadingHold";
+import { LOADING_HOLD_MS } from "../../lib/loading-hold";
+import { useLoadingHold } from "./issue-loading";
 
 function Frame({ name }: { name: string }) {
   return <p data-testid="frame">{useLoadingHold() ? name : null}</p>;

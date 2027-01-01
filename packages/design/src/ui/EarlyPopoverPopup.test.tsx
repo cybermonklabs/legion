@@ -32,8 +32,3 @@ test("the early popup of a modal is drawn in the modal, above it", () => {
   expect(classesOf("Early")).toContain("z-(--layer-popup-in-modal)");
   modal.remove();
 });
-
-test("the early popup draws nothing while it waits for its button", () => {
-  render(<EarlyPopoverPopup aria-label="Early" role="dialog" waits />);
-  expect(screen.queryByRole("dialog")).toBeNull();
-});

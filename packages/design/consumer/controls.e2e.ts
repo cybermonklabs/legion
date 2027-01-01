@@ -195,14 +195,16 @@ for (const width of [1440, 390]) {
     const corners = await page.evaluate(() =>
       [
         ...document.querySelectorAll(
-          'main [data-row]:not([data-row="small"]) > button, main [data-row="disclosure"] button'
+          'main [data-row]:not([data-row="small"]) > :is(a, button), main [data-row="disclosure"] button'
         ),
       ].map((button) => ({
         name: button.getAttribute("aria-label") ?? (button.textContent ?? "").trim(),
         radius: getComputedStyle(button).borderTopLeftRadius,
       }))
     );
-    expect(corners.map(({ name }) => name)).toContain("Details");
+    expect(corners.map(({ name }) => name)).toEqual(
+      expect.arrayContaining(["Back to the list", "Details"])
+    );
     expect(corners.length).toBeGreaterThan(10);
     expect(
       [...corners, ...fieldsDrawn].filter(({ radius }) => radius !== "6px").map(({ name }) => name)

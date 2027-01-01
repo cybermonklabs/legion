@@ -42,6 +42,7 @@ export function EarlyList({
     window.addEventListener("keydown", goIn, true);
     return () => window.removeEventListener("keydown", goIn, true);
   }, [box, returnFocusRef]);
+  if (waits) return null;
   return (
     <EarlyPopoverPopup
       {...props}
@@ -50,7 +51,6 @@ export function EarlyList({
       id={id}
       onScroll={onScroll}
       role={dialog ? "dialog" : undefined}
-      waits={waits}
     >
       {children}
     </EarlyPopoverPopup>

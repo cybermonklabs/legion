@@ -3,7 +3,6 @@ export {
   Button,
   type ButtonProps,
   type ButtonVariant,
-  COMPACT_SECONDARY,
   type InlineButtonProps,
 } from "./Button";
 export { ButtonLink, type ButtonLinkProps } from "./ButtonLink";

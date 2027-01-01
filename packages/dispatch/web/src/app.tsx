@@ -72,7 +72,7 @@ import { ChoiceSwapRange } from "./features/issue-page/ChoiceSwapRange";
 import { useIssuePageChoice } from "./features/issue-page/choice";
 import { PageDrawings } from "./features/issue-page/drawing";
 import { IconRail } from "./features/issue-page/IconRail";
-import { IssuePageFrame } from "./features/issue-page/IssuePageFrame";
+import { IssueLoadingStatus, IssuePageFrame } from "./features/issue-page/IssuePageFrame";
 import {
   type MarginDrawer,
   MarginSlotProvider,
@@ -321,7 +321,9 @@ function ShellSkeleton(): ReactNode {
       <header
         className={`flex items-center px-3 xl:hidden ${railBorder} ${railBg} ${railText} border-b`}
       >
-        <span className="flex min-h-9 items-center text-sm font-semibold">Dispatch</span>
+        <span className="flex min-h-9 items-center text-sm font-semibold any-pointer-coarse:min-h-11">
+          Dispatch
+        </span>
       </header>
       <PaletteScope name="rail">
         <aside
@@ -1074,6 +1076,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             tabIndex={-1}
           >
             <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
+            {issueFrame ? <IssueLoadingStatus /> : null}
             <ErrorBoundary region="this page" resetKey={location.pathname}>
               <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <PageFallback />}>
                 <PageDrawings

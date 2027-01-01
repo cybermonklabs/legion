@@ -55,7 +55,6 @@ export const stalledDotBorder = "border-dot-warning";
 export const offlineDotBorder = "border-ink-disabled";
 export const unknownDotBorder = "border-dot-unknown";
 export const primaryButtonBg = "bg-primary text-on-accent";
-export const primaryButtonHoverBg = "hover:bg-primary-hover";
 export const primaryButtonEnabledHoverBg = "not-refused:hover:bg-primary-hover";
 export const secondaryButtonText = "text-ink-secondary";
 export const secondaryButtonBorder = "border-line-strong";
