@@ -16,11 +16,12 @@ import (
 
 // TestARetroOfAClosedIssueWhoseStartAPauseCutShortStartsAgainWhenTheEndLandsAfterTheResume: the issue is done, so the
 // queued claim of its implementer is over, and only the start of the issue's own retro after the close
-// (supervise.RetroAfterClose) may launch it. A pause's stop cuts that start short. The end of the start fails once while
-// the pause stands, and the claim's own retry ends the start only after the resume, so no stop row runs the resume's
-// late pass. That end must owe the start its launch and ask the task roster for a new read. The roster's next start of
-// the retro, which names RetroAfterClose because the issue is done, must then launch the worker exactly once more, while
-// a start that ends with the issue stays refused.
+// (supervise.RetroAfterClose) may launch it. The end that an earlier daemon already sent for its pause (legacyPauseEnd)
+// cuts that start short; a pause of this release cuts no start. The end fails once while the pause stands, and the
+// claim's own retry ends the start only after the resume, so no stop row runs the resume's late pass. That end must owe
+// the start its launch and ask the task roster for a new read. The roster's next start of the retro, which names
+// RetroAfterClose because the issue is done, must then launch the worker exactly once more, while a start that ends with
+// the issue stays refused.
 func TestARetroOfAClosedIssueWhoseStartAPauseCutShortStartsAgainWhenTheEndLandsAfterTheResume(t *testing.T) {
 	t.Parallel()
 	planted := errors.New("planted: the store did not answer whether the pause stands")
@@ -74,18 +75,18 @@ func TestARetroOfAClosedIssueWhoseStartAPauseCutShortStartsAgainWhenTheEndLandsA
 			pauseWakeWait, reached && !answered, early, answered, r.logs.String())
 	}
 
-	held := r.pauseLegion()
+	held := r.seedEarlierPause()
 	stopRunner := (&workflowRuntime{pool: r.pool, records: record.NewStore(), projectID: "legion", dispatchProject: "LEGION",
 		log: r.pauses.log, handlers: r.handlers, taskIssues: r.tasks}).newOutbox(nil, r.sup, r.st, nil, false)
 	stopRow := mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue,
 		Role: claim.RoleImplementer, Generation: 1, Pause: held.ID, Reason: "project LEGION is paused"}, time.Now())
 	failStands.Store(true)
 	stopped := make(chan error, 1)
-	go func() { stopped <- stopRunner.execute(r.ctx, stopRow) }()
+	go func() { stopped <- r.machine.Handle(r.ctx, legacyPauseEnd(held, r.worker.Token)) }()
 	testwait.Receive(t, "the stop cutting the retro's start short", r.start.cut)
 	close(r.start.release)
 	startErr := testwait.Receive(t, "the cut-short start's answer", started)
-	stopErr := testwait.Receive(t, "the stop row's first answer", stopped)
+	stopErr := testwait.Receive(t, "the earlier stop's first end", stopped)
 	if c := r.machine.Claim(); !errors.Is(stopErr, planted) || c.State != supervise.StateLaunching || c.Locator != nil ||
 		r.clock.liveOfKind(supervise.TimerPause) != 1 {
 		t.Fatalf("the premise: the stop's end of the retro's start it cut short (start answered %v) answered %v and left the implementer %s with process %+v and %d retries of its end armed; want the end failed on the planted error with the claim still launching over no process and its own retry armed\nlog:\n%s",
