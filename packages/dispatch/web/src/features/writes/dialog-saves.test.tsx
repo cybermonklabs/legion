@@ -96,13 +96,14 @@ const DIALOGS: Record<string, DialogRow> = {
     closes: "once its save lands",
     dialog: ({ close, save, saving }) => (
       <ConfirmDialog
-        body="It is gone for good."
         busyLabel={saving ? "Deleting…" : undefined}
         confirmLabel="Delete"
         onCancel={close}
         onConfirm={save}
         title="Delete Design notes?"
-      />
+      >
+        It is gone for good.
+      </ConfirmDialog>
     ),
     press: "Delete",
   },
@@ -110,12 +111,13 @@ const DIALOGS: Record<string, DialogRow> = {
     closes: "at its press",
     dialog: ({ close, save }) => (
       <ConfirmDialog
-        body="Give ownership of CORE to bob?"
         confirmLabel="Transfer ownership"
         onCancel={close}
         onConfirm={save}
         title="Transfer ownership?"
-      />
+      >
+        Give ownership of CORE to bob?
+      </ConfirmDialog>
     ),
     press: "Transfer ownership",
   },

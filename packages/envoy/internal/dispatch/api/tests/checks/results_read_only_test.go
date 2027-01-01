@@ -1324,17 +1324,24 @@ func newParityIdentity(t *testing.T, appKey string) *parityPair {
 
 func (p *parityPair) stack(t *testing.T, who, token string) *parityStack {
 	t.Helper()
+	return p.stackOn(t, who, token, nil)
+}
+
+func (p *parityPair) stackOn(t *testing.T, who, token string, database *store.Store) *parityStack {
+	t.Helper()
 	stack := &parityStack{t: t, who: who, token: token, github: &parityGitHub{}, calls: &parityCalls{counts: map[string]int{}},
 		record: apitest.NewCIRecordRig(t), documentClock: clocktest.New(time.Now())}
 	stack.counter = parityStandIn(t, stack.github, stack.calls)
 	pageWaits := clocktest.New(time.Now())
 	pageWaits.MoveAtEachArm(t)
 	stack.rig = testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		App:           &auth.AppConfig{ClientID: "Iv1.test", PEM: p.appKey},
-		GithubAPIBase: stack.counter.URL(),
-		DocumentClock: stack.documentClock,
-		PageWaits:     pageWaits,
-		CiRecord:      stack.record,
+		App:             &auth.AppConfig{ClientID: "Iv1.test", PEM: p.appKey},
+		GithubAPIBase:   stack.counter.URL(),
+		DocumentClock:   stack.documentClock,
+		PageWaits:       pageWaits,
+		CiRecord:        stack.record,
+		Store:           database,
+		DocsTestOptions: apitest.DocsTestOptions{LeavesOwedSettlements: true},
 	})
 	(*api.ServerResultsClockForTest(stack.rig.Served)) = p.clock.Now
 	stack.rig.Broker.Says(parityWriterToken, p.writing)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -161,4 +162,38 @@ func TestEachPlanRouteHidesANeedOfAnIssueTheReaderCannotSee(t *testing.T) {
 	}
 	write(2)
 	check(t, "after-private", 2, true)
+}
+
+func TestAPlanOrAStepIDOfAHiddenIssueIsRefusedWithoutThatIssuesName(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	hidden, own := testserver.DefaultDependencyIssue(t, tour), testserver.DefaultDependencyIssue(t, tour)
+	step := apitest.ImplementerStart(nil)
+	delete(step, "actor")
+	records := []struct {
+		path, code string
+		body       map[string]any
+	}{
+		{"/plans/" + uuid.NewString(), contracts.PlanOtherIssueCode, map[string]any{"source": "default", "generation": 1, "tasks": []map[string]any{apitest.GraphTask("work")}}},
+		{"/steps/" + uuid.NewString(), contracts.StepOtherIssueCode, step},
+	}
+	refusedBody := func(path, code string, body map[string]any) string {
+		refused := apitest.WantStatus(t, "write "+path+" under another issue", own.Call(t, http.MethodPut, path, own.Daemon, body), http.StatusConflict)
+		if !strings.Contains(refused.Body.String(), `"`+code+`"`) || !strings.Contains(refused.Body.String(), own.Issue.Key) {
+			t.Errorf("PUT %s answers %s, want %s naming %s", path, refused.Body, code, own.Issue.Key)
+		}
+		return refused.Body.String()
+	}
+	for _, record := range records {
+		apitest.WantStatus(t, "make "+record.path, hidden.Call(t, http.MethodPut, record.path, hidden.Daemon, record.body), http.StatusOK)
+		if body := refusedBody(record.path, record.code, record.body); !strings.Contains(body, hidden.Issue.Key) {
+			t.Errorf("PUT %s answers %s, want the name of %s, which every daemon sees", record.path, body, hidden.Issue.Key)
+		}
+	}
+	makeSightProjectPrivate(t, tour, core.LegionProjectOfForTest(hidden.Issue.Key))
+	for _, record := range records {
+		if body := refusedBody(record.path, record.code, record.body); strings.Contains(body, hidden.Issue.Key) || !strings.Contains(body, "another issue") {
+			t.Errorf("PUT %s answers a daemon that does not see %s: %s", record.path, hidden.Issue.Key, body)
+		}
+	}
 }

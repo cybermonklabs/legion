@@ -84,6 +84,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // buildCommit is the legion commit this binary was built from. The image build stamps it
@@ -208,7 +209,7 @@ func main() {
 	fatal(refuseAirlockTestSettingsInProduction(cfg, storeBackend))
 	fatal(refuseTestTimeUnitInOrdinaryBuild(cfg, testTimeUnitAllowed))
 	fatal(refuseHoldReadWithoutOperator(cfg))
-	fatal(refuseSessionPathSettings(cfg.NATS.SessionPaths, nativeGrant() != nil))
+	fatal(refuseSessionPathSettings(cfg.NATS.SessionPaths))
 	giveUp, apiClock := testGiveUp(cfg.TestGiveUp)
 	profiles, err := readProfiles(cfg.ProfilesFile, serviceNames(cfg))
 	fatal(err)
@@ -334,7 +335,7 @@ func main() {
 	senderID := uuid.NewString()
 	started, err := boot(ctx, brokerBoot{
 		LoadPolicy: func(serving context.Context) (*policy.Current, error) {
-			return loadFirstPolicy(serving, loader, groupReader, registry, firstGroupReadsWait)
+			return loadFirstPolicy(serving, loader, groupReader, registry, firstGroupReadsWait, brokerPrivateSecrets(&cfg)...)
 		},
 		StartListener: func(serving context.Context, current *policy.Current, onConnected func()) {
 			go (&reread.Listener{
@@ -540,6 +541,8 @@ func main() {
 		NATSEnds:     endRoutes(cfg.NATS, login),
 		SessionPaths: paths.routes(cfg, natsTokens),
 	}
+	deps.OrdinaryGrades = newOrdinaryGradeService(cfg.OrdinaryGrades, st, secretStore, cfg.Secrets.Prefix(),
+		newGitHubApp(cfg, retry, kms), &http.Client{Timeout: ordinaryGradeProviderTimeout})
 	if airlockCA != nil {
 		deps.ProxyReady = airlockCA.Ready
 	}
@@ -622,7 +625,7 @@ func main() {
 		deps := natscallout.Deps{
 			Introspect: natsIntrospect(provider, natsMetrics), ServiceToken: natsTokens.Verify,
 			DaemonProjects: identities.Registry.ProjectsForAccount,
-			Paths:          paths.atTheHub, NativeGrant: nativeGrant(), Lists: paths.holdList, Label: login.connectionLabel,
+			Paths:          paths.atTheHub, NativeGrant: natsgrant.NativeSession, Lists: paths.holdList, Label: login.connectionLabel,
 			Log: slog.Default(), Metrics: natsMetrics,
 			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
 			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
@@ -1712,7 +1715,7 @@ const firstGroupReadsWait = 15 * time.Second
 // waits up to wait for those reads, so the pod does not serve its first requests with no group
 // read yet. A read still under way after the wait goes on, and its group admits nobody until it
 // ends; a failed one is read again at the next load (groups.Reader.Want).
-func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader *groups.Reader, registry *metrics.Registry, wait time.Duration) (*policy.Current, error) {
+func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader *groups.Reader, registry *metrics.Registry, wait time.Duration, private ...string) (*policy.Current, error) {
 	groupReader.Start(serving)
 	current, err := policy.NewCurrent(serving, loader, policyRefresh)
 	if err != nil {
@@ -1725,8 +1728,22 @@ func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader 
 	groupReader.WaitReads(firstReads)
 	cancel()
 	policy.NewPolicyGauges(registry, current)
-	policy.NewUnservableSecrets(registry, current)
+	policy.NewUnservableSecrets(registry, current, private...)
 	return current, nil
+}
+
+// brokerPrivateSecrets is the store id of each secret the broker reads as its own credential and
+// never serves: the ordinary grades' GitHub App secret, when ordinary grades are configured. The
+// configuration check has already proved its name has a slug.
+func brokerPrivateSecrets(cfg *config.Config) []string {
+	if cfg.OrdinaryGrades == nil {
+		return nil
+	}
+	slug, err := policy.NameToSlug(cfg.OrdinaryGrades.GitHubAppSecret)
+	if err != nil {
+		return nil
+	}
+	return []string{cfg.Secrets.Prefix() + slug}
 }
 
 // The request machine answers every question the model judge asks of the broker. The assertion

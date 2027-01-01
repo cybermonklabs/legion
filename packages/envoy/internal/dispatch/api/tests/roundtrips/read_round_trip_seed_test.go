@@ -22,6 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -41,7 +44,7 @@ type threadCorpus struct {
 
 // roundTripItems is one row more than a page holds, so a count over it covers a list that is cut to
 // its page and the reads that take every row.
-const roundTripItems = core.DefaultListLimitForTest + 1
+const roundTripItems = issues.DefaultListLimitForTest + 1
 
 // fillRoundTripCorpus writes the asks, their replies and answers and the comments by their handlers: a
 // read that sends a statement for each row of some table shows it only on items that have all the rows
@@ -166,14 +169,14 @@ func fillRoundTripCorpus(t *testing.T, handler http.Handler, served *api.ServerF
 	return c
 }
 
-func requireRoundTripCorpusHolds(t *testing.T, handler http.Handler, c threadCorpus, n int, at func(path string) string) (askroutes.AskRead, core.CommentReadForTest) {
+func requireRoundTripCorpusHolds(t *testing.T, handler http.Handler, c threadCorpus, n int, at func(path string) string) (askroutes.AskRead, conversationkit.CommentReadForTest) {
 	t.Helper()
 	read := apitest.RoundTripSeedRead[askroutes.AskRead](t, handler, at("/api/v1/asks/"+c.ask))
 	apitest.RequireSeedCount(t, "long-ask replies", len(read.Replies), n)
 	apitest.RequireSeedCount(t, "long-ask edits", len(read.Edits), n)
 	apitest.RequireSeedCount(t, "long-ask answers", len(read.Answers), n)
 	requireRoundTripListedAsksHold(t, handler, c, n, at)
-	comments := apitest.RoundTripSeedRead[core.CommentReadForTest](t, handler, at("/api/v1/comments/"+c.comment))
+	comments := apitest.RoundTripSeedRead[conversationkit.CommentReadForTest](t, handler, at("/api/v1/comments/"+c.comment))
 	apitest.RequireSeedCount(t, "comment thread replies", len(comments.Replies), n)
 	for _, reply := range slices.Concat(read.Replies, comments.Replies) {
 		if len(reply.Deliveries) != 1 || reply.Deliveries[0].FirstTriedAt == nil || reply.Deliveries[0].StoppedAt == nil {
@@ -260,7 +263,7 @@ func requireRoundTripListedAsksHold(t *testing.T, handler http.Handler, c thread
 
 func requireRoundTripInboxHolds(t *testing.T, handler http.Handler, n int, at func(path string) string) {
 	t.Helper()
-	inbox := apitest.RoundTripSeedRead[[]core.InboxAskForTest](t, handler, at("/api/v1/inbox?project=RINB"))
+	inbox := apitest.RoundTripSeedRead[[]inbox.InboxAskForTest](t, handler, at("/api/v1/inbox?project=RINB"))
 	apitest.RequireSeedCount(t, "open Inbox asks", len(inbox), n)
 	for _, ask := range inbox {
 		apitest.RequireSeedCount(t, "replies in Inbox ask "+ask.ID, len(ask.Thread.Replies), 2)
@@ -275,7 +278,7 @@ func seedDocumentAskAlone(t *testing.T, handler http.Handler, question string) {
 	createRoundTripAsk(t, handler, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
 		"question": question, "actor": apitest.SessionActor(), "anchor": map[string]any{"artifact": document.ID, "quote": "No issue."},
 	})
-	inbox := apitest.RoundTripSeedRead[[]core.InboxAskForTest](t, handler, "/api/v1/inbox?project=RDOC")
+	inbox := apitest.RoundTripSeedRead[[]inbox.InboxAskForTest](t, handler, "/api/v1/inbox?project=RDOC")
 	apitest.RequireSeedCount(t, "RDOC Inbox asks", len(inbox), 1)
 	if inbox[0].Issue != nil || len(inbox[0].Thread.Replies) != 0 {
 		t.Fatalf("RDOC's Inbox ask has issue %+v and %d replies, want none of either", inbox[0].Issue, len(inbox[0].Thread.Replies))

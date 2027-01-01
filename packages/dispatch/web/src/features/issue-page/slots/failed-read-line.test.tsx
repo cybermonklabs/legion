@@ -1,17 +1,25 @@
 import { expect, spyOn, test } from "bun:test";
 import { act, render, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { focusPageMain } from "../../shell/roving";
+import { landOnRow } from "../IssueTree";
 import { presetPath } from "../issue-address";
 import { framesByHand } from "../outline-fixtures";
 import { CONTROL_LABELS } from "../page-words";
 import { FAILED_READ_RETRY, TAB_STOP_ROW } from "../tree-focus";
 import { useIssueKeymap } from "../useIssueKeymap";
-import { FailedReadLine } from "./failed-read-line";
+import { FailedReadLine, useRetryFocus } from "./failed-read-line";
 import { ViewStage } from "./stage";
 
 function blurWhenDisabled(): () => void {
@@ -380,6 +388,84 @@ test("a focus the view puts on a control in the render its failed read's line le
   } finally {
     view.unmount();
   }
+});
+
+function CardAfterRetryView({
+  answered,
+  card,
+  held,
+}: {
+  answered: boolean;
+  card: boolean;
+  held: RefObject<AbortController | undefined>;
+}): ReactNode {
+  const [acts, arm] = useRetryFocus("the address");
+  const [asked, setAsked] = useState(false);
+  const drawn = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (card && drawn.current !== null) {
+      landOnRow(drawn.current, held, undefined, acts?.current?.signal);
+    }
+  }, [acts, card, held]);
+  return (
+    <main>
+      <button type="button">A control that stays</button>
+      {answered ? null : (
+        <FailedReadLine
+          message="Couldn't read the comment's place."
+          onRetry={() => {
+            arm();
+            setAsked(true);
+          }}
+          retrying={asked}
+        />
+      )}
+      {card ? (
+        <div ref={drawn} tabIndex={-1}>
+          The comment's card.
+        </div>
+      ) : null}
+    </main>
+  );
+}
+
+async function retryThenCard(
+  drawn: "after the line" | "with the line's end",
+  between?: string
+): Promise<{ readonly card: boolean; readonly stays: boolean }> {
+  (document.activeElement as HTMLElement | null)?.blur();
+  const user = userEvent.setup();
+  const held: { current: AbortController | undefined } = { current: undefined };
+  const view = render(<CardAfterRetryView answered={false} card={false} held={held} />);
+  try {
+    const stays = view.getByRole("button", { name: "A control that stays" });
+    await user.click(view.getByRole("button", { name: "Retry" }));
+    view.rerender(
+      <CardAfterRetryView answered card={drawn === "with the line's end"} held={held} />
+    );
+    if (drawn === "after the line") {
+      await waitFor(() => expect(document.activeElement).toBe(stays));
+      if (between !== undefined) await user.keyboard(between);
+      view.rerender(<CardAfterRetryView answered card held={held} />);
+    }
+    await frames(4);
+    const focused = document.activeElement;
+    return { card: focused === view.getByText("The comment's card."), stays: focused === stays };
+  } finally {
+    held.current?.abort();
+    view.unmount();
+  }
+}
+
+test.each(["after the line", "with the line's end"] as const)(
+  "a card drawn %s takes the focus that the pressed Retry's line gave to a control that stays",
+  async (drawn) => {
+    expect(await retryThenCard(drawn)).toEqual({ card: true, stays: false });
+  }
+);
+
+test("a key pressed between the end of the line and the card keeps the focus from the card", async () => {
+  expect(await retryThenCard("after the line", "{Shift}")).toEqual({ card: false, stays: true });
 });
 
 const ISSUE = "CORE-1";
