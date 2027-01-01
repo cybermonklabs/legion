@@ -13,7 +13,7 @@ python3 scripts/e2e/lib/held-port.py exec --port-file "$work/dispatch.port" \
   --fd-env DISPATCH_LISTEN_FD \
   --env DISPATCH_PORT={port} --env DISPATCH_SERVER_URL=http://127.0.0.1:{port} \
   -- packages/envoy/scripts/serve-dispatch.sh "$work/envoy-dispatch" &
-server_pid=$!                       # the server's own PID: each program executes the next in place
+server_pid=$!                       # the starter's PID, which ends the migrate step at a stop, and then the server's own
 
 # A port that outlives restarts: a keeper holds it, and each start receives a copy.
 python3 scripts/e2e/lib/held-port.py keep --port-file "$work/listener.port" --socket "$work/listener.sock" &

@@ -192,6 +192,7 @@ filegroup(
         "lib/nats-host.sh",
         "lib/pg-url.sh",
         "nats-server-stamp.sh",
+        "serve-dispatch.sh",
         "//bazel/go:nats_server_stamp.bzl",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],

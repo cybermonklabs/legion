@@ -141,6 +141,13 @@ token_dir() {
 cat >"$root/envoy-dispatch-stub" <<'EOF'
 #!/bin/sh
 [ -z "$CALLS" ] || printf '%s\n' "$*" >>"$CALLS"
+if [ "$*" = migrate ] && [ "$STEP" = held ]; then
+  trap 'sleep 0.2; echo "the step ended" >>"$CALLS"; exit 1' TERM
+  echo held >>"$CALLS"
+  n=0
+  while [ "$((n += 1))" -lt 200 ]; do sleep 0.02; done
+  echo "the step ran on" >>"$CALLS"
+fi
 [ "$*" != migrate ] || exit "${STEP:-0}"
 env
 EOF
@@ -176,13 +183,19 @@ calls_of() {
   shift 3
   rm -f "$root/calls"
   STUB="$root/envoy-dispatch-stub" CALLS="$root/calls" STEP="$step" python3 -c '
-import json, os, re, subprocess, sys
+import json, os, re, subprocess, sys, time
 services = json.load(sys.stdin)["services"]
 service = services.get("dispatch") or services["dispatch-acceptance"]
 entrypoint = [re.sub("/usr/local/bin/envoy-dispatch|/out/dispatchd-test", os.environ["STUB"], part.replace("$$", "$")) for part in service["entrypoint"]]
 environment = {name: value.replace("$$", "$") for name, value in service["environment"].items() if value is not None}
-ended = subprocess.run(entrypoint + sys.argv[1:], env={**environment, "CALLS": os.environ["CALLS"], "STEP": os.environ["STEP"]}, capture_output=True)
-print("exit", ended.returncode, "after", open(os.environ["CALLS"]).read().splitlines())
+calls = lambda: open(os.environ["CALLS"], "a+").seek(0) or open(os.environ["CALLS"]).read().splitlines()
+container = subprocess.Popen(entrypoint + sys.argv[1:], env={**environment, "CALLS": os.environ["CALLS"], "STEP": os.environ["STEP"]}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+if os.environ["STEP"] == "held":
+    while "held" not in calls() and container.poll() is None:
+        time.sleep(0.02)
+    container.terminate()
+container.communicate()
+print("exit", container.returncode, "after", calls())
 ' "$@" <"$root/config.json" || fail "UNKNOWN: could not run the entrypoint of $docker's resolution of $file"
 }
 
@@ -284,7 +297,9 @@ for docker in "$root/docker-2.40" "$root/docker-2.12"; do
     [[ "$got" == "exit 3 after ['migrate']" ]] || fail "Compose ($docker): $file's container gives '$got' where the step ends with 3, want no server"
     got=$(calls_of "$docker" "$file" 0 config check)
     [[ "$got" == "exit 0 after ['config check']" ]] || fail "Compose ($docker): $file's container given a subcommand gives '$got', want that subcommand alone"
-    judged=$((judged + 3))
+    got=$(calls_of "$docker" "$file" held)
+    [[ "$got" == "exit 143 after ['migrate', 'held', 'the step ended']" ]] || fail "Compose ($docker): $file's container stopped during the step gives '$got', want the step ended by the stop and no server"
+    judged=$((judged + 4))
   done
   target=
   got=$(process_sees "$docker" "$good" "DISPATCH_NATS_TOKEN_DIR=$good")
@@ -344,7 +359,7 @@ for docker in "$root/docker-2.40" "$root/docker-2.12"; do
     judged=$((judged + 1))
   done
 done
-[[ "$judged" == 136 ]] || fail "UNKNOWN: judged $judged cases, want 136"
+[[ "$judged" == 140 ]] || fail "UNKNOWN: judged $judged cases, want 140"
 render "$root/docker-2.40" "DISPATCH_NATS_TOKEN_DIR=$good" >"$root/config.json"
 mkdir -p "$root/expired"
 for status in 124 137; do
@@ -393,4 +408,4 @@ for line in "DISPATCH_NATS_TOKEN_DIR=$good" 'DISPATCH_NATS_TOKEN_DIR=../../token
   [[ -s "$log" ]] || fail "up-dispatch.sh did not start Dispatch with $line in compose/.env"
 done
 
-printf 'compose-nats-token: the step before the server in both compose files, the token directory'"'"'s bind, Dispatch'"'"'s NATS_SERVICE_TOKEN_FILE set and unset, each refused directory and token link, and relative values, on Compose 2.40.3 and 2.12.2, and up-dispatch.sh'"'"'s refusal: PASS\n'
+printf 'compose-nats-token: the step before the server and a stop during it in both compose files, the token directory'"'"'s bind, Dispatch'"'"'s NATS_SERVICE_TOKEN_FILE set and unset, each refused directory and token link, and relative values, on Compose 2.40.3 and 2.12.2, and up-dispatch.sh'"'"'s refusal: PASS\n'

@@ -550,7 +550,9 @@ DRIVE_MARKERS=""
 DRIVE_HANDOVER=""
 MIGRATE_SECONDS=1800
 # shellcheck disable=SC2016 # expanded by the pod's sh
-MIGRATE_SCRIPT='"$0" migrate --help >/dev/null 2>&1 || exit 0; exec "$0" migrate'
+MIGRATE_SCRIPT='answer=$("$0" migrate --help 2>&1) && exec "$0" migrate; probe=$?
+if [ "$probe" -gt 125 ]; then echo "$0 migrate --help ended with status $probe: $answer" >&2; exit "$probe"; fi
+echo "$0 has no migrate command, so no step runs"'
 # shellcheck disable=SC2016 # jq's variables
 MIGRATE_JOB_JQ='select(.metadata.labels[$run_label] == $run) | .spec.template
   | .metadata.labels[$role_label] = "migrate"

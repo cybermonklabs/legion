@@ -151,6 +151,9 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		readFailed: searchIndexesMigrateReadFailedLine,
 		sizeFailed: searchIndexesMigrateSizeFailedLine, buildFailed: searchIndexesMigrateBuildFailedLine,
 	})
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("stopped before the release build %s was complete: %w", build, err)
+	}
 	if _, err := fmt.Fprintf(stdout, "migrate: completed release build %s\n", build); err != nil {
 		return fmt.Errorf("write the release completion message: %w", err)
 	}

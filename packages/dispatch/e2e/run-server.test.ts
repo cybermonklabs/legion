@@ -221,6 +221,15 @@ test("the step makes the server's database ready before the server starts", asyn
   expect(result.environment.DISPATCH_MIGRATE_STEP).toBe("on");
 });
 
+test("the step gets the settings of the server", async () => {
+  const result = await launch(hooks, local);
+  expect(result.stepEnvironment.DISPATCH_TEST_SETTLE_DELAY).toBe(
+    result.environment.DISPATCH_TEST_SETTLE_DELAY
+  );
+  expect(result.stepEnvironment.DISPATCH_SPEC_ROOTS).toBe(result.environment.DISPATCH_SPEC_ROOTS);
+  expect(result.stepEnvironment.DISPATCH_SPEC_ROOTS).toBe("STE-1");
+});
+
 test("a step that fails serves nothing", async () => {
   const result = await launch([], local, undefined, 3);
   expect(result.code).toBe(3);
