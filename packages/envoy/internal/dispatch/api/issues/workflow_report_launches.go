@@ -22,7 +22,7 @@ import (
 )
 
 type runLaunchBindingQuery struct {
-	ReportWriteRoute *string `query:"report_write_route" enum:"reports,reports-worker-key" description:"Use reports-worker-key to require a task's session and worker key. Reports are still written to reports."`
+	ReportWriteRoute *string `query:"report_write_route" enum:"reports,reports-worker-key"`
 }
 
 type runLaunchRetirementQuery struct {

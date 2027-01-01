@@ -898,6 +898,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 		c = m.View().Claim
+		processByCommand = w.agentRunOrdered(c.Token, c.Generation)
 	}
 	if c.State == supervise.StateWorking {
 		return nil
@@ -1046,6 +1047,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		return w.noticeTaskPlacementRefused(ctx, c.Role, launch, bindingErr)
 	}
+	var confirmedSession string
+	var confirmedWorkerKey bool
 	opening := openingPullForDefaultCheck(snapshot, attempt)
 	plannedPull := opening == nil && taskHasPlannedPull(attempt)
 	plannedCheck := plannedPull && taskChecksPull(attempt.Definition)
@@ -1074,8 +1077,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	var reuseRoleType string
 	heldSession := launch.Session
 	confirmedReportRoute := false
-	var confirmedSession string
-	var confirmedWorkerKey bool
 	for _, prior := range attempt.Launches {
 		if prior.Number != launch.Launch || prior.Retired {
 			continue

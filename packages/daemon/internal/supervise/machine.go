@@ -2023,10 +2023,6 @@ func StoredClaim(c Claim) Claim {
 func (m *Machine) publish() {
 	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping},
 		awaitsReports: m.awaitsPod != nil && m.awaitsPod.forReports}
-	if r := m.registration; r != nil && m.claim.Locator != nil &&
-		r.incarnation == m.claim.Locator.Incarnation && r.session == m.claim.Session {
-		view.workerKey, view.workerKeyExpires = r.thumbprint, r.expires
-	}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	} else if m.waitsOutLaunchFailures() {
@@ -2035,6 +2031,10 @@ func (m *Machine) publish() {
 	if a, watching := m.timers[TimerRegistration]; watching && m.claim.Locator != nil {
 		view.registration, view.watching = RegistrationWatch{Claim: m.claim.Token, Incarnation: m.claim.Locator.Incarnation,
 			Deadline: a.due, LaunchFailureLimit: m.deps.Limits.LaunchFailures}, true
+	}
+	if r := m.registration; r != nil && m.claim.Locator != nil &&
+		r.incarnation == m.claim.Locator.Incarnation && r.session == m.claim.Session {
+		view.workerKey, view.workerKeyExpires = r.thumbprint, r.expires
 	}
 	m.view.Store(view)
 }
@@ -2047,15 +2047,16 @@ func (m *Machine) pacedWake() *wake {
 }
 
 type publishedView struct {
+	workerKey        string
+	workerKeyExpires time.Time
+
 	ClaimView
 	place        *wakepace.Place
 	until        time.Time
 	registration RegistrationWatch
 	watching     bool
 
-	awaitsReports    bool
-	workerKey        string
-	workerKeyExpires time.Time
+	awaitsReports bool
 }
 
 func (p *publishedView) due() time.Time {
