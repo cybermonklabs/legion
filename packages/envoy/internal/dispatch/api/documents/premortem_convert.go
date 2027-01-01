@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -465,7 +466,11 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 	return checks, owed, nil
 }
 
+<<<<<<< 82ae97fb4b91ec84329c660b9b7607f75f5b937f
 func checksOf(entries []PremortemEntry) []string {
+=======
+func ConvertPremortem(ctx context.Context, tx pgx.Tx, broker *events.Broker, proving, recorded, reader model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
+>>>>>>> 9d82f0bc5f64c1a4b7e5af6751e4760f6dd114d8
 	var checks []string
 	for _, entry := range entries {
 		checks = append(checks, entry.Checks...)
@@ -565,7 +570,7 @@ func convertLockedPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, r
 
 	lens := refs.StoreRef(graphstore.KindLens, lensID)
 	convert := func(q pgx.Tx) (docs.Retirement, error) {
-		retired, err := retireConvertedDocument(ctx, q, source, key, lensID, lens, at, recorded)
+		retired, err := retireConvertedDocument(ctx, q, broker, source, key, lensID, lens, at, recorded)
 		if err != nil {
 			return docs.Retirement{}, err
 		}
@@ -603,14 +608,14 @@ func convertLockedPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, r
 	return report, []model.Event{retired.Event}, nil
 }
 
-func retireConvertedDocument(ctx context.Context, tx pgx.Tx, source premortemSource, key, lensID, lens string, at time.Time, actor model.Actor) (docs.Retirement, error) {
+func retireConvertedDocument(ctx context.Context, tx pgx.Tx, broker *events.Broker, source premortemSource, key, lensID, lens string, at time.Time, actor model.Actor) (docs.Retirement, error) {
 	if err := issuekit.WriteReasoningPointer(ctx, tx, issuekit.ReasoningPointer{Issue: key, Action: issuekit.PointerAppend, Pointer: graphstore.Tuple{
 		FromKind: graphstore.KindArtifact, FromID: source.refKey, Kind: graphstore.TupleMovedTo, ToKind: graphstore.KindLens, ToID: lensID,
 		At: at.UTC(), Who: actor, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}}); err != nil {
 		return docs.Retirement{}, err
 	}
-	retirement, err := docs.RetireDocument(ctx, tx, source.id, actor, "converted into the pre-mortem lens "+lens)
+	retirement, err := docs.RetireDocument(ctx, tx, broker, source.id, actor, "converted into the pre-mortem lens "+lens)
 	if err != nil {
 		return docs.Retirement{}, fmt.Errorf("retire %s: %w", source.address, err)
 	}
@@ -706,7 +711,11 @@ func (s *Server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+<<<<<<< 82ae97fb4b91ec84329c660b9b7607f75f5b937f
 	report, events, err := convertLockedPremortem(ctx, tx, caller.Proving, caller.Recorded, caller.Reader, key, r.PathValue("slug"), entries, unlocked, input.DryRun)
+=======
+	report, events, err := ConvertPremortem(ctx, tx, s.Deps.Events, caller.Proving, caller.Recorded, caller.Reader, r.PathValue("key"), r.PathValue("slug"), entries, input.DryRun)
+>>>>>>> 9d82f0bc5f64c1a4b7e5af6751e4760f6dd114d8
 	var refusedMap *PremortemMapError
 	var refusedDocument *PremortemDocumentError
 	var deleted *core.ArtifactDeletedRefusal
