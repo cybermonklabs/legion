@@ -1552,7 +1552,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The row reads one outcome, the highest of those that happened, in this order: a recovered panic's 500, a write-deadline cut, the boundary's abort of a panic after commitment, the read deadline's 503, a client close, a plain abort (`http.ErrAbortHandler` or a failed write).
   `docs/site/src/content/docs/dispatch/server/access-log.md` gives each bound and describes the deadline and panic fields.
 
-- The packages `api`, `api/core` and `api/github` start no bare goroutine: each runs on a count the server owns (`duty.Work`), or on a count that a function owns and joins before it returns (a local `duty.Work` or a `duty.Group`) where shutdown waits for that function.
+- The packages `api`, `api/core`, `api/search/searchkit` and `api/github` start no bare goroutine: each runs on a count the server owns (`duty.Work`), or on a count that a function owns and joins before it returns (a local `duty.Work` or a `duty.Group`) where shutdown waits for that function.
   The server keeps one list of the kinds it counts, which shutdown's one stop, its one join and its silence WARN all read.
   Shutdown stops admission on every kind at once when HTTP has drained or its drain bound has passed, whichever comes first, since a request may start work until then, and one still in flight at that bound is the one being cut.
   A request whose answer promises work it starts after its first commit (a run, a record, an outcome log) reserves that work's place on its count before the commit (`duty.Work.Reserve`): once admission has stopped the reservation is refused and the request fails before it commits anything, and a start on a held reservation is never refused.
@@ -1843,7 +1843,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - An answering search resolves its current viewer and every row-derived ranking input in one snapshot, so a gate read or losing hedge cannot lend another snapshot's hidden issue order to its answer.
   One transaction does it, or two for a search by meaning at a past time: the second opens in the snapshot that the first exported, as the same reader (`asof.BeginImportAtOnce`).
-  A search waits at most 10 ms (`SearchBesideWait`) for the second connection while it holds the first, and then reads on the first alone: searches that each hold a connection and wait longer for another could stop each other on a full pool.
+  A search waits at most 10 ms (`searchBesideWait`) for the second connection while it holds the first, and then reads on the first alone: searches that each hold a connection and wait longer for another could stop each other on a full pool.
   The related-item check's meaning stage is the exception: it takes the keyword matches of the stage before it, and matches again only where the caller's access has changed since.
   Historical candidate bounds apply the item's owner rule before limiting rows; a stored keyword version's project label does not establish ownership of a conversation file.
   An issue-only search can answer a key without either ranker only after confirming that its project exists and is readable in that transaction; otherwise a key-shaped word takes the full search, so it reveals no hidden project.
@@ -4686,11 +4686,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - With `DISPATCH_MEANING_VECTOR_ARMS` on and the `meaning_vectors` fill done, the meaning arms of a search, of the related-item check and of its cross-project leg read only the rows of `meaning_vectors` of the projects that their reader may read (`meaningVectorReadProjects`), and walk only graphs of one project and one kind (`store.MeaningGraphKinds`), so a row the reader may not read changes no meaning result.
   The default partition holds the vectors of several projects, each private project's among them: no arm walks it, and each exact read of it names the project keys.
   This rests on the fact that the word counts rest on: a row of a project is readable by exactly the readers of the project.
-  An arm at a past time tests the cut inside its walk, before its limit, so that a row from after the cut takes no candidate's place.
+  A search at a past time reads no row of `meaning_vectors`, whatever the setting or its header says: it compares every embedded text, because a walk can miss one.
 
 - With the arms off, or before that fill is done, they send the statements of `internal/dispatch/api/search/searchkit/search_meaning_before_arms.go`, which walk `embeddings_cosine_issue`, `embeddings_cosine_ask_part` and `embeddings_cosine_message_block`, or read a small project's vectors exactly through `embeddings_kind_project`.
   Each graph holds every project's vectors of its kind, so on a walk a row the reader may not read is never returned or counted, and can still change which readable items a search finds by meaning.
-  So with the arms on, a process that cannot read the fill's record does not fall back to those statements: a search answers without its meaning half, marked, the related-item check answers by keywords, and the cross-project leg is dropped.
+  So with the arms on, a process that cannot read the fill's record does not fall back to those statements: a search of the present answers without its meaning half, marked, the related-item check answers by keywords, and the cross-project leg is dropped.
 
 - Each Dispatch process runs the filtered meaning work of one search at a time (`filtered` in the API's `meaningSlots`), because such a search spends up to 1 s on documents and 4 s on comments while it holds a meaning slot and its helpers' connections, so a few of them at once would hold every slot.
   A search tries once to take the place, without waiting, and one that is refused walks its slices within their share of its time left, marked `filter_budget`.
