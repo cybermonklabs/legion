@@ -629,6 +629,38 @@ func TestALandingDoesNotRecoverASquashOnRelease(t *testing.T) {
 	}
 }
 
+func TestALandingRecoversAStoredSquashReplyWithoutThePullRequest(t *testing.T) {
+	w := newWaitingLanding(t, 2)
+	s := w.first(t)
+	id, err := w.s.IntendMerge(t.Context(), s.Repo, s.ID, s.Members[:1], w.g.main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.s.PostedSuccess(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	w.g.pushMain()
+	parent := w.g.main
+	commit := w.g.apply(1)
+	squash := w.g.commits[commit]
+	squash.Message += "\n\n" + mergebot.LandMessageForTest(s, s.Members[0], false)
+	w.g.commits[commit] = squash
+	if err := w.s.RecordDirectMerge(t.Context(), id, commit); err != nil {
+		t.Fatal(err)
+	}
+	delete(w.g.pulls, 1)
+	w.g.pushMain()
+	mergebot.RestartForTest(w.b)
+	w.landSteps(t, w.g, 3)
+	if !landed(t, w.stagingRig) || !slices.Equal(w.g.applied, []int{1, 2}) {
+		t.Fatalf("landing did not resume past the stored squash reply: merges=%v\n%s", w.g.applied, w.logs.String())
+	}
+	rows, err := w.s.Merges(t.Context(), s.Repo, s.ID)
+	if err != nil || len(rows) != 2 || rows[0].ConfirmedAt.IsZero() || rows[0].Layers[0].Commit != commit || rows[0].Layers[0].Parent != parent {
+		t.Fatalf("journal = %+v, %v; want the confirmed reply %s on %s", rows, err, commit, parent)
+	}
+}
+
 func TestMergeBotLandsDirectEachMemberPinnedToItsTestedHead(t *testing.T) {
 	r, g := newLandingRig(t)
 	if push := r.first(t).Pushes[0]; push.Run != 0 {
