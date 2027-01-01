@@ -171,9 +171,8 @@ func TestASavedConversationLeavesOutWhatItsPersonLost(t *testing.T) {
 		t.Fatalf("the conversation holds no answer while bob may read what it was made from: %s", kept)
 	}
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
-	if after := saved(); strings.Contains(after, apitest.HarbourCode) || strings.Contains(after, "VAULT") || !strings.Contains(after, apiMoveGoing.GoingWordsHiddenForTest) {
-		t.Errorf("after bob lost the project, the conversation reads %s; want the sentence that its words are hidden", after)
-	}
+	after := apitest.DispatchRequest(t, w.Bob, http.MethodGet, apitest.GoingConversations+"/"+c.Last, nil, "")
+	requireRunNotFoundWithout(t, "after bob lost the project he reads the conversation", after, apitest.HarbourCode, "VAULT", "Harbour code")
 }
 
 func TestTheListOfConversationsHoldsAStoppedRunWithItsReason(t *testing.T) {

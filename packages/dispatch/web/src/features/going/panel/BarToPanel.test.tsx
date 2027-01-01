@@ -2,8 +2,8 @@ import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
 import { act, screen, within } from "@testing-library/react";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
+import { userPreferenceStorageKey } from "../../../hooks/userPreference";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { userPreferenceStorageKey } from "../../shell/userPreference";
 import {
   ASKER,
   answered,

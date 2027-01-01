@@ -906,6 +906,7 @@ export function restingModel(
     hint: undefined,
     items: run?.issues ?? NO_ITEMS,
     noteAction: undefined,
+    noUndo: run?.no_undo,
     lost: lostLine(live),
     note: local.note,
     phase: live.phase,

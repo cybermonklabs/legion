@@ -7,12 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/nodes/{id}/state", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPut, Pattern: "/issues/{key}/nodes/{id}/state", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Write the node state of the node {id} names {state, actor?}. " + nodeIDText +
 			"settled settles a proposed node: a node at any other state is 409 NODE_NOT_PROPOSED, so a settle sent twice is " +
 			"refused the second time unless both carry one Idempotency-Key. A person settles any proposal, and any other " +
@@ -35,10 +36,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"{node: {address, kind, state, visibility}, previous}, previous the state it held before.",
 		Going:    goingapi.Declared{Row: "Change the state of", Words: map[string]string{"id": "part", "state": "state"}, Example: "settle the proposed finding about the reset token"},
 		Handler:  (&Server{Server: s}).putNodeStateV2,
-		Resource: "state", Kind: core.KindStateForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: nodeStateV2Input{}},
+		Resource: "state", Kind: routing.KindState,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: nodeStateV2Input{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: nodeStateWritten{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		WithholdsStoredSuccess: func(r *http.Request, stored []byte) (bool, error) {
 			return withholdsStoredNodeState(s, r, stored)
 		},
@@ -52,6 +53,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.NodeStateFixed, Code: apicode.NodeStateNotWritable},
 			{Condition: apicode.AskBlockState, Code: apicode.AskHoldsState},
 		},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

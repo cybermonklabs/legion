@@ -2209,6 +2209,7 @@ _TWOBUILD_PREVIOUS_DEDICATED = [
         "TestTwoBuildsServeTheCommandBarAfterTheNewerStopsAsTheOlderAlone",
         "TestTwoBuildsRoomWritersExcludeEachOther",
     ],
+    ["TestARunSurvivesTheReleaseBeforeIt"],
 ]
 
 # keep
@@ -2220,6 +2221,7 @@ _TWOBUILD_SAME_DEDICATED = [
         "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated",
         "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe",
     ],
+    ["TestARunSurvivesTheReleaseBeforeIt"],
 ]
 
 # keep
