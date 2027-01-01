@@ -848,7 +848,7 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 	withdrawn := []asks.Ask{withdrawnAsk(blockAskOn(t, service, artifactID, "region"), closer)}
 
 	settled := liveWritesOf(t, service, artifactID)
-	writeIssueAskStates(t, service, withdrawn, closer, false)
+	writeIssueAskStates(t, service, withdrawn, closer, nil)
 	resolved := liveWritesOf(t, service, artifactID)
 	if resolved.updates != settled.updates+1 || resolved.markedAt == "none" {
 		t.Fatalf("the write resolving the block left %+v after %+v, want one more update and an owed settlement", resolved, settled)
@@ -860,7 +860,7 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 		answers error
 	}{
 		{name: "an ask-state write naming the state the block holds", write: func(ctx context.Context) error {
-			return service.WriteIssueAskStates(ctx, "DOC-1", withdrawn, closer, true)
+			return service.WriteIssueAskStates(ctx, "DOC-1", withdrawn, closer, &LateStates{}, CopiesNow)
 		}},
 		{name: "a rewrite whose edit changes nothing", answers: ygws.ErrNoChanges, write: func(ctx context.Context) error {
 			return service.applyLive(ctx, artifactID, closer, func(doc *crdt.Doc, _ pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {

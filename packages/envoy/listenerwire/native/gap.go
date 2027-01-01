@@ -14,11 +14,3 @@ func GapLossRecordKey(loss string) (string, error) {
 	w.raw(identity)
 	return w.hexSum()
 }
-
-func GapChallengeRecordKey(b ContextBinding) (string, error) {
-	raw, err := EncodeContextBinding(b)
-	if err != nil {
-		return "", err
-	}
-	return textDigest(GapChallengeRecordKeyTag, string(raw))
-}

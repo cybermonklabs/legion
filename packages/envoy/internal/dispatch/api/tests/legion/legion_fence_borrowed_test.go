@@ -31,7 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -133,7 +133,7 @@ func borrowedOperationAnswer(t *testing.T, rig *testserver.DelegationAPIRig, ope
 		issue := operation.Body["starting"].([]string)[0]
 		testserver.RequireDeliveryRank(t, response, "ACME", []issueswire.RankBand{{Band: deliveryrank.All, Returned: []string{}, Starting: []string{issue}}})
 	case "rank-order":
-		answer := apitest.DecodeBody[apiMoveIssues.DeliveryRankOrderForTest](t, response)
+		answer := apitest.DecodeBody[issues.DeliveryRankOrderForTest](t, response)
 		issue := operation.Body["issues"].([]string)[0]
 		if len(answer.Order) != 1 || answer.Order[0].Issue != issue {
 			t.Fatalf("rank order = %+v, want only %s", answer.Order, issue)
