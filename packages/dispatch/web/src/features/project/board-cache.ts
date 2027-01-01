@@ -12,7 +12,7 @@ import {
 } from "../../api/board-reads";
 import type { IssueSummary } from "../../api/types";
 import { issuePriority } from "../issue/issue-priority";
-import { cardsInPages, rowBelow } from "./board-lanes";
+import { cardsInPages, withCardByRank } from "./board-lanes";
 import { issueStatuses, laneColumnId, priorityLanes } from "./board-model";
 import type { BoardMoveView } from "./board-moves";
 
@@ -98,12 +98,9 @@ function rehomeLaneCards(snapshot: Record<string, CellSnapshot>): void {
   for (const { card, to } of moved) {
     const target = snapshot[to];
     if (target === undefined || target.cards.some(({ key }) => key === card.key)) continue;
-    const below = rowBelow(target.cards, card);
-    const cards = [...target.cards];
-    cards.splice(below === undefined ? cards.length : cards.indexOf(below), 0, card);
     snapshot[to] = {
       ...target,
-      cards,
+      cards: withCardByRank(target.cards, card),
       count: target.count === undefined ? undefined : target.count + 1,
     };
   }
@@ -220,6 +217,18 @@ export function placeInBoardCache(
     );
   };
   const left = new Set(next.filter((issue) => !stays(issue)).map(({ key }) => key));
+  const moved = new Set(
+    next.filter((issue) => prior.get(issue.key) !== issue).map(({ key }) => key)
+  );
+  const othersAsNow = (pages: BoardPages): BoardPages => {
+    const now = new Map(cachedBoardCards(client, scope).map((card) => [card.key, card]));
+    const asNow = (card: IssueSummary) =>
+      moved.has(card.key) ? card : (now.get(card.key) ?? card);
+    return {
+      ...pages,
+      pages: pages.pages.map((page) => ({ ...page, items: page.items?.map(asNow) ?? null })),
+    };
+  };
   for (const { cell, cards } of cells) {
     const id = boardCellId(cell);
     const pagesKey = boardPageQuery(scope.project, scope.filters, cell).queryKey;
@@ -252,7 +261,7 @@ export function placeInBoardCache(
         })),
       });
       restores.push(() => {
-        client.setQueryData(pagesKey, pages);
+        client.setQueryData(pagesKey, othersAsNow(pages));
       });
     }
     if (count !== undefined && change !== 0) {

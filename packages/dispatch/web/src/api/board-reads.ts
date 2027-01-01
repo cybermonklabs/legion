@@ -4,6 +4,7 @@ import type { IssueListPageV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   type InfiniteData,
   infiniteQueryOptions,
+  type QueryClient,
   queryOptions,
   replaceEqualDeep,
 } from "@tanstack/react-query";
@@ -39,6 +40,11 @@ export const boardFilterKey = (project: string, filters: BoardFilters) =>
 
 const cellKey = (project: string, filters: BoardFilters, { status, lane }: BoardCellAddress) =>
   [...boardFilterKey(project, filters), status, lane === undefined ? "all" : lane] as const;
+
+type BoardPageKey = readonly [...ReturnType<typeof cellKey>, "page"];
+
+const boardPageKey = (project: string, filters: BoardFilters, cell: BoardCellAddress) =>
+  [...cellKey(project, filters, cell), "page"] as const;
 
 export type BoardClaimWarning = "refilling" | "unreachable";
 export type BoardPage = Omit<IssueListPageV2, "items" | "total"> & {
@@ -173,7 +179,7 @@ export function boardCountQuery(project: string, filters: BoardFilters, cell: Bo
 
 export function boardPageQuery(project: string, filters: BoardFilters, cell: BoardCellAddress) {
   return infiniteQueryOptions({
-    queryKey: [...cellKey(project, filters, cell), "page"] as const,
+    queryKey: boardPageKey(project, filters, cell),
     initialPageParam: 0 as BoardPageParam,
     structuralSharing: keepOneBoardPopulation,
     queryFn: async (context) => {
@@ -191,4 +197,28 @@ export function boardPageQuery(project: string, filters: BoardFilters, cell: Boa
       return claimWarning === undefined ? next : { offset: next, warning: claimWarning };
     },
   });
+}
+
+export interface CachedLane {
+  readonly data: BoardPages | undefined;
+  readonly lane: BoardCellLane;
+  readonly sibling: (lane: BoardCellLane) => BoardPageKey;
+}
+
+export function cachedLanes(client: QueryClient): CachedLane[] {
+  return client
+    .getQueryCache()
+    .findAll({ queryKey: ["issues", "board"] })
+    .flatMap(({ queryKey, state }) => {
+      const [, , project, filters, status, lane, kind] = queryKey as BoardPageKey;
+      if (kind !== "page" || lane === "all") return [];
+      return [
+        {
+          data: state.data as BoardPages | undefined,
+          lane,
+          sibling: (other: BoardCellLane) =>
+            boardPageKey(project, filters, { lane: other, status }),
+        },
+      ];
+    });
 }

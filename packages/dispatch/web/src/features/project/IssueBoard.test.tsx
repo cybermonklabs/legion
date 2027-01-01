@@ -2103,17 +2103,19 @@ test("with lanes on, a card that a refused pick put back stays drawn with the fo
     });
     const back = await controlIn("P0 lane");
     await waitFor(() => expect(back, `Focus was ${boardFocus()}`).toHaveFocus());
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    const reading = () =>
+      new Set(
+        queryClient
+          .getQueryCache()
+          .findAll({ queryKey: boardProjectKey("CORE"), fetchStatus: "fetching" })
+          .map(({ queryKey }) => queryKey[5])
+      );
+    await waitFor(() => expect([...reading()]).toEqual(expect.arrayContaining([0, 3])));
     await act(async () => oldLanes.resolve());
-    await waitFor(() => {
-      const reading = queryClient
-        .getQueryCache()
-        .findAll({ queryKey: boardProjectKey("CORE"), fetchStatus: "fetching" });
-      expect([...new Set(reading.map(({ queryKey }) => queryKey[5]))]).toEqual([0]);
-    });
+    await waitFor(() => expect([...reading()]).toEqual([0]));
     expect(back, `Focus was ${boardFocus()}`).toHaveFocus();
     await act(async () => ownLane.resolve());
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(back, `Focus was ${boardFocus()}`).toHaveFocus();
   } finally {
     cleanup();
@@ -2188,6 +2190,7 @@ async function pickIntoP0Lane(
       patch.mockRestore();
     },
     control,
+    lane,
     async lands() {
       answersAs(reads);
       await act(async () => first.resolve());
@@ -2267,6 +2270,31 @@ for (const [oldLane, when] of [
     }
   });
 }
+
+test("each lane counts a picked card once while the card stands in the lists of both", async () => {
+  const board = await pickIntoP0Lane("todo", { newLane: "held", oldLane: "held" });
+  const counts = () =>
+    ["P0", "P1", "P2", "P3"].map((name) => {
+      const heading = within(board.lane(name)).getByRole("heading", {
+        name: new RegExp(`^${name}`),
+      });
+      return heading.textContent?.replace(name, "");
+    });
+  try {
+    await board.lands();
+    const held = [0, 3].map((lane) =>
+      board.client
+        .getQueryData<BoardPages>(
+          boardPageQuery("CORE", {}, { lane: lane as 0 | 3, status: "todo" }).queryKey
+        )
+        ?.pages[0]?.items?.some(({ key }) => key === "CORE-1")
+    );
+    expect(held, "the card is kept in both lists").toEqual([true, true]);
+    expect(counts()).toEqual(["3", "0", "0", "0"]);
+  } finally {
+    await board.cleanup();
+  }
+});
 
 test("a card picked into P0 stays there for the keys when the P0 lane is read before the write has landed", async () => {
   const board = await pickIntoP0Lane("todo", { newLane: "answered", oldLane: "answered" });

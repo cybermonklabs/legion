@@ -137,6 +137,9 @@ function put(client: QueryClient, queryKey: QueryKey, data: unknown): void {
   asOwnWrite(() => client.setQueryData(queryKey, data));
 }
 
+const pickedKeys = (showings: readonly Showing[]) =>
+  new Set(showings.map(({ issueKey }) => issueKey));
+
 function showEverywhere(client: QueryClient, showings: readonly Showing[]): void {
   if (showings.length === 0) return;
   for (const query of client.getQueryCache().getAll()) {
@@ -144,7 +147,7 @@ function showEverywhere(client: QueryClient, showings: readonly Showing[]): void
     const next = shownOn(client, query.queryKey, data, showings);
     if (next !== data) put(client, query.queryKey, next);
   }
-  asOwnWrite(() => placeInNewLanes(client));
+  asOwnWrite(() => placeInNewLanes(client, pickedKeys(showings)));
 }
 
 interface Watch {
@@ -584,9 +587,10 @@ function answered(client: QueryClient, watch: Watch, event: QueryCacheNotifyEven
   const data = query.state.data;
   const showings = new Map(fetched && held !== undefined ? held : []);
   for (const showing of newestPicks(client, watch)) showings.set(fieldName(showing), showing);
-  const next = shownOn(client, query.queryKey, data, [...showings.values()]);
+  const shown = [...showings.values()];
+  const next = shownOn(client, query.queryKey, data, shown);
   if (next !== data) put(client, query.queryKey, next);
-  if (fetched) asOwnWrite(() => placeInNewLanes(client));
+  if (fetched) asOwnWrite(() => placeInNewLanes(client, pickedKeys(shown)));
 }
 
 function follow(client: QueryClient, watch: Watch): void {
