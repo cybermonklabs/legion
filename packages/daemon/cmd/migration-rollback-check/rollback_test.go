@@ -400,7 +400,6 @@ func TestAStaticCheckRefusesWhatTheReleaseRefuses(t *testing.T) {
 			if tc.wantErr == "" {
 				return
 			}
-			// The release's run refuses the same finding before it starts the replay.
 			release := check(io.Discard, "HEAD~1", "HEAD", runWithReplay)
 			if err == nil || release == nil || release.Error() != err.Error() {
 				t.Errorf("check --replay = %v, want the static refusal %v", release, err)
@@ -517,7 +516,6 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 	t.Parallel()
 	const store = "github.com/sjawhar/legion/daemon/internal/store"
 	const record = "github.com/sjawhar/legion/daemon/internal/record"
-	// Every release replay holds store logger records, so each run here holds one, the same on both schemas.
 	pass := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"output","Output":"2026/12/31 01:00:44 INFO outbox notice queued row=7 kind=goal-check issue=LEGION-7\n"}` + "\n" +
 		`{"Package":"` + store + `","Test":"TestOldWrite","Action":"pass"}` + "\n"
 	clone := `{"Package":"` + store + `","Test":"TestOldWrite","Action":"output","Output":"` + cloneMarker + `\n"}` + "\n"
@@ -619,7 +617,6 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 			if !strings.Contains(out.String(), equivalent) || !strings.Contains(out.String(), "private database is upgraded only through the old catalog") {
 				t.Errorf("output did not explain the exact schema comparison exclusion: %q", out.String())
 			}
-			// The census of claim columns runs: only its subtests named for a column the candidate adds are left out.
 			if census := "TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement not covered"; strings.Contains(out.String(), census) {
 				t.Errorf("output leaves out the whole census of claim columns: %q", out.String())
 			}
@@ -633,6 +630,12 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 	}
 }
 
+// TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise compares replay runs whose record package fails
+// on both schemas, and wants each case's refusal, output and counts in full. Each run holds a store
+// logger record in the store package, the same on both schemas, so the cases compare the record
+// package's. In outcomes, replies is {C, U} on the untouched schema and then on the
+// candidate-migrated schema, and each side of lostDiffer is {C, U, the last number of its range}:
+// each case writes these out, so the helpers do not compute them with the check's formula.
 func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 	t.Parallel()
 	const store = "github.com/sjawhar/legion/daemon/internal/store"
@@ -659,8 +662,6 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 				stream.WriteString(event(pkg, "TestOldRead", "output", cloneMarker+"\n"))
 			}
 			if pkg == store {
-				// Every release replay holds store logger records, so each run here holds one in the store
-				// package, the same on both schemas; the cases compare the record package's.
 				stream.WriteString(event(store, "TestOldRead", "output", "2026/12/31 01:00:44 INFO outbox notice queued row=7 kind=goal-check issue=LEGION-7\n"))
 			}
 			stream.WriteString(event(pkg, "TestOldRead", "pass", ""))
@@ -723,10 +724,6 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 	const landed = "WARN store: a transaction whose outcome was unknown committed; its commit hooks run now"
 	const dropped = "INFO store: a transaction whose outcome was unknown did not commit; its commit hooks are dropped"
 	const closed = "ERROR store: the pool closed before the store said whether a transaction committed; its commit hooks did not run"
-	// outcomes is the receipt for the counts of the five commit outcome messages, each {untouched,
-	// candidate-migrated}, with the C and U that each case writes out in replies: {C on the untouched
-	// schema, U on the untouched schema, C on the candidate-migrated schema, U on the
-	// candidate-migrated schema}.
 	outcomes := func(replies [4]int, counts ...[2]int) string {
 		messages := []struct {
 			name, message string
@@ -746,9 +743,6 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			fmt.Sprintf("%s lost commit replies, C proved committed (read-committed and watched-committed) and U unresolved (unread less watched-committed and watched-aborted): C %d and U %d on the untouched schema, C %d and U %d on the candidate-migrated schema\n",
 				record, replies[0], replies[1], replies[2], replies[3])
 	}
-	// lostDiffer is the refusal for lost commit replies whose ranges do not meet. Each side is {C, U, the
-	// range's last number}; the case writes the last number out, so the helper does not compute C + U
-	// with the check's formula.
 	lostDiffer := func(untouched, migrated [3]int, untouchedLines, migratedLines []string) string {
 		message := fmt.Sprintf("%s lost commit replies differ after the candidate migrations: C %d and U %d on the untouched schema allow %d to %d committed, C %d and U %d on the candidate-migrated schema allow %d to %d committed",
 			record, untouched[0], untouched[1], untouched[0], untouched[2], migrated[0], migrated[1], migrated[0], migrated[2])
@@ -2155,6 +2149,8 @@ func TestTheDatabaseHookAppendsEachNameToTheReplaysFileAndNeedsIt(t *testing.T) 
 // exits (TestEachPackageProcessJudgesItsOwnNamesFile), so each file gives one UNKNOWN for each prefix
 // that falls short, under its own package's label. runReplayTests merges the packages' names, and the
 // comparison adds no UNKNOWN for them, even for an empty file.
+// testdb prints its migrated-template line while a test runs, so the store package's stream gives
+// it to a test, and the record package's stream holds it outside any test.
 func TestTheComparisonPrintsTheNamesAndTemplatesOfEachRunAndDoesNotJudgeThem(t *testing.T) {
 	t.Parallel()
 	const store = "github.com/sjawhar/legion/daemon/internal/store"
@@ -2170,8 +2166,6 @@ func TestTheComparisonPrintsTheNamesAndTemplatesOfEachRunAndDoesNotJudgeThem(t *
 		var stream strings.Builder
 		for _, pkg := range []string{store, record} {
 			if templates {
-				// testdb prints this line while a test runs, so go test -json gives it to that test, as
-				// here for the store package; the record package's line is outside any test.
 				test := map[string]string{store: "TestOldRead"}[pkg]
 				stream.WriteString(event(pkg, test, "output", "testdb: migrated template legion_"+pkg[strings.LastIndexByte(pkg, '/')+1:]+"_test in 1.2s\n"))
 			}
@@ -2179,8 +2173,6 @@ func TestTheComparisonPrintsTheNamesAndTemplatesOfEachRunAndDoesNotJudgeThem(t *
 				stream.WriteString(event(pkg, "TestOldRead", "output", replayCloneLine+"\n"))
 			}
 			if pkg == store {
-				// Every release replay holds store logger records, so each run here holds one, the same on
-				// both schemas.
 				stream.WriteString(event(store, "TestOldRead", "output", "2026/12/31 01:00:44 INFO outbox notice queued row=7 kind=goal-check issue=LEGION-7\n"))
 			}
 			stream.WriteString(event(pkg, "TestOldRead", "pass", ""))
@@ -2267,7 +2259,7 @@ func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 		migrated          bool
 		noTemplate        bool
 		store, record     drawn
-		otherPrefixByFile map[string][]string // by the package whose names file receives them: template names with the other package's prefix
+		otherPrefixByFile map[string][]string
 		malformed         string
 		wantUnknown       []string
 		wantError         string
@@ -2336,12 +2328,6 @@ func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 					t.Errorf("runReplayTests = %v, want it to hold %q and no UNKNOWN about the hook", err, tc.wantError)
 				}
 			case len(tc.wantUnknown) > 0:
-				// runReplayPackage judges each package's names file after that package's test process
-				// exits, and runReplayTests labels each package's error as "run replay tests in <package>:
-				// <error>" and joins them. When a package's error has several lines, only its first line
-				// holds the label, so a continuation line matches no wanted line. The lines must be the
-				// wanted UNKNOWN lines, each under the label of the package whose file fell short, each
-				// once, and nothing else.
 				var lines []string
 				if err != nil {
 					lines = strings.Split(err.Error(), "\n")
@@ -2427,6 +2413,10 @@ func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 // compared with. The replay says so in its output. It still refuses a failure on a column both schemas
 // have, a subtest with no untouched result that names no column the candidate adds, and a failure on a
 // column that the candidate adds but the untouched schema already has. It runs no old catalog assertion.
+// A new failure in the store package also fails the package on the candidate-migrated schema alone, and
+// the comparison refuses that too. In each case, untouched and migrated are the store package's integer
+// columns on each schema, and refused names each column whose write the candidate-migrated schema
+// refuses.
 func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 	t.Parallel()
 	module := t.TempDir()
@@ -2447,14 +2437,10 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 	}
 	const test = replayModule + "internal/store/TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement"
 	failed := func(name string) string { return "previous daemon test failed after the candidate migrations: " + name }
-	// A new failure in the store package also fails the package on the candidate-migrated schema alone, and the
-	// comparison refuses that too.
 	const packageChanged = replayModule + "internal/store package failure changed after the candidate migrations"
 	unknown := func(subtest string) string { return "UNKNOWN: " + test + "/" + subtest + " has no untouched result" }
 	for _, tc := range []struct {
-		name string
-		// untouched and migrated are the store package's integer columns on each schema; refused names
-		// each column whose write the candidate-migrated schema refuses.
+		name                         string
 		untouched, migrated, refused string
 		added                        []string
 		wantRefusals                 []string
@@ -2506,8 +2492,6 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 			err := replaySchemas(&out, "v49.0.0", tree, buildDir, "", filepath.Join(tree, "migrations"), 2, tc.added)
 			var refusals []string
 			if err != nil {
-				// A refusal's own line starts at the margin; its diagnostic lines are indented, are result lines,
-				// or are a package failure's untouched: and migrated: lines.
 				for line := range strings.SplitSeq(err.Error(), "\n") {
 					if line != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "--- ") &&
 						!strings.HasPrefix(line, "untouched: ") && !strings.HasPrefix(line, "migrated: ") {
@@ -3844,13 +3828,15 @@ func TestNoRecordAcceptsADefaultChangeOfAColumnWithAnAddedCheck(t *testing.T) {
 // and a record accepts it too, by its own finding alone. A RESTART changes the values, a CHECK that
 // reads another column stays a refusal of its own, and so does a required generated column, whose
 // expression can give NULL, so no record accepts any of these.
+// A case's listed is the number of statements, from the first, whose findings the record lists,
+// and 0 lists the finding of each statement.
 func TestARecordAcceptsACheckOnAnIdentityOrGeneratedColumnByItsStatementsFinding(t *testing.T) {
 	const identity = "alter table issues add column links_seq bigint generated by default as identity (minvalue -1 start with 1) check (links_seq >= 0);"
 	const restart = "alter table issues alter column links_seq restart with -1;"
 	const setGenerated = "alter table issues alter column links_seq set generated always;"
 	for _, tc := range []struct {
 		name, sql, want string
-		listed          int // the number of statements, from the first, whose findings the record lists; 0 for each
+		listed          int
 	}{
 		{"identity column", identity, "", 0},
 		{"required identity column", "alter table issues add column links_seq bigint not null generated by default as identity check (links_seq >= 0);", "", 0},
@@ -3892,6 +3878,10 @@ func TestARecordAcceptsACheckOnAnIdentityOrGeneratedColumnByItsStatementsFinding
 // it checks only against the rows the table holds, so the refusal has the statement's finding, which
 // a record's audit of the type can accept. A type change of a column the candidate adds stays a
 // refusal no record can accept, whatever the column's default.
+// A record of the CREATE DOMAIN alone accepts a column of a built-in type name after a domain of
+// that name in pg_temp: a type in pg_temp is the only one PostgreSQL finds before pg_catalog's, and
+// when the migration's session ends, PostgreSQL drops it with each column of that type, so no
+// previous daemon inserts into such a column.
 func TestARecordAcceptsAColumnOfATypeThatCanBeADomainByItsStatementsFinding(t *testing.T) {
 	const domain = "alter table issues add column links_seq public.positive_int default 0;"
 	const narrow = "alter table issues alter column links_seq type varchar(2);"
@@ -3924,9 +3914,6 @@ func TestARecordAcceptsAColumnOfATypeThatCanBeADomainByItsStatementsFinding(t *t
 		{"two columns of types that can be domains, with no record", two, nil,
 			"adds public.issues.x of type positive_int, public.issues.y of type public.positive_int, and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it\nrecord finding: ALTER TABLE sha256:" + fileSum(two)},
 		{"two columns of types that can be domains, under one record of their statement's finding", two, []string{"ALTER TABLE sha256:" + fileSum(two)}, ""},
-		// A type in pg_temp is the only one PostgreSQL finds before pg_catalog's, and when the migration's
-		// session ends, PostgreSQL drops it with each column of that type, so no previous daemon inserts
-		// into such a column.
 		{"a column of a built-in type name after a DO block, under a record of the DO alone", doBlock + "\n" + builtin, []string{"DO sha256:" + fileSum(doBlock)}, ""},
 		{"a column of a built-in type name after a domain of that name in pg_temp, under a record of the CREATE DOMAIN alone", tempDomain + "\n" + builtin,
 			[]string{"CREATE DOMAIN sha256:" + fileSum(tempDomain)}, ""},
