@@ -17,7 +17,7 @@ import (
 const (
 	finishedTaskWindowSize   = 200
 	finishedTaskSearchSize   = 800
-	finishedTaskRunsPerProbe = 64
+	finishedTaskRunsPerProbe = 200
 )
 
 // FinishedTask identifies a timeline task and the finish time used to rank it.
@@ -30,7 +30,7 @@ type FinishedTask struct {
 // ReadFinishedTaskWindow reads up to 200 visible finished tasks, newest first.
 // The caller checks access to the project before reading its task history.
 // Native slots supply their closure time. Positional tasks and native tasks without a slot closure use issue closure.
-// A full search window can leave out older visible work and leave fewer tasks for comparison.
+// The bounded search may shorten that prefix when newer history cannot all be checked.
 func ReadFinishedTaskWindow(ctx context.Context, q store.Queryer, viewer model.Viewer, project string, asOf time.Time) ([]FinishedTask, error) {
 	rows, err := q.Query(ctx, finishedTaskWindowSQL+`
 		select issue, task, finished_at from selected order by finished_at desc, issue, task`,
@@ -113,39 +113,29 @@ var finishedTaskWindowSQL = `
 		union all
 		select a.issue_key, a.id, a.task_key, a.task_id, a.team_project, a.task, a.started_at
 		from workflow_task_attempts a where not (select complete from small_attempts)
-	), closed_slot_rows as materialized (
+	), closed_slot_prefix as materialized (
 		select issue_key, task_key, closed_at from workflow_task_slots s
 		where split_part(s.issue_key, '-', 1) = $1 and s.closed_at <= $2 and not s.cancelled
-		order by s.closed_at desc, s.issue_key limit (select $7::bigint)
-	), closed_slots as materialized (
-		select s.issue_key as issue, c.task, s.closed_at as finished_at
-		from closed_slot_rows s
+		order by s.closed_at desc, s.issue_key, s.task_key limit (select $7::bigint + 1)
+	), closed_slot_runs as materialized (
+		select s.closed_at, a.*
+		from (
+			select * from closed_slot_prefix order by closed_at desc, issue_key, task_key limit $7
+		) s
 		cross join lateral (
-			select distinct a.task_id as task from (
-				select a.issue_key, a.id, a.task_id, a.team_project, a.task, a.started_at
-				from history_attempts a
-				where (a.issue_key, a.task_key) = (s.issue_key, s.task_key) and a.started_at <= $2
-				order by a.started_at desc, a.id desc limit (select case when complete then $7 else $8 end from small_attempts)
-			) a ` + finishedTaskNativeLaunch + `
-			where ` + finishedTaskNativeSight + `
-		) c
+			select a.issue_key, a.id, a.task_key, a.task_id, a.team_project, a.task, a.started_at
+			from history_attempts a
+			where (a.issue_key, a.task_key) = (s.issue_key, s.task_key) and a.started_at <= $2
+			order by a.started_at desc, a.id desc limit $8
+		) a
 		where (select i.project_key = $1 and ` + refs.VisibleKind("issue", "i.key", "$9") + `
 			from issues i where i.key = s.issue_key)
-			and not exists (
-				select from (
-					select newer.issue_key, newer.task_key from closed_slot_rows newer
-					where newer.issue_key = s.issue_key and (newer.closed_at, newer.task_key) > (s.closed_at, s.task_key)
-					offset 0
-				) newer
-				cross join lateral (
-					select a.issue_key, a.id, a.task_id, a.team_project, a.task, a.started_at
-					from history_attempts a
-					where (a.issue_key, a.task_key) = (newer.issue_key, newer.task_key) and a.started_at <= $2
-					order by a.started_at desc, a.id desc limit (select case when complete then $7 else $8 end from small_attempts)
-				) a ` + finishedTaskNativeLaunch + `
-				where a.task_id = c.task and ` + finishedTaskNativeSight + `
-			)
-		order by s.closed_at desc, s.issue_key, c.task limit $5
+	), closed_slots as materialized (
+		select a.issue_key as issue, a.task_id as task, max(a.closed_at) as finished_at
+		from closed_slot_runs a ` + finishedTaskNativeLaunch + `
+		where ` + finishedTaskNativeSight + `
+		group by a.issue_key, a.task_id
+		order by finished_at desc, issue, task limit $5
 	), task_issue_keys as materialized (
 		select issue_key as issue from slot_rows
 		union all
@@ -154,14 +144,16 @@ var finishedTaskWindowSQL = `
 		-- A full slot window already outranks any older issue. Keep ties for the final sort.
 		select coalesce((select min(finished_at) from closed_slots having count(*) = $5),
 			'-infinity'::timestamptz) as at
-	), done_issue_keys as (
+	), recent_done_issue_prefix as materialized (
+		select i.key, i.closed_at from issues i
+		where not (select slots and steps from small_sources)
+			and i.project_key = $1 and i.status = 'done' and i.closed_at <= $2
+			and i.closed_at >= (select at from oldest_slot)
+		order by i.closed_at desc, i.key limit (select $7::bigint + 1)
+	), done_issue_keys as materialized (
 		-- When the task rows fit in the search budget, only visit issues that have tasks.
 		select key, closed_at from (
-			select i.key, i.closed_at from issues i
-			where not (select slots and steps from small_sources)
-				and i.project_key = $1 and i.status = 'done' and i.closed_at <= $2
-				and i.closed_at >= (select at from oldest_slot)
-			order by i.closed_at desc, i.key limit (select $7::bigint)
+			select key, closed_at from recent_done_issue_prefix order by closed_at desc, key limit $7
 		) recent
 		union all
 		select i.key, i.closed_at from (select distinct issue from task_issue_keys) k
@@ -171,35 +163,62 @@ var finishedTaskWindowSQL = `
 			limit 1
 		) i
 		where (select slots and steps from small_sources)
+	), visible_done_issues as materialized (
+		select key, closed_at from done_issue_keys i
+		where ` + refs.VisibleKind("issue", "i.key", "$9") + `
+	), done_issue_runs as materialized (
+		select i.closed_at, a.*
+		from visible_done_issues i cross join lateral (
+			select a.issue_key, a.id, a.task_key, a.task_id, a.team_project, a.task, a.started_at
+			from history_attempts a where a.issue_key = i.key and a.started_at <= $2
+			order by a.task_id, a.started_at limit $8
+		) a
+	), done_issue_steps as materialized (
+		select i.key as issue, i.closed_at, o.*
+		from visible_done_issues i cross join lateral (
+			select o.id, o.task, o.writer_projects from history_steps o where o.issue = i.key
+			order by o.task, o.generation, o.started, o.id limit $8
+		) o
 	), done_issues as (
-		select i.key as issue, c.task, i.closed_at as finished_at
-		from (
-			select key, closed_at from done_issue_keys i
-			where ` + refs.VisibleKind("issue", "i.key", "$9") + `
-			order by closed_at desc, key
-		) i
-		cross join lateral (
-			select a.task_id as task from (
-				select a.issue_key, a.id, a.task_key, a.task_id, a.team_project, a.task, a.started_at
-				from history_attempts a where a.issue_key = i.key
-				order by a.task_id, a.started_at limit (select case when complete then $7 else $8 end from small_attempts)
-			) a ` + finishedTaskNativeLaunch + `
+		select issue, task, finished_at from (
+			select a.issue_key as issue, a.task_id as task, a.closed_at as finished_at
+			from done_issue_runs a ` + finishedTaskNativeLaunch + `
 			where (select not s.cancelled and (s.closed_at is null or s.closed_at > $2)
 				from history_slots s where (s.issue_key, s.task_key) = (a.issue_key, a.task_key))
 				and ` + finishedTaskNativeSight + `
 			union
-			select o.task from (
-				select o.id, o.task, o.writer_projects from history_steps o where o.issue = i.key
-				order by o.task, o.generation, o.started, o.id limit (select case when steps then $7 else $8 end from small_sources)
-			) o ` + finishedTaskPositionalSight + `
-		) c
-		order by i.closed_at desc, i.key, c.task limit $5
+			select o.issue, o.task, o.closed_at from done_issue_steps o ` + finishedTaskPositionalSight + `
+		) candidates
+		order by finished_at desc, issue, task limit $5
+	), first_unchecked as (
+		-- An unfinished scan may hide work at its boundary. Keep only the portion known
+		-- to rank earlier in both sources, using issue and task keys to break ties.
+		select finished_at, issue, task from (
+			(select closed_at as finished_at, issue_key as issue, ''::text as task
+				from closed_slot_prefix order by closed_at desc, issue_key, task_key offset $7)
+			union all
+			(select closed_at, key, ''::text from recent_done_issue_prefix order by closed_at desc, key offset $7)
+			union all
+			select closed_at, issue_key, ''::text from closed_slot_runs
+			group by closed_at, issue_key, task_key having count(*) = $8
+			union all
+			select closed_at, issue_key, max(task_id) from done_issue_runs
+			group by closed_at, issue_key having count(*) = $8
+			union all
+			select closed_at, issue, max(task) from done_issue_steps
+			group by closed_at, issue having count(*) = $8
+		) boundaries order by finished_at desc, issue, task limit 1
 	), selected as materialized (
 		select c.*, (select i.status = 'done' and i.closed_at <= $2 from issues i where i.key = c.issue) as issue_done
 		from (
 			select issue, task, max(finished_at) as finished_at from (
 				select * from closed_slots union all select * from done_issues
 			) candidates
+			where not exists (
+				select from first_unchecked b
+				where candidates.finished_at < b.finished_at
+					or candidates.finished_at = b.finished_at and (candidates.issue, candidates.task) >= (b.issue, b.task)
+			)
 			group by issue, task order by finished_at desc, issue, task limit $5
 		) c
 	)`
