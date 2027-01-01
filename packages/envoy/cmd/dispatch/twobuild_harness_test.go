@@ -112,18 +112,20 @@ func laneDatabaseAfter(t *testing.T, build previousBuild, current twoBuildExecut
 	t.Helper()
 	earlier := build.executable()
 	key := "two builds after " + build.dir + ", migrated by " + current.path
+	from := storetest.Template1
 	if current.input.CheckoutCommit != "" && build.commit == current.input.CheckoutCommit {
-		// Both executables use the current schema, so the earlier process can boot and seed it directly.
+		from = nil
 		t.Log("same-build lane: boot and seed from the current schema template before candidate migrate")
-		return storetest.OpenBuilt(t, storetest.Built{
-			Key: key,
-			Build: func(_ context.Context, url string) error {
-				migrateLaneDatabase(t, url, earlier, current)
-				return nil
-			},
-		})
+	} else {
+		t.Log("previous-release lane: boot and seed from template1 before candidate migrate")
 	}
-	return laneDatabaseFromSolo(t, key, earlier, current)
+	return storetest.OpenBuilt(t, storetest.Built{
+		Key: key, From: from,
+		Build: func(_ context.Context, url string) error {
+			migrateLaneDatabase(t, url, earlier, current)
+			return nil
+		},
+	})
 }
 
 func soloMigrationTemplate(t *testing.T, binary twoBuildExecutable) storetest.Built {
@@ -144,22 +146,7 @@ func soloMigrationTemplate(t *testing.T, binary twoBuildExecutable) storetest.Bu
 	}
 }
 
-func laneDatabaseFromSolo(t *testing.T, key string, earlier, later twoBuildExecutable) *store.Store {
-	t.Helper()
-	solo := soloMigrationTemplate(t, earlier)
-	return storetest.OpenBuilt(t, storetest.Built{
-		Key: key, From: &solo,
-		Build: func(ctx context.Context, url string) error {
-			if err := clearCopiedLaneSteps(ctx, url, earlier.stamp); err != nil {
-				return err
-			}
-			migrateLaneDatabase(t, url, earlier, later)
-			return nil
-		},
-	})
-}
-
-func clearCopiedLaneSteps(ctx context.Context, url, commit string) error { //nolint:unused,nolintlint // used by the twobuild rows, through laneDatabaseAfter and in the edited-migration row
+func clearCopiedLaneSteps(ctx context.Context, url, commit string) error { //nolint:unused,nolintlint // used by the edited-migration row
 	config, err := store.ConnConfig(url)
 	if err != nil {
 		return err
@@ -169,17 +156,26 @@ func clearCopiedLaneSteps(ctx context.Context, url, commit string) error { //nol
 		return err
 	}
 	defer conn.Close(ctx)
+	if err := requireSingleLaneBoot(conn.QueryRow(ctx, coldLaneStepsQuery), commit); err != nil {
+		return err
+	}
+	_, err = conn.Exec(ctx, `drop schema twobuild_harness cascade`)
+	return err
+}
+
+func requireSingleLaneBoot(row pgx.Row, commit string) error {
 	var steps []string
-	if err := conn.QueryRow(ctx, `select coalesce(array_agg(seq || ' ' || build_commit || ' ' || step order by seq), '{}')
-		from twobuild_harness.lane_steps`).Scan(&steps); err != nil {
+	if err := row.Scan(&steps); err != nil {
 		return fmt.Errorf("read the cold migration template's order witness: %w", err)
 	}
 	if want := "1 " + commit + " boot"; len(steps) != 1 || steps[0] != want {
 		return fmt.Errorf("the cold migration template's order witness is %q; want %q alone", steps, want)
 	}
-	_, err = conn.Exec(ctx, `drop schema twobuild_harness cascade`)
-	return err
+	return nil
 }
+
+const coldLaneStepsQuery = `select coalesce(array_agg(seq || ' ' || build_commit || ' ' || step order by seq), '{}')
+		from twobuild_harness.lane_steps`
 
 const lanePageEntry = "/assets/index-twobuild-lane.js"
 
@@ -246,6 +242,11 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 			}
 		}
 		migrateSQL(t, db, `insert into twobuild_harness.lane_steps values ($1, $2, $3)`, i+1, commit, step.step)
+		if seed && i == 0 && step.binary.earlier {
+			if err := requireSingleLaneBoot(db.Pool.QueryRow(testwait.Context(t), coldLaneStepsQuery), step.binary.stamp); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }
 
