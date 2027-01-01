@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/harness.go b/packages/envoy/internal/fanout/fanouttest/harness.go
+--- a/packages/envoy/internal/fanout/fanouttest/harness.go
++++ b/packages/envoy/internal/fanout/fanouttest/harness.go
+@@ -802,6 +802,7 @@
+ 
+ func (rs *rowSession) apply(change rowChange) {
+ 	if change.list != nil {
++		change.list.FirstSeq = change.list.LogSeq
+ 		rs.row.PreviousList, rs.row.List = rs.row.List, change.list
+ 		rs.row.LogID = change.list.LogID
+ 		return

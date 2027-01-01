@@ -57,20 +57,18 @@ var (
 
 	DocumentDeletedSinceRead = both("DOCUMENT_DELETED_SINCE_READ", http.StatusConflict, "The document was deleted, and may have been restored, after the text this change was made on was read, so nothing was written. Read the document again.")
 
-	DocumentLive = both("DOCUMENT_LIVE", http.StatusConflict, "The rebuild deletes nothing: a room still holds the document, another rebuild is running, or the head moved.")
+	DocumentLive = both("DOCUMENT_LIVE", http.StatusConflict, "The rebuild deletes nothing: a room still holds the document, another rebuild is running, a process of another build serves, or the head moved.")
 
 	DocumentLoads = both("DOCUMENT_LOADS", http.StatusConflict, "The document's stored history loads, so it is not rebuilt and nothing is deleted: Dispatch rebuilds only a history that cannot load.")
 
-	DocumentRetired = both("DOCUMENT_RETIRED", http.StatusConflict, "The document was retired and takes no new text; its versions stay readable. Write a document of another name.")
-	// DocumentUnloadable can often be repaired from the latest saved version, but that discards every
-	// later edit; a person decides whether to rebuild.
-	DocumentUnloadable = both("DOCUMENT_UNLOADABLE", http.StatusConflict, "The document's stored history cannot load, so Dispatch cannot read or open it. Rebuilding from the latest saved version discards every later edit, and a person decides whether to do it.")
+	DocumentRetired    = both("DOCUMENT_RETIRED", http.StatusConflict, "The document was retired and takes no new text; its versions stay readable. Write a document of another name.")
+	DocumentUnloadable = both("DOCUMENT_UNLOADABLE", http.StatusConflict, "The document's stored history cannot load, so Dispatch cannot read or open it. A rebuild discards every edit after the latest saved version where the stored updates give no document, and a person decides whether to do it.")
 )
 
 var (
 	EarlierPageRefused         = both("EARLIER_PAGE_REFUSED", http.StatusConflict, "The page predates a capability its write needs: for example it writes to a document deleted since from a build before deletion and restoration, or requests an agent's unsubscription from a page that would report the request as completed. Nothing is written. Reload the page and send the write again.")
 	EditLostToConcurrentChange = both("EDIT_LOST_TO_CONCURRENT_CHANGE", http.StatusConflict, "The edit lost to a change another writer made at the same time; the answer says what was lost.")
-	EditQueueFull              = both("EDIT_QUEUE_FULL", http.StatusTooManyRequests, "The document's queue of conditional edits is full; retry.")
+	EditQueueFull              = both("EDIT_QUEUE_FULL", http.StatusTooManyRequests, "The issue, document or project that the write needs is busy: too many writes wait for it already, or this one waited too long. Nothing of this write is saved. Send it again after the answer's Retry-After.")
 )
 
 var (
@@ -90,7 +88,7 @@ var (
 )
 
 var (
-	InvalidAnchor = both("INVALID_ANCHOR", http.StatusBadRequest, "An anchor is invalid: for example it names no document, names another document than the project document it is written on, or does not name exactly one non-empty quote or mark_id; only a quote may carry occurrence.")
+	InvalidAnchor = both("INVALID_ANCHOR", http.StatusBadRequest, "An anchor is invalid: for example it names no document, names another document than the project document it is written on, does not name exactly one non-empty quote or mark_id, or quotes text where its mark cannot stand, such as the front matter; only a quote may carry occurrence.")
 )
 
 var (
@@ -182,14 +180,14 @@ var (
 )
 
 var (
-	DefineNoModel = both("DEFINE_NO_MODEL", http.StatusServiceUnavailable, "This deployment sets no model group for Rewrite and Define, so it does not define words.")
+	DefineNoModel = v2Only("DEFINE_NO_MODEL", http.StatusServiceUnavailable, "This deployment sets no model group for Rewrite and Define, so it does not define words.")
 )
 
 var (
-	DefinitionInput = both("DEFINITION_INPUT", http.StatusBadRequest, "No definition can be made of the Define: for example it names no words, too many or too long selections, neither or both of an ask and a document, an ask or document id that is not a UUID, a version outside 1 to 2147483647, a file, an image or an agent conversation's upload, or a version with an ask that is no decision block's.")
+	DefinitionInput = v2Only("DEFINITION_INPUT", http.StatusBadRequest, "No definition can be made of the Define: for example it names no words, too many or too long selections, neither or both of an ask and a document, an ask or document id that is not a UUID, a version outside 1 to 2147483647, a file, an image or an agent conversation's upload, or a version with an ask that is no decision block's.")
 	// DefinitionNotFound means that the definition asked for is none of the caller's that they can
 	// still see: another person's answers it too, so an id tells nobody whose it is.
-	DefinitionNotFound = both("DEFINITION_NOT_FOUND", http.StatusNotFound, "The caller has no definition with that id. Another person's definition answers the same, so an id tells nobody whose it is.")
+	DefinitionNotFound = v2Only("DEFINITION_NOT_FOUND", http.StatusNotFound, "The caller has no definition with that id. Another person's definition answers the same, so an id tells nobody whose it is.")
 
 	DefinitionAnswerLate = both("DEFINITION_ANSWER_LATE", http.StatusConflict, "The asking session answered a definition's side question after the side question's wait ended.")
 )

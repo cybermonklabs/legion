@@ -43,6 +43,7 @@ export interface LegionToolRuntime {
   readonly dispatch?: (sessionID: string) => Promise<DispatchClient | undefined>
   readonly onWaitDeclared?: (id: string) => void | Promise<void>
   readonly tellAgent?: PhaseOpRuntime["tellAgent"]
+  readonly publishWait?: PhaseOpRuntime["publishWait"]
 }
 
 export async function executeLegionTool(
@@ -67,6 +68,7 @@ export async function executeLegionTool(
       ...(dispatch === undefined ? {} : { dispatch: () => dispatch(claim.sessionID) }),
       ...(runtime.onWaitDeclared === undefined ? {} : { onWaitDeclared: runtime.onWaitDeclared }),
       ...(runtime.tellAgent === undefined ? {} : { tellAgent: runtime.tellAgent }),
+      publishWait: runtime.publishWait,
       ...(runtime.env === undefined ? {} : { env: runtime.env }),
       ...(signal === undefined ? {} : { restart: { signal } }),
     },

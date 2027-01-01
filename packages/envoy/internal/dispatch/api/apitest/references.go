@@ -35,13 +35,9 @@ func CreateReferenceAPIProject(t *testing.T, handler http.Handler, key string) {
 
 func CreateReferenceAPIIssue(t *testing.T, handler http.Handler, project string) model.Issue {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	return CreateIssue(t, handler, map[string]string{
 		"project": project, "title": "Reference issue",
 	}, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create reference issue: status=%d body=%s", response.Code, response.Body.String())
-	}
-	return DecodeBody[model.Issue](t, response)
 }
 
 func CreateReferenceAPIComment(t *testing.T, handler http.Handler, issueKey, body string) model.Comment {
@@ -131,14 +127,12 @@ func WholeSinceRead(
 	return answer
 }
 
-func UnderTheSharedWait(t *testing.T, what string, handler http.Handler, kept ...any) http.Handler {
+func UnderTheSharedWait(t *testing.T, what string, handler http.Handler) http.Handler {
 	ctx := testwait.Context(t)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestContext := ctx
-		for _, key := range kept {
-			if value := r.Context().Value(key); value != nil {
-				requestContext = context.WithValue(requestContext, key, value)
-			}
+		if counted := r.Context().Value(CountedRead{}); counted != nil {
+			requestContext = context.WithValue(requestContext, CountedRead{}, counted)
 		}
 		over := ctx.Err()
 		handler.ServeHTTP(w, r.WithContext(requestContext))

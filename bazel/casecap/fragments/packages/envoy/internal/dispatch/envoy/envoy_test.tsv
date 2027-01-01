@@ -3,7 +3,6 @@
 ["TestACallTheListenerCouldNotCheckIsMadeAgainAfterItsRetryAfter"]	300
 ["TestACallTheListenerRefusesOnTheAccountTokenIsMadeAgainOnAFreshToken"]	300
 ["TestACallTheWindowEndedIsErrCallWindowAndOneItsCallerEndedIsNot"]	300
-["TestAGoogleIdentityTokenTheListenerRefusedIsMintedAgainAndMintsAreShared"]	300
 ["TestAPublishForARolesFirstHolderIsMadeOnlyOnDispatchsOwnIdentity"]	300
 ["TestARetryAfterTooLongForTheWindowEndsTheCallAfterOneTry"]	300
 ["TestARoleLookupsNoHolderRefusalCarriesTheListenersAnswering"]	300
@@ -19,7 +18,6 @@
 ["TestEverySendIsMadeOnDispatchsIdentityAlone"]	300
 ["TestEverySessionReadAsksForTheUnresponsiveSessionsToo"]	300
 ["TestInterestReportsNotFoundForAnUnknownSession"]	300
-["TestInterestReturnsOneSessionsTopics"]	300
 ["TestListInterestsMapsListenerRowsAndDefaultsMissingTopics"]	300
 ["TestListInterestsReportsUnavailableListener"]	300
 ["TestListReadsTellARefillingListenerFromAnUnavailableOne"]	300

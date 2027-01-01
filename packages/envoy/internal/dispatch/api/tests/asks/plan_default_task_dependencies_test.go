@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -151,7 +152,7 @@ func TestPlanDependencyKeepsRemovedDocumentlessWait(t *testing.T) {
 		select count(*) from events e join delivery_intents d on d.event_id = e.id
 		where e.issue_key = $1 and e.type = 'comment.created' and d.target = $2
 		  and e.payload->>'body' like '%' || $3 || '%'
-	`, waiter.Issue.Key, "role:"+api.LegionRoleTokenOfForTest(waiter.Issue.Key, "architect"), ref).Scan(&notices); err != nil || notices != 1 {
+	`, waiter.Issue.Key, "role:"+legionkit.LegionRoleTokenOfForTest(waiter.Issue.Key, "architect"), ref).Scan(&notices); err != nil || notices != 1 {
 		t.Fatalf("durable notices for the removed default task = %d, err=%v, want 1", notices, err)
 	}
 }

@@ -69,7 +69,8 @@ That check shows only that each body file is the one its signature was made over
 ## Fixtures for the listener's GitHub body projection tests
 
 The signed rows in `e2e/github-bodies.multiprocess.e2e.ts` check that the listener stores a body
-projection for pull requests, reviews and pushes, and stores no body for the other events.
+projection for the pull requests, reviews, pushes, issues, issue comments and review comments they
+post, and no body for the other events they post.
 The rows use these sources:
 
 - octokit's examples at the same pin, `aa80c24a`, as `packages/envoy/scripts/fixtures/github/recorded/` holds them: each put through the scrub command its `SOURCES.md` names, which replaces logins with `scrubbed-login-<n>`. The rows read them there, so one copy serves the Go tests and these rows: `pull_request-opened`, `pull_request-synchronize`, `pull_request-closed`, `pull_request_review-submitted`, `pull_request_review_comment-created`, `issue_comment-created`, `issues-opened`, `push` and `merge_group-checks_requested`.

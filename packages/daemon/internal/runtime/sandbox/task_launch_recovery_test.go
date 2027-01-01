@@ -2,9 +2,17 @@ package sandbox
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -33,6 +41,34 @@ func TestSandboxFindsTheRecordedTaskGenerationAfterDaemonRestart(t *testing.T) {
 	}
 }
 
+func TestOnlyTheClustersOwnAnswerSaysThatATaskHasNoSandbox(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	spec := workerSpec(t)
+	spec.Generation = 17
+	loc := g.spawn(spec)
+	sandboxes := schema.GroupResource{Group: sandboxGVR.Group, Resource: sandboxGVR.Resource}
+	var answer error
+	g.dyn.PrependReactor("get", "sandboxes", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+		return answer != nil, nil, answer
+	})
+	for _, tc := range []struct {
+		name          string
+		answer        error
+		found, failed bool
+	}{
+		{name: "the cluster knows it", found: true},
+		{name: "a proxy answers 404", failed: true,
+			answer: apierrors.NewGenericServerResponse(http.StatusNotFound, "get", sandboxes, loc.Sandbox.Name, "404 page not found", 0, true)},
+		{name: "the cluster does not know it", answer: apierrors.NewNotFound(sandboxes, loc.Sandbox.Name)},
+	} {
+		answer = tc.answer
+		if _, found, err := g.r.FindTaskProcess(g.ctx, spec.Claim, spec.Generation); found != tc.found || (err != nil) != tc.failed {
+			t.Errorf("%s: the process of a connected launcher is found %t with error %v, want %t and an error %t", tc.name, found, err, tc.found, tc.failed)
+		}
+	}
+}
+
 func TestSandboxTaskScopeEndUsesTheRecordedTerminatedPodAfterRestart(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -53,22 +89,83 @@ func TestSandboxTaskScopeEndUsesTheRecordedTerminatedPodAfterRestart(t *testing.
 	if err := restarted.StopTaskScope(g.ctx, loc, spec.Generation); err != nil {
 		t.Fatalf("release using the same process proof: %v", err)
 	}
-	wrong := loc
-	otherPod := *loc.Sandbox
-	otherPod.PodUID = "a-different-pod-uid"
-	wrong.Sandbox = &otherPod
-	wrong.Incarnation = runtime.SandboxIncarnation(otherPod.PodUID, spec.Generation)
-	if proven, err := restarted.TaskScopeEnd(g.ctx, wrong, spec.Generation); proven || err == nil {
-		t.Fatalf("the same pod name with a different UID certified scope end: %t, %v", proven, err)
+}
+
+func TestAPodThatTheClusterNoLongerKnowsHasEndedItsTask(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	spec := workerSpec(t)
+	spec.Generation = 17
+	loc := g.spawn(spec)
+	// A stop waits this long for a launcher that is not connected.
+	restarted := secondRuntime(t, g, func(o *Options) { o.BootTimeout = 100 * time.Millisecond })()
+	var unread, astray, signIn atomic.Bool
+	g.kube.PrependReactor("get", "pods", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+		if signIn.Load() {
+			return true, &corev1.Pod{}, nil
+		}
+		if astray.Load() {
+			return true, nil, apierrors.NewGenericServerResponse(http.StatusNotFound, "get", schema.GroupResource{Resource: "pods"}, loc.Sandbox.Name, "404 page not found", 0, true)
+		}
+		return unread.Load(), nil, apierrors.NewInternalError(errors.New("the cluster does not answer"))
+	})
+	want := func(state string, loc runtime.Locator, ended bool) {
+		t.Helper()
+		proven, err := restarted.TaskScopeEnd(g.ctx, loc, spec.Generation)
+		if proven != ended || (err != nil) != (unread.Load() || astray.Load() || signIn.Load()) {
+			t.Errorf("%s: the end is proven %t with error %v, want %t", state, proven, err, ended)
+		}
+		if err := restarted.StopTaskScope(g.ctx, loc, spec.Generation); (err == nil) != ended {
+			t.Errorf("%s: the stop answered %v, want proof %t", state, err, ended)
+		}
 	}
+	want("the pod runs and its launcher is not connected", loc, false)
+	astray.Store(true)
+	want("a proxy answers 404 in the place of the cluster", loc, false)
+	astray.Store(false)
+	signIn.Store(true)
+	want("a proxy answers 200 with JSON that is no pod", loc, false)
+	signIn.Store(false)
+	earlier, sandbox := loc, *loc.Sandbox
+	sandbox.PodUID = "an-earlier-pod-of-the-name"
+	earlier.Sandbox, earlier.Incarnation = &sandbox, runtime.SandboxIncarnation(sandbox.PodUID, spec.Generation)
+	want("the name has a later pod", earlier, true)
+	unread.Store(true)
+	want("the cluster does not answer for the later pod", earlier, false)
+	unread.Store(false)
 	if err := g.kube.Tracker().Delete(podsGVR, testNamespace, loc.Sandbox.Name); err != nil {
 		t.Fatal(err)
 	}
-	if proven, err := restarted.TaskScopeEnd(g.ctx, loc, spec.Generation); proven || err == nil {
-		t.Fatalf("a missing pod certified scope end: %t, %v", proven, err)
+	unread.Store(true)
+	want("the cluster does not answer for the deleted pod", loc, false)
+	unread.Store(false)
+	want("the pod is deleted", loc, true)
+}
+
+// TestEachProofOfOneGenerationsEndHasAnIDOfItsOwn matters when two tasks ask at one time: the
+// launcher's connection keeps one waiter for each ID, so the first of two with one ID hears nothing.
+func TestEachProofOfOneGenerationsEndHasAnIDOfItsOwn(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	spec := workerSpec(t)
+	loc := g.spawn(spec)
+	scripted := g.scriptedStartLauncher(spec.Claim, spec.Generation, func(shimwire.LauncherStart) *shimwire.LauncherStartResult { return nil })
+	g.eventually("the runtime to hold the scripted launcher's first state", func() bool {
+		_, ready := g.r.launchers.State(spec.Claim, loc.Sandbox.PodUID)
+		return ready
+	})
+	var ids [2]string
+	for i := range ids {
+		if err := g.r.StopTaskScope(g.ctx, loc, spec.Generation); err == nil {
+			t.Fatal("a launcher that gave no proof counted as one that did")
+		}
+		stop := scripted.stop(t, spec.Generation)
+		if ids[i] = stop.ID; !stop.ProveScope {
+			t.Fatalf("the stop asked for no proof: %+v", stop)
+		}
 	}
-	if err := restarted.StopTaskScope(g.ctx, loc, spec.Generation); err == nil {
-		t.Fatal("a missing pod without launcher proof certified that the scope ended")
+	if ids[0] == ids[1] {
+		t.Fatalf("both stops have the ID %q", ids[0])
 	}
 }
 

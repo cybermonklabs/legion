@@ -53,34 +53,78 @@ func workflowFeed(t *testing.T, c *consumer) (*WorkflowSignals, func()) {
 }
 
 // delivered notifies workflowFeedMark on workflowstore.PlansChannel and waits until the feed
-// holds it, and answers the keys the feed holds then. Postgres delivers the notifications of
+// holds it, and answers the signals the feed holds then. Postgres delivers the notifications of
 // different transactions in the order the transactions committed, whatever their channels, so
 // every notification of a plan or run write that committed before the mark has reached the feed
-// by then: a key it lacks is one no notification it listens for carried. The mark goes on the
+// by then: a signal it lacks is one no notification it listens for carried. The mark goes on the
 // plans' channel whichever channel the write signalled, so a feed that does not listen on the
-// runs' channel lacks the key of a run write rather than waiting for a mark it never hears.
+// runs' channel lacks the signal of a run write rather than waiting for a mark it never hears.
 func delivered(t *testing.T, c *consumer, feed *WorkflowSignals) map[string]bool {
 	t.Helper()
 	c.exec(t, "notify the mark on the plans' channel", `select pg_notify($1, $2)`, workflowstore.PlansChannel, workflowFeedMark)
 	return testwait.Until(t, "the mark notified after the write to reach the workflow feed", func() (map[string]bool, bool) {
 		feed.mu.Lock()
 		defer feed.mu.Unlock()
-		held := maps.Clone(feed.keys)
+		held := maps.Clone(feed.signals)
 		return held, held[workflowFeedMark]
 	})
 }
 
-// requireSignalled requires the feed to hold the issue's key once the write that came before it
-// committed, and the loop's wake to be set.
+// signalledIssues is what delivered answers, and the issues it stands for.
+func signalledIssues(t *testing.T, c *consumer, feed *WorkflowSignals) (held, issues []string) {
+	t.Helper()
+	held = slices.Sorted(maps.Keys(delivered(t, c, feed)))
+	issues, err := workflowstore.IssuesOfSignals(t.Context(), c.database.Pool, held)
+	if err != nil {
+		t.Fatalf("read the issues of the signals %v: %v", held, err)
+	}
+	return held, issues
+}
+
+// requireSignalled requires the feed to hold a signal that stands for the issue, and not its key,
+// once the write that came before it committed, and the loop's wake to be set.
 func requireSignalled(t *testing.T, c *consumer, feed *WorkflowSignals, issue, when string) {
 	t.Helper()
-	if held := delivered(t, c, feed); !held[issue] {
-		t.Errorf("%s, the workflow feed holds %v and not %s: the write signalled nothing the listener heard", when, slices.Sorted(maps.Keys(held)), issue)
+	held, issues := signalledIssues(t, c, feed)
+	if !slices.Contains(issues, issue) || slices.Contains(held, issue) {
+		t.Errorf("%s, the workflow feed holds %v, which stand for %v, want a number that stands for %s", when, held, issues, issue)
 	}
 	select {
 	case <-feed.wakes():
 	default:
 		t.Errorf("%s, the loop's wake is empty", when)
+	}
+}
+
+func TestAPageTakesTheSignalsOfBothBuilds(t *testing.T) {
+	t.Parallel()
+	run := newConsumer(t, 1)
+	project := run.fixture.Project
+	numbered, keyed := project+"-900", project+"-901"
+	run.exec(t, "write two issues", `
+		insert into issues (key, project_key, number, title, rank, created_by)
+		values ($1, $3, 900, 'Signalled by a number', '00000900', '{"kind":"system","id":"test"}'),
+			($2, $3, 901, 'Signalled by its key', '00000901', '{"kind":"system","id":"test"}')
+	`, numbered, keyed, project)
+	feed, _ := workflowFeed(t, run)
+	writePlan(t, run, ownerPlan(run, numbered, 1, "implementer"), run.at)
+	requireSignalled(t, run, feed, numbered, "after the plan write")
+	run.exec(t, "signal as the build before does", `select pg_notify($1, $2), pg_notify($1, '9000000000000')`, workflowstore.RunsChannel, keyed)
+	delivered(t, run, feed)
+	touched, err := workflowIssues(t.Context(), run.database.Pool, workflowWork{signals: feed.take().signals}, nil)
+	if err != nil {
+		t.Fatalf("read the issues of the signals: %v", err)
+	}
+	var issues []string
+	for _, touch := range touched {
+		if touch.project != project {
+			t.Errorf("the signals touch %s of %s, want an issue of %s", touch.issue, touch.project, project)
+		}
+		issues = append(issues, touch.issue)
+	}
+	slices.Sort(issues)
+	if !slices.Equal(issues, []string{numbered, keyed}) {
+		t.Errorf("a number, a key and a number with no row touch %v, want %s and %s", issues, numbered, keyed)
 	}
 }
 
