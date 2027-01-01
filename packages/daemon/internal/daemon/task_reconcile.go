@@ -2667,7 +2667,7 @@ func (q *taskIssueQueue) applyListedStatusReplay(ctx context.Context, replay *li
 	behind := false
 	for len(replay.events) > 0 {
 		hint := replay.events[0]
-		if err := q.reconcileWith(ctx, hint, q.reconcileEventReader(), hint.Revision); err != nil {
+		if err := q.reconcileWith(ctx, hint, q.reconcileEventReader(), 0); err != nil {
 			return fmt.Errorf("replay status event %d at revision %d: %w", hint.Event, hint.Revision, err)
 		}
 		if len(replay.events) == 1 {
