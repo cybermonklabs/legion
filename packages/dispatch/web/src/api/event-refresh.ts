@@ -1075,6 +1075,8 @@ export const QUESTION_MAP_RULES: Record<
   "block.invalid": "none",
   "block.repaired": "none",
   "check.state_changed": "none",
+  "check_in.changed": "none",
+  "check_in.reminded": "none",
   "node.changed": "none",
   "child.added": "none",
   "child.removed": "none",
@@ -1452,6 +1454,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     const document = payloadString(event, "artifact_id");
     return document === undefined ? [] : indexedDocumentTargets(document);
   }
+  if (event.type === "check_in.reminded") {
+    return [];
+  }
   if (event.type === "step.recorded" || event.type === "plan.recorded") {
     return [{ queryKey: ["project-plans", event.project || issueProject(event.payload.issue)] }];
   }
@@ -1769,7 +1774,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push({ queryKey: ["handoffs", key] });
     return targets;
   }
-  if (event.type === "thread.follower_added" || event.type === "thread.follower_removed") {
+  if (
+    event.type === "thread.follower_added" ||
+    event.type === "thread.follower_removed" ||
+    event.type === "check_in.changed"
+  ) {
     return targets;
   }
   if (event.type === "subscription.remove_requested" || event.type === "subscription.removed") {
