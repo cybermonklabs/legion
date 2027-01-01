@@ -290,7 +290,10 @@ func historyRigOf(t *testing.T, edit rootEdit, shape xpShape) *historyRig {
 	h.board.put(idleParent, "in_progress", "", false)
 	h.board.mu.Lock()
 	h.board.issues[xpRoot].parent, h.board.issues[xpRoot].taskParent = edit.before, edit.bound
+	h.board.issues[xpRoot].seq = 0
 	h.board.mu.Unlock()
+	h.board.store(xpRoot, "issue.created", gcPerson, map[string]any{"key": xpRoot, "title": xpRoot, "rank": "Y", "resolved_repo": gcRepo,
+		"status": "in_progress", "parent": edit.before, "labels": []string{dispatch.LegionLabel}})
 	return h
 }
 
