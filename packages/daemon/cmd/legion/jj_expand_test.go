@@ -296,6 +296,41 @@ var rolePushUnexpandableRows = []struct {
 		line: "legion jj: could not expand aliases.x: its enabled is false, which jj 0.45.1-sami ignores and jj 0.46.0 obeys; the command runs as written"},
 }
 
+// A role with no identity table gets its words expanded by legion jj, to find a Lattice publish
+// that an alias hides, only in a Lattice issue workspace: the launcher names that workspace in
+// LEGION_LATTICE_WORKSPACE. An operator's LEGION_LATTICE_SERVER alone, which a Git role gets as
+// before Lattice, leaves the command as the role wrote it, with no read of its configuration.
+func TestTheJJWrapperReadsALatticeWorkspaceFromTheLaunchersVariableOnly(t *testing.T) {
+	t.Parallel()
+	const operator = "LEGION_LATTICE_SERVER=https://lattice.operator.example"
+	for _, tc := range []struct {
+		name      string
+		workspace bool
+		reads     int
+	}{
+		{name: "an operator's LEGION_LATTICE_SERVER in a Git role"},
+		{name: "the launcher's LEGION_LATTICE_WORKSPACE in a Lattice role", workspace: true, reads: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newRolePushFixture(t, rolePushTmux, rolePushRecords)
+			f.configure("[aliases]\nl = [\"log\", \"-r\", \"@\"]")
+			f.table = nil
+			extra := []string{operator}
+			if tc.workspace {
+				extra = append(extra, "LEGION_LATTICE_WORKSPACE="+f.repo)
+			}
+			args := []string{"l"}
+			code, _, stderr := f.runIn(f.path, f.repo, rolePushImplementer, extra, args...)
+			if code != 0 {
+				t.Errorf("jj l exited %d: %s", code, stderr)
+			}
+			f.noStepLine(stderr)
+			f.ranAsWritten(f.calls(), tc.reads, args)
+		})
+	}
+}
+
 func TestAnAliasThePaneCannotExpandRunsAsWritten(t *testing.T) {
 	t.Parallel()
 	for _, row := range rolePushUnexpandableRows {
