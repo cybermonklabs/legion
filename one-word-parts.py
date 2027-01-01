@@ -1,11 +1,11 @@
 """one-word-parts.py <replay.json> <out dir> db=<database> sql=<file of production's statement> [hours=29] [words=12] [cap=120] [cold=yes]: where the first stage of a past-time search for one common word spends its time.
 The words are chosen as one-word.py chooses them, so P and A1 are the same ones. They are never printed.
 Forms, each of them alone and in the order written here and then backwards, after one run that is not counted:
-  s    the program's own first stage, cut out of its statement with nothing changed. For an issue's replaced version with a spec it puts the spec's words together anew before it ranks them
-  si   s for the issues alone;  so  s for every other kind alone
-  b    the stored words alone, ranked once: no spec put together, no second look at the text
-  hs   s with four helpers;  hb  b with four helpers. The server may not read the whole table for them
-The rows and ranks of s and hs, of b and hb, and of so and b without the issues must be the same: 1 if one differs."""
+  s    the program's own first stage, cut out of its statement with nothing changed
+  sr   s for the issue versions alone whose spec's words the program puts together anew: replaced ones with a spec and the mark of the present fill;  sn  s for the other issue versions alone
+  sc   s for the comments alone: the test and the rank each open the stored words;  cb  the comments without the second test;  hc  cb with four helpers;  hsc  sc with four helpers
+  b    the stored words of every kind, ranked once: no spec put together, no second look;  hb  b with four helpers;  hs  s with four helpers. With helpers the server may not read the whole table
+The rows and ranks of s and hs, of b and hb, of sc, cb, hc and hsc, and of s and b without the issues must be the same, and sr and sn together must be the issues: 1 if not."""
 import json, os, re, subprocess, sys, time
 opt = dict(x.split('=', 1) for x in sys.argv[3:]); rows = json.load(open(sys.argv[1])); out, db = sys.argv[2], opt['db']; CAP = int(opt.get('cap', 120)); HOURS = float(opt.get('hours', 29)); N = int(opt.get('words', 12))
 dsn = opt.get('dsn') or os.environ['DISPATCH_TEST_DATABASE_URL'].rsplit('/', 1)[0] + '/' + db; STATEMENT = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), opt['sql'])).read(); MARK = '2026-12-31T12:00:00.000000Z'
@@ -46,16 +46,21 @@ if opt.get('cold'): sure('create schema if not exists z_places; create extension
 bad = 0; keep = open(os.path.join(out, 'near.jsonl'), 'w')
 for name, (w, *_) in P + A[:1]:
     Q = f"websearch_to_tsquery('english', {lit(w)})"; B_ = f"with text_matched as materialized (select v.kind, v.id, v.issue_key, v.project_key, ts_rank_cd(v.search, {Q}, 32) as r from public.search_text_versions v where v.search @@ {Q} and {STANDS}@)"
-    FORM = {'s': (FIRST, 0), 'si': (only("= 'issue'"), 0), 'so': (only("<> 'issue'"), 0), 'b': (B_.replace('@)', ')'), 0), 'hs': (FIRST, 4), 'hb': (B_.replace('@)', ')'), 4), 'bo': (B_.replace('@)', " and v.kind <> 'issue')"), 0)}
-    if opt.get('spoil'): FORM['hb'] = (FORM['hb'][0].replace(', 32) as r', ', 0) as r'), 4)  # a control: another rank, which the comparison must find
+    ANEW = "exists (select from public.search_text_versions e join public.search_text_versions_spec m on m.id = e.id and m.event_seq = e.event_seq and m.spec_vector = 'version' and m.fill_token = (select f.token from public.search_text_versions_fill f where f.id = 1) where e.kind = 'issue' and e.id = v.id and e.event_seq = v.event_seq and e.spec_version is not null and e.ended_at < 'infinity')"
+    stored = lambda c='': B_.replace('@)', c + ')'); C = " and v.kind = 'comment'"
+    FORM = {'s': (FIRST, 0), 'sr': (only("= 'issue' and " + ANEW), 0), 'sn': (only("= 'issue' and not " + ANEW), 0), 'sc': (only("= 'comment'"), 0), 'cb': (stored(C), 0), 'hc': (stored(C), 4), 'hsc': (only("= 'comment'"), 4), 'b': (stored(), 0), 'hb': (stored(), 4), 'hs': (FIRST, 4),
+            'so': (only("<> 'issue'"), 0), 'bo': (stored(" and v.kind <> 'issue'"), 0), 'si': (only("= 'issue'"), 0)}
+    if opt.get('spoil'): FORM['hc'] = (FORM['hc'][0].replace(', 32) as r', ', 0) as r'), 4)  # a control: another rank, which the comparison must find
     def form(k, what, explain=''):
         text, helpers = FORM[k]; before = SET.replace(f"'{CAP}s'", f"'{CAP * 3}s'") + f"set local max_parallel_workers_per_gather = {helpers}; set local enable_seqscan = {'off' if helpers else 'on'};" + (' set local parallel_setup_cost = 0; set local parallel_tuple_cost = 0; set local min_parallel_table_scan_size = 0; set local min_parallel_index_scan_size = 0;' if helpers else '') + '\n'
         return run(before + f'prepare z_w{TYPES} as {text}\n{what};\n{explain}{call(w)};\nrollback;\n', CAP * 3 + 60)
     t = sure(f"""select count(*), count(*) filter (where v.kind = 'issue'), coalesce(sum(pg_column_size(v.search)), 0) from public.search_text_versions v where v.search @@ {Q} and {STANDS}""")[0]
+    sizes = sure(f"""select v.kind, count(*), round(avg(pg_column_size(v.search))), percentile_cont(0.5) within group (order by pg_column_size(v.search)), max(pg_column_size(v.search)), round(avg(octet_length(v.search::text))), count(*) filter (where pg_column_size(v.search) > 2000) from public.search_text_versions v where v.search @@ {Q} and {STANDS} group by 1 order by 1""")
+    print(f'SIZES OF {name}, bytes as stored: ' + '; '.join(f'{k} {int(n):,} versions, mean {int(a):,}, middle {float(m):,.0f}, largest {int(x):,}, mean as text {int(l):,}, over 2,000 {int(o):,}' for k, n, a, m, x, l, o in sizes), flush=True)
     again = sure(f"""select count(*), count(distinct (v.spec_artifact_id, v.spec_version)), coalesce(sum(pg_column_size(a.search)), 0), coalesce(max(pg_column_size(a.search)), 0) from public.search_text_versions v join public.search_text_versions_spec s on s.id = v.id and s.event_seq = v.event_seq and s.spec_vector = 'version' and s.fill_token = (select f.token from public.search_text_versions_fill f where f.id = 1)
       join public.artifact_versions a on a.artifact_id = v.spec_artifact_id and a.number = v.spec_version where v.kind = 'issue' and v.spec_version is not null and v.ended_at < 'infinity' and v.search @@ {Q} and {STANDS}""")[0]
     print(f'WORD {name}: {int(t[0]):,} standing versions hold it, {int(t[1]):,} of them of issues, {int(t[2]) / 2**20:,.0f} MB of words | the program puts the words of a spec together anew for {int(again[0]):,} of them, of {int(again[1]):,} different spec versions, {int(again[2]) / 2**20:,.0f} MB, the largest {int(again[3]) / 1024:,.0f} kB', flush=True)
-    got = {k: [] for k in FORM}; KEYS = ['s', 'si', 'so', 'b', 'hs', 'hb']; form('s', PLAIN)
+    got = {k: [] for k in FORM}; KEYS = ['s', 'sr', 'sn', 'sc', 'cb', 'hc', 'hsc', 'b', 'hb', 'hs']; form('s', PLAIN)
     def one(k, where):
         text, code, _ = form(k, PLAIN, 'explain (analyze, buffers, timing off, format json) ')
         if code: print(f'FORM {name} {k}{where}: NO END ({code})', flush=True); got[k].append(None); return
@@ -64,9 +69,9 @@ for name, (w, *_) in P + A[:1]:
         print(f"FORM {name} {k}{where}: {p['Execution Time']:,.0f} ms for {n:,} versions, {1000 * p['Execution Time'] / max(n, 1):.1f} microseconds each | helpers {helpers}, touched {top['Shared Hit Blocks']:,}, disk {top['Shared Read Blocks']:,}, by {', '.join(ways)}", flush=True)
     for k in KEYS + KEYS[::-1]: one(k, '')
     if opt.get('cold'):
-        for k in ['s', 'b', 'hs', 'hb'] + ['hb', 'hs', 'b', 's']: sure('select * from z_places.pg_buffercache_evict_all();'); one(k, ', memory emptied before it')
-    sums = {k: form(k, SUMS)[0].strip() for k in FORM}; pairs = [('s', 'hs'), ('b', 'hb'), ('so', 'bo')]; odd = [f'{a} and {b}' for a, b in pairs if not sums[a] or sums[a] != sums[b]]; bad += len(odd)
-    count = lambda k: int((sums[k] or '0').split('\t')[0]); bad += count('si') + count('so') != count('s')
-    print(f'THE ANSWERS OF {name}:', 'the pairs s and hs, b and hb, so and b without the issues are the same' if not odd else 'DIFFERENT: ' + '; '.join(odd), '| s and b', 'the same' if sums['s'] == sums['b'] else 'differ, as the ranks of specs do', f"| versions s {count('s'):,}, si {count('si'):,}, so {count('so'):,}, b {count('b'):,}", flush=True)
-    keep.write(json.dumps(dict(word=name, held=t, again=again, forms=got, same=not odd)) + '\n'); keep.flush()
+        for k in ['s', 'sr', 'sc', 'cb', 'hc', 'hc', 'cb', 'sc', 'sr', 's']: sure('select * from z_places.pg_buffercache_evict_all();'); one(k, ', memory emptied before it')
+    sums = {k: form(k, SUMS)[0].strip() for k in FORM}; pairs = [('s', 'hs'), ('b', 'hb'), ('so', 'bo'), ('sc', 'cb'), ('cb', 'hc'), ('sc', 'hsc')]; odd = [f'{a} and {b}' for a, b in pairs if not sums[a] or sums[a] != sums[b]]; bad += len(odd)
+    count = lambda k: int((sums[k] or '0').split('\t')[0]); bad += count('si') + count('so') != count('s') or count('sr') + count('sn') != count('si')
+    print(f'THE ANSWERS OF {name}:', 'every pair that must be the same is' if not odd else 'DIFFERENT: ' + '; '.join(odd), '| s and b', 'the same' if sums['s'] == sums['b'] else 'differ, as the ranks of specs do', f"| versions s {count('s'):,}, issues {count('si'):,} = anew {count('sr'):,} + not {count('sn'):,}, others {count('so'):,}, comments {count('sc'):,}", flush=True)
+    keep.write(json.dumps(dict(word=name, held=t, sizes=sizes, again=again, forms=got, same=not odd)) + '\n'); keep.flush()
 print('THE PAIRS GIVE THE SAME ANSWERS' if not bad else 'AN ANSWER DIFFERS'); sys.exit(1 if bad else 0)
