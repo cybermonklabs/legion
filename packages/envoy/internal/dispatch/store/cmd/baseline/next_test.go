@@ -207,7 +207,14 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 	full := recordOf(nextName, 1, 1_000_000)
 	full.Set.Time = 13 * time.Second
 	c.hold(calibration.Path, string(full.Text()))
-	c.goesOn([]string{"rm -f " + migrationsPath + "/" + nextName}, []string{commitRecordLine, addEntryLine, runTestsLine, "gh pr create"})
+	c.goesOn([]string{"The count is not below the 24 s figure", "rm -f " + migrationsPath + "/" + nextName}, []string{commitRecordLine, addEntryLine, runTestsLine, "gh pr create"})
+	between := recordOf(nextName, 1, 1_000_000)
+	between.Set.Time = 9 * time.Second
+	if between.Figure(12) > between.Set.Blocks || between.Set.Blocks >= between.Figure(24) {
+		t.Fatalf("the record has %d blocks, its 12 s figure is %d and its 24 s figure %d; want the blocks between them", between.Set.Blocks, between.Figure(12), between.Figure(24))
+	}
+	c.hold(calibration.Path, string(between.Text()))
+	c.goesOn([]string{fmt.Sprintf("and the 24 s figure is %d blocks.", between.Figure(24)), "and its 24 s figure is ", commitRecordLine, runTestsLine}, []string{"The count is not below"})
 	c.git("checkout", "-q", "HEAD", "--", calibration.Path)
 
 	lowest := recordOf(nextName, 2, 300_000)
