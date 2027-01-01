@@ -149,6 +149,7 @@ var writtenAgain = map[string]string{
 	"function dispatch_privacy_active":                                 "the release that made it keeps its file, and the later form differs only for a value that no check allows yet",
 	"function dispatch_session_reader_person":                          "the first one gives a session no reader, and a row that it stamped stays closed to a limited person",
 	"function dispatch_role_for_build":                                 "the release that made it answers its own servers by the first form",
+	"function dispatch_stamp_search_record":                            "the first one leaves a search that read an issue key directly to the readers of every project, and 20270101164657 stamps each such record again",
 	"function search_coverage_artifact_versions_refresh":               "the first one goes on writing the older counts once search upkeep has switched, and nothing reads those from then on",
 	"function session_clause_visible":                                  "the first one takes a row that only a migration made for a record of a session, and no row keeps what it answered",
 	"function session_content_visible":                                 "the first one answers a full member by fewer records, and no row keeps what it answered",

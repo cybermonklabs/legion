@@ -30,9 +30,10 @@ import (
 // TestTheRowPolicyReadsAKeySearchAsTheServersRuleDoes: SECRET and VAULT are private to alice, and gus, iris and frank,
 // a restricted member, are on SECRET's access list. gus searches SECRET-1, SECRET999 (SECRET, SECRET9 and SECRET99,
 // of which only SECRET is a project), NOPE-1 (no project, so no direct key read), SECRET-1 in OPEN, and SECRET-1 in
-// ten ROSTER projects and OPEN, a record that keeps only ten of them; frank searches SECRET-1 too. The records that the
-// server's rule lists to each reader are the ones that the row policy gives that reader on the request role: gus reads
-// his own, iris the search beside OPEN, erin, who does not see SECRET, none, and alice, who sees every project, all.
+// ten ROSTER projects and OPEN, a record that keeps only ten of them; frank searches SECRET-1 too, and erin, who does not
+// see SECRET, searches SECRET-1 without a direct key read. The records that the server's rule lists to each reader are the
+// ones that the row policy gives that reader on the request role: gus reads his own, iris the search beside OPEN, erin
+// her own, and alice, who sees every project, all.
 // frank is the one difference: the server's rule lists no search without a project filter to a restricted member, and
 // the policy gives him his own, which names only SECRET. gus opens a hit of his search for SECRET-1 on the request
 // pool; once he is off SECRET's list, neither rule gives him a search of SECRET's key nor the hit, and a new hit of it
@@ -46,14 +47,11 @@ func TestTheRowPolicyReadsAKeySearchAsTheServersRuleDoes(t *testing.T) {
 	for _, project := range []string{"OPEN", "VAULT"} {
 		apitest.CreateInteractionIssue(t, handler, project, "Lanternwick roster", "Notes on the roster.")
 	}
-	var rosters []string
-	for index := range 10 {
-		key := fmt.Sprintf("ROSTER%d", index)
-		rosters = append(rosters, key)
-		if created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": key + " project"}, "alice"); created.Code != http.StatusCreated {
-			t.Fatalf("create the project %s: %d %s", key, created.Code, created.Body.String())
-		}
+	rosters := make([]string, 10)
+	for index := range rosters {
+		rosters[index] = fmt.Sprintf("ROSTER%d", index)
 	}
+	apitest.CreateTestProject(t, handler, rosters...)
 	for _, person := range []string{"alice", erin} {
 		testserver.SeedMember(t, database, deps, person, "full", "")
 	}
@@ -76,6 +74,7 @@ func TestTheRowPolicyReadsAKeySearchAsTheServersRuleDoes(t *testing.T) {
 		{"gus's search for SECRET-1 in OPEN", gus, "SECRET-1", []string{"OPEN"}, true, 2},
 		{"gus's search for SECRET-1 in eleven projects", gus, "SECRET-1", append(slices.Clone(rosters), "OPEN"), true, 12},
 		{"frank's search for SECRET-1", frank, "SECRET-1", nil, true, 1},
+		{"erin's search for SECRET-1", erin, "SECRET-1", nil, false, 0},
 	}
 	ids := make([]string, len(searches))
 	names := map[string]string{}
@@ -150,10 +149,10 @@ func TestTheRowPolicyReadsAKeySearchAsTheServersRuleDoes(t *testing.T) {
 		name, login    string
 		server, policy []string
 	}{
-		{"alice, who sees every project", "alice", named(0, 1, 2, 3, 4, 5), named(0, 1, 2, 3, 4, 5)},
+		{"alice, who sees every project", "alice", named(0, 1, 2, 3, 4, 5, 6), named(0, 1, 2, 3, 4, 5, 6)},
 		{"gus, who searched", gus, named(0, 1, 2, 3), named(0, 1, 2, 3)},
 		{"iris, a full member who sees SECRET", iris, named(3), named(3)},
-		{"erin, a full member who does not see SECRET", erin, named(), named()},
+		{"erin, a full member who does not see SECRET", erin, named(6), named(6)},
 		{"frank, a restricted member who sees SECRET", frank, named(), named(5)},
 	} {
 		if got := byServer(reader.login); !slices.Equal(got, reader.server) {

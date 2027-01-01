@@ -14,20 +14,20 @@ language plpgsql security definer
 set search_path = pg_catalog, public, pg_temp
 as $$
 declare
+  kept jsonb := coalesce(new.filters->'projects', '[]'::jsonb);
   key_projects text[] := '{}';
 begin
   if new.shape = 'issue-key' then
     key_projects := array(select upper(left(new.words, cut.at)) from generate_series(2, 10) as cut (at) where substr(new.words, cut.at + 1) ~ '^[-\s]*[0-9]{1,9}$' and substr(new.words, cut.at + 1) ~ '[1-9]' and left(new.words, cut.at) ~ '^[A-Za-z][A-Za-z0-9]{1,9}$');
   end if;
   new.filter_project_keys := array(select distinct key from (
-    select jsonb_array_elements_text(coalesce(new.filters->'projects', '[]'::jsonb)) as key
+    select jsonb_array_elements_text(kept) as key
     union all select new.filters->>'number_project' where new.filters ? 'number_project'
     union all select p.key from public.projects p where p.key = any(key_projects)
   ) named where key is not null order by key);
   new.filter_projects_truncated := coalesce((new.filters->>'project_count')::integer, 0)
-    > jsonb_array_length(coalesce(new.filters->'projects', '[]'::jsonb))
-    + (select count(*) from unnest(key_projects) as of_key (key) where not coalesce(new.filters->'projects', '[]'::jsonb) ? of_key.key);
-  new.names_project := jsonb_array_length(coalesce(new.filters->'projects', '[]'::jsonb)) > 0;
+    > jsonb_array_length(kept) + (select count(*) from unnest(key_projects) as of_key (key) where not kept ? of_key.key);
+  new.names_project := jsonb_array_length(kept) > 0;
   new.maker_key := case
     when new.caller_kind = 'session' then 'session:' || new.caller_id
     when new.caller_kind in ('user', 'token') or

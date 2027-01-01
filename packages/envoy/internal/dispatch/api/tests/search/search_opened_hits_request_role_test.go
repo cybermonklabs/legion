@@ -59,11 +59,11 @@ func openedHitAnswerOf(t *testing.T, response *httptest.ResponseRecorder, search
 	return openedHitAnswer{Status: response.Code, ContentType: response.Header().Get("Content-Type"), Body: strings.ReplaceAll(body, search, "{id}")}
 }
 
-func openedHitsOnRequests(t *testing.T, database *store.Store, served *api.ServerForTest) (http.Handler, *atomic.Pointer[storetest.RequestRoles]) {
+func openedHitsOnRequests(t *testing.T, database *store.Store, served *api.ServerForTest, more ...string) (http.Handler, *atomic.Pointer[storetest.RequestRoles]) {
 	t.Helper()
 	roles := &atomic.Pointer[storetest.RequestRoles]{}
 	roles.Store(&storetest.RequestRoles{})
-	return testserver.WatchedRoutesOnRequests(t, database, served, roles, openedHitRoutes...), roles
+	return testserver.WatchedRoutesOnRequests(t, database, served, roles, append(slices.Clone(openedHitRoutes), more...)...), roles
 }
 
 func requireRequestRole(t *testing.T, roles *atomic.Pointer[storetest.RequestRoles], when string) {
@@ -424,9 +424,7 @@ func TestTheMakerOfAKeySearchOpensAHitOfItAndListsItOnTheRequestPool(t *testing.
 	if record := oneSearchRecord(t, database, "id = $1::uuid", search); record.Shape != searchkit.SearchShapeIssueKey {
 		t.Fatalf("bob's search for %s has the shape %s, want %s", seen, record.Shape, searchkit.SearchShapeIssueKey)
 	}
-	roles := &atomic.Pointer[storetest.RequestRoles]{}
-	roles.Store(&storetest.RequestRoles{})
-	requests := testserver.WatchedRoutesOnRequests(t, database, served, roles, append(slices.Clone(openedHitRoutes), "GET /api/v2/search-records")...)
+	requests, roles := openedHitsOnRequests(t, database, served, "GET /api/v2/search-records")
 	var opened []storedOpenedHit
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		apitest.RequireTaken(t, version+" bob opens a hit of his search on the request pool",
