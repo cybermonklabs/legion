@@ -341,3 +341,33 @@ func TestSessionMail_CI_ALookupThatLeavesTheMemoryHoldsNoOther(t *testing.T) {
 		r.host.got("event 1", "event 2")
 	})
 }
+
+func TestSessionMail_CI_NoEventWaitsForALookupThatNobodySends(t *testing.T) {
+	t.Parallel()
+	playsMail(t, "the host puts the first event off while the lookup of the second is cut off", func(t *testing.T, r *mailRig) {
+		isFirst := true
+		r.host.answersWith(func(g *mailItem) *nativeclient.Answer {
+			if !isFirst {
+				return &nativeclient.Handled
+			}
+			isFirst = false
+			time.AfterFunc(1100*time.Millisecond, func() { g.answer(nativeclient.NotNow) })
+			return nil
+		})
+		r.signedIn(topicOne)
+		lost := false
+		r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
+			isLost := !lost && q.Verb == native.SessionCallVerbRead && q.one.LogSeq == 20
+			lost = lost || isLost
+			return &mailTreatment{loseAnswer: isLost}
+		})
+		for range 3 {
+			r.svc.storesEvent(became(native.SessionReadOneStatusMessage))
+		}
+		r.svc.stores("plain")
+		after(time.Second)
+		r.breaks()
+		after(20 * time.Second)
+		r.host.got("event 1", "event 1", "event 2", "event 3", "plain")
+	})
+}

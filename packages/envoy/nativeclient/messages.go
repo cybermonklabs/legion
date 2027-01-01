@@ -296,6 +296,18 @@ func (m *messages) isRefused(id string, seq uint64) {
 
 func (m *messages) isFinished(id string) { m.known[id].end = endRefused }
 
+func (m *messages) settles(id string, seq uint64) {
+	for i, c := range m.known[id].copies {
+		if c.store != m.store || c.Seq != seq {
+			continue
+		}
+		m.known[id].copies[i].isPassed = true
+		if c.isShown && !c.isDoubted {
+			m.takesPlace(c.spot)
+		}
+	}
+}
+
 func (m *messages) isHandled(id string) {
 	k := m.known[id]
 	k.end = endHandled
