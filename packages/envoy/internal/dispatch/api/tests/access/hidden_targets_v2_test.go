@@ -315,41 +315,14 @@ func hiddenTargetsPart(step testserver.TourStep) string {
 	return otherWrites
 }
 
-func compareIssueReads(t *testing.T) {
-	t.Helper()
-	compareHiddenTargets(t, issueReads, []func(*testing.T){
-		TestEveryV2ReadOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart1,
-		TestEveryV2ReadOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart2,
-		TestEveryV2ReadOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart3,
-	},
-		"GET /api/v2/issues: across projects, every filter",
-	)
-}
-
-func TestEveryV2ReadOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart1(t *testing.T) {
+func TestEveryV2ReadOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHas(t *testing.T) {
 	t.Parallel()
-	compareIssueReads(t)
+	compareHiddenTargets(t, issueReads, "GET /api/v2/issues: across projects, every filter")
 }
 
-func TestEveryV2ReadOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart2(t *testing.T) {
+func TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHas(t *testing.T) {
 	t.Parallel()
-	compareIssueReads(t)
-}
-
-func TestEveryV2ReadOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart3(t *testing.T) {
-	t.Parallel()
-	compareIssueReads(t)
-}
-
-func compareOtherReads(t *testing.T) {
-	t.Helper()
-	compareHiddenTargets(t, otherReads, []func(*testing.T){
-		TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHasPart1,
-		TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHasPart2,
-		TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHasPart3,
-		TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHasPart4,
-		TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHasPart5,
-	},
+	compareHiddenTargets(t, otherReads,
 		"GET /api/v2/asks: a source's question map",
 		"GET /api/v2/priorities",
 		"GET /api/v2/related-check-stats",
@@ -357,127 +330,31 @@ func compareOtherReads(t *testing.T) {
 	)
 }
 
-func TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHasPart1(t *testing.T) {
+func TestEveryV2WriteOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHas(t *testing.T) {
 	t.Parallel()
-	compareOtherReads(t)
+	compareHiddenTargets(t, issueWrites)
 }
 
-func TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHasPart2(t *testing.T) {
+func TestEveryV2WriteOfADocumentOrAThreadAnswersAHiddenTargetAsOneThatNobodyHas(t *testing.T) {
 	t.Parallel()
-	compareOtherReads(t)
+	compareHiddenTargets(t, documentWrites)
 }
 
-func TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHasPart3(t *testing.T) {
+func TestEveryOtherV2WriteAnswersAHiddenTargetAsOneThatNobodyHas(t *testing.T) {
 	t.Parallel()
-	compareOtherReads(t)
+	compareHiddenTargets(t, otherWrites, "PUT /api/v2/projects/{key}/privacy-state/acks/{store}")
 }
 
-func TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHasPart4(t *testing.T) {
-	t.Parallel()
-	compareOtherReads(t)
-}
-
-func TestEveryOtherV2ReadAnswersAHiddenTargetAsOneThatNobodyHasPart5(t *testing.T) {
-	t.Parallel()
-	compareOtherReads(t)
-}
-
-func compareIssueWrites(t *testing.T) {
+func compareHiddenTargets(t *testing.T, part string, tellsNoReader ...string) {
 	t.Helper()
-	compareHiddenTargets(t, issueWrites, []func(*testing.T){
-		TestEveryV2WriteOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart1,
-		TestEveryV2WriteOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart2,
-		TestEveryV2WriteOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart3,
-	})
-}
-
-func TestEveryV2WriteOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart1(t *testing.T) {
-	t.Parallel()
-	compareIssueWrites(t)
-}
-
-func TestEveryV2WriteOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart2(t *testing.T) {
-	t.Parallel()
-	compareIssueWrites(t)
-}
-
-func TestEveryV2WriteOfAnIssueAnswersAHiddenTargetAsOneThatNobodyHasPart3(t *testing.T) {
-	t.Parallel()
-	compareIssueWrites(t)
-}
-
-func compareDocumentWrites(t *testing.T) {
-	t.Helper()
-	compareHiddenTargets(t, documentWrites, []func(*testing.T){
-		TestEveryV2WriteOfADocumentOrAThreadAnswersAHiddenTargetAsOneThatNobodyHasPart1,
-		TestEveryV2WriteOfADocumentOrAThreadAnswersAHiddenTargetAsOneThatNobodyHasPart2,
-		TestEveryV2WriteOfADocumentOrAThreadAnswersAHiddenTargetAsOneThatNobodyHasPart3,
-	})
-}
-
-func TestEveryV2WriteOfADocumentOrAThreadAnswersAHiddenTargetAsOneThatNobodyHasPart1(t *testing.T) {
-	t.Parallel()
-	compareDocumentWrites(t)
-}
-
-func TestEveryV2WriteOfADocumentOrAThreadAnswersAHiddenTargetAsOneThatNobodyHasPart2(t *testing.T) {
-	t.Parallel()
-	compareDocumentWrites(t)
-}
-
-func TestEveryV2WriteOfADocumentOrAThreadAnswersAHiddenTargetAsOneThatNobodyHasPart3(t *testing.T) {
-	t.Parallel()
-	compareDocumentWrites(t)
-}
-
-func compareOtherWrites(t *testing.T) {
-	t.Helper()
-	compareHiddenTargets(t, otherWrites, []func(*testing.T){
-		TestEveryOtherV2WriteAnswersAHiddenTargetAsOneThatNobodyHasPart1,
-		TestEveryOtherV2WriteAnswersAHiddenTargetAsOneThatNobodyHasPart2,
-	},
-		"PUT /api/v2/projects/{key}/privacy-state/acks/{store}",
-	)
-}
-
-func TestEveryOtherV2WriteAnswersAHiddenTargetAsOneThatNobodyHasPart1(t *testing.T) {
-	t.Parallel()
-	compareOtherWrites(t)
-}
-
-func TestEveryOtherV2WriteAnswersAHiddenTargetAsOneThatNobodyHasPart2(t *testing.T) {
-	t.Parallel()
-	compareOtherWrites(t)
-}
-
-func compareHiddenTargets(t *testing.T, kind string, tests []func(*testing.T), tellsNoReader ...string) {
-	t.Helper()
-	part := testPartOf(t, len(tests), tests)
-	var steps []testserver.TourStep
-	var toldNobody []string
-	for _, step := range testserver.TourSteps() {
-		if hiddenTargetsPart(step) != kind || slices.Contains(leftOut, step.NameMethod()) {
-			continue
-		}
-		if at := slices.Index(tellsNoReader, step.NameMethod()); at >= 0 {
-			tellsNoReader = slices.Delete(tellsNoReader, at, at+1)
-			if len(steps)%len(tests) == part {
-				toldNobody = append(toldNobody, step.NameMethod())
-			}
-		}
-		steps = append(steps, step)
-	}
-	if len(tellsNoReader) > 0 {
-		t.Fatalf("no step of the %s is %q", kind, tellsNoReader)
-	}
 	broker := testserver.NewBrokerCaller(t)
 	const open = "OPENTARGET"
 	shared := &hiddenTour{RouteTour: testserver.NewRouteTour(t), broker: broker, open: open}
 	shared.seed(t)
 	var unproven []string
 	compared := 0
-	for number, step := range steps {
-		if number%len(tests) != part {
+	for number, step := range testserver.TourSteps() {
+		if hiddenTargetsPart(step) != part || slices.Contains(leftOut, step.NameMethod()) {
 			continue
 		}
 		t.Run(step.NameMethod(), func(t *testing.T) {
@@ -523,7 +400,7 @@ func compareHiddenTargets(t *testing.T, kind string, tests []func(*testing.T), t
 			}
 		})
 	}
-	if !slices.Equal(unproven, toldNobody) {
-		t.Errorf("of %d %s, nobody who may read the target is told of it by %q, want %q", compared, kind, unproven, toldNobody)
+	if !slices.Equal(unproven, tellsNoReader) {
+		t.Errorf("of the %d %s, nobody who may read the target is told of it by %q, want %q", compared, part, unproven, tellsNoReader)
 	}
 }
