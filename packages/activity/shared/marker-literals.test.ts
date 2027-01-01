@@ -655,11 +655,29 @@ function stringsOf(path: string, source: string): FileStrings {
   return scriptStrings(path, source);
 }
 
-/** The string literals of a file's syntax tree, counted by a walk of its own. */
+// An empty file of each kind, parsed once: the language variant and JavaScript flag that a parse
+// of that kind gives.
+const emptyOfKind = new Map<ts.ScriptKind, ts.SourceFile>();
+
+/**
+ * The string literals of a file's syntax tree, counted by a walk of its own. It counts on the
+ * collector's tree only if that tree is of this text, parsed as the kind the file's extension
+ * names; else it parses the file again, so a collector that parses a file wrong still fails here.
+ */
 function stringsIn(path: string, source: string, file?: ts.SourceFile): number {
   const extension = path.slice(path.lastIndexOf(".") + 1);
   const kind = scriptKinds[extension];
   if (kind === undefined) return /["']/.test(source) ? 1 : 0;
+  let empty = emptyOfKind.get(kind);
+  if (empty === undefined) {
+    empty = ts.createSourceFile(`empty.${extension}`, "", ts.ScriptTarget.Latest, false, kind);
+    emptyOfKind.set(kind, empty);
+  }
+  const javaScript = (tree: ts.SourceFile) => tree.flags & ts.NodeFlags.JavaScriptFile;
+  const shared =
+    file?.text === source &&
+    file.languageVariant === empty.languageVariant &&
+    javaScript(file) === javaScript(empty);
   let count = 0;
   const visit = (node: ts.Node): void => {
     if (
@@ -671,7 +689,7 @@ function stringsIn(path: string, source: string, file?: ts.SourceFile): number {
     if (ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) count += 1;
     ts.forEachChild(node, visit);
   };
-  visit(file ?? ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, kind));
+  visit(shared ? file : ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, kind));
   return count;
 }
 
