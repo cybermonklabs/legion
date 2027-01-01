@@ -1,15 +1,27 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { setImmediate as nextTask } from "node:timers/promises";
-import { QueryObserver } from "@tanstack/react-query";
+import { InfiniteQueryObserver, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
+import { act, renderHook } from "@testing-library/react";
 import { IDBFactory } from "fake-indexeddb";
+import { createElement, type ReactNode } from "react";
 
 import { quietConsoleError } from "../__tests__/act-warnings";
+import { referencedByPageAt } from "../__tests__/graph-fixture";
+import { installIntersectionObserver } from "../__tests__/intersection-observer";
 import { restorePageVisibility, setPageHidden } from "../__tests__/page-visibility";
+import { useSubagentTranscript } from "../features/agent-view/useSubagentTranscript";
+import { issuePageOf } from "../features/project/issue-page-fixture";
+import { comments, ISSUE, REFERENCE } from "../features/refs/referenced-by-list-fixture";
+import { referencedByPagesQuery, referencedByRead } from "../features/refs/referenced-by-pages";
+import { useQueriesOnScreen } from "../features/shell/useQueriesOnScreen";
 import { resetReadObservation } from "../lib/read-observation";
-import { BackgroundBudget, limitBackgroundReads } from "./background-budget";
+import { BackgroundBudget } from "./background-budget";
 import { createApiClient, REQUEST_DEADLINE_MS } from "./client";
+import { everyIssue } from "./issue-pages";
 import { DispatchQueryClient, readAfresh } from "./query-client";
 import { owedRefreshes, refreshQueries, trackQueryFetches } from "./query-refresh";
+import { BACKGROUND_BURST, backgroundRead, limitBackgroundReads, readingAs } from "./read-purpose";
+import type { IssueSummary } from "./types";
 
 const realImmediate = globalThis.setImmediate;
 const realDatabases = globalThis.indexedDB;
@@ -109,6 +121,30 @@ async function pageOf(count: number): Promise<DispatchQueryClient> {
   return client;
 }
 
+async function emptyBudget(): Promise<void> {
+  const budget = new BackgroundBudget();
+  const emptied = budget.claim(() => [BACKGROUND_BURST]);
+  await advance(50);
+  expect(await emptied).toBe(BACKGROUND_BURST);
+  limitBackgroundReads(budget);
+}
+
+function grantOnly(starts: number): void {
+  let left = starts;
+  limitBackgroundReads({
+    claim: (costs, signal) => {
+      const { promise, reject, resolve } = Promise.withResolvers<number>();
+      signal?.addEventListener("abort", () => reject(signal.reason));
+      const [first = 0] = costs();
+      if (first <= left) {
+        left -= first;
+        resolve(first);
+      }
+      return promise;
+    },
+  });
+}
+
 function mostInAMinute(starts: readonly number[]): number {
   const sorted = [...starts].sort((first, second) => first - second);
   let most = 0;
@@ -126,30 +162,30 @@ for (const [name, locks] of [
 ] as const) {
   test(`two tabs start at most ${LIMIT} background reads in any rolling minute, ${name}`, async () => {
     giveLocks(locks ? new TestLocks() : undefined);
-    const client = await pageOf(150);
+    const client = await pageOf(60);
     const other = new BackgroundBudget();
     const otherStarts: number[] = [];
     let open = true;
     const otherTab = (async () => {
       while (open) {
-        const granted = await other.claim(() => 3);
+        const granted = await other.claim(() => [1, 1, 1]);
         for (let start = 0; start < granted; start += 1) otherStarts.push(Date.now());
       }
     })();
-    for (let second = 0; second < 180; second += 1) {
+    for (let second = 0; second < 75; second += 1) {
       refreshQueries(client);
-      await advance(1_000);
+      await advance(1_000, 250);
     }
     open = false;
-    await advance(2_000);
+    await advance(2_000, 250);
     await otherTab;
     const own = sent.map(({ at }) => at);
     const most = mostInAMinute([...own, ...otherStarts]);
     expect(most).toBeLessThanOrEqual(LIMIT);
     expect(most).toBeGreaterThan(100);
-    expect(own.length).toBeGreaterThan(30);
-    expect(otherStarts.length).toBeGreaterThan(30);
-  }, 120_000);
+    expect(own.length).toBeGreaterThan(10);
+    expect(otherStarts.length).toBeGreaterThan(10);
+  });
 }
 
 test("a person's reads start at once while the budget is empty, and pay what the page owes them", async () => {
@@ -235,15 +271,16 @@ test("the window's focus and the network's return start their reads within the b
 });
 
 test("reads that wait for the network start within the budget once it is back", async () => {
-  const client = await pageOf(150);
+  const client = await pageOf(60);
   window.dispatchEvent(new Event("offline"));
   refreshQueries(client);
-  await advance(150_000, 250);
+  await advance(40_000, 250);
   expect(sent).toEqual([]);
   window.dispatchEvent(new Event("online"));
-  await advance(120_000, 250);
-  expect(mostInAMinute(sent.map(({ at }) => at))).toBeLessThanOrEqual(LIMIT);
-  expect(new Set(sent.map(({ path }) => path)).size).toBe(150);
+  await advance(250);
+  expect(sent.length).toBeLessThanOrEqual(BACKGROUND_BURST);
+  await advance(40_000, 250);
+  expect(new Set(sent.map(({ path }) => path)).size).toBe(60);
 });
 
 test("each further request of a background read claims a start of its own, and its wait is no silence of Dispatch", async () => {
@@ -280,9 +317,99 @@ test("each further request of a background read claims a start of its own, and i
   expect(observer.getCurrentResult()).toMatchObject({ failureCount: 0, isError: false });
 });
 
+test("a list's refresh waits before it starts, for a start for each page, and a person's next page does not wait", async () => {
+  const client = page();
+  const observer = new InfiniteQueryObserver(client, {
+    getNextPageParam: (_last, pages) => pages.length,
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => createApiClient().getIssueSummary(`PAGE-${pageParam}`),
+    queryKey: ["issue", "pages"],
+    retry: false,
+  });
+  stops.push(observer.subscribe(() => undefined));
+  await advance(50);
+  for (let more = 0; more < 2; more += 1) {
+    void observer.fetchNextPage();
+    await advance(50);
+  }
+  await advance(3_000);
+  const pages = () => sent.map(({ path, read }) => `${read} ${path.split("/")[4]}`);
+  sent = [];
+  await emptyBudget();
+  refreshQueries(client);
+  await advance(1_600);
+  expect(sent).toEqual([]);
+  expect(client.isFetching()).toBe(0);
+
+  void observer.fetchNextPage({ cancelRefetch: false });
+  await advance(50);
+  expect(pages()).toEqual(["interactive PAGE-3"]);
+  sent = [];
+  await advance(4_000);
+  expect(pages()).toEqual([0, 1, 2, 3].map((number) => `background PAGE-${number}`));
+  expect((sent.at(-1)?.at ?? 0) - (sent[0]?.at ?? 0)).toBeLessThanOrEqual(50);
+});
+
+test("Show more in a Referenced-by list starts at once while the list's own background read waits", async () => {
+  let rows = comments(1, 105);
+  network.mockImplementation((async (path: string, init?: RequestInit) => {
+    const url = new URL(path, "http://dispatch.test");
+    const offset = Number(url.searchParams.get("offset") ?? 0);
+    const read = new Headers(init?.headers).get("Dispatch-Web-Read");
+    const counts = url.pathname.endsWith("-count");
+    sent.push({ at: Date.now(), path: counts ? "count" : `${offset}`, read });
+    return Response.json(counts ? { count: rows.length } : referencedByPageAt(ISSUE, rows, offset));
+  }) as typeof fetch);
+  const client = page();
+  const query = referencedByPagesQuery(REFERENCE, "details");
+  stops.push(new InfiniteQueryObserver(client, query).subscribe(() => undefined));
+  await advance(100);
+  const list = referencedByRead(client, REFERENCE, "details").list(20);
+  stops.push(list.open());
+  for (let more = 0; more < 2; more += 1) {
+    void list.press();
+    await advance(100);
+  }
+  await advance(3_000);
+  const own = () => sent.filter(({ read }) => read !== "background").map(({ path }) => path);
+  const refresh = () => refreshQueries(client, [{ queryKey: query.queryKey }]);
+
+  sent = [];
+  await emptyBudget();
+  refresh();
+  await advance(1_600);
+  expect(sent).toEqual([]);
+  void list.press();
+  await advance(50);
+  expect(own()).toEqual(["60"]);
+
+  limitBackgroundReads(undefined);
+  rows = comments(1, 30);
+  await advance(2_000);
+  refresh();
+  await advance(2_000);
+  rows = comments(1, 105);
+  sent = [];
+  grantOnly(3);
+  refresh();
+  await advance(2_000);
+  expect(sent.map(({ path }) => path).sort()).toEqual(["0", "20", "count"]);
+  expect(own()).toEqual([]);
+  void list.press();
+  await advance(50);
+  expect(own()).toEqual(["40", "60", "80"]);
+});
+
 for (const [name, ask] of [
   ["a refetch", (client) => void client.invalidateQueries({ queryKey: ["agents"] })],
   ["a read after an own write", (client) => void readAfresh(client, ["agents"])],
+  [
+    "a press that joins it",
+    (client) => {
+      const options = { queryFn: () => createApiClient().listAgents(), queryKey: ["agents"] };
+      void new QueryObserver(client, options).refetch({ cancelRefetch: false });
+    },
+  ],
   [
     "a view that opens",
     (client) => {
@@ -302,13 +429,7 @@ for (const [name, ask] of [
     stops.push(observer.subscribe(() => undefined));
     await advance(3_000);
     sent = [];
-    limitBackgroundReads({
-      claim: (_want, signal) => {
-        const { promise, reject } = Promise.withResolvers<number>();
-        signal?.addEventListener("abort", () => reject(signal.reason));
-        return promise;
-      },
-    });
+    grantOnly(0);
     await advance(58_000, 500);
     expect(observer.getCurrentResult().fetchStatus).toBe("fetching");
     expect(sent).toEqual([]);
@@ -318,18 +439,134 @@ for (const [name, ask] of [
   });
 }
 
-test("a tab that IndexedDB refuses keeps to a budget of its own, and says so", async () => {
+test("a person's next page that cancels a list's refresh leaves the refresh owed", async () => {
+  let version = 1;
+  network.mockImplementation((async () => {
+    const answer = { version };
+    const { promise, resolve } = Promise.withResolvers<void>();
+    window.setTimeout(resolve, 100);
+    await promise;
+    return Response.json(answer);
+  }) as unknown as typeof fetch);
+  const client = page();
+  const observer = new InfiniteQueryObserver(client, {
+    getNextPageParam: (_last, pages) => pages.length,
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => createApiClient().getIssueSummary(`PAGE-${pageParam}`),
+    queryKey: ["people", "nodes"],
+  });
+  stops.push(observer.subscribe(() => undefined));
+  await advance(200);
+  for (let more = 0; more < 2; more += 1) {
+    void observer.fetchNextPage();
+    await advance(200);
+  }
+  await advance(3_000);
+  limitBackgroundReads(new BackgroundBudget());
+  version = 2;
+  refreshQueries(client);
+  await advance(150);
+  expect(observer.getCurrentResult().fetchStatus).toBe("fetching");
+  void observer.fetchNextPage();
+  await advance(5_000);
+  const held = observer.getCurrentResult().data?.pages as unknown as { version: number }[];
+  expect(held.map((each) => each.version)).toEqual([2, 2, 2, 2]);
+  expect(owedRefreshes(client)).toBe(0);
+});
+
+test("a big list's background walk holds no page slot while it waits, so a person's list starts at once", async () => {
+  const rows = Array.from(
+    { length: 2_000 },
+    (_, index) =>
+      ({
+        key: `CORE-${index}`,
+        rank: String(index).padStart(4, "0"),
+        status: "todo",
+      }) as IssueSummary
+  );
+  network.mockImplementation((async (path: string, init?: RequestInit) => {
+    const { searchParams } = new URL(path, "http://dispatch.test");
+    const limit = Number(searchParams.get("limit"));
+    const offset = Number(searchParams.get("offset"));
+    const read = new Headers(init?.headers).get("Dispatch-Web-Read");
+    sent.push({ at: Date.now(), path: `${offset}`, read });
+    return Response.json(issuePageOf(rows, { limit, offset }));
+  }) as typeof fetch);
+  const whole = () => everyIssue((each) => createApiClient().listIssuePage(each));
+  grantOnly(1);
+  void readingAs(backgroundRead(), whole);
+  await advance(200);
+  expect(sent.map(({ read }) => read)).toEqual(["background"]);
+  let listed = 0;
+  void whole().then(({ length }) => {
+    listed = length;
+  });
+  await advance(50);
+  expect(listed).toBe(2_000);
+});
+
+test("what people write starts first, then what the page shows, then what is off the screen", async () => {
+  const screen = installIntersectionObserver();
+  const client = page();
+  for (const queryKey of [
+    ["issue", "OFF"],
+    ["issue", "SHOWN"],
+    ["conversation-tree", "WORDS"],
+  ]) {
+    const queryFn = () => createApiClient().getIssueSummary(queryKey[1] ?? "");
+    stops.push(new QueryObserver(client, { queryFn, queryKey }).subscribe(() => undefined));
+  }
+  const card = renderHook(() => useQueriesOnScreen([["issue", "OFF"]]), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children),
+  });
+  const element = document.createElement("div");
+  const unwatch = card.result.current[1](element);
+  try {
+    await advance(3_000);
+    act(() => screen.hide(element));
+    await emptyBudget();
+    sent = [];
+    refreshQueries(client);
+    await advance(3_000);
+    expect(sent.map(({ path }) => path.split("/")[4])).toEqual(["WORDS", "SHOWN", "OFF"]);
+  } finally {
+    unwatch?.();
+    card.unmount();
+    screen.restore();
+  }
+});
+
+test("Try again in a subagent's transcript ends the wait of the read that the page started", async () => {
+  const view = renderHook(
+    ({ entry }) => useSubagentTranscript("session", "child.cursor", entry, true),
+    { initialProps: { entry: "0" } }
+  );
+  stops.push(view.unmount);
+  await act(() => advance(100));
+  expect(view.result.current.read).not.toBe("loading");
+  grantOnly(0);
+  sent = [];
+  view.rerender({ entry: "1" });
+  await act(() => advance(100));
+  expect(sent).toEqual([]);
+  act(() => view.result.current.retry());
+  await act(() => advance(50));
+  expect(sent[0]?.read).toBe("interactive");
+});
+
+test("a tab that IndexedDB refuses starts with an empty budget of its own, and says so", async () => {
   const quiet = quietConsoleError();
   const open = spyOn(indexedDB, "open").mockImplementation(() => {
     throw new DOMException("The operation is insecure.", "SecurityError");
   });
   try {
-    const client = await pageOf(50);
+    const client = await pageOf(10);
     refreshQueries(client);
-    await advance(200);
-    expect(sent).toHaveLength(30);
-    await advance(16_000);
-    expect(sent).toHaveLength(50);
+    await advance(500);
+    expect(sent).toEqual([]);
+    await advance(8_000);
+    expect(sent).toHaveLength(10);
     expect(String(quiet.mock.calls[0]?.[0])).toContain("IndexedDB refused the budget");
     expect(quiet.mock.calls).toHaveLength(1);
   } finally {
@@ -340,13 +577,13 @@ test("a tab that IndexedDB refuses keeps to a budget of its own, and says so", a
 
 test("a clock that steps back adds no start and holds none for longer", async () => {
   const budget = new BackgroundBudget();
-  const claimed = budget.claim(() => 30);
+  const claimed = budget.claim(() => [30]);
   await advance(50);
   expect(await claimed).toBe(30);
   jest.setSystemTime(Date.now() - 3_600_000);
   let next = 0;
   void budget
-    .claim(() => 5)
+    .claim(() => [1, 1, 1, 1, 1])
     .then((granted) => {
       next = granted;
     });

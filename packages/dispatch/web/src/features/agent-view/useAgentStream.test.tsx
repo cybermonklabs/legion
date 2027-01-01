@@ -20,6 +20,7 @@ import {
 } from "../../__tests__/live-socket-harness";
 import { ApiError, api, createApiClient } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
+import { limitBackgroundReads } from "../../api/read-purpose";
 import { type AgentStreamState, useAgentStream } from "./useAgentStream";
 
 const PLANNER = "01a0e090-4848-7473-acc5-fc96e6a646d3";
@@ -1346,6 +1347,39 @@ test("a retry of a gap whose read reached the first record asks for a replay tha
     expect(ids()).toEqual(["t1", "t2", "t3"]);
     expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 5 });
   } finally {
+    read.mockRestore();
+  }
+});
+
+test("the button for earlier messages works while a gap's own read waits for its start", async () => {
+  const frames = Array.from({ length: 10 }, (_, i) => turn(`t${i + 1}`, i + 1, i + 1));
+  const read = spyOn(api, "getAgentStreamHistory").mockReturnValue(
+    Promise.withResolvers<HistoryAnswer>().promise
+  );
+  const { promise: start, resolve: grant } = Promise.withResolvers<number>();
+  limitBackgroundReads({ claim: () => start });
+  const asked = () => read.mock.calls.map((call) => call[1]);
+  try {
+    const { result, unmount } = renderStream(PLANNER);
+    const first = sockets.latest();
+    act(() => first.open());
+    replay(first, PLANNER, { earlier: "before t5", frames: frames.slice(4, 6) });
+    act(() => first.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+    const second = sockets.latest();
+    act(() => second.open());
+    responder(second, PLANNER, true);
+    replay(second, PLANNER, { earlier: "before t9", frames: frames.slice(8) });
+    await settleReads();
+    expect(asked()).toEqual([]);
+
+    act(() => void pressEarlier(result.current));
+    expect(asked()).toEqual(["before t5"]);
+    await act(async () => grant(1));
+    await settleReads();
+    expect(asked()).toEqual(["before t5"]);
+    unmount();
+  } finally {
+    limitBackgroundReads(undefined);
     read.mockRestore();
   }
 });

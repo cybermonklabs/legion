@@ -160,9 +160,22 @@ interface FollowUp {
 const readContexts = new WeakMap<Query, ReadContext>();
 const unanswered = new WeakSet<Query>();
 
+function promoteWhenAPersonJoins(query: Query): void {
+  const fetch = query.fetch.bind(query);
+  query.fetch = (options, fetchOptions) => {
+    if (query.state.fetchStatus !== "idle" && readContext(false).purpose !== "background") {
+      promote(readContexts.get(query));
+    }
+    return fetch(options, fetchOptions);
+  };
+}
+
 function noteReadContext(event: QueryCacheNotifyEvent): void {
+  if (event.type === "added") promoteWhenAPersonJoins(event.query);
   if (event.type === "observerAdded" && event.query.state.fetchStatus !== "idle") {
-    promote(readContexts.get(event.query));
+    const { enabled } = event.observer.options;
+    const reads = typeof enabled === "function" ? enabled(event.query) : enabled;
+    if (reads !== false) promote(readContexts.get(event.query));
   }
   if (event.type !== "updated") return;
   const { action, query } = event;

@@ -1,6 +1,7 @@
 import {
   focusManager,
   hashKey,
+  type InfiniteData,
   notifyManager,
   type Query,
   type QueryClient,
@@ -8,10 +9,17 @@ import {
 } from "@tanstack/react-query";
 
 import { queryScreenState } from "../features/shell/useQueriesOnScreen";
-import { backgroundBudget, type StartBudget } from "./background-budget";
 import { ApiError } from "./client";
 import { heldAfterSearchTimeout, owesAPersonsRead } from "./query-client";
-import { backgroundRead, type ReadContext, readingAs } from "./read-purpose";
+import {
+  BACKGROUND_BURST,
+  backgroundBudget,
+  backgroundRead,
+  claimedRead,
+  type ReadContext,
+  readingAs,
+  type StartBudget,
+} from "./read-purpose";
 
 /** Whether a query is owned by a live socket subscription (a delivery view) rather than refreshed
  *  by events. */
@@ -55,8 +63,10 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  *   again fetches each such query once, under these same rules. This holds for every fetch this
  *   scheduler starts, an owner's read among them;
  * - any other query is fetched now, or, where the tabs of the browser share a budget of such
- *   starts (`api/background-budget.ts`), once the budget grants it one: until then it keeps the
- *   fetch it owes, so a person's own fetch of it starts at once and pays the debt.
+ *   starts (`api/background-budget.ts`), once the budget grants it one, or one for each page that
+ *   a list holds: until then it keeps the fetch it owes, so a person's own fetch of it starts at
+ *   once and pays the debt. What people write on the issue (`WORDS`) starts first, then the rest
+ *   of what the page shows, then what its components report off the screen.
  *
  * When a fetch takes longer than the interval, the in-flight rule wins: the next fetch starts when
  * it settles. A refresh is owed from the moment it is asked for, and any fetch that begins later -
@@ -104,14 +114,16 @@ interface DeferredCheck {
 }
 
 // Per QueryClient, keyed by query hash: when each query's last fetch began (from the cache's
-// `fetch` action), the moment each owed refresh was asked for, the timer that will start a
-// refresh the interval holds back, and the checks waiting for the response of a fetch that is out
-// (a first load or a refetch) to land. Every entry of a hash leaves when its query is removed,
-// but for `owners`, the refresh listeners of each `ownQuery` owner, which their owners remove.
+// `fetch` action), which queries have a fetch of all they hold out (`walks`), the moment each owed
+// refresh was asked for, the timer that will start a refresh the interval holds back, and the
+// checks waiting for the response of a fetch that is out (a first load or a refetch) to land. Every
+// entry of a hash leaves when its query is removed, but for `owners`, the refresh listeners of each
+// `ownQuery` owner, which their owners remove.
 // `unhold` is the subscription to `focusManager` held while the hidden page holds a fetch back,
 // and only then, so no client stays subscribed to the page's visibility once it owes nothing.
 interface SchedulerState {
   readonly started: Map<string, number>;
+  readonly walks: Set<string>;
   readonly settled: Map<string, number>;
   readonly owed: Map<string, number>;
   readonly timers: Map<string, number>;
@@ -156,6 +168,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     settled: new Map(),
     timers: new Map(),
     unhold: undefined,
+    walks: new Set(),
   };
   schedulers.set(queryClient, state);
   const cache = queryClient.getQueryCache();
@@ -189,6 +202,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       window.clearTimeout(state.timers.get(hash));
       state.timers.delete(hash);
       state.started.delete(hash);
+      state.walks.delete(hash);
       state.settled.delete(hash);
       forgive(state, hash);
       state.deferred.delete(hash);
@@ -199,12 +213,17 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     }
     const action = change.action;
     if (action.type === "fetch") {
-      // A next or previous page's read starts no fetch of the pages the query holds.
+      // A next or previous page's read starts no fetch of the pages the query holds. Where it
+      // cancels one, as TanStack's default does, those pages are owed again.
       if (action.meta?.fetchMore === undefined) {
         state.started.set(hash, Date.now());
+        state.walks.add(hash);
+      } else if (state.walks.delete(hash)) {
+        owe(state, query, state.started.get(hash) ?? Date.now());
       }
       return;
     }
+    if (query.state.fetchStatus === "idle") state.walks.delete(hash);
     if (
       query.meta?.refreshAfterSettle === true &&
       (action.type === "error" || (action.type === "success" && action.manual !== true))
@@ -416,15 +435,35 @@ async function startWithin(
   state.claiming = true;
   try {
     while (readyRequests(state, queryClient).length > 0) {
-      const granted = await budget.claim(() => readyRequests(state, queryClient).length);
-      for (const queries of readyRequests(state, queryClient).slice(0, granted)) {
-        const context: ReadContext = { ...backgroundRead(), startClaimedAt: Date.now() };
+      let granted = await budget.claim(() => readyRequests(state, queryClient).map(startsOf));
+      for (const queries of readyRequests(state, queryClient)) {
+        const left = startsOf(queries);
+        if (left > granted) break;
+        granted -= left;
+        const context = claimedRead(left);
         for (const query of queries) fetchOwed(state, query, context);
       }
     }
   } finally {
     state.claiming = false;
   }
+}
+
+const WORDS: ReadonlySet<string> = new Set([
+  "asks",
+  "comments",
+  "conversation-tree",
+  "issue-messages",
+]);
+
+function startsOf(queries: readonly Query[]): number {
+  const [query, ...others] = queries;
+  if (query === undefined || others.length > 0) return 1;
+  const held: Partial<InfiniteData<unknown>> | undefined = query.state.data ?? undefined;
+  const pages =
+    Array.isArray(held?.pages) && Array.isArray(held.pageParams) ? held.pages.length : 1;
+  const beside = typeof query.meta?.readsBeside === "number" ? query.meta.readsBeside : 0;
+  return Math.min(Math.max(1, pages) + beside, BACKGROUND_BURST);
 }
 
 function readyRequests(state: SchedulerState, queryClient: QueryClient): Query[][] {
@@ -445,11 +484,14 @@ function readyRequests(state: SchedulerState, queryClient: QueryClient): Query[]
     if (queries === undefined) requests.set(request, [query]);
     else queries.push(query);
   }
-  const onScreen = (queries: readonly Query[]) =>
-    queries.some((query) => queryScreenState(queryClient, query.queryHash) === "on");
-  return [...requests.values()].sort(
-    (first, second) => Number(onScreen(second)) - Number(onScreen(first))
-  );
+  const rank = (queries: readonly Query[]) => {
+    const shown = queries.filter(
+      (query) => queryScreenState(queryClient, query.queryHash) !== "off"
+    );
+    if (shown.length === 0) return 2;
+    return shown.some((query) => WORDS.has(String(query.queryKey[0]))) ? 0 : 1;
+  };
+  return [...requests.values()].sort((first, second) => rank(first) - rank(second));
 }
 
 function oweWhereDue(

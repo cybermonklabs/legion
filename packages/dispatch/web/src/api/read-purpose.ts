@@ -1,17 +1,35 @@
 import { pageStillLoads } from "../lib/read-observation";
-import { backgroundBudget } from "./background-budget";
 import type { WebRead } from "./request-context";
 
-const CLAIMED_START_HOLDS_MS = 1_000;
+export const BACKGROUND_BURST = 30;
+const CLAIMED_START_HOLDS_MS = 4_000;
+
+export interface StartBudget {
+  claim(costs: () => readonly number[], signal?: AbortSignal): Promise<number>;
+}
+
+let installed: StartBudget | undefined;
+
+export function limitBackgroundReads(budget: StartBudget | undefined): void {
+  installed = budget;
+}
+
+export function backgroundBudget(): StartBudget | undefined {
+  return installed;
+}
 
 export interface ReadContext {
   purpose: Exclude<WebRead, "write">;
-  startClaimedAt?: number;
+  claimedAt?: number[];
   promoted?: AbortController;
 }
 
 export function backgroundRead(): ReadContext {
   return { purpose: "background" };
+}
+
+export function claimedRead(starts: number): ReadContext {
+  return { ...backgroundRead(), claimedAt: Array<number>(starts).fill(Date.now()) };
 }
 
 let ambient: ReadContext | undefined;
@@ -36,20 +54,32 @@ export function promote(context: ReadContext | undefined): void {
   context.promoted?.abort();
 }
 
+function usesClaimedStart({ claimedAt = [] }: ReadContext): boolean {
+  for (let at = claimedAt.shift(); at !== undefined; at = claimedAt.shift()) {
+    if (Date.now() - at < CLAIMED_START_HOLDS_MS) return true;
+  }
+  return false;
+}
+
+export function claimAhead(context: ReadContext): Promise<void> | undefined {
+  if (installed === undefined || context.purpose !== "background") return undefined;
+  return Promise.resolve(waitForStart(context)).then(() => {
+    context.claimedAt = [...(context.claimedAt ?? []), Date.now()];
+  });
+}
+
 export function waitForStart(
   context: ReadContext,
   signal?: AbortSignal | null
 ): Promise<void> | undefined {
   const budget = backgroundBudget();
   if (budget === undefined || context.purpose !== "background") return undefined;
-  const claimedAt = context.startClaimedAt;
-  context.startClaimedAt = undefined;
-  if (claimedAt !== undefined && Date.now() - claimedAt < CLAIMED_START_HOLDS_MS) return undefined;
+  if (usesClaimedStart(context)) return undefined;
   context.promoted ??= new AbortController();
   const promoted = context.promoted.signal;
   const ends = signal == null ? promoted : AbortSignal.any([signal, promoted]);
   return budget
-    .claim(() => (context.purpose === "background" ? 1 : 0), ends)
+    .claim(() => (context.purpose === "background" ? [1] : []), ends)
     .then(
       () => undefined,
       (error: unknown) => {

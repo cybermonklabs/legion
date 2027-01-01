@@ -18,7 +18,7 @@ import {
 
 import { api, isAgentHistoryNoAnswer } from "../../api/client";
 import { type LiveSocketConnection, liveSocketFor } from "../../api/live-socket";
-import { backgroundRead, readingAs } from "../../api/read-purpose";
+import { backgroundRead, claimedRead, readingAs, waitForStart } from "../../api/read-purpose";
 import { trackLiveDisplay } from "../../lib/browser-timings";
 import {
   type AgentHistory,
@@ -545,14 +545,15 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       return;
     }
     const revision = current.revision;
-    let cancelled = false;
-    queueMicrotask(() => {
-      if (cancelled || current.revision !== revision) return;
-      void readingAs(backgroundRead(), () => loadGap(automatic));
-    });
-    return () => {
-      cancelled = true;
-    };
+    const wait = new AbortController();
+    void Promise.resolve(waitForStart(backgroundRead(), wait.signal)).then(
+      () => {
+        if (wait.signal.aborted || current.revision !== revision) return;
+        void readingAs(claimedRead(1), () => loadGap(automatic));
+      },
+      () => undefined
+    );
+    return () => wait.abort();
   }, [automatic, loadGap, scope]);
 
   useEffect(() => {
