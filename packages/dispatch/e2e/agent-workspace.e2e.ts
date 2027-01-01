@@ -2062,18 +2062,25 @@ test("after a press on its title the keys still work in the Open agents sheet, b
   }
 });
 
-test("the names of the open agents are readable in the column and in the sheet, in both themes", async ({
+test("the names of the open agents are readable in the column and in the sheet, in both themes, also under the pointer", async ({
   page,
 }) => {
   const [first] = await seedWorkspaceAgents(1);
   await page.goto(liveAddress(first));
+  await page.addStyleTag({ content: "* { transition: none !important; }" });
   const expectReadable = async (list: Locator, place: string) => {
-    await expect(agentLink(list, first)).toBeVisible();
+    const name = agentLink(list, first);
     for (const colorScheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme });
-      await expect
-        .poll(async () => (await lowestContrast(list, "a")).least, `${place}, ${colorScheme}`)
-        .toBeGreaterThanOrEqual(4.5);
+      for (const [at, pointed] of [
+        ["at rest", list.getByRole("heading", { name: "Open agents" })],
+        ["under the pointer", name],
+      ] as const) {
+        await pointed.hover();
+        const { least, read } = await lowestContrast(list, "a");
+        expect(read, `the names in ${place}`).toBe(1);
+        expect.soft(least, `${place}, ${colorScheme}, ${at}`).toBeGreaterThanOrEqual(4.5);
+      }
     }
   };
   await expectReadable(openColumn(page), "the column");
