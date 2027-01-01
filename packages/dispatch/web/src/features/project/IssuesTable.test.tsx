@@ -289,7 +289,9 @@ test("nothing the List offers names an epic, and an issue labelled epic is a row
   expect(readSelectedIssues()).toEqual(["CORE-1"]);
   expect(offered()).toContain("Clear selection");
   expect(offered().filter((name) => /epic/i.test(name))).toEqual([]);
-  expect(screen.getByTestId(STRIP_TEST_ID).textContent).toStartWith("2 in Legion's queue0 running");
+  const strip = screen.getByTestId(STRIP_TEST_ID).textContent;
+  expect(strip).toStartWith("2 in Legion's queue0 running");
+  expect(strip).not.toMatch(/epic/i);
   await user.click(screen.getByRole("button", { name: "View" }));
   expect(screen.getByRole("radio", { name: "Assignee" })).toBeDefined();
   expect(offered().filter((name) => /epic/i.test(name))).toEqual([]);
@@ -1037,6 +1039,31 @@ test("Start next confirmed in its question hands the focus to the row now at the
   await afterFrameAndTasks();
   expect(focusedName()).toBe("Select CORE-13");
   expect(heard.read).toBe(true);
+});
+
+test("opening the page's last group, whose heading then goes to the next page with its rows, hands the focus from its fold toggle to the fold toggle of the heading line before it", async () => {
+  const user = userEvent.setup();
+  const ranked = (priority: number, count: number) =>
+    Array.from({ length: count }, (_, at) =>
+      issue(`CORE-${priority * 100 + at}`, { priority, resolved_priority: priority })
+    );
+  table([...ranked(1, 22), ...ranked(2, 10), ...ranked(3, 10)], "?group=priority&size=25", {
+    inMain: true,
+  });
+  for (const fold of [
+    "Collapse P1, 22 issues",
+    "Collapse P2, 10 issues",
+    "Collapse P3, 10 issues",
+    "Expand P1, 22 issues",
+  ])
+    await user.click(await screen.findByRole("button", { name: fold }));
+  const last = screen.getByRole("button", { name: "Expand P3, 10 issues" });
+  last.focus();
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(last.isConnected).toBe(false));
+  await waitFor(() => expect(focusedName()).toBe("Expand P2, 10 issues"));
+  await afterFrameAndTasks();
+  expect(focusedName()).toBe("Expand P2, 10 issues");
 });
 
 test("leaving the table clears what the bar says it will act on", async () => {
@@ -2330,37 +2357,48 @@ test("an action record older than a day is gone, and a new action may begin", as
   await waitFor(() => expect(send).toHaveBeenCalled());
 });
 
-test("Finish completes when a refused write was retried from Pending changes", async () => {
-  const user = userEvent.setup();
-  let refuse = true;
-  const send = spyOn(api, "send").mockImplementation(async () => {
-    if (refuse) throw new ApiError(403, { error: "refused", code: "FORBIDDEN" });
-    return savedIssue("CORE-2") as never;
-  });
-  restores.push(() => send.mockRestore());
-  const { client } = table([
-    issue("CORE-2", { labels: ["legion"], rank: "b" }),
-    issue("CORE-3", { labels: ["legion"], rank: "a" }),
-  ]);
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
-  await user.click(
-    within(screen.getByRole("toolbar")).getByRole("button", { name: /^Start next$/ })
-  );
-  await screen.findByRole("alert");
-  refuse = false;
-  const refused = writesOf(client)
-    .rows()
-    .find((write) => write.status === "refused");
-  if (!refused) throw new Error("The rank write was not refused");
-  act(() => {
-    writesOf(client).retry(refused.id);
-  });
-  const recovery = await screen.findByRole("region", { name: "Interrupted table action" });
-  await user.click(within(recovery).getByRole("button", { name: "Finish" }));
-  await waitFor(() =>
-    expect(screen.queryByRole("region", { name: "Interrupted table action" })).toBeNull()
-  );
-});
+test.each([
+  {
+    end: "retried",
+    finishSends: [],
+    said: "The retried changes are saved. Finish the interrupted action to complete its remaining steps.",
+  },
+  { end: "discarded", finishSends: ["CORE-2"], said: "The failed change was discarded." },
+])(
+  "the refused second move of a Start next, $end in Pending changes, is told beside the interrupted action, and Finish sends what is still missing",
+  async ({ end, finishSends, said }) => {
+    const user = userEvent.setup();
+    const rows = queuedIssues(3);
+    const ranks: Record<string, string> = { "CORE-2": "0001", "CORE-3": "0002" };
+    const sent: string[] = [];
+    answerIssuePatches().mockImplementation(async (key) => {
+      sent.push(key);
+      if (sent.length === 2) throw new ApiError(403, { code: "FORBIDDEN", error: "refused" });
+      rewrite(rows, key, { rank: ranks[key] });
+      return savedIssue(key);
+    });
+    const { client } = table(rows);
+    await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select CORE-3" }));
+    await user.click(barStartNext());
+    await screen.findByRole("alert");
+    expect(sent).toEqual(["CORE-3", "CORE-2"]);
+    const refused = writesOf(client)
+      .rows()
+      .find((write) => write.status === "refused");
+    if (!refused) throw new Error("The second move was not refused");
+    act(() => {
+      if (end === "retried") writesOf(client).retry(refused.id);
+      else writesOf(client).discard(refused.id);
+    });
+    await noticeOnceDone(said);
+    const before = sent.length;
+    await pressFinish(user);
+    await noticeOnceDone("Finished the interrupted action.");
+    expect(sent.slice(before)).toEqual([...finishSends]);
+    expect(screen.queryByRole("region", { name: "Interrupted table action" })).toBeNull();
+  }
+);
 
 function listedKeys(): string[] {
   return screen

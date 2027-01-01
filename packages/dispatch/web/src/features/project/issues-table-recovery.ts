@@ -75,19 +75,6 @@ export function useTableRecovery(project: string, report: (text: string) => void
                 : "All changes saved."
         );
       }
-      if (event.kind === "discarded") {
-        const owner = owned.current.get(event.write.id);
-        const held = current.current;
-        if (
-          owner?.step &&
-          held &&
-          owner.action === held.id &&
-          held.writes[owner.step] !== undefined
-        ) {
-          const { [owner.step]: _discarded, ...rest } = held.writes;
-          remember({ ...held, writes: rest });
-        }
-      }
       if (event.kind !== "refused") owned.current.delete(event.write.id);
     });
     return () => {
