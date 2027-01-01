@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -44,6 +45,7 @@ type wordsRig struct {
 	places   map[string][]string
 	inserts  map[string]partsStatement
 	edits    int
+	cut      *asof.Cut
 }
 
 func (w *wordsRig) runs(t *testing.T, sql string, args ...any) time.Duration {
@@ -205,6 +207,11 @@ func (w *wordsRig) arm(t *testing.T, arm string) {
 func (w *wordsRig) searches(t *testing.T, what string) {
 	t.Helper()
 	ctx := context.Background()
+	if w.cut == nil {
+		cut := apitest.DatabaseCut(t, w.database)
+		apitest.FillTextVersionsPast(t, w.database, cut)
+		w.cut = &cut
+	}
 	for _, word := range []string{"dispatch", "decision", "lock", "nosuchwordhere"} {
 		var took, served []time.Duration
 		var found int64
@@ -225,12 +232,15 @@ func (w *wordsRig) searches(t *testing.T, what string) {
 				t.Fatal(err)
 			}
 			began = time.Now()
-			response := apitest.DispatchRequest(t, w.handler, "GET", "/api/v1/search?q="+word+"&as_of="+url.QueryEscape(time.Now().UTC().Format(time.RFC3339)), nil, "alice")
+			response := apitest.DispatchRequest(t, w.handler, "GET", "/api/v1/search?q="+word+"&as_of="+url.QueryEscape(w.cut.String()), nil, "alice")
 			served = append(served, time.Since(began))
 			if response.Code != 200 {
 				fmt.Printf("WORDS-REFUSED what=search status=%d body=%q\n", response.Code, oneLine(response.Body.String(), 300))
 				break
 			}
+		}
+		if len(took) < 2 {
+			continue
 		}
 		fmt.Printf("WORDS-SEARCH what=%q word=%s found=%d index=%.1f as-of-search=%.1f longest=%.1f\n", what, word, found, medianMS(took[1:]), medianMS(served[min(1, len(served)-1):]), longest(served))
 	}
