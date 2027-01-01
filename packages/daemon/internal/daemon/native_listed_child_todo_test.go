@@ -1058,3 +1058,24 @@ func checkListedTodoStopsReoffering(t *testing.T, w *workflowRuntime, queue *tas
 		}
 	}
 }
+
+func TestAListingReadmitsAnUnboundChildAfterASupersededTodo(t *testing.T) {
+	t.Parallel()
+	const listed = 7
+	session := dispatch.Actor{Kind: "session", ID: "ses-agent"}
+	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}
+	r := newProbeRig(t, "in_progress", []probeMove{
+		{seq: 5, by: session, status: "todo"},
+		{seq: 6, by: session, status: "in_progress"},
+		{seq: listed, by: daemon, status: "todo"},
+	}, nil)
+	r.snaps.snapshot.Parent = nil
+	for range 2 {
+		r.listing(listed)
+	}
+	got := readIssue(t, r.w.pool, writeChild)
+	if got.Generation != 2 || got.ReadmittedSeq != listed || got.LastDispatchSeq != listed || got.StoppedBy != "" {
+		t.Fatalf("after two listings the unbound child stands at generation %d, readmitted at %d, cursor %d, stopped by %q; want generation 2 at todo %d",
+			got.Generation, got.ReadmittedSeq, got.LastDispatchSeq, got.StoppedBy, listed)
+	}
+}
