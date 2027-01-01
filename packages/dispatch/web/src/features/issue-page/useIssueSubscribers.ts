@@ -13,6 +13,7 @@ export interface IssueSubscribers {
   readonly errorUpdateCount: number;
   readonly failure: unknown;
   readonly fetching: boolean;
+  readonly incomplete: boolean;
   readonly refetch: () => void;
   readonly rows: readonly Subscriber[];
   readonly unsubscribe: ListedWrite;
@@ -34,6 +35,7 @@ export function useIssueSubscribers(issueKey: string, enabled = true): IssueSubs
     errorUpdateCount: subscribers.errorUpdateCount,
     failure: subscribers.error ?? lastFailure.current,
     fetching: subscribers.isFetching,
+    incomplete: subscribers.data?.incomplete === true,
     refetch: retryRead(subscribers),
     rows,
     unsubscribe,

@@ -255,6 +255,34 @@ describe("dispatch followers --issue", () => {
     );
   });
 
+  test.each([
+    {
+      followers: [subscriber],
+      text: [
+        "LEG-1: 1 or more subscribers",
+        "ses-subscriber live Watch LEG-1 land",
+        "An agent may be missing from this list: Envoy could not read what every agent follows.",
+      ],
+      where: "after the one subscriber it lists",
+    },
+    {
+      followers: [],
+      text: [
+        "An agent may be missing from this list: Envoy could not read what every agent follows.",
+      ],
+      where: "alone where it lists none",
+    },
+  ])("says $where that an agent may be missing", async ({ followers, text }) => {
+    const dispatch = fakeDispatchFetch({
+      routes: { [ISSUE_SUBSCRIBERS]: { ...page(followers), incomplete: true } },
+    });
+
+    const result = await runFollowers(dispatch, { issue: "LEG-1" });
+
+    expect(result.text).toBe(text.join("\n"));
+    expect(result.details).toEqual({ incomplete: true, issue: "LEG-1", subscribers: followers });
+  });
+
   test("an external reference prints the key Dispatch resolves it to", async () => {
     const dispatch = fakeDispatchFetch({
       routes: {

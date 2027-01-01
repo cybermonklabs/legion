@@ -375,7 +375,7 @@ async function openView(user: UserEvent, name: ViewName): Promise<void> {
 
 afterEach(() => window.localStorage.removeItem(ALICE_DETAILS_KEY));
 
-async function openSubscribedAgents(count: number) {
+async function openSubscribedAgents(count: number | string) {
   const user = userEvent.setup();
   await openIssueDetails(user);
   const toggle = await screen.findByRole("button", { name: `Subscribers: ${count}` });
@@ -1000,6 +1000,52 @@ test("IssuePage hides the Subscribed agents header when there are no subscribers
   }
 });
 
+test.each([
+  { count: "3 or more", rows: 3, where: "below the agents it lists" },
+  { count: "unknown", rows: 0, where: "alone where it lists none" },
+])("IssuePage says $where that an agent may be missing, and counts $count", async (gap) => {
+  const restore = stubIssuePage(issue);
+  api.getIssueSubscribers = async () => ({
+    incomplete: true,
+    rows: ["one", "two", "three"].slice(0, gap.rows).map((id) => subscriber(id, id)),
+  });
+  const view = renderIssuePage();
+
+  try {
+    const subscribed = await openSubscribedAgents(gap.count);
+    expect(screen.getByRole("button", { name: `Subscribers: ${gap.count}` }).textContent).toBe(
+      gap.count
+    );
+    expect(within(subscribed).queryAllByRole("listitem")).toHaveLength(gap.rows);
+    expect(subscribed.lastElementChild?.textContent).toBe(
+      "An agent may be missing from this list: Envoy could not read what every agent follows."
+    );
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("IssuePage shows no time for a subscriber nobody knows a last heartbeat of", async () => {
+  const restore = stubIssuePage(
+    issue,
+    [],
+    [subscriber("seen", "Seen"), { ...subscriber("native", "Native"), last_seen: 0 }]
+  );
+  const view = renderIssuePage();
+
+  try {
+    const subscribed = await openSubscribedAgents(2);
+    const times = within(subscribed)
+      .getAllByRole("listitem")
+      .map((row) => row.querySelectorAll("time").length);
+    expect(times).toEqual([1, 0]);
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
 test("IssuePage lists project labels with issue labels selected and filters them", async () => {
   const user = userEvent.setup();
   const labeledIssue = { ...issue, labels: ["bug"] };
@@ -1276,7 +1322,7 @@ test("IssuePage takes a digit or a binding's letter typed on the closed Assignee
 test("IssuePage shows a retryable error and hides the section when the subscribers lookup fails", async () => {
   const restore = stubIssuePage(issue);
   api.getIssueSubscribers = async () => {
-    throw new Error("Envoy unavailable");
+    throw new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "no answer" });
   };
   const view = renderIssuePage();
 
@@ -1285,7 +1331,7 @@ test("IssuePage shows a retryable error and hides the section when the subscribe
     await waitFor(() =>
       expect(screen.queryByRole("region", { name: "Subscribed agents" })).not.toBeInTheDocument()
     );
-    await screen.findByText("Subscribed agents unavailable — Envoy listener unreachable.");
+    await screen.findByText("Subscribed agents unavailable — Envoy did not answer.");
   } finally {
     view.unmount();
     restore();
@@ -1303,9 +1349,7 @@ test("IssuePage says the agent list is refilling and counts no subscribers from 
     await screen.findByText(issue.title);
     const notice = await screen.findByTestId("agent-list-refilling");
     expect(notice.textContent).toBe(AGENT_LIST_REFILLING);
-    expect(
-      screen.queryByText("Subscribed agents unavailable — Envoy listener unreachable.")
-    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Subscribed agents unavailable/)).not.toBeInTheDocument();
     await openIssueDetails(userEvent.setup());
     expect(screen.getByRole("button", { name: "Subscribers" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Subscribers: / })).not.toBeInTheDocument();

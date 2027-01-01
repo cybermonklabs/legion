@@ -1,5 +1,7 @@
+import { AGENT_MAY_BE_MISSING, WholeListUnread } from "@legion/contracts/whole-list";
 import { type ReactNode, useId, useState } from "react";
 
+import { isEnvoyUnavailable } from "../../api/client";
 import type { Subscriber } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -34,8 +36,15 @@ export function requestedFirst(subscribers: readonly Subscriber[]): Subscriber[]
   return [...requested, ...subscribers.filter((one) => one.unsubscribe_requested !== true)];
 }
 
+export function subscribersUnread(error: unknown): string {
+  if (isEnvoyUnavailable(error)) return "Subscribed agents unavailable — Envoy did not answer.";
+  return error instanceof WholeListUnread ? error.message : "Could not load the subscribed agents.";
+}
+
 export interface SubscribedAgentsProps {
   drawn?: number;
+  incomplete?: boolean | undefined;
+  more?: ReactNode;
   onUnsubscribe: (sessionId: string) => void;
   ownerLabel: string;
   subscribers: readonly Subscriber[];
@@ -44,6 +53,8 @@ export interface SubscribedAgentsProps {
 
 export function SubscribedAgents({
   drawn,
+  incomplete,
+  more,
   onUnsubscribe,
   ownerLabel,
   subscribers,
@@ -57,10 +68,11 @@ export function SubscribedAgents({
   const confirmingLabel =
     confirming === undefined ? "" : text.sessionShown(confirming.session_id, confirming.title);
 
-  if (subscribers.length === 0) {
+  if (subscribers.length === 0 && incomplete !== true) {
     return null;
   }
   const shown = requestedFirst(subscribers).slice(0, drawn);
+  const noteClassName = `mt-2 text-xs ${page === null ? textMutedOnSurface : pageMutedText}`;
 
   return (
     <section aria-label="Subscribed agents" className="mt-2">
@@ -69,53 +81,60 @@ export function SubscribedAgents({
       >
         Subscribed agents
       </h2>
-      <ul className="mt-2 flex flex-wrap gap-2">
-        {shown.map((subscriber) => (
-          <li
-            className={page === null ? sessionChipClassName : PAGE_SESSION_CHIP}
-            data-details-property={subscriberProperty(subscriber.session_id)}
-            key={subscriber.session_id}
-          >
-            <span title={tooltips ? subscriber.session_id : undefined}>
-              <AgentName sessionId={subscriber.session_id} storedTitle={subscriber.title} />
-            </span>
-            <Timestamp at={new Date(subscriber.last_seen).toISOString()} />
-            {subscriber.removable ? null : page === null ? (
-              <span className="text-xs italic">via {subscriber.via}</span>
-            ) : (
-              <span
-                className="text-xs italic"
-                id={`${widerId}-${subscriber.session_id}`}
-                {...page.pageChrome}
-              >
-                {UNSUBSCRIBE_WIDER}
+      {shown.length === 0 ? null : (
+        <ul className="mt-2 flex flex-wrap gap-2">
+          {shown.map((subscriber) => (
+            <li
+              className={page === null ? sessionChipClassName : PAGE_SESSION_CHIP}
+              data-details-property={subscriberProperty(subscriber.session_id)}
+              key={subscriber.session_id}
+            >
+              <span title={tooltips ? subscriber.session_id : undefined}>
+                <AgentName sessionId={subscriber.session_id} storedTitle={subscriber.title} />
               </span>
-            )}
-            {subscriber.unsubscribe_requested === true ? (
-              <span className="text-xs italic" {...page?.pageChrome}>
-                {UNSUBSCRIBE_REQUESTED}
-              </span>
-            ) : (
-              <RefusableButton
-                held={unsubscribing !== undefined}
-                look="chip-remove"
-                onPress={() => setConfirming(subscriber)}
-                refusal={subscriber.removable ? null : unsubscribeWiderTooltip(subscriber.via)}
-                refusalShownBy={page === null ? undefined : `${widerId}-${subscriber.session_id}`}
-                tabIndex={subscriber.removable ? undefined : -1}
-              >
-                {unsubscribing === subscriber.session_id ? UNSUBSCRIBE_SENDING : UNSUBSCRIBE}
-              </RefusableButton>
-            )}
-          </li>
-        ))}
-      </ul>
+              {subscriber.last_seen > 0 ? (
+                <Timestamp at={new Date(subscriber.last_seen).toISOString()} />
+              ) : null}
+              {subscriber.removable ? null : page === null ? (
+                <span className="text-xs italic">via {subscriber.via}</span>
+              ) : (
+                <span
+                  className="text-xs italic"
+                  id={`${widerId}-${subscriber.session_id}`}
+                  {...page.pageChrome}
+                >
+                  {UNSUBSCRIBE_WIDER}
+                </span>
+              )}
+              {subscriber.unsubscribe_requested === true ? (
+                <span className="text-xs italic" {...page?.pageChrome}>
+                  {UNSUBSCRIBE_REQUESTED}
+                </span>
+              ) : (
+                <RefusableButton
+                  held={unsubscribing !== undefined}
+                  look="chip-remove"
+                  onPress={() => setConfirming(subscriber)}
+                  refusal={subscriber.removable ? null : unsubscribeWiderTooltip(subscriber.via)}
+                  refusalShownBy={page === null ? undefined : `${widerId}-${subscriber.session_id}`}
+                  tabIndex={subscriber.removable ? undefined : -1}
+                >
+                  {unsubscribing === subscriber.session_id ? UNSUBSCRIBE_SENDING : UNSUBSCRIBE}
+                </RefusableButton>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
       {subscribers.some((subscriber) => subscriber.unsubscribe_requested === true) ? (
-        <p
-          className={`mt-2 text-xs ${page === null ? textMutedOnSurface : pageMutedText}`}
-          {...page?.pageChrome}
-        >
+        <p className={noteClassName} {...page?.pageChrome}>
           {UNSUBSCRIBE_REQUESTED_NOTE}
+        </p>
+      ) : null}
+      {more}
+      {incomplete === true ? (
+        <p className={noteClassName} {...page?.pageChrome}>
+          {AGENT_MAY_BE_MISSING}
         </p>
       ) : null}
       {confirming === undefined ? null : (

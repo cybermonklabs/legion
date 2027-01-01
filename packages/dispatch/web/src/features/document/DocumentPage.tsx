@@ -11,7 +11,7 @@ import { ArtifactNotFound, ArtifactQueryStates } from "../artifacts/ArtifactQuer
 import { DeletedDocumentRoute } from "../artifacts/DeletedDocument";
 import { useComparison } from "../artifacts/VersionComparison";
 import type { DocumentToolbar } from "../doc/ProofDocument";
-import { SubscribedAgents } from "../issue/SubscribedAgents";
+import { SubscribedAgents, subscribersUnread } from "../issue/SubscribedAgents";
 import { unsubscribeFailure } from "../issue/unsubscribe-words";
 import { subscribedDocument, useUnsubscribe } from "../issue/useUnsubscribe";
 import { KeptEditsNotFound } from "../kept-edits/KeptEdits";
@@ -32,19 +32,21 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
     subscribedDocument(artifact.id, artifact.name),
     subscribersIn(subscribers.data)
   );
+  const listed = subscribers.isError ? undefined : subscribers.data;
 
   return (
     <>
       <SubscribedAgents
+        incomplete={listed?.incomplete}
         onUnsubscribe={unsubscribe.mutate}
         ownerLabel={`${artifact.project}/${artifact.slug}`}
-        subscribers={subscribers.isError ? [] : subscribersIn(subscribers.data)}
+        subscribers={subscribersIn(listed)}
         unsubscribing={unsubscribe.isPending ? unsubscribe.variables : undefined}
       />
       {subscribers.isError ? (
         <QueryError
           error={subscribers.error}
-          message="Subscribed agents unavailable — Envoy listener unreachable."
+          message={subscribersUnread(subscribers.error)}
           onRetry={() => subscribers.refetch()}
           retrying={subscribers.isFetching}
         />

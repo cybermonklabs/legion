@@ -1634,6 +1634,50 @@ test.each(SUBSCRIBER_READS)(
   }
 );
 
+test.each(SUBSCRIBER_READS)(
+  "API client says the list of %s is incomplete where one page among several says so",
+  async (_owner, read) => {
+    const sessions = followers(401);
+    const stub = stubFetch(({ path }) => {
+      const offset = Number(new URL(path, "http://dispatch.test").searchParams.get("offset"));
+      return Response.json({
+        ...(offset === 199 ? { incomplete: true } : {}),
+        items: sessions.slice(offset, offset + 200),
+        limit: 200,
+        offset,
+        total: sessions.length,
+      });
+    });
+
+    const list = await read(createApiClient(stub.fetch));
+
+    expect(list.rows).toHaveLength(401);
+    expect(stub.requests).toHaveLength(3);
+    expect(list.incomplete).toBe(true);
+  }
+);
+
+test("API client takes no gap from a reading of the followers that it began again", async () => {
+  const stub = stubFetch(({ path }) => {
+    const offset = Number(new URL(path, "http://dispatch.test").searchParams.get("offset"));
+    const first = stub.requests.length === 1;
+    const sessions = followers(first ? 202 : 201);
+    return Response.json({
+      ...(first ? { incomplete: true } : {}),
+      items: sessions.slice(offset, offset + 200),
+      limit: 200,
+      offset,
+      total: sessions.length,
+    });
+  });
+
+  const list = await createApiClient(stub.fetch).getIssueSubscribers("CORE-1");
+
+  expect(stub.requests).toHaveLength(4);
+  expect(list.rows).toHaveLength(201);
+  expect(list.incomplete).toBeUndefined();
+});
+
 test("API client reads what the secrets broker serves from its v2 settings", async () => {
   const broker = { dispatch_sign_in: true, machine_code_page: false };
   const stub = stubFetch(() => Response.json(broker));

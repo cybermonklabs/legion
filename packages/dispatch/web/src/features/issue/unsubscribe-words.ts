@@ -37,6 +37,9 @@ export const UNFOLLOW_WIDER =
 export const UNFOLLOW_UNREAD =
   "Its answer and replies may still reach them: this page has not read who is subscribed.";
 
+export const UNFOLLOW_MAY_BE_MISSING =
+  "Its answer and replies may still reach them: Envoy could not read what every agent follows.";
+
 export function unsubscribeWiderTooltip(via: string | undefined): string {
   return `Subscribed only via ${via}, which also covers other issues and documents — cannot unsubscribe just this one`;
 }

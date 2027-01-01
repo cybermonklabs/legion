@@ -80,8 +80,9 @@ import type {
   CommentBodyInput,
   CommentBodyV2,
   MeInbox,
+  SubscriberPage,
 } from "@legion/contracts/dispatch-api-v2";
-import { everyRow, type ListPage } from "@legion/contracts/whole-list";
+import { everyRow, type ListPage, newestHeartbeatFirst } from "@legion/contracts/whole-list";
 import {
   type BrowserRequestTiming,
   type InboxPressRoute,
@@ -506,7 +507,7 @@ export function isAgentListRefilling(error: unknown): boolean {
   return error instanceof ApiError && error.status === 503 && error.code === "ENVOY_REFILLING";
 }
 
-export function isListenerUnreachable(error: unknown): boolean {
+export function isEnvoyUnavailable(error: unknown): boolean {
   return (
     error instanceof ApiError &&
     (error.status === 502 || (error.status === 503 && error.code === "ENVOY_UNAVAILABLE"))
@@ -1185,6 +1186,7 @@ function everyListRow<Row>(
 }
 
 export interface SubscriberList {
+  readonly incomplete?: boolean;
   readonly rows: readonly Subscriber[];
 }
 
@@ -1199,18 +1201,19 @@ async function everySubscriber(
     limit: number;
     offset: number;
     sort: "session_id";
-  }) => Promise<ListPage<Subscriber>>
+  }) => Promise<SubscriberPage>
 ): Promise<SubscriberList> {
+  let incomplete = false;
   const rows = await everyListRow(
-    (page) => readPage({ ...page, sort: "session_id" }),
+    async (page) => {
+      const answer = await readPage({ ...page, sort: "session_id" });
+      incomplete = (page.offset > 0 && incomplete) || answer.incomplete === true;
+      return answer;
+    },
     (row) => row.session_id
   );
-  return {
-    rows: rows.sort(
-      (left, right) =>
-        right.last_seen - left.last_seen || (left.session_id < right.session_id ? -1 : 1)
-    ),
-  };
+  rows.sort(newestHeartbeatFirst);
+  return incomplete ? { incomplete, rows } : { rows };
 }
 
 export class DispatchApiClient {

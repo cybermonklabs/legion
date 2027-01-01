@@ -35,12 +35,14 @@ export async function renderRecipients({
   client: queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   }),
+  incomplete = false,
   props = {},
   removeFollower = async () => {},
   subscribers = [],
 }: {
   agents?: Agent[] | Error;
   client?: QueryClient;
+  incomplete?: boolean;
   props?: Partial<AskRecipientsProps>;
   removeFollower?: AskRecipientsProps["removeFollower"];
   subscribers?: Subscriber[] | Error;
@@ -57,8 +59,8 @@ export async function renderRecipients({
     getIssueSubscribers.mockRejectedValue(subscribers);
     getArtifactSubscribers.mockRejectedValue(subscribers);
   } else {
-    getIssueSubscribers.mockResolvedValue({ rows: subscribers });
-    getArtifactSubscribers.mockResolvedValue({ rows: subscribers });
+    getIssueSubscribers.mockResolvedValue({ incomplete, rows: subscribers });
+    getArtifactSubscribers.mockResolvedValue({ incomplete, rows: subscribers });
   }
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const recipients = (drawn: Partial<AskRecipientsProps>) => {

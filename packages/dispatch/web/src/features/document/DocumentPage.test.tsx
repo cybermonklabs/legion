@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { WholeListUnread } from "@legion/contracts/whole-list";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -16,7 +17,13 @@ import { statesOf } from "../../__tests__/registry-states";
 import { answerVersionReviews } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError, type SubscriberList } from "../../api/client";
+import {
+  ApiError,
+  api,
+  LIST_KEPT_CHANGING,
+  NetworkError,
+  type SubscriberList,
+} from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Artifact, GraphEdge, Subscriber, Version } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
@@ -170,6 +177,81 @@ test("renders the header, the document, versions, and Referenced by for an unlin
     getArtifactSubscribers.mockRestore();
     getArtifact.mockRestore();
     getProjectArtifact.mockRestore();
+  }
+});
+
+async function openDocumentWith(read: () => Promise<SubscriberList>) {
+  const mocks = [
+    spyOn(api, "getProjectArtifact").mockResolvedValue(artifact),
+    spyOn(api, "getArtifactWithVersions").mockResolvedValue(artifact),
+    spyOn(api, "getArtifactText").mockResolvedValue({
+      markdown: "# Design notes",
+      version: 1,
+      unsettled: false,
+      token: "sha256:design-notes",
+    }),
+    spyOn(api, "getArtifactSubscribers").mockImplementation(read),
+    spyOn(api, "listAgentStates").mockResolvedValue([]),
+  ];
+  const { view } = renderDocumentPage();
+  await screen.findByTestId("artifact-header");
+  return () => {
+    view.unmount();
+    for (const mock of mocks) mock.mockRestore();
+  };
+}
+
+test.each([
+  { listed: 1, where: "below the agent it lists" },
+  { listed: 0, where: "alone where it lists none" },
+])("a document says $where that a subscribed agent may be missing", async ({ listed }) => {
+  const planner: Subscriber = {
+    last_seen: 1,
+    live: true,
+    removable: true,
+    session_id: "0123456789abcdef",
+    title: "Planner",
+    topics: [],
+  };
+  const close = await openDocumentWith(async () => ({
+    incomplete: true,
+    rows: [planner].slice(0, listed),
+  }));
+  try {
+    const subscribed = await screen.findByRole("region", { name: "Subscribed agents" });
+    expect(within(subscribed).queryAllByRole("listitem")).toHaveLength(listed);
+    expect(subscribed.lastElementChild?.textContent).toBe(
+      "An agent may be missing from this list: Envoy could not read what every agent follows."
+    );
+  } finally {
+    close();
+  }
+});
+
+test.each([
+  {
+    cause: "Envoy did not answer",
+    refusal: new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "no answer" }),
+    want: "Subscribed agents unavailable — Envoy did not answer.",
+  },
+  {
+    cause: "the list changed during each reading",
+    refusal: new WholeListUnread(LIST_KEPT_CHANGING),
+    want: "This list kept changing while it was read. Try again.",
+  },
+  {
+    cause: "Dispatch failed",
+    refusal: new ApiError(500, { code: "INTERNAL", error: "a fault" }),
+    want: "Could not load the subscribed agents.",
+  },
+])("a document whose subscribed agents are unread because $cause says so", async (unread) => {
+  const close = await openDocumentWith(() => Promise.reject(unread.refusal));
+  try {
+    const alert = await screen.findByRole("alert");
+    expect(alert.querySelector("p")?.textContent).toBe(unread.want);
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeVisible();
+  } finally {
+    close();
   }
 });
 

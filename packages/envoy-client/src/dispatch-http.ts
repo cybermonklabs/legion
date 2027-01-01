@@ -170,6 +170,7 @@ import {
   type SessionCheckInsView,
   type SessionCheckInView,
   type StepTask,
+  type SubscriberPage,
   type VerifiedCloseRecord,
   type VerifiedCloseRequest,
   type WorkflowRunReportInput,
@@ -191,7 +192,7 @@ import { lazySchema } from "@legion/contracts/lazy-schema";
 import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/contracts/log-text";
 import { canonicalRepo } from "@legion/contracts/repo";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
-import { everyRow, type ListPage } from "@legion/contracts/whole-list";
+import { everyRow, type ListPage, newestHeartbeatFirst } from "@legion/contracts/whole-list";
 import { z } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
@@ -237,6 +238,11 @@ export type {
 export interface PlansWindow {
   readonly from?: string | undefined;
   readonly to?: string | undefined;
+}
+
+export interface SubscriberList {
+  readonly incomplete?: boolean;
+  readonly rows: readonly Subscriber[];
 }
 
 export interface UnsubscribeRequest {
@@ -3434,7 +3440,7 @@ export class DispatchClient {
     return { issue: key, tasks };
   }
 
-  async listIssueSubscribers(issue: string): Promise<Subscriber[]> {
+  async listIssueSubscribers(issue: string): Promise<SubscriberList> {
     return this.#everySubscriber([
       "api",
       "v2",
@@ -3632,20 +3638,27 @@ export class DispatchClient {
     return everyRow(({ offset }) => this.#listPage<T>(path, query, offset), keyOf, listMoved(path));
   }
 
-  async #everySubscriber(path: readonly string[]): Promise<Subscriber[]> {
+  async #everySubscriber(path: readonly string[]): Promise<SubscriberList> {
     const found = new Map<string, Subscriber>();
+    let incomplete = false;
     let listed: number | undefined;
     for (let reading = 1; reading <= LIST_READINGS; reading++) {
       for (let offset = 0; offset === 0 || offset < (listed ?? 0); offset += LIST_PAGE) {
-        const { items, total } = await this.#listPage<Subscriber>(path, {}, offset);
-        if (total !== listed || found.size > total) found.clear();
+        const page = await this.#json<SubscriberPage>("GET", path, undefined, {
+          limit: LIST_PAGE,
+          offset,
+        });
+        const { items, total } = page;
+        if (total !== listed || found.size > total) {
+          found.clear();
+          incomplete = false;
+        }
         listed = total;
+        incomplete ||= page.incomplete === true;
         for (const row of items ?? []) found.set(row.session_id, row);
         if (found.size === total) {
-          return [...found.values()].sort(
-            (left, right) =>
-              right.last_seen - left.last_seen || (left.session_id < right.session_id ? -1 : 1)
-          );
+          const rows = [...found.values()].sort(newestHeartbeatFirst);
+          return incomplete ? { incomplete, rows } : { rows };
         }
       }
     }

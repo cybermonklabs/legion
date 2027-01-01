@@ -1,4 +1,5 @@
 import type { IssueDetails, UserState } from "@legion/contracts";
+import { countOfAgents } from "@legion/contracts/whole-list";
 import { PaletteScope, TextButton } from "@legion/design/ui";
 import {
   type FocusEvent,
@@ -105,7 +106,9 @@ const PeopleRows = memo(function PeopleRows({
                     : PROPERTY_LABELS.subscribers}
                 </span>
                 {subscribers.counted ? (
-                  <span {...authorText}>{subscribers.rows.length}</span>
+                  <span {...authorText}>
+                    {countOfAgents(subscribers.rows.length, subscribers.incomplete)}
+                  </span>
                 ) : null}
               </span>
             </TextButton>

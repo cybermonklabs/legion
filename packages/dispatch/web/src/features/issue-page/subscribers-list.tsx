@@ -3,13 +3,12 @@ import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { ListMoreControl } from "../../components/ShowMore";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
-import { SubscribedAgents, subscriberProperty } from "../issue/SubscribedAgents";
+import { SubscribedAgents, subscriberProperty, subscribersUnread } from "../issue/SubscribedAgents";
 import { UNSUBSCRIBE_SENDING, unsubscribeFailure } from "../issue/unsubscribe-words";
 import { focusIsLoose } from "../shell/roving";
 import { pressStillReaders } from "../writes/write-store";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
 import { useListPages } from "./details-leaves";
-import { STATE_LINES } from "./page-words";
 import type { IssueSubscribers } from "./useIssueSubscribers";
 
 interface DrawnUnsubscribe {
@@ -87,29 +86,31 @@ export function SubscribersList({
       ref={box}
     >
       {open ? (
-        <>
-          <SubscribedAgents
-            drawn={pages.drawn}
-            onUnsubscribe={(sessionId) => {
-              unsubscribing.current = { press: pressOfWrite(), session: sessionId };
-              subscribers.unsubscribe.mutate(sessionId);
-            }}
-            ownerLabel={issueKey}
-            subscribers={subscribers.rows}
-            unsubscribing={writing}
-          />
-          <ListMoreControl
-            more={pages.more(subscribers.rows.length, {
-              entry: (index) => box.current?.querySelectorAll("li")[index],
-            })}
-          />
-        </>
+        <SubscribedAgents
+          drawn={pages.drawn}
+          incomplete={subscribers.incomplete}
+          more={
+            <ListMoreControl
+              className="mt-1"
+              more={pages.more(subscribers.rows.length, {
+                entry: (index) => box.current?.querySelectorAll("li")[index],
+              })}
+            />
+          }
+          onUnsubscribe={(sessionId) => {
+            unsubscribing.current = { press: pressOfWrite(), session: sessionId };
+            subscribers.unsubscribe.mutate(sessionId);
+          }}
+          ownerLabel={issueKey}
+          subscribers={subscribers.rows}
+          unsubscribing={writing}
+        />
       ) : null}
       {subscribers.error ? (
         <DetailsErrorLine
           error={subscribers.failure}
           failure={subscribers.errorUpdateCount}
-          message={STATE_LINES.subscribers_unreadable}
+          message={subscribersUnread(subscribers.failure)}
           onRetry={subscribers.refetch}
           {...readRetry}
           retrying={subscribers.fetching}
