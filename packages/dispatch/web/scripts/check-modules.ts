@@ -91,25 +91,43 @@ export function breaches(cruise: Cruise): Entry[] {
   return found;
 }
 
+const featureFolder = (path: string): string | undefined =>
+  path.startsWith(FEATURES) ? path.slice(FEATURES.length).split("/")[0] : undefined;
+
+// Each import of a production file in a folder of web/src/features from a file in another folder:
+// the two folders and the imported file. Files directly in features/ belong to no folder.
+function* folderImports(cruise: Cruise): Generator<[string, string, string]> {
+  for (const m of cruise.modules) {
+    const from = featureFolder(m.source);
+    if (from === undefined || !m.source.slice(FEATURES.length).includes("/")) continue;
+    if (TEST_FILE.test(m.source)) continue;
+    for (const d of m.dependencies) {
+      const to = featureFolder(d.resolved);
+      if (to === undefined || to === from || !d.resolved.slice(FEATURES.length).includes("/")) {
+        continue;
+      }
+      yield [from, to, d.resolved];
+    }
+  }
+}
+
+// The folder edges ("from -> to") that an import of a file in files makes.
+export function folderEdgesInto(cruise: Cruise, files: Set<string>): Set<string> {
+  const out = new Set<string>();
+  for (const [from, to, file] of folderImports(cruise)) {
+    if (files.has(file)) out.add(`${from} -> ${to}`);
+  }
+  return out;
+}
+
 // The edges between two folders of web/src/features that lie on a cycle of folders: each edge
 // inside a strongly connected component of two or more folders (Tarjan's algorithm). Production
 // files only; type-only imports count.
 export function featureCycles(cruise: Cruise): Entry[] {
   const edges = new Map<string, Set<string>>();
-  const folder = (path: string): string | undefined =>
-    path.startsWith(FEATURES) ? path.slice(FEATURES.length).split("/")[0] : undefined;
-  for (const m of cruise.modules) {
-    const from = folder(m.source);
-    if (from === undefined || !m.source.slice(FEATURES.length).includes("/")) continue;
-    if (TEST_FILE.test(m.source)) continue;
-    for (const d of m.dependencies) {
-      const to = folder(d.resolved);
-      if (to === undefined || to === from || !d.resolved.slice(FEATURES.length).includes("/")) {
-        continue;
-      }
-      edges.set(from, (edges.get(from) ?? new Set()).add(to));
-      if (!edges.has(to)) edges.set(to, new Set());
-    }
+  for (const [from, to] of folderImports(cruise)) {
+    edges.set(from, (edges.get(from) ?? new Set()).add(to));
+    if (!edges.has(to)) edges.set(to, new Set());
   }
   const index = new Map<string, number>();
   const low = new Map<string, number>();
@@ -198,20 +216,19 @@ export type Result = { problems: string[]; drift: string[]; report: string[] };
 
 // An entry belongs to the change when the change touches its from file, or adds its to file (a new
 // file can take over an import that an unchanged file writes). A feature-cycle entry belongs to
-// it when the change touches a file of its first folder or adds one to its second. touched
-// undefined means every file (no base tree).
+// it when the change touches a file of its first folder, or when the edge is in addedEdges (an
+// import behind it resolves to a file the change adds). touched undefined means every file (no
+// base tree).
 export function touches(
   touched: Set<string> | undefined,
-  added: Set<string> = new Set()
+  added: Set<string> = new Set(),
+  addedEdges: Set<string> = new Set()
 ): (e: Entry) => boolean {
   if (touched === undefined) return () => true;
-  const folderOf = (path: string): string | undefined =>
-    path.startsWith(FEATURES) ? path.slice(FEATURES.length).split("/")[0] : undefined;
-  const folders = new Set([...touched].map(folderOf));
-  const addedFolders = new Set([...added].map(folderOf));
+  const folders = new Set([...touched].map(featureFolder));
   return (e) =>
     e.rule === FEATURE_CYCLE
-      ? folders.has(e.from) || addedFolders.has(e.to)
+      ? folders.has(e.from) || addedEdges.has(`${e.from} -> ${e.to}`)
       : touched.has(e.from) || added.has(e.to);
 }
 
@@ -373,6 +390,7 @@ function main(): number {
       (path) => baseFiles !== undefined && !existsSync(join(baseFiles, path))
     )
   );
+  const addedEdges = folderEdgesInto(result, added);
   const problems: string[] = [];
   const drift: string[] = [];
   console.log(`check:modules: dependency-cruiser read ${result.summary.totalCruised} files`);
@@ -380,7 +398,7 @@ function main(): number {
     const path = join(root, file);
     const listed = existsSync(path) ? readList(path, file) : [];
     const baseList = base.lists[file];
-    const r = compare(file, found, listed, baseList, touches(touched, added));
+    const r = compare(file, found, listed, baseList, touches(touched, added, addedEdges));
     console.log(
       `${file}: ${found.length} breaches${baseList ? `, ${baseList.length} entries at the change base` : ""}`
     );

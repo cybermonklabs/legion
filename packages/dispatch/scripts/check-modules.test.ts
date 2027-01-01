@@ -6,6 +6,7 @@ import {
   type Entry,
   FEATURE_CYCLE,
   featureCycles,
+  folderEdgesInto,
   rewrite,
   touches,
 } from "../web/scripts/check-modules";
@@ -141,14 +142,38 @@ describe("compare", () => {
   test("an entry whose target file the change adds belongs to the change", () => {
     // An unchanged file's import now resolves to a new file.
     const taken: Entry = { rule: "r", from: "x", to: "new.ts", owner: "INFRA-1" };
-    expect(
-      compare("list", [taken], [], [], touches(new Set(["new.ts"]), new Set(["new.ts"]))).problems
-    ).toEqual(["new r: x -> new.ts"]);
+    const onlyNew = touches(new Set(["new.ts"]), new Set(["new.ts"]));
+    expect(compare("list", [taken], [], [], onlyNew).problems).toEqual(["new r: x -> new.ts"]);
     expect(compare("list", [taken], [], [], touches(new Set(["new.ts"]))).problems).toEqual([]);
-    const edge: Entry = { rule: FEATURE_CYCLE, from: "inbox", to: "agents", owner: "INFRA-1" };
-    expect(touches(new Set([`${F}/agents/N.tsx`]), new Set([`${F}/agents/N.tsx`]))(edge)).toBe(
-      true
-    );
+  });
+
+  test("a feature-cycle edge belongs to an added file only through an import of it", () => {
+    const added = `${F}/agents/New.tsx`;
+    const cruise: Cruise = {
+      modules: [
+        {
+          source: `${F}/inbox/Inbox.tsx`,
+          dependencies: [{ module: "../agents/New", resolved: added }],
+        },
+        {
+          source: `${F}/search/S.tsx`,
+          dependencies: [{ module: "../agents/A", resolved: `${F}/agents/A.tsx` }],
+        },
+      ],
+      summary: { totalCruised: 2 },
+    };
+    const edges = folderEdgesInto(cruise, new Set([added]));
+    expect([...edges]).toEqual(["inbox -> agents"]);
+    const belongs = touches(new Set([added]), new Set([added]), edges);
+    const edge = (from: string): Entry => ({
+      rule: FEATURE_CYCLE,
+      from,
+      to: "agents",
+      owner: "INFRA-1",
+    });
+    expect(belongs(edge("inbox"))).toBe(true);
+    // An added file that no import of the edge reaches leaves the edge as drift.
+    expect(belongs(edge("search"))).toBe(false);
   });
 
   test("a file moved whole keeps its rule's count", () => {
