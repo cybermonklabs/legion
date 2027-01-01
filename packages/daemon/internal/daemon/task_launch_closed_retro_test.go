@@ -75,6 +75,32 @@ func TestARefusedRetroOfAClosedIssueStartsFromAPacedRead(t *testing.T) {
 	newClosedRetroRig(t).refusedUntilConfirmed(staleLaunch, pacedLaunchHead)
 }
 
+func TestTheRetroOfAClosedIssueStartsOnceTheReportsSavedInItsPodAreSent(t *testing.T) {
+	t.Parallel()
+	p := newClosedRetroRig(t)
+	p.rt.OnSpawn = func(context.Context) error {
+		if len(p.rt.CallsOf("Spawn")) < 3 {
+			return runtime.ErrReportsWait
+		}
+		return nil
+	}
+	p.deliverSettled()
+	for try := 1; try < 3; try++ {
+		if spawns, launch := len(p.rt.CallsOf("Spawn")), p.launch(); spawns != try || launch.Launch != 1 || launch.ProcessLocator != nil {
+			t.Fatalf("while a saved report waits in its pod the retro was tried %d times with launch %+v, want try %d of launch 1 with no process", spawns, launch, try)
+		}
+		p.nextPacedRead(p.dispatch.asked())
+	}
+	launch := p.launch()
+	worker, found, err := p.st.ReadClaim(p.ctx, launch.Claim)
+	if err != nil || !found || worker.Locator == nil || worker.Budgets.LaunchFailures != 0 || launch.Launch != 1 || launch.ProcessGeneration != worker.Generation {
+		t.Fatalf("once the reports are sent the retro's claim is %+v with launch %+v, found %t, %v; want its process running and no launch charged", worker, launch, found, err)
+	}
+	if tries := len(p.rt.CallsOf("Spawn")); tries != 3 || p.w.taskIssues.owesRetry() {
+		t.Fatalf("the retro started after %d tries and owes another read: %t, want three tries and no read owed", tries, p.w.taskIssues.owesRetry())
+	}
+}
+
 func TestARefusedRetroIsNotAskedAgainOnceItsTeamClosedItsPlan(t *testing.T) {
 	t.Parallel()
 	p := newClosedRetroRig(t)
