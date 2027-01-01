@@ -53,6 +53,7 @@ go_library(
         "runs.go",
         "script.go",
         "second.go",
+        "seed.go",
         "send_request_key_column.go",
         "sent.go",
         "server_template.go",

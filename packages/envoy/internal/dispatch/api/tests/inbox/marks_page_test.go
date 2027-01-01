@@ -12,28 +12,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-func seedMarks(t *testing.T, database *store.Store, statements ...string) {
-	t.Helper()
-	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		for _, statement := range append([]string{`set local session_replication_role = replica`}, statements...) {
-			if _, err := tx.Exec(t.Context(), statement); err != nil {
-				return fmt.Errorf("%s: %w", statement, err)
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("seed the marks: %v", err)
-	}
-}
 
 func marksListed(t *testing.T, handler http.Handler, login, query string) (marks []string, total int) {
 	t.Helper()
@@ -59,24 +42,41 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 	targets := fmt.Sprintf(` from generate_series(1, %d) n`, held)
 	marks := fmt.Sprintf(` from (select '%[1]s' as login, n from generate_series(1, %[2]d) n
 		union all select 'person ' || p, n from generate_series(1, %[3]d) p, generate_series(1, %[2]d) n) marks`, seenReader, held, others)
-	seedMarks(t, rig.database,
+	agentsOf := map[string]string{countsPrivateProject: "private agent", countsPublicProject: "public agent"}
+	storetest.SeedWithoutTriggers(t, rig.database,
 		`alter table artifacts disable trigger artifacts_scope_marks`,
 		`alter table asks disable trigger asks_scope_marks`,
 		`insert into artifacts (id, slug, name, kind, created_by, project_key, subject_project)
 			select md5('document ' || n)::uuid, 'd-' || n, 'd-' || n, 'doc', '{"kind":"user","id":"alice"}', `+project+`, `+project+targets,
 		`insert into asks (id, issue_key, author, question, project_key)
 			select md5('ask ' || n)::uuid, `+issue+`, '{"kind":"user","id":"alice"}', 'Why?', `+project+targets,
+		`insert into comments (id, issue_key, direct_session_id, author, body)
+			select md5('message ' || n)::uuid, case when n % 4 < 2 then `+issue+` end, case when n % 4 >= 2 then `+either(agentsOf[countsPrivateProject], agentsOf[countsPublicProject])+` end,
+				'{"kind":"user","id":"alice"}', 'Ready?'`+targets,
+		`insert into session_projects (session_id, project_key) values
+			('`+agentsOf[countsPrivateProject]+`', '`+countsPrivateProject+`'), ('`+agentsOf[countsPublicProject]+`', '`+countsPublicProject+`')`,
+		`insert into session_owners (session_id, login) select session_id, 'alice' from session_projects`,
+		`insert into session_projects_filled default values on conflict do nothing`,
 		`insert into user_issue_state (login, issue_key, project_key) select login, `+project+` || '-' || (n + 1000), `+project+marks,
+		`insert into user_agent_read (login, session_id, read_through) select login, 'agent ' || n, now()`+marks,
+		`insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) select login, md5('message ' || n)::uuid, now()`+marks,
 		`insert into user_document_reads (login, artifact_id, version, project_key) select login, md5('document ' || n)::uuid, 1, `+project+marks,
 		`insert into user_threads (login, thread_id, kind, project_key, read_through, subject_project) select login, md5('ask ' || n)::uuid, 'ask', `+project+`, now(), `+project+marks,
 		`insert into user_ask_snooze (login, ask_id, snoozed_until, project_key) select login, md5('ask ' || n)::uuid, now(), `+project+marks)
-	tableOf := map[string]string{"issue": "user_issue_state", "document": "user_document_reads", "thread": "user_threads", "ask": "user_ask_snooze"}
-	for _, table := range append(slices.Sorted(maps.Values(tableOf)), "artifacts", "asks") {
+	tableOf := map[string]string{
+		"issue": "user_issue_state", "agent": "user_agent_read", "document": "user_document_reads", "thread": "user_threads",
+		"message": "user_agent_comment_thread_dismissed", "ask": "user_ask_snooze",
+	}
+	for _, table := range append(slices.Sorted(maps.Values(tableOf)), "artifacts", "asks", "comments") {
 		apitest.VacuumUntilAllVisible(t, rig.database, table)
 	}
 	require := func(when string, seen int) {
 		t.Helper()
 		for kind, table := range tableOf {
+			seen := seen
+			if kind == "agent" {
+				seen = held
+			}
 			before, reads := sent.StatementCount(), 0
 			if page, total := marksListed(t, rig.handler, seenReader, fmt.Sprintf("kind=%s&limit=%d&offset=%d", kind, limit, offset)); len(page) != limit || total != seen {
 				t.Errorf("%s, a page of %d %s marks holds %d and a total of %d, want %d and %d", when, limit, kind, len(page), total, limit, seen)
@@ -117,10 +117,10 @@ func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
 	const (
 		document, later, deleted = "0000000d-0000-4000-8000-00000000000a", "0000000d-0000-4000-8000-00000000000b", "0000000d-0000-4000-8000-00000000000c"
 		ask, laterAsk            = "0000000e-0000-4000-8000-00000000000a", "0000000e-0000-4000-8000-00000000000b"
-		message                  = "0000000f-0000-4000-8000-00000000000a"
+		message, laterMessage    = "0000000f-0000-4000-8000-00000000000a", "0000000f-0000-4000-8000-00000000000b"
 	)
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	seedMarks(t, database,
+	storetest.SeedWithoutTriggers(t, database,
 		`insert into user_issue_state (login, issue_key, pinned, last_read_seq, dismissed, seq) values
 			('alice', 'MARK-2', false, 0, '[]', 0), ('alice', 'MARK-1', true, 3, '["event:7"]', 5), ('Alice', 'MARK-3', true, 0, '[]', 0), ('bob', 'MARK-4', true, 0, '[]', 0)`,
 		`insert into user_agent_pin (login, session_id, pinned_at) values ('alice', 'ses-b', '2026-01-02T03:04:05Z'), ('alice', 'ses-a', '2026-01-02T03:04:06Z')`,
@@ -131,7 +131,8 @@ func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
 		`insert into user_threads (login, thread_id, kind, project_key, read_through, dismissed_at, version) values
 			('alice', '`+laterAsk+`', 'ask', 'MARK', '2026-01-04T00:00:00Z', null, 1), ('alice', '`+ask+`', 'ask', 'MARK', '2026-01-04T00:00:00Z', '2026-01-05T00:00:00.5Z', 4),
 			('bob', '`+ask+`', 'ask', 'MARK', now(), null, 1)`,
-		`insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) values ('alice', '`+message+`', '2026-01-06T00:00:00Z')`,
+		`insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) values
+			('alice', '`+laterMessage+`', '2026-01-05T00:00:00Z'), ('alice', '`+message+`', '2026-01-06T00:00:00Z'), ('bob', '`+message+`', now())`,
 		`insert into user_ask_snooze (login, ask_id, snoozed_until) values
 			('alice', '`+laterAsk+`', '2026-01-07T00:00:00Z'), ('alice', '`+ask+`', '2126-01-07T00:00:00Z'), ('bob', '`+ask+`', now())`)
 	issueMarks := []string{
@@ -150,7 +151,10 @@ func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
 		`{"kind":"thread","id":"` + ask + `","read_through":"2026-01-04T00:00:00Z","dismissed":true,"dismissed_at":"2026-01-05T00:00:00.5Z","version":4}`,
 		`{"kind":"thread","id":"` + laterAsk + `","read_through":"2026-01-04T00:00:00Z","dismissed":false,"version":1}`,
 	}
-	messageMarks := []string{`{"kind":"message","id":"` + message + `","dismissed":true,"dismissed_at":"2026-01-06T00:00:00Z"}`}
+	messageMarks := []string{
+		`{"kind":"message","id":"` + message + `","dismissed":true,"dismissed_at":"2026-01-06T00:00:00Z"}`,
+		`{"kind":"message","id":"` + laterMessage + `","dismissed":true,"dismissed_at":"2026-01-05T00:00:00Z"}`,
+	}
 	askMarks := []string{
 		`{"kind":"ask","id":"` + ask + `","snoozed_until":"2126-01-07T00:00:00Z"}`,
 		`{"kind":"ask","id":"` + laterAsk + `","snoozed_until":"2026-01-07T00:00:00Z"}`,
@@ -174,9 +178,9 @@ func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
 		wantListed("kind="+kind+"&limit=1&offset=1", marks[1:], len(marks))
 		wantListed("kind="+kind+"&id=none", nil, 0)
 	}
-	named := url.Values{"id": {strings.ToUpper(ask), ask, "MARK-2", "ses-b", "none", deleted}}.Encode()
-	wantListed(named, []string{issueMarks[1], agentMarks[1], threadMarks[0], askMarks[0]}, 4)
-	wantListed(named+"&limit=2&offset=1", []string{agentMarks[1], threadMarks[0]}, 4)
+	named := url.Values{"id": {strings.ToUpper(ask), ask, "MARK-2", "ses-b", strings.ToUpper(laterMessage), "none", deleted}}.Encode()
+	wantListed(named, []string{issueMarks[1], agentMarks[1], threadMarks[0], messageMarks[1], askMarks[0]}, 5)
+	wantListed(named+"&limit=2&offset=1", []string{agentMarks[1], threadMarks[0]}, 5)
 	wantListed(named+"&kind=ask", askMarks[:1], 1)
 	for id, code := range map[string]string{"%00": "NUL_CHARACTER", "MARK-1%00": "NUL_CHARACTER", "%ff": "INVALID_UTF8"} {
 		for _, query := range []string{"id=" + id, "kind=issue&id=" + id} {
