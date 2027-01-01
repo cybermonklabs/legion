@@ -33,7 +33,7 @@ import { expectNothingActsAtOnce } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import { installResizeObserver } from "../../__tests__/scroll-box";
-import { answerIssueStates } from "../../__tests__/send-answers";
+import { answerAskAnswers, answerIssueStates } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
 import { ApiError, api } from "../../api/client";
 import { accessSensitiveReads, eventRefreshTargets } from "../../api/event-refresh";
@@ -51,6 +51,7 @@ import { DispatchQueryClient } from "../../api/query-client";
 import { forgetUndrawnReads, refreshQueries } from "../../api/query-refresh";
 import { readContext } from "../../api/read-purpose";
 import type {
+  Ask,
   AskRead,
   CommentRead,
   DispatchEvent,
@@ -2895,9 +2896,13 @@ function othersAsk(id: string, minute: number) {
   };
 }
 
-function askWithOptions(id: string, minute: number) {
+function askWithOptions(
+  id: string,
+  minute: number,
+  labels: readonly string[] = ["Leave them out", "Keep them"]
+) {
   const ask = othersAsk(id, minute);
-  const options = [{ label: "Leave them out" }, { label: "Keep them" }];
+  const options = labels.map((label) => ({ label }));
   return { ...ask, options, thread: { ...ask.thread, ask: { ...ask.thread.ask, options } } };
 }
 
@@ -4051,14 +4056,18 @@ async function drawKeyedThreads(
   width: number,
   {
     asks = [],
+    comments,
     main: Main = BareMain,
     record,
+    search = "",
     shown = true,
     unread = [],
   }: {
     readonly asks?: readonly ReturnType<typeof othersAsk>[];
+    readonly comments?: CommentThreadPage["threads"];
     readonly main?: typeof PageMain;
     readonly record?: string;
+    readonly search?: string;
     readonly shown?: boolean;
     readonly unread?: readonly string[];
   } = {}
@@ -4072,7 +4081,7 @@ async function drawKeyedThreads(
   });
   const fourth = commentThread("c-4", 4);
   const client = seededClient({
-    comments: [
+    comments: comments ?? [
       commentThread("c-5", 5),
       { ...fourth, comment: { ...fourth.comment, body: "Only the fourth says cabbage" } },
       commentThread("c-3", 3),
@@ -4104,7 +4113,7 @@ async function drawKeyedThreads(
   const { unmount } = render(
     <MemoryRouter
       initialEntries={[
-        `/issues/${ISSUE.key}/threads${record === undefined ? "" : `/${record}`}?threads=1`,
+        `/issues/${ISSUE.key}/threads${record === undefined ? "" : `/${record}`}?threads=1${search}`,
       ]}
     >
       <QueryClientProvider client={client}>
@@ -4118,7 +4127,9 @@ async function drawKeyedThreads(
       </QueryClientProvider>
     </MemoryRouter>
   );
-  if (record === undefined || width >= 1_000) await rowDrawn("reply:c-3");
+  if (comments === undefined && (record === undefined || width >= 1_000)) {
+    await rowDrawn("reply:c-3");
+  }
   return {
     editLabels,
     focused: () =>
@@ -4848,4 +4859,75 @@ for (const lost of ["read again", "not read again"] as const) {
       if (real !== undefined) Object.defineProperty(HTMLElement.prototype, "clientWidth", real);
     }
   });
+}
+
+test.each([
+  ["Keep them", "later"],
+  ["Approve", "later"],
+  ["Approve", "at once"],
+])(
+  "beside the list, the answer “%s” to the last open question, which the tab opened by itself, with the list read %s, leaves the focus on New thread",
+  async (pick, when) => {
+    const row = askWithOptions("ask-1", 6, [pick, "Leave them out"]);
+    const open: Ask = { ...row.thread.ask, id: row.id, issue_key: ISSUE.key };
+    stubThreadsReads([]);
+    const answeredAsk: Ask = {
+      ...open,
+      answer: { at: "2026-11-26T12:10:00Z", selected: [pick], text: null, user: "alice" },
+      state: "answered",
+    };
+    const answeredRow = {
+      ...row,
+      answer: answeredAsk.answer,
+      state: answeredAsk.state,
+      thread: { ...row.thread, ask: answeredAsk },
+    };
+    const list = Promise.withResolvers<Awaited<ReturnType<typeof api.listAskThreads>>>();
+    const listed = spyOn(api, "listAskThreads").mockReturnValue(list.promise);
+    restores.push(
+      listed,
+      spyOn(api, "listCommentThreads").mockResolvedValue(NO_THREADS),
+      spyOn(api, "listHandoffs").mockResolvedValue([]),
+      spyOn(api, "getIssue").mockResolvedValue({
+        closed_at: null,
+        key: ISSUE.key,
+        title: ISSUE.title,
+      } as unknown as IssueDetails),
+      spyOn(api, "getIssueSubscribers").mockResolvedValue([])
+    );
+    const readList = () => list.resolve({ ...NO_THREADS, threads: [answeredRow] });
+    if (when === "at once") readList();
+    answerAskAnswers().mockResolvedValue(answeredAsk);
+    const page = await drawKeyedThreads(1_440, {
+      asks: [{ ...row, thread: { ...row.thread, ask: open } }],
+      comments: [],
+      main: PageMain,
+      search: "&state=open",
+    });
+    try {
+      await waitFor(() => expect(page.opened()).toEqual(openThread("ask-1")));
+      const option = await screen.findByRole("radio", { name: pick });
+      act(() => option.focus());
+      await page.user.keyboard(" ");
+      act(() => screen.getByRole("button", { name: "Answer" }).focus());
+      await page.user.keyboard("{Enter}");
+      await waitFor(() => expect(listed).toHaveBeenCalled());
+      await afterFrameAndTasks();
+      expect(inPane(), "once the answer landed").toBe(when === "later");
+
+      await act(async () => readList());
+      await waitFor(() =>
+        expect(document.querySelector("[data-issue-threads-empty]")).not.toBeNull()
+      );
+      await afterFrameAndTasks();
+      expect(document.querySelector("[data-issue-threads-pane]")).toBeNull();
+      expect(screen.getByRole("button", { name: "New thread" })).toHaveFocus();
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+function inPane(): boolean {
+  return document.activeElement?.closest("[data-issue-threads-pane]") != null;
 }

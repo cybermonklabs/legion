@@ -907,6 +907,11 @@ export default function ThreadsTab({
     jumpShown,
     setAway
   );
+  const paneLeft = useFocusHandOff(() => {
+    if (box === null || !focusFell()) return null;
+    const newThread = { control: "bar-action", name: "New thread" };
+    return drawnRows(box)[0] ?? drawnControl(box, newThread) ?? listOf(box);
+  });
   useOneBackPress(box, composing || record !== undefined);
   const [listWidth, setListWidth] = useListWidth();
   const navigate = useNavigate();
@@ -1444,6 +1449,7 @@ export default function ThreadsTab({
                   <div
                     className="col-start-3 row-start-3 min-h-0 min-w-0"
                     data-issue-threads-pane=""
+                    ref={paneLeft}
                     onFocusCapture={(event) => {
                       if (
                         automatic &&
