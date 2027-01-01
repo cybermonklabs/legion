@@ -22,7 +22,7 @@ import (
 )
 
 type runLaunchBindingQuery struct {
-	ReportWriteRoute *string `query:"report_write_route" enum:"reports"`
+	ReportWriteRoute *string `query:"report_write_route" enum:"reports,reports-worker-key" description:"Use reports-worker-key to require a task's session and worker key. Reports are still written to reports."`
 }
 
 type runLaunchRetirementQuery struct {
@@ -57,6 +57,9 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 	}
 	if input.TeamRun != "" {
 		return bindTaskLaunch(write, input, number, id)
+	}
+	if route := core.V2Query[runLaunchBindingQuery](r).ReportWriteRoute; route != nil && *route == report.WorkerKeyWriteRoute {
+		return nil, core.Errorf(apicode.RunReportInput, "only task launches can require a worker key")
 	}
 	if !write.writer.ProvesProjectDaemon(write.project) {
 		return nil, legionkit.ErrReportDaemon

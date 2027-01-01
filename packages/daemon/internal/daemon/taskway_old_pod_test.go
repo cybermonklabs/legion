@@ -96,13 +96,18 @@ func (p *launcherPods) Resume(ctx context.Context, prev *runtime.Locator, spec r
 
 type launcherConnections struct {
 	agentProgramRuntime
-	pods *launcherPods
+	pods     *launcherPods
+	identity *fake.Conn
 }
 
 func (c launcherConnections) AgentConnection(_ claim.Token, podUID string, _ uint64) (uint64, bool) {
 	c.pods.mu.Lock()
 	defer c.pods.mu.Unlock()
 	return 1, podUID == c.pods.pod
+}
+
+func (c launcherConnections) AgentPodToken(ctx context.Context, _ claim.Token, _ string, _ uint64) (string, error) {
+	return c.identity.AgentSecretsToken(ctx)
 }
 
 type oldPodBoard struct {
@@ -160,7 +165,7 @@ func newOldPodRigWithRegistrar(t *testing.T, moves bool, registrar supervise.Reg
 	role := func(claim.Role) bool { return moves }
 	deps := &r.sup.deps
 	r.sup.store, deps.Store = r.st, r.st
-	deps.Runtime, deps.Conns = r.pods, taskway.Conns(r.conns, registry, launcherConnections{pods: r.pods})
+	deps.Runtime, deps.Conns = r.pods, taskway.Conns(r.conns, registry, launcherConnections{pods: r.pods, identity: r.conn})
 	deps.TaskClaim, deps.TaskProcessHeld = r.st.HasTaskClaim, r.st.TaskProcessHeld
 	deps.ProjectReleaseHolds = r.holdSend.Load
 	deps.AgentRun = runs.ordered
@@ -378,18 +383,18 @@ func TestAConvertedPodBindsTheBrokerConfirmedLoginOnItsFirstTaskLaunch(t *testin
 		t.Fatal(err)
 	}
 	const worker = "worker-key-conversation"
-	podToken := "eyJhbGciOiJSUzI1NiJ9.e30.at-the-hello"
-	r.conn.SetAgentSecretsToken(podToken)
+	r.conn.SetAgentSecretsToken("token-of-" + pod)
 	r.w.agentRuns.AgentStateTold(r.token, pod, 1, shimwire.LauncherChild{
 		Generation: generation, PID: 42,
 		Agent:        &shimwire.LauncherAgent{Session: worker, Conversation: worker},
-		AgentSecrets: &shimwire.AgentSecretsHello{Thumbprint: expectedKey, PodToken: podToken},
+		AgentSecrets: &shimwire.AgentSecretsHello{Thumbprint: expectedKey},
 	})
 	testwait.Eventually(t, "the launcher's conversation to be announced and its registration to return",
 		func() bool {
 			c := r.machine.View().Claim
 			return c.State == supervise.StateReady && c.PodSessionRegistered == c.Locator.Incarnation
 		})
+	testwait.Returns(t, "the broker callback to settle", r.machine.Wait)
 	r.pass()
 	for _, b := range r.board.bindings {
 		if b.Session == "" {

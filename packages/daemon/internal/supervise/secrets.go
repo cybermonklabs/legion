@@ -59,6 +59,7 @@ type PodSession struct {
 	Generation                  uint64
 	Binding                     bool
 	Taken                       func()
+	Verified                    func(time.Time)
 	Latest                      func() uint64
 	Token                       func(ctx context.Context) (string, error)
 	After                       func(d time.Duration, f func()) (stop func() bool)
@@ -67,8 +68,9 @@ type PodSession struct {
 }
 
 type podRegistration struct {
-	incarnation, session string
-	stop                 func()
+	incarnation, session, thumbprint string
+	expires                          time.Time
+	stop                             func()
 }
 
 type registrationKey struct{ incarnation, session string }
@@ -269,8 +271,10 @@ func (m *Machine) ensureRegistered(ctx context.Context) error {
 	}
 	m.registrationRefused = registrationKey{}
 	binding := BindingWrite(&m.claim, loc, m.deps.Clock.Now())
-	ev := PodSessionTaken{Claim: m.claim.Token, Incarnation: loc.Incarnation}
-	taken := func() {
+	registration := &podRegistration{incarnation: loc.Incarnation, session: session, thumbprint: thumbprint}
+	token := m.claim.Token
+	taken := func(expires time.Time) {
+		ev := PodSessionTaken{Claim: token, Incarnation: registration.incarnation, registration: registration, expires: expires}
 		m.registrationEvents.Add(1)
 		go func() {
 			defer func() {
@@ -284,14 +288,19 @@ func (m *Machine) ensureRegistered(ctx context.Context) error {
 			}
 		}()
 	}
+	var verified func(time.Time)
+	if m.deps.AgentRun != nil && m.deps.AgentRun(m.claim.Token, m.claim.Generation) {
+		verified = taken
+	}
 	stop, err := m.deps.Registrar.KeepPodSession(m.ctx, PodSession{
 		PodUID: loc.Sandbox.PodUID, Session: session, Thumbprint: thumbprint, Generation: loc.Sandbox.Generation, Bound: m.deps.Timeouts.RPC,
-		Binding: binding, Taken: taken, Now: m.deps.Clock.Now,
+		Binding: binding, Taken: func() { taken(time.Time{}) }, Verified: verified, Now: m.deps.Clock.Now,
 		Latest: m.latestGeneration(loc.Sandbox.Generation),
 		Token:  m.podToken(m.identity.PodToken),
 		After:  func(d time.Duration, f func()) func() bool { return m.deps.Clock.AfterFunc(d, f).Stop },
 	})
-	m.registration = &podRegistration{incarnation: loc.Incarnation, session: session, stop: stop}
+	registration.stop = stop
+	m.registration = registration
 	if binding && err == nil {
 		m.claim.PodSessionRegistered = loc.Incarnation
 		return m.persist(ctx)
@@ -309,17 +318,26 @@ func BindingWrite(c *Claim, loc *runtime.Locator, now time.Time) bool {
 }
 
 type PodSessionTaken struct {
-	Claim       claim.Token
-	Incarnation string
+	Claim        claim.Token
+	Incarnation  string
+	registration *podRegistration
+	expires      time.Time
 }
 
 func podSessionTaken(m *Machine, ctx context.Context, ev Event) error {
 	taken := ev.(PodSessionTaken)
-	if m.claim.Locator == nil || m.claim.Locator.Incarnation != taken.Incarnation ||
-		m.claim.PodSessionRegistered == taken.Incarnation {
+	r := taken.registration
+	if r == nil || m.registration != r || m.claim.Locator == nil ||
+		m.claim.Locator.Incarnation != r.incarnation {
 		return nil
 	}
-	m.claim.PodSessionRegistered = taken.Incarnation
+	if taken.expires.After(r.expires) {
+		r.expires = taken.expires
+	}
+	if m.claim.PodSessionRegistered == r.incarnation {
+		return nil
+	}
+	m.claim.PodSessionRegistered = r.incarnation
 	return m.persist(ctx)
 }
 

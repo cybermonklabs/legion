@@ -71,6 +71,7 @@ type RunLaunch struct {
 	EndResult               string
 	ReadinessRevision       int64
 	WorkerKey               *string `json:"-" dispatch:"private"`
+	RequireWorkerKey        bool
 }
 
 const launchColumns = `run_id::text, session, binding_id::text, launch, start_no, retired, coalesce(end_result, ''), coalesce(readiness_revision, 0), durable_reports, worker_key_thumbprint`

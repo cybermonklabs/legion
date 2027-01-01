@@ -1074,11 +1074,19 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	var reuseRoleType string
 	heldSession := launch.Session
 	confirmedReportRoute := false
+	var confirmedSession string
+	var confirmedWorkerKey bool
 	for _, prior := range attempt.Launches {
 		if prior.Number != launch.Launch || prior.Retired {
 			continue
 		}
 		confirmedReportRoute = prior.Placement != nil && prior.ReportWriteRoute == report.DurableWriteRoute
+		if prior.BindingID != "" && prior.BindingID != launch.BindingID {
+			return nil
+		}
+		if confirmedReportRoute {
+			confirmedSession, confirmedWorkerKey = prior.Session, prior.WorkerKeyBound
+		}
 		if prior.Session != "" {
 			if heldSession != "" && heldSession != prior.Session {
 				return nil
@@ -1135,6 +1143,18 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	if (recoverNotice != nil || attachRecoverySession) && replaceSession != "" {
 		return nil
+	}
+	convertedPod := processByCommand && c.Locator != nil && c.Locator.Sandbox != nil
+	if binding.Session != "" && (confirmedWorkerKey || convertedPod && binding.Session != confirmedSession) {
+		if resumeHeldSession || launch.ProcessGeneration != 0 && launch.ProcessGeneration != c.Generation ||
+			launch.ProcessLocator != nil && !taskSessionOwnsLaunch(c, launch, attempt.TeamRun) {
+			return nil
+		}
+		key := m.TaskWorkerKey(c)
+		if key == "" {
+			return nil
+		}
+		binding.WorkerKey = &key
 	}
 	awaitingProcessSession := launch.ProcessGeneration != 0 ||
 		replaceSession == "" && !restartForPull && c.Locator != nil && c.ProcessEndedAt().IsZero()

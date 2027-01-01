@@ -424,6 +424,7 @@ type Deps struct {
 	Secrets                 Enroller
 	Registrar               Registrar
 	Registered              func(ctx context.Context, c Claim)
+	TaskWorkerKeyReady      func(claim.Token)
 	RoleCommits             plan.RoleCommits
 	DeliveryWaits           func(c Claim, reviews bool, source string) error
 	DeliveryHoldEnds        func(c Claim, source string)
@@ -1928,6 +1929,19 @@ func (m *Machine) Published() Claim {
 	return m.view.Load().Claim
 }
 
+// TaskWorkerKey returns proof only for the exact live process and conversation the caller read.
+func (m *Machine) TaskWorkerKey(seen Claim) string {
+	v := m.view.Load()
+	c := v.Claim
+	if m.evicted.Load() || v.Stopping || c.ProcessGone || !c.ProcessEndedAt().IsZero() ||
+		c.Token != seen.Token || c.Session != seen.Session || c.Generation != seen.Generation ||
+		c.Locator == nil || seen.Locator == nil || c.Locator.Incarnation != seen.Locator.Incarnation ||
+		!v.workerKeyExpires.After(m.deps.Clock.Now()) {
+		return ""
+	}
+	return v.workerKey
+}
+
 func (m *Machine) SignOffLaunchOwed() bool {
 	p := m.view.Load()
 	c := p.Claim
@@ -2009,6 +2023,10 @@ func StoredClaim(c Claim) Claim {
 func (m *Machine) publish() {
 	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping},
 		awaitsReports: m.awaitsPod != nil && m.awaitsPod.forReports}
+	if r := m.registration; r != nil && m.claim.Locator != nil &&
+		r.incarnation == m.claim.Locator.Incarnation && r.session == m.claim.Session {
+		view.workerKey, view.workerKeyExpires = r.thumbprint, r.expires
+	}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	} else if m.waitsOutLaunchFailures() {
@@ -2035,7 +2053,9 @@ type publishedView struct {
 	registration RegistrationWatch
 	watching     bool
 
-	awaitsReports bool
+	awaitsReports    bool
+	workerKey        string
+	workerKeyExpires time.Time
 }
 
 func (p *publishedView) due() time.Time {
@@ -2069,13 +2089,27 @@ func (m *Machine) unlock() {
 	m.endPodPark()
 	m.endPodLoad()
 	m.endLoggedWake()
+	var tellKeyReady func(claim.Token)
+	token := m.claim.Token
 	if m.rereadOwed == "" {
+		previous := m.view.Load()
 		m.publish()
+		current := m.view.Load()
+		if m.deps.TaskWorkerKeyReady != nil && !current.workerKeyExpires.IsZero() &&
+			(current.workerKey != previous.workerKey || current.workerKeyExpires != previous.workerKeyExpires) {
+			now := m.deps.Clock.Now()
+			if current.workerKeyExpires.After(now) && (current.workerKey != previous.workerKey || !previous.workerKeyExpires.After(now)) {
+				tellKeyReady = m.deps.TaskWorkerKeyReady
+			}
+		}
 	}
 	m.decide(nil)
 	m.section = ""
 	callback := m.quiescentLocked()
 	m.unlockAndWakePodRound()
+	if tellKeyReady != nil {
+		tellKeyReady(token)
+	}
 	if callback != nil {
 		callback(m)
 	}

@@ -30,9 +30,11 @@
       {
         "name": "report_write_route",
         "in": "query",
+        "description": "Use reports-worker-key to require a task's session and worker key. Reports are still written to reports.",
         "schema": {
           "enum": [
-            "reports"
+            "reports",
+            "reports-worker-key"
           ],
           "type": "string"
         }
