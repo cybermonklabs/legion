@@ -618,7 +618,7 @@ func TestTheV2PushGivesItsEndItsTimeoutAndItsLostWork(t *testing.T) {
 	closed("MergeBotStagingPushCancelV2", lost, []string{"check_wait", "named", "reason", "works"})
 	// check_wait is the wait for a listed check that the bot was under when it stored the lost work,
 	// a Go duration such as 10m0s, or null for lost work stored before Dispatch kept it.
-	if wait := apitest.OpenAPIAt(lost, "properties", "check_wait"); !openAPITypeHolds(wait["type"], "string") || !openAPITypeHolds(wait["type"], "null") {
+	if wait := apitest.OpenAPIAt(lost, "properties", "check_wait"); !reflect.DeepEqual(wait["type"], []any{"null", "string"}) {
 		t.Errorf("a cancel's check_wait = %v, want a duration string or null", wait)
 	}
 	if named := apitest.OpenAPIAt(lost, "properties", "named"); named["type"] != "array" || apitest.OpenAPIAt(named, "items")["type"] != "integer" {

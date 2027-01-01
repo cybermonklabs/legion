@@ -431,7 +431,7 @@ type StagingPush struct {
 	// CancelCheckWait is the wait for a listed check (Bot.CheckWait, CheckWait where zero) that
 	// the bot was under when it stored the push's first lost work; it waits twice that (checkWaits).
 	// Zero where the push has no lost work or an earlier build stored it.
-	CancelCheckWait time.Duration
+	CancelCheckWait *time.Duration
 	// CancelWorks is each lost work stored for the push, ordered by work, with the run it was lost
 	// from and when the bot stored it. Only the reads of a day's stagings fill it.
 	CancelWorks []StagingCancelWork

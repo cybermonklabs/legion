@@ -294,6 +294,13 @@ func (s *checkWaitsSeen) seen() []time.Duration {
 	return slices.Clone(s.waits)
 }
 
+func checkWaitText(wait *time.Duration) string {
+	if wait == nil {
+		return "none"
+	}
+	return wait.String()
+}
+
 // A push that the bot gives up keeps the wait for a listed check that the bot was under: the
 // deployment's DISPATCH_MERGE_BOT_CHECK_WAIT (Bot.CheckWait), or CheckWait where that is zero. A
 // reader can then judge whether both waits ended before the bot gave the push up. Here the push's
@@ -325,11 +332,11 @@ func TestStagingAGivenUpPushKeepsTheBotsCheckWait(t *testing.T) {
 			if waits := seen.seen(); len(waits) == 0 || slices.ContainsFunc(waits, func(w time.Duration) bool { return w != row.want }) {
 				t.Errorf("the bot stored its lost work under check waits %v; want %s", waits, row.want)
 			}
-			if got := s.Pushes[0].CancelCheckWait; got != row.want {
-				t.Errorf("the given-up push reads check wait %s; want %s", got, row.want)
+			if got := s.Pushes[0].CancelCheckWait; got == nil || *got != row.want {
+				t.Errorf("the given-up push reads check wait %s; want %s", checkWaitText(got), row.want)
 			}
-			if got := s.Pushes[1].CancelCheckWait; got != 0 {
-				t.Errorf("the next push, with no lost work, reads check wait %s; want none", got)
+			if got := s.Pushes[1].CancelCheckWait; got != nil {
+				t.Errorf("the next push, with no lost work, reads check wait %s; want none", checkWaitText(got))
 			}
 		})
 	}
@@ -353,7 +360,7 @@ func TestStagingAResumedRecoveryKeepsItsFirstCheckWait(t *testing.T) {
 			break
 		}
 	}
-	if s := r.first(t); !stop.hit || len(s.Pushes) != 1 || s.Pushes[0].CancelCheckWait != 4*time.Minute {
+	if s := r.first(t); !stop.hit || len(s.Pushes) != 1 || s.Pushes[0].CancelCheckWait == nil || *s.Pushes[0].CancelCheckWait != 4*time.Minute {
 		t.Fatalf("the recovery did not stop after it stored its work under 4m0s: hit=%t %+v", stop.hit, s)
 	}
 	r.b.CheckWait = 7 * time.Minute
@@ -369,8 +376,8 @@ func TestStagingAResumedRecoveryKeepsItsFirstCheckWait(t *testing.T) {
 	if waits := seen.seen(); !slices.Equal(waits, []time.Duration{4 * time.Minute, 7 * time.Minute}) {
 		t.Errorf("control: the stores passed check waits %v; want the first store's 4m0s, then the resume's 7m0s", waits)
 	}
-	if got := s.Pushes[0].CancelCheckWait; got != 4*time.Minute {
-		t.Errorf("the resumed recovery's push reads check wait %s; want the first store's 4m0s", got)
+	if got := s.Pushes[0].CancelCheckWait; got == nil || *got != 4*time.Minute {
+		t.Errorf("the resumed recovery's push reads check wait %s; want the first store's 4m0s", checkWaitText(got))
 	}
 }
 

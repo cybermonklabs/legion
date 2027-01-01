@@ -335,7 +335,7 @@ func mergeBotStagingPushCancelOf(push mergebot.StagingPush) *mergeBotStagingPush
 	for i, work := range push.CancelWorks {
 		cancel.Works[i] = mergeBotStagingPushCancelWorkV2{Work: work.Work, Run: work.Run, ObservedAt: work.ObservedAt.UTC()}
 	}
-	if push.CancelCheckWait > 0 {
+	if push.CancelCheckWait != nil && *push.CancelCheckWait > 0 {
 		wait := push.CancelCheckWait.String()
 		cancel.CheckWait = &wait
 	}

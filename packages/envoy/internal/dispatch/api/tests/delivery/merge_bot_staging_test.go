@@ -381,6 +381,36 @@ func TestMergeBotStagingRouteAnswersEachPushsEndAndItsLostWork(t *testing.T) {
 	}
 }
 
+// A check wait of zero that the journal holds is a recorded wait, so it reads as the duration 0s;
+// only lost work with no stored wait, as an earlier build stored it, reads a null check_wait.
+func TestMergeBotStagingRouteGivesAStoredZeroCheckWaitAsADuration(t *testing.T) {
+	t.Parallel()
+	handler, db := testserver.NewTestHandlerWithStore(t)
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	id := stagingDayRow(t, db, "acme/widgets", day, []mergebot.Member{{Number: 9, Head: "head-nine"}})
+	apitest.SeedExec(t, db, "pushes", `insert into merge_bot_staging_pushes
+		(repo,staging,n,ref,reason,intended_at,sent_at,run,completed_at,timed_out,cancel_reason,cancel_named_pull_requests,cancel_check_wait) values
+		('acme/widgets',$1,1,'automation/merge-bot/z/1','first',$2,$2,41,null,null,'outside_cancel','{}',interval '0'),
+		('acme/widgets',$1,2,'automation/merge-bot/z/2','outside_cancel',$2,$2,42,null,null,null,null,null)`,
+		id, day.Add(time.Minute))
+	apitest.SeedExec(t, db, "lost work", `insert into merge_bot_staging_cancels (repo,staging,n,run,work,observed_at) values
+		('acme/widgets',$1,1,41,'a-work',$2),('acme/widgets',$1,2,42,'b-work',$2)`, id, day.Add(2*time.Minute))
+	report := botDayJSON(t, handler, "staging", "alice", "repo=acme/widgets&day=2026-12-07")
+	stagings, _ := report["stagings"].([]any)
+	if len(stagings) != 1 {
+		t.Fatalf("staging day = %v; want one staging", report)
+	}
+	want := stagingJSONText(t, []map[string]any{
+		{"n": 1, "completed_at": nil, "timed_out": []string{}, "cancel": map[string]any{"reason": "outside_cancel", "named": []int{}, "check_wait": "0s",
+			"works": []map[string]any{{"work": "a-work", "run": 41, "observed_at": "2026-12-07T00:02:00Z"}}}},
+		{"n": 2, "completed_at": nil, "timed_out": []string{}, "cancel": map[string]any{"reason": "outside_cancel", "named": []int{}, "check_wait": nil,
+			"works": []map[string]any{{"work": "b-work", "run": 42, "observed_at": "2026-12-07T00:02:00Z"}}}},
+	})
+	if got := stagingPushEnds(t, stagings[0]); got != want {
+		t.Errorf("the pushes end as\n%s\nwant\n%s", got, want)
+	}
+}
+
 // A staging that holds a pull request the viewer does not see answers no work or job name, as its
 // staging-level cancels answer none: each lost work of a push and each job of its timeout keep
 // their place with an empty name, and the times, runs, reason, pull request numbers and check wait
