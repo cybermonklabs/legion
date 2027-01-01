@@ -37,6 +37,12 @@ const deadlineScript = "bazel/sh/deadline.sh"
 
 const allowancePastTheDeadline = 10 * time.Second
 
+// guardMargin widens the guard of TestAGuardedBinaryReadsTheDeadlineThatDeadlineShSet, because
+// testwait.Run sets -test.timeout again after TestMain records it, and rules_go can cut it once more
+// then. The guard counts the recorded timeout from the time that TestMain reads before flag.Parse. That
+// holds because the target passes -test.timeout, so flag.Parse sets the flag after that read; without
+// that argument, rules_go's test main sets the flag from TEST_TIMEOUT before TestMain runs, and the
+// margin covers only 100 ms of the time from that set to the read.
 const guardMargin = 100 * time.Millisecond
 
 func deadlineExports(t *testing.T) []string {
@@ -119,7 +125,7 @@ func TestAGuardedBinaryReadsTheDeadlineThatDeadlineShSet(t *testing.T) {
 		t.Errorf("after TestMain's Guard, testwait.OuterBudget() = %s, %t; want LEGION_DEADLINE_BUDGET's %ds, true", got, bounded, budget)
 	}
 	if left := want.Sub(beforeRun.beforeParse); beforeRun.timeout > 0 && beforeRun.timeout <= left+allowancePastTheDeadline+guardMargin {
-		t.Fatalf("before testwait.Run, -test.timeout was %s with %s left until LEGION_DEADLINE_END, so without testwait.Run's cut go test's alarm could come within %s past it, and this test could not see the cut: %s must pass -test.timeout=1h as its last -test.timeout, or its Bazel timeout must end more than %s after LEGION_DEADLINE_END (rules_go cuts -test.timeout to LEGION_ACTION_DEADLINE_MS); the binary's arguments: %q", beforeRun.timeout, left.Round(time.Millisecond), allowancePastTheDeadline+guardMargin, target, allowancePastTheDeadline, os.Args)
+		t.Fatalf("before testwait.Run, -test.timeout was %s with %s left until LEGION_DEADLINE_END, so without testwait.Run's cut go test's alarm could come within %s past it, and this test could not see the cut: %s must pass -test.timeout=1h as its last -test.timeout, and LEGION_ACTION_DEADLINE_MS (1 s before Bazel's TERM) must come more than %s after LEGION_DEADLINE_END, since rules_go cuts -test.timeout to it; the binary's arguments: %q", beforeRun.timeout, left.Round(time.Millisecond), allowancePastTheDeadline+guardMargin, target, allowancePastTheDeadline+guardMargin, os.Args)
 	}
 	if got, bounded := t.Deadline(); !bounded || got.After(want.Add(allowancePastTheDeadline)) {
 		t.Errorf("t.Deadline() = %s, %t; want at most %s, %s past LEGION_DEADLINE_END: testwait.Run cuts the Go timeout to what is left until LEGION_DEADLINE_END", got, bounded, want.Add(allowancePastTheDeadline), allowancePastTheDeadline)
