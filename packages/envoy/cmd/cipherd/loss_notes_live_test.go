@@ -5,6 +5,7 @@ package main
 import (
 	"crypto/ecdsa"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -22,6 +23,9 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	dispatchstoretest "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/lossdispatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -359,6 +363,146 @@ func (m *keptMail) requireAll(t *testing.T) {
 	t.Helper()
 	sent := int(m.stop())
 	testwait.WithinPolling(t, soon, 10*time.Millisecond, fmt.Sprintf("each of %d mails to come", sent), func() bool { return m.count() == sent })
+}
+
+func TestANotedHoldIsCutWithinTenSeconds(t *testing.T) {
+	t.Parallel()
+	const heldName, otherName = "hold-cut", "hold-cut-other"
+	s, dispatch := newNotedHoldStand(t, heldName, otherName)
+	by := s.entrance(0)
+	held := s.withoutAnAccount(t, heldName)
+	before := held.enters(t, "ses_cut_by_hold_note", by)
+	other := s.withoutAnAccount(t, otherName).enters(t, "ses_that_stays_through_hold_note", by)
+
+	dispatch.SetDown(true)
+	received := s.noteHold(t, held.name)
+	s.requireNotedHoldCut(t, before, received)
+	s.requireStay(t, []inside{before}, other)
+}
+
+func TestATokenFromBeforeANotedHoldWorksAgainAfterIt(t *testing.T) {
+	t.Parallel()
+	const name = "hold-release"
+	s, dispatch := newNotedHoldStand(t, name)
+	held := s.withoutAnAccount(t, name)
+	session := held.enters(t, "ses_back_after_hold_note", s.entrance(0))
+	broker := newPlainBroker(s.brokers[0].Addr)
+	bearer := accountToken(t, s.cluster, s.key, apiAccount)
+	status, before, _ := broker.scalarAnswer(t, session.token, bearer)
+	if status != http.StatusOK || !before.Active || before.Held || before.Session != session.name || before.Thumbprint == "" {
+		t.Fatalf("before the hold, introspection = %d active=%t held=%t session=%q key bound=%t, want an active, not-held token for %s bound to its key",
+			status, before.Active, before.Held, before.Session, before.Thumbprint != "", session.name)
+	}
+
+	dispatch.SetDown(true)
+	received := s.noteHold(t, held.name)
+	s.requireNotedHoldCut(t, session, received)
+	answer := testwait.Receive(t, "the hub's answer during the noted hold", session.signInMeanwhileAt(session.url, session.token))
+	session.requireRefused(t, answer, "during the noted hold")
+	if t.Failed() {
+		t.FailNow()
+	}
+
+	dispatch.SetDown(false)
+	testwait.WithinPolling(t, backBound, pathAskEvery, "a later not-held answer to release the original token at introspection", func() bool {
+		status, after, _ := broker.scalarAnswer(t, session.token, bearer)
+		if status != http.StatusOK || !after.Active {
+			t.Fatalf("after Dispatch began answering not held, introspection of the original token = %d active=%t, want 200 active=true", status, after.Active)
+		}
+		if after.Held {
+			return false
+		}
+		if after.Thumbprint != before.Thumbprint || after.Session != before.Session || after.ExpiresAt != before.ExpiresAt {
+			t.Fatal("the original token's key binding, session or expiry changed after the noted hold")
+		}
+		return valueOf[bool](t, s.cutStand, `select not held and answered_at > $2 from person_standing where person = $1`, held.name, received)
+	})
+	s.requireBackAfterNotedHold(t, session)
+}
+
+func newNotedHoldStand(t *testing.T, names ...string) (*lossStand, *projectaccesstest.Server) {
+	t.Helper()
+	people := make(map[string]string, len(names))
+	for _, name := range names {
+		people[name+"@example.com"] = projectaccess.MemberFull
+	}
+	dispatch := projectaccesstest.NewServer(t, nil, people)
+	s := &lossStand{cutStand: newStoppedCutStand(t, deployedTimesBuild())}
+	s.env = append(s.env, "BROKER_PROJECT_ACCESS_URL="+dispatch.URL,
+		"BROKER_PROJECT_ACCESS_TOKEN_FILE="+writeTempFile(t, "dispatch-token", []byte(dispatch.Token+"\n")))
+	s.startCutting(t, []string{offersNative, startsOnNative})
+	return s, dispatch
+}
+
+func (s *lossStand) noteHold(t *testing.T, person string) time.Time {
+	t.Helper()
+	note := wire.AccessLoss{ID: uuid.NewString(), Person: person, RecordedAt: time.Now(), Held: true}
+	body, err := json.Marshal(wire.AccessLosses{Losses: []wire.AccessLoss{note}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker := newPlainBroker(s.brokers[0].Addr)
+	status, answer := broker.send(t, broker.plain, brokerCall{
+		method: http.MethodPost, path: "/v1/access-losses", contentType: "application/json",
+		body: string(body), bearer: accountToken(t, s.cluster, s.key, apiAccount),
+	})
+	if status != http.StatusNoContent {
+		t.Fatalf("the broker's answer to the marked hold note = %d %s, want 204", status, answer)
+	}
+	received := valueOf[time.Time](t, s.cutStand, `select received_at from access_losses where id = $1`, note.ID)
+	if !valueOf[bool](t, s.cutStand, `select held from person_standing where person = $1`, person) {
+		t.Fatalf("the acknowledged hold note did not leave %s held", person)
+	}
+	t.Logf("the broker received the marked hold note for %s at %s and saved its hold", person, received.Format(time.RFC3339Nano))
+	return received
+}
+
+func (s *lossStand) requireNotedHoldCut(t *testing.T, session inside, received time.Time) {
+	t.Helper()
+	deadline := received.Add(cutBound)
+	if !testwait.Holds(time.Until(deadline), 10*time.Millisecond, session.conn.IsClosed) || time.Now().After(deadline) {
+		t.Fatalf("the existing hub connection of %s did not close within %s of the hold note's arrival", session.name, cutBound)
+	}
+	t.Logf("the existing hub connection of %s closed within %s of the hold note's arrival", session.name, time.Since(received).Round(time.Millisecond))
+	s.requireLogged(t, "session/"+session.name, "access_lost", session.server)
+}
+
+func (s *lossStand) requireBackAfterNotedHold(t *testing.T, session inside) {
+	t.Helper()
+	var conn *nats.Conn
+	retriedCut := false
+	t.Cleanup(func() {
+		if conn != nil {
+			conn.Close()
+		}
+	})
+	testwait.WithinPolling(t, backBound, pathAskEvery, "the original token to reconnect at the hub after the noted hold", func() bool {
+		if conn != nil && conn.IsClosed() {
+			if retriedCut {
+				t.Fatal("two reconnected hub connections were cut after the hold lifted")
+			}
+			retriedCut, conn = true, nil
+		}
+		if conn == nil {
+			var err error
+			conn, err = session.signInAt(session.url, session.token)
+			if err != nil && !errors.Is(err, nats.ErrAuthorization) {
+				t.Fatalf("reconnecting with the original token: %v", err)
+			}
+			if err != nil {
+				return false
+			}
+		}
+		open, all := s.openEnds(t, session)
+		if open > 0 || all == 0 {
+			return false
+		}
+		if err := conn.FlushTimeout(time.Second); err != nil && !conn.IsClosed() {
+			t.Fatalf("the reconnected session could not reach the hub: %v", err)
+		}
+		return !conn.IsClosed()
+	})
+	t.Logf("%s reconnected with its original token after the hold and queued cuts", session.name)
 }
 
 func TestALossIsCutWithinTenSeconds(t *testing.T) {

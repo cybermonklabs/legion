@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_te
 
 # gazelle:build_tags cipher_test_time_unit
 # gazelle:build_tags multiprocess
+# gazelle:exclude loss_cutter_report_test.go
 # gazelle:exclude loss_notes_live_test.go
 
 go_library(
@@ -237,7 +238,12 @@ _LOSS_AWAY_LIVE_TESTS = [
 
 _LOSS_DOOR_LIVE_TESTS = ["TestALossTakenByACopyWithoutAHubIsCut"]
 
-_LOSS_NOTES_LIVE_TESTS = ["TestALossIsCutWithinTenSeconds"]
+_LOSS_NOTES_LIVE_TESTS = [
+    "TestALossIsCutWithinTenSeconds",
+    "TestANotedHoldIsCutWithinTenSeconds",
+    "TestATokenFromBeforeANotedHoldWorksAgainAfterIt",
+    "TestTheCutterReportsEachNamedServerThatAnswers",
+]
 
 _LOGIN_SILENCE_TESTS = [
     "TestLoginLevelHealthOfABrokerWhoseHubIsDown",

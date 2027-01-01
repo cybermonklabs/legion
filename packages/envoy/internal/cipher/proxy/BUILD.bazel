@@ -80,6 +80,7 @@ go_test(
         "ca_test.go",
         "carried_body_test.go",
         "carried_check_test.go",
+        "carried_hold_v45_test.go",
         "carried_read_test.go",
         "carried_request_evidence_test.go",
         "carry_hold_test.go",
