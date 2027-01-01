@@ -10,6 +10,7 @@ import {
 } from "react";
 
 import type { AssembledTree } from "./assemble";
+import type { AnsweredWords } from "./kept-lines";
 import { type LiftPlace, type LinePlace, type LinesPage, treeLineStore } from "./tree-line-store";
 import {
   type FrozenEdit,
@@ -29,6 +30,7 @@ export {
 } from "./tree-line-store";
 
 export interface TreeLines {
+  readonly answered: ReadonlyMap<string, AnsweredWords>;
   readonly lines: readonly Line[];
   readonly live: string | null;
   readonly sending: ReadonlySet<string>;
@@ -161,6 +163,7 @@ export function useTreeLines({
 
   return useMemo(
     () => ({
+      answered: shown.answered,
       drop: store.drop,
       holdDatePicker,
       leave,

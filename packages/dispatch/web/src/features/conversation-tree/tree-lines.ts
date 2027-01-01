@@ -1,7 +1,13 @@
 import { apiErrorMessage, type WriteRequest } from "../../api/client";
-import { type AssembledTree, isProposalKind, isRemoved, rowIdOf, type TreeRow } from "./assemble";
+import { type AssembledTree, isRemoved, rowIdOf, type TreeRow } from "./assemble";
 import { type NodeOperation, nodeAddress, nodeOperationsRequest } from "./conversation-wire";
-import { keptLinesEntry, LINE_PREFIX, ROW_LINE_PREFIX, rowLineKey } from "./kept-lines";
+import {
+  type AnsweredWords,
+  keptLinesEntry,
+  LINE_PREFIX,
+  ROW_LINE_PREFIX,
+  rowLineKey,
+} from "./kept-lines";
 
 export type LineKind = "post" | "question" | "requirement" | "check";
 
@@ -90,6 +96,37 @@ export function revisionOf({ node }: TreeRow): string | undefined {
   return node.kind === "comment" || node.kind === "ask" ? node.words_revision : node.revision;
 }
 
+function answeredRow(row: TreeRow, { negative, revision, text }: AnsweredWords): TreeRow {
+  const { node } = row;
+  const at =
+    node.kind === "comment" || node.kind === "ask" ? { words_revision: revision } : { revision };
+  const attributes =
+    node.kind === "check" && negative !== undefined
+      ? { ...node.attributes, negative_control: negative }
+      : node.attributes;
+  return {
+    ...row,
+    node: { ...node, ...at, attributes, text, text_tree: undefined },
+    text,
+    tree: undefined,
+  };
+}
+
+export function withAnswered(
+  tree: AssembledTree,
+  answered: ReadonlyMap<string, AnsweredWords>
+): AssembledTree {
+  let rows: Map<string, TreeRow> | undefined;
+  for (const [id, words] of answered) {
+    const row = tree.rows.get(id);
+    const now = row === undefined ? undefined : revisionOf(row);
+    if (row === undefined || now === undefined || Number(words.revision) <= Number(now)) continue;
+    rows ??= new Map(tree.rows);
+    rows.set(id, answeredRow(row, words));
+  }
+  return rows === undefined ? tree : { ...tree, rows };
+}
+
 export function rowLine(row: TreeRow): Line | undefined {
   const { kind, node } = row;
   if (kind === "answer" || kind === "constraint") return undefined;
@@ -102,7 +139,7 @@ export function rowLine(row: TreeRow): Line | undefined {
     return undefined;
   }
   const negative = node.kind === "check" ? node.attributes.negative_control : undefined;
-  const revision = isProposalKind(kind) ? node.revision : undefined;
+  const revision = revisionOf(row);
   return {
     after: null,
     key: rowLineKey(row.id),

@@ -17,7 +17,14 @@ import {
   WATCHER_SETTLE_MS,
   WATCHER_SPREAD_MS,
 } from "./tree-line-store";
-import { type Line, type LineKind, rowLine, type StoredNode, storedRowId } from "./tree-lines";
+import {
+  type Line,
+  type LineKind,
+  rowLine,
+  type StoredNode,
+  storedRowId,
+  withAnswered,
+} from "./tree-lines";
 
 export const STORED = {
   check: "check",
@@ -348,7 +355,8 @@ export function openTab(server: Server) {
     const first = [...server.rows][0];
     if (first === undefined) return undefined;
     const [id, { kind }] = first;
-    const row = page.current.treeNow.current.rows.get(storedRowId({ id, kind }));
+    const tree = withAnswered(page.current.treeNow.current, store.snapshot().answered);
+    const row = tree.rows.get(storedRowId({ id, kind }));
     return row === undefined ? undefined : rowLine(row);
   };
   const savedLine = (): Line => {

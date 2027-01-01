@@ -91,6 +91,7 @@ import {
   storedRowId,
   underAddress,
   unsaved,
+  withAnswered,
   wordsOf,
 } from "./tree-lines";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
@@ -219,8 +220,9 @@ function ReadersTree({
     return keepStanding(answered, standing.current, needed);
   }, [answered, lines.lines]);
   standing.current = nodes;
-  const tree = useMemo(() => assembleTree(nodes), [nodes]);
-  treeNow.current = tree;
+  const readTree = useMemo(() => assembleTree(nodes), [nodes]);
+  treeNow.current = readTree;
+  const tree = useMemo(() => withAnswered(readTree, lines.answered), [lines.answered, readTree]);
   const [selected, setSelected] = useState<string | null>(null);
   const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
   const [answering, setAnswering] = useState<string | null>(null);

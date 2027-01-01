@@ -15,7 +15,11 @@ import { endedWithoutVerdict } from "../writes/keyed-write";
 import { type AssembledTree, assembleTree, type TreeRow } from "./assemble";
 import { conversationTreeKey, nodeChangedOf } from "./conversation-wire";
 import {
-  dropMadeRows,
+  type AnsweredWords,
+  answeredEntry,
+  answeredIn,
+  dropRowRecords,
+  keepAnswered,
   keepMadeRow,
   keptLinesEntry,
   madeRowOf,
@@ -48,6 +52,7 @@ import {
   respondsToAddress,
   revisionOf,
   rowHolds,
+  rowLine,
   type StoredNode,
   sameWords,
   saysMore,
@@ -58,6 +63,7 @@ import {
   type Typed,
   underAddress,
   unsaved,
+  withAnswered,
   withOpened,
   withoutLine,
   withoutRested,
@@ -99,6 +105,7 @@ export interface LinesPage {
 export interface LinesShown {
   readonly lines: readonly Line[];
   readonly sending: ReadonlySet<string>;
+  readonly answered: ReadonlyMap<string, AnsweredWords>;
 }
 
 export interface TreeLineStore {
@@ -245,8 +252,22 @@ function createStore(login: string, issueKey: string): HeldStore {
       return fallback;
     }
   };
+  const record = answeredEntry(login, issueKey);
+  const readRecord = (): string | null => {
+    try {
+      return window.localStorage.getItem(record);
+    } catch {
+      return recorded;
+    }
+  };
   let written = readKept(null);
-  let shown: LinesShown = { lines: linesOfKept(written), sending: new Set() };
+  let recorded: string | null = null;
+  recorded = readRecord();
+  let shown: LinesShown = {
+    answered: answeredIn(recorded),
+    lines: linesOfKept(written),
+    sending: new Set(),
+  };
   let ended = false;
   let lastLive: string | null = null;
   let lastTree: AssembledTree | undefined;
@@ -284,6 +305,12 @@ function createStore(login: string, issueKey: string): HeldStore {
     return last;
   };
   const treeOf = () => page()?.treeNow.current ?? lastTree ?? NO_TREE;
+  const takeRecord = () => {
+    const raw = readRecord();
+    if (raw === recorded) return;
+    recorded = raw;
+    show({ ...shown, answered: answeredIn(raw) });
+  };
   const clashedNow = () => ({ clashedAt: page()?.readAt ?? lastReadAt });
   const isLive = (key: string) =>
     pages.size === 0 ? lastLive === key : [...pages].some((each) => each.current.live === key);
@@ -401,6 +428,7 @@ function createStore(login: string, issueKey: string): HeldStore {
 
   const sync = () => {
     if (ended) return;
+    takeRecord();
     const raw = readKept(written);
     if (raw === written) return;
     const known = new Map(linesOfKept(written).map((line) => [line.key, line]));
@@ -441,7 +469,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     const kept = withoutRested(next.filter(({ key }) => !putAway.has(key)));
     const raw = kept.length === 0 ? null : JSON.stringify(kept);
     if (raw === written) return;
-    for (const makeRoom of [undefined, dropMadeRows]) {
+    for (const makeRoom of [undefined, dropRowRecords]) {
       try {
         makeRoom?.(login);
         if (raw === null) window.localStorage.removeItem(entry);
@@ -1017,6 +1045,10 @@ function createStore(login: string, issueKey: string): HeldStore {
           ? {}
           : { stored: { ...now.stored, revision } }),
       }));
+      if (line?.stored !== undefined && revision !== undefined) {
+        keepAnswered(login, issueKey, storedRowId(line.stored), { revision, ...wordsOf(frozen) });
+        takeRecord();
+      }
       edited(key, edit, "body" in answer ? answer.body : undefined);
       page()?.readAgain();
       const isAsBefore = line !== undefined && sameWords(line, asSaved(line));
@@ -1215,7 +1247,7 @@ function createStore(login: string, issueKey: string): HeldStore {
   };
 
   const onStorage = (event: StorageEvent) => {
-    if (event.key === null || event.key === entry) sync();
+    if (event.key === null || event.key === entry || event.key === record) sync();
   };
   window.addEventListener("storage", onStorage);
   window.addEventListener("pagehide", leaveAll);
@@ -1262,9 +1294,13 @@ function createStore(login: string, issueKey: string): HeldStore {
       patch(key, place);
     },
     open: (line) =>
-      commit((before) =>
-        before.some((each) => each.key === line.key) ? before : withOpened(before, line)
-      ),
+      commit((before) => {
+        if (before.some((each) => each.key === line.key)) return before;
+        const row = editedRow(line);
+        const drawn =
+          row === undefined ? undefined : withAnswered(treeOf(), shown.answered).rows.get(row);
+        return withOpened(before, (drawn === undefined ? undefined : rowLine(drawn)) ?? line);
+      }),
     remove,
     restartPause,
     setKind: (key, kind, text, place) => {

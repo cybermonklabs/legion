@@ -266,6 +266,32 @@ test("a second tab of the same browser follows an edit of a saved row: it shows 
     expect(server.sent).toHaveLength(1);
   }));
 
+test("a second tab of the same browser draws the words of a requirement saved in the first before its own read of the tree comes back, and opens the row on them", () =>
+  withServer(async (server) => {
+    const before = textOf(server, R1);
+    const first = await openTree();
+    const field = await editRow(first, R1);
+    await first.user.type(field, " Mine.");
+    forgetTreeLineStores();
+    const second = await openTree();
+    act(() => field.blur());
+    await waitFor(() => expect(textOf(server, R1)).toBe(`${before} Mine.`));
+    const reads = Promise.withResolvers<void>();
+    server.reads = reads.promise;
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { key: keptLinesEntry(READER.id, KEY) }));
+    });
+    leavePage(first);
+    await waitFor(() => expect(second.row(R1).textContent).toContain(`${before} Mine.`));
+    const again = await editRow(second, R1);
+    expect(again.value).toBe(`${before} Mine.`);
+    await second.user.type(again, " More.");
+    act(() => again.blur());
+    await waitFor(() => expect(textOf(server, R1)).toBe(`${before} Mine. More.`));
+    expect(noteOf(second.row(R1))).toBe("");
+    reads.resolve();
+  }));
+
 test("letters typed in a new row under a proposal, while a second tab stores that row, stay in the row: none of them accepts or deletes the proposal", () =>
   withServer(async (server) => {
     const lost = () => Promise.reject(new SendStoppedError());
