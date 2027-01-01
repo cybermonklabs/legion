@@ -30,6 +30,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Scope: routing.ScopeSession, SessionPath: "session_id",
 		Replay:   core.ReplayKeptOrRecovered(s, Of(s).ReplayUpload(Of(s).ReplayedUploadV2)),
-		Refusals: UploadBodyRefusals(core.SessionIDMalformedRefusal, documentkit.DocumentPreconditionRefusal, core.OwnerBusyRefusal),
+		Refusals: UploadBodyRefusals(core.SessionIDMalformedRefusal, documentkit.DocumentPreconditionRefusal, core.OwnerBusyRefusal, core.DocumentPastSizeBoundRefusal),
 	}
 })
