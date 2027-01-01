@@ -135,6 +135,7 @@ go_test(
         "required_set_test.go",
         "scratch_repository_test.go",
         "session_record_test.go",
+        "staging_checks_test.go",
         "staging_config_test.go",
         "staging_test.go",
         "staging_window_test.go",
