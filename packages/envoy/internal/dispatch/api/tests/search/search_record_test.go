@@ -60,6 +60,16 @@ func oneSearchRecord(t *testing.T, database *store.Store, where string, args ...
 	return records[0]
 }
 
+// A wait for all of the server's background work would also wait for each search still running,
+// since a search holds a place there from its start for the record it stores at its end.
+func awaitSearchRecord(t *testing.T, database *store.Store, what, id string) testserver.StoredSearchRecord {
+	t.Helper()
+	return testwait.Until(t, what+"'s own search record (the records of its id)", func() ([]testserver.StoredSearchRecord, bool) {
+		records := testserver.SearchRecordsWhere(t, database, "id = $1::uuid", id)
+		return records, len(records) == 1
+	})[0]
+}
+
 func searchStepNames(steps []core.SearchStepForTest) []string {
 	names := make([]string, 0, len(steps))
 	for _, step := range steps {
