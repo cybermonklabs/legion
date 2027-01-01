@@ -4,6 +4,7 @@ package search_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -241,24 +242,48 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 		arguments       []any
 		rows            int64
 	}
-	write := func(steps []corpusStep, exec func(statement string, arguments ...any) (int64, error)) {
+	write := func(steps []corpusStep, exec func(statement string, arguments ...any) (int64, error)) error {
 		for _, step := range steps {
 			written, err := exec(step.statement, step.arguments...)
 			if err != nil {
-				t.Fatalf("write %s: %v", step.what, err)
+				return fmt.Errorf("write %s: %w", step.what, err)
 			}
 			if written != step.rows {
-				t.Fatalf("writing %s wrote %d rows, want %d", step.what, written, step.rows)
+				return fmt.Errorf("writing %s wrote %d rows, want %d", step.what, written, step.rows)
 			}
 		}
+		return nil
 	}
-	write([]corpusStep{
+	rows := func(statement string, arguments ...any) (int64, error) {
+		var written pgconn.CommandTag
+		err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+			var err error
+			written, err = tx.Exec(ctx, statement, arguments...)
+			return err
+		})
+		return written.RowsAffected(), err
+	}
+	if err := write([]corpusStep{
 		{"the issues", `
 			insert into issues (key, project_key, number, title, status, created_by, rank, created_at, updated_at)
 			select item.key || '-' || n, item.key, n,
 			       case when n = 1 then 'Wombat wombat wombat census' else 'Wombat census ' || n end,
 			       case when n % 3 = 0 then 'done' else 'todo' end, item.author, lpad(n::text, 20, '0'), item.at, item.at` +
 			searchResultsItem, items, searchResultsItems},
+	}, rows); err != nil {
+		t.Fatal(err)
+	}
+	messages := make(chan error, 1)
+	go func() {
+		messages <- write([]corpusStep{
+			{"the messages", `
+			insert into messages (issue_key, author, body, created_at)
+			select item.key || '-' || n, item.author,
+			       case when n = 1 then 'Tapir tapir tapir.' else 'A tapir sighting, ' || n || '.' end, item.at` +
+				searchResultsItem, items, searchResultsItems},
+		}, rows)
+	}()
+	err := write([]corpusStep{
 		{"the documents", `
 			insert into artifacts (project_key, issue_key, slug, name, kind, created_by, created_at)
 			select item.key, case when n % 4 in (1, 2) then item.key || '-' || n end,
@@ -285,38 +310,29 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 			searchResultsItem + `
 			left join artifacts a on n % 4 = 3 and a.slug = 'ibex-notes-' || n
 		`, items, searchResultsItems},
-		{"the messages", `
-			insert into messages (issue_key, author, body, created_at)
-			select item.key || '-' || n, item.author,
-			       case when n = 1 then 'Tapir tapir tapir.' else 'A tapir sighting, ' || n || '.' end, item.at` +
-			searchResultsItem, items, searchResultsItems},
-	}, func(statement string, arguments ...any) (int64, error) {
-		var written pgconn.CommandTag
-		err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
-			var err error
-			written, err = tx.Exec(ctx, statement, arguments...)
-			return err
-		})
-		return written.RowsAffected(), err
-	})
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the windows' write: %v", err)
+	}, rows)
+	if err := errors.Join(err, <-messages); err != nil {
+		t.Fatal(err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
-		t.Fatalf("turn the windows' write's statement_timeout off: %v", err)
-	}
-	write([]corpusStep{
-		{"the per-row copies off", `alter table embeddings disable trigger meaning_vectors_insert, disable trigger meaning_vectors_update`, nil, 0},
-		{"the issues' windows", `
+	withEmbeddingsGraphsBuiltAfter(t, ctx, database, func() {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the windows' write: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
+			t.Fatalf("turn the windows' write's statement_timeout off: %v", err)
+		}
+		if err := write([]corpusStep{
+			{"the per-row copies off", `alter table embeddings disable trigger meaning_vectors_insert, disable trigger meaning_vectors_update`, nil, 0},
+			{"the issues' windows", `
 			update embeddings e
 			   set embedded_hash = e.content_hash, model = $1, embedded_at = now(),
 			       embedding = ` + searchResultsVectorSQL("0", "i.number") + `
 			  from issues i
 			 where e.kind = 'issue' and e.id = i.key
 		`, []any{embedder.Identity()}, searchResultsItems},
-		{"the other kinds' windows", `
+			{"the other kinds' windows", `
 			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 			select w.kind, w.id, 'A window of ' || w.id, md5(w.id), md5(w.id), $1,
 			       ` + searchResultsVectorSQL("w.dimension", "w.n") + `, now(), array['b1']
@@ -331,14 +347,17 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 			  ) item
 			) w
 		`, []any{embedder.Identity(), searchResultsBase}, 4 * searchResultsItems},
-		{"the per-row copies on", `alter table embeddings enable trigger meaning_vectors_insert, enable trigger meaning_vectors_update`, nil, 0},
-	}, func(statement string, arguments ...any) (int64, error) {
-		written, err := tx.Exec(ctx, statement, arguments...)
-		return written.RowsAffected(), err
+			{"the per-row copies on", `alter table embeddings enable trigger meaning_vectors_insert, enable trigger meaning_vectors_update`, nil, 0},
+		}, func(statement string, arguments ...any) (int64, error) {
+			written, err := tx.Exec(ctx, statement, arguments...)
+			return written.RowsAffected(), err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit the windows' write: %v", err)
+		}
 	})
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the windows' write: %v", err)
-	}
 	stop()
 	apitest.FillMeaningVectors(t, ctx, database)
 	var copies int64
