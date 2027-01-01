@@ -32,6 +32,8 @@ var restoreTestMasks = map[string]string{
 
 const restoreTestSecret = "gh1:production-secret"
 
+const restoreTestNoRows = "0 rows d41d8cd98f00b204e9800998ecf8427e"
+
 type restoreTestDump struct {
 	dir    string
 	source *store.Store
@@ -319,6 +321,10 @@ func restoreTestTableDigests(t *testing.T, dsn string, maskedRead bool) map[stri
 	rows.Close()
 	out := map[string]string{}
 	for _, table := range tables {
+		if maskedRead && table == searchUnwrittenTable {
+			out[table] = restoreTestNoRows
+			continue
+		}
 		from := "public." + table
 		if maskedRead && slices.ContainsFunc(restoreMaskedColumns, func(c string) bool { return strings.HasPrefix(c, table+".") }) {
 			_, exprs := restoreTestMaskedSelect(t, database, table)

@@ -30,6 +30,10 @@ const (
 `
 	searchUnwrittenMoved = searchUnwrittenMade + `select nextval('public.search_items_moved');
 `
+	startTablesUnmadeSQL = `drop function if exists public.note_search_items_unwritten() cascade;
+		drop sequence if exists public.search_items_moved;
+		drop table if exists public.search_items_unwritten, public.document_scope_questions;
+		delete from schema_migrations where version in (20261230080000, 20261231114028)`
 	scopeQuestionsDDL = `create table public.document_scope_questions (artifact_id uuid primary key references public.artifacts (id) on delete cascade, version integer not null, questions jsonb not null)`
 )
 
@@ -53,6 +57,7 @@ func newStartTablesRig(t *testing.T, statements ...string) *startTablesRig {
 	if err := os.WriteFile(r.dsn, []byte(pool.Config().ConnString()+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	r.exec(startTablesUnmadeSQL)
 	r.exec(statements...)
 	return r
 }

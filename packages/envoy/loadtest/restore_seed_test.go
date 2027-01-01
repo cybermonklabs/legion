@@ -69,10 +69,11 @@ func restoreTestSeedOptions(seed restoreTestSeed, dir string, wait time.Duration
 }
 
 // The seed restore says it waits, waits for the parts the carrier brings into its directory until
-// the carrier's marker is there, then loads them: every table holds the source's rows, the database
-// records the seed as the copy's source (its dump's SHA-256, its manifest's name and its issue, the
-// restore's start as the copy's build's start and the end of the replay window as its snapshot),
-// and neither the parts nor the joined dump are left.
+// the carrier's marker is there, then loads them: every table holds the source's rows but
+// search_items_unwritten, which a restore leaves empty, the database records the seed as the copy's
+// source (its dump's SHA-256, its manifest's name and its issue, the restore's start as the copy's
+// build's start and the end of the replay window as its snapshot), and neither the parts nor the
+// joined dump are left.
 func TestTheSeedRestoreWaitsForTheCarriedPartsThenLoadsThemAndRecordsTheSeed(t *testing.T) {
 	t.Parallel()
 	seed := writeRestoreTestSeed(t)
@@ -103,6 +104,9 @@ func TestTheSeedRestoreWaitsForTheCarriedPartsThenLoadsThemAndRecordsTheSeed(t *
 		t.Fatalf("restoreSeed: %v", r.err)
 	}
 	wantTables := restoreTestTableDigests(t, seed.srcDSN, false)
+	if _, made := wantTables[searchUnwrittenTable]; made {
+		wantTables[searchUnwrittenTable] = restoreTestNoRows
+	}
 	gotTables := restoreTestTableDigests(t, target, false)
 	if len(gotTables) != len(wantTables) {
 		t.Errorf("the restored database holds %d tables, the source %d", len(gotTables), len(wantTables))
@@ -151,9 +155,9 @@ func TestTheSeedRestoreWaitsForTheCarriedPartsThenLoadsThemAndRecordsTheSeed(t *
 func TestTheRestoresEmptyTheirSourcesUnwrittenRows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	const table = `create sequence public.search_items_moved;
+	const table = `create sequence if not exists public.search_items_moved;
 		select nextval('public.search_items_moved');
-		create table public.search_items_unwritten (kind text not null, id text not null, written xid8 not null, primary key (kind, id));
+		create table if not exists public.search_items_unwritten (kind text not null, id text not null, written xid8 not null, primary key (kind, id));
 		insert into public.search_items_unwritten (kind, id, written) select 'issue', 'OLD-' || n, '18000000000000000000' from generate_series(1, 3) n`
 	holdsNone := func(t *testing.T, target string) {
 		t.Helper()
@@ -164,7 +168,7 @@ func TestTheRestoresEmptyTheirSourcesUnwrittenRows(t *testing.T) {
 		defer func() { _ = conn.Close(ctx) }()
 		var rows int
 		if err := conn.QueryRow(ctx, `select count(*) from public.search_items_unwritten`).Scan(&rows); err != nil || rows != 0 {
-			t.Errorf("the restored search_items_unwritten holds %d of its source's 3 rows (%v), want none", rows, err)
+			t.Errorf("the restored search_items_unwritten holds %d rows (%v), want none of its source's", rows, err)
 		}
 		var moved bool
 		if err := conn.QueryRow(ctx, `select is_called from public.search_items_moved`).Scan(&moved); err != nil || !moved {
