@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,6 +38,7 @@ func RespondOn(t testing.TB, conn *natsgo.Conn, subject, answer string) {
 }
 
 type UnansweredRelay struct {
+	shiftAnswerTiming         atomic.Pointer[ShiftAnswerTimings]
 	subject                   string
 	carries                   []byte
 	url                       string

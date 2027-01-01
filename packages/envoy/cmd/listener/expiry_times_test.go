@@ -33,6 +33,7 @@ func timedURL(t *testing.T, url string) string {
 	}
 	times := &randomTime{}
 	server := testnats.StartUnansweredRelayOn(t, url, "expiry.unused")
+	times.relay = server
 	server.ShiftTimes(times.at)
 	timedServers.Store(url, server.URL())
 	serverTimes.Store(server.URL(), times)

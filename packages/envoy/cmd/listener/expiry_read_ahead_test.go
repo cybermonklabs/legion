@@ -306,11 +306,13 @@ func TestTheExpiryWalkPassesABusyMinuteOfMailItsSessionsHaveRead(t *testing.T) {
 	readTimings := new(bus.StoredReadTimings)
 	ctx = bus.WithStoredReadTimings(ctx, readTimings)
 	proxyTiming := proxy.TrackReleaseTimings()
+	rewriteTiming, stopRewriteTiming := rig.times.relay.TrackShiftAnswerTimings()
 	proxy.SetLatency(readRoundTrip)
 	began := time.Now()
 	walkErr := rig.walkAt(ctx, time.Now().Add(walkedAge))
 	took := time.Since(began)
 	proxy.SetLatency(0)
+	stopRewriteTiming()
 	t.Logf("EXPIRY_WALK_PHASE setup=%s total=%s lead=%s observe=%s read=%s judge=%s save=%s floors=%s confirm=%s reads=%d judgments=%d saves=%d floor_windows=%d confirms=%d",
 		setup, took, profile.lead, profile.observe, profile.read, profile.judge, profile.save, profile.floors, profile.confirm,
 		profile.reads, profile.judgments, profile.saves, profile.floorWindows, profile.confirmations)
@@ -336,6 +338,7 @@ func TestTheExpiryWalkPassesABusyMinuteOfMailItsSessionsHaveRead(t *testing.T) {
 	t.Logf("EXPIRY_WALK_WIRE numbered=%d distinct=%d repeated=%d other=%d", numbered, len(seen), repeated, other)
 	t.Logf("EXPIRY_READ_TIMINGS %s", readTimings)
 	t.Logf("EXPIRY_BACKEND_PINGS %s", &pingTiming)
+	t.Logf("EXPIRY_SHIFT_ANSWERS %s", rewriteTiming)
 	for _, line := range proxyTiming.Lines() {
 		t.Logf("EXPIRY_PROXY_RELEASE %s", line)
 	}

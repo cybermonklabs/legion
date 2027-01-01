@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -25,6 +26,32 @@ func (r *UnansweredRelay) AnswerAhead(ahead time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.answersAhead = ahead
+}
+
+type ShiftAnswerTimings struct {
+	mu             sync.Mutex
+	calls          int
+	total, longest time.Duration
+}
+
+func (r *UnansweredRelay) TrackShiftAnswerTimings() (*ShiftAnswerTimings, func()) {
+	profile := new(ShiftAnswerTimings)
+	r.shiftAnswerTiming.Store(profile)
+	return profile, func() { r.shiftAnswerTiming.Store(nil) }
+}
+
+func (p *ShiftAnswerTimings) record(elapsed time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls++
+	p.total += elapsed
+	p.longest = max(p.longest, elapsed)
+}
+
+func (p *ShiftAnswerTimings) String() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return fmt.Sprintf("calls=%d total=%s max=%s", p.calls, p.total, p.longest)
 }
 
 func (r *UnansweredRelay) shifted(line string, payload []byte) (string, []byte) {
@@ -47,7 +74,15 @@ func (r *UnansweredRelay) shifted(line string, payload []byte) (string, []byte) 
 		fields[3] = shiftDelivery(fields[3], at)
 	}
 	if data := payload[header : len(payload)-2]; answersOfStream(data) {
+		profile := r.shiftAnswerTiming.Load()
+		var began time.Time
+		if profile != nil {
+			began = time.Now()
+		}
 		data = shiftAnswer(data, at, ahead)
+		if profile != nil {
+			profile.record(time.Since(began))
+		}
 		payload = slices.Concat(payload[:header], data, []byte("\r\n"))
 		fields[len(fields)-1] = strconv.Itoa(header + len(data))
 	}

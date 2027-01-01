@@ -79,6 +79,7 @@ type randomHost struct {
 // randomTime is the schedule's own time. It runs ahead of the server's by leaps, and a server's time stands in it where
 // the schedule stood when the server wrote it, so each message is as old for the listeners as it is for the schedule.
 type randomTime struct {
+	relay *testnats.UnansweredRelay
 	mu    sync.Mutex
 	leaps []randomLeap
 }
