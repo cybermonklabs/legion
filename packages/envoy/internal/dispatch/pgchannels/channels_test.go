@@ -106,7 +106,7 @@ var entries = map[string]entry{
 			"docs' TestALoginHearsNoTypedTextAndNoSessionTitle listens to it",
 	},
 
-	"dispatch_server_deregistered": {sends: []string{"{r.ID}"}, form: randomID, why: "only a test build sends it"},
+	"dispatch_server_deregistered": {sends: []string{"{args[0]}"}, form: randomID, why: "only a test build sends it"},
 	"dispatch_test_hook_acks":      {sends: []string{"{string(payload)}"}, form: anything, why: "only a test build sends it"},
 	"dispatch_test_hooks":          {sends: []string{"{part}"}, form: anything, why: "only a test build sends it"},
 }
