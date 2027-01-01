@@ -19,7 +19,6 @@ export function handoffBodyQuery(id: string) {
 }
 
 export interface HandoffBodyState {
-  readonly error?: unknown;
   readonly failures: number;
   readonly reading: boolean;
 }
@@ -132,6 +131,10 @@ export class HandoffBodyLoader {
     return () => this.#listeners.delete(listener);
   }
 
+  refusal(id: string): unknown {
+    return this.#failed.get(id)?.error;
+  }
+
   state(id: string): HandoffBodyState {
     return this.#states.get(id) ?? IDLE;
   }
@@ -242,15 +245,13 @@ export class HandoffBodyLoader {
     const ids = new Set([...this.#states.keys(), ...this.#standing.keys(), ...this.#failed.keys()]);
     for (const id of ids) {
       const standing = this.#standing.get(id);
-      const failed = this.#failed.get(id);
-      const failures = failed?.count ?? 0;
+      const failures = this.#failed.get(id)?.count ?? 0;
       const reading =
         standing === "out" || ((standing === "queued" || standing === "requeued") && failures > 0);
       const held = this.#states.get(id) ?? IDLE;
-      if (held.failures === failures && held.reading === reading && held.error === failed?.error)
-        continue;
+      if (held.failures === failures && held.reading === reading) continue;
       if (failures === 0 && !reading) this.#states.delete(id);
-      else this.#states.set(id, { error: failed?.error, failures, reading });
+      else this.#states.set(id, { failures, reading });
     }
     for (const listener of [...this.#listeners]) listener();
   }
