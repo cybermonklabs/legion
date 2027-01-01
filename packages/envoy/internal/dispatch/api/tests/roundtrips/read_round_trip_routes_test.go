@@ -38,10 +38,10 @@ var (
 	routedAskReads = []routedRoundTripRead{
 		{apitest.SingleAskRoute, ""},
 		{v2AskRoute, "include=thread"},
-		{apitest.IssueAsksRoute, "thread=1"},
-		{apitest.V2IssueAsksRoute, "include=thread"},
 	}
 	routedListReads = []routedRoundTripRead{
+		{apitest.IssueAsksRoute, "thread=1"},
+		{apitest.V2IssueAsksRoute, "include=thread"},
 		{apitest.InboxRoute, projectInboxForm},
 		{apitest.V2AsksRoute, projectAskListForm},
 	}
@@ -223,6 +223,12 @@ func newRoutedLists(t *testing.T) *routedLists {
 	return lists
 }
 
+func (l *routedLists) targets() []string {
+	return append([]string{
+		"/api/v1/issues/" + l.issue + "/asks?thread=1", "/api/v2/issues/" + l.issue + "/asks?include=thread",
+	}, apitest.RoutedListTargets...)
+}
+
 func (l *routedLists) Read(t *testing.T, handler http.Handler, target string) any {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
@@ -259,7 +265,7 @@ func TestAFailedRouteLookupLeavesTheRoutesOfTheAskListsUnknown(t *testing.T) {
 		t.Run(failure.name, func(t *testing.T) {
 			t.Parallel()
 			lists := newRoutedLists(t)
-			targets := append([]string{"/api/v1/asks/" + lists.ask, "/api/v1/issues/" + lists.issue + "/asks?thread=1"}, apitest.RoutedListTargets...)
+			targets := append([]string{"/api/v1/asks/" + lists.ask}, lists.targets()...)
 			for _, target := range targets {
 				if body := apitest.DispatchRequest(t, lists.served, http.MethodGet, target, nil, "alice").Body.String(); !strings.Contains(body, liveRouteMember) {
 					t.Fatalf("%s answers no live route before the failure: %s", target, body)
@@ -277,7 +283,7 @@ func TestAFailedRouteLookupLeavesTheRoutesOfTheAskListsUnknown(t *testing.T) {
 			}
 			snapshot := &testserver.HeldSnapshot{}
 			unprepared, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: lists.database, Settle: time.Hour, EnvoyURL: lists.listenerURL, Tracer: snapshot})
-			for index, target := range apitest.RoutedListTargets {
+			for index, target := range lists.targets() {
 				want := lists.Read(t, lists.noListener, target)
 				snapshot.Act = func() {
 					edited := apitest.SessionRequest(t, lists.noListener, http.MethodPatch, "/api/v1/comments/"+lists.reply, map[string]any{
@@ -317,6 +323,17 @@ func (e *endedAtCommit) TraceQueryStart(ctx context.Context, conn *pgx.Conn, dat
 	return ctx
 }
 
+func (e *endedAtCommit) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		e.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: query.SQL})
+	}
+	return ctx
+}
+
+func (*endedAtCommit) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*endedAtCommit) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 func (*endedAtCommit) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func TestAFailedCommitFailsTheReadThatLeftTheRefusedRoutesOut(t *testing.T) {
@@ -331,7 +348,7 @@ func TestAFailedCommitFailsTheReadThatLeftTheRefusedRoutesOut(t *testing.T) {
 		}
 	}}
 	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: lists.database, Settle: time.Hour, EnvoyURL: lists.listenerURL, Tracer: commit})
-	for _, target := range apitest.RoutedListTargets {
+	for _, target := range lists.targets() {
 		lists.Read(t, handler, target)
 		commit.armed.Store(true)
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
@@ -372,9 +389,9 @@ func TestAFailedStatementOfTheReplyStageFailsTheRead(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			targets := apitest.RoutedListTargets
+			targets := lists.targets()
 			if failure.replies {
-				targets = append(slices.Clone(targets), "/api/v1/asks/"+lists.ask, "/api/v1/comments/"+lists.reply)
+				targets = append(targets, "/api/v1/asks/"+lists.ask, "/api/v1/comments/"+lists.reply)
 			}
 			for _, target := range targets {
 				response := apitest.DispatchRequest(t, lists.served, http.MethodGet, target, nil, "alice")
@@ -393,7 +410,7 @@ func TestAFailedStatementOfTheReplyStageFailsTheRead(t *testing.T) {
 func TestTheAskListsCallTheListenerWithNoTransactionOpen(t *testing.T) {
 	t.Parallel()
 	lists := newRoutedLists(t)
-	for _, target := range apitest.RoutedListTargets {
+	for _, target := range lists.targets() {
 		if _, err := lists.database.Pool.Exec(t.Context(), `update route_roster set expires_at = now() - interval '1 hour'`); err != nil {
 			t.Fatal(err)
 		}

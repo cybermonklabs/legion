@@ -1,0 +1,14 @@
+# nats-calls-last-handover-is-read-once: the last handover of a way isn't read again, so one that ended before the first one led to it still counts.
+# package: ./internal/catchup/calls/
+# must fail: TestTheLastHandoverOfAWayHasToStandToo
+--- a/packages/envoy/internal/catchup/calls/replaced.go
++++ b/packages/envoy/internal/catchup/calls/replaced.go
+@@ -181,7 +181,7 @@
+ 	again := map[string]bool{}
+ 	for name, each := range links {
+ 		if links[each.To].To != "" {
+-			again[name], again[each.To] = true, true
++			again[name] = true
+ 		}
+ 	}
+ 	_, err := gather(ctx, slices.Collect(maps.Keys(again)), func(ctx context.Context, name string) (struct{}, error) {

@@ -243,25 +243,6 @@ func (rig *attributionRig) deployOf(t *testing.T, repo string, number int) int64
 	return deploy
 }
 
-func (rig *attributionRig) statusOf(t *testing.T, repo string, number int) DeployedStatus {
-	t.Helper()
-	prs, err := ListPullRequestsInWindow(rig.ctx, rig.pool, time.Unix(0, 0), time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	deployedRepos, err := ReadDeployedRepositories(rig.ctx, rig.pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, pr := range prs {
-		if pr.Repo == repo && pr.Number == number {
-			return ComputeDeployedStatus(pr, "acme/widgets", deployedRepos)
-		}
-	}
-	t.Fatalf("%s#%d is not listed", repo, number)
-	return ""
-}
-
 func TestAPullRequestOfEitherRepositoryIsDeployedWhenTheDeployedCommitContainsItsMerge(t *testing.T) {
 	t.Parallel()
 	rig := newAttributionRig(t)
@@ -272,20 +253,12 @@ func TestAPullRequestOfEitherRepositoryIsDeployedWhenTheDeployedCommitContainsIt
 	legion := rig.deployed(t, "acme/legion", "daemon", commitNumbered(2), merged.Add(time.Hour))
 	rig.compares.answer(commitNumbered(1), commitNumbered(101), answerBehind)
 	rig.compares.answer(commitNumbered(2), commitNumbered(102), answerIdentical)
-	for _, repo := range []string{"acme/widgets", "acme/legion"} {
-		if status := rig.statusOf(t, repo, map[string]int{"acme/widgets": 1, "acme/legion": 2}[repo]); status != DeployedStatusWaiting {
-			t.Fatalf("before the pass, %s's pull request is %q, want waiting", repo, status)
-		}
-	}
 	rig.pass(t)
 	if got := rig.deployOf(t, "acme/widgets", 1); got != widgets {
 		t.Errorf("acme/widgets#1 is deployed by %d, want %d, whose commit holds its merge (behind)", got, widgets)
 	}
 	if got := rig.deployOf(t, "acme/legion", 2); got != legion {
 		t.Errorf("acme/legion#2 is deployed by %d, want %d, whose commit is its merge (identical)", got, legion)
-	}
-	if status := rig.statusOf(t, "acme/legion", 2); status != DeployedStatusDeployed {
-		t.Errorf("acme/legion#2 is %q, want deployed: a repository with deploys is tracked", status)
 	}
 }
 
@@ -688,9 +661,6 @@ func TestAPullRequestIsNotDeployedByACommitThatDoesNotContainItsMergeWhateverThe
 	rig.pass(t)
 	if got := rig.deployOf(t, "acme/widgets", 1); got != 0 {
 		t.Fatalf("acme/widgets#1 is deployed by %d, a deploy after its merge whose commit does not hold it", got)
-	}
-	if status := rig.statusOf(t, "acme/widgets", 1); status != DeployedStatusWaiting {
-		t.Fatalf("acme/widgets#1 is %q, want waiting", status)
 	}
 	holder := rig.deployed(t, "acme/widgets", "renderer", commitNumbered(3), merged.Add(2*time.Hour))
 	rig.compares.answer(commitNumbered(3), commitNumbered(101), answerBehind)

@@ -34,16 +34,18 @@ func (m *GroupMemory) hears(key string, answer GroupAnswer) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	newest := m.read[key]
-	switch {
-	case answer.Group.Number == 0 || answer.Group.Number < newest.Number:
-		return
-	case answer.Group.Number > newest.Number:
-		newest = newestGroup{Group: answer.Group}
+	for _, read := range [2]Group{answer.Read, answer.Group} {
+		if read.Number > newest.Number {
+			newest = newestGroup{Group: read}
+		}
+		newest.disputed = newest.disputed || read.Number == newest.Number && !newest.Equal(read)
 	}
-	if answer.Said == GroupGood {
+	if newest.Number == 0 {
+		return
+	}
+	if answer.Said == GroupGood && answer.Group.Number == newest.Number {
 		newest.goodAnswers++
 	}
-	newest.disputed = newest.disputed || !newest.Equal(answer.Group)
 	if m.read == nil {
 		m.read = map[string]newestGroup{}
 	}

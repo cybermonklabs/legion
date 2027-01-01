@@ -192,7 +192,7 @@ func TestEveryOtherRefusalStaysPermanent(t *testing.T) {
 		{"a nonce the broker wanted", 400, "use_dpop_nonce", "", false},
 		{"no entry lists the service account", 400, "invalid_request", "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: no entry lists this identity: no entry lists the service account system:serviceaccount:legion:worker.", true},
 		{"a session another identity holds", 400, "invalid_grant", "The session name 'implementer-g1' belongs to another identity.", true},
-		{"a revoked sign-in", 400, "invalid_grant", "ada@example.com revoked this machine's sign-in", true},
+		{"a revoked sign-in", 400, "invalid_grant", "ada@example.com's sign-in on this machine was revoked", true},
 		{"the unregistered words under another code", 400, "invalid_request", description, true},
 		{"the unregistered words past the start", 400, "invalid_grant", "the refusal was: " + description, true},
 		{"the unregistered code with no colon", 400, "invalid_grant", "pod_session_not_registered", true},
