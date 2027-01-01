@@ -231,6 +231,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   While it holds, the daemon queues no word of that end, and a word that meets the stop ends without a start.
   The transaction that stores that end forgets that the word was queued, unless the claim was already given it: then that delivery stays, and the word is not queued again.
   After a retry or a newer start lifts the stop, the daemon reads the issue again, and that read queues a forgotten word once, if the wait still stands (`reconcilePersonWaits`).
+  The word serves its wait and not a generation: when the issue's next generation starts while the word waits, it is said in that one.
+  The word is also forgotten where its start ends for another reason before the architect was given it, for example because the issue left the workflow (`forgetUnsaidWait`).
 
 - A command of the role holds its generation before it makes its home, and no command starts for a generation that has ended, so a stop that reads no child and a next start cannot run beside the commands of the generation before them.
   Each command builds its home in a directory of its own, which goes when the command ends; the directory that holds those homes goes with the last command out.
@@ -697,11 +699,14 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Otherwise, releasing the slot would hold starts for tasks that are not waiting.
   A release for declared waits writes its time on each of them, and that time on any run of the issue's current generation lets the slot come back without a free one.
 
-- Envoy's report `delivery_ready` says that messages reach a session again after they may not have.
-  The daemon then says at once, and not at the end of the growing gap, that a task waits for that session (`taskwayNotices.reached`).
-  The message names the task's attempt and launch, so a report brings no task a second time.
-  It goes only to an agent that has not read its task, or that asked to start it and got no leave yet.
-  The daemon keeps no record of what it sent before the report, and the report wakes no agent.
+- An agent that takes its tasks by command gets one message for each launch, and the daemon repeats none on a timer (`taskwayNotices`).
+  The idempotency key names the issue, the attempt and the launch, and Envoy gives a message whose key it knows to nobody a second time.
+  The daemon publishes the same message again, with the same key, when the publish failed, when the daemon starts, and when a pause of the project ends.
+  It sends nothing to an agent that has read its task, which Dispatch says.
+  Envoy's report `delivery_ready` says that messages reach a session again after they may not have, so a message from before it can be lost.
+  The daemon then sends the message again at once, under a key that also carries the time of the report (`taskwayNotices.reached`).
+  The message names the task's attempt and launch, so a second one brings no task a second time.
+  The daemon keeps no record of what it sent, and the report wakes no agent.
 
 - The review launch pins the head and base revisions its Dispatch task names.
   A reviewer posts its own GitHub review; the daemon posts none.
