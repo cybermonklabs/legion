@@ -285,57 +285,64 @@ type sessionWork struct {
 	mu   sync.Mutex
 	ctx  context.Context
 	work inflight
-	busy map[string]bool
+	busy map[string]chan struct{}
 }
 
-func (w *sessionWork) begin(sessionID string, settle func(ctx context.Context, sessionID string) (again bool)) {
+func (w *sessionWork) begin(sessionID string, settle func(ctx context.Context, sessionID string, asked <-chan struct{}) (again bool)) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if _, busy := w.busy[sessionID]; busy || w.ctx == nil {
-		if busy {
-			w.busy[sessionID] = true
+	if asked, busy := w.busy[sessionID]; busy || w.ctx == nil {
+		select {
+		case asked <- struct{}{}:
+		default:
 		}
 		return
 	}
+	asked := make(chan struct{}, 1)
 	started := w.work.TryGo(func() {
-		for settle(w.ctx, sessionID) || w.askedAgain(sessionID) {
+		for settle(w.ctx, sessionID, asked) || w.askedAgain(sessionID) {
 		}
 	})
 	if !started {
 		return
 	}
 	if w.busy == nil {
-		w.busy = map[string]bool{}
+		w.busy = map[string]chan struct{}{}
 	}
-	w.busy[sessionID] = false
+	w.busy[sessionID] = asked
 }
 
 func (w *sessionWork) askedAgain(sessionID string) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.busy[sessionID] && w.ctx.Err() == nil {
-		w.busy[sessionID] = false
-		return true
+	select {
+	case <-w.busy[sessionID]:
+		if w.ctx.Err() == nil {
+			return true
+		}
+	default:
 	}
 	delete(w.busy, sessionID)
 	return false
 }
 
-func (m *sessionDelivery) settleHandedOver(ctx context.Context, sessionID string) (again bool) {
+func (m *sessionDelivery) settleHandedOver(ctx context.Context, sessionID string, _ <-chan struct{}) (again bool) {
 	err := m.settleHandedOverOnce(ctx, sessionID)
 	if err == nil || ctx.Err() != nil {
 		return false
 	}
 	m.logger.Warn("the listener could not finish with a session that another path serves; it tries again",
 		slog.String("session_id", sessionID), slog.String("retry", handedOverRetry.String()), slog.String("error", err.Error()))
-	return m.waitToRetry(ctx)
+	return m.waitToRetry(ctx, nil)
 }
 
-func (m *sessionDelivery) waitToRetry(ctx context.Context) (again bool) {
+func (m *sessionDelivery) waitToRetry(ctx context.Context, asked <-chan struct{}) (again bool) {
 	timer := m.clk().NewTimer(handedOverRetry)
 	defer timer.Stop()
 	select {
 	case <-timer.C():
+		return true
+	case <-asked:
 		return true
 	case <-ctx.Done():
 		return false

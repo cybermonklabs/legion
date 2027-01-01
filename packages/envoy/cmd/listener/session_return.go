@@ -101,7 +101,7 @@ func (m *sessionRelays) cameBack(sessionID string, changed bool) {
 	m.delivery.returned.begin(sessionID, m.finishReturn)
 }
 
-func (m *sessionRelays) finishReturn(ctx context.Context, sessionID string) (again bool) {
+func (m *sessionRelays) finishReturn(ctx context.Context, sessionID string, asked <-chan struct{}) (again bool) {
 	waits, err := m.finishReturnOnce(ctx, sessionID)
 	if ctx.Err() != nil || err == nil && !waits {
 		return false
@@ -110,7 +110,7 @@ func (m *sessionRelays) finishReturn(ctx context.Context, sessionID string) (aga
 		m.logger.Warn("the listener could not finish with a session that came back from another path; it tries again",
 			slog.String("session_id", sessionID), slog.String("retry", handedOverRetry.String()), slog.String("error", err.Error()))
 	}
-	return m.delivery.waitToRetry(ctx)
+	return m.delivery.waitToRetry(ctx, asked)
 }
 
 func (m *sessionRelays) finishReturnOnce(ctx context.Context, sessionID string) (waits bool, err error) {
