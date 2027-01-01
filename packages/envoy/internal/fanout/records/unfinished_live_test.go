@@ -3,16 +3,23 @@
 package records_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/oldlog"
+	"github.com/sjawhar/envoy/internal/fanout/records"
+	"github.com/sjawhar/envoy/internal/fanout/slice"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -87,15 +94,63 @@ func TestLiveAValueThatCannotBeReadIsToldWithItsSession(t *testing.T) {
 	}
 	damage(topology.SessionRecordsBucket, at.Key)
 	walker, mark := oldlog.NewWalker(r.reader), native.FanoutBehind{LogID: r.logID, LogSeq: r.of[names][0].Seq + 1}
-	if _, err := walker.Ahead(r.ctx, row, mark); !unreadOf(err, row) {
+	if _, err := walker.At(r.ctx, row, mark); !unreadOf(err, row) {
 		t.Errorf("a handover to a session with an unreadable row is answered with %v, want the session named as not readable", err)
 	}
 	if entries, err := walker.At(r.ctx, names, mark); !unreadOf(err, names) || len(entries) != 1 {
 		t.Errorf("a session whose record of replaced names is unreadable is answered with %v and %v, want its own entry and the session named as not readable", entries, err)
 	}
-	if entries, err := walker.Ahead(r.ctx, names, mark); err != nil || len(entries) != 1 {
-		t.Errorf("a handover to that session is answered with %v and %v, want its own entry", entries, err)
+	last := own()
+	r.handover(names, last)
+	if led, err := r.reader.Leads(r.ctx, last); !errors.Is(err, oldlog.ErrListUnreadable) || !slices.Equal(led, []string{names}) {
+		t.Errorf("the successor of that session replaced %v (%v), want %v and the record that cannot be read", led, err, []string{names})
 	}
+
+	damaged, whole := own(), own()
+	lost, place := r.list(damaged), r.list(whole)
+	for range 2 {
+		r.list(damaged)
+	}
+	for _, session := range []string{damaged, whole} {
+		r.record(session)
+	}
+	cfg := r.cfg
+	cfg.Log = r.withoutReading(lost)
+	lists, err := records.New(cfg).Entries(r.ctx, 3, r.logID, place)
+	var unread *records.UnreadError
+	if !errors.As(err, &unread) || !errors.Is(unread.Sessions[damaged], oldlog.ErrListUnreadable) || unread.Sessions[whole] != nil {
+		t.Errorf("with a list that stands in the log and that no server can read the slice starts with %v, want that session alone named for it", err)
+	}
+	if !slices.ContainsFunc(lists, func(list slice.StoredList) bool { return list.Entry.Session == whole }) {
+		t.Error("the slice starts without the list of another session")
+	}
+}
+
+// withoutReading is the log's leader where it lists the message at seq and cannot read it.
+func (r *rig) withoutReading(seq uint64) *look.StreamLeader {
+	r.t.Helper()
+	prefix, conn := "unread-"+id.New(), r.conn
+	relay, err := conn.Subscribe(prefix+".>", func(m *nats.Msg) {
+		api := "$JS.API" + strings.TrimPrefix(m.Subject, prefix)
+		answer, err := conn.Request(api, m.Data, 10*time.Second)
+		if err != nil {
+			return
+		}
+		var asked struct{ Seq uint64 }
+		if strings.HasPrefix(api, "$JS.API.STREAM.MSG.GET.") && json.Unmarshal(m.Data, &asked) == nil && asked.Seq == seq {
+			answer.Data = []byte(`{"error":{"code":500,"err_code":10051,"description":"message not read"}}`)
+		}
+		_ = m.Respond(answer.Data)
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(func() { _ = relay.Unsubscribe() })
+	js, err := jetstream.NewWithAPIPrefix(conn, prefix)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return look.NewStreamLeader(js, bus.Stream)
 }
 
 func unreadOf(err error, session string) bool {

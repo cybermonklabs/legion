@@ -7,6 +7,7 @@ body: |-
   - A replica of `envoy-fanout` is not ready until it has proven its own liveness key.
   - Fan-out copies mail on a build of the NATS server that isn't listed too, and the new gauge
     `envoy_fanout_hub_unlisted` and its alert say so.
+  - Direct mail to an older name reaches the newest session also where the slice started between two handovers.
   - The alert for a slice that stands still goes on while the slice changes hands, and the one for lost claims
     counts whole losses.
 time: 2027-01-01T18:15:00Z
