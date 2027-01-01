@@ -175,6 +175,9 @@ setup=$(record_has setup "$work/events-setup" "FAIL${tab}$event_package [setup f
 printf '%s\n' "$setup"
 [[ ${setup%%$'\n'*} == "FAILED package $event_package, at the build of $dependency" ]] ||
   { echo 'the failure record of a setup failure does not start with its one-line summary' >&2; exit 1; }
+# The log's copy of go's FAIL line does not list the package a second time.
+[[ $(grep -cFx "FAIL${tab}$event_package [setup failed]" <<<"$setup") == 1 ]] ||
+  { echo 'the failure record of a setup failure lists its FAIL line twice' >&2; exit 1; }
 cp "$work/script-setup.log" "$work/script-build.log"
 {
   build_output "$event_package [$event_package.test]" "# $event_package [$event_package.test]"
@@ -207,8 +210,10 @@ printf 'SUMMARY PASS: every selected test passed\ngo test exited 0\nSKEW PASS\n'
   event pass ',"Elapsed":4.0'
 } >"$work/events-pass"
 record_empty pass "$work/events-pass"
-# A package that printed lines that start with FAIL and a tab, and then passed, did not fail.
-cp "$work/script-pass.log" "$work/script-pass-lines.log"
+# A package that printed lines that start with FAIL and a tab, and then passed, did not fail, also when
+# the script log holds its copy of those lines.
+printf 'FAIL\tcheckpoint\nFAIL\t%s\t0.01s\nSUMMARY PASS: every selected test passed\ngo test exited 0\nSKEW PASS\n' \
+  "$event_package" >"$work/script-pass-lines.log"
 {
   event start
   output "FAIL\\tcheckpoint"
@@ -256,11 +261,14 @@ done
   { echo 'the failure record does not say that each long block left out 40 lines' >&2; exit 1; }
 [[ ${long%%$'\n'*} == "RESULT $event_name FAIL" ]] ||
   { echo 'the failure record does not start with its one-line summaries' >&2; exit 1; }
-# An events file that holds no event of a package or a build gives way to the script log, as no file does.
+# Events that do not account for the package give way to the script log's copy of go's FAIL line:
+# an empty events file, one of text alone, and one with go's start event alone.
 : >"$work/events-empty"
 record_has setup "$work/events-empty" "FAIL${tab}$event_package [setup failed]"
 printf 'FAIL\t%s [setup failed]\n' "$event_package" >"$work/events-text"
 record_has setup "$work/events-text" "FAIL${tab}$event_package [setup failed]"
+event start >"$work/events-start"
+record_has setup "$work/events-start" "FAIL${tab}$event_package [setup failed]"
 
 # The launcher's Go side, daemon-dispatch-skew-live-go.sh, through the functions the launcher calls:
 # each pack's module tree, the Go environment, and the arm's go-failures.txt and go-test-stderr.txt.
