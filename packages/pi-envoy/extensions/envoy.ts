@@ -152,6 +152,7 @@ import {
   type StoredMail,
 } from "@legion/envoy-client/host/follows";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
+import { type HeldMessages, heldMessagesOfSessions } from "@legion/envoy-client/host/held-messages";
 import {
   decideDelivery,
   type HandledIdentity,
@@ -539,7 +540,12 @@ import {
   SHUTDOWN_DEADLINE_MS,
   SHUTDOWN_RELEASE_MS,
 } from "../src/session-shutdown";
-import { countedInterval, passiveInterval, passiveTimeout } from "../src/session-timers";
+import {
+  countedInterval,
+  passiveInterval,
+  passiveTimeout,
+  plainTimers,
+} from "../src/session-timers";
 import { type NativeBuild, openSessionWay, relayLease, type SessionWay } from "../src/session-way";
 import { sideTurn } from "../src/side-turn";
 import { registerStaleAsksStop } from "../src/stale-asks-stop";
@@ -3323,9 +3329,11 @@ function installPersonTurns(
   ): Promise<T> => {
     const alreadyHeld = owner.heldInputs.has(input.claim);
     owner.heldInputs.set(input.claim, input);
+    const unheld = owner.held.holds(input.claim);
     try {
       return await wait();
     } finally {
+      unheld();
       if (!alreadyHeld) owner.heldInputs.delete(input.claim);
     }
   };
@@ -3943,6 +3951,7 @@ interface Relay extends SubagentMailOwner {
   readonly waitingHandoffs: Map<FrameClaim, (() => void) | undefined>;
   readonly pendingInputs: Map<FrameClaim, PendingDispatchInput>;
   readonly heldInputs: Map<FrameClaim, PendingDispatchInput>;
+  readonly held: HeldMessages;
   readonly works: WeakSet<DeliveryWork<unknown>>;
   subscription: InboundSubscription | undefined;
   subagentDirect: boolean | undefined;
@@ -4930,6 +4939,7 @@ function installDelivery(
     recoverCommand,
     checkControllerRequest,
   } = scope;
+  const heldMessagesOf = heldMessagesOfSessions();
   const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
     later.hostSessionID(...args);
   const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
@@ -5069,6 +5079,8 @@ function installDelivery(
       identity,
       signal: owner.closing.signal,
       effect: handOver,
+      waitsForRecords: () =>
+        input === undefined ? () => undefined : owner.held.holds(input.claim),
       ...(command.isCommand && {
         command: {
           text: rendered.delivery?.body ?? "",
@@ -5138,7 +5150,12 @@ function installDelivery(
             ? "until-read"
             : "no",
       });
-      if (!owner.works.has(work)) owner.heldInputs.set(claim, input);
+      if (!owner.works.has(work)) {
+        owner.heldInputs.set(claim, input);
+        const unqueued = owner.held.queued(claim);
+        void admitted.promise.then(unqueued, unqueued);
+        void work.effect.then(unqueued, unqueued);
+      }
     }
     owner.works.add(work);
     relayed.release();
@@ -6710,6 +6727,12 @@ function installDelivery(
       waitingHandoffs: new Map(),
       pendingInputs: new Map(),
       heldInputs: new Map(),
+      held: heldMessagesOf({
+        sessionID: id,
+        dispatch: (timeoutMs) => timedDispatchClient(timeoutMs, () => id),
+        log: (message, detail) => logger.warn(message, detail),
+        startTimer: (run, delayMs) => plainTimers.setTimeout(run, delayMs),
+      }),
       works: new WeakSet(),
       subscription: undefined,
       subagentDirect: undefined,
@@ -6788,6 +6811,7 @@ function installDelivery(
     const owner = vars.relay;
     if (owner === undefined) return;
     vars.relay = undefined;
+    void owner.held.end();
     if (vars.shuttingDown) vars.stoppedRelay = owner;
     for (const [claim, onReturn] of owner.waitingHandoffs) {
       onReturn?.();
@@ -12139,9 +12163,10 @@ function installSessionLifecycle(
           error: messageFor(error),
         })
       );
+      const heldEnded = vars.stoppedRelay?.held.end();
       await Promise.all([
         deregistered,
-        Promise.race([Promise.all([replies, closed]), deadline.promise]),
+        Promise.race([Promise.all([replies, closed, heldEnded]), deadline.promise]),
         saved,
       ]);
     } finally {

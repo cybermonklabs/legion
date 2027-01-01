@@ -3824,6 +3824,200 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  const heldSendRun = async (
+    slug: string,
+    {
+      messages = [DIRECT_MESSAGE_ID],
+      unanswered,
+    }: {
+      readonly messages?: readonly string[];
+      readonly unanswered?: () => Response | Promise<Response>;
+    } = {}
+  ) => {
+    const reports: { readonly at: number; readonly count: unknown; readonly reason: unknown }[] =
+      [];
+    const { accepts, agent, context, delivered, fixture, sends } = await bootDirectSession(slug, {
+      accept: () => ({ accepted: true, body: DIRECT_MESSAGE_BODY }),
+      idle: () => true,
+      dispatch: async (url, init) => {
+        if (init?.method !== "PATCH" || url.pathname !== "/api/v2/agents/ses_delivery") {
+          return undefined;
+        }
+        const { held_messages: held } = JSON.parse(init.body?.toString() ?? "{}");
+        reports.push({ at: Date.now(), count: held?.count, reason: held?.reason });
+        return (await unanswered?.()) ?? Response.json({ outcome: "changed" });
+      },
+    });
+    const inbox = `_INBOX.${slug}`;
+    const push = fixture.entries.push;
+    const unsaved = Promise.withResolvers<void>();
+    const append = spyOn(fixture.entries, "push").mockImplementation((...entries) => {
+      if (
+        entries.some(
+          (entry) =>
+            entry.customType === HOST_RECORD_ENTRY &&
+            messages.some((id) => JSON.stringify(entry.data).includes(id))
+        )
+      ) {
+        unsaved.resolve();
+        throw new Error("the Send's attempt could not be written");
+      }
+      return push.apply(fixture.entries, entries);
+    });
+    const times = { held: 0, saved: 0 };
+    try {
+      await until("the start's report", () => reports.length > 0);
+      await onPassClock(async (clock) => {
+        for (const [index, messageID] of messages.entries()) {
+          agent.push(
+            directDispatchEnvelope("steer", `${slug}-${index}`, { messageID }),
+            `${inbox}.${index}`
+          );
+        }
+        await clock.waitOn("the Send's attempt to fail its save", unsaved.promise);
+        times.held = clock.now();
+        await clock.steps(10_000, 250);
+        if (unanswered === undefined) {
+          await clock.wait("the report of the held Sends", () => reports.length > 1);
+        }
+        await clock.steps(5_000, 250);
+        append.mockRestore();
+        times.saved = clock.now();
+        await clock.stepping(
+          "the Sends to be handed to the host",
+          delivered(messages.length),
+          60_000,
+          250
+        );
+        while (unanswered === undefined && reports.at(-1)?.count !== 0) {
+          const before = reports.length;
+          await clock.steps(3_000, 250);
+          await clock.wait("the report after the save", () => reports.length > before);
+        }
+        await clock.steps(60_000, 1_000);
+      });
+    } finally {
+      append.mockRestore();
+    }
+    const delivery = {
+      accepts: accepts.map(({ path }) => path),
+      answers: natsState.published
+        .filter(({ subject }) => subject.startsWith(`${inbox}.`))
+        .map(({ data }) => new TextDecoder().decode(data))
+        .filter((answer) => answer !== "progress"),
+      sends: sends.map(({ content }) => content),
+    };
+    await shutdownOnFakeClock(() => fixture.handlers.get("session_shutdown")?.({}, context));
+    return { delivery, reports, times };
+  };
+
+  test("a person's Send whose attempt cannot be saved is reported to Dispatch as held after 10 s, and as held no more once the save answers", async () => {
+    const { delivery, reports, times } = await heldSendRun("held-send-reported");
+    expect(reports.map(({ count, reason }) => ({ count, reason }))).toEqual([
+      { count: 0, reason: undefined },
+      { count: 1, reason: "record_unsaved" },
+      { count: 0, reason: undefined },
+    ]);
+    const [, held, free] = reports;
+    expect(held?.at).toBeGreaterThanOrEqual(times.held + 10_000);
+    expect(held?.at).toBeLessThan(times.saved);
+    expect(free?.at).toBeGreaterThan(times.saved);
+    expect(delivery.sends).toEqual([DIRECT_MESSAGE_BODY]);
+    expect(delivery.accepts).toEqual([`/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`]);
+    expect(delivery.answers).toEqual(["received"]);
+  });
+
+  test("three Sends of a person that wait for the records in one outage are reported as 3, and as 0 once the records answer", async () => {
+    const messages = [DIRECT_MESSAGE_ID, NEXT_MESSAGE_ID, "66666666-6666-4666-8666-666666666666"];
+    const { delivery, reports, times } = await heldSendRun("held-sends-reported", { messages });
+    const [start, held, ...after] = reports;
+    expect(start?.count).toBe(0);
+    expect(held).toMatchObject({ count: 3, reason: "record_unsaved" });
+    expect(held?.at).toBeLessThan(times.saved);
+    expect(after.map(({ count }) => count).at(-1)).toBe(0);
+    expect(after.every(({ at, count }) => at > times.saved && Number(count) < 3)).toBe(true);
+    expect(delivery.accepts.toSorted()).toEqual(
+      messages.map((id) => `/api/v1/messages/${id}/deliveries/1/accept`)
+    );
+    expect(delivery.answers).toEqual(["received", "received", "received"]);
+  });
+
+  test.each([
+    ["refuses", () => Response.json({ code: "UNAVAILABLE", error: "starting" }, { status: 503 })],
+    ["does not answer", () => new Promise<Response>(() => undefined)],
+  ] as const)(
+    "a Dispatch that %s the held report gets the same deliveries, accepts and order as one that answers",
+    async (name, unanswered) => {
+      const slug = name === "refuses" ? "refuses" : "hangs";
+      const answering = await heldSendRun(`held-send-paired-${slug}`);
+      const control = await heldSendRun(`held-send-${slug}`, { unanswered });
+      expect(control.delivery).toEqual(answering.delivery);
+      expect(control.reports.length).toBeGreaterThan(0);
+    }
+  );
+
+  const HELD_REPORT = /^\/api\/v2\/agents\/([^/]+)$/;
+
+  test("a session that the host leaves and resumes reports only after its earlier report was answered", async () => {
+    const steps: string[] = [];
+    const earlier = Promise.withResolvers<void>();
+    let host = "ses_delivery";
+    const { context, fixture } = await bootDirectSession("held-report-resume", {
+      dispatch: async (url, init) => {
+        const session = init?.method === "PATCH" ? HELD_REPORT.exec(url.pathname)?.[1] : undefined;
+        if (session === undefined) return undefined;
+        steps.push(`${session} asks`);
+        if (steps.length === 1) {
+          await earlier.promise;
+          steps.push(`${session} is answered`);
+        }
+        return Response.json({ outcome: "changed" });
+      },
+      hostSessionID: () => host,
+    });
+    const switchTo = async (session: string, reason: "new" | "resume"): Promise<void> => {
+      host = session;
+      await fixture.handlers.get("session_switch")?.({ reason }, context);
+    };
+    try {
+      await until("the start's report", () => steps.length === 1);
+      await switchTo("ses_held_between", "new");
+      await until("the other session's report", () => steps.length === 2);
+      await switchTo("ses_delivery", "resume");
+      await switchTo("ses_held_last", "new");
+      await until("the last session's report", () => steps.includes("ses_held_last asks"));
+      await switchTo("ses_delivery", "resume");
+      earlier.resolve();
+      await until("the resumed session's report", () => steps.at(-1) === "ses_delivery asks");
+      expect(steps).toEqual([
+        "ses_delivery asks",
+        "ses_held_between asks",
+        "ses_held_last asks",
+        "ses_delivery is answered",
+        "ses_delivery asks",
+      ]);
+    } finally {
+      earlier.resolve();
+    }
+  });
+
+  test("a start's report that Dispatch does not answer takes nothing of the shutdown's time", async () => {
+    let asked = 0;
+    const { context, fixture } = await bootDirectSession("held-report-shutdown", {
+      dispatch: async (url, init) => {
+        if (init?.method !== "PATCH" || !HELD_REPORT.test(url.pathname)) return undefined;
+        asked += 1;
+        return await new Promise<Response>(() => undefined);
+      },
+    });
+    await until("the start's report", () => asked === 1);
+    const { tookMs } = await shutdownOnFakeClock(() =>
+      fixture.handlers.get("session_shutdown")?.({}, context)
+    );
+    expect(tookMs).toBeLessThan(SHUTDOWN_DEADLINE_MS / 2);
+    expect(asked).toBe(1);
+  });
+
   for (const move of ["leaves", "leaves and resumes"] as const) {
     // If this test fails because it is brittle, delete it.
     test(`hands over none of an old relay's cards when the host ${move}`, async () => {
