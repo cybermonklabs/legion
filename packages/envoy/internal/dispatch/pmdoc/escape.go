@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/yuin/goldmark/ast"
 	extensionast "github.com/yuin/goldmark/extension/ast"
@@ -40,6 +41,10 @@ func (c *escapeContext) spell(spelling runSpelling, hasLink, bareURL bool) {
 	c.delimiters = spelling.escapes
 	c.pairBackslash = spelling.pairBackslash
 	c.tildeBackslash = spelling.tildeBackslash
+}
+
+func mayNeedEscape(char rune) bool {
+	return char < utf8.RuneSelf && !isASCIIAlphaNumeric(byte(char))
 }
 
 func needsInlineEscape(value string, offset int, char rune, context escapeContext) bool {

@@ -20,6 +20,8 @@ const IssueReadAtCutStatementTimeoutForTest = issueReadAtCutStatementTimeout
 
 type ResolvedCheckForTest = ResolvedCheck
 
+var ServerResolveCheckForTest = (*Server).resolveCheck
+
 // RequireCIAbsenceForTest is main's RequireCIAbsence(ctx, check, tested) on this branch's path, as
 // resolveResultCommit takes it once tested is known: the serving mode's reader, the CI records of
 // tested's commit (resultCIRecords), then requireCIAbsence over them.
