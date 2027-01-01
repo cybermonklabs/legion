@@ -534,7 +534,7 @@ func TestAccountGateCompareCommandAsksForTheServersInEachReading(t *testing.T) {
 			}
 			ended := make(chan end, 1)
 			go func() {
-				code, _, stderr := s.compareAsJob("--timeout", "30s")
+				code, _, stderr := s.compareAsJob()
 				ended <- end{code, stderr}
 			}()
 			testwait.Eventually(t, "the command looks at the servers for the second time, or ends", func() bool { return s.looksOfTheJob() >= 2 || len(ended) > 0 })

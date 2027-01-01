@@ -31,9 +31,9 @@ type MonitoredServer struct{ Name, URL string }
 // waits wait, bus.RequestTimeout where it is 0.
 //
 // It refuses a server that has no address or does not answer, a URL at which another server answers, an
-// answer that is an error or is longer than 32 MiB, a server that is not ready, and a server to which one of servers has a route and
-// that is none of them: one of another name, or a second one of the same name. Beside a refusal, and beside
-// the end of ctx, it gives what ReadAccounts gives there.
+// answer that is an error or is longer than 32 MiB, a server that is not ready, and a server to which
+// one of servers has a route and that is none of them: one of another name, or a second one of the same
+// name. Beside a refusal, and beside the end of ctx, it gives what ReadAccounts gives there.
 //
 // The monitoring port answers before nats-server has restored its stores and until its end, and an account
 // lacks JetStream and its imports then. So each server is asked whether it is ready before its accounts and

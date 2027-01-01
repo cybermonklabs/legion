@@ -264,8 +264,9 @@ func TestLiveAccountsOfAServerThatIsNotReadyAreRefused(t *testing.T) {
 }
 
 // A read from the monitoring port returns no accounts where a server has no address, does not answer,
-// answers with an error or without an end, or where another server answers in its place. It names the server and gives what
-// each one said of itself before. The end of the caller's time is no silence of a server.
+// answers with an error or without an end, or where another server answers in its place. It names the
+// server and gives what each one said of itself before. The end of the caller's time is no silence of a
+// server.
 func TestLiveAccountsOfAMonitoringPortThatFailsAreRefused(t *testing.T) {
 	t.Parallel()
 	c := startCensusCluster(t, nil)
