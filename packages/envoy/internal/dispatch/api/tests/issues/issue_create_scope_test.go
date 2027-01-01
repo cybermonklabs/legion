@@ -4,6 +4,7 @@ package issues_test
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -103,6 +104,13 @@ func requireCredentialCreates(t *testing.T, rig *testserver.BrokerTokenRig, on b
 					testserver.AwaitBackgroundWrites(t, rig.Served)
 					if on && len(row.scopes) == 0 {
 						testserver.RequireIssueCreateRefused(t, rig.Database, response, before)
+						return
+					}
+					if strings.HasPrefix(row.session, core.LegionDaemonSessionPrefixForTest) {
+						apitest.RequireRefused(t, response, http.StatusForbidden, apicode.ActorSessionMismatch.V1Name())
+						if after := apitest.IssueCreateRowCounts(t, rig.Database); !maps.Equal(after, before) {
+							t.Errorf("the refused create changed the rows from %v to %v", before, after)
+						}
 						return
 					}
 					if response.Code != http.StatusCreated {
