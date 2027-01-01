@@ -12,6 +12,8 @@ The parent makes a facts packet and an argument packet for each item. The argume
 | `deployments` | Approve or reject the judged run at its environment gate. Bind to the run, head SHA, workflow path, and environment ID. | Read the run, its gate and newer runs for the same job. Verify that the judged gate still waits immediately before sending. Read back the exact decision and record the attempt when GitHub proves it. |
 
 1. **Run the act.** From the judge that recorded the verdict run `bun "$SKILL_DIR/scripts/owner-proxy.ts" act --entry <verdict-id> --config <path>`. The judge runner also calls this path after it records its verdict. The command reloads the configuration and ledger, checks the current source revision, and uses the broker's recorded write grant for one act. A sampled verdict stays in the ledger.
+   For HTTPS Dispatch, set `OWNER_PROXY_LIVE_DISPATCH_ATTESTATION` to the absolute path of a private file with mode `0600` owned by the proxy process user.
+   The file contains the exact HTTPS origin from `DISPATCH_URL`.
 
 2. **Read the receipt.** Find the confirmed row with the original `judge_session`, the authenticated `token_id`, and the source receipt in `source_id`.
    `mode_scope` records whether the owner's round or the item's project round authorized the act.

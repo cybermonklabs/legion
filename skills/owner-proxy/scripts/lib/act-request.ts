@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { ActWrite } from "./act-types.ts";
 import type { ProxyConfig } from "./config.ts";
 import { asObject, field, stringField } from "./json.ts";
-import { isolatedReportOrigin } from "./report-destination.ts";
+import { isolatedReportOrigin, readPrivateAttestation } from "./report-destination.ts";
 
 export const credentialEnv = "OWNER_PROXY_ACT_CREDENTIAL";
 
@@ -45,8 +45,25 @@ export function dispatchOrigin(value = process.env.DISPATCH_URL): string {
   return url.origin;
 }
 
+function liveDispatchOrigin(): string | undefined {
+  if (
+    process.env.OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION !== undefined ||
+    process.env.OWNER_PROXY_SHADOW_DISPATCH_ORIGIN !== undefined
+  )
+    return;
+  const configured = process.env.DISPATCH_URL;
+  const url = URL.parse(configured ?? "");
+  if (
+    url?.protocol === "https:" &&
+    (configured === url.origin || configured === `${url.origin}/`) &&
+    readPrivateAttestation(process.env.OWNER_PROXY_LIVE_DISPATCH_ATTESTATION) === url.origin
+  ) {
+    return url.origin;
+  }
+}
+
 export function attestedDispatchOrigin(expected?: string): string {
-  const origin = isolatedReportOrigin();
+  const origin = isolatedReportOrigin() ?? liveDispatchOrigin();
   if (!origin || (expected !== undefined && origin !== expected))
     throw new ActAuthError("Acts require an attested Dispatch origin");
   return origin;

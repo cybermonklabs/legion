@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
@@ -93,6 +93,56 @@ test("a Dispatch write credential stays on its privately attested origin", async
     process.env.DISPATCH_URL = "https://unrelated.invalid";
     expect(() => auth.request(path, write)).toThrow("attested Dispatch origin");
     expect(requests).toEqual([`${origin}/auth/whoami`, `${origin}${path}`]);
+  } finally {
+    restore();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("an attested HTTPS Dispatch origin accepts the keyed request", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-live-act-origin-"));
+  const restore = captureEnvironment([
+    "DISPATCH_URL",
+    "OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION",
+    "OWNER_PROXY_LIVE_DISPATCH_ATTESTATION",
+    "OWNER_PROXY_SHADOW_DISPATCH_ORIGIN",
+  ]);
+  const requests: { url: string; key: string | null }[] = [];
+  const send = Object.assign(
+    async (target: URL, init?: RequestInit) => {
+      requests.push({ url: target.href, key: new Headers(init?.headers).get("idempotency-key") });
+      return Response.json({ login: config.owner.email, token_id: "fixture-token-id" });
+    },
+    { preconnect: fetch.preconnect }
+  ) as typeof fetch;
+  const origin = "https://dispatch.example.test";
+  const receipt = join(directory, "live-origin");
+  const authenticate = () =>
+    authenticatedAct(config, "dispatch", "fixture-personal-token", "fixture-judge", send);
+  const path = "/api/v1/asks/example/answer";
+  const write = { method: "POST" as const, body: '{"text":"fixture"}', key: "saved-key" };
+  try {
+    delete process.env.OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION;
+    delete process.env.OWNER_PROXY_SHADOW_DISPATCH_ORIGIN;
+    process.env.OWNER_PROXY_LIVE_DISPATCH_ATTESTATION = receipt;
+    process.env.DISPATCH_URL = origin;
+    await expect(authenticate()).rejects.toThrow("attested Dispatch origin");
+    expect(requests).toEqual([]);
+
+    await writeFile(receipt, `${origin}\n`, { mode: 0o600 });
+    const auth = await authenticate();
+    await auth.request(path, write);
+    process.env.DISPATCH_URL = "https://unrelated.invalid";
+    await expect(authenticate()).rejects.toThrow("attested Dispatch origin");
+    expect(() => auth.request(path, write)).toThrow("attested Dispatch origin");
+    process.env.DISPATCH_URL = origin;
+    process.env.OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION = join(directory, "isolated-origin");
+    await expect(authenticate()).rejects.toThrow("attested Dispatch origin");
+    expect(() => auth.request(path, write)).toThrow("attested Dispatch origin");
+    expect(requests).toEqual([
+      { url: `${origin}/auth/whoami`, key: null },
+      { url: `${origin}${path}`, key: write.key },
+    ]);
   } finally {
     restore();
     await rm(directory, { recursive: true, force: true });

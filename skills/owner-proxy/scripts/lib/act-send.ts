@@ -21,6 +21,7 @@ import {
 import { finishAct, reportAct } from "./act-finish.ts";
 import { brokerCommand, writeCredential, writeGrant } from "./act-grant.ts";
 import {
+  ActAuthError,
   attestedDispatchOrigin,
   authenticatedAct,
   credentialEnv,
@@ -44,7 +45,6 @@ import { field, stringField } from "./json.ts";
 import { recordedJudgeSample } from "./judge-records.ts";
 import { type Ledger, LedgerConflictError, openLedger } from "./ledger.ts";
 import { requireCurrentLedger, withLedgerLocationLock } from "./lifecycle-location.ts";
-import { isolatedReportOrigin } from "./report-destination.ts";
 
 export async function sendIntent(
   config: ProxyConfig,
@@ -55,15 +55,13 @@ export async function sendIntent(
   const ledger = openLedger(requireCurrentLedger(config));
   const grant = name && writeGrant(config, await ledger.readDays(), name);
   if (service === "dispatch" && grant) {
-    const origin = isolatedReportOrigin();
-    if (!origin)
-      return cancelBeforeSend(
-        config,
-        ledger,
-        entry,
-        session,
-        "Acts require an attested Dispatch origin"
-      );
+    let origin: string;
+    try {
+      origin = attestedDispatchOrigin();
+    } catch (error) {
+      if (!(error instanceof ActAuthError)) throw error;
+      return cancelBeforeSend(config, ledger, entry, session, error.message);
+    }
     const failure = await dispatchActRouteFailure(entry.kind, origin, (path) => {
       attestedDispatchOrigin(origin);
       return readAsDispatchOwner(config, path);
