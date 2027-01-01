@@ -3,7 +3,7 @@ import { recordsOutage } from "@legion/envoy-client/host/records-outage";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { ConfirmedJournal } from "../test/confirmed-host";
-import { createRecordRuntime } from "./record-runtime";
+import { createEntryRuntime } from "./record-runtime";
 
 const UNAVAILABLE = expect.stringContaining("Envoy inbound unavailable");
 const RESTORED = expect.stringContaining("Envoy inbound restored");
@@ -34,7 +34,7 @@ test("a save that waited behind an outage and is refused as it ends is told only
     getLeafId: () => journal.rows.at(-1)?.id ?? null,
     getSessionId: () => journal.sessionId,
   } as unknown as SessionContext["sessionManager"];
-  const runtime = createRecordRuntime({
+  const runtime = createEntryRuntime({
     host: {
       appendEntry: (customType, data) => void journal.append("custom", { customType, data }),
     },

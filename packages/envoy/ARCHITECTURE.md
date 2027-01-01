@@ -49,9 +49,9 @@ The four share one module, which pins their dependency versions, and one image; 
   Where they do not, because it stands under two names with one time and one state, a completed copy lacks its end or a copy has no time, a report says only what holds for each name that can be the last.
   A name that the times show to be earlier than another is not one of them.
   A run that an App or a workflow posted then replaces no run, and is replaced once a newer run whose name is known stands under each of those names, of the same App and, for a run that a workflow posted, in the same suite.
-  A job that no rerun of its own workflow run replaced counts in the group of each of those names, with the start of its copy under that name: a group needs a job whose name is known to replace another, every start and every skip in it counts, and the job is replaced once its group is, under each name.
-  Such a run is unresolved where its results differ at one time, where a result other than its newest has no completion time and differs, and where a copy under another name has no time at all and another result or none, since that one can have come last.
-  The run-level view takes the App, the suite, the link, the attempt and the start of a run from all its stored copies together, since one copy can lack what another has, and they decide whether the run is a job or was posted.
+  A job that no rerun of its own workflow run replaced counts in the group of each of those names: a group needs a job whose name is known to replace another, every start and every skip in it counts, and the job is replaced once its group is, under each name.
+  Such a run is unresolved where its copies hold different results and their times do not show which came last.
+  The run-level view takes the App, the suite, the link, the attempt and the start of a run from all its stored copies together, since one copy can lack what another has, and they decide whether the run is a job or was posted; a job that counts under several names takes the start of its copy under each, where that copy has one.
   A run whose App no copy has is a job where the record holds its attempt or its link is a job's.
   A GitHub Actions run with no recorded link or attempt can be either, so it is unresolved, replaces no run and is not replaced, and no job of its suite and name replaces a job of another workflow run; a posted run whose suite no copy has replaces no run and is not replaced either.
   Jobs whose suite no copy has share no attempt, since nothing says that they belong to one workflow run.
@@ -65,14 +65,17 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - Publication of a settlement also needs the membership of a first attempt: GitHub's own run count of its completed suite, where an absent count is not known and holds the head, and a supplied zero is complete, at any attempt, where the record holds no job of that attempt; beside a job, it needs the attempt's end, and a zero later than that end leaves the suite's jobs unresolved.
   A workflow run with no job holds it until the run or its suite ends, while nothing failed.
-  A head held for its suites' membership, with the webhook mark or without it, asks for a read through the held-head backoff below; nothing answers it once `ci-lane serve` stops the polling.
+  A head held for its suites' membership, with the webhook mark or without it, asks for a read through the held-head backoff; nothing answers it once `ci-lane serve` stops the polling.
   Dispatch's record watch marks each write that this rule does not settle (`SettlementReady`).
   Label-only facts, unchanged redelivery, and later news of a superseded run that the record already holds, in retained history alone, do not rearm settlement.
-  A run recorded late that was already replaced, and a current one that a rename shows as replaced, settle the head once more, so a consumer that holds it learns that it was replaced; so does a replaced one that a late copy of another run makes current again.
+  A change of which recorded runs are replaced settles the head once more, a replaced run that is current again included, since no consumer may keep a result that the record has reversed.
   A superseded run that a name-level field still shows refreshes that field in one more settlement, whose current runs are unchanged.
   Existing record and payload bounds refuse overflow instead of truncating structured details; the payload bound is held on the encoded event at the publication alone, since no run of a name counts as replaced while one workflow run of that name has no recorded start, and a write refused for the event of that moment would lose a result.
-  A refused event leaves the hash of its snapshot in the record (`refused_hash`), which stops a second try and settles nothing until what the event reports changes, as when the run list becomes whole or the merge window's result moves, neither of which the hash holds; the record takes each later write, and while it lacks a workflow run's start or attempt the listener asks for a read through the held-head backoff.
+  A refused event leaves the hash of its snapshot in the record (`refused_hash`), which stops a second try and settles nothing until what the event reports changes, as when the run list becomes whole or the merge window's result moves, neither of which the hash holds; the record takes each later write, and while it lacks a workflow run's start or attempt, or its run list is not whole, the listener asks for a read through the held-head backoff.
   `check_runs`, the status groups, `check_runs_by_app`, and `concluded_runs` retain their name-level policy, while `check_run_details` and derived `run_counts` report distinct runs.
+  A `status` in `check_runs` or `check_runs_by_app` comes from the run-level view instead: only a run that the head still waits for has one.
+  So two reads of one generation can differ in it, and nothing shows which is newer.
+  The merge window drops a `status` that one of them gives for a run and the other does not (`statusesBothGive` in `internal/dispatch/delivery/window_checks.go`), since a `status` does nothing there but make the window wait.
   In the published event, a name whose newest run has no end on record under it, because the run was replaced or renamed, stands in the group of a finished run of that name, a failure first, or in `skipped`, because an earlier daemon reads a run in no failed, cancelled or skipped group as a success; `check_runs` keeps the run, since the merge window never takes a run without a conclusion as a pass, and with a lower id there a late older event would read as newer.
   Empty or unreadable run evidence proves neither zero failures nor all passed, and unreadable supplied counts do not discard readable details.
 
@@ -94,12 +97,13 @@ The four share one module, which pins their dependency versions, and one image; 
 - A settlement reports one record, from that record's content alone.
   A head can have a second record, under another name of its repository, and nothing that happens to it writes to the first, wakes it, settles it or changes whether its run list is whole: a copy of another record's runs would have to stay right against every listing, claim, mark, expiry and earlier build, and no transaction spans two records.
   So one can lack a failure that the other holds, after a rename, a move or a change of letter case between two results.
+  Commit statuses can also be stored under a lower-case repository name beside check runs under GitHub's spelling.
   A full listing reaches every record of the head under a name that differs in letter case, in one write each, and carries only what GitHub listed.
   A run that a record holds and a full listing leaves out is kept, one that only a per-App row or a concluded run held included, since a listing that leaves it out proves no replacement.
   An incomplete record carries no head by itself; an existing full-head reconciler listing brings the head's completed suites and the runs the verdict rule leaves out, which their suites still count.
-  A webhook-owned head with an incomplete census requests that listing through the existing held-head backoff, even after a prior settlement.
-  Dispatch's legacy CI polling answers that request; after `ci-lane serve` stops the polling, nothing restores the listing, and the head's settlements stay incomplete.
-  Complete heads and unmarked records owe no completeness read; verification stops and retry deadlines still apply.
+  An incomplete census alone asks for no read, before a settlement or after it, since that settlement already says that it is incomplete; a head that something else holds still asks for what holds it.
+  So its settlements stay incomplete until a read made for another reason brings the listing, such as the whole read that Dispatch asks for to decide a check of an issue.
+  A head whose event was refused asks until its census is whole: a refused event tells nobody, and it lists every run as unresolved, so a whole census can bring it under its bound.
   Recovery advances the publication generation and restarts the quiet period even when run evidence is unchanged, while canonical hashes and matching verified-settlement evidence remain compatible.
   A settlement verified under the earlier name-level snapshot keeps its standing until its record changes, so an upgrade withdraws no verified result.
   A verified settlement keeps the name-level hash as well, the one form an earlier reader of the record checks, so the run-level hash beside it adds no deployment order of its own.
@@ -1181,6 +1185,15 @@ The four share one module, which pins their dependency versions, and one image; 
   The empty list of answers that a hidden agent gives records nothing either, and neither does a read of the answers that is refused for its query.
   The answers record the use before they read the list, so that the list is judged with the record and its cursor passes over nothing that waited for one.
   Only the read itself finds out that a cursor is stale, so that refusal leaves the record.
+  While nobody is a limited member, a request whose session's use is not recorded within 200 ms of waiting for a lock, or within a second in all, goes on without the record, and the session's next use makes it (`recordSessionUse`).
+  What that request writes can keep the session alone as its owner, so each case is a warning with its reason (lock, time or error) and the count of such cases with that reason since the server started.
+  Once a person is a limited member, such a request is refused instead, unless a second try within the server's transaction bound records the use.
+  It is refused too, after the same second try, while the token lists a project that is not public and the session's record lacks that project, because the record alone places an agent in a project, and without it the agent shows to a reader who may not see that project (`access.SessionUseRequired`).
+  Where the token is held to that one project, the record also has to place the session in a project (`agent_sessions.project_key`), because a list of projects alone hides no agent in `envoy-dispatch issue-records`.
+  It is refused too where an agent of which Dispatch has no record reads its own answers with a personal token while a project is private: the record decides whether the agent finds its direct messages, and the cursor of a list that left one out would pass over it.
+  The error says that a retry helps, and a later read with the same cursor, once the session's use can be recorded, gives the messages.
+  Every other request goes on beside a private project, so a record that cannot be written holds up no agent of another project.
+  Where the project's Legion fence holds up the record, the request does not go on without it: it waits within its transaction bound, because its own write needs the same gate.
 
 - While a project is private, a full member who may not see it finds each agent that Dispatch has a record of, and reads its conversation, unless a record names a project that the member does not see.
   `session_clause_visible` holds that rule for one agent and `access.RosterSessionsSQL` for a list of them, and `TestRosterSessionsMatchTheScalarVisibilityRule` holds the two equal.
@@ -1668,7 +1681,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - Each search of the present turns `pg_textsearch`'s shared cache of an index's unwritten rows off for its whole transaction (`pg_textsearch.memtable_cache_enabled`), because a search that finds a row which the cache lacks waits there for every other search that reads the index.
   The search then reads those rows from the index's own pages, with the same scores.
   The setting stands in the lists that open the transaction (`searchKeywordScan` and `searchMeaningScan`) and not in the settings of the candidate read, whose reset gives the transaction the server's value back after that read.
-  A search at a past time leaves the setting out (`BeginSearchScan`): it reads no `bm25` index, and it sends each setting in a round trip of its own.
+  A search at a past time leaves the setting out (`BeginSearchScan`), because it reads no `bm25` index.
   A release of `pg_textsearch` that drops the setting and keeps its prefix reserved makes PostgreSQL refuse every search of the present, so an update of the extension checks that the setting is still there.
 
 - The tables of personal tokens (`agent_tokens`, `agent_read_tokens`) hold every person's tokens, so the routes that list, make, change and revoke tokens touch only the rows of the acting person, each under an owner rule of its declaration.
@@ -1745,7 +1758,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A row whose stored pair does not name its `last_seq` has no hour, and the read dates it from its issue's event of that number.
   A member with no event has no hour and no date, since the read looks for an event only where `last_seq` is above 0.
 
-- `issue_last_event`, each issue's newest event id, is written by the statement triggers on `events`, the event append's upsert and the release pass `issue-last-event-fill` alone (`internal/dispatch/store/README.md`); `changed_after=` reads it, and no column of `issues` carries it, so the append's update of `issues` stays heap-only.
+- `issue_last_event`, each issue's newest event id, is written by the statement triggers on `events`, the event append's upsert and the release pass `issue-last-event-fill` alone; `changed_after=` reads it, and no column of `issues` carries it, so the append's update of `issues` stays heap-only.
   `issue_folds`, each issue's key and title folded as the Board's `q=` matches them, and `issues_never_appended`, the issues at `last_seq` 0, are written by `ENABLE ALWAYS` row triggers on `issues` alone, in the writing transaction, and each is filled by its migration in one transaction with its triggers; the append, which writes `last_seq` from one value above 0 to another, runs neither trigger's function.
   `issue_list_times`, each issue's `updated_at` and `closed_at`, is written by two row triggers on `issues` in the writing transaction, and its migration fills it in one transaction with them; they are not `ENABLE ALWAYS`, so a write that fires no trigger leaves it behind until `envoy-dispatch refill-issue-list-times` writes it again.
 
@@ -2228,7 +2241,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A head's read observations keep their individual ordering against webhooks even when suites and statuses share a compare-and-swap; where that group is too large to store, the same write keeps the items that still fit, suites before statuses, and marks the record overflowed where a suite is refused for its size.
   After a won write of a head's record, the listener's store records its next observations of that head only after a gap of three times the length of the won try, at most half a write's retry budget.
   A try wins only where no other writer puts the record between its read and its put, so a listener that wrote again at once would leave a writer with a longer try no turn, and the deliveries of that one would fail.
-  The gap ends early enough to leave the delivery that leads the next write its whole retry budget.
+  The gap ends early enough to leave the oldest delivery that waits a whole retry budget.
+  A write that gives up fails only the delivery that leads it, and the next write takes the others while their own time lasts: as a write ends with its leader's time, the oldest with a whole retry budget left leads, or else the one with the most time.
   Dispatch's store leaves no gap: it writes a head's record a few times and ends, and each gap would lengthen a verify read, of which a burst has to end within ten minutes.
   The listener folds the repair answers of one pull commit by commit, so that it decodes the records of one commit at a time, and those of one commit side by side, so that they share a write.
   One after another, each would wait out the gap of the one before it, and the pull could outlast the durable's acknowledgement wait.
@@ -3555,7 +3569,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A listener beside Dispatch that still has a `dispatch` entry runs with Dispatch's grant.
 
 - `natsgrant.NativeSession` holds all the rights at the hub of a session on `native` whose program can run that path, and the auth service gives such a session these rights alone.
-  At the read service it publishes the session's heartbeat and the calls `list`, `mail`, `receipt` and `refuse`, each for the session's own id and context alone, so a further call of that service needs its own change of this grant.
+  At the read service it publishes the session's heartbeat and the calls `list`, `mail`, `receipt`, `refuse` and `read`, each for the session's own id and context alone, so a further call of that service needs its own change of this grant.
   A program that is too old for its session's path may only subscribe there, to the session's deliver subject and Dispatch's control subject, and publishes nothing.
   `natsgrant.NativeSession` does not build on `natsgrant.Session`, which holds the deliver subject of `legacy`, since a session takes its mail by one path alone.
   Both take the rights for Dispatch's live view and the ACP relay from one helper, `viewers`, so a right added there reaches both paths, and one added to `natsgrant.Session` alone reaches no session on `native`.
@@ -4306,6 +4320,51 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A search tries once to take the place, without waiting, and one that is refused walks its slices within their share of its time left, marked `filter_budget`.
   The lists of issues, asks and messages that a filter keeps take no place, because the walk and the full read that they stand before take none: a list within its bound replaces both, and one past its bound adds only the list, which reads no vector if its items pass the bound, and stops one vector past it if only their vectors do.
   It gives the place back only once every helper has given back its connection, so the place bounds the search's work in the process and not in the database, where a cancelled helper's backend can run its statement until PostgreSQL finds the closed socket.
+
+- Lock the rows of `embeddings` in the order of `kind` and `id` before a statement writes several of them, as `lockVectors` in [`internal/dispatch/embedqueue/store.go`](internal/dispatch/embedqueue/store.go) does.
+  A writer of windows takes the owner's search upkeep slot before these rows, because the embedder does.
+
+- Every database login can read the names, bounds and constraints of all tables, and those of a partition of `meaning_vectors` hold its project's key.
+  So a project that is private, or whose latest privacy preparation is not cancelled, has no partition, and its vectors stand in the default partition.
+  The pass that makes the partitions moves such a project's vectors out to the default partition, and back into a partition once the project may have one.
+  Both ways go in steps that commit on their own, and a later pass goes on from the step where one stopped, also after a switch halfway.
+  After 5 s on one project a pass looks after the others, in both directions.
+  Do not let it stop for the build of a graph: until that build ended, a half-moved private project would keep its key in names, and the moved vectors of a half-moved public one would stay out of reach.
+  A walk through a project's vectors passes over those that a writer holds, and the next walk takes them.
+  A walk that moved nothing ends the project's turn if more vectors are left than the last step may take: any at all on the way out, and more than a batch on the way back, where the attach takes the rest.
+  A later pass goes on.
+  Without that rule the walks would follow each other for as long as the writer holds the vectors, and the pass would not end.
+  During a move out, a read of `meaning_vectors` finds only the vectors that have moved; during a move back, it finds only those that have not, until the partition is attached with all of them.
+
+- Each step that makes a name with the project's key holds the project's owner lock (`LockOwner`) from its question whether the project is hidden to its commit, because a switch takes that lock too: once `MeaningVectorNamesHoldKey` answers no for a private project, no later step may make one.
+  A move back takes the lock on the default partition only for its last few vectors and the attach, which reads the default partition once.
+  A step that needs an exclusive lock on the partition or the default partition first locks both `in share update exclusive mode`, before any advisory lock and with a `lock_timeout` above `deadlock_timeout`, so that PostgreSQL cancels a routine autovacuum there.
+  Only then does it take its advisory locks and ask for the exclusive lock within 500 ms.
+  Keep that order, although advisory locks come first elsewhere: every write of the project waits for its owner lock, and none waits for a lock in that mode, which conflicts with a vacuum and with no write.
+  The two steps that make a name, the one that makes the table and the attach, take the project's owner lock among them; the detach and the drop of the graphs take none.
+  Under that lock the attach moves at most one batch, and with more left it goes back to the batches.
+  It counts what is left between that first lock and the owner lock, so that a large project gets its table without waiting and no writer waits for the count.
+  Do not count earlier: the count's own lock on the default partition stays until the step commits, and the step would then wait for another server's attach while that one waits for it.
+  The statement that moves them counts again under the lock, and moves none if more than a batch is left, because a writer can have committed vectors during the wait.
+  Look for the project's vectors in the order of the primary key: the table's statistics are from before the batches, so without `order by` the planner can read the vectors of every other project in the default partition before it finds the few that are left, while the project's writers wait.
+  The drop of an emptied partition has the longer limit itself instead, because autovacuum cleans the partition's TOAST table on its own, `lock table` cannot reach that table, and nobody else waits for a detached one.
+  An autovacuum against wraparound is not cancelled, nor is the build of a graph: the step gives up, and a later pass goes on from there.
+  So the key of a project made private while its graph is built stands in names until that build ends.
+  While a release rolls out, a server of a release without this rule can make the partition again; the next pass of a newer server takes it away.
+
+- While a vector stands in a detached partition, the triggers that delete or clear its copy, and the repair of its owner, do not reach it.
+  So each move compares the vectors with their sources and queues an owner repair where the source or the owner's place in the project is gone.
+  On the way out a batch does so for the vectors that it moves, and on the way back the comparison follows the attach.
+  A batch out also leaves out a vector whose source is gone or has no vector, because no writer can change that while the batch holds the owner's key.
+  Let it leave out a vector for no other reason: a move of an issue to another project and the deletion of a comment take no owner key, so the batch moves those vectors and queues the repair of their owner.
+  It first tries the owners' keys, exclusively, and compares in a later statement, because a statement that did both would compare with a snapshot from before the keys.
+  On the way out the vectors of an owner whose key a writer holds stay for the next walk: the batch would wait for the copy that the writer has written, while the writer can wait for the key of another owner that the batch holds.
+  Every writer of a source takes the owner's key first, and a batch of the owner repair tries it too, so a batch out and a repair leave each other's owner for a later turn.
+  On the way back the batches take no owner key and pass over only the rows that another transaction has locked; a repair that waits for such a batch gives way after 100 ms and tries again.
+  After the attach nothing moves any more, so the comparison queues each owner whose key it does not get.
+  Do not queue every owner that moves: the repair job takes `MeaningVectorOwnerRepairBatch` owners a minute, oldest first, so a large project would hold up the repairs of all others.
+  The table `<partition>_unchecked` keeps the place of the comparison on the way back, from the attach to its end, so a stop does not lose it.
+  The last step of an attach queues each owner that it moves under its lock, because a delete planned before the attach can miss the moved copy; those are at most the few vectors that were left.
 
 - Postgres ends a session of Dispatch that sits idle in a transaction for 15 seconds (`internal/dispatch/store/idle_transaction.go`), so a process that freezes or loses its link lets go of its locks.
   A transaction that waits for longer work outside Postgres first gives that work a limit of its own, and lets its session sit idle for 15 seconds more than that limit: its lock never goes free while the work that it protects still runs.
