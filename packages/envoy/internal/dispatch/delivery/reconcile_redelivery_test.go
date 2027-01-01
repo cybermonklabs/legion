@@ -1143,7 +1143,7 @@ func TestAMergeJudgedOutsideThePopulationDeletesNoNewerRow(t *testing.T) {
 					}}})
 				})
 				writer := pullRequestWriter{pool: pool, github: fake.newTestClient(), attributor: NewAttributor(), clock: clock.Real()}
-				return writer.storeMergedDelivery(ctx, settings, deployMergePayload(42), 42, nil)
+				return writer.storeMergedDelivery(ctx, settings, deployMergePayload(42), 42, githubapp.CommitList{})
 			}
 			saved := settings
 			if row.savedDeployRepo != "" {

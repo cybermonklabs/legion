@@ -35,6 +35,7 @@ type closeShared struct {
 	fenced       map[string]bool
 	applied      map[MergeRow]bool
 	storedShared bool
+	unread       map[string]bool
 }
 
 type closeAnswers struct {
@@ -268,6 +269,7 @@ type liveCISource struct {
 	records  delivery.CIRecords
 	asked    *CloseKeySet
 	requests bool
+	facts    *liveFacts
 }
 
 func (s *Server) ciSourceOf(q core.Queryer, request *closeRequest) *liveCISource {
@@ -320,6 +322,7 @@ func (c *liveCISource) eventHeads(ctx context.Context, asks []cievents.HeadRef) 
 		if err == nil {
 			read.head = heads[i]
 		}
+		c.facts.unread(ctx, "Dispatch's CI record of a commit", err, "repo", strings.ToLower(refs[i].Repo), "commit", refs[i].SHA)
 		reads[index] = KeepAnswer(&c.request.events, ciHeadKeyOf(refs[i].Repo, refs[i].SHA), read)
 	}
 	return reads
@@ -339,6 +342,7 @@ func (c *liveCISource) Head(ctx context.Context, owner, repo, number, sha string
 	}
 	var answer ciRecordAnswer
 	answer.state, answer.held, answer.err = c.records.Head(ctx, owner, repo, number, sha)
+	c.facts.unread(ctx, "the listener's CI record of a pull request", answer.err, "repo", key.repo, "number", number, "commit", sha)
 	KeepAnswer(&c.request.records, key, answer)
 	return answer.state, answer.held, answer.err
 }
@@ -361,7 +365,9 @@ func (c *liveCISource) listings(ctx context.Context, heads []delivery.NewestHead
 		Of(c.server).readCIHeads(ctx, heads, fetch, listings)
 	}
 	for _, index := range fetch {
-		KeepAnswer(&c.request.runs, ciHeadKeyOf(heads[index].Repo, heads[index].HeadSHA), listings[index])
+		key := ciHeadKeyOf(heads[index].Repo, heads[index].HeadSHA)
+		KeepAnswer(&c.request.runs, key, listings[index])
+		c.facts.unread(ctx, "the check runs of a commit", listings[index].err, "repo", key.Repo, "commit", key.Commit)
 	}
 	return listings
 }
@@ -374,7 +380,9 @@ func (c *liveCISource) checkMaps(ctx context.Context, repos []string) (map[strin
 	for _, repo := range repos {
 		c.asked.ciRepo(repo)
 	}
-	return cichecks.ReadHeads(ctx, c.q, repos)
+	held, err := cichecks.ReadHeads(ctx, c.q, repos)
+	c.facts.unread(ctx, "the CI checks maps of repositories", err, "repo", strings.Join(repos, " "))
+	return held, err
 }
 
 func (c *liveCISource) subjects(ctx context.Context, heads []delivery.AttributedHead) ([]CheckStateSubject, error) {

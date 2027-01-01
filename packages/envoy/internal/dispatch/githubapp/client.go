@@ -47,22 +47,22 @@ import (
 var (
 	// ErrNoAppKey is the "no app credentials yet" boot state: the server has no
 	// GitHub App private key, so no installation call can be signed.
-	ErrNoAppKey = errors.New("the app has no private key configured")
+	ErrNoAppKey error = accessError("the app has no private key configured")
 	// ErrNoInstallation is GitHub's 404 for a repository's App installation.
-	ErrNoInstallation = githubreads.OfKind(githubreads.Refused, errors.New("the GitHub App is not installed"))
+	ErrNoInstallation = githubreads.OfKind(githubreads.Refused, accessError("the GitHub App is not installed"))
 	// ErrInstallationSuspended means GitHub lists the App but will not mint a token for it.
-	ErrInstallationSuspended = githubreads.OfKind(githubreads.Refused, errors.New("the GitHub App installation is suspended"))
+	ErrInstallationSuspended = githubreads.OfKind(githubreads.Refused, accessError("the GitHub App installation is suspended"))
 	// ErrInstallationListingTooLarge is a listing past the installation or repository entry cap.
 	ErrInstallationListingTooLarge = errors.New("GitHub App installation listing is too large")
 	// ErrNoContentsRead is an installation whose Contents permission is missing
 	// or "none". Read and write both satisfy read.
-	ErrNoContentsRead = githubreads.OfKind(githubreads.Refused, errors.New("the installation lacks Contents: read"))
+	ErrNoContentsRead = githubreads.OfKind(githubreads.Refused, accessError("the installation lacks Contents: read"))
 	// ErrNoActionsRead is an installation whose Actions permission is missing or
 	// "none" (LEGION-567's reconcile needs it to list workflow runs and jobs).
-	ErrNoActionsRead = githubreads.OfKind(githubreads.Refused, errors.New("the installation lacks Actions: read"))
+	ErrNoActionsRead = githubreads.OfKind(githubreads.Refused, accessError("the installation lacks Actions: read"))
 	// ErrNoPullRequestsRead is an installation whose Pull requests permission is
 	// missing or "none" (LEGION-567's reconcile needs it to read merged PRs).
-	ErrNoPullRequestsRead = githubreads.OfKind(githubreads.Refused, errors.New("the installation lacks Pull requests: read"))
+	ErrNoPullRequestsRead = githubreads.OfKind(githubreads.Refused, accessError("the installation lacks Pull requests: read"))
 	// ErrNoBranch is GitHub's 422 for a configured branch that does not exist,
 	// or its 404 for a repository it cannot find or the installation cannot see;
 	// Branch also answers it for a name that is not exactly a branch's (see Branch).
@@ -78,8 +78,15 @@ var (
 	// as unknown rather than as a commit it placed elsewhere (CheckRepositoryResponse, which
 	// CommitOnBranch, Repository and delivery's own pull-request reads all classify their
 	// answers by).
-	ErrRepositoryUnreadable = githubreads.OfKind(githubreads.Refused, errors.New("the GitHub App cannot read the repository"))
+	ErrRepositoryUnreadable = githubreads.OfKind(githubreads.Refused, accessError("the GitHub App cannot read the repository"))
 )
+
+type accessError string
+
+func (e accessError) Error() string { return string(e) }
+
+// RefusalLogFields is the error's own words, which hold nothing GitHub answered.
+func (e accessError) RefusalLogFields() []any { return []any{"github_access", string(e)} }
 
 const (
 	responseLimit     = 1 << 20

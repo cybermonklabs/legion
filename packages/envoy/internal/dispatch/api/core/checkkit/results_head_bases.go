@@ -2,12 +2,10 @@ package checkkit
 
 import (
 	"context"
-	"log/slog"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -35,6 +33,11 @@ func (g *GateOpenHeads) Heads(ctx context.Context, s *core.Server, issue string,
 	if err != nil {
 		return nil, err
 	}
+	for index := range claimed {
+		claimed[index].ListCut = slices.ContainsFunc(broad, func(h delivery.AttributedHead) bool {
+			return h.ListCut && h.Number == claimed[index].Number && strings.EqualFold(h.RowRepo(), g.Repo)
+		})
+	}
 	broad = slices.DeleteFunc(broad, func(h delivery.AttributedHead) bool {
 		return h.Open && strings.EqualFold(h.RowRepo(), g.Repo)
 	})
@@ -59,7 +62,6 @@ func (c *ComparisonReader) headBases(ctx context.Context, check displaymodel.Che
 	issueKey := check.IssueKey
 	heads, err := c.AttributedHeads(ctx, issueKey)
 	if err != nil {
-		slog.Warn("dispatch: read the pull request heads of a check's issue", append([]any{"issue", issueKey}, apirefusal.LogFields(err)...)...)
 		compared := noBases(model.ReasonReadFailed)
 		compared.headReadErr = err
 		return compared
@@ -157,12 +159,12 @@ func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, 
 		basis := headBasis(head, issueRepo)
 		bases = append(bases, basis)
 		if open && head.Open {
-			subjects = append(subjects, headSubject{basis: basis, repo: head.Repo})
+			subjects = append(subjects, headSubject{basis: basis, repo: head.Repo, listCut: head.ListCut})
 		}
 	}
 	if !open && ordered {
 		if newest := newestMergedHead(heads); newest >= 0 {
-			subjects = append(subjects, headSubject{basis: bases[newest], repo: heads[newest].Repo})
+			subjects = append(subjects, headSubject{basis: bases[newest], repo: heads[newest].Repo, listCut: heads[newest].ListCut})
 		}
 	}
 	return bases, subjects

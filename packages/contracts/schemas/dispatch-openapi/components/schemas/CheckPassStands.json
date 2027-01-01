@@ -14,6 +14,9 @@
     "deploy": {
       "$ref": "#/components/schemas/CheckDeploy"
     },
+    "explanation": {
+      "type": "string"
+    },
     "no_role": {
       "type": "boolean"
     },

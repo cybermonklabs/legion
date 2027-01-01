@@ -596,7 +596,7 @@ func (s *Server) confirmVerifiedCloseExactBranches(ctx context.Context, read *Ve
 		if request.Confirmed[key] {
 			continue
 		}
-		if checkkit.Of(s.Server).ExactBranchAnswer(ctx, key[0], key[1], key[2]) != before {
+		if now, _ := checkkit.Of(s.Server).ExactBranchAnswer(ctx, key[0], key[1], key[2]); now != before {
 			return core.ErrStaleCloseChecks
 		}
 		checkkit.KeepAnswer(&request.Confirmed, key, true)

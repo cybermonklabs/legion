@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -144,6 +145,34 @@ func appendStoredFinalized(ctx context.Context, tx pgx.Tx, broker *events.Broker
 		return nil, nil
 	}
 	return appendFinalizedEvents(ctx, tx, broker, finalizedWrittenHeads, repos, numbers)
+}
+
+func writeOwedFinalizedEvents(ctx context.Context, pool *store.Pool, broker *events.Broker, repoFull string, number int) error {
+	if broker == nil {
+		return nil
+	}
+	tx, err := duty.BeginFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return fmt.Errorf("open the write of the finalized event that %s#%d owes: %w", repoFull, number, err)
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := LockRepositoryHeadWrites(ctx, tx, []string{repoFull}); err != nil {
+		return fmt.Errorf("lock the head writes of %s for the finalized event that #%d owes: %w", repoFull, number, err)
+	}
+	if err := lockHeadLinkReadOf(ctx, tx, repoFull, number); err != nil {
+		return fmt.Errorf("lock %s#%d for the finalized event that it owes: %w", repoFull, number, err)
+	}
+	written, err := appendFinalizedEvents(ctx, tx, broker, finalizedWrittenHeads, []string{repoFull}, []int{number})
+	if err != nil || len(written) == 0 {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the finalized event that %s#%d owes: %w", repoFull, number, err)
+	}
+	for _, event := range written {
+		broker.Publish(event)
+	}
+	return nil
 }
 
 func appendFinalizedEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, query string, args ...any) ([]model.Event, error) {

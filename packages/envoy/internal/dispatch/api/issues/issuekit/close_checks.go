@@ -469,11 +469,7 @@ func (s *Server) ConfirmDryRunClose(ctx context.Context, q core.Queryer, key str
 	if read == nil {
 		return core.ErrStaleCloseChecks
 	}
-	if s.CloseConfirming != nil {
-		if done := s.CloseConfirming(ctx, key); done != nil {
-			defer done()
-		}
-	}
+	defer s.ConfirmingClose(ctx, key)()
 	if err := s.ConfirmLiveCloseRead(ctx, q, key, read); err != nil {
 		return err
 	}
@@ -687,11 +683,7 @@ func (s *Server) ConfirmCloseCheckRead(ctx context.Context, q core.Queryer, key 
 	if read == nil {
 		return false, core.ErrStaleCloseChecks
 	}
-	if s.CloseConfirming != nil {
-		if done := s.CloseConfirming(ctx, key); done != nil {
-			defer done()
-		}
-	}
+	defer s.ConfirmingClose(ctx, key)()
 	queries := delivery.CloseFactQueries{Edit: read.Edit}
 	if read.Run != nil {
 		queries = read.Run.Queries(read.Edit, read.Copies)

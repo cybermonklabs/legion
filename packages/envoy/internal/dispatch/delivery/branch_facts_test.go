@@ -42,7 +42,7 @@ func TestTheRepositoryReadKeepsItsForkAndItsName(t *testing.T) {
 		{"acme/plain", false, false},
 		{"acme/old", false, true},
 	} {
-		if branch, read := branches.DefaultBranchOf(ctx, client, nil, row.repo, asked); branch != "main" || read != RepositoryReadable {
+		if branch, read, _ := branches.DefaultBranchOf(ctx, client, nil, row.repo, asked); branch != "main" || read != RepositoryReadable {
 			t.Fatalf("DefaultBranchOf(%s) = %q, %v; want main, %v", row.repo, branch, read, RepositoryReadable)
 		}
 		if facts := branches.RepositoryFacts(nil, row.repo); facts != (RepositoryFacts{Fork: row.fork, Renamed: row.renamed}) {
@@ -54,7 +54,7 @@ func TestTheRepositoryReadKeepsItsForkAndItsName(t *testing.T) {
 	}
 
 	failing.Store(true)
-	if _, read := branches.DefaultBranchOf(ctx, client, nil, "acme/widgets", asked.Add(BranchCommitStaleAfter)); read != RepositoryReadFailed {
+	if _, read, _ := branches.DefaultBranchOf(ctx, client, nil, "acme/widgets", asked.Add(BranchCommitStaleAfter)); read != RepositoryReadFailed {
 		t.Fatalf("DefaultBranchOf(acme/widgets) while GitHub answers 503 = %v, want %v", read, RepositoryReadFailed)
 	}
 	if facts := branches.RepositoryFacts(nil, "acme/widgets"); facts != (RepositoryFacts{Fork: true}) {
@@ -96,12 +96,12 @@ func TestAFailedReadUnderAnotherSpellingLeavesTheRetainedBranchToItsSpelling(t *
 	ctx := t.Context()
 	branches := &Branches{}
 	asked := time.Now()
-	if branch, read := branches.DefaultBranchOf(ctx, client, nil, "Acme/Tools", asked); branch != "main" || read != RepositoryReadable {
+	if branch, read, _ := branches.DefaultBranchOf(ctx, client, nil, "Acme/Tools", asked); branch != "main" || read != RepositoryReadable {
 		t.Fatalf("the writer's read of Acme/Tools = %q, %v; want main, %v", branch, read, RepositoryReadable)
 	}
 	failing.Store(true)
 	later := asked.Add(BranchCommitStaleAfter)
-	if _, read := branches.DefaultBranchOf(ctx, client, nil, "acme/tools", later); read != RepositoryReadFailed {
+	if _, read, _ := branches.DefaultBranchOf(ctx, client, nil, "acme/tools", later); read != RepositoryReadFailed {
 		t.Fatalf("the writer's read of acme/tools while GitHub answers 503 = %v, want %v", read, RepositoryReadFailed)
 	}
 	for _, row := range []struct {
@@ -112,7 +112,7 @@ func TestAFailedReadUnderAnotherSpellingLeavesTheRetainedBranchToItsSpelling(t *
 	} {
 		before := reads.Load()
 		var carry BranchCarry
-		if branch, read := branches.ReadDefaultBranchOf(ctx, client, &carry, row.spelling, later); branch != row.want || read != RepositoryReadFailed {
+		if branch, read, _ := branches.ReadDefaultBranchOf(ctx, client, &carry, row.spelling, later); branch != row.want || read != RepositoryReadFailed {
 			t.Errorf("a read-only read of %s = %q, %v; want %q, %v", row.spelling, branch, read, row.want, RepositoryReadFailed)
 		}
 		if got := reads.Load() - before; got != 1 {
@@ -137,14 +137,14 @@ func TestARepositoryReadWithNoReaderIsNoReaderAndNotUnseen(t *testing.T) {
 	branches := &Branches{}
 	asked := time.Now()
 
-	if branch, read := branches.DefaultBranchOf(ctx, nil, nil, "acme/widgets", asked); branch != "" || read != RepositoryNoReader {
+	if branch, read, _ := branches.DefaultBranchOf(ctx, nil, nil, "acme/widgets", asked); branch != "" || read != RepositoryNoReader {
 		t.Fatalf("DefaultBranchOf with no reader = %q, %v; want no branch and %v", branch, read, RepositoryNoReader)
 	}
 	if _, read := branches.CachedDefaultBranch("acme/widgets"); read != RepositoryNoReader {
 		t.Fatalf("the cached answer after a read with no reader = %v, want %v", read, RepositoryNoReader)
 	}
 	var carry BranchCarry
-	if _, read := branches.ReadDefaultBranchOf(ctx, nil, &carry, "acme/plain", asked); read != RepositoryNoReader {
+	if _, read, _ := branches.ReadDefaultBranchOf(ctx, nil, &carry, "acme/plain", asked); read != RepositoryNoReader {
 		t.Fatalf("ReadDefaultBranchOf with no reader = %v, want %v", read, RepositoryNoReader)
 	}
 	keyless, err := githubapp.NewRepositoryReader("", func(context.Context, string, string) (string, int64, time.Time, error) {
@@ -153,13 +153,13 @@ func TestARepositoryReadWithNoReaderIsNoReaderAndNotUnseen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if branch, read := branches.DefaultBranchOf(ctx, keyless, nil, "acme/keyless", asked); branch != "" || read != RepositoryNoReader {
+	if branch, read, _ := branches.DefaultBranchOf(ctx, keyless, nil, "acme/keyless", asked); branch != "" || read != RepositoryNoReader {
 		t.Fatalf("DefaultBranchOf with a reader that holds no App key = %q, %v; want no branch and %v", branch, read, RepositoryNoReader)
 	}
 	if _, read := branches.CachedDefaultBranch("acme/keyless"); read != RepositoryNoReader {
 		t.Fatalf("the cached answer after a reader with no App key = %v, want %v", read, RepositoryNoReader)
 	}
-	if _, read := branches.DefaultBranchOf(ctx, client, nil, "acme/hidden", asked); read != RepositoryUnseen {
+	if _, read, _ := branches.DefaultBranchOf(ctx, client, nil, "acme/hidden", asked); read != RepositoryUnseen {
 		t.Fatalf("DefaultBranchOf of a repository GitHub hides from the reader = %v, want %v", read, RepositoryUnseen)
 	}
 	if got := RepositoryNoReader.String(); got != "no reader" {

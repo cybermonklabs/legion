@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  After an issue moves from a repository to its fork, a CI run that passed at the parent repository still counts for a check whose `ci_repo` names the parent.
+time: 2026-12-30T20:56:00Z
+custom:
+  Issue: INFRA-8661

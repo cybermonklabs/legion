@@ -87,6 +87,7 @@ export function checkStanding(check: CheckStateReads): CheckStanding {
   if (readsTheLiveDeploy(check) && check.pass_stands?.reason !== "no_result") {
     return liveStanding(check);
   }
+  if (check.pass_stands?.explanation !== undefined) return { state: "unmarked" };
   const standing = newestFirst(standingResults(check));
   const here = decidingResult(check, standing.filter(standsAtBasis));
   if (here !== undefined) {

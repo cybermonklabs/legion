@@ -685,7 +685,7 @@ func TestAResultsBranchReadRetriesAfterItsCorrectionRollsBack(t *testing.T) {
 		return errors.New("refuse the correction's commit")
 	})
 	now := time.Now()
-	if branch, read := branches.DefaultBranchOf(refused, client, &BranchWrite{Pool: pool, Broker: broker}, head.Repo, now); branch != "main" || read != RepositoryReadable {
+	if branch, read, _ := branches.DefaultBranchOf(refused, client, &BranchWrite{Pool: pool, Broker: broker}, head.Repo, now); branch != "main" || read != RepositoryReadable {
 		t.Fatalf("GitHub answered %q, %v, want main and readable", branch, read)
 	}
 	var recorded bool
@@ -695,7 +695,7 @@ func TestAResultsBranchReadRetriesAfterItsCorrectionRollsBack(t *testing.T) {
 	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 1 || found[0].Protected {
 		t.Fatalf("the failed correction left %+v, want the original unprotected event", found)
 	}
-	if branch, read := branches.DefaultBranchOf(ctx, client, &BranchWrite{Pool: pool, Broker: broker}, head.Repo, now); branch != "main" || read != RepositoryReadable || reads.Load() != 2 {
+	if branch, read, _ := branches.DefaultBranchOf(ctx, client, &BranchWrite{Pool: pool, Broker: broker}, head.Repo, now); branch != "main" || read != RepositoryReadable || reads.Load() != 2 {
 		t.Fatalf("the next writer read answered %q, %v after %d GitHub reads, want main from a second read", branch, read, reads.Load())
 	}
 	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 2 || found[0].Protected || !found[1].Protected {
@@ -740,12 +740,12 @@ func TestAResultsBranchReadRecordsTheGitHubIDOfTheIssueRepository(t *testing.T) 
 	}
 
 	nameRepository(repo)
-	branch, read := (&Branches{}).ReadDefaultBranchOf(ctx, client, &BranchCarry{}, repo, time.Now())
+	branch, read, _ := (&Branches{}).ReadDefaultBranchOf(ctx, client, &BranchCarry{}, repo, time.Now())
 	readable("the read-only read", branch, read)
 	if got := recorded(repo); got != 0 {
 		t.Fatalf("a read-only results read recorded GitHub id %d for %s", got, repo)
 	}
-	branch, read = (&Branches{}).DefaultBranchOf(ctx, client, write, repo, time.Now())
+	branch, read, _ = (&Branches{}).DefaultBranchOf(ctx, client, write, repo, time.Now())
 	readable("the writer's read", branch, read)
 	if got, want := recorded(repo), testRepositoryID(repo); got != want || reads[repo].Load() != 2 {
 		t.Fatalf("after %d GitHub reads, %s's project holds GitHub id %d for %s, want %d from the writer's read", reads[repo].Load(), issue, got, repo, want)
@@ -756,7 +756,7 @@ func TestAResultsBranchReadRecordsTheGitHubIDOfTheIssueRepository(t *testing.T) 
 		func() error { return errors.New("refuse the GitHub id's write") })
 	branches, now := &Branches{}, time.Now()
 	for range 2 {
-		branch, read = branches.DefaultBranchOf(refused, client, write, refusedRepo, now)
+		branch, read, _ = branches.DefaultBranchOf(refused, client, write, refusedRepo, now)
 		readable("a read whose id write fails", branch, read)
 	}
 	var stored bool

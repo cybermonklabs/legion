@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -13,8 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestParallelResultsFetchesKeepReadOnlyParity(t *testing.T) {
@@ -100,6 +104,57 @@ func TestSpeculativeCommitAnswersAreAppliedInDocumentOrder(t *testing.T) {
 	}
 }
 
+func TestAQueuedCommitThatAnotherReadFinishedIsNotAskedAgain(t *testing.T) {
+	t.Parallel()
+	appKey := apitest.FixtureAppPEM(t)
+	for _, fails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the other read fails %t", fails), func(t *testing.T) {
+			t.Parallel()
+			forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+				rig := newDiscoveryRig(t, appKey, "PFQ", parityBeforeMergeCheck)
+				other := *rig
+				other.issue = testserver.IssueInRepository(t, rig.stack.rig.Handler, "PFO", parityRepo, "Work that names one of the commits").Key
+				other.Upload(t, parityBeforeMergeCheck)
+				commits := make([]string, checkkit.ResultsReadConcurrencyForTest+1)
+				for index := range commits {
+					commits[index] = fmt.Sprintf("%040x", 0xc100+index)
+					rig.Record(t, commits[index], "k1", "pass", commits[index])
+				}
+				last := commits[0]
+				other.Record(t, "the other read's pass", "k1", "pass", last)
+				gate := newPullsGate()
+				rig.github.Holds(gate.Hold)
+				before := rig.github.Snapshot()
+				reading := rig.start(t, t.Context(), caller)
+				queued := commits
+				for range checkkit.ResultsReadConcurrencyForTest {
+					started := testwait.Receive(t, "the read's first commits to reach GitHub", gate.arrived)
+					queued = slices.DeleteFunc(slices.Clone(queued), func(sha string) bool { return sha == started })
+				}
+				if !slices.Equal(queued, []string{last}) {
+					t.Fatalf("the read left %v unasked, want %s", queued, last)
+				}
+				rig.github.Answer(pullsKey(parityRepo, last), discoveryAnswered(parityOpenPull(62, last, rig.issue)))
+				finishing := other.start(t, t.Context(), discoveryWriter)
+				if asked := testwait.Receive(t, "the other read's commit to reach GitHub", gate.arrived); asked != last {
+					t.Fatalf("the other read asked GitHub about %s, want %s", asked, last)
+				}
+				want := fmt.Sprintf("%s pull request 62 at %.7s", model.CommitAtBasis, last)
+				var answer *apitest.DiscoveryAnswer
+				if fails {
+					want, answer = notKnownResult, &discoveryServerError
+				}
+				gate.Answer(last, answer)
+				other.Finish(t, testwait.Receive(t, "the other read to answer", finishing), discoveryWriter, "the read that finishes the queued commit")
+				gate.Release()
+				read := rig.Finish(t, testwait.Receive(t, "the read to answer", reading), caller, "the read that queued the commit")
+				wantAsked(t, rig.github.Since(before), pullsKey(parityRepo, last), 1)
+				rig.wantStands(t, read, "k1", last, want)
+			})
+		})
+	}
+}
+
 // A pull request that nobody holds waits for a repository id recorded after its read, so a read of
 // GitHub that took long is stored under the time at which it began, not the time of its write.
 func TestAFetchedCommitAnswerIsStoredUnderTheTimeOfItsRead(t *testing.T) {
@@ -130,7 +185,7 @@ func TestReadOnlyBranchApplicationStoresNoAnswer(t *testing.T) {
 	_, database, served := testserver.ResultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	now := api.ServerResultsNowForTest(served)
-	if branch, read := api.ServerBranchesForTest(served).DefaultBranchOf(t.Context(), api.ServerDepsForTest(served).GitHub, api.ServerBranchWriteForTest(served), parityRepo, now); read != delivery.RepositoryReadable || branch != "main" {
+	if branch, read, _ := api.ServerBranchesForTest(served).DefaultBranchOf(t.Context(), api.ServerDepsForTest(served).GitHub, api.ServerBranchWriteForTest(served), parityRepo, now); read != delivery.RepositoryReadable || branch != "main" {
 		t.Fatalf("resolved branch = %q, read = %v", branch, read)
 	}
 	var carry delivery.BranchCarry
@@ -154,7 +209,7 @@ func TestCancelledBranchApplicationDiscardsACompletedFetch(t *testing.T) {
 	_, database, served := testserver.ResultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	now := api.ServerResultsNowForTest(served)
-	if branch, read := api.ServerBranchesForTest(served).DefaultBranchOf(t.Context(), api.ServerDepsForTest(served).GitHub, api.ServerBranchWriteForTest(served), parityRepo, now); read != delivery.RepositoryReadable || branch != "main" {
+	if branch, read, _ := api.ServerBranchesForTest(served).DefaultBranchOf(t.Context(), api.ServerDepsForTest(served).GitHub, api.ServerBranchWriteForTest(served), parityRepo, now); read != delivery.RepositoryReadable || branch != "main" {
 		t.Fatalf("resolved branch = %q, read = %v", branch, read)
 	}
 	fetched := api.ServerBranchesForTest(served).PrefetchDefaultBranchCommit(t.Context(), database.Pool, api.ServerDepsForTest(served).GitHub,

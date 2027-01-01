@@ -174,7 +174,7 @@ func TestARecoveredDefaultBranchPrecedesAMemoizedFailure(t *testing.T) {
 			return
 		}
 		failing.Store(false)
-		branch, read := (*api.ServerBranchesForTest(served)).DefaultBranchOf(ctx, (*api.ServerDepsForTest(served)).ResultsGitHubForAPI(), nil, apitest.CloseCheckRepo, api.ServerResultsNowForTest(served))
+		branch, read, _ := (*api.ServerBranchesForTest(served)).DefaultBranchOf(ctx, (*api.ServerDepsForTest(served)).ResultsGitHubForAPI(), nil, apitest.CloseCheckRepo, api.ServerResultsNowForTest(served))
 		recovered.Store(branch == "main" && read == delivery.RepositoryReadable)
 		failing.Store(true)
 		failedFirst.Store(failed.Load())
@@ -224,7 +224,7 @@ func TestARecoveredDefaultBranchPrecedesAMemoizedUnseenAnswer(t *testing.T) {
 			return
 		}
 		hidden.Store(false)
-		branch, read := (*api.ServerBranchesForTest(served)).DefaultBranchOf(ctx, (*api.ServerDepsForTest(served)).ResultsGitHubForAPI(), nil, apitest.CloseCheckRepo,
+		branch, read, _ := (*api.ServerBranchesForTest(served)).DefaultBranchOf(ctx, (*api.ServerDepsForTest(served)).ResultsGitHubForAPI(), nil, apitest.CloseCheckRepo,
 			api.ServerResultsNowForTest(served).Add(delivery.BranchCommitStaleAfter))
 		recovered.Store(branch == "main" && read == delivery.RepositoryReadable)
 	}

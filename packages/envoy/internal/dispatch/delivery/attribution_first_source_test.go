@@ -32,6 +32,7 @@ func seedFirstSourceIssues(t *testing.T, ctx context.Context, pool *store.Pool) 
 type firstSourcePull struct {
 	title, body, branch string
 	commits             []string
+	listCut             *bool
 	linkedBy            string
 	merged              bool
 	updated             string
@@ -165,7 +166,7 @@ func storeFirstSourceDelivery(t *testing.T, ctx context.Context, pool *store.Poo
 	t.Helper()
 	inputs := attributionInputsFrom(attributionFacts{
 		Repo: "acme/gadgets", URL: firstSourceURL(number), Title: pull.title, Body: pull.body, HeadRef: pull.branch,
-		CommitMessages: pull.commits,
+		CommitMessages: pull.commits, commitListCut: pull.listCut,
 	})
 	headRepo := pull.headRepository()
 	if strings.EqualFold(headRepo, pull.baseRepository()) {

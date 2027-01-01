@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -622,6 +623,58 @@ func TestAVerifiedCloseReleasesEachFailedNeededClosedCreditWrite(t *testing.T) {
 	}
 }
 
+// A close whose first attempt could not store the pull request it read stores GitHub's kept answer at
+// a later attempt, under the time of its read: a later time would hide an event that arrived between.
+func TestACloseStoresAKeptPullRequestUnderTheTimeOfItsRead(t *testing.T) {
+	t.Parallel()
+	rig := newCloseEvidenceRig(t, "VCKA", "open", "open", false, false, true)
+	clock := clocktest.New(time.Now().UTC().Truncate(time.Second).Add(time.Second))
+	(*api.ServerResultsClockForTest(rig.Served)) = clock.Now
+	read := clock.Now()
+	discovery := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(*rig.answer)
+		clock.Advance(time.Minute)
+	})
+	rig.discoveryAnswer.Store(&discovery)
+	for _, statement := range []string{
+		`create sequence kept_pull_writes`,
+		`create function refuse_first_pull_write() returns trigger language plpgsql as $$
+		begin
+			if nextval('kept_pull_writes') = 1 then
+				raise exception 'this test refuses the first write of the pull request';
+			end if;
+			return new;
+		end $$`,
+		`create trigger refuse_first_pull_write before insert or update on pull_request_heads
+			for each row when (new.number = 91 and new.head_sha = '` + closeEvidenceHead + `')
+			execute function refuse_first_pull_write()`,
+	} {
+		apitest.SeedExec(t, rig.Database, "refuse the first write of the pull request", statement)
+	}
+	asked := "/repos/" + apitest.CloseRepo + "/commits/" + closeEvidenceHead + "/pulls"
+	before := closeRequestGets(rig.Github, asked)
+	if answer := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+rig.Issue,
+		map[string]any{"status": "done"}, "alice"); answer.Code != http.StatusOK || rig.Status(t) != "done" {
+		t.Fatalf("the close answered %d %s and left the issue %s", answer.Code, answer.Body.String(), rig.Status(t))
+	}
+	if got := closeRequestGets(rig.Github, asked) - before; got != 1 {
+		t.Errorf("the close asked GitHub for the pull request %d times, want once", got)
+	}
+	var writes int
+	var checked time.Time
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select (select last_value from kept_pull_writes), checked_at
+		from pull_request_heads where repo = $1 and number = 91 and state = 'open' and head_sha = $2 and checked_at is not null`,
+		rig.repo, closeEvidenceHead).Scan(&writes, &checked); err != nil {
+		t.Fatalf("read the pull request that the close stored: %v", err)
+	}
+	if writes < 2 {
+		t.Fatalf("the close wrote the pull request %d times, want a write after the refused one", writes)
+	}
+	if !checked.Equal(read) {
+		t.Errorf("the pull request is stored as read at %s, want %s, when its read began", checked, read)
+	}
+}
+
 func TestAVerifiedCloseStateDoesNotApplyNeededClosedCredit(t *testing.T) {
 	t.Parallel()
 	rig := newCloseEvidenceRig(t, "VCEN", "closed", "open", false, true, true)
@@ -1016,6 +1069,13 @@ func TestTheTimerFinalizesTheMergeThatACloseStoredForAnotherIssue(t *testing.T) 
 		take["dependency_inputs"] = slot.DependencyInputs
 		apitest.WantStatus(t, "start the waiting task", waiter.Call(t, http.MethodPost, "/tasks/start/take", waiter.Daemon, take), http.StatusOK)
 	})
+	t.Run("GitHub no longer has the pull request", func(t *testing.T) {
+		t.Parallel()
+		rig := closeEvidenceOwedMerge(t, "VCGR")
+		gone := http.HandlerFunc(http.NotFound)
+		rig.otherPull.Store(&gone)
+		wantTimerFinalizesOwedMergeOnce(t, rig)
+	})
 	for _, tc := range []struct {
 		name, project string
 		verified      bool
@@ -1232,7 +1292,7 @@ func TestAClosedPullApplicationRejectsANewerSameSHAWithAnotherBase(t *testing.T)
 	before := closeEvidenceRow(t, rig)
 	facts := checkkit.NewLiveFactsForTest(core.LiveFactsFieldsForTest{Server: rig.Served.Server, ReadOnly: true})
 	for range 2 {
-		if accepted, applied := checkkit.LiveFactsApplyClosedPullForTest(facts, ctx, rig.Issue, pulls, pulls.Heads[0]); accepted || applied {
+		if accepted, applied := checkkit.LiveFactsStorePullForCloseForTest(facts, ctx, rig.Issue, pulls, pulls.Heads[0]); accepted || applied {
 			t.Fatalf("guard-rejected same-SHA row accepted=%t applied=%t; want neither", accepted, applied)
 		}
 	}

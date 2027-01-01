@@ -130,15 +130,15 @@ func (s *Server) VerifiedCloseReader(ctx context.Context, issueKey string, input
 	return store.AsideFromRequest(ctx), reader, release, nil
 }
 
-func (s *Server) ExactBranchAnswer(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
+func (s *Server) ExactBranchAnswer(ctx context.Context, repo, branch, sha string) (delivery.BranchAnswer, error) {
 	contains, err := s.ExactResultCommitOnBranch(ctx, repo, branch, sha)
 	switch {
 	case err != nil:
-		return delivery.BranchUnknown
+		return delivery.BranchUnknown, err
 	case contains:
-		return delivery.BranchCarries
+		return delivery.BranchCarries, nil
 	}
-	return delivery.BranchDoesNotCarry
+	return delivery.BranchDoesNotCarry, nil
 }
 
 // CheckedDeployReads holds, for each repository, the deploys of answers that a check of checks reads.

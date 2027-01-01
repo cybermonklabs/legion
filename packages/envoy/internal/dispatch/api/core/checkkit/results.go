@@ -468,7 +468,7 @@ func (s *Server) VerificationDocumentOfRead(ctx context.Context, issueKey string
 	if err != nil {
 		return model.Artifact{}, false, core.RepositoryAnswer{}, fmt.Errorf("read the Verification document of %s: %w", issueKey, err)
 	}
-	return artifact, true, repo.Answer(issueKey), nil
+	return artifact, true, repo.Answer(ctx, issueKey), nil
 }
 
 func ValidCICheck(check displaymodel.CheckBlock, hasOrdinaryResult bool) bool {

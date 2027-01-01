@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `dispatch results` prints why a check is not known when Dispatch could not get every commit of the pull request that the check needs, and says that a link on the issue decides it.
+time: 2026-12-30T20:55:00Z
+custom:
+  Issue: INFRA-8661

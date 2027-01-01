@@ -110,11 +110,14 @@ func checkStateSubjectsOf(heads []delivery.AttributedHead, formers []checkStateF
 	}
 	for _, head := range heads {
 		if head.Open {
-			add(head.Repo, head.HeadSHA, checkStatePullRequest{Number: head.Number, Branch: head.ApplicabilityBranch(), RowRepo: head.RowRepo(), WholeRead: head.CIReadWholeSHA, WholeAsks: head.CIReadWholeAsks})
+			add(head.Repo, head.HeadSHA, checkStatePullRequest{Number: head.Number, Branch: head.ApplicabilityBranch(), RowRepo: head.RowRepo(), WholeRead: head.CIReadWholeSHA, WholeAsks: head.CIReadWholeAsks, ListCut: head.ListCut})
 		}
 	}
 	for _, f := range formers {
-		add(f.pull.Repo, f.head, checkStatePullRequest{Number: f.pull.Number, Branch: f.pull.Branch, RowRepo: f.pull.RowRepo, IsFormer: true})
+		listCut := slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool {
+			return head.ListCut && head.Number == f.pull.Number && strings.EqualFold(head.RowRepo(), f.pull.RowRepo)
+		})
+		add(f.pull.Repo, f.head, checkStatePullRequest{Number: f.pull.Number, Branch: f.pull.Branch, RowRepo: f.pull.RowRepo, IsFormer: true, ListCut: listCut})
 	}
 	slices.SortFunc(order, func(a, b subjectKey) int {
 		if byRepo := strings.Compare(a.repo, b.repo); byRepo != 0 {

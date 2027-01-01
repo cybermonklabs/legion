@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -22,7 +22,9 @@ import (
 // MergedAt nil where no write has carried the time, which a reader that orders two or more such
 // rows refreshes first (api's fillMergeTimes). AttributionRule is the rule that last judged the
 // row: the reconcile offers a row an older rule judged once more, and also, whatever its rule, one
-// that a write left unread (UpsertPullRequestHead, ListStalePullRequestHeads).
+// that a write left unread (UpsertPullRequestHead, ListStalePullRequestHeads). CutCredit is the
+// number of the pull request that a commit message credits to its issue where Dispatch did not get
+// every commit of it (AttributedHead.ListCut), and 0 for any other. LandedMerge keeps it.
 type MergedPullRequest struct {
 	Repo            string
 	Number          int
@@ -32,6 +34,7 @@ type MergedPullRequest struct {
 	MergedAt        *time.Time
 	AttributionRule int
 	MergedThrough   bool
+	CutCredit       int
 	joiner          struct {
 		repo            string
 		number          int
@@ -58,15 +61,17 @@ func (pull MergedPullRequest) LandedMerge() (MergedPullRequest, bool) {
 	return MergedPullRequest{
 		Repo: pull.joiner.repo, Number: pull.joiner.number, BaseRef: pull.BaseRef, HeadSHA: pull.joiner.head,
 		MergeCommitSHA: pull.joiner.commit, MergedAt: pull.joiner.mergedAt, AttributionRule: pull.joiner.attributionRule,
+		CutCredit: pull.CutCredit,
 	}, true
 }
 
 const mergedColumns = `h.repo, h.number, h.base_ref, h.head_sha, h.merge_commit_sha, h.merged_at, h.attribution_rule,
 	j.number is not null, coalesce(j.repo, ''), coalesce(j.number, 0), coalesce(j.head_sha, ''), coalesce(j.delivered_merge, ''),
-	j.merged_at as joiner_merged_at, coalesce(j.attribution_rule, 0)`
+	j.merged_at as joiner_merged_at, coalesce(j.attribution_rule, 0),
+	case when ` + creditRestsOnCutList + ` then h.number else 0 end`
 
 const mergedNames = `"Repo", "Number", "BaseRef", "HeadSHA", "MergeCommitSHA", "MergedAt", "AttributionRule",
-	"MergedThrough", "JoinerRepo", "JoinerNumber", "JoinerHead", "JoinerCommit", "JoinerMergedAt", "JoinerAttributionRule"`
+	"MergedThrough", "JoinerRepo", "JoinerNumber", "JoinerHead", "JoinerCommit", "JoinerMergedAt", "JoinerAttributionRule", "CutCredit"`
 
 // UnmarshalJSON reads a merged row as CloseFactsStatement folds it under mergedNames, with the joiner
 // LandedMerge answers.
@@ -79,12 +84,13 @@ func (pull *MergedPullRequest) UnmarshalJSON(data []byte) error {
 		JoinerRepo, JoinerHead, JoinerCommit   string
 		JoinerNumber, JoinerAttributionRule    int
 		JoinerMergedAt                         *time.Time
+		CutCredit                              int
 	}
 	if err := json.Unmarshal(data, &row); err != nil {
 		return err
 	}
 	*pull = MergedPullRequest{Repo: row.Repo, Number: row.Number, BaseRef: row.BaseRef, HeadSHA: row.HeadSHA,
-		MergeCommitSHA: row.MergeCommitSHA, MergedAt: row.MergedAt, AttributionRule: row.AttributionRule, MergedThrough: row.MergedThrough}
+		MergeCommitSHA: row.MergeCommitSHA, MergedAt: row.MergedAt, AttributionRule: row.AttributionRule, MergedThrough: row.MergedThrough, CutCredit: row.CutCredit}
 	pull.joiner.repo, pull.joiner.number, pull.joiner.head = row.JoinerRepo, row.JoinerNumber, row.JoinerHead
 	pull.joiner.commit, pull.joiner.mergedAt, pull.joiner.attributionRule = row.JoinerCommit, row.JoinerMergedAt, row.JoinerAttributionRule
 	return nil
@@ -113,7 +119,7 @@ func readMerged(ctx context.Context, q store.Queryer, answers HeadAnswers, what,
 		var pull MergedPullRequest
 		if err := rows.Scan(&pull.Repo, &pull.Number, &pull.BaseRef, &pull.HeadSHA, &pull.MergeCommitSHA,
 			&pull.MergedAt, &pull.AttributionRule, &pull.MergedThrough, &pull.joiner.repo, &pull.joiner.number,
-			&pull.joiner.head, &pull.joiner.commit, &pull.joiner.mergedAt, &pull.joiner.attributionRule); err != nil {
+			&pull.joiner.head, &pull.joiner.commit, &pull.joiner.mergedAt, &pull.joiner.attributionRule, &pull.CutCredit); err != nil {
 			return nil, fmt.Errorf("read %s: %w", what, err)
 		}
 		merged = append(merged, pull)
@@ -311,7 +317,7 @@ func headForRefresh(ctx context.Context, q store.Queryer, repo string, number in
 	var head PullRequestHead
 	err := row.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef,
 		&head.BaseRef, &head.State, &head.IssueKey, &head.EventAt, &head.MergeCommitSHA, &head.MergedAt,
-		&head.AttributionComplete)
+		&head.AttributionComplete, &head.AttributionSource)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PullRequestHead{}, false, nil
 	}
@@ -323,7 +329,7 @@ func headForRefresh(ctx context.Context, q store.Queryer, repo string, number in
 
 const headForRefreshQuery = `
 	select repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at,
-		merge_commit_sha, merged_at, attribution_complete
+		merge_commit_sha, merged_at, attribution_complete, attribution_source
 	from pull_request_heads where repo = $1 and number = $2`
 
 const headForRefreshWriterRead = storedHeadsWith + headForRefreshQuery
@@ -378,7 +384,7 @@ func (c *Branches) CommitHolds(
 ) (answer HoldAnswer, stored bool, before HoldAnswer, err error) {
 	before, storeErr := StoredCommitHold(ctx, pool, repoFull, commit, merge)
 	if storeErr != nil {
-		slog.Warn("dispatch: read whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge}, apirefusal.LogFields(storeErr)...)...)
+		accesslog.Logger(ctx).Warn("dispatch: read whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge}, apirefusal.LogFields(storeErr)...)...)
 	} else if before != HoldUnknown {
 		return before, false, before, nil
 	}
@@ -389,7 +395,7 @@ func (c *Branches) CommitHolds(
 	}
 	if err != nil {
 		if !cannotSeeRepository(err) {
-			slog.Warn("dispatch: ask whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge}, apirefusal.LogFields(err)...)...)
+			accesslog.Logger(ctx).Warn("dispatch: ask whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge}, apirefusal.LogFields(err)...)...)
 		}
 		if storeErr != nil && errors.Is(err, githubapp.ErrNoAppKey) {
 			return HoldUnknown, false, before, storeErr
@@ -438,7 +444,7 @@ func storeCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, m
 		values (lower($1), $2, $3, $4, $5)
 		on conflict (repo, commit_sha, merge_sha) do nothing
 	`, repoFull, commit, merge, holds, now); err != nil {
-		slog.Warn("dispatch: record whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge, "holds", holds}, apirefusal.LogFields(err)...)...)
+		accesslog.Logger(ctx).Warn("dispatch: record whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge, "holds", holds}, apirefusal.LogFields(err)...)...)
 		return false
 	}
 	return true

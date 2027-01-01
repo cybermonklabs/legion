@@ -170,7 +170,7 @@ func CurrentDeploysAnswerErrForTest(v *CurrentDeploysAnswer) error { return v.Er
 
 var ErrCloseFactMissingForTest = ErrCloseFactMissing
 
-var LiveFactsApplyClosedPullForTest = (*liveFacts).applyClosedPull
+var LiveFactsStorePullForCloseForTest = (*liveFacts).storePullForClose
 
 func LiveFactsBranchRowsForTest(v *liveFacts) map[delivery.CloseBranchQuery]bool { return v.branchRows }
 

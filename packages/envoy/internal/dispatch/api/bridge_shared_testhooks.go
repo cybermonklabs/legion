@@ -412,8 +412,8 @@ var ServerReadCloseChecksForTest = func(s *server, ctx context.Context, key stri
 	return issuekit.Of(s.Server).ReadCloseChecks(ctx, key, edit, authorize)
 }
 
-var ServerReadVerifiedCloseStateForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 string) (*issuekit.VerifiedCloseCheckRead, error) {
-	return issuekit.Of(apiMoveServer.Server).ReadVerifiedCloseState(arg0, arg1)
+var ServerReadVerifiedCloseStateForTest = func(s *server, ctx context.Context, issueKey string) (*issuekit.VerifiedCloseCheckRead, error) {
+	return issuekit.Of(s.Server).ReadVerifiedCloseState(ctx, issueKey)
 }
 
 var ServerReadCommentListBasisForTest = func(s *server, ctx context.Context, owner core.Owner) (conversationkit.CommentListBasis, error) {

@@ -71,12 +71,7 @@ func (s *Server) verifiedCloseState(ctx context.Context, key string) (issueClose
 		if err != nil {
 			return issueCloseState{}, err
 		}
-		confirmed := func() {}
-		if s.CloseConfirming != nil {
-			if done := s.CloseConfirming(ctx, key); done != nil {
-				confirmed = done
-			}
-		}
+		confirmed := s.ConfirmingClose(ctx, key)
 		answer := issueCloseState{Issue: key, Blockers: []checkkit.IssueCloseBlocker{}}
 		err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			issue := model.Issue{Key: key}

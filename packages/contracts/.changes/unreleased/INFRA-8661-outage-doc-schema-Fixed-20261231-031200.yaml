@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The Legion outage route of `/api/v2` declares 409 `DOC_SCHEMA`, which it answers where the plan
+  that the outage issue's workflow selected is outside the document schema.
+time: 2026-12-31T03:12:00Z
+custom:
+  Issue: INFRA-8661

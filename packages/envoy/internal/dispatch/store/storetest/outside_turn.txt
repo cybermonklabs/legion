@@ -75,6 +75,7 @@ internal/dispatch/delivery.RecordProductionDeploys
 internal/dispatch/delivery.applyWindowSourceTx
 internal/dispatch/delivery.inRepositoryBranchWrite
 internal/dispatch/delivery.recordWindowObservation
+internal/dispatch/delivery.writeOwedFinalizedEvents
 internal/dispatch/delivery.writePullRequestHead
 internal/dispatch/delivery.writeWindowFacts
 internal/dispatch/docs.(*DecisionStep).catchUpAsk

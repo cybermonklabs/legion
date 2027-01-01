@@ -222,12 +222,12 @@ func TestCommitKeysAreFiledOnlyUnderTheHeadTheyWereReadAt(t *testing.T) {
 		})
 		client := fake.newTestClient()
 		attributor := NewAttributor()
-		messages, err := fetchCommitMessages(ctx, attributor.waits, client, "acme", "gadgets", number)
+		list, err := fetchCommitMessages(ctx, attributor.waits, client, "acme", "gadgets", number)
 		if err != nil {
 			t.Fatalf("prime #%d's conditional commit cache: %v", number, err)
 		}
-		if len(messages) != 100 || messages[99] != ownTrailer {
-			t.Fatalf("the priming read returned %d commits, want 100 ending with x's own trailer", len(messages))
+		if len(list.Messages) != 100 || list.Messages[99] != ownTrailer {
+			t.Fatalf("the priming read returned %d commits, want 100 ending with x's own trailer", len(list.Messages))
 		}
 		if full.Load() != 1 || notModified.Load() != 0 || probes.Load() != 0 {
 			t.Fatalf("the priming read made %d full reads, %d conditional hits and %d empty probes, want 1, 0 and 0",

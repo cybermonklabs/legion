@@ -1,0 +1,1 @@
+alter table public.delivery_pull_requests drop column attribution_commit_list_cut;

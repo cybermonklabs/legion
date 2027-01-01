@@ -63,7 +63,7 @@ func (a eventApply) pullRequest(ctx context.Context, settings *DeliverySettings,
 			return false, []error{err}
 		}
 	}
-	messages, err := a.recordPullRequestHead(ctx, payload, number)
+	read, err := a.recordPullRequestHead(ctx, payload, number)
 	if err != nil {
 		failures = append(failures, err)
 	}
@@ -71,7 +71,7 @@ func (a eventApply) pullRequest(ctx context.Context, settings *DeliverySettings,
 		return false, failures
 	}
 	if settings != nil && isMerge(payload) {
-		wrote, err = a.storeMergedDelivery(ctx, *settings, payload, number, messages)
+		wrote, err = a.storeMergedDelivery(ctx, *settings, payload, number, read)
 		if err != nil {
 			failures = append(failures, deployRepositoryError(err, repo, *settings))
 		}

@@ -747,6 +747,43 @@ export function passLineOf(text: string, id: string): string {
   );
 }
 
+export interface CutListRule {
+  readonly answer: "unknown" | "yes";
+  readonly check: string;
+  readonly pull: { readonly repo: string; readonly number: number; readonly head: string };
+}
+
+export function cutListProblems(answer: JsonValue, printed: string, rule: CutListRule): string[] {
+  const { check: id, pull } = rule;
+  const check = checksOfAnswer(answer).find((each) => each.block_id === id);
+  if (check === undefined) return [`the answer holds no check ${id}`];
+  const problems: string[] = [];
+  if (passOf(check) !== rule.answer) {
+    problems.push(`${id}: a pass stands ${passOf(check)}, want ${rule.answer} with no reason`);
+  }
+  const explanation = textOf(objectOf(check.pass_stands).explanation);
+  if (rule.answer === "yes") {
+    if (explanation !== "") problems.push(`${id}: explained by "${explanation}", want nothing`);
+    return problems;
+  }
+  for (const phrase of [`${pull.repo}#${pull.number}`, "a link decides"]) {
+    if (!explanation.includes(phrase)) {
+      problems.push(`${id}: explained by "${explanation}", want it to hold "${phrase}"`);
+    }
+  }
+  for (const subject of subjectsOf(check)) {
+    if (isHead(objectOf(subject.basis), pull, pull.repo) && subject.answer !== "unknown") {
+      problems.push(
+        `${id}: the subject #${pull.number} reads ${textOf(subject.answer)}, want unknown`
+      );
+    }
+  }
+  if (!checkBlockOf(printed, id).split("\n").includes(`  ${explanation}`)) {
+    problems.push(`${id}: the printed text does not hold the explanation`);
+  }
+  return problems;
+}
+
 export interface ReadFailedWordsRule {
   readonly check: string;
   readonly heads: number;

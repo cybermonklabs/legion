@@ -36,7 +36,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"without a new revision: when nothing blocks the close any more, the close's record replaces the refusal. When Dispatch cannot judge the repeat again, " +
 			"it returns the stored record. Changing the actor, revision, or reason of an existing request gives 409 CLOSE_REQUEST_REUSED. " +
 			closeVerificationDescription +
-			"Dispatch computes the standing check verdicts before taking the issue's lock and compares their inputs under the lock, and again under the project's lock before it writes. Repeated changes, or check answers that Dispatch cannot confirm against stored state, give 503 ISSUE_CHECKS_CHANGED. " +
+			"Dispatch computes the standing check verdicts before taking the issue's lock and compares their inputs under the lock, and again under the project's lock before it writes. Repeated changes, or check answers that Dispatch cannot confirm against stored state, give 503 ISSUE_CHECKS_CHANGED. Dispatch stores the newer pull request facts that the checks need before it decides, so a refused close can raise the issue's last_seq: read the issue again before you close it again. " +
 			"Under the lock, Dispatch answers already_closed for a done issue, then checks the rules in order. " +
 			"A changed revision gives CLOSE_REVISION_STALE. An open child gives CLOSE_CHILD_OPEN. An open attributed pull request " +
 			"gives CLOSE_PULL_REQUEST_OPEN. A non-cancelled task that merges separately gives CLOSE_DELIVERY_MISSING until it " +

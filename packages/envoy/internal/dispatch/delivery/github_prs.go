@@ -245,7 +245,7 @@ func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githuba
 		return attributionFacts{}, "", 1 + list.Pages, err
 	}
 	facts := payloadFacts(repoFull, payload)
-	facts.CommitMessages = list.Messages
+	facts.CommitMessages, facts.commitListCut = list.Messages, &list.Cut
 	return facts, headRepositoryOf(payload, repoFull), 1 + list.Pages, nil
 }
 

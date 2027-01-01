@@ -320,11 +320,6 @@ func (v *closeView) factsOf(issue string, proposed, discovers bool, remote *chec
 				f.Facts.Heads = append(f.Facts.Heads, head)
 			}
 		}
-		for pair, answer := range requested.Predicates {
-			if len(requested.Heads[pair]) == 0 {
-				active.Predicates[pair] = answer
-			}
-		}
 		f.Requested = active
 	}
 	return f

@@ -463,7 +463,7 @@ func (in *Intake) pullRequestWriter() pullRequestWriter {
 	}
 }
 
-func (w pullRequestWriter) storeMergedDelivery(ctx context.Context, settings DeliverySettings, payload map[string]string, number int, messages []string) (bool, error) {
+func (w pullRequestWriter) storeMergedDelivery(ctx context.Context, settings DeliverySettings, payload map[string]string, number int, read githubapp.CommitList) (bool, error) {
 	repoFull, author := payload["repo"], payload["author"]
 
 	if containsString(settings.ExcludedRepos, repoFull) {
@@ -503,7 +503,7 @@ func (w pullRequestWriter) storeMergedDelivery(ctx context.Context, settings Del
 		return false, err
 	}
 
-	return w.attributor.completePullRequest(ctx, w.clock, w.pool, w.github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
+	return w.attributor.completePullRequest(ctx, w.clock, w.pool, w.github, owner, repo, repoFull, number, fetched, read, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
 }
 
 func envelopeHeadMove(payload map[string]string) (before string, reopened bool) {
@@ -518,9 +518,8 @@ func envelopeHeadMove(payload map[string]string) (before string, reopened bool) 
 	return "", false
 }
 
-func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string, mergeEventAt *time.Time) (bool, error) {
-	messages := read
-	if messages == nil {
+func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read githubapp.CommitList, mergeEventAt *time.Time) (bool, error) {
+	if read.Messages == nil {
 		paged, err := fetchCommitMessages(ctx, waits, github, owner, repo, number)
 		if err != nil {
 			if limited, ok := githubapp.AsRateLimit(err); ok {
@@ -528,18 +527,18 @@ func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, p
 			}
 			return false, fmt.Errorf("complete %s#%d: %w", repoFull, number, err)
 		}
-		messages = paged
+		read = paged
 	}
 	inputs := attributionInputsFrom(attributionFacts{
 		Repo: repoFull, URL: fetched.URL, Title: fetched.Title, Body: fetched.Body,
-		HeadRef: fetched.HeadRef, CommitMessages: messages,
+		HeadRef: fetched.HeadRef, CommitMessages: read.Messages, commitListCut: &read.Cut,
 	})
 	inputs.HeadRepo = &fetched.HeadRepo
 	return a.storeCompletedPullRequest(ctx, pool, DeliveryPullRequest{
 		Repo: repoFull, Number: number, Title: fetched.Title, URL: fetched.URL, Author: fetched.Author,
 		CreatedAt: &fetched.CreatedAt, MergedAt: fetched.MergedAt, FirstCommitAt: fetched.FirstCommitAt,
 		MergeCommitSHA: fetched.MergeCommitSHA, Additions: fetched.Additions, Deletions: fetched.Deletions,
-		Rework: IsRework(fetched.Title), Sessions: sessionTrailers(messages),
+		Rework: IsRework(fetched.Title), Sessions: sessionTrailers(read.Messages),
 		Attribution: &inputs, Partial: false,
 	}, mergeEventAt)
 }
@@ -602,10 +601,9 @@ const maxCommitPages = 5
 
 const commitPageLimit = 16 << 20
 
-func fetchCommitMessages(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, number int) ([]string, error) {
+func fetchCommitMessages(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, number int) (githubapp.CommitList, error) {
 	token := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
-	list, err := fetchCommitList(ctx, waits, client, token, owner, repo, number)
-	return list.Messages, err
+	return fetchCommitList(ctx, waits, client, token, owner, repo, number)
 }
 
 func fetchCommitList(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) (githubapp.CommitList, error) {
@@ -726,22 +724,17 @@ func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *
 	return m.reads.read(ctx, pullRequestKey{repo: strings.ToLower(owner + "/" + repo), number: number}, fetch)
 }
 
-func (m *CommitMessageReads) readAt(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, at commitHead) ([]string, error) {
+func (m *CommitMessageReads) readAt(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, at commitHead) (githubapp.CommitList, error) {
 	list, err := m.read(ctx, waits, client, token, owner, repo, number)
-	if err != nil {
-		return nil, err
-	}
-	if at.proves(list) {
-		return list.Messages, nil
+	if err != nil || at.proves(list) {
+		return list, err
 	}
 	if at.sha == "" || at.base == "" {
-		return nil, errCommitsOfNoHead
+		return githubapp.CommitList{}, errCommitsOfNoHead
 	}
 	compared, err := m.compare(ctx, waits, client, token, owner, repo, at.base, at.sha)
-	if err != nil {
-		return nil, err
-	}
-	return append([]string{}, compared.Messages...), nil
+	compared.Messages = append([]string{}, compared.Messages...)
+	return compared, err
 }
 
 func (m *CommitMessageReads) compare(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo, base, head string) (githubapp.CommitList, error) {

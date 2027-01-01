@@ -125,10 +125,28 @@ interface FakeWorkflowRun {
   readonly path: string;
 }
 
-function pageOf<T>(items: readonly T[], url: URL): T[] {
-  const perPage = Math.min(Number(url.searchParams.get("per_page") ?? 30), 100);
+const pullCommitsListed = 250;
+
+const comparePageMost = 250;
+
+function linkedPageOf<T>(
+  items: readonly T[],
+  url: URL,
+  most = 100
+): { readonly page: T[]; readonly headers: Record<string, string> } {
+  const perPage = Math.min(Number(url.searchParams.get("per_page") ?? 30), most);
   const page = Number(url.searchParams.get("page") ?? 1);
-  return items.slice((page - 1) * perPage, page * perPage);
+  const headers: Record<string, string> = {};
+  if (page * perPage < items.length) {
+    const next = new URL(url);
+    next.searchParams.set("page", String(page + 1));
+    headers.Link = `<${next.href}>; rel="next"`;
+  }
+  return { headers, page: items.slice((page - 1) * perPage, page * perPage) };
+}
+
+function pageOf<T>(items: readonly T[], url: URL): T[] {
+  return linkedPageOf(items, url).page;
 }
 
 function pullResponse(fullName: string, number: number, pull: FakePull) {
@@ -1160,7 +1178,10 @@ const fake = {
       if (seeded === undefined) {
         return Response.json({ message: "fixture has no pull request" }, { status: 500 });
       }
-      return Response.json(pullResponse(`${pull[1]}/${pull[2]}`, Number(pull[3]), seeded));
+      return Response.json({
+        ...pullResponse(`${pull[1]}/${pull[2]}`, Number(pull[3]), seeded),
+        commits: (seeded.messages ?? []).length,
+      });
     }
 
     const pullCommits = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/commits$/);
@@ -1172,7 +1193,11 @@ const fake = {
       if (seeded === undefined) {
         return Response.json({ message: "Not Found" }, { status: 404 });
       }
-      return Response.json(pageOf(pullCommitsOf(pullCommits[3] ?? "", seeded), url));
+      const listed = linkedPageOf(
+        pullCommitsOf(pullCommits[3] ?? "", seeded).slice(-pullCommitsListed),
+        url
+      );
+      return Response.json(listed.page, { headers: listed.headers });
     }
 
     const issue = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)$/);
@@ -1319,11 +1344,15 @@ const fake = {
           ? Object.entries(repo.pulls ?? {}).find(([, pull]) => pull.head_sha === head)
           : undefined;
       const ahead = compared === undefined ? [] : pullCommitsOf(...compared);
-      return Response.json({
-        commits: pageOf(ahead, url),
-        status: held === -1 ? "diverged" : held === commits.length - 1 ? "identical" : "behind",
-        total_commits: ahead.length,
-      });
+      const listed = linkedPageOf(ahead, url, comparePageMost);
+      return Response.json(
+        {
+          commits: listed.page,
+          status: held === -1 ? "diverged" : held === commits.length - 1 ? "identical" : "behind",
+          total_commits: ahead.length,
+        },
+        { headers: listed.headers }
+      );
     }
 
     const branchRef = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/git\/ref\/heads\/([^/]+)$/);

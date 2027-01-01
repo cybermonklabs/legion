@@ -109,8 +109,9 @@ func (c comparison) namedCommit() (model.CheckBasis, bool) {
 }
 
 type headSubject struct {
-	basis model.CheckBasis
-	repo  string
+	basis   model.CheckBasis
+	repo    string
+	listCut bool
 }
 
 func noBases(reason string) comparison {
@@ -505,6 +506,9 @@ func (c *ComparisonReader) outsideScope(ctx context.Context, check displaymodel.
 func (c *ComparisonReader) commitStands(
 	ctx context.Context, check displaymodel.CheckBlock, compared comparison, result displaymodel.CheckResult,
 ) model.ResultCommitStands {
+	if basis := compared.derivedAt(result); basis != nil {
+		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}
+	}
 	switch outside, read := c.outsideScope(ctx, check, result); {
 	case !read:
 		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonReadFailed}
@@ -514,9 +518,6 @@ func (c *ComparisonReader) commitStands(
 	var scopedLinked string
 	if ciRepoScope(check) != "" {
 		scopedLinked = c.rowRepository(ctx, check.IssueKey, result.CommitRepo)
-	}
-	if basis := compared.derivedAt(result); basis != nil {
-		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}
 	}
 	if basis := c.resultBasisAt(ctx, check.IssueKey, compared.bases, result); basis != nil {
 		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}

@@ -55,6 +55,17 @@ func (a CloseCheckInputs) EqualBesideApproval(b CloseCheckInputs) bool {
 
 type CloseAuthority func(ctx context.Context) error
 
+// ConfirmingClose runs the server's CloseConfirming for key, and answers what its caller runs once the
+// confirmation ended.
+func (s *Server) ConfirmingClose(ctx context.Context, key string) (done func()) {
+	if s.CloseConfirming != nil {
+		if done := s.CloseConfirming(ctx, key); done != nil {
+			return done
+		}
+	}
+	return func() {}
+}
+
 func (change StatusChange) ClosingSteps(named string, steps []StatusChangeStep) iter.Seq2[string, *delivery.CloseBasisEdit] {
 	return func(yield func(string, *delivery.CloseBasisEdit) bool) {
 		for _, step := range steps {

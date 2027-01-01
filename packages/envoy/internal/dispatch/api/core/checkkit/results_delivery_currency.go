@@ -30,7 +30,7 @@ type landingVisit struct {
 }
 
 func sourcesOfLanding(visits map[int]landingVisit, winner delivery.MergedPullRequest, candidates []delivery.MergedPullRequest, originals []afterMergeStep) []core.RecordedBase {
-	if len(visits) == 0 {
+	if len(originals) == 0 {
 		return nil
 	}
 	type sourceStep struct {

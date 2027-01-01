@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -42,14 +42,14 @@ func (r *RepoScan) Resolve(key string) (own, resolved *string, err error) {
 	return r.Own, r.Resolved, nil
 }
 
-func (r *RepoScan) Answer(key string) RepositoryAnswer {
+func (r *RepoScan) Answer(ctx context.Context, key string) RepositoryAnswer {
 	_, resolved, err := r.Resolve(key)
-	return answeredRepository(key, resolved, err)
+	return answeredRepository(ctx, key, resolved, err)
 }
 
-func answeredRepository(issueKey string, repo *string, err error) RepositoryAnswer {
+func answeredRepository(ctx context.Context, issueKey string, repo *string, err error) RepositoryAnswer {
 	if err != nil {
-		slog.Warn("dispatch: resolve the repository of a check's issue", "issue", issueKey, "error", err)
+		accesslog.Logger(ctx).Warn("dispatch: resolve the repository of a check's issue", "issue", issueKey, "error", err)
 		return RepositoryAnswer{}
 	}
 	return RepositoryAnswer{Repo: repo, Answered: true}
@@ -57,5 +57,5 @@ func answeredRepository(issueKey string, repo *string, err error) RepositoryAnsw
 
 func CheckIssueRepository(ctx context.Context, q store.Queryer, issueKey string) RepositoryAnswer {
 	repo, err := refs.IssueRepository(ctx, q, issueKey)
-	return answeredRepository(issueKey, repo, err)
+	return answeredRepository(ctx, issueKey, repo, err)
 }

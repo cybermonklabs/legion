@@ -197,7 +197,7 @@ func TestAVerifiedCloseTakesTheDefaultBranchThatDispatchLearnedDuringIt(t *testi
 			rig.Record(t, "d1", "pass", apitest.MergeCommit)
 			(*api.ServerBranchesForTest(rig.Served)) = delivery.Branches{}
 			learn := func(branches *delivery.Branches, write *delivery.BranchWrite, want string) {
-				branch, read := branches.DefaultBranchOf(context.Background(), api.ServerDepsForTest(rig.Served).ResultsGitHubForAPI(), write,
+				branch, read, _ := branches.DefaultBranchOf(context.Background(), api.ServerDepsForTest(rig.Served).ResultsGitHubForAPI(), write,
 					apitest.CloseRepo, api.ServerResultsNowForTest(rig.Served).Add(-c.asked))
 				if branch != want || read != delivery.RepositoryReadable {
 					t.Errorf("premise: Dispatch learned %q (%v), want %s", branch, read, want)

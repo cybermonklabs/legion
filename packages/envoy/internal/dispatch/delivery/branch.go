@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"strings"
 	"sync"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -125,17 +125,21 @@ type cachedBranch struct {
 	read          RepositoryRead
 	readAt        time.Time
 	fork, renamed bool
+	failed        EarlierReadError
 }
 
+// DefaultBranchOf answers repoFull's default branch and, where that read is not readable, why: the
+// error of this call's own read, or the EarlierReadError of the held answer it took.
 func (c *Branches) DefaultBranchOf(
 	ctx context.Context, client *githubapp.Client, write *BranchWrite, repoFull string, now time.Time,
-) (string, RepositoryRead) {
+) (string, RepositoryRead, error) {
 	return c.branchOf(ctx, client, write, nil, repoFull, now, true)
 }
 
+// ReadDefaultBranchOf answers as DefaultBranchOf does and keeps what it learns in carry alone.
 func (c *Branches) ReadDefaultBranchOf(
 	ctx context.Context, client *githubapp.Client, carry *BranchCarry, repoFull string, now time.Time,
-) (string, RepositoryRead) {
+) (string, RepositoryRead, error) {
 	return c.branchOf(ctx, client, nil, carry, repoFull, now, true)
 }
 
@@ -194,7 +198,7 @@ func (c *Branches) StoreCommitOnBranch(
 
 func storeBranchRead(ctx context.Context, pool *store.Pool, repoFull, sha string, read branchRead, now time.Time) BranchObservation {
 	if err := recordBranchComparison(ctx, pool, repoFull, read.branch, sha, read.onBranch, now); err != nil {
-		slog.Warn("dispatch: record a commit's branch answer", append([]any{"repo", repoFull, "branch", read.branch, "commit", sha}, apirefusal.LogFields(err)...)...)
+		accesslog.Logger(ctx).Warn("dispatch: record a commit's branch answer", append([]any{"repo", repoFull, "branch", read.branch, "commit", sha}, apirefusal.LogFields(err)...)...)
 		return read.observed
 	}
 	return BranchObservation{Answer: read.answer, Read: true, Stored: true, Found: true}
@@ -205,14 +209,17 @@ func storeBranchRead(ctx context.Context, pool *store.Pool, repoFull, sha string
 // row stays as it was. Read is false where the comparison read no row, as when the branch did not
 // resolve or the read failed; Stored is true where it stored GitHub's answer.
 // Found says that the database lookup found a row, even when its negative answer expired.
-// Reused says that the comparison answered from that row, or from a merge the caller learned, and
-// asked GitHub nothing.
+// DefaultBranchErr is why the default branch was not readable, and Err why the membership was not:
+// they say what a BranchUnknown or BranchUnseen answer could not learn. Reused says that the
+// comparison answered from that row, or from a merge the caller learned, and asked GitHub nothing.
 type BranchObservation struct {
-	Answer BranchAnswer
-	Read   bool
-	Stored bool
-	Found  bool
-	Reused bool
+	Answer           BranchAnswer
+	Read             bool
+	Stored           bool
+	Found            bool
+	Reused           bool
+	DefaultBranchErr error
+	Err              error
 }
 
 func effectiveStoredBranchAnswer(row BranchCommit, found bool, now time.Time) BranchAnswer {
@@ -274,21 +281,22 @@ func (c *Branches) readCommitOnBranch(
 	now time.Time, fetched *BranchComparison,
 ) branchRead {
 	read := RepositoryReadable
+	var observed BranchObservation
 	switch {
 	case branch == DefaultBranch:
-		if branch, read = c.branchOf(ctx, client, write, carry, repoFull, now, false); branch == "" {
-			return branchRead{answer: BranchUnknown}
+		if branch, read, observed.DefaultBranchErr = c.branchOf(ctx, client, write, carry, repoFull, now, false); branch == "" {
+			return branchRead{answer: BranchUnknown, observed: observed}
 		}
 	case c.isDefaultBranch(carry, repoFull, branch):
-		_, read = c.branchOf(ctx, client, write, carry, repoFull, now, false)
+		_, read, observed.DefaultBranchErr = c.branchOf(ctx, client, write, carry, repoFull, now, false)
 	}
 	stored, found, err := readBranchCommit(ctx, pool, repoFull, branch, sha)
-	var observed BranchObservation
 	var learned bool
 	if err != nil {
-		slog.Warn("dispatch: read a commit's branch answer", append([]any{"repo", repoFull, "branch", branch, "commit", sha}, apirefusal.LogFields(err)...)...)
+		accesslog.Logger(ctx).Warn("dispatch: read a commit's branch answer", append([]any{"repo", repoFull, "branch", branch, "commit", sha}, apirefusal.LogFields(err)...)...)
+		observed.Err = err
 	} else {
-		observed = BranchObservation{Answer: effectiveStoredBranchAnswer(stored, found, now), Read: true, Found: found}
+		observed.Answer, observed.Read, observed.Found = effectiveStoredBranchAnswer(stored, found, now), true, found
 		if mergeLearnedOnBranch(answers, repoFull, branch, sha) {
 			learned = observed.Answer != BranchCarries
 			stored, found = BranchCommit{OnBranch: true, CheckedAt: now}, true
@@ -310,6 +318,7 @@ func (c *Branches) readCommitOnBranch(
 		compared = &BranchComparison{onBranch: answer, err: err}
 	}
 	if err != nil {
+		observed.Err = errors.Join(observed.Err, err)
 		if errors.Is(err, githubapp.ErrCompareNotFound) && errors.Is(err, githubapp.ErrRepositoryUnreadable) {
 			if held, fresh := c.get(carry, repoFull, now); fresh && held.read == RepositoryReadable && held.branch != "" && held.branch != branch {
 				if exists, refErr := RepositoryHasBranch(ctx, client, repoFull, branch, held.branch); refErr == nil && !exists {
@@ -318,7 +327,7 @@ func (c *Branches) readCommitOnBranch(
 			}
 		}
 		if !cannotSeeRepository(err) {
-			slog.Warn("dispatch: ask whether a commit is on a branch", append([]any{"repo", repoFull, "branch", branch, "commit", sha}, apirefusal.LogFields(err)...)...)
+			accesslog.Logger(ctx).Warn("dispatch: ask whether a commit is on a branch", append([]any{"repo", repoFull, "branch", branch, "commit", sha}, apirefusal.LogFields(err)...)...)
 			return branchRead{answer: BranchUnknown, compared: compared, observed: observed}
 		}
 		return branchRead{answer: BranchUnseen, compared: compared, observed: observed}
@@ -335,26 +344,27 @@ func branchAnswerOf(onBranch bool) BranchAnswer {
 
 func (c *Branches) branchOf(
 	ctx context.Context, client *githubapp.Client, write *BranchWrite, carry *BranchCarry, repoFull string, now time.Time, askFailed bool,
-) (string, RepositoryRead) {
+) (string, RepositoryRead, error) {
 	held, fresh := c.get(carry, repoFull, now)
 	if fresh && !(askFailed && held.read == RepositoryReadFailed) {
-		return held.branch, held.read
+		return held.branch, held.read, held.failed.seenBy(ctx)
 	}
 	var answer githubapp.RepositoryAnswer
-	read := RepositoryNoReader
+	read, failure := RepositoryNoReader, githubapp.ErrNoAppKey
 	if client != nil {
 		readAt := time.Now()
 		named, err := readRepository(ctx, client, repoFull)
+		failure = err
 		switch {
 		case err == nil:
 			answer, read = named, RepositoryReadable
 			if carry == nil && write != nil && write.Pool != nil && write.Broker != nil {
 				if err := recordRepositoryBranch(ctx, write.Pool, write.Broker, repoFull, answer.DefaultBranch, readAt); err != nil {
-					slog.Warn("dispatch: save repository default branch", append([]any{"repo", repoFull}, apirefusal.LogFields(err)...)...)
+					accesslog.Logger(ctx).Warn("dispatch: save repository default branch", append([]any{"repo", repoFull}, apirefusal.LogFields(err)...)...)
 					now = now.Add(-BranchCommitStaleAfter)
 				}
 				if err := recordProjectRepositoryIDs(ctx, write.Pool, repoFull, answer.ID); err != nil {
-					slog.Warn("dispatch: save a repository's GitHub id", append([]any{"repo", repoFull}, apirefusal.LogFields(err)...)...)
+					accesslog.Logger(ctx).Warn("dispatch: save a repository's GitHub id", append([]any{"repo", repoFull}, apirefusal.LogFields(err)...)...)
 				}
 			}
 		case errors.Is(err, githubapp.ErrNoAppKey):
@@ -362,11 +372,11 @@ func (c *Branches) branchOf(
 		case RepositoryUnreadable(err):
 			read = RepositoryUnseen
 		default:
-			slog.Warn("dispatch: read the default branch of a repository", append([]any{"repo", repoFull}, apirefusal.LogFields(err)...)...)
+			accesslog.Logger(ctx).Warn("dispatch: read the default branch of a repository", append([]any{"repo", repoFull}, apirefusal.LogFields(err)...)...)
 			read = RepositoryReadFailed
 		}
 	}
-	return c.put(carry, repoFull, answer, read, now), read
+	return c.put(carry, repoFull, answer, read, now, failedRead(ctx, failure)), read, failure
 }
 
 func (c *Branches) get(carry *BranchCarry, repo string, now time.Time) (cachedBranch, bool) {
@@ -426,13 +436,13 @@ func StoredBranchAnswer(ctx context.Context, q store.Queryer, repoFull, branch, 
 	return effectiveStoredBranchAnswer(stored, found, now), nil
 }
 
-func (c *Branches) put(carry *BranchCarry, repo string, answer githubapp.RepositoryAnswer, read RepositoryRead, now time.Time) string {
+func (c *Branches) put(carry *BranchCarry, repo string, answer githubapp.RepositoryAnswer, read RepositoryRead, now time.Time, failed EarlierReadError) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	key := strings.ToLower(repo)
 	held, _ := c.heldLocked(carry, repo)
 	held.readAt = now
-	held.read = read
+	held.read, held.failed = read, failed
 	switch {
 	case answer.DefaultBranch != "":
 		held.spelling = repo
