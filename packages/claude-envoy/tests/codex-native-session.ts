@@ -19,7 +19,7 @@ export const NEXT = "01a2b5d3-56bd-7681-b489-339810d0ce50"
 export const LAST = "01a2b5d3-56bd-7681-b489-339810d0ce51"
 export const SEND = "019c0000-0000-7000-8000-000000000001"
 
-export const NATIVE = { path: "native", takesBackQueued: true } as const
+export const NATIVE = { path: "native" } as const
 export const NATIVE_ROW_MS = 15_000
 
 export const cardTo = (thread: string, name: string): string =>

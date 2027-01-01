@@ -26,6 +26,9 @@ import {
   type Process,
   ProtoWorld,
   personsMessage,
+  REMOVED,
+  RemovalAgent,
+  removalMessage,
   roleCopy,
   SESSION,
   World,
@@ -67,7 +70,7 @@ class DeskLibrary extends StandInLibrary {
   }
 
   override async signIn(): Promise<void> {
-    await this.options.signIn(this.life.signal).catch(() => undefined);
+    await this.options.signIn(this.life.signal, "session-mail").catch(() => undefined);
   }
 
   override want(role: RoleName, previous?: string): void {
@@ -96,8 +99,9 @@ class DeskLibrary extends StandInLibrary {
     this.#desk.steps.push("the library has stopped");
   }
 
-  override async end(withinMs?: number) {
+  override async end(withinMs?: number, why?: "replaced") {
     this.#desk.steps.push(`the session ends within ${withinMs}`);
+    this.#desk.ends.push(why);
     return this.#desk.end();
   }
 }
@@ -112,6 +116,9 @@ class Desk {
   readonly requests: TokenPathRequest[] = [];
   readonly askedFor: string[] = [];
   readonly connections: MemoryConnection[] = [];
+  readonly needs: unknown[] = [];
+  readonly ends: unknown[] = [];
+  readonly agent = new RemovalAgent(...REMOVED.topics, REMOVED.team);
   readonly transport: SessionTransport;
   relay: RelayStart | undefined;
   path = "native";
@@ -154,6 +161,7 @@ class Desk {
       view: () => this.runtime.view(),
       save: async (payload) => world.seed(named(payload)),
       mail: async () => this.process.setup(),
+      removals: this.agent.removals,
       openSessionMail: (options) => {
         this.steps.push("the library starts");
         const library = new DeskLibrary(options, this);
@@ -172,7 +180,8 @@ class Desk {
           admitted: () => undefined,
         };
       },
-      signIn: (tokens) => async () => {
+      signIn: (tokens) => async (_signal, need) => {
+        this.needs.push(need);
         await tokens?.trade();
         const connection = this.hub.connect();
         this.connections.push(connection);
@@ -256,6 +265,13 @@ describe("one owner of a session's transport", () => {
       "the library starts",
     ]);
     expect(desk.transport.status()).toEqual({ kind: "connected", path: "native" });
+    await desk.transport.close();
+  });
+
+  test("the sign-in hears what the library needs the connection for", async () => {
+    const desk = new Desk(new World());
+    await desk.start();
+    expect(desk.needs).toEqual(["session-mail"]);
     await desk.transport.close();
   });
 
@@ -611,6 +627,7 @@ describe("a session that another one replaces", () => {
       "the library starts",
       "the session ends within 5000",
     ]);
+    expect(desk.ends).toEqual(["replaced"]);
     expect(desk.transport.status()).toEqual({ kind: "closed" });
     await next.transport.close();
   });
@@ -1125,6 +1142,30 @@ describe("one list of topics for both paths", () => {
     await desk.runtime.saveFollows({ topics: [] });
     await desk.moveTo("native");
     expect(desk.library.options.start.changes).toEqual([]);
+    await desk.transport.close();
+  });
+
+  test("a person's end of a follow that waits for Envoy outlives a move to the relay and back", async () => {
+    const desk = new Desk(new World(REMOVED.seed));
+    await desk.start();
+    const { changes, options } = desk.library;
+    void options.host.give({ ...removalMessage(), answer: () => undefined } as SessionGiven);
+    await desk.world.settle();
+    expect(changes).toMatchObject(REMOVED.topics.map((topic) => ({ topic, kind: "unfollow" })));
+
+    await desk.moveTo("legacy");
+    await desk.world.pass(300_000);
+    await desk.moveTo("native");
+    const { start } = desk.library.options;
+    expect(start.changes).toEqual(changes);
+    expect(desk.agent.steps).not.toContain(`report ${REMOVED.eventId}`);
+
+    const answered = start.changes.map(({ id }) => id);
+    await desk.library.options.host.save(news({ answered, list: list(REMOVED.team) }));
+    await desk.world.pass(300_000);
+    expect(desk.agent.steps.filter((step) => step.startsWith("report"))).toEqual([
+      `report ${REMOVED.eventId}`,
+    ]);
     await desk.transport.close();
   });
 });

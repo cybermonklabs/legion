@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { AGENT_STREAM_INTERRUPT_ANSWER_MS, type Envelope } from "@legion/contracts";
+import {
+  AGENT_STREAM_INTERRUPT_ANSWER_MS,
+  type Envelope,
+  uncapturedTopicWarning,
+} from "@legion/contracts";
 import { agentInputSubject } from "@legion/contracts/envoy-native";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { gapIdOf } from "../../test/native/hex-id";
@@ -266,14 +270,11 @@ const DURABLE: readonly Row[] = [
     ],
   },
   {
-    what: "a followed topic that no stored message can match",
-    seeds: [follows("alerts")],
+    what: "a topic whose messages no stream stores",
     saves: {
-      list: { ...list("alerts"), leavesOut: [{ topic: "alerts", what: ["not_stored"] }] },
+      list: { ...list("a.b"), leavesOut: [{ topic: "a.b", what: ["not_stored"] }] },
     },
-    reads: [
-      "alerts is followed. It does not bring any message, because Envoy stores none under a name that it matches. To hear what agents publish, follow a notifications.team.<name> topic.",
-    ],
+    reads: [uncapturedTopicWarning("a.b", SESSION)],
   },
   {
     what: "a topic that a move or another program added",
@@ -6067,10 +6068,7 @@ describe("what a start gives back", () => {
       })
     );
     const { mail } = await world.start();
-    expect(mail.options.replaced).toEqual([
-      { session: "old-b" },
-      { session: "old-a", answer: "held" },
-    ]);
+    expect(mail.options.replaced).toEqual([{ session: "old-b" }, held]);
     await mail.host.save(news({ replaced: [{ session: "old-b", answer: "taken" }, held] }));
     await world.settle();
     expect(world.read).toEqual([]);
