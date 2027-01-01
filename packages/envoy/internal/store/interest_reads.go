@@ -332,6 +332,8 @@ func (r *Registry) matchLocked(walk func(visit func(key string))) []Interest {
 	return out
 }
 
+// CaughtUpInterest answers whether a row of a copy that has caught up follows one of subjects. A row whose
+// record the stream's leader cannot read may follow any of them, so beside one the answer is true.
 func (r *Registry) CaughtUpInterest(ctx context.Context, subjects ...string) (bool, error) {
 	progress, err := r.watcher.WaitCaughtUp(ctx, time.Second)
 	if err != nil {
@@ -342,6 +344,9 @@ func (r *Registry) CaughtUpInterest(ctx context.Context, subjects ...string) (bo
 	}
 	if err := r.Servable(); err != nil {
 		return false, err
+	}
+	if len(r.watcher.Unread()) > 0 {
+		return true, nil
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
