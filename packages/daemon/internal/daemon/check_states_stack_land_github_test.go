@@ -188,6 +188,14 @@ func (g *statesLandGitHub) answer(req *http.Request, body []byte) (int, any, boo
 			}
 		}
 		return 0, nil, false
+	case method == http.MethodGet && strings.HasPrefix(path, "/commits/") && strings.HasSuffix(path, "/status"):
+		// The merge bot reads a staged commit's combined status beside its check runs (ChecksAt).
+		// No commit of the proof has a commit status, so GitHub answers none, state pending.
+		sha := strings.TrimSuffix(strings.TrimPrefix(path, "/commits/"), "/status")
+		if _, err := g.git(repo, "rev-parse", "--verify", "--quiet", sha+"^{commit}"); err != nil {
+			return http.StatusNotFound, map[string]string{"message": "No commit found for SHA: " + sha}, true
+		}
+		return http.StatusOK, map[string]any{"state": "pending", "sha": sha, "total_count": 0, "statuses": []any{}}, true
 	case method == http.MethodGet && strings.HasPrefix(path, "/commits/") && strings.HasSuffix(path, "/check-runs"):
 		head := strings.TrimSuffix(strings.TrimPrefix(path, "/commits/"), "/check-runs")
 		g.mu.Lock()
