@@ -639,44 +639,86 @@ interface HeldPostgres {
       readonly storeRemoved: boolean;
       readonly templateDataRemoved: boolean;
     };
+    // The reaper's list on disk as reapRunDir left it, and as the reaper reads it.
+    readonly registered?: { readonly key: string; readonly commands?: string[][] }[];
     readonly listed?: { readonly key: string; readonly commands?: string[][] }[];
   };
-  // The servers still running after the reaper ended, by PID.
+  // How the harness process ended, and the servers still running after the reaper ended, by PID.
+  readonly ended: { readonly code: number | null; readonly signal: string | null };
   readonly alive: number[];
   readonly seen: string;
 }
 
-// SLOW(>=2s): a real PostgreSQL, from initdb, and the real reaper after it. Starts one stack's
-// Postgres as the pool does (the template, then a copy of it in worker-0), gives worker-0 a bus
-// store, fails the stack's stop before pg_ctl runs, clears the run directory as a stop does with
-// its logs kept or not (clearRunDirectory), and leaves the rest to the reaper, as a killed run
-// would. The reaper writes to the script's stderr, so runPoolScript returns once it has ended.
-// After `check`, a server the reaper left running is stopped by its exact PID and start time.
-async function withHeldPostgres(
-  keepLogs: boolean,
-  check: (run: HeldPostgres) => void
-): Promise<void> {
+interface HeldRun {
+  // The clear keeps the logs, and DISPATCH_E2E_KEEP_LOGS=1 is set from the start, as a run that
+  // keeps its logs runs.
+  readonly keepLogs: boolean;
+  // The clear's removal of worker-0's bus store fails.
+  readonly storeFails?: true;
+  // Each write of the reaper's list fails from just before the stop: list.json.next is a directory.
+  readonly listUnwritable?: true;
+  // The harness process gets SIGKILL once the stack is up, so no stop and no clear run.
+  readonly killed?: true;
+}
+
+// The reaper's entry for the run directory of a run whose logs may stay (reapRunDir): it removes
+// each stack's data and bus store, and nothing else.
+function dataAndStores(root: string): string[] {
+  const names = ["(", "-name", "pgdata", "-o", "-name", "nats-store", ")"];
+  return [
+    "find",
+    root,
+    "-mindepth",
+    "2",
+    "-maxdepth",
+    "2",
+    ...names,
+    "-exec",
+    "rm",
+    "-rf",
+    "--",
+    "{}",
+    "+",
+  ];
+}
+
+// SLOW(>=2s): a real PostgreSQL, from initdb, and the real reaper after it. A harness process
+// starts one stack's Postgres as the pool does (the template, then a copy of it in worker-0), gives
+// worker-0 a bus store, and then, unless it is killed, fails the stack's stop before pg_ctl runs,
+// clears the run directory as a stop does (clearRunDirectory) and leaves the rest to the reaper.
+// The harness process is a child of runPoolScript's, so a SIGKILL of it ends no test process. The
+// reaper writes to the same stderr, so runPoolScript returns once the reaper has ended. After
+// `check`, a server the reaper left running is stopped by its exact PID and start time.
+async function withHeldPostgres(how: HeldRun, check: (run: HeldPostgres) => void): Promise<void> {
   const bin = process.env.PGBIN;
   if (bin === undefined || bin === "") {
     throw new Error("PGBIN must name the PostgreSQL binaries; the postgresql_server tool sets it");
   }
-  const result = await runPoolScript(
-    `
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+  const harness = `
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
+import * as pool from ${JSON.stringify(pool)};
 import { stackPostgres } from ${JSON.stringify(postgresModule)};
 import { procStat, reaperStarted } from ${JSON.stringify(reaperModule)};
+const how = ${JSON.stringify(how)};
 const tmp = process.env.TMPDIR;
 await reaperStarted();
 const root = mkdtempSync(join(tmp, "pg-"));
 pool.reapRunDir(root, 1);
+const lists = readdirSync(tmp).filter((entry) => entry.startsWith("dispatch-e2e-reaper-"));
+if (lists.length !== 1) throw new Error("expected one reaper list in " + tmp + ": " + lists);
+const list = join(tmp, lists[0], "list.json");
+const listed = () =>
+  JSON.parse(readFileSync(list, "utf8")).map(([key, { commands }]) => ({ commands, key }));
+const messages = (error) =>
+  error instanceof AggregateError ? error.errors.flatMap(messages) : [error.message];
 const postgres = stackPostgres({
   dir: root,
   env: { DISPATCH_E2E_PG_BIN: process.env.PGBIN, DISPATCH_E2E_PG_CONNECTIONS: "10" },
   run: String(process.pid),
 });
 const stack = join(root, "worker-0");
-const record = { root, servers: [] };
+const record = { registered: listed(), root, servers: [] };
 try {
   await postgres.start(0);
   const pid = Number(readFileSync(join(stack, "pgdata", "postmaster.pid"), "utf8").split("\\n")[0]);
@@ -688,6 +730,18 @@ try {
     .filter((entry) => entry.endsWith(".log"))
     .filter((entry) => !entry.split("/").some((part) => part === "pgdata" || part === "nats-store"))
     .sort();
+  if (how.killed) {
+    record.listed = listed();
+    writeSync(1, JSON.stringify(record) + "\\n");
+    process.kill(process.pid, "SIGKILL");
+  }
+  if (how.listUnwritable) mkdirSync(list + ".next");
+  const remove = (path) => {
+    if (how.storeFails && path === join(stack, "nats-store")) {
+      throw new Error("planted: the bus store could not be removed");
+    }
+    rmSync(path, { force: true, recursive: true });
+  };
   try {
     await pool.stopRunningStacks(
       [
@@ -701,14 +755,11 @@ try {
         },
       ],
       false,
-      () => pool.clearRunDirectory(root, ${JSON.stringify(keepLogs)})
+      () => pool.clearRunDirectory(root, how.keepLogs, remove)
     );
     record.stop = { rejected: false };
   } catch (error) {
-    record.stop = {
-      messages: (error instanceof AggregateError ? error.errors : [error]).map((each) => each.message),
-      rejected: true,
-    };
+    record.stop = { messages: messages(error), rejected: true };
   }
   record.afterStop = {
     dataKept: existsSync(join(stack, "pgdata", "postmaster.pid")),
@@ -716,27 +767,40 @@ try {
     storeRemoved: !existsSync(join(stack, "nats-store")),
     templateDataRemoved: !existsSync(join(root, "template", "pgdata")),
   };
-  // The reaper's own list, which it reads once this process is gone.
-  const lists = readdirSync(tmp).filter((entry) => entry.startsWith("dispatch-e2e-reaper-"));
-  if (lists.length !== 1) throw new Error("expected one reaper list in " + tmp + ": " + lists);
-  const entries = JSON.parse(readFileSync(join(tmp, lists[0], "list.json"), "utf8"));
-  record.listed = entries.map(([key, { commands }]) => ({ commands, key }));
+  record.listed = listed();
 } finally {
-  console.log(JSON.stringify(record));
+  writeSync(1, JSON.stringify(record) + "\\n");
 }
+`;
+  const result = await runPoolScript(
+    `
+const harness = Bun.spawnSync([process.execPath, "-e", ${JSON.stringify(harness)}], {
+  env: process.env,
+  stderr: "inherit",
+  stdout: "pipe",
+});
+const printed = harness.stdout.toString().trim().split("\\n").at(-1) || "{}";
+console.log(JSON.stringify({ code: harness.exitCode, record: JSON.parse(printed), signal: harness.signalCode ?? null }));
 `,
-    { env: { PGBIN: bin }, seconds: 50 }
+    {
+      env: { PGBIN: bin, ...(how.keepLogs ? { DISPATCH_E2E_KEEP_LOGS: "1" } : {}) },
+      seconds: 50,
+    }
   );
-  const record = JSON.parse(
-    result.stdout.trim().split("\n").at(-1) ?? "{}"
-  ) as HeldPostgres["record"];
+  const printed = JSON.parse(result.stdout.trim().split("\n").at(-1) ?? "{}") as {
+    readonly code?: number | null;
+    readonly signal?: string | null;
+    readonly record?: HeldPostgres["record"];
+  };
+  const record = printed.record ?? {};
   const servers = record.servers ?? [];
   try {
     check({
       alive: servers.filter((server) => !serverGone(server)).map(({ pid }) => pid),
+      ended: { code: printed.code ?? null, signal: printed.signal ?? null },
       record,
       result,
-      seen: `${JSON.stringify(record)}\n${result.stderr}`,
+      seen: `${JSON.stringify(printed)}\n${result.stderr}`,
     });
   } finally {
     for (const server of servers) {
@@ -752,8 +816,9 @@ try {
 }
 
 test("a Postgres whose stop failed keeps its data for the reaper, whose own stop of it then succeeds, and the reaper removes the discarded run directory", async () => {
-  await withHeldPostgres(false, ({ alive, record, result, seen }) => {
+  await withHeldPostgres({ keepLogs: false }, ({ alive, ended, record, result, seen }) => {
     expect(result.code, seen).toBe(0);
+    expect(ended, seen).toEqual({ code: 0, signal: null });
     expect(record.servers, seen).toHaveLength(1);
     const root = record.root ?? "";
     const held = `Postgres ${join(root, "worker-0", "pgdata")}`;
@@ -784,8 +849,9 @@ test("a Postgres whose stop failed keeps its data for the reaper, whose own stop
 });
 
 test("with its logs kept, a Postgres whose stop failed keeps its data for the reaper, which stops it and then removes only the data, not the logs", async () => {
-  await withHeldPostgres(true, ({ alive, record, result, seen }) => {
+  await withHeldPostgres({ keepLogs: true }, ({ alive, ended, record, result, seen }) => {
     expect(result.code, seen).toBe(0);
+    expect(ended, seen).toEqual({ code: 0, signal: null });
     expect(record.servers, seen).toHaveLength(1);
     const root = record.root ?? "";
     const data = join(root, "worker-0", "pgdata");
@@ -827,4 +893,108 @@ test("with its logs kept, a Postgres whose stop failed keeps its data for the re
     );
     expect(record.stop?.messages?.[1], seen).toContain("the reaper still needs it");
   });
+});
+
+test("with its logs kept, a failed stop, a failed removal of the bus store and a reaper list that cannot be written lose no failure and no log", async () => {
+  await withHeldPostgres(
+    { keepLogs: true, listUnwritable: true, storeFails: true },
+    ({ alive, ended, record, result, seen }) => {
+      expect(result.code, seen).toBe(0);
+      expect(ended, seen).toEqual({ code: 0, signal: null });
+      expect(record.servers, seen).toHaveLength(1);
+      const root = record.root ?? "";
+      const data = join(root, "worker-0", "pgdata");
+      const store = join(root, "worker-0", "nats-store");
+      const held = `Postgres ${data}`;
+      // Every failure reaches the caller: the stop's first, then each path the clear left, then
+      // the reaper list it could not write.
+      expect(record.stop?.rejected, seen).toBe(true);
+      const messages = record.stop?.messages ?? [];
+      expect(messages, seen).toHaveLength(4);
+      expect(messages[0], seen).toBe(
+        "stack 0: the stop of its database failed: planted: the database stop failed before pg_ctl ran"
+      );
+      expect(messages[1], seen).toBe(
+        `${data} stays on disk: the reaper still needs it for "${held}"`
+      );
+      expect(messages[2], seen).toBe(
+        `the removal of ${store} failed, so the reaper keeps it: planted: the bus store could not be removed`
+      );
+      expect(messages[3], seen).toStartWith(
+        `the reaper's list was not written for ${root}: EISDIR`
+      );
+      // The list on disk is still the one reapRunDir wrote, which removes no log.
+      expect(
+        record.registered?.map(({ key }) => key),
+        seen
+      ).toEqual([`directory ${root}`]);
+      expect(record.registered?.[0]?.commands, seen).toEqual([dataAndStores(root)]);
+      expect(
+        record.listed?.map(({ key }) => key),
+        seen
+      ).toEqual([`directory ${root}`, held]);
+      expect(record.listed?.[0]?.commands, seen).toEqual([dataAndStores(root)]);
+      expect(record.afterStop, seen).toEqual({
+        dataKept: true,
+        logsKept: record.logs,
+        storeRemoved: false,
+        templateDataRemoved: true,
+      });
+      // The reaper stopped the server, with no failure, and then removed the data and the store.
+      expect(result.stderr, seen).not.toContain(`e2e/reaper.ts: ${held}:`);
+      expect(result.stderr, seen).not.toContain(`e2e/reaper.ts: directory ${root}:`);
+      expect(alive, seen).toEqual([]);
+      const summary = /ran (\d+) commands, for (\d+) entries \((.*)\)\n/.exec(result.stderr);
+      expect(summary?.slice(1), seen).toEqual(["2", "2", `directory ${root}, ${held}`]);
+      expect(existsSync(data), seen).toBe(false);
+      expect(existsSync(store), seen).toBe(false);
+      // Every log is still on disk after the reaper.
+      expect(record.logs, seen).toHaveLength(4);
+      expect(
+        record.logs?.filter((entry) => !existsSync(join(root, entry))),
+        seen
+      ).toEqual([]);
+    }
+  );
+});
+
+test("a one-stack run with its logs kept that is killed before its stop leaves the reaper a plan that removes no log", async () => {
+  await withHeldPostgres(
+    { keepLogs: true, killed: true },
+    ({ alive, ended, record, result, seen }) => {
+      expect(result.code, seen).toBe(0);
+      expect(ended, seen).toEqual({ code: null, signal: "SIGKILL" });
+      expect(record.servers, seen).toHaveLength(1);
+      const root = record.root ?? "";
+      const data = join(root, "worker-0", "pgdata");
+      const held = `Postgres ${data}`;
+      // From its registration on, the plan for the run directory removes only the data and the store.
+      expect(record.registered?.[0]?.commands, seen).toEqual([dataAndStores(root)]);
+      expect(
+        record.listed?.map(({ key }) => key),
+        seen
+      ).toEqual([`directory ${root}`, held]);
+      expect(record.listed?.[0]?.commands, seen).toEqual([dataAndStores(root)]);
+      // The reaper stopped the server, with no failure, and then removed the data and the store.
+      expect(result.stderr, seen).not.toContain(`e2e/reaper.ts: ${held}:`);
+      expect(result.stderr, seen).not.toContain(`e2e/reaper.ts: directory ${root}:`);
+      expect(alive, seen).toEqual([]);
+      const summary = /ran (\d+) commands, for (\d+) entries \((.*)\)\n/.exec(result.stderr);
+      expect(summary?.slice(1), seen).toEqual(["2", "2", `directory ${root}, ${held}`]);
+      expect(existsSync(data), seen).toBe(false);
+      expect(existsSync(join(root, "worker-0", "nats-store")), seen).toBe(false);
+      expect(existsSync(join(root, "template", "pgdata")), seen).toBe(false);
+      // Every log is still on disk after the reaper.
+      expect(record.logs, seen).toEqual([
+        "template/pg_ctl.log",
+        "template/postgres.log",
+        "worker-0/pg_ctl.log",
+        "worker-0/postgres.log",
+      ]);
+      expect(
+        record.logs?.filter((entry) => !existsSync(join(root, entry))),
+        seen
+      ).toEqual([]);
+    }
+  );
 });

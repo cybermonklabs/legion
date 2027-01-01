@@ -407,8 +407,12 @@ function clearRunDir(keepLogs: boolean): void {
 }
 
 // A stop's clear of the run directory `root`: all of it, or, when its logs stay, each stack's
-// data and bus store in it, and then it says where the logs are.
-export function clearRunDirectory(root: string, keepLogs: boolean): void {
+// data and bus store in it, and then it says where the logs are. `remove` removes one path.
+export function clearRunDirectory(
+  root: string,
+  keepLogs: boolean,
+  remove?: (path: string) => void
+): void {
   const entries = keepLogs ? entriesOf(root) : [];
   if (keepLogs && entries !== undefined) console.error(`${named}: the stacks' logs are in ${root}`);
   clearDirectory(
@@ -418,7 +422,8 @@ export function clearRunDirectory(root: string, keepLogs: boolean): void {
           join(root, entry, "pgdata"),
           join(root, entry, "nats-store"),
         ])
-      : [root]
+      : [root],
+    remove
   );
 }
 
@@ -426,7 +431,8 @@ export function clearRunDirectory(root: string, keepLogs: boolean): void {
 // commands still read (keptWithin), such as the data of a Postgres whose stop failed, stays with
 // the directories that lead to it, and the rest around it goes. Then `watch` gets each path that
 // did not go; its default sets the reaper's entry for `root` to remove those (watchWhatIsLeft).
-// Throws each failure and each path that stayed.
+// Throws each failure and each path that stayed, in the order of `paths`, and then the failure of
+// `watch`, so a reaper list that could not be written hides none of them.
 export function clearDirectory(
   root: string,
   paths: readonly string[],
@@ -434,20 +440,28 @@ export function clearDirectory(
   watch: (root: string, left: readonly string[]) => void = watchWhatIsLeft
 ): void {
   const results = paths.map((path) => ({ failures: removeAround(path, remove), path }));
-  watch(
-    root,
-    results.filter(({ failures }) => failures.length > 0).map(({ path }) => path)
-  );
-  const failures = results.flatMap((result) => result.failures);
+  const failures: unknown[] = results.flatMap((result) => result.failures);
+  try {
+    watch(
+      root,
+      results.filter((result) => result.failures.length > 0).map(({ path }) => path)
+    );
+  } catch (error) {
+    failures.push(
+      new Error(`the reaper's list was not written for ${root}: ${messageOf(error)}`, {
+        cause: error,
+      })
+    );
+  }
   const [first, ...rest] = failures;
   if (failures.length > 0) throw joinErrors(first, rest, `${root} was not cleared`);
 }
 
 // The reaper's entry for `root` after a clear of it: none when every path went, else one that
-// removes only `left`, the paths the clear was asked to remove and did not. What the reaper removes
-// after a path was held is so never more than the clear itself removes in its mode: the logs a
-// keep-logs clear keeps stay also after the reaper. The entry keeps its place in the reaper's list,
-// before the entry of each server in `root`, so the reaper stops those servers first.
+// removes only `left`, the paths the clear was asked to remove and did not, so never more than the
+// clear itself removes in its mode. A list this cannot write keeps the entry reapRunDir set, which
+// is no wider than any clear either. The entry keeps its place in the reaper's list, before the
+// entry of each server in `root`, so the reaper stops those servers first.
 function watchWhatIsLeft(root: string, left: readonly string[]): void {
   const key = directoryKey(root);
   if (left.length === 0) stopReaping(key);
@@ -500,31 +514,38 @@ function entriesOf(root: string): string[] | undefined {
   }
 }
 
+// The reaper's entry for the run directory `root`, set before any stack writes in it, so that the
+// plan on disk never removes more than the stop's clear (clearRunDirectory) does in the mode the
+// run ends in, also when the run is killed before its clear or the clear cannot write the list:
+// all of `root` only for one stack with no DISPATCH_E2E_KEEP_LOGS=1, whose clear removes all of
+// it also after a failed run (clearRunDir keeps logs there only for a stack with a logDir, which
+// only a run of more stacks gives); else only each stack's data and bus store, which every clear
+// removes.
 export function reapRunDir(root: string, count: number): void {
-  const command =
-    count === 1
-      ? ["rm", "-rf", "--", root]
-      : [
-          "find",
-          root,
-          "-mindepth",
-          "2",
-          "-maxdepth",
-          "2",
-          "(",
-          "-name",
-          "pgdata",
-          "-o",
-          "-name",
-          "nats-store",
-          ")",
-          "-exec",
-          "rm",
-          "-rf",
-          "--",
-          "{}",
-          "+",
-        ];
+  const logsMayStay = count > 1 || process.env.DISPATCH_E2E_KEEP_LOGS === "1";
+  const command = logsMayStay
+    ? [
+        "find",
+        root,
+        "-mindepth",
+        "2",
+        "-maxdepth",
+        "2",
+        "(",
+        "-name",
+        "pgdata",
+        "-o",
+        "-name",
+        "nats-store",
+        ")",
+        "-exec",
+        "rm",
+        "-rf",
+        "--",
+        "{}",
+        "+",
+      ]
+    : ["rm", "-rf", "--", root];
   reapIfAbandoned(directoryKey(root), { commands: [command] });
 }
 
