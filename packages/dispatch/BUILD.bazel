@@ -822,7 +822,7 @@ bun_script_test(
 # The lint of the dashboard and the proof editor, as `bun run lint:code` runs it: `lint_biome` and
 # the ESLint shares `lint_eslint_<i>`, each a small test of its own, so CI places each in a leg as
 # it places any test. `bazel test //packages/dispatch:lint` runs them all.
-_LINT_ESLINT_SHARES = 8
+_LINT_ESLINT_SHARES = 10
 
 test_suite(
     name = "lint",
@@ -848,11 +848,11 @@ bun_script_test(
 
 # ESLint's React hook rules and switch rule over one share of web/src's .ts and .tsx files
 # (web/scripts/lint-eslint.ts --shard <i>/<n>, eslint.config.js), held to eslint-suppressions.json.
-# Share <i> holds each file whose place in the sorted list leaves <i> over the count of shares; share
-# 0 also fails a key of the suppressions file that names no listed file. The switch rule reads the
-# programs the typecheck targets compile, so the data holds every input of those targets, with
-# @legion/contracts' generated API modules. Each share builds the TypeScript program of its files
-# again, about 12 s of its time.
+# The shares are runs of the file list ordered by TypeScript program, so most shares build one
+# program, about 10 s of their time; share 0 also fails a key of the suppressions file that names no
+# listed file. The switch rule reads the programs the typecheck targets compile, so the data holds
+# every input of those targets, with @legion/contracts' generated API modules. A share's peak RSS
+# was 3.7 to 4.2 GiB at 963c0ac9, in 8 shares.
 [
     bun_script_test(
         name = "lint_eslint_%d" % index,

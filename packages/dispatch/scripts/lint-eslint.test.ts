@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import reactHooks from "eslint-plugin-react-hooks";
-import { LINT_ROOT, lintedFiles, type Shard, shareOf } from "../web/scripts/lint-eslint.ts";
+import { LINT_ROOT, lintedFiles, type Shard, shareOf } from "../web/scripts/lint-eslint";
 
 const dispatchPackage = fileURLToPath(new URL("../", import.meta.url));
 const repositoryRoot = fileURLToPath(new URL("../../../", import.meta.url));
@@ -392,14 +392,44 @@ test("the shares of the listed files hold each file once, for each count of shar
       twice: [],
     });
   }
-  // Controls: a split that drops the last file and one that also gives share 0 the first file of
-  // each other share, so that the check above can fail both ways.
-  const dropsLast = (list: readonly string[], shard: Shard) => shareOf(list.slice(0, -1), shard);
+  // Controls: a split whose last share drops its last file, and one whose share 0 also takes the
+  // first file of share 1, so that the check above can fail both ways.
+  const last = { index: 2, total: 3 };
+  const dropsLast = (list: readonly string[], shard: Shard) =>
+    shard.index === last.index ? shareOf(list, shard).slice(0, -1) : shareOf(list, shard);
+  const second = { index: 1, total: 3 };
   const doubles = (list: readonly string[], shard: Shard) =>
-    shard.index === 0 ? list.slice(0, shard.total) : shareOf(list, shard);
-  expect(splitFaults(files, 3, dropsLast).missing).toEqual([files.at(-1)]);
-  expect(splitFaults(files, 3, doubles).twice).toEqual([files[1], files[2]]);
+    shard.index === 0
+      ? [...shareOf(list, shard), ...shareOf(list, second).slice(0, 1)]
+      : shareOf(list, shard);
+  expect(splitFaults(files, 3, dropsLast).missing).toEqual(shareOf(files, last).slice(-1));
+  expect(splitFaults(files, 3, doubles).twice).toEqual(shareOf(files, second).slice(0, 1));
   expect(LINT_ROOT).toBe("packages/dispatch/web/src");
+});
+
+test("the shares put the files of one TypeScript program together: app files, then the build's, then tests", () => {
+  const files = [
+    "packages/dispatch/web/src/__tests__/setup.ts",
+    "packages/dispatch/web/src/app.test.tsx",
+    "packages/dispatch/web/src/app.tsx",
+    "packages/dispatch/web/src/asset-sizes-in-build.ts",
+    "packages/dispatch/web/src/features/doc/doc-fixture.ts",
+    "packages/dispatch/web/src/features/doc/ProofDocument.tsx",
+    "packages/dispatch/web/src/features/doc/proof.test.selection.ts",
+    "packages/dispatch/web/src/lib/paths.ts",
+  ];
+  expect([0, 1, 2, 3].map((index) => shareOf(files, { index, total: 4 }))).toEqual([
+    [
+      "packages/dispatch/web/src/app.tsx",
+      "packages/dispatch/web/src/features/doc/ProofDocument.tsx",
+    ],
+    ["packages/dispatch/web/src/lib/paths.ts", "packages/dispatch/web/src/asset-sizes-in-build.ts"],
+    ["packages/dispatch/web/src/__tests__/setup.ts", "packages/dispatch/web/src/app.test.tsx"],
+    [
+      "packages/dispatch/web/src/features/doc/doc-fixture.ts",
+      "packages/dispatch/web/src/features/doc/proof.test.selection.ts",
+    ],
+  ]);
 });
 
 test("each shard lints its share alone, and share 0 alone fails a key for a file that is not listed", () => {

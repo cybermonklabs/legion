@@ -8,10 +8,11 @@
  * suppressions file `packages/dispatch/eslint-suppressions.json` (the one ESLint baseline: path,
  * then rule id, then `{ "count": n }`) and `--max-warnings 0`, and reads ESLint's JSON report.
  *
- * `--shard <i>/<n>` (`i` from 0) lints share `i` of `n`: the files whose place in the sorted list leaves `i` over `n` (`shareOf`). Each file
- * is in exactly one share. ESLint checks the entries of the files it lints; share 0 alone also
- * checks each key of the suppressions file that names no listed file, such as a deleted file or
- * one moved out of web/src.
+ * `--shard <i>/<n>` (`i` from 0) lints share `i` of `n` (`shareOf`): the list, ordered by the
+ * TypeScript program that holds each file, cut into `n` runs of the same length to one file. Each
+ * file is in exactly one share. ESLint checks the entries of the files it lints; share 0 alone
+ * also checks each key of the suppressions file that names no listed file, such as a deleted file
+ * or one moved out of web/src.
  *
  * It prints each problem ESLint reports, as `<path>:<line>:<column> <level> <rule> <message>`,
  * the path from the tree's root, then `ESLint checked <n> files.`. It exits non-zero:
@@ -124,10 +125,25 @@ export function lintedFiles(root: string): string[] {
     .sort();
 }
 
-/** Share `index` of `total` of `files`: each file whose place in the list leaves `index` over
- *  `total`, so the shares are the same size to one file, and each file is in one share. */
+/** A test file and a file of the build's own program, by the patterns of web/tsconfig.test.json
+ *  and web/tsconfig.scripts.json; every other file of web/src is web/tsconfig.app.json's. */
+const TEST_FILE = /\.(test|spec|e2e)(\.[^/]*)?\.tsx?$|fixture[^/]*$|\/__tests__\//;
+const BUILD_FILE = /-in-build[^/]*$/;
+
+/** The place of the program that holds `path` in the order of the shares. The switch rule builds
+ *  the program of each file it lints, about 10 s a program, so a share of one program builds one.
+ *  A file placed in the wrong program still lints, in a share that builds one program more. */
+function programOf(path: string): number {
+  if (BUILD_FILE.test(path)) return 1;
+  return TEST_FILE.test(path) ? 2 : 0;
+}
+
+/** Share `index` of `total` of `files`: `files` ordered by program, then as given, and cut into
+ *  `total` runs whose lengths differ by one file at most. Each file is in exactly one share. */
 export function shareOf(files: readonly string[], { index, total }: Shard): string[] {
-  return files.filter((_, at) => at % total === index);
+  const ordered = [...files].sort((one, other) => programOf(one) - programOf(other));
+  const cut = (at: number) => Math.floor((at * ordered.length) / total);
+  return ordered.slice(cut(index), cut(index + 1));
 }
 
 /** The first ESLint that exists: the tree's package's, the tree's root's, then this checkout's
