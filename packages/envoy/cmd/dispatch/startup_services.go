@@ -149,7 +149,8 @@ func (startup *startupState) configureRuntime() {
 	gitHubCalls.SetAccumulator(githubrate.NewAccumulator(dispatchGitHubCallers...), false)
 	startup.runner.startJob(jobGitHubCallReceipts, func() { gitHubCalls.ReceiptStream().Run(ctx) })
 	gitHubConditional := githubapp.NewConditionalReads()
-	appHolds := newListenerAppHolds(startup.natsClient, ratelimit.New(database.Pool), boot.RedeliveryHook)
+	appHoldReport := githubapp.AppLimitReport(appCfg, gitHubCalls)
+	appHolds := newListenerAppHolds(startup.natsClient, ratelimit.New(database.Pool), boot.RedeliveryHook, appHoldReport)
 
 	built := routes.AppContextOptions{
 		SigningKey:     signingKey,
@@ -246,6 +247,7 @@ func (startup *startupState) configureRuntime() {
 	startup.githubRatePublications = newGitHubRatePublications(met)
 	startup.gitHubConditional = gitHubConditional
 	startup.appHolds = appHolds
+	startup.appHoldReport = appHoldReport
 	startup.serving = make(chan struct{})
 	startup.built = built
 	startup.shares = shares

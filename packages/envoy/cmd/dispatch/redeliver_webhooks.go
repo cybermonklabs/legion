@@ -162,7 +162,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, st
 		return 1
 	}
 	limits := ratelimit.New(database.Pool)
-	appHolds := newListenerAppHolds(natsClient, limits, hook)
+	appHolds := newListenerAppHolds(natsClient, limits, hook, nil)
 	// As main's command: a manual run obeys and records the configured App's own limit scope, and a
 	// continuous run makes the server's passes, under the App's shared scope.
 	options := []githubapp.Option{githubapp.WithLimits(limits), githubapp.WithAppHolds(appHolds)}

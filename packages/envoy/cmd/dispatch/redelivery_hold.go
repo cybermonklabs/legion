@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/redeliver"
 )
@@ -22,6 +23,9 @@ type holdCarry struct {
 	open   func(context.Context) (bus.KeyValue, error)
 	hook   string
 	logger *slog.Logger
+	// report reports each App limit the carry records in the App's github_rate message
+	// (recordAppHold); nil reports none.
+	report func(limitstate.Limit)
 }
 
 func newHoldCarry(natsClient *bus.Client, limits *ratelimit.Store, hook string) *holdCarry {
@@ -101,7 +105,7 @@ func (c *holdCarry) carryWith(ctx context.Context, kv bus.KeyValue) (redeliver.H
 	// for it whether or not a sweep runs again, as they did when Dispatch's sweep stored the limit at
 	// the refusal. It reads the sweep's deadline on Dispatch's clock, as it reads the hold's Until.
 	if err := redeliver.CarryAppHolds(ctx, kv, c.hook, func(primary bool, until time.Time) error {
-		return recordAppHold(ctx, c.limits, primary, time.Until(until))
+		return recordAppHold(ctx, c.limits, primary, time.Until(until), c.report)
 	}); err != nil {
 		return redeliver.Hold{}, err
 	}
@@ -123,6 +127,7 @@ type listenerAppHolds struct {
 	open   func(context.Context) (bus.KeyValue, error)
 	limits *ratelimit.Store
 	hook   string
+	report func(limitstate.Limit)
 
 	mu     sync.Mutex
 	kv     bus.KeyValue
@@ -131,11 +136,11 @@ type listenerAppHolds struct {
 
 // newListenerAppHolds answers the App holds of githubapp.WithAppHolds for the listener's sweep of
 // hook, over natsClient and limits; nil where either is nil, which holds nothing.
-func newListenerAppHolds(natsClient *bus.Client, limits *ratelimit.Store, hook string) githubapp.AppHolds {
+func newListenerAppHolds(natsClient *bus.Client, limits *ratelimit.Store, hook string, report func(limitstate.Limit)) githubapp.AppHolds {
 	if natsClient == nil || limits == nil {
 		return nil
 	}
-	return (&listenerAppHolds{open: openRedeliveryBucket(natsClient), limits: limits, hook: hook}).carry
+	return (&listenerAppHolds{open: openRedeliveryBucket(natsClient), limits: limits, hook: hook, report: report}).carry
 }
 
 func (h *listenerAppHolds) bucket(ctx context.Context) (bus.KeyValue, error) {
@@ -172,7 +177,7 @@ func (h *listenerAppHolds) carry(ctx context.Context) (bool, error) {
 		if wait <= 0 {
 			return nil
 		}
-		if err := recordAppHold(ctx, h.limits, primary, wait); err != nil {
+		if err := recordAppHold(ctx, h.limits, primary, wait, h.report); err != nil {
 			return err
 		}
 		carried = true

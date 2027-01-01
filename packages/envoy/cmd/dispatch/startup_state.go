@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -126,6 +127,9 @@ type startupState struct {
 	// forwarded into the GitHub rate limits before each App call of this process's clients
 	// (newListenerAppHolds).
 	appHolds githubapp.AppHolds
+	// appHoldReport reports each App limit the listener's sweep forwards or owes, once recorded, in
+	// the App's github_rate message (githubapp.AppLimitReport).
+	appHoldReport func(limitstate.Limit)
 
 	appCtx *routes.AppContext
 

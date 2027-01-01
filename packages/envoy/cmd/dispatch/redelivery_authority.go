@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
@@ -17,6 +18,9 @@ type redeliveryAuthority struct {
 	appID    int64
 	limits   *ratelimit.Store
 	attempts *githubreads.Attempts
+	// report reports each App limit the listener's sweep forwards, once recorded, in the App's
+	// github_rate message (githubapp.AppLimitReport); nil reports none.
+	report func(limitstate.Limit)
 	// calls counts the GitHub calls and holds the listener's sweep reports on Dispatch's GitHub
 	// rate counter (bus.RedeliveryCalls); nil counts none.
 	calls *redeliveryCallCounter
@@ -51,7 +55,7 @@ func (a redeliveryAuthority) handle(ctx context.Context, request bus.DispatchRed
 		if request.Until.IsZero() {
 			return answer, errors.New("the App hold has no deadline")
 		}
-		return answer, recordAppHold(ctx, a.limits, request.Primary, request.Wait)
+		return answer, recordAppHold(ctx, a.limits, request.Primary, request.Wait, a.report)
 	case bus.RedeliveryAttempt:
 		return answer, a.recordAttempt(ctx, request)
 	case bus.RedeliveryCalls:
@@ -86,15 +90,23 @@ func (a redeliveryAuthority) recordAttempt(ctx context.Context, request bus.Disp
 // recordAppHold holds the App's calls in Dispatch's ledger (githubapp.AppScope) for wait on
 // Dispatch's clock, under GitHub's primary REST limit or its secondary limit, as Dispatch's App
 // client records a limited answer: the whole wait GitHub gave, as main's Dispatch recorded it when
-// it ran the sweep (githubapp's recordRESTLimit). A wait that has run out holds nothing.
-func recordAppHold(ctx context.Context, limits *ratelimit.Store, primary bool, wait time.Duration) error {
+// it ran the sweep (githubapp's recordRESTLimit). A wait that has run out holds nothing. It hands
+// report the limit it recorded, for the App's github_rate message (githubapp.AppLimitReport), as
+// main's sweep's client reported the limit it recorded; a nil report reports nothing.
+func recordAppHold(ctx context.Context, limits *ratelimit.Store, primary bool, wait time.Duration, report func(limitstate.Limit)) error {
 	if wait <= 0 {
 		return nil
 	}
+	write, cause := limits.Record, githubrate.CauseSecondaryLimit
 	if primary {
-		_, err := limits.RecordRESTPrimary(ctx, githubapp.AppScope, wait, githubrate.CausePrimaryLimit)
+		write, cause = limits.RecordRESTPrimary, githubrate.CausePrimaryLimit
+	}
+	recorded, err := write(ctx, githubapp.AppScope, wait, cause)
+	if err != nil {
 		return err
 	}
-	_, err := limits.Record(ctx, githubapp.AppScope, wait, githubrate.CauseSecondaryLimit)
-	return err
+	if report != nil {
+		report(recorded)
+	}
+	return nil
 }

@@ -339,6 +339,22 @@ func (c *Client) ReportCallerHold(caller string) func(limit limitstate.Limit, st
 	}
 }
 
+// AppLimitReport is a report, on counter, of a limit recorded under AppScope for app's calls, as the
+// App client that records a limited answer reports it (recordRESTLimit, reportHold): a hold on the
+// App in the App's github_rate message. Dispatch reports so the App limits the listener's webhook
+// redelivery sweep forwards to it, which main's Dispatch reported from the sweep's own client while
+// it ran the sweep. Nil where app or counter is nil.
+func AppLimitReport(app *auth.AppConfig, counter *githubrate.Counter) func(limit limitstate.Limit) {
+	if app == nil || counter == nil {
+		return nil
+	}
+	c := &Client{rate: counter, rateApp: app.ClientID, appScope: AppScope}
+	if app.ID > 0 {
+		c.rateApp = strconv.FormatInt(app.ID, 10)
+	}
+	return func(limit limitstate.Limit) { c.reportHold(limit, 0) }
+}
+
 func (c *Client) addHold(limit limitstate.Limit, held limitstate.Held, struck int) {
 	if c == nil || c.rate == nil {
 		return

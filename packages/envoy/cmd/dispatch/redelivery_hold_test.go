@@ -792,7 +792,7 @@ func TestADispatchAppCallSendsNothingWhileAListenerHoldAwaitsForwarding(t *testi
 	ctx := t.Context()
 	h := newHandoff(t, "")
 	h.listenerHoldAwaitingForwarding()
-	holds := newListenerAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook)
+	holds := newListenerAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook, nil)
 	listed := h.webhook.Listings()
 	if _, err := h.dispatchClient(h.webhook.URL(), holds).DeliveryPage(ctx, ""); err == nil || h.webhook.Listings() != listed {
 		t.Fatalf("Dispatch's App call answered %v after %d GETs, want the listener's held limit and none", err, h.webhook.Listings()-listed)
@@ -903,4 +903,87 @@ func TestRedeliverWebhooksSinceRunsWithNoDispatchServer(t *testing.T) {
 	if h.webhook.Listings() == 0 || !strings.Contains(stdout.String(), "guid-held") {
 		t.Fatalf("redeliver-webhooks listed %d times and reported:\n%s\nwant the failed delivery guid-held decided", h.webhook.Listings(), stdout.String())
 	}
+}
+
+// Main's Dispatch ran the sweep, and the sweep's App client reported the App limit it recorded at
+// GitHub's refusal in the App's github_rate message (githubapp's recordRESTLimit and reportHold).
+// Here the listener's sweep forwards that limit, and Dispatch must record it and report it in the
+// same message. Ported from main's TestTheSweepsOwnBackoffHoldsItsCallsAloneForItsOwnCause
+// (internal/dispatch/redeliver/holds_test.go:246-333 at 7b9822673f0c1614eae1e2dd56df22ebb6d3e3fa):
+// its setup of the App's counter and ledger (lines 248-254, 269-284), the App's row (line 311) and
+// the assertions on that row (lines 314-331), unchanged but for the hold's id. Main's test ran a dry
+// run first, whose message gave the App's hold its id (lines 324-326); here no dry run comes first,
+// so the id is the one main's test computes for every other row (line 323). The sweep's own backoff
+// (main's line 312) is the listener's, kept in its bucket, and reaches Dispatch's counter with the
+// sweep's calls (TestTheListenersSweepCallsCountOnDispatchsGitHubCounter). Fails at a0e4c3ad, whose
+// recordAppHold drops the limit it recorded, and with the control that drops it again
+// (controls/c18-report.patch).
+func TestAForwardedAppHoldIsInTheAppsGitHubRateMessage(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const appID = 4242
+	h := newHandoff(t, "")
+	holds := githubrate.NewAccumulator()
+	counter := githubrate.NewCounter()
+	counter.SetAccumulator(holds, false)
+	limits := ratelimit.New(h.pool)
+	limits.SetBy = "dispatch-backoff/1"
+	authority := redeliveryAuthority{hook: h.hook, appID: appID, limits: limits, attempts: githubreads.NewAttempts(h.pool),
+		report: githubapp.AppLimitReport(&auth.AppConfig{ID: appID, ClientID: handoffClientID}, counter)}
+	stop, err := bus.ServeDispatchRedelivery(ctx, connectSettingsBus(t, h.natsURL), authority.handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	h.listener.Dispatch = connectSettingsBus(t, h.natsURL)
+	h.webhook.Limit(http.MethodGet, http.StatusForbidden, http.Header{"Retry-After": {"60"}})
+	report, listings, _ := h.sweep()
+	h.webhook.Limit(http.MethodGet, 0, nil)
+	if report.RateLimitedUntil.IsZero() || listings != 1 {
+		t.Fatalf("UNKNOWN: the sweep GitHub refused returned %+v after %d GETs, want one limited GET", report, listings)
+	}
+	appKey := githubrate.AppKey(strconv.Itoa(appID))
+	_, got := holds.Take(appKey)
+	held := map[string]githubrate.Hold{}
+	for _, hold := range got {
+		scope, _, _ := strings.Cut(hold.HoldID, "@")
+		if _, twice := held[scope]; twice {
+			t.Fatalf("the App's message carries two holds on %s: %+v", scope, got)
+		}
+		held[scope] = hold
+	}
+	want := struct {
+		scope     string
+		stops     githubrate.Stops
+		stopsName string
+		cause     githubrate.Cause
+	}{githubapp.AppScope, githubrate.StopsAll, "", githubrate.CauseSecondaryLimit}
+	var until, started time.Time
+	var cause, setBy *string
+	if err := h.pool.QueryRow(ctx, `select until, started_at, cause, set_by from github_rate_limits where scope = $1`, want.scope).
+		Scan(&until, &started, &cause, &setBy); err != nil {
+		t.Fatalf("read the row of %s: %v", want.scope, err)
+	}
+	if forwardedNullable(cause) != string(want.cause) || forwardedNullable(setBy) != "dispatch-backoff/1" {
+		t.Errorf("the row of %s holds cause %s set by %s, want %s set by dispatch-backoff/1", want.scope, forwardedNullable(cause), forwardedNullable(setBy), want.cause)
+	}
+	hold, found := held[want.scope]
+	if !found {
+		t.Fatalf("the App's message carries no hold on %s: %+v", want.scope, held)
+	}
+	wantID := githubrate.HoldID(want.scope, started)
+	if hold.HoldID != wantID || hold.Until.UnixMilli() != until.UnixMilli() || hold.ScopeKind != githubrate.ScopeApp ||
+		hold.ScopeID != strconv.Itoa(appID) || hold.Stops != want.stops || hold.StopsName != want.stopsName || hold.Cause != want.cause || hold.Detail == "" {
+		t.Errorf("the hold on %s is %+v; want id %s ending at the row's %v, scope app %d, stops %s %q, cause %s, and a line of detail",
+			want.scope, hold, wantID, until, appID, want.stops, want.stopsName, want.cause)
+	}
+}
+
+// forwardedNullable is *s, or null for a null column, as main's nullable
+// (internal/dispatch/redeliver/holds_test.go:336-341 at 7b9822673f0c1614eae1e2dd56df22ebb6d3e3fa).
+func forwardedNullable(s *string) string {
+	if s == nil {
+		return "null"
+	}
+	return *s
 }
