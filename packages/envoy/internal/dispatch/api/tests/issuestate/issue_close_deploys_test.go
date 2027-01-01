@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -548,6 +549,71 @@ func TestSeveralClosesTakeEachDeployKeyOnceInOneOrder(t *testing.T) {
 				t.Errorf("the closes took the deploy keys %q, want %q", taken, tc.want)
 			}
 		})
+	}
+}
+
+// A close whose checks name no program in two repositories takes each repository's program set
+// exclusive, each key alone in a statement of its own and in the close's order, never the two in
+// one statement over keys. With another process holding each set, the close waits for the first
+// repository's set, then for the second's, and completes once each is free.
+func TestACloseWaitsForEachProgramSetItNamesNoProgramOfAlone(t *testing.T) {
+	t.Parallel()
+	const first, last = "acme/first", "acme/last"
+	unnamed := func(program string) core.CloseDeploySampleForTest {
+		return core.CloseDeploySampleForTest{Held: true, Implicit: true, Deploys: []model.Deploy{{Program: program}}}
+	}
+	database := storetest.Open(t)
+	statements := &apitest.StatementCounter{}
+	config := database.Pool.Config()
+	config.ConnConfig.Tracer = statements
+	traced, pid := apitest.OneConnectionStoreOn(t, config)
+	holders := make(map[string]pgx.Tx)
+	for _, repo := range []string{first, last} {
+		holder, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+		if _, err := advisorystore.LockDeployProgramSet(repo, advisorystore.Shared).Exec(t.Context(), holder); err != nil {
+			t.Fatal(err)
+		}
+		holders[repo] = holder
+	}
+	read := core.CloseReadOfDeploysForTest(map[string]core.CloseDeploySampleForTest{
+		first: unnamed(testserver.CloseDeployProgram), last: unnamed(workerProgram),
+	})
+	closed := make(chan error, 1)
+	go func() {
+		closed <- pgx.BeginFunc(t.Context(), traced.Pool, func(tx pgx.Tx) error {
+			return issuekit.LockCloseReads(t.Context(), tx, read)
+		})
+	}()
+	for _, repo := range []string{first, last} {
+		if err, early := storetest.WaitForQueuedBehind(t, holders[repo], pid, closed); early {
+			t.Fatalf("the close ended (%v) before it waited for the program set of %s", err, repo)
+		}
+		if err := holders[repo].Rollback(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := testwait.Receive(t, "the close once both program sets are free", closed); err != nil {
+		t.Fatal(err)
+	}
+	statements.Mu.Lock()
+	defer statements.Mu.Unlock()
+	var sets []string
+	for _, sent := range statements.Sent {
+		if !locksTheProgramSet(sent.Sql) {
+			continue
+		}
+		if repo, alone := sent.Args[0].(string); alone {
+			sets = append(sets, repo)
+		} else {
+			t.Errorf("a statement takes the program sets of %v together: %s", sent.Args, sent.Sql)
+		}
+	}
+	if !slices.Equal(sets, []string{first, last}) {
+		t.Errorf("the close took the program sets of %q, want %q, each alone", sets, []string{first, last})
 	}
 }
 
