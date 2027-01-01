@@ -625,6 +625,7 @@ func TestASoftClaimAcrossAnEdgeListenerAndTheServiceWaitsUntilTheHolderIsSilent(
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := onlyService(t)
+			rolestoretest.WriterBack(t, rig.admin, time.Hour)
 			later := rig.serviceOnAClock(t)
 			edge := rig.edgeBeside(t, "INFRA")
 			tokens := map[string]string{}
