@@ -42,7 +42,8 @@ func decidedRevokes(source []pgmigrate.Migration, cut int, declared []guard, rol
 
 func plainRevokes(source []pgmigrate.Migration, cut int, declared []guard, roles []string) ([]string, error) {
 	var kept []*pg_query.Node
-	files := map[*pg_query.Node]string{}
+	type take struct{ file, start string }
+	taken := map[*pg_query.Node]take{}
 	var asked []string
 	for _, m := range source {
 		if m.Baseline != nil || m.Version > cut {
@@ -65,7 +66,7 @@ func plainRevokes(source []pgmigrate.Migration, cut int, declared []guard, roles
 				if carried(node, roles) && !s.GrantStmt.IsGrant && keepsForTheRoles(s.GrantStmt) {
 					for _, revoke := range oneForEachTable(node) {
 						kept = append(kept, revoke)
-						files[revoke] = m.Name
+						taken[revoke] = take{m.Name, startOf(statement)}
 					}
 				}
 			case *pg_query.Node_DropStmt:
@@ -89,7 +90,7 @@ func plainRevokes(source []pgmigrate.Migration, cut int, declared []guard, roles
 					for _, object := range revoke.GetGrantStmt().Objects {
 						name, _, _ := objectOf(object)
 						if slices.ContainsFunc(words, func(word string) bool { return strings.EqualFold(word, name[strings.LastIndex(name, ".")+1:]) }) {
-							asked = append(asked, fmt.Sprintf("%s takes a right on %s, and a block of %s can drop, rename or move it", files[revoke], name, m.Name))
+							asked = append(asked, fmt.Sprintf("%s takes a right on %s with %q, and a block of %s can drop, rename or move it", taken[revoke].file, name, taken[revoke].start, m.Name))
 						}
 					}
 				}

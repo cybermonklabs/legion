@@ -218,6 +218,9 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string) int {
 		return c.needs(main, needs)
 	}
 
+	if _, err := directoryHead(c.path(migrationsPath)); err != nil {
+		return c.refuse(fmt.Errorf("the migrations of the checkout do not load: %w", err))
+	}
 	if err := c.refuseLostMigrations(ctx, main); err != nil {
 		return c.refuse(stopped(err))
 	}
@@ -624,7 +627,7 @@ type progress struct {
 	command  bool
 	record   bool
 	conflict bool
-	entry    string
+	entries  []string
 	choices  bool
 	older    *calibration.Record
 }
@@ -669,7 +672,7 @@ func (c *nextCut) progress(ctx context.Context, main *trunk, newest pgmigrate.Mi
 			return done, err
 		}
 		if strings.Contains(commit, entryOf+newest.Name) || strings.Contains(text, newerBaseline) {
-			done.entry = entry
+			done.entries = append(done.entries, entry)
 		}
 	}
 	choices, err := ofTheBranch("AM", choicesPath)

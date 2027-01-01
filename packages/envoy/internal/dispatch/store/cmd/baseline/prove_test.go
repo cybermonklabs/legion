@@ -7,7 +7,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -115,22 +114,20 @@ func embeddedProof(t *testing.T) (*proof, []pgmigrate.Migration) {
 func TestTheBaselineEqualsItsHistory(t *testing.T) {
 	t.Parallel()
 	p, baselines := embeddedProof(t)
-	var histories sync.WaitGroup
 	for _, baseline := range baselines {
-		own := *p
-		own.log = &testLog{t: t}
-		histories.Go(func() {
+		t.Run(baseline.Name, func(t *testing.T) {
+			t.Parallel()
+			own := *p
+			own.log = &testLog{t: t}
 			findings, err := own.history(context.Background(), baseline)
 			if err != nil {
-				t.Errorf("the history of %s: %v", baseline.Name, err)
-				return
+				t.Fatal(err)
 			}
 			if len(findings) > 0 {
-				t.Errorf("the history of %s:%s", baseline.Name, findingsOf(findings))
+				t.Errorf("the findings:%s", findingsOf(findings))
 			}
 		})
 	}
-	histories.Wait()
 }
 
 func TestTheBaselineUpgradesADatabaseThePreBaselineSetMigrated(t *testing.T) {

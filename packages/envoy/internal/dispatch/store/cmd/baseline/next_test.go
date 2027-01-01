@@ -225,7 +225,8 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 	if !bytes.Equal(recorded, lowest.Text()) {
 		t.Errorf("the calibration in force is\n%s\nwant the record with the lowest bound\n%s", recorded, lowest.Text())
 	}
-	requireWords(t, stdout, "300000 blocks", nextOlder, "1000000 blocks", commitRecordLine, addEntryLine, runTestsLine, "seq 2 7", "a baseline of 3 migrations")
+	requireWords(t, stdout, "300000 blocks", nextOlder, "1000000 blocks", commitRecordLine, addEntryLine, runTestsLine, "seq 2 7", "a baseline of 3 migrations",
+		"A test of store_test, readiness_test or embedqueue_test that", "A test of one of these three that fails here again and not on main: read", "     - The target baseline_prove_test is no test of the command")
 	requireNoWords(t, stdout, pushScratchLine, commitCutLine)
 	c.git("add", "-A")
 	c.git("commit", "-q", "-m", "the calibration")
@@ -601,6 +602,20 @@ Then run this command from the root of the checkout, with one --recorded for eac
 		c.git("checkout", "-q", "--", migrationsPath+"/"+nextB)
 		c.requireUnchanged()
 	})
+	t.Run("a file among the migrations that is none", func(t *testing.T) {
+		const foreign = migrationsPath + "/.DS_Store"
+		c.hold(foreign, "of a file manager\n")
+		code, stdout, stderr := c.run(c.inputs(c.server)...)
+		if code != exitNoAnswer {
+			t.Errorf("the run exited %d; want %d", code, exitNoAnswer)
+		}
+		requireWords(t, stderr, "the migrations of the checkout do not load", ".DS_Store")
+		requireNoWords(t, stdout, "replays and the proof start")
+		if err := os.Remove(filepath.Join(c.dir, filepath.FromSlash(foreign))); err != nil {
+			t.Fatal(err)
+		}
+		c.requireUnchanged()
+	})
 	t.Run("no release in the history of main", func(t *testing.T) {
 		c.git("tag", "--delete", "legion-envoy-v1.0.0", "legion-envoy-v1.1.0")
 		c.git("push", "-q", "origin", "--delete", "legion-envoy-v1.0.0", "legion-envoy-v1.1.0")
@@ -645,7 +660,7 @@ Test your change with the same server:
 		sequences: "alter default privileges revoke all on sequences from public;\n",
 	}
 	revokes := crafted{
-		firstTake:  "revoke all on next_a from public;\n",
+		firstTake:  "revoke all on next_a from public;\nrevoke select on next_a from public;\n",
 		firstBlock: "do $$ begin alter table next_a rename to away; alter table away rename to next_a; end $$;\n",
 		nextTake:   "revoke all on next_b from public;\n",
 		nextBlock:  "do $$ begin alter table next_b rename to away; alter table away rename to next_b; end $$;\n",
@@ -664,8 +679,9 @@ Test your change with the same server:
 		testsTheChange,
 	}
 	namesRevokes := []string{
-		firstTake + " takes a right on public.next_a, and a block of " + firstBlock + " can",
-		nextTake + " takes a right on public.next_b, and a block of " + nextBlock + " can",
+		firstTake + " takes a right on public.next_a with \"revoke all on next_a from public\", and a block of " + firstBlock + " can",
+		firstTake + " takes a right on public.next_a with \"revoke select on next_a from public\", and a block of " + firstBlock + " can",
+		nextTake + " takes a right on public.next_b with \"revoke all on next_b from public\", and a block of " + nextBlock + " can",
 		"If the line above says that a block can drop, rename or move an object, an earlier file takes a right on that object with REVOKE. Read the block:",
 		"If the object still has the same name after the block, add the REVOKE to the list guards.",
 		"If the block drops the object in an empty database, and the REVOKE names no other object, add the REVOKE to the list dumpedBlocks.",

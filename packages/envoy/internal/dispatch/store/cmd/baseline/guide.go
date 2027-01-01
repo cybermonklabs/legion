@@ -313,16 +313,22 @@ The baseline that failed is %s
 `, baseline)
 }
 
-func undoOf(name, base, entry string) string {
-	added := migrationsPath + "/" + name
-	if entry != "" {
-		added += " " + quoted(entry)[0]
+func undoOf(name, base string, entries []string) string {
+	added, which := migrationsPath+"/"+name, ""
+	switch {
+	case len(entries) == 1:
+		added += " " + quoted(entries[0])[0]
+	case len(entries) > 1:
+		which = "\n   More than one changelog entry of the branch tells of a new baseline. Delete the one of this cut too, and commit that: " + strings.Join(entries, ", ") + "."
 	}
-	return fmt.Sprintf(`     git rm --quiet --force --ignore-unmatch %[1]s
+	return fmt.Sprintf(`   These lines delete the new baseline. If you want to read it later to find a cause, first commit it or copy it to another place.%[6]s
+     git rm --quiet --force --ignore-unmatch %[1]s
      rm -f %[1]s
      git checkout %[2]s -- %[3]s %[4]s
    If a commit holds the cut, commit the undo too:
-     git commit -m "chore(dispatch): undo the cut of %[5]s" -- %[1]s %[3]s %[4]s`, added, base, pinsPath, calibration.Path, name)
+     git commit -m "chore(dispatch): undo the cut of %[5]s" -- %[1]s %[3]s %[4]s
+   If the branch is on origin, push the undo. Then keep the draft pull request for the next cut, or close it:
+     git push origin HEAD`, added, base, pinsPath, calibration.Path, name, which)
 }
 
 var mergeText = steps(`
@@ -419,24 +425,22 @@ After the commit of step 1, nothing uses the PostgreSQL server or the files of t
    When the run is "completed" with the conclusion "success", go to step 4.
    When it is "completed" with another conclusion, a job made no record. Find the cause:
      gh run view --log-failed "$(gh run list --branch {{.scratch}} --limit 1 --json databaseId --jq '.[0].databaseId')"
-   If the cause is in the checkout and no commit corrects it yet, correct it and commit the correction. Then run the lines of step 2 that push the branch.
+   If the cause is in the checkout and no commit corrects it yet, first delete the scratch branch, because the name of the next one holds another commit:
+     git push origin --delete {{.scratch}}
+   Then correct the cause and commit the correction. In each case, run the lines of step 2 that push the branch.
 
-4. Get the three records of the run and give them to this command. The last two lines delete the records and each scratch branch of this baseline:
+4. Get the three records of the run and give them to this command. The last two lines delete the records and the scratch branch:
      records=$(mktemp -d)
      gh run download --dir "$records" "$(gh run list --branch {{.scratch}} --limit 1 --json databaseId --jq '.[0].databaseId')" &&
        {{.command}} --calibration "$records" &&
        rm -r "$records" &&
-       git push origin --delete $(git ls-remote origin "refs/heads/{{.scratches}}" | cut -f2)
+       git push origin --delete {{.scratch}}
 {{- if .goesOn}}
 
 To undo this cut:
 {{.undo}}
 {{- end}}
 `)
-
-func scratchOf(baseline pgmigrate.Migration, commit string) string {
-	return strings.TrimSuffix(baseline.Name, ".up.sql") + "-" + commit + "-cold-migration-calibration"
-}
 
 func (c *nextCut) calibrationSteps(ctx context.Context, main *trunk, set []pgmigrate.Migration, done progress, covered changesInCovered) (string, error) {
 	baseline, _ := pgmigrate.NewestBaseline(set)
@@ -461,13 +465,12 @@ func (c *nextCut) calibrationSteps(ctx context.Context, main *trunk, set []pgmig
 		"commandCommitted": done.command,
 		"onBranch":         done.branch,
 		"workflow":         workflowPath,
-		"scratch":          `"` + scratchOf(baseline, "$(git rev-parse --short=12 HEAD)") + `"`,
-		"scratches":        scratchOf(baseline, "*"),
+		"scratch":          `"` + strings.TrimSuffix(baseline.Name, ".up.sql") + `-$(git rev-parse --short=12 HEAD)-cold-migration-calibration"`,
 		"command":          calibration.CutCommand,
 		"again":            again,
 		"server":           serverDir,
 		"rows":             rowsDir,
-		"undo":             undoOf(baseline.Name, done.base, done.entry),
+		"undo":             undoOf(baseline.Name, done.base, done.entries),
 	})
 	return printed(calibrationText, values), nil
 }
@@ -641,15 +644,13 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
    If a target itself ran out of time, its result is TIMEOUT, or its log says "test timed out" or "ran past its deadline". Then some of its tests did not run. So also run the target again by itself, with the lines for the failed targets, and write the result in the comment below. That result counts as its second run.
    Write the results on the pull request too. Put the failed tests, the kind of their messages and the results of the tests that ran alone in place of <result>. Give no address of a log:
      gh pr comment --body "The tests of the new baseline were compared with main at $(git rev-parse HEAD) in <run>: <result>"
-   Compare the names and the messages of the failed tests, not of the targets, because one target can hold many tests. The first of these lines that fits a test decides:
+   Compare the names and the messages of the failed tests, not of the targets, because one target of store_test holds many tests. The first of these lines that fits a test decides:
      - A test that ran out of time and passes here alone needs no correction. If its target failed for time in both runs here, name the target in the body of the pull request too: it has little time left, and it can fail again in the tests before the merge.
      - A test that runs out of time here alone too, and not on main: run both again. If the answer is the same, the baseline makes the test slower, and it is wrong.
      - A test that runs out of time alone on both counts as a test that fails on main too. A test that fails alone with another message counts as one that fails with that message. The lines below decide.
-     - A test of store_test that passes here the second time needs no correction.
-     - A test of store_test that fails on main too, with the same message, needs no correction.
-     - The target baseline_prove_test is no test of the command: it proves the new baseline again. If it fails here again, do not edit the command. If its message says that the upgrade differs, and a migration of main after the cut is the cause, correct that migration on main first. In each other case, the baseline is wrong.
-     - A test about the pins, the calibration or the command that fails here again and not on main: correct that file.
-     - Each other test that fails here again and not on main: read what its failed check compares. In these cases, correct the test, and the baseline stays:
+     - A test of store_test, readiness_test or embedqueue_test that passes here the second time needs no correction.
+     - A test of one of these three that fails on main too, with the same message, needs no correction.
+     - A test of one of these three that fails here again and not on main: read what its failed check compares. In these cases, correct the test, and the baseline stays:
          - The check compares the list or the text of the migration files. The test must leave out the baselines. A baseline is a migration whose Baseline is not nil.
          - The test runs the text of a baseline itself.
          - The loader refuses the test's own set, because the test changed a file that the baseline covers.
@@ -657,9 +658,10 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
          - The test needs a file outside the newest baseline, and the new one covers each such file.
          - The check compares the stored text of a definition, and both texts mean the same.
      - In each other case of such a test, the baseline is wrong, also if a helper of the test reads the migration files. Do not change that helper. Undo the cut, correct the cause, and make a new cut.
-     - A target of store_test that fails and names no failed test must pass when it runs again.
+     - A target of these three that fails and names no failed test must pass when it runs again.
      - Each other target must pass at this commit, in the first run or in the second. If it fails on main too, correct the cause on main first. This does not hold for coldmigration_test: it fails on main above the bound, and the cut must repair that.
-     - A target that fails here again and not on main, and names no failed test: the cut is the cause, and the baseline is wrong. Undo the cut, correct the cause, and make a new cut.
+     - If another target fails here again and not on main, the cut is the cause. If the failed test is about the pins, the calibration or the command, correct that file. In each other case, the baseline is wrong: undo the cut, correct the cause, and make a new cut.
+     - The target baseline_prove_test is no test of the command: it proves the new baseline again. If it fails here again, do not edit the command. If its message says that the upgrade differs, and a migration of main after the cut is the cause, correct that migration on main first. In each other case, the baseline is wrong.
    When the baseline is wrong, write that on the pull request before you undo the cut, so that a later session does not run the tests again. Put the cause in place of <cause>:
      gh pr comment --body "The tests of the new baseline found it wrong at $(git rev-parse HEAD): <cause>"
    After a correction, commit it and push the branch. Then run all tests of this step again.
@@ -706,7 +708,7 @@ func lastSteps(baseline pgmigrate.Migration, record calibration.Record, done pro
 		"committed":    done.record && done.baseline && done.command,
 		"directory":    commandDir,
 		"pins":         pinsPath,
-		"entry":        done.entry,
+		"entry":        strings.Join(done.entries, ", "),
 		"entries":      entriesPath,
 		"choices":      done.choices,
 		"choicesPath":  choicesPath,
@@ -719,7 +721,7 @@ func lastSteps(baseline pgmigrate.Migration, record calibration.Record, done pro
 		"shard":        storeTest + "_shard_",
 		"shards":       shards,
 		"minutes":      minutesOfTheTests,
-		"undo":         undoOf(baseline.Name, main.base, done.entry),
+		"undo":         undoOf(baseline.Name, main.base, done.entries),
 		"older":        nil,
 	})
 	if done.older != nil {

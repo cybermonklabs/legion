@@ -419,6 +419,11 @@ func isDeclared(declared []guard, file, statement string) bool {
 	})
 }
 
+func startOf(statement string) string {
+	start := strings.Join(strings.Fields(statement), " ")
+	return start[:min(len(start), 120)]
+}
+
 func refuseUnknownKinds(source []pgmigrate.Migration, cut int, declared []guard, roles []string) error {
 	var refused []string
 	for _, m := range source {
@@ -435,8 +440,7 @@ func refuseUnknownKinds(source []pgmigrate.Migration, cut int, declared []guard,
 				continue
 			}
 			if err != nil || takesInRoutine || !carried(parsed.Stmts[0].Stmt, roles) || parsed.Stmts[0].Stmt.GetDoStmt() != nil && blockHides(statement, roles) {
-				start := strings.Join(strings.Fields(statement), " ")
-				refused = append(refused, m.Name+": "+start[:min(len(start), 120)])
+				refused = append(refused, m.Name+": "+startOf(statement))
 			}
 		}
 	}

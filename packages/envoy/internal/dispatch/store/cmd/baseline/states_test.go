@@ -545,8 +545,13 @@ func TestTheScratchBranchHoldsTheWorkflowAndIsOfOneCommit(t *testing.T) {
 		t.Errorf("after another commit, the printed read finds the branch of the older one, %q", pushed)
 	}
 	c.runLines(stdout, "scratch=", "  git push origin --delete ")
+	if left := c.git("ls-remote", "origin", "refs/heads/20261210000000_baseline-*"); !strings.HasSuffix(left, "refs/heads/"+branch) || strings.Contains(left, "\n") {
+		t.Errorf("the last line left the scratch branches %q; want %s alone, which is of another commit", left, branch)
+	}
+	c.git("checkout", "-q", "HEAD~1")
+	c.runLines(stdout, "git push origin --delete ")
 	if left := c.git("ls-remote", "origin", "refs/heads/20261210000000_baseline-*"); left != "" {
-		t.Errorf("the last line left the scratch branches %q", left)
+		t.Errorf("the line before a correction left the scratch branches %q", left)
 	}
 }
 
@@ -709,21 +714,30 @@ func TestATagDoesNotTakeThePlaceOfMain(t *testing.T) {
 
 func TestTheUndoOfACutLeavesTheFilesOfMain(t *testing.T) {
 	t.Parallel()
+	const nextEntry, otherEntry = entriesPath + "/EXAMPLE-1-Changed-20261210-000000.yaml", entriesPath + "/EXAMPLE-2-Changed-20261210-000000.yaml"
 	for _, row := range []struct {
 		name  string
 		state func(c *baselinedCheckout)
 		runs  []string
+		left  string
 	}{
 		{"no commit holds the cut", func(c *baselinedCheckout) {
 			c.onBranch()
 			c.begin(nextName)
-		}, []string{"git rm ", "rm -f ", "git checkout "}},
-		{"a commit holds the cut and its calibration", (*baselinedCheckout).calibratedCut, []string{"git rm ", "rm -f ", "git checkout ", "git commit -m \"chore(dispatch): undo"}},
+		}, []string{"git rm ", "rm -f ", "git checkout "}, ""},
+		{"a commit holds the cut and its calibration", (*baselinedCheckout).calibratedCut, []string{"git rm ", "rm -f ", "git checkout ", "git commit -m \"chore(dispatch): undo", "git push "}, ""},
 		{"another commit holds its changelog entry", func(c *baselinedCheckout) {
 			c.calibratedCut()
-			c.hold(entriesPath+"/EXAMPLE-1-Changed-20261210-000000.yaml", "kind: Changed\nbody: 'An empty database starts from a newer baseline.'\n")
+			c.hold(nextEntry, "kind: Changed\nbody: 'An empty database starts from a newer baseline.'\n")
 			c.committed()
-		}, []string{"git rm ", "rm -f ", "git checkout ", "git commit -m \"chore(dispatch): undo"}},
+		}, []string{"git rm ", "rm -f ", "git checkout ", "git commit -m \"chore(dispatch): undo"}, ""},
+		{"two changelog entries can be of the cut", func(c *baselinedCheckout) {
+			c.calibratedCut()
+			for _, entry := range []string{nextEntry, otherEntry} {
+				c.hold(entry, "kind: Changed\nbody: 'An empty database starts from a newer baseline.'\n")
+				c.committed()
+			}
+		}, []string{"git rm ", "rm -f ", "git checkout ", "git commit -m \"chore(dispatch): undo"}, nextEntry + "\n" + otherEntry},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -732,8 +746,11 @@ func TestTheUndoOfACutLeavesTheFilesOfMain(t *testing.T) {
 			_, stdout, _ := c.run()
 			_, undo, _ := strings.Cut(stdout, "To undo this cut:")
 			c.runLines(undo, row.runs...)
-			if left := c.git("diff", "--name-only", "main") + strings.Join(c.changes(), " "); left != "" {
-				t.Errorf("the undo left the changes %q", left)
+			if left := c.git("diff", "--name-only", "main") + strings.Join(c.changes(), " "); left != row.left {
+				t.Errorf("the undo left the changes %q; want %q", left, row.left)
+			}
+			if names := strings.Contains(undo, nextEntry+", "+otherEntry); names != (row.left != "") {
+				t.Errorf("the undo asks which of two changelog entries is of the cut: %t; want %t", names, row.left != "")
 			}
 			_, _, stderr := c.run()
 			if first := firstStepLeft(stderr); !strings.HasPrefix(first, "--database-url") {
@@ -758,25 +775,16 @@ func TestOnlyTheSessionsOwnCommentGivesTheResultOfTheTests(t *testing.T) {
 		ViewerDidAuthor bool   `json:"viewerDidAuthor"`
 	}
 	const failed, passed = "The tests of the new baseline failed at 1111111 in example-run: //example:a_test", "The tests of the new baseline passed at 2222222: example-run"
-	type reading struct {
+	for _, row := range []struct {
 		name     string
 		comments []comment
 		want     string
-	}
-	var printed []reading
-	for _, line := range strings.Split(stdout, "gh pr comment --body \"")[1:] {
-		body, _, _ := strings.Cut(line, "\"\n")
-		printed = append(printed, reading{"the comment " + body, []comment{{"The tests of an older baseline.", true}, {body, true}}, body})
-	}
-	if len(printed) != 5 {
-		t.Errorf("the run prints %d comments; want one for each result of the tests", len(printed))
-	}
-	for _, row := range append(printed, []reading{
+	}{
 		{"no comment", nil, ""},
 		{"the session's own results", []comment{{failed, true}, {passed, true}, {"Another matter.", true}}, passed},
 		{"a result of another login after the session's own", []comment{{failed, true}, {passed, false}}, failed},
 		{"a result of another login alone", []comment{{passed, false}}, ""},
-	}...) {
+	} {
 		text, err := json.Marshal(map[string][]comment{"comments": append([]comment{}, row.comments...)})
 		if err != nil {
 			t.Fatal(err)

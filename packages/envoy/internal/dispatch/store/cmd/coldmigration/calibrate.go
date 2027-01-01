@@ -22,13 +22,14 @@ import (
 const tailFiles = 300
 
 func calibrate(ctx context.Context, serverURL, file, commit, job, runner string, stdout, stderr io.Writer) int {
-	before := lastMinuteOf(readProc("loadavg"))
+	before := readProc("loadavg")
 	record, tail, err := measure(ctx, serverURL)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "calibration: no measurement: %v\n", err)
 		return exitUnmeasured
 	}
-	record.Commit, record.Job, record.Runner, record.Processor, record.Load, record.Race = commit, job, runner, processorOf(readProc("cpuinfo")), before, raceDetector
+	record.Commit, record.Job, record.Runner, record.Race = commit, job, runner, raceDetector
+	describeMachine(&record, readProc("cpuinfo"), before)
 	for _, line := range []string{
 		fmt.Sprintf("the newest baseline of %s is %s", commit, record.Baseline),
 		fmt.Sprintf("the runner class is %s; the race detector is on: %t", record.Runner, record.Race),
@@ -134,6 +135,10 @@ func onScratch(ctx context.Context, serverURL string, use func(testdb.Scratch) e
 	}
 	defer func() { err = errors.Join(err, scratch.Drop(ctx, serverURL)) }()
 	return use(scratch)
+}
+
+func describeMachine(record *calibration.Record, cpuinfo, loadavg string) {
+	record.Processor, record.Load = processorOf(cpuinfo), lastMinuteOf(loadavg)
 }
 
 func processorOf(cpuinfo string) string {

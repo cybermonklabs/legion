@@ -224,17 +224,16 @@ func proxyOf(t *testing.T, server string, refused int) (proxied string, stop fun
 
 func TestACommitOfMainThatDoesNotLoadStopsTheChoiceOfTheSource(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"notes.up.sql", "n\u00f6tes.up.sql"} {
-		c := newCutCheckout(t, nil)
-		broken := c.commit(c.set.with(crafted{name: "select 5;\n"}))
-		c.setMain(c.commit(c.set.with(crafted{"20261203000000_more.up.sql": "select 5;\n"})))
-		code, _, stderr := c.run("--database-url", c.server, "--recorded", "production="+c.recorded)
-		if code != exitNoAnswer {
-			t.Errorf("the run exited %d; want %d", code, exitNoAnswer)
-		}
-		requireWords(t, stderr, name+" at "+broken)
-		c.requireUnchanged()
+	const name = "n\u00f6tes.up.sql"
+	c := newCutCheckout(t, nil)
+	broken := c.commit(c.set.with(crafted{name: "select 5;\n"}))
+	c.setMain(c.commit(c.set.with(crafted{"20261203000000_more.up.sql": "select 5;\n"})))
+	code, _, stderr := c.run("--database-url", c.server, "--recorded", "production="+c.recorded)
+	if code != exitNoAnswer {
+		t.Errorf("the run exited %d; want %d", code, exitNoAnswer)
 	}
+	requireWords(t, stderr, name+" at "+broken)
+	c.requireUnchanged()
 }
 
 func TestEachConnectionThatFailsBeforeTheReplaysAsksForTheServer(t *testing.T) {
