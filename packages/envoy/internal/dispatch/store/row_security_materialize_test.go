@@ -28,6 +28,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		rendered[path] = true
 		matchContentMigration(t, path, migration.Up)
 	}
+	matchRequestRules(t, rendered)
 	requireNoOtherContentFile(t, rendered)
 	for _, stage := range []struct {
 		name string
@@ -99,9 +100,13 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 	if *updateContentRowSecurity {
 		files = os.DirFS(".")
 	}
-	held, err := fs.Glob(files, "migrations/*_"+contentStampsAlone.Step+"*.up.sql")
-	if err != nil {
-		t.Fatal(err)
+	var held []string
+	for _, step := range []string{contentStampsAlone.Step, contentPolicies.Step} {
+		found, err := fs.Glob(files, "migrations/*_"+step+"*.up.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, found...)
 	}
 	for _, path := range held {
 		if rendered[path] {
