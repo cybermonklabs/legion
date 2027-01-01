@@ -247,8 +247,8 @@ async function writeMarker(
     throw new Error(`Dispatch did not show the proven ${action} marker`);
   };
   if (retry && (await verify())) return true;
-  if (write.state === "receipt" || write.state === "committed") return unproven();
   if (expired) return false;
+  if (write.state === "receipt" || write.state === "committed") return unproven();
 
   const result = await captureKeyedDispatchCreate(
     path,

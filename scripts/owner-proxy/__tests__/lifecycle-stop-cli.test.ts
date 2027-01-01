@@ -79,35 +79,54 @@ test("the CLI retries a rejected stop publish even when the ledger already says 
   expect(comments()).toBe("");
 });
 
-test("an expired stop proves the old marker or writes a new keyed marker before downtime", async () => {
-  await Promise.all(
-    [true, false].map(async (alreadyWritten) => {
-      using fixture = createHeartbeatFixture();
-      const nonce = "10000000-0000-4000-8000-000000000003";
-      const identity = { kind: "proxy", session: fixture.session, actor: fixture.session };
-      const old = fixture.expiredMarkerCheckpoint("stop", nonce, "ALERTS-91");
-      await openLedger(fixture.config.ledger).appendBatch([
-        newEntry({ ...identity, type: "stop", state: "stopped", owner_requested: true }),
-        newEntry({ ...identity, type: "report", stop_nonce: nonce }),
-        old.entry,
-      ]);
-      if (alreadyWritten) fixture.seedMarker(old.body);
+test.each([
+  ["sending", "present"],
+  ["sending", "missing"],
+  ["receipt", "present"],
+  ["receipt", "missing"],
+  ["committed", "present"],
+  ["committed", "missing"],
+] as const)(
+  "an expired stop in %s state recovers downtime with a %s marker",
+  async (state, marker) => {
+    const alreadyWritten = marker === "present";
+    using fixture = createHeartbeatFixture();
+    const nonce = "10000000-0000-4000-8000-000000000003";
+    const identity = { kind: "proxy", session: fixture.session, actor: fixture.session };
+    const old = fixture.expiredMarkerCheckpoint(
+      "stop",
+      nonce,
+      alreadyWritten ? "ALERTS-91" : "ALERTS-93",
+      state
+    );
+    const ledger = openLedger(fixture.config.ledger);
+    await ledger.appendBatch([
+      newEntry({ ...identity, type: "stop", state: "stopped", owner_requested: true }),
+      newEntry({ ...identity, type: "report", stop_nonce: nonce }),
+      old.entry,
+    ]);
+    if (alreadyWritten) fixture.seedMarker(old.body);
 
-      const attempts = () => fixture.markerAttempts().filter(({ body }) => body.includes(" stop "));
-      expect((await fixture.run("wake")).output).toMatchObject({ stopped: true, work: [] });
-      const markers = fixture.markers().filter((body) => body.includes(" stop "));
-      expect(markers).toHaveLength(1);
-      const published = markers[0]?.split(" ")[3];
-      expect(fixture.trace()).toEqual(
-        alreadyWritten
-          ? [`publish:stop:${published}`]
-          : ["marker:stop:ALERTS-91", `publish:stop:${published}`]
-      );
-      expect(attempts()).toHaveLength(alreadyWritten ? 0 : 1);
-      if (!alreadyWritten) expect(attempts()[0]?.key).not.toBe(old.key);
-    })
-  );
-});
+    expect((await fixture.run("wake")).output).toMatchObject({ stopped: true, work: [] });
+    expect((await fixture.run("wake")).output).toMatchObject({ stopped: true, work: [] });
+    const markers = fixture.markers().filter((body) => body.includes(" stop "));
+    expect(markers).toHaveLength(1);
+    const published = markers[0]?.split(" ")[3];
+    expect(fixture.trace()).toEqual(
+      alreadyWritten
+        ? [`publish:stop:${nonce}`]
+        : ["marker:stop:ALERTS-91", `publish:stop:${published}`]
+    );
+    const attempts = fixture.markerAttempts().filter(({ body }) => body.includes(" stop "));
+    expect(attempts).toHaveLength(alreadyWritten ? 0 : 1);
+    if (!alreadyWritten) expect(attempts[0]?.key).not.toBe(old.key);
+    const proof = (await ledger.readDays()).findLast((row) => row.downtime_marker !== undefined);
+    expect(proof?.downtime_marker).toMatchObject({
+      nonce: published,
+      state: "proven",
+    });
+  }
+);
 
 test("a failed heartbeat while stop proof is pending records and sends one notice", async () => {
   using fixture = createHeartbeatFixture();

@@ -92,7 +92,12 @@ export function createHeartbeatFixture() {
       worker[Symbol.dispose]();
       worker = ownerProxyWorker(environment, "heartbeat");
     },
-    expiredMarkerCheckpoint(action: "route" | "stop", nonce: string, reportTo: string) {
+    expiredMarkerCheckpoint(
+      action: "route" | "stop",
+      nonce: string,
+      reportTo: string,
+      state: "sending" | "receipt" | "committed" = "sending"
+    ) {
       const issue = "ALERTS-92";
       const owner = config.owner.github;
       const key = dispatchCreateKey("lifecycle-marker", issue, owner, action, nonce);
@@ -105,7 +110,17 @@ export function createHeartbeatFixture() {
           kind: "proxy",
           session,
           actor: session,
-          downtime_marker: { action, issue, owner, nonce, reportTo, key, at, state: "sending" },
+          downtime_marker: {
+            action,
+            issue,
+            owner,
+            nonce,
+            reportTo,
+            key,
+            at,
+            state,
+            ...(state === "receipt" && { receipt: "marker-1" }),
+          },
         }),
       };
     },
