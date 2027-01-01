@@ -108,10 +108,10 @@ type startupState struct {
 	requestIdentity        identity.Identity
 	identityCache          *identity.Cache
 	broker                 *events.Broker
+	stopCount              func()
 	documentService        *docs.Service
 	rooms                  *envoybus.Rooms
 	specForm               core.SpecForm
-	decisionStep           *docs.DecisionStep
 	serviceTokens          *oidc.VerifierSet
 	issuerHealth           issuers
 	embedder               embed.Embedder

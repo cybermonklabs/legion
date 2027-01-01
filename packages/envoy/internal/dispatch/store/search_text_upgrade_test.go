@@ -83,13 +83,15 @@ func TestSearchTextMigrationKeepsEveryRowShapesVector(t *testing.T) {
 			t.Errorf("%s: its stored vector changed across the migration:\n before %s\n after  %s", shape, vector, after[shape])
 		}
 	}
-	triggered := readVectors(t, ctx, store, searchRowShapes(t, ctx, store, "bb"))
+	written := searchRowShapes(t, ctx, store, "bb")
+	makeVersionWords(t, store)
+	triggered := readVectors(t, ctx, store, written)
 	for shape, vector := range before {
 		if shape == "issue" {
 			continue
 		}
 		if triggered[shape] != vector {
-			t.Errorf("%s: the trigger indexed a new row otherwise than the generated column indexed the same text:\n generated %s\n trigger   %s", shape, vector, triggered[shape])
+			t.Errorf("%s: a new row is indexed otherwise than the generated column indexed the same text:\n generated %s\n new row   %s", shape, vector, triggered[shape])
 		}
 	}
 	var candidateAfter, candidateExpected string

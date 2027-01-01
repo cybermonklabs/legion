@@ -54,7 +54,9 @@ func (m measured) String() string {
 		return "none"
 	}
 	s := slices.Sorted(slices.Values(m))
-	at := func(part float64) time.Duration { return s[min(len(s)-1, int(part*float64(len(s))))].Round(time.Millisecond) }
+	at := func(part float64) time.Duration {
+		return s[min(len(s)-1, int(part*float64(len(s))))].Round(time.Millisecond)
+	}
 	over := 0
 	for _, d := range s {
 		if d > time.Second {
@@ -237,6 +239,14 @@ func TestMeasureASearchAtTheBoundWithTheStepStopped(t *testing.T) {
 		}
 	}
 	measure(fmt.Sprintf("the step stopped, %d texts of 995 kB wait (%d more saves made their own words)", waiting, own))
+	pastTheTriggers(t, w.database, `update artifact_versions set search = null where octet_length(markdown) > 900000`,
+		`update document_search d set search = null from artifact_versions v
+			where v.artifact_id = d.artifact_id and v.number = d.number and v.search is null`)
+	standing, err := w.database.VersionsWithoutWords(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	measure(fmt.Sprintf("the step stopped, %d texts of %d bytes in all wait", standing.Versions, standing.Bytes))
 	started := time.Now()
 	t.Errorf("MEASURED the step makes them one after the other: %s, %v in all", w.fillAll(), time.Since(started).Round(time.Millisecond))
 }

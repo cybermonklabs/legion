@@ -96,6 +96,7 @@ func insertWholeVersion(t *testing.T, db *store.Store, artifactID string, number
 	if err := db.Pool.QueryRow(ctx, stmt, args...).Scan(&id); err != nil {
 		t.Fatalf("insert whole version %d: %v", number, err)
 	}
+	storetest.MakeVersionWords(t, db)
 	return id
 }
 
@@ -766,6 +767,7 @@ func TestNewestAndSQLFragments(t *testing.T) {
 	if _, err := db.Pool.Exec(ctx, stmt, args...); err != nil {
 		t.Fatalf("exec Insert: %v", err)
 	}
+	storetest.MakeVersionWords(t, db)
 
 	got, stored, docUpdateVersion, err := versions.Newest(ctx, db.Pool, artifactID)
 	if err != nil {

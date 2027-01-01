@@ -32,6 +32,7 @@ type relay struct {
 	closed  bool
 	moved   *sync.Cond
 	joins   map[*joined]struct{}
+	links   map[int]chan struct{}
 }
 
 type joined struct {
@@ -47,7 +48,7 @@ type joined struct {
 func (j *joined) port() int { return j.upstream.LocalAddr().(*net.TCPAddr).Port }
 
 func newRelay(listener *net.TCPListener, target func() (string, error), clientPort bool, announce string) *relay {
-	r := &relay{listener: listener, target: target, clientPort: clientPort, announce: announce, done: make(chan struct{}), joins: map[*joined]struct{}{}}
+	r := &relay{listener: listener, target: target, clientPort: clientPort, announce: announce, done: make(chan struct{}), joins: map[*joined]struct{}{}, links: map[int]chan struct{}{}}
 	r.moved = sync.NewCond(&r.mu)
 	go r.serve()
 	return r
@@ -78,16 +79,23 @@ func (r *relay) join(client net.Conn) {
 		r.joinClient(client, upstream)
 		return
 	}
+	port := upstream.LocalAddr().(*net.TCPAddr).Port
+	r.mu.Lock()
+	r.links[port] = nil
+	r.mu.Unlock()
 	ended := sync.OnceFunc(func() {
 		_ = upstream.Close()
 		_ = client.Close()
+		r.mu.Lock()
+		delete(r.links, port)
+		r.mu.Unlock()
 	})
 	go func() {
 		defer ended()
-		r.stream(upstream, client)
+		r.stream(upstream, client, port)
 	}()
 	defer ended()
-	r.stream(client, upstream)
+	r.stream(client, upstream, port)
 }
 
 func (r *relay) joinClient(client, upstream net.Conn) {
@@ -155,13 +163,13 @@ func (r *relay) streamClient(j *joined, upstream, client net.Conn) {
 	}
 }
 
-func (r *relay) stream(dst io.Writer, src io.Reader) {
+func (r *relay) stream(dst io.Writer, src io.Reader, port int) {
 	buffer := make([]byte, 32*1024)
 	for {
-		r.pass()
+		r.passLink(port)
 		read, err := src.Read(buffer)
 		if read > 0 {
-			r.pass()
+			r.passLink(port)
 			if _, err := dst.Write(buffer[:read]); err != nil {
 				return
 			}
@@ -183,6 +191,42 @@ func (r *relay) pass() {
 	case <-gate:
 	case <-r.done:
 	}
+}
+
+func (r *relay) passLink(port int) {
+	r.pass()
+	r.mu.Lock()
+	gate := r.links[port]
+	r.mu.Unlock()
+	if gate == nil {
+		return
+	}
+	select {
+	case <-gate:
+	case <-r.done:
+	}
+}
+
+func (r *relay) freezeLinks(ports []int) (thaw func(), frozen int) {
+	gate := make(chan struct{})
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, port := range ports {
+		if held, joined := r.links[port]; joined && held == nil {
+			r.links[port] = gate
+			frozen++
+		}
+	}
+	return sync.OnceFunc(func() {
+		r.mu.Lock()
+		for port, held := range r.links {
+			if held == gate {
+				r.links[port] = nil
+			}
+		}
+		r.mu.Unlock()
+		close(gate)
+	}), frozen
 }
 
 func (r *relay) passReplies() {

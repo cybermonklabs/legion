@@ -4,11 +4,15 @@ package search_test
 
 import (
 	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"net/url"
 	"reflect"
 	"slices"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -16,14 +20,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
+func pastTheTriggers(t *testing.T, database *store.Store, statements ...string) {
+	t.Helper()
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		for _, statement := range append([]string{`set local session_replication_role = replica`}, statements...) {
+			if _, err := tx.Exec(t.Context(), statement); err != nil {
+				return fmt.Errorf("%s: %w", statement, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("write past the triggers: %v", err)
+	}
+}
+
 func takeEveryVersionsWordsOut(t *testing.T, database *store.Store) {
 	t.Helper()
-	apitest.SeedExec(t, database, "take the words of every document version out", `
-		do $$ begin
-		  set local session_replication_role = replica;
-		  update artifact_versions set search = null;
-		  update document_search set search = null;
-		end $$`)
+	pastTheTriggers(t, database, `update artifact_versions set search = null`, `update document_search set search = null`)
 }
 
 func TestASearchAtACutAnswersTheSameWhereVersionsStandWithoutTheirWords(t *testing.T) {
@@ -70,8 +83,8 @@ func TestASearchAtACutAnswersTheSameWhereVersionsStandWithoutTheirWords(t *testi
 		"a word under another status":  with(apitest.Keywords("marlinspike"), "status", "icebox"),
 		"a word of an author":          with(apitest.Keywords("marlinspike"), "author", "bob"),
 		"a word that came later":       apitest.Keywords("belaying"),
-		"a word since after the cut":   with(apitest.Keywords("marlinspike"), "updated_since", cut.Time().AddDate(0, 0, 1).Format("2006-01-02")),
-		"a word since before the cut":  with(apitest.Keywords("marlinspike"), "updated_since", cut.Time().AddDate(0, 0, -1).Format("2006-01-02")),
+		"a word since after the cut":   with(apitest.Keywords("marlinspike"), "updated_since", cut.Time().AddDate(0, 0, 1).Format(time.RFC3339)),
+		"a word since before the cut":  with(apitest.Keywords("marlinspike"), "updated_since", cut.Time().AddDate(0, 0, -1).Format(time.RFC3339)),
 		"a word of documents alone":    with(apitest.Keywords("marlinspike"), "kind", "document"),
 		"a word of a version replaced": apitest.Keywords("sextant"),
 	}
@@ -143,12 +156,8 @@ func TestASearchAtACutMakesNoWordsOfATextItsReaderMayNotSee(t *testing.T) {
 		  end if;
 		  return public.search_vector('', public.search_document_text(p_text));
 		end $$`)
-	apitest.SeedExec(t, f.Database, "give VAULT's documents texts of their own", `
-		do $$ begin
-		  set local session_replication_role = replica;
-		  update artifact_versions v set markdown = v.markdown || ' Of the vault.'
-		    from artifacts a where a.id = v.artifact_id and a.project_key = 'VAULT';
-		end $$`)
+	pastTheTriggers(t, f.Database, `update artifact_versions v set markdown = v.markdown || ' Of the vault.'
+		from artifacts a where a.id = v.artifact_id and a.project_key = 'VAULT'`)
 	for _, suffix := range []string{"", "&keywords_only=true", "&project=VAULT&keywords_only=true", "&project=OPEN&keywords_only=true"} {
 		target := testserver.WithAsOf(t, "/api/v1/search/results?q="+url.QueryEscape(apitest.ProjectAccessWord)+suffix, f.Cut)
 		found := f.Search(t, target, "bob")
