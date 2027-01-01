@@ -8,12 +8,14 @@ import (
 	"context"
 	"fmt"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
+	"strings"
 	"time"
 )
 
@@ -34,13 +36,32 @@ const (
 	goingGrantTokenExpired    = "TOKEN_EXPIRED"
 	goingGrantMembershipEnded = "MEMBERSHIP_ENDED"
 	goingGrantSourceLost      = "SOURCE_LOST"
+	goingGrantScopeMissing    = "SCOPE_MISSING"
 )
+
+func goingGrantEndCodes() []string {
+	var codes []string
+	for _, code := range contracts.GoingGrantEndCodes {
+		if code != goingGrantScopeMissing {
+			codes = append(codes, code)
+			continue
+		}
+		for _, scope := range model.Scopes {
+			codes = append(codes, code+":"+scope)
+		}
+	}
+	return codes
+}
 
 type GoingGrantEnded struct {
 	Reason string
 }
 
 func (e GoingGrantEnded) Error() string {
+	if scope, missing := strings.CutPrefix(e.Reason, goingGrantScopeMissing+":"); missing {
+		return goingGrantScopeMissing + ": the agent token this run acts with does not hold the scope " + scope +
+			"; give the token that scope, or continue the run with a credential that holds it"
+	}
 	switch e.Reason {
 	case goingGrantSessionEnded:
 		return "SESSION_ENDED: the person this run acts for signed out"

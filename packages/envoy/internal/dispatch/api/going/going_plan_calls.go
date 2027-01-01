@@ -440,6 +440,7 @@ func (s *Server) serveGoingWrite(ctx context.Context, caller core.ResolvedCaller
 	}
 	out := &goingAgentResponse{header: make(http.Header)}
 	s.GoingWrites.ServeHTTP(out, r)
+	out.noteMissingScope(ctx)
 	return agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut, ContentType: out.header.Get("Content-Type")}, out.code, out.header
 }
 
@@ -532,6 +533,8 @@ func (a *AgentListener) carryOutCall(
 		return a.finishUnknownCall(ctx, request, landing, goingRowUnknownWords)
 	case code == apicode.SigninUnavailable:
 		return retry(apicode.AgentSignInUnavailable, goingRouteWords(answer))
+	case code == apicode.OAuthScopeRequired:
+		return retry(apicode.AgentGrantEnded, goingRouteWords(answer))
 	case !try.final && (code == apicode.KeyInFlight || named && (answer.Status >= 500 || goingPassingCodes[code])):
 		return retry(apicode.AgentCallFailed, goingRouteWords(answer))
 	case !named && answer.Status >= 500 && !call.Keyed:

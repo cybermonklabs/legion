@@ -256,6 +256,7 @@ import {
   GOING_EVENT_REPLACE,
   GOING_EVENT_TEXT,
   GOING_EVENT_WAIT,
+  GOING_GRANT_END_CODES,
   GOING_HIT_RUNE_MAX,
   GOING_MODEL_CALL_MAX,
   GOING_REQUEST_RUNE_MAX,
@@ -830,6 +831,12 @@ const GoingErrorAnswerWithdrawn = ${JSON.stringify(GOING_ERROR_ANSWER_WITHDRAWN)
 const GoingErrorSearchFailed = ${JSON.stringify(GOING_ERROR_SEARCH_FAILED)}
 const GoingErrorServerBusy = ${JSON.stringify(GOING_ERROR_SERVER_BUSY)}
 const GoingErrorServerRestarted = ${JSON.stringify(GOING_ERROR_SERVER_RESTARTED)}
+
+// GoingGrantEndCodes are the reasons a run stops when the credential it acts with no longer lets it
+// go on; the server writes SCOPE_MISSING with ":" and the scope the token lacks. Generated from
+// GOING_GRANT_END_CODES in packages/contracts so the codes the server writes and the words the page
+// gives each of them cannot drift apart.
+var GoingGrantEndCodes = []string{${GOING_GRANT_END_CODES.map((code) => JSON.stringify(code)).join(", ")}}
 
 // GoingAnswerWordMax is the most words an answer carries, past which the stream cuts it and says
 // so. Generated from GOING_ANSWER_WORD_MAX in packages/contracts so the server's cut and the

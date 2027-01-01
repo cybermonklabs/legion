@@ -8,6 +8,9 @@ import (
 	"errors"
 	"net/http"
 	"runtime/debug"
+	"slices"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -31,6 +34,7 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 	if request.Untried {
 		return a.keepUntried(ctx, request, try)
 	}
+	ctx, missing := withGoingScopeNote(ctx)
 	calling := ctx
 	if request.WithinMS > 0 {
 		var cancel context.CancelFunc
@@ -38,10 +42,29 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 		defer cancel()
 	}
 	answer, refusal := a.callWith(calling, request, try)
+	if scope := missing.Load(); scope != nil {
+		reason := goingGrantScopeMissing + ":" + *scope
+		return agentwire.CallAnswer{}, apirefusal.AgentError(apicode.AgentGrantEnded, GoingGrantEnded{Reason: reason}.Error(), reason)
+	}
 	if try.final && refusal != nil && passingRefusal(refusal) {
 		return a.keepFailed(ctx, request, try, refusal)
 	}
 	return answer, refusal
+}
+
+type goingScopeNoteKey struct{}
+
+func withGoingScopeNote(ctx context.Context) (context.Context, *atomic.Pointer[string]) {
+	missing := new(atomic.Pointer[string])
+	return context.WithValue(ctx, goingScopeNoteKey{}, missing), missing
+}
+
+func (w *goingAgentResponse) noteMissingScope(ctx context.Context) {
+	missing, noted := ctx.Value(goingScopeNoteKey{}).(*atomic.Pointer[string])
+	challenge, challenged := strings.CutPrefix(w.header.Get("WWW-Authenticate"), `Bearer error="insufficient_scope", scope="`)
+	if scope := strings.TrimSuffix(challenge, `"`); noted && challenged && w.status == http.StatusForbidden && slices.Contains(model.Scopes, scope) {
+		missing.Store(&scope)
+	}
 }
 
 func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequest, try goingTry) (answer agentwire.CallAnswer, refusal *apirefusal.AgentRefusal) {
@@ -361,6 +384,7 @@ func (s *Server) ServeAgentRead(ctx context.Context, caller core.ResolvedCaller,
 	}
 	out := &goingAgentResponse{header: make(http.Header)}
 	s.AgentReads.ServeHTTP(out, req)
+	out.noteMissingScope(ctx)
 	body := out.body.Bytes()
 	out.body = bytes.Buffer{}
 	answer, err := s.withholdUnseenRows(ctx, caller.Actor, path, agentwire.CallAnswer{Status: out.status, Body: body, Cut: out.cut,
