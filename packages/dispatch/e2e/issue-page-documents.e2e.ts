@@ -2,9 +2,9 @@
 import type { Locator, Page } from "@playwright/test";
 
 import { presetPath } from "../web/src/features/issue-page/issue-address";
-import { createComment, createIssue, createProject } from "./api";
+import { createComment, createIssue, createIssueArtifact, createProject } from "./api";
 import { documentEditor, markSpan } from "./editor";
-import { gotoIssue, issuePage, phase } from "./issue-page";
+import { gotoIssue, issuePage, phase, presetTab } from "./issue-page";
 import { onScreen } from "./issue-page-i";
 import { expect, test } from "./test";
 
@@ -109,5 +109,114 @@ test("an address that names the spec and its second comment opens the written sp
       page.locator(`[data-margin-item="${seeded.second.id}"]`).getByText(SECOND_WORDS),
       "the second comment's words under a versioned address"
     );
+  });
+});
+
+const NOTES = [
+  "# Notes",
+  ...Array.from(
+    { length: 40 },
+    (_, index) => `Note ${index}: words that make the document scroll.`
+  ),
+].join("\n\n");
+
+async function seedNotes() {
+  const seeded = await seedTwoComments();
+  const notes = await createIssueArtifact(seeded.key, { content: NOTES, name: "notes.md" });
+  return { ...seeded, slug: notes.artifact.slug };
+}
+
+interface Standing {
+  readonly address: string;
+  readonly history: number;
+  readonly scroll: number;
+}
+
+async function standing(page: Page): Promise<Standing> {
+  return await page.evaluate(() => ({
+    address: `${location.pathname}${location.search}${location.hash}`,
+    history: history.length,
+    scroll: Math.round(document.scrollingElement?.scrollTop ?? 0),
+  }));
+}
+
+async function pressOpenTab(page: Page, tab: Locator, what: string): Promise<void> {
+  const before = await standing(page);
+  await tab.click();
+  expect(await standing(page), `a click on the open tab ${what} changed the page`).toEqual(before);
+  await tab.focus();
+  for (const key of ["Enter", " "]) {
+    await page.keyboard.press(key);
+    expect(
+      await standing(page),
+      `${key === " " ? "Space" : key} on the open tab ${what} changed the page`
+    ).toEqual(before);
+  }
+}
+
+async function focusedTab(page: Page): Promise<string | null> {
+  return await page.evaluate(() =>
+    document.activeElement?.getAttribute("role") === "tab" ? document.activeElement.id : null
+  );
+}
+
+// SLOW(>=2s): a spec with two comments and a second document, the open tab pressed at three addresses
+test("pressing the open tab changes nothing at a document's or a comment's address, the row walks by the design tabs' keys, and View artifacts goes from a document to the list", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedNotes, async (page, seeded) => {
+    const at = `/issues/${seeded.key}/artifact/${seeded.slug}?v=1`;
+    await gotoIssue(page, at);
+    const artifacts = issuePage(page).locator("[data-view-artifacts]");
+    await expect(
+      artifacts.locator(documentEditor(page)),
+      "a document's address mounts no document in Artifacts"
+    ).toHaveCount(1);
+    await page.evaluate(() => window.scrollTo(0, 600));
+    await pressOpenTab(page, presetTab(page, "artifacts"), `Artifacts at ${at}`);
+    await expect(artifacts.locator(documentEditor(page))).toHaveCount(1);
+
+    const comment = `${presetPath(seeded.key, "spec")}?comment=${seeded.second.id}`;
+    await gotoIssue(page, comment);
+    const card = page.locator(`[data-margin-item="${seeded.second.id}"]`);
+    await expect(card, "the second comment draws no card beside the spec").toBeVisible();
+    await pressOpenTab(page, presetTab(page, "spec"), `Spec at ${comment}`);
+    await expect(card, "pressing the open tab let go of the comment").toBeVisible();
+
+    await gotoIssue(page, at);
+    await presetTab(page, "artifacts").focus();
+    await page.keyboard.press("Home");
+    expect(await focusedTab(page), "Home").toBe("issue-dashboard-tab");
+    for (const modifier of ["Alt", "Control", "Meta", "Shift"]) {
+      await page.keyboard.press(`${modifier}+ArrowRight`);
+      expect(await focusedTab(page), `${modifier} with an arrow moved the focus`).toBe(
+        "issue-dashboard-tab"
+      );
+    }
+    await page.keyboard.press("End");
+    expect(await focusedTab(page), "End").toBe("issue-artifacts-tab");
+    await page.keyboard.press("ArrowLeft");
+    expect(await focusedTab(page), "an arrow").toBe("issue-threads-tab");
+    await page.keyboard.press("Tab");
+    expect(await focusedTab(page), "Tab stayed in the row").toBeNull();
+    await page.keyboard.press("Shift+Tab");
+    expect(await focusedTab(page), "Tab back into the row").toBe("issue-artifacts-tab");
+    expect((await standing(page)).address, "walking the row changed the address").toBe(at);
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(new RegExp(`${presetPath(seeded.key, "threads")}$`));
+    await presetTab(page, "threads").focus();
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(new RegExp(`${presetPath(seeded.key, "artifacts")}$`));
+
+    await gotoIssue(page, at);
+    await artifacts.getByRole("link", { exact: true, name: "View artifacts" }).click();
+    await expect(page).toHaveURL(new RegExp(`${presetPath(seeded.key, "artifacts")}$`));
+    await expect(
+      artifacts.getByRole("link", { name: "notes.md" }),
+      "View artifacts draws no list"
+    ).toBeVisible();
   });
 });
