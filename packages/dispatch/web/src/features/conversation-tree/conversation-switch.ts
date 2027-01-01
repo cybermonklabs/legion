@@ -13,8 +13,8 @@ import {
   threadsShown,
   useConversationAsked,
   worksInTree,
-} from "../conversation-tree/tree-here";
-import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
+} from "./tree-here";
+import { conversationTreeQuery } from "./useConversationTree";
 import { conversationIsTree, THREADS_TAB, threadsTabOn } from "../refs/page-routes";
 
 export function keptConversationSwitch(search: string): string {

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 
 import { issueQuery } from "../../api/queries";
@@ -7,7 +7,7 @@ import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { IssueContentsPane, PAGE_INSET, useContentsPaneWidth } from "./contents-frame";
+import { PAGE_INSET } from "./contents-frame";
 import { useDrawerPage } from "./drawer-page";
 import { IssueLoadError } from "./IssueLoadError";
 import { IssuePageFrame } from "./IssuePageFrame";
@@ -62,8 +62,6 @@ export function IssueOutlinePage(): ReactNode {
  */
 function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   const issue = useQuery(issueQuery(route.key, true));
-  const [body, setBody] = useState<HTMLDivElement | null>(null);
-  const contentsWidth = useContentsPaneWidth(body);
   // While the page is mounted, the shell's Details drawer draws its head in the page's words and
   // lands an address on its cards by the page's rule.
   useDrawerPage(issue.data);
@@ -91,22 +89,12 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
     return <IssuePageFrame />;
   }
 
-  // The slots, each given the same props: the header and the view row across the page; then the
-  // Contents pane against the rail with no view on (`contents-frame.tsx`), beside the one column
-  // that holds the stage and the foot, 12 px under the row and inset 24 px each side (12 px
-  // below 768 px), at least the screen's height so the foot stands at the screen's foot however
-  // short the stage is; then Details' slot, whose fill the shell draws in its drawer
-  // (R14). At 1440 px, beside the rail of 56 px, the page is 1384 px wide:
-  // under a view the stage has 1336 px inside its insets, and beside the 360 px pane 976 px.
-  // The column carries `data-document-scroll`, so the foot's end room for the floats goes here
-  // (`FOOT_LAYERS` in `hooks/useFootInset.ts` says why).
   const props: SlotProps = { issue: issue.data, route };
   return (
     <ProvidersSlot {...props}>
       <HeaderSlot {...props} />
-      <ViewRowSlot {...props} contentsPaned={contentsWidth !== undefined} />
-      <div className="flex min-w-0 items-start" ref={setBody}>
-        <IssueContentsPane {...props} width={contentsWidth} />
+      <ViewRowSlot {...props} />
+      <div className="flex min-w-0 items-start">
         <div
           className={`flex min-h-dvh min-w-0 flex-1 flex-col pt-3 ${PAGE_INSET}`}
           data-testid="issue-column"

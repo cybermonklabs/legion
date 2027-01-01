@@ -156,7 +156,7 @@ for (const rowFirst of [true, false]) {
   test(`new page, ${order}: both readers draw the same tree answer on load and refresh`, async () => {
     const page = visit();
     const props = { issue: issueDetails(), route };
-    const row = <ViewRowSlot {...props} contentsPaned />;
+    const row = <ViewRowSlot {...props} />;
     const dashboard = <DashboardTab issueKey="CORE-1" page="new" />;
     try {
       page.draw(
@@ -204,7 +204,7 @@ function Outline({ rowFirst }: { rowFirst: boolean }): ReactNode {
   const issue = useQuery(issueQuery("CORE-1", true));
   if (issue.data === undefined) return <output>Loading issue</output>;
   const props = { issue: issue.data, route: conversation };
-  const row = <ViewRowSlot {...props} contentsPaned />;
+  const row = <ViewRowSlot {...props} />;
   const foot = <FootSlot {...props} />;
   return (
     <ProvidersSlot {...props}>
