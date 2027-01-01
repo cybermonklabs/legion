@@ -256,9 +256,6 @@ func (s *transactionState) end() {
 }
 
 func (s *transactionState) commit(ctx context.Context, wrote bool) error {
-	if err := s.faultCommit(ctx, wrote); err != nil {
-		return err
-	}
 	var stored bool
 	err := s.root.inner.Commit(context.WithValue(ctx, commitStoredKey{}, &stored))
 	if stored {
@@ -355,7 +352,7 @@ func (t *classedTx) Commit(ctx context.Context) error {
 	} else {
 		watchUnchecked(t.inner)
 	}
-	err := t.state.commit(ctx, wrote)
+	err := t.state.conflict.faultedCommit(t.state, t.state.commit)(ctx, wrote)
 	t.state.end()
 	return err
 }
@@ -474,7 +471,7 @@ func (t *classedTx) record(ctx context.Context, sql string, args []any) (sentSQL
 	}
 	t.state.record(sql, class)
 	t.observer.see(ctx, sql, args)
-	sentSQL, sentArgs = t.state.faulted(sql, args)
+	sentSQL, sentArgs = t.state.conflict.faulted(t.state, sql, args)
 	return sentSQL, sentArgs, t.state.send(), nil
 }
 
@@ -505,7 +502,7 @@ func (t *classedTx) recordBatch(ctx context.Context, batch *pgx.Batch, unnamed b
 	}
 	t.state.recordBatch(batch, classes)
 	t.observer.seeBatch(ctx, batch)
-	return t.state.attempt.batch(t.state.faultedBatch(batch, classes)), t.state.send(), nil
+	return t.state.attempt.batch(t.state.conflict.faultedBatch(t.state, batch, classes)), t.state.send(), nil
 }
 
 func (s *transactionState) judgeBatch(batch *pgx.Batch) ([]Class, error) {
@@ -655,10 +652,7 @@ func (t *classedTx) CopyFrom(ctx context.Context, table pgx.Identifier, columns 
 	}
 	t.state.record("copy", Copy)
 	defer t.state.send()()
-	if err := t.faultCopy(ctx); err != nil {
-		return 0, err
-	}
-	count, err := t.inner.CopyFrom(ctx, table, columns, source)
+	count, err := t.state.conflict.faultedCopy(t.state, t.inner).CopyFrom(ctx, table, columns, source)
 	t.state.attempt.refused(err, AtStatement)
 	return count, err
 }
@@ -687,14 +681,6 @@ func pgxConnOf(tx pgx.Tx) *pgx.Conn {
 		return nil
 	}
 	return tx.Conn()
-}
-
-// BackendPID is the backend process id, or zero when tx has no connection.
-func BackendPID(tx pgx.Tx) uint32 {
-	if conn := pgxConnOf(tx); conn != nil {
-		return conn.PgConn().PID()
-	}
-	return 0
 }
 
 // TxStatus is what tx's connection says of its transaction: 'T' while it stands, 'E' once a

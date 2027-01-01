@@ -37,6 +37,7 @@ import { drawer } from "./inbox-drawer";
 import { inboxList, inboxPane } from "./inbox-pane";
 import { agentRowId, seedAgentThread } from "./inbox-threads";
 import { answerTo, keptWrites, keyedWrite, pendingWrites } from "./keyed-writes";
+import { expectClearPresses } from "./press-areas";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { refPicker } from "./ref-picker";
 import { expectRoomOfLateLine, holdPosts, navigateInApp } from "./sends";
@@ -1369,6 +1370,29 @@ test("Compose keeps a stopped issue comment through recipient changes until Disc
     expect(await listComments(issue.key)).toEqual([]);
   } finally {
     held.release();
+  }
+});
+
+test("by touch at 1280 px, Delivery mode and Issue of a broadcast take a 44 px press that meets neither each other nor the chosen agents", async ({
+  browser,
+}) => {
+  await setLiveSessions([builder, checker]);
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    await newMessage(page).tap();
+    await pickRecipients(page, [builder.title, checker.title]);
+    const lists = composeDialog(page).getByRole("button", {
+      name: /^(Delivery mode|Choose issue)/u,
+    });
+    await expect(lists).toHaveCount(2);
+    await expectClearPresses(lists, "in a broadcast at 1280 px");
+  } finally {
+    await context.close();
   }
 });
 

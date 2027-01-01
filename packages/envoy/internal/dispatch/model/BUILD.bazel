@@ -117,10 +117,3 @@ go_test_part(
     ],
     data = ["//packages/contracts:check_state_contract"],
 )
-
-# keep
-filegroup(
-    name = "reads_contracts",
-    srcs = ["model.go"],
-    visibility = ["//packages/contracts:__pkg__"],
-)

@@ -3208,5 +3208,29 @@
     "operation": "request",
     "subject": "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.catchup-old-mail",
     "crosses": true
+  },
+  {
+    "kind": "catchup-store",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
+    "crosses": true
+  },
+  {
+    "kind": "catchup-store",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-topic-1",
+    "crosses": true
+  },
+  {
+    "kind": "catchup-store",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.catchup-topic-1",
+    "crosses": true
+  },
+  {
+    "kind": "catchup-store",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-1",
+    "crosses": true
   }
 ]
