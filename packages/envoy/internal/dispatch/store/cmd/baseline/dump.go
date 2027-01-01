@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 	"github.com/pmezard/go-difflib/difflib"
@@ -142,11 +143,18 @@ func splitRights(preData string) (objects, rights string, err error) {
 }
 
 func roundTrip(ctx context.Context, log io.Writer, label, databaseURL string) (string, error) {
+	started := time.Now()
+	phase := func(name string) {
+		_, _ = fmt.Fprintf(log, "baseline schema phase: %s %s %s\n", label, name, time.Since(started))
+		started = time.Now()
+	}
 	dump, err := dbcompare.Dump(ctx, databaseURL, append(slices.Clone(dumpFlags), "--schema-only")...)
+	phase("dump-for-load")
 	if err != nil {
 		return "", err
 	}
 	copied, err := testdb.CreateScratch(ctx, databaseURL, "template1", "baseline_round_trip")
+	phase("create-scratch")
 	if err != nil {
 		return "", err
 	}
@@ -157,16 +165,20 @@ func roundTrip(ctx context.Context, log io.Writer, label, databaseURL string) (s
 	}); err != nil {
 		return "", err
 	}
+	phase("load")
 	schema, err := dbcompare.SchemaDump(ctx, copied.URL())
+	phase("dump-loaded")
 	if err != nil {
 		return "", err
 	}
 	own, err := dbcompare.SchemaDump(ctx, databaseURL)
+	phase("dump-original")
 	if err != nil {
 		return "", err
 	}
 	_, _ = fmt.Fprintf(log, "schema: one dump and load of %s removed (-) and added (+) these lines. Each database of the comparison gets the same dump and load, so these lines are no failure:\n", label)
 	writeWholeDiff(log, label, own, label+" after the round trip", schema)
+	phase("diff-log")
 	return schema, nil
 }
 
