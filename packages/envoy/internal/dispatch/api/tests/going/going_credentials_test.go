@@ -100,7 +100,7 @@ func TestTheCatalogueOffersNoRouteOfTheBarItselfAndNoRouteOfACredentialOrASignIn
 		}},
 		{"its answer holds a secret", func(route core.ApiRouteForTest) bool { return route.AnswerHoldsSecret }},
 		{"it is a route of the command bar itself", func(route core.ApiRouteForTest) bool {
-			return strings.HasPrefix(route.Pattern, "/going-")
+			return strings.HasPrefix(route.Pattern, "/api/v2/going-")
 		}},
 		{"it is about a credential that no other fact marks", func(route core.ApiRouteForTest) bool {
 			return slices.Contains([]string{"github-account", "push-subscriptions", "credential-broker"}, route.Resource)
