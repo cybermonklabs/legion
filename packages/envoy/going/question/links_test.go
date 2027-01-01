@@ -415,3 +415,40 @@ func TestALinkWhoseWordsAreOnlyANumberTakesTheWordsOfItsItemAndGivesTheAnswerNoN
 		t.Errorf("the answer is %q, want the link's own words kept where they are more than a number", outcome.Answer)
 	}
 }
+
+func TestASourceMarkThatStandsAloneIsTheLinkOfItsItem(t *testing.T) {
+	const issue, comment = "dispatch://FERRY-7", "dispatch://FERRY-7/comment/c1"
+	l := &linker{refs: map[string]string{"1": issue, "2": comment}, hrefs: map[string]bool{issue: true, comment: true},
+		words: map[string]string{issue: "FERRY-7", comment: "a comment on FERRY-7"}}
+	for written, want := range map[string]string{
+		"It has a timetable ([2], from Ana).":  "It has a timetable ([a comment on FERRY-7](" + comment + "), from Ana).",
+		"It has a timetable [1][2].":           "It has a timetable [FERRY-7](" + issue + "), [a comment on FERRY-7](" + comment + ").",
+		"It has a timetable [1][2](2).":        "It has a timetable [FERRY-7](" + issue + ")[a comment on FERRY-7](" + comment + ").",
+		"It has a timetable [9] and [1][9].":   "It has a timetable [9] and [1][9].",
+		"It says \"see [2]\" of the winter.":   "It says \"see [2]\" of the winter.",
+		"It keeps it in `[2]` and in rows[2].": "It keeps it in `[2]` and in rows[2].",
+		"It has [the ask [2] of Ana](1) open.": "It has [the ask [2] of Ana](" + issue + ") open.",
+	} {
+		if got, safe := l.all(written); got != want || !safe {
+			t.Errorf("%q is written as %q (safe %t), want %q", written, got, safe, want)
+		}
+		for end := range written {
+			if got, safe := l.all(written[:l.holdFrom(written[:end])]); safe && !strings.HasPrefix(want, got) {
+				t.Errorf("%q streams as %q, which %q does not begin with", written[:end], got, want)
+			}
+		}
+	}
+}
+
+func TestASourceMarkThatStandsAloneGivesTheAnswerNoNumber(t *testing.T) {
+	run := ferryRun("[FERRY-7](1) has a winter timetable of 3 sailings a day ([2], from Ana).", "[FERRY-7](1) has a winter timetable.")
+	run.reads["/api/v2/issues/FERRY-7/comments?limit=100"] = `{"items":[{"id":"c1","author":{"kind":"user","id":"ana@example.com"},"body":"The winter timetable starts with 3 sailings a day.","created_at":"2026-11-05T09:00:00Z"}],"total":1}`
+	outcome := ask(t, run, "what does FERRY-7 say about winter")
+	want := "[FERRY-7](dispatch://FERRY-7) has a winter timetable of 3 sailings a day ([a comment on FERRY-7](dispatch://FERRY-7/comment/c1), from Ana)."
+	if outcome.Answer != want || len(run.inputs) != 1 {
+		t.Errorf("the answer is %q after %d drafts, want %q after one", outcome.Answer, len(run.inputs), want)
+	}
+	if got := run.streamed(); got != want {
+		t.Errorf("the streamed text is %q, want %q", got, want)
+	}
+}
