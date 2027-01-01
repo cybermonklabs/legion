@@ -37,6 +37,7 @@ type roomState struct {
 	idle              wakeSignal
 	parked            []parkedBytes
 	appendingParked   bool
+	parkedUnstored    int
 	shadow            *roomShadow
 	settle            clock.Timer
 	settleDue         roomSettleDue
@@ -48,15 +49,19 @@ type roomState struct {
 	liveWriter        *liveWrite
 	settleDeferred    bool
 	settleWarming     int
+	opened            bool
 	warmed            *warmedRoom
-	retiring          chan struct{}
+	retiring          *retirement
 	settleFailures    int
 	settling          int
+	saving            int
 	retained          int
 	closed            bool
 	closedRead        time.Time
 	admitting         int
+	keptUntil         time.Time
 	failed            error
+	failedAt          time.Time
 	failedDone        chan struct{}
 	reloading         bool
 	reservedFor       *crdt.Doc
@@ -81,6 +86,7 @@ type documentUpdateClass struct {
 	instance       *roomInstance
 	admission      *schemaAdmission
 	landed         []guardedRange
+	othersMeasured int64
 }
 
 type queuedClass struct {
@@ -147,7 +153,7 @@ func (s *Service) releaseIfUnused(room string) {
 
 func (s *Service) releaseUnloadedRoom(_ context.Context, room string) {
 	s.serviceSeams.runBeforeUnloadEndsLoad(room)
-	s.roomUnloaded(room, nil)
+	s.roomUnloaded(room)
 	if state := s.lockExistingState(room); state != nil {
 		if state.warmed != nil && s.loadEnded(state.warmed.load) {
 			state.warmed = nil
@@ -164,14 +170,19 @@ func (s *Service) releaseIfUnusedLocked(room string, state *roomState) {
 }
 
 func (s *Service) forgetLocked(room string, state *roomState) {
-	state.released = true
+	state.release()
 	s.rooms.CompareAndDelete(room, state)
 }
 
-func (s *Service) handOverFailedRoomLocked(room string, state *roomState) {
+// The context of a page outlives its room on an idle database connection, and it holds this record.
+func (state *roomState) release() {
 	state.released = true
+	state.parked, state.shadow, state.warmed = nil, nil, nil
+}
+
+func (s *Service) handOverFailedRoomLocked(room string, state *roomState) {
+	state.release()
 	state.idle.wake()
-	state.shadow = nil
 	var carried []*queuedClass
 	var durable int64
 	var carriedBytes int
@@ -197,7 +208,7 @@ func (s *Service) handOverFailedRoomLocked(room string, state *roomState) {
 	maps.Copy(successor.connected, state.connected)
 	maps.Copy(successor.writers, state.writers)
 	maps.Copy(successor.issueAdmissions, state.issueAdmissions)
-	successor.closed, successor.closedRead = state.closed, state.closedRead
+	successor.closed, successor.closedRead, successor.opened = state.closed, state.closedRead, state.opened
 	successor.updateClasses = carried
 	successor.pendingUpdates = state.pendingUpdates
 	successor.queuedBytes = carriedBytes
@@ -210,10 +221,7 @@ func (s *Service) handOverFailedRoomLocked(room string, state *roomState) {
 }
 
 func (s *Service) unusedLocked(state *roomState) bool {
-	return state.liveWriter == nil && state.settling == 0 && state.retained == 0 && !s.isSettleTimerArmed(state.settle) &&
-		state.failed == nil && len(state.connected) == 0 && state.admitting == 0 &&
-		state.pendingUpdates == 0 && state.durableAppends.Load() == 0 && len(state.inflight) == 0 &&
-		len(state.parked) == 0 && !state.appendingParked && state.retiring == nil
+	return state.idleLocked() && !s.isSettleTimerArmed(state.settle)
 }
 
 type parkedBytes struct {
@@ -223,6 +231,9 @@ type parkedBytes struct {
 	guarded   bool
 	origin    any
 	admission *schemaAdmission
+
+	othersMeasured int64
+	credit         *UpdateCredit
 }
 
 func (s *Service) queueUpdateClass(room string, update []byte, class documentUpdateClass, stored bool) *queuedClass {
@@ -240,7 +251,7 @@ func (s *Service) queueUpdateClass(room string, update []byte, class documentUpd
 		state.recordRepairLocked(class)
 	}
 	state.queuedBytes += len(class.update)
-	s.countResidentBytes(class.resident, int64(len(class.update)))
+	s.countTakenUpdates(room, class.resident, class.update)
 	if len(state.updateClasses) >= roomAppendBatchUpdates || state.queuedBytes >= roomAppendBatchBytes {
 		state.appendLinger.wake()
 	}
@@ -296,6 +307,7 @@ func (s *Service) finishUpdateClass(room string, state *roomState, class *queued
 	}
 	s.countsFellLocked(room, state)
 	s.unlockState(room, state)
+	s.closeOverLimit()
 }
 
 func (s *Service) hasPendingUpdates(room string) bool {
@@ -442,21 +454,136 @@ func (s *Service) releaseAdmission(room string, state *roomState) {
 }
 
 type roomSlots struct {
-	mu    sync.Mutex
-	rooms map[string]roomSlot
+	mu         sync.Mutex
+	rooms      map[string]roomSlot
+	limit      int64
+	charged    int64
+	closing    bool
+	idlePass   clock.Timer
+	chargeFell chan struct{}
 }
 
 type roomSlot struct {
-	sockets int
-	loads   []*residentLoad
+	sockets  int
+	reserved int64
+	loads    []*residentLoad
 }
 
 type residentLoad struct {
-	bytes int64
-	ended bool
+	oldest   int64
+	bytes    int64
+	content  stateContent
+	charge   int64
+	uncapped int64
+	used     time.Time
+	loaded   bool
+	ended    bool
 }
 
-func (s *Service) countResidentBytes(load *residentLoad, n int64) {
+func (slots *roomSlots) chargeLocked(held *int64, charge int64) {
+	charge = min(charge, slots.limit)
+	if charge < *held {
+		slots.wakeWaitingLocked()
+	}
+	slots.charged += charge - *held
+	*held = charge
+}
+
+func (slots *roomSlots) chargeLoadLocked(load *residentLoad, charge int64) {
+	load.uncapped = charge
+	slots.chargeLocked(&load.charge, charge)
+}
+
+func (slots *roomSlots) overLocked() bool {
+	if slots.charged != slots.limit {
+		return slots.charged > slots.limit
+	}
+	for _, slot := range slots.rooms {
+		for _, load := range slot.loads {
+			if load.uncapped > slots.limit {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (slots *roomSlots) wakeWaitingLocked() {
+	if slots.chargeFell != nil {
+		close(slots.chargeFell)
+		slots.chargeFell = nil
+	}
+}
+
+func (slot roomSlot) loading() bool {
+	return slot.reserved > 0 || slices.ContainsFunc(slot.loads, func(load *residentLoad) bool { return !load.loaded })
+}
+
+func (slots *roomSlots) loadingLocked() <-chan struct{} {
+	for _, slot := range slots.rooms {
+		if !slot.loading() {
+			continue
+		}
+		if slots.chargeFell == nil {
+			slots.chargeFell = make(chan struct{})
+		}
+		return slots.chargeFell
+	}
+	return nil
+}
+
+func (s *Service) chargeLoaded(load *residentLoad, stored int64, content stateContent, clients int64) {
+	s.roomSlots.mu.Lock()
+	defer s.roomSlots.mu.Unlock()
+	if load.ended {
+		return
+	}
+	load.bytes += stored
+	s.residentBytes.Add(stored)
+	load.content = content
+	s.roomSlots.chargeLoadLocked(load, min(load.uncapped, content.charge(stored)+clients*roomHeapPerClient))
+}
+
+func (s *Service) roomLoadSucceeded(load *residentLoad) {
+	s.roomSlots.mu.Lock()
+	defer s.roomSlots.mu.Unlock()
+	load.loaded = true
+	s.roomSlots.wakeWaitingLocked()
+}
+
+func (s *Service) countTakenUpdates(room string, load *residentLoad, updates ...[]byte) {
+	if load == nil {
+		return
+	}
+	var n, charge int64
+	var content stateContent
+	for _, update := range updates {
+		taken, price := takenUpdate(update)
+		n += int64(len(update))
+		charge += price
+		content.add(taken)
+	}
+	s.logUnreadContent(room, content)
+	s.roomSlots.mu.Lock()
+	defer s.roomSlots.mu.Unlock()
+	if load.ended {
+		return
+	}
+	load.content.add(content)
+	load.bytes += n
+	s.residentBytes.Add(n)
+	s.roomSlots.chargeLoadLocked(load, load.uncapped+charge)
+	s.closeOverLimitLocked()
+}
+
+func (s *Service) logUnreadContent(room string, content stateContent) {
+	if content.unread > 0 {
+		s.log().Warn("dispatch: a document took an update that its charge cannot count; each byte is charged at the highest price",
+			"room", room, "update_bytes", content.unread)
+	}
+}
+
+func (s *Service) raiseCharge(load *residentLoad, by int64) {
 	if load == nil {
 		return
 	}
@@ -465,8 +592,8 @@ func (s *Service) countResidentBytes(load *residentLoad, n int64) {
 	if load.ended {
 		return
 	}
-	load.bytes += n
-	s.residentBytes.Add(n)
+	s.roomSlots.chargeLoadLocked(load, load.uncapped+by)
+	s.closeOverLimitLocked()
 }
 
 func (slots *roomSlots) setLocked(room string, slot roomSlot) {
@@ -480,34 +607,46 @@ func (slots *roomSlots) setLocked(room string, slot roomSlot) {
 	slots.rooms[room] = slot
 }
 
-func (s *Service) reserveRoom(room string) bool {
+func (s *Service) takeSocket(room string, charge int64) (taken bool, loads <-chan struct{}) {
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
-	slot, held := s.roomSlots.rooms[room]
-	if !held && len(s.roomSlots.rooms) >= s.roomCap {
-		return false
+	slot := s.roomSlots.rooms[room]
+	if slot.reserved == 0 && len(slot.loads) == 0 {
+		if s.roomSlots.charged+min(charge, s.roomSlots.limit) > s.roomSlots.limit {
+			return false, s.roomSlots.loadingLocked()
+		}
+		s.roomSlots.chargeLocked(&slot.reserved, charge)
 	}
 	slot.sockets++
 	s.roomSlots.setLocked(room, slot)
-	return true
+	return true, nil
 }
 
 func (s *Service) releaseRoom(room string) {
+	left := s.roomIdleClock.Now()
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
+	s.roomSlots.noteUseLocked(room, left)
 	slot := s.roomSlots.rooms[room]
 	slot.sockets--
+	if slot.sockets <= 0 {
+		s.roomSlots.chargeLocked(&slot.reserved, 0)
+	}
 	s.roomSlots.setLocked(room, slot)
 }
 
-func (s *Service) roomLoaded(room string) *residentLoad {
+func (s *Service) roomLoaded(room string, stored storedLog) *residentLoad {
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
-	load := &residentLoad{}
+	load := &residentLoad{oldest: stored.oldest, used: s.roomIdleClock.Now()}
 	slot := s.roomSlots.rooms[room]
+	s.roomSlots.chargeLocked(&slot.reserved, 0)
+	s.roomSlots.chargeLoadLocked(load, stored.charge())
 	slot.loads = append(slot.loads, load)
 	s.roomSlots.setLocked(room, slot)
 	s.residentRooms.Add(1)
+	s.closeOverLimitLocked()
+	s.armIdlePassLocked()
 	return load
 }
 
@@ -517,21 +656,30 @@ func (s *Service) roomLoadedHere(room string) bool {
 	return len(s.roomSlots.rooms[room].loads) > 0
 }
 
-func (s *Service) roomUnloaded(room string, load *residentLoad) {
+func (s *Service) roomLoadFailed(room string, load *residentLoad) {
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
+	s.endLoadLocked(room, slices.Index(s.roomSlots.rooms[room].loads, load))
+}
+
+func (s *Service) roomUnloaded(room string) {
+	s.roomSlots.mu.Lock()
+	defer s.roomSlots.mu.Unlock()
+	s.endLoadLocked(room, 0)
+}
+
+func (s *Service) endLoadLocked(room string, at int) {
 	slot := s.roomSlots.rooms[room]
-	at := -1
-	if load != nil {
-		at = slices.Index(slot.loads, load)
-	} else if len(slot.loads) > 0 {
-		at = 0
-	}
-	if at >= 0 {
-		load = slot.loads[at]
+	if at >= 0 && at < len(slot.loads) {
+		load := slot.loads[at]
 		slot.loads = slices.Delete(slot.loads, at, at+1)
 		load.ended = true
 		s.residentBytes.Add(-load.bytes)
+		charge := max(load.uncapped, roomCharge(load.bytes))
+		s.roomSlots.chargeLocked(&load.charge, 0)
+		if slot.sockets > 0 && len(slot.loads) == 0 && slot.reserved == 0 {
+			s.roomSlots.chargeLocked(&slot.reserved, charge)
+		}
 	}
 	s.roomSlots.setLocked(room, slot)
 	s.residentRooms.Add(-1)

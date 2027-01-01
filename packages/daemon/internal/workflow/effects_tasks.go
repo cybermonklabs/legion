@@ -64,6 +64,20 @@ func UpgradeSavedBranchPreparation(issue record.Issue, stored *record.StoredPlan
 	if err != nil {
 		return "", err
 	}
+	if place.Kind == record.PlaceRetro {
+		name := keptWorkingCopy(text, issue.Key)
+		if start, end, ok := workingCopyLine(text, name); ok && start == 0 {
+			body, _ := pastCopyOffer(text[end+len(workingCopyEnd):], name)
+			if row.Branch == "" && slices.ContainsFunc(stored.Tasks, func(other record.PlanTask) bool {
+				return other.Task != taskID && other.Branch == w.Branch
+			}) {
+				return "No working copy is recorded for this task." + workingCopyEnd + body, nil
+			}
+			if at.workingCopy != workingCopyLineOf(name, "") {
+				return at.workingCopy + workingCopyEnd + at.offer + body, nil
+			}
+		}
+	}
 	if at.offerKind == readInputsOffer {
 		w.RetroBesideMerge = stored.RetroBesideMerge
 		at.offerHeader = taskStepText(w, plan.Words(record.NamedSteps(steps)), place)

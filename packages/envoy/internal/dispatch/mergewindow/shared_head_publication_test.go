@@ -1,14 +1,13 @@
+//go:build testhooks
+
 package mergewindow_test
 
 import (
 	"fmt"
 	"reflect"
-	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/checknames"
@@ -27,8 +26,8 @@ import (
 // and #7 at rank 40 (a non-top sibling) or 20 (tied). #9, at rank 5, conflicts with nothing;
 // every layer asks about it, so its answer carries a member's conflict with main. Peer #3 can
 // conflict with #6's change (so with #1's landing), peer #10 with #7's change, or with #4's own
-// where #4 is alone. #11 is a queue entry with no recorded head. #20 takes one place of a queue
-// cap of three (room) or of one (full).
+// where #4 is alone. #11, at rank 15, above both members, is a queue entry with no recorded head.
+// #20 takes one place of a queue cap of three (room) or of one (full).
 
 // This test reads the dimensions of a shared head from shared_head_own_facts_test.go, which names
 // each landing, holder, own fact, queue entry with no head and queue cap. ownStrictGreen is the
@@ -132,8 +131,6 @@ type stRealized struct {
 	base, stale, edge bool
 }
 
-// stSnapshot is the combination's snapshot, its two members' roles and the conflicts between a
-// member's lower layer and its peer.
 func stSnapshot(c stCase) (mergewindow.Snapshot, [2]stRole, []edge) {
 	sibPlace := 40
 	if c.tie {
@@ -188,11 +185,11 @@ func stSnapshot(c stCase) (mergewindow.Snapshot, [2]stRole, []edge) {
 	prs = append(prs, pull(9, issueAt("ACME", 5)))
 	switch c.noHead {
 	case noHeadQueued:
-		prs = append(prs, pull(11, issueAt("ACME", 45), queued, func(p *mergewindow.PullRequest) {
+		prs = append(prs, pull(11, issueAt("ACME", 15), queued, func(p *mergewindow.PullRequest) {
 			p.Head, p.FactsHead, p.ChecksHead = "", "", ""
 		}))
 	case noHeadQueueUnread:
-		prs = append(prs, pull(11, issueAt("ACME", 45), func(p *mergewindow.PullRequest) {
+		prs = append(prs, pull(11, issueAt("ACME", 15), func(p *mergewindow.PullRequest) {
 			if p.GitHubReadiness != nil {
 				p.GitHubReadiness.Review = "REVIEW_REQUIRED"
 			}
@@ -224,11 +221,11 @@ func stSnapshot(c stCase) (mergewindow.Snapshot, [2]stRole, []edge) {
 	return s, roles, edges
 }
 
-func stBuild(c stCase) (mergewindow.Snapshot, mergewindow.Answers, [2]stRealized) {
+func stBuild(c stCase) (mergewindow.PassWindow, mergewindow.Snapshot, mergewindow.Answers, [2]stRealized) {
 	s, roles, edges := stSnapshot(c)
-	a := answer(s, edges...)
+	w := mergewindow.NewPassWindow(s)
+	a := answerOf(s.BaseSHA, w.Needed(), edges...)
 	var realized [2]stRealized
-	// The heads each role reads, named once: its lower layer's ("" for none) and its peer's.
 	var lowers, peers [2]string
 	for k, r := range roles {
 		if r.lower != 0 {
@@ -266,7 +263,7 @@ func stBuild(c stCase) (mergewindow.Snapshot, mergewindow.Answers, [2]stRealized
 		}
 		a[key] = given
 	}
-	return s, a, realized
+	return w, s, a, realized
 }
 
 var stKindNames = map[mergewindow.VerdictKind]string{
@@ -329,7 +326,6 @@ type stOutcome struct {
 	published, unsettled, strictGreen int
 }
 
-// stCloneAnswers is a copy of a that shares no file list with it.
 func stCloneAnswers(a mergewindow.Answers) mergewindow.Answers {
 	clone := make(mergewindow.Answers, len(a))
 	for key, given := range a {
@@ -339,15 +335,21 @@ func stCloneAnswers(a mergewindow.Answers) mergewindow.Answers {
 	return clone
 }
 
+// stCheck evaluates combination c published and judged, each on inputs of its own, so nothing one
+// evaluation does to its snapshot or answers reaches the other. The judged inputs are the snapshot
+// built again and a copy of the answers taken before either evaluation, not answers asked of
+// Needed a second time; the snapshot built again must be the one Needed was asked of.
 func stCheck(c stCase) stOutcome {
-	s, a, realized := stBuild(c)
-	// Each evaluation reads inputs of its own, so neither can see what the other changed: the
-	// snapshot is built again, and the answers, which take a Needed of the snapshot, are copied.
-	judgedSnapshot, _, _ := stSnapshot(c)
-	judgedAnswers := stCloneAnswers(a)
-	published := mergewindow.Evaluate(s, a)
-	judged := mergewindow.EvaluateJudged(judgedSnapshot, judgedAnswers)
+	w, s, a, realized := stBuild(c)
+	js, _, _ := stSnapshot(c)
+	ja := stCloneAnswers(a)
 	o := stOutcome{key: c.key(), realized: realized, v1: "absent", v4: "absent"}
+	if !reflect.DeepEqual(s, js) {
+		o.violations = append(o.violations, "the snapshot built again for the judged evaluation is not the one the window asked its questions of")
+		return o
+	}
+	published := w.Evaluate(a)
+	judged := mergewindow.EvaluateJudged(js, ja)
 	if !reflect.DeepEqual(published.Admissions, judged.Admissions) {
 		o.admissions = fmt.Sprintf("published %s, judged %s", stAdmissions(published.Admissions), stAdmissions(judged.Admissions))
 		for _, p := range published.Admissions {
@@ -433,9 +435,6 @@ func stCheck(c stCase) stOutcome {
 
 func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 	t.Helper()
-	// Each combination's two evaluations leave all they allocate as garbage at once. A collector
-	// that lets the heap grow to five times what is live, not twice, spends about a fifth less CPU
-	// on the table. The callers run alone, since this setting is the whole process's.
 	defer debug.SetGCPercent(debug.SetGCPercent(400))
 	members := make([]stMember, 0, 72)
 	for landing := landClean; landing <= landLower; landing++ {
@@ -465,17 +464,9 @@ func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 		}
 	}
 	outcomes := make([]stOutcome, len(cases))
-	// Each worker takes the next combination from a shared counter, so no send hands one over.
-	var wg sync.WaitGroup
-	var next atomic.Int64
-	for range runtime.GOMAXPROCS(0) {
-		wg.Go(func() {
-			for k := int(next.Add(1) - 1); k < len(cases); k = int(next.Add(1) - 1) {
-				outcomes[k] = stCheck(cases[k])
-			}
-		})
-	}
-	wg.Wait()
+	inParallel(len(cases), func() func(int) {
+		return func(k int) { outcomes[k] = stCheck(cases[k]) }
+	})
 
 	var blind, admissions, newlyFree, violations, missed []string
 	published, confirmed, unsettled, strictGreen := 0, 0, 0, 0
@@ -591,12 +582,12 @@ func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 // member's base conflict must not change another member's judgement, the head's conclusion or the
 // admission list.
 //
-//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent), and its workers use every CPU, so a test beside it only slows both.
+//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent).
 func TestPublishingABaseSettledRunChangesNoJudgementWithoutACap(t *testing.T) {
 	stRequireRule(t, capNone, []bool{false})
 }
 
-//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent), and its workers use every CPU, so a test beside it only slows both.
+//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent).
 func TestPublishingABaseSettledRunChangesNoJudgementWithoutACapAtTiedRanks(t *testing.T) {
 	stRequireRule(t, capNone, []bool{true})
 }
@@ -604,12 +595,12 @@ func TestPublishingABaseSettledRunChangesNoJudgementWithoutACapAtTiedRanks(t *te
 // TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoom: the same rule under a queue
 // cap with places free, in the combinations whose ranks do not tie.
 //
-//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent), and its workers use every CPU, so a test beside it only slows both.
+//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent).
 func TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoom(t *testing.T) {
 	stRequireRule(t, capRoom, []bool{false})
 }
 
-//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent), and its workers use every CPU, so a test beside it only slows both.
+//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent).
 func TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoomAtTiedRanks(t *testing.T) {
 	stRequireRule(t, capRoom, []bool{true})
 }
@@ -617,12 +608,12 @@ func TestPublishingABaseSettledRunChangesNoJudgementUnderACapWithRoomAtTiedRanks
 // TestPublishingABaseSettledRunChangesNoJudgementUnderAFullCap: the same rule under a full queue
 // cap, in the combinations whose ranks do not tie.
 //
-//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent), and its workers use every CPU, so a test beside it only slows both.
+//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent).
 func TestPublishingABaseSettledRunChangesNoJudgementUnderAFullCap(t *testing.T) {
 	stRequireRule(t, capFull, []bool{false})
 }
 
-//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent), and its workers use every CPU, so a test beside it only slows both.
+//nolint:paralleltest // stRequireRule sets the process's garbage collector (debug.SetGCPercent).
 func TestPublishingABaseSettledRunChangesNoJudgementUnderAFullCapAtTiedRanks(t *testing.T) {
 	stRequireRule(t, capFull, []bool{true})
 }

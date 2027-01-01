@@ -76,9 +76,7 @@
       }
     ],
     "references_changed_truncated": true,
-    "references_changed_truncated_kinds": [
-      "block"
-    ],
+    "references_changed_truncated_kinds": ["block"],
     "previous": {
       "question": "How should we ship?",
       "options": [],
@@ -98,9 +96,7 @@
         "id": "alice@example.com"
       },
       "reason": "Name the rollout choices clearly.",
-      "kept": [
-        "option_count"
-      ],
+      "kept": ["option_count"],
       "agent_answer": true,
       "question_message": "77777777-7777-4777-8777-777777777777",
       "original": {

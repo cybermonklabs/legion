@@ -4,12 +4,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import { lateEndings } from "../../__tests__/late-endings";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -49,33 +48,31 @@ const sections: Section[] = [
     rowId: "grant-1",
     section: () => <GrantsSection />,
     stub: (revoke) => {
-      const list = spyOn(api, "getCredentialGrants").mockResolvedValue({
-        grants: [
-          {
-            approver: null,
-            created_at: "2026-10-03T12:05:00Z",
-            decided_by: null,
-            enrollment: {
-              kind: "session",
-              operator: "ada@example.com",
-              runtime_id: "box-1",
-              slot: null,
-            },
-            expires_at: "2026-10-03T13:05:00Z",
-            grant_id: "grant-1",
-            granted: "automatic",
-            names: ["WORKER_TOKEN"],
-            record_id: null,
+      const list = spyOn(api, "getCredentialGrants").mockResolvedValue([
+        {
+          approver: null,
+          created_at: "2026-10-03T12:05:00Z",
+          decided_by: null,
+          enrollment: {
+            kind: "session",
+            operator: "ada@example.com",
+            runtime_id: "box-1",
+            slot: null,
           },
-        ],
-      });
+          expires_at: "2026-10-03T13:05:00Z",
+          grant_id: "grant-1",
+          granted: "automatic",
+          names: ["WORKER_TOKEN"],
+          record_id: null,
+        },
+      ]);
       const spy = spyOn(api, "revokeCredentialGrant").mockImplementation(revoke);
       return {
-        clearList: () => list.mockResolvedValue({ grants: [] }),
+        clearList: () => list.mockResolvedValue([]),
         holdList: () => {
-          const read = Promise.withResolvers<{ grants: [] }>();
+          const read = Promise.withResolvers<[]>();
           list.mockReturnValue(read.promise);
-          return () => read.resolve({ grants: [] });
+          return () => read.resolve([]);
         },
         restore: () => {
           list.mockRestore();
@@ -87,7 +84,7 @@ const sections: Section[] = [
   },
   {
     empty: "No live machine logins.",
-    heading: "Machine logins",
+    heading: "Live logins",
     name: "the machine login for devbox.example.com",
     refusal: "only the person who approved a person's machine login may revoke it",
     rowId: "cred-devbox",
@@ -377,35 +374,43 @@ for (const section of sections) {
     }
   });
 
-  test(`${section.heading}: a revoke the reader stopped says it may have been made, not that it failed`, async () => {
-    jest.useFakeTimers();
-    const user = userOnFakeClock();
-    const stubs = section.stub(async () => {
-      throw new NetworkError("/api/v1/revoke", new TypeError("Failed to fetch"));
-    });
-    const confirm = spyOn(window, "confirm").mockReturnValue(true);
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    try {
-      render(<QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>);
-      const region = within(await screen.findByRole("region", { name: section.heading }));
-      await user.click(await region.findByRole("button", { name: "Revoke" }));
-      expect(writesOf(queryClient).rows()).toMatchObject([{ keyed: true, status: "sending" }]);
-      await stopTheLateWrite(queryClient);
-      expect(
-        region.getByText(
-          stoppedWriteNote(`the revoke of ${section.name}`, "made", {
-            anew: "Pressing Revoke again sends a new revoke.",
-          })
-        )
-      ).toBeDefined();
-    } finally {
-      realClock();
-      cleanup();
-      queryClient.clear();
-      confirm.mockRestore();
-      stubs.restore();
+  test.each(lateEndings)(
+    `${section.heading}: a revoke %s says it may have been made, not that it failed`,
+    async (_ending, { end, stopped }) => {
+      jest.useFakeTimers();
+      const user = userOnFakeClock();
+      let answer = (..._sent: unknown[]): Promise<never> =>
+        Promise.reject(new NetworkError("/api/v1/revoke", new TypeError("Failed to fetch")));
+      const stubs = section.stub((...sent: unknown[]) => answer(...sent));
+      const confirm = spyOn(window, "confirm").mockReturnValue(true);
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      try {
+        render(<QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>);
+        const region = within(await screen.findByRole("region", { name: section.heading }));
+        await user.click(await region.findByRole("button", { name: "Revoke" }));
+        expect(writesOf(queryClient).rows()).toMatchObject([{ keyed: true, status: "sending" }]);
+        await end(queryClient, {
+          mockImplementation: (next) => {
+            answer = next;
+          },
+        });
+        expect(
+          region.getByText(
+            stoppedWriteNote(`the revoke of ${section.name}`, "made", {
+              anew: "Pressing Revoke again sends a new revoke.",
+              stopped,
+            })
+          )
+        ).toBeDefined();
+      } finally {
+        realClock();
+        cleanup();
+        queryClient.clear();
+        confirm.mockRestore();
+        stubs.restore();
+      }
     }
-  });
+  );
 
   test(`${section.heading}: the table's box takes tabindex -1 while a row draws Revoke, and none while the list is empty`, async () => {
     const stubs = section.stub(() => Promise.resolve());
@@ -426,21 +431,19 @@ for (const section of sections) {
 }
 
 test("Live grants: a list of grants nobody may revoke leaves the table's box with no tabindex", async () => {
-  const list = spyOn(api, "getCredentialGrants").mockResolvedValue({
-    grants: [
-      {
-        approver: null,
-        created_at: "2026-10-03T12:05:00Z",
-        decided_by: null,
-        enrollment: { kind: "session", operator: "", runtime_id: "box-2", slot: null },
-        expires_at: "2026-10-03T13:05:00Z",
-        grant_id: "grant-2",
-        granted: "automatic",
-        names: ["WORKER_TOKEN"],
-        record_id: null,
-      },
-    ],
-  });
+  const list = spyOn(api, "getCredentialGrants").mockResolvedValue([
+    {
+      approver: null,
+      created_at: "2026-10-03T12:05:00Z",
+      decided_by: null,
+      enrollment: { kind: "session", operator: "", runtime_id: "box-2", slot: null },
+      expires_at: "2026-10-03T13:05:00Z",
+      grant_id: "grant-2",
+      granted: "automatic",
+      names: ["WORKER_TOKEN"],
+      record_id: null,
+    },
+  ]);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     render(

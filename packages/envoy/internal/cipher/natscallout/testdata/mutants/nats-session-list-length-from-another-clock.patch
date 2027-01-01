@@ -3,12 +3,12 @@
 # must fail: TestALoginOnNativeHoldsWhatItsTokenSeesUntilItsEnd
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -74,7 +74,7 @@
+@@ -85,7 +85,7 @@
  	}
- 	ctx, cancel := deps.clock().WithTimeout(ctx, listLimit)
+ 	ctx, cancel := askTheLoginsDatabase(ctx, deps.clock(), listLimit, answerReserve)
  	defer cancel()
 -	id, differs, err := deps.Lists(ctx, answer.Session, sessionlist.Of(answer), ends.Sub(deps.now()))
 +	id, differs, err := deps.Lists(ctx, answer.Session, sessionlist.Of(answer), ends.Sub(time.Now().Truncate(time.Second)))
  	switch {
  	case err != nil:
- 		return "", pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)
+ 		return "", noRightsNow(answer.Session, err)

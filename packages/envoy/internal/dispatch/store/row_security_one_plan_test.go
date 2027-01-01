@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -437,10 +439,6 @@ func onePlanSession(t *testing.T, database *Store) *pgx.Conn {
 	return session
 }
 
-// readsWhole are the tables that the stamp of a table reads from the start, by the stamp's table. session_history_complete
-// holds one row at most.
-var readsWhole = map[string][]string{"agent_sessions": {"session_history_complete"}}
-
 // inOnePlanSession runs judge in a transaction of session, and takes it back.
 func inOnePlanSession(t *testing.T, session *pgx.Conn, judge func(pgx.Tx)) {
 	t.Helper()
@@ -464,8 +462,8 @@ func judgeOnePlan(t *testing.T, state string, database *Store, fixed *pgx.Conn, 
 				for _, problem := range problems {
 					t.Error(problem)
 				}
-				if !slices.Equal(whole, readsWhole[table.name]) {
-					t.Errorf("%s: the stamp of %s begins to read %v from the start, want %v", state, table.name, whole, readsWhole[table.name])
+				if len(whole) != 0 {
+					t.Errorf("%s: the stamp of %s begins to read %v from the start, want none", state, table.name, whole)
 				}
 			}
 		})

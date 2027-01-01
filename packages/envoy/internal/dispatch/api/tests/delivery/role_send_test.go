@@ -4,10 +4,15 @@ package delivery_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -18,14 +23,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 type toldRoleSender struct {
@@ -108,6 +116,11 @@ func readFails(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write([]byte(`{"error":"the role store does not answer"}`))
 }
 
+func readUnavailable(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_, _ = w.Write([]byte(`{"error":"the role store is away"}`))
+}
+
 func readGetsNoAnswer(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }
 
 type roleSendRig struct {
@@ -122,7 +135,7 @@ type roleSendRig struct {
 func newRoleSendRig(t *testing.T, options ...func(*testserver.TestServerOptions)) *roleSendRig {
 	t.Helper()
 	rig := &roleSendRig{reads: newHolderReads(t), sender: &toldRoleSender{}}
-	input := testserver.TestServerOptions{EnvoyURL: rig.reads.url, EnvoyTimeout: apitest.PastAnyRun, RoleSender: rig.sender}
+	input := testserver.TestServerOptions{EnvoyURL: rig.reads.url, EnvoyTimeout: apitest.PastAnyRun, RoleSender: rig.sender, RolesAtService: true}
 	for _, option := range options {
 		option(&input)
 	}
@@ -131,6 +144,23 @@ func newRoleSendRig(t *testing.T, options ...func(*testserver.TestServerOptions)
 	rig.server = testserver.DirectServer(deps)
 	rig.issue = apitest.CreateInteractionIssue(t, rig.handler, "TEST", "A message for a role", "before").Key
 	return rig
+}
+
+// newSplitRoleSendRig is a rig whose API is served by a process that relays nothing and has no RoleSender.
+func newSplitRoleSendRig(t *testing.T) *roleSendRig {
+	t.Helper()
+	rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) { input.RoleSender = nil })
+	relays := *api.ServerDepsForTest(rig.server)
+	relays.RoleSender = rig.sender
+	rig.server = testserver.DirectServer(relays)
+	return rig
+}
+
+func (rig *roleSendRig) exec(t *testing.T, statement string, args ...any) {
+	t.Helper()
+	if _, err := rig.database.Pool.Exec(t.Context(), statement, args...); err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
 }
 
 func (rig *roleSendRig) seed(t *testing.T, kind string) listenerwire.DispatchPost {
@@ -171,6 +201,64 @@ func (rig *roleSendRig) retry(t *testing.T, post listenerwire.DispatchPost) {
 	testserver.AwaitIntentsSettled(t, rig.database, post.ID)
 }
 
+func TestEveryRoleTopicDispatchWritesSaysTheRolesProject(t *testing.T) {
+	t.Parallel()
+	rig := newRoleSendRig(t)
+	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+		for _, named := range []struct{ role, topic string }{
+			{"legion-infra-infra-9-planner", "notifications.role.INFRA.legion-infra-infra-9-planner"},
+			{"lead-reviewer", "notifications.role._.lead-reviewer"},
+		} {
+			t.Run(kind+", "+named.role, func(t *testing.T) {
+				post := testserver.SeedKeptAttempt(t, rig.server, rig.database, rig.issue, kind, "role:"+named.role).Post
+				rig.sender.tell(rolesend.Answer{Outcome: rolesend.Stored})
+				requireRelayed(t, rig.server, post.ID)
+				requests := rig.sender.requests()
+				if len(requests) != 1 {
+					t.Fatalf("the relay made %d sends, want 1: %+v", len(requests), requests)
+				}
+				request := requests[0]
+				if request.Envelope.Topic != named.topic {
+					t.Errorf("the relay sent the %s on %q, want %q", kind, request.Envelope.Topic, named.topic)
+				}
+				if request.Role != named.role || !slices.Equal(request.Projects, []string{"TEST"}) {
+					t.Errorf("the relay asked for role %q with projects %v, want role %q with the post's project TEST", request.Role, request.Projects, named.role)
+				}
+			})
+		}
+	}
+}
+
+func TestEachCopyOfAPostForARoleNamesTheHiddenProjectsOfThePost(t *testing.T) {
+	t.Parallel()
+	rig := newRoleSendRig(t)
+	rig.exec(t, `update projects set visibility = 'private', owner = 'alice' where key = 'TEST'`)
+	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+		t.Run(kind, func(t *testing.T) {
+			post := rig.seed(t, kind)
+			rig.sender.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.TooLarge}, rolesend.Answer{Outcome: rolesend.Stored})
+			requireRelayed(t, rig.server, post.ID)
+			requests := rig.sender.requests()
+			if len(requests) != 2 {
+				t.Fatalf("the relay made %d sends, want the whole copy and the small one: %+v", len(requests), requests)
+			}
+			for index, request := range requests {
+				var frame struct {
+					Event struct {
+						Protected []string `json:"protected_projects"`
+					} `json:"event"`
+				}
+				if err := json.Unmarshal([]byte(request.Envelope.Payload), &frame); err != nil {
+					t.Fatalf("decode copy %d: %v", index+1, err)
+				}
+				if !slices.Equal(frame.Event.Protected, []string{"TEST"}) {
+					t.Errorf("copy %d names the hidden projects %q, want the post's project TEST: %s", index+1, frame.Event.Protected, request.Envelope.Payload)
+				}
+			}
+		})
+	}
+}
+
 func TestASendWithACheckOfItsOwnDoesNotTakeTheRoleService(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("owed"))
@@ -182,7 +270,7 @@ func TestASendWithACheckOfItsOwnDoesNotTakeTheRoleService(t *testing.T) {
 	f.ReportReview(t, owed, binding, reviewer, "fail")
 	var finding string
 	if err := f.Database.Pool.QueryRow(t.Context(), `select dedupe_id from delivery_intents where starts_with(dedupe_id, $1)`,
-		core.TaskFixFindingIntentPrefix).Scan(&finding); err != nil {
+		legionkit.TaskFixFindingIntentPrefix).Scan(&finding); err != nil {
 		t.Fatalf("read the finding that the failed review owes the active fix: %v", err)
 	}
 
@@ -192,7 +280,7 @@ func TestASendWithACheckOfItsOwnDoesNotTakeTheRoleService(t *testing.T) {
 	listened, roles := newListenerLog(t, listener.url), &toldRoleSender{}
 	deps := (*api.ServerDepsForTest(f.Served))
 	deps.Envoy = envoy.New(listened.url, envoy.WithTimeout(apitest.PastAnyRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listened.url)))
-	deps.RoleSender = roles
+	deps.RoleSender, deps.RolesAtService = roles, true
 	relay := testserver.DirectServer(deps)
 	for _, row := range []struct {
 		name, target, addressee, state string
@@ -226,6 +314,7 @@ const (
 	unconfirmedSend = "Envoy did not confirm that it took the message for the role; the message may already have been delivered."
 	unreadSend      = "Envoy stored the message for the role, and no session confirmed in time that it read it; the message may already have been delivered."
 	holderLacksMode = "session s-role-holder (Holder) does not advertise steer"
+	idIsTaken       = "Envoy already holds another message under its id (`key_taken`)"
 )
 
 func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
@@ -280,10 +369,8 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 					recordedAttempt{state: "failed", session: holder, failure: "it names another sender than Dispatch (`sender_mismatch`)"}, ""},
 				{"refused with no_source_session", held, []rolesend.Answer{refused("no_source_session")},
 					recordedAttempt{state: "failed", session: holder, failure: "no session took it, and Envoy keeps nothing that names no sender (`no_source_session`)"}, ""},
-				{"refused with too_large", held, []rolesend.Answer{refused("too_large")},
-					recordedAttempt{state: "failed", session: holder, failure: "it is too large for Envoy (`too_large`)"}, ""},
 				{"refused with key_taken", held, []rolesend.Answer{refused("key_taken")},
-					recordedAttempt{state: "failed", session: holder, failure: "Envoy already holds another message under its id (`key_taken`)"}, ""},
+					recordedAttempt{state: "failed", session: holder, failure: idIsTaken}, ""},
 				{"refused with a word that nobody knows", held, []rolesend.Answer{refused("a_later_word")},
 					recordedAttempt{state: "failed", session: holder, failure: "`a_later_word`"}, ""},
 				{"refused with a bare 400", held, []rolesend.Answer{rolesend.StatusAnswer(400)},
@@ -301,13 +388,13 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 					recordedAttempt{state: "failed", session: holder, failure: unconfirmedSend}, ""},
 
 				{"unavailable", held, []rolesend.Answer{unavailable("")},
-					recordedAttempt{state: "pending", session: holder}, "Envoy could not take it"},
+					recordedAttempt{state: "pending"}, "Envoy could not take it"},
 				{"a missing right", held, []rolesend.Answer{rolesend.StatusAnswer(403)},
-					recordedAttempt{state: "pending", session: holder}, "Envoy could not take it"},
+					recordedAttempt{state: "pending"}, "Envoy could not take it"},
 				{"refused with forbidden_caller", held, []rolesend.Answer{refused("forbidden_caller")},
-					recordedAttempt{state: "pending", session: holder}, "Envoy did not let Dispatch send to this role (`forbidden_caller`)"},
+					recordedAttempt{state: "pending"}, "Envoy did not let Dispatch send to this role (`forbidden_caller`)"},
 				{"refused with topic_not_in_project", held, []rolesend.Answer{refused("topic_not_in_project")},
-					recordedAttempt{state: "pending", session: holder}, "Envoy did not let Dispatch send to this role's project (`topic_not_in_project`)"},
+					recordedAttempt{state: "pending"}, "Envoy did not let Dispatch send to this role's project (`topic_not_in_project`)"},
 				{"maybe_stored, then unavailable", held, []rolesend.Answer{unavailable("maybe_stored"), unavailable("")},
 					recordedAttempt{state: "pending", session: holder}, unconfirmedSend},
 				{"maybe_stored, then a refusal", held, []rolesend.Answer{unavailable("maybe_stored"), refused("key_taken")},
@@ -398,20 +485,33 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 				name, age string
 				sends     int
 			}{
-				{"it ends before a send", "25 hours", 2},
-				{"it ends after a send", "23 hours 56 minutes", 3},
+				{"it ends before a send", "73 hours", 3},
+				{"it ends after a send", "71 hours 56 minutes", 4},
 			} {
 				t.Run(kind+", "+row.name, func(t *testing.T) {
 					post := rig.seed(t, kind)
 					rig.reads.set(held)
-					rig.sender.tell(unavailable("maybe_stored"), unavailable(""), unavailable(""))
+					rig.sender.tell(unavailable("maybe_stored"), unavailable(""), unavailable(""), unavailable(""))
 					requireRelayed(t, rig.server, post.ID)
 					requireRelayed(t, rig.server, post.ID)
 					if _, err := rig.database.Pool.Exec(t.Context(), `
-						update delivery_intents set created_at = created_at - $2::text::interval,
-						       first_tried_at = first_tried_at - $2::text::interval, attempt_count = 20 where post_id = $1
+						update delivery_intents set created_at = now() - interval '73 hours',
+						       first_tried_at = now() - interval '71 hours', attempt_count = 20 where post_id = $1
+					`, post.ID); err != nil {
+						t.Fatalf("put the first try 71 hours back, two hours after its write: %v", err)
+					}
+					requireRelayed(t, rig.server, post.ID)
+					if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStatePending {
+						t.Fatalf("71 hours after its first try the attempt is %+v, want it pending", got)
+					}
+					if sends := len(rig.sender.requests()); sends != 3 {
+						t.Errorf("71 hours after its first try the relay made %d sends, want 3", sends)
+					}
+					if _, err := rig.database.Pool.Exec(t.Context(), `
+						update delivery_intents set created_at = now() - $2::text::interval - interval '2 hours',
+						       first_tried_at = now() - $2::text::interval, attempt_count = 20 where post_id = $1
 					`, post.ID, row.age); err != nil {
-						t.Fatalf("put the message's commit and its first try back by %s: %v", row.age, err)
+						t.Fatalf("put the first try back by %s, two hours after its write: %v", row.age, err)
 					}
 					requireRelayed(t, rig.server, post.ID)
 					want := recordedAttempt{state: "failed", session: holder, failure: unconfirmedSend}
@@ -423,6 +523,36 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 					}
 				})
 			}
+		}
+	})
+
+	t.Run("a refusal, after a try that stopped before its record", func(t *testing.T) {
+		t.Parallel()
+		rig := newRoleSendRig(t)
+		rig.reads.set(held)
+		for _, row := range []struct {
+			name, kind, want       string
+			nobody, selectedBefore bool
+		}{
+			{name: "of the listener, which had found nobody to send to", kind: listenerwire.DispatchPostComment, nobody: true, want: idIsTaken},
+			{name: "of a comment, selected before that try", kind: listenerwire.DispatchPostComment, selectedBefore: true, want: unconfirmedSend},
+			{name: "of a message, selected before that try", kind: listenerwire.DispatchPostMessage, selectedBefore: true, want: unconfirmedSend},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				post := rig.seed(t, row.kind)
+				rig.sender.tell(refused("key_taken"))
+				selected := testserver.IntentOfPost(t, rig.database, post.ID)
+				rig.exec(t, `update delivery_intents set first_tried_at = now(), last_error = case when $2 then 'no holder' end where post_id = $1`, post.ID, row.nobody)
+				if !row.selectedBefore {
+					selected = testserver.IntentOfPost(t, rig.database, post.ID)
+				}
+				if _, err := api.ServerBackgroundForTest(rig.server).RelayIntent(t.Context(), selected, nil, model.Fence{}); err != nil {
+					t.Fatalf("relay the post: %v", err)
+				}
+				if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStateFailed || got.failure != row.want {
+					t.Errorf("the attempt is %s with the failure %q, want failed with %q", got.state, got.failure, row.want)
+				}
+			})
 		}
 	})
 
@@ -519,6 +649,85 @@ func requireKeys(t *testing.T, requests []rolesend.Request, post listenerwire.Di
 	}
 	if first := requests[0].Envelope.EventID; first == "" || first == requests[1].Envelope.EventID {
 		t.Errorf("both tries carried the event id %q, want one of its own for each", first)
+	}
+}
+
+func TestAPostTooLargeForTheRoleServiceGoesAsItsSmallCopy(t *testing.T) {
+	t.Parallel()
+	const holder = "s-role-holder"
+	tooLarge := rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.TooLarge}
+	taken := rolesend.Answer{Outcome: rolesend.Delivered, Holder: holder}
+	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+		for _, row := range []struct {
+			name    string
+			answers []rolesend.Answer
+			unsent  bool
+			want    recordedAttempt
+			told    int
+		}{
+			{"it fits", []rolesend.Answer{taken}, false, recordedAttempt{state: "sent", session: holder}, 0},
+			{"too large once", []rolesend.Answer{tooLarge, taken}, false, recordedAttempt{state: "sent", session: holder}, 0},
+			{"too large twice", []rolesend.Answer{tooLarge, tooLarge}, false,
+				recordedAttempt{state: "failed", session: holder, failure: "it is too large for Envoy (`too_large`)"}, 1},
+			{"the small copy never leaves", []rolesend.Answer{tooLarge, {Outcome: rolesend.NotSent}}, true, recordedAttempt{state: "pending"}, 0},
+			{"the small copy's answer is lost", []rolesend.Answer{tooLarge, {Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored}}, false,
+				recordedAttempt{state: "pending", session: holder}, 0},
+		} {
+			t.Run(kind+", "+row.name, func(t *testing.T) {
+				t.Parallel()
+				rig := newRoleSendRig(t)
+				logged := &logtest.Recorder{}
+				(*api.ServerDepsForTest(rig.server)).Logger = slog.New(logged)
+				post := rig.seed(t, kind)
+				rig.reads.set(holds(holder, "steer"))
+				rig.sender.tell(row.answers...)
+				_, err := api.ServerBackgroundForTest(rig.server).RelayIntent(t.Context(), testserver.IntentOfPost(t, rig.database, post.ID), nil, model.Fence{})
+				if unsent := errors.Is(err, model.ErrRelayUnsent); unsent != row.unsent || err != nil && !unsent {
+					t.Fatalf("the relay answered %v, want it to say that nothing was sent: %t", err, row.unsent)
+				}
+
+				requests := rig.sender.requests()
+				if len(requests) != len(row.answers) {
+					t.Fatalf("the relay made %d sends, want %d", len(requests), len(row.answers))
+				}
+				whole := requests[0]
+				if strings.Contains(whole.Envelope.Payload, "payload_omitted") {
+					t.Errorf("the first send left its payload out: %s", whole.Envelope.Payload)
+				}
+				small := whole
+				small.Deadline, small.Envelope.Payload = nil, model.StandInFrame(whole.Envelope.Payload)
+				for _, request := range requests[1:] {
+					if request.Deadline == nil {
+						t.Error("the second send has no deadline")
+					}
+					request.Deadline = nil
+					if !reflect.DeepEqual(request, small) {
+						t.Errorf("the second send is\n%+v, want the first one with its payload left out\n%+v", request, small)
+					}
+				}
+
+				got := attemptOfPost(t, rig.database, post, 1)
+				got.envelope = ""
+				if got != row.want {
+					t.Errorf("the attempt is\n%+v, want\n%+v", got, row.want)
+				}
+				if intent := testserver.IntentOfPost(t, rig.database, post.ID); (intent.FirstTriedAt == nil) != row.unsent {
+					t.Errorf("the intent's first try is %v, want none only where nothing was sent", intent.FirstTriedAt)
+				}
+				if told := apitest.UndeliveredComments(t, rig.database); len(told) != row.told {
+					t.Errorf("the undelivered comments are %q, want %d", told, row.told)
+				}
+				warned := 0
+				for _, line := range logged.Records() {
+					if line.Message == "dispatch: a message is too large for the role service, so it goes out again with the payload left out" {
+						warned++
+					}
+				}
+				if warned != len(row.answers)-1 {
+					t.Errorf("the relay warned of a small copy %d times, want %d", warned, len(row.answers)-1)
+				}
+			})
+		}
 	}
 }
 
@@ -664,6 +873,47 @@ func TestAnAttemptOfALaterReleaseIsNotSentToTheRoleService(t *testing.T) {
 				} else if held.FirstTriedAt != nil {
 					t.Errorf("the %s intent has first try %v, want none", held.PostKind, held.FirstTriedAt)
 				}
+			}
+		})
+	}
+}
+
+func TestADeliverySettleWaitsForItsTurnWithoutAConnection(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			rig := newRoleSendRig(t)
+			apitest.AwaitNoSettlementOwed(t, rig.database)
+			post := rig.seed(t, kind)
+			rig.reads.set(holds(roleHolder, "steer"))
+			rig.sender.tell(rolesend.Answer{Outcome: rolesend.Delivered, EventID: "stored-first"})
+			intent := testserver.IntentOfPost(t, rig.database, post.ID)
+			published, unsubscribe := rig.server.Deps.Events.Subscribe()
+			defer unsubscribe()
+			storetest.RequireWaitWithoutConnection(t, rig.database, store.IssueOwner(rig.issue), "the settle of a send that was answered", func(ctx context.Context) error {
+				outcome, err := api.ServerBackgroundForTest(rig.server).RelayIntent(poolguard.WithTransactionTracking(ctx), intent, nil, model.Fence{})
+				if err == nil && (!outcome.Settled || outcome.State != model.IntentSent) {
+					err = fmt.Errorf("the relay answered %+v, want the intent settled sent", outcome)
+				}
+				return err
+			})
+			if got := attemptOfPost(t, rig.database, post, 1); got.state != model.DeliveryStateSent || got.envelope != "stored-first" {
+				t.Errorf("the attempt is %+v, want it sent as stored-first", got)
+			}
+			if settled := testserver.IntentOfPost(t, rig.database, post.ID); settled.State != model.IntentSent {
+				t.Errorf("the intent is %s, want %s", settled.State, model.IntentSent)
+			}
+			if sends := len(rig.sender.requests()); sends != 1 {
+				t.Errorf("the relay made %d sends, want 1", sends)
+			}
+			var receipts int
+			if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from events where issue_key = $1 and type = $2`,
+				rig.issue, kind+".delivery").Scan(&receipts); err != nil || receipts != 1 {
+				t.Errorf("the attempt has %d receipts (%v), want 1", receipts, err)
+			}
+			if sent := len(published); sent != 1 {
+				t.Errorf("the broker's subscriber holds %d events, want the receipt alone", sent)
 			}
 		})
 	}

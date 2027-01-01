@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch does not start with a route under `/api/internal` that names no program it is for, or
+  whose path values are not those of its row. The description of `GET /api/internal/openapi` names
+  each token that is refused there.
+time: 2027-01-01T05:10:00Z

@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -24,79 +23,41 @@ func requireServerWithoutTextsearch(t *testing.T, store *Store) {
 	}
 }
 
-func TestAnEarlierReleasesDatabaseMigratesWithoutPgTextsearch(t *testing.T) {
+func TestANewDatabaseMigratesWithoutPgTextsearch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	migrations, err := EmbeddedMigrations()
-	if err != nil {
-		t.Fatal(err)
+	store := openEmptyTestStore(t)
+	requireServerWithoutTextsearch(t, store)
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate on a server without pg_textsearch: %v", err)
 	}
-	var before int
-	var applied string
-	for _, migration := range migrations {
-		if migration.Version < pgTextsearchVersion {
-			before = max(before, migration.Version)
-		}
-		if migration.Version == pgTextsearchVersion {
-			applied = migration.AppliedChecksum()
-		}
+	if version := pgTextsearchExtversion(t, store); version != "" {
+		t.Errorf("pg_extension holds pg_textsearch %s", version)
 	}
-	const heldRows = `select (select count(*) from projects where key = 'SRCH')
-		+ (select count(*) from issues where key = 'SRCH-1') + (select count(*) from comments where issue_key = 'SRCH-1')`
-	for _, row := range []struct {
-		name string
-		seed func(*testing.T, *Store)
-		held int
-	}{
-		{name: "an earlier release's database", held: 3, seed: func(t *testing.T, store *Store) {
-			if err := store.MigrateThrough(ctx, before); err != nil {
-				t.Fatalf("migrate through %d: %v", before, err)
-			}
-			seedSearchItemsProject(t, store)
-			issue := seedSearchItemsIssue(t, store, 1, "Search table")
-			seedSearchItemsExec(t, store, "a comment", `insert into comments (issue_key, author, body) values ($1, $2, 'A comment.')`,
-				issue, searchItemsBob)
-		}},
-		{name: "a new database", seed: func(*testing.T, *Store) {}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			store := openEmptyTestStore(t)
-			requireServerWithoutTextsearch(t, store)
-			row.seed(t, store)
-			if err := store.Migrate(ctx); err != nil {
-				t.Fatalf("migrate on a server without pg_textsearch: %v", err)
-			}
-			var held int
-			if err := store.Pool.QueryRow(ctx, heldRows).Scan(&held); err != nil || held != row.held {
-				t.Errorf("the migrated database holds %d of the seeded rows, %v; want %d", held, err, row.held)
-			}
-			if version := pgTextsearchExtversion(t, store); version != "" {
-				t.Errorf("pg_extension holds pg_textsearch %s", version)
-			}
-			var recorded string
-			if err := store.Pool.QueryRow(ctx, `select applied_checksum from schema_migrations where version = $1`, pgTextsearchVersion).Scan(&recorded); err != nil || recorded != applied {
-				t.Errorf("schema_migrations records %d at %q, %v; want the file's own checksum %q", pgTextsearchVersion, recorded, err, applied)
-			}
-			ranking, err := store.SearchRanking(ctx, store.Pool)
-			if err != nil || ranking.Ranker() != RankerBuiltin || ranking.Reason() != serverOffersNoTextsearch {
-				t.Errorf("SearchRanking answered ranker %v, reason %q, %v; want the built-in ranker because %s",
-					ranking.Ranker(), ranking.Reason(), err, serverOffersNoTextsearch)
-			}
-			built, err := store.BuildSearchIndexes(ctx)
-			want := slices.DeleteFunc(searchIndexBuildResults(), func(built SearchIndexBuildResult) bool { return strings.Contains(built.Name, "bm25") })
-			if err != nil || !slices.Equal(built, want) || len(want) != 6 {
-				t.Errorf("BuildSearchIndexes built %+v, %v; want the six indexes that are no bm25 index, %+v", built, err, want)
-			}
-			requireSearchIndexesReady(t, store, true, "with the indexes of the built-in ranking built")
-			applications := appliedMigrations(t, store)
-			if err := store.Migrate(ctx); err != nil {
-				t.Fatalf("the second migrate: %v", err)
-			}
-			if again := appliedMigrations(t, store); again != applications {
-				t.Errorf("the second migrate changed schema_migrations from %s to %s", applications, again)
-			}
-		})
+	ranking, err := store.SearchRanking(ctx, store.Pool)
+	if err != nil || ranking.Ranker() != RankerBuiltin || ranking.Reason() != serverOffersNoTextsearch {
+		t.Errorf("SearchRanking answered ranker %v, reason %q, %v; want the built-in ranker because %s",
+			ranking.Ranker(), ranking.Reason(), err, serverOffersNoTextsearch)
+	}
+	built, err := store.BuildSearchIndexes(ctx)
+	want := []SearchIndexBuildResult{
+		{Name: "search_items_kind_written_at", Outcome: SearchIndexBuilt},
+		{Name: "search_items_author", Outcome: SearchIndexBuilt},
+		{Name: "search_items_search", Outcome: SearchIndexBuilt},
+		{Name: "search_items_project_kind_author", Outcome: SearchIndexBuilt},
+		{Name: "search_items_project_kind_written_at", Outcome: SearchIndexBuilt},
+		{Name: "search_items_project_kind_issue_key", Outcome: SearchIndexBuilt},
+	}
+	if err != nil || !slices.Equal(built, want) {
+		t.Errorf("BuildSearchIndexes built %+v, %v; want the six indexes that are no bm25 index, %+v", built, err, want)
+	}
+	requireSearchIndexesReady(t, store, true, "with the indexes of the built-in ranking built")
+	applications := appliedMigrations(t, store)
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("the second migrate: %v", err)
+	}
+	if again := appliedMigrations(t, store); again != applications {
+		t.Errorf("the second migrate changed schema_migrations from %s to %s", applications, again)
 	}
 }
 

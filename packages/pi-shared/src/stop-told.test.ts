@@ -29,6 +29,7 @@ import {
   type StopOutcome,
   StopUnreadError,
   tellUnmarkedWithdrawn,
+  untoldStops,
   untoldWithdrawals,
 } from "./stop-told";
 
@@ -313,6 +314,31 @@ test("a refusal that a Stop's notice can stand behind is read, and the read deci
     expect(other.refusals).toEqual(["failed"]);
   }
 });
+
+test.each([
+  { says: "took", accepted_at: AT, turn: { body: "Ship it?", messageId: MESSAGE, mode: "steer" } },
+  { says: "did not take", accepted_at: undefined, turn: undefined },
+])(
+  "an attempt that Dispatch says this session $says before is its turn only where the host resumes a take",
+  async ({ accepted_at, turn }) => {
+    const shown = accepted_at === undefined ? {} : { accepted_at };
+    const takes = [true, false].map(async (resumesTake) => {
+      const { dispatch } = service(() => thread(shown), refusing("ACCEPT_ALREADY_ACCEPTED"));
+      const refusals: UserTurnRefusal["reason"][] = [];
+      const accepted = await acceptUnlessStopped({
+        ...acceptOptions(rendered, undefined),
+        resumesTake: async () => resumesTake,
+        dispatch,
+        warn: ({ reason }) => refusals.push(reason),
+      });
+      return { turn: accepted && "turn" in accepted ? accepted.turn : accepted, refusals };
+    });
+    expect(await Promise.all(takes)).toEqual([
+      { turn, refusals: turn === undefined ? ["failed"] : [] },
+      { turn: undefined, refusals: ["failed"] },
+    ]);
+  }
+);
 
 test("a direct post's refused accept is read at its comment, and the read decides", async () => {
   for (const code of ["ACCEPT_FAILED", "ACCEPT_SUPERSEDED", "ACCEPT_ALREADY_ACCEPTED"]) {
@@ -672,6 +698,37 @@ test("a withdrawn attempt that was sent again and has ended at Dispatch is told 
   }
 });
 
+test("the look for untold withdrawals reads the names of only the recent withdrawals that Dispatch does not know of", () => {
+  const view = completions(
+    { outcome: withdrawn },
+    {
+      outcome: withdrawn,
+      age: DELIVERY_DUPLICATE_WINDOW_MS,
+      id: "55555555-5555-4555-8555-555555555555",
+    },
+    { outcome: notKnown, id: "66666666-6666-4666-8666-666666666666" },
+    {
+      outcome: { ...withdrawn, knownToDispatch: true },
+      id: "77777777-7777-4777-8777-777777777777",
+    }
+  );
+  const named = new Set<number>();
+  const watched: RecordView = {
+    ...view,
+    completions: view.completions.map((saved, index) => ({
+      ...saved,
+      identity: new Proxy(saved.identity, {
+        get(target, key, receiver) {
+          if (key !== "person") named.add(index);
+          return Reflect.get(target, key, receiver);
+        },
+      }),
+    })),
+  };
+  start(watched, () => thread({}));
+  expect([...named]).toEqual([0]);
+});
+
 test("a Stop tells each attempt that it withdrew and Dispatch does not mark, once, whatever Dispatch says of another", async () => {
   const sent = (id: string, number: number): DispatchDelivery => ({
     resource: "message",
@@ -803,4 +860,98 @@ test("a withdrawal that Dispatch itself told of is not asked for at a later star
     expect(run.asked).toEqual([]);
     expect(run.notices).toEqual([]);
   }
+});
+
+function startStops(
+  view: () => Promise<RecordView>,
+  read: () => unknown,
+  unnamed: readonly string[] = []
+) {
+  const { asked, dispatch } = service(read);
+  const notices: string[] = [];
+  const saved: string[] = [];
+  const settle = untoldStops({
+    sessionId: SESSION,
+    dispatch,
+    isCommand: (body) => body.startsWith("/"),
+    tell: async (_delivery, notice) => {
+      notices.push(notice);
+    },
+    save: async (_identity, outcome) => {
+      saved.push(outcome.kind);
+    },
+    failed: () => undefined,
+    view,
+    now: () => NOW,
+    wasUnnamed: ({ id }) => unnamed.includes(id),
+    notKnown: OMP_STOP_NOT_KNOWN,
+  });
+  return { asked, notices, saved, settle };
+}
+
+test("a Stop whose end is not known is told once where Dispatch shows no end, and nothing is saved again", async () => {
+  const run = startStops(
+    async () => completions({ outcome: notKnown }),
+    () => thread({ accepted_at: AT })
+  );
+  await Promise.all([run.settle(), run.settle()]);
+  await run.settle();
+  expect(run.notices).toEqual([OMP_STOP_NOT_KNOWN]);
+  expect(run.asked).toEqual([`read ${MESSAGE} as ${SESSION}`]);
+  expect(run.saved).toEqual([]);
+});
+
+test("a person whom Dispatch shows an end of the stopped message is told nothing more", async () => {
+  for (const shown of [
+    { state: "failed", accepted_at: AT, error: OMP_STOP_NOT_KNOWN },
+    { state: "failed", error: "another error" },
+    { reply_id: "reply" },
+    { withdrawn_at: AT },
+  ]) {
+    const run = startStops(
+      async () => completions({ outcome: notKnown }),
+      () => thread(shown)
+    );
+    await run.settle();
+    expect(run.asked).toHaveLength(1);
+    expect(run.notices).toEqual([]);
+  }
+});
+
+test("a withdrawal from before the session's opening is told, and one that this run made is not", async () => {
+  const run = startStops(
+    async () => completions({ outcome: withdrawn, id: "now" }, { outcome: withdrawn, age: 1 }),
+    () => thread({})
+  );
+  await run.settle();
+  expect(run.asked).toEqual([`read ${MESSAGE} as ${SESSION}`]);
+  expect(run.notices).toEqual([STOP_NOT_SAVED]);
+  expect(run.saved).toEqual(["stop-not-known"]);
+});
+
+test("a withdrawal that was saved too late for the Stop's answer is told in this run too", async () => {
+  const run = startStops(
+    async () => completions({ outcome: withdrawn }),
+    () => thread({}),
+    [MESSAGE]
+  );
+  await run.settle();
+  await run.settle();
+  expect(run.notices).toEqual([STOP_NOT_SAVED]);
+  expect(run.saved).toEqual(["stop-not-known"]);
+});
+
+test("a Stop that is saved after the opening is found at the next look", async () => {
+  let view = async (): Promise<RecordView> => {
+    throw new Error("the records cannot be read");
+  };
+  const run = startStops(
+    () => view(),
+    () => thread({})
+  );
+  await run.settle();
+  expect(run.asked).toEqual([]);
+  view = async () => completions({ outcome: notKnown });
+  await run.settle();
+  expect(run.notices).toEqual([OMP_STOP_NOT_KNOWN]);
 });

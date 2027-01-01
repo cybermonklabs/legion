@@ -6,12 +6,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set", Caller: core.CallerRule{Kind: core.CallerRoleHolderDaemonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set", Caller: routing.Caller{Kind: routing.CallerRoleHolderDaemon}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: fmt.Sprintf("Publish the session that holds each role of this issue, a "+
 			"bearer naming its session in actor: role one of architect, planner, "+
 			"implementer, tester, reviewer and merger or a role the issue's plan defines "+
@@ -45,10 +47,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Answers 200 the fold of its stored by-session set, one session per role, %s, and %s. A body that "+
 			"names expected_revision is always a write. Its unchanged-set "+
 			"check compares the body, mapped to the by-session entries the write stores (no claim, works_step "+
-			"false), with the whole stored by-session set it replaces, not the one-per-role set it answers, and "+
-			"the stored fold with the fold of that set; so a body equal to GET /api/v2/issues/{key}/role-holder-set "+
-			"writes when the set by session holds a claim, works_step true, a session the fold hides, or a fold "+
-			"that drifted during a mixed roll. It writes nothing only when the whole set, its fold and the "+
+			"false), with the whole stored by-session set it replaces, not the one-per-role set it answers; so a "+
+			"body equal to GET /api/v2/issues/{key}/role-holder-set writes when the set by session holds a claim, "+
+			"works_step true or a session the fold hides. It writes nothing only when the whole set and the "+
 			"publisher proof match. A proved publication of the same set records the daemon's proof. "+
 			"A body without holders, a "+
 			"session that "+
@@ -57,17 +58,17 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"daemon's next publication lands, and its process can still run in that window. 404 ISSUE_NOT_FOUND for "+
 			"an issue that does not exist, once its rule admits the writer.", maxRoleHolderSessionBytes, issueRoleHoldersText, issueRoleHolderRevisionText, maxRoleHolderSessionBytes),
 		Handler:  (&Server{Server: s}).putIssueRoleHoldersV2,
-		Resource: "role-holder-set", Kind: core.KindSingletonForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: issueRoleHoldersInput{}},
+		Resource: "role-holder-set", Kind: routing.KindSingleton,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: issueRoleHoldersInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: issueRoleHolders{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.IssueMissingRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal,
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},
 			{Condition: apicode.RoleHoldersInvalid, Code: apicode.InvalidRoleHolder},
 			{Condition: apicode.RoleHolderSessionUnproven, Code: apicode.RoleHolderNotProven},
 			{Condition: apicode.RoleHoldersRevised, Code: apicode.RoleHoldersChanged},
 		},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

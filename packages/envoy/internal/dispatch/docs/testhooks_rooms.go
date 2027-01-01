@@ -25,6 +25,7 @@ var (
 	ErrLiveWritePausePoint    = errors.New("unknown live write pause point")
 	ErrLiveWritePauseArmed    = errors.New("a live write pause is already armed for this document and point")
 	ErrLiveWritePauseNotArmed = errors.New("no live write pause is armed for this document and point")
+	ErrCommitAnswerLost       = errors.New("a test hook lost the answer of this commit, which landed")
 )
 
 type LiveWritePausePoint string
@@ -52,7 +53,6 @@ type RoomCounters struct {
 	RelayedAwareness       map[uint64]RelayedAwarenessChanges `json:"relayed_awareness"`
 	SettlementResumptions  []time.Time                        `json:"settlement_resumptions"`
 	AwarenessClients       int                                `json:"awareness_clients"`
-	FlushReleasedHolds     int64                              `json:"flush_released_holds"`
 }
 
 type RelayedAwarenessChanges struct {
@@ -62,13 +62,17 @@ type RelayedAwarenessChanges struct {
 }
 
 type testHooks struct {
+	roomLimitHeld int64
+
 	mu               sync.Mutex
 	counters         map[string]*RoomCounters
 	listenStands     int64
 	catchUpCauses    map[string]catchUpCause
 	forLoads         map[string]keptForLoad
 	holds            map[string]persistenceHold
+	recoveryHolds    map[string]func()
 	pauses           map[livePauseKey]*livePause
+	lostAnswers      map[string]bool
 	socketPauses     map[socketPauseKey]*livePause
 	writePauses      map[writePauseKey]*livePause
 	compactionPauses map[compactionPauseKey]*livePause
@@ -77,9 +81,8 @@ type testHooks struct {
 }
 
 type persistenceHold struct {
-	until      time.Time
-	released   chan struct{}
-	untilFlush bool
+	until    time.Time
+	released chan struct{}
 }
 
 type keptForLoad struct {
@@ -160,7 +163,9 @@ func newTestHooks() *testHooks {
 		catchUpCauses:    make(map[string]catchUpCause),
 		forLoads:         make(map[string]keptForLoad),
 		holds:            make(map[string]persistenceHold),
+		recoveryHolds:    make(map[string]func()),
 		pauses:           make(map[livePauseKey]*livePause),
+		lostAnswers:      make(map[string]bool),
 		socketPauses:     make(map[socketPauseKey]*livePause),
 		writePauses:      make(map[writePauseKey]*livePause),
 		compactionPauses: make(map[compactionPauseKey]*livePause),
@@ -169,10 +174,66 @@ func newTestHooks() *testHooks {
 	}
 }
 
+// HoldFailedEviction has the next failed room of artifactID wait for hold before it is evicted, so
+// that it comes back only then. A nil hold disarms it.
+func (s *Service) HoldFailedEviction(artifactID string, hold func()) error {
+	if s.hooks == nil {
+		return ErrTestHooksOff
+	}
+	s.hooks.mu.Lock()
+	defer s.hooks.mu.Unlock()
+	if hold == nil {
+		delete(s.hooks.recoveryHolds, artifactID)
+		return nil
+	}
+	s.hooks.recoveryHolds[artifactID] = hold
+	return nil
+}
+
+func (h *testHooks) awaitEvictionHold(room string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	hold := h.recoveryHolds[room]
+	delete(h.recoveryHolds, room)
+	h.mu.Unlock()
+	if hold != nil {
+		hold()
+	}
+}
+
 func (s *Service) ResidentRooms() []string {
 	rooms := s.srv.Rooms()
 	slices.Sort(rooms)
 	return rooms
+}
+
+// HoldRoomLimit takes the whole limit on this process's open documents while full is set, as
+// documents in use would, and gives it back when it is not.
+func (s *Service) HoldRoomLimit(full bool) error {
+	if s.hooks == nil {
+		return ErrTestHooksOff
+	}
+	s.roomSlots.mu.Lock()
+	defer s.roomSlots.mu.Unlock()
+	var held int64
+	if full {
+		held = s.roomSlots.limit
+	}
+	s.roomSlots.chargeLocked(&s.hooks.roomLimitHeld, held)
+	s.closeOverLimitLocked()
+	return nil
+}
+
+// CloseUnusedAfter runs one pass of the closer of unused documents as of step from now. To that pass
+// every unused document looks as old as step, one used a moment ago too.
+func (s *Service) CloseUnusedAfter(step time.Duration) error {
+	if s.hooks == nil {
+		return ErrTestHooksOff
+	}
+	s.closeIdleRooms(s.roomIdleClock.Now().Add(step))
+	return nil
 }
 
 func (s *Service) ConnectedActors(artifactID string) []model.Actor {
@@ -240,14 +301,6 @@ func (s *Service) heldAwarenessClients(artifactID string) (int, error) {
 }
 
 func (s *Service) HoldRoomPersistence(artifactID string, duration time.Duration) error {
-	return s.holdRoomPersistence(artifactID, duration, false)
-}
-
-func (s *Service) HoldRoomPersistenceUntilFlush(artifactID string, duration time.Duration) error {
-	return s.holdRoomPersistence(artifactID, duration, true)
-}
-
-func (s *Service) holdRoomPersistence(artifactID string, duration time.Duration, untilFlush bool) error {
 	h := s.hooks
 	if h == nil {
 		return ErrTestHooksOff
@@ -258,7 +311,7 @@ func (s *Service) holdRoomPersistence(artifactID string, duration time.Duration,
 	if hold.released == nil {
 		hold.released = make(chan struct{})
 	}
-	hold.until, hold.untilFlush = time.Now().Add(duration), untilFlush
+	hold.until = time.Now().Add(duration)
 	h.holds[artifactID] = hold
 	return nil
 }
@@ -267,26 +320,19 @@ func (s *Service) ReleaseRoomPersistenceHold(artifactID string) error {
 	if s.hooks == nil {
 		return ErrTestHooksOff
 	}
-	s.hooks.releasePersistenceHold(artifactID, false)
+	s.hooks.releasePersistenceHold(artifactID)
 	return nil
 }
 
-func (h *testHooks) releaseFlushHold(artifactID string) {
-	h.releasePersistenceHold(artifactID, true)
-}
-
-func (h *testHooks) releasePersistenceHold(artifactID string, flushed bool) {
+func (h *testHooks) releasePersistenceHold(artifactID string) {
 	if h == nil {
 		return
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	hold, held := h.holds[artifactID]
-	if !held || (flushed && !hold.untilFlush) {
+	if !held {
 		return
-	}
-	if flushed && time.Now().Before(hold.until) {
-		h.countersLocked(artifactID).FlushReleasedHolds++
 	}
 	delete(h.holds, artifactID)
 	close(hold.released)
@@ -317,6 +363,39 @@ func (s *Service) ReleaseLiveWritePause(artifactID string, point LiveWritePauseP
 		return false, ErrTestHooksOff
 	}
 	return releasePause(h, h.pauses, livePauseKey{artifactID: artifactID, point: point}, ErrLiveWritePauseNotArmed)
+}
+
+// LoseNextCommitAnswer lets the next commit of a write to artifactID land, and gives the write
+// ErrCommitAnswerLost, as a connection that breaks between the two does.
+func (s *Service) LoseNextCommitAnswer(artifactID string) error {
+	h := s.hooks
+	if h == nil {
+		return ErrTestHooksOff
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.lostAnswers[artifactID] = true
+	return nil
+}
+
+func (h *testHooks) loseAnswer(rooms []string, commit func(context.Context) error) func(context.Context) error {
+	if h == nil {
+		return commit
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, room := range rooms {
+		if h.lostAnswers[room] {
+			delete(h.lostAnswers, room)
+			return func(ctx context.Context) error {
+				if err := commit(ctx); err != nil {
+					return err
+				}
+				return ErrCommitAnswerLost
+			}
+		}
+	}
+	return commit
 }
 
 func (h *testHooks) countRoomFailure(artifactID string) {

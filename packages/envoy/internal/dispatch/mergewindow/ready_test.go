@@ -135,8 +135,8 @@ func TestReadyPullRequest(t *testing.T) {
 	// above #2 on the board and holds it while #1 is ready. GitHub's CONFLICTING answer at #1's head
 	// and base makes #1 not ready, so it holds nothing and #2 is free; the answer cleared, #1 holds
 	// #2 again. A queued pull request lands whatever GitHub answers of its merge, so a queued #1
-	// flagged conflicting still holds #2, and so does a queued #2 flagged conflicting hold #1,
-	// which ranks above it: a queue entry holds at any rank.
+	// flagged conflicting still holds #2, but a queued #2 flagged conflicting holds nothing: it
+	// ranks below #1, and a queue entry holds only by its rank.
 	t.Run("a ranked conflicting pair", func(t *testing.T) {
 		t.Parallel()
 		pull := func(n int, change ...func(*PullRequest)) PullRequest {
@@ -181,7 +181,7 @@ func TestReadyPullRequest(t *testing.T) {
 			{"#1 queued and flagged conflicting", []PullRequest{pull(1, queued, conflicting), pull(2)},
 				map[string]string{"h1": "success In the merge queue: #1 lands", "h2": "failure Held by #1"}},
 			{"#2 queued and flagged conflicting below #1", []PullRequest{pull(1), pull(2, queued, conflicting)},
-				map[string]string{"h1": "failure Held by #2", "h2": "success In the merge queue: #2 lands"}},
+				map[string]string{"h1": free(1), "h2": "success In the merge queue: #2 lands"}},
 		} {
 			if got := verdicts(step.prs...); !maps.Equal(got, step.want) {
 				t.Errorf("%s: the window judges %v, want %v", step.name, got, step.want)

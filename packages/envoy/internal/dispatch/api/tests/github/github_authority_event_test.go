@@ -10,30 +10,33 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func endSnippetAuthority(t *testing.T, rig *snippetAuthorityRig, change store.GitHubAuthorityChange, browser bool) {
+func endSnippetAuthority(t *testing.T, rig *snippetAuthorityRig, change dispatchgithub.AuthorityChange, browser bool) {
 	t.Helper()
 	tx, err := rig.database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(t.Context())
-	if _, err := store.EndGitHubAuthority(t.Context(), tx, change); err != nil {
+	if _, err := dispatchgithub.EndAuthority(t.Context(), tx, change); err != nil {
 		t.Fatal(err)
 	}
 	if browser {
@@ -80,7 +83,7 @@ func startSnippetAuthorityListener(t *testing.T, rig *snippetAuthorityRig, serve
 		}
 		return conn, err
 	}}
-	wake := hub.Wake(store.GitHubAuthorityChannel)
+	wake := hub.Wake(dispatchgithub.AuthorityChannel)
 	hub.OnConnected(func() { connected <- struct{}{} })
 	hub.OnDisconnected(func() { disconnected <- struct{}{} })
 	hubDone, loopDone := make(chan struct{}), make(chan struct{})
@@ -92,7 +95,8 @@ func startSnippetAuthorityListener(t *testing.T, rig *snippetAuthorityRig, serve
 		testwait.Receive(t, "authority eviction loop stopped", loopDone)
 	})
 	testwait.Receive(t, "authority listener connected", connected)
-	testwait.Receive(t, "initial generation comparison finished", compared)
+	testwait.Receive(t, "the generation comparison at the loop's start", compared)
+	testwait.Receive(t, "the generation comparison that the listener's connection wakes", compared)
 	firstPID := pid
 	return func() {
 			if _, err := rig.database.Pool.Exec(t.Context(), `select pg_terminate_backend($1)`, firstPID); err != nil {
@@ -151,7 +155,7 @@ func TestGitHubAuthorityEventHintEvictsBothProcessesAndReachesBrowserRelay(t *te
 		t.Fatal(err)
 	}
 	defer subscription.Cancel()
-	endSnippetAuthority(t, rig, store.GitHubAuthorityChange{RepositoryIDs: []int64{3130}}, true)
+	endSnippetAuthority(t, rig, dispatchgithub.AuthorityChange{RepositoryIDs: []int64{3130}}, true)
 	for _, served := range rig.servers {
 		awaitSnippetEviction(t, served)
 	}
@@ -185,7 +189,7 @@ func TestGitHubAuthorityEventMissedHintUsesDurableStateAndReconnectCatchup(t *te
 	rig.github.mu.Lock()
 	rig.github.visibility = "PRIVATE"
 	rig.github.mu.Unlock()
-	endSnippetAuthority(t, rig, store.GitHubAuthorityChange{RepositoryIDs: []int64{3130}}, false)
+	endSnippetAuthority(t, rig, dispatchgithub.AuthorityChange{RepositoryIDs: []int64{3130}}, false)
 	for process := range rig.servers {
 		answer, body := testserver.SnippetAnswer(t, rig.response(t, process, "alice", apitest.SnippetBranchHead, "main.go"))
 		requireNoSnippet(t, "durable invalidation with no notification listener", answer, body)
@@ -195,6 +199,57 @@ func TestGitHubAuthorityEventMissedHintUsesDurableStateAndReconnectCatchup(t *te
 	}
 	for _, served := range rig.servers {
 		awaitSnippetEviction(t, served)
+	}
+}
+
+func TestTheSnippetEvictionLoopReadsAgainASecondAfterEachFailedRead(t *testing.T) {
+	t.Parallel()
+	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	apitest.SeedExec(t, database, "a generation table that no read finds",
+		`alter table github_repository_generations rename to github_repository_generations_away`)
+	fake := clocktest.New(time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC))
+	wake := make(chan struct{}, 1)
+	loop := api.ServerGitHubSnippetEvictionsForTest(served, wake, fake)
+	run := apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop { return loop })
+	waitsASecond := func(passes int64, read string) {
+		t.Helper()
+		wait := run.Next(t, "the wait after "+read)
+		for wait.Passes < passes {
+			wait = run.Next(t, "the wait after "+read)
+		}
+		if want := fake.Now().Add(time.Second); !wait.OK || !wait.At.Equal(want) {
+			t.Fatalf("%s waits until %s (timer %t), want %s", read, wait.At, wait.OK, want)
+		}
+	}
+	apitest.RestAfter(t, run, 1, "the wait after the pass at boot, which holds no copy and so reads no generation")
+	cache := api.ServerGithubSnippetsForTest(served)
+	core.GitHubSnippetFilesMuForTest(cache).Lock()
+	core.GitHubSnippetFilesGenerationsForTest(cache)["acme/ended"] = 9
+	core.GitHubSnippetFilesMuForTest(cache).Unlock()
+
+	wake <- struct{}{}
+	for pass := int64(2); pass <= 4; pass++ {
+		waitsASecond(pass, fmt.Sprintf("failed read %d", pass-1))
+		fake.Advance(time.Second)
+	}
+	waitsASecond(5, "failed read 4")
+	fake.Advance(time.Second / 2)
+	wake <- struct{}{}
+	waitsASecond(6, "the failed read that a wake starts inside a wait")
+	ended, end := context.WithCancel(t.Context())
+	end()
+	if next := loop.Pass(ended); !next.IsZero() {
+		t.Errorf("a read that the end of the server cuts short asks for another at %s, want none", next)
+	}
+
+	apitest.SeedExec(t, database, "the generation table again",
+		`alter table github_repository_generations_away rename to github_repository_generations`)
+	fake.Advance(time.Second)
+	apitest.RestAfter(t, run, 7, "the wait after a read that succeeds")
+	core.GitHubSnippetFilesMuForTest(cache).Lock()
+	defer core.GitHubSnippetFilesMuForTest(cache).Unlock()
+	if generation, held := core.GitHubSnippetFilesGenerationsForTest(cache)["acme/ended"]; held {
+		t.Errorf("the repository whose generation ended is still held at generation %d", generation)
 	}
 }
 
@@ -214,7 +269,7 @@ func TestGitHubAuthorityEventHeldPublicAnswerCannotRestoreAuthority(t *testing.T
 	rig.github.mu.Lock()
 	rig.github.visibility = "PRIVATE"
 	rig.github.mu.Unlock()
-	endSnippetAuthority(t, rig, store.GitHubAuthorityChange{RepositoryIDs: []int64{3130}}, false)
+	endSnippetAuthority(t, rig, dispatchgithub.AuthorityChange{RepositoryIDs: []int64{3130}}, false)
 	release()
 	answer, body := testserver.SnippetAnswer(t, testwait.Receive(t, "held answer after event", responses))
 	requireNoSnippet(t, "held PUBLIC answer invalidated by numeric repository id", answer, body)

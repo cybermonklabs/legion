@@ -762,7 +762,7 @@ func TestStagingWindowRejectsIncompleteGitHubCollections(t *testing.T) {
 	defer srv.Close()
 	c := apiClient{github: srv.URL, http: srv.Client()}
 	p := windowPush{Ref: "refs/heads/automation/merge-bot/1", After: "abcdef"}
-	if runs, _, err := c.windowRuns(t.Context(), "acme/project", p); err == nil || !strings.Contains(err.Error(), "incomplete_results") {
+	if runs, _, err := c.windowRuns(t.Context(), "acme/project", *fixtureActions(t), p); err == nil || !strings.Contains(err.Error(), "incomplete_results") {
 		t.Errorf("read runs %v, err %v; want an incomplete workflow-run error", runs, err)
 	}
 	if jobs, _, err := c.windowJobs(t.Context(), "acme/project", 123); err == nil || !strings.Contains(err.Error(), "incomplete_results") {
@@ -931,7 +931,7 @@ func TestReadListPagesRejectsAmbiguousEnvelope(t *testing.T) {
 			var err error
 			switch tc.key {
 			case "workflow_runs":
-				_, _, err = c.windowRuns(t.Context(), "acme/project", windowPush{})
+				_, _, err = c.windowRuns(t.Context(), "acme/project", *fixtureActions(t), windowPush{})
 			default:
 				_, _, err = c.windowJobs(t.Context(), "acme/project", 123)
 			}

@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  Dispatch's database holds a row policy on every table of content, for the role that a request is to take once row
+  security is on or a person's access is limited. Tables that no request uses are closed to that role. The row security
+  switch stays off, so every answer stays as it was: `envoy-dispatch row-security on` refuses while a key fill has not
+  ended, a partition lacks the policies of its table, or a request can read or write a table or a view whose rows no
+  policy judges, and it names each. The explanation why a later check result replaces an earlier one is read by whoever
+  sees the projects of both. A row of Legion's figures or filings that names an issue which does not exist is hidden from
+  everybody while row security is on and a project is private, until its next write after that issue exists. The
+  migrations wait up to 10 minutes for transactions that began before `dispatch_role_for_build` was replaced, and a
+  warning in the log names each when the wait begins. If one is still open then, the release fails and names its process,
+  and the release before serves on: start it again once that transaction has ended. A login that dumps the database
+  and does not own the tables has to pass `--enable-row-security` to `pg_dump` from this release on: every table of
+  content has row security now, and without the option the dump fails at the first of them. While every project is
+  public, such a dump holds every row. While a project is private or is being made private, a login that inherits
+  `dispatch_reader` or `dispatch_row_limited` reads no row of `going_request_sources` and `going_request_posts` and no
+  `item` row of `going_events`, without an error, unless it also inherits `dispatch_dump_reader`: give that role to the
+  login that dumps before anyone starts to make a project private. `packages/envoy/infra/docs/gcp-dispatch-inputs.md`
+  has the statements. A server on which you restore such a dump needs the role too, where the dumped database had it.
+time: 2026-12-29T09:30:00Z
+custom:
+  Issue: content-row-policies

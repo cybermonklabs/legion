@@ -3,9 +3,9 @@
 # must fail: TestAnEndedServiceIsRefusedAndAnUnreadEndRefusesAllButTheOperatorAndTheCut/the_login_that_cuts_while_nothing_answers
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -591,7 +591,7 @@
- 	if err != nil {
- 		return Decision{}, err
+@@ -765,7 +765,7 @@
+ 	if longest := req.Received.Add(longestLogin(entry.Kind)); caller.Expiry.After(longest) {
+ 		caller.Expiry = longest
  	}
 -	if entry.Kind == config.NATSConnectionCut {
 +	if entry.Kind == config.NATSConnectionCut && unread == nil {

@@ -36,8 +36,6 @@ func (p *slowEnd) Ending(response acp.PromptResponse, failure error) journal.End
 	return p.Program.Ending(response, failure)
 }
 
-// savesTheEnd says whether the saver of a turn's end asks. The watch for the prompt asks the same with the
-// same words, so only the stack tells them apart.
 func savesTheEnd() bool {
 	callers := make([]uintptr, 32)
 	frames := runtime.CallersFrames(callers[:runtime.Callers(1, callers)])
@@ -52,12 +50,12 @@ func savesTheEnd() bool {
 	}
 }
 
-func (p *slowEnd) Shows(conversation string, sought agentrun.Sought) (bool, error) {
+func (p *slowEnd) Shows(conversation string, sent []string) (agentrun.Shown, error) {
 	if p.over.Load() && savesTheEnd() && p.held.CompareAndSwap(false, true) {
 		close(p.reached)
 		<-p.save
 	}
-	return p.Program.Shows(conversation, sought)
+	return p.Program.Shows(conversation, sent)
 }
 
 func TestTurnOfTheProgramBeforeTheLastEndIsSaved(t *testing.T) {
@@ -78,7 +76,7 @@ func TestTurnOfTheProgramBeforeTheLastEndIsSaved(t *testing.T) {
 						turn.Show()
 						return agentruntest.Outcome{CostUSD: 4}
 					}
-					return agentruntest.Outcome{CostUSD: 1}
+					return agentruntest.Outcome{CostUSD: 1}.WithoutRow()
 				}
 				r.launch()
 				r.turn("m1", "Do it.")
@@ -186,7 +184,7 @@ func TestTooManyUnsavedTurnsEndTheProgramAndAreSavedLate(t *testing.T) {
 			program = newSlowEnd(inner)
 			return program
 		}
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} }
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{}.WithoutRow() }
 		r.launch()
 		r.turn("m1", "Do it.")
 		<-program.reached

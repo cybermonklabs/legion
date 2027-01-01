@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A document version can stand without its search words. A search at a past time then makes them from the text, and
+  two background builders in each `worker` process fill them in. Every save still makes the words of its version, so
+  no answer and no stored row changes. A later release stores a version first and makes its words after the save.
+time: 2027-01-01T09:00:00Z
+custom:
+  Issue: INFRA-7176

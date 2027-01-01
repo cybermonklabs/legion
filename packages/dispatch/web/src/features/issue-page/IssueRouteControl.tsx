@@ -1,8 +1,7 @@
+import type { IssueDetails } from "@legion/contracts";
 import { PaletteScope, TextButton } from "@legion/design/ui";
 import type { ReactNode, Ref } from "react";
-
 import { AGENT_LIST_REFILLING } from "../../api/client";
-import type { IssueDetails } from "../../api/types";
 import { pageQuietText } from "../../theme/shell-classes";
 import {
   RouteReachUnknownMarker,
@@ -84,11 +83,12 @@ export function IssueRouteControl({
       ) : (
         <AgentName
           className="inline-flex min-w-0 items-center"
-          control={routeControl}
           kind="control"
           sessionId={routeSession}
           storedTitle={undefined}
-        />
+        >
+          {routeControl}
+        </AgentName>
       )}
       {}
       {route === (issue.route ?? "") ? (

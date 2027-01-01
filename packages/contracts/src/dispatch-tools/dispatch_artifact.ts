@@ -36,7 +36,8 @@ export function dispatch_artifact() {
       "Attach a document, picture or file to an issue or project. Use dispatch doc-edit to change part of a live document. " +
       `${ARTIFACT_SOURCE_RULE} Without --path, missing or blank content cannot replace an existing artifact, even with --force and a token.\n\n` +
       'To replace an entire artifact, use --force and --precondition-json \'{"document":"sha256:…"}\' with the `Document token:` from dispatch doc-read. ' +
-      "A replacement without a token does not check which version it replaces. On PRECONDITION_FAILED, read again before replacing. " +
+      "Dispatch refuses a document replacement without a token with PRECONDITION_REQUIRED. " +
+      "A file or picture replacement without a token does not check which version it replaces. On PRECONDITION_FAILED, read again before replacing. " +
       "For a first upload, omit the token. If a successful read of a file or picture reports no token, use --force alone. " +
       "Use a new name to change the kind, except for a file or picture at an issue's plan or Verification slug. Convert it by uploading Markdown with --force and no token.\n\n" +
       `A Markdown document can hold ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB. A file or picture can hold 25 MiB. ` +

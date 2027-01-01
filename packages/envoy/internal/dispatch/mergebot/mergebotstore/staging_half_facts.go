@@ -53,10 +53,7 @@ func (s *Store) RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID
 			return false, nil
 		}
 	}
-	var halves [][]int
-	var consumed []int
-	var stored []memberRow
-	err = tx.QueryRow(ctx, `select halves,consumed_halves,members from merge_bot_stagings where repo=$1 and id=$2 and verdict='splits' and ended_at is not null for update`, repo, id).Scan(&halves, &consumed, &stored)
+	halves, consumed, stored, err := lockSplitTx(ctx, tx, repo, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -71,7 +68,7 @@ func (s *Store) RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID
 	if !mergebot.StagingHalfObsolete(members, facts) {
 		return false, nil
 	}
-	tag, err := tx.Exec(ctx, `update merge_bot_stagings set consumed_halves=array_append(consumed_halves,$3) where repo=$1 and id=$2 and not $3=any(consumed_halves)`, repo, id, ordinal)
+	tag, err := tx.Exec(ctx, consumeHalfSQL, repo, id, ordinal)
 	if err != nil || tag.RowsAffected() != 1 {
 		return false, err
 	}

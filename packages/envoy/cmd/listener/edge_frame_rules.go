@@ -5,11 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/visible"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -56,12 +58,19 @@ func (r *edgeRules) need(project string) {
 	r.add(session.ExpiryAccessRule{Project: project})
 }
 
+func edgeLoginRules(asked native.LoginEntry) []session.ExpiryAccessRule {
+	if asked == "" {
+		return nil
+	}
+	return []session.ExpiryAccessRule{{Login: asked, Reason: withheldProjectNotHeld}}
+}
+
 func (r *edgeRules) repository(subject string) {
 	if contracts.IsGithubCIKindSubject(subject) {
 		subject = r.canonical(subject)
 	}
 	rule := session.ExpiryAccessRule{ReadRepository: true}
-	owner, name, named, err := eventRepository(subject, r.scope.text.Data)
+	owner, name, named, err := copyrules.EventRepository(subject, r.scope.text.Data)
 	switch {
 	case err != nil:
 		rule.Reason = frameUnread(err).reason
@@ -121,6 +130,12 @@ func (r *edgeRules) dispatch() {
 		for _, project := range text.Undelivered {
 			r.need(project)
 		}
+	}
+	for _, project := range text.Protected {
+		r.need(project)
+	}
+	for _, rule := range edgeLoginRules(text.Login) {
+		r.add(rule)
 	}
 }
 

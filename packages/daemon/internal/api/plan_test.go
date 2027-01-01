@@ -85,6 +85,21 @@ func (r *statusRecorder) WorkflowSnapshot(ctx context.Context, issue string) (di
 	return r.dispatchTaskPlans().WorkflowSnapshot(ctx, issue)
 }
 
+func (r *statusRecorder) IssuePullRequests(ctx context.Context, issue string) ([]dispatch.IssuePullRequest, error) {
+	return r.dispatchTaskPlans().IssuePullRequests(ctx, issue)
+}
+
+func (r *statusRecorder) creditedPulls(issue string) []dispatch.IssuePullRequest {
+	if pulls, held := r.credited[issue]; held {
+		return pulls
+	}
+	var pulls []dispatch.IssuePullRequest
+	for _, pull := range r.workflows[issue].PullRequests {
+		pulls = append(pulls, dispatch.IssuePullRequest{Repo: pull.Repository, Number: pull.Number, State: pull.State})
+	}
+	return pulls
+}
+
 func (r *statusRecorder) PutTaskPlan(ctx context.Context, issue, id string, write dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
 	return r.dispatchTaskPlans().PutTaskPlan(ctx, issue, id, write)
 }
@@ -100,7 +115,8 @@ func (d taskPlanRoutes) RoundTrip(r *http.Request) (*http.Response, error) {
 	issue, operation, _ := strings.Cut(path, "/")
 	id, writes := strings.CutPrefix(operation, "plans/")
 	reads := r.Method == http.MethodGet && operation == "workflow"
-	if !routed || !reads && (!writes || r.Method != http.MethodPut) {
+	lists := r.Method == http.MethodGet && operation == "pull-requests"
+	if !routed || !reads && !lists && (!writes || r.Method != http.MethodPut) {
 		return nil, fmt.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
 	}
 	var answer any
@@ -110,7 +126,11 @@ func (d taskPlanRoutes) RoundTrip(r *http.Request) (*http.Response, error) {
 	case !found:
 		err = &dispatch.Error{Status: http.StatusNotFound, Code: "ISSUE_NOT_FOUND", Message: "no issue " + issue}
 	case reads:
-		answer = dispatch.WorkflowSnapshot{Issue: issue, Project: claim.ProjectOfKey(issue), Status: shown.Status, Plan: d.recorder.taskPlans[issue]}
+		snapshot := d.recorder.workflows[issue]
+		snapshot.Issue, snapshot.Project, snapshot.Status, snapshot.Plan = issue, claim.ProjectOfKey(issue), shown.Status, d.recorder.taskPlans[issue]
+		answer = snapshot
+	case lists:
+		answer = dispatchtest.Page(r.URL.Query(), d.recorder.creditedPulls(issue))
 	default:
 		var write dispatch.TaskPlanWrite
 		defer r.Body.Close()
@@ -139,9 +159,6 @@ func (r *statusRecorder) selectDispatchTaskPlan(issue, id string, write dispatch
 		return nil, err
 	}
 	selected := &dispatch.WorkflowPlan{ID: id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group, Tasks: write.Tasks}
-	if write.ProductionCheckRole != nil {
-		selected.ProductionCheckRole = *write.ProductionCheckRole
-	}
 	if document := write.PlanDocument; document != nil {
 		selected.ArtifactID, selected.Version = &document.ArtifactID, &document.Version
 	}
@@ -1653,6 +1670,36 @@ func TestRegisterPlanAnswersTheWorkflowsRefusals(t *testing.T) {
 			assertNoPositionalRegistration(t, h, facts, typedPlanIssue)
 		})
 	}
+}
+
+func TestRegisterPlanRelaysDispatchAttestationRefusalOnce(t *testing.T) {
+	t.Parallel()
+	h, facts, d := authoredPlanHarness(t)
+	architect := newLiveClaim(t, h, typedPlanIssue, claim.RoleArchitect)
+	const attempt = "held-plan-attempt"
+	d.workflow = dispatch.WorkflowSnapshot{
+		Issue: typedPlanIssue, Project: "LEGION",
+		PlanTask: &dispatch.WorkflowTaskSlot{ID: "@plan", Attempt: attempt},
+		Attempts: []dispatch.WorkflowAttempt{{ID: attempt, Task: "@plan", Current: true}},
+	}
+	d.giveAuthoredPlan(planDoc, 1, authoredPlanBlock("work", "implementer"))
+	const reason = "plan input: no task checks work. Add a task whose attests names work."
+	d.selectPlan = func(request planSelection, _ *dispatch.WorkflowPlan) (*dispatch.WorkflowPlan, error) {
+		if request.write.PlanAttempt != attempt || request.write.ArchitectSession != architect.session {
+			t.Fatalf("Dispatch did not receive the held plan attempt and architect's session: %+v", request.write)
+		}
+		return nil, &dispatch.Error{Status: http.StatusBadRequest, Code: "PLAN_INPUT", Message: reason}
+	}
+	assertPlanRefused(t, registerPlan(h, architect.grant(t), typedPlanIssue, planDoc, 1), PlanReason{Reason: reason})
+	if len(d.requests) != 1 || d.snapshots[typedPlanIssue] != nil {
+		t.Fatalf("the refusal must leave one selection request and no selected plan: %+v", d.requests)
+	}
+	var notices int
+	if err := h.store.Pool().QueryRow(t.Context(),
+		`select count(*) from outbox where issue = $1 and kind = 'notice'`, typedPlanIssue).Scan(&notices); err != nil || notices != 0 {
+		t.Fatalf("the synchronous refusal left %d additional notices (%v)", notices, err)
+	}
+	assertNoPositionalRegistration(t, h, facts, typedPlanIssue)
 }
 
 func TestAPlanGivenBeforeTheWorkStartsIsTheFirstStep(t *testing.T) {

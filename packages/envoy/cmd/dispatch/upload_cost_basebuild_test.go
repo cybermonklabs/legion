@@ -221,9 +221,10 @@ func settledAndIndexed(t *testing.T, ctx context.Context, server timedServer, ar
 
 func uploadCostText(t *testing.T, p *dispatchProcess, issue, name, shape, text string) (string, time.Duration) {
 	t.Helper()
+	uploads := "/api/v1/issues/" + issue + "/artifacts"
+	body := encodeJSON(t, map[string]any{"name": name, "content": text, "precondition": p.uploadBase(t, uploads, name)})
 	started := time.Now()
-	answer := p.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts",
-		encodeJSON(t, map[string]any{"name": name, "content": text}), asUser(dispatchTestLogin))
+	answer := p.send(t, http.MethodPost, uploads, body, asUser(dispatchTestLogin))
 	took := time.Since(started)
 	if answer.status != http.StatusCreated && answer.status != http.StatusOK {
 		t.Fatalf("upload %s (%s): %s", name, shape, answer)

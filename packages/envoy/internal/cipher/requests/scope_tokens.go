@@ -25,11 +25,12 @@ import (
 
 // MintAgainBefore is how close to its expiry a minted token may come before it is minted again: a
 // scope's token is served only while at least this much of it is left, and the airlock proxy reads
-// a grant again once less is left of a value it holds (internal/cipher/proxy), so that read is the
-// release that mints the scope its next token. The two are one value because a token served with
-// less left than the proxy's margin would have the proxy read the grant again at every call. Five
-// minutes, so that no call starts on a token about to end: a call the proxy carries may run for
-// minutes.
+// a grant's values again for the next request that needs them once less is left of a value it holds
+// (internal/cipher/proxy), so that read is the release that mints the scope its next token. The
+// proxy's watch of the calls it carries reads no value then: it checks the grant with no value read
+// (AirlockCheck), which mints nothing. The two are one value because a token served with less left
+// than the proxy's margin would have the proxy read the grant again at every call. Five minutes, so
+// that no call starts on a token about to end: a call the proxy carries may run for minutes.
 const MintAgainBefore = 5 * time.Minute
 
 // NewScopeTokenReleases is the counter of the releases a scope's token served

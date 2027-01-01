@@ -17,7 +17,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/steprecord"
+	"github.com/sjawhar/envoy/roundtrip"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
@@ -253,23 +254,8 @@ func readRefusalCodes(t *testing.T) map[string][]string {
 }
 
 var callsUnderV1 = map[string][]string{
-	"ArtifactChanges":      nil,
-	"CheckIssueAdmission":  nil,
-	"DeliveryRank":         {"NOT_FOUND"},
-	"HandOver":             nil,
-	"PutAttestation":       {dispatch.IssueNotFound},
-	"PutDesignGates":       {dispatch.IssueNotFound},
-	"PutGatedSteps":        nil,
-	"PutPlan":              {dispatch.IssueNotFound, steprecord.CodePlanOtherIssue},
-	"PutProjectController": nil,
-	"PutStep":              {dispatch.IssueNotFound, steprecord.CodeWriter, steprecord.CodeOtherIssue},
-	"PutStepCommits":       nil,
-	"PutStepExperiment":    nil,
-	"PutStepRating":        nil,
-	"ReleaseClaim":         {dispatch.IssueClaimed, dispatch.ClaimContended},
-	"SetStatusAt":          {"ISSUE_CHANGED", dispatch.ParentContended, "INVALID_JSON"},
-	"SetStatusAtKeyed":     nil,
-	"UploadArtifact":       nil,
+	"PutDesignGates": {dispatch.IssueNotFound, "NOT_FOUND"},
+	"IssueStepEnds":  nil,
 }
 
 const directRepliesPath = "/api/v2/comments/{id}/direct-replies"
@@ -306,11 +292,11 @@ func TestEachCallUnderV1StillGoesThere(t *testing.T) {
 	for _, name := range slices.Sorted(maps.Keys(callsUnderV1)) {
 		t.Run(name, func(t *testing.T) {
 			var sent []string
-			client := dispatch.New("http://dispatch", 1, roundTripper(func(r *http.Request) *http.Response {
+			client := dispatch.New("http://dispatch", 1, roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				sent = append(sent, r.URL.Path)
 				w := httptest.NewRecorder()
 				http.NotFound(w, r)
-				return w.Result()
+				return w.Result(), nil
 			}))
 			call := reflect.ValueOf(client).MethodByName(name)
 			args := []reflect.Value{reflect.ValueOf(t.Context())}
@@ -349,11 +335,8 @@ func filled(t reflect.Type) reflect.Value {
 
 var pathsOutsideTheClient = map[string]string{
 	"cmd/legion/rank_readers.go /api/v2/legion/admission-blocks":                "legion rank-readers reads the admission blocks with an HTTP client of its own",
-	"cmd/legion/tree_waits.go /api/v1/comments/{}":                              "legion tree-waits reads a comment through the command dispatch api",
-	"cmd/legion/tree_waits.go /api/v1/issues/{}":                                "legion tree-waits reads an issue through the command dispatch api",
 	"internal/daemon/daemon_credentials.go /api/v2/me":                          "the text of a fault names the route of Whoami",
 	"internal/daemon/task_launch_brief.go /api/v2/issues/{}/runs/{}/reports/{}": "an agent reads the receipt that its brief names",
-	"internal/launcherconn/agentruns.go /api/v2/issues/%s/runs/%s/reports/%s":   "an agent reads the receipt that the answer to its report names",
 }
 
 var dispatchPath = regexp.MustCompile("/api/v[12]/[^\\s\"'`?,;)]*")
@@ -412,7 +395,8 @@ func TestEachPathOutsideTheClientIsNamed(t *testing.T) {
 }
 
 var codesOfNoCall = map[string]string{
-	"NO_ROUTE": "Dispatch answers it for a path that no route serves, so no route lists it",
+	"NO_ROUTE":      "Dispatch answers it for a path that no route serves, so no route lists it",
+	"invalid_grant": "the login service answers it, and not Dispatch",
 }
 
 func TestEachRefusalCodeTheDaemonReadsIsInDispatchsDocument(t *testing.T) {

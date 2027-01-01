@@ -135,6 +135,66 @@ describe("rule 12: a page that brings no mail and leaves a read owed is no progr
     });
 });
 
+describe("rule 12: a page that ends where its mailbox had been read before is no step", () => {
+  /** Every 25 seconds the connection or the mailbox changes. Each mailbox has pages of 4, and the one behind its first two never comes. */
+  function changing(stores: readonly string[], untilMs: number): Rig {
+    const rig = new Rig().start();
+    const answered = new Set<number>();
+    const serves = (mailbox_id: string) => {
+      const { call, request } = rig.last("mail");
+      if (request.verb !== "mail" || answered.has(call)) return;
+      const named = request.request.mailbox_id ?? mailbox_id;
+      const from = named === mailbox_id ? (request.request.after.get(session) ?? 0n) : 0n;
+      if (from >= 8n) return;
+      answered.add(call);
+      if (named !== mailbox_id)
+        answerTo(rig, rig.last("mail"), { refusal: { code: "other_mailbox", mailbox_id } });
+      else {
+        const copies = [1, 2, 3, 4].map((nth) => {
+          const seq = Number(from) + nth;
+          return copy(seq, { message_id: `${mailbox_id} ${seq}` });
+        });
+        const given = rig.given().length;
+        rig.answer("mail", page(copies, from + 4n, { mailbox_id, more: true }));
+        for (const { call: asked } of rig.given().slice(given))
+          rig.event({ kind: "word", call: asked, word: "handled" }).run();
+      }
+      serves(mailbox_id);
+    };
+    for (let turn = 0; rig.now < untilMs; turn++) {
+      if (turn > 0) reconnect(rig);
+      for (let second = 0; second < 25; second++) {
+        serves(stores[turn % stores.length] ?? "m1");
+        rig.advance(rig.now + 1_000);
+      }
+    }
+    return rig;
+  }
+
+  test("HB16: with a new connection every 25 seconds the host hears of the standstill after two minutes, once", () => {
+    const told = notices(changing(["m1"], 20 * 60_000));
+    expect(told).toEqual([{ kind: "mail-silent", since: 0 }]);
+  });
+
+  test("HB16: with two mailboxes in turn every 25 seconds the host hears of it two minutes after the first page of the second one, once", () => {
+    const told = notices(changing(["m1", "m2"], 20 * 60_000));
+    expect(told).toEqual([{ kind: "mail-silent", since: 25_000 }]);
+  });
+
+  test("the library keeps such a place for the 16 mailboxes with the newest pages", () => {
+    const rig = new Rig().start();
+    for (let nth = 1; nth <= 20; nth++) {
+      const mailbox_id = `m${nth}`;
+      if (nth > 1) reconnect(rig);
+      if (nth > 1)
+        answerTo(rig, rig.last("mail"), { refusal: { code: "other_mailbox", mailbox_id } });
+      rig.answer("mail", page([copy(1, { message_id: mailbox_id })], 1n, { mailbox_id }));
+    }
+    const newest = Array.from({ length: 16 }, (_, n) => `m${n + 5}`);
+    expect([...rig.state.furthest.keys()]).toEqual(newest);
+  });
+});
+
 describe("rule 12: no other answer than a page with mail ends a standstill of the reads", () => {
   const silent = { kind: "mail-silent", since: 0 } as const;
 
@@ -159,6 +219,183 @@ describe("rule 12: no other answer than a page with mail ends a standstill of th
     rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
     rig.answer("list", { status: "no_list", last_write: null });
     expect(notices(rig)).toEqual([silent]);
+  });
+});
+
+type Mail = (nth: number, at: number) => Parameters<typeof answerTo>[2] | undefined;
+
+class Play {
+  readonly #rig = idle();
+  readonly #answered = new Set(
+    this.#rig.acts.flatMap((act) => (act.kind === "call" ? [act.call] : []))
+  );
+  #reads = 0;
+
+  until(seconds: number, mail: Mail): this {
+    const rig = this.#rig;
+    for (const end = seconds * 1_000; ; ) {
+      for (const act of [...rig.acts]) {
+        if (act.kind === "give" && !this.#answered.has(-act.call)) {
+          this.#answered.add(-act.call);
+          rig.event({ kind: "word", call: act.call, word: "handled" }).run();
+        }
+        if (act.kind !== "call" || this.#answered.has(act.call)) continue;
+        this.#answered.add(act.call);
+        if (act.request.verb === "receipt") {
+          const { mailbox_id, log_id, places } = act.request.request;
+          answerTo(rig, act, { result: { mailbox_id, log_id, places } });
+        } else if (act.request.verb === "list") answerTo(rig, act, { result: STORED });
+        else if (act.request.verb === "mail") {
+          const answer = mail(++this.#reads, rig.now / 1_000);
+          if (answer !== undefined) answerTo(rig, act, answer);
+        }
+      }
+      saveAll(rig);
+      if (rig.now === end && (rig.at ?? Infinity) > end && !this.#isBehind()) return this;
+      if (!this.#isBehind()) rig.advance(Math.min(rig.at ?? end, end));
+    }
+  }
+
+  #isBehind(): boolean {
+    return this.#rig.acts.some(
+      (act) =>
+        (act.kind === "call" && !this.#answered.has(act.call)) ||
+        (act.kind === "give" && !this.#answered.has(-act.call))
+    );
+  }
+
+  hears(newest: bigint): this {
+    beat(this.#rig, known(newest));
+    return this;
+  }
+
+  connects(): this {
+    reconnect(this.#rig);
+    return this;
+  }
+
+  get told() {
+    return notices(this.#rig).map((notice) =>
+      notice.kind === "mail-silent" ? notice.since / 1_000 : "moves"
+    );
+  }
+}
+
+const lost: Mail = () => undefined;
+const busy: Mail = () => ({ refusal: { code: "unavailable", retry_after_ms: 20_000 } });
+const empty: Mail = () => ({ result: page([], 5n) });
+const HOURS = 5 * 3_600;
+
+describe("rule 13: the two minutes of the mail begin with the first moment at which a page is wanted", () => {
+  test("HB15: after hours of quiet they begin with the first read that has no answer", () => {
+    const quiet = () => new Play().until(HOURS, empty).hears(9n);
+    expect(quiet().until(HOURS + 119, lost).told).toEqual([]);
+    expect(quiet().until(HOURS + 120, lost).told).toEqual([HOURS]);
+    const once: Mail = (nth) => (nth === 1 ? undefined : { result: page([copy(9)], 9n) });
+    expect(quiet().until(HOURS + 600, once).told).toEqual([]);
+  });
+
+  test.each([
+    { what: "no read has an answer", mail: lost, every: 50 },
+    { what: "each read hears try again", mail: busy, every: 50 },
+    { what: "each page is empty", mail: empty, every: 50 },
+    { what: "each page is empty", mail: empty, every: 150 },
+  ])(
+    "HB15: a new connection every $every seconds begins them no anew where $what",
+    ({ mail, every }) => {
+      const play = new Play().hears(9n);
+      for (let at = every; at <= 1_200; at += every) play.until(at, mail).connects().hears(9n);
+      expect(play.told).toEqual([0]);
+      expect(play.until(1_260, () => ({ result: page([copy(9)], 9n) })).told).toEqual([0, "moves"]);
+    }
+  );
+
+  test("HB15: an hour of new connections with nothing more to read is no standstill, and neither is a message every 100 seconds", () => {
+    const quiet = new Play();
+    const slow = new Play().hears(99n);
+    const next: Mail = (nth) => ({
+      result: page([copy(nth)], BigInt(nth), { more: true, retry_after_ms: 100_000 }),
+    });
+    for (let at = 50; at <= 3_600; at += 50) {
+      quiet.until(at, () => ({ result: page() })).connects();
+      slow.until(at, next);
+    }
+    expect([quiet.told, slow.told]).toEqual([[], []]);
+  });
+
+  test("HB15: a wait that a page names counts where more is known, and not where nothing is", () => {
+    const second: Mail = (nth) => ({
+      result:
+        nth === 1 ? page([copy(41)], 41n, { retry_after_ms: 170_000 }) : page([copy(42)], 42n),
+    });
+    const waits = (newest: bigint) => new Play().hears(newest).until(119, second);
+    expect(waits(42n).told).toEqual([]);
+    expect(waits(42n).until(120, second).told).toEqual([0]);
+    expect(waits(42n).until(400, second).told).toEqual([0, "moves"]);
+    expect(waits(41n).until(400, second).told).toEqual([]);
+  });
+
+  test("waits that empty pages name in a row begin nothing anew", () => {
+    for (const ms of [1_500, 30_000, 130_000]) {
+      const mail: Mail = () => ({ result: page([], 5n, { retry_after_ms: ms }) });
+      expect(new Play().hears(9n).until(900, mail).told).toEqual([0]);
+      expect(new Play().hears(5n).until(900, mail).told).toEqual([]);
+    }
+  });
+
+  test("a no_list that comes late begins nothing anew where the service has named a wait to a newer try, also while the host is asked", () => {
+    const rig = idle();
+    saveAll(rig);
+    const busy = { refusal: { code: "unavailable", retry_after_ms: 20_000 } };
+    beat(rig, { ...known(1n), log_id: "l2", list_seq: null });
+    const first = rig.last("list");
+    rig.advance(5_000);
+    answerTo(rig, rig.last("list"), busy);
+    rig.advance(7_000);
+    answerTo(rig, first, { result: { status: "no_list", last_write: null } });
+    saveAll(rig);
+    rig.advance(10_000);
+    rig.event({ kind: "whole", words: "not-known" }).run();
+    saveAll(rig);
+    for (let calls = rig.calls("list").length; rig.now < 119_999; ) {
+      rig.advance(Math.min(rig.at ?? 119_999, 119_999));
+      if (rig.calls("list").length === calls) continue;
+      calls = rig.calls("list").length;
+      answerTo(rig, rig.last("list"), busy);
+    }
+    expect(notices(rig)).toEqual([]);
+    expect(notices(rig.advance(120_000))).toEqual([{ kind: "mail-silent", since: 0 }]);
+  });
+
+  test("mail that waits for a sign-in is told once after two minutes, though each sign-in hears changed", () => {
+    const rig = idle();
+    saveAll(rig);
+    beat(rig, { ...known(1n), log_id: "l2" });
+    for (let seq = 7n; rig.now < 600_000; rig.advance(Math.min(rig.at ?? 600_000, 600_000))) {
+      if (!rig.state.attempts.some(({ kind }) => kind === "list")) continue;
+      const other = { ...list, log_id: "l2", list_seq: seq++ };
+      rig.answer("list", { status: "changed", context_id: "c", list: other });
+      saveAll(rig);
+    }
+    expect(rig.calls("list").length).toBeGreaterThan(10);
+    expect(notices(rig)).toEqual([{ kind: "mail-silent", since: 0 }]);
+  });
+
+  test("the time in which the host saves that its list is gone counts, since the mail waits for that list", () => {
+    const rig = idle();
+    saveAll(rig);
+    beat(rig, { ...known(1n), log_id: "l2", list_seq: null });
+    rig.answer("list", { status: "no_list", last_write: null });
+    rig.advance(40_000);
+    saveAll(rig);
+    rig.event({ kind: "whole", words: "not-known" }).run();
+    saveAll(rig);
+    expect(rig.last("list").request).toMatchObject({ request: { whole: true } });
+    answerTo(rig, rig.last("list"), {
+      refusal: { code: "unavailable", retry_after_ms: 200_000 },
+    });
+    expect(notices(rig.advance(119_999))).toEqual([]);
+    expect(notices(rig.advance(120_000))).toEqual([{ kind: "mail-silent", since: 0 }]);
   });
 });
 
@@ -189,7 +426,7 @@ describe("rule 4: the service has confirmed 7, its records go back to 0, and the
   ] as const;
 
   test.each(forms)(
-    "a gap that a heartbeat tells of then confirms no place above 5 before 6 is handled%s",
+    "LO17: a gap that a heartbeat tells of then confirms no place above 5 before 6 is handled%s",
     (_, hears6) => {
       const rig = hears6(confirmed());
       beat(rig, { ...known(7n), gaps: true });
@@ -211,7 +448,7 @@ describe("rule 4: the service has confirmed 7, its records go back to 0, and the
   );
 
   test.each(forms)(
-    "a newer message that is handled first is confirmed only with it%s",
+    "LO17: a newer message that is handled first is confirmed only with it%s",
     (_, hears6) => {
       const rig = comes(hears6(confirmed()), copy(8)).word("m8", "handled");
       expect(places(rig).filter((place) => (place ?? 0n) > 7n)).toEqual([]);
@@ -222,6 +459,57 @@ describe("rule 4: the service has confirmed 7, its records go back to 0, and the
       expect(places(rig).at(-1)).toBe(8n);
     }
   );
+
+  const behind = () => page([copy(5, { before: 0n })], 5n);
+
+  test.each(forms)(
+    "after a break the read for 6 stays owed where the first page ends at 5%s",
+    (_, hears6) => {
+      const rig = reconnect(hears6(confirmed()));
+      expect(rig.last("mail").request).toMatchObject({ request: { after: new Map(), reach: 6n } });
+      rig.answer("mail", behind());
+      const after = new Map([[session, 5n]]);
+      expect(rig.last("mail").request).toMatchObject({ request: { after, reach: 6n } });
+      rig.answer("mail", page([copy(6), copy(7)]));
+      expect(messages(rig).slice(-2)).toEqual(["m6", "m7"]);
+      const reads = rig.calls("mail").length;
+      rig.advance(rig.now + 60_000);
+      expect(rig.calls("mail")).toHaveLength(reads);
+    }
+  );
+
+  test.each(forms)(
+    "after a second break too, and while each page ends at 5 the reads go with growing pauses%s",
+    (_, hears6) => {
+      const rig = reconnect(hears6(confirmed())).answer("mail", behind());
+      reconnect(rig).answer("mail", behind());
+      const since = rig.now;
+      const at: number[] = [];
+      let answered = 0;
+      while (rig.now < since + 120_000) {
+        const { call } = rig.last("mail");
+        if (call !== answered) at.push((rig.now - since) / 1_000);
+        if (call !== answered) rig.answer("mail", page([], 5n));
+        answered = call;
+        rig.advance(rig.now + 1_000);
+      }
+      expect(at).toEqual([0, 5, 15, 35, 65, 95]);
+    }
+  );
+
+  test("after a break no read names a number that came while another mailbox was the present one", () => {
+    const rig = confirmed();
+    comes(rig, copy(1, { message_id: "way" }), "m2");
+    rig.answer("mail", page([], 1n, { mailbox_id: "m2" }));
+    comes(rig, copy(1, { message_id: "back" }));
+    const read = rig.last("mail");
+    comes(rig, copy(3, { message_id: "early" }));
+    answerTo(rig, read, { result: page([], 5n) });
+    expect(rig.state.mailbox).toMatchObject({ store: "m1", number: { seq: 5n } });
+    expect(rig.state.mailbox.dropped).toMatchObject([{ id: "early", isAway: true }]);
+    reconnect(rig);
+    expect(rig.last("mail").request).toEqual({ verb: "mail", request: { after: new Map() } });
+  });
 
   test("a page that was asked for before such a copy ends no hold of it, and the next one from the start does", () => {
     const rig = reconnect(confirmed());

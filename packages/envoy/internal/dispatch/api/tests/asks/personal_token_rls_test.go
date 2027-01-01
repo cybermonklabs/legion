@@ -97,8 +97,10 @@ func TestAnAnswerCarriesTheScopesOfItsReadersOwnTokenAlone(t *testing.T) {
 	requireAnswers("to a reader who sees the private project", every)
 	rig.MakeRestricted(t, apitest.AccessFull)
 	for _, path := range paths {
-		requireAgreementRefusal(t, "a limited member reads "+path, apitest.DispatchRequest(t, requests, http.MethodGet, path, nil, apitest.AccessFull),
-			http.StatusForbidden, "RESTRICTED_MEMBER")
+		response := apitest.DispatchRequest(t, requests, http.MethodGet, path, nil, apitest.AccessFull)
+		t.Run("a limited member reads "+path, func(t *testing.T) {
+			apitest.RequireRefused(t, response, http.StatusForbidden, "RESTRICTED_MEMBER")
+		})
 	}
 }
 
@@ -140,13 +142,11 @@ func TestAnAgreementNamesItsReadersOwnTokenAlone(t *testing.T) {
 	requireMarks("with every project public", every)
 	rig.MakePrivate(t, "PRIV")
 	requireMarks("to a reader who does not see the private project", map[int64]string{openMark: "own", foreignMark: ""})
-	requireAgreementRefusal(t, "a mark on an unseen ask", putAgreement(t, requests, apitest.AccessFull, asks[privateMark], privateMark, true),
-		http.StatusNotFound, "NOT_FOUND")
+	apitest.RequireRefused(t, putAgreement(t, requests, apitest.AccessFull, asks[privateMark], privateMark, true), http.StatusNotFound, "NOT_FOUND")
 	rig.Admit(t, "PRIV", apitest.AccessFull)
 	requireMarks("to a reader who sees the private project", every)
 	apitest.RequireTaken(t, "revoke the token", apitest.DispatchRequest(t, requests, http.MethodDelete, "/api/v1/me/agent-tokens/"+own.ID, nil, apitest.AccessFull), http.StatusNoContent)
 	requireMarks("after the token is revoked", every)
 	rig.MakeRestricted(t, apitest.AccessFull)
-	requireAgreementRefusal(t, "a limited member reads their agreements",
-		apitest.DispatchRequest(t, requests, http.MethodGet, "/api/v1/me/agreements", nil, apitest.AccessFull), http.StatusForbidden, "RESTRICTED_MEMBER")
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, requests, http.MethodGet, "/api/v1/me/agreements", nil, apitest.AccessFull), http.StatusForbidden, "RESTRICTED_MEMBER")
 }

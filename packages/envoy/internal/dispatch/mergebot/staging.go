@@ -274,6 +274,9 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if _, current := b.currentRules(ctx, repo, seen); !current {
 			return false, nil
 		}
+		if b.mainMovedFrom(ctx, repo, mode, seen, group.BaseSHA) {
+			return false, nil
+		}
 		id, err := uuid.NewV7()
 		if err != nil {
 			return false, err
@@ -441,7 +444,13 @@ func (b *Bot) stepTester(ctx context.Context, s Staging, push StagingPush, dbNow
 }
 
 func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
-	runs, completionErr := b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent)
+	var runs []StagingRun
+	var completionErr error
+	if push.Run == 0 {
+		runs, completionErr = b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent)
+	} else {
+		runs, completionErr = b.StagingGitHub.EventRun(ctx, s.Repo, s.SHA, StagingRunEvent, push.Run)
+	}
 	var pushRun StagingRun
 	if completionErr == nil {
 		for _, run := range runs {
@@ -795,6 +804,27 @@ func (b *Bot) stackMergeInDoubt(ctx context.Context, repo string) (bool, error) 
 	b.log().Info("dispatch: merge bot: a stack merge GitHub may still run holds pull requests of this repository; the bot starts no staging until each layer merges at its tested head or the top layer's head moves",
 		"repo", repo, "held", slices.Sorted(maps.Keys(held)))
 	return true, nil
+}
+
+func (b *Bot) mainMovedFrom(ctx context.Context, repo, mode string, seen evaluated, base string) bool {
+	reads, ok := b.StagingGitHub.(LandReads)
+	if mode != ModeLand || !ok || !b.judgedLandingAllowed(repo) {
+		return false
+	}
+	main, err := reads.BranchHead(ctx, repo, seen.snapshot.DefaultBranch)
+	if err == nil && main != base {
+		var now, then Commit
+		if now, err = reads.Commit(ctx, repo, main); err == nil {
+			if then, err = reads.Commit(ctx, repo, base); err == nil && now.Tree != then.Tree {
+				b.noticeStaleBase(repo, base, main)
+				return true
+			}
+		}
+	}
+	if err != nil {
+		b.log().Warn("dispatch: merge bot: read main before a start; the landing reads it again", "repo", repo, "base", base, "error", err)
+	}
+	return false
 }
 
 func (b *Bot) finishStagings(ctx context.Context, repo string) error {

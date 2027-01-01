@@ -1,3 +1,9 @@
+-- replaces: 20261225151838_merge_bot_target_reports.up.sql sha256:2d070dd26e5f3e5693a0ee08fcd797e888834158dad9f3a87367b692f78bf671
+-- Edited before any release ran it (legion-envoy-v76.0.0 holds no copy of this file): the edit adds
+-- set local lock_timeout = '500ms' before the alter of merge_bot_stagings, so a try waits at most
+-- 500 ms for its ACCESS EXCLUSIVE lock and holds the reads and writes queued behind that request no
+-- longer; the runner tries again after its pause. A database that ran the first text holds the same
+-- schema.
 create table merge_bot_target_report_chunks (
     repo text not null,
     commit_sha text not null,
@@ -20,6 +26,7 @@ create table merge_bot_target_report_chunks (
 grant select (repo, commit_sha, staging, push, digest, chunk_index, chunk_count, data)
     on public.merge_bot_target_report_chunks to dispatch_reader;
 
+set local lock_timeout = '500ms';
 -- The checked members and selectors let a resumed landing verify the same obligations.
 alter table merge_bot_stagings add column landing_target_checks jsonb;
 grant select (landing_target_checks) on public.merge_bot_stagings to dispatch_reader;

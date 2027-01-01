@@ -11,8 +11,42 @@ def consume_move(moved, source, destination):
     return previous
 
 
+def take_shard(taken, source, destination, shards, earlier_shards):
+    """Why destination may not take one shard that source gives up, or None.
+
+    shards and earlier_shards give the shard_count of each runnable test in the tree and at the change
+    base, where 0 and 1 both mean one shard. Source runs at both and its count drops; destination is
+    new, and takes one shard while the drop is above the number of earlier destinations that taken
+    holds for source.
+    """
+    if source not in shards or source not in earlier_shards:
+        return 'it is no runnable test both at the change base and in this tree'
+    if destination in earlier_shards:
+        return f'{destination} runs at the change base: only a new test takes a shard its source gives up'
+    before, after = max(1, earlier_shards[source]), max(1, shards[source])
+    given = before - after
+    if given < 1:
+        return f'its shard_count did not drop ({before} at the change base, {after} in this tree)'
+    takers = taken.setdefault(source, [])
+    if len(takers) >= given:
+        return (f'it gave up {given} shard{"s" if given != 1 else ""}, which {", ".join(takers)} '
+                f'take{"s" if len(takers) == 1 else ""}')
+    takers.append(destination)
+    return None
+
+
 def git(*args):
     return subprocess.check_output(['git', '--no-replace-objects', *args])
+
+
+def slow_label(label, rows):
+    """The name that the slow-test list gives a target of the size list, rows: a split test's own for
+    its first part, which the size list may name <test>_shard_1. Where rows holds both, they are two
+    tests, and each has its own name."""
+    import slow_tests as slow
+
+    test = label.removesuffix(slow.FIRST_PART)
+    return label if {test, label} <= rows.keys() else test
 
 
 def repeated_moves(base, head):
@@ -31,7 +65,9 @@ def repeated_moves(base, head):
     def snapshot(commit):
         rows = size.read_exceptions(git('show', f'{commit}:{size.EXCEPTIONS}'), commit)
         times = slow.read_rows(git('show', f'{commit}:{slow.EXCEPTIONS}').decode(), commit)
-        return rows, {label: note for (label, case), (_, note) in times.items() if case == slow.TARGET}
+        targets = {slow_label(label, rows): label for label in rows}
+        return rows, {targets.get(label, label): note
+                      for (label, case), (_, note) in times.items() if case == slow.TARGET}
 
     rows, times = snapshot(base)
     paths = {label: (label,) for label in rows}
@@ -40,7 +76,9 @@ def repeated_moves(base, head):
         new, notes = snapshot(commit)
         targets = new.keys() | notes.keys()
         uses = Counter(row.moved_from for row in new.values())
-        mentions = Counter(match[1] for note in notes.values() if (match := slow.MOVED.fullmatch(note)))
+        sources = {label: (slow_label(match[1], rows), match[2]) for label, note in notes.items()
+                   if (match := slow.MOVED.fullmatch(note))}
+        mentions = Counter(source for source, _ in sources.values())
         following = {}
         for label, row in new.items():
             source = row.moved_from
@@ -50,13 +88,12 @@ def repeated_moves(base, head):
                 cycle = ' -> '.join((*paths[source], label))
                 sys.exit(f'test budget transfer cycle at {commit}: {cycle}')
             elif (label not in seen and source in paths and source not in targets
-                  and rows[source].budget == row.budget and notes.get(label) == f'moved from {source}'
-                  and not size.native_refill_row_problem(label, source)):
+                  and rows[source].budget == row.budget and sources.get(label) == (slow_label(source, rows), None)):
                 path = (*paths[source], label)
             else:
                 continue
             if not set(path[:-1]) & targets and all(
-                uses[prior] == mentions[prior] == (1 if prior == source else 0) for prior in path[:-1]
+                uses[prior] == mentions[slow_label(prior, rows)] == (1 if prior == source else 0) for prior in path[:-1]
             ):
                 following[label] = path
         paths = following
@@ -84,9 +121,13 @@ def verify_intermediates(directory):
 
 def prepare(base, head, directory):
     """Write only the two comparison copies, leaving all non-source fields intact."""
+    import size_ratchet as size
+
     paths = repeated_moves(base, head)
     if not paths:
         return
+    rows = size.read_exceptions(git('show', f'{head}:{size.EXCEPTIONS}'), head)
+    targets = {slow_label(label, rows): label for label in rows}
     moves = {label: path[0] for label, path in paths.items()}
     (directory / 'intermediates').write_text(''.join(f'{step}\n' for path in paths.values() for step in path[1:-1]))
     for name in ('test-size-exceptions.tsv', 'slow-tests.tsv'):
@@ -98,8 +139,8 @@ def prepare(base, head, directory):
         output = []
         for line in original.decode().splitlines(keepends=True):
             fields = line.rstrip('\r\n').split('\t')
-            if fields[0] in moves and (name == 'test-size-exceptions.tsv' or fields[1] == '-'):
-                label = fields[0]
+            label = targets.get(fields[0], fields[0])
+            if label in moves and (name == 'test-size-exceptions.tsv' or fields[1] == '-'):
                 prefix = '' if name == 'test-size-exceptions.tsv' else 'moved from '
                 line = line.rsplit('\t', 1)[0] + '\t' + prefix + moves[label] + line[len(line.rstrip('\r\n')):]
                 resolved.add(label)
@@ -107,8 +148,8 @@ def prepare(base, head, directory):
         if resolved != moves.keys():
             sys.exit(f'incomplete move history for {path}')
         (directory / name).write_bytes(''.join(output).encode())
-    for label, source in sorted(moves.items()):
-        print(f'test inventory: {label} traces back to {source} at {base}')
+    for label, path in sorted(paths.items()):
+        print(f'test inventory: {label} traces back to {path[0]} at {base}')
 
 
 if __name__ == '__main__':
