@@ -359,6 +359,153 @@ func testJoinedCheckRelaunch(t *testing.T, number int64) {
 	}
 }
 
+func TestLegacyBoundCheckTakesItsJoinedPullAfterOrdinaryRetirement(t *testing.T) {
+	r := newJoinedInputRig(t)
+	const pull, otherPull = 70, 71
+	left := r.Commit(t, r.base, "Left work", map[string]string{"left.txt": "left\n"})
+	right := r.Commit(t, r.base, "Right work", map[string]string{"right.txt": "right\n"})
+	joined := r.Commit(t, left, "Join left and right", map[string]string{"right.txt": "right\n"})
+	r.Open(t, pull, "joined", joined)
+	r.Open(t, otherPull, "unrelated", joined)
+	r.SetPlan(t,
+		map[string]any{"id": "left", "role": "implementer", "merges": false},
+		map[string]any{"id": "right", "role": "implementer", "merges": false},
+		map[string]any{"id": "join", "role": "joiner", "needs": []string{"left", "right"}, "merges": false},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"left", "right"}, "needs": []string{"join"}, "workspace": "worktree"},
+	)
+	a := r.Run(t, "left", "session-legacy-join-left", left, 0, "{}")
+	b := r.Run(t, "right", "session-legacy-join-right", right, 0, "{}")
+	j := r.Run(t, "join", "session-legacy-join-producer", joined, pull, "{}")
+	firstHead, lastHead := left, right
+	if a.Run > b.Run {
+		a, b = b, a
+		firstHead, lastHead = lastHead, firstHead
+	}
+	attempt := r.Take(t, "test", r.Team)
+	path := "/runs/" + attempt + "/launches/"
+	worker := r.Worker(t, "session-legacy-check")
+	first := report.Binding{TeamRun: r.Team, BindingID: uuid.NewString(), Session: worker.Token,
+		Repository: mergewindowtest.Repo, Revision: lastHead, ReadinessRevision: r.LaunchRevision(t, attempt)}
+
+	setEarlierInputCommit := func(commit string) {
+		t.Helper()
+		apitest.SeedExec(t, r.Database, "fixture only: present one distinct input revision while binding the pre-join launch",
+			`update workflow_run_reports set commit_id = $3 where issue_key = $1 and id = $2`, r.Issue.Key, a.ID, commit)
+	}
+	setEarlierInputCommit(lastHead)
+	confirmation := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "bind the old worker at the last input",
+		r.Call(t, http.MethodPut, path+"1"+apitest.DurableReportBind, r.Daemon, first), http.StatusOK))
+	if p := confirmation.Placement; p == nil || p.Repository != mergewindowtest.Repo || p.Revision != lastHead || p.PullRequest != 0 {
+		t.Fatalf("legacy confirmation = %+v, want a pull-free checkout of the last input %s", p, lastHead)
+	}
+	setEarlierInputCommit(firstHead)
+	before := apitest.TaskAttemptIn(t, r.Workflow(t), attempt)
+	wantInputs := []report.AttemptInput{{Attempt: a.Run, Attests: true}, {Attempt: b.Run, Attests: true}, {Attempt: j.Run}}
+	for _, input := range wantInputs {
+		if !slices.Contains(before.Inputs, input) {
+			t.Fatalf("the old attempt did not capture input %+v: %+v", input, before.Inputs)
+		}
+	}
+	if len(before.Inputs) != len(wantInputs) || before.JoinedInputAttempt != j.Run || before.Definition.PullRequest != 0 ||
+		!before.Current || before.Report != nil || len(before.Launches) != 1 ||
+		before.Launches[0].Session != worker.Token || before.Launches[0].Retired ||
+		before.Launches[0].EndedAt != nil || before.Launches[0].ScopeEndedAt != nil ||
+		!reflect.DeepEqual(before.Launches[0].Placement, confirmation.Placement) {
+		t.Fatalf("the fixture did not retain the unreported legacy binding with the exact joined input now available: %+v", before)
+	}
+
+	mismatch := r.RequestFor(t, http.MethodDelete, path+"1?result="+report.CheckoutMismatch, r.Daemon, nil)
+	mismatch.Header.Set("X-Dispatch-Task-Binding", first.BindingID)
+	apitest.RequireRefused(t, r.Serve(mismatch), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	second := report.Binding{TeamRun: r.Team, BindingID: uuid.NewString(),
+		Repository: mergewindowtest.Repo, Revision: joined, PullRequest: pull, ReadinessRevision: r.LaunchRevision(t, attempt)}
+	apitest.RequireRefused(t, r.Call(t, http.MethodPut, path+"2"+apitest.DurableReportBind, r.Daemon, second),
+		http.StatusConflict, "RUN_REPORT_CONFLICT")
+	legacyRow := func() (fields string, retired bool) {
+		t.Helper()
+		if err := r.Database.Pool.QueryRow(t.Context(), `
+			select (to_jsonb(l) - 'retired')::text, retired from workflow_run_launches l
+			where issue_key = $1 and run_id = $2::uuid and launch = 1`, r.Issue.Key, attempt).Scan(&fields, &retired); err != nil {
+			t.Fatal(err)
+		}
+		return fields, retired
+	}
+	original, retired := legacyRow()
+	if retired {
+		t.Fatal("the original launch retired before ordinary retirement")
+	}
+	ended := apitest.DecodeBody[report.Retirement](t, apitest.WantStatus(t, "ordinarily retire the bound launch",
+		r.Call(t, http.MethodDelete, path+"1", r.Daemon, nil), http.StatusOK))
+	if ended.Result != "" || ended.Receipt != nil {
+		t.Fatalf("ordinary retirement returned %+v, want no checkout mismatch or report", ended)
+	}
+	apitest.RequireRefused(t, r.Call(t, http.MethodGet, path+"1?task=test", worker, nil),
+		http.StatusConflict, "RUN_REPORT_CONFLICT")
+	first.ReadinessRevision = r.LaunchRevision(t, attempt)
+	apitest.RequireRefused(t, r.Call(t, http.MethodPut, path+"1"+apitest.DurableReportBind, r.Daemon, first),
+		http.StatusConflict, "RUN_REPORT_CONFLICT")
+
+	second.ReadinessRevision = r.LaunchRevision(t, attempt)
+	wrongPull := second
+	wrongPull.PullRequest = otherPull
+	next := path + "2" + apitest.DurableReportBind
+	apitest.RequireRefused(t, r.Call(t, http.MethodPut, next, r.Daemon, wrongPull), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	stale := second
+	stale.Revision, stale.PullRequest = lastHead, 0
+	apitest.RequireRefused(t, r.Call(t, http.MethodPut, next, r.Daemon, stale), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "prepare the successor at the exact joined pull without a session",
+		r.Call(t, http.MethodPut, next, r.Daemon, second), http.StatusOK))
+	if p := confirmed.Placement; p == nil || p.Repository != mergewindowtest.Repo || p.Revision != joined || p.PullRequest != pull ||
+		p.RepositoryID != mergewindowtest.RepositoryID || p.PullID != mergewindowtest.PullRequestID(pull) ||
+		p.Workspace != confirmation.Placement.Workspace || p.PlaceKey != confirmation.Placement.PlaceKey {
+		t.Fatalf("successor placement = %+v, want the original location at the joined revision %s on pull %d with its IDs", p, joined, pull)
+	}
+	prepared := apitest.TaskAttemptIn(t, r.Workflow(t), attempt)
+	if launch := prepared.LatestLaunch(); launch == nil || launch.Number != 2 || launch.Session != "" ||
+		!reflect.DeepEqual(launch.Placement, confirmed.Placement) {
+		t.Fatalf("successor preparation did not keep the joined placement with no worker: %+v", launch)
+	}
+	second.Session = r.Worker(t, "session-joined-successor").Token
+	second.ReadinessRevision = r.LaunchRevision(t, attempt)
+	bound := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "bind the replacement worker on the prepared join",
+		r.Call(t, http.MethodPut, next, r.Daemon, second), http.StatusOK))
+	if !reflect.DeepEqual(bound.Placement, confirmed.Placement) {
+		t.Fatalf("binding the replacement changed its prepared joined placement: %+v", bound.Placement)
+	}
+	var basisAttempt, basisRepository string
+	var basisPull int
+	if err := r.Database.Pool.QueryRow(t.Context(), `
+		select task#>>'{joined_launches,2,attempt}', task#>>'{joined_launches,2,pull,repository}',
+			(task#>>'{joined_launches,2,pull,number}')::int
+		from workflow_task_attempts where issue_key = $1 and id = $2::uuid`, r.Issue.Key, attempt).
+		Scan(&basisAttempt, &basisRepository, &basisPull); err != nil {
+		t.Fatal(err)
+	}
+	if basisAttempt != j.Run || basisRepository != mergewindowtest.Repo || basisPull != pull {
+		t.Fatalf("successor basis = %s on %s#%d, want the exact joining attempt %s on %s#%d",
+			basisAttempt, basisRepository, basisPull, j.Run, mergewindowtest.Repo, pull)
+	}
+
+	facts := report.Facts{Summary: "Checked the last input before retirement", Commit: lastHead, Body: "{}"}
+	late := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "keep the original actor's late report as history",
+		r.Submit(t, attempt, first.BindingID, worker, facts), http.StatusOK))
+	if late.ID == "" || late.Status != report.Historical || !late.ForLaunch(r.Issue.Key, attempt, 1, worker.Token) || !late.Facts.SameAs(facts) {
+		t.Fatalf("late report acquired current standing or lost its original identity: %+v", late)
+	}
+	changed := facts
+	changed.Summary = "Reopen the old result"
+	apitest.RequireRefused(t, r.Submit(t, attempt, first.BindingID, worker, changed), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	after := apitest.TaskAttemptIn(t, r.Workflow(t), attempt)
+	if !after.Current || after.Report != nil || after.JoinedInputAttempt != j.Run || !slices.Equal(after.Inputs, before.Inputs) ||
+		len(after.Launches) != 2 || after.Launches[1].Number != 2 || after.Launches[1].Session != second.Session ||
+		!reflect.DeepEqual(after.Launches[1].Placement, confirmed.Placement) {
+		t.Fatalf("the successor lost its basis or the retired worker changed the attempt: %+v", after)
+	}
+	if saved, retired := legacyRow(); !retired || saved != original {
+		t.Fatalf("the old row was overwritten or reopened: retired=%t original=%s saved=%s", retired, original, saved)
+	}
+}
+
 func TestCommonAssignedPullDoesNotCoverDifferentInputRevisions(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t)
 	f.SetPlan(t,

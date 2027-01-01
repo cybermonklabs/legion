@@ -359,6 +359,28 @@ func (w *TaskWorkflow) JoinedAttestationInput(ctx context.Context, q store.Query
 	return w.joinedAttestationInput(ctx, &reader, check, repository)
 }
 
+// JoinedInputAfterLegacyCheckout finds the joined input that supersedes the last attestation's revision.
+func (w *TaskWorkflow) JoinedInputAfterLegacyCheckout(ctx context.Context, q store.Queryer,
+	check *TaskAttempt, placement *report.Placement) (*TaskAttempt, error) {
+	repository, _ := w.JoinedCheckRepository(check)
+	if repository == "" || !strings.EqualFold(repository, placement.Repository) {
+		return nil, nil
+	}
+	for _, edge := range slices.Backward(check.Inputs) {
+		input := w.Attempt(edge.Attempt)
+		if !edge.Attests || input == nil || input.Report == nil {
+			continue
+		}
+		if !attestationProducer(PlanTask(input.Definition)) || reportLaunch(input, repository) == nil ||
+			input.Report.Commit != placement.Revision {
+			return nil, nil
+		}
+		joined, _, err := w.JoinedAttestationInput(ctx, q, check, repository)
+		return joined, err
+	}
+	return nil, nil
+}
+
 func (w *TaskWorkflow) joinedAttestationInput(ctx context.Context, reader *attestationAttempts, check *TaskAttempt, repository string) (*TaskAttempt, []string, error) {
 	definition := PlanTask(check.Definition)
 	if !w.Plan.TaskForm() || repository == "" || !needsAttestationJoin(definition) {

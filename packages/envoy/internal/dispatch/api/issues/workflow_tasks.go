@@ -276,6 +276,10 @@ func importedTaskWorktreePlacement(ctx context.Context, tx pgx.Tx, issue, attemp
 	if place == nil || place.Workspace != "worktree" || place.PlaceKey == "" || place.Repository == "" {
 		return false, nil
 	}
+	return importedTaskPlacement(ctx, tx, issue, attempt, place)
+}
+
+func importedTaskPlacement(ctx context.Context, tx pgx.Tx, issue, attempt string, place *report.Placement) (bool, error) {
 	placement := *place
 	placement.RepositoryID, placement.PullID = 0, 0
 	var imported bool
@@ -523,6 +527,50 @@ type taskLaunchChoice struct {
 	join      workflowstore.JoinedLaunchBasis
 }
 
+func joinedTaskSuccessor(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt,
+	latest *workflowstore.AttemptLaunch, turn workflowstore.LaunchTurn, input report.Binding) (*taskLaunchChoice, error) {
+	old := latest.Placement
+	if !turn.Next || !latest.Retired || latest.EndResult != "" || latest.Session == "" ||
+		old == nil || old.PullRequest != 0 || !attempt.Current || attempt.Report != nil ||
+		workflow.JoinedLaunchBasis(attempt, latest.Number).Attempt != "" {
+		return nil, nil
+	}
+	joined, err := workflow.JoinedInputAfterLegacyCheckout(ctx, tx, attempt, old)
+	if err != nil || joined == nil || joined.Report.Commit == old.Revision {
+		return nil, err
+	}
+	named := workflow.JoinedReportPull(joined, old.Repository)
+	pull := observedJoinedTaskPull(workflow, joined, old.Repository, named)
+	if pull == nil || pull.RepositoryID == 0 || pull.PullID == 0 ||
+		old.RepositoryID != 0 && old.RepositoryID != pull.RepositoryID {
+		return nil, nil
+	}
+	imported, err := importedTaskPlacement(ctx, tx, workflow.Issue, attempt.ID, old)
+	if err != nil || imported {
+		return nil, err
+	}
+	if input.Repository != "" && !strings.EqualFold(input.Repository, pull.Repository) ||
+		input.Revision != "" && input.Revision != pull.Head || input.PullRequest != 0 && input.PullRequest != pull.Number {
+		return nil, core.ErrReportStale
+	}
+	place := *old
+	place.Repository, place.Revision, place.PullRequest = strings.ToLower(pull.Repository), pull.Head, pull.Number
+	place.RepositoryID, place.PullID = pull.RepositoryID, pull.PullID
+	named.RepositoryID, named.PullID = pull.RepositoryID, pull.PullID
+	basis := workflowstore.JoinedLaunchBasis{Attempt: joined.ID, Pull: named}
+	return &taskLaunchChoice{placement: &place, join: basis}, nil
+}
+
+func observedJoinedTaskPull(workflow *workflowstore.TaskWorkflow, joined *workflowstore.TaskAttempt,
+	repository string, named *report.ResultPullRequest) *workflowstore.TaskPull {
+	pull := workflow.ObservedJoinedPull(named)
+	if pull == nil || pull.Head != joined.Report.Commit ||
+		!strings.EqualFold(pull.HeadRepository, repository) || pull.State != "open" && pull.State != "merged" {
+		return nil
+	}
+	return pull
+}
+
 func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt,
 	input report.Binding, turn workflowstore.LaunchTurn, opening *report.ResultPullRequest, defaultHead taskLaunchHead, pullHead taskPullHeadReader) (*taskLaunchChoice, error) {
 	request := input
@@ -592,6 +640,16 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		return nil, err
 	}
 	if latest != nil {
+		if assigned == nil {
+			next, err := joinedTaskSuccessor(ctx, tx, workflow, a, latest, turn, input)
+			if err != nil {
+				return nil, err
+			}
+			if next != nil {
+				next.join = next.join.WithRequest(request)
+				return next, nil
+			}
+		}
 		p := latest.Placement
 		join := workflow.JoinedLaunchBasis(a, latest.Number)
 		original := join.MatchesRequest(request) && (turn.Number == latest.Number || latest.Retired && turn.Next)
@@ -662,10 +720,8 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		if joined != nil {
 			basis = workflowstore.JoinedLaunchBasis{Attempt: joined.ID, Pull: workflow.JoinedReportPull(joined, place.Repository)}.WithRequest(request)
 			if basis.Pull != nil || input.PullRequest != 0 {
-				pull := workflow.ObservedJoinedPull(basis.Pull)
-				if pull == nil || pull.Head != joined.Report.Commit ||
-					!strings.EqualFold(pull.HeadRepository, place.Repository) || pull.State != "open" && pull.State != "merged" ||
-					input.PullRequest != 0 && (pull.Number != input.PullRequest || input.Revision != "" && input.Revision != pull.Head) {
+				pull := observedJoinedTaskPull(workflow, joined, place.Repository, basis.Pull)
+				if pull == nil || input.PullRequest != 0 && (pull.Number != input.PullRequest || input.Revision != "" && input.Revision != pull.Head) {
 					return nil, core.ErrReportStale
 				}
 			}
