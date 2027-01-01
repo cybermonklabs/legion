@@ -950,8 +950,8 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 
 // checkWindowVerdict compares the verdict the bot's journal records for staging s with the verdict
 // of spec R21 at the commit of run id, the run of push the staging ended on: the checks of the list
-// at that commit as they stood at the journal's time of the verdict, the staging's ended_at, under
-// the rules in force then (rulesAt), and, where the staging pushed more than once, those of push
+// at that commit as they stood at the journal's time of the verdict, under the rules in force then
+// (rulesAt), and, where the staging pushed more than once, those of push
 // (readListedChecks), not the run's conclusion or its verdict job's. The bot gives a run's verdict only once no listed check is one
 // it waits for, absent or still running (#20564 mergebot githubGroupTester.step). A passed staging
 // needs each of them to pass and one to succeed. Any other verdict a run gives (lands, leaves,
@@ -961,18 +961,28 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 // a run that ended at a job's time limit, timedOut: the run concluded cancelled with a job
 // timed_out, and the bot takes that for the failure where no listed check still runs and not each
 // passed (mergebot judgeStagingChecksRun's stored timeout). Checks that were not read, or that the
-// reading cannot tell, leave the comparison unread.
+// reading cannot tell, leave the comparison unread. The time of the verdict is tested_at for a
+// passed or lands verdict, the time the bot stored it (the staging ends later), and ended_at for
+// any other; a passed or lands verdict whose recording has no tested_at is unread.
 func checkWindowVerdict(out *result, w *stagingWindowRecord, s *stagingRead, push stagingPushRead, id int64, checks *stagingChecks, sha string, timedOut bool) {
 	unread := func(reasons ...string) {
 		for _, reason := range reasons {
 			out.unread("the verdict of staging %s is unread at run %d's commit: %s", s.ID, id, reason)
 		}
 	}
-	if s.EndedAt == nil {
+	at := s.EndedAt
+	switch verdict := mergebot.StagingVerdict(s.Verdict); {
+	case verdict == mergebot.StagingPassed || verdict == mergebot.StagingLands:
+		if s.TestedAt == nil {
+			unread(fmt.Sprintf("staging %s %s but its recording has no tested_at", s.ID, s.Verdict))
+			return
+		}
+		at = s.TestedAt
+	case at == nil:
 		unread("the journal records no time of the verdict")
 		return
 	}
-	scope := checksScope{at: *s.EndedAt}
+	scope := checksScope{at: *at}
 	if len(s.Pushes) >= 2 {
 		scope.branch, scope.since = push.Ref, push.IntendedAt
 		if scope.since.IsZero() && push.SentAt != nil {
