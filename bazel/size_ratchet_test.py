@@ -101,9 +101,10 @@ def rule(
             {"name": "srcs", "stringListValue": list(srcs)},
             {"name": "args", "stringListValue": list(args)},
             {"name": "target_compatible_with", "stringListValue": list(platforms)},
-            {"name": "shard_count", "intValue": shards},
         )
     )
+    if shards is not None:
+        attrs.append({"name": "shard_count", "intValue": shards})
     return json.dumps(
         {
             "type": "RULE",
@@ -345,17 +346,19 @@ class SizeRatchetTest(unittest.TestCase):
 
     def test_a_source_that_drops_from_one_shard_to_none_set_gives_no_shard(self):
         self.use_sharded_base()
-        self.check(
-            [rule(SHARDED, deadline=120, shards=0), rule(TAKER, deadline=120)],
-            row(SHARDED, deadline=120) + row(TAKER, deadline=120, moved_from=SHARDED),
-            base=[rule(SHARDED, deadline=120, shards=1)],
-            errors=(
-                (
-                    f"{TAKER}: from {SHARDED}: source still has a head exception, "
-                    "and its shard_count did not drop (1 at the change base, 1 in this tree)"
-                ),
-            ),
-        )
+        for name, shards in (("zero", 0), ("omitted", None)):
+            with self.subTest(name):
+                self.check(
+                    [rule(SHARDED, deadline=120, shards=shards), rule(TAKER, deadline=120)],
+                    row(SHARDED, deadline=120) + row(TAKER, deadline=120, moved_from=SHARDED),
+                    base=[rule(SHARDED, deadline=120, shards=1)],
+                    errors=(
+                        (
+                            f"{TAKER}: from {SHARDED}: source still has a head exception, "
+                            "and its shard_count did not drop (1 at the change base, 1 in this tree)"
+                        ),
+                    ),
+                )
 
     def test_a_source_gives_no_more_shards_than_its_shard_count_drops(self):
         self.use_sharded_base()
