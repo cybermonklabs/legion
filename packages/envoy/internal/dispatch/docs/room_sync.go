@@ -123,7 +123,7 @@ func (r *roomSync) lookAgainAfter(connection envoybus.RoomConnection) time.Durat
 	case connection == envoybus.RoomRenewing:
 		return envoybus.RoomRenewalLimit
 	case connection == envoybus.RoomCut && !r.service.roomFaults.OutageRenewalOff():
-		return awarenessOutageRenewal
+		return r.service.awarenessRelay.outageTimes.renewal
 	default:
 		return 0
 	}

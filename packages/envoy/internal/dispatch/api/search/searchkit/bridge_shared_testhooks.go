@@ -190,7 +190,7 @@ type SearchParametersFieldsForTest struct {
 	Author         string
 	KeywordsOnly   bool
 	Lists          SearchKeywordLists
-	ListDepths     *core.SearchKeywordListDepthsForTest
+	ListDepths     *SearchKeywordListDepthsForTest
 	Kinds          SearchKinds
 	Limit          int
 	MissingIndexes store.SearchIndexSet

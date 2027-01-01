@@ -61,6 +61,10 @@ func applyCoverageSettings(boot bootConfig) {
 	}
 }
 
+func openAPIAtBoot(boot bootConfig) bool {
+	return !boot.OpenAPIOnFirstRequest
+}
+
 func documentTestHooks(boot bootConfig, built *docs.Deps) {
 	if testHooksOff {
 		return
@@ -68,6 +72,13 @@ func documentTestHooks(boot bootConfig, built *docs.Deps) {
 	built.TestHooks = true
 	built.SafeDeleteHooks = boot.SafeDeleteHooks
 	built.RoomFaults = boot.RoomFaults
+}
+
+func applyRoomSettings(boot bootConfig, documents *docs.Service) error {
+	if testHooksOff || boot.RoomOutageRenewalPeriod == 0 {
+		return nil
+	}
+	return documents.SetAwarenessOutageRenewalForTest(boot.RoomOutageRenewalPeriod)
 }
 
 func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
