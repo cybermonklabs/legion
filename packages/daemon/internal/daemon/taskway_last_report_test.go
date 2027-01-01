@@ -329,6 +329,23 @@ func TestATaskOfAPlansRoleWaitsForItsLauncherWhereItsProcessRanByCommand(t *test
 	}
 }
 
+func TestALaterProcessOfTodaysWayIsNoneOfTheRecordedRun(t *testing.T) {
+	t.Parallel()
+	r := newLastReportRig(t)
+	const recorded = 4
+	run := store.TaskwayRun{Claim: r.launch.Claim, Generation: recorded}
+	if err := r.w.bootStore.RecordTaskwayRun(t.Context(), run, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for generation, want := range map[uint64]bool{recorded - 1: true, recorded: true, recorded + 1: false} {
+		launch := r.launch
+		launch.ProcessGeneration = generation
+		if got, err := r.w.ranByCommand(t.Context(), launch); err != nil || got != want {
+			t.Errorf("the process of generation %d beside the record of run %d ran by command: %t, %v, want %t", generation, recorded, got, err, want)
+		}
+	}
+}
+
 const savedReportKey = "8e6bf817-2eff-481a-a548-19e2b661c673"
 
 func savedReportFile(t *testing.T, launch uint64, change func(*launcherwire.SavedReport)) json.RawMessage {
