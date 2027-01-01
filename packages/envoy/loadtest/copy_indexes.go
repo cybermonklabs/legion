@@ -52,7 +52,7 @@ func copyPartitionIndexSet(opts copyOptions) copyIndexSet {
 
 // catalogSQL reads the indexes of the set with their definitions. A definition leaves out a keyword index's
 // option compaction: a server's worker sets it once the index stands, and an index that is built with it
-// stays in many pieces.
+// stays in many pieces. It ends with the statistics set on the index's columns, which pg_get_indexdef leaves out.
 func (s copyIndexSet) catalogSQL() string {
 	table := "public." + quoteIdent(s.table)
 	tables := "'" + table + "'::regclass"
@@ -61,7 +61,9 @@ func (s copyIndexSet) catalogSQL() string {
 	}
 	return fmt.Sprintf(`select i.relname::text as name,
 			coalesce('alter table %[1]s add constraint ' || quote_ident(k.conname) || ' ' || pg_get_constraintdef(k.oid),
-				regexp_replace(pg_get_indexdef(i.oid), ', compaction=[a-z]+|compaction=[a-z]+, ', '')) as definition,
+				regexp_replace(pg_get_indexdef(i.oid), ', compaction=[a-z]+|compaction=[a-z]+, ', '')) ||
+				coalesce((select string_agg(format('; alter index public.%%I alter column %%s set statistics %%s', i.relname, c.attnum, c.attstattarget), '' order by c.attnum)
+					from pg_attribute c where c.attrelid = i.oid and c.attstattarget >= 0), '') as definition,
 			coalesce('alter table %[1]s drop constraint ' || quote_ident(k.conname), 'drop index public.' || quote_ident(i.relname)) as removal,
 			pg_relation_size(i.oid) as bytes, x.indisvalid and x.indisready and x.indislive as valid
 		from pg_index x
