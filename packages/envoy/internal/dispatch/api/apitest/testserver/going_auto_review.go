@@ -98,7 +98,19 @@ func (w CommandWitness) SaveMode(t *testing.T, who http.Handler, mode string) {
 
 func (w CommandWitness) ProposeReviewed(t *testing.T, words string, changes ...agentwire.PlanChange) apitest.AutoReviewed {
 	t.Helper()
-	id := apitest.DecodeBody[struct{ ID string }](t, apitest.RequireCreated(t, apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: words}, ""))).ID
+	return w.proposeReviewed(t, apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: words}, ""), words, changes)
+}
+
+// ProposeReviewedByToken proposes the changes as ProposeReviewed does, in a run that the personal
+// token started, so the run's grant is that token.
+func (w CommandWitness) ProposeReviewedByToken(t *testing.T, token, words string, changes ...agentwire.PlanChange) apitest.AutoReviewed {
+	t.Helper()
+	return w.proposeReviewed(t, apitest.AgentRequest(t, w.Handler, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: words}, token), words, changes)
+}
+
+func (w CommandWitness) proposeReviewed(t *testing.T, started *httptest.ResponseRecorder, words string, changes []agentwire.PlanChange) apitest.AutoReviewed {
+	t.Helper()
+	id := apitest.DecodeBody[struct{ ID string }](t, apitest.RequireCreated(t, started)).ID
 	client, request := E4Lease(t, w.Server, id)
 	request.Proposal = &agentwire.PlanProposal{Summary: words, Changes: changes}
 	answer, err := client.Call(t.Context(), request)
