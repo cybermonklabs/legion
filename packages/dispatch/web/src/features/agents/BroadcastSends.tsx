@@ -22,12 +22,12 @@ import { deliveryOutcomeState } from "../conversation/delivery";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import {
-  doubtAfterReason,
   endedWithoutVerdict,
+  retryCanHelp,
   SendExpiredError,
   SendInterruptedError,
   SendStoppedError,
-  stoppedWriteNote,
+  stoppedNote,
   type Unseen,
 } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
@@ -117,17 +117,13 @@ function lateText(unseen: Unseen | undefined, count: string): string {
 }
 
 function endedReason(error: Error, count: string): string {
-  const refused = `Could not send to ${count}: ${error.message}`;
-  if (!endedWithoutVerdict(error)) return refused;
   const { made, what } = SEND_KIND_WORDS.message;
-  if (!(error instanceof SendStoppedError)) {
-    return `${refused}. ${doubtAfterReason(what, made, "POST", error)}`;
-  }
-  const note = stoppedWriteNote(what, made, { method: "POST", stopped: error });
-  if (error instanceof SendInterruptedError) return note;
-  return error instanceof SendExpiredError
-    ? `Sending to ${count} ended: ${note}`
-    : `Stopped sending to ${count}: ${note}`;
+  const doubted = stoppedNote({ error, method: "POST" }, what, made);
+  if (doubted === undefined) return `Could not send to ${count}: ${error.message}`;
+  if (error instanceof SendInterruptedError) return doubted;
+  return error instanceof SendStoppedError && !(error instanceof SendExpiredError)
+    ? `Stopped sending to ${count}: ${doubted}`
+    : `Sending to ${count} ended: ${doubted}`;
 }
 
 export function BroadcastSends({
@@ -220,15 +216,17 @@ export function BroadcastSends({
               ) : null}
               {row.status === "failed" ? (
                 <>
-                  <Button
-                    onClick={(event) => {
-                      armHeldClick(event);
-                      onRetry(row);
-                    }}
-                    variant="secondary-compact"
-                  >
-                    Retry
-                  </Button>
+                  {retryCanHelp(row.error) ? (
+                    <Button
+                      onClick={(event) => {
+                        armHeldClick(event);
+                        onRetry(row);
+                      }}
+                      variant="secondary-compact"
+                    >
+                      Retry
+                    </Button>
+                  ) : null}
                   <Button
                     onClick={(event) => {
                       armHeldClick(event);

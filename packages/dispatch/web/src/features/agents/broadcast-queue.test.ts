@@ -447,8 +447,8 @@ test("a broadcast that an earlier build saved at /api/v1 goes to /api/v2 under i
       expect(shownStatus(client, after)).toEqual({
         discard: true,
         status:
-          "Could not send to 1 agent: the key is another request's. Dispatch has not confirmed " +
-          "your message: it may have been delivered. With a Retry, it can be delivered twice.",
+          "Sending to 1 agent ended: Dispatch has not confirmed your message: it may have been " +
+          "delivered. Dispatch's last answer: \"the key is another request's\". With a Retry, it can be delivered twice.",
       });
     } finally {
       send.mockRestore();
@@ -500,8 +500,8 @@ test("a used key that an earlier build saved as a plain refusal says that the br
       expect(shownStatus(client, after)).toEqual({
         discard: true,
         status:
-          "Could not send to 1 agent: the key is another request's. Dispatch has not confirmed " +
-          "your message: it may have been delivered. With a Retry, it can be delivered twice.",
+          "Sending to 1 agent ended: Dispatch has not confirmed your message: it may have been " +
+          "delivered. Dispatch's last answer: \"the key is another request's\". With a Retry, it can be delivered twice.",
       });
 
       after.retry(after.rows()[0]?.id ?? 0);
@@ -628,8 +628,8 @@ test("a restored draft whose key the address before /api/v2 took says that it ma
         expect(shownStatus(client, writes)).toEqual({
           discard: true,
           status:
-            "Could not send to 1 agent: the key is another request's. Dispatch has not confirmed " +
-            "your message: it may have been delivered. With a Retry, it can be delivered twice.",
+            "Sending to 1 agent ended: Dispatch has not confirmed your message: it may have been " +
+            "delivered. Dispatch's last answer: \"the key is another request's\". With a Retry, it can be delivered twice.",
         });
       }
     } finally {

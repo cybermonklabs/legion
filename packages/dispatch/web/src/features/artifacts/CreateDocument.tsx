@@ -9,7 +9,7 @@ import { PLUS_GLYPH } from "../../components/bar-look";
 import { armHeldClick } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import { useStableMutationOptions } from "../writes/stable-mutation-options";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { refreshOwnerArtifacts } from "./ArtifactUpload";
@@ -19,10 +19,13 @@ export const NEW_DOCUMENT_LABEL = "New document";
 
 export const CLOSED_ISSUE_DOCUMENT_REFUSAL = "This issue is closed. Reopen it to add a document.";
 
-function stoppedCreate(title: string): string {
-  return stoppedWriteNote(`the document “${title}”`, "made", {
-    anew: "Press Create again: if it was, Dispatch says that title is taken and the list shows the document.",
-  });
+function doubtedCreate(error: Error, title: string): string | undefined {
+  return doubtedNote(
+    error,
+    `the document “${title}”`,
+    "made",
+    "Press Create again: if it was, Dispatch says that title is taken and the list shows the document."
+  );
 }
 
 export type DocumentOwner = { issue: string } | { project: string };
@@ -125,9 +128,8 @@ function useDocumentCreate({
       : titleCheck.isError
         ? "Could not check whether that title is free. Try again."
         : create.isError
-          ? create.error instanceof SendStoppedError
-            ? stoppedCreate(create.variables ?? "")
-            : apiErrorMessage(create.error, "Could not create the document.")
+          ? (doubtedCreate(create.error, create.variables ?? "") ??
+            apiErrorMessage(create.error, "Could not create the document."))
           : undefined;
 
   const close = () => {

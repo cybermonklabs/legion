@@ -22,8 +22,12 @@ func TestTheStateOfALauncherTellsTheIdentityAndTheTurnsOfItsAgent(t *testing.T) 
 	reconnected := with(login, func(s *AgentState) { s.Connection = 4 })
 	next := AgentState{Connection: 5, Generation: 8, Thumbprint: "thumb-2", PodToken: "token-3"}
 	hello := helloOf(7, "thumb", "token-1")
-	started := supervise.StreamTurnStart{Claim: agentToken}
+	started := supervise.StreamTurnStart{Claim: agentToken, Generation: 7}
 	ended := supervise.StreamTurnEnd{Claim: agentToken, Generation: 7}
+	open := with(login, func(s *AgentState) { s.Session, s.Conversation = "session-1", "conversation-1" })
+	registered := supervise.RequestRegister{Claim: agentToken, Generation: 7, Session: "session-1", Launcher: true}
+	ready := supervise.RequestReady{Claim: agentToken, Generation: 7, Session: "session-1", Launcher: true}
+	again := supervise.StreamTurnStart{Claim: agentToken, Generation: 7, Again: true}
 	for _, tc := range []struct {
 		name   string
 		states []AgentState
@@ -57,6 +61,11 @@ func TestTheStateOfALauncherTellsTheIdentityAndTheTurnsOfItsAgent(t *testing.T) 
 			want: [][]supervise.Event{{helloOf(8, "thumb-2", "token-3")}, nil}},
 		{name: "a state read late from an earlier connection tells nothing", states: []AgentState{reconnected, turn(login, "turn-1")},
 			want: [][]supervise.Event{{hello}, nil}},
+		{name: "an open conversation is registered and ready with each state, before a turn starts",
+			states: []AgentState{open, turn(open, "turn-1"), turn(open, "turn-1"), with(open, func(s *AgentState) { s.Connection = 2 })},
+			want:   [][]supervise.Event{{hello, registered, ready}, {registered, ready, started}, {registered, ready, again}, nil}},
+		{name: "a session whose conversation is not open yet is registered and not ready",
+			states: []AgentState{with(open, func(s *AgentState) { s.Conversation = "" })}, want: [][]supervise.Event{{hello, registered}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
