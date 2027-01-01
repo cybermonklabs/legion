@@ -189,6 +189,7 @@ func continuationCreateProofFixtures() []createProofFixture {
 				}
 				if launch.verdict == "fail" {
 					attempt["inputs"] = []map[string]any{{"attempt": earlier["id"], "attests": true}}
+					attempt["launches"].([]map[string]any)[0]["placement"].(map[string]any)["repository"] = apitest.SettlementRepo
 				}
 				if launch.result != "" {
 					const body = `{"tested":"HEAD"}`

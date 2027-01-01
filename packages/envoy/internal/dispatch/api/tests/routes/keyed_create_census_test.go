@@ -180,6 +180,7 @@ func createProofNonCreates() map[string]string {
 		"DELETE /api/v2/asks/{id}/followers/{session_id}":                        "removes the existing ask-follow relation",
 		"DELETE /api/v2/issues/{key}/claim":                                      "releases existing claim; already unclaimed issue writes nothing",
 		"DELETE /api/v2/machine-logins/{id}":                                     "revokes existing login and enrolled sessions",
+		"DELETE /api/v2/agent-tokens/{id}":                                       "an administrator revokes an existing token, which keeps its identity, its owner and its first revoked_at",
 		"DELETE /api/v2/me/agent-tokens/{id}":                                    "revokes existing token while retaining identity and first revoked_at",
 		"DELETE /api/v2/me/github-account":                                       "ends existing GitHub generation and clears tokens/proofs without replacement",
 		"DELETE /api/v2/me/push-subscriptions/{id}":                              "removes the existing browser endpoint registration",
