@@ -32,8 +32,9 @@ type storeHooks struct {
 }
 
 type retirementHooks struct {
-	afterDrop   func(ctx context.Context, index string)
-	beforeCheck func(ctx context.Context, index string)
+	afterDrop    func(ctx context.Context, object string)
+	beforeCheck  func(ctx context.Context, index string)
+	beforeCommit func(ctx context.Context, object string)
 }
 
 type searchIndexHooks struct {
@@ -187,9 +188,15 @@ func (h *storeHooks) beforeRetirementCheck(ctx context.Context, index string) {
 	}
 }
 
-func (h *storeHooks) afterRetirementDrop(ctx context.Context, index string) {
+func (h *storeHooks) afterRetirementDrop(ctx context.Context, object string) {
 	if h.retirementHooks.afterDrop != nil {
-		h.retirementHooks.afterDrop(ctx, index)
+		h.retirementHooks.afterDrop(ctx, object)
+	}
+}
+
+func (h *storeHooks) beforeRetirementCommit(ctx context.Context, object string) {
+	if h.retirementHooks.beforeCommit != nil {
+		h.retirementHooks.beforeCommit(ctx, object)
 	}
 }
 

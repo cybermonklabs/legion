@@ -83,11 +83,12 @@ type ReportDeps struct {
 // says that the round is whole. Its lines are written for an operator's alert rules, so a change
 // of their words or fields needs the rules changed first. A round that could not read the report,
 // or that runs before the counts are filled, writes one error and no counts. Once the search upkeep
-// answers, its activation has filled them. Until then a recount (RunCounts) must have ended, which
-// the round reads in the snapshot that its counts come from (readCoverage). The report counts the
-// items of every project for readers who may not see each project, so no line names an item or a
-// project or says how many projects there are. For the same reason the error gives its cause from a
-// closed list and the SQLSTATE, and never the text of the database's error, which can quote a value.
+// answers, its activation has filled them. Until then the row that an earlier release's recount left
+// must stand, which the round reads in the snapshot that its counts come from (readCoverage). The
+// report counts the items of every project for readers who may not see each project, so no line names
+// an item or a project or says how many projects there are. For the same reason the error gives its
+// cause from a closed list and the SQLSTATE, and never the text of the database's error, which can
+// quote a value.
 func RunReport(ctx context.Context, deps ReportDeps) {
 	deps.Clock = cmp.Or(deps.Clock, clock.Real())
 	duty.RunLeasedOn(ctx, deps.Clock, slog.New(logging.NewCloudHandler(deps.Log)), deps.Leases, ReportLease, deps.Interval, duty.TickAtStart, deps.round)
