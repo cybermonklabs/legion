@@ -637,13 +637,13 @@ func deliveryWriteHistorySQL() string {
 
 func deliveryWriteHistory(t *testing.T, database *store.Store, count int) {
 	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(), `alter table events disable trigger event_delivery_insert`); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `alter table events disable trigger event_delivery_inserted`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.Pool.Exec(t.Context(), deliveryWriteHistorySQL(), count, fixtureTime.Add(-24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(t.Context(), `alter table events enable trigger event_delivery_insert`); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `alter table events enable trigger event_delivery_inserted`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.Pool.Exec(t.Context(), `update issues set last_seq = $1 where project_key = 'TT'`, count/20); err != nil {
