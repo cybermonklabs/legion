@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -397,19 +398,19 @@ func TestTrialOfTheLagDuringAJoin(t *testing.T) {
 	}
 	served.Deps.Store = l.standby
 	served.Deps.SearchOneKeywordList, served.Deps.SearchOneListRestricted = true, true
-	search := func() string {
+	ask := func() string {
 		response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?keywords_only=true&limit=50&q="+url.QueryEscape("aurora tidewater"), "alice", ""))
 		return fmt.Sprint(response.Code)
 	}
 	for range 5 {
-		notes.add("a search on the standby before the writes: %s", search())
+		notes.add("a search on the standby before the writes: %s", ask())
 	}
 
 	ctx, stop := context.WithCancel(t.Context())
 	var beside sync.WaitGroup
 	beside.Go(func() { l.sampling(ctx) })
 	beside.Go(func() { l.saving(ctx) })
-	beside.Go(func() { l.searching(ctx, search) })
+	beside.Go(func() { l.searching(ctx, ask) })
 	conflicts := func() string {
 		return l.text(l.watch, `select concat_ws(', ', 'snapshot ' || confl_snapshot, 'lock ' || confl_lock, 'bufferpin ' || confl_bufferpin, 'deadlock ' || confl_deadlock) from pg_stat_database_conflicts where datname = current_database()`)
 	}
@@ -445,7 +446,16 @@ func TestTrialOfTheLagDuringAJoin(t *testing.T) {
 		}
 	}
 	steps("the first steps")
-	phase("50,000 more rows by the worker", func() { l.comments(50_000) })
+	besideTheLoop := func(rows int) {
+		looping, end := context.WithCancel(t.Context())
+		var loop sync.WaitGroup
+		loop.Go(func() { search.RunSearchIndexCompaction(looping, l.primary) })
+		l.comments(rows)
+		end()
+		loop.Wait()
+		notes.add("notes left in search_items_unwritten: %s", l.text(l.primary, `select count(*)::text from search_items_unwritten`))
+	}
+	phase("50,000 more rows by the worker, with the server's loop", func() { besideTheLoop(50_000) })
 	for _, sql := range []string{`alter system set hot_standby_feedback = on`, `select pg_reload_conf()`} {
 		if _, err := l.watch.Pool.Exec(t.Context(), sql); err != nil {
 			notes.add("%s: %v", sql, err)
@@ -453,7 +463,7 @@ func TestTrialOfTheLagDuringAJoin(t *testing.T) {
 	}
 	testwait.Span(t, 15*time.Second, "the primary hears the standby's oldest snapshot within its status interval")
 	notes.add("hot_standby_feedback on the standby is %s; the primary knows the standby's oldest snapshot: %s", l.text(l.watch, `show hot_standby_feedback`), l.text(l.primary, `select string_agg(coalesce(backend_xmin::text, 'none'), ', ') from pg_stat_replication`))
-	phase("50,000 more rows by the worker, with hot_standby_feedback", func() { l.comments(50_000) })
+	phase("50,000 more rows by the worker, with the server's loop and hot_standby_feedback", func() { besideTheLoop(50_000) })
 	phase("their write-out", l.writeOut)
 	steps("after the write-out")
 	for _, name := range []string{"search_items_bm25", "search_items_comment_bm25"} {
@@ -489,12 +499,12 @@ func TestTrialOfTheLagDuringAJoin(t *testing.T) {
 				refused[level+text]++
 			}
 		}
-		if _, text, found := strings.Cut(line, "LOG:  recovery still waiting after "); found {
+		if _, text, found := strings.Cut(line, "recovery still waiting after "); found {
 			waiting = true
 			_, kind, _ := strings.Cut(text, ": ")
 			refused["replay waits: "+kind]++
 		}
-		if _, text, found := strings.Cut(line, "CONTEXT:  WAL redo at "); found && waiting {
+		if _, text, found := strings.Cut(line, "WAL redo at "); found && waiting {
 			waiting = false
 			if at := file.FindStringSubmatch(text); at != nil {
 				refused[fmt.Sprintf("replay waits at %s of %s", at[1], l.text(l.standby, `select coalesce(pg_filenode_relation(0, $1::text::oid)::text, $1::text)`, at[2]))]++
