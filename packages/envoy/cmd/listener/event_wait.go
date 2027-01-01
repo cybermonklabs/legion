@@ -176,15 +176,15 @@ func ciCopyLaneSubject(subject string) (string, bool) {
 	return contracts.GithubTopicPrefix + parts[0] + "." + parts[1] + "." + contracts.GithubCIKind + "." + parts[2], true
 }
 
-// ciCopiesHoldSince refuses a wait with errEventWaitUnstored where the CI copy stream is absent, was created after since
-// (as one deleted and created again), or has removed a copy that could have been stored at or after since: its oldest copy
-// is newer than since, or, where it holds none, its last one was stored at or after since. A stream that removed nothing
-// holds every copy. It reads the stream's state with one STREAM.INFO that ends as soon as NATS refuses it, so a grant
-// without that call answers as a lost subscription, not at the wait's deadline.
+// ciCopiesHoldSince refuses a wait with errEventWaitUnstored where the CI copy stream is absent, or has removed a copy that
+// could have been stored at or after since: its oldest copy is newer than since, or, where it holds none, its last one was
+// stored at or after since. A stream that removed nothing holds every copy.
 func ciCopiesHoldSince(ctx context.Context, client *bus.Client, since time.Time) error {
-	state, err := client.CIStreamInfo(ctx, cievidence.CopiesStream)
+	info, _, err := bus.BoundedOnConnection(ctx, client, func() (*nats.StreamInfo, error) {
+		return client.JS().StreamInfo(cievidence.CopiesStream, nats.Context(ctx))
+	})
 	switch {
-	case errors.Is(err, jetstream.ErrStreamNotFound):
+	case errors.Is(err, nats.ErrStreamNotFound):
 		return fmt.Errorf("%w: this Envoy stores no CI copies (%s is absent)", errEventWaitUnstored, cievidence.CopiesStream)
 	case err != nil:
 		if ctx.Err() != nil {
@@ -192,15 +192,13 @@ func ciCopiesHoldSince(ctx context.Context, client *bus.Client, since time.Time)
 		}
 		return fmt.Errorf("%w: read %s: %w", errCheckWaitLost, cievidence.CopiesStream, err)
 	}
-	held := state.FirstSeq <= state.LastSeq
-	switch created := time.UnixMicro(state.Epoch); {
-	case state.Epoch > 0 && since.Before(created):
-		return fmt.Errorf("%w: the CI copy stream was created at %s", errEventWaitUnstored, created.UTC().Format(time.RFC3339Nano))
+	state := info.State
+	switch {
 	case state.FirstSeq <= 1:
 		return nil
-	case !held && !since.After(state.LastTime):
+	case state.Msgs == 0 && !since.After(state.LastTime):
 		return fmt.Errorf("%w: every CI copy up to %s was removed", errEventWaitUnstored, state.LastTime.UTC().Format(time.RFC3339Nano))
-	case held && since.Before(state.FirstTime):
+	case state.Msgs > 0 && since.Before(state.FirstTime):
 		return fmt.Errorf("%w: the oldest CI copy it holds was stored at %s", errEventWaitUnstored, state.FirstTime.UTC().Format(time.RFC3339Nano))
 	}
 	return nil
