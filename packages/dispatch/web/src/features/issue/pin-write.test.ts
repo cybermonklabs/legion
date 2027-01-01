@@ -6,7 +6,7 @@ import { api, NetworkError } from "../../api/client";
 import { userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { UserIssueState, UserState } from "../../api/types";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { writePin } from "./pin-write";
 import { pinnedItemMarker } from "./pins";
 
