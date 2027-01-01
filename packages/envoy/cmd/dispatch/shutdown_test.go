@@ -1715,6 +1715,15 @@ func environmentList(environment map[string]string) []string {
 	return list
 }
 
+func environmentMap(list []string) map[string]string {
+	environment := make(map[string]string, len(list))
+	for _, entry := range list {
+		name, value, _ := strings.Cut(entry, "=")
+		environment[name] = value
+	}
+	return environment
+}
+
 var defaultHookSettings = map[string]string{
 	"DISPATCH_TEST_HORIZON_STALL_AFTER": horizontest.StallWarning.String(),
 	"DISPATCH_TEST_HORIZON_WARN_EVERY":  horizontest.StallWarning.String(),

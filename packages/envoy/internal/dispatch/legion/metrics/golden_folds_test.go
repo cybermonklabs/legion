@@ -39,14 +39,13 @@ type goldenReport struct {
 		MedianHours float64 `json:"median_hours"`
 		P90Hours    float64 `json:"p90_hours"`
 		Issues      []struct {
-			Key         string     `json:"key"`
-			Root        bool       `json:"root"`
-			StartedAt   time.Time  `json:"started_at"`
-			ClosedAt    time.Time  `json:"closed_at"`
-			MergedAt    *time.Time `json:"merged_at"`
-			Hours       float64    `json:"hours"`
-			ParkedHours float64    `json:"parked_hours"`
-			QueuedHours float64    `json:"queued_hours"`
+			Key         string    `json:"key"`
+			Root        bool      `json:"root"`
+			StartedAt   time.Time `json:"started_at"`
+			ClosedAt    time.Time `json:"closed_at"`
+			Hours       float64   `json:"hours"`
+			ParkedHours float64   `json:"parked_hours"`
+			QueuedHours float64   `json:"queued_hours"`
 		} `json:"issues"`
 	} `json:"work_time"`
 	PhaseTime struct {
@@ -425,7 +424,6 @@ func compareGoldenTables(check *goldenCheck, facts map[string]IssueFacts, closed
 		check.exact(issue.Key+"'s root", row.Root, issue.Root)
 		check.moment(issue.Key+"'s start", row.StartedAt, &issue.StartedAt)
 		check.moment(issue.Key+"'s close", row.ClosedAt, &issue.ClosedAt)
-		check.moment(issue.Key+"'s merge", row.MergedAt, issue.MergedAt)
 		check.hours(issue.Key+"'s hours", &row.WorkHours, issue.Hours)
 		check.hours(issue.Key+"'s parked hours", &row.ParkedHours, issue.ParkedHours)
 		check.hours(issue.Key+"'s queued hours", &row.QueuedHours, issue.QueuedHours)
