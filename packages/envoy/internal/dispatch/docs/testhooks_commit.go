@@ -16,6 +16,7 @@ type commitHooks struct {
 	afterClassDelivered        atomic.Pointer[func(room string, cursor *roomCursor, seq uint64, logged crdt.LoggedUpdate, note *commitNote)]
 	afterClassQueued           atomic.Pointer[func(room string, cursor *roomCursor, seq uint64, contentChanged, stored bool)]
 	afterForkPointPosition     atomic.Pointer[func(room string)]
+	afterColdForkDecoded       atomic.Pointer[func(room string)]
 	beforeReadPointDrain       atomic.Pointer[func(room string)]
 	beforeResidentBuildPublish atomic.Pointer[func(room string)]
 	beforeStoredTextCounts     atomic.Pointer[func(room string)]
@@ -25,7 +26,7 @@ type commitHooks struct {
 
 type commitNotes [][]byte
 
-func (r *roomRendering) noted(note *commitNote) {
+func (notes *commitNotes) keep(r *roomRendering, note *commitNote) {
 	if r.hooks == nil {
 		return
 	}
@@ -38,7 +39,7 @@ func (r *roomRendering) noted(note *commitNote) {
 		logTo(r.logger).Error("dispatch: encode a commit note for a test", "room", r.room, "error", err)
 		return
 	}
-	r.notes = append(r.notes, raw)
+	*notes = append(*notes, raw)
 	(*hook)(r.room, raw)
 }
 
@@ -59,6 +60,12 @@ func (h *commitHooks) classQueued(room string, cursor *roomCursor, seq uint64, c
 
 func (h *commitHooks) forkPointPosition(room string) {
 	if hook := h.afterForkPointPosition.Load(); hook != nil {
+		(*hook)(room)
+	}
+}
+
+func (h *commitHooks) coldForkDecoded(room string) {
+	if hook := h.afterColdForkDecoded.Load(); hook != nil {
 		(*hook)(room)
 	}
 }

@@ -6,15 +6,12 @@ import type { ProxyFailure, ReportConfig } from "./failure-report.ts";
 import { planDelivery } from "./failure-report-plan.ts";
 import { asObject } from "./json.ts";
 import { REPORT_ISSUE, reportFilePath } from "./report-destination.ts";
-import {
-  isReportDocument,
-  REPORT_DOCUMENT_VERSION,
-  type ReportDocument,
-} from "./report-document.ts";
+import { isReportDocument, type ReportDocument } from "./report-document.ts";
 import {
   documentItemStarts,
   type NoticeSection,
   planReportDocument,
+  reportDocumentURL,
 } from "./report-document-markdown.ts";
 import { sourceReadEpisodePrefix } from "./wake-state-types.ts";
 
@@ -29,6 +26,10 @@ export function withReportNoticeItemLimit<T>(limit: number, run: () => T): T {
 
 export function withReportDocumentByteLimit<T>(limit: number, run: () => T): T {
   return documentByteLimits.run(Math.min(limit, maxDocumentBytes), run);
+}
+
+export function reportDocumentByteLimit(): number {
+  return documentByteLimits.getStore() ?? maxDocumentBytes;
 }
 
 export function withReportDocumentItemLimit<T>(limit: number, run: () => T): T {
@@ -220,11 +221,11 @@ export function planNotice(
       count,
       normalizeDispatchCommentBody(text),
       MAX_REPORT_UNITS,
-      documentByteLimits.getStore() ?? maxDocumentBytes,
+      reportDocumentByteLimit(),
       documentItemStarts(failure, sections),
       documentItemLimits.getStore() ?? config.report_part_items
     );
-    link = `${destination}/artifact/${fullList.slug}@v${REPORT_DOCUMENT_VERSION}`;
+    link = reportDocumentURL(destination, fullList.slug);
   }
 
   const preview = { ...failure, item: undefined, message: `${count}\n\nFull list: ${link}` };

@@ -11,7 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 )
 
 func TestAnUploadedScriptIsAnsweredAsText(t *testing.T) {
@@ -43,7 +43,7 @@ func TestAnUploadedScriptIsAnsweredAsText(t *testing.T) {
 		if created.Code != http.StatusCreated {
 			t.Fatalf("create the issue read on /api/v2: status=%d body=%s", created.Code, created.Body.String())
 		}
-		owner := "/api/v1/issues/" + apitest.DecodeBody[struct {
+		owner := "/api/v2/issues/" + apitest.DecodeBody[struct {
 			Key string `json:"key"`
 		}](t, created).Key
 		for _, row := range []struct {
@@ -107,7 +107,7 @@ func TestAFileVersionIsAnsweredUnderNoScriptType(t *testing.T) {
 		"application/javascript-not-quite": "application/javascript-not-quite",
 		"":                                 "application/octet-stream",
 	} {
-		if got := core.VersionAnswerTypeForTest(stored); got != want {
+		if got := documents.VersionAnswerTypeForTest(stored); got != want {
 			t.Errorf("versionAnswerType(%q) = %q, want %q", stored, got, want)
 		}
 	}

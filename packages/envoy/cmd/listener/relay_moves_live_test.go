@@ -342,12 +342,15 @@ func TestASameProcessRebindCountsNoBindingMove(t *testing.T) {
 		starts[0]["relay_id"] != old.RelayID || starts[0]["run_id"] != old.RunID {
 		t.Fatalf("in-term rebind wrote relay starts %v, want only the existing relay %s and run %s", starts, old.RelayID, old.RunID)
 	}
+	if binds := listenerRecords(d, relayEventBind, nil); len(binds) != 2 {
+		t.Fatalf("the process wrote bind records %v, want one for its first bind and one for the bind within the term", binds)
+	}
 	requireNoNewRelayGain(t, d, seq)
 	requireProcessMoves(t, d, 0, 1)
 }
 
 // A bind after an actual lease handover can count a move even if the process owned the lease
-// earlier. The live push binding that A reads on its return has no lease of its own.
+// earlier: the lease record that A replaces on its return names B.
 func TestARebindThatFindsAnotherHolderCountsABindingMove(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
@@ -378,15 +381,15 @@ func TestARebindThatFindsAnotherHolderCountsABindingMove(t *testing.T) {
 	}
 	requireProcessMoves(t, a, 0, 0)
 	stopMoveListener(t, b, publisher, machine)
-	aRebind := returnMoveLease(t, a, publisher, machine, bHeld, heal)
+	aRebind := returnMoveLease(t, a, publisher, bHeld, heal)
 	aStart := awaitLogRecords(t, a, relayEventStart, map[string]any{"session_id": sessionID, "bind_id": aRebind["bind_id"]}, 1)[0]
 	requireGainStart(t, aStart, aRebind["bind_id"], nil, true)
 	requireFrameOf(t, standIn, publisher, sessionID, "A relays again in its next lease term")
 	requireProcessMoves(t, a, 0, 1)
 }
 
-// B owns the lease between A's terms but never relays. A's return reads B's durable bound by a
-// subscriber without a lease, so the estimate still counts a move even though A last relayed it.
+// B owns the lease between A's terms but never relays. The lease record that A replaces on its return
+// names B, so the estimate still counts a move even though A last relayed the session.
 func TestARebindToAHolderThatNeverRelayedTheSessionCountsAFalseBindingMove(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
@@ -428,27 +431,20 @@ func TestARebindToAHolderThatNeverRelayedTheSessionCountsAFalseBindingMove(t *te
 	if starts := listenerRecords(b, relayEventStart, map[string]any{"session_id": sessionID}); len(starts) != 0 {
 		t.Fatalf("B, whose relay loop was held from its bind to its end, started the session's relay: %v", starts)
 	}
-	aRebind := returnMoveLease(t, a, publisher, machine, held, heal)
+	aRebind := returnMoveLease(t, a, publisher, held, heal)
 	aStart := awaitLogRecords(t, a, relayEventStart, map[string]any{"session_id": sessionID, "bind_id": aRebind["bind_id"]}, 1)[0]
 	requireGainStart(t, aStart, aRebind["bind_id"], prior, true)
 	requireFrameOf(t, standIn, publisher, sessionID, "A relays again without B having relayed")
 	requireProcessMoves(t, a, 0, 1)
 }
 
-func returnMoveLease(t *testing.T, listener *listenertest.Listener, publisher *bus.Client, machine string, previous *natsgo.ConsumerInfo, heal func()) map[string]any {
+func returnMoveLease(t *testing.T, listener *listenertest.Listener, publisher *bus.Client, between *natsgo.ConsumerInfo, heal func()) map[string]any {
 	t.Helper()
-	binding, held := bindWithoutReceiveLease(t, publisher, machine)
-	if held.Config.DeliverSubject != previous.Config.DeliverSubject || !held.Created.Equal(previous.Created) {
-		t.Fatalf("the subscriber without a receive lease bound %+v, want the intervening process's durable %+v", held, previous)
-	}
-	hold := listener.Control.Arm(t, barrierListenerBeforeBind, listenertest.Selector{})
-	seq := listener.Control.Seq(t)
+	takeFrom := serverNow(t, publisher)
 	heal()
-	listener.Control.AwaitReached(t, seq, hold)
-	readFrom := serverNow(t, publisher)
-	releaseBindAfterHolderRead(t, listener, hold, binding, 2)
 	rebind := awaitLogRecords(t, listener, relayEventBind, nil, 2)[1]
-	requireLiveBindRecord(t, rebind, bindBranchHolder, held, time.Time{}, time.Time{}, readFrom, serverNow(t, publisher), bindReadConsumerInfo)
+	holder := &natsgo.ConsumerInfo{Config: natsgo.ConsumerConfig{DeliverSubject: between.Config.DeliverSubject}}
+	requireLiveBindRecord(t, rebind, bindBranchHolder, holder, time.Time{}, time.Time{}, takeFrom, serverNow(t, publisher), bindReadLease)
 	awaitRelaying(t, listener, []bool{true, false, true})
 	return rebind
 }

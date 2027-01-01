@@ -31,22 +31,25 @@ import {
   changeWordsOf,
   changeWrite,
   decisionBlockId,
+  keptChangeNote,
 } from "../decision-card/change-anchor";
 import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import {
+  type ChangeCancel,
   fieldAfterChangeError,
+  useChangeCancel,
   useChangeField,
   useChangeSend,
   writeKeptWords,
 } from "../decision-card/useChangeSend";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
-import { usePlainHeadline } from "../refs/plain-text";
+import { renderPlainHeadline, usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { documentSourceOf, type TextSource } from "../refs/text-references";
 import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
-import { refusedRetryNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { useNoteOwnAct } from "./own-act";
 import { authorText, pageChrome } from "./page-structure";
@@ -194,6 +197,7 @@ function DecisionControls({
     else drafts?.delete(decision.ref);
     if (!open && !pending) send.reset();
   };
+  const { cancel, formLeft, opener } = useChangeCancel(() => change(false));
   const lineButton = lineButtonOf(tones);
   return (
     <>
@@ -220,6 +224,7 @@ function DecisionControls({
             aria-expanded={changing}
             className={`${DECISION_BUTTON} bg-page-paper text-page-decision`}
             onClick={() => change(!changing)}
+            ref={opener}
             tabIndex={tabStops ? undefined : -1}
             type="button"
             {...ROW_ACTION_MARKS.change}
@@ -240,16 +245,16 @@ function DecisionControls({
           role={kept.alert ? "alert" : undefined}
         >
           <p className={`text-xs ${tones.failed}`} {...pageChrome}>
-            {kept.refused !== undefined
-              ? refusedRetryNote(kept.refused)
-              : kept.refusal instanceof SendInterruptedError
-                ? ANSWER_LINES.change_interrupted
-                : ANSWER_LINES.change_not_confirmed}
+            {kept.refusal instanceof SendInterruptedError
+              ? ANSWER_LINES.change_interrupted
+              : kept.refusal instanceof SendStoppedError
+                ? ANSWER_LINES.change_not_confirmed
+                : keptChangeNote(kept)}
           </p>
           {kept.refusal instanceof SendInterruptedError ? (
             <button
               className={lineButton}
-              {...heldPress(pending, kept.retry)}
+              {...heldPress(pending, () => kept.retry?.())}
               type="button"
               {...pageChrome}
             >
@@ -306,13 +311,14 @@ function DecisionControls({
             field.write(words);
             drafts?.set(decision.ref, words);
           }}
-          onDone={() => change(false)}
+          onDone={cancel}
           onSend={() => {
             drafts?.delete(decision.ref);
             sendChange(field.words, () => change(false));
           }}
           pending={pending}
           quote={quote}
+          ref={formLeft}
           source={source}
         />
       ) : null}
@@ -332,6 +338,7 @@ function ChangeComposer({
   onSend,
   pending,
   quote,
+  ref,
   source,
 }: {
   block: DisplayTree | undefined;
@@ -345,6 +352,7 @@ function ChangeComposer({
   onSend: () => void;
   pending: boolean;
   quote: string;
+  ref: ChangeCancel["formLeft"];
   source: TextSource | undefined;
 }): ReactNode {
   const { reads: quoteReads, text: quoted } = usePlainHeadline(block, undefined, {
@@ -367,6 +375,7 @@ function ChangeComposer({
         keepFocusOnRow(event.currentTarget);
         onSend();
       }}
+      ref={ref}
     >
       <blockquote
         className={`border-l-2 pl-2 text-xs break-words ${tones.rule} ${tones.words}`}
@@ -374,7 +383,7 @@ function ChangeComposer({
         {...authorText}
       >
         {quoteReads}
-        {quoted?.text ?? quote}
+        {renderPlainHeadline(quoted?.text ?? quote, quoted)}
       </blockquote>
       <MentionField
         body={body}

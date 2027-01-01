@@ -9,11 +9,13 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -34,7 +36,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 	}
 	var everyRow *int
 	oneIssuesPage := 200
-	dismissedPage := api.MyRepliesDismissedPageForTest
+	dismissedPage := inbox.MyRepliesDismissedPageForTest
 	cursorAt := "2026-11-05T09:00:00Z"
 	cursorThread := "7c9e6679-7425-40de-944b-e07fc1f90ae7"
 	viewer := access.VisibilityArgument(model.Viewer{Open: true, Sees: []string{"TEST"}})
@@ -53,30 +55,30 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		relation string
 		noSortOn string
 	}{
-		{"the unread count", api.MyRepliesCountQueryForTest, replyArgs(), "user_threads_unread_covering", "user_threads", ""},
-		{"every unread row", api.MyRepliesPageQueryForTest, replyArgs(everyRow, reader), "user_threads_unread_covering", "user_threads", ""},
-		{"one issue's unread set", api.MyRepliesPageQueryForTest, []any{"alice", "TEST-1", nil, viewer, &oneIssuesPage, reader}, "user_threads_unread_covering", "user_threads", ""},
-		{"the inbox count", api.MyRepliesInboxCountQueryForTest, replyArgs(), "user_threads_inbox", "user_threads", ""},
-		{"every row under state=inbox", api.MyRepliesInboxPageQueryForTest, replyArgs(everyRow, reader), "user_threads_inbox", "user_threads", ""},
-		{"the first page under state=dismissed", api.MyRepliesDismissedPageQueryForTest, replyArgs(&dismissedPage, reader), "user_threads_dismissed_covering", "user_threads", ""},
+		{"the unread count", inbox.MyRepliesCountQueryForTest, replyArgs(), "user_threads_unread_covering", "user_threads", ""},
+		{"every unread row", inbox.MyRepliesPageQueryForTest, replyArgs(everyRow, reader), "user_threads_unread_covering", "user_threads", ""},
+		{"one issue's unread set", inbox.MyRepliesPageQueryForTest, []any{"alice", "TEST-1", nil, viewer, &oneIssuesPage, reader}, "user_threads_unread_covering", "user_threads", ""},
+		{"the inbox count", inbox.MyRepliesInboxCountQueryForTest, replyArgs(), "user_threads_inbox", "user_threads", ""},
+		{"every row under state=inbox", inbox.MyRepliesInboxPageQueryForTest, replyArgs(everyRow, reader), "user_threads_inbox", "user_threads", ""},
+		{"the first page under state=dismissed", inbox.MyRepliesDismissedPageQueryForTest, replyArgs(&dismissedPage, reader), "user_threads_dismissed_covering", "user_threads", ""},
 		{
-			"a page under state=dismissed from its cursor", api.MyRepliesDismissedFromQueryForTest,
+			"a page under state=dismissed from its cursor", inbox.MyRepliesDismissedFromQueryForTest,
 			replyArgs(&dismissedPage, cursorAt, cursorThread, reader), "user_threads_dismissed_covering", "user_threads", "",
 		},
 		{
-			"the agent rows under state=inbox", api.MyAgentInboxRowsQueryForTest, agentArgs(everyRow),
+			"the agent rows under state=inbox", inbox.MyAgentInboxRowsQueryForTest, agentArgs(everyRow),
 			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed", "dismissed_at",
 		},
 		{
-			"the agent rows and total under state=inbox", api.MyAgentCountedInboxRowsQueryForTest, agentArgs(everyRow),
+			"the agent rows and total under state=inbox", inbox.MyAgentCountedInboxRowsQueryForTest, agentArgs(everyRow),
 			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed", "dismissed_at",
 		},
 		{
-			"the agent rows under state=dismissed", api.MyAgentDismissedRowsQueryForTest, agentArgs(&dismissedPage),
+			"the agent rows under state=dismissed", inbox.MyAgentDismissedRowsQueryForTest, agentArgs(&dismissedPage),
 			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed", "dismissed_at",
 		},
 		{
-			"an agent page under state=dismissed from its cursor", api.MyAgentDismissedFromQueryForTest,
+			"an agent page under state=dismissed from its cursor", inbox.MyAgentDismissedFromQueryForTest,
 			agentArgs(&dismissedPage, cursorAt, cursorThread),
 			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed", "dismissed_at",
 		},
@@ -111,7 +113,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		})
 	}
 	t.Run("the generic unread count reads only the index", func(t *testing.T) {
-		results, err := tx.Conn().PgConn().Exec(ctx, "explain (generic_plan, format json) "+api.MyRepliesCountQueryForTest).ReadAll()
+		results, err := store.ConnForTest(tx).PgConn().Exec(ctx, "explain (generic_plan, format json) "+inbox.MyRepliesCountQueryForTest).ReadAll()
 		if err != nil || len(results) != 1 || len(results[0].Rows) != 1 {
 			t.Fatalf("explain the generic unread count: %d results, error %v", len(results), err)
 		}
@@ -132,7 +134,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 	})
 
 	t.Run("forward Dismissed pages and filtered Inbox actions", func(t *testing.T) {
-		after := api.NewMyRepliesCursorForTest(api.MyRepliesCursorFieldsForTest{At: cursorAt, Thread: cursorThread})
+		after := inbox.NewMyRepliesCursorForTest(inbox.MyRepliesCursorFieldsForTest{At: cursorAt, Thread: cursorThread})
 		credential, err := access.CredentialArgument(model.Actor{Kind: "user", ID: "alice", Credential: &model.Credential{Scopes: model.Scopes}})
 		if err != nil {
 			t.Fatal(err)
@@ -157,14 +159,14 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		}
 		filteredReplyArgs := []any{"alice", "", nil, cursorAt, nil, true, []string{"TEST"}, []string{"comment"}, credential}
 		reads := []read{
-			{"Reply page after its cursor", api.MyRepliesDismissedForwardQueryForTest(nil), "user_threads", "thread_id",
-				replyIndex, append(api.WithAfterForTest(replyArgs(&dismissedPage), after), reader)},
-			{"Agent page after its cursor", api.MyAgentDismissedForwardQueryForTest(nil), "user_agent_thread_dismissed", "message_id",
-				agentIndex, api.WithAfterForTest(agentArgs(&dismissedPage), after)},
-			{"filtered Reply restore", api.InboxRestoreReplyThreadsForTest, "user_threads", "", replyIndex, filteredReplyArgs},
-			{"filtered Agent restore", api.InboxRestoreAgentThreadsForTest, "user_agent_thread_dismissed", "", agentIndex,
-				agentArgs(cursorAt)},
-			{"Mark all read", api.InboxReadReplyThreadsForTest, "user_threads", "", "user_threads_unread_covering", filteredReplyArgs},
+			{"Reply page after its cursor", inbox.MyRepliesDismissedForwardQueryForTest(nil), "user_threads", "thread_id",
+				replyIndex, append(inbox.WithAfterForTest(replyArgs(&dismissedPage), after), reader)},
+			{"Agent page after its cursor", inbox.MyAgentDismissedForwardQueryForTest(nil), "user_agent_thread_dismissed", "message_id",
+				agentIndex, inbox.WithAfterForTest(agentArgs(&dismissedPage), after)},
+			{"filtered Reply restore", inbox.InboxRestoreReplyThreadsForTest, "user_threads", "", replyIndex, filteredReplyArgs},
+			{"filtered Agent restore", inbox.InboxRestoreAgentThreadsForTest, "user_agent_thread_dismissed", "", agentIndex,
+				append(agentArgs(cursorAt), credential)},
+			{"Mark all read", inbox.InboxReadReplyThreadsForTest, "user_threads", "", "user_threads_unread_covering", filteredReplyArgs},
 		}
 		explain := func(t *testing.T, conn core.QueryerForTest, read read) json.RawMessage {
 			t.Helper()

@@ -7,7 +7,7 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
 ```
 
 The live proof of role-holder publication with real role sessions: after each start of a role and each end of a claim, Dispatch's whole set of an issue's role sessions by session (`GET /api/v2/issues/<key>/role-holder-session-set`) names each session that holds a role, and no other.
-One issue can hold two live claims of one role at once, the phase claim and the task claim the task workflow starts for the role's step, and the one-session-per-role `GET /api/v1/issues/<key>/role-holders` answers the fold of the set, so the fold cannot name such a live set.
+One issue can hold two live claims of one role at once, the phase claim and the task claim the task workflow starts for the role's step, and the one-session-per-role `GET /api/v2/issues/<key>/role-holder-set` answers the fold of the set, so the fold cannot name such a live set.
 Each step that waits for one issue's set to settle compares the whole set with what the daemon's own operator listing says is live for the issue at that moment.
 That comparison also reads the fold against the set it folds: for each role the set names, the holder the published `works_step` names, else the one recorded last, else the greater session, and no other session.
 It also needs each holder the set publishes, with its claim and `works_step`, to be the daemon's own read of the issue's role holders (`RoleHolders` in `internal/record/store_claim_readers.go`).

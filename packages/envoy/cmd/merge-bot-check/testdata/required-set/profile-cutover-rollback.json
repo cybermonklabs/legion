@@ -134,8 +134,8 @@
       }
     ]
   },
-  "main_rules_scope": {"repo": "cybermonklabs/legion", "branch": "main"},
-  "main_protection_scope": {"repo": "cybermonklabs/legion", "branch": "main"},
+  "main_rules_scope": { "repo": "cybermonklabs/legion", "branch": "main" },
+  "main_protection_scope": { "repo": "cybermonklabs/legion", "branch": "main" },
   "main_rules": [
     {
       "type": "deletion",

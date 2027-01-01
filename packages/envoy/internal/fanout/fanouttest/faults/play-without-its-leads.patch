@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/leads.go b/packages/envoy/internal/fanout/fanouttest/leads.go
+--- a/packages/envoy/internal/fanout/fanouttest/leads.go
++++ b/packages/envoy/internal/fanout/fanouttest/leads.go
+@@ -196,7 +196,7 @@
+ 	}
+ 	not := leads.withoutLeader()
+ 	if server != "" {
+-		not = leads.NotLed(server)
++		not = ""
+ 	}
+ 	if not != "" {
+ 		return leads, errors.New(not)

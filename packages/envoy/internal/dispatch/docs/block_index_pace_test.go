@@ -2,11 +2,17 @@ package docs
 
 import (
 	"context"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestTheBlockIndexPassesAgainAfterAPassThatLeftNothingOwed drives the periodic loop itself, at an
@@ -38,7 +44,7 @@ func TestTheBlockIndexPassesAgainAfterAPassThatLeftNothingOwed(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		service.RunBlockIndexReconciliation(ctx, leases, interval)
+		service.RunBlockIndexReconciliation(ctx, leases, nil, interval)
 	}()
 	testcleanup.Add(t, func() {
 		cancel()
@@ -54,4 +60,71 @@ func TestTheBlockIndexPassesAgainAfterAPassThatLeftNothingOwed(t *testing.T) {
 	waitFor(t, 10*time.Second, "a later pass, which no wake asks for, to index the document owed after that pass", func() bool {
 		return indexed(second)
 	})
+}
+
+// The interval outlasts the test, so only the wake of a write brings the loop back to a document.
+func TestAWriteThatLeavesItsIndexWakesThePassThatCompletesIt(t *testing.T) {
+	t.Parallel()
+	const interval = 24 * time.Hour
+	const markdown = "One.\n\nTwo.\n\nThree.\n"
+	for _, test := range []struct {
+		name, counted string
+		write         func(t *testing.T, service *Service, document string)
+	}{
+		{"an agent's edit", `{write="edit",reason="many_changes",actor="session"} 1`, func(t *testing.T, service *Service, document string) {
+			if _, err := commitAgentEdit(service, document, model.EditOp{Op: "insert", Markdown: "Four.\n\nFive.\n", After: "end"}, storedByAgent); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"an upload", `{write="upload",reason="large_document",actor="user"} 1`, func(t *testing.T, service *Service, document string) {
+			uploadDocumentVersion(t, service.store, service, document, markdown+"\nFour.\n")
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			service := blockIndexServiceOn(t, database)
+			service.blockIndexBound = 2
+			document := writeDocumentThroughTheRequestPath(t, service, database, "large", markdown)
+			series := metrics.New()
+			service.blockIndexMetered.register(series)
+			owed := func() bool {
+				t.Helper()
+				owed, err := service.owesBlockIndex(context.Background(), database.Pool, document)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return owed
+			}
+
+			left := NewLeftBlockIndexes()
+			hub := &pglisten.Hub{Owner: "block index wake test", Dial: database.Pool.Listener}
+			hub.Handle(BlockIndexOwedChannel, left.Notify)
+			connected := make(chan struct{})
+			hub.OnConnected(sync.OnceFunc(func() { close(connected) }))
+			leases := storetest.Leases(t, database.Pool)
+			ctx, cancel := context.WithCancel(context.Background())
+			var running sync.WaitGroup
+			testcleanup.Add(t, func() {
+				cancel()
+				running.Wait()
+			})
+			running.Go(func() { hub.Run(ctx) })
+			testwait.Receive(t, "the hub to connect", connected)
+			running.Go(func() { service.RunBlockIndexReconciliation(ctx, leases, left, interval) })
+			waitFor(t, 10*time.Second, "the first tick to index the document", func() bool { return !owed() })
+
+			if _, err := database.Pool.Exec(ctx, `select pg_notify($1, 'no document id')`, BlockIndexOwedChannel); err != nil {
+				t.Fatalf("send the channel a payload that is no document id: %v", err)
+			}
+			test.write(t, service, document)
+			if text := string(series.Text(blockIndexLeftCounter)); !strings.Contains(text, blockIndexLeftCounter+test.counted) {
+				t.Fatalf("the write did not leave its index, want %s of\n%s", test.counted, text)
+			}
+			waitFor(t, 10*time.Second, "the pass that the write woke to index the document", func() bool { return !owed() })
+			waitFor(t, 10*time.Second, "the owed time of both versions", func() bool {
+				return strings.Contains(string(series.Text(blockIndexOwedSeconds)), blockIndexOwedSeconds+"_count 2")
+			})
+		})
+	}
 }

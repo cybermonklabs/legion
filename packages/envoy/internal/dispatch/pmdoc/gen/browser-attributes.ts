@@ -10,8 +10,6 @@ import type {
 } from "prosemirror-model";
 import { yjsUpdateOf } from "./engine.ts";
 
-const command =
-  "cd packages/envoy/internal/dispatch/pmdoc/gen && bun browser-attributes.ts > ../testdata/browser-attributes.json";
 const blockSchema = JSON.parse(
   readFileSync(join(import.meta.dir, "..", "schema", "blocks.json"), "utf8")
 );
@@ -109,7 +107,6 @@ function documentOf(child: ProseMirrorNode) {
   throw new Error(`Browser attributes fixture: no document holds a ${child.type.name}`);
 }
 
-// Go reads blockId outside its attribute codecs, for every node type alike.
 const attributesOf = (type: NodeType | MarkType) =>
   Object.entries(type.spec.attrs ?? {}).filter(([name]) => name !== "blockId");
 
@@ -128,7 +125,6 @@ function documentsOf(type: NodeType | MarkType, make: (attrs: Attrs) => ProseMir
         return [name, value];
       })
     );
-  // A spec with a null default and no `validate` does not say if it wants a text or a boolean.
   const documents = new Map(
     [{ ...others("other"), ...defaults }, others("other"), others(true)].map((attrs) => {
       const doc = documentOf(make(attrs));
@@ -139,7 +135,6 @@ function documentsOf(type: NodeType | MarkType, make: (attrs: Attrs) => ProseMir
   return { type: type.name, defaults, documents: [...documents.values()] };
 }
 
-// testdata/typed-block-parity.json holds the attributes of the typed blocks.
 const typedBlocks = new Set(blockSchema.types.map(({ name }: { name: string }) => name));
 const core = <T extends NodeType | MarkType>(types: Record<string, T>) =>
   Object.values(types).filter(
@@ -156,5 +151,4 @@ const marks = core(schema.marks).map((type) =>
   documentsOf(type, (attrs) => schema.text("text", [type.create(attrs)]))
 );
 
-export const browserAttributes = `${JSON.stringify({ command, fixtures, nodes, marks }, null, 2)}\n`;
-if (import.meta.main) process.stdout.write(browserAttributes);
+export const browserAttributes = `${JSON.stringify({ fixtures, nodes, marks }, null, 2)}\n`;

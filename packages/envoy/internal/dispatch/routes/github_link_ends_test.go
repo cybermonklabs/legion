@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 )
 
 const linkOtherSubject = "subject-b"
@@ -34,51 +36,30 @@ func (r linkCompletionRig) linkBesideAnotherPrincipalOfTheSameGitHubUser(t *test
 	if completed := r.complete(linkOrigin, append([]*http.Cookie{flow.cookie}, r.cookies...), "the-code", flow.state); completed.Code != http.StatusOK {
 		t.Fatalf("link the account: %d %s", completed.Code, completed.Body.String())
 	}
-	r.exec(t, "link another principal to the same GitHub user", `insert into github_connections
-		(issuer, subject, state, github_user_id, github_login, access_token, refresh_token, access_expires_at, refresh_expires_at)
-		select issuer, $1, state, github_user_id, github_login, access_token, refresh_token, access_expires_at, refresh_expires_at
-		from github_connections`, linkOtherSubject)
-	r.exec(t, "prove both principals' reads", `insert into github_reader_proofs
-		(issuer, subject, github_user_id, connection_generation, token_generation, repository, repository_generation, granted, validated_at)
-		select issuer, subject, github_user_id, connection_generation, token_generation, 'acme/widgets', 0, true, now() from github_connections`)
-	r.exec(t, "start a link of each principal", `insert into github_pending_links (nonce, person, issuer, subject, connection_generation)
-		select 'nonce of ' || subject, subject, issuer, subject, connection_generation from github_connections`)
-}
-
-func (r linkCompletionRig) accountRows(t *testing.T) map[string]map[string]any {
-	t.Helper()
-	rows, err := r.database.Pool.Query(t.Context(), `select subject, to_jsonb(c) - 'updated_at' from github_connections c`)
+	connection, err := r.connections.Account(t.Context(), linkPrincipal)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read the linked account: %v", err)
 	}
-	defer rows.Close()
-	accounts := map[string]map[string]any{}
-	for rows.Next() {
-		var subject string
-		var account map[string]any
-		if err := rows.Scan(&subject, &account); err != nil {
-			t.Fatal(err)
-		}
-		accounts[subject] = account
+	githubtest.CopyConnection(t, r.database.Pool, linkPrincipal.Issuer, linkPrincipal.Subject, linkOtherSubject)
+	for _, subject := range []string{linkPrincipal.Subject, linkOtherSubject} {
+		reader := connection.ReaderKey
+		reader.Subject = subject
+		githubtest.SeedProof(t, r.database.Pool, reader, "acme/widgets")
+		githubtest.SeedPendingLink(t, r.database.Pool, reader)
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return accounts
 }
 
-func (r linkCompletionRig) wantLeft(t *testing.T, accounts map[string]map[string]any, proofs, pending string) {
+func (r linkCompletionRig) wantLeft(t *testing.T, want githubtest.Links) {
 	t.Helper()
-	if got := r.accountRows(t); !reflect.DeepEqual(got, accounts) {
-		t.Errorf("the connections:\n%v\nwant:\n%v", got, accounts)
-	}
-	for table, want := range map[string]string{"github_reader_proofs": proofs, "github_pending_links": pending} {
-		var subjects string
-		if err := r.database.Pool.QueryRow(t.Context(), `select coalesce(string_agg(subject, ' ' order by subject), '') from `+table).Scan(&subjects); err != nil {
-			t.Fatal(err)
-		}
-		if subjects != want {
-			t.Errorf("%s holds the rows of %q, want %q", table, subjects, want)
+	got := githubtest.StoredLinks(t, r.database.Pool)
+	for _, table := range []struct {
+		name      string
+		got, want map[string]map[string]any
+	}{
+		{"connections", got.Connections, want.Connections}, {"reader proofs", got.Proofs, want.Proofs}, {"pending links", got.PendingLinks, want.PendingLinks},
+	} {
+		if !reflect.DeepEqual(table.got, table.want) {
+			t.Errorf("the %s:\n%v\nwant:\n%v", table.name, table.got, table.want)
 		}
 	}
 }
@@ -87,24 +68,25 @@ func TestAnUnlinkClearsTheAccountOfItsPrincipalAloneAndAsksGitHubToRevokeItsToke
 	t.Parallel()
 	rig := newLinkCompletionRig(t, &linkGitHub{})
 	rig.linkBesideAnotherPrincipalOfTheSameGitHubUser(t)
-	rig.exec(t, "hold a refresh of the account", `update github_connections
-		set refresh_claimant = gen_random_uuid(), refresh_claim_until = now() + interval '1 minute' where subject = $1`, linkPrincipal.Subject)
-	want := rig.accountRows(t)
-	account := want[linkPrincipal.Subject]
+	githubtest.HoldRefresh(t, rig.database.Pool, linkPrincipal.Issuer, linkPrincipal.Subject)
+	want := githubtest.StoredLinks(t, rig.database.Pool)
+	account := want.Connections[linkPrincipal.Subject]
 	account["state"] = "unlinked"
 	account["connection_generation"] = float64(2)
 	for _, cleared := range []string{"github_user_id", "github_login", "access_token", "refresh_token", "access_expires_at",
 		"refresh_expires_at", "refresh_claimant", "refresh_claim_until"} {
 		account[cleared] = nil
 	}
+	delete(want.Proofs, linkPrincipal.Subject)
+	delete(want.PendingLinks, linkPrincipal.Subject)
 
 	unlinked := rig.apiRequest(http.MethodDelete, "/api/v2/me/github-account")
 	if body := `{"state":"unlinked","github_user_id":null,"github_login":null,"connection_generation":"2","write_recipients":{"known":true,"items":[],"event_ids":[]}}` + "\n"; unlinked.Code != http.StatusOK || unlinked.Body.String() != body {
 		t.Fatalf("the unlink: %d %s, want 200 %s", unlinked.Code, unlinked.Body.String(), body)
 	}
-	rig.wantLeft(t, want, linkOtherSubject, linkOtherSubject)
+	rig.wantLeft(t, want)
 	revocations := rig.github.seen(http.MethodDelete, "/applications/"+linkClientID+"/token")
-	if len(revocations) != 1 || !strings.Contains(revocations[0].body, linkGitHubAccess) {
+	if len(revocations) != 1 || strings.TrimSpace(revocations[0].body) != `{"access_token":"`+linkGitHubAccess+`"}` {
 		t.Errorf("revocations %+v, want the account's access token once", revocations)
 	}
 }
@@ -113,13 +95,11 @@ func TestARefreshGitHubRefusesKeepsTheAccountItsGenerationItsProofsAndItsPending
 	t.Parallel()
 	rig := newLinkCompletionRig(t, &linkGitHub{})
 	rig.linkBesideAnotherPrincipalOfTheSameGitHubUser(t)
-	rig.exec(t, "expire the account's access token behind a lapsed refresh", `update github_connections
-		set access_expires_at = now() - interval '1 minute', refresh_claimant = gen_random_uuid(), refresh_claim_until = now() - interval '1 second'
-		where subject = $1`, linkPrincipal.Subject)
+	githubtest.LapseRefresh(t, rig.database.Pool, linkPrincipal.Issuer, linkPrincipal.Subject)
 	rig.exec(t, "record the person", `insert into people (email) values ($1)`, linkEmail)
 	rig.exec(t, "name the repository in a project", `insert into projects (key, name, default_assignee, default_repo) values ('LINK', 'Link', $1, 'acme/widgets')`, linkEmail)
-	want := rig.accountRows(t)
-	account := want[linkPrincipal.Subject]
+	want := githubtest.StoredLinks(t, rig.database.Pool)
+	account := want.Connections[linkPrincipal.Subject]
 	account["state"] = "reconnect_required"
 	for _, cleared := range []string{"access_token", "refresh_token", "refresh_claimant", "refresh_claim_until"} {
 		account[cleared] = nil
@@ -133,8 +113,7 @@ func TestARefreshGitHubRefusesKeepsTheAccountItsGenerationItsProofsAndItsPending
 	if len(exchanges) != 2 || exchanges[1].form.Get("grant_type") != "refresh_token" || exchanges[1].form.Get("refresh_token") != "ghr_linkrows_refresh_not_a_secret" {
 		t.Fatalf("GitHub's token endpoint saw %+v, want the link's exchange and one refresh with its refresh token", exchanges)
 	}
-	both := linkPrincipal.Subject + " " + linkOtherSubject
-	rig.wantLeft(t, want, both, both)
+	rig.wantLeft(t, want)
 	if revocations := rig.github.seen(http.MethodDelete, "/applications/"+linkClientID+"/token"); len(revocations) != 0 {
 		t.Errorf("revocations %+v, want none: GitHub answered no token to revoke", revocations)
 	}

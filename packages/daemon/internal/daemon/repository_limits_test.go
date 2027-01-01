@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -466,8 +467,8 @@ func liveBootDispatch(t *testing.T, project string, listed []map[string]any) str
 			return
 		case outsideTaskRosterRequest(r, project):
 			body = map[string]any{"grants": []dispatch.OutsideTaskGrant{}}
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
-			body = listed
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
+			body = dispatchtest.Page(r.URL.Query(), listed)
 		default:
 			t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)

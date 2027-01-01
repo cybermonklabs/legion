@@ -67,6 +67,7 @@ export interface RefPickerOptions {
   readonly project?: string;
   readonly enabled?: boolean;
   readonly links?: RefPickerLinks;
+  readonly onDatePick?: (range: Pick<RefPickerInsertion, "start" | "end" | "trigger">) => boolean;
   readonly words?: RefPickerWords;
 }
 
@@ -75,6 +76,7 @@ export interface RefPicker {
   readonly door: RefPickerDoor | undefined;
   readonly rows: readonly RefPickerRow[];
   readonly activeId: string | undefined;
+  readonly arrowMoves: number;
   readonly state: RefPickerState;
   readonly searchFailure?: string;
   readonly selectionPending: boolean;
@@ -86,6 +88,14 @@ export interface RefPicker {
   readonly highlight: (id: string) => void;
   readonly openParts: (id: string) => void;
 }
+
+const DATE_OPTION: RefPickerRow = {
+  detail: "",
+  id: "ref-picker-date",
+  kind: "date",
+  label: "Date",
+  reference: "",
+};
 
 function oneLine(text: string): string {
   return headRefs(text.replace(/\s+/gu, " ").trim(), REF_PICKER_TEXT_MAX, "…");
@@ -101,7 +111,13 @@ function matchedWords(hit: SearchResult): Pick<RefPickerRow, "label" | "prose"> 
     !body ? markdown : tree === undefined ? withoutComments(markdown) : bodyWordsOf(tree)
   );
   const issue = hit.owner.kind === "issue" ? hit.owner.key : undefined;
-  const source = textSourceOf(textSourceKind(hit.kind), hit.id, issue, hit.question_document);
+  const source = textSourceOf(
+    textSourceKind(hit.kind),
+    hit.id,
+    issue,
+    hit.question_document,
+    hit.author?.kind
+  );
   if (tree === undefined) return { label };
   const taskComments = cutScope(hit.snippet_tree_task_comments ?? []);
   return { label, prose: { markdown, source, taskComments, tree } };
@@ -216,7 +232,7 @@ function documentRows(artifacts: readonly ArtifactWithTrees[]): RefPickerRow[] {
   });
 }
 
-function blockKindOf(kind: RefPickerKind): RefPickerKind {
+function blockKindOf(kind: RefPickerRow["kind"]): RefPickerKind {
   if (kind === "ask") return "ask-part";
   if (kind === "comment") return "comment-block";
   if (kind === "message") return "message-block";
@@ -281,6 +297,7 @@ export function useRefPicker({
   enabled = true,
   issueKey,
   links = "markdown",
+  onDatePick,
   project,
   text,
   words = REF_PICKER_DEFAULT_WORDS,
@@ -295,6 +312,7 @@ export function useRefPicker({
   const open = trigger !== undefined && !dismissedHere;
   const query = open ? trigger.query : "";
   const [activeId, setActiveId] = useState<string | undefined>(undefined);
+  const [arrowMoves, setArrowMoves] = useState(0);
   const [selectionQuery, setSelectionQuery] = useState(query);
   const sameQuery = selectionQuery === query;
   if (!sameQuery) {
@@ -309,6 +327,11 @@ export function useRefPicker({
   if (stretch.standing !== standing) setStretch({ count: stretch.count + 1, standing });
 
   const door = trigger?.door;
+  const offersDate =
+    onDatePick !== undefined &&
+    door === "parties" &&
+    trigger?.inAddress === false &&
+    "date".startsWith(query.toLowerCase());
   const componentProject =
     project ?? (issueKey === undefined ? undefined : issueKey.slice(0, issueKey.lastIndexOf("-")));
   const wordsToFind = query.trim();
@@ -444,27 +467,23 @@ export function useRefPicker({
       query,
       componentProject
     ).slice(0, REF_PICKER_SEARCH_LIMIT);
-    return [
-      ...beside,
-      ...rankPickerRows(
-        [
-          ...(searching
-            ? searchRows(search.data?.results ?? []).map((row) =>
-                holdingSearchRows ? { ...row, held: true } : row
-              )
-            : []),
-          ...listed.filter((row) => matchesQuery(row, query)),
-        ].filter((row) => matchesPickerDoor(row.kind, door)),
-        query,
-        componentProject
-      ),
-    ];
+    const matching = [
+      ...(searching
+        ? searchRows(search.data?.items ?? []).map((row) =>
+            holdingSearchRows ? { ...row, held: true } : row
+          )
+        : []),
+      ...listed.filter((row) => matchesQuery(row, query)),
+    ].filter((row) => matchesPickerDoor(row.kind, door));
+    if (offersDate) matching.push(DATE_OPTION);
+    return [...beside, ...rankPickerRows(matching, query, componentProject)];
   }, [
     componentProject,
     door,
     extraRows,
     holdingSearchRows,
     listed,
+    offersDate,
     open,
     query,
     search.data,
@@ -556,8 +575,15 @@ export function useRefPicker({
   const visible = open && !closeEmptyQuery;
   const selectionPending = holdingSearchRows && ordered.length === 0;
 
-  const insertion = (row: RefPickerRow | undefined): RefPickerInsertion | undefined =>
-    row === undefined || trigger === undefined ? undefined : insertionFor(row, trigger, caret);
+  const pick = (row: RefPickerRow | undefined): RefPickerKeyResult => {
+    if (row === undefined || trigger === undefined) return { action: "ignored" };
+    if (row.kind !== "date")
+      return { action: "took", insertion: insertionFor(row, trigger, caret) };
+    const range = { end: caret, start: trigger.start, trigger: text.slice(trigger.start, caret) };
+    if (onDatePick?.(range) !== true) return { action: "ignored" };
+    setDismissed(trigger);
+    return { action: "opened-date" };
+  };
 
   const pressKey = (key: string): RefPickerKeyResult => {
     if (!visible || trigger === undefined) return { action: "ignored" };
@@ -571,6 +597,7 @@ export function useRefPicker({
       setActiveId(
         ordered[stepActive(index < 0 ? 0 : index, key === "ArrowDown" ? 1 : -1, ordered.length)]?.id
       );
+      setArrowMoves((count) => count + 1);
       return { action: "moved" };
     }
     if (key === "ArrowRight" && active?.parts !== undefined) {
@@ -581,15 +608,13 @@ export function useRefPicker({
       setOpenedId(undefined);
       return { action: "opened-parts" };
     }
-    if (key === "Enter" || key === "Tab") {
-      const taken = insertion(active);
-      return taken === undefined ? { action: "ignored" } : { action: "took", insertion: taken };
-    }
+    if (key === "Enter" || key === "Tab") return pick(active);
     return { action: "ignored" };
   };
 
   return {
     activeId: visible ? active?.id : undefined,
+    arrowMoves,
     door: visible ? door : undefined,
     highlight: setActiveId,
     instruction:
@@ -608,6 +633,9 @@ export function useRefPicker({
     partsNote,
     pressKey,
     state,
-    take: (id: string) => insertion(ordered.find((row) => row.id === id)),
+    take: (id: string) => {
+      const result = pick(ordered.find((row) => row.id === id));
+      return result.action === "took" ? result.insertion : undefined;
+    },
   };
 }

@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"os/exec"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -43,6 +46,8 @@ import (
 
 const memoryTestToken = "memory-test-token"
 const memoryTestSigningKey = "memory-test-signing-key"
+
+const productionMemoryLimit = 24 << 30
 
 func init() { testHooksOff = os.Getenv(memoryTestServeEnv) == "1" }
 
@@ -148,70 +153,50 @@ func (h *memoryHarness) startWriter(t *testing.T, env ...string) *memoryServer {
 
 func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 	t.Helper()
-	releaseSlot := dispatchSlots.take(t)
-	held := cmdtest.HoldPort(t)
-	port := strconv.Itoa(held.Port)
-	h.drainBeforeStart(t, port)
-	command := exec.Command(dispatchCopy(t))
 	dbConfig := h.database.Pool.Config()
 	databaseURL := dbConfig.ConnString()
-	command.Env = []string{
-		"PATH=" + os.Getenv("PATH"),
-		"HOME=" + t.TempDir(),
-		memoryTestServeEnv + "=1",
-		"DATABASE_URL=" + databaseURL,
-		"DISPATCH_AGENT_TOKEN=" + memoryTestToken,
-		"DISPATCH_SIGNING_KEY=" + memoryTestSigningKey,
-		"DISPATCH_IDENTITY=header:X-Dispatch-User",
-		"DISPATCH_IDENTITY_HEADER_TRUSTED=1",
-		"DISPATCH_NATS_DISABLED=1",
-		"DISPATCH_LISTEN_HOST=127.0.0.1",
-		"DISPATCH_PORT=" + port,
-		"DISPATCH_WEB_DIST=" + t.TempDir(),
-		"DISPATCH_SERVER_URL=http://127.0.0.1:" + port,
-		"GOGC=25",
-		memoryTestCollectEnv + "=1",
-	}
-	command.Env = append(command.Env, h.env...)
-	command.Env = append(command.Env, env...)
-	held.Pass(command, "DISPATCH_LISTEN_FD")
-	releaseConnections, budget := requireConnectionCeiling(t, databaseURL, "")
-	requireProductionPools(t, budget, "a memory row measures one Dispatch process's resident memory against a "+
+	requireProductionPools(t, serverPoolBudget(t, databaseURL), "a memory row measures one Dispatch process's resident memory against a "+
 		"bound stated for production's process, whose pools hold production's connections")
-	startCPU := readHostCPUTicks()
-	startedAt := time.Now()
-	process := cmdtest.StartThen(t, "the Dispatch server", command, func() {
-		releaseConnections()
-		releaseSlot()
-	})
-	pid := command.Process.Pid
-	waitCtx := t.Context()
-	if deadline, bounded := testwait.GiveUpAt(t); bounded {
-		var cancel context.CancelFunc
-		waitCtx, cancel = context.WithDeadline(waitCtx, deadline)
-		t.Cleanup(cancel)
+	environment := map[string]string{
+		"PATH":                 os.Getenv("PATH"),
+		memoryTestServeEnv:     "1",
+		memoryTestCollectEnv:   "1",
+		"DISPATCH_AGENT_TOKEN": memoryTestToken,
+		"GOGC":                 "25",
+		memorybudget.LimitEnv:  strconv.FormatInt(productionMemoryLimit, 10),
+	}
+	for _, entry := range slices.Concat(h.env, env) {
+		name, value, _ := strings.Cut(entry, "=")
+		environment[name] = value
 	}
 	server := &memoryServer{
-		command:    command,
-		base:       "http://127.0.0.1:" + port,
-		output:     process.Output,
-		exited:     process.Exited,
 		database:   h.database,
-		waitCtx:    waitCtx,
 		readingCtx: testwait.ReadingContext(t),
-		pid:        pid,
 		testName:   t.Name(),
 		dbName:     dbConfig.ConnConfig.Database,
-		godebug:    "none",
-		startedAt:  startedAt,
-		startCPU:   startCPU,
+		gogc:       environment["GOGC"],
+		godebug:    cmp.Or(environment["GODEBUG"], "none"),
 	}
-	for _, entry := range command.Env {
-		if value, ok := strings.CutPrefix(entry, "GOGC="); ok {
-			server.gogc = value
-		} else if value, ok := strings.CutPrefix(entry, "GODEBUG="); ok {
-			server.godebug = value
-		}
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{
+		Binary:     dispatchCopy(t),
+		Dir:        ".",
+		SigningKey: memoryTestSigningKey,
+		Env:        environment,
+		Without:    append(hookSettingNames(), "DISPATCH_TEST_HOOKS"),
+		BeforeStart: func(command *exec.Cmd, port int) {
+			server.base = "http://127.0.0.1:" + strconv.Itoa(port)
+			h.drainBeforeStart(t, server.base)
+			command.Env = append(command.Env, "DISPATCH_SERVER_URL="+server.base)
+			server.startCPU, server.startedAt = readHostCPUTicks(), time.Now()
+		},
+	})
+	server.command, server.pid = process.Cmd, process.Cmd.Process.Pid
+	server.output, server.exited = process.Output, process.Exited
+	server.waitCtx = t.Context()
+	if deadline, bounded := testwait.GiveUpAt(t); bounded {
+		var cancel context.CancelFunc
+		server.waitCtx, cancel = context.WithDeadline(server.waitCtx, deadline)
+		t.Cleanup(cancel)
 	}
 	t.Cleanup(func() { server.stop(t) })
 	return server
@@ -292,9 +277,9 @@ func (h *memoryHarness) readOwed(t *testing.T) owedBeforeStart {
 	return owed
 }
 
-func (h *memoryHarness) drainBeforeStart(t *testing.T, port string) {
+func (h *memoryHarness) drainBeforeStart(t *testing.T, origin string) {
 	t.Helper()
-	documents, items, itemBlocks, texts := h.drainOwed(t, "http://127.0.0.1:"+port, nil)
+	documents, items, itemBlocks, texts := h.drainOwed(t, origin, nil)
 	t.Logf("block index before start (%s): indexed %d documents, %d items, %d item blocks, %d texts; owed %d",
 		t.Name(), documents, items, itemBlocks, texts, 0)
 }

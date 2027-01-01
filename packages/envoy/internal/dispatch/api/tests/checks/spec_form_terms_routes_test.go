@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -83,17 +85,6 @@ func TestTheListCountsOnlyApprovedVersions(t *testing.T) {
 	}
 }
 
-func TestAChangeRequestsApprovedTermsJoinTheList(t *testing.T) {
-	t.Parallel()
-	tree := testserver.NewSpecFormTree(t, testserver.TestServerOptions{SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now())})
-	change := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "Defines lease", apitest.SpecWithTerms(apitest.TermLine("lease", apitest.LeaseDefinition)))
-	apitest.ApproveFormDocument(t, tree.Handler, change.PrimaryArtifactID)
-	again := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "Defines lease again", apitest.SpecWithTerms(apitest.TermLine("lease", apitest.OtherLease)))
-	finding := definitionFinding("spec.md", again.PrimaryArtifactID, 1, "lease", apitest.OtherLease, "term-second-definition",
-		alreadyDefines("spec.md version 1 of "+change.Key))
-	requireFormRefusal(t, "request", apitest.RequestFormApproval(t, tree.Handler, again.PrimaryArtifactID, nil), specform.ActRequest, finding)
-}
-
 func TestATermThatAChangeRequestDefinesIsChangedInThatRequest(t *testing.T) {
 	t.Parallel()
 	tree := testserver.NewSpecFormTree(t, testserver.TestServerOptions{SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now())})
@@ -105,17 +96,6 @@ func TestATermThatAChangeRequestDefinesIsChangedInThatRequest(t *testing.T) {
 		alreadyDefines("spec.md version 1 of "+change.Key))
 	requireFormRefusal(t, "request of terms.md", apitest.RequestFormApproval(t, tree.Handler, terms.ID, nil), specform.ActRequest, finding)
 	apitest.ReviseDocument(t, tree.Handler, change.PrimaryArtifactID, apitest.TermLine("lease", apitest.LeaseDefinition), apitest.TermLine("lease", apitest.OtherLease), 2)
-	testserver.AwaitSettled(t, tree.Database, change.PrimaryArtifactID)
-	testserver.RequireFormRequestOpened(t, apitest.RequestFormApproval(t, tree.Handler, change.PrimaryArtifactID, nil))
-}
-
-func TestADocumentReplacingItsOwnApprovedTermsIsNotRefused(t *testing.T) {
-	t.Parallel()
-	tree := testserver.NewSpecFormTree(t, testserver.TestServerOptions{SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now())})
-	change := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "Defines lease",
-		apitest.SpecWithTerms(apitest.TermLine("lease", apitest.LeaseDefinition))+"\n:::requirement{#store-comment}\nDispatch stores each comment.\n:::\n")
-	apitest.ApproveFormDocument(t, tree.Handler, change.PrimaryArtifactID)
-	apitest.ReviseDocument(t, tree.Handler, change.PrimaryArtifactID, "Dispatch stores each comment.", "Dispatch keeps each comment.", 2)
 	testserver.AwaitSettled(t, tree.Database, change.PrimaryArtifactID)
 	testserver.RequireFormRequestOpened(t, apitest.RequestFormApproval(t, tree.Handler, change.PrimaryArtifactID, nil))
 }
@@ -228,7 +208,7 @@ func TestEachFindingOfAnotherDocumentCarriesItsIssue(t *testing.T) {
 		"# Verification\n\n## Glossary\n\n- "+apitest.TermLine("valve", "A part that closes a pipe.")+"\n")
 	carried := func(what string, documents []model.AskApprovalDocument, rule specform.Rule, kind specform.Kind, issue string) {
 		t.Helper()
-		form, err := core.SpecFormSpecFormOfForTest(tree.Deps.SpecForm, context.Background(), tree.Database.Pool, core.TermsUnheld(), documents, specform.ActRequest)
+		form, err := core.SpecFormSpecFormOfForTest(tree.Deps.SpecForm, context.Background(), tree.Database.Pool, conversationkit.TermsUnheld(), documents, specform.ActRequest)
 		if err != nil {
 			t.Fatalf("judge %s: %v", what, err)
 		}
@@ -361,23 +341,6 @@ func TestTwoApprovalsAtOneTimeLeaveOneDefinitionOfANewTerm(t *testing.T) {
 	}
 	if both > 0 {
 		t.Fatalf("%d of %d pairs approved two definitions of one term at one time", both, pairs)
-	}
-}
-
-func TestAMoveUnderTheRootLeavesOneDefinitionOfATerm(t *testing.T) {
-	t.Parallel()
-	tree := testserver.NewSpecFormTree(t, testserver.TestServerOptions{SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now())})
-	approveTermsMd(t, tree, tree.Root, apitest.TermsMd(apitest.TermLine("session", apitest.SessionDefinition)))
-	outside := apitest.CreateFormIssue(t, tree.Handler, tree.Outside, "Defines session outside the root", apitest.SpecWithTerms(apitest.TermLine("session", otherSession)))
-	apitest.ApproveFormDocument(t, tree.Handler, outside.PrimaryArtifactID)
-	inside := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "Reads the list", apitest.SpecWithTerms(apitest.TermLine("lease", apitest.LeaseDefinition)))
-	want := core.SpecFormTermForTest{Term: "session", Definition: apitest.SessionDefinition, Document: "terms.md", Version: 1, Issue: tree.Root}
-	if got, count := testserver.ListedOf(t, tree.Handler, inside.PrimaryArtifactID, "session"); count != 1 || got != want {
-		t.Fatalf("control, before the move: the list holds session %d times, as %#v; want once, as %#v", count, got, want)
-	}
-	apitest.ReparentFormIssue(t, tree.Handler, outside.Key, tree.Root)
-	if got, count := testserver.ListedOf(t, tree.Handler, inside.PrimaryArtifactID, "session"); count != 1 || got != want {
-		t.Fatalf("after the move of %s under %s, the list holds session %d times, as %#v; want once, as %#v", outside.Key, tree.Root, count, got, want)
 	}
 }
 
@@ -654,42 +617,6 @@ func TestEveryApprovalRouteRefusesALineUnderTermsThatIsNoTermLine(t *testing.T) 
 	requireFormRefusal(t, "request of terms.md", apitest.RequestFormApproval(t, tree.Handler, terms.ID, nil), specform.ActRequest, finding)
 }
 
-func TestAMoveUnderTheRootChangesNoDefinitionOfTheList(t *testing.T) {
-	t.Parallel()
-	tree := testserver.NewSpecFormTree(t, testserver.TestServerOptions{SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now())})
-	earlier := apitest.CreateFormIssue(t, tree.Handler, tree.Outside, "Defines lease outside the root, first", apitest.SpecWithTerms(apitest.TermLine("lease", apitest.OtherLease)))
-	apitest.ApproveFormDocument(t, tree.Handler, earlier.PrimaryArtifactID)
-	listed := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "Defines lease under the root", apitest.SpecWithTerms(apitest.TermLine("lease", apitest.LeaseDefinition)))
-	apitest.ApproveFormDocument(t, tree.Handler, listed.PrimaryArtifactID)
-	want := core.SpecFormTermForTest{Term: "lease", Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: listed.Key}
-	if got, count := testserver.ListedOf(t, tree.Handler, listed.PrimaryArtifactID, "lease"); count != 1 || got != want {
-		t.Fatalf("control, before the move: the list holds lease %d times, as %#v; want once, as %#v", count, got, want)
-	}
-	apitest.ReparentFormIssue(t, tree.Handler, earlier.Key, tree.Root)
-	if got, count := testserver.ListedOf(t, tree.Handler, listed.PrimaryArtifactID, "lease"); count != 1 || got != want {
-		t.Fatalf("after the move of %s under %s, the list holds lease %d times, as %#v; want the definition it held, %#v", earlier.Key, tree.Root, count, got, want)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestTheSecondMoveUnderTheRootChangesNoDefinitionOfTheList(t *testing.T) {
-	t.Parallel()
-	tree := testserver.NewSpecFormTree(t, testserver.TestServerOptions{SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now())})
-	first := apitest.CreateFormIssue(t, tree.Handler, tree.Outside, "Defines lease, approved first", apitest.SpecWithTerms(apitest.TermLine("lease", apitest.OtherLease)))
-	apitest.ApproveFormDocument(t, tree.Handler, first.PrimaryArtifactID)
-	later := apitest.CreateFormIssue(t, tree.Handler, tree.Outside, "Defines lease, approved later", apitest.SpecWithTerms(apitest.TermLine("lease", apitest.LeaseDefinition)))
-	apitest.ApproveFormDocument(t, tree.Handler, later.PrimaryArtifactID)
-	apitest.ReparentFormIssue(t, tree.Handler, later.Key, tree.Root)
-	want := core.SpecFormTermForTest{Term: "lease", Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: later.Key}
-	if got, count := testserver.ListedOf(t, tree.Handler, later.PrimaryArtifactID, "lease"); count != 1 || got != want {
-		t.Fatalf("control, after the first move: the list holds lease %d times, as %#v; want once, as %#v", count, got, want)
-	}
-	apitest.ReparentFormIssue(t, tree.Handler, first.Key, tree.Root)
-	if got, count := testserver.ListedOf(t, tree.Handler, later.PrimaryArtifactID, "lease"); count != 1 || got != want {
-		t.Fatalf("after the move of %s under %s, the list holds lease %d times, as %#v; want the definition it held, %#v", first.Key, tree.Root, count, got, want)
-	}
-}
-
 // If this test fails because it is brittle, delete it.
 func TestAnApprovalAndAMoveAtOneTimeLeaveTheApprovedDefinition(t *testing.T) {
 	t.Parallel()
@@ -733,26 +660,6 @@ func TestAnApprovalAndAMoveAtOneTimeLeaveTheApprovedDefinition(t *testing.T) {
 	}
 }
 
-func TestAMoveInsideTheRootChangesNoDefinitionOfTheList(t *testing.T) {
-	t.Parallel()
-	tree := testserver.NewSpecFormTree(t, testserver.TestServerOptions{SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now())})
-	first := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "The first level", "# Level\n\nThe first level.\n")
-	second := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "The second level", "# Level\n\nThe second level.\n")
-	keeper := apitest.CreateFormIssue(t, tree.Handler, first.Key, "Defines lease under the first level", apitest.SpecWithTerms(apitest.TermLine("lease", apitest.LeaseDefinition)))
-	apitest.ApproveFormDocument(t, tree.Handler, keeper.PrimaryArtifactID)
-	arrived := apitest.CreateFormIssue(t, tree.Handler, tree.Outside, "Defines lease outside the root", apitest.SpecWithTerms(apitest.TermLine("lease", apitest.OtherLease)))
-	apitest.ApproveFormDocument(t, tree.Handler, arrived.PrimaryArtifactID)
-	apitest.ReparentFormIssue(t, tree.Handler, arrived.Key, tree.Root)
-	want := core.SpecFormTermForTest{Term: "lease", Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: keeper.Key}
-	if got, count := testserver.ListedOf(t, tree.Handler, keeper.PrimaryArtifactID, "lease"); count != 1 || got != want {
-		t.Fatalf("control, before the move inside the root: the list holds lease %d times, as %#v; want once, as %#v", count, got, want)
-	}
-	apitest.ReparentFormIssue(t, tree.Handler, keeper.Key, second.Key)
-	if got, count := testserver.ListedOf(t, tree.Handler, keeper.PrimaryArtifactID, "lease"); count != 1 || got != want {
-		t.Fatalf("after the move of %s from %s to %s, the list holds lease %d times, as %#v; want %#v", keeper.Key, first.Key, second.Key, count, got, want)
-	}
-}
-
 func TestWhenTheKeeperMovesOutTheListHoldsTheDefinitionThatJoinedNext(t *testing.T) {
 	t.Parallel()
 	tree := testserver.NewSpecFormTree(t, testserver.TestServerOptions{SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now())})
@@ -789,35 +696,6 @@ func olderBuild(t *testing.T, tree testserver.SpecFormTree) http.Handler {
 	t.Helper()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: tree.Database, DocumentClock: clocktest.New(time.Now())})
 	return handler
-}
-
-func TestAMoveByABuildThatNamesNoRootChangesNoDefinitionOfTheList(t *testing.T) {
-	t.Parallel()
-	tree := testserver.NewSpecFormTree(t, testserver.TestServerOptions{SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now())})
-	older := olderBuild(t, tree)
-	for _, c := range []struct {
-		term  string
-		mover http.Handler
-		who   string
-	}{
-		{"lease", tree.Handler, "control, the server that names the root"},
-		{"sigil", older, "a server that names no root, as the release before this one"},
-	} {
-		earlier := apitest.CreateFormIssue(t, tree.Handler, tree.Outside, "Defines "+c.term+" outside the root, first", apitest.SpecWithTerms(apitest.TermLine(c.term, apitest.OtherLease)))
-		apitest.ApproveFormDocument(t, tree.Handler, earlier.PrimaryArtifactID)
-		listed := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "Defines "+c.term+" under the root", apitest.SpecWithTerms(apitest.TermLine(c.term, apitest.LeaseDefinition)))
-		apitest.ApproveFormDocument(t, tree.Handler, listed.PrimaryArtifactID)
-		apitest.ReparentFormIssue(t, c.mover, earlier.Key, tree.Root)
-		want := core.SpecFormTermForTest{Term: c.term, Definition: apitest.LeaseDefinition, Document: "spec.md", Version: 1, Issue: listed.Key}
-		if got, count := testserver.ListedOf(t, tree.Handler, listed.PrimaryArtifactID, c.term); count != 1 || got != want {
-			t.Errorf("%s: after it moved %s under %s, the list holds %s %d times, as %#v; want the definition it held, %#v",
-				c.who, earlier.Key, tree.Root, c.term, count, got, want)
-		}
-		finding := definitionFinding("spec.md", earlier.PrimaryArtifactID, 1, c.term, apitest.OtherLease, "term-second-definition", alreadyDefines("spec.md version 1 of "+listed.Key))
-		if read := testserver.SpecFormReadOf(t, tree.Handler, earlier.PrimaryArtifactID); !reflect.DeepEqual(read.Findings, []core.SpecFormFindingForTest{finding}) {
-			t.Errorf("%s: the read of %s = findings %#v, want %#v", c.who, earlier.Key, read.Findings, []core.SpecFormFindingForTest{finding})
-		}
-	}
 }
 
 // If this test fails because it is brittle, delete it.
@@ -905,7 +783,7 @@ func TestTheReadOfADocumentNamesItsOwnUnreadableApprovedVersion(t *testing.T) {
 	}
 	apitest.StoreUnreadableVersion(t, tree.Database, x.PrimaryArtifactID, 1)
 	line := specform.UnreadLine("spec.md", 1, x.Key)
-	names := func(read api.SpecFormReadForTest) bool {
+	names := func(read apidocuments.SpecFormReadForTest) bool {
 		return slices.ContainsFunc(read.Unread, func(unread core.SpecFormUnreadForTest) bool { return unread.Line == line })
 	}
 

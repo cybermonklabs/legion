@@ -32,6 +32,9 @@ const SkipMessage = "LEGION_TEST_PG_DSN is unset, so there is no Postgres to run
 	"  port=$(docker port legion-pg 5432/tcp | head -1 | sed 's/.*://')\n" +
 	"  LEGION_TEST_PG_DSN=postgres://legion:legion@127.0.0.1:$port/legion go test ./..."
 
+// RequireUnderBazel fails a test whose Bazel target has lost its Postgres server. rules_go's
+// generated test main unsets GO_TEST_RUN_FROM_BAZEL, which the public test sets, before any test
+// runs, so a test that must know Bazel runs it reads TEST_SRCDIR, as RequireUnderBazel does.
 func RequireUnderBazel(t testing.TB) {
 	t.Helper()
 	if os.Getenv("TEST_SRCDIR") != "" && os.Getenv(dsnName) == "" {

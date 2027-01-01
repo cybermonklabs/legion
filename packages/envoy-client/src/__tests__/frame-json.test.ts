@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { legacyAgentSubject, legacyDispatchIssueSubject } from "@legion/contracts";
 import { decode } from "@toon-format/toon";
 import { renderInbound } from "../delivery";
-import { subscriptionRemovedTopics } from "../dispatch-subscribe";
+import { subscriptionRemoval } from "../dispatch-subscribe";
 
 const reader = "01a01111-2222-7333-4444-555555555555";
 const otherSession = "01a02222-3333-7444-8555-666666666666";
@@ -187,7 +187,7 @@ describe("an inbound frame's fields are read from its own keys only", () => {
     expect(rendered.rejectedDelivery?.body).toBe("");
   });
 
-  test("subscriptionRemovedTopics (DispatchEventSchema's payload): the session and topics are the ones the payload names", () => {
+  test("subscriptionRemoval (DispatchEventSchema's payload): the session and topics are the ones the payload names", () => {
     const raw = dispatchFrame({
       issue_key: "DSP-1",
       type: "subscription.removed",
@@ -198,7 +198,7 @@ describe("an inbound frame's fields are read from its own keys only", () => {
       ),
     });
 
-    expect(subscriptionRemovedTopics(raw, "ses_target")).toBeUndefined();
+    expect(subscriptionRemoval(raw, "ses_target")).toBeUndefined();
   });
 });
 

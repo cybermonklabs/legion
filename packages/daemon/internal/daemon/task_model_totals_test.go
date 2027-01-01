@@ -266,7 +266,7 @@ func TestABlockedTaskWorkerIsNotReadByAFactAndItsModelCountsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, _, err := createPinnedForTest(t, m.r.sup, ctx, supervise.Claim{Token: planner, Project: m.r.project,
-		Issue: custodyTestIssue, Tree: custodyTestIssue, TreeEpoch: m.epoch, Role: claim.RolePlanner, State: supervise.StateQueued}); err != nil {
+		Issue: custodyTestIssue, Tree: custodyTestIssue, Role: claim.RolePlanner, State: supervise.StateQueued}); err != nil {
 		t.Fatal(err)
 	}
 	// A worker that holds a task launch and still holds an open step run keeps its fact-time read:
@@ -283,7 +283,7 @@ func TestABlockedTaskWorkerIsNotReadByAFactAndItsModelCountsOnce(t *testing.T) {
 
 	var mu sync.Mutex
 	var asked [][]claim.Token
-	read := func(ctx context.Context, agents []claim.Token) (workflow.FactReads, workflow.FactPendingFinals) {
+	read := func(ctx context.Context, agents []claim.Token, _ bool) (workflow.FactReads, workflow.FactPendingFinals, workflow.FactSkippedReads) {
 		mu.Lock()
 		asked = append(asked, slices.Sorted(slices.Values(agents)))
 		mu.Unlock()
@@ -293,7 +293,7 @@ func TestABlockedTaskWorkerIsNotReadByAFactAndItsModelCountsOnce(t *testing.T) {
 			case <-time.After(2 * time.Second):
 			}
 		}
-		return nil, nil
+		return nil, nil, nil
 	}
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", ReadTotals: read}, quietLogger(), workflowtest.Core)
 	fact := intake.DispatchIssue{Key: custodyTestIssue, Title: "Build the fixture again"}

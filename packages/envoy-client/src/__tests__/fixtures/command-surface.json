@@ -110,8 +110,8 @@
           "body": null
         },
         {
-          "method": "POST",
-          "path": "/api/v1/asks/01234567-0000-4000-8000-000000000001/answer",
+          "method": "PUT",
+          "path": "/api/v2/asks/01234567-0000-4000-8000-000000000001/state",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -133,6 +133,7 @@
             "selected": [
               "Ship"
             ],
+            "state": "answered",
             "text": null
           }
         }
@@ -179,7 +180,7 @@
       "call": "valid",
       "args": {
         "expect_owner": "owner@example.org",
-        "path": "/api/v1/issues/DSP-1/events?limit=200"
+        "path": "/api/v2/issues/DSP-1/events?limit=200"
       },
       "requests": [
         {
@@ -194,7 +195,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/events?limit=200",
+          "path": "/api/v2/issues/DSP-1/events?limit=200",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -218,7 +219,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/projects/CORE/architecture-sources",
+          "path": "/api/v2/projects/CORE/architecture-sources?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -243,13 +244,18 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/projects/CORE/architecture-sources/acme/infra/sync",
+          "path": "/api/v2/projects/CORE/architecture-syncs",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
             "User-Agent": "dispatch-client/0.1.0"
           },
-          "body": null
+          "body": {
+            "repos": [
+              "acme/infra"
+            ]
+          }
         }
       ],
       "outcome": "result",
@@ -268,7 +274,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/markdown/round-trip",
+          "path": "/api/v2/markdown-round-trips",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -282,7 +288,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/artifacts",
+          "path": "/api/v1/issues/DSP-1/artifacts?versions=latest",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -292,7 +298,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v1/issues/DSP-1/artifacts",
+          "path": "/api/v2/issues/DSP-1/artifacts",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -330,7 +336,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -340,7 +346,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/artifacts?include_deleted=true",
+          "path": "/api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -350,7 +356,7 @@
         },
         {
           "method": "DELETE",
-          "path": "/api/v1/artifacts/01234567-0000-4000-8000-000000000002",
+          "path": "/api/v2/artifacts/01234567-0000-4000-8000-000000000002",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -388,7 +394,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -398,7 +404,7 @@
         },
         {
           "method": "PATCH",
-          "path": "/api/v1/artifacts/01234567-0000-4000-8000-00000000000b",
+          "path": "/api/v2/artifacts/01234567-0000-4000-8000-00000000000b",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -435,7 +441,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -445,7 +451,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/artifacts?include_deleted=true",
+          "path": "/api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -455,7 +461,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v1/artifacts/01234567-0000-4000-8000-000000000002/restores",
+          "path": "/api/v2/artifacts/01234567-0000-4000-8000-000000000002/restores",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -539,7 +545,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/issues/DSP-1/asks",
+          "path": "/api/v2/issues/DSP-1/asks",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -978,7 +984,7 @@
       "outcome": "error",
       "text": [
         "dispatch comment was not called: 1 problem",
-        "- issue is required; supply issue or set LEGION_ISSUE, or give reply_to a whole comment id, which needs neither",
+        "- issue is required; supply issue or set LEGION_ISSUE, or give reply_to a whole comment id or a comment reference, which needs neither",
         "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
         "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
@@ -1083,7 +1089,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/projects/CORE/legion/daemon",
+          "path": "/api/v2/projects/CORE/legion/daemon",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1207,7 +1213,7 @@
       "requests": [
         {
           "method": "DELETE",
-          "path": "/api/v1/messages/01234567-0000-4000-8000-000000000001",
+          "path": "/api/v2/messages/01234567-0000-4000-8000-000000000001",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1290,7 +1296,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/deploys",
+          "path": "/api/v2/deploys",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1318,7 +1324,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/deploys?repo=acme/widgets",
+          "path": "/api/v2/deploys?limit=200&offset=0&repo=acme/widgets",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1402,7 +1408,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1516,7 +1522,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1614,7 +1620,7 @@
         },
         {
           "method": "PATCH",
-          "path": "/api/v1/asks/01234567-0000-4000-8000-000000000001",
+          "path": "/api/v2/asks/01234567-0000-4000-8000-000000000001",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1698,7 +1704,7 @@
       "requests": [
         {
           "method": "PATCH",
-          "path": "/api/v1/messages/01234567-0000-4000-8000-000000000001",
+          "path": "/api/v2/messages/01234567-0000-4000-8000-000000000001",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1826,12 +1832,11 @@
         },
         {
           "method": "PUT",
-          "path": "/api/v1/asks/01234567-0000-4000-8000-000000000001/followers/session-1",
+          "path": "/api/v2/asks/01234567-0000-4000-8000-000000000001/followers/session-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
             "Content-Type": "application/json",
-            "Prefer": "return=representation; include=\"dispatch-recipients\"",
             "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
@@ -1932,7 +1937,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/handoffs/implement/latest",
+          "path": "/api/v2/issues/DSP-1/handoffs?include=body&limit=1&phase=implement&sort=-version",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1958,7 +1963,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/issues/DSP-1/handoffs/implement",
+          "path": "/api/v2/issues/DSP-1/handoffs",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1976,7 +1981,8 @@
                 "session_title": "Record the command surface"
               }
             },
-            "body": "{\"head\":\"0123456789abcdef0123456789abcdef01234567\",\"note\":\"Run the checks with bun test src/x.test.ts in packages/x.\"}"
+            "body": "{\"head\":\"0123456789abcdef0123456789abcdef01234567\",\"note\":\"Run the checks with bun test src/x.test.ts in packages/x.\"}",
+            "phase": "implement"
           }
         }
       ],
@@ -2002,7 +2008,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/credential-requests?approver=me",
+          "path": "/api/v2/credential-requests?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2068,7 +2074,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/projects/DSP/architecture-sources",
+          "path": "/api/v2/projects/DSP/architecture-sources?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2178,7 +2184,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2276,7 +2282,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/issues/DSP-1/lenses",
+          "path": "/api/v2/issues/DSP-1/lenses",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2317,7 +2323,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/lenses?on=dispatch://DSP-1/spec",
+          "path": "/api/v2/lenses?on=dispatch://DSP-1/spec",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2346,7 +2352,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/limits",
+          "path": "/api/v2/limit-set",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2471,7 +2477,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/issues/DSP-1/messages",
+          "path": "/api/v2/issues/DSP-1/messages",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2507,7 +2513,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues?project=CORE&status=todo",
+          "path": "/api/v2/projects/CORE/issues?limit=200&offset=0&status=todo",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2630,7 +2636,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2640,7 +2646,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2650,7 +2656,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v1/artifacts/01234567-0000-4000-8000-00000000000b/plan-reviews",
+          "path": "/api/v2/artifacts/01234567-0000-4000-8000-00000000000b/plan-reviews",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2686,7 +2692,17 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/projects/INFRA/plans?limit=20&planned_or_rated=true",
+          "path": "/api/v2/projects/INFRA/plans?limit=20&planned_or_rated=true",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v2/projects/INFRA/plans?limit=1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2859,7 +2875,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/priorities",
+          "path": "/api/v2/priorities?include=fault_issues&limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2891,7 +2907,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/projects",
+          "path": "/api/v2/projects",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2926,7 +2942,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/projects",
+          "path": "/api/v2/projects?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2976,7 +2992,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- ref dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001 names no document, so dispatch read would read it and drop artifact spec: drop --artifact to read the ref, or read the document with --issue DSP-1 --artifact spec",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --comment, --comment-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --as-of, --as-of-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --comment, --comment-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --references, --references-file, --offset, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -2991,7 +3007,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- comment must be a full comment id (uuid): a direct conversation belongs to no issue a prefix could be resolved on. Pass a dispatch:// comment reference with --ref",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --comment, --comment-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --as-of, --as-of-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --comment, --comment-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --references, --references-file, --offset, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -3008,7 +3024,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- --events and --all-events both say how many events the read lists: name one, --events N for the last N or --all-events for every one",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --comment, --comment-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --as-of, --as-of-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --comment, --comment-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --references, --references-file, --offset, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -3024,7 +3040,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- --events lists an issue's events, which dispatch read prints only for an issue or its dispatch://KEY/log, not for an ask: drop --events",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --comment, --comment-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --as-of, --as-of-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --comment, --comment-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --references, --references-file, --offset, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -3039,7 +3055,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- message must be a full message id (uuid) or a dispatch://KEY/message/<id> reference",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --comment, --comment-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --as-of, --as-of-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --comment, --comment-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --references, --references-file, --offset, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -3055,7 +3071,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- project CORE and ref dispatch://DSP-1 name two owners; --ref dispatch://DSP-1 alone acts on DSP-1, and --project CORE alone acts on that project document",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --comment, --comment-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --as-of, --as-of-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --comment, --comment-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --references, --references-file, --offset, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -3070,7 +3086,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- dispatch read prints the live document's summary, so the version ref dispatch://DSP-1/artifact/spec@v2 names would be dropped: read that version with dispatch doc-read --ref dispatch://DSP-1/artifact/spec@v2",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --comment, --comment-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --as-of, --as-of-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --comment, --comment-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --references, --references-file, --offset, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -3093,7 +3109,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/references?versions=latest",
+          "path": "/api/v2/issues/DSP-1/reference-summary",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3103,7 +3119,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3123,7 +3139,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/references?kind=child_of,blocked_by&to=dispatch://DSP-1",
+          "path": "/api/v1/references?kind=child_of,blocked_by,part_of,followed_by,affects,depends_on,has_kind,triggered_by,constrained_by,prevented_by&to=dispatch://DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3144,16 +3160,6 @@
         {
           "method": "GET",
           "path": "/api/v1/issues/DSP-1/coverage",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret",
-            "User-Agent": "dispatch-client/0.1.0"
-          },
-          "body": null
-        },
-        {
-          "method": "GET",
-          "path": "/api/v1/references?to=dispatch://DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3333,7 +3339,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3685,8 +3691,8 @@
       },
       "requests": [
         {
-          "method": "POST",
-          "path": "/api/v1/asks/01234567-0000-4000-8000-000000000001/resolve",
+          "method": "PUT",
+          "path": "/api/v2/asks/01234567-0000-4000-8000-000000000001/state",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3704,8 +3710,8 @@
                 "session_title": "Record the command surface"
               }
             },
-            "kind": "retracted",
-            "reason": "A newer question supersedes this one."
+            "reason": "A newer question supersedes this one.",
+            "state": "retracted"
           }
         }
       ],
@@ -3792,7 +3798,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/issues/DSP-1/results",
+          "path": "/api/v2/issues/DSP-1/results",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3867,6 +3873,23 @@
     },
     {
       "tool": "dispatch_review",
+      "call": "refusal: project with no artifact",
+      "args": {
+        "project": "CORE",
+        "verdict": "approved",
+        "version": 2
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch review was not called: 1 problem",
+        "- Use issue or a supported ref. For a document not attached to an issue, use project and artifact.",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --version, --verdict, --verdict-file, --reason, --reason-file, --help, --dry-run",
+        "- Example: dispatch review --issue DSP-1 --version 2 --verdict approved"
+      ]
+    },
+    {
+      "tool": "dispatch_review",
       "call": "valid",
       "args": {
         "issue": "DSP-1",
@@ -3876,7 +3899,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3886,7 +3909,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v1/artifacts/01234567-0000-4000-8000-00000000000a/versions/2/reviews",
+          "path": "/api/v2/artifacts/01234567-0000-4000-8000-00000000000a/reviews",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3904,7 +3927,8 @@
                 "session_title": "Record the command surface"
               }
             },
-            "state": "approved"
+            "state": "approved",
+            "version": 2
           }
         }
       ],
@@ -4001,7 +4025,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/agents/01234567-0000-4000-8000-000000000001/messages",
+          "path": "/api/v2/agents/01234567-0000-4000-8000-000000000001/messages",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -4064,7 +4088,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -4161,7 +4185,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/steps",
+          "path": "/api/v2/issues/DSP-1/step-tasks?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -4206,7 +4230,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

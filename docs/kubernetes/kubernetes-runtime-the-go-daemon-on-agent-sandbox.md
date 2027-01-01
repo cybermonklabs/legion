@@ -35,6 +35,7 @@ Releasing a role ends only its process.
 The issue owns its Sandbox, its role Secrets and its provisioning Secret, `<sandbox>-boot`, and nothing else:
 its disk belongs to its pod, as a generic ephemeral volume the pod's own template declares, so the Sandbox owns no `volumeClaimTemplates` entry and the disk is created and deleted with the pod ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 The exception is a non-virtual microVM issue pod under `keep_volume` or of an issue admitted under `codex_issues`: its Sandbox owns one `issue` claim template, and the claim made from it outlives the pod ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
+A Sandbox that `keep_volume_limit` refused a kept claim owns no claim template, and its disk dies with its pod.
 Each Sandbox carries the tree's `legion.dev/tree` label, which is how the tree's cleanup finds them.
 Each tree also has one durable lifecycle record (`tree_lifecycles`, keyed by the normalized project token and the tree):
 an epoch that is open, cleanup-reserved, or cleanup-confirmed, and the authority that opened it.
@@ -46,7 +47,7 @@ A workflow root whose key names an open operator tree waits for its slot behind 
 the operator's claims and pod carry the root's tokens and names, so the workflow queues no stop, no `issue_suspend` and no linger close for them (`leaveUnderOperator`, `internal/workflow/linger.go`).
 `todo` with the label queues it again.
 
-A workflow close or withdrawal queues a separate `issue_suspend` effect for each affected issue after its per-role stops, unless the close spares a claim: the checking role of a merged child whose close opens a production check or records a wait for one, or the agent of a retro after the close (`leave`, `beginLinger`, `internal/workflow/linger.go`).
+A workflow close or withdrawal queues a separate `issue_suspend` effect for each affected issue after its per-role stops, unless the close spares a claim: the checking role of a merged child that leaves the workflow other than as `done` while its production check is open, or the agent of a retro after the close (`leave`, `beginLinger`, `internal/workflow/linger.go`); a close as `done` closes the issue's open checks as not run and spares no checking role.
 A checker waiting between looks stays live and messageable.
 Its pod stays while it waits, since the daemon releases no pod for idle time while a claim of the issue is live.
 The pod stays while the issue verifies even once no claim of it is live: no idle time ends it ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).

@@ -18,6 +18,7 @@ import {
 
 import { api, isAgentHistoryNoAnswer } from "../../api/client";
 import { type LiveSocketConnection, liveSocketFor } from "../../api/live-socket";
+import { backgroundRead, readContext, readingAs } from "../../api/read-purpose";
 import { trackLiveDisplay } from "../../lib/browser-timings";
 import {
   type AgentHistory,
@@ -300,6 +301,19 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           if (next !== undefined && activeChain !== undefined && next.seq < activeChain.seq) {
             return;
           }
+          const earlier = readHistoryCursor("earlier" in replay ? replay.earlier : undefined);
+          const replayedThrough =
+            "seq" in replay && isSequence(replay.seq) ? replay.seq : undefined;
+          // A session still reading its transcript replays nothing and names no place in it.
+          // One with no turns names its place.
+          if (
+            frames.length === 0 &&
+            next === undefined &&
+            earlier === undefined &&
+            replayedThrough === undefined
+          ) {
+            return;
+          }
           const observeReplay = timing?.beginReplay();
           const replayedIds = new Set<string>();
           for (const value of frames) {
@@ -322,9 +336,6 @@ export function useAgentStream(sessionID: string): AgentStreamState {
             freshRecovery = replay.unwatchedThrough > handledUnwatchedThrough;
             handledUnwatchedThrough = Math.max(handledUnwatchedThrough, replay.unwatchedThrough);
           }
-          const earlier = readHistoryCursor("earlier" in replay ? replay.earlier : undefined);
-          const replayedThrough =
-            "seq" in replay && isSequence(replay.seq) ? replay.seq : undefined;
           if (current.picturesRestarted) current.replayedSinceRestart = true;
           stopRead();
           update((previous) => {
@@ -470,12 +481,12 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         return history === previous.history ? previous : { ...previous, history };
       });
     };
-    void api
-      .getAgentStreamHistory(scope.sessionID, AGENT_STREAM_HISTORY_PROBE, request.signal)
-      .then(
-        (page) => reportSupport(page.supported !== false),
-        (error: unknown) => reportSupport(isAgentHistoryNoAnswer(error) ? false : undefined)
-      );
+    void readingAs(probeReplay > 1 ? backgroundRead() : readContext(), () =>
+      api.getAgentStreamHistory(scope.sessionID, AGENT_STREAM_HISTORY_PROBE, request.signal)
+    ).then(
+      (page) => reportSupport(page.supported !== false),
+      (error: unknown) => reportSupport(isAgentHistoryNoAnswer(error) ? false : undefined)
+    );
   }, [probeReplay, scope, update]);
 
   const status = streamStatus(heard, connection);
@@ -538,6 +549,10 @@ export function useAgentStream(sessionID: string): AgentStreamState {
   const automatic = disabled
     ? undefined
     : history.gaps.find((gap) => gap.kind === "gap" && !gap.error);
+  const pressed =
+    history.run?.pressed === true &&
+    automatic?.kind === "gap" &&
+    history.run.next === automatic.before;
   useEffect(() => {
     const current = active.current;
     if (automatic?.kind !== "gap" || current?.scope !== scope || current.request !== undefined) {
@@ -546,12 +561,14 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     const revision = current.revision;
     let cancelled = false;
     queueMicrotask(() => {
-      if (!cancelled && current.revision === revision) void loadGap(automatic);
+      if (cancelled || current.revision !== revision) return;
+      if (pressed) void loadGap(automatic);
+      else void readingAs(backgroundRead(), () => loadGap(automatic));
     });
     return () => {
       cancelled = true;
     };
-  }, [automatic, loadGap, scope]);
+  }, [automatic, loadGap, pressed, scope]);
 
   useEffect(() => {
     const current = active.current;

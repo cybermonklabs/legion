@@ -8,6 +8,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+const documentChecksConnections = 3
+
+type acquireCounts struct{ acquired, empty, canceled int64 }
+
+func acquireCountsOf(pool store.SeparatePool) acquireCounts {
+	stat := pool.Stat()
+	return acquireCounts{acquired: stat.AcquireCount(), empty: stat.EmptyAcquireCount(), canceled: stat.CanceledAcquireCount()}
+}
+
 func TestALoadTakesNoDocumentChecksConnection(t *testing.T) {
 	t.Parallel()
 	if store.DocumentChecksPoolSize != documentChecksConnections {

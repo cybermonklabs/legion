@@ -9,10 +9,12 @@ import { aliceWrite, otherTab, renderApp } from "./app-sign-out-fixture";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { SIGN_OUT_SETTLE_MS } from "./features/shell/sign-in-channel";
 import { writesOf } from "./features/writes/write-store";
+import { preloadRoute, routeAt } from "./route-loaders";
 import "./features/margin/Margin";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await preloadRoute(routeAt("/"));
 });
 
 test("the writes held for a tab that went are discarded once whoami says the sign-out landed", async () => {

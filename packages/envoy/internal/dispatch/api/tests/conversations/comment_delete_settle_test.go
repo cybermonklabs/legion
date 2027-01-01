@@ -4,6 +4,7 @@ package conversations_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -53,15 +54,32 @@ func TestTheLatestVersionsStoresHoldNoWordOfAPendingInsertOnceItsDeleteCommits(t
 		t.Fatalf("the spec lists the blocks %#v, want its one paragraph", blocks)
 	}
 	blockRef := specRef + "#b-" + text.EncodeBlockID(blocks[0].ID)
-	reads := []struct{ name, target string }{
-		{"the block's latest text", "/api/v1/references?" + url.Values{"to": {blockRef}}.Encode()},
-		{"the spec's blocks and their excerpts", "/api/v1/references?" + url.Values{"to": {specRef}, "kind": {"part_of"}}.Encode()},
-		{"the block's name", apitest.ReferenceTargetsOf(blockRef)},
-		{"search", "/api/v1/search?" + url.Values{"q": {"brown"}}.Encode()},
-		{"the related-item check", "/api/v1/projects/TEST/related?" + url.Values{"title": {"brown fox jumps"}}.Encode()},
+	get := func(target string) func() string {
+		return func() string {
+			t.Helper()
+			return apitest.TreesRequest(t, handler, target, true).Body.String()
+		}
+	}
+	reads := []struct {
+		name string
+		read func() string
+	}{
+		{"the block's latest text", get("/api/v2/references?" + url.Values{"to": {blockRef}}.Encode())},
+		{"the spec's blocks and their excerpts", get("/api/v2/references?" + url.Values{"to": {specRef}, "kind": {"part_of"}}.Encode())},
+		{"the block's name", get(apitest.ReferenceTargetsOf(blockRef))},
+		{"search", get("/api/v2/search-results?" + url.Values{"q": {"brown"}}.Encode())},
+		{"the related-item check", func() string {
+			t.Helper()
+			request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/projects/TEST/related-searches", map[string]any{"title": "brown fox jumps"}, "alice")
+			request.Header.Set("Dispatch-Trees", "1")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			apitest.RequireTaken(t, "the related-item check", response, http.StatusOK)
+			return response.Body.String()
+		}},
 	}
 	for _, read := range reads {
-		if body := apitest.TreesRequest(t, handler, read.target, true).Body.String(); !strings.Contains(body, insertedWords) {
+		if body := read.read(); !strings.Contains(body, insertedWords) {
 			t.Fatalf("%s before the deletes gives no %q, so its check after them cannot fail: %s", read.name, insertedWords, body)
 		}
 	}
@@ -69,7 +87,7 @@ func TestTheLatestVersionsStoresHoldNoWordOfAPendingInsertOnceItsDeleteCommits(t
 	apitest.DeleteThreadComment(t, handler, specInsert.ID, "alice")
 	apitest.DeleteThreadComment(t, handler, notesInsert.ID, "alice")
 	for _, read := range reads {
-		if body := apitest.TreesRequest(t, handler, read.target, true).Body.String(); strings.Contains(body, insertedWords) {
+		if body := read.read(); strings.Contains(body, insertedWords) {
 			t.Errorf("%s straight after the deletes gives the deleted inserts' words %q: %s", read.name, insertedWords, body)
 		}
 	}

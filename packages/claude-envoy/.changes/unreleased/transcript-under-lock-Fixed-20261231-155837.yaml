@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A start of the Envoy channel no longer reads "Initialized Claude transcript is missing" when the
+  session's transcript appears while the session's running channel reads its records. Before, the
+  start's message records did not open, and the session received nothing until the next heartbeat.
+time: 2026-12-31T15:58:37Z
+custom:

@@ -15,8 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func seedCatchUpAsk(t *testing.T, database *store.Store, project string) (string, string) {
@@ -71,6 +73,7 @@ func asThePreviousBuild(t *testing.T, database *store.Store, issue string, write
 
 func beginAsThePreviousBuild(t *testing.T, database *store.Store, issue string) pgx.Tx {
 	t.Helper()
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -203,14 +206,7 @@ func newestAnswerState(t *testing.T, database *store.Store, ask string) (string,
 	return state, event
 }
 
-func backendOf(t *testing.T, runner *store.Store) uint32 {
-	t.Helper()
-	var pid uint32
-	if err := runner.Pool.QueryRow(context.Background(), `select pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatalf("read the run's backend: %v", err)
-	}
-	return pid
-}
+const catchUpApplication = "catch-up-under-test"
 
 func startCatchUp(step *DecisionStep) <-chan error {
 	done := make(chan error, 1)
@@ -229,9 +225,8 @@ func TestTheCatchUpTakesTheAsksOwnerRowBeforeItsRow(t *testing.T) {
 	database := storetest.Open(t)
 	ask, issue := seedCatchUpAsk(t, database, "CATCH")
 	answered := answerAsThePreviousBuild(t, database, issue, ask, "Ship")
-	runner := storetest.SingleConnection(t, database)
+	runner := storetest.SingleConnectionNamed(t, database, catchUpApplication)
 	step := NewDecisionStep(runner, catchUpCommit, nil)
-	pid := backendOf(t, runner)
 
 	owner := lockstep.HoldOwner(t, database, &lockstep.Hold{
 		Name: "issue " + issue + "'s owner lock", Step: lockstep.StepOwner, Taken: true, Kind: "issue", ID: issue,
@@ -246,7 +241,9 @@ func TestTheCatchUpTakesTheAsksOwnerRowBeforeItsRow(t *testing.T) {
 	project := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "project CATCH's row", Step: lockstep.StepEvent},
 		`select 1 from projects where key = $1 for no key update`, "CATCH")
 
-	lockstep.Follow(t, database, "the catch-up", pid, startCatchUp(step), []*lockstep.Hold{owner, row, project})
+	done := startCatchUp(step)
+	pid := storetest.LockWaitingBackend(t, database, catchUpApplication, done)
+	lockstep.Follow(t, database, "the catch-up", pid, done, []*lockstep.Hold{owner, row, project})
 
 	if state, event := newestAnswerState(t, database, ask); state != asks.StateAnswered || event != answered {
 		t.Errorf("the ask's node holds answer_state %q under event %d, want answered under the previous build's ask.answered %d: the run followed is not one that committed",
@@ -260,12 +257,12 @@ func TestTheCatchUpStatesAWriteCommittedBetweenItsReadAndItsLock(t *testing.T) {
 	ctx := context.Background()
 	ask, issue := seedCatchUpAsk(t, database, "GAP")
 	answerAsThePreviousBuild(t, database, issue, ask, "Ship")
-	runner := storetest.SingleConnection(t, database)
+	runner := storetest.SingleConnectionNamed(t, database, catchUpApplication)
 	step := NewDecisionStep(runner, catchUpCommit, nil)
-	pid := backendOf(t, runner)
 
 	change := beginAsThePreviousBuild(t, database, issue)
 	done := startCatchUp(step)
+	pid := storetest.LockWaitingBackend(t, database, catchUpApplication, done)
 	if failed, answered := storetest.WaitForQueuedBehind(t, change, pid, done); answered {
 		t.Fatalf("the pass answered (%v) without waiting on the issue the previous build's change holds", failed)
 	}
@@ -341,9 +338,7 @@ func TestACatchUpPassNeverReadsAgainAnEventAPassBeforeItRead(t *testing.T) {
 	retraction := retractAsThisBuild(t, database, retractedIssue, retracted)
 	followed, followedIssue := seedCatchUpAsk(t, database, "FOLLOW")
 	followAsThePreviousBuild(t, database, followedIssue, followed)
-	runner := storetest.SingleConnection(t, database)
-	step := NewDecisionStep(runner, catchUpCommit, nil)
-	pid := backendOf(t, runner)
+	step := NewDecisionStep(storetest.SingleConnectionNamed(t, database, catchUpApplication), catchUpCommit, nil)
 
 	if err := <-startCatchUp(step); err != nil {
 		t.Fatalf("run the first pass: %v", err)
@@ -359,37 +354,30 @@ func TestACatchUpPassNeverReadsAgainAnEventAPassBeforeItRead(t *testing.T) {
 			`select 1 from asks where id = $1::uuid for update`, ask)
 	}
 	done := startCatchUp(step)
-	deadline := time.Now().Add(lockstep.Wait)
-	for answered := false; !answered; {
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("run the second pass: %v", err)
-			}
-			answered = true
-			continue
-		default:
+	queuedBehind := testwait.Until(t, "the second pass to answer or to queue behind a row the test holds", func() (string, bool) {
+		if len(done) > 0 {
+			return "", true
 		}
 		for name, hold := range holds {
-			queued, err := storetest.QueuedBehind(ctx, hold.Tx, pid)
+			queued, err := storetest.LockWaitersFrom(ctx, hold.Tx, catchUpApplication)
 			if err != nil {
 				t.Fatalf("read what the second pass waits on: %v", err)
 			}
-			if queued {
-				for _, release := range holds {
-					release.Release()
-				}
-				<-done
-				t.Fatalf("the second pass queued behind %s: it read again an event the first pass had read", name)
+			if queued > 0 {
+				return name, true
 			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the second pass did not answer within %s", lockstep.Wait)
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
+		return "", false
+	})
 	for _, hold := range holds {
 		hold.Release()
+	}
+	err := <-done
+	if queuedBehind != "" {
+		t.Fatalf("the second pass queued behind %s: it read again an event the first pass had read", queuedBehind)
+	}
+	if err != nil {
+		t.Fatalf("run the second pass: %v", err)
 	}
 
 	late := answerAsThePreviousBuild(t, database, followedIssue, followed, "Ship")

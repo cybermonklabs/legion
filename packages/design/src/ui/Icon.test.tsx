@@ -10,7 +10,9 @@ test.each([...ICON_NAMES])("%s draws at 16 px, filled or with the set's stroke",
   expect(svg?.getAttribute("viewBox")).toBe("0 0 16 16");
   expect(svg?.getAttribute("class")).toContain("size-4");
   expect(svg?.getAttribute("aria-hidden")).toBe("true");
-  expect(svg?.getAttribute("stroke-width")).toBe(name === "more" ? "2.25" : "1.5");
+  expect(svg?.getAttribute("stroke-width")).toBe(
+    name === "more" ? "2.25" : name === "pin" ? "1.25" : "1.5"
+  );
   const solid = SOLID_ICONS.has(name);
   expect(svg?.getAttribute("fill")).toBe(solid ? "currentColor" : "none");
   expect(svg?.getAttribute("stroke")).toBe(solid ? "none" : "currentColor");

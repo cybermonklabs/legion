@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+
+go_library(
+    name = "settingnames",
+    srcs = ["settingnames.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/settingnames",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "settingnames_test",
+    size = "small",
+    srcs = ["imports_test.go"],
+    data = [":listed_go_srcs"],  # keep
+    embed = [":settingnames"],
+    tags = ["x86_64"],  # keep
+    tools = [
+        "go",
+        "source_tree",
+    ],  # keep
+    deps = ["//packages/envoy/testcheckout"],
+)
+
+# keep
+go_srcs(
+    name = "listed_go_srcs",
+    deps = [":settingnames"],
+)

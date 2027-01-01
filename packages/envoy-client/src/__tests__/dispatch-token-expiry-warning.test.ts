@@ -61,7 +61,7 @@ async function runNaming(
       const route = `${call.method} ${call.url.pathname}`;
       if (route === "GET /api/v1/whoami") return Response.json(WHOAMI, { headers });
       if (route === "GET /api/v1/asks/open") return Response.json(NO_OPEN_ASKS, { headers });
-      if (route === "POST /api/v1/markdown/round-trip") {
+      if (route === "POST /api/v2/markdown-round-trips") {
         const { markdown } = JSON.parse(call.body) as { markdown: unknown };
         return Response.json({ markdown }, { headers });
       }
@@ -159,7 +159,7 @@ describe("the dispatch command warns in a personal token's last 7 days", () => {
     const run = await runNaming(argv, IN_SIX_DAYS, { DISPATCH_SESSION_ID: SESSION });
     expect(run.code, run.stdout).toBe(0);
     expect(run.calls.map(({ method, url }) => `${method} ${url.pathname}`)).toEqual([
-      "POST /api/v1/markdown/round-trip",
+      "POST /api/v2/markdown-round-trips",
     ]);
     expect(JSON.parse(run.stdout)).toEqual({
       issue: "DSP-1",
