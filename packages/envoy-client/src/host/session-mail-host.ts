@@ -876,7 +876,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
 
   const isNewAttempt = async (entry: OpenMail): Promise<boolean> => {
     const isSame = ({ identity }: Pick<OpenMail, "identity">): boolean =>
-      isSameAttempt(identity, entry.identity);
+      isSameMessage(identity, entry.identity);
     const { attempts, commands, completions, handOvers, owed } = await view();
     const isHandled =
       openBefore(entry).some((other) => !other.gone.signal.aborted && isSame(other)) ||

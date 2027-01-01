@@ -4997,9 +4997,8 @@ function installRoleRecord(
   const restoreFrom = async (from: string): Promise<RoleOutcome> => {
     const source = (await threadsLeft(from)).at(-1) ?? from
     const outcome = await restoreRole(source)
-    const left = outcome === "settled" && from === identity.id ? await leftSession() : undefined
-    vars.roleTransferFrom = outcome === "pending" ? source : left
-    return left === undefined ? outcome : await restoreFrom(left)
+    vars.roleTransferFrom = outcome === "pending" ? source : undefined
+    return outcome
   }
 
   const transferRole = async (): Promise<void> => {
