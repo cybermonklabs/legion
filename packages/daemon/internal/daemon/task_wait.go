@@ -241,7 +241,7 @@ func (r *outbox) deliverTaskWait(ctx context.Context, snapshot dispatch.Workflow
 	}
 	text := fmt.Sprintf("The time of your wait %s came.\nYou waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.", taskWait.ID, taskWait.WaitingOn)
 	if err := r.reportSender(ctx, notify.Message{Target: taskWait.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
-		Text: text, IdempotencyKey: "legion-task-wait/" + taskWait.ID, LiveOnly: true}); err != nil {
+		Text: text, IdempotencyKey: fmt.Sprintf("legion-task-wait/%d", r.now().UnixNano()), LiveOnly: true}); err != nil {
 		return err
 	}
 	_, err = client.EndTaskWait(ctx, snapshot.Issue, taskWait.ID, report.TaskWaitEnd{TaskWaitProof: launch.TaskWaitProof(), EndReason: report.WaitEndDeadline})
