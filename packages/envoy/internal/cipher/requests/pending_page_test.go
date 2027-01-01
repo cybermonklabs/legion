@@ -232,10 +232,14 @@ func TestAPageThatReadsOnWaitsForDispatchOnOneClock(t *testing.T) {
 	}
 }
 
-// silentDispatch is the way to a Dispatch that answers no question: each ends with its own time.
-type silentDispatch struct{ asked chan struct{} }
+// silentAboutProjects is the way to a Dispatch that answers no question about a project: each ends with its own
+// time. It answers a person's kind, since a list leaves off every row it cannot ask the reader's kind for.
+type silentAboutProjects struct{ asked chan struct{} }
 
-func (s silentDispatch) RoundTrip(r *http.Request) (*http.Response, error) {
+func (s silentAboutProjects) RoundTrip(r *http.Request) (*http.Response, error) {
+	if !strings.HasPrefix(r.URL.Path, "/api/v2/projects/") {
+		return http.DefaultTransport.RoundTrip(r)
+	}
 	select {
 	case s.asked <- struct{}{}:
 	default:
@@ -253,7 +257,7 @@ func TestAPageHasTimeForAKeptAnswerOnceItsTimeForDispatchIsOver(t *testing.T) {
 		t.Fatalf("while Dispatch answers the list holds %v, want %v", listed, ids)
 	}
 	awaitKept(t, m)
-	silent := silentDispatch{asked: make(chan struct{}, 1)}
+	silent := silentAboutProjects{asked: make(chan struct{}, 1)}
 	m.Projects = newKeptProcessOver(&http.Client{Transport: silent}, dispatch, m.Store).client
 	fake := clocktest.New(time.Now())
 	m.Clock = fake
