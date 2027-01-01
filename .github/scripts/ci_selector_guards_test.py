@@ -605,19 +605,17 @@ class RequiredTest(RequiredFixture):
                           '//packages/envoy:go_vet_linux'],
                          self.select(head, rows).stdout.splitlines())
 
-    def test_a_change_of_the_statements_or_of_the_commands_selects_the_tests_that_compare_them(self):
+    def test_a_change_of_the_statements_selects_the_tests_that_compare_them(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
         dispatch = 'packages/envoy/internal/dispatch'
         names = {f'//{dispatch}/blockwire:blockwire_test', f'//{dispatch}/pmdoc:link_kinds_test',
                  f'//{dispatch}/store:store_table_classes_test', f'//{dispatch}/toolspec:toolspec_test'}
-        client = {'//packages/envoy-client:bun_test_dispatch'}
-        definitions = {label[2:].partition(':')[0]: '100644' for label in names | client}
+        definitions = {label[2:].partition(':')[0]: '100644' for label in names}
         for package, expected in (
-            (dispatch + '/statements', names), (dispatch + '/statements-old', set()), (dispatch + '/store', set()),
-            ('packages/contracts', client), ('packages/contracts-old', set()), (dispatch + '/toolspec', set()),
+            ('statements', names), ('statements-old', set()), ('store', set()), ('toolspec', set()),
         ):
             with self.subTest(package=package):
-                self.assertEqual(expected, related({package}, definitions, set(), False))
+                self.assertEqual(expected, related({f'{dispatch}/{package}'}, definitions, set(), False))
 
     def test_a_change_of_dispatchs_routes_selects_the_test_of_the_served_ones(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
@@ -1086,6 +1084,28 @@ class DroppedRequiredTest(RequiredFixture):
                 labels = self.select(head).stdout.splitlines()
                 self.assertEqual(expected, [label for label in labels if label.startswith((f'//{server}:', f'//{issues}:'))])
                 self.assertIn(f'//{store}:own_test', labels)
+
+    def test_a_change_of_a_commands_declaration_selects_the_test_that_compares_the_commands(self):
+        contracts, client = 'packages/contracts', 'packages/envoy-client'
+        compares = f'//{client}:bun_test_dispatch'
+        rules = {contracts: [['sh_test', 'own_test', []]], client: [['sh_test', 'bun_test_dispatch', []]]}
+        cases = ((f'{contracts}/src/dispatch-tools/dispatch_pin.ts', True), (f'{contracts}/src/events.ts', False))
+        for package in rules:
+            self.write(package + '/BUILD.bazel')
+        self.query_bazel(rules)
+        self.base = self.commit()
+        heads = {}
+        for path, _ in cases:
+            self.git('checkout', '-q', '--detach', self.base)
+            self.write(path, 'changed')
+            heads[path] = self.commit()
+        self.comparison('')
+        for path, selected in cases:
+            with self.subTest(path=path):
+                self.git('checkout', '-q', '--detach', heads[path])
+                labels = self.select(heads[path]).stdout.splitlines()
+                self.assertIn(f'//{contracts}:own_test', labels)
+                self.assertEqual(selected, compares in labels)
 
     def test_renaming_the_test_of_the_previous_release_is_refused_even_when_no_migration_changed(self):
         server = 'packages/envoy/cmd/dispatch'

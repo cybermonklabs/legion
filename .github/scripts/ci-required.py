@@ -180,17 +180,17 @@ API_DOCUMENT_READERS = {
     'scripts/search-measure': {'unittest_measure_test'},
 }
 STATEMENTS = DISPATCH + '/statements'
-COMMANDS = 'packages/contracts'
 STATEMENT_TESTS = {
     DISPATCH + '/blockwire': {'blockwire_test'},
     DISPATCH + '/pmdoc': {'link_kinds_test'},
     DISPATCH + '/store': {'store_table_classes_test'},
     DISPATCH + '/toolspec': {'toolspec_test'},
 }
+COMMAND = re.compile(r'packages/contracts/src/dispatch-tools/.+')
 COMMAND_TESTS = {'packages/envoy-client': {'bun_test_dispatch'}}
 MIGRATION = re.compile(DISPATCH + '/store/migrations/.+')
 MIGRATION_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_previous_schema_test'}, CENSUS: {'source_guards_test'}}
-PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS}
+PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, COMMAND: COMMAND_TESTS, MIGRATION: MIGRATION_READERS}
 REMOVED_ROUTE_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_checkout_builds_test'}}
 MUTANTS = ':(glob)packages/envoy/**/testdata/mutants/*.patch'
 # A pattern, so that the BUILD file alone holds the number of parts.
@@ -528,8 +528,6 @@ def related_targets(changed, definitions, script_tests, census):
         targets['packages/daemon'] = RELATED_TESTS['packages/daemon']
     if STATEMENTS in changed:
         targets.update(STATEMENT_TESTS)
-    if COMMANDS in changed:
-        targets.update(COMMAND_TESTS)
     if GRANT in changed:
         for package in ('packages/envoy/infra/core', 'packages/envoy/infra/gcp'):
             targets[package] = RELATED_TESTS[package]

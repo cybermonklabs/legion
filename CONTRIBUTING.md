@@ -59,7 +59,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   To rename or move one, add the new label beside the old one, then change the selector on `main`, then remove the old label.
 
 - A change to `packages/envoy/internal/dispatch/statements`, which says what each kind of node and link is and holds the rules for a second one, selects the tests that give their names to those rules: `blockwire:blockwire_test`, `pmdoc:link_kinds_test`, `store:store_table_classes_test` and `toolspec:toolspec_test`, all below `packages/envoy/internal/dispatch`.
-  A change to `packages/contracts`, where each command of `dispatch` is declared, selects `//packages/envoy-client:bun_test_dispatch`, which compares the declarations with the three commands that have none.
+  A change to `packages/contracts/src/dispatch-tools`, where each command of `dispatch` is declared, selects `//packages/envoy-client:bun_test_dispatch`, which compares the declarations with the three commands that have none.
 
 - On a pull request, the selector also selects each small test of `packages/dispatch`, and each test that `GRAPH_TESTS` in the comparison base's `.github/scripts/ci-required.py` names, that reads a changed file in Bazel's graph of those tests' inputs at the comparison base, also where the path goes through targets of another repository.
   `GRAPH_TESTS` names `//packages/daemon/cmd/legiond:legiond_test`, which reads the daemon's `go.mod` and `go.sum` and builds the daemon's packages.

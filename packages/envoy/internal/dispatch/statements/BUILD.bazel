@@ -22,5 +22,6 @@ go_test(
         "kinds_test.go",
         "statements_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":statements"],
 )
