@@ -19,7 +19,7 @@ func (w *workflowRuntime) applyControllerTick(ctx context.Context, at time.Time)
 	fact := w.observeWaitedOn(ctx)
 	if read, err := w.readOwedTaskAdmission(ctx); err != nil {
 		w.log.Warn("the controller wake tick could not read Dispatch's workflow answers", "error", err)
-	} else if _, err := intake.ApplyFact(read, w.pool, "controller", eventID, fact, w.handlers...); err != nil {
+	} else if _, err := intake.ApplyFact(canceledContext(read), w.pool, "controller", eventID, fact, w.handlers...); err != nil {
 		w.log.Warn("apply the controller wake tick failed", "error", err)
 	}
 	if w.logCapabilities != nil {
@@ -193,4 +193,11 @@ func (w *workflowRuntime) observedIssue(key string, issue dispatch.Issue) (intak
 	return intake.IssueStatus{Key: key, Project: issue.Project, Status: issue.Status, Blockers: issue.BlockedBy,
 		Seq: issue.LastSeq, RankRevision: issue.RankRevision, ClaimedBy: issue.Claim.Holder(), ClaimKnown: !issue.ClaimUnread, Parent: parent,
 		Labels: issue.Labels, Rank: issue.Rank, CancelledCloseSeq: issue.CancelledCloseSeq}, true
+}
+
+// canceledContext is a CONTROL: the tick's fact never commits.
+func canceledContext(ctx context.Context) context.Context {
+	ctx, cancel := context.WithCancel(ctx)
+	cancel()
+	return ctx
 }
