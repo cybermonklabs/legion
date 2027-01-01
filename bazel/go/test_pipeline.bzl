@@ -31,10 +31,10 @@ def _part_name(name, number):
 def part_names(name, parts):
     """The names of the public tests of a group of `parts` parts.
 
-    `name` itself is none of two or more: it is the suite of them all, so that a pass of `name` is a
-    pass of the whole group.
+    `name` itself is none of them: it is the suite of them all, so that a pass of `name` is a pass of
+    the whole group.
     """
-    return [name] if parts == 1 else [_part_name(name, number) for number in range(1, parts + 1)]
+    return [_part_name(name, number) for number in range(1, parts + 1)]
 
 def first_part(test):
     """The rule of the Go test `test`, or of its first part where `test` has shards; None before it is written."""
@@ -56,12 +56,11 @@ def part_of(test):
 
 def parts_suite(name, parts):
     """Declare `name`, the suite of a group of `parts` tests (part_names), none of them a Go test's shard."""
-    if parts > 1:
-        native.test_suite(
-            name = name,
-            tags = ["manual"],
-            tests = [":" + part for part in part_names(name, parts)],
-        )
+    native.test_suite(
+        name = name,
+        tags = ["manual"],
+        tests = [":" + part for part in part_names(name, parts)],
+    )
 
 def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, target_compatible_with, race_memory_limit_kb = None, case_caps = None):
     """Run each public leg through wrapper.sh; every shard declares the binary's one case cap fragment."""
