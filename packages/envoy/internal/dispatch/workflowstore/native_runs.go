@@ -54,7 +54,7 @@ func IssueNativeRuns(ctx context.Context, tx pgx.Tx, issue, project string, cut 
 		launch := cmp.Or(shownLaunch(attempt), &AttemptLaunch{Retired: facts.attemptOfSlot[attempt.TaskKey] != attempt.ID})
 		run := NativeRun{StepRecord: *projection.step(attempt, launch, projection.generation(attempt))}
 		if attempt.Report != nil {
-			run.Summary = textOrNull(attempt.Report.Summary)
+			run.Summary = nil
 		}
 		if cut != nil {
 			if facts.continued[attempt.ID] {
