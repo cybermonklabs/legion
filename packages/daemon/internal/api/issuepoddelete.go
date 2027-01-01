@@ -73,7 +73,7 @@ func (s *server) deleteIssuePod(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The stop ends last: a start that it let through before would find the old pod.
-	goOn, err := s.letPodTriesGoOn(r.Context(), req.Issue, supervise.AskedByController)
+	var goOn []string
 	if err != nil {
 		s.logRequestFailure(r, err, "api: let the tries to start a deleted pod go on", "issue", req.Issue, "pod", pod)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RETRY_FAILED", fmt.Sprintf(
