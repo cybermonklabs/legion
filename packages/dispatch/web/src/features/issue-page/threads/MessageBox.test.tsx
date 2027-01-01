@@ -299,6 +299,9 @@ test("an input method's Escape in the box under an entry leaves the box open, an
       })
     ).toEqual({ composing: true, plain: false, safari: true });
     expect(box(ROOT.id), "a plain Escape left the box open").toBeUndefined();
+    expect(document.activeElement).toBe(
+      document.querySelector(`[data-entry-reply="${ROOT.id}"]`) ?? null
+    );
   } finally {
     drawn.done();
     window.restore();

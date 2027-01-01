@@ -174,7 +174,7 @@ export function OpenedRecord({
       className={`min-w-0 ${ENTRY_INDENT}`}
       data-thread-box={post.id}
       key={`box-${post.id}`}
-      ref={record.kind === "message" ? undefined : replyBoxLeft}
+      ref={replyBoxLeft}
       style={depthStyle(depth + 1)}
       {...(record.kind === "message" ? {} : authorText)}
     >
@@ -184,8 +184,8 @@ export function OpenedRecord({
           autoFocus
           issueKey={issue.key}
           label={CONTROL_LABELS.reply}
-          onLeave={leave}
-          onSent={leave}
+          onLeave={() => leaveReply(true)}
+          onSent={() => leaveReply(false)}
           sendKey={["threads-message", record.id, post.id]}
         />
       ) : (
