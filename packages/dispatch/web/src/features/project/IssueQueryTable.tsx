@@ -18,6 +18,7 @@ import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
 import { type LayoutColumns, useTableLayout } from "../../components/table-layout";
+import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { issuePriority } from "../issue/issue-priority";
 import type { IssueListQuery } from "../refs/routes";
 import { issueStatuses, statusText } from "./board-model";
@@ -102,6 +103,7 @@ export function IssueQueryTable({
     ? priorityFilter.filter((value: string) => priorityValues.includes(value))
     : [];
   const sectionRef = useRef<HTMLElement>(null);
+  const retryGoes = useFocusHandOff((left) => stopUnlessPressed(left, sectionRef.current));
   const [readyAt, setReadyAt] = useState(0);
   const settled = readAfter === 0 || readyAt === readAfter;
   useLayoutEffect(() => {
@@ -272,6 +274,7 @@ export function IssueQueryTable({
           message="Could not load issues."
           onRetry={() => read.refetch()}
           retryName="Retry loading issues"
+          retryRef={retryGoes}
           retrying={read.isFetching}
         />
       ) : null}

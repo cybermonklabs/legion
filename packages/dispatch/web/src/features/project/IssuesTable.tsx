@@ -34,11 +34,11 @@ import { OpenedLabelsContext } from "../../components/list/labels";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { issueIsUnread } from "../../components/list/UnreadDot";
 import type { PagerOptions } from "../../components/Pager";
-import { QueryError, type QueryErrorProps } from "../../components/QueryError";
+import { QueryError } from "../../components/QueryError";
 import { useLastMarkedPlace } from "../../components/SelectionBar";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
 import { useTableLayout } from "../../components/table-layout";
-import { stopUnlessPressed, useHandOn } from "../../hooks/useFocusHandOff";
+import { stopUnlessPressed, useFocusHandOff, useHandOn } from "../../hooks/useFocusHandOff";
 import {
   addressPath,
   copyAddress,
@@ -189,18 +189,6 @@ function FocusBeforeRemoval({
     [onRemoval]
   );
   return null;
-}
-
-function FailedRead({
-  onRemoval,
-  ...line
-}: QueryErrorProps & { onRemoval: (focused: HTMLElement) => void }): ReactNode {
-  return (
-    <>
-      <FocusBeforeRemoval onRemoval={onRemoval} />
-      <QueryError {...line} />
-    </>
-  );
 }
 
 /**
@@ -528,9 +516,10 @@ export function IssuesTable({
   // React bubbles a column filter's portalled list's events to it too.
   const sectionRef = useRef<HTMLElement>(null);
   const noticesRef = useRef<HTMLDivElement>(null);
-  const handFocusOn = useHandOn<HTMLElement>((left) =>
-    left.isConnected ? undefined : stopUnlessPressed(left, sectionRef.current)
-  );
+  const toTable = (left: HTMLElement) =>
+    left.isConnected ? undefined : stopUnlessPressed(left, sectionRef.current);
+  const handFocusOn = useHandOn<HTMLElement>(toTable);
+  const retryGoes = useFocusHandOff(toTable);
   const noteFocus = useFocusPlace(
     (element) => {
       const section = sectionRef.current;
@@ -714,22 +703,22 @@ export function IssuesTable({
         {loaded ? (
           <>
             {listingError ? (
-              <FailedRead
+              <QueryError
                 error={listingError.error}
                 message={`Could not load ${closedMissing ? "closed " : ""}issues.`}
-                onRemoval={handFocusOn}
                 onRetry={() => listingError.refetch()}
                 retryName={closedMissing ? "Retry loading closed issues" : "Retry loading issues"}
+                retryRef={retryGoes}
                 retrying={listingError.retrying}
               />
             ) : null}
             {planFacts.failed ? (
-              <FailedRead
+              <QueryError
                 error={planFacts.error}
                 message="Could not load plans and ratings."
-                onRemoval={handFocusOn}
                 onRetry={() => planFacts.refetch()}
                 retryName="Retry loading plans and ratings"
+                retryRef={retryGoes}
                 retrying={planFacts.retrying}
               />
             ) : null}
@@ -795,12 +784,12 @@ export function IssuesTable({
 
       {loading ? <LoadingSkeleton label="Loading issues" /> : null}
       {failed ? (
-        <FailedRead
+        <QueryError
           error={errorWorthRetry([issues.error, userState.error].filter((error) => error !== null))}
           message={ISSUES_NOT_LOADED}
-          onRemoval={handFocusOn}
           onRetry={() => Promise.all([issues.refetch(), userState.refetch()])}
           retryName="Retry loading issues"
+          retryRef={retryGoes}
           retrying={issues.retrying || userState.isFetching}
         />
       ) : null}
