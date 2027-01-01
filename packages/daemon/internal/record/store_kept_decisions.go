@@ -29,27 +29,75 @@ var (
 )
 
 func (s *Postgres) AddParkedDecision(ctx context.Context, tx pgx.Tx, decision ParkedDecision) error {
-	return keepDecision(ctx, tx, decision, true)
+	return s.keepDecision(ctx, tx, decision, true)
 }
 
 // OweDecisionAgain keeps a decision that a catch-up told and nobody read. Where the same decision is
 // kept again already, it stays as it is, with the row that claims it or the start that holds it.
 func (s *Postgres) OweDecisionAgain(ctx context.Context, tx pgx.Tx, decision ParkedDecision) error {
-	return keepDecision(ctx, tx, decision, false)
+	return s.keepDecision(ctx, tx, decision, false)
 }
 
-func keepDecision(ctx context.Context, tx pgx.Tx, decision ParkedDecision, anew bool) error {
+func (s *Postgres) keepDecision(ctx context.Context, tx pgx.Tx, decision ParkedDecision, anew bool) error {
+	reopened, err := s.KeptAskReopened(ctx, tx, decision.Mark())
+	if err != nil || reopened {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `insert into parked_decisions (issue, ref, decision, actor, at, seq, artifact, version)
 		values ($1, $2, $3, $4, $5, nullif($6::bigint, 0), $7, nullif($8::integer, 0))
 		on conflict (issue, ref) do update set decision = excluded.decision, actor = excluded.actor,
 		at = excluded.at, seq = excluded.seq, artifact = excluded.artifact, version = excluded.version,
 		claimed_by = null, held_by_claim = null, held_by_delivery = null
-		where parked_decisions.at < excluded.at or ($9 and parked_decisions.at = excluded.at)`,
+		where case when parked_decisions.seq is not null and excluded.seq is not null
+			and excluded.decision in ($10, $11, $12)
+		then parked_decisions.seq < excluded.seq or ($9 and parked_decisions.seq = excluded.seq)
+		else parked_decisions.at < excluded.at or ($9 and parked_decisions.at = excluded.at) end`,
 		decision.Issue, decision.Ref, string(decision.Decision), decision.Actor, decision.At, decision.Seq,
-		decision.Artifact, decision.Version, anew); err != nil {
+		decision.Artifact, decision.Version, anew, DecisionAskAnswered, DecisionAskResolved, DecisionAskReply); err != nil {
 		return fmt.Errorf("keep the decision %s on %s: %w", decision.Ref, decision.Issue, err)
 	}
 	return nil
+}
+
+const keptAskReopenedSource = "kept-ask-reopened:"
+
+func (s *Postgres) ForgetReopenedAsk(ctx context.Context, tx pgx.Tx, issue, ref string, opened EventMark) (DecisionKind, error) {
+	if opened.Seq <= 0 && opened.At.IsZero() {
+		return "", nil
+	}
+	if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id)
+		select $1, jsonb_build_object('seq', $2::bigint, 'at', $3::timestamptz)::text
+		where exists (select 1 from issues where key = $4)
+		on conflict do nothing`, keptAskReopenedSource+ref, opened.Seq, opened.At, issue); err != nil {
+		return "", fmt.Errorf("remember that %s opened: %w", ref, err)
+	}
+	var decision DecisionKind
+	err := tx.QueryRow(ctx, `delete from parked_decisions where issue = $1 and ref = $2 and decision in ($3, $4)
+		and case when seq is not null and $5::bigint > 0 then seq < $5 else at < $6::timestamptz end
+		returning decision`, issue, ref, DecisionAskAnswered, DecisionAskResolved, opened.Seq, opened.At).Scan(&decision)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("forget the decision on reopened ask %s: %w", ref, err)
+	}
+	return decision, nil
+}
+
+func (s *Postgres) KeptAskReopened(ctx context.Context, tx pgx.Tx, mark DecisionMark) (bool, error) {
+	if mark.Decision != DecisionAskAnswered && mark.Decision != DecisionAskResolved {
+		return false, nil
+	}
+	var reopened bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1
+		and case when $2::bigint > 0 and (event_id::jsonb->>'seq')::bigint > 0
+		then $2 < (event_id::jsonb->>'seq')::bigint
+		else $3::timestamptz < (event_id::jsonb->>'at')::timestamptz end)`,
+		keptAskReopenedSource+mark.Ref, mark.Seq, mark.At).Scan(&reopened)
+	if err != nil {
+		return false, fmt.Errorf("read whether %s opened after its kept decision: %w", mark.Ref, err)
+	}
+	return reopened, nil
 }
 
 func (s *Postgres) ParkedDecisions(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, error) {
@@ -158,23 +206,26 @@ func (s *Postgres) ReadmittedApproval(ctx context.Context, tx pgx.Tx, root strin
 	return approved, latest, nil
 }
 
-func keptMarks(kept KeptDecisions) ([]string, []time.Time) {
+func keptMarks(kept KeptDecisions) ([]string, []time.Time, []int64) {
 	refs := make([]string, 0, len(kept.Decisions))
 	at := make([]time.Time, 0, len(kept.Decisions))
+	seq := make([]int64, 0, len(kept.Decisions))
 	for _, named := range kept.Decisions {
 		refs = append(refs, named.Ref)
 		at = append(at, named.At)
+		seq = append(seq, named.Seq)
 	}
-	return refs, at
+	return refs, at, seq
 }
 
 func (s *Postgres) ClaimKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error {
 	if len(kept.Decisions) > 0 {
-		refs, at := keptMarks(kept)
+		refs, at, seq := keptMarks(kept)
 		claimed, err := tx.Exec(ctx, `update parked_decisions kept set claimed_by = $4, held_by_claim = null, held_by_delivery = null
-			from unnest($2::text[], $3::timestamptz[]) as named (ref, at), issues owner
+			from unnest($2::text[], $3::timestamptz[], $5::bigint[]) as named (ref, at, seq), issues owner
 			where owner.key = kept.issue and owner.tree = $1 and kept.ref = named.ref
-			and kept.at = named.at and `+string(keptNameable), tree, refs, at, row)
+			and kept.at = named.at and (named.seq = 0 or kept.seq is null or kept.seq = named.seq)
+			and `+string(keptNameable), tree, refs, at, row, seq)
 		if err != nil {
 			return fmt.Errorf("claim the decisions named to %s for outbox row %d: %w", tree, row, err)
 		}
@@ -222,7 +273,7 @@ func (s *Postgres) ReleaseNoticeClaims(ctx context.Context, tx pgx.Tx, issue str
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return err
 	}
-	refs, _ := keptMarks(named)
+	refs, _, _ := keptMarks(named)
 	if _, err := tx.Exec(ctx, `select 1 from parked_decisions where ref = any($1::text[]) order by issue, ref for update`, refs); err != nil {
 		return fmt.Errorf("lock the decisions that the notice of outbox row %d names: %w", source, err)
 	}
@@ -319,13 +370,14 @@ func releasedTrees(ctx context.Context, tx pgx.Tx, release string, args ...any) 
 func (s *Postgres) ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) (KeptDecisions, error) {
 	var forgotten KeptDecisions
 	if len(kept.Decisions) > 0 {
-		refs, at := keptMarks(kept)
+		refs, at, seq := keptMarks(kept)
 		rows, err := tx.Query(ctx, `delete from parked_decisions kept
-			using unnest($2::text[], $3::timestamptz[]) as named (ref, at), issues owner
+			using unnest($2::text[], $3::timestamptz[], $5::bigint[]) as named (ref, at, seq), issues owner
 			where owner.key = kept.issue and owner.tree = $1 and kept.ref = named.ref
-			and kept.at = named.at and (kept.claimed_by = $4 or kept.claimed_by is null)
+			and kept.at = named.at and (named.seq = 0 or kept.seq is null or kept.seq = named.seq)
+			and (kept.claimed_by = $4 or kept.claimed_by is null)
 			returning kept.issue, kept.ref`,
-			tree, refs, at, row)
+			tree, refs, at, row, seq)
 		if err != nil {
 			return KeptDecisions{}, fmt.Errorf("tell the decisions named to %s: %w", tree, err)
 		}
@@ -339,9 +391,10 @@ func (s *Postgres) ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree stri
 			}
 		}
 		if _, err := tx.Exec(ctx, `update parked_decisions kept set claimed_by = null
-			from unnest($2::text[], $3::timestamptz[]) as named (ref, at), issues owner
+			from unnest($2::text[], $3::timestamptz[], $5::bigint[]) as named (ref, at, seq), issues owner
 			where owner.key = kept.issue and owner.tree <> $1 and kept.ref = named.ref
-			and kept.at = named.at and kept.claimed_by = $4`, tree, refs, at, row); err != nil {
+			and kept.at = named.at and (named.seq = 0 or kept.seq is null or kept.seq = named.seq)
+			and kept.claimed_by = $4`, tree, refs, at, row, seq); err != nil {
 			return KeptDecisions{}, fmt.Errorf("leave the decisions named to %s that its tree no longer owes: %w", tree, err)
 		}
 	}
