@@ -651,6 +651,9 @@ func TestIntakeReplayRetriesPushUntilMergeStateIsOpen(t *testing.T) {
 	openIntakeReplayRoutes(t, second, replacement, replacement, nil, nil, merge, stamp, intakeRotatedSecret)
 	startIntakeReplay(t, second, stamp, intakeRotatedSecret, nil, taken, failed)
 	taken.confirm(t, eventID)
+	if err := merge.listener.Load().WorkPushes(ctx); err != nil {
+		t.Fatal(err)
+	}
 
 	raw, _, err := bucket.Get(mergestate.Key(pull))
 	if err != nil {

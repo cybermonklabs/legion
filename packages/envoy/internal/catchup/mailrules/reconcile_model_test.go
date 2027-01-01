@@ -84,6 +84,8 @@ type listModel struct {
 	gap           bool
 	bothLost      bool
 	unseenLoss    bool
+	rowNoted      uint8
+	againNoted    uint8
 }
 
 const modelIDs = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -205,7 +207,7 @@ func (s listModel) take(i int, entry modelEntry) listModel {
 func (s listModel) repair(i int) (listModel, bool) {
 	finished := modelRuleEntry(s.copy.finished)
 	before := modelRuleEntry(s.copy.before)
-	facts := LandingFacts{LogID: modelID(s.generation), Finished: finished, Before: &before, LogLast: uint64(s.next - 1), Fanout: LogPosition{modelID(s.generation), uint64(s.fanout)}, Row: LogPosition{modelID(s.row.generation), uint64(s.row.number)}, RowID: modelID(s.row.id)}
+	facts := LandingFacts{LogID: modelID(s.generation), Finished: finished, Before: &before, LogLast: uint64(s.next - 1), Fanout: LogPosition{modelID(s.generation), uint64(s.fanout)}, Row: LogPosition{modelID(s.row.generation), uint64(s.row.number)}, RowID: modelID(s.row.id), RowLogID: modelID(s.row.generation)}
 	if s.copy.pending.lost && s.copy.pending.id != 0 && s.copy.pending.count > s.copy.finished.count {
 		recovered := s.copy.pending.rule().Entry
 		facts.Recovered = &recovered
@@ -239,7 +241,7 @@ func (s listModel) repair(i int) (listModel, bool) {
 func (s listModel) reconcile(i int) (listModel, bool) {
 	finished := modelRuleEntry(s.copy.finished)
 	before := modelRuleEntry(s.copy.before)
-	facts := ReconcileFacts{LogID: modelID(s.generation), LogLast: uint64(s.next - 1), Finished: &finished, Before: &before, NewestRead: true, AtFinished: s.at(s.copy.finished.number), Row: LogPosition{modelID(s.row.generation), uint64(s.row.number)}, RowID: modelID(s.row.id), AtRow: s.at(s.row.number), Fanout: LogPosition{modelID(s.generation), uint64(s.fanout)}, RecordsCurrent: true, RowKnown: true, AllSlicesPlaced: true}
+	facts := ReconcileFacts{LogID: modelID(s.generation), LogLast: uint64(s.next - 1), Finished: &finished, Before: &before, NewestRead: true, AtFinished: s.at(s.copy.finished.number), Row: LogPosition{modelID(s.row.generation), uint64(s.row.number)}, RowID: modelID(s.row.id), RowLogID: modelID(s.row.generation), AtRow: s.at(s.row.number), Fanout: LogPosition{modelID(s.generation), uint64(s.fanout)}, RecordsCurrent: true, RowKnown: true, AllSlicesPlaced: true, NotedListLost: uint64(s.rowNoted), NotedListAgain: uint64(s.againNoted)}
 	if s.copy.wanted {
 		facts.WholeWanted = &WholeWanted{Above: LogPosition{modelID(s.copy.wantedGeneration), uint64(s.copy.wantedAbove)}, Every: s.copy.wantedEvery}
 	}
@@ -248,9 +250,12 @@ func (s listModel) reconcile(i int) (listModel, bool) {
 		facts.Newest = &newest
 	}
 	decision := ReconcileList(facts)
-	if decision.Gap && decision.Status != "repair" && !s.gap {
-		s.gap = true
-		return s, true
+	if decision.Gap && decision.Status != "repair" {
+		told := s
+		told.gap, told.rowNoted, told.againNoted = true, max(s.rowNoted, uint8(decision.NotedListLost)), max(s.againNoted, uint8(decision.NotedListAgain))
+		if told != s {
+			return told, true
+		}
 	}
 	if decision.WholeWanted != nil && (!s.copy.wanted || s.copy.wantedAbove != uint8(decision.WholeWanted.Above.LogSeq) || s.copy.wantedGeneration != modelNumber(decision.WholeWanted.Above.LogID) || s.copy.wantedEvery != decision.WholeWanted.Every) {
 		next := s.copy
@@ -261,7 +266,7 @@ func (s listModel) reconcile(i int) (listModel, bool) {
 	switch decision.Status {
 	case "repair":
 		if decision.Entry.WriteID != finished.WriteID {
-			repairFacts := LandingFacts{LogID: modelID(s.generation), Finished: finished, Recovered: decision.Entry, Before: &before, LogLast: uint64(s.next - 1), Above: &decision.Above, Fanout: facts.Fanout, Row: facts.Row, RowID: facts.RowID}
+			repairFacts := LandingFacts{LogID: modelID(s.generation), Finished: finished, Recovered: decision.Entry, Before: &before, LogLast: uint64(s.next - 1), Above: &decision.Above, Fanout: facts.Fanout, Row: facts.Row, RowID: facts.RowID, RowLogID: facts.RowLogID}
 			if s.length != 0 {
 				landing := modelRuleEntry(s.last())
 				repairFacts.Landing = &landing
@@ -331,6 +336,7 @@ func (s listModel) successors() ([]listModel, int) {
 		n := s
 		n.recordLosses--
 		n.copy, n.previous, n.previousKnown = s.previous, modelCopy{}, false
+		n.rowNoted, n.againNoted = 0, 0
 		for i := range n.programs {
 			if n.programs[i].stage != 0 {
 				n.programs[i].revision++
@@ -345,7 +351,7 @@ func (s listModel) successors() ([]listModel, int) {
 			n.restores--
 			n.generation++
 			n.length, n.next, n.fanout = kept, 1, 0
-			n.gap = false
+			n.gap, n.rowNoted, n.againNoted = false, 0, 0
 			for j := range n.log {
 				if j < int(kept) {
 					n.log[j].generation = n.generation

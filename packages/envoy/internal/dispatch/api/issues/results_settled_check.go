@@ -220,9 +220,7 @@ func (s *Server) unreadableNamedCheck(ctx context.Context, q core.Queryer, err e
 		return err
 	}
 	var owed bool
-	if err := q.QueryRow(ctx, `
-		select exists (select 1 from document_block_versions where artifact_id = $1 and version is null)
-	`, unreadable.ArtifactID).Scan(&owed); err != nil {
+	if err := q.QueryRow(ctx, `select `+refs.BlockIndexBehind("$1"), unreadable.ArtifactID).Scan(&owed); err != nil {
 		return fmt.Errorf("read whether the index of document %s is owed: %w", unreadable.ArtifactID, err)
 	}
 	if !owed {

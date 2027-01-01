@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -64,13 +65,43 @@ func storeResults(t *testing.T, rig *testserver.CheckStatesRig, checks, verdict,
 func newManyHeadsRig(t *testing.T, heads, checks int) *testserver.CheckStatesRig {
 	t.Helper()
 	rig := testserver.NewCheckStatesRig(t, partsBlocks(numberedChecks(checks)...))
+	openManyHeads(t, rig, heads)
+	return rig
+}
+
+func openManyHeads(t *testing.T, rig *testserver.CheckStatesRig, heads int) {
+	t.Helper()
 	for n := 1; n <= heads; n++ {
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 100+n, partsHead(n), "open", rig.Issue)
 		if n%2 == 0 {
 			storeResults(t, rig, "n%", "pass", partsHead(n))
 		}
 	}
-	return rig
+}
+
+func newTasksRig(t *testing.T, verification string) (*testserver.CheckStatesRig, func(head int)) {
+	t.Helper()
+	tasks := testserver.TaskSettlementFixture{TaskWorkflowRig: testserver.NewTaskWorkflowRig(t), Team: uuid.NewString()}
+	tasks.ServeRepositoryRead(apitest.CiJobRepository)
+	testserver.SetDefaultRepository(t, tasks.Handler, core.LegionProjectOfForTest(tasks.Issue.Key), apitest.CiJobRepository)
+	tasks.SetPlan(t, map[string]any{"id": "test", "role": "tester"}, map[string]any{"id": "after", "role": "reviewer", "needs": []string{"test"}})
+	callers, err := tasks.Database.Pool.Leases()
+	if err != nil {
+		t.Fatalf("open the lease pool: %v", err)
+	}
+	rig := &testserver.CheckStatesRig{Handler: tasks.Handler, Database: tasks.Database, Served: tasks.Served, Issue: tasks.Issue.Key, Callers: callers}
+	rig.Verification = rig.Upload(t, rig.Issue, verification)
+	rig.Settler = rig.NewSettler(t, "check states")
+	return rig, func(head int) {
+		t.Helper()
+		pull := 100 + head
+		tasks.ServeTaskPullIdentity(apitest.CiJobRepository, pull)
+		apitest.VerifyFixturePullRepository(t, rig.Database, apitest.CiJobRepository, pull)
+		_, pass := tasks.StartOn(t, "test", apitest.CiJobRepository, pull, partsHead(head))
+		tasks.RequireStoredDecision(t, pass().ID, "pass")
+		tasks.StartOn(t, "after", apitest.CiJobRepository, pull, partsHead(head))
+		testserver.SettleOwed(t, rig)
+	}
 }
 
 const (
@@ -88,6 +119,22 @@ const (
 func newChangedSetRig(t *testing.T) *testserver.CheckStatesRig {
 	t.Helper()
 	rig := testserver.NewCheckStatesRig(t, partsBlocks("a01", "removed"))
+	settleTheSet(t, rig)
+	changeTheSet(t, rig)
+	return rig
+}
+
+func newChangedSetRigWithTasks(t *testing.T) *testserver.CheckStatesRig {
+	t.Helper()
+	rig, runTasksAt := newTasksRig(t, partsBlocks("a01", "removed"))
+	settleTheSet(t, rig)
+	runTasksAt(partsReadyBefore)
+	changeTheSet(t, rig)
+	return rig
+}
+
+func settleTheSet(t *testing.T, rig *testserver.CheckStatesRig) {
+	t.Helper()
 	for n := partsStillEmpty; n <= partsLeft; n++ {
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 100+n, partsHead(n), "open", rig.Issue)
 	}
@@ -98,6 +145,10 @@ func newChangedSetRig(t *testing.T) *testserver.CheckStatesRig {
 		storeResults(t, rig, "removed", "pass", partsHead(n))
 	}
 	testserver.SettleOwed(t, rig)
+}
+
+func changeTheSet(t *testing.T, rig *testserver.CheckStatesRig) {
+	t.Helper()
 	rig.Exec(t, `update check_states set event_seq = 0 where issue_key = $1 and head_sha = $2 and check_block_id = 'a01'`,
 		rig.Issue, partsHead(partsBacklog))
 	rig.Exec(t, `update check_state_sets set verification_serial = null where issue_key = $1 and head_sha = $2`,
@@ -109,7 +160,6 @@ func newChangedSetRig(t *testing.T) *testserver.CheckStatesRig {
 		storeResults(t, rig, "n%", "pass", partsHead(n))
 	}
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 100+partsLeft, partsHead(partsLeft), "closed", rig.Issue)
-	return rig
 }
 
 func startedSettler(t *testing.T, rig *testserver.CheckStatesRig, caller string) *delivery.CheckStatesSettlerForTest {
@@ -119,6 +169,11 @@ func startedSettler(t *testing.T, rig *testserver.CheckStatesRig, caller string)
 		t.Fatalf("read the backlog at the start: %v", err)
 	}
 	return settler
+}
+
+func addATask(t *testing.T, rig *testserver.CheckStatesRig) {
+	t.Helper()
+	rig.Exec(t, `insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, 'default', 'default')`, rig.Issue)
 }
 
 func partsRecord(t *testing.T, database *store.Store, issue string) []string {
@@ -141,6 +196,8 @@ func partsRecord(t *testing.T, database *store.Store, issue string) []string {
 			'basis owed', basis_owed is not null, 'parent basis owed', parent_verification_owed is not null)
 		from check_state_serials where issue_key = $1`,
 		`select concat_ws(' ', 'mark', failures, 'due', due_at <= now()) from check_states_owed where issue_key = $1 order by id`,
+		`select concat_ws(' ', 'report', summary, task_decision) from workflow_run_reports where issue_key = $1 order by seq`,
+		`select 'notices ' || count(*) from events where issue_key = $1 and type = 'message.created'`,
 	} {
 		rows, err := database.Pool.Query(testwait.Context(t), read, issue)
 		if err != nil {
@@ -171,7 +228,7 @@ func mostEventsOfATransaction(t *testing.T, database *store.Store, after int64) 
 	var most int
 	if err := database.Pool.QueryRow(testwait.Context(t), `
 		select coalesce(max(written), 0) from (
-			select count(*) as written from events where type = 'check.state_changed' and id > $1 group by xmin
+			select count(*) as written from events where id > $1 group by xmin
 		) transactions`, after).Scan(&most); err != nil {
 		t.Fatalf("read the most events that one transaction wrote: %v", err)
 	}
@@ -180,55 +237,96 @@ func mostEventsOfATransaction(t *testing.T, database *store.Store, after int64) 
 
 func TestALargeSettleLetsOtherEventsPassBetweenItsParts(t *testing.T) {
 	t.Parallel()
-	const heads, checks = 25, 20
-	rig := newManyHeadsRig(t, heads, checks)
-	hold := newHoldOnce(t)
-	(*core.CheckStatesHooksAfterPartForTest(delivery.CheckStatesSettlerHooksForTest(rig.Settler))) = hold.Hook
-	after := apitest.LastEventID(t, rig.Database)
-	settled := make(chan [3]bool, 1)
-	go func() {
-		ran, failed, owed := delivery.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
-		settled <- [3]bool{ran, failed, owed}
-	}()
-	results := func() string {
-		return apitest.DispatchRequest(t, rig.Handler, "GET", "/api/v1/issues/"+rig.Issue+"/results", nil, "alice").Body.String()
-	}
+	const heads, checks, tested = 25, 20, 2
+	for _, row := range []struct {
+		name string
+		rig  func(t *testing.T) *testserver.CheckStatesRig
+		want []string
+	}{
+		{"without a task", func(t *testing.T) *testserver.CheckStatesRig { return newManyHeadsRig(t, heads, checks) }, []string{"notices 0"}},
+		{"with a test that stands and an agent that uses it", func(t *testing.T) *testserver.CheckStatesRig {
+			rig, runTasksAt := newTasksRig(t, partsBlocks(numberedChecks(checks)...))
+			openManyHeads(t, rig, heads)
+			testserver.SettleOwed(t, rig)
+			runTasksAt(tested)
+			for n := 1; n <= heads; n++ {
+				storeResults(t, rig, "n%", "pass", partsHead(n))
+			}
+			return rig
+		}, []string{"report test is done pass", "notices 0"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := row.rig(t)
+			hold := newHoldOnce(t)
+			(*core.CheckStatesHooksAfterPartForTest(delivery.CheckStatesSettlerHooksForTest(rig.Settler))) = hold.Hook
+			after := apitest.LastEventID(t, rig.Database)
+			settled := make(chan [3]bool, 1)
+			go func() {
+				ran, failed, owed := delivery.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
+				settled <- [3]bool{ran, failed, owed}
+			}()
+			results := func() string {
+				return apitest.DispatchRequest(t, rig.Handler, "GET", "/api/v1/issues/"+rig.Issue+"/results", nil, "alice").Body.String()
+			}
 
-	var outcome [3]bool
-	var between string
-	select {
-	case outcome = <-settled:
-		t.Error("the settle ended before an event of another issue could pass the safe horizon")
-	case <-hold.reached:
-		rig.FileIssue(t, "Another issue")
-		other := apitest.LastEventID(t, rig.Database)
-		if safe, err := events.NewHorizon(rig.Database.Pool).Await(testwait.Context(t)); err != nil || safe < other {
-			t.Errorf("the safe horizon between two parts is %d, %v; want at least %d, the other issue's event", safe, err, other)
-		}
-		if written := len(apitest.CheckStateEventsAfter(t, rig.Database, after)); written >= heads*checks {
-			t.Errorf("the settle had written %d of its %d events when the other issue's event passed, want fewer", written, heads*checks)
-		}
-		between = results()
-		hold.Release()
-		outcome = testwait.Receive(t, "the settle to end", settled)
-	}
-	if outcome != [3]bool{true, false, false} {
-		t.Fatalf("the settle answered ran, failed, owed = %v, want one that ran and left nothing", outcome)
-	}
-	if most := mostEventsOfATransaction(t, rig.Database, after); most > 50 {
-		t.Errorf("one transaction of the settle wrote %d events, want at most 50", most)
-	}
-	if written := len(apitest.CheckStateEventsAfter(t, rig.Database, after)); written != heads*checks {
-		t.Errorf("the settle published %d events, want %d", written, heads*checks)
-	}
-	if ended := results(); between != "" && between != ended {
-		t.Errorf("the results of %s between two parts are\n%s\nwant those after the settle\n%s", rig.Issue, between, ended)
+			var outcome [3]bool
+			var between string
+			select {
+			case outcome = <-settled:
+				t.Error("the settle ended before an event of another issue could pass the safe horizon")
+			case <-hold.reached:
+				apitest.CreateIssue(t, rig.Handler, map[string]any{
+					"project": core.LegionProjectOfForTest(rig.Issue), "title": "Another issue", "spec": "A spec\n", "force": true,
+				}, "alice")
+				other := apitest.LastEventID(t, rig.Database)
+				if safe, err := events.NewHorizon(rig.Database.Pool).Await(testwait.Context(t)); err != nil || safe < other {
+					t.Errorf("the safe horizon between two parts is %d, %v; want at least %d, the other issue's event", safe, err, other)
+				}
+				if written := len(apitest.CheckStateEventsAfter(t, rig.Database, after)); written >= heads*checks {
+					t.Errorf("the settle had written %d of its %d events when the other issue's event passed, want fewer", written, heads*checks)
+				}
+				between = results()
+				hold.Release()
+				outcome = testwait.Receive(t, "the settle to end", settled)
+			}
+			if outcome != [3]bool{true, false, false} {
+				t.Fatalf("the settle answered ran, failed, owed = %v, want one that ran and left nothing", outcome)
+			}
+			if most := mostEventsOfATransaction(t, rig.Database, after); most > 50 {
+				t.Errorf("one transaction of the settle wrote %d events, want at most 50", most)
+			}
+			if written := len(apitest.CheckStateEventsAfter(t, rig.Database, after)); written != heads*checks {
+				t.Errorf("the settle published %d events, want %d", written, heads*checks)
+			}
+			if ended := results(); between != "" && between != ended {
+				t.Errorf("the results of %s between two parts are\n%s\nwant those after the settle\n%s", rig.Issue, between, ended)
+			}
+			told := slices.DeleteFunc(partsRecord(t, rig.Database, rig.Issue), func(line string) bool {
+				return !strings.HasPrefix(line, "report ") && !strings.HasPrefix(line, "notices ")
+			})
+			if !slices.Equal(told, row.want) {
+				t.Errorf("the settle left the reports and notices %q, want %q", told, row.want)
+			}
+		})
 	}
 }
 
 func TestASettleThatStopsBetweenPartsEndsAsOneThatDidNot(t *testing.T) {
 	t.Parallel()
-	whole := newChangedSetRig(t)
+	prepared := func(t *testing.T, onlyBasisOwed, withTasks bool) *testserver.CheckStatesRig {
+		t.Helper()
+		newRig := newChangedSetRig
+		if withTasks {
+			newRig = newChangedSetRigWithTasks
+		}
+		rig := newRig(t)
+		if onlyBasisOwed {
+			leaveOnlyBasisOwed(t, rig)
+		}
+		return rig
+	}
+	whole := prepared(t, false, false)
 	after := apitest.LastEventID(t, whole.Database)
 	delivery.CheckStatesSettlerPassForTest(startedSettler(t, whole, "a settler that does not stop"), poolguard.WithTransactionTracking(t.Context()))
 	changed := apitest.CheckStateEventsAfter(t, whole.Database, after)
@@ -255,26 +353,29 @@ func TestASettleThatStopsBetweenPartsEndsAsOneThatDidNot(t *testing.T) {
 		}
 		return record
 	}
-	basisAlone := newChangedSetRig(t)
-	leaveOnlyBasisOwed(t, basisAlone)
-	delivery.CheckStatesSettlerPassForTest(startedSettler(t, basisAlone, "a settler that does not stop"), poolguard.WithTransactionTracking(t.Context()))
+	wholeRecord := func(onlyBasisOwed, withTasks bool) []string {
+		rig := prepared(t, onlyBasisOwed, withTasks)
+		delivery.CheckStatesSettlerPassForTest(startedSettler(t, rig, "a settler that does not stop"), poolguard.WithTransactionTracking(t.Context()))
+		return recordOf(rig)
+	}
+	basisAlone, withTasks := wholeRecord(true, false), wholeRecord(false, true)
 
 	for _, row := range []struct {
-		name    string
-		parts   int
-		prepare func(t *testing.T, rig *testserver.CheckStatesRig)
-		want    []string
+		name                     string
+		parts, events            int
+		onlyBasisOwed, withTasks bool
+		want                     []string
 	}{
-		{"inside a head", 1, nil, recordOf(whole)},
-		{"after a head's last state", 2, nil, recordOf(whole)},
-		{"in a settle that only basis_owed owes", 1, leaveOnlyBasisOwed, recordOf(basisAlone)},
+		{"inside a head", 1, 50, false, false, recordOf(whole)},
+		{"after a head's last state", 2, 100, false, false, recordOf(whole)},
+		{"in a settle that only basis_owed owes", 1, 50, true, false, basisAlone},
+		{"before the head where a test stands", 1, 40, false, true, withTasks},
+		{"after the head where a test stands", 2, 80, false, true, withTasks},
+		{"in a settle with tasks that only basis_owed owes", 1, 40, true, true, wholeRecord(true, true)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newChangedSetRig(t)
-			if row.prepare != nil {
-				row.prepare(t, rig)
-			}
+			rig := prepared(t, row.onlyBasisOwed, row.withTasks)
 			owed := func() string {
 				t.Helper()
 				var basis string
@@ -285,25 +386,26 @@ func TestASettleThatStopsBetweenPartsEndsAsOneThatDidNot(t *testing.T) {
 				return fmt.Sprintf("marks %v, basis_owed %q", markIDs(apitest.MarksHeld(t, rig.Database, rig.Issue)), basis)
 			}
 			owedBefore := owed()
-			if written := len(settleParts(t, rig, startedSettler(t, rig, "a settler that stops"), row.parts)); written != 50*row.parts {
-				t.Fatalf("the settle that stopped after %d parts published %d events, want %d", row.parts, written, 50*row.parts)
+			if written := len(settleParts(t, rig, startedSettler(t, rig, "a settler that stops"), row.parts)); written != row.events {
+				t.Fatalf("the settle that stopped after %d parts published %d events, want %d", row.parts, written, row.events)
 			}
 			if left := owed(); left != owedBefore {
 				t.Errorf("the settle that stopped left %s, want what was owed before it: %s", left, owedBefore)
 			}
 			for _, gone := range []struct {
-				head  int
-				check string
-			}{{partsLeft, "a01"}, {partsLeft, "removed"}, {partsReadyBeforeToo, "removed"}} {
-				if _, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, partsHead(gone.head), gone.check); !held {
-					t.Errorf("the row of %s at head %d went before its head's turn", gone.check, gone.head)
+				head     int
+				check    string
+				wantHeld bool
+			}{{partsLeft, "a01", !row.withTasks}, {partsLeft, "removed", !row.withTasks}, {partsReadyBeforeToo, "removed", true}} {
+				if _, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, partsHead(gone.head), gone.check); held != gone.wantHeld {
+					t.Errorf("the row of %s at head %d is held = %v after the stop, want %v", gone.check, gone.head, held, gone.wantHeld)
 				}
 			}
 			if _, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, partsHead(partsStillEmpty), "removed"); held {
 				t.Errorf("the row of the check that left head %d stayed after the list that does not name it was stored", partsStillEmpty)
 			}
-			if !holdsPublishedSet(t, rig.Database, rig.Issue, apitest.CiJobRepository, partsHead(partsLeft)) {
-				t.Error("the set of the head that left went before the last part")
+			if held := holdsPublishedSet(t, rig.Database, rig.Issue, apitest.CiJobRepository, partsHead(partsLeft)); held == row.withTasks {
+				t.Errorf("the set of the head that left is held = %v after the stop, want %v", held, !row.withTasks)
 			}
 
 			delivery.CheckStatesSettlerPassForTest(startedSettler(t, rig, "a settler that starts again"), poolguard.WithTransactionTracking(t.Context()))
@@ -693,32 +795,42 @@ func requireWritesGoFirstOnce(t *testing.T, rig *testserver.CheckStatesRig, anot
 	}
 }
 
-// TestASettleStopsOnceItLostItsLeaseOrItsSerialMoved: between two parts of a settle another process
-// takes the issue's lease, or another settle moves the serial. The settle stops with its first part
-// published, and the next one publishes each state that is left once. Only a settler writes the
-// serial, and one that lost its lease is refused before the serial is read, so the serial's row is
-// for a server of a release whose settler does not fence its writes, which runs beside this one
-// during a deploy.
+// TestASettleStopsOnceItLostItsLeaseOrItsSerialMoved: a settle that is disturbed between two parts stops with
+// its first part published, and the next one publishes each state that is left once. Where the issue got its
+// first task, the next settle also sends a quiet event with no state for each head that the first part told,
+// since the tasks have not seen those heads under their new scope. Only a settler writes the serial, and one
+// that lost its lease is refused before the serial is read, so the serial's row is for a server of a release
+// whose settler does not fence its writes, which runs beside this one during a deploy.
 func TestASettleStopsOnceItLostItsLeaseOrItsSerialMoved(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name    string
-		disturb func(t *testing.T, rig *testserver.CheckStatesRig)
+		name        string
+		hasATask    bool
+		part        int
+		scopeEvents int
+		disturb     func(t *testing.T, rig *testserver.CheckStatesRig)
 	}{
-		{"another process took its lease", func(t *testing.T, rig *testserver.CheckStatesRig) {
+		{"another process took its lease", false, 50, 0, func(t *testing.T, rig *testserver.CheckStatesRig) {
 			lease := delivery.CheckStatesLeasePrefixForTest + rig.Issue
 			dutytest.LoseLease(t, rig.Database.Pool, lease)
 			if !duty.ExclusiveFenced(t.Context(), nil, delivery.CheckStatesSettlerLeasesForTest(rig.NewSettler(t, "the lease's next holder")), lease, time.Time{}, 0, func(context.Context) {}) {
 				t.Fatalf("no other process could take the lease of %s", rig.Issue)
 			}
 		}},
-		{"another settle moved the serial", func(t *testing.T, rig *testserver.CheckStatesRig) {
+		{"another settle moved the serial", false, 50, 0, func(t *testing.T, rig *testserver.CheckStatesRig) {
 			rig.Exec(t, `update check_state_serials set serial = serial + 1 where issue_key = $1`, rig.Issue)
+		}},
+		{"the issue's first task was added", false, 50, 3, addATask},
+		{"the issue's last task was removed", true, 40, 0, func(t *testing.T, rig *testserver.CheckStatesRig) {
+			rig.Exec(t, `delete from workflow_task_slots where issue_key = $1`, rig.Issue)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newChangedSetRig(t)
+			if row.hasATask {
+				addATask(t, rig)
+			}
 			settler := startedSettler(t, rig, "a settler that is disturbed")
 			parts := 0
 			(*core.CheckStatesHooksAfterPartForTest(delivery.CheckStatesSettlerHooksForTest(settler))) = func(string) {
@@ -732,20 +844,36 @@ func TestASettleStopsOnceItLostItsLeaseOrItsSerialMoved(t *testing.T) {
 			if _, failed, _ := delivery.CheckStatesSettlerSettleForTest(settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue); !failed {
 				t.Error("the disturbed settle answered no failure, want one that says that it stopped")
 			}
-			if written := len(apitest.CheckStateEventsAfter(t, rig.Database, after)); written != 50 {
-				t.Errorf("the disturbed settle published %d events, want the 50 of its first part", written)
+			if written := len(apitest.CheckStateEventsAfter(t, rig.Database, after)); written != row.part {
+				t.Errorf("the disturbed settle published %d events, want the %d of its first part", written, row.part)
 			}
-			if sent := len(published); sent != 50 {
-				t.Errorf("the broker's subscriber holds %d events, want the 50 of the part that committed", sent)
+			if sent := len(published); sent != row.part {
+				t.Errorf("the broker's subscriber holds %d events, want the %d of the part that committed", sent, row.part)
 			}
 			if left := markIDs(apitest.MarksHeld(t, rig.Database, rig.Issue)); !slices.Equal(left, marks) {
 				t.Errorf("the disturbed settle left the marks %v, want %v", left, marks)
 			}
 
 			delivery.CheckStatesSettlerPassForTest(startedSettler(t, rig, "the next settler"), poolguard.WithTransactionTracking(t.Context()))
-			wantEachStateOnce(t, rig, after, partsChangedStates)
+			wantEachStateOnce(t, rig, after, partsChangedStates+row.scopeEvents)
 		})
 	}
+}
+
+func TestHeadsWhoseScopeAloneChangesAreToldInParts(t *testing.T) {
+	t.Parallel()
+	const heads, part = 10, 4
+	rig := newManyHeadsRig(t, heads, 1)
+	testserver.SettleOwed(t, rig)
+	addATask(t, rig)
+	rig.Exec(t, `select check_scope_owe_issue($1)`, rig.Issue)
+	(*core.CheckStatesSchedulePartForTest(delivery.CheckStatesSettlerScheduleForTest(rig.Settler))) = part
+	after := apitest.LastEventID(t, rig.Database)
+	settleBy(t, rig, rig.Settler)
+	if most := mostEventsOfATransaction(t, rig.Database, after); most > part {
+		t.Errorf("one transaction of the settle wrote %d events, want at most %d", most, part)
+	}
+	wantEachStateOnce(t, rig, after, heads)
 }
 
 func TestAWriteBetweenTwoPartsIsPublishedInTheNextRound(t *testing.T) {

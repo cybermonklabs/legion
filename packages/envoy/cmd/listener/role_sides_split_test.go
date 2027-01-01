@@ -38,7 +38,6 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
-	"github.com/sjawhar/envoy/topology"
 )
 
 // splitHub is a hub at natslayout.StepContainment behind the broker's auth service: each store lies in its own
@@ -110,7 +109,7 @@ func splitConfig(t *testing.T, layout natslayout.Layout, keys testnats.CalloutKe
 		for _, export := range account.ServiceExports {
 			service := table{"service": export.Subject, "accounts": export.To}
 			if export.Response.Type != 0 {
-				service["response_type"] = map[topology.ResponseType]string{topology.ResponseSingleton: "singleton", topology.ResponseStream: "stream"}[export.Response.Type]
+				service["response_type"] = map[natslayout.ResponseType]string{natslayout.ResponseSingleton: "singleton", natslayout.ResponseStream: "stream"}[export.Response.Type]
 			}
 			if export.Response.Threshold != 0 {
 				service["response_threshold"] = export.Response.Threshold.String()

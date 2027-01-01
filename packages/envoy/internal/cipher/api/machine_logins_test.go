@@ -17,6 +17,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -171,6 +174,55 @@ func TestAPersonRevokesTheirOwnMachineLogin(t *testing.T) {
 	}
 	if status, body := ts.ui(t, http.MethodPost, revokePath, map[string]any{"approver": testApprover}); status != http.StatusOK {
 		t.Fatalf("revoking it again = %d %s, want 200", status, body)
+	}
+}
+
+func TestTheOperatorEndsAPersonsOwnMachineLoginsAlone(t *testing.T) {
+	t.Parallel()
+	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{testApprover: projectaccess.MemberFull})
+	ts := newTestServerWith(t, func(d *api.Deps) {
+		withOperator(t, "")(d)
+		d.Enroll.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
+	})
+	own, machineKey := ts.mintLauncherCredential(t, testApprover, "example-host-devbox")
+	another, _ := ts.mintLauncherCredential(t, "bob@example.com", "example-host-laptop")
+	service, _ := ts.mintOutstandingServiceCredential(t, testApprover)
+	box, boxKey := ts.enrolledBox(t, machineKey, own, "box-"+t.Name())
+	pending := ts.requestAs(t, boxKey, box, "DEEL_API_KEY")
+	asked := dispatch.Calls()
+	bearer := map[string]string{"Authorization": "Bearer " + ts.operatorToken(t, "")}
+
+	status, body := ts.req(t, http.MethodGet, "/v1/launcher-credentials?approver="+testApprover, bearer, nil)
+	if got := machineRows(t, body, false); status != http.StatusOK || !slices.Equal(got, machineRows(t, ts.operatorGet(t, machineKey, own, "/v1/operator/machines"), false)) || len(got) != 1 {
+		t.Fatalf("the operator's list of the machine logins of %s = %d %s, want the one row that the person's own machine lists, and not the service's login", testApprover, status, body)
+	}
+	revoke := func(id string) (int, []byte) {
+		t.Helper()
+		return ts.req(t, http.MethodPost, "/v1/launcher-credentials/"+id+"/revoke-by-approver", bearer, map[string]any{"approver": testApprover})
+	}
+	_, unknown := revoke(uuid.NewString())
+	for what, id := range map[string]string{"another person's login": another, "a service's login": service} {
+		if status, body := revoke(id); status != http.StatusNotFound || decode[wireError](t, body) != decode[wireError](t, unknown) {
+			t.Errorf("the operator's revoke of %s as %s = %d %s, want 404 as for an unknown id, %s", what, testApprover, status, body, unknown)
+		}
+		if ts.credentialRevoked(t, id) {
+			t.Errorf("%s ended", what)
+		}
+	}
+	if status, body := revoke(own); status != http.StatusOK || decode[stateBody](t, body).State != "revoked" {
+		t.Fatalf("the operator's revoke of the person's own login = %d %s, want 200 revoked", status, body)
+	}
+	if calls := dispatch.Calls(); calls != asked {
+		t.Errorf("the operator's calls asked Dispatch %d times, want none: they are for when it is away", calls-asked)
+	}
+	for _, recorded := range []struct{ query, want string }{
+		{`select distinct actor from audit where kind in ('launcher_credential.revoked', 'enrollment.revoked')`, "operator:" + holdOperatorAccount},
+		{`select detail->>'reason' from audit where kind = 'enrollment.revoked'`, "the operator revoked its machine login"},
+		{`select decided_by from requests where id = '` + pending.RequestID + `'`, "operator:" + holdOperatorAccount},
+	} {
+		if got := ts.column(t, recorded.query); !slices.Equal(got, []string{recorded.want}) {
+			t.Errorf("%s = %q, want %q", recorded.query, got, recorded.want)
+		}
 	}
 }
 

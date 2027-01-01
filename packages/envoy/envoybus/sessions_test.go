@@ -208,3 +208,14 @@ func TestAReadForAMoveRefusesAProject(t *testing.T) {
 		require.ErrorAs(t, err, &refused, word)
 	}
 }
+
+func TestAReadForAMoveRefusesAProject(t *testing.T) {
+	t.Parallel()
+	project := "TEST"
+	client := connectSessions(t, testnats.StartGranted(t).AdminURL, "")
+	for _, word := range []string{listenerwire.ResolveReadLiveMove, listenerwire.ResolveReadStoppedMove, listenerwire.ResolveReadStoppedMoveRegistration} {
+		_, err := client.Read(t.Context(), listenerwire.SendsResolveReadRequest{ReadOnly: word, SessionID: "ses_a", Project: &project})
+		var refused *envoybus.ErrBadRequest
+		require.ErrorAs(t, err, &refused, word)
+	}
+}

@@ -934,12 +934,12 @@ function roleMessage(marker: string): Promise<unknown> {
 }
 
 async function newIssue(title: string, project = "DIN"): Promise<string> {
-  return String(((await asPerson("POST", "/api/v1/issues", { project, title })) as Json).key);
+  return String(((await asPerson("POST", "/api/v2/issues", { project, title })) as Json).key);
 }
 
 async function issueRoutedTo(routed: string): Promise<string> {
   const key = await newIssue(`An issue routed to ${routed}`);
-  await asPerson("PATCH", `/api/v1/issues/${encodeURIComponent(key)}`, { route: `role:${routed}` });
+  await asPerson("PATCH", `/api/v2/issues/${encodeURIComponent(key)}`, { route: `role:${routed}` });
   await awaitSql(
     `select not exists (select 1 from events where issue_key = '${key}' and published_at is null)`,
     `the events of ${key} were not sent`
