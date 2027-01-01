@@ -426,6 +426,13 @@ func TestStagingWindowJudgesAPushAnotherFollowed(t *testing.T) {
 			push(t, w, 1).Cancel = c
 		}
 	}
+	// noReason reads Dispatch's null reason into push 1's cancel, as the recording reads lost work
+	// that an earlier build stored with no reason.
+	noReason := func(t *testing.T, w *stagingWindowRecord) {
+		if err := json.Unmarshal([]byte("null"), &push(t, w, 1).Cancel.Reason); err != nil {
+			t.Fatal(err)
+		}
+	}
 	and := func(edits ...edit) edit {
 		return func(t *testing.T, w *stagingWindowRecord) {
 			for _, e := range edits {
@@ -487,6 +494,8 @@ func TestStagingWindowJudgesAPushAnotherFollowed(t *testing.T) {
 			"the bot tested the commit of push 1 of staging " + windowS2 + " again at 2026-12-20T02:02:30Z as runs_again, but a listed check still waited then: " +
 				"listed check ci had not ended by 2026-12-20T02:02:30Z at staging commit " + windowRedSHA + ": check run 79002 of App 15368 completed at 2026-12-20T02:03:00Z"},
 		{"an unread work before the run ended", gaveUp("outside_cancel", "02:02:30", jobsWork), 1, 1,
+			gave("02:02:30", jobsWork) + ", before its wait for the listed checks began at 2026-12-20T02:03:00Z, when run 9002 ended on GitHub"},
+		{"an unread work whose reason an earlier build did not store, not runs_again", and(gaveUp("runs_again", "02:02:30", jobsWork), noReason), 1, 1,
 			gave("02:02:30", jobsWork) + ", before its wait for the listed checks began at 2026-12-20T02:03:00Z, when run 9002 ended on GitHub"},
 		{"an unread work of a run the bot never bound, before the grace", and(gaveUp("outside_cancel", "02:08:00", checksWork), unbound), 1, 1,
 			gave("02:08:00", checksWork) + grace + ", and the recording holds no end of its run"},
