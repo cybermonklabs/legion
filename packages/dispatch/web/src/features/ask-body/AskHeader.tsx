@@ -403,9 +403,10 @@ function CardAskHeader({
               <AgentName
                 actor={session}
                 className={`flex min-h-(--copy-box) min-w-0 items-center ${tooltips ? "whitespace-pre" : "whitespace-pre-wrap"}`}
-                control={(name) => control(askerName(name))}
                 kind="control"
-              />
+              >
+                {(name) => control(askerName(name))}
+              </AgentName>
             )
           : sessionName(
               control(

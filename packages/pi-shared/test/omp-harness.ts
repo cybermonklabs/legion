@@ -651,7 +651,12 @@ export function spawnInteractive(
   };
 }
 
-export function messageStream(blocks: readonly Block[], id: string, inputTokens = 5): string {
+export function messageStream(
+  blocks: readonly Block[],
+  id: string,
+  inputTokens = 5,
+  outputTokens = 1
+): string {
   const events: [string, unknown][] = [
     [
       "message_start",
@@ -711,7 +716,7 @@ export function messageStream(blocks: readonly Block[], id: string, inputTokens 
     {
       type: "message_delta",
       delta: { stop_reason: stopReason, stop_sequence: null },
-      usage: { output_tokens: 1 },
+      usage: { output_tokens: outputTokens },
     },
   ]);
   events.push(["message_stop", { type: "message_stop" }]);

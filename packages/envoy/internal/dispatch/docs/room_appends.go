@@ -39,11 +39,19 @@ type BrowserUpdate struct {
 	guarded        []guardedRange
 	landed         []guardedRange
 	refusedCut     *[][2]uint64
+
+	othersMeasured   int64
+	unmeasuredCredit *UpdateCredit
 }
 
 var errSocketProjectAccess = fmt.Errorf("%w: the document socket no longer has project access", ErrServiceUnavailable)
 
-type parkedWriteAdmissionKey struct{}
+type parkedEntryKey struct{}
+
+func unplacedUpdate(ctx context.Context, update []byte) BrowserUpdate {
+	entry, _ := ctx.Value(parkedEntryKey{}).(parkedBytes)
+	return BrowserUpdate{Update: update, othersMeasured: entry.othersMeasured, unmeasuredCredit: entry.credit}
+}
 
 func checkSocketProjectAccess(ctx context.Context, q store.Queryer, room string, flush *RoomFlush, updates []BrowserUpdate) error {
 	var scratch [4]*schemaAdmission
@@ -67,8 +75,8 @@ func checkSocketProjectAccess(ctx context.Context, q store.Queryer, room string,
 		checked = append(checked, admission)
 		return nil
 	}
-	if parked, ok := ctx.Value(parkedWriteAdmissionKey{}).(*schemaAdmission); ok {
-		return check(parked)
+	if parked, ok := ctx.Value(parkedEntryKey{}).(parkedBytes); ok {
+		return check(parked.admission)
 	}
 	var instance *roomInstance
 	for _, update := range updates {
@@ -263,6 +271,9 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		}
 	}
 	updates = updates[:admitted]
+	if gating != nil {
+		updates = countUnmeasured(updates, gating, head)
+	}
 	if err := checkSocketProjectAccess(ctx, tx, room, flush, updates); err != nil {
 		return 0, err
 	}
@@ -270,6 +281,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	if err != nil || len(updates) == 0 {
 		return 0, err
 	}
+	owes = owes || slices.ContainsFunc(updates, func(update BrowserUpdate) bool { return update.ContentChanged })
 	first = persistence.Version(head + 1)
 	plan, err := p.appendWrites(ctx, nil, tx, room, head, updates, owes)
 	if err != nil {

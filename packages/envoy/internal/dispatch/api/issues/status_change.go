@@ -326,9 +326,7 @@ func (run *StatusChangeRun) steps(ctx context.Context, steps []core.StatusChange
 			run.Moved = append(run.Moved, *written.Moved)
 		}
 		run.pointed = run.pointed || claim != nil
-		if s.StatusChangeAfterStep != nil {
-			s.StatusChangeAfterStep(ctx, index)
-		}
+		s.Hooks.RunAfterStatusChangeStep(ctx, index)
 	}
 	return ran, nil
 }

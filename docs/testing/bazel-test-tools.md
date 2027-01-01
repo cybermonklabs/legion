@@ -249,9 +249,9 @@ Without the patch, a change in insertion order alone would select unrelated Go t
 
 ## Compiled types for the source walks
 
-`workflow_source_walk_test` and `intake_source_walk_test` read their dependencies' types from the export data that Bazel compiled (`go_export_data`, `bazel/go/export_data.bzl`), so the test neither builds nor type-checks those dependencies again.
-Bazel supplies the manifest and archives as runfiles.
-Each test uses those imports to type-check its package's checked-in source and the source with a planted fault.
+`workflow_source_walk_test` and `intake_source_walk_test` read their dependencies' types from the export data that Bazel compiled (`go_export_data`, `bazel/go/export_data.bzl`), so neither test builds or type-checks those dependencies again.
+Bazel supplies the manifest and archives as runfiles, and each target names its manifest in `GO_EXPORT_DATA`.
+Both tests read them through one package, `packages/daemon/internal/typedsource`, which type-checks the package's checked-in source against those imports.
 
 ## Go module proxy selection
 

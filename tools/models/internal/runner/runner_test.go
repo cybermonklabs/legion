@@ -878,6 +878,16 @@ func scriptedFaults(t *testing.T, count int) (Runner, selection.Model, *bytes.Bu
 
 var refused = checker.Output{Text: "\n  main\n    1) refusedTest failed after 1 test(s)\n\n  1 failed\n", Code: 1}
 
+func resultRows(printed string) []string {
+	var rows []string
+	for line := range strings.Lines(printed) {
+		if strings.HasPrefix(line, "PASS ") || strings.HasPrefix(line, "FAIL ") || strings.HasPrefix(line, "NORESULT ") {
+			rows = append(rows, line)
+		}
+	}
+	return rows
+}
+
 func TestAFaultCountsOnlyWhenItsTestsPassUnpatched(t *testing.T) {
 	const undecided = "NORESULT fixture mutex fault planted-0 test: unpatched tests did not pass: model/model.qnt"
 	for _, tc := range []struct {
@@ -931,13 +941,7 @@ func TestAFaultCountsOnlyWhenItsTestsPassUnpatched(t *testing.T) {
 					t.Errorf("status = %d, want %d, err = %v", status, tc.status, err)
 				}
 			})
-			var rows []string
-			for line := range strings.Lines(stdout.String()) {
-				if strings.HasPrefix(line, "PASS ") || strings.HasPrefix(line, "FAIL ") || strings.HasPrefix(line, "NORESULT ") {
-					rows = append(rows, line)
-				}
-			}
-			if !slices.EqualFunc(rows, tc.want, strings.HasPrefix) {
+			if rows := resultRows(stdout.String()); !slices.EqualFunc(rows, tc.want, strings.HasPrefix) {
 				t.Errorf("rows = %q, want %q", rows, tc.want)
 			}
 		})
