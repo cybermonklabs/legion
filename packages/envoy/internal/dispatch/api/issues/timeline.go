@@ -48,7 +48,7 @@ const issueTimelineOptionalBudget = time.Second
 type timelineTask struct {
 	Key             string           `json:"key"`
 	IssueKey        string           `json:"issue_key,omitempty"`
-	IssueStatus     string           `json:"issue_status,omitempty"`
+	IssueStatus     string           `json:"issue_status,omitempty" closedset:"issue_status"`
 	IssueClosedAt   *time.Time       `json:"issue_closed_at,omitempty"`
 	TaskStateKnown  *bool            `json:"task_state_known,omitempty"`
 	Label           string           `json:"label"`

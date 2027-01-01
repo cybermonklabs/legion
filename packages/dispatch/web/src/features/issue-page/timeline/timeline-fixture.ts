@@ -112,7 +112,7 @@ export function timelineRead(
 
 export function childIssue(
   key: string,
-  status: string,
+  status: TimelineChildIssue["status"],
   extra: Partial<TimelineChildIssue> = {}
 ): TimelineChildIssue {
   return {

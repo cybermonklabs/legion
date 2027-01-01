@@ -2744,7 +2744,7 @@ test("a child in retro or in a status the page does not know has started and sho
       child_issues: [
         childIssue("R-1", "retro"),
         childIssue("T-1", "testing", { spans: [statusSpan("testing", -168, -160)] }),
-        childIssue("U-1", "anything"),
+        childIssue("U-1", "anything" as never),
         childIssue("D-1", "done", { closed_at: hoursFromNow(-2) }),
       ],
     })

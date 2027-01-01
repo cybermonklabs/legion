@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
-
-import type { TimelineChildStatusSpan } from "../../../api/types";
+import type { TimelineChildIssue, TimelineChildStatusSpan } from "../../../api/types";
 import { HOUR } from "./timeline-arithmetic";
 import {
   childGroup,
@@ -19,7 +18,8 @@ const at = (hours: number): number => NOW + hours * HOUR;
 
 test("only a child done or closed has finished, todo, backlog, triage and icebox have not started, and every other status has started, retro and a status the page does not know too", () => {
   const group = (status: string, closed: string | null = null) =>
-    childGroup({ closed_at: closed, status });
+    // "anything" is a status the set does not hold, which an older server may still send.
+    childGroup({ closed_at: closed, status: status as TimelineChildIssue["status"] });
   expect(
     ["in_progress", "testing", "needs_review", "retro", "anything"].map((status) => group(status))
   ).toEqual(["moving", "moving", "moving", "moving", "moving"]);

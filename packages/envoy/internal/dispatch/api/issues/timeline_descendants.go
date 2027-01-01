@@ -30,7 +30,7 @@ type timelineChildIssue struct {
 	Key      string                    `json:"key"`
 	Parent   string                    `json:"parent"`
 	Title    string                    `json:"title"`
-	Status   string                    `json:"status"`
+	Status   string                    `json:"status" closedset:"issue_status"`
 	ClosedAt *time.Time                `json:"closed_at" required:"true"`
 	Tasks    int                       `json:"tasks" required:"true"`
 	Spans    []timelineChildStatusSpan `json:"spans" nullable:"true" required:"true"`
