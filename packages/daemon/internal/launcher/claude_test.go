@@ -2158,12 +2158,27 @@ func TestARestoreThatMakesItsRootSyncsTheDirectoryThatHoldsTheHighestDirectoryIt
 	}
 }
 
-func TestAKeeperTakesNoSlashAsItsConfigDirectory(t *testing.T) {
-	_, dsnFile := testdb.DSNFile(t, "legion_keeper_slash_config")
-	env := []string{"CLAUDE_CONFIG_DIR=/", claudelaunch.SessionVariable + "=" + claudeSession,
-		ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile}
-	if k, err := newClaudeKeeper(env, "", "", io.Discard); err == nil || !strings.Contains(err.Error(), "CLAUDE_CONFIG_DIR is /") {
-		t.Errorf("a keeper with CLAUDE_CONFIG_DIR=/ came back %t with %v, want a refusal that names CLAUDE_CONFIG_DIR", k != nil, err)
+func TestAStartWithAClaimTakesSlashAsItsConfigDirectory(t *testing.T) {
+	t.Parallel()
+	c := newClaudeRig(t, Config{})
+	got := c.start(c.command(1, "exec sleep 600", false, "CLAUDE_CONFIG_DIR=/"))
+	if !got.OK {
+		t.Fatalf("a start with a claim and CLAUDE_CONFIG_DIR=/ = %#v, want it to start as on main", got)
+	}
+	c.stopSaving(1)
+}
+
+func TestAStartWithoutAClaimRefusesSlashAsItsConfigDirectory(t *testing.T) {
+	t.Parallel()
+	c := newClaudeRig(t, Config{})
+	command := c.command(1, "exec sleep 600", false, "CLAUDE_CONFIG_DIR=/")
+	command.Claim = ""
+	got := c.start(command)
+	if got.OK {
+		c.stopSaving(1)
+	}
+	if got.OK || !strings.Contains(got.Error, "CLAUDE_CONFIG_DIR is /") {
+		t.Errorf("a start without a claim and with CLAUDE_CONFIG_DIR=/ = %#v, want a refusal that names CLAUDE_CONFIG_DIR", got)
 	}
 }
 

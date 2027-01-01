@@ -424,9 +424,6 @@ func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*cl
 		return nil, refuse("CLAUDE_CONFIG_DIR %q is no absolute directory", configDir)
 	}
 	configDir = filepath.Clean(configDir)
-	if configDir == "/" {
-		return nil, refuse("CLAUDE_CONFIG_DIR is /, the filesystem root, where no directory holds the session's files")
-	}
 	root := configDir
 	if state := filepath.Clean(shimwire.EnvValue(env, "XDG_STATE_HOME")); filepath.IsAbs(state) && state != "/" && inside(state, configDir) {
 		root = state
@@ -492,6 +489,10 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 	if k == nil {
 		closeSessions(conn)
 		return nil
+	}
+	if k.syncRoot() == "/" {
+		closeSessions(conn)
+		return fmt.Errorf("keep Claude Code session %s: CLAUDE_CONFIG_DIR is /, and a start without a claim syncs the directory that holds its root, which / does not have", k.session)
 	}
 	ordered := k.ordered && k.transcript.path != ""
 	if err := k.readLocals(); err != nil {
