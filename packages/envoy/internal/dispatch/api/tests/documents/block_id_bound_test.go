@@ -369,8 +369,8 @@ func TestALongNamedDocumentIsReadByItsOwnReference(t *testing.T) {
 		return false
 	}
 	in := apitest.GraphEdges(t, handler, url.Values{"to": {document}})
-	if in.Node.Kind != "artifact" || in.Node.ID != artifact.ID || !hasEdge(in.Edges, "anchored_to", "comment", comment.ID) {
-		t.Fatalf("?to= the long-named document = node %s %.60q… edges %#v, want it with the comment anchored in it", in.Node.Kind, in.Node.ID, in.Edges)
+	if in.Node.Kind != "artifact" || in.Node.ID != artifact.ID || hasEdge(in.Edges, "anchored_to", "comment", comment.ID) {
+		t.Fatalf("?to= the long-named document = node %s %.60q… edges %#v, want it without the comment anchored in it, of which the store holds no fact", in.Node.Kind, in.Node.ID, in.Edges)
 	}
 	if parts := apitest.GraphEdges(t, handler, url.Values{"to": {document}, "kind": {"part_of"}}); !hasEdge(parts.Edges, "part_of", "block", artifact.RefKey+"#x") {
 		t.Fatalf("?to= the long-named document's part_of edges = %#v, want its block x", parts.Edges)
