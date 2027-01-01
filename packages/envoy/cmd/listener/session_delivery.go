@@ -1007,7 +1007,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	var look *consumerLook
 	plan := func() (err error) {
 		var stands bool
-		start, create, stands, err = m.prepareFor(ctx, d, body.SessionID, topics, filter, startSeq, promised > 0, wasStopped, asked)
+		start, create, stands, err = m.prepareFor(ctx, d, body.SessionID, topics, filter, startSeq, promised > 0, wasStopped, asked, back.Stay)
 		look = &consumerLook{by: lookRegistration, steps: start.Steps}
 		if err != nil || create != nil || start.Created || stands {
 			return err

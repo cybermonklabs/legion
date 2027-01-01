@@ -226,7 +226,10 @@ func TestTheWordThatAnotherListenerHeardCountsHere(t *testing.T) {
 	says(old, true, h.Hear(session, false))
 
 	h.putRecord(session)
-	require.Equal(t, sessionpath.Answer{Side: sessionpath.NotOld}, h.Ask(h.ctx, session, nil), "the record alone")
-	says(elsewhere, true, h.Hear(session, true))
-	says(sessionpath.Answer{Side: sessionpath.NotOld}, true, h.Hear(session, false))
+	open := sessionpath.Answer{Side: sessionpath.NotOld, Open: true}
+	require.Equal(t, open, h.Ask(h.ctx, session, nil), "the record alone")
+	open.Word = true
+	says(open, true, h.Hear(session, true))
+	open.Word = false
+	says(open, true, h.Hear(session, false))
 }

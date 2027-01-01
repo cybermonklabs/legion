@@ -17,6 +17,11 @@ func joinLines(first string, lines []string, last string) string {
 
 func shownTime(at time.Time) string { return at.UTC().Format(time.RFC3339) }
 
+func namesATime(change native.TransferChange, mailFrom time.Time) bool {
+	back := change.Start.Back
+	return !missingInReturn(change, mailFrom).IsZero() || back != nil && back.Left != nil && !back.Left.OldestAt.IsZero()
+}
+
 func linesOfLoss(change native.TransferChange, from time.Time) (lines []string) {
 	start := change.Start
 	since, _ := start.MissingSince()

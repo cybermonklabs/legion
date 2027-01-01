@@ -31,7 +31,7 @@ const (
 // of the old consumer. HandedOver says that it permits that delete or that the last move ended on the new
 // side: no consumer then tells the listener what the session has read, and the move cannot go back. Word
 // says that the session's program has itself named another path, which the other listeners do not hear.
-// Lack says what is missing where Side is NotKnown.
+// Open says that a move of the session has not ended yet. Lack says what is missing where Side is NotKnown.
 type Answer struct {
 	Side       Side
 	Unread     bool
@@ -40,6 +40,7 @@ type Answer struct {
 	Delete     bool
 	HandedOver bool
 	Word       bool
+	Open       bool
 	Lack       Lack
 }
 
@@ -205,6 +206,7 @@ func (r *Records) answer(sessionID string, told *Told, read Read) Answer {
 		Delete:     read.Delete,
 		HandedOver: read.Delete || read.Found == Recorded && !read.Open && read.Change == native.SideNative,
 		Word:       side == NotOld && held.elsewhere,
+		Open:       read.Found == Recorded && read.Open,
 	}
 }
 

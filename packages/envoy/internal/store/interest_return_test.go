@@ -70,6 +70,29 @@ func TestARowTakesTheTopicsOfAReturnOverOnce(t *testing.T) {
 	}
 }
 
+func TestARowKeepsTheNoticeLaneOfTheRoleThatItsSessionHoldsThroughAReturn(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	reg := openRegistry(t, conn)
+	const holder, former, role, lane = "ses_holds_the_role", "ses_held_it_before", "legion-acme-controller", "notifications.legion.acme.controller"
+	const back = "notifications.dispatch.issue.KEY-2.>"
+	for _, sessionID := range []string{former, holder} {
+		if _, _, err := reg.SetRole(sessionID, "m1", role, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := reg.Upsert(Interest{SessionID: sessionID, MachineID: "m1"}, []string{contracts.LegacyAgentSubject(sessionID), lane}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for sessionID, keeps := range map[string]bool{holder: true, former: false} {
+		row, err := reg.TakeReturn(t.Context(), sessionID, 8, []string{back}, false, nil)
+		if err != nil || slices.Contains(row.Topics, lane) != keeps || !slices.Contains(row.Topics, back) {
+			t.Errorf("the row of %s has the topics %v, %v; want the lane there: %t", sessionID, row.Topics, err, keeps)
+		}
+	}
+}
+
 func TestARowThatIsMadeWhileAReturnIsTakenOverGetsItsTopics(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)

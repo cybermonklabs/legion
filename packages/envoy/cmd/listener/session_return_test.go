@@ -266,6 +266,50 @@ func TestATopicThatIsEndedBeforeTheListenerTakesAReturnOverStaysOut(t *testing.T
 	}
 }
 
+func TestARegistrationThatHearsOfAReturnTooLateIsAskedForAgain(t *testing.T) {
+	t.Parallel()
+	const session = "ses_returned_unheard"
+	rig, records := newReturnRig(t, session)
+	records.delivery.returned.ctx = nil
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	records.putReturned(t, session, rig.streamID(t), rig.store(t, otherTopic), func(*native.TransferStart) {})
+	if _, err := rig.deps.registry.TakeReturn(testwait.Context(t), session, 2, []string{otherTopic}, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	rig.refusedSubscribe(t, consumerRegistration(session, "epoch-2")).requireRefused(t, http.StatusServiceUnavailable, listenerwire.CodePathUnknown)
+	rig.subscribe(t, consumerRegistration(session, "epoch-2"))
+	if entry := rig.entry(t, session); entry.ConsumerStay != 2 {
+		t.Fatalf("the session's entry is of the stay %d, want 2", entry.ConsumerStay)
+	}
+}
+
+func TestATopicThatIsEndedWhileAMoveIsOpenIsAskedForAgain(t *testing.T) {
+	t.Parallel()
+	const session, role = "ses_ends_one_too_early", "notifications.role.ends-too-early"
+	rig, records := newReturnRig(t, session)
+	records.delivery.returned.ctx = nil
+	rig.subscribe(t, consumerRegistration(session, "epoch-1", topicBeforeTheMove))
+	ends := func(topic string, status int, code string, follows bool) {
+		t.Helper()
+		answer := httptest.NewRecorder()
+		rig.mux.ServeHTTP(answer, httptest.NewRequest(http.MethodPost, "/v1/interests/unsubscribe", strings.NewReader(`{"session_id":"`+session+`","topics":["`+topic+`"]}`)))
+		var refused listenerwire.APIError
+		if err := json.Unmarshal(answer.Body.Bytes(), &refused); err != nil || answer.Code != status || refused.Code != code {
+			t.Errorf("the end of %s was answered %d %s, want %d %q", topic, answer.Code, answer.Body, status, code)
+		}
+		row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), session)
+		if err != nil || slices.Contains(row.Topics, topicBeforeTheMove) != follows {
+			t.Errorf("after the end of %s the row is %+v, %v; want %s in it: %t", topic, row, err, topicBeforeTheMove, follows)
+		}
+	}
+	records.put(t, session, func(*native.Transfer) {})
+	records.delivery.askSide(testwait.Context(t), session, nil)
+	ends(topicBeforeTheMove, http.StatusServiceUnavailable, listenerwire.CodePathElsewhere, true)
+	ends(role, http.StatusOK, "", true)
+	records.put(t, session, moveEnded(native.SideLegacy, false))
+	ends(topicBeforeTheMove, http.StatusOK, "", false)
+}
+
 func TestAProjectThatCannotBeReadHoldsNoLetterBack(t *testing.T) {
 	t.Parallel()
 	const session, key = "ses_project_unread", "session.ses_project_unread"
@@ -323,14 +367,15 @@ func TestTheLetterAboutAReturnFitsWithTheLongestNames(t *testing.T) {
 		},
 	}}, at, at)
 	letter.EventID, letter.DedupeKey = "0123456789abcdef0123456789abcdef", bus.PublishDedupePrefix+"0123456789abcdef0123456789abcdef"
-	if err := deadLetterRefusal("ses_long", letter); !tells || err != nil {
-		t.Fatalf("the letter tells %t and is refused: %v", tells, err)
+	const since = "from some time before the earliest time above on"
+	if err := deadLetterRefusal("ses_long", letter); !tells || err != nil || !strings.Contains(letter.Payload, since) {
+		t.Fatalf("the letter tells %t and is refused: %v; its text is %q", tells, err, letter.Payload)
 	}
 	if _, tells := letterOfReturn("ses_long", native.TransferChange{Side: native.SideLegacy, Start: &native.TransferStart{}}, time.Time{}, at); tells {
 		t.Fatal("a return that leaves nothing to tell has a letter")
 	}
 	unnamed := native.TransferChange{Side: native.SideLegacy, Start: &native.TransferStart{Back: &native.TransferBack{Left: &native.TransferLeft{Known: true, MoreSubagents: 1}}}}
-	if letter, tells := letterOfReturn("ses_long", unnamed, time.Time{}, at); !tells || !strings.Contains(letter.Payload, "subagents") {
-		t.Fatalf("mail of a subagent that the record only counts tells %t: %q; want a line about it", tells, letter.Payload)
+	if letter, tells := letterOfReturn("ses_long", unnamed, time.Time{}, at); !tells || !strings.Contains(letter.Payload, "subagents") || strings.Contains(letter.Payload, since) {
+		t.Fatalf("mail of a subagent that the record only counts tells %t: %q; want a line about it, and no word of a time that it does not name", tells, letter.Payload)
 	}
 }

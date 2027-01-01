@@ -4,17 +4,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 )
 
 // TakeReturn puts the topics of a session that has come back from the new path into its row, in place of those
-// that the row holds from before, and does so once for the stay with the number stay. A session that has no row
-// gets a stopped one, which its next registration merges into. before says that the session's row has had them
-// already: a row that is gone since had nothing to keep, so the session follows none of them any more.
+// that the row holds from before, and does so once for the stay with the number stay. The row keeps the
+// notice lane of each controller role that the session holds. A session that has no row gets a stopped one, which
+// its next registration merges into. before says that the session's row has had them already: a row that is gone
+// since had nothing to keep, so the session follows none of them any more.
 func (r *Registry) TakeReturn(ctx context.Context, sessionID string, stay uint64, topics []string, before bool, sent kvchunk.Sent) (Interest, error) {
 	for range interestWriteAttempts {
 		cur, revision, err := r.getLatest(ctx, sessionID, readLeader)
@@ -34,7 +37,15 @@ func (r *Registry) TakeReturn(ctx context.Context, sessionID string, stay uint64
 			row = Interest{Stopped: true}
 		}
 		row.SessionID, row.Stay, row.UpdatedAt = sessionID, stay, r.now().UnixMilli()
-		row.Topics = MergedTopics(sessionID, nil, nil, append([]string{contracts.LegacyAgentSubject(sessionID)}, taken...))
+		lanes := slices.DeleteFunc(slices.Clone(cur.Topics), func(topic string) bool {
+			_, lane := bus.ControllerNoticeRole(topic)
+			return !lane
+		})
+		roles, err := r.controllerLaneRoles(ctx, sessionID, lanes)
+		if err != nil {
+			return Interest{}, err
+		}
+		row.Topics = MergedTopics(sessionID, roles, lanes, append([]string{contracts.LegacyAgentSubject(sessionID)}, taken...))
 		if row.Stopped {
 			row.Topics = keptTopics(sessionID, row.Topics)
 		}
