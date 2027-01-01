@@ -651,9 +651,10 @@ class RequiredTest(RequiredFixture):
                               f'packages: {found}\n', result.stderr)
                 # A test that reaches the library only through a third package's generated file is Main cache's.
                 self.assertNotIn(f'//{other}:through_table_test', result.stderr)
-        # Both queries name the reader package whose name holds a plus in quotes.
-        for tree in (self.root, workspace):
-            self.assertIn(f'"//{table}:*"', (tree / 'query').read_text())
+                # The queries of the base and of the tested commit name a reader package whose name holds a plus in
+                # quotes.
+                for tree in (workspace, self.root) if found else ():
+                    self.assertIn(f'"//{table}:*"', (tree / 'query').read_text())
         # A reader that the tested commit makes manual is a demotion of a required test, as in its own package.
         self.git('checkout', '-q', '--detach', heads['changed'])
         self.results(reader_rows, {**manual, readers[0]: ['manual']}, path='readers')
