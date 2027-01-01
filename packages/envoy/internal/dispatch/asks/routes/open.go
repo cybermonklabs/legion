@@ -114,12 +114,12 @@ func (h *Routes) dryRunOpen(r *http.Request, owner Owner, input CreateAskV2Input
 }
 
 // Create opens an ask on /api/v1.
-func (h *Routes) Create(w http.ResponseWriter, r *http.Request, owner Owner) {
+func (h *Routes) Create(w http.ResponseWriter, r *http.Request, owner Owner, keep asking.KeepOpened) {
 	var input CreateAskInput
 	if !h.decode(w, r, &input) {
 		return
 	}
-	opened, suggestions, ok := h.open(w, r, owner, input, nil)
+	opened, suggestions, ok := h.open(w, r, owner, input, nil, keep)
 	if !ok {
 		return
 	}
@@ -157,7 +157,7 @@ func (h *Routes) answerCreated(w http.ResponseWriter, r *http.Request, opened as
 // CreateV2 opens an ask on /api/v2. With the query dry_run=true it checks the ask and the image
 // uploads it plans as the write and the uploads would, answers 204 when every check passes, and
 // stores nothing.
-func (h *Routes) CreateV2(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskV2Input, query AskWriteQuery) {
+func (h *Routes) CreateV2(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskV2Input, query AskWriteQuery, keep asking.KeepOpened) {
 	if query.DryRun {
 		if err := h.dryRunOpen(r, owner, input); err != nil {
 			h.Kit.Refuse(w, r, err)
@@ -171,7 +171,7 @@ func (h *Routes) CreateV2(w http.ResponseWriter, r *http.Request, owner Owner, i
 		return
 	}
 	written := h.NewWritten(r)
-	opened, suggestions, ok := h.open(w, r, owner, input.CreateAskInput, written.ReadBack)
+	opened, suggestions, ok := h.open(w, r, owner, input.CreateAskInput, written.ReadBack, keep)
 	if !ok {
 		return
 	}
@@ -214,7 +214,7 @@ func (h *Routes) answerCreatedV2(w http.ResponseWriter, r *http.Request, written
 	h.Kit.Answer(w, http.StatusCreated, displaymodel.WithSuggestions(displaymodel.AskCreatedV2{AskWriteV2: row, Under: opened.Under}, opened.Advice, suggestions))
 }
 
-func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput, read asking.ReadBack) (asking.Written, *displaymodel.Suggestions, bool) {
+func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input CreateAskInput, read asking.ReadBack, keep asking.KeepOpened) (asking.Written, *displaymodel.Suggestions, bool) {
 	refused := func(err error) (asking.Written, *displaymodel.Suggestions, bool) {
 		h.Kit.Refuse(w, r, err)
 		return asking.Written{}, nil, false
@@ -225,7 +225,7 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 	}
 	offered, endOffer := h.Kit.Offer(r, ask.Question)
 	defer endOffer()
-	opened, err := h.Asks.Open(r.Context(), ask, actor, read)
+	opened, err := h.Asks.Open(r.Context(), ask, actor, read, keep)
 	if err != nil {
 		return refused(err)
 	}
