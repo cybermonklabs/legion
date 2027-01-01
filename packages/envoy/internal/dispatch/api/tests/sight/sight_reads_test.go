@@ -77,6 +77,14 @@ func (w *sightWalk) closedToLimited(route core.ApiRouteForTest) {
 	}
 }
 
+func (w *sightWalk) wantOneRefusal(route core.ApiRouteForTest, reader sightCaller, call apitest.SightCall, response *httptest.ResponseRecorder) {
+	w.t.Helper()
+	if !refusedAsLimitedMember(response) {
+		w.t.Errorf("%s (full members only) at %s as %s answered %d %.600s; want 403 RESTRICTED_MEMBER",
+			sightRouteName(route), call.Target, reader.who, response.Code, response.Body)
+	}
+}
+
 func (w *sightWalk) oneRefusal(route core.ApiRouteForTest, reader sightCaller) {
 	w.t.Helper()
 	name := sightRouteName(route)
@@ -84,9 +92,7 @@ func (w *sightWalk) oneRefusal(route core.ApiRouteForTest, reader sightCaller) {
 		response := w.f.Serve(route, call, reader.login)
 		w.sound(name)
 		w.judge.answer(route, reader.who, call, response)
-		if !refusedAsLimitedMember(response) {
-			w.t.Errorf("%s (full members only) at %s as %s answered %d %.600s; want 403 RESTRICTED_MEMBER", name, call.Target, reader.who, response.Code, response.Body)
-		}
+		w.wantOneRefusal(route, reader, call, response)
 		return response
 	}
 	refusal := ""
@@ -213,10 +219,7 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 				w.judge.tells(route, reader.who, one.call, here, there)
 			}
 			if w.closedTo(route, reader) {
-				if !refusedAsLimitedMember(response) {
-					w.t.Errorf("%s (full members only) at %s as %s answered %d %.600s; want 403 RESTRICTED_MEMBER",
-						name, one.call.Target, reader.who, response.Code, response.Body)
-				}
+				w.wantOneRefusal(route, reader, one.call, response)
 				continue
 			}
 			if reader.refusedElsewhere && response.Code < http.StatusInternalServerError {
