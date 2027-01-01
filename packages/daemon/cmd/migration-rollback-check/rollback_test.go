@@ -3080,12 +3080,14 @@ func TestARecordAcceptsOnlyTheFindingsItLists(t *testing.T) {
 }
 
 // TestEachShippedRecordAcceptsEachOfItsFindingsOnce runs check, with -replay, on a candidate that adds
-// a record's migration, with that record alone and a previous commit whose daemon reads claims. For a
-// compiled-in record the migration is the one this commit embeds; for taskwayRecord it is taskwaySQL.
-// The record accepts each finding it lists, each on a line of its own, and the check goes on to the
-// replay. The test runs for each compiled-in record and for taskwayRecord, whose six findings are the
-// taskway migration's four triggers and two foreign keys, so it still runs a record while accepted.go
-// holds none.
+// a record's migration, with that record alone and a previous commit whose daemon reads claims and
+// that holds the migrations before the record's own, whose names the check reads (previousNames). For
+// a compiled-in record the migrations are those this commit embeds; for taskwayRecord the migration is
+// taskwaySQL. The record accepts each finding it lists, each on a line of its own, and the check goes
+// on to the replay. The test runs for each compiled-in record and for taskwayRecord, whose six findings
+// are the taskway migration's four triggers and two foreign keys, so it still runs a record while
+// accepted.go holds none. It runs too for a record of a CREATE TABLE IF NOT EXISTS claims that names
+// no schema, whose finding comes only from the earlier migration that creates claims.
 func TestEachShippedRecordAcceptsEachOfItsFindingsOnce(t *testing.T) {
 	all, err := migrations.All()
 	if err != nil {
@@ -3096,7 +3098,11 @@ func TestEachShippedRecordAcceptsEachOfItsFindingsOnce(t *testing.T) {
 		if i < 0 {
 			t.Fatalf("record %d names a version not in %s", record.version, from)
 		}
-		gitRepository(t, claimsReader, map[string]string{record.path: list[i].SQL})
+		before := maps.Clone(claimsReader)
+		for _, m := range list[:i] {
+			before[filepath.Dir(record.path)+"/"+m.Name] = m.SQL
+		}
+		gitRepository(t, before, map[string]string{record.path: list[i].SQL})
 		record.previous = []string{commitAt(t, "HEAD~1")}
 		useRecords(t, record)
 		t.Setenv("LEGION_TEST_PG_DSN", "")
@@ -3114,6 +3120,15 @@ func TestEachShippedRecordAcceptsEachOfItsFindingsOnce(t *testing.T) {
 		t.Run(fmt.Sprintf("compiled-in record %d", record.version), func(t *testing.T) { run(t, thisCommit, all, record) })
 	}
 	t.Run("taskwayRecord", func(t *testing.T) { run(t, taskwayCopy, taskwayMigrations, taskwayRecord) })
+	const again = "create table if not exists claims (token text);"
+	claimsAgain := []migrations.Migration{
+		{Version: 20990101000000, Name: "20990101000000_probe_claims.up.sql", SQL: "create table claims (token text primary key);\n"},
+		{Version: 20990101000001, Name: "20990101000001_probe_claims_again.up.sql", SQL: again + "\n"},
+	}
+	t.Run("a record of an unqualified create of a name an earlier migration gives", func(t *testing.T) {
+		run(t, "claimsAgain", claimsAgain, acceptedMigration{version: 20990101000001, path: daemon + "/internal/store/migrations/20990101000001_probe_claims_again.up.sql",
+			fileSHA256: fileSum(again + "\n"), findings: []string{"CREATE sha256:" + fileSum(again)}, reason: "the probe's audit"})
+	})
 }
 
 // TestARecordDoesNotAcceptItsBytesUnderAnotherName runs check on a candidate that adds the recorded

@@ -230,9 +230,13 @@ func TestARecordAcceptsOnlyTheStatementsItLists(t *testing.T) {
 // PostgreSQL puts an index, and the sequence of a serial or identity column, in its table's schema,
 // where it takes a name from a table of public as a table there does: an index claims in a schema
 // before public makes each query of claims with no schema fail. So each such statement refuses with
-// its finding, which a record can accept after an audit, and keeps its other refusals. The same
-// statements on a table of public, on a table named with no schema, or on a temporary table pass, as
-// does a column that has no sequence.
+// its finding, which a record can accept after an audit, and keeps its other refusals. So does an
+// ALTER TABLE of a table there that adds a PRIMARY KEY or UNIQUE constraint, whose index PostgreSQL
+// puts there too, and a table of public whose identity column names its sequence in another schema.
+// The same statements on a table of public, on a table named with no schema, or on a temporary table
+// pass, as do a column that has no sequence and a sequence that SEQUENCE NAME puts in public; an added
+// PRIMARY KEY or UNIQUE constraint there refuses only as a constraint that can reject an earlier write,
+// with no finding, and not for its schema.
 func TestAnIndexOrASequenceInASchemaOtherThanPublicRefuses(t *testing.T) {
 	const hash = "create index claims on legion.probe using hash (token);"
 	const unnamed = "create index on legion.probe using hash (token);"
@@ -243,6 +247,9 @@ func TestAnIndexOrASequenceInASchemaOtherThanPublicRefuses(t *testing.T) {
 	const bigserial = "alter table legion.probe add column note text, add column id bigserial;"
 	const identity = "alter table legion.probe add column id bigint generated always as identity;"
 	const addIdentity = "alter table legion.probe alter column id add generated always as identity;"
+	const namedSequence = "create table public.probe (id bigint generated always as identity (sequence name legion.probe_ids));"
+	const addUnique = "alter table legion.probe add constraint probe_token unique (token);"
+	const primary = "alter table legion.probe add primary key (token);"
 	for _, tc := range []struct {
 		name, sql string
 		refused   []refusal
@@ -263,6 +270,10 @@ func TestAnIndexOrASequenceInASchemaOtherThanPublicRefuses(t *testing.T) {
 			[]refusal{{"ALTER TABLE", identity, shadows("the sequence of legion.probe.id") + "; cannot classify migration statement"}}, ""},
 		{"identity added to a column keeps its own reason", addIdentity,
 			[]refusal{{"ALTER TABLE", addIdentity, shadows("the sequence of legion.probe.id") + "; cannot classify migration statement"}}, ""},
+		{"an identity column of a table of public whose sequence is in a role schema", namedSequence,
+			[]refusal{{"CREATE", namedSequence, shadows("sequence legion.probe_ids")}}, ""},
+		{"a UNIQUE constraint added to a table of a role schema", addUnique, []refusal{{"ALTER TABLE", addUnique, shadows("index probe_token on legion.probe")}}, ""},
+		{"a PRIMARY KEY with no name added to a table of a role schema", primary, []refusal{{"ALTER TABLE", primary, shadows("an index on legion.probe")}}, ""},
 		{"control: a hash index on a table that names public", "create index claims_hash on public.probe using hash (token);", nil, ""},
 		{"control: a hash index on a table named with no schema", "create index probe_hash on probe using hash (token);", nil, ""},
 		{"control: a hash index on a temporary table", "create temp table probe_rows (token text);\ncreate index probe_rows_hash on pg_temp.probe_rows using hash (token);", nil, ""},
@@ -270,6 +281,13 @@ func TestAnIndexOrASequenceInASchemaOtherThanPublicRefuses(t *testing.T) {
 		{"control: serial columns on tables of public, with no schema and of pg_temp_3",
 			"alter table public.probe add column id serial;\nalter table probe add column id serial;\nalter table pg_temp_3.probe add column id serial;", nil, ""},
 		{"control: a column with no sequence on a table of a role schema", "alter table legion.probe add column note text;", nil, ""},
+		{"control: a sequence that SEQUENCE NAME puts in public", "create table public.probe (id bigint generated always as identity (sequence name probe_ids));", nil, ""},
+		{"control: a UNIQUE constraint added to a table of public refuses only as a constraint",
+			"alter table public.probe add constraint probe_token unique (token);", nil, "adds a UNIQUE constraint to public.probe"},
+		{"control: a UNIQUE constraint added to a table named with no schema refuses only as a constraint",
+			"alter table probe add constraint probe_token unique (token);", nil, "adds a UNIQUE constraint to public.probe"},
+		{"control: a PRIMARY KEY added to a table of pg_temp_3 refuses only as a constraint",
+			"alter table pg_temp_3.probe add primary key (token);", nil, "adds a PRIMARY KEY constraint to pg_temp_3.probe"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gitRepository(t, claimsReader, map[string]string{recordedProbe: tc.sql + "\n"})
@@ -277,8 +295,13 @@ func TestAnIndexOrASequenceInASchemaOtherThanPublicRefuses(t *testing.T) {
 			var out strings.Builder
 			err := check(&out, "HEAD~1", "HEAD", runStandalone)
 			if len(tc.refused) == 0 {
-				if err != nil {
-					t.Errorf("check = %v with output %q, want no refusal", err, out.String())
+				// A control refuses for no schema: with also, only for that other reason.
+				if err != nil && (tc.also == "" || !strings.Contains(err.Error(), tc.also) ||
+					strings.Contains(err.Error(), "in a schema other than public") || strings.Contains(err.Error(), "a temporary schema")) {
+					t.Errorf("check = %v with output %q, want no refusal but %q", err, out.String(), tc.also)
+				}
+				if tc.also != "" && err == nil {
+					t.Errorf("check passed, want the statement's own refusal %q", tc.also)
 				}
 				return
 			}
@@ -352,7 +375,16 @@ func TestAnIndexInASchemaOtherThanPublicRefusesBeforeTheReplay(t *testing.T) {
 // public. An index goes with its table, as in PostgreSQL: its name refuses after a rename of the table
 // or a move of the table into public, and passes after a DROP of the table, a rename and a DROP, a move
 // out of public, or a DROP of the index. A name that a statement gives as public.name counts as one with
-// no schema, in a create and in a DROP.
+// no schema, in a create and in a DROP. PostgreSQL puts an index in its table's schema, so a CREATE
+// INDEX on a table named with no schema refuses for the name of the index, also with IF NOT EXISTS,
+// and so do the index of a named PRIMARY KEY, UNIQUE or EXCLUDE constraint and the sequence that an
+// identity column names with SEQUENCE NAME, in a CREATE TABLE and in an ALTER TABLE. An index that
+// takes the name of an index refuses too. Their controls pass: a table, an index, constraints and a
+// sequence of new names, an index claims on a table that names public, and a temporary table with a
+// constraint or an index named claims. A temporary table of the previous release is in pg_temp, which
+// a name with no schema finds first: a DROP or a rename of that name keeps the table of the name in
+// public, and neither the temporary table nor its index adds a name. An index created only if it did
+// not exist, whose name a table had, leaves that table in place when its own table is dropped.
 func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 	const previous = "create table claims (token text primary key);\n" +
 		"create type claim_state as enum ('open');\n" +
@@ -428,13 +460,31 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		"drop table shelf;\n" +
 		"create table public.named_public (id integer);\n" +
 		"create table dropped_by_name (id integer);\n" +
-		"drop table public.dropped_by_name;\n"
+		"drop table public.dropped_by_name;\n" +
+		"create table kept_rows (id integer);\n" +
+		"create temp table kept_rows (id integer);\n" +
+		"drop table kept_rows;\n" +
+		"create table roster (id integer);\n" +
+		"create temp table roster (id integer);\n" +
+		"alter table roster rename to roster_old;\n" +
+		"create temp table scratch_host (id integer);\n" +
+		"create index scratch_by_id on scratch_host (id);\n" +
+		"create table held (id integer);\n" +
+		"create table holder (token text);\n" +
+		"create index if not exists held on holder (token);\n" +
+		"drop table holder;\n"
 	const view = "create view claims as select token from public.claims where false;"
 	const table = "create table if not exists claims (token text);"
 	const plain = "create table claims (token text);"
 	const enum = "create type claim_state as enum ('open');"
 	const composite = "create type claims as (token text);"
 	const renamed = "create table if not exists second_name (id integer);"
+	const probe = "create table probe (token text);"
+	const hashIndex = "create index claims on probe using hash (token);"
+	const hashIndexIfNotExists = "create index if not exists claims on probe using hash (token);"
+	const addUnique = "alter table probe add constraint claims unique (token);"
+	const addIdentity = "alter table probe add column id bigint generated always as identity (sequence name claims);"
+	const indexOfIndex = "create index claims_by_token on probe using hash (token);"
 	type unqualified struct {
 		name, sql string
 		// listed holds the kind and the text of the statement whose finding a record lists.
@@ -501,6 +551,30 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		{"control: a table of the name of a renamed index whose table was dropped", "create table shelf_by_id (id integer);", nil, nil},
 		refuses("a table that takes the name of a table created as public.name", "CREATE", "named_public", "create table named_public (id integer);"),
 		{"control: a table of the name of a table dropped as public.name", "create table dropped_by_name (id integer);", nil, nil},
+		refuses("a table that takes the name of a table whose temporary namesake was dropped", "CREATE", "kept_rows", "create table kept_rows (id integer);"),
+		refuses("a table that takes the name of a table whose temporary namesake was renamed", "CREATE", "roster", "create table roster (id integer);"),
+		{"control: a table of the name a temporary table was renamed to", "create table roster_old (id integer);", nil, nil},
+		{"control: a table of the name of a temporary table", "create table scratch_host (id integer);", nil, nil},
+		{"control: a table of the name of an index of a temporary table", "create table scratch_by_id (id integer);", nil, nil},
+		refuses("a table that takes the name of a table that an index created only if it did not exist left in place", "CREATE", "held", "create table held (id integer);"),
+		{"a hash index that takes the name claims", probe + "\n" + hashIndex, nil, []refusal{{"INDEX", hashIndex, takesName("claims")}}},
+		{"a hash index created only if it does not exist that takes the name claims", probe + "\n" + hashIndexIfNotExists, nil, []refusal{{"INDEX", hashIndexIfNotExists, takesName("claims")}}},
+		refuses("a PRIMARY KEY of a column that takes the name claims", "CREATE", "claims", "create table probe (token text constraint claims primary key);"),
+		refuses("a UNIQUE constraint of a table that takes the name claims", "CREATE", "claims", "create table probe (token text, constraint claims unique (token));"),
+		refuses("an EXCLUDE constraint that takes the name claims", "CREATE", "claims", "create table probe (token text, constraint claims exclude using hash (token with =));"),
+		refuses("an identity column whose sequence takes the name claims", "CREATE", "claims", "create table probe (id bigint generated always as identity (sequence name claims));"),
+		{"a UNIQUE constraint that ALTER TABLE adds that takes the name claims", probe + "\n" + addUnique, nil, []refusal{{"ALTER TABLE", addUnique, takesName("claims")}}},
+		{"an identity column that ALTER TABLE adds whose sequence takes the name claims keeps its own reason", probe + "\n" + addIdentity, nil,
+			[]refusal{{"ALTER TABLE", addIdentity, takesName("claims") + "; cannot classify migration statement"}}},
+		{"a hash index that takes the name of an index", probe + "\n" + indexOfIndex, nil, []refusal{{"INDEX", indexOfIndex, takesName("claims_by_token")}}},
+		{"a record that lists the finding accepts the index", probe + "\n" + hashIndex, [][2]string{{"INDEX", hashIndex}}, nil},
+		{"control: a table and a hash index of new names", probe + "\ncreate index probe_token on probe using hash (token);", nil, nil},
+		{"control: constraints, a sequence and an index of new names",
+			"create table probe (id bigint generated always as identity (sequence name probe_ids), token text constraint probe_token primary key, constraint probe_unique unique (token));\n" +
+				"create index probe_hash on probe using hash (token);", nil, nil},
+		{"control: a hash index claims on a table that names public", "create table public.probe (token text);\ncreate index claims on public.probe using hash (token);", nil, nil},
+		{"control: a temporary table with a PRIMARY KEY named claims", "create temp table probe (token text constraint claims primary key);", nil, nil},
+		{"control: a hash index claims on a temporary table", "create temp table probe (token text);\ncreate index claims on probe using hash (token);", nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := maps.Clone(claimsReader)
@@ -599,6 +673,49 @@ func TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas(t *te
 				return
 			}
 			assertRefusals(t, out.String(), err, tc.refused)
+		})
+	}
+}
+
+// TestACheckAfterARefusedStatementTakesTheFindingOfAStatementThatCreatesElsewhere runs check on a
+// migration whose DO block comes before an ALTER TABLE that adds a serial column and a column with a
+// CHECK that the evaluator cannot decide. After the DO block, an audit of the ALTER TABLE's finding
+// decides the CHECK. On a table of a role schema, the ALTER TABLE refuses with that finding for the
+// sequence it creates there, so its refusal names the CHECK too, and a record that lists the findings
+// of both statements accepts the migration. The control, the same ALTER TABLE on a table of public,
+// refuses for the CHECK alone, with the same finding, and the same record accepts it.
+func TestACheckAfterARefusedStatementTakesTheFindingOfAStatementThatCreatesElsewhere(t *testing.T) {
+	const do = "do $$ begin end $$;"
+	after := func(schema string) string {
+		return "adds a CHECK constraint to " + schema + ".probe.links_seq after the refused statement DO sha256:" + fileSum(do) + ", which can change how PostgreSQL reads the CHECK"
+	}
+	for _, tc := range []struct {
+		name, schema string
+		// refused is the refusal that check prints for the ALTER TABLE alter under no record.
+		refused func(alter string) string
+	}{
+		{"a serial column on a table of a role schema", "legion", func(alter string) string {
+			return shadows("the sequence of legion.probe.id") + "; the statement also " + after("legion") + ": " + refusedAs("ALTER TABLE", alter)
+		}},
+		{"control: a serial column on a table of public", "public", func(alter string) string {
+			return after("public") + "\nrecord finding: ALTER TABLE sha256:" + fileSum(alter)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			alter := "alter table " + tc.schema + ".probe add column id serial, add column links_seq bigint not null default 0 check (links_seq >= abs(-1));"
+			sql := do + "\n" + alter + "\n"
+			gitRepository(t, claimsReader, map[string]string{recordedProbe: sql})
+			useRecords(t)
+			var out strings.Builder
+			if err := check(&out, "HEAD~1", "HEAD", runStandalone); err == nil || !strings.Contains(err.Error(), tc.refused(alter)) {
+				t.Errorf("check under no record = %v with output %q, want the refusal %q", err, out.String(), tc.refused(alter))
+			}
+			useRecords(t, acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(sql), previous: []string{commitAt(t, "HEAD~1")},
+				findings: []string{"DO sha256:" + fileSum(do), "ALTER TABLE sha256:" + fileSum(alter)}, reason: "the probe's audit"})
+			out.Reset()
+			if err := check(&out, "HEAD~1", "HEAD", runStandalone); err != nil {
+				t.Errorf("check under a record of both findings = %v with output %q, want no refusal", err, out.String())
+			}
 		})
 	}
 }
