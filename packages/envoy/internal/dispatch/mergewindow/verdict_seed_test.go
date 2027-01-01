@@ -90,8 +90,10 @@ func (s *verdictSeed) fill(t *testing.T, numbers []int) {
 			p.checked_at + shift, p.facts_at + shift, true, p.pull_repository_id,
 			p.pull_repository_id * 1000000000 + n, 'main', head, head
 		from pulls cross join pull_request_heads p where p.repo = $3 and p.number = $2 order by n`,
-		`insert into pull_request_window_facts (repo, number, head_sha, draft, cross_repository, unread_causes, updated_at)
-		select f.repo, n, head, false, false, '{}', f.updated_at + shift
+		`insert into pull_request_window_facts (repo, number, head_sha, draft, cross_repository, unread_causes, updated_at,
+			github_readiness_fence, github_readiness_invalidated_at)
+		select f.repo, n, head, false, false, '{}', f.updated_at + shift,
+			jsonb_set(f.github_readiness_fence, '{head}', to_jsonb(head), false), f.github_readiness_invalidated_at + shift
 		from pulls cross join pull_request_window_facts f where f.repo = $3 and f.number = $2 order by n`,
 		`insert into issue_external_links (issue_key, url, kind)
 		select issue, url, 'url' from pulls order by n`,
@@ -117,6 +119,7 @@ func (s *verdictSeed) fill(t *testing.T, numbers []int) {
 	} {
 		s.h.Exec(verdictSeedInputs+statement, s.bulk, s.reference, repo, bulkRunIDs)
 	}
+	s.h.ReadGitHub(s.bulk...)
 
 	var firstRead string
 	if err := s.h.Store.Pool.QueryRow(t.Context(), `select records #>> '{runs,ci-ok,15368}'
@@ -322,6 +325,13 @@ func (s *verdictSeed) shape(t *testing.T, table string, number int, shift *time.
 			}
 			delete(fields, key)
 		}
+		readTime := func(fields map[string]any, key string) {
+			t.Helper()
+			if _, err := time.Parse(time.RFC3339Nano, fmt.Sprint(fields[key])); err != nil {
+				t.Fatalf("verdict seed: %s pull request #%d: %s has no timestamp: %v", table, number, key, fields[key])
+			}
+			fields[key] = true
+		}
 		moveTime := func(fields map[string]any, key string) {
 			t.Helper()
 			at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(fields[key]))
@@ -364,7 +374,28 @@ func (s *verdictSeed) shape(t *testing.T, table string, number int, shift *time.
 			moveTime(row, "due_at")
 		case "public.pull_request_window_facts":
 			match(row, "head_sha", head)
-			moveTime(row, "updated_at")
+			readTime(row, "updated_at")
+			moveTime(row, "github_readiness_invalidated_at")
+			fence, _ := row["github_readiness_fence"].(map[string]any)
+			match(fence, "head", head)
+			readiness, _ := row["github_readiness"].(map[string]any)
+			match(readiness, "head", head)
+			readTime(readiness, "read_at")
+			rules, _ := readiness["rules"].(map[string]any)
+			readTime(rules, "read_at")
+			headChecks, _ := readiness["head_checks"].(map[string]any)
+			match(headChecks, "commit", head)
+			contexts, _ := headChecks["contexts"].([]any)
+			if len(contexts) != 1 {
+				t.Fatalf("verdict seed: %s pull request #%d has %d head check contexts, want one ci-ok run", table, number, len(contexts))
+			}
+			run, _ := contexts[0].(map[string]any)
+			match(run, "run", json.Number(strconv.FormatInt(s.runIDs[number], 10)))
+			mergeChecks, _ := readiness["merge_checks"].(map[string]any)
+			if commit, _ := mergeChecks["commit"].(string); commit == "" {
+				t.Fatalf("verdict seed: %s pull request #%d has no merge checks commit: %v", table, number, readiness["merge_checks"])
+			}
+			delete(mergeChecks, "commit")
 		case "public.merge_window_events":
 			match(row, "head", head)
 			match(row, "source_id", strconv.FormatInt(s.runIDs[number], 10))
