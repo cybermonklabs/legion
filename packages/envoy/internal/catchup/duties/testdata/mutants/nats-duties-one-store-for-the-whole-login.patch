@@ -3,12 +3,12 @@
 # must fail: TestThePassAfterABadSecondAsksForTheLeaderAgain
 --- a/packages/envoy/internal/catchup/duties/keep.go
 +++ b/packages/envoy/internal/catchup/duties/keep.go
-@@ -189,7 +189,11 @@
+@@ -187,7 +187,11 @@
  			}
  		}
  	})
--	err := work(ctx, func() (*stores.Store, error) { return stores.New(conn, s.Places, stores.Duties, new(bus.LeaderAsks)) }, held)
-+	store, err := stores.New(conn, s.Places, stores.Duties, new(bus.LeaderAsks))
+-	err := work(ctx, func() (*stores.Store, error) { return stores.New(conns, s.Places, stores.Duties, new(bus.LeaderAsks)) }, held)
++	store, err := stores.New(conns, s.Places, stores.Duties, new(bus.LeaderAsks))
 +	if err != nil {
 +		return err
 +	}

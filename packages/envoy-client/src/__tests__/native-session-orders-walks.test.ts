@@ -387,6 +387,36 @@ const orders = [
     order:
       "the host follows its topic once more → heartbeat is answered → heartbeat is answered by another copy of the service → mail is answered → mail is answered with a wait → a late live copy comes",
   },
+  {
+    name: "a sign-in that is owed for two minutes is told as standing mail also while a save that failed waits to go again",
+    start: "a whole list beside an unsaved removal",
+    order:
+      "time passes → list is answered → the rights shrink → the old stay ends, and the session moves on its path → time passes → a connection stands → the host cannot save",
+  },
+  {
+    name: "a removal that another log's list has outlived is called saved once more",
+    start: "a read service behind open mail",
+    order:
+      "the service takes a topic off → heartbeat is answered → list is refused as malformed → heartbeat is answered by another copy of the service → the log and the records are restored",
+  },
+  {
+    name: "bad_request to the read of a mailbox that was left is not told, also after two reads that found no list",
+    start: "a read that has found no list twice",
+    order:
+      "list is answered, and its topics have to wait → time passes → heartbeat is answered by another copy of the service → mail is refused as malformed",
+  },
+  {
+    name: "no_list to such a read leaves the new mailbox's read to go at once after the sign-in",
+    start: "a read that has found no list twice",
+    order:
+      "list is answered → time passes → the mailboxes are restored → the host changes another topic → heartbeat is answered → fan-out stops reading → mail finds no list",
+  },
+  {
+    name: "a refused message that came again under a second number needs no new reading up to that number",
+    start: "a message that was hidden from the page that went over it",
+    order:
+      "the host takes other modes → a message for a mode comes live → a message gets a second number → a late live copy comes with a damaged header",
+  },
 ];
 
 for (const { name, start, order } of orders) {

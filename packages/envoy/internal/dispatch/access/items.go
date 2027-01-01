@@ -28,12 +28,13 @@ func ProjectKeyHiddenClause(keyExpr, viewerParam string) string {
 }
 
 // MissesListedProjectClause is true of a viewer whose credential lists a project that the viewer doesn't see, such as one
-// that the person of the credential has left. The list alone can't tell that from one they never were in. What such a
+// that the person of the credential has left. The list alone can't tell that from one they never were in. The list of a
+// token that lost a project no longer names it, so the projects that such a token was issued for count. What such a
 // credential wrote outside any project can hold that project's words. It names public.projects, so a statement bound at a
 // cut judges the list by the projects of the present.
 func MissesListedProjectClause(viewerParam string) string {
 	return clause("MissesListedProjectClause", `exists (select 1 from public.projects listed
-		where (`+viewerParam+`::jsonb->'lists') ? listed.key and not `+ProjectClause("listed.key", viewerParam)+`)`)
+		where coalesce(nullif(`+viewerParam+`::jsonb->'issued', 'null'), `+viewerParam+`::jsonb->'lists') ? listed.key and not `+ProjectClause("listed.key", viewerParam)+`)`)
 }
 
 func ItemOwnerClause(issueExpr, artifactExpr, viewerParam string) string {
@@ -83,7 +84,7 @@ func MessagePartiesSQL(idExpr string) string {
 func postPartiesSQL(kind, table, answers, addressed, idExpr string) string {
 	post := `post.` + answers + ` as answers, post.author, ` + addressed + ` as addressed`
 	return `(select case when coalesce(cardinality(post_node.parties), 0) = 0
-				or not (select exists (select 1 from public.projects where visibility = 'private'))
+				or not (select public.dispatch_privacy_active())
 			then post_node.parties
 			else post_node.parties || array(
 				with recursive above as (
@@ -111,7 +112,7 @@ func postPartiesSQL(kind, table, answers, addressed, idExpr string) string {
 // the id of the conversation's first message. The agent that wrote it reads that message, and stands here without the exemption.
 func ConversationPartiesSQL(rootIDExpr string) string {
 	return `(select case when coalesce(cardinality(root_node.parties), 0) = 0
-				or not (select exists (select 1 from public.projects where visibility = 'private'))
+				or not (select public.dispatch_privacy_active())
 			then root_node.parties
 			else root_node.parties || array(
 				select distinct stands.party from messages began

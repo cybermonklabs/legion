@@ -77,6 +77,7 @@ type BlockIndexCursors struct {
 	Unfinished []string
 	Windows    map[string]string
 	Retire     map[string]string
+	Owed       OwedCount
 }
 
 // BlockIndexTick is what one tick of the block-index reconciliation did (ReconcileBlockIndex).
@@ -240,7 +241,7 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 		liveAhead = liveAheadDocuments{}
 	}
 	after := cursors.Documents
-	tick := BlockIndexTick{Cursor: BlockIndexCursors{Documents: after, Unfinished: cursors.Unfinished}}
+	tick := BlockIndexTick{Cursor: BlockIndexCursors{Documents: after, Unfinished: cursors.Unfinished, Owed: cursors.Owed}}
 	eventsFull, debt, err := s.readEventsAfterCursor(ctx, &tick)
 	switch {
 	case ctx.Err() != nil:
@@ -346,26 +347,14 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 		len(itemBlocks) == blockIndexItemBatch || len(texts) == blockIndexItemBatch ||
 		windowsFull || tick.Retired > 0 || eventsFull || len(tick.Cursor.Unfinished) > 0
 
-	var oldestOwed *time.Time
-	if err := s.store.Pool.QueryRow(ctx, `
-		select (select count(*) from document_block_versions n
-		        where n.version is null and not `+refs.DocumentRetired("n.artifact_id")+`) +
-		       (select count(*) from document_block_versions b
-		        where b.version is not null and `+refs.OwedMarkListed("b", "$1::integer")+`
-		          and not `+refs.DocumentRetired("b.artifact_id")+`),
-		       (select min(owed.owed_at) from (`+refs.OwedBlockIndexDebts+`
-		       ) owed),
-		       (select count(*) from block_grammar_owed),
-		       (select count(*) from refs_grammar_owed),
-		       (select count(*) from comment_block_state where owed_at is not null) +
-		       (select count(*) from message_block_state where owed_at is not null) +
-		       (select count(*) from ask_block_state where owed_at is not null)
-	`, s.markingRule).Scan(&tick.OwedDocuments, &oldestOwed, &tick.OwedItems, &tick.OwedTexts, &tick.OwedItemBlocks); err != nil {
-		return tick, fmt.Errorf("count what is owed a block index: %w", err)
+	if !tick.Cursor.Owed.stands(time.Now()) {
+		if tick.Cursor.Owed, err = s.countOwed(ctx); err != nil {
+			return tick, err
+		}
 	}
-	if oldestOwed != nil {
-		tick.OldestOwedDocumentAt = *oldestOwed
-	}
+	count := tick.Cursor.Owed
+	tick.OwedDocuments, tick.OwedItems, tick.OwedItemBlocks, tick.OwedTexts = count.documents, count.items, count.itemBlocks, count.texts
+	tick.OldestOwedDocumentAt = count.oldestDocumentAt
 	return tick, nil
 }
 
@@ -436,6 +425,53 @@ func (s *Service) tickDocument(ctx context.Context, tick *BlockIndexTick, liveAh
 
 func (tick *BlockIndexTick) finished(artifactID string) {
 	tick.Cursor.Unfinished = slices.DeleteFunc(tick.Cursor.Unfinished, func(id string) bool { return id == artifactID })
+}
+
+// OwedCount is what one count of the owed work found. A slow count stands for some ticks: while a
+// release's rule makes every document owed, it reads far more than the 20 documents a tick indexes.
+type OwedCount struct {
+	documents, items, itemBlocks, texts int
+	oldestDocumentAt                    time.Time
+	countedAt                           time.Time
+	took                                time.Duration
+}
+
+const (
+	quickOwedCount = time.Second
+	owedCountRest  = 20
+)
+
+func (c OwedCount) stands(now time.Time) bool {
+	return c.took >= quickOwedCount && now.Sub(c.countedAt) < owedCountRest*c.took
+}
+
+var countOwedStatement = `
+	select (select count(*) from document_block_versions n
+	        where n.version is null and ` + refs.DocumentNotRetired("n.artifact_id") + `) +
+	       (select count(*) from document_block_versions b
+	        where b.version is not null and ` + refs.OwedMarkListed("b", "$1::integer") + `
+	          and ` + refs.DocumentNotRetired("b.artifact_id") + `),
+	       (select min(owed.owed_at) from (` + refs.OwedBlockIndexDebts + `
+	       ) owed),
+	       (select count(*) from block_grammar_owed),
+	       (select count(*) from refs_grammar_owed),
+	       (select count(*) from comment_block_state where owed_at is not null) +
+	       (select count(*) from message_block_state where owed_at is not null) +
+	       (select count(*) from ask_block_state where owed_at is not null)`
+
+func (s *Service) countOwed(ctx context.Context) (OwedCount, error) {
+	started := time.Now()
+	var count OwedCount
+	var oldest *time.Time
+	if err := s.store.Pool.QueryRow(ctx, countOwedStatement, s.markingRule).Scan(&count.documents, &oldest, &count.items, &count.texts, &count.itemBlocks); err != nil {
+		return OwedCount{}, fmt.Errorf("count what is owed a block index: %w", err)
+	}
+	if oldest != nil {
+		count.oldestDocumentAt = *oldest
+	}
+	count.countedAt = time.Now()
+	count.took = count.countedAt.Sub(started)
+	return count, nil
 }
 
 type windowOwner struct {
@@ -537,7 +573,7 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	if err != nil {
 		return false, err
 	}
-	defer source.tx.Rollback(ctx)
+	defer func() { _ = source.tx.Rollback(ctx) }()
 	if source.windowless || source.replaced {
 		return false, source.tx.Commit(ctx)
 	}
@@ -545,10 +581,13 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	if source.text.err != nil && !errors.As(source.text.err, &reason) {
 		return false, source.text.err
 	}
+	if reason != "" && source.judged == liveIsHeldByRoom {
+		return false, nil
+	}
 	if reason != "" {
 		s.log().Warn("dispatch: a document's windows leave out the blocks that its stored content does not give", "artifact", artifactID, "reason", reason.Error(), "error", LoggedError(source.text.err))
 	}
-	if err := refs.WriteDocumentWindows(ctx, source.tx, artifactID, source.text.markdown, source.text.blocks); err != nil {
+	if stands, err := s.writeSourceWindows(ctx, &source, artifactID, ""); err != nil || !stands {
 		return false, err
 	}
 	if s.overtaken(artifactID, source.schema) {
