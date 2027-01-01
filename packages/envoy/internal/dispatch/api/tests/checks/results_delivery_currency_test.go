@@ -168,7 +168,7 @@ func TestAfterMergeCurrencyOnTheRecordedBase(t *testing.T) {
 				apitest.StandsAt(t, read, "k5", offBranchControl, "a descendant on neither live branch", model.CommitOtherCommit, false)
 			})
 			t.Run("reset base rejects cached descendant", func(t *testing.T) {
-				writeBranchAnswer(t, database, repo, baseBranch, descendant, true)
+				apitest.WriteBranchAnswer(t, database, repo, baseBranch, descendant, true)
 				baseTip.Store(merge)
 				t.Cleanup(func() { baseTip.Store(descendant) })
 				read := route.read(t, handler, issue)
@@ -212,7 +212,7 @@ func TestAfterMergeCurrencyOnTheRecordedBase(t *testing.T) {
 				}
 			})
 			defaultRefStatus.Store(http.StatusNotFound)
-			writeBranchAnswer(t, database, repo, baseBranch, descendant, true)
+			apitest.WriteBranchAnswer(t, database, repo, baseBranch, descendant, true)
 			t.Run("cached membership without ref access", func(t *testing.T) {
 				read := route.read(t, handler, issue)
 				current(t, read, atMerge, baseBranch)
@@ -271,10 +271,10 @@ func TestInconclusiveDeliveryKeepsTheExactRecordedMerge(t *testing.T) {
 			issue := testserver.IssueInRepository(t, handler, apitest.AfterMergeProject, repo, "A stored merge with incomplete delivery evidence").Key
 			apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k5", `when="after_merge"`))
 			apitest.WriteKnownMergeOnBase(t, database, repo, 70, apitest.HeadCommit, issue, branch, apitest.BaseMergeCommit)
-			writeKnownBranchLanding(t, database, 71, branch, "main", afterMergeH1, apitest.AfterMergeM)
+			apitest.WriteKnownBranchLanding(t, database, 71, branch, "main", afterMergeH1, apitest.AfterMergeM)
 			switch scenario {
 			case "mixed carriers":
-				writeKnownBranchLanding(t, database, 72, branch, "release", apitest.AfterMergeC0, apitest.StrayCommit)
+				apitest.WriteKnownBranchLanding(t, database, 72, branch, "release", apitest.AfterMergeC0, apitest.StrayCommit)
 			case "unordered landings":
 				apitest.WriteKnownMergeOnBase(t, database, repo, 72, apitest.NewHeadCommit, issue, "main", apitest.StrayCommit)
 				if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads set merged_at = null where repo = $1 and number = 72`, repo); err != nil {
@@ -384,8 +384,8 @@ func TestAnUnreadLastSquashKeepsTheRecordedMergeThroughAnIntermediate(t *testing
 			issue := testserver.IssueInRepository(t, handler, apitest.AfterMergeProject, repo, "An attributed squash after a verified intermediate merge").Key
 			apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k5", `when="after_merge"`))
 			apitest.WriteKnownMergeOnBase(t, database, repo, 70, apitest.HeadCommit, issue, branch, apitest.BaseMergeCommit)
-			writeKnownBranchLanding(t, database, 71, branch, "release", afterMergeH1, apitest.IntegrationCommit)
-			writeKnownBranchLanding(t, database, 72, "release", "main", apitest.AfterMergeC0, apitest.AfterMergeM)
+			apitest.WriteKnownBranchLanding(t, database, 71, branch, "release", afterMergeH1, apitest.IntegrationCommit)
+			apitest.WriteKnownBranchLanding(t, database, 72, "release", "main", apitest.AfterMergeC0, apitest.AfterMergeM)
 			if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads set issue_key = $2 where repo = $1 and number = 72`, repo, issue); err != nil {
 				t.Fatal(err)
 			}
@@ -436,9 +436,9 @@ func TestOneCommitHasSeparateMembershipOnMaintenanceAndMain(t *testing.T) {
 	issue := testserver.IssueInRepository(t, handler, apitest.AfterMergeProject, repo, "A descendant only on maintenance").Key
 	apitest.CloseCheckDocument(t, handler, issue, apitest.AfterMergeChecks)
 	apitest.WriteKnownMergeOnBase(t, database, repo, 70, apitest.HeadCommit, issue, branch, apitest.BaseMergeCommit)
-	writeKnownBranchLanding(t, database, 71, branch, "main", apitest.BaseMergeCommit, apitest.AfterMergeM)
-	writeBranchAnswer(t, database, repo, branch, apitest.AfterMergeC1, true)
-	writeBranchAnswer(t, database, repo, "main", apitest.AfterMergeC1, false)
+	apitest.WriteKnownBranchLanding(t, database, 71, branch, "main", apitest.BaseMergeCommit, apitest.AfterMergeM)
+	apitest.WriteBranchAnswer(t, database, repo, branch, apitest.AfterMergeC1, true)
+	apitest.WriteBranchAnswer(t, database, repo, "main", apitest.AfterMergeC1, false)
 	exact := testserver.RecordAfterMerge(t, handler, issue, "k5", "tester", "pass", apitest.BaseMergeCommit)
 	after := testserver.RecordAfterMerge(t, handler, issue, "k5", "tester", "pass", apitest.AfterMergeC1)
 	trunk := testserver.RecordAfterMerge(t, handler, issue, "k6", "tester", "pass", apitest.AfterMergeC1)
@@ -761,7 +761,7 @@ func TestAfterMergeKeepsEverySourceOfASquash(t *testing.T) {
 	apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k5", `when="after_merge"`))
 	apitest.WriteKnownMergeOnBase(t, database, repo, 69, apitest.HeadCommit, issue, branch, apitest.BaseMergeCommit)
 	apitest.WriteKnownMergeOnBase(t, database, repo, 70, apitest.NewHeadCommit, issue, branch, apitest.IntegrationCommit)
-	writeKnownBranchLanding(t, database, 71, branch, "main", afterMergeH1, apitest.AfterMergeM)
+	apitest.WriteKnownBranchLanding(t, database, 71, branch, "main", afterMergeH1, apitest.AfterMergeM)
 	first := testserver.RecordAfterMerge(t, handler, issue, "k5", "tester", "pass", apitest.BaseMergeCommit)
 	second := testserver.RecordAfterMerge(t, handler, issue, "k5", "tester", "pass", apitest.IntegrationCommit)
 	descendant := testserver.RecordAfterMerge(t, handler, issue, "k5", "tester", "pass", apitest.AfterMergeC1)
@@ -828,7 +828,7 @@ func TestFailedHeadDiscoveryKeepsTheExactRecordedDeliveryMerge(t *testing.T) {
 				issue := testserver.IssueInRepository(t, handler, apitest.AfterMergeProject, repo, "A stored delivery merge beside a failed head lookup").Key
 				apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k5", `when="after_merge"`)+"\n"+apitest.CiCheckBlock("k7", `when="before_merge"`))
 				apitest.WriteKnownMergeOnBase(t, database, repo, 70, apitest.HeadCommit, issue, branch, apitest.BaseMergeCommit)
-				writeKnownBranchLanding(t, database, 71, branch, "main", afterMergeH1, apitest.AfterMergeM)
+				apitest.WriteKnownBranchLanding(t, database, 71, branch, "main", afterMergeH1, apitest.AfterMergeM)
 				exact := testserver.RecordAfterMerge(t, handler, issue, "k5", "tester", "pass", apitest.BaseMergeCommit)
 				unplaced := testserver.RecordAfterMerge(t, handler, issue, "k5", "tester", "pass", apitest.AfterMergeC1)
 				head := testserver.RecordAfterMerge(t, handler, issue, "k7", "tester", "pass", apitest.StrayCommit)
@@ -951,7 +951,7 @@ func TestAfterMergeCurrencyKeepsTheRecordedMergeAtTheLandingWalkLimit(t *testing
 					base = "main"
 				}
 				next := fmt.Sprintf("%040x", 100+i)
-				writeKnownBranchLanding(t, rig.Database, 71+i, branch, base, merge, next)
+				apitest.WriteKnownBranchLanding(t, rig.Database, 71+i, branch, base, merge, next)
 				branch, merge = base, next
 			}
 			rig.Github.Carry("main", merge)
@@ -998,7 +998,7 @@ func TestADefaultBranchPassStandsOverAnOlderSideMerge(t *testing.T) {
 			apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k6", `when="default_branch"`))
 			apitest.WriteKnownMergeOnBase(t, database, repo, 70, apitest.HeadCommit, issue, branch, apitest.BaseMergeCommit)
 			apitest.WriteKnownMergeOnBase(t, database, repo, 72, apitest.MergeCommit, issue, "main", apitest.IntegrationCommit)
-			writeKnownBranchLanding(t, database, 71, branch, "main", afterMergeH1, apitest.AfterMergeM)
+			apitest.WriteKnownBranchLanding(t, database, 71, branch, "main", afterMergeH1, apitest.AfterMergeM)
 			if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads set merged_at = now() - make_interval(hours => case number when 70 then 3 when 72 then 2 else 1 end) where repo = $1`, repo); err != nil {
 				t.Fatal(err)
 			}
