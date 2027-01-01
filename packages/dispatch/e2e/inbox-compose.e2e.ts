@@ -3,7 +3,7 @@
  *  recorder's queued envelope, which only a live server makes */
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { BroadcastCreated, Comment, Message, MessageRead } from "../web/src/api/types";
+import type { BroadcastCreated, Comment, Message, MessageRead } from "@legion/contracts";
 import { KEYED_SEND_ATTEMPT_MS, SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {
   agentRow,

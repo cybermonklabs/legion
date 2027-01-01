@@ -1,6 +1,6 @@
 /** @stack real sends a BTW message and asserts the exchange; Clear is a write re-read after a
  *  reload; needs a session reply delivered live */
-import type { CreateBroadcastInput, Message } from "../web/src/api/types";
+import type { CreateBroadcastInput, Message } from "@legion/contracts";
 import { COMPOSER_WORDS } from "../web/src/features/conversation/composer-words";
 import {
   agentFilter,

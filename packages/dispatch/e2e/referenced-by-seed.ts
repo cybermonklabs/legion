@@ -1,4 +1,4 @@
-import type { GraphReferences } from "../web/src/api/types";
+import type { GraphReferences } from "@legion/contracts";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import {
   blockItem,

@@ -2,7 +2,7 @@
  *  two with replies they have not read. Times are minutes before the scenario starts, so the
  *  page reads them as recent. */
 
-import type { Actor } from "../../../web/src/api/types";
+import type { Actor } from "@legion/contracts";
 import { agentEndpoints, agentStates } from "../endpoints/agents";
 import { searchResults } from "../endpoints/search";
 import { shellEndpoints } from "../endpoints/shell";
