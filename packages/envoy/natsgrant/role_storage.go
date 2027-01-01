@@ -14,15 +14,12 @@ import (
 // the prefix to the role service's.
 const RoleStorageInbox = ReplyRoot + ".role-storage.service.roleleases"
 
-// PrivateRoleWakes are the subjects on which the role service wakes the daemon of a private project: each
-// that listenerwire.ProjectWakeSubject gives for one.
-const PrivateRoleWakes = "private.*." + bus.LegionWakeTopic
-
 // RoleStorage is the grant of the role service's storage identity, on which its engine keeps the
 // leases, the succession, the outcomes and the role mailboxes, reads what other programs record, and
-// stores its notices and wakes. It writes the groups' records only to put back a spoiled value, but it
-// may delete any key of their bucket, since the right to purge a stream names no key. The identity
-// takes no call: those come on the role service's other sign-in.
+// stores its notices and wakes. It may write the groups' records in both of their buckets and delete any
+// key there, since the right to purge a stream names no key. The role service does neither yet: the
+// rights are for the release that fills a lost bucket. The identity takes no call: those come on the
+// role service's other sign-in.
 //
 // It names every stream, and every read is one that the stream's leader answers. It names nothing of
 // fan-out's state bucket: a stored-message get there would also read the key of the wakes.
@@ -34,12 +31,12 @@ const PrivateRoleWakes = "private.*." + bus.LegionWakeTopic
 func RoleStorage() Permissions {
 	var publish []string
 	for _, bucket := range []string{
-		bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket, bus.RoleOutcomesBucket,
+		bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket, bus.RoleOutcomesBucket,
 		native.PresenceBucket, bus.PrivateProjectsBucket,
 	} {
 		publish = append(publish, KVRead(bucket)...)
 	}
-	for _, bucket := range []string{bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket} {
+	for _, bucket := range []string{bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket} {
 		publish = append(publish, jsAPI+"STREAM.PURGE."+kvStream+bucket)
 	}
 	const leases = kvStream + bus.RoleLeasesBucket
@@ -54,6 +51,7 @@ func RoleStorage() Permissions {
 		kvSubjects+bus.RoleLeasesBucket+".>",
 		kvSubjects+bus.RoleSuccessionBucket+".>",
 		kvSubjects+bus.RoleGroupsBucket+"."+bus.RoleGroupKeys,
+		kvSubjects+bus.RoleGroupsCopyBucket+"."+bus.RoleGroupKeys,
 		kvSubjects+bus.RoleOutcomesBucket+".>",
 		native.RoleMailboxPrefix+">",
 		bus.RoleNoticeSubjects,
@@ -63,7 +61,7 @@ func RoleStorage() Permissions {
 		bus.KeptDaemonPrefix+"*.*.*",
 		bus.LegionWakeTopic,
 		contracts.LegionWakeSubject("*"),
-		PrivateRoleWakes,
+		bus.PrivateLegionWakeSubjects(),
 		native.SessionLivePrefix+"*.*",
 		LoginSubject,
 	)
@@ -75,10 +73,14 @@ func RoleStorage() Permissions {
 }
 
 func asksAboutItsLogin(p Permissions) bool {
-	return slices.ContainsFunc([]Permissions{RoleStorage(), RoleService()}, func(grant Permissions) bool {
+	return slices.ContainsFunc([]Permissions{RoleStorage(), RoleService(), CatchupAnswer(), Fanout()}, func(grant Permissions) bool {
 		return slices.Equal(p.Publish, grant.Publish) && slices.Equal(p.Subscribe, grant.Subscribe) &&
-			slices.Equal(p.PublishDeny, grant.PublishDeny) && slices.Equal(p.SubscribeDeny, grant.SubscribeDeny)
+			holdsEach(p.PublishDeny, grant.PublishDeny) && holdsEach(p.SubscribeDeny, grant.SubscribeDeny)
 	})
+}
+
+func holdsEach(entries, wanted []string) bool {
+	return !slices.ContainsFunc(wanted, func(entry string) bool { return !slices.Contains(entries, entry) })
 }
 
 func roleCall(subject string, err error) []string {

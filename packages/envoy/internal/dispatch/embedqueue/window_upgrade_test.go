@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -27,7 +28,7 @@ func openWindowUpgradeDatabase(t *testing.T) *store.Store {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, database.Pool, queued)
+	mustExec(t, database.Pool, `create table public.search_upkeep_switched (id boolean primary key);`+queued)
 	return database
 }
 
@@ -80,7 +81,7 @@ func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *t
 						id, version[id], markdown).Scan(&at); err != nil {
 						return err
 					}
-					_, won, _, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, id, version[id], at,
+					_, won, _, err := refsindex.IndexBlocks(ctx, tx, versions.HeadForm, id, version[id], at,
 						markdown, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 					if err != nil {
 						return err
@@ -100,7 +101,7 @@ func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *t
 						enqueueWindow(t, tx, refs.DocumentWindowKind, id, "first", "Upgrade notes\n\n"+markdown, "first", secondID)
 						return nil
 					}
-					return refs.WriteDocumentWindows(ctx, tx, id, markdown, blocks)
+					return refsindex.WriteDocumentWindows(ctx, tx, id, markdown, blocks)
 				}); err != nil {
 					t.Fatalf("write and window version %d of %s through refs: %v", version[id], id, err)
 				}
@@ -278,7 +279,8 @@ func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *t
 				t.Fatalf("the old writer must clear debt and stamp the incoming source version despite stale covers: %v", err)
 			}
 
-			if err := database.MigrateThrough(ctx, 20261230225200); err != nil {
+			mustExec(t, database.Pool, `drop table public.search_upkeep_switched`)
+			if err := storetest.MigrateThrough(ctx, database, 20261230225200); err != nil {
 				t.Fatalf("install window preparation without another source write: %v", err)
 			}
 			service := docs.New(docs.Deps{Store: database, Settle: time.Hour})

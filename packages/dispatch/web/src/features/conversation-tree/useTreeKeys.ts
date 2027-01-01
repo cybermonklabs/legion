@@ -4,7 +4,7 @@ import { ASK_OPTION_KEYS } from "../inbox/option-digits";
 import { appKeymap, type KeyBinding, useKeymap } from "../shell/keymap";
 import { quotableSelection, useSelectionBarKeys } from "../threads/quote-reply";
 import { type AssembledTree, isProposalKind, isRemoved, type TreeRow } from "./assemble";
-import { ANSWERING } from "./TreeAnswer";
+import { IN_ANSWER } from "./TreeAnswer";
 import { zoomAbove } from "./tree-zoom";
 import type { NodeActs } from "./useNodeActs";
 
@@ -16,7 +16,8 @@ const LETTERS: readonly string[] = [..."abcdefghijklmnopqrstuvwxyz"].flatMap((le
 ]);
 
 export interface TreeKeys {
-  readonly acts: Pick<NodeActs, "accept" | "reject" | "say" | "undo" | "undoSteps" | "unsaved">;
+  readonly acts: Pick<NodeActs, "accept" | "reject" | "say" | "undo" | "undoSteps">;
+  readonly unsaved: ReadonlySet<string>;
   readonly editing: false | "proposal" | "own";
   readonly enter: () => void;
   readonly folded: ReadonlySet<string>;
@@ -47,7 +48,7 @@ function onOwnControl(): boolean {
 }
 
 function inAnswer(): boolean {
-  return document.activeElement?.closest(`[${ANSWERING}]`) != null;
+  return document.activeElement?.closest(IN_ANSWER) != null;
 }
 
 export function treeBindings(keys: () => TreeKeys): KeyBinding[] {
@@ -93,7 +94,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       keys().maySettle &&
       isProposalKind(row.kind) &&
       row.state === "proposed" &&
-      !keys().acts.unsaved.has(row.id)
+      !keys().unsaved.has(row.id)
       ? row
       : undefined;
   };
@@ -248,7 +249,8 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       label: "Edit the proposal's words",
       run: () => {
         const row = current();
-        if (row !== undefined && keys().mayWrite) keys().startEdit(row);
+        if (row === undefined) keys().enter();
+        else if (keys().mayWrite) keys().startEdit(row);
       },
     },
     {

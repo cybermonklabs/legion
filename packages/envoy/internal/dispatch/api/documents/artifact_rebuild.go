@@ -9,8 +9,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -33,7 +35,7 @@ func (s *Server) rebuildArtifact(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor model.Actor, input rebuildArtifactInput) {
-	artifact, err := s.LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
+	artifact, err := documentkit.Of(s.Server).LoadArtifactRowForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -42,10 +44,10 @@ func (s *Server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 		core.WriteError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
-	s.PauseContentWrite(r.Context(), artifact.ID)
+	documentkit.Of(s.Server).PauseContentWrite(r.Context(), artifact.ID)
 	if input.Markdown != nil {
 		var ok bool
-		if r, ok = s.WithDocumentWriter(w, r); !ok {
+		if r, ok = documentkit.Of(s.Server).WithDocumentWriter(w, r); !ok {
 			return
 		}
 	}
@@ -54,10 +56,13 @@ func (s *Server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 		if err := store.LockOwner(ctx, tx, *store.OwnerOf(eventOwner.IssueKey, eventOwner.ArtifactID)); err != nil {
 			return err
 		}
-		if _, err := core.LoadArtifactRowByID(ctx, tx, artifact.ID); err != nil || input.Markdown == nil {
+		if _, err := core.LoadArtifactRowByID(ctx, tx, artifact.ID); err != nil {
 			return err
 		}
-		return s.RequirePlanDocumentWrite(r, tx, artifact, actor)
+		if err := core.ClaimDocument(tx, artifact); err != nil || input.Markdown == nil {
+			return err
+		}
+		return documentkit.Of(s.Server).RequirePlanDocumentWrite(r, tx, artifact, actor)
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -66,13 +71,13 @@ func (s *Server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	report, written, err := s.Deps.Docs.RebuildDocument(documentCtx, artifact.ID, input.Markdown, actor, core.DocumentPrecondition(nil, input.DeleteCount))
+	report, written, err := s.Deps.Docs.RebuildDocument(documentCtx, artifact.ID, input.Markdown, actor, DocumentPrecondition(nil, input.DeleteCount))
 	if errors.Is(err, docs.ErrDocumentLoads) {
 		core.WriteError(w, r, apicode.DocumentLoads, err.Error())
 		return
 	}
 	if errors.Is(err, docs.ErrDocumentDeleted) {
-		if refusal := core.RefuseDeletedUnderOwnerLock(r.Context(), tx, artifact.ID); refusal != nil {
+		if refusal := RefuseDeletedUnderOwnerLock(r.Context(), tx, artifact.ID); refusal != nil {
 			err = refusal
 		}
 	}
@@ -82,7 +87,7 @@ func (s *Server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 	}
 	var published []*model.Event
 	if written.Wrote {
-		event, err := s.CommitArtifactVersionEvent(ledger, eventOwner, actor, artifact.ID, artifact.Name, written, nil)
+		event, err := documentkit.Of(s.Server).CommitArtifactVersionEvent(ledger, eventOwner, actor, artifact.ID, artifact.Name, written, nil)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -94,5 +99,5 @@ func (s *Server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	s.Publish(r.Context(), core.AppendedEvents(published...)...)
-	core.WriteJSON(w, http.StatusOK, report)
+	routing.WriteJSON(w, http.StatusOK, report)
 }

@@ -7,7 +7,7 @@ import {
 } from "../../../src/native/session";
 import { SESSION } from "../session-judge/context";
 import { endsPresence } from "./ending";
-import { gives, namesList, onTimeWith, savesNews, tells } from "./host-side";
+import { gives, namesList, onTimeWith, savesNews, tells, turnsAway } from "./host-side";
 import type { World } from "./world";
 import { sendCall } from "./world-wire";
 
@@ -16,6 +16,7 @@ import { sendCall } from "./world-wire";
 export function carriesOut(world: World, act: SessionAct): (() => SessionEvent) | undefined {
   switch (act.kind) {
     case "call":
+      if (act.request.verb === "read") throw new Error("no order brings a CI event");
       if (openCalls(world.state).has(act.call)) sendCall(world, act.call, act.request);
       return undefined;
     case "give": {
@@ -46,6 +47,8 @@ export function carriesOut(world: World, act: SessionAct): (() => SessionEvent) 
     case "line":
       if (act.what === "unsafe-receipt")
         world.judge.fail("4: the library's own check stops a receipt");
+      if (act.what === "host_refused" && act.messageId !== undefined)
+        turnsAway(world, act.messageId);
       return undefined;
     case "end-presence":
       endsPresence(world);
@@ -57,7 +60,7 @@ export function carriesOut(world: World, act: SessionAct): (() => SessionEvent) 
   }
 }
 
-const reachesOf = (state: Session): number => status(state).reads.reach ?? 0;
+const reachesOf = (state: Session): number => status(state).reads["reach"] ?? 0;
 
 /** @internal The library counts why each read goes. One that names no number goes for the connection, for a copy that was dropped or for
  * a mailbox that is in doubt, and never for a higher number. */

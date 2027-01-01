@@ -4,10 +4,16 @@ import type {
   MessageDelivery,
   MessageRead,
   MessageWithTrees,
+  MyReplyRow,
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { ReplyTarget } from "../conversation/composer-model";
-import { deliveryMode, plainDelivery } from "../conversation/delivery";
+import {
+  deliveryCapabilities,
+  deliveryMode,
+  type JudgedRow,
+  plainDelivery,
+} from "../conversation/delivery";
 import { buildIssuePath } from "../refs/page-routes";
 import type { AgentReply } from "./AgentMessageComposer";
 
@@ -24,11 +30,12 @@ export function newestAttempt(
 }
 
 export function exchangeDelivery(
-  agent: Pick<AgentStateRow, "capabilities" | "session_id">,
-  read: MessageRead
+  agent: JudgedRow & Pick<AgentStateRow, "session_id">,
+  read: MessageRead | undefined
 ): NonNullable<ReplyTarget["thread"]> {
-  const last = newestAttempt([read.message, ...(read.replies ?? [])]);
-  const capabilities = agent.capabilities ?? [];
+  const last =
+    read === undefined ? undefined : newestAttempt([read.message, ...(read.replies ?? [])]);
+  const capabilities = deliveryCapabilities(agent);
   const canSteer = capabilities.includes("steer");
   const fallback = canSteer
     ? "steer"
@@ -43,7 +50,7 @@ export function exchangeDelivery(
 }
 
 export function agentReplyTo(
-  agent: Pick<AgentStateRow, "capabilities" | "session_id">,
+  agent: JudgedRow & Pick<AgentStateRow, "session_id">,
   read: MessageRead,
   node: MessageWithTrees
 ): AgentReply {
@@ -60,6 +67,24 @@ export function agentReplyTo(
       ...(node.issue_key === null
         ? {}
         : { to: buildIssuePath({ id: node.id, key: node.issue_key, kind: "message" }) }),
+    },
+  };
+}
+
+export function unreadAgentReplyTo(
+  agent: JudgedRow & Pick<AgentStateRow, "session_id">,
+  reply: MyReplyRow["reply"]
+): AgentReply {
+  return {
+    issueKey: null,
+    target: {
+      actor: reply.author,
+      excerpt: reply.first_line,
+      ...(reply.first_line_tree === undefined ? {} : { excerptTree: reply.first_line_tree }),
+      id: reply.id,
+      parentKind: "message",
+      questionDocument: reply.question_document ?? null,
+      thread: exchangeDelivery(agent, undefined),
     },
   };
 }

@@ -3,6 +3,8 @@ import { agentRow, openAgents, plannerSession, seedAgents, setLiveSessions } fro
 import { createComment, createIssue, createProject } from "./api";
 import { pressFaults } from "./design-audits";
 import { openFromSidebar } from "./editor";
+import { expectClearPresses } from "./press-areas";
+import { refuseLabelSave } from "./refused-label-write";
 import {
   answeredPost,
   MESSAGE_REFUSED,
@@ -177,7 +179,11 @@ test("a thread's own reply refused after the reader left it past the deadline is
     await refused;
 
     await openThread();
-    await expect(form.getByText(refusedText)).toBeVisible();
+    await expect(
+      form.getByText(
+        `Dispatch has not confirmed your comment: it may have been posted. Dispatch's last answer: "${WRITE_REFUSED.error}".`
+      )
+    ).toBeVisible();
     await expect(field).toHaveValue("Reply past the deadline");
     await expect(field).toBeEnabled();
   } finally {
@@ -229,6 +235,39 @@ test("the held send's buttons keep their press areas off its words at 1280 px by
         name
       ).toEqual([]);
     }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): two saves refused on their pages, and a second tab that finds the session ended.
+test("on a touch screen each Discard on the sign-in page takes a whole 44 px press that lies over nothing", async ({
+  browser,
+}) => {
+  await createProject({ key: "SIGN", name: "Signed out" });
+  const issues = [
+    await createIssue({ project: "SIGN", title: "First refused save" }),
+    await createIssue({ project: "SIGN", title: "Second refused save" }),
+  ];
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    for (const issue of issues) await refuseLabelSave(page, issue);
+
+    await context.clearCookies();
+    const other = await context.newPage();
+    await other.goto("/");
+    await expect(other.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
+
+    const discards = page
+      .getByRole("region", { name: "Kept changes" })
+      .getByRole("button", { exact: true, name: "Discard" });
+    await expect(discards).toHaveCount(issues.length);
+    await expectClearPresses(discards, "on the sign-in page");
   } finally {
     await context.close();
   }

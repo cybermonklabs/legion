@@ -5,10 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -16,6 +21,9 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/sessionmove/sessionmovetest"
+	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -23,25 +31,27 @@ import (
 )
 
 // The records of session moves, on three servers: the accounts of today, the first hold and the
-// containment cut, the last two as the declaration renders them. Each client is the one its deployment
-// connects: a listener, a webhook listener, an edge listener, Dispatch and the move tool through the
-// auth service, a listener host, a webhook listener host and a host as a static user. The move tool
-// makes a record where the leader lists none, writes it again on the revision it read, is refused on
-// an older one, and reads each store that a move is decided on. Each of the five listeners and
-// Dispatch reads the record and scans the bucket at the leader, while the host listens on each subject
-// that it may subscribe to and hears neither a record nor the address of an answer. Each of the seven
-// is refused a put of the record, and the host each read of it. The move tool is refused a put in each
-// other bucket, the delete of a consumer and each way to read a mailbox, and the consumer stays.
+// containment cut, the last two as the declaration renders them. Each client is the one its
+// deployment connects: a listener, a webhook listener, an edge listener, Dispatch, the listener
+// beside it and the move tool through the auth service, a listener host, a webhook listener host and
+// a host as a static user. The move tool makes a record where the leader lists none, writes it again
+// on the revision it read, is refused on an older one, and reads each store that a move is decided
+// on. The built command then moves a session under the tool's login, with a stand-in for the sign-in
+// service. Each of the six listeners and Dispatch reads the record and scans the bucket at the
+// leader, while the host listens on each subject that it may subscribe to and hears neither a record
+// nor the address of an answer. Each of the eight is refused a put of the record, and the host each
+// read of it. The move tool is refused a put in each other bucket, the delete of a consumer and each
+// way to read a mailbox, and the consumer stays.
 //
 // NATS checks no client's right to the reply address of its request. So where the accounts stand
-// apart, each of the seven also sends a get of a stored value whose reply address is the record's key,
+// apart, each of the eight also sends a get of a stored value whose reply address is the record's key,
 // a direct get, or a stored-message get for the edge listener, which holds no direct get: the value
 // comes back into CLIENTS under that subject, and the record is as it was. A client of CLIENTS that
 // may publish every subject has its put of the record answered by no responders. The accounts of today
 // are one account, where no crossing keeps an answer from the bucket: that is a known limit, and no
 // row here claims it is held.
 //
-// After the containment cut the seven and that client also aim the republish of a new stream, the
+// After the containment cut the eight and that client also aim the republish of a new stream, the
 // republish of a bucket and the delivery of a consumer at the record's key, each on the messages of a
 // bucket that stands in the records' account and whose keys cross into CLIENTS. The new stream mirrors
 // that bucket, since the server stores no republished message of a stream that sources one. A client
@@ -126,6 +136,7 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone(t *t
 				"webhook-listener-host": fromConfig(rigWebhook),
 				"edge-listener":         fromCallout(natsgrant.KindEdgeListener),
 				"dispatch":              fromCallout(natsgrant.KindDispatch),
+				"dispatch-listener":     fromCallout(natsgrant.KindDispatchListener),
 			}
 
 			requireValue := func(t *testing.T, c *rigClient, store, subject, value string) {
@@ -157,7 +168,7 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone(t *t
 			require.ErrorIs(t, err, bus.ErrSubjectExists)
 			read, err := bus.ReadSubject(rigContext(t), api, stream, key, "session-move")
 			require.NoError(t, err)
-			require.Equal(t, bus.SubjectRead{Listed: true, Seq: opened}, read)
+			require.Equal(t, bus.SubjectRead{Listed: true, Seq: opened, Value: "open"}, read)
 			revision, err := put(value)(rigContext(t), read.Seq)
 			require.NoError(t, err, "the move tool's write on the revision it read")
 			_, err = put("late")(rigContext(t), opened)
@@ -299,6 +310,45 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone(t *t
 				require.NoError(t, err)
 				requireNewViolation(t, host, before, "Subscription", bus.TransferReplyPrefix+">")
 			})
+			t.Run("move-tool-moves-a-session", func(t *testing.T) {
+				const session, identity, followed = "ses_moved", "log-one", "notifications.example.mail"
+				store := func(stream, subject string, value any) {
+					t.Helper()
+					raw, err := json.Marshal(value)
+					require.NoError(t, err)
+					storeOn(t, static(t, r.s.url, sides[stream].name, sides[stream].seed).Conn, subject, string(raw))
+				}
+				log := stores[bus.Stream].CachedInfo().Config
+				log.Metadata = map[string]string{bus.StreamIDMetadataKey: identity}
+				admin := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
+				_, err := rigJetStream(t, admin.Conn).UpdateStream(rigContext(t), log)
+				require.NoError(t, err)
+				store(kvStream(bus.InterestBucket), "$KV."+bus.InterestBucket+"."+session, envoystore.Interest{SessionID: session, MachineID: "machine", UpdatedAt: 1, Topics: []string{topic, followed}})
+				store(bus.Stream, bus.SessionResumeSubject(session), bus.SessionResumeRecord{Floor: 1, StreamID: identity})
+
+				signIn := sessionmovetest.NewSignIn(time.Now, 0)
+				signIn.Session, signIn.Token = session, rigTokenOf(natsgrant.KindSessionMove)
+				server := httptest.NewServer(signIn)
+				t.Cleanup(server.Close)
+				token := filepath.Join(t.TempDir(), "token")
+				require.NoError(t, os.WriteFile(token, []byte(signIn.Token), 0o600))
+				built := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-admin", Dir: filepath.Join("..", ".."), Target: "./cmd/envoy-admin"})
+				move := exec.CommandContext(testwait.Context(t), built, "session", "move", session, "--to", string(native.SideNative),
+					"--servers", r.s.url, "--sign-in-url", server.URL, "--token-file", token)
+				var progress strings.Builder
+				move.Stderr = &progress
+				result, err := move.Output()
+				require.NoError(t, err, "%s%s", result, &progress)
+				require.Equal(t, "handed over: native serves ses_moved after 1, change 1\n", string(result))
+
+				last, err := stores[stream].GetLastMsgForSubject(rigContext(t), "$KV."+bucket+"."+session)
+				require.NoError(t, err)
+				record, err := native.DecodeTransfer(last.Data)
+				require.NoError(t, err)
+				require.Equal(t, native.TransferClosed, record.State)
+				require.Equal(t, &native.TransferStart{Seq: 1, Source: native.StartSourceNote, Log: identity, Topics: []string{followed}}, record.Change.Start)
+			})
+
 			writers := maps.Clone(readers)
 			writers["host"] = host
 			for name, c := range writers {

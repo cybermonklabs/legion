@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+    An App on `token_command` keeps the owners its command last released for every installation
+    for five minutes, timed from the start of that run, as an App with a key keeps its installation
+    list: the minute's credential refresh and the boot's key proof no longer run the command for
+    every installation each time. A token GitHub refused, once forgotten, and a controller default
+    owner missing from the list run it again at once, and an owner the broker answers it has no
+    installation on leaves the list. Such an App's tokens read `GET /apps/<slug>` once for each
+    role, slug and App id while the daemon runs, not once for each token.
+time: 2026-12-31T10:03:41Z
+custom:
+    Issue: INFRA-3663

@@ -23,6 +23,7 @@ The target hands the script each of these instead, so the run builds nothing and
 | jj | the pinned jj (the `jj` tool), which the daemon's boot requires |
 
 `//bazel/sh:harness.sh` runs the script from a copy of the target's runfiles under `TEST_TMPDIR`.
+A script that names that copy as `LEGION_E2E_REPO_ROOT` (`task-copies.sh`) names the test's own tree, which testbuild takes beside the declared commands; it refuses any other checkout.
 The script still makes each of its own checks and prints its own PASS or FAIL line.
 
 `DAEMON_PROOFS` lists the entry scripts whose proof needs the daemon, its broker and its database alone, each with its size: each boots the daemon over the fake runtime, with GitHub and every agent the driver's own stand-ins.
@@ -39,6 +40,7 @@ Running `consumer-lag-judge-fixtures.sh` by hand with no arguments runs every ch
 
 `live_proofs()` makes the medium `//scripts:composed_workflows_test`, which runs `--cases readers,upgrade`.
 A proof that uses the checkout's Dispatch CLI (`cli = True`) takes its script's arguments in `args`.
+Its `part`, as each part of `owner-steps-client.sh` has, is the script's first argument, before `args`.
 For the `upgrade` case, `composed_upgrade` (`lib/composed-upgrade.bzl`) builds each pinned writer from its release's source and the candidate's client tree, legion and legiond.
 The candidate numbers its contract entries in the order of `owner_order.txt`, which holds main's whole merge order up to the newest writer, so the writers and the candidate number those entries alike.
 The target runs only on x86_64, where the `omp` tool runs.

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/internal/fanout/route/apply.go
+--- a/packages/envoy/internal/fanout/route/apply.go
++++ b/packages/envoy/internal/fanout/route/apply.go
+@@ -85,7 +85,7 @@
+ 	if name, _ := msg.copied.PrivateName(); name != nil && name.Err != nil {
+ 		return nil, ForgedPrivateName
+ 	}
+-	if s.checkSources && m.First != "" && msg.load() == nil {
++	if s.checkSources && m.First == "" && msg.load() == nil {
+ 		if reason := sourceRefusal(msg.form.Source(), first); reason != "" {
+ 			return nil, reason
+ 		}

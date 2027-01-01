@@ -28,6 +28,13 @@
     "reachable": {
       "type": "integer"
     },
+    "rerank_fallback": {
+      "enum": [
+        "timed_out",
+        "failed"
+      ],
+      "type": "string"
+    },
     "search_id": {
       "type": "string"
     },

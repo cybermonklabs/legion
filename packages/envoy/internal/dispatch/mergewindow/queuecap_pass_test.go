@@ -58,6 +58,7 @@ func TestTheEvaluatorPostsWhatTheQueueCapSettingDecides(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h, w, heads, setting := newCapHarness(t)
+	h.Evaluator.FactWait = -1
 	setting("o/r=1")
 	h.Pass()
 	unread := func(n int) string { return fmt.Sprintf("Not judged: #%d waits for the merge queue of o/r", n) }
@@ -281,6 +282,7 @@ func newTwoRepositories(t *testing.T) *twoRepositories {
 			return s, err
 		}
 		s.Repo, s.Queue, s.QueueUnread = repo, x.queues[repo], ""
+		s.Producer = mergewindow.AdmissionProducer{App: 1, Check: checknames.MergeWindowCheck}
 		s.PullRequests = slices.DeleteFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return !slices.Contains(members[repo], p.Number) })
 		return s, nil
 	}
@@ -370,11 +372,11 @@ func TestTheEvaluatorReadsTheCheckTokenAgainBeforeARepositorysPatches(t *testing
 
 // The evaluator logs that the App cannot write check runs once for a repository until a pass of it
 // starts with its check token, whichever mint finds Checks write gone. Here o/r's pass starts with
-// its token, and while o/s is judged the clock comes within a minute of that token's end and the
-// App loses Checks write, so the mint before o/r's patches (renew) is the one that finds it gone,
-// and logs. A minute later the next pass's mint at o/r's start finds it gone too, and logs nothing
-// more. The evaluator takes a client of its own then, as another process's would be, since the
-// first one keeps the grant it read before.
+// its token, and while o/r is judged, after the pass has grouped its repositories, the clock comes
+// within a minute of that token's end and the App loses Checks write, so the mint before o/r's
+// patches (renew) is the one that finds it gone, and logs. A minute later the next pass's mint at
+// o/r's start finds it gone too, and logs nothing more. The evaluator takes a client of its own
+// then, as another process's would be, since the first one keeps the grant it read before.
 func TestTheEvaluatorLogsAMissingChecksWriteOnceWhicheverMintFindsIt(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -394,14 +396,11 @@ func TestTheEvaluatorLogsAMissingChecksWriteOnceWhicheverMintFindsIt(t *testing.
 	}
 	h.Pass()
 	x.grow(mergewindowtest.Repo)
-	x.loading = func(repo string) {
-		if repo == "o/s" {
-			h.Clock.Advance(59*time.Minute + 30*time.Second)
-			h.GitHub.SetChecksPermission("read")
-			h.Evaluator.GitHub = h.GitHubClient()
-			x.loading = nil
-		}
-	}
+	x.onceJudged(mergewindowtest.Repo, func() {
+		h.Clock.Advance(59*time.Minute + 30*time.Second)
+		h.GitHub.SetChecksPermission("read")
+		h.Evaluator.GitHub = h.GitHubClient()
+	})
 	h.Pass()
 	if logs := noChecksWrite(); logs != 1 {
 		t.Fatalf("the pass whose mint before o/r's patches found Checks write gone logged %d errors naming it for o/r, want one:\n%s", logs, logged.String())
@@ -417,11 +416,11 @@ func TestTheEvaluatorLogsAMissingChecksWriteOnceWhicheverMintFindsIt(t *testing.
 // the start of a pass: no replica mints it inside the stored mint retry time, not even one that
 // judged the repository with its cached token. Here, fifty minutes after the pass that minted o/r's
 // token, another replica with no token of its own is refused a mint of it, and GitHub names an
-// hour. In the next pass the clock comes within a minute of that token's end while o/s is read, so
-// o/r's patches need a new token: the pass mints none, and the patches wait for the stored retry
-// time, when they post with a new one. Negative control: renew minting through repoToken at once,
-// as it did before, mints o/r's token inside the other replica's retry time and posts the patches,
-// and the test fails.
+// hour. In the next pass the clock comes within a minute of that token's end while o/r is judged,
+// after the pass has grouped its repositories, so o/r's patches need a new token: the pass mints
+// none, and the patches wait for the stored retry time, when they post with a new one. Negative
+// control: renew minting through repoToken at once, as it did before, mints o/r's token inside the
+// other replica's retry time and posts the patches, and the test fails.
 func TestEvaluatorPostOrderRenewsNoTokenInsideAnotherReplicasMintRetry(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -451,18 +450,13 @@ func TestEvaluatorPostOrderRenewsNoTokenInsideAnotherReplicasMintRetry(t *testin
 	}
 
 	x.grow(mergewindowtest.Repo)
-	x.loading = func(repo string) {
-		if repo == "o/s" {
-			h.Clock.Advance(9*time.Minute + 30*time.Second)
-			x.loading = nil
-		}
-	}
+	x.onceJudged(mergewindowtest.Repo, func() { h.Clock.Advance(9*time.Minute + 30*time.Second) })
 	before := h.GitHub.CheckMints(mergewindowtest.Repo)
 	h.Pass()
 	if mints := h.GitHub.CheckMints(mergewindowtest.Repo) - before; mints != 0 {
 		t.Fatalf("the renewal of o/r's token before its patches made %d Checks write mints inside the other replica's mint retry time, want none", mints)
 	}
-	w.require(t, "o/r's queue grown again while o/s is read")
+	w.require(t, "o/r's queue grown again while o/r is judged")
 	retryAt, mintRetryAt, _ := mintState(t, h)
 	requireTime(t, "o/r's mint retry time after the held renewal", mintRetryAt, *retry)
 	requireTime(t, "o/r's retry time after the held renewal", retryAt, *retry)
@@ -529,15 +523,18 @@ func TestTheEvaluatorPostsAFreeingRunBeforeHoldsThatRevokeNothing(t *testing.T) 
 	}
 }
 
-// A pull request pushed to a new head while it was queued has no run at that head: whatever the
-// recorded queue says, the window gives the new head its own verdict at once, since no run there
-// can be kept, and a merger reads no run as permission to go on. Approved and settled at the new
-// head, #3's verdict is one the cap alone decides, so only the missing run ends the keep: the cap
-// judges #3, and with its own entry still counted it waits behind #2 and #1.
+// A queued pull request that was pushed needs a verdict at its new head. Until GitHub's facts of
+// that head are read, a review and CI there do not make it current: the window posts Not judged.
+// Once they are read, the new head's run is no confirmed success, so the queue cap cannot keep it
+// (keptAsRecorded): approved and passing at the new head, #3 gets the verdict the cap alone
+// decides at once, while the push's move still waits for a read of the queue. With its own
+// recorded entry still counted, #3 waits. The queue read frees that place for #2, and of #3's
+// wait only the figures in its summary change.
 func TestTheEvaluatorPostsTheVerdictOfAPushedHeadWithNoRunWhileItsMoveWaits(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h, w, heads, setting := newCapHarness(t)
+	h.Evaluator.FactWait = -1
 	setting("o/r=1")
 	h.Reconcile()
 	group := h.Enqueue(3)
@@ -547,9 +544,22 @@ func TestTheEvaluatorPostsTheVerdictOfAPushedHeadWithNoRunWhileItsMoveWaits(t *t
 	pushed := h.Commit(heads[3], "ACME-3 edits its file again", map[string]string{"ACME-3.txt": "again\n"})
 	h.Approve(3, pushed)
 	h.PushUnread(3, pushed)
-	h.Settle(3, pushed)
+	h.CI.Failed(pushed)
+	if err := (delivery.CIWindow{Repos: []string{mergewindowtest.Repo}}).RecordHead(t.Context(), h.Store.Pool, h.CI, mergewindowtest.Repo, pushed); err != nil {
+		t.Fatal(err)
+	}
 	h.Pass()
-	w.require(t, "#3 pushed, approved and settled before a read of the queue", create(pushed, "failure", capTitle(3, 1)))
+	w.require(t, "#3 pushed before a readiness observation of its new head",
+		create(pushed, "action_required", "Not judged: #3 waits for its GitHub facts at its current head and base"))
+	h.ReadGitHub(3)
+	h.Pass()
+	w.require(t, "#3 observed at its new head before a read of the queue", create(pushed, "failure", capTitle(3, 1)))
+	if conclusion, title, _, ok := published(t, h, pushed); !ok || conclusion != "failure" || title != capTitle(3, 1) {
+		t.Fatalf("the new head's run while its queue move waits: found=%t, %q %q; want the cap's wait", ok, conclusion, title)
+	}
+	h.Reconcile()
+	h.Pass()
+	w.require(t, "the queue read after the push", create(heads[2], "success", freeTitle(2)), patch(pushed), patch(heads[1]))
 }
 
 // A pull request the recorded queue names keeps its published run while a dequeue of it waits for

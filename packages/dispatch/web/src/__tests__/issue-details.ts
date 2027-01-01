@@ -2,7 +2,7 @@ import { expect } from "bun:test";
 import { screen, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 
-import { userPreferenceStorageKey } from "../features/shell/userPreference";
+import { userPreferenceStorageKey } from "../hooks/userPreference";
 
 export const ALICE_DETAILS_KEY = userPreferenceStorageKey("alice", "issue.details");
 

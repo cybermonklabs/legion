@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/hubfile"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -180,6 +181,9 @@ func (c *cluster) requireFiles(now hubfile.File, ofPods map[string]hubfile.File)
 	file, err := hubfile.Now(c.t.Context(), client, namespace, statefulSet)
 	require.NoError(c.t, err)
 	require.Equal(c.t, now, file)
+	name, err := hubfile.ConfigMapOf(c.objects[hubPath].(appsv1.StatefulSet).Spec.Template.Spec)
+	require.NoError(c.t, err)
+	require.Equal(c.t, now.ConfigMap, name)
 	files, err := hubfile.OfPods(c.t.Context(), client, namespace, statefulSet)
 	require.NoError(c.t, err)
 	require.Equal(c.t, ofPods, files)
@@ -573,6 +577,24 @@ func TestAFileThatIsNotOneWholeFileIsRefused(t *testing.T) {
 	}
 }
 
+// The name alone is read where one ConfigMap gives auth.conf, and is an error where none or two do.
+func TestTheNameOfTheFileIsThatOfOneConfigMap(t *testing.T) {
+	t.Parallel()
+	auth := corev1.KeyToPath{Key: "auth.conf", Path: "auth.conf"}
+	for name, row := range map[string]struct {
+		template corev1.PodTemplateSpec
+		says     string
+	}{
+		"no volume":      {corev1.PodTemplateSpec{}, `"hub-file"`},
+		"no ConfigMap":   {projected(newNatsConf, fromAnnotation("nats.conf", annotationField)), "from 0 ConfigMaps"},
+		"two ConfigMaps": {projected(newNatsConf, fromConfigMap("example-one", auth), fromConfigMap("example-two", auth)), "from 2 ConfigMaps"},
+	} {
+		got, err := hubfile.ConfigMapOf(row.template.Spec)
+		require.Empty(t, got, name)
+		require.ErrorContains(t, err, row.says, name)
+	}
+}
+
 // Without the StatefulSet there is no hub.
 func TestAMissingStatefulSetIsNamed(t *testing.T) {
 	t.Parallel()
@@ -584,10 +606,6 @@ func TestAMissingStatefulSetIsNamed(t *testing.T) {
 		require.True(t, apierrors.IsNotFound(err), "a caller can tell a hub that is not there from a read that failed: %v", err)
 	}
 }
-
-type roundTrip func(*http.Request) (*http.Response, error)
-
-func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // An API that does not answer is named without its address, which can hold a credential.
 func TestAFailedReadGivesNoAddress(t *testing.T) {
@@ -604,7 +622,7 @@ func TestAFailedReadGivesNoAddress(t *testing.T) {
 			c.pod(0, flatTemplate())
 			server := httptest.NewServer(http.StripPrefix("/access/example-token", c))
 			t.Cleanup(server.Close)
-			client, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL + "/access/example-token", Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			client, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL + "/access/example-token", Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				if strings.Contains(r.URL.Path, "/"+kind+"/") {
 					return nil, errors.New("the test drops this read")
 				}

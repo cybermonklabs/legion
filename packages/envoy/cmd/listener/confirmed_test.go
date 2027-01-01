@@ -75,7 +75,7 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 	d.delivery = &listenerDeliveryHandlerConfig{
 		client:              d.client,
 		clock:               heldBoundsToTheGiveUp(t),
-		forwardRole:         startRoleForward(d.client, clock.Real()),
+		forwardRole:         startRoleForward(d.client, clock.Real(), servesEachRole),
 		registry:            d.registry,
 		sessions:            d.sessions,
 		dedupeCache:         cache,
@@ -165,7 +165,7 @@ func startStandIn(t *testing.T, uri, sessionID string) <-chan contracts.Envelope
 
 func claimRoleFor(t *testing.T, registry *store.Registry, sessions *session.SessionRegistry, sessionID, role string, capabilities []string) {
 	t.Helper()
-	if _, _, err := sessions.PutWithin(testwait.Context(t), sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: capabilities}, nil); err != nil {
+	if _, err := sessions.PutWithin(testwait.Context(t), sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: capabilities}, nil); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	if _, _, err := registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: sessionID, MachineID: "test-machine", Role: role}); err != nil {
@@ -375,10 +375,12 @@ func TestPublishRouteAnswersBusUnavailableWhenTheClaimReadStalls(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	const role = "frozen-hub"
 	claimRoleFor(t, registry, sessions, "ses_holder", role, nil)
 	startStandIn(t, uri, "ses_holder")
@@ -414,7 +416,7 @@ func TestPublishRouteRefusesADeliveryModeTheHolderDoesNotAdvertise(t *testing.T)
 	if recorder.Code != http.StatusForbidden {
 		t.Fatalf("status %d, want 403; body %s", recorder.Code, recorder.Body.String())
 	}
-	if body := recorder.Body.String(); body != `{"error":"session ses_aside_only () does not advertise steer","reason":"capability","holder":"ses_aside_only"}`+"\n" {
+	if body := recorder.Body.String(); body != `{"error":"session ses_aside_only does not advertise steer","reason":"capability","holder":"ses_aside_only"}`+"\n" {
 		t.Fatalf("body %q", body)
 	}
 	noFurtherFrame(t, harness.client.Conn, "ses_aside_only", frames)
@@ -489,11 +491,16 @@ func TestDurableDecidesAStoredForwardCopyByItsSubjectAndDeliversNothing(t *testi
 	forwardCopy := listenerTestEnvelope(topic, "publish.stored-copy")
 	publishTo(t, harness.client, contracts.LegacyAgentSubject("ses_self_subscribed"), forwardCopy)
 	ctx := testwait.Context(t)
+	var last *natsgo.ConsumerInfo
 	testwait.Until(t, "the durable to acknowledge the stored copy", func() (*natsgo.ConsumerInfo, bool) {
 		info, err := harness.client.JS().ConsumerInfo(bus.Stream, consumer, natsgo.Context(ctx))
 		if err != nil {
+			if testwait.PastGiveUp(ctx) {
+				return last, false
+			}
 			t.Fatalf("read the durable: %v", err)
 		}
+		last = info
 		return info, info.Delivered.Stream >= 1 && info.AckFloor.Stream >= info.Delivered.Stream && info.NumAckPending == 0
 	})
 	if harness.config.dedupeCache.Seen(bus.MsgIDKey(forwardCopy), "ses_subscriber") {
@@ -520,7 +527,6 @@ func TestARoleSendWithAForwardThatMayBeStoredSaysSoWhereItWouldRefuse(t *testing
 		later  error
 		keep   error
 		status int
-		takes  bool
 		agent  bool
 		both   bool
 		noLead bool
@@ -535,8 +541,8 @@ func TestARoleSendWithAForwardThatMayBeStoredSaysSoWhereItWouldRefuse(t *testing
 		{name: "the next forward is refused", later: refused, status: http.StatusForbidden, both: true},
 		{name: "the bus refuses to keep the message", change: release, keep: bus.ErrSubjectNotDeployed, status: http.StatusServiceUnavailable},
 		{name: "the message is too large to keep", change: release, keep: bus.ErrTooLarge, status: http.StatusRequestEntityTooLarge},
-		{name: "the message is kept for the next holder", change: release, status: http.StatusAccepted, takes: true},
-		{name: "the message is handed to the role's daemon", fields: map[string]any{"source": "agent", "source_session": "ses_maybe_second"}, change: release, status: http.StatusOK, takes: true, agent: true},
+		{name: "nobody holds the role, so the message would be kept", change: release, status: http.StatusAccepted},
+		{name: "nobody holds the role, so its daemon would take the message", fields: map[string]any{"source": "agent", "source_session": "ses_maybe_second"}, change: release, status: http.StatusOK, agent: true},
 	} {
 		for _, earlier := range []struct {
 			name  string
@@ -604,7 +610,7 @@ func TestARoleSendWithAForwardThatMayBeStoredSaysSoWhereItWouldRefuse(t *testing
 				}
 				var body listenerwire.APIError
 				_ = json.Unmarshal(answer.Body.Bytes(), &body)
-				if earlier.maybe && !exit.takes {
+				if earlier.maybe {
 					if answer.Code != http.StatusServiceUnavailable || body.Code != listenerwire.CodeMaybeStored || answer.Header().Get("Retry-After") != "1" {
 						t.Fatalf("the send answered %d %s (Retry-After %q), want 503 %s to be sent again under its key: its first forward may be stored",
 							answer.Code, answer.Body, answer.Header().Get("Retry-After"), listenerwire.CodeMaybeStored)

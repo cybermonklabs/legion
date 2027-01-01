@@ -4,18 +4,21 @@ body: |-
   record kept every superseded run of each job, so such a head's record passed its 384 KiB bound,
   the listener answered `422` to each `check_run` and `check_suite` delivery of the head that named
   its pull request, and the redelivery sweep asked for each one again. A write that would pass the
-  bound now first drops the runs of the completed GitHub Actions check suites that later runs
-  superseded, keeps each such suite and its workflow facts, and records in the suite the attempt it
-  trimmed and the highest run it dropped, so a late delivery of a dropped run, or the listener's
-  repair of one, changes nothing and a later attempt is checked again. It keeps the suites whose
-  runs Dispatch's selection of a check's runs reads, among them the suite of a check's newest
-  completed run that ran while a newer run has not completed, as a reader falls back to it if
-  the newer run ends skipped. Where nothing is left to trim, the record is marked overflowed as
-  before and takes no more changes; the delivery is answered `200`, since a redelivery of it would
-  meet the same full record, and its refusal logs the counted `github ci record refused` line (or its `suite`,
+  bound now stores the record's run list compressed, with every run's result, link, times and
+  attempt, and drops none, so a run that was replaced keeps its own result where a further re-run
+  makes it current again. A build that cannot read the compressed list settles nothing from the
+  record, and this build reads the record as incomplete where that list is lost or cannot be read, or
+  where an earlier build dropped runs, until a listing of the head brings them back.
+  Where the compressed record does not fit either, the record is marked overflowed as before and
+  takes no more changes; the delivery is answered `200`, since a redelivery of it would meet the same
+  full record, and its refusal logs the counted `github ci record refused` line (or its `suite`,
   `suite event` or `status` form, or `github CI job attempt refused` or `github dropped CI run note
   refused` for a note), which the webhook-refused alarm now counts in each form. A size refusal
-  from NATS itself answers `503`. Dispatch reads a trimmed suite as held for the attempt trimmed.
+  from NATS itself answers `503`.
+  A settlement's claim or hold that would pass the bound marks the record overflowed too and logs
+  `ci record refused a settlement's mark past its bound`. A head whose record is overflowed, or
+  whose event would pass its own size limit, gets no checks-settled event. A commit status that the
+  full record refuses no longer counts as a failed write of Dispatch's read of the head.
 time: 2026-12-28T23:15:55Z
 custom:
   Issue: INFRA-3663

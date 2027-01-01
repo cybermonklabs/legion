@@ -1,3 +1,4 @@
+import { shortDay } from "@legion/design/forms";
 import { hashKey, type QueryKey, useQuery } from "@tanstack/react-query";
 import {
   Children,
@@ -13,7 +14,6 @@ import {
   useState,
 } from "react";
 import { Link, useNavigate } from "react-router-dom";
-
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import {
   artifactBlocksQuery,
@@ -69,7 +69,6 @@ import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
 import { NodeGlyph } from "../NodeGlyph";
 import { NodeEdges, useRowOnScreen } from "../NodeRow";
-import { shortDay } from "../node-time";
 import { useIssueNames } from "../one-line";
 import type { OutlineReads } from "../outline-reads";
 import { useTakeOutlineRequest } from "../outline-request";

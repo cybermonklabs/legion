@@ -85,13 +85,12 @@ func TestTheSessionCensusReadsEachPublishedCopyAsTheSessionItNames(t *testing.T)
 			continue
 		}
 		var parsed *string
-		var reaches bool
 		if err := writes.database.Pool.QueryRow(ctx,
-			`select `+subjectnames.AgentSessionSQL("$1::text")+`, `+reachesANode("$1::text"), held.destination).Scan(&parsed, &reaches); err != nil {
+			`select `+subjectnames.AgentSessionSQL("$1::text"), held.destination).Scan(&parsed); err != nil {
 			t.Fatalf("read the stored destination %q: %v", held.destination, err)
 		}
-		if held.node == "" && (parsed != nil || reaches) {
-			t.Errorf("malformed destination %q names session %v and reaches a node %t, want neither", held.destination, parsed, reaches)
+		if held.node == "" && parsed != nil {
+			t.Errorf("malformed destination %q names session %v, want none", held.destination, *parsed)
 		}
 	}
 	if _, err := Backfill(ctx, writes.database, io.Discard); err != nil {

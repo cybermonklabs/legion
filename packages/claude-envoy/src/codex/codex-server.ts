@@ -9,7 +9,13 @@ import {
   type TranscriptSources,
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
-import { commandAt, MULTI_WORD_COMMANDS } from "@legion/envoy-client/dispatch-command"
+import {
+  commandAt,
+  commandLine,
+  MULTI_WORD_COMMANDS,
+  retiredCommand,
+  retiredCommandRefusal,
+} from "@legion/envoy-client/dispatch-command"
 import {
   type ActiveDispatchConfig,
   activeDispatchSettings,
@@ -25,8 +31,13 @@ import {
   SESSION_VARIABLES,
 } from "@legion/envoy-client/dispatch-session-directory"
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
-import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
+import {
+  type PathServers,
+  pathServers,
+  SHUTDOWN_SETTLE_MS,
+} from "@legion/envoy-client/envoy-settings"
 import { messageFor } from "@legion/envoy-client/errors"
+import { followRefusal } from "@legion/envoy-client/host/follow-answers"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/records-outage"
 import { settledWithin } from "@legion/envoy-client/registration-lane"
@@ -57,6 +68,7 @@ import {
 } from "../../codex/package.json" with { type: "json" }
 import {
   admittingMoves,
+  type ChannelInbound,
   channelReopener,
   closeUnstartedConnection,
   dialChannelInbound,
@@ -86,6 +98,7 @@ import {
   confirmCodexHookTake,
   forgetManagedCodexAcceptance,
   hasPendingCodexHookTake,
+  isCodexReminder,
   type ManagedCodexHandoff,
   type PhaseSource,
   prepareManagedCodexHandoff,
@@ -99,7 +112,10 @@ import {
   retryManagedCodexAdmission,
   returnCodexHookTake,
 } from "../legion/codex-phase-news"
-import { attachCodexEnvoyRole, readCodexThreadMarker } from "../legion/codex-role-binding"
+import { codexRoleAttachment, readCodexThreadMarker } from "../legion/codex-role-binding"
+import type { NativeBuild, NativeSessionOptions } from "../native-channel"
+import { nativeDial } from "../native-dial"
+import { NO_CONNECTION } from "../native-stream"
 import { SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { StartupDeferral } from "../startup-deferral"
@@ -136,6 +152,8 @@ import {
   retryHookTake,
   withRepeatOf,
 } from "./codex-inbox"
+import { type CodexLeftRecords, codexLeftRecords } from "./codex-left-records"
+import { codexMailHarness } from "./codex-mail-harness"
 import { giveMovedMessage } from "./codex-moved-message"
 import {
   acceptingCodexOwner,
@@ -157,6 +175,7 @@ import {
   processStartedLater,
 } from "./codex-process-reads"
 import { takeOverCodexRecords } from "./codex-record-takeover"
+import { lastTurnNames, personBeganAt } from "./codex-rollouts"
 import {
   codexRuntime,
   codexRuntimesDirectory,
@@ -169,11 +188,13 @@ import {
   codexHome,
   codexPluginDataDirectory,
   codexSessionRecordFile,
+  noteSharedCodexNative,
   publishSharedCodexRegistration,
   readCodexSessionRecord,
   readSharedCodexState,
   reclaimEndedSharedCodexRecords,
   recordOfProcess,
+  recordSharedCodexRegistration,
   type SharedCodexState,
   sessionEnded,
   sharedAppServer,
@@ -181,6 +202,7 @@ import {
   sharedAppServerLater,
   sharedCodexRecordActive,
   sharedCodexRecordFile,
+  wasSharedCodexNative,
   watchRecord,
 } from "./codex-session-record"
 import { codexSessionsBefore } from "./codex-sessions-before"
@@ -193,7 +215,7 @@ import {
 import { ThreadStartBackoff } from "./codex-start-backoff"
 import { decideMove, type SessionStanding } from "./codex-take-rule"
 import { type CodexAdds, codexAdds, codexTakes } from "./codex-takes"
-import { threadIdShape } from "./codex-thread-id"
+import { hasCodexHostRecords, threadIdShape } from "./codex-thread-id"
 import { callSharedCodexTool, serveSharedCodexTools } from "./codex-tool-link"
 import { findTranscript, latestTurnCwd, type TranscriptFollower } from "./codex-transcript"
 import { createCodexUserTurnRouter } from "./codex-user-turns"
@@ -203,6 +225,7 @@ const CODEX_INSTRUCTIONS =
   "For Dispatch work, including asks, use the `dispatch` tool. Load the `using-dispatch` skill for the workflow."
 
 const RECORD_POLL_MS = 250
+export const SAVES_AT_STOP_MS = 1_500
 const ROLLOUT_SCAN_MS = 5_000
 const INSTALL_POLL_MS = 1_000
 
@@ -375,8 +398,6 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   claim: SESSION_COMMAND,
   comment: SESSION_COMMAND,
   config: SESSION_COMMAND,
-  constraint: SESSION_COMMAND,
-  constraints: SESSION_COMMAND,
   "delete-comment": SESSION_COMMAND,
   "delete-message": SESSION_COMMAND,
   "delivery-rank": SESSION_COMMAND,
@@ -394,7 +415,6 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
       "prints this machine's live Envoy credential, which the tool's answer would carry into the model's context",
     signIn: null,
   },
-  finding: SESSION_COMMAND,
   follow: SESSION_COMMAND,
   followers: SESSION_COMMAND,
   "handoff-read": SESSION_COMMAND,
@@ -405,8 +425,6 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "issue blocker remove": SESSION_COMMAND,
   "issue-update": SESSION_COMMAND,
   issues: SESSION_COMMAND,
-  lens: SESSION_COMMAND,
-  lenses: SESSION_COMMAND,
   limits: SESSION_COMMAND,
   login: {
     hostFile:
@@ -424,12 +442,9 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "parent-approve": SESSION_COMMAND,
   "plan-approve": SESSION_COMMAND,
   plans: SESSION_COMMAND,
-  pointer: SESSION_COMMAND,
-  "premortem-convert": SESSION_COMMAND,
   priorities: SESSION_COMMAND,
   project: SESSION_COMMAND,
   projects: SESSION_COMMAND,
-  proposed: SESSION_COMMAND,
   proxy: {
     hostFile: "creates a unix socket on the host at the caller-named --socket path",
     process: "starts the caller-named command as a host process outside Codex's sandbox",
@@ -453,13 +468,10 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   },
   results: SESSION_COMMAND,
   review: SESSION_COMMAND,
-  risk: SESSION_COMMAND,
   search: SESSION_COMMAND,
   "send-to-agent": SESSION_COMMAND,
-  settle: SESSION_COMMAND,
   "spec-form": SESSION_COMMAND,
   "spec-source": SESSION_COMMAND,
-  state: SESSION_COMMAND,
   steps: SESSION_COMMAND,
   suggest: SESSION_COMMAND,
   unfollow: SESSION_COMMAND,
@@ -491,9 +503,21 @@ function toolSubcommand(args: readonly string[]): {
   return { subcommand: args.slice(0, length).join(" "), rest: args.slice(length) }
 }
 
+function retiredToolRefusal(name: string): string | undefined {
+  const command = retiredCommand(name)
+  if (command === undefined) return undefined
+  if (command.method === undefined) return retiredCommandRefusal(command, { sessionId: undefined })
+  const refusal = `dispatch ${name} was not called: this command is gone, and a Codex session cannot do its job.`
+  if (command.comment === undefined) return refusal
+  const comment = commandLine("dispatch_comment", { body: command.comment, issue: "DSP-1" })
+  return `${refusal} With your own values in it, this comment leaves the text for a reader: ${comment}`
+}
+
 export function dispatchToolRefusal(args: readonly string[]): string | undefined {
   const [first] = args
   if (first === undefined || first === "--help") return undefined
+  const retired = retiredToolRefusal(first)
+  if (retired !== undefined) return retired
   const { subcommand, rest } = toolSubcommand(args)
   const entry = Object.hasOwn(DISPATCH_TOOL_COMMANDS, subcommand)
     ? DISPATCH_TOOL_COMMANDS[subcommand]
@@ -801,15 +825,19 @@ function observe<T>(fact: Promise<T>, stopped: () => boolean): Observed<T> {
   return observed
 }
 
-export async function runCodexEnvoyServer(): Promise<void> {
+export interface CodexNativeBuild extends NativeBuild {
+  readonly takesBackQueued?: boolean
+}
+
+export async function runCodexEnvoyServer(native?: CodexNativeBuild): Promise<void> {
   try {
-    await serveCodex()
+    await serveCodex(native)
   } finally {
     await beginStop()
   }
 }
 
-async function serveCodex(): Promise<void> {
+async function serveCodex(native: CodexNativeBuild | undefined): Promise<void> {
   const codexPid = process.ppid
   const stopping = new AbortController()
   onStop(() => stopping.abort())
@@ -829,7 +857,7 @@ async function serveCodex(): Promise<void> {
   }
   const serverStderr = gatedStderr(() => stopping.signal.aborted)
   const warn = (text: string): void => serverStderr(`envoy-channel: ${text}\n`)
-  const options = await codexRuntimeOptions(process.cwd(), codexPid, warn)
+  const options = { ...(await codexRuntimeOptions(process.cwd(), codexPid, warn)), native }
   const { build, configFile, stateDirectory } = options
   keepInstall(build, warn)
   const recordFile = codexSessionRecordFile(stateDirectory, codexPid)
@@ -878,6 +906,8 @@ async function serveCodex(): Promise<void> {
       }
     }
     const { name, arguments: args } = request.params
+    const refusal = followRefusal(name, { stopping: stopped() })
+    if (refusal !== undefined) throw new Error(refusal)
     if (options.podRefusal !== undefined) {
       throw new Error(
         `Envoy is off in this Codex: ${options.podRefusal}; its dispatch tool still works`,
@@ -1084,23 +1114,26 @@ export async function runCodexEnvoyStandby(
   codexPid: number,
   appServerStart: string,
   fromHook: boolean,
+  native?: CodexNativeBuild,
 ): Promise<void> {
   try {
-    await standBy(codexPid, appServerStart, fromHook)
+    await standBy(codexPid, appServerStart, fromHook, native)
   } finally {
     await beginStop()
   }
 }
 
-async function standBy(codexPid: number, appServerStart: string, fromHook: boolean): Promise<void> {
+async function standBy(
+  codexPid: number,
+  appServerStart: string,
+  fromHook: boolean,
+  native: CodexNativeBuild | undefined,
+): Promise<void> {
   if (!Number.isSafeInteger(codexPid) || codexPid <= 1) return
 
   const warn = (text: string): void => void process.stderr.write(`envoy-channel: ${text}\n`)
-  const options = await codexRuntimeOptions(
-    codexStandbyInstallRoot(process.env) ?? process.cwd(),
-    codexPid,
-    warn,
-  )
+  const installRoot = codexStandbyInstallRoot(process.env) ?? process.cwd()
+  const options = { ...(await codexRuntimeOptions(installRoot, codexPid, warn)), native }
   if (options.podRefusal !== undefined) return
   const { stateDirectory } = options
   const serversDirectory = codexServersDirectory(stateDirectory, codexPid)
@@ -1218,6 +1251,7 @@ interface CodexRuntimeOptions {
   readonly configFile: ReturnType<typeof sessionConfigFile>
   readonly podSession?: string | undefined
   readonly podRefusal?: string | undefined
+  readonly native?: CodexNativeBuild | undefined
   readonly warn: (text: string) => void
   readonly recordRefused: (reason: string) => void
 }
@@ -1485,6 +1519,11 @@ export async function cleanEndedSharedRegistrations(
       if (!backoff.mayStart(file)) return
       const startedAt = performance.now()
       try {
+        if (await wasSharedCodexNative(file)) {
+          await rm(file, { force: true })
+          backoff.ended(file)
+          return
+        }
         const sessionID = podSession ?? record.session_id
         const { envoy } = await sessionSettings(configFile, process.env, {
           cwd: record.cwd,
@@ -1520,6 +1559,7 @@ function startCodexThreadRuntime(
     configFile,
     build,
     podSession,
+    native: nativeBuild,
     warn,
     recordRefused,
   }: CodexRuntimeOptions,
@@ -1540,6 +1580,7 @@ function startCodexThreadRuntime(
   let follower: TranscriptFollower | undefined
   let delivery: ReturnType<typeof createCodexDelivery> | undefined
   const recordStores = new Map<string, CodexHostRecords>()
+  let leftRecords: CodexLeftRecords | undefined
   const newSourceReads = () =>
     codexSourceReads(podSession === undefined ? SOURCE_MAX_MS : Infinity, warn)
   const stopping = new AbortController()
@@ -1571,6 +1612,7 @@ function startCodexThreadRuntime(
     const boundSession = sessionOf(bound.session_id)
     if (marker === undefined) await discardWaiting(inbox)
     let recordEnded = false
+    let attachRole: (() => Promise<void>) | undefined
     let ready = false
     let moveTo: (next: CodexSessionRecord) => void = () => undefined
     if (legacy !== undefined)
@@ -1593,7 +1635,10 @@ function startCodexThreadRuntime(
           if (ended !== recordEnded) {
             recordEnded = ended
             if (ended) delivery?.sessionEnded()
-            else void delivery?.sessionResumed().catch((error: unknown) => warn(messageFor(error)))
+            else {
+              void delivery?.sessionResumed().catch((error: unknown) => warn(messageFor(error)))
+              void attachRole?.()
+            }
           }
         },
         RECORD_POLL_MS,
@@ -1654,6 +1699,9 @@ function startCodexThreadRuntime(
     const runningSession = (): string => record.session_id
     const stores = new Map<string, CodexHostRecords>()
     const leftSessions = new Set<string>()
+    const nativeSessions = new Set<string>()
+    const hadRecords = new Map<string, boolean>()
+    const rolloutOf = new Map<string, string>()
     let storeSteps: Parameters<OpenHostRecords>[0]["steps"] | undefined
     const recordsOpen = Promise.withResolvers<void>()
     let recordRuntime: ClaudeRecordRuntime | undefined
@@ -1665,6 +1713,10 @@ function startCodexThreadRuntime(
       if (target === undefined) {
         return { kind: "unavailable", reason: "Codex has not named this session's rollout yet" }
       }
+      const { sessionId } = binding
+      const isKnown = hadRecords.get(sessionId) ?? hasCodexHostRecords(stateDirectory, sessionId)
+      hadRecords.set(sessionId, isKnown)
+      rolloutOf.set(sessionId, target.transcript_path)
       const store =
         recordStores.get(binding.sessionId) ??
         createCodexHostRecords({
@@ -1688,7 +1740,18 @@ function startCodexThreadRuntime(
       if (history.kind === "unavailable") return history
       stores.set(binding.sessionId, store)
       if (binding.sessionId === boundSession) recordsOpen.resolve()
-      return { kind: "found", value: { records: store, view: opened.value } }
+      const hasShownNothing = history.kind === "absent" || history.value.length === 0
+      const isFirst =
+        !isKnown &&
+        hasShownNothing &&
+        podSession === undefined &&
+        target.source === "startup" &&
+        transcriptSources(sessionId).kind === "none"
+      const records = {
+        ...store,
+        isEmpty: async () => ({ kind: "found", value: isFirst }) as const,
+      }
+      return { kind: "found", value: { records, view: opened.value } }
     }
     const storeOf = (sessionId: string): CodexHostRecords => {
       const store = stores.get(sessionId)
@@ -1727,9 +1790,9 @@ function startCodexThreadRuntime(
       outages.set(thread, outage)
       return outage
     }
-    const standing = (): SessionStanding => ({
+    const standing = (left: string): SessionStanding => ({
       isPod: podSession !== undefined,
-      role: session?.role() ?? "not known",
+      role: nativeSessions.has(left) ? "none" : (session?.role() ?? "not known"),
     })
     const takes = codexTakes({
       stateDirectory,
@@ -2070,7 +2133,7 @@ function startCodexThreadRuntime(
       },
       settle: takes.settle,
       entry: takes.entry,
-      move: () => decideMove(standing()),
+      move: (about) => decideMove(standing(sessionOf(about))),
       sessionId: runningSession,
       warn,
     })
@@ -2093,6 +2156,7 @@ function startCodexThreadRuntime(
       follower = followRollout({
         codexHome,
         inboxDirectory: codexInboxDirectory(stateDirectory, sessionId),
+        isReminder: (clientId) => isCodexReminder(codexHome, sessionId, clientId),
         onEvent: (event) => {
           if (event.kind === "user" || event.kind === "event") recordRuntime?.rowsChanged()
           if (event.kind === "turn-started") codexDelivery.turnStarted()
@@ -2134,6 +2198,72 @@ function startCodexThreadRuntime(
       void codexDelivery.rebind(recordEnded).catch((error: unknown) => warn(messageFor(error)))
     }
 
+    const useStream = (next: ChannelConnection): void => {
+      connection = next
+      stream?.useConnection(next)
+    }
+    const sharedFile = sharedCodexRecordFile(stateDirectory, codexPid, bound.session_id)
+    const left = codexLeftRecords({ codexHome: () => record.codex_home, stateDirectory })
+    leftRecords = left
+    const nativeOptions = (
+      path: CodexNativeBuild,
+      servers: PathServers,
+      name: string,
+    ): NativeSessionOptions => {
+      const dial = nativeDial({
+        name,
+        listenerUrl: envoy.url,
+        signal: stopping.signal,
+        stopping: () => stopping.signal.aborted,
+        warn,
+        useStream,
+      })
+      return {
+        ...path,
+        ...dial,
+        servers,
+        openSessionMail(opening) {
+          nativeSessions.add(opening.session)
+          if (generation !== undefined) {
+            void noteSharedCodexNative(sharedFile, clientInstanceID).catch((error: unknown) =>
+              warn(`could not note that this thread left the listener — ${messageFor(error)}`),
+            )
+          }
+          return path.openSessionMail(opening)
+        },
+        async dialRelay(served, given) {
+          if (generation !== undefined) {
+            await recordSharedCodexRegistration(sharedFile, generation, clientInstanceID)
+          }
+          nativeSessions.delete(served)
+          return await dial.dialRelay(served, given)
+        },
+        takesBackQueued: path.takesBackQueued ?? false,
+        deliveryModes: () => ({ kind: "known", takes: CODEX_CAPABILITIES }),
+        harness: codexMailHarness({
+          delivery: codexDelivery,
+          mayHaveSeen: (identity) => takes.mayHaveSeen(runningSession(), identity),
+          isLost: (identity, signal) => takes.isLost(runningSession(), identity, signal),
+        }),
+        recordOf: left.of,
+        async startsNew(previous, next) {
+          if (legacy === undefined || podSession !== undefined) return false
+          const served = await readCodexSessionRecord(legacy.recordFile)
+          if (served?.session_id !== next) return false
+          if (served.source !== "startup" && served.source !== "clear") return false
+          const began = await personBeganAt(served.transcript_path)
+          const read = await stores.get(previous)?.latestTurn(previous)
+          if (began === undefined || read?.kind !== "found") return false
+          const { value: turn } = read
+          const isOver =
+            turn !== undefined && turn.state !== "running" && turn.at > 0 && turn.at <= began
+          if (!isOver) return false
+          const rollout = rolloutOf.get(previous)
+          return rollout !== undefined && !(await lastTurnNames(rollout, next).catch(() => true))
+        },
+      }
+    }
+
     await requireActive()
     const { inbound } = envoy
     if ("off" in inbound) {
@@ -2149,16 +2279,24 @@ function startCodexThreadRuntime(
         build.installedBundle,
         CODEX_PACKAGE_NAME,
       )
-      const dialled = await dialChannelInbound(
-        inbound,
-        envoy.url,
-        () => id.id,
-        natsName,
-        warn,
-        connect,
-        stopping.signal,
-        () => stopping.signal.aborted,
-      )
+      const servers = pathServers(inbound)
+      const native =
+        nativeBuild !== undefined && marker === undefined && servers !== undefined
+          ? nativeOptions(nativeBuild, servers, natsName)
+          : undefined
+      const dialled: ChannelInbound =
+        native === undefined
+          ? await dialChannelInbound(
+              inbound,
+              envoy.url,
+              () => id.id,
+              natsName,
+              warn,
+              connect,
+              stopping.signal,
+              () => stopping.signal.aborted,
+            )
+          : { connection: NO_CONNECTION, stop: () => undefined, liveView: true }
       connection = dialled.connection
       stopNatsKeeper = dialled.stop
       await requireActive()
@@ -2178,10 +2316,7 @@ function startCodexThreadRuntime(
           stopNatsKeeper = stop
         },
         admitting,
-        useConnection: (next) => {
-          connection = next
-          stream?.useConnection(next)
-        },
+        useConnection: useStream,
       })
       stream = startCodexAgentStream({
         connection,
@@ -2199,7 +2334,7 @@ function startCodexThreadRuntime(
         const published =
           bound.codex_started !== null &&
           (await publishSharedCodexRegistration(
-            sharedCodexRecordFile(stateDirectory, codexPid, bound.session_id),
+            sharedFile,
             generation,
             bound.codex_started,
             clientInstanceID,
@@ -2209,6 +2344,7 @@ function startCodexThreadRuntime(
           stop()
           return
         }
+        if (native !== undefined) await noteSharedCodexNative(sharedFile, clientInstanceID)
         await requireActive()
       }
       const sessionDispatch = codexSessionDispatch(
@@ -2230,7 +2366,9 @@ function startCodexThreadRuntime(
         configFile,
         connection,
         dispatch: sessionDispatch,
-        ...(legacy === undefined || podSession !== undefined ? {} : { handoffPid: codexPid }),
+        ...(legacy === undefined || podSession !== undefined
+          ? {}
+          : { handoffPid: codexPid, waitsForLeftRole: true }),
         heartbeatMs: envoy.heartbeatMs,
         identity: id,
         ...(followSession === undefined ? {} : { followSession }),
@@ -2253,9 +2391,10 @@ function startCodexThreadRuntime(
           recordRuntime = records
           return createCodexUserTurnRouter({
             records,
-            ask: async (question) => {
+            ask: async (question, sessionId) => {
               if (legacy === undefined) await requireActive()
-              return askSideQuestion(command(), runningSession(), question)
+              const thread = podSession === undefined ? sessionId : runningSession()
+              return askSideQuestion(command(), thread, question)
             },
             deliver,
             dispatch: sessionDispatch,
@@ -2300,7 +2439,8 @@ function startCodexThreadRuntime(
             warn,
           })
         },
-        reopen,
+        ...(native === undefined ? { reopen } : { native }),
+        savesAtStopMs: SAVES_AT_STOP_MS,
         startSignal: stopping.signal,
         stateDirectory,
         title,
@@ -2310,18 +2450,17 @@ function startCodexThreadRuntime(
       })
       session = started
       await requireActive()
-      void attachCodexEnvoyRole({
+      attachRole = codexRoleAttachment({
         marker: process.env["LEGION_CODEX_THREAD_FILE"],
         sessionID: () => id.id,
+        ended: () => recordEnded,
         client,
         clientInstanceID,
         session: started,
         signal: stopping.signal,
         log: warn,
-      }).catch((error: unknown) => {
-        if (!stopping.signal.aborted)
-          warn(`could not attach the Codex Legion role: ${messageFor(error)}`)
       })
+      void attachRole()
     }
     runtime = { client, clientInstanceID, identity: id, session }
     if (following === undefined) follow(bound.session_id, bound.transcript_path, bound.codex_home)
@@ -2352,7 +2491,7 @@ function startCodexThreadRuntime(
         session?.shutdown(retainRegistration),
       ])
       await settledWithin(
-        Promise.all([...recordStores.values()].map((store) => store.close())),
+        Promise.all([leftRecords, ...recordStores.values()].map((store) => store?.close())),
         SHUTDOWN_SETTLE_MS,
       )
       if (connection !== undefined) {
@@ -2368,7 +2507,10 @@ function startCodexThreadRuntime(
     stop,
     async call(tool, args, thread) {
       if (stopping.signal.aborted)
-        throw new Error("Envoy is not ready: the calling Codex thread has no active session")
+        throw new Error(
+          followRefusal(tool, { stopping: true }) ??
+            "Envoy is not ready: the calling Codex thread has no active session",
+        )
       await requireActive()
       if (thread !== undefined && thread !== record.session_id) {
         throw new Error(`Envoy is not ready: ${OTHER_THREAD_NOTE}`)

@@ -33,30 +33,38 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 // TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead ends the daemon's token while
 // GitHub holds the launch's answer. The refused launch is the second step of a named invocation, and
-// its answer is still the one that a new request of the token gets, which names no step.
+// its answer is still the one that a new request of the token gets, which names no step. That holds
+// too where a new leader raised the project's fence meanwhile, GitHub answers a rate limit, and the
+// fence refuses the transaction that records it: the answer names no project and no fence.
 //
 // Control: a recheck whose refusal is written as the handler's own names the first step.
 func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		revoke         bool
 		review         bool
 		scopedContents bool
+		raised         bool
 	}{
 		{name: "live_credential"},
 		{name: "revoked_credential", revoke: true},
 		{name: "revoked_review_credential", revoke: true, review: true},
 		{name: "revoked_review_contents_credential", revoke: true, review: true, scopedContents: true},
+		{name: "revoked_review_credential_of_a_deposed_daemon", revoke: true, review: true, raised: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			const selectedHead = apitest.TaskWorkflowHead
 			const pinnedHead = apitest.LifecycleNextHead
 			f := testserver.NewTaskWorkflowRig(t)
@@ -128,7 +136,7 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 			owner := store.IssueOwner(f.Issue.Key)
 			var introspections atomic.Int32
 			var recheckArmed atomic.Bool
-			verifier := newVerifier(&http.Client{Transport: apitest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			verifier := newVerifier(&http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				if r.URL.Path == ciphertoken.IntrospectPath {
 					introspections.Add(1)
 					if recheckArmed.Load() {
@@ -142,6 +150,9 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 			})})
 			deps := api.ServerDepsForTest(f.Served)
 			deps.BrokerTokens = verifier
+			if tc.raised {
+				deps.CredentialCheck = time.Hour
+			}
 
 			githubStarted := make(chan struct{})
 			githubReleased := make(chan struct{})
@@ -157,8 +168,12 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 				close(githubStarted)
 				select {
 				case <-githubReleased:
-					w.WriteHeader(githubStatus)
-					_, _ = io.WriteString(w, githubBody)
+					if tc.raised {
+						apitest.DiscoveryRateLimited.Write(w)
+					} else {
+						w.WriteHeader(githubStatus)
+						_, _ = io.WriteString(w, githubBody)
+					}
 					close(githubAnswered)
 				case <-r.Context().Done():
 				}
@@ -202,7 +217,7 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 					}
 					heldGitHub(w, r)
 				})
-				deps.ConflictWorker = conflicts.NewClient("http://conflict-worker.invalid", &http.Client{Transport: apitest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				deps.ConflictWorker = conflicts.NewClient("http://conflict-worker.invalid", &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 					t.Errorf("unexpected conflict worker request %s %s", r.Method, r.URL.Path)
 					return nil, errors.New("unexpected conflict worker request")
 				})})
@@ -219,7 +234,8 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 				Record: func(*http.Request) { githubRequests.Add(1) },
 				Handle: launchGitHub.ServeHTTP,
 			})
-			client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.tour", PEM: apitest.FixtureAppPEM(t)}, githubURL)
+			client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.tour", PEM: apitest.FixtureAppPEM(t)}, githubURL,
+				githubapp.WithLimits(ratelimit.New(f.Database.Pool)))
 			if err != nil {
 				t.Fatalf("create launch GitHub client: %v", err)
 			}
@@ -278,6 +294,10 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 				t.Fatalf("issue owner lock free while GitHub held the response = %t, error %v, want a free lock", free, err)
 			}
 
+			if tc.raised {
+				requireFenceAnswer(t, "the raise while GitHub holds the launch", f.Serve(daemon.Broker.Presenting(t, http.MethodPut,
+					"/api/v2/projects/"+project+"/legion/fence", presented, map[string]any{"epoch": 1})), project, 1)
+			}
 			fresh := httptest.NewRecorder()
 			if tc.revoke {
 				revokeLaunchAuthorityToken(t, ctx, brokerURL, broker.UIToken, presented)
@@ -293,8 +313,9 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 				t.Fatalf("cached credentials named session %q, projects %v and daemon scope %t (error %v), want %s with daemon scope for %s",
 					cached.Session, cached.Projects, cached.LegionStatus, err, daemonSession, project)
 			}
-			if calls := introspections.Load(); calls != 1 {
-				t.Fatalf("broker introspections before releasing GitHub = %d, want one for admission", calls)
+			const beforeTheRecheck = 2
+			if calls := introspections.Load(); calls != beforeTheRecheck {
+				t.Fatalf("broker introspections before releasing GitHub = %d, want one for admission and one for who holds the session, which the rig's own daemon proved for another person", calls)
 			}
 
 			recheckArmed.Store(true)
@@ -329,6 +350,12 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 				if launches != 0 {
 					t.Errorf("the revoked daemon credential stored %d launches, want zero", launches)
 				}
+				if said := answer.Body.String(); strings.Contains(said, project) || strings.Contains(said, "fence") {
+					t.Errorf("the refusal of the ended credential names its project or the fence: %s", said)
+				}
+				if limits := apitest.CountRows(t, f.Database, `select count(*) from github_rate_limits`); limits != 0 {
+					t.Errorf("the launch stored %d GitHub rate limits, want none: GitHub answers one to the deposed daemon alone, whose record the fence refuses", limits)
+				}
 			} else {
 				confirmation := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the live daemon's launch", answer, http.StatusOK))
 				if confirmation.Placement == nil || confirmation.Placement.Workspace != "worktree" ||
@@ -340,8 +367,8 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 						launches, head, repositoryID, selectedHead, wantRepositoryID)
 				}
 			}
-			if calls := introspections.Load(); calls != 2 {
-				t.Errorf("broker introspections after GitHub answered = %d, want one for admission and one fresh check", calls)
+			if calls := introspections.Load(); calls != beforeTheRecheck+1 {
+				t.Errorf("broker introspections after GitHub answered = %d, want one fresh check more than the %d before it", calls, beforeTheRecheck)
 			}
 			if reads := githubReads.Load(); reads != 1 {
 				t.Errorf("GitHub reads of %s = %d, want one", githubPath, reads)

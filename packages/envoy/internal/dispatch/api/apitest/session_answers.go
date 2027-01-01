@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,7 +38,43 @@ func (UnclaimedRoles) Holder(context.Context, string) (roleresolution.SessionEnt
 	return roleresolution.SessionEntry{}, natsgo.ErrKeyNotFound
 }
 
-func (UnclaimedRoles) LastSeen(string) int64 { return 0 }
+func (UnclaimedRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{}
+}
+
+// HeldRoles resolves each role to the session that Hold gave it last, and every other role as one that nobody claims.
+type HeldRoles struct {
+	roleresolution.Windows
+	mu      sync.Mutex
+	holders map[string]string
+}
+
+func (h *HeldRoles) Hold(role, session string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.holders == nil {
+		h.holders = map[string]string{}
+	}
+	h.holders[role] = session
+}
+
+func (h *HeldRoles) Of(role string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.holders[role]
+}
+
+func (h *HeldRoles) RoleClaim(_ context.Context, role string) (roleresolution.RoleClaim, error) {
+	return roleresolution.RoleClaim{HolderSessionID: h.Of(role)}, nil
+}
+
+func (*HeldRoles) Holder(_ context.Context, id string) (roleresolution.SessionEntry, error) {
+	return roleresolution.SessionEntry{SessionID: id, UpdatedAt: time.Now().UnixMilli()}, nil
+}
+
+func (*HeldRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{}
+}
 
 func (p *RecordingOutboxPublisher) CopiesOf(t *testing.T, eventType, id string) map[string]contracts.Envelope {
 	t.Helper()

@@ -18,10 +18,7 @@ func TestAConvertedRisksCheckOfAnotherIssueIsRetargetedAndRetractedThroughThePoi
 	converted := func(t *testing.T) (testserver.PremortemRig, string, string) {
 		t.Helper()
 		rig := testserver.NewPremortemRig(t)
-		report, err := rig.Convert(rig.PremortemMap(), false)
-		if err != nil {
-			t.Fatalf("convert the pre-mortem: %v", err)
-		}
+		report := rig.Convert(rig.PremortemMap(), false)
 		if len(report.Risks) != 11 || report.Risks[8].Address == nil {
 			t.Fatalf("the conversion answers %+v, want eleven risks written", report)
 		}

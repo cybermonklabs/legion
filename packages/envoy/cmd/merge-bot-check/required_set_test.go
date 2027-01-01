@@ -464,11 +464,7 @@ jobs:
 
 func TestRequiredSetPackageJobs(t *testing.T) {
 	t.Parallel()
-	const prepare = `  prepare-packages:
-    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required')
-    runs-on: ubuntu-24.04
-    steps: [{run: 'prepare'}]
-`
+	const prepare = "  prepare-packages:\n    if: " + ciPrepareCondition + "\n    runs-on: ubuntu-24.04\n    steps: [{run: 'prepare'}]\n"
 	const worker = `  package-part:
     needs: prepare-packages
     if: github.event_name == 'pull_request' && needs.prepare-packages.outputs.parts != ''
@@ -815,7 +811,6 @@ func TestRequiredSetReadsAnAbsentKeyAsUnknown(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestRequiredSetLiveRead(t *testing.T) {
 	t.Parallel()
 	const notProtected = `{"message":"Branch not protected","status":"404"}`

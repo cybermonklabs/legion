@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A task launch that follows a closed launch number now gets the same place as one that follows the
+  launch before that number. The daemon closes a number that Dispatch never got, and then asks for the
+  next one. Before, three rules of Dispatch still compared the plain numbers. After a closed number,
+  Dispatch refused each time a merger that started again after its pull request moved, and the first
+  launch of a task that starts in a worktree at the head of the default branch. A launch after a
+  checkout that did not match kept the earlier head, and did not get the newest head of the default
+  branch. A launch prepared for a pull request did not get the repository and pull request ids that
+  Dispatch had observed.
+time: 2026-12-31T23:06:00Z
+custom:
+  Issue: INFRA-7332

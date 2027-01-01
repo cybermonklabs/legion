@@ -55,11 +55,11 @@ type LiveSocket struct {
 	pingTag      [8]byte
 	pingSent     time.Time
 	roundTrip    time.Duration
-	RelayClock   clock.Clock                                `json:"-" dispatch:"private"`
-	RelayLatency *metrics.Histogram                         `json:"-" dispatch:"private"`
-	Subs         map[string]*LiveSub                        `json:"-" dispatch:"private"`
-	Ending       sync.WaitGroup                             `json:"-" dispatch:"private"`
-	BeforePick   func(socket *LiveSocket, takesStream bool) `json:"-" dispatch:"private"`
+	RelayClock   clock.Clock         `json:"-" dispatch:"private"`
+	RelayLatency *metrics.Histogram  `json:"-" dispatch:"private"`
+	Subs         map[string]*LiveSub `json:"-" dispatch:"private"`
+	Ending       duty.Work           `json:"-" dispatch:"private"`
+	Hooks        LiveSocketHooks     `json:"-" dispatch:"private"`
 }
 
 func (socket *LiveSocket) holds(scope string) bool {
@@ -184,6 +184,16 @@ func (socket *LiveSocket) close(code int, reason string) {
 	socket.EndReads(LiveSocketCloseWait)
 }
 
+// CloseAfter closes the socket's connection LiveSocketCloseWait after ctx, the context of its caller's credential, ends.
+// Write sends the close frame itself once it picks the ended ctx, but a page that stopped reading can hold it inside one
+// write until liveSocketWriteWait, and only the close of the connection frees that write. The caller ends the watch with
+// stop, before ctx ends with its request.
+func (socket *LiveSocket) CloseAfter(ctx context.Context) (stop func() bool) {
+	return context.AfterFunc(ctx, func() {
+		socket.Clock.AfterFunc(LiveSocketCloseWait, func() { _ = socket.Conn.Close() })
+	})
+}
+
 func (socket *LiveSocket) CloseUnserved(code int, reason string) {
 	defer socket.Cancel()
 	defer socket.Conn.Close()
@@ -218,20 +228,15 @@ func (socket *LiveSocket) Write(ctx context.Context, lifetime <-chan struct{}, p
 		if len(socket.Queue) > 0 || taken.from != nil {
 			stream = nil
 		}
-		if socket.BeforePick != nil {
-			socket.BeforePick(socket, stream != nil)
-		}
+		socket.Hooks.beforePick(socket, stream != nil)
 		var frame any
 		select {
 		case <-readerDone:
 			return
 		case <-socket.Full:
 			continue
-		case <-socket.Shut.asked():
-			socket.close(socket.Shut.codeAndReason())
-			return
 		case <-aged:
-			socket.close(contracts.LiveSocketMaxAgeClose, liveSocketMaxAgeReason)
+			socket.close(socket.Shut.AroundAge(contracts.LiveSocketMaxAgeClose, liveSocketMaxAgeReason))
 			return
 		case <-lifetime:
 			socket.close(gws.CloseServiceRestart, "")
@@ -337,25 +342,20 @@ func (socket *LiveSocket) writeFrame(ctx context.Context, frame any) bool {
 }
 
 type LiveSocketSet struct {
-	serving duty.Work
+	Serving duty.Work `json:"-" dispatch:"private"`
 
-	openSocketsTestHooks
+	hooks openSocketsTestHooks
 }
 
 func (set *LiveSocketSet) Add(socket *LiveSocket) bool {
-	if !set.serving.Begin(1) {
+	if !set.Serving.Begin(1) {
 		return false
 	}
-	set.afterOpen(socket)
+	set.hooks.afterOpen(socket)
 	return true
 }
 
 func (set *LiveSocketSet) Remove(socket *LiveSocket) {
-	set.afterClose(socket)
-	set.serving.Done()
-}
-
-func (set *LiveSocketSet) Wait() {
-	set.serving.Stop()
-	set.serving.Wait()
+	set.hooks.afterClose(socket)
+	set.Serving.Done()
 }

@@ -3,6 +3,7 @@ import {
   GOING_ERROR_ANSWER_DID_NOT_ARRIVE,
   GOING_ERROR_ANSWER_FAILED,
   GOING_ERROR_NO_MODEL_CONFIGURED,
+  GOING_ERROR_SEARCH_FAILED,
   GOING_EVENT_END,
   GOING_EVENT_ERROR,
   GOING_EVENT_ITEM,
@@ -19,6 +20,8 @@ import { renderWithQueries } from "../../../__tests__/query-provider";
 import { installResizeObserver, type ResizeControl } from "../../../__tests__/scroll-box";
 import { api } from "../../../api/client";
 import { clockWords } from "../../../lib/clock-words";
+import { artifactVersionUrl } from "../../artifacts/version-address";
+import { LinkClickHost } from "../../refs/link-open";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { AnswerBlock } from "../../search/blocks/AnswerBlock";
 import { AnswerPanel } from "./AnswerPanel";
@@ -163,6 +166,52 @@ test("an inline issue citation takes the current router to the issue", async () 
   }
 });
 
+test("a click on a link stored at an old download address leaves the page open and downloads the file", async () => {
+  const summary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [
+      {
+        id: "shot",
+        kind: "image",
+        latest_version: 3,
+        name: "shot.png",
+        primary: false,
+        slug: "shot-png",
+      },
+    ],
+    key: "CORE-1",
+    project: "CORE",
+    status: "todo",
+    title: "Quasar log",
+  });
+  const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);
+  const answer = answerOf([
+    text("[the file](/api/v1/issues/CORE-1/artifacts/shot-png/versions/1?download=true)"),
+    end(0),
+  ]);
+  function Location() {
+    return <output data-testid="router-path">{useLocation().pathname}</output>;
+  }
+  const view = renderWithQueries(
+    <MemoryRouter>
+      <LinkClickHost />
+      <Location />
+      <AnswerPanel answer={answer} onOpenInPanel={undefined} onStop={undefined} stale={false} />
+    </MemoryRouter>
+  );
+  try {
+    const link = await within(screen.getByTestId("going-answer-text")).findByRole("link");
+    await userEvent.setup().click(link);
+    expect(screen.getByTestId("router-path").textContent).toBe("/");
+    await waitFor(() =>
+      expect(assign.mock.calls).toEqual([[artifactVersionUrl("shot", 1, { download: true })]])
+    );
+  } finally {
+    view.unmount();
+    assign.mockRestore();
+    summary.mockRestore();
+  }
+});
+
 test("an issue link in the answer table takes the current router to the issue", async () => {
   const key = "CORE-1";
   const href = `/issues/${key}`;
@@ -236,6 +285,13 @@ test("a failed answer says why in words, and names the full answer only where th
     "Dispatch could not reach the model."
   );
   expect(screen.queryByTestId("going-answer-open")).toBeNull();
+});
+
+test("an answer whose search failed names the search and not the model", () => {
+  draw(answerOf([failure(GOING_ERROR_SEARCH_FAILED)]));
+  expect(screen.getByTestId("going-answer-error").textContent).toBe(
+    "The search for this answer failed."
+  );
 });
 
 test("a failed answer offering Open in panel names the full answer as its step", () => {

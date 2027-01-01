@@ -73,13 +73,13 @@ var settingsForbiddenKeys = []string{
 }
 
 var settingsPathKeys = map[string]string{
-	"settings.hooks[].prompt_file":     "the file a hook's words are read from, the deployment's own prose for its agents, carried as a path exactly as `instructions` is",
-	"settings.private_name_rules_file": "the deployment's private-name rule file, carried as a path alone and never its rules, exactly as `instructions` is",
+	"settings.hooks[].prompt_file": "the file a hook's words are read from, the deployment's own prose for its agents, carried as a path exactly as `instructions` is",
 }
 
 func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T) {
 	t.Parallel()
-	settings := SettingsOf(apifixture.LoadSettings(t, apifixture.SettingsFile+"role_types: [security]\nmodels: [checker-model]\n"))
+	native := `native_nats_urls: ["wss://legion:fixture-native-password` + `@nats-1.example.com:443", "wss://nats-2.example.com:443"]` + "\n"
+	settings := SettingsOf(apifixture.LoadSettings(t, apifixture.SettingsFile+"role_types: [security]\nmodels: [checker-model]\n"+native))
 	encoded, err := json.Marshal(settings)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -87,12 +87,12 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 
 	wantTop := []string{
 		"project", "port", "bind", "advertise_host", "state_dir", "runtime", "admission_cap", "admission_p0_bound", "daemon_url",
-		"worker_stream_port", "omp_launch_prefix", "provider_keys", "instructions", "plan_guidance", "private_name_rules_file",
+		"worker_stream_port", "omp_launch_prefix", "provider_keys", "instructions", "plan_guidance",
 		"worker_boot_timeout_seconds", "worker_rpc_timeout_seconds", "worker_stop_timeout_seconds",
 		"tree_stop_timeout_seconds", "slow_command_timeout_seconds", "probe_interval_seconds",
 		"controller_wake_interval_seconds", "worker_boot_registration_deadline_intervals",
 		"launch_failure_limit", "prompt_failure_limit", "prompt_retire_limit",
-		"worker_wakes_per_minute", "worker_wake_burst", "envoy_url", "nats_urls",
+		"worker_wakes_per_minute", "worker_wake_burst", "envoy_url", "nats_urls", "native_nats_urls",
 		"dispatch_url", "projects", "gates", "github_apps", "linger_hours", "production_check_hours",
 		"pod_update_grace_minutes", "goal_check_interval_minutes",
 		"pod_update_max_open_rounds", "pod_update_rounds_per_minute",
@@ -187,8 +187,8 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	if got, want := settings.Projects["WIDGETS"].DefaultSteps, []string{"implementer", "reviewer"}; !slices.Equal(got, want) {
 		t.Errorf("projects.WIDGETS.default_steps = %q, want the file's %q", got, want)
 	}
-	if settings.ProductionCheckHours != 240 {
-		t.Errorf("production_check_hours = %v, want the file's 240", settings.ProductionCheckHours)
+	if settings.ProductionCheckHours != 336 {
+		t.Errorf("production_check_hours = %v, want the default 336: legion.yaml sets it for nothing", settings.ProductionCheckHours)
 	}
 	if want := map[string]string{"tester": "omp"}; !maps.Equal(settings.WorkerBackends, want) {
 		t.Errorf("worker_backends = %q, want %q", settings.WorkerBackends, want)
@@ -224,6 +224,9 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	}
 	if want := []string{"nats://" + redact.URLWithCredentials, "nats://nats-2.internal.example:4222"}; !slices.Equal(settings.NatsURLs, want) {
 		t.Errorf("nats_urls = %q, want %q: the first entry's authority marked, the second unchanged", settings.NatsURLs, want)
+	}
+	if want := []string{"wss://" + redact.URLWithCredentials, "wss://nats-2.example.com:443"}; !slices.Equal(settings.NativeNatsURLs, want) {
+		t.Errorf("native_nats_urls = %q, want %q: the first entry's authority marked, the second unchanged", settings.NativeNatsURLs, want)
 	}
 	want := PluginsSettings{PiLegion: "10.4.0", PiEnvoy: "https://" + redact.URLWithCredentials + "/pi-envoy-10.4.0.tgz"}
 	if plugins := settings.Runtime.Kubernetes.Plugins; plugins == nil || *plugins != want {
@@ -268,6 +271,15 @@ func TestSettingsOfTheSandboxShowsEachMember(t *testing.T) {
 			}},
 			wire: `{"type":"microvm","canary_issues":[],"microvm":{"compute_class":"example-microvm","runtime_class":"legion-microvm-roomy","default_memory":512,` +
 				`"storage_class":"gp3","keep_volume":true}}`,
+		},
+		{
+			name:  "a microVM project with a kept volume limit of 0",
+			block: "    sandbox:\n      type: microvm\n      microvm: {compute_class: example-microvm, keep_volume: true, keep_volume_limit: 0}\n",
+			want: SandboxSettings{Type: "microvm", CanaryIssues: []string{}, MicroVM: &MicroVMSettings{
+				ComputeClass: "example-microvm", RuntimeClass: "microvm", DefaultMemory: 256, StorageClass: "gp3", KeepVolume: true, KeepVolumeLimit: new(0),
+			}},
+			wire: `{"type":"microvm","canary_issues":[],"microvm":{"compute_class":"example-microvm","runtime_class":"microvm","default_memory":256,` +
+				`"storage_class":"gp3","keep_volume":true,"keep_volume_limit":0}}`,
 		},
 		{
 			name:  "an inert microvm block",
@@ -361,7 +373,7 @@ func TestSettingsOfAMinimalConfigurationResolvesTheDefaults(t *testing.T) {
 			t.Errorf("%s = %s, want %s", key, got, want)
 		}
 	}
-	for _, absent := range []string{"advertise_host", "omp_invocation", "instructions", "dispatch_url", "github_apps"} {
+	for _, absent := range []string{"advertise_host", "omp_invocation", "instructions", "dispatch_url", "github_apps", "native_nats_urls"} {
 		if raw, present := top[absent]; present {
 			t.Errorf("%s = %s, want absent", absent, raw)
 		}
@@ -483,26 +495,6 @@ func TestSettingsNameATokenShapedModelByItsEntry(t *testing.T) {
 	}
 }
 
-func TestSettingsOfNamesThePrivateNameRuleFileByItsPathAlone(t *testing.T) {
-	t.Parallel()
-	const path = "/etc/legion/private-names.toml"
-	encoded, err := json.Marshal(SettingsOf(apifixture.LoadSettings(t, apifixture.MinimalSettingsFile+"private_name_rules_file: "+path+"\n")))
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	if got, want := string(keysOf(t, encoded)["private_name_rules_file"]), `"`+path+`"`; got != want {
-		t.Errorf("private_name_rules_file = %s, want %s", got, want)
-	}
-
-	none, err := json.Marshal(SettingsOf(minimalSettingsConfig(t)))
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	if raw, present := keysOf(t, none)["private_name_rules_file"]; present {
-		t.Errorf("private_name_rules_file = %s for a file that names none, want absent", raw)
-	}
-}
-
 func TestSettingsOfLeavesOutTheTLSFiles(t *testing.T) {
 	t.Parallel()
 	const cert = "/fixture/daemon-tls-certificate.pem"
@@ -527,7 +519,6 @@ func TestSettingsOfLeavesOutTheTLSFiles(t *testing.T) {
 		})
 	}
 }
-
 func TestSettingsOfLeavesOutTheCommitIssueTrailerRepositories(t *testing.T) {
 	t.Parallel()
 	const stamped = "acme/stamped"
