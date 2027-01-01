@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -334,6 +335,25 @@ func TestAsWrittenSharesWhatItWritesAsItIs(t *testing.T) {
 	got := asWritten(beside)
 	if got == beside || got.Children[0] != beside.Children[0] || got.Children[1] != beside.Children[1] || got.Children[2] == beside.Children[2] {
 		t.Fatal("asWritten did not share exactly the blocks it writes as they are")
+	}
+}
+
+//nolint:paralleltest // it reads the process's allocation counters (runtime.ReadMemStats), which tests running beside it would move.
+func TestAsWrittenJoinsABlocksTextOnce(t *testing.T) {
+	const pieces = 1 << 13
+	lineFeeds := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: strings.Repeat("a", pieces) + strings.Repeat("\n", pieces)}}}
+	inlineBreaks := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "a"}}}
+	for range pieces {
+		inlineBreaks.Children = append(inlineBreaks.Children, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(true)}}})
+	}
+	for name, paragraph := range map[string]*Node{"line feeds at the end": lineFeeds, "inline breaks": inlineBreaks} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		asWritten(&Node{Type: "doc", Children: []*Node{paragraph}})
+		runtime.ReadMemStats(&after)
+		if allocated := after.TotalAlloc - before.TotalAlloc; allocated > pieces<<8 {
+			t.Errorf("%s: the written form of %d pieces takes %d bytes, want at most %d", name, pieces, allocated, pieces<<8)
+		}
 	}
 }
 

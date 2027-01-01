@@ -6,6 +6,9 @@ body: |-
 
   A write that holds several attributes of one block that Dispatch reads but cannot write yet is
   refused with the same words each time: the refusal names the one whose name sorts first.
+
+  Writing or refusing a document with a paragraph that ends in thousands of line feeds no longer
+  copies the paragraph's text once for each of them.
 time: 2027-01-01T17:00:00Z
 custom:
     Issue: INFRA-7366
