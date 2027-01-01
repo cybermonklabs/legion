@@ -28,8 +28,11 @@ const (
 	// park its record. A parked record is tried once every FailedWait while a session's interest
 	// lasts, and once more on an event of its pull request, a new subscriber, a start of the reader,
 	// or the first answer after queries of its installation, or resolutions of topics, failed in a row.
+	// A trigger that comes while a try is in flight keeps its own try. FailedWindow after the record
+	// parks, a trigger tries it no sooner than FailedWait after its last try.
 	FailedMost      = 6
 	FailedWait      = time.Hour
+	FailedWindow    = 24 * time.Hour
 	ClaimWait       = 30 * time.Second
 	ClosedRetention = 60 * 24 * time.Hour
 	TopicKind       = "merge_state"
@@ -92,6 +95,8 @@ type Record struct {
 	UnsettledHead string              `json:"unsettled_head,omitempty"`
 	Failed        int                 `json:"failed,omitempty"`
 	TriedAt       int64               `json:"tried_at,omitempty"`
+	ParkedAt      int64               `json:"parked_at,omitempty"`
+	WokenAt       int64               `json:"woken_at,omitempty"`
 	First         *FirstRead          `json:"first,omitempty"`
 	Told          []string            `json:"told,omitempty"`
 	Pending       *Event              `json:"pending,omitempty"`
@@ -178,11 +183,32 @@ func (r Record) unsettled() bool { return r.Unsettled > UnknownRereads }
 func (r Record) waits() bool { return r.parked() || r.unsettled() }
 
 func (r *Record) wake(now time.Time) {
+	if r.waits() {
+		r.WokenAt = ms(now)
+	}
+	r.rewake(now)
+}
+
+func (r *Record) rewake(now time.Time) {
 	switch {
 	case r.parked():
-		r.NextReadAt = min(r.NextReadAt, r.TriedAt+LadderWait.Milliseconds())
+		after := LadderWait
+		if r.pastWindow(now) {
+			after = FailedWait
+		}
+		r.NextReadAt = min(r.NextReadAt, r.TriedAt+after.Milliseconds())
 	case r.unsettled():
 		r.NextReadAt = min(r.NextReadAt, r.settleReadAfter(now))
+	}
+}
+
+func (r Record) pastWindow(now time.Time) bool {
+	return r.ParkedAt != 0 && ms(now) >= r.ParkedAt+FailedWindow.Milliseconds()
+}
+
+func (r *Record) keepWake(began, now time.Time) {
+	if r.WokenAt != 0 && r.WokenAt >= ms(began) {
+		r.rewake(now)
 	}
 }
 
@@ -202,8 +228,14 @@ func (r Record) settleReadAfter(now time.Time) int64 {
 func (r *Record) miss(now time.Time, seq uint64) {
 	r.Failed++
 	r.TriedAt = ms(now)
-	if r.parked() && r.OwedSeq == seq {
+	if r.Failed == FailedMost || r.parked() && r.ParkedAt == 0 {
+		r.ParkedAt = r.TriedAt
+	}
+	if r.parked() {
 		r.NextReadAt = ms(now.Add(FailedWait))
+		if r.OwedSeq != seq {
+			r.rewake(now)
+		}
 	}
 }
 
@@ -277,7 +309,7 @@ func (r *Record) Fail(now time.Time, wait time.Duration) {
 
 func (r *Record) unresolved(now time.Time) {
 	r.Fail(now, UnresolvedWait)
-	r.Failed = 0
+	r.Failed, r.ParkedAt = 0, 0
 }
 
 // GiveBack ends a claim whose query told nothing of the record, which stays due.
@@ -290,7 +322,7 @@ func (r *Record) Apply(a Answer, now time.Time) bool {
 		return false
 	}
 	t := ms(now)
-	r.Claim, r.Failed = nil, 0
+	r.Claim, r.Failed, r.ParkedAt = nil, 0, 0
 	if a.Seq != r.OwedSeq {
 		return false
 	}
@@ -307,11 +339,12 @@ func (r *Record) Apply(a Answer, now time.Time) bool {
 		return false
 	}
 	r.ClosedAt, r.Merged = 0, false
+	rebased := a.Base != "" && r.Base != "" && a.Base != r.Base
 	if a.Base != "" {
 		r.Base = a.Base
 	}
 	if a.Mergeable != Mergeable && a.Mergeable != Conflicting {
-		if a.Head != r.UnsettledHead {
+		if a.Head != r.UnsettledHead || rebased {
 			r.Unsettled, r.UnsettledHead = 0, a.Head
 		}
 		r.Unknown++

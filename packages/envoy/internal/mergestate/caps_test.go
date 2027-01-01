@@ -82,24 +82,34 @@ func TestAFaultThatOutlastsTheHourlyTriesIsReadOnItsNextEventOrTry(t *testing.T)
 				requireBetween(t, fmt.Sprintf("the wait before try %d", i+1), asked[i]-asked[i-1], FailedWait, FailedWait+lookLate)
 			}
 			last := asked[len(asked)-1]
+			if event {
+				for at := last + time.Minute; at <= last+2*FailedWait; at += time.Minute {
+					r.now = r.began.Add(at)
+					r.owe(p)
+					r.reader.Pass(t.Context())
+				}
+				tries := r.asksOf(p)[FailedMost+hourly:]
+				if len(tries) != 2 {
+					t.Fatalf("past the %s window, an event each minute for %s asked the failing read at %v, want twice, an hour apart", FailedWindow, 2*FailedWait, tries)
+				}
+				requireBetween(t, "the first try past the window", tries[0]-last, FailedWait, FailedWait+lookLate)
+				requireBetween(t, "the second try past the window", tries[1]-tries[0], FailedWait, FailedWait+lookLate)
+				last = tries[1]
+			}
 			fails = false
 			if event {
-				r.runUntil(last+10*time.Minute, nil)
+				r.now = r.began.Add(last + 10*time.Minute)
 				r.owe(p)
-				owed := r.at()
-				r.runUntil(owed+lookLate, nil)
-				asked = r.asksOf(p)
-				if len(asked) != FailedMost+hourly+1 || asked[len(asked)-1]-owed > lookLate {
-					t.Fatalf("after an event at %s the read was asked at %v, want once within %s", owed, asked[FailedMost+hourly-1:], lookLate)
-				}
-			} else {
-				r.runUntil(last+FailedWait+lookLate, nil)
-				asked = r.asksOf(p)
-				if len(asked) != FailedMost+hourly+1 {
-					t.Fatalf("the read was asked %d times by its next try, want %d", len(asked), FailedMost+hourly+1)
-				}
-				requireBetween(t, "the next try", asked[len(asked)-1]-last, FailedWait, FailedWait+lookLate)
 			}
+			r.runUntil(last+FailedWait+lookLate, nil)
+			asked = r.asksOf(p)
+			if event {
+				asked = asked[2:]
+			}
+			if len(asked) != FailedMost+hourly+1 {
+				t.Fatalf("the read was asked %d times by its next try, want %d", len(asked), FailedMost+hourly+1)
+			}
+			requireBetween(t, "the next try", asked[len(asked)-1]-last, FailedWait, FailedWait+lookLate)
 			requireRead(t, r, p)
 		})
 	}
@@ -430,5 +440,169 @@ func TestANewSubscriberWakesAParkedRecord(t *testing.T) {
 	}
 	if rec, _ := readRecord(t, b, testPR); rec.Due(now) {
 		t.Error("a renewal by the same subscribers woke the parked record")
+	}
+}
+
+func TestAWakeDuringAFailedTryKeepsItsTry(t *testing.T) {
+	t.Parallel()
+	t.Run("a pull request woken by a new subscriber", func(t *testing.T) {
+		t.Parallel()
+		began := time.Unix(100_000, 0)
+		for _, woken := range []bool{false, true} {
+			r := Record{PullRequest: testPR, Base: "main", Owed: true, OwedSeq: 1, Failed: FailedMost,
+				TriedAt: ms(began.Add(-FailedWait)), ParkedAt: ms(began.Add(-2 * FailedWait))}
+			claim := r.Take(began)
+			if woken {
+				r.wake(began.Add(time.Second))
+			}
+			ended := began.Add(2 * time.Second)
+			r.GiveBack()
+			r.miss(ended, claim.Seq)
+			r.keepWake(began, ended)
+			if due := r.Due(ended.Add(LadderWait)); due != woken {
+				t.Errorf("woken %t during the try: the next try is %s after it failed, want due after %s only when woken",
+					woken, time.UnixMilli(r.NextReadAt).Sub(ended), LadderWait)
+			}
+		}
+	})
+	t.Run("a topic's pull request event during its resolution", func(t *testing.T) {
+		t.Parallel()
+		for _, during := range []bool{false, true} {
+			r := newPacedRig(t)
+			listener := rigListener(r, staticSubscribers{})
+			topic := testPR
+			topic.TopicOnly = true
+			holdRecords(t, r.bucket, Record{PullRequest: topic, Owed: true, OwedSeq: 1, Failed: FailedMost,
+				TriedAt: ms(r.now.Add(-FailedWait)), ParkedAt: ms(r.now.Add(-2 * FailedWait)), NextReadAt: ms(r.now)})
+			resolutions := 0
+			r.reader.NewResolver = func() RepositoryResolver {
+				return func(context.Context, PullRequest) ([]PullRequest, error) {
+					resolutions++
+					if during {
+						if err := listener.Observe(context.Background(), "pull_request", pullRequestBody("synchronize", "open", "main")); err != nil {
+							t.Fatal(err)
+						}
+					}
+					r.now = r.now.Add(time.Second)
+					return nil, errors.New("502")
+				}
+			}
+			r.reader.ResolveTopics(t.Context())
+			if resolutions != 1 {
+				t.Fatalf("control: the parked topic was resolved %d times, want once", resolutions)
+			}
+			rec := r.record(topic)
+			if due := rec.Due(r.now.Add(LadderWait)); due != during {
+				t.Errorf("event during %t: the failed resolution left the next try %s away, want due after %s only with the event",
+					during, time.UnixMilli(rec.NextReadAt).Sub(r.now), LadderWait)
+			}
+		}
+	})
+}
+
+func TestANewBaseInAnAnswerStartsItsOwnFastReads(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(100_000, 0)
+	for _, base := range []string{"main", "release"} {
+		r := Record{PullRequest: testPR, Base: "main", Owed: true, OwedSeq: 1,
+			Unknown: UnknownRereads + 1, Unsettled: UnknownRereads + 1, UnsettledHead: "h"}
+		r.Apply(Answer{PullRequest: testPR, State: "OPEN", Head: "h", Base: base, Mergeable: Unknown, Seq: 1}, now)
+		wait := time.UnixMilli(r.NextReadAt).Sub(now)
+		if fast := wait < UnknownWait; fast != (base == "release") {
+			t.Errorf("an UNKNOWN answer naming base %s after the fast reads on main waits %s, want a fast read only for a new base", base, wait)
+		}
+	}
+}
+
+func TestTheCapsKeepTheRulingsValues(t *testing.T) {
+	t.Parallel()
+	if FailedMost != 6 || UnknownRereads != 6 {
+		t.Errorf("FailedMost %d and UnknownRereads %d, want the rulings' 6 and 6", FailedMost, UnknownRereads)
+	}
+	for _, c := range []struct {
+		name      string
+		got, want time.Duration
+	}{
+		{"FailedWait", FailedWait, time.Hour},
+		{"FailedWindow", FailedWindow, 24 * time.Hour},
+		{"UnknownWait", UnknownWait, 10 * time.Minute},
+		{"LadderWait", LadderWait, 30 * time.Second},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s is %s, want the rulings' %s", c.name, c.got, c.want)
+		}
+	}
+}
+
+func TestAPinnedMainRewriteOfAParkedRecordWaitsAtMostAnHour(t *testing.T) {
+	t.Parallel()
+	p := pullsOf("acme", 1)[0]
+	r := newPacedRig(t, p)
+	fails := true
+	failingUntilCleared(r, &fails)
+	r.runUntil(30*time.Minute, nil)
+	asked := r.asksOf(p)
+	if len(asked) != FailedMost || !r.record(p).parked() {
+		t.Fatalf("control: the failing read was asked %d times, parked %t, want %d and parked", len(asked), r.record(p).parked(), FailedMost)
+	}
+	last := asked[FailedMost-1]
+	dropped := rewriteKeeping(t, r.bucket, p, pinnedMainFields)
+	if !slices.Contains(dropped, "failed") || !slices.Contains(dropped, "parked_at") || slices.Contains(dropped, "next_read_at") {
+		t.Fatalf("control: the pinned main's rewrite dropped %v, want the failure count and the park time, and not the next read", dropped)
+	}
+	fails = false
+	if _, _, err := update(r.bucket, p, false, func(rec *Record) error { rec.Owe("main"); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	r.runUntil(last+FailedWait+lookLate, nil)
+	asked = r.asksOf(p)
+	if len(asked) != FailedMost+1 || asked[FailedMost]-last > FailedWait+lookLate {
+		t.Fatalf("after a pinned-main rewrite and a pinned-main event, the read was asked at %v, want once within %s of its last try", asked[FailedMost-1:], FailedWait+lookLate)
+	}
+	requireRead(t, r, p)
+}
+
+func TestARecoveredCatalogResolvesEachWokenTopicInItsPass(t *testing.T) {
+	t.Parallel()
+	one := PullRequest{Owner: "acme", Repo: "site_io", Number: "1", TopicOnly: true}
+	two := PullRequest{Owner: "acme", Repo: "site_io", Number: "2", TopicOnly: true}
+	canonicalOne := PullRequest{Owner: "acme", Repo: "site.io", Number: "1"}
+	canonicalTwo := PullRequest{Owner: "acme", Repo: "site.io", Number: "2"}
+	r := newPacedRig(t)
+	catalog := &mergeCatalog{repositories: []string{"acme/site.io"}, err: errors.New("502")}
+	r.reader.NewResolver = func() RepositoryResolver { return NewRepositoryResolver(catalog) }
+	l := rigListener(r, staticSubscribers{one: {"s1"}, two: {"s2"}})
+	for i := range FailedMost {
+		r.now = r.began.Add(time.Duration(i) * LadderWait)
+		if err := l.Scan(); err != nil {
+			t.Fatal(err)
+		}
+		r.reader.ResolveTopics(t.Context())
+	}
+	if catalog.installationLists != FailedMost || len(r.queries) != 0 || !r.record(one).parked() || !r.record(two).parked() {
+		t.Fatalf("control: the outage listed installations %d times and read %d times, want %d shared failed lists, no reads and both topics parked",
+			catalog.installationLists, len(r.queries), FailedMost)
+	}
+	r.now = r.began.Add(5*LadderWait + time.Second)
+	body := map[string]any{
+		"action":       "synchronize",
+		"repository":   map[string]any{"name": "site.io", "owner": map[string]any{"login": "acme"}},
+		"pull_request": map[string]any{"number": float64(1), "state": "open", "base": map[string]any{"ref": "main"}},
+	}
+	if err := l.Observe(t.Context(), "pull_request", body); err != nil {
+		t.Fatal(err)
+	}
+	catalog.err = nil
+	r.now = r.began.Add(FailedMost * LadderWait)
+	r.reader.ResolveTopics(t.Context())
+	r.reader.Pass(t.Context())
+	r.reader.ResolveTopics(t.Context())
+	r.runUntil((FailedMost+1)*LadderWait, nil)
+	if a, b := queriesNaming(r, canonicalOne), queriesNaming(r, canonicalTwo); a != 1 || b != 1 {
+		t.Fatalf("after the catalog came back, #1 was read %d times and #2 %d times, want once each", a, b)
+	}
+	if catalog.installationLists > FailedMost+1 || len(catalog.installationsRead) > 1 || len(r.queries) > 1 {
+		t.Errorf("the recovery listed installations %d times, read %d repository lists and sent %d queries, want at most main's %d, 1 and 1",
+			catalog.installationLists, len(catalog.installationsRead), len(r.queries), FailedMost+1)
 	}
 }

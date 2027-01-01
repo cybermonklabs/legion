@@ -5,16 +5,18 @@ body: |-
   merge bot's and the merge window's label writes off for each repository whose needed profile is
   not confirmed; reads go on. It tries the probe again on the next write for that repository (at
   most one try every 2 minutes), every hour for 24 hours, after the broker answers again, and at a
-  restart. A refused profile still stops the start. The merge-state reader parks a pull request
-  after 6 failed reads, and a topic after 6 failed resolutions. It then tries once an hour while a
-  session subscribes, and once more on an event of the pull request, a new subscriber, an answer
-  after 3 or more failed or unsent queries in a row on its installation, or a reader start. After
-  6 fast re-reads of an UNKNOWN merge state at one head and base (a new head or a push to the base
-  starts 6 more), the reader reads it again every 10 minutes while a session subscribes, and once
-  more on another event, a new subscriber or a reader start, when the reader before would have
-  read it. Deploy the listener and Dispatch together: until both run this version, a listener of an
-  older version drops the new record fields when it writes a record, and the reader then retries
-  as before.
+  restart; it probes the label repositories together, as at start. A refused profile still stops
+  the start. The merge-state reader parks a pull request after 6 failed reads, and a topic after 6
+  failed resolutions. It then tries once an hour while a session subscribes, and once more on an
+  event of the pull request, a new subscriber, an answer after 3 or more failed or unsent queries
+  in a row, or a reader start; a trigger that comes during a try keeps its own try. From 24 hours
+  after a record parks, a trigger tries it at most once an hour. After 6 fast re-reads of an
+  UNKNOWN merge state at one head and base (a new head, a push to the base or a new base starts 6
+  more), the reader reads it again every 10 minutes while a session subscribes, and once more on
+  another event, a new subscriber or a reader start, when the reader before would have read it.
+  Deploy the listener and Dispatch together: while the listener runs an older version, it drops the
+  new record fields when it writes a record, so a parked record waits up to 1 hour, and an UNKNOWN
+  record up to 10 minutes, for its next read, and is then read at the older pace.
 time: 2027-01-01T00:48:18Z
 custom:
     Issue: INFRA-3663

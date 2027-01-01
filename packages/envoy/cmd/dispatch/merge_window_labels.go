@@ -50,9 +50,7 @@ func newMergeWindowLabelsWith(ctx context.Context, probes *mergeBrokerProbes, ap
 		}
 		switch {
 		case errors.Is(err, errBrokerProbeCap):
-			for _, repo := range gated {
-				probes.park(repo, brokertokens.GITHUB_MERGE_WINDOW_LABEL)
-			}
+			probes.parkJointly(gated, brokertokens.GITHUB_MERGE_WINDOW_LABEL)
 		case err != nil:
 			return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_CI_GATE: the broker's %s profile does not serve the gated repositories: %w",
 				brokertokens.GITHUB_MERGE_WINDOW_LABEL, err)

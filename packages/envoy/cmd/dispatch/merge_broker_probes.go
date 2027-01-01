@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -34,6 +35,7 @@ type mergeBrokerProbes struct {
 
 	mu             sync.Mutex
 	parked         map[string]*parkedBrokerRepository
+	joint          map[string]bool
 	nextTry        time.Time
 	trying         bool
 	lastUnanswered bool
@@ -51,7 +53,7 @@ type parkedBrokerRepository struct {
 func newMergeBrokerProbes(broker *brokertokens.Client, apiBase string, clk clock.Clock, log *slog.Logger) *mergeBrokerProbes {
 	return &mergeBrokerProbes{
 		broker: broker, apiBase: apiBase, clock: clk, log: log,
-		parked: make(map[string]*parkedBrokerRepository), wake: make(chan struct{}, 1),
+		parked: make(map[string]*parkedBrokerRepository), joint: make(map[string]bool), wake: make(chan struct{}, 1),
 	}
 }
 
@@ -69,6 +71,43 @@ func (p *mergeBrokerProbes) park(repo, profile string) {
 	if !slices.Contains(state.profiles, profile) {
 		state.profiles = append(state.profiles, profile)
 	}
+}
+
+func (p *mergeBrokerProbes) parkJointly(repos []string, profile string) {
+	for _, repo := range repos {
+		p.park(repo, profile)
+	}
+	p.joint[profile] = true
+}
+
+func (p *mergeBrokerProbes) askedWith(key string, state *parkedBrokerRepository, profile string) []string {
+	repos := []string{state.repo}
+	if !p.joint[profile] {
+		return repos
+	}
+	others := slices.Sorted(maps.Keys(p.parked))
+	for _, other := range others {
+		if other != key && slices.Contains(p.parked[other].profiles, profile) {
+			repos = append(repos, p.parked[other].repo)
+		}
+	}
+	return repos
+}
+
+func (p *mergeBrokerProbes) servedTogether(repos []string, profile string) (resumed []string) {
+	for _, repo := range repos {
+		key := strings.ToLower(repo)
+		state := p.parked[key]
+		if state == nil {
+			continue
+		}
+		state.profiles = slices.DeleteFunc(state.profiles, func(held string) bool { return held == profile })
+		if len(state.profiles) == 0 {
+			delete(p.parked, key)
+			resumed = append(resumed, state.repo)
+		}
+	}
+	return resumed
 }
 
 func (p *mergeBrokerProbes) startRecovery(ctx context.Context) {
@@ -110,16 +149,22 @@ func (p *mergeBrokerProbes) beforeWrite(ctx context.Context, repo string) error 
 	p.trying = true
 	state.pending = false
 	lastUnanswered := p.lastUnanswered
+	profiles := slices.Clone(state.profiles)
+	asked := make([][]string, len(profiles))
+	for i, profile := range profiles {
+		asked[i] = p.askedWith(key, state, profile)
+	}
 	p.mu.Unlock()
 
 	var missing []string
 	var cause error
+	var served []int
 	answeredAfterOutage := false
-	for i, profile := range state.profiles {
-		err := p.probe(ctx, []string{state.repo}, profile)
+	for i, profile := range profiles {
+		err := p.probe(ctx, asked[i], profile)
 		if ctx.Err() != nil {
 			cause = ctx.Err()
-			missing = append(missing, state.profiles[i:]...)
+			missing = append(missing, profiles[i:]...)
 			break
 		}
 		unanswered := brokertokens.Unanswered(err)
@@ -127,14 +172,16 @@ func (p *mergeBrokerProbes) beforeWrite(ctx context.Context, repo string) error 
 		lastUnanswered = unanswered
 		if unanswered {
 			cause = err
-			missing = append(missing, state.profiles[i:]...)
+			missing = append(missing, profiles[i:]...)
 			break
 		}
 		if err != nil {
 			cause = err
 			missing = append(missing, profile)
 			p.log.WarnContext(ctx, "dispatch: secrets broker refused a recovery profile", "repository", state.repo, "profile", profile, "error", err)
+			continue
 		}
+		served = append(served, i)
 	}
 
 	p.mu.Lock()
@@ -147,11 +194,18 @@ func (p *mergeBrokerProbes) beforeWrite(ctx context.Context, repo string) error 
 	} else {
 		state.profiles, state.cause = missing, cause
 	}
+	var resumed []string
+	for _, i := range served {
+		resumed = append(resumed, p.servedTogether(asked[i][1:], profiles[i])...)
+	}
 	if answeredAfterOutage {
 		p.queueParked(key)
 	}
 	p.mu.Unlock()
 	p.signal()
+	for _, other := range resumed {
+		p.log.InfoContext(ctx, "dispatch: merge bot and label writes resumed", "repository", other)
+	}
 	if len(missing) == 0 {
 		p.log.InfoContext(ctx, "dispatch: merge bot and label writes resumed", "repository", state.repo)
 		return nil

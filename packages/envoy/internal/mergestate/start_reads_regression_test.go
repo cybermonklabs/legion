@@ -323,7 +323,7 @@ func TestAMainRewriteOfAReturnedTopicRecordLeavesItsReadOwed(t *testing.T) {
 	lookups := 0
 	listener, reads, discoveries := returnedTopic(t, r, canonical, &lookups)
 	if dropped := rewriteAsMain(t, r.bucket, topic); !dropsIncarnation(dropped) {
-		t.Fatalf("control: the rewrite dropped %v, want the incarnation among the fields this version adds to main's, %v", dropped, fieldsBeyondMain())
+		t.Fatalf("control: the rewrite dropped %v, want the incarnation among the fields this version adds to the release before it, %v", dropped, fieldsBeyondMain())
 	}
 	r.scansUntil(listener, r.at()+2*time.Minute)
 	if got, found := queriesNaming(r, canonical)-reads, lookups-discoveries; got != 1 || found != 1 {

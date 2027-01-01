@@ -363,6 +363,7 @@ func (r *Reader) failLookup(ctx context.Context, b Bucket, recs []Record, of rep
 			}
 			if missed {
 				rec.miss(t, rec.OwedSeq)
+				rec.keepWake(now, t)
 				return nil
 			}
 			rec.unresolved(t)
@@ -494,6 +495,7 @@ func (r *Reader) outcome(p PullRequest, q *query) (change func(*Record), unanswe
 	missed := func(rec *Record) {
 		rec.GiveBack()
 		rec.miss(q.ended, seq)
+		rec.keepWake(q.began, q.ended)
 	}
 	switch {
 	case q.result == answered:
@@ -501,13 +503,17 @@ func (r *Reader) outcome(p PullRequest, q *query) (change func(*Record), unanswe
 		answer, ok := q.read.Answers[p]
 		if ok && answer.Err == nil {
 			answer.Seq = seq
-			change = func(rec *Record) { rec.Apply(answer, q.ended) }
+			change = func(rec *Record) {
+				rec.Apply(answer, q.ended)
+				rec.keepWake(q.began, q.ended)
+			}
 			break
 		}
 		unanswered = answer.Err
 		change = func(rec *Record) {
 			rec.Fail(q.ended, LadderWait)
 			rec.miss(q.ended, seq)
+			rec.keepWake(q.began, q.ended)
 		}
 	case q.result == notInstalled && p.repository() == q.pulls[0].repository():
 		last.most, last.alone = 0, 0

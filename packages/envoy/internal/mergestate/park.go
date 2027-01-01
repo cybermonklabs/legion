@@ -60,9 +60,10 @@ func (r *Reader) wakeParked(ctx context.Context, b Bucket, installation int64) {
 	r.log().Info("merge state woke parked records after an answer", slog.Int64("installation", installation), slog.Int("woken", woken))
 }
 
-func (r *Reader) wakeTopics(b Bucket, topics []Record) {
+func (r *Reader) wakeTopics(b Bucket, topics []Record) int {
 	woken := r.wakeEach(b, topics, Record.parked)
 	r.log().Info("merge state woke parked topics after an answer", slog.Int("woken", woken))
+	return woken
 }
 
 func (r *Reader) wakeWaiting(ctx context.Context) bool {

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/ciphertest"
@@ -304,4 +305,43 @@ func TestMergeBotAndLabelsShareTheStartProbeBudget(t *testing.T) {
 			t.Fatalf("parked labels = %v, %v after %d grant requests, want both not written and 10 requests", add, remove, stand.grantCount())
 		}
 	})
+}
+
+func TestParkedLabelRepositoriesRecoverInOneProbe(t *testing.T) {
+	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
+		stand.grantStatus = func(call int) int {
+			if call <= brokerStartupProbeCap {
+				return http.StatusServiceUnavailable
+			}
+			return http.StatusOK
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		probes := newMergeBrokerProbes(brokerOf(t, boot), boot.GitHubAPIBase, clock.Real(), slog.New(slog.DiscardHandler))
+		gated := []string{brokerBotRepo, "acme/label-only"}
+		if _, err := newMergeWindowLabelsWith(ctx, probes, app, gated); err != nil {
+			t.Fatalf("label writer blocked startup at the cap: %v", err)
+		}
+		if grants := stand.grantCount(); grants != brokerStartupProbeCap {
+			t.Fatalf("control: the start sent %d grant requests, want the cap's %d", grants, brokerStartupProbeCap)
+		}
+		probes.startRecovery(ctx)
+		time.Sleep(time.Hour + brokerRecoverySpacing)
+		synctest.Wait()
+		probes.mu.Lock()
+		left := len(probes.parked)
+		probes.mu.Unlock()
+		if reads := stand.probeCalls(); left != 0 || stand.grantCount() != brokerStartupProbeCap+1 || len(reads) != len(gated) {
+			t.Fatalf("the hourly try left %d repositories parked after %d grant requests and repository reads %v, want none parked after %d requests and %d reads, as main's one probe of the gated list",
+				left, stand.grantCount(), reads, brokerStartupProbeCap+1, len(gated))
+		}
+	})
+}
+
+func TestTheBrokerProbeCapsKeepTheRulingsValues(t *testing.T) {
+	t.Parallel()
+	if brokerStartupProbeCap != 10 || brokerRecoverySpacing != 2*time.Minute || brokerHourlyRecovery != 24*time.Hour {
+		t.Errorf("the start's probe cap %d, recovery spacing %s and hourly window %s, want the rulings' 10, 2m0s and 24h0m0s",
+			brokerStartupProbeCap, brokerRecoverySpacing, brokerHourlyRecovery)
+	}
 }
