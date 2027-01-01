@@ -160,14 +160,7 @@ func (event publishedIssueEvent) MarshalJSON() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(stored, &members); err != nil {
-		return nil, err
-	}
-	for _, unpublished := range contracts.IssuePriorityFields() {
-		delete(members, unpublished)
-	}
-	return contracts.EncodeInStoredOrder(stored, members)
+	return contracts.WithoutMembers(stored, contracts.StrategicPriorityFields()...)
 }
 
 func frameIssueEvent(project, typ string, payload any) model.Event {
