@@ -1,0 +1,3 @@
+v1 v2 MEMBERSHIP_UNREADABLE 503, v1 MEMBERSHIP_UNREADABLE 503	503	application/json	{}	{"code":"MEMBERSHIP_UNREADABLE","error":"m"}
+v2 problem v2 MEMBERSHIP_UNREADABLE 503, v1 MEMBERSHIP_UNREADABLE 503	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#membership_unreadable","title":"Service Unavailable","status":503,"detail":"m","code":"MEMBERSHIP_UNREADABLE","error":"m"}
+v2 v2 MEMBERSHIP_UNREADABLE 503, v1 MEMBERSHIP_UNREADABLE 503	503	application/json	{}	{"code":"MEMBERSHIP_UNREADABLE","error":"m"}
