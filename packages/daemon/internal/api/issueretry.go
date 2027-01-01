@@ -64,15 +64,27 @@ func (s *server) letPodTriesGoOn(ctx context.Context, issue string, by supervise
 	if s.pool == nil {
 		return issues, nil
 	}
-	err := store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		stopped, err := record.LetPodTriesGoOn(ctx, tx, s.dispatchProject, issue)
-		issues = append(issues[:0], stopped...)
-		return err
-	})
-	if err != nil {
-		return nil, err
+	asked := []string{issue}
+	if issue == "" {
+		var err error
+		if asked, err = store.ReadOnly(ctx, s.pool, "read the stopped issues to retry", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+			return record.StoppedPods(ctx, tx, s.dispatchProject)
+		}); err != nil {
+			return nil, err
+		}
 	}
-	for _, key := range issues {
+	for _, key := range asked {
+		stopped := false
+		if err := store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
+			stopped, err = record.LetPodTriesGoOn(ctx, tx, s.dispatchProject, key)
+			return err
+		}); err != nil {
+			return nil, err
+		}
+		if !stopped {
+			continue
+		}
+		issues = append(issues, key)
 		s.log.Info("api: "+callerName(by)+" let the tries to start the pod of an issue go on", "issue", key)
 		if s.wakeTaskIssue == nil {
 			continue
