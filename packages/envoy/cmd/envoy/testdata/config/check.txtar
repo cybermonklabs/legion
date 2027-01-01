@@ -9,22 +9,40 @@ env ENVOY_TOKEN_FILE=$WORK/secret-missing
 env ENVOY_NATS_URL=nats://nats.test
 
 # No file passes: Envoy reads no settings from it.
+# leaf: config check output
 exec $CLI_BINARY config check
 stdout '^\S*/XDG_CONFIG_HOME/legion/envoy\.json: passed$'
 ! stderr .
+fake-idle listener
+
+# leaf: config check json
 exec $CLI_BINARY config check --json
 stdout '^\{"passed":true,"reasons":\["no file at \S*/XDG_CONFIG_HOME/legion/envoy\.json, so Envoy reads no settings from it"\]\}$'
+fake-idle listener
+
+# leaf: config check whole
+exec $CLI_BINARY config check --config off.json --json
+cmp stdout off-check.json
+
+# leaf: config check refused-field
+exits 2 $CLI_BINARY config check --config off.json --fields nope
+! stdout .
+stderr 'Available fields: passed, '
+fake-idle listener
 
 # A file that turns Envoy off passes, and its token command does not run.
 exec $CLI_BINARY config check --config off.json
 stdout '^off\.json: passed$'
 ! exists ran
+
+# leaf: config check fields
 exec $CLI_BINARY config check --config off.json --json --fields passed,reasons
 stdout '^\{"passed":true,"reasons":\[\]\}$'
 exec $CLI_BINARY config check --config off.json --fields passed
 stdout '^true$'
 
 # A failed check exits 1 with one problem that lists each failure.
+# leaf: config check stderr
 exits 1 $CLI_BINARY config check --config bad-url.json
 ! stdout .
 stderr '^CONFIG_INVALID: bad-url\.json did not pass 1 check of envoy\.json$'
@@ -52,7 +70,10 @@ env OPENCODE_CONFIG_DIR=
 
 # Positional words are refused as usage; the retired form names the new one.
 exits 2 $CLI_BINARY config check off.json
+
+# leaf: config check old-forms
 exits 2 $CLI_BINARY config-check off.json
+! stdout .
 stderr 'envoy config check --config FILE'
 
 # A file that names the fake listener passes and sends nothing, with ENVOY_URL naming another
@@ -75,6 +96,8 @@ fake-idle other
 {"envoy":{"url":"http://127.0.0.256:9020"}}
 -- two-problems.json --
 {"envoy":{"extra":1,"url":"http://127.0.0.256:9020"}}
+-- off-check.json --
+{"passed":true,"reasons":[]}
 -- live.json --
 {"envoy":{"enabled":true,"url":"@LISTENER@","token":"!touch ran"}}
 -- not-json.json --

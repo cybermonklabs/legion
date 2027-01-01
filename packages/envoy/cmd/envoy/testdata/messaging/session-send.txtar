@@ -5,17 +5,31 @@ env ENVOY_TEST_ANCESTRY=timer
 fake-start listener ENVOY_URL
 fake-route listener POST /v1/messages/send sent.route
 
+# leaf: session send output,whole
 envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-1
 stdout '^Sent e-1 to 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 \(connected\)$'
 ! stderr .
+fake-fed listener stdout
+fake-field listener POST /v1/messages/send /message 1 '^first line\nsecond line\n$'
 
+# leaf: session send json
 envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-2 --json
 cmp stdout sent.json
+fake-fed listener stdout
 
+# leaf: session send fields
 envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-3 --fields event_id,state
 stdout '^event_id: e-1$'
 stdout '^state: connected$'
 
+# leaf: session send refused-field
+fake-mark listener
+envoy-exit 2 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-11 --fields nope
+! stdout .
+stderr 'Available fields: format, event_id, '
+fake-idle listener
+
+# leaf: session send stderr
 fake-route listener POST /v1/messages/send kept.route
 envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-4 --json
 ! stdout .

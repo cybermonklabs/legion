@@ -17,6 +17,15 @@ fake-mark socket
 fetch socket POST /send one.json
 fake-fed socket stdout
 
+# A route named after FILE is left out: the request with no route is not held.
+fetch socket GET /nothing
+fetch socket POST /send one.json
+fake-fed socket stdout GET /nothing
+
+# fake-idle counts the connections after the mark.
+fake-mark socket
+fake-idle socket
+
 -- sent.json --
 [{"body_file": "answer.json"}]
 -- answer.json --

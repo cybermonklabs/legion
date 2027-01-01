@@ -8,13 +8,28 @@ fake-start socket ENVOY_AGENT_SOCKET unix
 fake-route socket GET /session disconnected.route
 fake-route socket POST /unsubscribe removed.route
 
+# leaf: topic unfollow output
 envoy-exit 0 topic unfollow notifications.team.example
 stdout '^Removed: notifications.team.example$'
 ! stderr .
+fake-fed socket stdout GET /session
 
+# leaf: topic unfollow json,whole
 envoy-exit 0 topic unfollow notifications.team.example --json
 cmp stdout removed.json
 ! stderr .
+fake-fed socket stdout GET /session
+
+# leaf: topic unfollow fields
+envoy-exit 0 topic unfollow notifications.team.example --json --fields removed
+stdout '^\{"removed":\["notifications.team.example"\]\}$'
+
+# leaf: topic unfollow refused-field
+fake-mark socket
+envoy-exit 2 topic unfollow notifications.team.example --fields nope
+! stdout .
+stderr 'Available fields: removed, '
+fake-idle socket
 
 fake-route socket POST /unsubscribe saved.route
 envoy-exit 0 topic unfollow notifications.team.example
@@ -25,6 +40,7 @@ envoy-exit 0 topic unfollow notifications.team.example --json
 cmp stdout saved.json
 stderr '^registration_error: fixture offline$'
 
+# leaf: topic unfollow stderr
 fake-route socket POST /unsubscribe offline.route
 envoy-exit 1 topic unfollow --all --json
 ! stdout .
@@ -71,6 +87,8 @@ fake-idle listener
 {"removed":["notifications.team.example"]}
 -- expect.json --
 [
+  {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.example"]}},
+  {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.example"]}},
   {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.example"]}},
   {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.example"]}},
   {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.example"]}},

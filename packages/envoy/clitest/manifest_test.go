@@ -103,6 +103,7 @@ stderr 'refused'
 # leaf: a b old-forms
 envoy-exit 2 a-b
 ! stdout .
+stderr '^- envoy a b --message TEXT$'
 
 -- body.txt --
 hello
@@ -131,6 +132,9 @@ func TestScenarioProblems(t *testing.T) {
 		{"stranger leaf", "# leaf: a b output", "# leaf: a z output", `"a z" is no leaf`},
 		{"unknown kind", "# leaf: a b whole", "# leaf: a b entire", `"entire" is no kind`},
 		{"no old form", "# leaf: a b old-forms", "# old-forms", "no old-forms scenario"},
+		{"old form names no new form", "stderr '^- envoy a b --message TEXT$'", "stderr 'unknown command'", "names no \"envoy a b\""},
+		{"old form exits 0", "envoy-exit 2 a-b", "envoy-exit 0 a-b", "want exit 2"},
+		{"two kinds, one broken", "# leaf: a b whole\n", "# leaf: a b whole,json\n", "runs no --json"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !strings.Contains(testBlocks, tc.from) {
@@ -143,6 +147,14 @@ func TestScenarioProblems(t *testing.T) {
 			t.Logf("problems: %q", problems)
 		})
 	}
+	t.Run("two kinds in one tag", func(t *testing.T) {
+		script := strings.Replace(testBlocks, "# leaf: a b json\nenvoy-exit 0 a b --json\nfake-idle listener\n\n", "", 1)
+		script = strings.Replace(script, "# leaf: a b output\n", "# leaf: a b output,json\n", 1)
+		script = strings.Replace(script, "exec $CLI_BINARY a b\n", "exec $CLI_BINARY a b --json\n", 1)
+		if problems := check(t, script, []string{"a b"}); len(problems) != 0 {
+			t.Fatalf("problems %q, want none", problems)
+		}
+	})
 	t.Run("no tag", func(t *testing.T) {
 		problems := check(t, "exec $CLI_BINARY a b\n", nil)
 		if len(problems) != 1 || !strings.Contains(problems[0], "UNKNOWN") {

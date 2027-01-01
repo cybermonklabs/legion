@@ -8,9 +8,11 @@ fake-start other OTHER
 exec sed -i s,@LISTENER@,$LISTENER, handed.json
 env ENVOY_CONFIG_FILE=$WORK/handed.json
 
+# leaf: config view json,whole
 exec $CLI_BINARY config view --json --fields path,enabled,url,bearer,seed,reason
 cmpenv stdout want-fields.json
 ! stderr .
+fake-idle listener
 
 exec $CLI_BINARY config view --json
 stdout '^\{"path":"\S*/handed\.json","enabled":true,"url":"'$LISTENER'","bearer":"bearer","seed":"literal","session":\{"agent":'
@@ -24,14 +26,20 @@ exec $CLI_BINARY config view --json --fields /reason/bearer/kind,/reason/path,/s
 stdout '^\{"/reason/bearer/kind":"command","/reason/path":"ENVOY_CONFIG_FILE","/session/trade_name":"\w+"\}$'
 [testhooks] exec $CLI_BINARY config view --json --fields /session/agent,/session/harness
 [testhooks] stdout '^\{"/session/agent":false,"/session/harness":null\}$'
+
+# leaf: config view fields
 exec $CLI_BINARY config view --fields /reason/bearer/source
 stdout '^envoy\.token$'
+
+# leaf: config view refused-field
 exits 2 $CLI_BINARY config view --fields /session/nope
 ! stdout .
 stderr 'Available fields: path, enabled, url, bearer, seed, session, reason, /session/agent, '
 exits 2 $CLI_BINARY config view --fields /reason/bearer/kind/0
 stderr 'Available fields: '
+fake-idle listener
 
+# leaf: config view output
 exec $CLI_BINARY config view
 stdout '^path +\S*/handed\.json \(ENVOY_CONFIG_FILE; the file exists\)$'
 stdout '^enabled +yes \(envoy\.enabled\)$'
@@ -42,6 +50,7 @@ stdout '^seed +literal$'
 stdout '^trade +cipherclient names the broker trade''s session from its own environment$'
 ! exists $WORK/ran
 ! stdout 'secret-'
+fake-idle listener
 
 # ENVOY_URL replaces the file's listener; ENVOY_TOKEN_FILE wins and is not read.
 env ENVOY_URL=$OTHER/

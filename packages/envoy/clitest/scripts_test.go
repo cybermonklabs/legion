@@ -75,6 +75,9 @@ func TestFakeFedFails(t *testing.T) {
 		{"after a fed run", "fetch socket POST /send one.json\nfake-fed socket stdout\nfetch socket GET /none\nfake-fed socket stdout", "request 2, GET /none"},
 		{"nothing since the mark", "fetch socket POST /send one.json\nfake-mark socket\nfake-fed socket stdout", "UNKNOWN"},
 		{"no request", "fake-fed socket stdout", "UNKNOWN"},
+		{"only left-out routes", "fetch socket GET /none\nfake-fed socket stdout GET /none", "UNKNOWN"},
+		{"left out another route", "fetch socket GET /none\nfetch socket POST /send one.json\nfake-fed socket stdout GET /other", "request 1, GET /none"},
+		{"idle after the mark", "fetch socket POST /send one.json\nfake-mark socket\nfetch socket POST /send one.json\nfake-idle socket", "2 connections, 2 requests (1 connections before the mark)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

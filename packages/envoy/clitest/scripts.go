@@ -40,13 +40,16 @@ import (
 // INDEXth request body to a route (from 1) with REGEX, and fake-field NAME METHOD PATH POINTER
 // same|distinct says that every request to the route holds the same value there, or each its own;
 // ! fake-field NAME METHOD PATH POINTER INDEX says that the INDEXth request body holds no value
-// there. fake-mark NAME marks the requests the fake has recorded so far, and fake-fed NAME FILE
-// says that each request since the mark (or since the last fake-fed) fed part of FILE (stdout and
+// there. fake-mark NAME marks the requests and connections the fake has recorded so far: fake-idle
+// then says that no connection came after the mark. fake-fed NAME FILE [METHOD PATH]... says that
+// each request since the mark (or since the last fake-fed) fed part of FILE (stdout and
 // stderr name the last command's output): its answer holds a JSON string of 3 or more characters,
 // or a number of 3 or more characters, that FILE holds, or its answer holds no such value at all
 // (an empty body, {} or []). A request the fake answered with no route, or dropped, fed nothing.
 // fake-fed fails, with UNKNOWN, when the fake recorded no request since the mark; fake-idle is the
-// command for a run that should make none.
+// command for a run that should make none. METHOD PATH pairs after FILE name routes whose requests
+// are not held to FILE, because the spec asks for them for another reason (a scenario says which
+// reason); a run whose every request is to such a route fails, with UNKNOWN.
 // Commands in params.Cmds are kept beside these.
 func Scripts(t *testing.T, binary string, params testscript.Params) {
 	t.Helper()
@@ -144,6 +147,7 @@ type FakeServer struct {
 	requests []FakeRequest
 	answered [][]byte // the body each request was answered with; nil for no route or a drop
 	fed      int      // the index fake-fed and fake-mark start from
+	idleFrom int      // the count of connections fake-mark saw; fake-idle counts from it
 	arrived  []time.Time
 	contacts int
 	accepted []time.Time
@@ -365,8 +369,8 @@ func fakeIdle(ts *testscript.TestScript, neg bool, args []string) {
 	fake := fixture(ts, args[0])
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	if (fake.contacts != 0) != neg {
-		ts.Fatalf("fake-idle %s: %d connections, %d requests", args[0], fake.contacts, len(fake.requests))
+	if (fake.contacts != fake.idleFrom) != neg {
+		ts.Fatalf("fake-idle %s: %d connections, %d requests (%d connections before the mark)", args[0], fake.contacts, len(fake.requests), fake.idleFrom)
 	}
 }
 
@@ -378,11 +382,16 @@ func fakeMark(ts *testscript.TestScript, neg bool, args []string) {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
 	fake.fed = len(fake.requests)
+	fake.idleFrom = fake.contacts
 }
 
 func fakeFed(ts *testscript.TestScript, neg bool, args []string) {
-	if neg || len(args) != 2 {
-		ts.Fatalf("use fake-fed NAME FILE")
+	if neg || len(args) < 2 || len(args)%2 != 0 {
+		ts.Fatalf("use fake-fed NAME FILE [METHOD PATH]...")
+	}
+	exempt := map[string]bool{}
+	for i := 2; i < len(args); i += 2 {
+		exempt[args[i]+" "+args[i+1]] = true
 	}
 	output := ts.ReadFile(args[1])
 	fake := fixture(ts, args[0])
@@ -395,10 +404,18 @@ func fakeFed(ts *testscript.TestScript, neg bool, args []string) {
 	if len(requests) == 0 {
 		ts.Fatalf("fake-fed %s: no request since the mark, so none is held to %s: UNKNOWN (use fake-idle for a run that makes none)", args[0], args[1])
 	}
+	held := 0
 	for i, request := range requests {
+		if exempt[request.Method+" "+request.Path] {
+			continue
+		}
+		held++
 		if err := fedBy(answered[i], output); err != nil {
 			ts.Fatalf("fake-fed %s: request %d, %s %s, fed no part of %s: %v", args[0], first+i+1, request.Method, request.Path, args[1], err)
 		}
+	}
+	if held == 0 {
+		ts.Fatalf("fake-fed %s: each of the %d requests since the mark is to a route the command leaves out, so none is held to %s: UNKNOWN", args[0], len(requests), args[1])
 	}
 }
 

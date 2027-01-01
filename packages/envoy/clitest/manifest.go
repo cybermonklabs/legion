@@ -148,7 +148,7 @@ type LeafScenarios struct {
 //     to c.Server.
 //   - scenarios: each leaf has a scenario of each kind of LeafKinds, and of KindOldForms when
 //     s.OldForms names it, in the files of s.Dirs. A scenario is a block of a txtar's script that
-//     starts with the line "# leaf: PATH KIND" and ends at the next blank line; its first command
+//     starts with the line "# leaf: PATH KIND[,KIND...]" and ends at the next blank line; its first command
 //     line runs PATH (apart from KindOldForms), and the block holds what its kind asserts (see
 //     checkBlock). A missing scenario fails and names the leaf and the kind.
 //
@@ -158,8 +158,8 @@ func Leaves(t *testing.T, bin string, c Case, m Manifest, s LeafScenarios) {
 	if len(m.Leaves) == 0 {
 		t.Fatalf("clitest: the manifest of %s holds no leaf: UNKNOWN", m.Program)
 	}
-	if c.Server == nil {
-		t.Fatal("clitest: Case.Server is nil, so no request a help run makes can be counted: UNKNOWN")
+	if err := c.validate(); err != nil {
+		t.Fatalf("clitest: %v", err)
 	}
 	h := newHarness(t, bin, c)
 	t.Run("inventory", func(t *testing.T) { h.inventory(t, m) })
@@ -301,38 +301,40 @@ func scenarioProblems(m Manifest, s LeafScenarios) []string {
 	return problems
 }
 
-// readBlocks reads the tagged blocks of the script part of a txtar file.
+// readBlocks reads the tagged blocks of the script part of a txtar file; a tag line that names
+// several kinds, joined by commas, gives one block of the same lines for each kind.
 func readBlocks(file string) ([]scenarioBlock, error) {
 	data, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err
 	}
 	var blocks []scenarioBlock
-	var open *scenarioBlock
+	var where, leaf string
+	var kinds, lines []string
+	closeBlock := func() {
+		for _, kind := range kinds {
+			blocks = append(blocks, scenarioBlock{where: where, leaf: leaf, kind: kind, lines: lines})
+		}
+		kinds, lines = nil, nil
+	}
 	for i, line := range strings.Split(string(data), "\n") {
 		if strings.HasPrefix(line, "-- ") && strings.HasSuffix(line, " --") {
 			break
 		}
 		if match := leafTag.FindStringSubmatch(line); match != nil {
-			if open != nil {
-				blocks = append(blocks, *open)
-			}
-			open = &scenarioBlock{where: file + ":" + strconv.Itoa(i+1), leaf: strings.Join(strings.Fields(match[1]), " "), kind: match[2]}
+			closeBlock()
+			where, leaf, kinds = file+":"+strconv.Itoa(i+1), strings.Join(strings.Fields(match[1]), " "), strings.Split(match[2], ",")
 			continue
 		}
-		if open == nil {
-			continue
+		switch {
+		case kinds == nil:
+		case strings.TrimSpace(line) == "":
+			closeBlock()
+		default:
+			lines = append(lines, line)
 		}
-		if strings.TrimSpace(line) == "" {
-			blocks = append(blocks, *open)
-			open = nil
-			continue
-		}
-		open.lines = append(open.lines, line)
 	}
-	if open != nil {
-		blocks = append(blocks, *open)
-	}
+	closeBlock()
 	return blocks, nil
 }
 
@@ -340,8 +342,9 @@ func readBlocks(file string) ([]scenarioBlock, error) {
 // (any command for KindOldForms), with --json for KindJSON, with --fields for KindFields and
 // KindRefusedField; KindRefusedField exits 2 and the block holds fake-idle (no request);
 // KindStderr exits other than 0 and the block holds "! stdout ."; KindOutput and KindJSON hold
-// fake-fed (each request fed the output) or fake-idle (none made); KindWhole holds cmp or
-// fake-field (bytes compared whole).
+// fake-fed (each request fed the output) or fake-idle (none made); KindWhole holds cmp, cmpenv,
+// fake-field or fake-expect (bytes compared whole); KindOldForms exits 2, holds "! stdout ." and a stderr line that
+// names "envoy PATH" (the refusal names the new form).
 func checkBlock(b scenarioBlock) error {
 	var args string
 	code := "0"
@@ -386,8 +389,16 @@ func checkBlock(b scenarioBlock) error {
 			return errors.New("holds neither fake-fed nor fake-idle, so no recorded request is held to the output")
 		}
 	case KindWhole:
-		if !has("cmp ") && !has("fake-field") && !has("fake-expect") {
-			return errors.New("compares no bytes whole (cmp, fake-field or fake-expect)")
+		if !has("cmp ") && !has("cmpenv ") && !has("fake-field") && !has("fake-expect") {
+			return errors.New("compares no bytes whole (cmp, cmpenv, fake-field or fake-expect)")
+		}
+	case KindOldForms:
+		names := slices.ContainsFunc(b.lines, func(line string) bool {
+			line = strings.TrimSpace(line)
+			return strings.HasPrefix(line, "stderr ") && strings.Contains(line, "envoy "+b.leaf)
+		})
+		if code != "2" || !has("! stdout .") || !names {
+			return fmt.Errorf("exits %s, or writes stdout, or names no %q on stderr; want exit 2 that names the new form", code, "envoy "+b.leaf)
 		}
 	}
 	return nil

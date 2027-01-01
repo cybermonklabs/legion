@@ -17,57 +17,58 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
-// inventoryEntry is one path of testdata/tree/inventory.json with the texts that name it.
-type inventoryEntry struct {
-	Path    string   `json:"path"`
-	Sources []string `json:"sources"`
+// branchManifest is the manifest of this branch, read apart from the command tree (c-tree part (1),
+// c-scenarios, spec R30): the inventory's leaves less the branch's leaves_out, and its frame paths.
+func branchManifest(t *testing.T) clitest.Manifest {
+	t.Helper()
+	manifest, err := clitest.ReadManifest(filepath.Join("testdata", "tree", "inventory.json"), filepath.Join("testdata", "tree", "branch.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manifest.Program != "envoy" {
+		t.Fatalf("the inventory names program %q, not envoy", manifest.Program)
+	}
+	return manifest
 }
 
-// expectedPaths is the path set that envoy help --json must list on this branch, read apart from
-// the command tree (c-tree part (1), spec R30): the inventory's leaves less the branch's
-// leaves_out, its frame paths, and each group above them.
+// expectedPaths is the path set that envoy help --json must list on this branch: the manifest's
+// leaves and frame paths, and each group above them.
 func expectedPaths(t *testing.T) []string {
 	t.Helper()
-	var inventory struct {
-		Program string           `json:"program"`
-		Leaves  []inventoryEntry `json:"leaves"`
-		Frame   []inventoryEntry `json:"frame"`
+	var paths []string
+	for _, command := range branchManifest(t).Commands() {
+		paths = append(paths, strings.Join(command, " "))
 	}
-	var branch struct {
-		Branch    string   `json:"branch"`
-		LeavesOut []string `json:"leaves_out"`
-	}
-	for name, into := range map[string]any{"inventory.json": &inventory, "branch.json": &branch} {
-		data, err := os.ReadFile(filepath.Join("testdata", "tree", name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal(data, into); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-	}
-	if inventory.Program != "envoy" || len(inventory.Leaves) == 0 || len(inventory.Frame) == 0 {
-		t.Fatalf("the inventory names program %q with %d leaves and %d frame paths: UNKNOWN", inventory.Program, len(inventory.Leaves), len(inventory.Frame))
-	}
-	leaves := map[string]bool{}
-	for _, entry := range slices.Concat(inventory.Leaves, inventory.Frame) {
-		if len(entry.Sources) == 0 || leaves[entry.Path] {
-			t.Fatalf("inventory path %q has no source or is listed twice", entry.Path)
-		}
-		leaves[entry.Path] = true
-	}
-	for _, out := range branch.LeavesOut {
-		if !leaves[out] {
-			t.Fatalf("branch %s leaves out %q, which the inventory does not hold", branch.Branch, out)
-		}
-		delete(leaves, out)
-	}
+	return paths
+}
+
+// TestEnvoyLeafScenarios is c-scenarios on this branch: each leaf of the manifest is in help --json,
+// its help runs with no request, and the scenario files of testdata/messaging, testdata/config and
+// testdata/migration hold each kind of scenario for it. The leaves with old forms are the paths of
+// the new forms of the migration table, read from its fixture.
+func TestEnvoyLeafScenarios(t *testing.T) {
+	manifest := branchManifest(t)
+	recorder := clitest.NewRecorder(t)
+	clitest.Leaves(t, cmdtest.Build(t, "envoy"), clitest.Case{
+		Commands: manifest.Commands(), Env: []string{"ENVOY_URL=" + recorder.URL()}, Server: recorder,
+	}, manifest, clitest.LeafScenarios{
+		Dirs:     []string{filepath.Join("testdata", "messaging"), filepath.Join("testdata", "config"), filepath.Join("testdata", "migration")},
+		OldForms: oldFormLeaves(t),
+	})
+}
+
+// oldFormLeaves are the leaves that the new forms of the migration table name.
+func oldFormLeaves(t *testing.T) []string {
+	t.Helper()
 	set := map[string]bool{}
-	for leaf := range leaves {
-		words := strings.Fields(leaf)
-		for end := 1; end <= len(words); end++ {
-			set[strings.Join(words[:end], " ")] = true
+	for _, row := range specMigration(t).Rows {
+		for _, form := range row.New {
+			path, _ := formPath(form)
+			set[strings.TrimPrefix(path, "envoy ")] = true
 		}
+	}
+	if len(set) == 0 {
+		t.Fatal("the migration table names no new form: UNKNOWN")
 	}
 	return slices.Sorted(maps.Keys(set))
 }
@@ -77,14 +78,10 @@ func TestEnvoyConformance(t *testing.T) {
 	if err := program.Check(); err != nil {
 		t.Fatal(err)
 	}
-	var commands [][]string
-	for _, path := range expectedPaths(t) {
-		commands = append(commands, strings.Fields(path))
-	}
 	recorder := clitest.NewRecorder(t)
 	bin := cmdtest.Build(t, "envoy")
 	clitest.Conformance(t, bin, clitest.Case{
-		Commands: commands, Env: []string{"ENVOY_URL=" + recorder.URL()}, Server: recorder,
+		Commands: branchManifest(t).Commands(), Env: []string{"ENVOY_URL=" + recorder.URL()}, Server: recorder,
 		DryRuns: broadcastDryRuns(t),
 		// Spec R15: the broadcast preview reads the listener; case 8 fails every other dry run
 		// that connects.
@@ -278,6 +275,9 @@ func TestInventoryHoldsEachNewForm(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("testdata", "tree", "inventory.json"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	type inventoryEntry struct {
+		Path string `json:"path"`
 	}
 	var inventory struct {
 		Leaves []inventoryEntry `json:"leaves"`

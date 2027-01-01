@@ -63,6 +63,7 @@ stdout '^\S*/opencode/envoy\.json$'
 env OPENCODE_CONFIG_DIR=
 
 # A relative path the chain reaches is refused, naming the variable, and prints nothing.
+# leaf: config view stderr
 env XDG_CONFIG_HOME=rel
 exits 1 $CLI_BINARY config view --fields path
 ! stdout .

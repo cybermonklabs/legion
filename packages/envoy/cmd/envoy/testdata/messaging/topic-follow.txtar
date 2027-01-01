@@ -9,21 +9,32 @@ fake-start socket ENVOY_AGENT_SOCKET unix
 fake-route socket GET /session session.route
 fake-route socket POST /subscribe added.route
 
+# leaf: topic follow output
 envoy-exit 0 topic follow notifications.team.example
 stdout '^Added: notifications.team.example$'
 ! stderr .
+fake-fed socket stdout GET /session
 
+# leaf: topic follow json,whole
 envoy-exit 0 topic follow notifications.team.example --json
 cmp stdout added.json
 ! stderr .
+fake-fed socket stdout GET /session
+
+# leaf: topic follow fields
 envoy-exit 0 topic follow notifications.team.example --fields registration_error --json
 stdout '^\{"registration_error":null\}$'
+
 envoy-exit 0 topic follow notifications.team.example --fields /added/0,registration_error
 stdout '^/added/0: notifications.team.example$'
 stdout '^registration_error: $'
+
+# leaf: topic follow refused-field
+fake-mark socket
 envoy-exit 2 topic follow notifications.team.example --fields /added/x
 ! stdout .
 stderr 'Available fields: added, already, refused, warnings, registration_error'
+fake-idle socket
 
 fake-route socket POST /subscribe refused.route
 envoy-exit 0 topic follow notifications.team.closed
@@ -45,6 +56,7 @@ stderr '^registration_error: fixture offline$'
 
 fake-expect socket socket-expect.json
 
+# leaf: topic follow stderr
 env ENVOY_AGENT_SOCKET=
 env ENVOY_TEST_ANCESTRY=timer
 fake-start listener ENVOY_URL
