@@ -739,7 +739,7 @@ class FilesRunTest(TestCase):
     # A value Bun 1.4.4 takes for each flag of VALUE_FLAGS but UNREAD_FLAGS and the preloads (each
     # probed: `bun test FLAG VALUE` runs every test file, exit 0), after the flags it needs beside it.
     VALUE_WORDS: ClassVar[dict[str, list[str]]] = {
-        "--conditions": ["cond"], "--console-depth": ["3"], "--coverage-dir": ["covd"], "--coverage-reporter": ["text"],
+        "--console-depth": ["3"], "--coverage-dir": ["covd"], "--coverage-reporter": ["text"],
         "--cpu-prof-dir": ["--cpu-prof", "profd"], "--cpu-prof-interval": ["--cpu-prof", "1000"],
         "--cpu-prof-name": ["--cpu-prof", "p.cpuprofile"], "--cron-period": ["--cron-title", "ct", "1m"],
         "--cron-title": ["--cron-period", "1m", "ct"], "-d": ["X:1"], "--define": ["X:1"],

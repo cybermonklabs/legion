@@ -34,7 +34,7 @@ FLAGS = frozenset(("--retry", "--rerun-each", "--reporter", "--reporter-outfile"
 # as its table does not say: move each such flag, or change how both readers take that word.
 PRELOAD_FLAGS = frozenset(("--preload", "-r", "--require", "--import"))
 VALUE_FLAGS = PRELOAD_FLAGS | frozenset((
-    "--conditions", "--console-depth", "--coverage-dir", "--coverage-reporter", "--cpu-prof-dir",
+    "--console-depth", "--coverage-dir", "--coverage-reporter", "--cpu-prof-dir",
     "--cpu-prof-interval", "--cpu-prof-name", "--cron-period", "--cron-title", "--cwd", "-d", "--define",
     "--disable-warning", "--dns-result-order", "--drop", "-e", "--env-file", "--eval", "--extension-order",
     "--feature", "--fetch-preconnect", "--heap-prof-dir", "--heap-prof-interval", "--heap-prof-name", "--install",
@@ -45,7 +45,7 @@ VALUE_FLAGS = PRELOAD_FLAGS | frozenset((
     "--unhandled-rejections", "--user-agent", "--watch-kill-signal",
 ))
 # EQUALS_FLAGS take a value only after `=`: the word after one of them alone is a path or a filter.
-EQUALS_FLAGS = frozenset(("--bail", "-c", "--changed", "--config", "--inspect", "--inspect-brk", "--inspect-wait", "--parallel"))
+EQUALS_FLAGS = frozenset(("--conditions", "--bail", "-c", "--changed", "--config", "--inspect", "--inspect-brk", "--inspect-wait", "--parallel"))
 # PLAIN_FLAGS take no value: Bun exits 1 where `=` gives one a value.
 PLAIN_FLAGS = frozenset((
     "--check", "--concurrent", "--coverage", "--cpu-prof", "--cpu-prof-md", "--dots", "--experimental-http2-fetch",
