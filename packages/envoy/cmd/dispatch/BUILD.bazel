@@ -1919,10 +1919,6 @@ dispatch_build_test(
             "test": _TWOBUILD_DOCUMENTS,
         },
     },
-    args = [
-        "-test.skip",
-        anchored([_TWOBUILD_DOCUMENTS]),
-    ],
     builds = {
         "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
         "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
@@ -2104,10 +2100,6 @@ dispatch_build_test(
             "test": _TWOBUILD_DOCUMENTS,
         },
     },
-    args = [
-        "-test.skip",
-        anchored([_TWOBUILD_DOCUMENTS]),
-    ],
     builds = {"DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build"},
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_same_test.tsv",
     data = _CURRENT_DATA,

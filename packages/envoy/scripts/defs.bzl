@@ -67,7 +67,7 @@ build the same app twice on every change to it.
 """
 
 load("@rules_go//go:def.bzl", "go_test_binary")
-load("//bazel/go:defs.bzl", "go_case_cap")
+load("//bazel/go:defs.bzl", "anchored", "go_case_cap")
 load("//bazel/go:services.bzl", "go_program_inherit")
 load("//bazel/sh:defs.bzl", "service_runner_test")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes")
@@ -164,11 +164,24 @@ def dispatch_build_test(
         under this scenario, by the target's name: a dict of the test, the variables of builds
         and declare it reads (reads), and the target's case_caps and tags. The target holds only
         those variables, and takes every other argument from this scenario, less args,
-        shard_count and the variable DISPATCH_TWOBUILD_DEDICATED_TESTS in env. The macro fails
-        unless args hold exactly one skip, in any spelling Go reads (`-test.skip`, `--test.skip`,
-        either with `=`), as anchored writes it, naming the test, so that only the target runs it.
+        shard_count and the variable DISPATCH_TWOBUILD_DEDICATED_TESTS in env. The macro puts
+        `-test.skip ^(A|B)$` of the tests apart at the head of this scenario's args, so that only
+        their targets run them, and fails where args hold a skip of their own, in any spelling Go
+        reads (`-test.skip`, `--test.skip`, either with `=`), or `--`.
       **kwargs: passed to sh_test (timeout, size and env among them).
     """
+    if apart and tag == None:
+        fail("%s: only a scenario with a tag runs a test apart" % name)
+    for target, given in apart.items():
+        unknown = [key for key in given if key not in ["case_caps", "reads", "tags", "test"]]
+        if unknown or "test" not in given or "reads" not in given:
+            fail("%s: apart gives %s a dict of its test, reads, case_caps and tags, not %r" % (name, target, given))
+        unread = [variable for variable in given["reads"] if variable not in builds and variable not in declare]
+        if unread:
+            fail("%s: %s reads %s, which this scenario's builds and declare do not give" % (name, target, ", ".join(unread)))
+    refused = [arg for arg in args if arg in ["-test.skip", "--test.skip", "--"] or arg.startswith("-test.skip=") or arg.startswith("--test.skip=")]
+    if apart and refused:
+        fail("%s: it runs tests apart, so the macro writes its -test.skip at the head of args: take %s out of args" % (name, ", ".join(refused)))
     _scenario(
         name = name,
         inner = inner,
@@ -180,24 +193,13 @@ def dispatch_build_test(
         data = data,
         declare = declare,
         case_caps = case_caps,
-        args = args,
+        args = (["-test.skip", anchored([given["test"] for given in apart.values()])] if apart else []) + list(args),
         services = services,
         tags = tags,
         tools = tools,
         **kwargs
     )
-    if apart and tag == None:
-        fail("%s: only a scenario with a tag runs a test apart" % name)
-    skipped = _one_anchored_skip(name, args) if apart else []
     for target, given in apart.items():
-        unknown = [key for key in given if key not in ["case_caps", "reads", "tags", "test"]]
-        if unknown or "test" not in given or "reads" not in given:
-            fail("%s: apart gives %s a dict of its test, reads, case_caps and tags, not %r" % (name, target, given))
-        if given["test"] not in skipped:
-            fail("%s: %s runs %s apart, so this scenario skips it: name it in the -test.skip of args" % (name, target, given["test"]))
-        unread = [variable for variable in given["reads"] if variable not in builds and variable not in declare]
-        if unread:
-            fail("%s: %s reads %s, which this scenario's builds and declare do not give" % (name, target, ", ".join(unread)))
         own = {key: value for key, value in kwargs.items() if key not in ["env", "shard_count"]}
         _scenario(
             name = target,
@@ -215,26 +217,6 @@ def dispatch_build_test(
             env = {key: value for key, value in (kwargs.get("env") or {}).items() if key != "DISPATCH_TWOBUILD_DEDICATED_TESTS"},
             **own
         )
-
-def _one_anchored_skip(name, args):
-    """The names in the one skip of args, `^(A|B)$` as anchored writes it, or fail.
-
-    Go reads four spellings of the flag and keeps only the last, so a second skip of any spelling fails.
-    """
-    skips = []
-    for index, arg in enumerate(args):
-        for flag in ["-test.skip", "--test.skip"]:
-            if arg == flag:
-                skips.append(args[index + 1] if index + 1 < len(args) else "")
-            elif arg.startswith(flag + "="):
-                skips.append(arg[len(flag + "="):])
-    if len(skips) != 1:
-        fail("%s: a test apart needs exactly one -test.skip in args, in any spelling, not %d: Go keeps only the last" % (name, len(skips)))
-    pattern = skips[0]
-    names = pattern[len("^("):-len(")$$")].split("|") if pattern.startswith("^(") and pattern.endswith(")$$") else []
-    if not names or [word for word in names if not word.replace("_", "").isalnum()]:
-        fail("%s: the -test.skip of args is %r, not ^(A|B)$$ as anchored writes it" % (name, pattern))
-    return names
 
 def _scenario(
         name,
