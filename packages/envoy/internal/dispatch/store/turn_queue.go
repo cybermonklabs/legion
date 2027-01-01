@@ -51,7 +51,7 @@ type TurnLimits struct {
 }
 
 var defaultTurnLimits = TurnLimits{
-	Release: 10 * time.Second, Places: 8, GiveWay: 5 * time.Second, Round: 10 * time.Second, Partial: 5 * time.Second, Hold: 5 * time.Second,
+	Release: 20 * time.Millisecond, Places: 8, GiveWay: 5 * time.Second, Round: 10 * time.Second, Partial: 5 * time.Second, Hold: 5 * time.Second,
 }
 
 func turnLimitsOf(connections int32) TurnLimits {
