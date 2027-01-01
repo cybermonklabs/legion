@@ -23,7 +23,8 @@ ways must have worked on it.
   every-role      the setting gets every role, whatever --roles says
 
 staging-run.ts makes, starts, reads and cleans up both issues, with its STAGING_RUN_* settings.
-AGENT_ROLLOUT_SITE is an absolute executable of the staging environment. It is called as
+AGENT_ROLLOUT_SITE is an absolute executable of the staging environment, and agent-rollout-staging.ts
+beside this script without that setting. It finds --run-dir in AGENT_ROLLOUT_DIR, and is called as
   SITE setting               prints acp_roles as it is now, a JSON list. At the end the script puts back
                              what it read at the start
   SITE roles [ROLE...]       writes acp_roles (the one word "all" is every role), starts the daemon
@@ -224,7 +225,7 @@ finished() {
 }
 
 call_limit=${AGENT_ROLLOUT_CALL:-1800}
-site() { timeout --foreground -k 30 "$call_limit" env "$AGENT_ROLLOUT_SITE" "$@"; }
+site() { timeout --foreground -k 30 "$call_limit" env AGENT_ROLLOUT_DIR="$dir" "$AGENT_ROLLOUT_SITE" "$@"; }
 runner() { timeout --foreground -k 30 "$call_limit" bun "$root/scripts/e2e/staging-run.ts" "$1" --run-dir "$dir/$2" "${@:3}"; }
 issue_of() { jq -er .issue "$dir/$1/manifest.json"; }
 
@@ -586,7 +587,8 @@ done
 case $control in '' | open-task | every-role) ;; *) unknown "control '$control'" ;; esac
 [ -n "$roles" ] && [ -n "$dir" ] && [ -r "$busy" ] && [ -r "$reporting" ] ||
   unknown "--roles, --busy-spec, --report-spec and --run-dir are needed"
-[ -x "${AGENT_ROLLOUT_SITE:-}" ] || unknown "AGENT_ROLLOUT_SITE names no executable"
+AGENT_ROLLOUT_SITE=${AGENT_ROLLOUT_SITE:-$root/scripts/e2e/agent-rollout-staging.ts}
+[ -x "$AGENT_ROLLOUT_SITE" ] || unknown "AGENT_ROLLOUT_SITE names no executable"
 scene_limit=${AGENT_ROLLOUT_SCENE:-7200} settle_limit=${AGENT_ROLLOUT_SETTLE:-7200}
 end_limit=${AGENT_ROLLOUT_END:-28800} quiet_limit=${AGENT_ROLLOUT_QUIET:-900} retry_limit=120
 

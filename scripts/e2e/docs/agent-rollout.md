@@ -50,6 +50,27 @@ The agent then reads the same text a second time, without a mark, and nothing is
 
 What is special to a deployment is in one executable, `AGENT_ROLLOUT_SITE`: it reads and writes the setting, holds answers back, ends a program between two turns, and prints what Dispatch, the daemon and the pods say.
 `agent-rollout.sh --help` lists its calls.
+Without that setting the script uses [`agent-rollout-staging.ts`](../agent-rollout-staging.ts), which makes each call with [`agent-staging.ts`](agent-staging.md) and holds no call to the cluster of its own.
+It needs the settings of `agent-staging.ts`.
+
+What it adds to the readings of `agent-staging.ts` is this:
+
+- It keeps each start that it saw in `seen.json`, beside the run, because the cluster has only the starts that live.
+  A start that began and ended between two looks is not in it.
+  A start whose conversation cannot be read now keeps the last one that was read.
+
+- It gives each agent the name of its claim, `legion-<project>-<issue>-<slot>`, also in Dispatch's workflow.
+  There an agent has only its name in the plan, such as `implementer`, which two issues can share.
+
+- A report that was on the disk and is not there any more, while the pod lives, gets the answer `gone from the disk`.
+  The script then asks Dispatch whether that report counts.
+
+Only a role that runs Claude Code can move, so on a project whose other roles run Oh My Pi the call `roles all` fails before it writes, and the run prints UNKNOWN.
+
+`agent-rollout.runs` has the run that staging makes, with the two texts in `agent-rollout-texts/`.
+Every task of both issues is for one agent, `implementer`, because tasks for different agents run side by side and none of them waits.
+The busy issue has six tasks and not four, because each move needs the end of one task.
+When the script misses the time between two turns there, it must wait for the end of the next task.
 
 Two things about staging must be true before a run, and the script cannot see them:
 
@@ -66,6 +87,8 @@ Two things about staging must be true before a run, and the script cannot see th
 Two controls must each make the run fail.
 `--control open-task` has the daemon forget the open tasks of the busy issue when it goes back, and the script prints that a task is lost.
 `--control every-role`, with `--roles implementer`, gives every role to the launcher, and the script prints the agents that started in the wrong way.
+`agent-rollout-staging.ts` can make neither: the first needs a write into the daemon's database, and the second needs a project whose every role runs Claude Code.
+Each of these runs then ends as UNKNOWN.
 
 `agent-rollout.sh --self-test` needs no deployment.
 It gives the judge good runs and one run for each fault.
