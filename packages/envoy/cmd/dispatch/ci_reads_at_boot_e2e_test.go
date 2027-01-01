@@ -50,7 +50,6 @@ var (
 	bootReadsWindowPassLine   = logLine("dispatch: merge window reconcile pass")
 	bootReadsDeliverySkipLine = logLine("dispatch duty: leased pass skipped", "lease", deliveryReconcileLeaseName)
 	bootReadsDeliveryPassLine = logLineStarting("dispatch delivery: delivery is not configured")
-	bootReadsCutPassLine      = logLine("dispatch ci loss recovery: pass failed").holding("error", context.DeadlineExceeded.Error())
 )
 
 const bootReadsVerification = ":::check{#k1 negative_control=\"A head whose unit run failed.\" ci_check=\"unit\"}\n" +
@@ -75,6 +74,7 @@ func bootReadsTestSettings() map[string]string {
 	settings := map[string]string{}
 	settings["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = bootReadsDeliveryInterval.String()
 	settings["DISPATCH_TEST_CI_OVERDUE_AFTER"] = "4s"
+	settings["DISPATCH_TEST_CI_REPAIR_PASS_LIMIT"] = "1m"
 	settings["DISPATCH_TEST_LEASE_INTERVAL"] = "2s"
 	settings["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "2s"
 	settings["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
@@ -152,7 +152,6 @@ type bootReadsServer struct {
 	binary                               string
 	env                                  map[string]string
 	process                              *dispatchProcess
-	booted                               []*dispatchProcess
 	base                                 time.Time
 	activatedAt                          time.Time
 	short, partial, unplaced             bootReadsRerun
@@ -260,7 +259,7 @@ func (s *bootReadsServer) start(label string) *dispatchProcess {
 	}
 	logOutputOnFailureEvent(s.t, "envoy-dispatch, "+label, process)
 	process.waitHealthy(s.t)
-	s.process, s.booted = process, append(s.booted, process)
+	s.process = process
 	return process
 }
 
@@ -772,7 +771,7 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 	requests := s.github.counter.Requests()
 	t.Logf("the fake's requests by kind and caller: %s", s.github.counter.Summary())
 
-	t.Run("the server runs the seven test settings, and no other", func(t *testing.T) {
+	t.Run("the server runs the eight test settings, and no other", func(t *testing.T) {
 		bootReadsOnlyTestSettings(t, s.process, bootReadsTestSettings())
 	})
 
@@ -842,8 +841,8 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 			{bootReadsGappedAtH1, ciRepairUserAgent}:   3,
 			{bootReadsRequiredAtH3, ciRepairUserAgent}: bootReadsGapReads - 3,
 		}
-		if cut := s.cutPasses(); !bootReadsAsOwed(queries, wanted, cut) {
-			t.Errorf("the fake took the GraphQL status-context reads %v, want %v and at most %d more, one for each pass that was cut off", queries, wanted, cut)
+		if !maps.Equal(queries, wanted) {
+			t.Errorf("the fake took the GraphQL status-context reads %v, want %v", queries, wanted)
 		}
 		want := 0
 		for _, r := range requests[s.secondBootFrom:] {
@@ -1074,37 +1073,12 @@ func (s *bootReadsServer) requireRepairReads(t *testing.T, want map[string]int) 
 	for _, read := range s.repairReads() {
 		got[read]++
 	}
-	if listing := "GET " + s.short.listingPath(); got[listing] > 0 && want[bootReadsRunTarget(s.short.withheld)] == 1 {
-		want[listing] = 1
+	if listing := "GET " + s.short.listingPath(); got[listing] == 1 && want[bootReadsRunTarget(s.short.withheld)] == 1 {
+		delete(got, listing)
 	}
-	if cut := s.cutPasses(); !bootReadsAsOwed(got, want, cut) {
-		t.Fatalf("the repair's reads by path are %v, want %v and at most %d more, one for each pass that was cut off", got, want, cut)
+	if !maps.Equal(got, want) {
+		t.Fatalf("the repair's reads by path are %v, want %v", got, want)
 	}
-}
-
-// A repair pass ends after one delivery interval. On a busy machine that can fall between GitHub's answer
-// and its storing. The object is then still owed, so the next pass has to read it again.
-func bootReadsAsOwed[K comparable](got, want map[K]int, cutPasses int) bool {
-	for read, times := range got {
-		if want[read] == 0 {
-			return false
-		}
-		cutPasses -= max(0, times-want[read])
-	}
-	for read, times := range want {
-		if got[read] < times {
-			return false
-		}
-	}
-	return cutPasses >= 0
-}
-
-func (s *bootReadsServer) cutPasses() int {
-	cut := 0
-	for _, process := range s.booted {
-		cut += len(process.linesMatching(bootReadsCutPassLine))
-	}
-	return cut
 }
 
 func (s *bootReadsServer) repairReads() []string {
