@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -331,6 +332,43 @@ func (r *outbox) keptAfterTakeBack(ctx context.Context, tx pgx.Tx, kept record.K
 		}
 	}
 	return standing, nil
+}
+
+func (r *outbox) replaceCatchUpAfterTakeBack(ctx context.Context, row record.OutboxRow, queued record.Notice, first record.FirstPublish) (bool, error) {
+	var pinned markedNotice
+	if err := json.Unmarshal([]byte(first.Payload), &pinned); err != nil {
+		return false, fmt.Errorf("read the saved catch-up of outbox row %d: %w", row.ID, err)
+	}
+	if !pinned.NamesKept() {
+		return false, nil
+	}
+	kept := *pinned.CatchUp.Kept
+	reopened, err := store.ReadOnly(ctx, r.pool, "check the saved catch-up for a reopened ask", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		standing, err := r.keptAfterTakeBack(ctx, tx, kept)
+		return len(standing.Decisions) < len(kept.Decisions), err
+	})
+	if err != nil || !reopened {
+		return false, err
+	}
+	_, key := queued.Published(row.ID)
+	err = r.writeSettlement(ctx, row.Issue, row.ID, func(ctx context.Context, tx pgx.Tx) error {
+		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
+		if err != nil || told {
+			return err
+		}
+		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
+			return err
+		}
+		if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
+			return err
+		}
+		issue, err := r.records.Issue(ctx, tx, row.Issue)
+		if err != nil || issue == nil {
+			return err
+		}
+		return workflow.QueueCatchUp(ctx, tx, r.records, r.gatedSteps, *issue, queued.CatchUp.Launch, queued.CatchUp.Relaunch, r.now().UTC())
+	})
+	return true, err
 }
 
 func (r *outbox) goalCheckPlanLink(ctx context.Context, issue string, plan record.PlanVersion) string {

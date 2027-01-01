@@ -2762,6 +2762,16 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err != nil {
 		return err
 	}
+	if payload.NamesKept() {
+		withdrawn, err := r.replaceCatchUpAfterTakeBack(ctx, row, payload, first)
+		if err != nil {
+			return err
+		}
+		if withdrawn {
+			r.log.Info("outbox catch-up finished without resending an answer that was taken back", "row", row.ID, "issue", row.Issue)
+			return nil
+		}
+	}
 	if first.Topic != "" {
 		topic = first.Topic
 	}
