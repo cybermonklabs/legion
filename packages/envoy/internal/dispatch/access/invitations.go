@@ -91,7 +91,7 @@ func PrepareInvitedMember(ctx context.Context, tx pgx.Tx, email string, lock fun
 		return false, err
 	}
 	inserted, err := tx.Exec(ctx, `insert into people (email, member_kind) values ($1, $2)
-		on conflict (email) do nothing`, login, model.MemberRestricted)
+		on conflict (email) do nothing`, login, model.MemberFull) // CONTROL: a new invited person is full
 	if err != nil {
 		return false, fmt.Errorf("record an invited person: %w", err)
 	}

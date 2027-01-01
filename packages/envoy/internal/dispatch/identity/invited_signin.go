@@ -45,7 +45,7 @@ func Admit(ctx context.Context, rule SignInRule, people auth.PeopleStore, claims
 	}
 	domain, isDomain := rule.(DomainRule)
 	invitations, reads := people.(InvitedPeople)
-	if !isDomain || !domain.InvitedSignIn || !reads || !errors.Is(err, ErrNotInDomain) || WorkspaceAddress(domain, email) {
+	if !isDomain || !reads || !errors.Is(err, ErrNotInDomain) || WorkspaceAddress(domain, email) { // CONTROL: Admit ignores InvitedSignIn
 		return Admission{Email: email}, err
 	}
 	if !claims.EmailVerified {
