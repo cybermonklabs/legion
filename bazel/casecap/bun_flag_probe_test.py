@@ -45,8 +45,9 @@ OTHER_VALUES = {
 DASH = "--path-ignore-patterns=sub2"
 # The flags of VALUE_FLAGS whose value Bun checks (a number, a choice, a file or directory that
 # exists, a shard, or a test name pattern that a test must match): Bun exits with an error where one
-# takes DASH as its value. So each also runs with a value of its kind, and its run with DASH fails only
-# where Bun reads DASH as a flag and goes on.
+# takes DASH as its value. So each also runs with a value of its kind, and its run with DASH must exit
+# with an error: an exit 0 means that Bun read DASH as a flag and went on, or took it as a value it does
+# not check, and either way the flag does not belong in this list.
 CHECKED_VALUES = frozenset((
     "--console-depth", "--coverage-reporter", "--cwd", "--import", "--install", "--jsx-runtime", "--loader",
     "--max-concurrency", "--max-http-header-size", "--parallel-delay", "--port", "--preload", "--reporter",
@@ -98,8 +99,8 @@ def loaded_files(bun, words):
 
 class BunFlagProbeTest(TestCase):
     def cases(self):
-        """(name, words, the files Bun loads where the tables are right, and whether an error exit is
-        right too) for each probed flag."""
+        """(name, words, the files Bun loads where the tables are right, and whether only an error
+        exit is right) for each probed flag."""
         values = {**reader_tests.FilesRunTest.VALUE_WORDS, **OTHER_VALUES}
         self.assertEqual(set(values), VALUE_FLAGS)
         self.assertLessEqual(CHECKED_VALUES, VALUE_FLAGS)
@@ -112,7 +113,7 @@ class BunFlagProbeTest(TestCase):
             if flag in CHECKED_VALUES:
                 want = {"pkg/sub/b.test.ts"} if flag == "--cwd" else every
                 cases.append((f"{flag} takes the next word", [*before, flag, value], want, False))
-            dash = "reads no next word that starts with - as a flag" if flag in CHECKED_VALUES else (
+            dash = "takes a next word that starts with - and refuses it" if flag in CHECKED_VALUES else (
                 "takes a next word that starts with -")
             cases.append((f"{flag} {dash}", [*before, flag, DASH], every, flag in CHECKED_VALUES))
         self.assertLessEqual(UNPROBED.keys(), EQUALS_FLAGS | PLAIN_FLAGS)
@@ -133,9 +134,9 @@ class BunFlagProbeTest(TestCase):
         with ThreadPoolExecutor(max_workers=4) as pool:
             runs = list(pool.map(lambda case: loaded_files(bun, case[1]), cases))
         wrong = [f"{name}: `bun test {' '.join(words)}` exited {code} and loaded {sorted(loaded)}, "
-                 f"where the tables say it {'exits with an error or ' if error else ''}loads {sorted(want)}"
+                 f"where the tables say it {'exits with an error' if error else f'loads {sorted(want)}'}"
                  for (name, words, want, error), (code, loaded) in zip(cases, runs, strict=True)
-                 if not (code == 0 and loaded == want or error and code not in (0, "timeout"))]
+                 if not (code not in (0, "timeout") if error else code == 0 and loaded == want)]
         self.assertEqual(wrong, [], "move each flag to the table the pinned Bun reads it as, or change how "
                          "both readers take a word that starts with -, in bazel/casecap/bun_timeouts.py and "
                          "bazel/bun/case-timeout.sh")
