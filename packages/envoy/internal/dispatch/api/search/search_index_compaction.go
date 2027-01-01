@@ -326,17 +326,16 @@ func (p *searchIndexCompaction) step(ctx context.Context, index string) (store.S
 	return step, err
 }
 
-// noteLargeJoin reads from the counts that a step of any process made a segment of more than 512 MB since
-// this process last counted, and that a later step has joined new segments, which it does only after it has
-// given all old pages back.
+// noteLargeJoin reads from the counts that old pages of a large join can wait in index: where a step of any
+// process made a segment of more than 512 MB since this process last counted, and, at its first count, where
+// such a segment stands. The pages wait for hours, until eight small segments stand again, and nothing else
+// tells a process that starts meanwhile of them. It also reads that a later step has joined new segments,
+// which a step does only after it has given all old pages back.
 func (p *searchIndexCompaction) noteLargeJoin(index store.SearchIndexLevels) {
-	before, known := p.levels[index.Index]
+	before := p.levels[index.Index]
 	p.levels[index.Index] = index.Levels
-	if !known || len(index.Levels) != len(before) {
-		return
-	}
 	for level, segments := range index.Levels {
-		if level > 2 && segments > before[level] {
+		if level > 2 && segments > 0 && (level >= len(before) || segments > before[level]) {
 			p.giveBacks[index.Index] = searchIndexGiveBackCalls
 			return
 		}
