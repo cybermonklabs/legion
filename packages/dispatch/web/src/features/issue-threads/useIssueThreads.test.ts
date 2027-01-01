@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { Ask, InboxRow, MyReplyThreadRow } from "../../api/types";
+import type { Ask, InboxRow, MyReplyThreadRow } from "@legion/contracts";
 import { openAsk } from "../inbox/ask-card-fixture";
 import { waitingEntries } from "./useIssueThreads";
 import { waitingRows } from "./waiting";

@@ -243,7 +243,7 @@ type fact struct {
 	seq                int64
 }
 
-var factKinds = []string{graphstore.TupleDecidedBy, refs.TupleFromAsk, refs.ValueReplaced, refs.ValueUncertainty}
+var factKinds = []string{graphstore.TupleDecidedBy, graphstore.TupleFromAsk, refs.ValueReplaced, refs.ValueUncertainty}
 
 func readFacts(ctx context.Context, q store.Queryer, kinds, ids []string) (map[int][]fact, error) {
 	rows, err := q.Query(ctx, `
@@ -281,13 +281,13 @@ func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids
 		       doc.id::text, coalesce(doc.ref_key, ''), coalesce(doc.slug, ''), coalesce(doc.kind, ''),
 		       doc.issue_key, doc.project_key, doc.session_id, coalesce(doc.is_primary, false),
 		       coalesce((select r.created_version from block_refs r
-		                 where r.node_kind = w.kind and r.node_address = w.id and r.kind = '`+refs.TupleShaped+`'
+		                 where r.node_kind = w.kind and r.node_address = w.id and r.kind = '`+graphstore.TupleShaped+`'
 		                   and r.to_kind = '`+refs.BlockNodeKind+`' and r.to_id = s.to_id
 		                 order by r.created_version limit 1), 0)
 		from unnest($1::text[], $2::text[]) with ordinality as w (kind, id, n)
 		cross join lateral (`+graphstore.CurrentTupleRead(`t.to_kind, t.to_id`,
 		`t.to_kind, t.to_id, t.at, t.source_event, t.asserted`,
-		`t.from_kind = w.kind and t.from_id = w.id and t.kind = '`+refs.TupleShaped+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`
+		`t.from_kind = w.kind and t.from_id = w.id and t.kind = '`+graphstore.TupleShaped+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`
 		) s
 		left join artifacts doc on doc.ref_key = split_part(s.to_id, '#', 1)
 		left join document_blocks target on target.node_kind = '`+refs.BlockNodeKind+`' and target.node_address = s.to_id
@@ -430,7 +430,7 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 	var decider *fact
 	for index, held := range facts {
 		switch held.kind {
-		case refs.TupleFromAsk:
+		case graphstore.TupleFromAsk:
 			if held.toKind == graphstore.KindAsk {
 				decision.Asks = append(decision.Asks, held.toID)
 			}

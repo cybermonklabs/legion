@@ -116,7 +116,7 @@ func readyDecisionKeep(t *testing.T, base testserver.RouteFixture) apitest.Locke
 	if err != nil {
 		t.Fatalf("load the document: %v", err)
 	}
-	decision, err := issuekit.Of(fixture.Served.Server).KeptDecision(t.Context(), model.Actor{Kind: "user", ID: "alice"}, document, blockID)
+	decision, err := issuekit.Of(fixture.Served.Server).KeptDecision(t.Context(), fixture.Database.Pool, model.Actor{Kind: "user", ID: "alice"}, document, blockID)
 	if err != nil {
 		t.Fatalf("read the decision %q: %v", blockID, err)
 	}
