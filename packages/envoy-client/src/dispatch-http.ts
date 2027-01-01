@@ -2195,15 +2195,15 @@ export class DispatchClient {
   }
 
   async agentStates(sessions: readonly string[]): Promise<readonly AgentStateRow[]> {
-    const named = [...new Set(sessions)].filter(referenceTargetFits);
-    const pages = await Promise.all(
+    const named = [...sessions].filter(referenceTargetFits);
+    const pages = await Promise.allSettled(
       Array.from({ length: Math.ceil(named.length / KNOWN_SESSIONS_MAX) }, (_, page) =>
         this.#json<PageOfAgentStateRow>("GET", ["api", "v2", "agents", "states"], undefined, {
           id: named.slice(page * KNOWN_SESSIONS_MAX, (page + 1) * KNOWN_SESSIONS_MAX),
         })
       )
     );
-    return pages.flatMap((page) => page.items ?? []);
+    return pages.flatMap((page) => (page.status === "fulfilled" ? (page.value.items ?? []) : []));
   }
 
   async whoami(): Promise<WhoamiResponse> {
