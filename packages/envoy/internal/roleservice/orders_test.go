@@ -464,8 +464,6 @@ func (r *orders) hold(ctx context.Context, call storetest.Call, do func() error)
 	}
 }
 
-// noting keeps, for each epoch, when a lease with it was written last, and when an act wrote it that had read the lease
-// before the leases were lost.
 func (r *orders) noting(by *act, call storetest.Call, do func() error) error {
 	if call.Name == "Leases.Read" {
 		by.readAt = r.step
@@ -501,7 +499,6 @@ func (r *orders) lease() (revision, epoch uint64) {
 	return record.Revision, lease.Epoch
 }
 
-// replaced says whether newer replaced epoch, and no act from before a loss of the leases wrote epoch after it.
 func (r *orders) replaced(epoch, newer uint64) bool {
 	return newer > epoch && r.wrote[newer] > r.late[epoch]
 }

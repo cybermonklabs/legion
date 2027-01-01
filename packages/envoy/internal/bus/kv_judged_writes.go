@@ -9,8 +9,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// judgedWrites judges the acknowledgement of each write of a value. It sends the write itself, since
-// jetstream.KeyValue gives back only the number in an acknowledgement, and not the stream that it names.
 type judgedWrites struct {
 	jetstream.KeyValue
 	streams      jetstream.JetStream

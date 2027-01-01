@@ -347,7 +347,6 @@ func TestAStreamWithoutALeader(t *testing.T) {
 		if _, fails := calls[got.what]; fails && got.err == nil {
 			t.Errorf("%s: it worked without a leader", got.what)
 		}
-		// A call without an answer returns just after its five seconds, and one more try would end well after six.
 		if got.took > 6*time.Second {
 			t.Errorf("%s: without a leader it took %s", got.what, got.took)
 		}

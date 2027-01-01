@@ -332,7 +332,6 @@ func projectThatNobodyCanJudge(t *testing.T, r *rig) {
 	}
 }
 
-// The first answer reads each name once, and none is read again while its verdict is kept.
 func requestsForTheProjects(t *testing.T, r *rig) {
 	const again = 20
 	want := []string{"ACME", "CORE", "INFRA"}

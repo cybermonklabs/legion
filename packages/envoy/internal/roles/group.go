@@ -35,8 +35,7 @@ type Group struct {
 	LeasesLostAt time.Time
 	// RestoredAt is when another store of the role service, such as the mailboxes, was last restored or made again.
 	RestoredAt time.Time
-	// Number is higher at each write of the record, 0 where the text does not say.
-	Number uint64
+	Number     uint64
 	// Roles are the claim keys of the small group's roles, empty in the other record: a role that the
 	// small group does not name belongs to the rest. A person writes this list, so each key names a
 	// project.

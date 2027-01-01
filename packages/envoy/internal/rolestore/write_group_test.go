@@ -48,7 +48,6 @@ func (s *writerScene) replaces(record roles.Group) groupForm {
 	}
 }
 
-// each is the three forms, of which each would write if nothing were in its way.
 func (s *writerScene) each() map[string]groupForm {
 	return map[string]groupForm{
 		"create":  s.creates(onListener(0)),
