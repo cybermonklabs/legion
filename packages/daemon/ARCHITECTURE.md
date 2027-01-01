@@ -133,7 +133,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The launcher can send it before the program began the turn, and the program then answers that no turn runs; so the launcher sends it into that turn again, at most five times.
   When the launcher died before it found such a message or such an end in the conversation, the next one looks for it at its start.
   Before the launcher says that a message is saved, it syncs the program's conversation file, once for all messages that came into it since the last time (`rows.Disk`).
-  When it cannot find the row, or cannot sync it, it says so only for a message whose own turn ended well, for a command that the program lists, once its own turn ended, and for its own note on a job that a stop ended, once a turn that had the note ended well.
+  When it cannot find the row, or cannot sync it, it says so only for a message whose own turn ended well, for a command that the program lists, once its own turn ended, and for a note of its own (a job that a stop ended, a workspace that was made anew), once a turn that had the note ended well.
+  The journal also keeps what an agent still has to hear of a workspace that was made anew, until the conversation shows the message that had it or a turn that had it ends well, because the program writes lines of its own before the first prompt, and a later start then cannot see that the workspace is the newer one.
+  A Claude Code role that takes its tasks by command always has `LEGION_WORKSPACE_RECREATED=false`: its launcher makes the same comparison with the conversation that the run goes on with, and says it once, in front of the next prompt.
 
 - No program writes a command, such as `/compact`, into the conversation in the words of the message (Claude Code writes a row of its own form under the ID), and a program runs it only as a prompt.
   So it does not go into a turn that runs, and it is saved when its own turn ended, unless the program died in that turn.
