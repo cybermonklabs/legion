@@ -71,7 +71,9 @@ Any other part, such as one that sets `gc_goopts` or `gotags` of its own, is bui
 The compatibility patch removes `no-sandbox` and `requires-network` from the carried `go_test` and `go_test_part` targets the build test reaches, since nothing runs them.
 When main's dependencies move on and the fixture's code stops compiling against them, extend the patch with what that dependency change needs (an outside module's require, sum, `use_repo`, override, dependency or import added, dropped or moved, Go source, or the `go` and `toolchain` lines raised to main's), name that change in the pull request, and pin again.
 When a dependency change needs a kind of edit that the second check does not yet permit, the pull request adds the hunk to the patch, adds that permitted kind to the second check, and adds one test case for each direction; its reviewer approves all three together.
-A permitted kind that could admit a change that the check forbids goes to the architect who holds the replay-proof requirement.
+That way is for a new form of an edit that the dependency change needs and that hides nothing from the check.
+A kind that could also hide a change that the check forbids is not permitted until the requirement of the replay proof has changed.
+That requirement stands in the spec in Dispatch that the replay proof was built from, and a person approves each new version of it.
 `native_clock.bzl` applies the patch to the sums whose module versions it downloads, so the carry's module source is the patched one.
 When the carry's output changes, pin again:
 

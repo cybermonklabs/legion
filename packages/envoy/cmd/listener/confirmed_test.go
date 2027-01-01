@@ -416,7 +416,7 @@ func TestPublishRouteRefusesADeliveryModeTheHolderDoesNotAdvertise(t *testing.T)
 	if recorder.Code != http.StatusForbidden {
 		t.Fatalf("status %d, want 403; body %s", recorder.Code, recorder.Body.String())
 	}
-	if body := recorder.Body.String(); body != `{"error":"session ses_aside_only () does not advertise steer","reason":"capability","holder":"ses_aside_only"}`+"\n" {
+	if body := recorder.Body.String(); body != `{"error":"session ses_aside_only does not advertise steer","reason":"capability","holder":"ses_aside_only"}`+"\n" {
 		t.Fatalf("body %q", body)
 	}
 	noFurtherFrame(t, harness.client.Conn, "ses_aside_only", frames)

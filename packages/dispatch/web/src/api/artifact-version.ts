@@ -54,3 +54,4 @@ export function comparedTexts(
   if (before.data === undefined || after.data === undefined) return "loading";
   return { after: after.data.markdown, before: before.data.markdown };
 }
+

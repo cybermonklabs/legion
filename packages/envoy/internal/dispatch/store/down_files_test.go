@@ -163,6 +163,11 @@ func runDownFile(ctx context.Context, conn *pgx.Conn, name, text string) error {
 			return errors.Join(ran, fmt.Errorf("roll back %s: %w", name, err))
 		}
 	}
+	if ran == nil && changesRights.MatchString(text) {
+		if _, err := conn.Exec(ctx, equalRequestRolesSQL); err != nil {
+			return fmt.Errorf("give %s the rights of %s after %s, as the next run of the runner does: %w", OpenRole, RequestRole, name, err)
+		}
+	}
 	return ran
 }
 
@@ -236,6 +241,11 @@ func applyOutsideTheRunner(store *Store, ctx context.Context, migrations []pgmig
 		}
 		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 			return fmt.Errorf("execute migration %s: %w", migration.Name, err)
+		}
+		if changesRights.MatchString(migration.SQL) {
+			if err := equalRequestRoles(ctx, tx); err != nil {
+				return err
+			}
 		}
 		return pgmigrate.Record(ctx, tx, versionTable, migration)
 	}); err != nil {

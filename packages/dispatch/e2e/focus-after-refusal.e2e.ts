@@ -204,7 +204,7 @@ for (const { after, savedBefore } of READS) {
     await withIssuePage(page.context(), "alice");
     const reads = await refuseReadsAfterWrite(page, `/api/v1/issues/${key}`, { savedBefore });
     await page.goto(`/issues/${key}`);
-    const status = page.getByRole("combobox", { exact: true, name: "Status" });
+    const status = page.getByRole("combobox", { name: /^Status / });
     await pickFromList(status, "In progress");
     const back = page.getByRole("link", { exact: true, name: "Back to inbox" });
     await expect(back).toBeVisible();
@@ -906,3 +906,4 @@ test("a reader who saved an issue's title and scrolled on gets the focus on the 
   await expectFocus(back, { message: "focus goes to Back to inbox", timeout: 5000 });
   await expect(back).toBeInViewport();
 });
+

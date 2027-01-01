@@ -7,14 +7,14 @@
   "broadcasts": 21837,
   "broadcast": 29281,
   "agent-live": 20000,
-  "agent-artifact": 352478,
+  "agent-artifact": 372502,
   "machines": 20000,
   "machine": 34340,
   "issue": 1134914,
   "priorities": 304001,
   "priority": 317335,
   "project": 466142,
-  "project-document": 645452,
+  "project-document": 667368,
   "machine-login": 20000,
   "settings": 221029,
   "delivery": 20000,
@@ -22,3 +22,4 @@
   "not-found": 20000,
   "other": 7392855
 }
+
