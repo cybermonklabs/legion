@@ -774,7 +774,7 @@ func TestCallSaysWhatCodexTellsOfATool(t *testing.T) {
 		}
 	}
 	command := agentrun.ToolCall{Name: "exec_command", Beside: true}
-	if want := []agentrun.ToolCall{command, command, command, command, {Name: "wait", Waits: true}}; !slices.Equal(got, want) {
+	if want := []agentrun.ToolCall{command, command, command, command, {Name: "subagent", Waits: true}}; !slices.Equal(got, want) {
 		t.Errorf("the recorded calls say %+v, want %+v", got, want)
 	}
 	for name, tc := range map[string]struct {
