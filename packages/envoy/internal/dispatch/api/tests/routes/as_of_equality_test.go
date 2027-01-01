@@ -65,6 +65,7 @@ import (
 // with a snippet that holds no word of its answer, at the cut and as of it (resolvedAnswerShown),
 // so the row cannot pass because the ask matched nothing.
 func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.ApiRoute) {
+	checkAsOfWriteMatches(t)
 	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
 		answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, table, options)
 	})
@@ -358,12 +359,56 @@ var (
 	lastUsedAtOnly = regexp.MustCompile(`(?is)^\s*update\s+agent_tokens\s+set\s+last_used_at\s*=\s*now\(\)\s+where\b`)
 )
 
+func asOfWriteMatches(statement string) [][]string {
+	if strings.ContainsFunc(statement, func(r rune) bool { return r > 0x7f }) {
+		return asOfWriteTable.FindAllStringSubmatch(statement, -1)
+	}
+	lower := strings.ToLower(statement)
+	for _, verb := range [...]string{"insert", "delete", "merge", "truncate", "update"} {
+		for rest := lower; ; {
+			_, after, found := strings.Cut(rest, verb)
+			if !found || after == "" {
+				break
+			}
+			if strings.IndexByte(" \t\n\f\r", after[0]) >= 0 {
+				return asOfWriteTable.FindAllStringSubmatch(statement, -1)
+			}
+			rest = after
+		}
+	}
+	return nil
+}
+
+func checkAsOfWriteMatches(t *testing.T) {
+	t.Helper()
+	for _, statement := range []string{
+		"select updated_at, deleted_at from public.projects",
+		"select action from merged_tasks where action = 'inserted'",
+		"select * from inserts UNION ALL select * from truncates",
+		"SELECT * FROM public.projects",
+		"with event as (INSERT INTO public.events (type) VALUES ('open') returning id) select id from event",
+		"with rewritten as (uPdAtE\tONLY public.issues set title = 'new' returning key) select key from rewritten",
+		"DELETE\rFROM public.requests WHERE done",
+		"MERGE\nINTO \"public\".events USING read_list ON true WHEN MATCHED THEN DELETE",
+		"TRUNCATE\fTABLE public.projects",
+		"inſert into public.projects values ('x')",
+		"with a as (UPDATE public.projects SET name = 'x'), b as (delete from public.issues) select 1",
+		"insert into session_owners (session) values ('observed')",
+		"update agent_tokens set last_used_at = now() where key = 't'",
+	} {
+		want := asOfWriteTable.FindAllStringSubmatch(statement, -1)
+		if got := asOfWriteMatches(statement); !reflect.DeepEqual(got, want) {
+			t.Fatalf("as-of SQL write scan for %q: got %q, want %q", statement, got, want)
+		}
+	}
+}
+
 func asOfReadWrites(statements []string) []string {
 	allowed := map[string]bool{"dpop_proofs": true, "agent_sessions": true, "text_trees": true, "route_roster": true, "search_records": true}
 	var problems []string
 	proofSpent := false
 	for _, statement := range statements {
-		for _, match := range asOfWriteTable.FindAllStringSubmatch(statement, -1) {
+		for _, match := range asOfWriteMatches(statement) {
 			table := strings.ToLower(strings.ReplaceAll(match[1]+match[2], `"`, ""))
 			if dot := strings.LastIndexByte(table, '.'); dot >= 0 {
 				table = table[dot+1:]
