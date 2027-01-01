@@ -536,7 +536,7 @@ func TestFilteredPassAndExactReadTimeoutsRecover(t *testing.T) {
 			if got.err == nil || len(got.answer.Results) != 0 || got.answer.Degraded != "" {
 				t.Errorf("the abandoned search returned %d results marked %q, %v, want no answer", len(got.answer.Results), got.answer.Degraded, got.err)
 			}
-			if record.Status != searchkit.SearchOutcomeCanceled || record.Degraded != nil || record.DegradedCause != nil {
+			if record.Status != core.SearchOutcomeCanceled || record.Degraded != nil || record.DegradedCause != nil {
 				t.Errorf("the abandoned search's record holds status %q, degraded %q and cause %q, want canceled and no mark",
 					record.Status, core.Deref(record.Degraded), core.Deref(record.DegradedCause))
 			}

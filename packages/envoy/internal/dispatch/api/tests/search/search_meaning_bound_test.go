@@ -675,7 +675,7 @@ func TestASearchWhoseCallerEndsDuringItsKeywordFallbackIsNotATimeout(t *testing.
 		status      string
 		httpStatus  int
 	}{
-		{"a request whose client leaves", "47011001601", leaves, searchkit.SearchOutcomeCanceledForTest, accesslog.StatusClientClosed},
+		{"a request whose client leaves", "47011001601", leaves, core.SearchOutcomeCanceledForTest, accesslog.StatusClientClosed},
 		{"a request whose client stays", "47011001602", stays, core.SearchOutcomeTimedOutForTest, http.StatusServiceUnavailable},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -703,8 +703,8 @@ func TestASearchWhoseCallerEndsDuringItsKeywordFallbackIsNotATimeout(t *testing.
 		want        error
 		bound       time.Duration
 	}{
-		{"an answer run that is cancelled", "47011001603", leaves, searchkit.SearchOutcomeCanceledForTest, context.Canceled, 0},
-		{"an answer run whose deadline passes", "47011001604", runsOut, searchkit.SearchOutcomeCanceledForTest, context.DeadlineExceeded, 0},
+		{"an answer run that is cancelled", "47011001603", leaves, core.SearchOutcomeCanceledForTest, context.Canceled, 0},
+		{"an answer run whose deadline passes", "47011001604", runsOut, core.SearchOutcomeCanceledForTest, context.DeadlineExceeded, 0},
 		{"an answer run that goes on", "47011001605", stays, core.SearchOutcomeTimedOutForTest, searchkit.ErrSearchTimedOutForTest, bound},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -769,7 +769,7 @@ func TestASearchWhoseCallerEndsBeforeItsKeywordFallbackCanStartIsNotATimeout(t *
 			api.ServerDetachedForTest(w.Served).Wait()
 			var ended *searchkit.EndedSearchStatement
 			wantBound := time.Duration(0)
-			status := searchkit.SearchOutcomeCanceledForTest
+			status := core.SearchOutcomeCanceledForTest
 			if row.want == searchkit.ErrSearchTimedOutForTest {
 				wantBound, status = bound, core.SearchOutcomeTimedOutForTest
 			}
@@ -808,11 +808,11 @@ func TestASearchOutOfTimeWhoseClientLeavesDuringItsRollbackIsNotATimeout(t *test
 		httpStatus     int
 	}{
 		{"an exact issue key whose client leaves", searchkit.SearchKeyProjectReadableSQLForTest, issuesAlone(w.Issue), true,
-			searchkit.SearchOutcomeCanceledForTest, accesslog.StatusClientClosed},
+			core.SearchOutcomeCanceledForTest, accesslog.StatusClientClosed},
 		{"an exact issue key whose client stays", searchkit.SearchKeyProjectReadableSQLForTest, issuesAlone(strings.ToLower(w.Issue)), false,
 			core.SearchOutcomeTimedOutForTest, http.StatusServiceUnavailable},
 		{"a number by keywords alone whose client leaves", searchkit.SearchExactNumberSourcesSQLForTest(), keywordsAlone("47011001801"), true,
-			searchkit.SearchOutcomeCanceledForTest, accesslog.StatusClientClosed},
+			core.SearchOutcomeCanceledForTest, accesslog.StatusClientClosed},
 		{"a number by keywords alone whose client stays", searchkit.SearchExactNumberSourcesSQLForTest(), keywordsAlone("47011001802"), false,
 			core.SearchOutcomeTimedOutForTest, http.StatusServiceUnavailable},
 	} {
