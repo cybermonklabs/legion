@@ -6,10 +6,7 @@ import { delimiter, join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import {
-  versionControlEnvironment,
-  versionControlIdentity,
-} from "@legion/test-fixtures/version-control-environment";
+import { versionControlIdentity } from "@legion/test-fixtures/version-control-environment";
 import { eventReplicaStatusSources } from "../../../shared/contract";
 import { migrate, surfacePreparation } from "../../model";
 import { createReader, type Params, type StoreReader } from "../../sources/store";
@@ -80,22 +77,16 @@ type Built = {
 /** The parents of each commit that `build` wrote, by the directory of its mirror. */
 const histories = new Map<string, ReadonlyMap<string, readonly string[]>>();
 
-async function build(
-  root: string,
-  repository: string,
-  folders: readonly string[],
-  setupSignal: AbortSignal
-): Promise<Built> {
-  const home = join(root, "home", repository.replace("/", "-"));
-  const env = { ...gitEnvironment, ...versionControlEnvironment(home) };
-  const git = systemGit(env);
+/**
+ * Writes the history below into a new bare mirror of `repository`, object by object with no git
+ * process: each commit's one parent is the commit before it, and its tree holds every file written
+ * so far, the first commit's also a Pulumi.yaml in each of `folders`. Starting git for this took
+ * four processes, a quarter second or more each on a loaded machine.
+ */
+function build(root: string, repository: string, folders: readonly string[]): Built {
   const mirrors = join(root, "data", "change-effect-mirrors");
   const directory = mirrorPath(mirrors, repository);
-  setupSignal.throwIfAborted();
-  const init = await git(["init", "-q", "--bare", "-b", "main", directory], setupSignal);
-  if (init.code !== 0) throw new Error(`git init: ${init.stderr}`);
-  setupSignal.throwIfAborted();
-
+  const commit = looseRepository(directory);
   const history = [
     ["start", "start", ["docs/readme.md"]],
     ["alphaOnly", "alpha only", ["alpha/main.go"]],
@@ -104,46 +95,20 @@ async function build(
     ["docsOnly", "docs only", ["docs/widget-notes.md"]],
     ["newest", "both again", ["alpha/third.go", "nested/beta/third.go"]],
   ] as const;
-  const commands: string[] = [];
-  const addFile = (path: string, text: string) => {
-    commands.push(`M 100644 inline ${path}\ndata ${Buffer.byteLength(text)}\n${text}`);
-  };
-  const { JJ_USER: name, JJ_EMAIL: email } = versionControlIdentity;
-  for (const [index, [, message, paths]] of history.entries()) {
-    const mark = index + 1;
-    commands.push(
-      "commit refs/heads/main",
-      `mark :${mark}`,
-      `committer ${name} <${email}> ${mark} +0000`,
-      `data ${Buffer.byteLength(message)}\n${message}`
-    );
-    if (index > 0) commands.push(`from :${index}`);
-    else for (const folder of folders) addFile(`${folder}/Pulumi.yaml`, "name: any\n");
-    for (const path of paths) addFile(path, `${message}\n`);
-    commands.push("", `get-mark :${mark}`);
+  const files = new Map(folders.map((folder) => [`${folder}/Pulumi.yaml`, "name: any\n"]));
+  const commits: Record<string, string> = {};
+  const parents = new Map<string, readonly string[]>();
+  let previous: readonly string[] = [];
+  for (const [index, [name, message, paths]] of history.entries()) {
+    for (const path of paths) files.set(path, `${message}\n`);
+    const id = commit(previous, message, { tree: writeTree(directory, files), time: index + 1 });
+    commits[name] = id;
+    parents.set(id, previous);
+    previous = [id];
   }
-  const imported = await git(
-    ["-C", directory, "fast-import", "--quiet", "--done"],
-    setupSignal,
-    [...commands, "done", ""].join("\n")
-  );
-  if (imported.code !== 0) throw new Error(`git fast-import: ${imported.stderr}`);
-  const hashes = imported.stdout.trim().split("\n");
-  if (hashes.length !== history.length)
-    throw new Error("git fast-import did not return an ID for each commit");
-  const commits = Object.fromEntries(
-    history.map(([name], index) => {
-      const hash = hashes[index];
-      if (hash === undefined || !/^[0-9a-f]{40}$/.test(hash))
-        throw new Error(`git fast-import returned an invalid ID for ${name}`);
-      return [name, hash] as const;
-    })
-  );
-  // Each commit's one parent is the commit before it, as the stream above wrote them.
-  histories.set(
-    directory,
-    new Map(hashes.map((hash, index) => [hash, hashes.slice(index - 1, index)]))
-  );
+  mkdirSync(join(directory, "refs", "heads"), { recursive: true });
+  writeFileSync(join(directory, "refs", "heads", "main"), `${previous[0]}\n`);
+  histories.set(directory, parents);
   return { mirrors, commits };
 }
 
@@ -155,10 +120,8 @@ beforeAll(async () => {
   if (execPath.code !== 0) throw new Error(`git --exec-path: ${execPath.stderr}`);
   const path = [execPath.stdout.trim(), process.env.PATH].filter((part) => part).join(delimiter);
   gitEnvironment = { ...process.env, PATH: path };
-  [widgetsMirror, oneAppMirror] = await Promise.all([
-    build(fileRoot, widgets, ["alpha", "nested/beta"], setupSignal),
-    build(fileRoot, oneApp, ["alpha"], setupSignal),
-  ]);
+  widgetsMirror = build(fileRoot, widgets, ["alpha", "nested/beta"]);
+  oneAppMirror = build(fileRoot, oneApp, ["alpha"]);
 }, 20_000);
 
 const systemMirrorRead: Git = (args, signal, input) =>
@@ -197,39 +160,74 @@ function recorded(git: Git) {
   return { git: record, calls };
 }
 
+/** The bytes git keeps, before compression, for an object of `type` that holds `body`. */
+const objectBytes = (type: string, body: string | Uint8Array) =>
+  Buffer.concat([Buffer.from(`${type} ${Buffer.byteLength(body)}\0`), Buffer.from(body)]);
+
 /** The ID git gives an object of `type` that holds `body`. */
-const objectId = (type: string, body: string) =>
-  createHash("sha1")
-    .update(`${type} ${Buffer.byteLength(body)}\0${body}`)
-    .digest("hex");
+const objectId = (type: string, body: string | Uint8Array) =>
+  createHash("sha1").update(objectBytes(type, body)).digest("hex");
+
+/** Writes a loose object of `type` that holds `body` into the bare repository at `directory`. */
+function writeObject(directory: string, type: string, body: string | Uint8Array) {
+  const id = objectId(type, body);
+  mkdirSync(join(directory, "objects", id.slice(0, 2)), { recursive: true });
+  writeFileSync(
+    join(directory, "objects", id.slice(0, 2), id.slice(2)),
+    deflateSync(objectBytes(type, body))
+  );
+  return id;
+}
+
+/** Writes the tree of `files` (path to text) and each blob and tree in it; returns its ID. */
+function writeTree(directory: string, files: ReadonlyMap<string, string>): string {
+  const folders = new Map<string, Map<string, string>>();
+  const entries: { name: string; order: string; mode: string; id: string }[] = [];
+  for (const [path, text] of files) {
+    const [name = "", ...rest] = path.split("/");
+    if (rest.length === 0)
+      entries.push({ name, order: name, mode: "100644", id: writeObject(directory, "blob", text) });
+    else folders.set(name, (folders.get(name) ?? new Map()).set(rest.join("/"), text));
+  }
+  for (const [name, inner] of folders)
+    entries.push({ name, order: `${name}/`, mode: "40000", id: writeTree(directory, inner) });
+  // Git orders a tree's entries by name, a folder's name with a slash after it.
+  entries.sort((a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : 0));
+  const body = Buffer.concat(
+    entries.map(({ name, mode, id }) =>
+      Buffer.concat([Buffer.from(`${mode} ${name}\0`), Buffer.from(id, "hex")])
+    )
+  );
+  return writeObject(directory, "tree", body);
+}
 
 /**
  * A bare repository written file by file, with no git process. It returns a writer of loose
  * commit objects whose parents need not exist, so a mirror can hold a commit whose history it
- * lacks. Every commit has the empty tree, which git knows without an object.
+ * lacks. A commit has the empty tree, which git knows without an object, unless it names a tree.
  */
 function looseRepository(directory: string) {
   mkdirSync(join(directory, "objects"), { recursive: true });
   mkdirSync(join(directory, "refs"), { recursive: true });
   writeFileSync(join(directory, "HEAD"), "ref: refs/heads/main\n");
   const { JJ_USER: name, JJ_EMAIL: email } = versionControlIdentity;
-  return (parents: readonly string[], message: string) => {
-    const body = [
-      `tree ${objectId("tree", "")}`,
-      ...parents.map((parent) => `parent ${parent}`),
-      `author ${name} <${email}> 1 +0000`,
-      `committer ${name} <${email}> 1 +0000`,
-      "",
-      `${message}\n`,
-    ].join("\n");
-    const id = objectId("commit", body);
-    mkdirSync(join(directory, "objects", id.slice(0, 2)), { recursive: true });
-    writeFileSync(
-      join(directory, "objects", id.slice(0, 2), id.slice(2)),
-      deflateSync(`commit ${Buffer.byteLength(body)}\0${body}`)
+  return (
+    parents: readonly string[],
+    message: string,
+    { tree = objectId("tree", ""), time = 1 }: { tree?: string; time?: number } = {}
+  ) =>
+    writeObject(
+      directory,
+      "commit",
+      [
+        `tree ${tree}`,
+        ...parents.map((parent) => `parent ${parent}`),
+        `author ${name} <${email}> ${time} +0000`,
+        `committer ${name} <${email}> ${time} +0000`,
+        "",
+        `${message}\n`,
+      ].join("\n")
     );
-    return id;
-  };
 }
 
 type Deploy = { repo: string; program: string; commit: string; deployedAt: number };
