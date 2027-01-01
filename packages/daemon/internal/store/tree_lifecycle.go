@@ -406,6 +406,7 @@ type PlannedRole struct {
 	Issue               string
 	Role                claim.Role
 	Type, Model, Prompt string
+	TypeOnly            bool
 }
 
 // ExpectPlanRoles records the roles that the plan of an issue defines, as the issue's Dispatch snapshot names them,
@@ -421,7 +422,7 @@ func (s *Store) ExpectPlanRoles(source string, roles []PlannedRole) {
 
 // PlannedRoleOf is the role of an agent of the issue that the issue's own plan defines, or else the plan of another
 // issue whose task the agent does. The type of a role decides its permissions, so it finds none where two of these
-// definitions have different types. A definition without a prompt is the type of an agent that runs and has its role
+// definitions have different types. A definition that is TypeOnly is the type of an agent that runs and has its role
 // from elsewhere: it is never the answer, and it counts as a type, also when that type is empty because nobody
 // recorded it.
 func (s *Store) PlannedRoleOf(issue string, role claim.Role) (PlannedRole, bool) {
@@ -435,7 +436,7 @@ func (s *Store) PlannedRoleOf(issue string, role claim.Role) (PlannedRole, bool)
 				continue
 			}
 			types[planned.Type] = true
-			if planned.Prompt != "" && (from == "" || from != issue && (source == issue || source < from)) {
+			if !planned.TypeOnly && (from == "" || from != issue && (source == issue || source < from)) {
 				chosen, from = planned, source
 			}
 		}

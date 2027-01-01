@@ -160,4 +160,10 @@ func TestAPlansRoleGivesNoAgentAnotherRolesPermissions(t *testing.T) {
 	snapshot.Attempts[0].Launches[0].EndedAt = &ended
 	w.expectPlanAgents(snapshot)
 	want("the agent that started from a file has ended", team, "auditor", appauth.Implement)
+
+	silent := defined("silent", stepplan.TypeReview)
+	silent.RolePrompt = new("")
+	snapshot.Plan.Tasks[0] = silent
+	w.expectPlanAgents(snapshot)
+	want("the plan gives the role no text", team, "silent", appauth.Review)
 }

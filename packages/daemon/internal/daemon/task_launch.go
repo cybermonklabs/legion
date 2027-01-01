@@ -381,7 +381,7 @@ func definedRoles(snapshot dispatch.WorkflowSnapshot) []store.PlannedRole {
 		}
 		for _, launch := range attempt.Launches {
 			if launchRuns(launch) && (launch.RoleType != "" || attempt.Definition.RolePrompt == nil) {
-				roles = append(roles, store.PlannedRole{Issue: cmp.Or(attempt.TeamIssue, snapshot.Issue), Role: claim.Role(attempt.Definition.Role), Type: launch.RoleType})
+				roles = append(roles, store.PlannedRole{Issue: cmp.Or(attempt.TeamIssue, snapshot.Issue), Role: claim.Role(attempt.Definition.Role), Type: launch.RoleType, TypeOnly: true})
 			}
 		}
 	}
