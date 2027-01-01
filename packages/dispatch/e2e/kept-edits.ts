@@ -538,6 +538,12 @@ export function holdPersistence(id: string, ms: number): Promise<void> {
   });
 }
 
+export function releasePersistenceHold(id: string): Promise<void> {
+  return testHook("POST", `/api/v1/artifacts/${id}/_test/hold-persistence`, {
+    release: true,
+  });
+}
+
 function itemClocks(update: Uint8Array): string[] {
   const clocks: string[] = [];
   for (const struct of Y.decodeUpdate(update).structs) {

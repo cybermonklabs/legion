@@ -3138,6 +3138,7 @@ func (d *listenerDeps) registerSession(
 	move *registrationMove,
 	logger *logging.Logger,
 	admissionPrincipal, admissionKey string,
+	asked sessionAsked,
 	checks ...session.EntryCheck,
 ) (result registeredSession, refusal *deliveryRefusal, resultErr error) {
 	gap, wasStopped, made := false, false, false
@@ -3181,7 +3182,7 @@ func (d *listenerDeps) registerSession(
 		}
 		var leftOut []filterLeftOut
 		plan, leftOut = planWithoutLeftOut(body.SessionID, plan)
-		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects, brokerToken, narrowed, notice, move, mutation, admissionPrincipal, admissionKey, checks...)
+		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects, brokerToken, narrowed, notice, move, mutation, admissionPrincipal, admissionKey, asked, checks...)
 		registered.dropped = dropped
 		if refusal != nil {
 			filtered = filtered || refusal.filtered
@@ -3264,13 +3265,14 @@ func (d *listenerDeps) registerPass(
 	move *registrationMove,
 	mutation *interestMutation,
 	admissionPrincipal, admissionKey string,
+	asked sessionAsked,
 	checks ...session.EntryCheck,
 ) (registeredSession, bool, *deliveryRefusal, error) {
 	var told *session.ToldResumePoint
 	if previous, err := d.sessions.Get(body.SessionID); err == nil && !notice.recordedHere(previous.ToldResumeGap) {
 		told = previous.ToldResumeGap
 	}
-	outcome, refusal, unlock := d.consumers.register(ctx, d, body, plan.Topics, plan.WasStopped, told)
+	outcome, refusal, unlock := d.consumers.register(ctx, d, body, plan.Topics, plan.WasStopped, told, asked)
 	defer func() { unlock() }()
 	wrote := false
 	defer func() {
@@ -3834,6 +3836,8 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			return
 		}
 		defer d.admitHeld(r, body.SessionID)()
+		asked := askedBy(caller, brokerToken, body.SessionID)
+		asked.knownBefore = admission.KnewSession()
 		requested := append(slices.Clone(body.Topics), contracts.LegacyAgentSubject(body.SessionID))
 		notice := d.consumers.registrationGap(body.SessionID)
 		defer notice.refused(logger)
@@ -3872,13 +3876,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		answerRefusal := func(refusal *deliveryRefusal) {
 			logger.Warn("listener refused a registration it can give no session consumer",
 				slog.String("session_id", body.SessionID), slog.String("reason", refusal.Reason.String()), slog.Int("status", refusal.status))
-			answer := listenerwire.DeliveryRefusal{Error: refusal.Error, Reason: refusal.Reason.String()}
-			if refusal.status == http.StatusServiceUnavailable {
-				answer.Code = refusal.Reason.String()
-			}
-			refusals.writeJSON(w, r, refusal.Reason, refusal.status, answer)
+			refusals.writeJSON(w, r, refusal.Reason, refusal.status, refusal.answer())
 		}
-		registered, refusal, err := d.registerUnchanged(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, principal, keyThumbprint, admission, hold, notice)
+		registered, refusal, err := d.registerUnchanged(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, principal, keyThumbprint, admission, hold, notice, asked)
 		unchanged = registered.unchanged
 		if refusal != nil {
 			answerRefusal(refusal)
@@ -3921,7 +3921,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			defer d.consumers.registrations.finish(body.SessionID, generation, nil)
 		}
 		recordedKey, proofHash, issueProof, rekey := admission.RegistrationKey(keyThumbprint, presentedProof, caller.ActsForPersonOf(admission.KeyPrincipal()))
-		registered, refusal, err = d.registerSession(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, narrowed, hold, notice, move, logger, principal, recordedKey, rule.checks()...)
+		registered, refusal, err = d.registerSession(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, narrowed, hold, notice, move, logger, principal, recordedKey, asked, rule.checks()...)
 		unchanged = registered.unchanged
 		if refusal != nil {
 			answerRefusal(refusal)

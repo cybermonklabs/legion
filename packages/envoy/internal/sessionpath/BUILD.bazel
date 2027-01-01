@@ -1,0 +1,40 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "sessionpath",
+    srcs = [
+        "decide.go",
+        "records.go",
+        "scan.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/sessionpath",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "sessionpath_test",
+    size = "small",
+    srcs = [
+        "decide_test.go",
+        "hub_test.go",
+        "records_test.go",
+        "scan_test.go",
+    ],
+    deps = [
+        ":sessionpath",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
+    ],
+)

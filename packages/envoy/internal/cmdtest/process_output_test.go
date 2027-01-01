@@ -61,6 +61,9 @@ func TestAWaitForAnExitThatDoesNotComePrintsTheEndOfTheOutputAndTheStacks(t *tes
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run="+run)
 		cmd.Env = append(os.Environ(), refusesToExitEnv+"=process")
 		p := Start(t, "the process", cmd)
+		if cmd.Cancel != nil {
+			t.Fatal("a started command is killed at its deadline, before WaitExit can read its stacks")
+		}
 		p.WaitForOutput(t, "the last line")
 		p.Terminate(t)
 		pastDeadline()

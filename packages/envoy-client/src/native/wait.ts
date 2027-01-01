@@ -2,7 +2,7 @@ export const REPEAT_FIRST_MS = 5_000;
 const REPEAT_MAX_MS = 24_000;
 const CLAIM_MAX_MS = 60_000;
 const QUIET_MS = 60_000;
-const NAMED_MIN_MS = 1_000;
+export const NAMED_MIN_MS = 1_000;
 const NAMED_MAX_MS = 24 * 60 * 60_000;
 
 export interface Wait {

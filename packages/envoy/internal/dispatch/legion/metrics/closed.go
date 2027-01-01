@@ -108,11 +108,10 @@ func growthBetween(first, later IssueFacts) Growth {
 // facts reads, and never later than the population's To. Past it, nothing the facts read moves
 // but the clock.
 //
-// The issue's own inputs are all of them: its opening and close, its merge, its role events, its
-// handoffs, its statuses, the start and end of each run of its steps of roles its plan defines,
-// every observation of it and its ask turns. Two rules read another issue, and each
-// takes only the inputs that rule reads, at or before the issue's own end, since every span of
-// the issue ends there:
+// The issue's own inputs are all of them: its opening and close, its role events, its handoffs, its
+// statuses, the start and end of each run of its steps of roles its plan defines, every observation
+// of it and its ask turns. Two rules read another issue, and each takes only the inputs that rule
+// reads, at or before the issue's own end, since every span of the issue ends there:
 //
 //   - A child's time waiting on a person is the stretches its root was recorded in
 //     `awaiting_person` (waitingOnPersonSpans), so a child reads the root's phase marks that open
@@ -144,10 +143,8 @@ func (c *computation) newestInput(issue *Issue) time.Time {
 		}
 	}
 	take(issue.CreatedAt)
-	for _, at := range []*time.Time{issue.ClosedAt, issue.MergedAt} {
-		if at != nil {
-			take(*at)
-		}
+	if issue.ClosedAt != nil {
+		take(*issue.ClosedAt)
 	}
 	takeWork(issue, take)
 	for _, marks := range issue.Observed {

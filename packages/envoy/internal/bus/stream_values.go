@@ -24,33 +24,46 @@ type StreamSummary struct {
 	LastSeq  uint64
 }
 
-// ReadStreamSummary reads the summary of stream from its leader.
+// ReadStreamSummary reads the summary of stream from its leader. For a stream without an identity it
+// returns the last sequence beside ErrNoStreamID.
 func ReadStreamSummary(ctx context.Context, api JetStreamAPI, stream string) (StreamSummary, error) {
 	info, err := ReadStreamInfo(ctx, api, stream)
 	if err != nil {
-		return StreamSummary{}, err
+		return StreamSummary{LastSeq: info.State.LastSeq}, err
 	}
 	return StreamSummary{ID: info.ID, FirstSeq: info.State.FirstSeq, LastSeq: info.State.LastSeq}, nil
 }
 
-// StreamInfo is one leader-confirmed snapshot of a store's identity, settings and bounds.
+// StreamInfo is one leader-confirmed snapshot of a store's identity, settings and bounds. Created is
+// when the store was made, and At when the server answered, by the server's clock.
 type StreamInfo struct {
-	ID     string
-	Config jetstream.StreamConfig
-	State  jetstream.StreamState
+	ID      string
+	Config  jetstream.StreamConfig
+	State   jetstream.StreamState
+	Created time.Time
+	At      time.Time
 }
 
-// ReadStreamInfo reads the stream's present state and settings from its leader.
+// Ends is the reading in the form that OldEnd judges.
+func (i StreamInfo) Ends() NotificationStreamState {
+	return NotificationStreamState{
+		FirstSeq: i.State.FirstSeq, LastSeq: i.State.LastSeq, FirstTime: i.State.FirstTime, LastTime: i.State.LastTime,
+		Epoch: StreamEpoch(i.Created), Now: i.At, MaxAge: i.Config.MaxAge, Replicas: i.Config.Replicas,
+	}
+}
+
+// ReadStreamInfo reads the stream's present state and settings from its leader. For a stream without an
+// identity it returns them beside ErrNoStreamID.
 func ReadStreamInfo(ctx context.Context, api JetStreamAPI, stream string) (StreamInfo, error) {
 	info, err := askTwiceWithin(ctx, func(ctx context.Context) (leaderAnswer, error) { return leaderInfo(ctx, api, stream, nil) })
 	if err != nil {
 		return StreamInfo{}, fmt.Errorf("bus: read stream %s's state: %w", stream, err)
 	}
-	id := info.Config.Metadata[StreamIDMetadataKey]
-	if id == "" {
-		return StreamInfo{}, fmt.Errorf("bus: stream %s names no %s", stream, StreamIDMetadataKey)
+	read := info.StreamInfo()
+	if read.ID == "" {
+		return read, fmt.Errorf("bus: stream %s: %w", stream, ErrNoStreamID)
 	}
-	return StreamInfo{ID: id, Config: info.Config, State: info.State}, nil
+	return read, nil
 }
 
 // ErrWrongSequence means that a server returned another number instead of the requested message.
@@ -94,10 +107,11 @@ func ReadExactValue(ctx context.Context, api JetStreamAPI, stream string, seq ui
 	return ExactReading{Value: value}, err
 }
 
-// StreamValue is one stored message. Marker says that its header is that of a deleted key: the reads of
-// a key, LastValue and NextValue, then give no Data. FromServer says that the server can have written the
-// message: its header block is none that a client writes (WrittenByClient). A message without a header
-// says nothing of it. The zero StreamValue is a subject that holds nothing.
+// StreamValue is one stored message. StoredAt is when the server took it. Marker says that its header is
+// that of a deleted key: the reads of a key, LastValue and NextValue, then give no Data. FromServer says
+// that the server can have written the message: its header block is none that a client writes
+// (WrittenByClient). A message without a header says nothing of it. The zero StreamValue is a subject that
+// holds nothing.
 type StreamValue struct {
 	Subject  string
 	Seq      uint64
@@ -112,7 +126,8 @@ type StreamValue struct {
 // LastValue reads the newest message on subject from the leader of stream. It answers the zero
 // StreamValue only where the leader's index does not list the subject, and *UnreadableSubjectError where
 // the leader goes on listing a message that it does not return. A server can give one request the answer
-// of another, so each read here asks once more after an answer that names a subject outside the one it asked for.
+// of another, so each read here asks once more after an answer that names another stream, or a subject outside
+// the one it asked for.
 func LastValue(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (StreamValue, error) {
 	stored, err := askTwiceWithin(ctx, func(ctx context.Context) (StreamValue, error) { return lastStored(ctx, api, stream, subject) })
 	if LeaderReturnedNoMessage(err) {
@@ -180,14 +195,14 @@ func listSubjects(ctx context.Context, api JetStreamAPI, stream, filter string, 
 			return nil, StreamInfo{}, fmt.Errorf("bus: read stream %s's index of %s: %w", stream, filter, err)
 		}
 		if identified {
-			id := info.Config.Metadata[StreamIDMetadataKey]
-			if id == "" {
-				return nil, StreamInfo{}, fmt.Errorf("bus: stream %s names no %s", stream, StreamIDMetadataKey)
+			read := info.StreamInfo()
+			if read.ID == "" {
+				return nil, StreamInfo{}, fmt.Errorf("bus: stream %s: %w", stream, ErrNoStreamID)
 			}
-			if offset != 0 && (snapshot.ID != id || snapshot.State.LastSeq != info.State.LastSeq) {
+			if offset != 0 && (snapshot.ID != read.ID || snapshot.State.LastSeq != read.State.LastSeq) {
 				return nil, StreamInfo{}, errors.New("bus: stream changed while its subject index was read")
 			}
-			snapshot = StreamInfo{ID: id, Config: info.Config, State: info.State}
+			snapshot = read
 		}
 		for subject := range info.State.Subjects {
 			subjects[subject] = struct{}{}
@@ -248,9 +263,15 @@ func (api JetStreamAPI) ask(ctx context.Context, subject string, body []byte) (*
 }
 
 type leaderAnswer struct {
-	Total  int
-	State  jetstream.StreamState
-	Config jetstream.StreamConfig
+	Total   int
+	State   jetstream.StreamState
+	Config  jetstream.StreamConfig
+	Created time.Time
+	At      time.Time
+}
+
+func (a leaderAnswer) StreamInfo() StreamInfo {
+	return StreamInfo{ID: a.Config.Metadata[StreamIDMetadataKey], Config: a.Config, State: a.State, Created: a.Created, At: a.At}
 }
 
 func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request any) (leaderAnswer, error) {
@@ -273,7 +294,7 @@ func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request an
 	if err := answeredByLeader(page.Cluster, page.Config.Replicas); err != nil {
 		return leaderAnswer{}, err
 	}
-	return leaderAnswer{Total: page.Total, State: *page.State, Config: page.Config}, nil
+	return leaderAnswer{Total: page.Total, State: *page.State, Config: page.Config, Created: page.Created, At: page.At}, nil
 }
 
 func storedKey(ctx context.Context, api JetStreamAPI, stream string, request any) (StreamValue, error) {
