@@ -37,10 +37,14 @@ With neither setting it checks nothing and logs `dispatch: no connection budget 
 It never compares the budget with the `max_connections` of Postgres.
 Before you raise a budget, make sure that Postgres has room for the budgets of all role entries and for everything else that connects to it.
 
-The product leaves out four kinds of connection:
+The product leaves out five kinds of connection:
 
 - The [lock watch](#migration-bounds-and-the-lock-watch) of a migration.
   In a budget that you set by hand, leave one more connection for each process that applies migrations at one time.
+
+- The session that a migration run holds on a key that all runs share, so that no `bm25` index build starts between its attempts.
+  The run keeps it through its retry pauses.
+  In a budget that you set by hand, leave one more connection for each migration run that can go at one time.
 
 - A connection that the server takes out of its pool to close it, because it could not release a session-level advisory lock on it, or could not roll back a room append.
   It closes within 15 seconds.
@@ -55,19 +59,20 @@ The product leaves out four kinds of connection:
   The `health` pool can too, while no other of its connections is still closing, but the product counts that one.
 
 The `gcp:Dispatch` component sets both settings from its `connectionBudget` input and checks at preview that all the declared processes fit the database instance.
-Its [Connection budget](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md#connection-budget) section says how it counts the pods and the migrate Jobs, and how to declare the lock watch.
+Its [Connection budget](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md#connection-budget) section says how it counts the pods and the migrate Jobs, and how to declare the lock watch and the runs' shared-key sessions.
 
 ## Connection lifetime
 
 The server keeps a database connection for 8 hours, and for up to 2 more that it picks at random for each connection, so that the connections of one start do not all end together.
 It closes the connection once its holder has given it back.
-A connection that nobody uses for 30 minutes closes before that.
+A connection that nobody uses for 30 minutes closes before that, except those of the delivery relay, which stay open for their whole time.
 The first saves on a new connection are slower, because its Postgres session has nothing cached yet.
 
 `pool_max_conn_lifetime` in `DATABASE_URL` replaces the 8 hours, and then the random part is only what `pool_max_conn_lifetime_jitter` gives.
 
 Postgres gives a session the settings of its role and its database when the session starts.
-So a change by `ALTER ROLE ... SET` or `ALTER DATABASE ... SET` reaches a pooled connection of a running server up to 10 hours later, and a connection that listens for notifications only when it ends.
+So a change by `ALTER ROLE ... SET` or `ALTER DATABASE ... SET` reaches a pooled connection of a running server up to 10 hours later.
+A process also holds connections outside its pools, to listen for notifications and to send those of the document rooms; no lifetime ends them, so a change reaches them only when they end.
 Restart the server's processes to apply it at once.
 
 A process reads the password in `DATABASE_URL` only at its start.

@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Git in the worker image checks the metadata of a checkout's tracked files in one thread:
+  `/etc/gitconfig` sets `core.preloadIndex` to false. In a gVisor pod, `git status` of a clean
+  clone with 54,290 files took 5.2 to 5.9 CPU-seconds with Git's default and 1.7 to 2.0 with the
+  option off, in 2.7 to 3.7 and 2.2 to 4.2 seconds. A checkout can set the option to true in its
+  own configuration.
+time: 2026-12-31T18:41:52Z
+custom:
+  Issue: git-preload-index

@@ -1,20 +1,29 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { type ReactNode, useCallback, useContext, useRef, useState } from "react";
+import {
+  type ComponentType,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
 import { useNamedScrollers } from "../../components/scroll-box-names";
 import { ItemChip } from "./ItemChip";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
+import { nodeCount } from "./node-count";
 import { paintAgentInlineMarkdown, paintInlineMarkdown } from "./paint-inline-markdown";
 import type { ReferenceAnchor } from "./RefLink";
-import { nodeCount, type SliceYield } from "./reconcile-markdown";
+import type { SliceYield } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { useHoldReadsTogether, useReadsTogether } from "./reference-reads-together";
 import { RecordIssue } from "./role-holders";
 import { buildDispatchReference, buildReferencePath } from "./routes";
+import { StandaloneParagraphClassifier } from "./standalone-paragraphs";
 import { drawTaskCheckboxes } from "./task-checkboxes";
 import { drawnTree, type TaskCommentScope } from "./task-comments";
 import { isSessionMessage, type TextSource } from "./text-references";
@@ -23,6 +32,7 @@ import { UnfurlRead } from "./Unfurl";
 import {
   ATTACH_BATCH,
   type BeforeMarkdownAttach,
+  MarkdownPortals,
   type PaintMarkdown,
   type TransformReferenceAnchors,
   useRenderedMarkdown,
@@ -246,10 +256,12 @@ type MarkdownBodyProps = {
   chips?: boolean;
   knownIssueKeys?: readonly string[];
   elementTiming?: string | undefined;
+  inheritBlockProse?: boolean;
   keepsPlace?: boolean;
   localizeAgentTimestamps?: boolean;
   markdown: string;
   namesScrollers?: boolean;
+  onCurrentRendered?: () => void;
   pictures?: "framed";
   onRendered?: () => void;
   onPaintFailed?: () => void;
@@ -258,6 +270,7 @@ type MarkdownBodyProps = {
   resolveReferences?: boolean;
   softBreaks?: SoftBreaks;
   source?: TextSource;
+  standaloneParagraphs?: boolean;
   surface?: DispatchReadingSurface;
   taskComments: TaskCommentScope;
   tree?: DisplayTree;
@@ -266,9 +279,9 @@ type MarkdownBodyProps = {
   | {
       variant: "editor";
       editor: {
+        Boxes: ComponentType<{ children: ReactNode }>;
         className: string;
         paint: PaintMarkdown;
-        wrap: (body: ReactNode) => ReactNode;
       };
     }
   | { variant?: "block" | "inline"; editor?: never }
@@ -284,10 +297,12 @@ function PaintedBody({
   editor,
   knownIssueKeys,
   elementTiming,
+  inheritBlockProse = false,
   keepsPlace,
   localizeAgentTimestamps = false,
   markdown,
   namesScrollers = true,
+  onCurrentRendered,
   pictures,
   onRendered,
   onPaintFailed,
@@ -296,6 +311,7 @@ function PaintedBody({
   resolveReferences = true,
   softBreaks = "space",
   source,
+  standaloneParagraphs = false,
   taskComments,
   tree,
   variant = "block",
@@ -306,6 +322,11 @@ function PaintedBody({
   const inlineRoot = useRef<HTMLSpanElement>(null);
   const inline = variant === "inline";
   const asEditor = variant === "editor";
+  const classifier = useContext(StandaloneParagraphClassifier);
+  const classifyParagraph =
+    standaloneParagraphs && !inline && !asEditor && hostLinksReferences(host)
+      ? classifier
+      : undefined;
   const reading = useTextReferences(
     resolveReferences ? referenceText : "",
     resolveReferences ? source : undefined,
@@ -316,7 +337,9 @@ function PaintedBody({
   const startedHeld = useRef(held).current;
   const { keys, prefixes, questions } = reading.written.needs;
   const retainBlocks =
-    preservePaintedNodes || (startedHeld && (keys.length > 0 || prefixes.length > 0 || questions));
+    preservePaintedNodes ||
+    classifyParagraph !== undefined ||
+    (startedHeld && (keys.length > 0 || prefixes.length > 0 || questions));
   const markPreservedBlock = useCallback(
     (element: HTMLElement) => markFirstTextBlock(element, elementTiming ?? null),
     [elementTiming]
@@ -370,11 +393,18 @@ function PaintedBody({
     tree,
     inline ? inlinePaint : (editor?.paint ?? paintBlock),
     {
+      classifyParagraph,
       decorate: !inline && retainBlocks ? markPreservedBlock : undefined,
       keepsPlace,
       localizeAgentTimestamps: !inline && localizeTimestamps,
       pictures: inline ? "inline" : (pictures ?? "block"),
-      onRendered: onRendered === undefined ? undefined : () => onRendered(),
+      onRendered:
+        onRendered === undefined && onCurrentRendered === undefined
+          ? undefined
+          : (current) => {
+              onRendered?.();
+              if (current) onCurrentRendered?.();
+            },
       onPaintFailed,
       ...sliceOptions,
       rawHtml: "text",
@@ -393,7 +423,11 @@ function PaintedBody({
       )
     : null;
   useNamedScrollers(blockRoot, { enabled: namesScrollers && !inline });
-  const links = <RecordIssue.Provider value={source?.issue}>{portals}</RecordIssue.Provider>;
+  const links = (
+    <RecordIssue.Provider value={source?.issue}>
+      <MarkdownPortals {...portals} />
+    </RecordIssue.Provider>
+  );
 
   if (inline) {
     return (
@@ -412,7 +446,10 @@ function PaintedBody({
   }
   const block = (
     <div
-      className={editor?.className ?? `${markdownClassName} max-w-none`}
+      className={
+        editor?.className ?? (inheritBlockProse ? undefined : `${markdownClassName} max-w-none`)
+      }
+      data-ask-saved-body={inheritBlockProse ? "" : undefined}
       data-markdown-fallback={isFallback || undefined}
       data-markdown-pending={isPending || undefined}
       data-markdown-source={isSource || undefined}
@@ -425,7 +462,7 @@ function PaintedBody({
     </div>
   );
   if (editor !== undefined) {
-    return editor.wrap(block);
+    return <editor.Boxes>{block}</editor.Boxes>;
   }
   return (
     <>

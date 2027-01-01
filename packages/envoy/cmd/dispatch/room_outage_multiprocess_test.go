@@ -55,7 +55,7 @@ func TestRoomsKeepWorkingWhileTheBusIsDown(t *testing.T) {
 	project := uniqueProjectKey(t, "OUT")
 	pair.a.createProject(t, project, "Bus outage")
 	_, artifactID := pair.a.createIssueIn(t, project, "Rooms while the bus is down", outageText)
-	awaitNoSettlementOwed(t, pair, artifactID)
+	waitForSettlementOwed(t, pair.database, artifactID, false)
 	listener, err := pair.database.Pool.Listener(testwait.Context(t))
 	if err != nil {
 		t.Fatalf("connect the Postgres awareness observer: %v", err)
@@ -236,16 +236,13 @@ func awaitOutagePostgresAwareness(t *testing.T, listener *pgx.Conn, artifactID, 
 		var message struct {
 			Sender string `json:"s"`
 			Room   string `json:"r"`
-			Data   []byte `json:"d"`
 			Outage bool   `json:"o"`
 		}
-		if err := json.Unmarshal([]byte(notification.Payload), &message); err != nil {
-			t.Fatalf("decode Postgres awareness: %v: %s", err, notification.Payload)
-		}
+		update := openPostgresAwareness(t, notification.Payload, &message)
 		if message.Room != artifactID || message.Sender != sender {
 			continue
 		}
-		for _, held := range roomProofAwarenessStates(message.Data) {
+		for _, held := range roomProofAwarenessStates(update) {
 			if held.client != client || !holdsState(client, state)(map[uint64]json.RawMessage{client: held.state}) {
 				continue
 			}

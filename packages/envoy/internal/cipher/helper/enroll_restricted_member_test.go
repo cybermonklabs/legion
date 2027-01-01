@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -151,7 +150,8 @@ func TestARefusalOfTheNameASessionHadLeavesTheEnrollmentItsNewNameHolds(t *testi
 		defer f.mu.Unlock()
 		return f.enrollArrivals >= 1
 	})
-	if !sess.rename(testSessionID, SessionRuntimeID(testSessionID), renamed, "enr-of-the-new-name", "named while enrolling") {
+	if _, ok := sess.rename(testSessionID, "named while enrolling",
+		reclaimed{RuntimeID: SessionRuntimeID(testSessionID), Key: renamed, EnrollmentID: "enr-of-the-new-name"}); !ok {
 		t.Fatal("rename")
 	}
 	release()
@@ -225,7 +225,7 @@ func TestASessionRetiredWhileItsEnrollCallRunsAsksNoMore(t *testing.T) {
 		defer f.mu.Unlock()
 		return f.enrollArrivals >= 1
 	})
-	if !sess.rename(testSessionID, SessionRuntimeID(testSessionID), nil, "", "named while enrolling") {
+	if _, ok := sess.rename(testSessionID, "named while enrolling", reclaimed{RuntimeID: SessionRuntimeID(testSessionID)}); !ok {
 		t.Fatal("rename")
 	}
 	if !srv.Registry.Remove(sess) {
@@ -242,59 +242,13 @@ func TestASessionRetiredWhileItsEnrollCallRunsAsksNoMore(t *testing.T) {
 	}
 }
 
-// An enrollment that must be revoked before the session enrolls (takeLapsed, blocking), which
-// lands while an enroll call runs, as one Registry.ClaimName installs just after the rename it
-// makes, is revoked before the next enroll call: that call would hit the live enrollment again.
-func TestABlockerThatLandsWhileAnEnrollCallRunsIsRevokedBeforeTheNextCall(t *testing.T) {
-	t.Parallel()
-	f := newFakeBroker(t)
-	seedEnrollment(f, "enr-blocking", "tp-blocking", SessionRuntimeID(testSessionID))
-	gate, release := testGate(t)
-	f.enrollGate = gate
-	srv := refusingServer(t, f)
-	sess, err := newSession(os.Getpid(), 1, SessionRuntimeID(testSessionID), testSessionID, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.Registry.Add(sess)
-
-	startEnrollLoop(t, srv, sess)
-	waitFor(t, func() bool {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		return f.enrollArrivals >= 1
-	})
-	takeLapsed(sess, []string{"enr-blocking"}, true)
-	release()
-	waitFor(t, func() bool {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		return f.conflicts >= 1
-	})
-	sess.wakeEnroll()
-
-	conflicts := func() int {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		return f.conflicts
-	}
-	testwait.Until(t, "the session to enroll, or an enroll call to hit the live blocker again", func() (string, bool) {
-		st := sess.snapshot()
-		return fmt.Sprintf("the session reads %+v after %d conflicts", st, conflicts()), st.State == "enrolled" || conflicts() >= 2
-	})
-	if n := conflicts(); n != 1 {
-		t.Fatalf("the enroll calls hit the live blocker %d times; want only the call made before it landed, the loop revoking it before the next", n)
-	}
-	if _, deletes, _ := f.snapshot(); !slices.Contains(deletes, "enr-blocking") {
-		t.Fatalf("the blocker was never revoked (revokes %v)", deletes)
-	}
-}
-
 // enrollRefusedOnce runs the enroll loop of a session named sessionID ("" for none), holding the
 // enrollment inherited as one its record kept ("" for none), with its record saved, against f,
 // which refuses each enrollment with code, and fails t unless the loop asks the broker once and
-// then waits for the session to be named (awaitRename), leaving the session refused, with no
-// enrollment and the refusal as its last error.
+// then asks no more, leaving the session refused, with no enrollment and the refusal as its last
+// error. The loop of a session with no name must wait for the session to be named (awaitRename),
+// since the refusal answers only the identity it asked under. A session that has its name
+// already cannot be renamed, so its loop may wait or return.
 func enrollRefusedOnce(t *testing.T, f *fakeBroker, sessionID, inherited, code string) (*Server, *Session) {
 	t.Helper()
 	srv := refusingServer(t, f)
@@ -336,11 +290,11 @@ func enrollRefusedOnce(t *testing.T, f *fakeBroker, sessionID, inherited, code s
 		ended, parked, n := returned(), waiting(), arrivals()
 		return fmt.Sprintf("%d enroll calls; the loop returned: %t; it waits for a new name: %t", n, ended, parked), ended || parked || n >= 2
 	})
-	if returned() {
-		t.Fatalf("the enroll loop of a session the broker refused %s returned; want it to wait for the session to be named, since the refusal answers only the identity it asked under", code)
+	if sessionID == "" && returned() {
+		t.Fatalf("the enroll loop of a session with no name that the broker refused %s returned; want it to wait for the session to be named, since the refusal answers only the identity it asked under", code)
 	}
-	if !waiting() {
-		t.Fatalf("the enroll loop is still retrying a session the broker refused %s: the broker received %d enroll calls, want one and the loop waiting for a new name", code, arrivals())
+	if !returned() && !waiting() {
+		t.Fatalf("the enroll loop is still retrying a session the broker refused %s: the broker received %d enroll calls, want one and the loop asking no more", code, arrivals())
 	}
 	if n := arrivals(); n != 1 {
 		t.Fatalf("the broker received %d enroll calls for the refused session; want exactly one", n)

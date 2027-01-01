@@ -18,6 +18,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -52,12 +53,8 @@ func dialSocketAsync(t *testing.T, serverURL, id string) <-chan openedSocket {
 
 func refuseSocket(t *testing.T, serverURL, id, what string) {
 	t.Helper()
-	connection, response, err := documentDialer(t).Dial(socketURL(serverURL, id), http.Header{"X-Dispatch-User": []string{"alice"}})
-	if connection != nil {
-		leaveDocument(connection)
-	}
-	if err == nil || response == nil || response.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("%s: response=%v err=%v, want the socket refused with 503", what, response, err)
+	if connection, code := tryPage(t, serverURL, id); connection != nil || code != contracts.DocumentBusyCloseCode {
+		t.Fatalf("%s: the page's socket closed with %d (open: %t), want %d", what, code, connection != nil, contracts.DocumentBusyCloseCode)
 	}
 }
 
@@ -176,28 +173,18 @@ func warmRooms(t *testing.T, service *Service, ids []string) {
 	})
 }
 
-func TestTheConnectionAndRoomCapsCountWithoutScanning(t *testing.T) {
+func TestTheConnectionCapCountsTheBrowsersOfAFailedRoom(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	service, server := newTestServiceInstance(t, database)
 	service.srv.RoomIdleTimeout = time.Hour
-	const roomCap, connectionCap = 8, 20
-	service.roomCap, service.connectionCap = roomCap, connectionCap
-	ids := createDocuments(t, database, roomCap+2)
-	resident, spare := ids[:roomCap], ids[roomCap:]
+	const connectionCap = 20
+	service.connectionCap = connectionCap
+	resident := createDocuments(t, database, 5)
 	warmRooms(t, service, resident)
-	if live := len(service.srv.Rooms()); live != roomCap {
-		t.Fatalf("%d rooms are live after the test loaded %d, so the cap is not what is tested", live, roomCap)
-	}
 
-	refuseSocket(t, server.URL, spare[0], "a room past the room cap")
-	leaveDocument(admitSocket(t, server.URL, resident[0], "a live room while the room cap is reached"))
-	waitFor(t, roomWait(t), "the socket that left to be forgotten", func() bool {
-		return registeredConnections(service) == 0
-	})
-
-	failed := resident[1]
+	failed := resident[0]
 	const handedOver = connectionCap / 2
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	registered := uint64(1) << 40
@@ -216,27 +203,29 @@ func TestTheConnectionAndRoomCapsCountWithoutScanning(t *testing.T) {
 	if got := registeredConnections(service); got != handedOver {
 		t.Fatalf("the service's records hold %d connections after the failed room's hand-over, want the %d registered on it", got, handedOver)
 	}
-	admitSocket(t, server.URL, spare[0], "a new room once a failed room's eviction freed its place")
-	refuseSocket(t, server.URL, spare[1], "a room past the room cap after the failed room's place was taken")
+	if charge := chargeOf(service, failed); charge != 0 {
+		t.Errorf("the failed room is still charged %d after its eviction", charge)
+	}
 
 	for registeredConnections(service) < connectionCap-1 {
 		registered++
-		service.addConnection(resident[2], registered, alice)
+		service.addConnection(resident[1], registered, alice)
 	}
-	admitSocket(t, server.URL, resident[3], "the last connection under the connection cap")
-	refuseSocket(t, server.URL, resident[4], "a connection past the connection cap")
+	admitSocket(t, server.URL, resident[2], "the last connection under the connection cap")
+	refuseSocket(t, server.URL, resident[3], "a connection past the connection cap")
 	service.removeConnection(failed, firstHandedOver)
-	admitSocket(t, server.URL, resident[4], "a connection once a handed-over browser left")
-	refuseSocket(t, server.URL, resident[5], "a connection past the connection cap after a handed-over browser left")
+	admitSocket(t, server.URL, resident[3], "a connection once a handed-over browser left")
+	refuseSocket(t, server.URL, resident[4], "a connection past the connection cap after a handed-over browser left")
 }
 
-func TestConcurrentSocketOpensStayWithinTheCapsAndAreRefusedWith503(t *testing.T) {
+func TestConcurrentSocketOpensStayWithinTheLimitsAndAreRefusedAsBusy(t *testing.T) {
 	t.Parallel()
 	const burst = 10
-	open := func(t *testing.T, serverURL string, ids []string) (admitted []*gws.Conn, refusals map[int]int) {
+	open := func(t *testing.T, serverURL string, ids []string) (admitted int, refusals map[int]int) {
 		t.Helper()
 		var mu sync.Mutex
 		refusals = map[int]int{}
+		var opened []*gws.Conn
 		start := make(chan struct{})
 		var dials sync.WaitGroup
 		for i := range burst {
@@ -244,30 +233,37 @@ func TestConcurrentSocketOpensStayWithinTheCapsAndAreRefusedWith503(t *testing.T
 			go func() {
 				defer dials.Done()
 				<-start
-				connection, response, err := documentDialer(t).Dial(socketURL(serverURL, ids[i%len(ids)]), http.Header{"X-Dispatch-User": []string{"alice"}})
+				connection, _, err := documentDialer(t).Dial(socketURL(serverURL, ids[i%len(ids)]), http.Header{"X-Dispatch-User": []string{"alice"}})
+				var closed *gws.CloseError
+				if err == nil {
+					_ = connection.SetReadDeadline(socketDeadline(t))
+					_, _, err = connection.ReadMessage()
+				}
 				mu.Lock()
 				defer mu.Unlock()
-				if err == nil {
-					admitted = append(admitted, connection)
-					return
+				if connection != nil {
+					opened = append(opened, connection)
 				}
-				status := 0
-				if response != nil {
-					status = response.StatusCode
+				switch {
+				case err == nil:
+					admitted++
+				case errors.As(err, &closed):
+					refusals[closed.Code]++
+				default:
+					refusals[0]++
 				}
-				refusals[status]++
 			}()
 		}
 		close(start)
 		dials.Wait()
 		testcleanup.Add(t, func() {
-			for _, connection := range admitted {
+			for _, connection := range opened {
 				_ = connection.Close()
 			}
 		})
 		return admitted, refusals
 	}
-	serve := func(t *testing.T, rooms, connections int) (*Service, string) {
+	serve := func(t *testing.T, connections int) (*Service, string) {
 		t.Helper()
 		database := storetest.Open(t)
 		service := New(Deps{
@@ -276,7 +272,6 @@ func TestConcurrentSocketOpensStayWithinTheCapsAndAreRefusedWith503(t *testing.T
 			Identity:          headerIdentity(database),
 			Origins:           testOrigins,
 			Settle:            time.Hour,
-			MaxLiveRooms:      rooms,
 			MaxDocConnections: connections,
 		})
 		testcleanup.Add(t, func() {
@@ -292,36 +287,36 @@ func TestConcurrentSocketOpensStayWithinTheCapsAndAreRefusedWith503(t *testing.T
 	}
 	refusedOtherwise := func(refusals map[int]int) map[int]int {
 		other := map[int]int{}
-		for status, count := range refusals {
-			if status != http.StatusServiceUnavailable {
-				other[status] = count
+		for code, count := range refusals {
+			if code != contracts.DocumentBusyCloseCode {
+				other[code] = count
 			}
 		}
 		return other
 	}
 
-	t.Run("room cap", func(t *testing.T) {
-		const roomCap = 2
-		service, serverURL := serve(t, roomCap, 1_000)
-		ids := createDocuments(t, service.store, burst)
+	t.Run("limit on open documents", func(t *testing.T) {
+		const fit = 2
+		service, serverURL := serve(t, 1_000)
+		ids := denseDocuments(t, service, burst, fit)
 		admitted, refusals := open(t, serverURL, ids)
-		if live := len(service.srv.Rooms()); live > roomCap || len(admitted) > roomCap {
-			t.Errorf("%d sockets opened at once on %d documents: %d admitted and %d rooms live, want at most the room cap of %d (refusals by status: %v)", burst, burst, len(admitted), live, roomCap, refusals)
+		if live := len(service.srv.Rooms()); live != fit || admitted != fit {
+			t.Errorf("%d sockets opened at once on %d documents: %d admitted and %d rooms live, want the %d that fit (refusals by code: %v)", burst, burst, admitted, live, fit, refusals)
 		}
 		if other := refusedOtherwise(refusals); len(other) > 0 {
-			t.Errorf("sockets the room cap turned away were answered %v, want 503 for each", other)
+			t.Errorf("sockets the limit turned away ended with %v, want %d for each", other, contracts.DocumentBusyCloseCode)
 		}
 	})
 	t.Run("connection cap", func(t *testing.T) {
 		const connectionCap = 3
-		service, serverURL := serve(t, 1_000, connectionCap)
+		service, serverURL := serve(t, connectionCap)
 		ids := createDocuments(t, service.store, 1)
 		admitted, refusals := open(t, serverURL, ids)
-		if len(admitted) > connectionCap {
-			t.Errorf("%d sockets opened at once on one document: %d admitted, want at most the connection cap of %d", burst, len(admitted), connectionCap)
+		if admitted != connectionCap {
+			t.Errorf("%d sockets opened at once on one document: %d admitted, want the connection cap of %d", burst, admitted, connectionCap)
 		}
 		if other := refusedOtherwise(refusals); len(other) > 0 {
-			t.Errorf("of %d sockets opened at once on one document with a connection cap of %d, %d were admitted and the rest answered %v: a socket a cap turns away is answered 503, never another status", burst, connectionCap, len(admitted), refusals)
+			t.Errorf("of %d sockets opened at once on one document with a connection cap of %d, %d were admitted and the rest ended with %v, want %d for each", burst, connectionCap, admitted, refusals, contracts.DocumentBusyCloseCode)
 		}
 	})
 }

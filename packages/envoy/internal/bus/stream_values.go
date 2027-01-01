@@ -54,7 +54,11 @@ func ReadStreamInfo(ctx context.Context, api JetStreamAPI, stream string) (Strea
 }
 
 // ErrWrongSequence means that a server returned another number instead of the requested message.
-var ErrWrongSequence = errors.New("bus: the stream returned a different sequence")
+var ErrWrongSequence = fmt.Errorf("bus: the stream returned a different sequence: %w", ErrOtherAnswer)
+
+// ErrBrokenHeader says that nats.go cannot decode the header of a stored message. NATS stores such a message from any
+// client, and nats.go gives it to a subscriber without a header.
+var ErrBrokenHeader = errors.New("bus: the header of a stored message cannot be decoded")
 
 // ErrStreamIdentityChanged means that a read spanned two different stores.
 var ErrStreamIdentityChanged = errors.New("bus: the stream identity changed during the read")
@@ -69,6 +73,8 @@ type ExactReading struct {
 
 // ReadExactValue requests only seq, without a search or an identity reading. Its caller must
 // validate the store's identity and bounds around the read before using the returned value.
+// A message with a broken header comes together with ErrBrokenHeader. Data is the body as it is stored, whatever the
+// header says: any client can set the header of a deleted key on a message of a stream that holds no keys.
 func ReadExactValue(ctx context.Context, api JetStreamAPI, stream string, seq uint64) (ExactReading, error) {
 	if seq == 0 {
 		return ExactReading{}, errors.New("bus: an exact read needs a sequence above zero")
@@ -76,22 +82,22 @@ func ReadExactValue(ctx context.Context, api JetStreamAPI, stream string, seq ui
 	value, err := storedValue(ctx, api, stream, struct {
 		Seq uint64 `json:"seq"`
 	}{seq})
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+	if LeaderReturnedNoMessage(err) {
 		return ExactReading{}, ErrNoMessage
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrBrokenHeader) {
 		return ExactReading{}, err
 	}
 	if value.Seq != seq {
 		return ExactReading{ReturnedSequence: value.Seq}, ErrWrongSequence
 	}
-	return ExactReading{Value: value}, nil
+	return ExactReading{Value: value}, err
 }
 
-// StreamValue is one stored message of a key-value stream. Marker reports a deleted key, whose Data is
-// nil. FromServer says that the server can have written the message: its header block is none that a
-// client writes (WrittenByClient). A message without a header says nothing of it. The zero StreamValue is
-// a subject that holds nothing.
+// StreamValue is one stored message. Marker says that its header is that of a deleted key: the reads of
+// a key, LastValue and NextValue, then give no Data. FromServer says that the server can have written the
+// message: its header block is none that a client writes (WrittenByClient). A message without a header
+// says nothing of it. The zero StreamValue is a subject that holds nothing.
 type StreamValue struct {
 	Subject  string
 	Seq      uint64
@@ -116,7 +122,7 @@ func LastValue(ctx context.Context, api JetStreamAPI, stream, subject, writer st
 }
 
 func lastStored(ctx context.Context, api JetStreamAPI, stream, subject string) (StreamValue, error) {
-	stored, err := storedValue(ctx, api, stream, lastStoredMessageRequest{LastFor: subject})
+	stored, err := storedKey(ctx, api, stream, lastStoredMessageRequest{LastFor: subject})
 	if err == nil {
 		err = refuseOutside(subject, stored.Subject)
 	}
@@ -130,7 +136,7 @@ func lastStored(ctx context.Context, api JetStreamAPI, stream, subject string) (
 // stream. It answers ErrNoMessage where the leader returns none, which proves nothing: a value that the
 // server cannot read hides all behind it. A caller settles that by ListSubjects.
 func NextValue(ctx context.Context, api JetStreamAPI, stream, filter string, seq uint64) (StreamValue, error) {
-	stored, err := storedValue(ctx, api, stream, struct {
+	stored, err := storedKey(ctx, api, stream, struct {
 		Seq     uint64 `json:"seq"`
 		NextFor string `json:"next_by_subj"`
 	}{seq, filter})
@@ -138,7 +144,7 @@ func NextValue(ctx context.Context, api JetStreamAPI, stream, filter string, seq
 		err = refuseOutside(filter, stored.Subject)
 	}
 	if err == nil && stored.Seq < seq {
-		err = fmt.Errorf("the stream's answer is message %d", stored.Seq)
+		err = fmt.Errorf("%w: the stream's answer is message %d", ErrOtherAnswer, stored.Seq)
 	}
 	if LeaderReturnedNoMessage(err) {
 		return StreamValue{}, fmt.Errorf("%w: stream %s, %s from sequence %d", ErrNoMessage, stream, filter, seq)
@@ -217,9 +223,25 @@ func subjectsInfo(ctx context.Context, api JetStreamAPI, stream, filter string, 
 
 func refuseOutside(asked, answered string) error {
 	if !SubjectContains(asked, answered) {
-		return fmt.Errorf("the stream's answer names subject %q, outside %q", answered, asked)
+		return fmt.Errorf("%w: the stream's answer names subject %q, outside %q", ErrOtherAnswer, answered, asked)
 	}
 	return nil
+}
+
+// HoldsSequence judges a read by number that found nothing, by the rule of StoredMessageAt: it reports
+// whether the leader of stream holds a message at seq, though it cannot read it.
+func HoldsSequence(ctx context.Context, api JetStreamAPI, stream string, seq uint64) (bool, error) {
+	held, err := holdsSequence(seq, func(removed removedRequest) (jetstream.StreamState, error) {
+		info, err := leaderInfo(ctx, api, stream, removed)
+		return info.State, err
+	}, func() (uint64, error) {
+		first, err := NextValue(ctx, api, stream, ">", 1)
+		return first.Seq, err
+	})
+	if err != nil {
+		return false, fmt.Errorf("bus: judge sequence %d of stream %s: %w", seq, stream, err)
+	}
+	return held, nil
 }
 
 func (api JetStreamAPI) ask(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
@@ -234,8 +256,6 @@ type leaderAnswer struct {
 	Config jetstream.StreamConfig
 }
 
-var errNotLeader = errors.New("the copy of the stream that answered is not its leader")
-
 func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request any) (leaderAnswer, error) {
 	var body []byte
 	if request != nil {
@@ -248,15 +268,23 @@ func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request an
 	if err != nil {
 		return leaderAnswer{}, err
 	}
-	page, err := decodeSubjectsPage(answer.Data)
+	page, err := decodeSubjectsPage(answer.Data, stream)
 	eventline.APIError("leaderInfo", "STREAM.INFO", err)
 	if err != nil {
 		return leaderAnswer{}, err
 	}
-	if answeredByLeader(page.Cluster, page.Config.Replicas) != nil {
-		return leaderAnswer{}, errNotLeader
+	if err := answeredByLeader(page.Cluster, page.Config.Replicas); err != nil {
+		return leaderAnswer{}, err
 	}
 	return leaderAnswer{Total: page.Total, State: *page.State, Config: page.Config}, nil
+}
+
+func storedKey(ctx context.Context, api JetStreamAPI, stream string, request any) (StreamValue, error) {
+	value, err := storedValue(ctx, api, stream, request)
+	if value.Marker {
+		value.Data = nil
+	}
+	return value, err
 }
 
 func storedValue(ctx context.Context, api JetStreamAPI, stream string, request any) (StreamValue, error) {
@@ -286,25 +314,23 @@ func storedValue(ctx context.Context, api JetStreamAPI, stream string, request a
 		return StreamValue{}, got.Error
 	}
 	if got.Message == nil {
-		return StreamValue{}, errors.New("the stream's answer holds no message")
+		return StreamValue{}, fmt.Errorf("%w: %w: the stream's answer holds no message", ErrOtherAnswer, jetstream.ErrInvalidJetStreamResponse)
 	}
 	value := StreamValue{
 		Subject: got.Message.Subject, Seq: got.Message.Sequence,
-		Header: got.Message.Header, StoredAt: got.Message.StoredAt,
+		Header: got.Message.Header, Data: got.Message.Data, StoredAt: got.Message.StoredAt,
 	}
+	if value.Data == nil {
+		value.Data = []byte{}
+	}
+	var broken error
 	if len(got.Message.Header) > 0 {
 		value.FromServer = !WrittenByClient(got.Message.Header)
 		header, err := nats.DecodeHeadersMsg(got.Message.Header)
 		if err != nil {
-			return StreamValue{}, fmt.Errorf("decode the headers of message %d: %w", got.Message.Sequence, err)
+			broken = fmt.Errorf("%w: message %d: %w", ErrBrokenHeader, got.Message.Sequence, err)
 		}
 		value.Marker = kvOperation(header) != nats.KeyValuePut
 	}
-	if !value.Marker {
-		value.Data = got.Message.Data
-		if value.Data == nil {
-			value.Data = []byte{}
-		}
-	}
-	return value, nil
+	return value, broken
 }

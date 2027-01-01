@@ -214,10 +214,34 @@ func ValidBucketName(name string) bool {
 	return true
 }
 
+var s3BucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]+[a-z0-9]$`)
+
+// ValidS3BucketName accepts the name of a general-purpose Amazon S3 bucket.
+func ValidS3BucketName(name string) bool {
+	if len(name) > 63 || !s3BucketName.MatchString(name) || strings.Contains(name, "..") || net.ParseIP(name) != nil {
+		return false
+	}
+	switch {
+	case strings.HasPrefix(name, "xn--"), strings.HasPrefix(name, "sthree-"), strings.HasPrefix(name, "amzn-s3-demo-"):
+		return false
+	case strings.HasSuffix(name, "-s3alias"), strings.HasSuffix(name, "--ol-s3"), strings.HasSuffix(name, ".mrap"),
+		strings.HasSuffix(name, "--x-s3"), strings.HasSuffix(name, "--table-s3"):
+		return false
+	default:
+		return true
+	}
+}
+
+var s3RegionalHost = regexp.MustCompile(`^s3(?:-fips)?\.(?:dualstack\.)?[a-z]+(?:-[a-z0-9]+)+-[0-9]+\.amazonaws\.com(?:\.cn)?$`)
+
 var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func (m PackManifest) check(request CacheStream) error {
-	if !ValidBucketName(m.Bucket) {
+	bucket, s3 := strings.CutPrefix(m.Bucket, "s3://")
+	switch {
+	case s3 && !ValidS3BucketName(bucket):
+		return fmt.Errorf("it names the bucket %q, which is no general-purpose Amazon S3 bucket's name", bucket)
+	case !s3 && !ValidBucketName(bucket):
 		return fmt.Errorf("it names the bucket %q, which is no Cloud Storage bucket's name", m.Bucket)
 	}
 	if len(m.Refs) == 0 {
@@ -261,7 +285,7 @@ func (m PackManifest) check(request CacheStream) error {
 		if !sha256Hex.MatchString(object.SHA256) {
 			return fmt.Errorf("it lists %s with the SHA-256 %q, which is not 64 lower-case hex digits", object.Name, object.SHA256)
 		}
-		if why := addressRefusal(object.URL, m.Bucket, object.Name, loopback); why != "" {
+		if why := addressRefusal(object.URL, bucket, object.Name, loopback, s3); why != "" {
 			return fmt.Errorf("it gives %s an address that %s", object.Name, why)
 		}
 	}
@@ -288,7 +312,7 @@ func refPathRefusal(name string) string {
 	return ""
 }
 
-func addressRefusal(address, bucket, name string, loopback bool) string {
+func addressRefusal(address, bucket, name string, loopback, s3 bool) string {
 	u, err := url.Parse(address)
 	if err != nil {
 		return "does not parse"
@@ -297,10 +321,21 @@ func addressRefusal(address, bucket, name string, loopback bool) string {
 	if u.Opaque != "" || u.User != nil || u.Fragment != "" || u.RawQuery == "" || u.Path != want || u.EscapedPath() != want {
 		return "is not a signed GET of " + bucket + "/" + name
 	}
+	local := loopback && u.Scheme == "http" && loopbackHostPort(u.Host)
+	if s3 {
+		query, err := url.ParseQuery(u.RawQuery)
+		if err != nil || query.Get("X-Amz-Algorithm") != "AWS4-HMAC-SHA256" || !sha256Hex.MatchString(query.Get("X-Amz-Signature")) {
+			return "is not a signed Amazon S3 GET of " + bucket + "/" + name
+		}
+		if local || u.Scheme == "https" && s3RegionalHost.MatchString(u.Host) {
+			return ""
+		}
+		return "does not use a regional Amazon S3 endpoint over HTTPS"
+	}
 	switch {
 	case u.Scheme == "https" && u.Host == CloudStorageHost:
 		return ""
-	case loopback && u.Scheme == "http" && loopbackHostPort(u.Host):
+	case local:
 		return ""
 	case loopback:
 		return "is neither at https://" + CloudStorageHost + " nor at http:// on a loopback address"

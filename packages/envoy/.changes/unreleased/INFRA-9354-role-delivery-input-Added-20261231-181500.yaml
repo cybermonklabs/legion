@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `gcp:Dispatch` takes `roleDelivery`, `listener` by default. At `service`, it sets
+  `DISPATCH_ROLE_DELIVERY=service` on `envoy-dispatch` in each Deployment of `roles`, and on the migrate
+  Job: Dispatch then gives what it sends to a role to Envoy's role service, not to the listener. At
+  `listener`, or unset, the pods stay as they are. The component refuses any other value.
+
+  Before you set `service`, pin an `envoyImage` that knows `DISPATCH_ROLE_DELIVERY`, and turn
+  `ownReplyInbox` on. An image that does not know the name goes on sending through the listener.
+time: 2026-12-31T18:15:00Z
+custom:
+    Issue: INFRA-9354

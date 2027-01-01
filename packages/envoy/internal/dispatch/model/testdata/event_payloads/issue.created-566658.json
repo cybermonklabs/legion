@@ -24,9 +24,7 @@
     "claim": null,
     "route": null,
     "title": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolo",
-    "labels": [
-      "lorem "
-    ],
+    "labels": ["lorem "],
     "number": 3753,
     "parent": "ACME-2",
     "status": "triage",
@@ -46,15 +44,11 @@
     "assignee": "alice@example.com",
     "last_seq": 1,
     "priority": 1,
-    "ancestors": [
-      "ACME-2"
-    ],
+    "ancestors": ["ACME-2"],
     "closed_at": null,
     "blocked_by": [],
     "components": {
-      "ids": [
-        "lorem "
-      ],
+      "ids": ["lorem "],
       "mode": "explicit",
       "reason": null,
       "unknown": [],

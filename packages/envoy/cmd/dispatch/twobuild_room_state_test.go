@@ -36,8 +36,7 @@ const (
 // update`) on a connection of its own. A paragraph typed on the previous build's page makes that
 // build's room batch take the document's lock and go for its insert into doc_updates, whose
 // foreign key to artifacts waits for the row the test holds: that backend is then holding the
-// room's lock and waiting on the test (pg_locks, read as
-// docs/testing/a-test-reads-a-lock-wait-from-pg_locks.md says). A paragraph typed on this build's
+// room's lock and waiting on the test (pg_locks). A paragraph typed on this build's
 // page then makes this build's room batch wait for that very lock, behind that backend, which
 // pg_blocking_pids names. The test lets the row go, and both builds' paragraphs are in the stored
 // history and in what either build serves.
@@ -72,7 +71,7 @@ func TestTwoBuildsRoomWritersExcludeEachOther(t *testing.T) {
 	project := uniqueProjectKey(t, "ROOM")
 	current.process.createProject(t, project, "Two builds, one room")
 	_, artifactID := createDocument(t, current.process, project, "Both builds batch its room", roomWriterRender)
-	waitForSettled(t, builds, artifactID)
+	waitForSettlementOwed(t, builds.database, artifactID, false)
 
 	previousEditor := openPageEditor(t, previous.process, artifactID, previous.page, roomWriterRender)
 	currentEditor := openPageEditor(t, current.process, artifactID, current.page, roomWriterRender)

@@ -91,7 +91,7 @@ func TestJudgeHTTPKeepsNilProductionAndArmedBodyLifetimes(t *testing.T) {
 			}
 			parent, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
-			req, err := http.NewRequestWithContext(parent, http.MethodGet, "https://dispatch.example/api/v1/issues/EX-42", nil)
+			req, err := http.NewRequestWithContext(parent, http.MethodGet, "https://dispatch.example/api/v2/issues/EX-42", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -287,10 +287,10 @@ func TestAccessAccountReadsRunWithNoGiveUpSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]int{
-		"GET /api/v1/issues/EX-42":                     1,
-		"GET /api/v1/issues/EX-42/artifacts/spec/text": 1,
-		"GET /api/v1/asks/" + ask:                      1,
-		"GET /api/v1/projects/EX/membership":           1,
+		"GET /api/v2/issues/EX-42":           1,
+		"GET /api/v2/issues/EX-42/artifacts": 1,
+		"GET /api/v2/asks/" + ask:            1,
+		"GET /api/v2/projects/EX/membership": 1,
 	}
 	ctx := testwait.Context(t)
 	testwait.Until(t, "one startup check to ask Dispatch once for each access-account read", func() (map[string]int, bool) {
@@ -328,7 +328,7 @@ func TestAccessBodyRemainsArmedUntilItIsReadAndClosed(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		judgeAccessAccountStatus(testwait.Context(t), client, "https://dispatch.example/api/v1/issues/EX-42", "access-token")
+		judgeAccessAccountStatus(testwait.Context(t), client, "https://dispatch.example/api/v2/issues/EX-42", "access-token")
 	}()
 	testwait.Receive(t, "the access-account body read", body.reading)
 	if body.ctx.Err() != nil || len(fake.Armed()) != 1 {
@@ -351,7 +351,7 @@ func TestArmedJudgeHTTPRefusesRedirectsAndReleasesTheBody(t *testing.T) {
 		body.ctx = r.Context()
 		return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"https://elsewhere.example/credential"}}, Body: body, Request: r}, nil
 	}), fake)
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "https://dispatch.example/api/v1/issues/EX-42", nil)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "https://dispatch.example/api/v2/issues/EX-42", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

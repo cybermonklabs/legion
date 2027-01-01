@@ -1337,33 +1337,28 @@ describe("launch-time activation", () => {
 
   for (const [role, row] of Object.entries(REVIEWER_OVERLAY)) {
     beforeAll(async () => {
-      const staged = await stageAllRoles(join(work, "act-shared"), { [role]: row });
+      const staged = await stageRoleForEachHost(join(work, "act-shared"), role, row);
       sharedStagedRoot = staged.stagedRoot;
     });
   }
 
-  async function stageAllRoles(
+  async function stageRoleForEachHost(
     base: string,
-    useTable: Record<string, RoleSkills>
+    role: string,
+    row: RoleSkills
   ): Promise<{ stagedRoot: string }> {
     const stagedRoot = join(base, "staged");
     const spDir = join(base, "sp");
     const ceDir = join(base, "ce");
 
-    const allSp = new Set<string>();
-    const allCe = new Set<string>();
-    for (const row of Object.values(useTable)) {
-      for (const n of row.superpowers) allSp.add(n);
-      for (const n of row["compound-engineering"]) allCe.add(n);
-    }
-    for (const name of allSp) {
+    for (const name of row.superpowers) {
       mkdirSync(join(spDir, name), { recursive: true });
       writeFileSync(
         join(spDir, name, "SKILL.md"),
         `---\nname: ${name}\ndescription: test\n---\n\n# ${name}\n`
       );
     }
-    for (const name of allCe) {
+    for (const name of row["compound-engineering"]) {
       mkdirSync(join(ceDir, name), { recursive: true });
       const dmi = name === "ce-dogfood" ? "disable-model-invocation: true\n" : "";
       writeFileSync(
@@ -1373,46 +1368,40 @@ describe("launch-time activation", () => {
     }
 
     const tableFile = join(base, "role-skills.json");
-    writeFileSync(tableFile, JSON.stringify(useTable));
+    writeFileSync(tableFile, JSON.stringify({ [role]: row }));
 
-    const tasks: Array<() => Promise<void>> = [];
-    for (const role of Object.keys(useTable)) {
-      for (const host of ["omp", "claude", "codex"]) {
+    await Promise.all(
+      ["omp", "claude", "codex"].map(async (host) => {
         const dest = join(stagedRoot, role, host, "skills");
         mkdirSync(dest, { recursive: true });
-        tasks.push(async () => {
-          const args = [
-            "bash",
-            proxyInstallScript,
-            "--role",
-            role,
-            "--host",
-            host,
-            "--target-dir",
-            dest,
-            "--skill-table",
-            tableFile,
-            "--skills-source",
-            join(REPO_ROOT, "skills"),
-            "--roles-source",
-            "/nonexistent",
-            "--community-root",
-            `superpowers=${spDir}`,
-            "--community-root",
-            `compound-engineering=${ceDir}`,
-          ];
-          const proc = Bun.spawn(args, { stdout: "pipe", stderr: "pipe" });
-          const exitCode = await proc.exited;
-          if (exitCode !== 0) {
-            const stderr = await new Response(proc.stderr).text();
-            throw new Error(`staging failed for ${role}/${host} (exit ${exitCode}): ${stderr}`);
-          }
-        });
-      }
-    }
-    for (let i = 0; i < tasks.length; i += 8) {
-      await Promise.all(tasks.slice(i, i + 8).map((fn) => fn()));
-    }
+        const args = [
+          "bash",
+          proxyInstallScript,
+          "--role",
+          role,
+          "--host",
+          host,
+          "--target-dir",
+          dest,
+          "--skill-table",
+          tableFile,
+          "--skills-source",
+          join(REPO_ROOT, "skills"),
+          "--roles-source",
+          "/nonexistent",
+          "--community-root",
+          `superpowers=${spDir}`,
+          "--community-root",
+          `compound-engineering=${ceDir}`,
+        ];
+        const proc = Bun.spawn(args, { stdout: "pipe", stderr: "pipe" });
+        const exitCode = await proc.exited;
+        if (exitCode !== 0) {
+          const stderr = await new Response(proc.stderr).text();
+          throw new Error(`staging failed for ${role}/${host} (exit ${exitCode}): ${stderr}`);
+        }
+      })
+    );
     return { stagedRoot };
   }
 
@@ -2084,14 +2073,11 @@ describe("launch-time activation", () => {
   test("no link-review-skills.sh dependency", async () => {
     const base = join(work, "act-no-linker");
     mkdirSync(base, { recursive: true });
-    const overlayTable: Record<string, RoleSkills> = {
-      reviewer: {
-        legion: ["thermonuclear-code-quality", "thermonuclear-deep-review"],
-        superpowers: ["requesting-code-review", "verification-before-completion", "writing-skills"],
-        "compound-engineering": [],
-      },
-    };
-    const { stagedRoot } = await stageAllRoles(base, overlayTable);
+    const { stagedRoot } = await stageRoleForEachHost(base, "reviewer", {
+      legion: ["thermonuclear-code-quality", "thermonuclear-deep-review"],
+      superpowers: ["requesting-code-review", "verification-before-completion", "writing-skills"],
+      "compound-engineering": [],
+    });
 
     for (const host of ["omp", "claude", "codex"] as const) {
       const target = join(base, `d-${host}`);

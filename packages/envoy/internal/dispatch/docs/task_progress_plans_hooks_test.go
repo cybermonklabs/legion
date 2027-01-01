@@ -57,7 +57,7 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 	tracer := &loopTracer{control: tracerControl(bounds)}
 	traced := storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = tracer })
 	// Initialize the pool's connection and cancellation channel outside the bubble.
-	conn, err := traced.Pool.Acquire(context.Background())
+	conn, err := traced.Pool.AcquireJudged(context.Background())
 	if err != nil {
 		t.Fatalf("open the traced connection: %v", err)
 	}
