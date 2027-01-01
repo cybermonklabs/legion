@@ -107,7 +107,7 @@ func Execute(ctx context.Context, args []string, stdout, stderr io.Writer, runne
 	root.RunE = func(cmd *cobra.Command, _ []string) error { return cmd.Help() }
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.PersistentFlags().StringVar(&app.repo, "repo", ".", "repository root")
-	root.AddCommand(app.buildCommand(), app.carryCommand(), app.checkPackedCommand(),
+	root.AddCommand(app.buildCommand(), app.carryCommand(), app.checkListCommand(), app.checkPackedCommand(),
 		app.imageAssetsCommand(), app.imageInstallCommand(), app.notesCommand(), app.releaseCarryCommand(), app.shipCommand())
 	root.SetArgs(args)
 	root.SetOut(stdout)

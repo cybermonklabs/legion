@@ -2,9 +2,11 @@ package release
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -13,6 +15,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/spf13/cobra"
 )
 
 type binary struct {
@@ -62,6 +66,13 @@ func parseTarget(raw string) (target, bool) {
 	return target{osName, arch}, found && safeName.MatchString(osName) && safeName.MatchString(arch)
 }
 
+func (a *application) checkListCommand() *cobra.Command {
+	return a.command("check-list", "Check the release list as every command reads it", "legion-cli-release check-list: ", 0, func(context.Context, []string) error {
+		_, err := a.loadList()
+		return err
+	})
+}
+
 func (a *application) loadList() (releaseList, error) {
 	var list releaseList
 	data, err := os.ReadFile(filepath.Join(a.repo, listFile))
@@ -74,6 +85,12 @@ func (a *application) loadList() (releaseList, error) {
 		TargetJSON json.RawMessage            `json:"targets"`
 	}
 	if err := decodeJSON(data, &raw); err != nil {
+		return list, usage("%s: %v", listFile, err)
+	}
+	if err := checkPrintable(data); err != nil {
+		return list, usage("%s: %v", listFile, err)
+	}
+	if err := checkFields(data, reflect.TypeOf(raw)); err != nil {
 		return list, usage("%s: %v", listFile, err)
 	}
 	if raw.Binaries == nil {
@@ -89,6 +106,9 @@ func (a *application) loadList() (releaseList, error) {
 		if err := decodeJSON(raw.Binaries[name], &entry); err != nil || !entry.valid() {
 			malformed = append(malformed, name)
 			continue
+		}
+		if err := checkFields(raw.Binaries[name], reflect.TypeOf(entry)); err != nil {
+			return list, usage("%s: %s: %v", listFile, name, err)
 		}
 		for _, plugin := range entry.Plugins {
 			if !slices.Contains(carriers, *plugin) {
@@ -229,6 +249,41 @@ func checkUniqueKeys(dec *json.Decoder) error {
 	}
 	_, err = dec.Token()
 	return err
+}
+
+func checkPrintable(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	for {
+		token, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if text, ok := token.(string); ok && strings.ContainsFunc(text, func(r rune) bool { return r < ' ' || r > '~' }) {
+			return fmt.Errorf("%+q holds a character outside printable ASCII", text)
+		}
+	}
+}
+
+func checkFields(data []byte, kind reflect.Type) error {
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(data, &object); err != nil {
+		return err
+	}
+	var names []string
+	for i := range kind.NumField() {
+		if name, _, _ := strings.Cut(kind.Field(i).Tag.Get("json"), ","); name != "-" {
+			names = append(names, name)
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(object)) {
+		if !slices.Contains(names, key) {
+			return fmt.Errorf("key %q is not one of %s", key, strings.Join(names, ", "))
+		}
+	}
+	return nil
 }
 
 func checkKeyCase(data []byte, kind reflect.Type) error {

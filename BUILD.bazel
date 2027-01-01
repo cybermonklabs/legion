@@ -840,6 +840,15 @@ harness_test(
 )
 
 # keep
+harness_test(
+    name = "legion_cli_list_test",
+    size = "small",
+    src = _LEGION_CLI_RELEASE_TOOL,
+    args = ["check-list"],
+    data = [".github/legion-cli.json"],
+)
+
+# keep
 tool_harness_test(
     name = "release_reservation_test",
     size = "small",

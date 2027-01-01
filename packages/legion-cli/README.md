@@ -13,6 +13,7 @@ Each command has five fields:
 - `stamp`: the `-X` variable that takes the release version, so that `<command> --version` prints `<command> <version>`.
 
 - `plugins`: the plugins that carry the command as `bin/<command>`.
+  Each must be a plugin that a release step carries: `claude-envoy`, `codex-envoy` or `pi-envoy`.
   An empty list publishes the command in the release and the platform packages, and changes no plugin.
 
 - `image`: `true` puts the command at `/opt/legion/bin/<command>` on the worker image's `PATH`.
@@ -21,6 +22,11 @@ Each command has five fields:
 - `floating`: `false` holds every plugin that carries the command from floating updates, as [Floating updates](#floating-updates) says.
 
 With no command listed, no release run builds or publishes anything of this family, no plugin carries a launcher, and the worker image holds no command and no platform package.
+
+`legion-cli-release check-list` reads the list as every other subcommand does.
+It refuses a key that no subcommand reads, a key given twice or in another case, and a string with a character outside printable ASCII.
+The root test `//:legion_cli_list_test` runs it on the committed list, so a pull request that changes the list runs it.
+The workflow and worker Dockerfile steps that read the list with `jq` have no check of their own: on a list that passes, they read the same values as `legion-cli-release`.
 
 ## The launcher
 
