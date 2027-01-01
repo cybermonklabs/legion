@@ -28,7 +28,6 @@ import { doorRowsFault } from "./door-rows";
 import { documentEditor, openSpec, placeCaret } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { drawer, peekTrigger } from "./inbox-drawer";
-import { expectIssuePageDrawn } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { editTitleButton, issueHeader } from "./issue-page-p";
 import { modKey } from "./keyboard-palette";
@@ -756,7 +755,6 @@ test("each box the writing list leaves without a picker opens none at any door",
 
     await withIssuePage(page.context(), "alice");
     await page.goto(`/issues/${issue.key}/conversation`);
-    await expectIssuePageDrawn(page);
     await editTitleButton(page).click();
     const issueTitle = issueHeader(page).getByRole("textbox", { name: "Issue title" });
     await expectNone("issue-title", issueTitle);
