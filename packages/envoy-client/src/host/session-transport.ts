@@ -10,6 +10,7 @@ import type { RoleHolder } from "../native/mail-options";
 import type { TopicChange } from "../native/session-news";
 import type { NatsServers } from "../nats-connection";
 import type { NatsTokenFunctions } from "../nats-credential";
+import type { HandledIdentity } from "./identity";
 import type { RecordView } from "./records";
 import {
   type NativeSessionPayload,
@@ -32,6 +33,7 @@ import {
   type SessionMailHarness,
   type SessionMailHostSetup,
   type StoppedMessage,
+  type Unfinished,
   unsavedLines,
 } from "./session-mail-host";
 import { movingWords } from "./session-mail-words";
@@ -117,6 +119,7 @@ export interface NativeSession {
   takeRole(role: RoleName): Promise<void>;
   tellGrant(role: RoleName, text?: string): void;
   claimUnderWay(role: RoleName): string | undefined;
+  untilEnded(identity: HandledIdentity): Promise<void> | undefined;
   releaseRole(role: RoleName, mode: RoleReleaseMode): ReturnType<RoleMail["release"]>;
 }
 
@@ -209,6 +212,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     | { readonly session: SessionMail; readonly mail: MailHost; readonly native: NativeSession }
     | undefined;
   let ending: Promise<Ended | undefined> | undefined;
+  let unfinished: Unfinished | undefined;
   let handledBefore: Promise<HandledBefore> | undefined;
   let hasOpened = false;
   let hasLeft = false;
@@ -264,6 +268,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     },
     tellGrant: (role, text) => mail.tellGrant(role, text),
     claimUnderWay: (role) => mail.claimUnderWay(role),
+    untilEnded: (identity) => mail.untilEnded(identity),
     releaseRole(role, mode) {
       mail.releaseRole(role);
       return session.release(role, mode);
@@ -371,7 +376,8 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
         try {
           await (ending ?? opened.session.close());
         } finally {
-          await mail.close();
+          if (isClosed) await mail.close();
+          else unfinished = await mail.handBack();
         }
       },
       sendFrame: (frame) => opened.session.sendFrame(frame),
@@ -448,7 +454,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     },
     async leave() {
       hasLeft = true;
-      await open?.mail.leave();
+      await (open?.mail.leave() ?? unfinished?.ended);
     },
     passOn() {
       if (holder === undefined || hasOpened) return transport;
