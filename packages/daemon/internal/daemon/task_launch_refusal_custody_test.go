@@ -65,7 +65,7 @@ func newOutsideLaunchRig(t *testing.T, key string) (*pacedLaunchRig, *dispatch.W
 	p := runPacedLaunchRig(t, st, &source, key, func(ctx context.Context, p *pacedLaunchRig, read dispatch.WorkflowSnapshot) error {
 		slot := taskSlots(read)[0]
 		attempt, _ := taskAttemptOf(read, slot.Attempt)
-		return p.w.applyOutsideTask(ctx, read, slot, attempt, p.dispatch)
+		return p.w.applyOutsideTask(ctx, read, slot, attempt, p.dispatch, nil)
 	})
 	p.dispatch.change(func() {
 		p.dispatch.team = func() (dispatch.WorkflowSnapshot, error) {

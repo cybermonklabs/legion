@@ -299,6 +299,9 @@ func TestBuildWatchRetriesWithGrowingWaits(t *testing.T) {
 			r.mgr.notify()
 			r.mgr.fakeWatch.mu.Unlock()
 			requireWait(t, fake, "the first wait after a watch that delivered", time.Second)
+			if lists := r.mgr.streamState(BuildWatchJobs).lists; lists != listed+failures+2 {
+				t.Fatalf("at the first wait after a watch that delivered the manager was listed %d times; want %d, the last at once", lists, listed+failures+2)
+			}
 		})
 	}
 }

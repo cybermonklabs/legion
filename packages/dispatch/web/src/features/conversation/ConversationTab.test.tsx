@@ -104,7 +104,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as postBody from "../refs/PostBody";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { seedUnread } from "../threads/replies-fixture";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { ConversationTab } from "./ConversationTab";
 import { conversationCommentsQuery } from "./conversation-comments";
 import { answeredWithErrorGuidance, duplicateText, safeRetryGuidance } from "./delivery";
