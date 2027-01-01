@@ -24,7 +24,7 @@ func TestAPersonPageSaysNothingOfAPersonWhoseEveryNodeIsClosedToTheReader(t *tes
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	open := apitest.CreateInteractionIssue(t, handler, "OPEN", "An issue of an open project", "# Spec\n\nA passage.\n")
 	hidden := apitest.CreateInteractionIssue(t, handler, "HIDE", "An issue of a private project", "# Spec\n\nA passage.\n")
-	apitest.SeedExec(t, database, "the readers", `insert into people (email, member_kind) select login, 'full' from unnest(array['alice', 'carol', 'frank', 'grace', 'nora', 'oscar', 'heidi', 'judy', 'kate', 'liam', 'paul', 'quinn']) login
+	apitest.SeedExec(t, database, "the readers", `insert into people (email, member_kind) select login, 'full' from unnest(array['alice', 'carol', 'frank', 'grace', 'nora', 'oscar', 'heidi', 'judy', 'kate', 'liam', 'mona', 'paul', 'quinn']) login
 		on conflict (email) do update set member_kind = excluded.member_kind`)
 	at := `now(), '{"kind":"user","id":"alice"}'::jsonb, 0`
 	node := func(kind, id, project, parties string) {
@@ -57,7 +57,8 @@ func TestAPersonPageSaysNothingOfAPersonWhoseEveryNodeIsClosedToTheReader(t *tes
 	tie("comment", inPrivate.ID, "delivered_to", "session", "ses_nora")
 	apitest.CreateThreadComment(t, handler, hidden.Key, map[string]any{"body": "Written there as well."}, "oscar")
 	gone := apitest.CreateThreadComment(t, handler, open.Key, map[string]any{"body": "Written for everyone, and gone."}, "oscar")
-	apitest.SeedExec(t, database, "a comment that is gone", `update graph_nodes set state = 'gone' where kind = 'comment' and id = $1`, gone.ID)
+	only := apitest.CreateThreadComment(t, handler, open.Key, map[string]any{"body": "All that mona wrote, and gone."}, "mona")
+	apitest.SeedExec(t, database, "the comments that are gone", `update graph_nodes set state = 'gone' where kind = 'comment' and id = any($1)`, []string{gone.ID, only.ID})
 	asks("heidi", hidden.Key)
 	asks("ivan", open.Key)
 
@@ -131,6 +132,9 @@ func TestAPersonPageSaysNothingOfAPersonWhoseEveryNodeIsClosedToTheReader(t *tes
 			t.Errorf("while every project is open carol reads the page of %s, who holds %s, as %d %s, want 200, so a later 404 would prove nothing",
 				held.person, held.holds, answer.Code, answer.Body.String())
 		}
+	}
+	if answer := page("mona", "carol"); answer.Code != http.StatusNotFound {
+		t.Errorf("while every project is open carol reads the page of mona, whose only comment is gone, as %d %s, want 404", answer.Code, answer.Body.String())
 	}
 	apitest.SeedExec(t, database, "a private project", `update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'`)
 
