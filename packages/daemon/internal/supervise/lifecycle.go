@@ -324,7 +324,9 @@ func (m *Machine) waitForReport(ctx context.Context, report ReportWait, again fu
 func relaunchAgain(m *Machine, ctx context.Context, _ Event) error {
 	relaunch := m.relaunch
 	m.relaunch = nil
-	return relaunch.retry(ctx)
+	err := relaunch.retry(ctx)
+	m.disarm(TimerRelaunch)
+	return err
 }
 
 func (c Claim) RunsNothing() bool { return RunsNothingState(c.State) }
