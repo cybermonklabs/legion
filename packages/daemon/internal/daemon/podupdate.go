@@ -620,6 +620,7 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		ended    roundEnd
 		asked    bool
 		cacheErr error
+		scopeErr error
 		unsent   string
 	)
 	due := rc.due(issue, round, recorded.Operation, at, &ended)
@@ -635,9 +636,23 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		if unsent = s.unsentReports(issue, pod); unsent != "" {
 			return fmt.Errorf("%w: %s", errReplacementNotDue, unsent)
 		}
-		return due(ctx)
+		if err := due(ctx); err != nil {
+			return err
+		}
+		if scopeErr = s.endOutsideTaskScopesBeforeReplacement(ctx, pod, s.machinesGroup(issue)); scopeErr != nil {
+			return fmt.Errorf("%w: %w", errReplacementNotDue, errors.Join(scopeErr, s.releaseRoundMembers(ctx, issue, recorded.Operation)))
+		}
+		return nil
 	}
 	if err := rc.call(limited, s.recordedDue(recorded, &asked, check)); err != nil {
+		if errors.Is(err, errReplacementNotDue) && scopeErr != nil {
+			if ctx.Err() == nil {
+				s.log.Warn("supervise: the update round keeps its pod until each outside task scope in it is ended against it; nothing was replaced and the round stays open",
+					"issue", issue, "round", round, "pod", pod, "error", err)
+			}
+			s.tellLateRound(ctx, issue, live, round, pod, reasons, outsideScopeReason(scopeErr), clock)
+			return
+		}
 		if errors.Is(err, errReplacementNotDue) {
 			s.log.Info(rc.notDue, "issue", issue, "round", round, "pod", pod, "reason", err)
 			if cacheErr != nil {
@@ -670,6 +685,64 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		return
 	}
 	s.roundReplaced(ctx, replace, ended, told, recorded, !asked)
+}
+
+func (s *supervision) endOutsideTaskScopesBeforeReplacement(ctx context.Context, pod string, group []supervise.Claim) error {
+	stopper, canStop := s.runtime.(runtime.TaskScopeStopper)
+	for _, c := range group {
+		if c.Generation == 0 {
+			continue
+		}
+		launches, err := s.supervisor.store.TaskProcessLaunches(ctx, c.Token, c.Generation)
+		if err != nil {
+			return err
+		}
+		for _, launch := range launches {
+			loc := launch.ProcessLocator
+			if !isOutsideTaskLaunch(launch) || launch.ScopeEnd != nil || loc == nil || loc.Sandbox == nil || loc.Sandbox.PodUID != pod {
+				continue
+			}
+			if !canStop {
+				return fmt.Errorf("the runtime cannot end the scope of %s task %s in pod %s before the round replaces it", launch.Issue, launch.Task, pod)
+			}
+			if err := stopper.StopTaskScope(ctx, *loc, launch.ProcessGeneration); err != nil {
+				return fmt.Errorf("end the scope of %s task %s in pod %s before the round replaces it: %w", launch.Issue, launch.Task, pod, err)
+			}
+			s.supervisor.post(c.Token, supervise.RuntimeObservation{Observation: runtime.Observation{
+				Locator: *loc, Kind: runtime.Gone, At: s.supervisor.deps.Clock.Now(), Displaced: true,
+				Detail: "the update round ended the scope of an outside task in the process before it replaces the pod",
+			}})
+			err := s.supervisor.store.RecordTaskScopeEnd(ctx, launch, runtime.Observation{Locator: *loc, Kind: runtime.Gone, At: s.supervisor.deps.Clock.Now()})
+			if errors.Is(err, store.ErrTaskCustodyChanged) {
+				err = s.scopeEndRecordedSince(ctx, launch, pod)
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *supervision) scopeEndRecordedSince(ctx context.Context, launch store.SavedTaskLaunch, pod string) error {
+	now, err := s.supervisor.store.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
+	if errors.Is(err, store.ErrTaskCustodyChanged) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if loc := now.ProcessLocator; now.ScopeEnd == nil && loc != nil && loc.Sandbox != nil && loc.Sandbox.PodUID == pod {
+		return fmt.Errorf("the scope end of %s task %s in pod %s was not recorded, and its launch still names that pod", launch.Issue, launch.Task, pod)
+	}
+	return nil
+}
+
+func outsideScopeReason(err error) stallReason {
+	return func() string {
+		return boundPastReason + "The daemon does not replace the pod until the scope of each task run for another team in it has ended. " +
+			"Ending such a scope returned: " + readError(err) + "."
+	}
 }
 
 func (s *supervision) unsentReports(issue, pod string) string {

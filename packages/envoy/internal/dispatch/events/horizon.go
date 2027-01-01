@@ -353,7 +353,7 @@ type horizonQueries interface {
 //
 // Callers share an observation by a flight of its own and not by singleflight, which joins a caller to
 // whichever call runs: a caller here takes only an observation numbered after its own point, and none
-// that its starter abandoned or that ran past its bound, and Safe answers no horizon from one that
+// that its starter abandoned or that a caller passed over, and Safe answers no horizon from one that
 // began before a Reset.
 type Horizon struct {
 	db      horizonQueries

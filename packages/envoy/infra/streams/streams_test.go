@@ -693,6 +693,70 @@ func TestStreamsCheckAsksNoInfoOfAMissingStream(t *testing.T) {
 	require.Positive(t, asked, "check asked no info at all, so the rule above read nothing")
 }
 
+// The webhook repeat guard's bucket is an opt-in store. On a hub without it check is clean and update
+// sends no write. Where the hub holds it, check reports its lowered byte limit, and update raises it
+// with one write.
+func TestStreamsMakeNoOptInStoreAndUpdateOneTheHubHolds(t *testing.T) {
+	const handled = "KV_" + topology.WebhookHandledBucket
+	check, update := natsgrant.ForCallout(natsgrant.Measure()), natsgrant.Operator(natsgrant.OperatorPhaseHeld)
+	setUp := func(t *testing.T, grant natsgrant.Permissions, held bool) *hub {
+		t.Helper()
+		h := startHub(t, 1, grant)
+		h.makeDeclared(t, streamset.Settings{})
+		measure, ok := streamset.Find(streamset.Declared(streamset.Settings{}), streamset.MeasureStream)
+		require.True(t, ok)
+		_, err := h.js.AddStream(&measure.Config)
+		require.NoError(t, err)
+		require.NoError(t, h.js.DeleteStream(handled))
+		if held {
+			lowered := topology.WebhookHandledConfig(1)
+			lowered.MaxBytes = 1 << 30
+			_, err := h.js.CreateKeyValue(lowered)
+			require.NoError(t, err)
+		}
+		h.writes.Take(t)
+		return h
+	}
+	t.Run("check of a hub without it", func(t *testing.T) {
+		t.Parallel()
+		h := setUp(t, check, false)
+		report := streams.Check(t.Context(), h.connect(t, measureInbox, nil), streamset.Settings{})
+		require.Equal(t, []string{"CLEAN"}, report.Lines())
+	})
+	t.Run("check of a hub with it", func(t *testing.T) {
+		t.Parallel()
+		h := setUp(t, check, true)
+		report := streams.Check(t.Context(), h.connect(t, measureInbox, nil), streamset.Settings{})
+		require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
+		requireFinding(t, report.Failures, handled, "", "max_bytes")
+	})
+	t.Run("update of a hub without it", func(t *testing.T) {
+		t.Parallel()
+		h := setUp(t, update, false)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+		defer cancel()
+		report, err := streams.Update(ctx, h.connect(t, operatorInbox, nil), streamset.Settings{}, phase(natsgrant.OperatorPhaseHeld))
+		require.NoError(t, err)
+		require.Equal(t, []string{"CLEAN"}, report.Lines())
+		require.Empty(t, h.writes.Take(t))
+		_, err = h.js.StreamInfo(handled)
+		require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "update made the opt-in store")
+	})
+	t.Run("update of a hub with it", func(t *testing.T) {
+		t.Parallel()
+		h := setUp(t, update, true)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+		defer cancel()
+		report, err := streams.Update(ctx, h.connect(t, operatorInbox, nil), streamset.Settings{}, phase(natsgrant.OperatorPhaseHeld))
+		require.NoError(t, err)
+		require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
+		require.Equal(t, []string{"$JS.API.STREAM.UPDATE." + handled}, h.writes.Take(t))
+		info, err := h.js.StreamInfo(handled)
+		require.NoError(t, err)
+		require.Equal(t, int64(topology.WebhookHandledMaxBytes), info.Config.MaxBytes)
+	})
+}
+
 // A create that update sends and the server refuses keeps the server's own error in its finding: on
 // a three-member cluster a five-copy create of ENVOY_NOTIFICATIONS finds too few peers and is
 // refused with code 10005, and the failure naming the stream carries Err, which errors.As reads as
