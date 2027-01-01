@@ -27,7 +27,6 @@ const NOT_ON_TODAY: readonly string[] = [
   "page-structure.ts",
   "RowText.tsx",
   "waiting.ts",
-  "decision-review.ts",
   "tree-drafts.ts",
   "issue-tree.ts",
   "useIssueTree.ts",

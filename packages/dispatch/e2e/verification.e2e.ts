@@ -188,6 +188,16 @@ The history of this check.
   try {
     const page = await alice.newPage();
     const path = `/api/v1/issues/${issue.key}/results`;
+    let coverageRequests = 0;
+    const countCoverage = (request: { url(): string }) => {
+      if (new URL(request.url()).pathname === `/api/v1/issues/${issue.key}/coverage`) {
+        coverageRequests += 1;
+      }
+    };
+    page.on("request", countCoverage);
+    const coverageRead = page.waitForResponse(
+      (answer) => new URL(answer.url()).pathname === `/api/v1/issues/${issue.key}/coverage`
+    );
     const received = page.waitForResponse((response) => new URL(response.url()).pathname === path);
     await page.goto(`/issues/${issue.key}/verification`);
     const response = await received;
@@ -205,22 +215,12 @@ The history of this check.
     await expect(reads).toHaveText(
       Array.from({ length: 12 }, (_, index) => `Run ${12 - index} counted.`)
     );
-    let coverageRequests = 0;
-    const countCoverage = (request: { url(): string }) => {
-      if (new URL(request.url()).pathname === `/api/v1/issues/${issue.key}/coverage`) {
-        coverageRequests += 1;
-      }
-    };
-    page.on("request", countCoverage);
     const dashboardResults = page.waitForResponse((answer) => {
       const url = new URL(answer.url());
       return url.pathname === path && url.searchParams.get("comparisons") === "none";
     });
-    const dashboardCoverage = page.waitForResponse(
-      (answer) => new URL(answer.url()).pathname === `/api/v1/issues/${issue.key}/coverage`
-    );
     await page.getByRole("tab", { name: "Dashboard" }).click();
-    const [compact, coverage] = await Promise.all([dashboardResults, dashboardCoverage]);
+    const [compact, coverage] = await Promise.all([dashboardResults, coverageRead]);
     for (const answer of [compact, coverage]) {
       expect(answer.ok()).toBe(true);
       expect(answer.request().headers()["dispatch-trees"]).toBeUndefined();
