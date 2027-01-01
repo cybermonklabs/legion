@@ -276,6 +276,11 @@ impl Heard {
         self.changes.load(SeqCst)
     }
 
+    /// Whether somebody knows whose it is, or that it is nobody's.
+    pub fn is_told(&self) -> bool {
+        self.span.get().is_some() || self.places.get().is_some()
+    }
+
     /// Whether it can be of one of these, as far as somebody knows whose it is.
     pub fn can_be_of(&self, is_one: impl Fn(usize) -> bool) -> bool {
         self.span.get().map_or_else(|| self.places.get().is_none(), |span| is_one(*span))
@@ -283,8 +288,7 @@ impl Heard {
 
     /// Whose it is, or nobody's where it asked for nothing. While nobody knows that, this waits. `None` where that takes too long.
     pub fn span(&self) -> Option<Option<usize>> {
-        let is_known = || self.span.get().is_some() || self.places.get().is_some();
-        self.until(is_known).then(|| self.span.get().copied())
+        self.until(|| self.is_told()).then(|| self.span.get().copied())
     }
 
     /// The one path that it goes by, where it is not read yet. Nothing in it where it is read, so that its places say more. `None` where that

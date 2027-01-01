@@ -22,7 +22,7 @@ use crate::guard::Guard;
 use crate::looks::{self, Listens};
 use crate::mem::Whose;
 use crate::name::{Place, There, Turn};
-use crate::order::{self, Done, Order};
+use crate::order::{self, Done, Heard, Order};
 use crate::own::{Doer, Owned, Owner, below, join, number_of, split, ups};
 use crate::races::{self, Look as Looked};
 use crate::span::{By, FILE, GONE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, UNKNOWN, WRITE, right};
@@ -959,7 +959,7 @@ impl World {
     /// Waits for an earlier call of the unit that meets this one at this path ([`order`]). Says whether it did. Then the path can lead
     /// elsewhere, and another call can be the next to wait for.
     fn waits_for_earlier(&self, tid: i32, path: &[u8]) -> bool {
-        let Some((mut earlier, changes)) = order::earlier() else { return false };
+        let Some((earlier, changes)) = order::earlier() else { return false };
         let mut state = self.state();
         // Said first, so that a call of another unit does not wait here to hear it.
         let target = state.spans.target(tid);
@@ -969,26 +969,27 @@ impl World {
         }
         let is_ours = |state: &State, span| state.spans.is_own(span, target) || state.spans.is_own(target, span);
         // Most are of other units, so all are asked for that at once.
-        earlier.retain(|one| one.can_be_of(|span| is_ours(&state, span)));
+        let can_be_ours = |one: Arc<Heard>| {
+            let is_told = one.is_told();
+            one.can_be_of(|span| is_ours(&state, span)).then_some((one, is_told))
+        };
+        let earlier: Vec<(Arc<Heard>, bool)> = earlier.into_iter().filter_map(can_be_ours).collect();
         drop(state);
         let is_late = |what: &str| {
             self.gap_at(tid, "process", path, what);
             self.state().late.insert(target);
         };
         let mut own = None;
-        for one in earlier {
-            let Some(span) = one.span() else {
-                is_late("an earlier call was read for too long, and it can have changed what this one finds here");
-                return false;
-            };
-            {
+        for (one, is_told) in earlier {
+            if !is_told {
+                let Some(span) = one.span() else {
+                    is_late("an earlier call was read for too long, and it can have changed what this one finds here");
+                    return false;
+                };
                 let state = self.state();
                 if state.late.contains(&target) || !span.is_some_and(|span| is_ours(&state, span)) {
                     continue;
                 }
-            }
-            if !one.is_on_its_way() {
-                continue;
             }
             let own = own.get_or_insert_with(|| {
                 let mut state = self.state();
@@ -1014,6 +1015,9 @@ impl World {
                 let kind = answer::stat(at, false).map(|there| there.st_mode & S_IFMT);
                 kind.is_err() || [Ok(S_IFREG), Ok(S_IFDIR), Ok(S_IFLNK)].contains(&kind)
             };
+            // Whether the kernel is through with it costs several looks into `/proc`, and of a hundred processes that wait for a processor each
+            // name that one of them makes would ask that. So only one that meets this call is asked. If it is over by now, this call can lead
+            // elsewhere since, and begins anew too.
             if order::meet(own, places, [changes, one.changes()]).is_some_and(is_file) {
                 if !one.ends() {
                     is_late(
