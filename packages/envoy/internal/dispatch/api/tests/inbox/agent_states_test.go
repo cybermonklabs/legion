@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 func TestUnreadRepliesAreReadFromThePersonsMarkOn(t *testing.T) {
@@ -60,7 +61,8 @@ func TestUnreadRepliesAreReadFromThePersonsMarkOn(t *testing.T) {
 
 // TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses: both reads ask once who sees all their agents, and answer what
 // access.ConversationClause and access.PostClause pass one by one. The conversations are with each agent, begun in the person's
-// name by the person and by each agent, and answered by each agent.
+// name by the person, by each agent and by two that nobody wrote to, and answered by each agent. An agent began others under its
+// own name, with each agent acting for it.
 func TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses(t *testing.T) {
 	t.Parallel()
 	recorder := &storetest.StatementArgsRecorder{}
@@ -68,19 +70,23 @@ func TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses(t *testing.T
 	rig := seenRig{handler: served.Handler, database: served.Database, deps: served.Deps, agentOf: served.AgentOf}
 	apitest.CreateTestProject(t, rig.handler, countsPublicProject, countsPrivateProject)
 	agents := []string{"public", "marked public", "private", "marked private", "marked unknown", "unknown", apitest.BrokerTestSession}
+	writers := append(slices.Clone(agents), "only a writer, public", "only a writer, private")
 	each := func(name string) string { return `unnest('{` + strings.Join(agents, ",") + `}'::text[]) ` + name }
+	eachWriter := func(name string) string { return `unnest('{"` + strings.Join(writers, `","`) + `"}'::text[]) ` + name }
 	storetest.SeedWithoutTriggers(t, rig.database,
 		`insert into session_projects (session_id, project_key) select agent, case when agent like '%private' then '`+countsPrivateProject+`' else '`+countsPublicProject+`' end
-			from `+each("agent")+` where agent not like '%unknown'`,
+			from `+eachWriter("agent")+` where agent not like '%unknown'`,
 		`insert into session_owners (session_id, login) select session_id, 'alice' from session_projects`,
 		`insert into session_projects_filled default values on conflict do nothing`,
 		`insert into comments (id, direct_session_id, author, body)
 			select md5(agent || ' by ' || coalesce(writer, 'the person'))::uuid, agent,
 				jsonb_strip_nulls(jsonb_build_object('kind', 'user', 'id', '`+seenReader+`', 'act', jsonb_build_object('session', writer))), 'Ready?'
-			from `+each("agent")+`, (select * from `+each("writer")+` union all select null) writers`,
+			from `+each("agent")+`, (select * from `+eachWriter("writer")+` union all select null) writers`,
 		`insert into comments (direct_session_id, author, body, reply_to)
 			select root.direct_session_id, jsonb_build_object('kind', 'session', 'id', answerer), 'Yes.', root.id from comments root, `+each("answerer"),
 		`insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) select '`+seenReader+`', id, now() from comments where reply_to is null`,
+		`insert into comments (direct_session_id, author, body)
+			select agent, jsonb_build_object('kind', 'session', 'id', author, 'act', jsonb_build_object('session', writer)), 'Ready?' from `+each("agent")+`, `+each("author")+`, `+each("writer"),
 		`insert into user_agent_read (login, session_id, read_through) select '`+seenReader+`', agent, '2026-01-01' from `+each("agent")+` where agent like 'marked %'`)
 	passed := func(viewer any, columns, statement string, args ...any) []string {
 		t.Helper()
@@ -107,11 +113,16 @@ func TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses(t *testing.T
 			t.Fatalf("%s reads the marks of messages by no statement that asks who sees them", who)
 		}
 		viewer := sent[len(sent)-1].Args[3]
-		want := passed(viewer, `id::text`, `comments root where reply_to is null and `+access.ConversationClause("root", "$1"))
+		judged := passed(viewer, `id::text`, `comments root where reply_to is null and `+access.ConversationClause("root", "$1"))
+		if among := passed(viewer, `id::text`, `(with `+access.AskedSessions(`select unnest('{public,private}'::text[])`, "$1")+`
+				select id from comments root where reply_to is null and `+access.ConversationClauseAmongAsked("root", "$1")+`) among`); !slices.Equal(among, judged) {
+			t.Errorf("for %s, ConversationClauseAmongAsked passes %d first posts, and ConversationClause passes %d", who, len(among), len(judged))
+		}
+		want := passed(viewer, `id::text`, `comments root where reply_to is null and author->>'kind' = 'user' and `+access.ConversationClause("root", "$1"))
 		if !slices.Equal(messages, want) {
 			t.Errorf("%s reads the marks of %d messages, and the access rule passes %d: %v and %v", who, len(messages), len(want), messages, want)
 		}
-		if all := len(agents) * (len(agents) + 1); len(want) == 0 || len(want) == all {
+		if all := len(agents) * (len(writers) + 1); len(want) == 0 || len(want) == all {
 			t.Errorf("the access rule passes %d of %d conversations to %s, want some and not all", len(want), all, who)
 		}
 		unread := passed(viewer, `agent || ' ' || unread`, `(
@@ -126,6 +137,29 @@ func TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses(t *testing.T
 			}
 			if slices.Sort(counts); !slices.Equal(counts, unread) {
 				t.Errorf("%s reads the unread replies %v in %s, and the access rule passes %v", who, counts, path, unread)
+			}
+		}
+		for relation, statements := range map[string][]storetest.RecordedStatement{"marked": sent, "first_post_without_mark": recorder.Matching("first_post_without_mark")} {
+			if len(statements) == 0 {
+				t.Errorf("for %s, no statement holds the relation %s", who, relation)
+				continue
+			}
+			statement := statements[len(statements)-1]
+			plan, _ := explaintest.AnalyzedPlan(t, t.Context(), rig.database.Pool, statement.SQL, statement.Args...)
+			nodes := explaintest.Nodes(t, plan)
+			alone := 0.0
+			for at, node := range nodes {
+				if node.CTE != relation {
+					continue
+				}
+				for _, below := range explaintest.Subtree(nodes, at) {
+					if nodes[below].Alias == "party" {
+						alone += nodes[below].Loops
+					}
+				}
+			}
+			if alone > 0 {
+				t.Errorf("for %s, %.0f agents of the first posts in %s were judged one by one, want all asked at once", who, alone, relation)
 			}
 		}
 	}
