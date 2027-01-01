@@ -5,7 +5,7 @@ import { type ReactNode, useState } from "react";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { userOnFakeClock } from "../../__tests__/user";
-import { type HeldItem, heldPressWords } from "./held-press-words";
+import { type HeldItem, heldPressWords } from "../inbox/held-press-words";
 import { useAskSubmitGuard, useHeldPress, useItemPress, useNotedPresses } from "./second-press";
 
 const SPOT = { clientX: 300, clientY: 200 };
