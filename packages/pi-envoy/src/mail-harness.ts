@@ -132,7 +132,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
         }
         const { content, pictures } = await prepare();
         if (work.isTaken()) return;
-        await begin?.();
+        void begin?.();
         if (work.isTaken()) return;
         const sent = unwritten.sendCard(
           sessionId,
@@ -195,7 +195,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
             ? { error: word.error }
             : ask === undefined
               ? { error: "This OMP host does not support BTW delivery" }
-              : await ask({ prompt: question.delivery?.body ?? delivery.body }).then(
+              : await ask({ prompt: delivery.body }).then(
                   ({ replyText }) => ({ body: replyText }),
                   (error: unknown) => ({ error: messageFor(error) })
                 );

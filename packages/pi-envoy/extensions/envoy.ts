@@ -5529,7 +5529,7 @@ function installDelivery(
     try {
       const release = sessionRegistry().unsubscribe({
         sessionID: id,
-        topics: isNative ? [...new Set(topics.flatMap(topicForms))] : topics,
+        topics: isNative ? [...new Set(topics)] : topics,
         exactTopics: true,
         shortRegistryKeys: observed,
         exactShortKeys,
@@ -8674,7 +8674,6 @@ function installRegistration(
     const answer = await registrationState.registering(
       { sessionID: registeringFor, topics },
       async () => {
-        await ledgerFollowedChanged();
         return await registry.follow(topics);
       }
     );
@@ -9144,7 +9143,6 @@ function installSessionWays(
     subagentTargets,
     refusedFollows,
     ledgerFollowedChanged,
-    keepTypedCommands,
     closeRelay,
     enterAgentStream,
     takeNativeOrders,
@@ -9403,7 +9401,6 @@ function installSessionWays(
         if (vars.way !== way || vars.shuttingDown) return;
         if (vars.relay !== undefined) {
           vars.relay.isMoved = true;
-          keepTypedCommands(vars.relay);
         }
         endRelay();
       },
@@ -9429,7 +9426,7 @@ function installSessionWays(
     vars.way = undefined;
     vars.nativeMail = undefined;
     const isLeft = way.sessionID !== host;
-    if (isLeft && way.isReplaced) {
+    if (isLeft && way.isReplaced && way.hasLeft) {
       way.keepView();
       way.records.close();
       if (replaced !== undefined) closeTransport(replaced);

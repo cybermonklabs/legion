@@ -236,7 +236,7 @@ export class UnwrittenFrames {
 
   adopt(identity: HandledIdentity, claim: TurnClaim, tag: string): string | undefined {
     const isWaiting = (frame: UnwrittenCard | UnwrittenTurn): boolean =>
-      frame.stop === undefined && joins(frame.identity, identity);
+      frame.stop === undefined && frame.claim === claim && joins(frame.identity, identity);
     for (const [messageID, turn] of this.#turns) {
       if (!isWaiting(turn)) continue;
       turn.claim = claim;
