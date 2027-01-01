@@ -14,7 +14,13 @@ in_order "count=$(kline '# late-jobs')" "shipped=$(awk '/job-files -step/ && /la
   "serves=$(kline 'scale deployment dispatch --replicas 1')"
 grep -qF "overdue background work on the clone before its servers start: delivery_changes 401093; left out: ci_receipt_debts (late-jobs-before.json)" "$tmp/out" ||
   fail "the Job's log does not name the work that is due before the servers start: $(grep -i 'overdue' "$tmp/out")"
-pass "a shape run counts the overdue background work on its clone, names it in the Job's log and ships the count before its servers start"
+[ "$(sort -u "$fake/keyword-parts" 2>/dev/null)" = "postgres://LOGIN@$scratch_addr:5432/dispatch?sslmode=require" ] && [ "$(wc -l <"$fake/keyword-parts")" = 2 ] ||
+  fail "shape did not read the parts of the keyword indexes twice on the clone's own database: $(cat "$fake/keyword-parts" 2>/dev/null)"
+in_order "built=$(awk '/job-files -step/ && /keyword-parts-before.json/ { print NR; exit }' "$fake/kubectl.log")" "serves=$(kline 'scale deployment dispatch --replicas 1')" \
+  "after=$(awk '/job-files -step/ && /keyword-parts-after.json/ { print NR; exit }' "$fake/kubectl.log")" "down=$(kline 'delete jobs -l dispatch-loadtest/run=' last)"
+grep -qF "parts of the keyword indexes on the clone before its servers start: search_items_bm25 1 in 9501 MB (keyword-parts-before.json)" "$tmp/out" ||
+  fail "the Job's log does not give the indexes as the build left them: $(grep -i 'keyword indexes' "$tmp/out")"
+pass "a shape run counts the overdue background work on its clone, names it in the Job's log and ships the count before its servers start; it reads the parts of the keyword indexes then and at its end"
 }
 
 part_shape_round_trip() {

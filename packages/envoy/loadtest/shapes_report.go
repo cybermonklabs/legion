@@ -850,6 +850,7 @@ type shapeRun struct {
 	IndexUpkeep        *shapeUpkeepHour        `json:"index_upkeep,omitempty"`
 	LateJobs           *lateJobsHour           `json:"late_jobs,omitempty"`
 	KeywordIndex       []string                `json:"keyword_index,omitempty"`
+	KeywordParts       []string                `json:"keyword_parts,omitempty"`
 	ProductionFlags    *shapeProductionFlags   `json:"production_flags,omitempty"`
 	Readings           map[string]float64      `json:"readings"`
 	Neighbour          []shapeNeighbourReached `json:"neighbour,omitempty"`
@@ -1415,6 +1416,7 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 	}
 	run.IndexUpkeep = upkeepInHour(settings.IndexUpkeep, rep.Run.Window)
 	run.LateJobs, run.KeywordIndex = rep.Background.LateJobs, rep.Background.KeywordIndex.lines(rep.Measures)
+	run.KeywordParts = keywordPartsText(arg.Dir)
 	if run.neighbourCPU != nil {
 		run.DiskReads = shapeDiskReadsOf(rep.Readings, *run.neighbourCPU)
 	}
@@ -3395,6 +3397,7 @@ func renderShapesMarkdown(sum shapesSummary) string {
 	}
 	writeShapeLateJobs(&b, sum)
 	writeShapeKeywordIndex(&b, sum)
+	writeShapeKeywordParts(&b, sum)
 	b.WriteString("\n## Index upkeep in each measured hour\n\nUngated: no line, limit, verdict or price reads it. " +
 		"Each rebuild the server's index upkeep started in a run's measured hour, the judge's window of the lines above, is named with its end where that pod logged one, " +
 		"so it can be judged against the run's response-time lines; shape.json's index_upkeep holds every statement and rebuild of the whole run.\n\n" +

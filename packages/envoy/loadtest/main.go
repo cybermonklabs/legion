@@ -149,6 +149,7 @@ var loadgenCommands = []struct {
 	{"server-speed", "Time one fixed computation on the server, over no table, to compare two instances' processors or an idle one with a busy one", runServerSpeed},
 	{"fixed-calculation", "Time one fixed calculation, on the database or on this machine, with no load, to tell a slow machine from a slow shape", runFixedCalculation},
 	{"server-network", "Take rows that the server makes itself on every connection at once, to measure the most bytes an idle instance sends", runServerNetwork},
+	{"keyword-parts", "Read the parts of each keyword index of search_items, and the size of its file", runKeywordParts},
 	{"late-jobs", "Count the rows that are due for each job that a Dispatch server starts because time has passed", runLateJobs},
 	{"server-round-trip", "Time SELECT 1 on one open connection, by the way that Dispatch's servers connect, for the round trip that each of their statements waits for", runServerRoundTrip},
 	{"link-load", "Send one load at a steady rate to an idle instance, directly or through the Cloud SQL Auth Proxy, for link-cost to read", runLinkLoad},

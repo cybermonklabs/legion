@@ -491,6 +491,7 @@ go_library(
         "judge_standins.go",
         "keptlines.go",
         "keyword_index.go",
+        "keyword_parts.go",
         "late_jobs.go",
         "legion_settings.go",
         "link_cost.go",
