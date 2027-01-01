@@ -103,7 +103,7 @@ func TestAControllerFeedTakenBeforeReceiptsExistReachesNoSuccessorAfterThem(t *t
 			return false
 		}
 		var checked bool
-		if err := database.Pool.QueryRow(ctx, `select check_at > now() from outbox_controller_feeds where event_id = $1`, marker.ID).Scan(&checked); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select coalesce(bool_or(check_at > now()), false) from outbox_controller_feeds where event_id = $1`, marker.ID).Scan(&checked); err != nil {
 			t.Fatalf("read the custody of feed %d: %v", marker.ID, err)
 		}
 		return checked
