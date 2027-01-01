@@ -1,8 +1,8 @@
 kind: Changed
 body: |-
-  The daemon module pins ygo at `v1.55.1-legion.38`, the same version as
-  Envoy, in place of `v1.55.1-legion.36`. `v1.55.1-legion.38` holds the
-  changes of every release from `v1.55.1-legion.33` to `v1.55.1-legion.37`.
+  The daemon module pins ygo at `v1.55.1-legion.40`, the same version as
+  Envoy, in place of `v1.55.1-legion.37.1`. `v1.55.1-legion.40` holds the
+  changes of every release from `v1.55.1-legion.33` to `v1.55.1-legion.37.1`.
   Existing name-based room closes keep their default behavior.
 time: 2026-12-29T14:06:14Z
 custom:
