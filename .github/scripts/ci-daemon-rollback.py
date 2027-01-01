@@ -446,7 +446,7 @@ def match_chunk(chunk, text):
                 matched = matched or low <= rune <= high
                 ranges += 1
             chunk = chunk[1:]
-            failed = failed or matched == negated
+            failed = failed or not matched
         elif byte == b"?":
             if not failed:
                 failed = text[:1] == b"/"
