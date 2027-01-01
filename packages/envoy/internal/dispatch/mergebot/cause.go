@@ -162,11 +162,11 @@ func (o OOMReading) Kills() *OOMKills {
 
 func (o *OOMKills) unknownCause() string {
 	if o == nil {
-		return "the artifact has no readable out-of-memory kill counts"
+		return ""
 	}
 	for _, n := range []*int{o.Machine, o.Cgroup} {
 		if n != nil && *n > 0 {
-			return "an out-of-memory kill count rose while Bazel ran"
+			return ""
 		}
 	}
 	if o.Machine != nil && *o.Machine == 0 || o.Cgroup != nil && *o.Cgroup == 0 {
@@ -441,7 +441,7 @@ func (t FailedTarget) UnknownBuildFailure() string {
 	case t.Infrastructure:
 		return fmt.Sprintf("for a cause of infrastructure (%s)", t.Class)
 	case t.Exit >= 128:
-		return signalFailure(t.Exit)
+		return ""
 	case t.Class == "":
 		return "with no failure class"
 	default:
