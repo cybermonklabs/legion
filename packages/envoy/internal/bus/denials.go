@@ -606,7 +606,7 @@ func inertProbeBody(subject string) ([]byte, bool) {
 	case kind == "CONSUMER.DURABLE" && tokens[2] == "CREATE" && len(tokens) == 5:
 		return nil, true
 	case kind == "STREAM.PURGE" && len(tokens) == 3, kind == "CONSUMER.DELETE" && len(tokens) == 4:
-		return refusedRequestBody, true
+		return nil, true
 	}
 	return nil, false
 }
