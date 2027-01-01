@@ -36,7 +36,6 @@ A serving process with the `worker` role still runs passes over the seeded rows,
 A server may run with an embedder on a database seeded with `--embedder-identity`, if that identity is the embedder's own: it then keeps the vectors and finds none to make.
 The text tree fill stores no tree for the seeded texts, because the seed dates its rows in 2025 and the fill takes only texts created in the last 30 days.
 So the first read of a seeded text also parses it: before you time a read, make the same read once untimed.
-Keep the seed's block asks out of issue specs, so that the decisions step finds nothing to restore and a `worker` process's `/healthz` answers `decisions_step_owed` 0 once the step has counted.
 An ask needs an `ask.opened`, `ask.answered`, `ask.resolved` or `ask.edited` event beside its row, or most reads of it fail.
 The seed builds `search_term_stats` before measurements so a related-terms measurement does not pay for a first-use full build.
 It finishes with `vacuum (analyze)`: `ANALYZE` alone collects statistics but does not mark heap pages all-visible, so an index-only scan can still need heap reads.
