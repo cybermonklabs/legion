@@ -73,15 +73,6 @@ func (d listedProofLog) EventsPage(_ context.Context, issue string, after int64)
 	return storedEventsPage(issue, after, d.logs[issue])
 }
 
-func (d listedProofLog) IssueRow(ctx context.Context, issue string) (dispatch.Issue, error) {
-	for _, listed := range d.listed {
-		if listed.Key == issue {
-			return listed.Issue(), nil
-		}
-	}
-	return d.eventLogDispatch.IssueRow(ctx, issue)
-}
-
 type listedProofRig struct {
 	t     *testing.T
 	w     *workflowRuntime

@@ -611,7 +611,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 				switch {
 				case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+issue+"/workflow":
 					_ = json.NewEncoder(w).Encode(snapshot)
-				case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+issue+"/events" && req.URL.Query().Get("ids") == "12":
+				case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+issue+"/events":
 					_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), []map[string]any{{"id": eventID, "seq": revision, "type": "issue.closed",
 						"issue_key": issue, "project": project, "created_at": now,
 						"actor": map[string]any{"kind": "session", "id": dispatch.DaemonSession(project)},
