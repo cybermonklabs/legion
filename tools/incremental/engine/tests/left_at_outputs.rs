@@ -6,10 +6,10 @@ mod common;
 
 use common::*;
 use incremental::drive::End;
-use incremental::message::{Output, Ran, Why};
+use incremental::message::{Asked, Output, Question, Ran, Unit, Why};
 use incremental::world::{self, digest};
 use serde_json::{Value, json};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt, symlink};
 use std::path::Path;
@@ -95,6 +95,52 @@ fn an_output_written_in_place_after_its_digest_was_said_is_not_kept() {
 #[test]
 fn an_output_written_in_place_after_its_stamp_was_said_is_not_kept() {
     written_in_place_is_not_kept(|out| json!({"stamp": stamp_of(out)}));
+}
+
+/// A plug-in that gives `reader` what the run of `u` left, whatever lies at the place of its output: here `x`, where somebody put
+/// `y` before the engine read it. What `reader` makes of it would stand in the store as made of `y`. So `u` fails, `reader` does
+/// not run, and the next run makes both, of `x`. In the control the plug-in does not say that it gives what was left: `reader`
+/// runs, and its record is complete.
+#[test]
+fn what_is_not_left_there_fails_where_the_plug_in_gives_what_was_left() {
+    for gives in [true, false] {
+        let scratch = Scratch::new();
+        let (out, runs) = (scratch.path("out"), RefCell::new(Vec::new()));
+        let run = |name: &str| {
+            runs.borrow_mut().push(name.to_owned());
+            if name == "reader" {
+                let made = Question::Output("u".to_owned(), "o".to_owned());
+                fs::write(scratch.path("made"), "of x").unwrap();
+                return with_path(done(name, vec![Asked::Alone(made)]), "m", "made");
+            }
+            fs::write(&out, "x").unwrap();
+            if runs.borrow().len() == 1 {
+                a_tick();
+                write_in_place(&out, b"y");
+            }
+            with_left(with_path(done(name, Vec::new()), "o", "out"), json!({"o": {"digest": digest(b"x")}}))
+        };
+        let reader = Unit { needs: vec!["u".to_owned()], ..unit("reader") };
+        let mut plugin = Closures::new(vec![unit("u"), reader], |_, asked| yes(asked), run);
+        plugin.gives_what_was_left = gives;
+        let ends = scratch.drive(&mut plugin);
+        if !gives {
+            assert!(ends.values().all(|end| matches!(end, End::Ran(..))), "{ends:?}");
+            continue;
+        }
+        let End::Failed(_, why) = &ends["u"] else { panic!("{ends:?}") };
+        assert!(why.contains("its output o is not what its run left there"), "{why}");
+        assert!(!ends["reader"].is_good(), "{ends:?}");
+        assert_eq!(*runs.borrow(), ["u"]);
+        let ends = scratch.drive(&mut plugin);
+        assert!(ends.values().all(|end| matches!(end, End::Ran(..))), "{ends:?}");
+        assert_eq!(
+            (scratch.read("out").as_str(), &runs.borrow()[1..]),
+            ("x", &["u".to_owned(), "reader".to_owned()][..])
+        );
+        let ends = scratch.drive(&mut plugin);
+        assert!(ends.values().all(|end| *end == KEPT), "{ends:?}");
+    }
 }
 
 /// The control: each form of what a run left, where the store reads that. The record is complete, and the next run keeps the

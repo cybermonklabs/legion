@@ -6711,11 +6711,15 @@ impl<'a> Engine<'a> {
                 }
                 match kept {
                     Ok((kept, not_left)) => {
-                        if let Some(why) = not_left
-                            && !matches!(ran.complete, Complete::No(_))
-                        {
+                        if let Some(why) = not_left {
                             let why = format!("its output {name} {why}");
-                            ran.complete = Complete::No(Missing::new(Gap::OutputNotLeft { output: name.clone() }, why));
+                            if self.plugin.as_deref().is_some_and(Plugin::gives_what_was_left) {
+                                ran.ended = Ended::Failed;
+                                ran.word = Some(format!("{why}; something else wrote there meanwhile"));
+                            } else if !matches!(ran.complete, Complete::No(_)) {
+                                let gap = Gap::OutputNotLeft { output: name.clone() };
+                                ran.complete = Complete::No(Missing::new(gap, why));
+                            }
                         }
                         drop(outputs.insert(name.clone(), kept));
                     }

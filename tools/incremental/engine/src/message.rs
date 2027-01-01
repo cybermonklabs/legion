@@ -808,8 +808,9 @@ pub struct Ran<Q = Question> {
     pub outputs: BTreeMap<String, Output>,
     /// What its run left at outputs of these names, as the plug-in saw it once the run was over ([`Left`]). The engine keeps
     /// such an output only where its store reads that there. Else the record is not complete, and the next run starts the unit:
-    /// somebody can have written in its place between the end of the run and that read. An output that is not named here is
-    /// kept as the store reads it.
+    /// somebody can have written in its place between the end of the run and that read. Where the plug-in gives other units what
+    /// the run left, the unit fails ([`crate::plugin::Plugin::gives_what_was_left`]). An output that is not named here is kept as
+    /// the store reads it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub left: BTreeMap<String, Left>,
     /// For a file of an output, by its whole path as the engine finds it, also in an output that is a directory: a file of the

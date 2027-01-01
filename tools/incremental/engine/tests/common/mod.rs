@@ -225,6 +225,8 @@ pub struct Closures<'a> {
     pub refuses: Option<&'static str>,
     /// Whether its runs replace an output that can't be read ([`Plugin::replaces_unread`]).
     pub replaces_unread: bool,
+    /// Whether it gives other units what a run left, whatever lies there ([`Plugin::gives_what_was_left`]).
+    pub gives_what_was_left: bool,
     /// The units that it leaves to another run ([`Plugin::leaves`]).
     pub leaves: Vec<&'static str>,
     /// What it read before the engine asked anything, and since when.
@@ -333,6 +335,7 @@ impl<'a> Closures<'a> {
             begin: None,
             refuses: None,
             replaces_unread: false,
+            gives_what_was_left: false,
             leaves: Vec::new(),
             loaded: None,
             claim: None,
@@ -439,6 +442,10 @@ impl Plugin for Closures<'_> {
 
     fn replaces_unread(&self) -> bool {
         self.replaces_unread
+    }
+
+    fn gives_what_was_left(&self) -> bool {
+        self.gives_what_was_left
     }
 
     fn leaves(&mut self, unit: &str) -> Result<bool> {
