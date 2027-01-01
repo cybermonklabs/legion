@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
 --- a/packages/envoy/internal/fanout/slice/core.go
 +++ b/packages/envoy/internal/fanout/slice/core.go
-@@ -170,11 +170,15 @@
+@@ -174,11 +174,15 @@
  			c.changed = append(c.changed, changedRow{s: s, revision: row.Revision})
  		}
  	}

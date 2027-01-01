@@ -275,12 +275,18 @@ func TestLiveLog(t *testing.T) {
 	})
 
 	t.Run("slice-without-a-place", func(t *testing.T) {
-		lists := r.store(t, "LISTS", "notifications.envoy", 0, 3)
-		log := NewLog(lists, lists.leader(), Config{Clock: newSteppedClock(), Loss: liveLoss})
-		last := lists.known(t, 3)
+		lists := r.store(t, "LISTS", "notifications.envoy", 0, 5)
+		log := NewLog(lists, lists.leader(), Config{Clock: newSteppedClock(), Loss: liveLoss, Backlog: 2})
+		if err := lists.stream.DeleteMsg(testwait.Context(t), 3); err != nil {
+			t.Fatal(err)
+		}
 		start, err := log.Start(testwait.Context(t), arriving{Entries: lists.leader(), arrive: func() { lists.publish(t, "one") }})
-		if err != nil || start.Lost || start.Place.Known != last || start.Place.EmptyAt == 0 {
-			t.Fatalf("a first start begins at %+v, want at %+v, the last number from before the search (%v)", start, last, err)
+		if want := lists.known(t, 2); err != nil || start.Lost || start.Place.Known != want || start.LogLast != 5 {
+			t.Fatalf("a first start begins at %+v, want at %+v, by the last number from before the search (%v)", start, want, err)
+		}
+		short := NewLog(lists, lists.leader(), Config{Clock: newSteppedClock(), Loss: liveLoss})
+		if start, err := short.Start(testwait.Context(t), lists.leader()); err != nil || start.Lost || start.Place.Seq != 0 || start.LogLast != 6 {
+			t.Fatalf("a first start on a log of six messages begins at %+v, want below the first number (%v)", start, err)
 		}
 		lists.publish(t, "list.ses_a")
 		start, err = log.Start(testwait.Context(t), lists.leader())

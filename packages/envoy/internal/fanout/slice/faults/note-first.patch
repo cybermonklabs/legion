@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/internal/fanout/slice/starting.go
 --- a/packages/envoy/internal/fanout/slice/starting.go
 +++ b/packages/envoy/internal/fanout/slice/starting.go
-@@ -125,7 +125,8 @@
+@@ -126,7 +126,8 @@
  	if (!known || start+1 < first) && !s.servedIn(st.list.Entry.Change) {
  		st.gap = &native.FanoutGap{Reason: native.FanoutGapBeforeFirstCopy, LastLostLogSeq: first - 1, Since: look.NewJudge().RowLostSince(c.now())}
  	}
