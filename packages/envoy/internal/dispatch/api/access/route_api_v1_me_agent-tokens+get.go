@@ -16,8 +16,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	OwnerRules: []store.OwnerRule{store.OwnerManagesPersonalTokens},
 	Description: "List the caller's personal agent tokens, newest first, each with the scopes it holds and its expires_at: a read-only token's scopes hold read." +
 		" The response lists metadata and scopes for read-only and writable personal tokens together. A request made with a token leaves out each other token that lists a project the request may not see.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).listAgentTokens(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).listAgentTokens(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/me/agent-tokens"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
