@@ -36,7 +36,8 @@ Each run has to end well, and each case checks that the run did what reaches the
 there): else nothing could be seen, and the case is UNKNOWN. Outputs are compared with a build from nothing of the same sources
 at the same path, without any link. What became of a person's link at the path of one file is said, and judged only where
 the plug-in did not write there. A control is a program with a planted fault, which has to fail each case that `MUST_FAIL`
-names for it: with `LINKS_CONTROL=copies` each output is copied over its path in place of a rename.
+names for it: with the fault `copies` of `faults.py` (`--control copies='LEANPLUG_FAULT=copies leanplug-faulty'`) each output is
+copied over its path in place of a rename.
 
 A case of `OPEN` is one that the engine does not meet yet: it is said in one line, and passes while it fails and can not be told
 in just the ways that `OPEN` names; in any other way, a repair too, it fails, and its entry has to change. Ends with 1 where

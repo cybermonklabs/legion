@@ -222,6 +222,9 @@ A file or directory that a compile makes for itself under a random name is no in
   `lake build` keeps such a module too.
   The same should happen where a source catches the error of `bv_decide` after its time limit (`sat.timeout`) and goes on in another way: that is from reading the code, no test has tried it.
   `incremental-engine check --rerun N` compiles up to `N` kept modules again and names each that gives something else this time.
+- Root can change the access rights of a directory that belongs to root while a compile runs, and then the compile found other rights than the next one will.
+  The plug-in sees such a change only in directories of other users: those of root count as unchanged.
+  That is from reading the code, no test has tried it.
 - The plug-in sees that a file is below `/proc` by its path. It does not see it where a link elsewhere leads there.
 - A file can change after the compile read it and before the plug-in looks at it, and keep its time, where somebody wrote it through a memory map.
   Lean writes down a digest of the bytes that it read, and the plug-in compares it with the file as it is after the compile.
@@ -277,7 +280,7 @@ A file or directory that a compile makes for itself under a random name is no in
   A module that still imports a module that left the project, or looks for it from compile-time code, has to end as in a build from nothing, with a link to the directory of that module's files and without one, and may not be kept.
   A link at the path of one file (an output, `runtime.stamps`) leads to a file that no result had: an output takes the place of the link, and where nothing takes its place, the link stays and one line names it and where it leads.
   At the path where Lake writes the setup file of a module the plug-in writes nothing: a compile removes the link, and where outputs are put back it stays.
-  With the fault `copies` (`LINKS_CONTROL`), the cases of a link at an output fail.
+  With the fault `copies` of `test/faults.py`, the case of a link at an output fails.
   A case that the engine does not meet yet is marked open (`OPEN`): it says so in one line, and fails once it behaves in any other way.
 - `test/at_once.py` runs two builds at once: in one checkout, in two checkouts with one store, with one of them killed while its `lean` runs or while it puts files in their place, with two versions of one module, and with a package by path that another build compiles anew meanwhile, also with `module` files, with 12 importers decided at once, with native code of both versions in one place, with notes of the build service that another build puts in place, takes away or leaves after a kill, with a download and a file sent to the service that another build or a change meets, with two versions of a dependency side by side 20 times, and with 20 checkouts at once.
   Another case changes a file that a library needs (`[[input_file]]`) while a module reads it, beside a second checkout with other bytes in it; on a build service the library needs that file alone, as the service takes no directory that a library needs.

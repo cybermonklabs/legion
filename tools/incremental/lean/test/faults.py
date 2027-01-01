@@ -296,6 +296,17 @@ FAULTS = {
         "every unit of the store counts as gone, also one that the project has",
         [("main.rs", "store.units().filter(|unit| !plugin.has(unit))", 'store.units().filter(|unit| leanplug::fault("allgone") || !plugin.has(unit))')],
     ),
+    "copies": (
+        "the old outputs stay until the new ones come, and each is copied over what is there, also through a link, in place of a rename",
+        [
+            ("compile.rs", "        files.clear()?;\n", '        if !crate::fault("copies") {\n            files.clear()?;\n        }\n'),
+            (
+                "compile.rs",
+                "    if let Ok(after) = renamed(staged, file) {\n",
+                '    if crate::fault("copies") {\n        std::fs::copy(staged, file).map_err(|error| on(file, error))?;\n        gone(staged)?;\n        return Ok(std::fs::symlink_metadata(file).ok());\n    }\n    if let Ok(after) = renamed(staged, file) {\n',
+            )
+        ],
+    ),
     "lakefile-unsaid": (
         "a lakefile that changed while the run had it loaded is not said",
         [("main.rs", "    if !changed.is_empty() {\n", '    if !changed.is_empty() && !leanplug::fault("lakefile-unsaid") {\n')],
@@ -347,6 +358,10 @@ ARMS        other => panic!("there is no kind {other}"),
 # The faults that only `gone.py` finds: no edit of a project's sources puts a person's file at the place of an output, or
 # takes away a file of a unit that the project has
 OF_GONE = {"nolook", "allgone"}
+# the one that only `links.py` finds, as no edit puts a link at the place of an output,
+OF_LINKS = {"copies"}
+# and those that only `midrun.py` finds: they change only what a run says of its lakefile, and no end of a build
+OF_MIDRUN = {"lakefile-unsaid", "lakefile-said", "lakefile-made"}
 OF_SURROUNDINGS = {"by-name", "own-writes", "rights", "rights-beside", "denied", "programs", "before", "during", "late", "unlooked", "meanwhile", "own-doing", "not-opened", "failed-saw", "all-again", "answered", "leftover", "unread", "settled", "heartbeats"}
 
 
@@ -359,8 +374,8 @@ def controls(command):
     """The program that `main` made, once with each fault, as `run_edits.py` and `walks.py` take a control. No edit touches the
     toolchain, starts a program or changes an access right, and none gives a module that ran out of heartbeats other files: with
     those two faults of the toolchain `toolchain.py` has to fail, and with those in `OF_SURROUNDINGS` the cases of `surroundings.py`
-    that name them."""
-    return [(name, f"LEANPLUG_FAULT={name} {command}") for name in names() if "toolchain" not in name and name not in OF_SURROUNDINGS | OF_GONE] if command else []
+    that name them. `gone.py`, `links.py` and `midrun.py` have faults of their own too."""
+    return [(name, f"LEANPLUG_FAULT={name} {command}") for name in names() if "toolchain" not in name and name not in OF_SURROUNDINGS | OF_GONE | OF_LINKS | OF_MIDRUN] if command else []
 
 
 def plant(root):
