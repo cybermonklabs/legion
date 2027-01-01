@@ -9,6 +9,4 @@ var CommitUnderBoundForTest = commitUnderBound
 
 var LockRemovedDocumentForTest = lockRemovedDocument
 
-type StoreAttributeReadForTest = storeAttributeRead
-
 var CollectMyReviewsForTest = collectMyReviews

@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var routePutV1CommentsIdFollowersSessionId = core.DeclareRoute(core.RouteDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodPut,
 	Pattern:     "/api/v1/comments/{id}/followers/{session_id}",
 	Caller:      core.CallerRule{Kind: core.CallerFollowerForAPI},

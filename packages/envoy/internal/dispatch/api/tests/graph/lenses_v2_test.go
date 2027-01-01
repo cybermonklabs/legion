@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -517,25 +516,12 @@ func TestTheV2ChainReadKeepsTheReadersVisibility(t *testing.T) {
 	}
 }
 
-func TestTheV2LensKindsReadAnswersTheCatalogueAsTheV1SchemaDoes(t *testing.T) {
+func TestTheV2LensKindsReadAnswersTheStoresCatalogue(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	ctx := context.Background()
 
-	readV1 := func(trees bool) documents.BlockSchemaReadForTest {
-		t.Helper()
-		request := httptest.NewRequest(http.MethodGet, "/api/v1/schema/blocks", nil)
-		if trees {
-			request.Header.Set("Dispatch-Trees", "1")
-		}
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET /api/v1/schema/blocks: status=%d body=%s", response.Code, response.Body.String())
-		}
-		return apitest.DecodeBody[documents.BlockSchemaReadForTest](t, response)
-	}
-	readV2 := func(query string, trees bool) graph.LensKindsReadForTest {
+	read := func(query string, trees bool) graph.LensKindsReadForTest {
 		t.Helper()
 		request := httptest.NewRequest(http.MethodGet, "/api/v2/lens-kinds"+query, nil)
 		if trees {
@@ -549,27 +535,26 @@ func TestTheV2LensKindsReadAnswersTheCatalogueAsTheV1SchemaDoes(t *testing.T) {
 		return apitest.DecodeBody[graph.LensKindsReadForTest](t, response)
 	}
 
-	v1 := readV1(false)
-	v2 := readV2("", false)
-	if len(v2.Items) == 0 || v2.Total != len(v1.LensKinds) || v2.Limit != v2.Total || v2.Offset != 0 {
-		t.Fatalf("v2 catalogue envelope = total:%d limit:%d offset:%d items:%d; v1 has %d",
-			v2.Total, v2.Limit, v2.Offset, len(v2.Items), len(v1.LensKinds))
+	requireStoresCatalogue := func(when string, answer graph.LensKindsReadForTest) {
+		t.Helper()
+		stored := storedLensKinds(t, ctx, database)
+		if len(stored) == 0 || answer.Total != len(stored) || answer.Limit != answer.Total || answer.Offset != 0 {
+			t.Fatalf("%s, the catalogue envelope = total:%d limit:%d offset:%d items:%d; the store holds %d kinds",
+				when, answer.Total, answer.Limit, answer.Offset, len(answer.Items), len(stored))
+		}
+		if !reflect.DeepEqual(answer.Items, stored) {
+			t.Fatalf("%s, the lens kinds differ from the store's:\n  read:   %+v\n  stored: %+v", when, answer.Items, stored)
+		}
 	}
-	if !reflect.DeepEqual(v2.Items, v1.LensKinds) {
-		t.Fatalf("v2 lens-kinds items differ from v1 schema lens_kinds:\n  v2: %+v\n  v1: %+v", v2.Items, v1.LensKinds)
-	}
+	whole := read("", false)
+	requireStoresCatalogue("at the start", whole)
 
-	v1Trees, v2Trees := readV1(true), readV2("", true)
-	if !reflect.DeepEqual(v2Trees.Items, v1Trees.LensKinds) {
-		t.Fatalf("v2 lens-kinds with Dispatch-Trees: 1 differs from v1")
-	}
-
-	paged := readV2("?limit=3&offset=2", false)
-	if paged.Total != v2.Total || paged.Limit != 3 || paged.Offset != 2 || !reflect.DeepEqual(paged.Items, v2.Items[2:5]) {
+	paged := read("?limit=3&offset=2", false)
+	if paged.Total != whole.Total || paged.Limit != 3 || paged.Offset != 2 || !reflect.DeepEqual(paged.Items, whole.Items[2:5]) {
 		t.Fatalf("paged lens-kinds = %+v, want slice [2:5]", paged)
 	}
-	empty := readV2("?limit=3&offset=1000", true)
-	if empty.Total != v2.Total || empty.Limit != 3 || empty.Offset != 1000 || empty.Items == nil || len(empty.Items) != 0 {
+	empty := read("?limit=3&offset=1000", true)
+	if empty.Total != whole.Total || empty.Limit != 3 || empty.Offset != 1000 || empty.Items == nil || len(empty.Items) != 0 {
 		t.Fatalf("empty lens-kinds page = %+v, want the same total and a non-nil empty items slice", empty)
 	}
 
@@ -590,16 +575,10 @@ func TestTheV2LensKindsReadAnswersTheCatalogueAsTheV1SchemaDoes(t *testing.T) {
 		t.Fatalf("commit add lens kind: %v", err)
 	}
 
-	v1After := readV1(false)
-	v2After := readV2("", false)
-	if v1After.Version != v1.Version {
-		t.Errorf("v1 block schema version moved %d -> %d", v1.Version, v1After.Version)
-	}
-	if !reflect.DeepEqual(v2After.Items, v1After.LensKinds) {
-		t.Fatalf("after add, v2 lens-kinds differs from v1 schema lens_kinds")
-	}
+	after := read("", false)
+	requireStoresCatalogue("after the add", after)
 	found := false
-	for _, kind := range v2After.Items {
+	for _, kind := range after.Items {
 		if kind.ID == added.ID {
 			found = true
 			if kind.Ref != "dispatch://lens_kind/"+added.ID || kind.Words != added.Words ||
@@ -612,4 +591,30 @@ func TestTheV2LensKindsReadAnswersTheCatalogueAsTheV1SchemaDoes(t *testing.T) {
 	if !found {
 		t.Fatalf("added lens kind %q missing from next GET /api/v2/lens-kinds", added.ID)
 	}
+}
+
+func storedLensKinds(t *testing.T, ctx context.Context, database *store.Store) []core.LensKindReadForTest {
+	t.Helper()
+	rows, err := database.Pool.Query(ctx, `
+		select kind.id, kind.attributes->>'words', source.id, source.attributes->>'standard', source.attributes->>'reference'
+		from graph_nodes kind
+		join graph_edges tie on tie.from_kind = kind.kind and tie.from_id = kind.id and tie.kind = 'constrained_by'
+		join graph_nodes source on source.kind = tie.to_kind and source.id = tie.to_id
+		where kind.kind = $1 and kind.state = 'live'
+		order by kind.id collate "C"`, graphstore.KindLensKind)
+	if err != nil {
+		t.Fatalf("read the stored lens kinds: %v", err)
+	}
+	kinds, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (core.LensKindReadForTest, error) {
+		var kind core.LensKindReadForTest
+		var source core.LensKindSourceReadForTest
+		err := row.Scan(&kind.ID, &kind.Words, &source.ID, &source.Standard, &source.Reference)
+		kind.Ref, source.Ref = "dispatch://lens_kind/"+kind.ID, "dispatch://constraint/"+source.ID
+		kind.Sources = []core.LensKindSourceReadForTest{source}
+		return kind, err
+	})
+	if err != nil {
+		t.Fatalf("collect the stored lens kinds: %v", err)
+	}
+	return kinds
 }
