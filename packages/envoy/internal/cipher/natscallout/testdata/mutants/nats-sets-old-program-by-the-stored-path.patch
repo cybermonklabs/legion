@@ -1,0 +1,24 @@
+# nats-sets-old-program-by-the-stored-path: the servers compare the stored path of a session with their list, in place of the one that its token was told.
+# package: ./cmd/cipherd/
+# must fail: TestAProgramTooOldForNativeStillRegisters/a_request_that_names_no_paths
+# must fail: TestAProgramTooOldForNativeStillRegisters/a_request_that_names_legacy
+--- a/packages/envoy/internal/cipher/natscallout/stored_path.go
++++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
+@@ -35,14 +35,14 @@
+ }
+ 
+ func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision Decision) (Decision, error) {
+-	if told := pathTold(valid.answer); deps.LetsIn != nil && !slices.Contains(deps.LetsIn, told) {
+-		return Decision{}, pathNotHere(valid.answer.Session, told)
+-	}
+ 	var admission sessionpath.Admission
+ 	if deps.Paths != nil {
+ 		var err error
+ 		if admission, err = admitPath(ctx, deps, valid.answer); err != nil {
+ 			return Decision{}, err
++		}
++		if told := admission.Path; deps.LetsIn != nil && !slices.Contains(deps.LetsIn, told) {
++			return Decision{}, pathNotHere(valid.answer.Session, told)
+ 		}
+ 		if decision.Grant, err = pathGrant(deps, valid, admission, decision.Account, decision.Grant); err != nil {
+ 			return Decision{}, err
