@@ -3,15 +3,42 @@ import { isRequirementNodeAddress } from "@legion/contracts/dispatch-block-ref";
 import { referenceTargetsQuery } from "../../api/queries";
 import type { Artifact, ArtifactBlock } from "../../api/types";
 import { blockPointers } from "../doc/block-pointers";
+import { estimateMinutes } from "../issue-page/plan-filter/gantt-rows";
 import { addAskedReference } from "../refs/asked-references";
 import { withBlock } from "../refs/block-reference";
 import { buildDispatchReference, documentRoute, type ItemReference } from "../refs/routes";
+import { type PlanEntry, planOrder } from "./plan-order";
 
 export interface PlanTask {
   readonly id: string;
   readonly reference: ItemReference;
   readonly serves: readonly string[];
   readonly needs: readonly string[];
+  readonly child?: string;
+  readonly size?: number;
+  readonly words?: string;
+}
+
+export function planTaskKey(task: Pick<PlanTask, "child" | "id">): string {
+  return task.child === undefined ? task.id : `${task.child}/${task.id}`;
+}
+
+function unpinned(reference: string): string {
+  return reference.replace(/@[^/#]*(?=#)/, "");
+}
+
+export function orderedPlanTasks(tasks: readonly PlanTask[]): readonly PlanEntry<PlanTask>[] {
+  const keys = new Map(tasks.map((task) => [unpinned(task.reference), planTaskKey(task)]));
+  const rows = tasks.map((task) => ({
+    dependsOn: task.needs.flatMap((reference) => keys.get(unpinned(reference)) ?? []),
+    key: planTaskKey(task),
+    task,
+  }));
+  return planOrder(rows).map((entry) =>
+    entry.kind === "row"
+      ? { kind: "row", row: entry.row.task }
+      : { kind: "cycle", rows: entry.rows.map((row) => row.task) }
+  );
 }
 
 export function planTasks(
@@ -24,16 +51,19 @@ export function planTasks(
     .filter((block) => block.type === "plan_task")
     .flatMap((block) => {
       const route = withBlock(document, block.id);
-      return route === undefined
-        ? []
-        : [
-            {
-              id: block.id,
-              reference: buildDispatchReference(route),
-              serves: blockPointers(block, "serves"),
-              needs: blockPointers(block, "needs"),
-            },
-          ];
+      if (route === undefined) return [];
+      const size = estimateMinutes(
+        block.attributes?.find((attribute) => attribute.name === "size")?.value
+      );
+      return [
+        {
+          id: block.id,
+          reference: buildDispatchReference(route),
+          serves: blockPointers(block, "serves"),
+          needs: blockPointers(block, "needs"),
+          ...(size === undefined ? {} : { size }),
+        },
+      ];
     });
 }
 
