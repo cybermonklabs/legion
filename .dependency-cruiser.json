@@ -65,6 +65,7 @@
           "^packages/dispatch/web/src/features/ask-body/AskOptionList\\.tsx$",
           "^packages/dispatch/web/src/features/ask-body/DeclineControl\\.tsx$",
           "^packages/dispatch/web/src/features/ask-body/RewriteInstructionsBox\\.tsx$",
+          "^packages/dispatch/web/src/features/ask-body/answer-actions-slot\\.ts$",
           "^packages/dispatch/web/src/features/ask-body/answer-change\\.ts$",
           "^packages/dispatch/web/src/features/ask-body/ask-agent\\.tsx$",
           "^packages/dispatch/web/src/features/ask-body/ask-body-words\\.ts$",

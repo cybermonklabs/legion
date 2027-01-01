@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
@@ -1222,6 +1223,10 @@ func TestConversationMarksWhatAPersonRejectedAndWhatItsWriterWithdrew(t *testing
 	c.goneUnguarded("requirement", ids["barred"], bar, cvAt(17))
 
 	page := c.read("alice", "", false)
+	storetest.LeaveWritersToEvents(t, c.database, graphstore.AttributeState)
+	if left := c.read("alice", "", false); !reflect.DeepEqual(left.Nodes, page.Nodes) {
+		t.Errorf("with each writer of a state in its event alone the conversation reads\n%+v\nwant it as with each writer in its tuple\n%+v", left.Nodes, page.Nodes)
+	}
 	order := []string{"post", "kept", "rejected", "rejected-ch", "withdrawn", "withdrawn-ch", "unproven", "own", "own-ch", "acted", "tokened", "barred"}
 	if got := cvIDs(page.Nodes); !slices.Equal(got, cvNamed(ids, order...)) {
 		t.Fatalf("nodes = %v, want %v: a withdrawn requirement with its withdrawn check and nothing else under it is not in the read",

@@ -335,8 +335,12 @@ func TestTheListSeedWritesTheSizesItIsAsked(t *testing.T) {
 		 values ('OT-1', 'OT', 1, 'Other', 'todo', '{"kind":"user","id":"someone"}', now(), now(), 'r000001', 9)`,
 		`insert into asks (id, issue_key, author, question, created_at)
 		 values ('00000000-0000-4000-8000-000000000001', 'OT-1', '{"kind":"user","id":"someone"}', 'Other?', now())`,
-		`insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at)
-		 values ('OT-1', 1, 'ask.opened', '{"kind":"user","id":"someone"}', '{"id":"00000000-0000-4000-8000-000000000001"}', false, now(), now())`,
+		`with written as (
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			 values ('OT-1', 1, 'ask.opened', '{"kind":"user","id":"someone"}', '{"id":"00000000-0000-4000-8000-000000000001"}', false, now())
+			returning id, created_at
+		)
+		insert into event_delivery_state (id, published_at) select id, created_at from written`,
 	} {
 		if _, err := pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("write the other seed's rows: %v", err)

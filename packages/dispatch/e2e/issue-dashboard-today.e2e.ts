@@ -76,7 +76,7 @@ import { focusThePage } from "./issue-page-g";
 import { openPreset } from "./issue-page-i";
 import { withIssuePage } from "./issue-page-option";
 import { verificationCard } from "./issue-page-v";
-import { expectView, viewButton } from "./issue-views";
+import { expectView, viewTab } from "./issue-views";
 import { expect, type Locator, type Page, test } from "./test";
 import { expectNothingLater, watchLoad } from "./traffic";
 
@@ -117,12 +117,8 @@ test("Dashboard is today's first tab, opens at /dashboard and loads its chunk on
   await page.goto(`/issues/${key}`);
   const tabs = page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab");
   await expect(tabs.first()).toHaveAccessibleName("Dashboard");
-  await expect(viewButton(page, "Plan")).toBeVisible();
-  await expect(
-    page
-      .getByRole("group", { exact: true, name: "View" })
-      .getByRole("button", { exact: true, name: "Steps" })
-  ).toHaveCount(0);
+  await expect(viewTab(page, "Plan")).toBeVisible();
+  await expect(tabs.filter({ hasText: "Steps" })).toHaveCount(0);
   await expect(page.getByRole("tab", { name: /^Artifacts( \d+)?$/ })).toBeVisible();
   await expectNothingLater(page, reads, () => expectView(page, "Spec"));
   expect(chunks, "today's page fetched Dashboard's chunk before the tab opened").toEqual([]);

@@ -527,14 +527,40 @@ type ReplyParent =
   | { readonly kind: "direct"; readonly attempt: number }
   | { readonly kind: "no-comment"; readonly refusal: unknown };
 
+type Delivered = Pick<MessageDelivery, "attempt"> &
+  Partial<Pick<MessageDelivery, "accepted_as" | "withdrawn_at">> & {
+    readonly session_id?: string | null;
+  };
+
 function newestAttemptThatReached(
-  deliveries: Comment["deliveries"],
+  deliveries: readonly Delivered[] | null | undefined,
   session: string | undefined
 ): number {
-  const reached = (deliveries ?? []).filter((delivery) => delivery.session_id != null);
+  const reached = (deliveries ?? []).filter(
+    (delivery) => Boolean(delivery.session_id) && delivery.withdrawn_at == null
+  );
   const own = reached.filter((delivery) => delivery.session_id === session);
-  const answerable = own.length > 0 ? own : reached;
+  const accepted = own.filter((delivery) => delivery.accepted_as === "user_turn");
+  const answerable = [accepted, own].find((attempts) => attempts.length > 0) ?? reached;
   return Math.max(1, ...answerable.map((delivery) => delivery.attempt));
+}
+
+const isHiddenThread = (error: unknown): boolean =>
+  (dispatchAnswered(error, 403) && error.code === "THREAD_FORBIDDEN") ||
+  (dispatchAnswered(error, 400) && error.code === "SESSION_REQUIRED");
+
+async function messageAttempt(
+  { client, hostSession }: CommandContext,
+  id: string
+): Promise<number> {
+  try {
+    const { message, replies } = await client.getMessageThread(id, hostSession || undefined);
+    const named = [message, ...(replies ?? [])].find((post) => post.id === id);
+    return newestAttemptThatReached(named?.deliveries, hostSession);
+  } catch (error) {
+    if (isHiddenThread(error) || dispatchNotFound(error, "message")) return 1;
+    throw error;
+  }
 }
 
 async function replyParent(context: CommandContext, id: string): Promise<ReplyParent> {
@@ -543,12 +569,7 @@ async function replyParent(context: CommandContext, id: string): Promise<ReplyPa
   try {
     parent = (await client.getComment(id, {}, undefined, hostSession || undefined)).comment;
   } catch (error) {
-    if (
-      (dispatchAnswered(error, 403) && error.code === "THREAD_FORBIDDEN") ||
-      (dispatchAnswered(error, 400) && error.code === "SESSION_REQUIRED")
-    ) {
-      return { kind: "direct", attempt: 1 };
-    }
+    if (isHiddenThread(error)) return { kind: "direct", attempt: 1 };
     const refusal = refuseMissingPost(error, { kind: "comment", id });
     if (hostSession && dispatchNotFound(error, "comment")) return { kind: "no-comment", refusal };
     throw refusal;
@@ -914,6 +935,7 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
   const inReplyTo = target?.id;
   const written = stringArg(args, "body");
   if (owner === null && inReplyTo !== undefined) {
+    const attempt = await messageAttempt(context, inReplyTo);
     let body = written;
     if (pictures.length > 0) {
       if (!hostSession) {
@@ -924,7 +946,7 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
       );
     }
     const reply = await client
-      .messageReply(inReplyTo, { body, attempt: 1, actor }, { followUp: true })
+      .messageReply(inReplyTo, { body, attempt, actor }, { followUp: true })
       .catch((error: unknown) => {
         throw answerFailure(error, conversationReadBack(inReplyTo));
       });

@@ -29,11 +29,11 @@ import {
 import { useQueriesOnScreen } from "../features/shell/useQueriesOnScreen";
 import { resetReadObservation } from "../lib/read-observation";
 import { BACKGROUND_REFILL_MS, BackgroundBudget } from "./background-budget";
-import { createApiClient, REQUEST_DEADLINE_MS } from "./client";
+import { createApiClient, isReadRefusal, REQUEST_DEADLINE_MS } from "./client";
 import { useEventFeed } from "./event-feed";
 import { everyIssue } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
-import { whoAmIQuery } from "./queries";
+import { issueQuery as issueRead, whoAmIQuery } from "./queries";
 import { askSignInAgain, DispatchQueryClient, readAfresh } from "./query-client";
 import { owedRefreshes, ownQuery, refreshQueries, trackQueryFetches } from "./query-refresh";
 import { BACKGROUND_BURST, backgroundRead, limitBackgroundReads, readingAs } from "./read-purpose";
@@ -318,6 +318,25 @@ test("the window's focus and the network's return end no wait of a background re
     await advance(100);
     expect({ event, sent: sent.length }).toEqual({ event, sent: 1 });
   }
+});
+
+test("an issue read the server refuses ends at its first refusal, with no retry waiting for a start", async () => {
+  const client = page();
+  const observer = new QueryObserver(client, { ...issueRead("CORE-1"), staleTime: 0 });
+  stops.push(observer.subscribe(() => undefined));
+  await advance(3_000);
+  expect(observer.getCurrentResult().status).toBe("success");
+  sent = [];
+  grantOnly(1);
+  network.mockImplementation((async () => {
+    sent.push({ at: Date.now(), path: "refused", read: "background" });
+    return Response.json({ code: "ISSUE_NOT_FOUND", error: "issue not found" }, { status: 404 });
+  }) as unknown as typeof fetch);
+  refreshQueries(client);
+  await advance(2_000);
+  expect(sent).toHaveLength(1);
+  const { error, status } = observer.getCurrentResult();
+  expect({ refused: isReadRefusal(error), status }).toEqual({ refused: true, status: "error" });
 });
 
 test("each further request of a background read claims a start of its own, and its wait is no silence of Dispatch", async () => {

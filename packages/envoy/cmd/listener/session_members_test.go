@@ -173,7 +173,7 @@ func TestAFrameTellsWhichAgentActedForAPersonOnlyToThatAgent(t *testing.T) {
 				}
 				continue
 			}
-			hidden := `{"session":"dispatch","token_name":"architect","scopes":["person"]}`
+			hidden := `{"session":"dispatch"}`
 			_, around, shown := readFrame(t, output)
 			if !reflect.DeepEqual(shown, withValueReplaced(t, payload, act, hidden)) || !reflect.DeepEqual(around, withValueReplaced(t, stored, act, hidden)) {
 				t.Errorf("%s: the session gets %s, want the person with a hidden agent in the event, the author and both answers", reader.name, output)

@@ -43,7 +43,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 			hold := testnats.StartHandshakeHold(t, url)
 			publisher, err := envoybustest.Connect([]string{hold.URL()}, envoybustest.WithConnectInBackground(),
-				envoybustest.WithSilentCutDetection(), envoybustest.WithPublishAcknowledgementClock(clocktest.Held()))
+				envoybustest.WithSilentCutDetection(), envoybustest.WithPublishAcknowledgementClock(clocktest.Held()), envoybustest.WithLogger(envoybustest.Logger(t)))
 			if err != nil {
 				t.Fatalf("connect the publisher: %v", err)
 			}

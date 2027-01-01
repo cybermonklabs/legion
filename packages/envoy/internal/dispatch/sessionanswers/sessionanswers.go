@@ -159,7 +159,7 @@ const receiptTypes = `('comment.delivery', 'message.delivery')`
 // read (api's endUnreadableIntent). It has no receipt, so a read as of a bound and a read at a cut go
 // on listing its post, and a read of the attempts' states now does not. The test is of the attempts,
 // never of the intent, which can settle with no event after another writer's receipt (api's
-// settleRelayIntent).
+// SettleRelayIntent).
 //
 // As of the event id bound, where it is not empty, the receipts at or below it say which attempts
 // had settled, whatever the attempts' states are now, each attempt's newest receipt its own. With
@@ -609,7 +609,7 @@ func movedAttempts(posts, bound string) string {
 
 // movedPostsQuery reads the posts that receipts after the event id $1 name, as they carry them
 // (receiptPost), along events_pkey from $1 to the newest event the snapshot sees: at a full read's
-// position, the horizon api proved after the request began (sinceHorizon), they are the few events
+// position, the horizon api proved after the request began (SinceHorizon), they are the few events
 // committed while the read ran. ListAsOf runs it under its generic plan (listAsOfPlan), and both
 // ends bound the range so that plan prices it as a small share of the log and reads events_pkey:
 // bounded below alone, it would price a third of the log. The receipt tests sit outside the scan,
@@ -959,7 +959,7 @@ func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session st
 }
 
 // ListAsOf is a full read that hands out a cursor: the position at horizon, an event id at or below
-// which every event is final that api proved after the request began (sinceHorizon), and the list
+// which every event is final that api proved after the request began (SinceHorizon), and the list
 // as of that position with the window's start since, both read in one repeatable-read snapshot, so
 // the list is the one the position describes: a write that commits after the horizon is in no
 // source the position bounds (itemSources), whether or not the snapshot sees it, and the next after

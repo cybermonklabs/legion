@@ -867,11 +867,14 @@ func seedAdviceHistory(t *testing.T, database *store.Store, issueKey, actor stri
 	if _, err := tx.Exec(ctx, `
 		with advanced as (
 			update issues set last_seq = last_seq + $2 where key = $1 returning last_seq
+		), written as (
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select $1, last_seq - $2 + ordinal, 'message.created',
+			       jsonb_build_object('kind', 'session', 'id', $3::text), '{}'::jsonb, false
+			from advanced cross join generate_series(1, $2::int) ordinal
+			returning id
 		)
-		insert into events (issue_key, seq, type, actor, payload, notify, published_at)
-		select $1, last_seq - $2 + ordinal, 'message.created',
-		       jsonb_build_object('kind', 'session', 'id', $3::text), '{}'::jsonb, false, now()
-		from advanced cross join generate_series(1, $2::int) ordinal
+		insert into event_delivery_state (id, published_at) select id, now() from written
 	`, issueKey, count, actor); err != nil {
 		t.Fatalf("seed events for %s: %v", issueKey, err)
 	}

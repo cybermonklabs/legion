@@ -323,7 +323,7 @@ func TestATakeThatLandsWhileARelayWaitsForItsTurnOutlivesTheStop(t *testing.T) {
 // (renewPendingIntentClaims), and a relay's wait for its turn and its send can together last
 // longer than that. An issue message to a session the listener has no record of, past the
 // listener's take-over window, is queued by the relay itself once it has taken its claim again
-// (renewCommentIntentClaim, queueForUnknownSession): the issue message route stores it as a
+// (renewCommentIntentClaim, QueueForUnknownSession): the issue message route stores it as a
 // comment whose one mention queues for an unknown session. That write takes the attempt while it
 // carries the intent's own claim, renewed or not, so the relay still queues the message rather
 // than reading its claim lost and settling it failed with nothing queued (dispatch://INFRA-7343,

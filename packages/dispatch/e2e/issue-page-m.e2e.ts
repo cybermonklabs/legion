@@ -191,7 +191,7 @@ import {
 } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { approvalChip, viewportAt } from "./issue-page-p";
-import { viewButton } from "./issue-views";
+import { viewTab } from "./issue-views";
 import { answerTo } from "./keyed-writes";
 import { seedLegionState } from "./legion-state-seed";
 import { commentWithBody } from "./margin-helpers";
@@ -7983,7 +7983,7 @@ test("an issue address with ?issue_page=new opens the new page with the setting 
 
     await page.goto(`/issues/${issue.key}`);
     await expect(
-      viewButton(page, "Spec"),
+      viewTab(page, "Spec"),
       "the address without the parameter drew no view of today's page"
     ).toBeVisible();
     await expect(

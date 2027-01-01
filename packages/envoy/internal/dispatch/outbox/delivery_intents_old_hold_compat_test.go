@@ -103,7 +103,7 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 		}
 	})
 
-	publisher, err := envoybustest.Connect([]string{url})
+	publisher, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the new publisher: %v", err)
 	}

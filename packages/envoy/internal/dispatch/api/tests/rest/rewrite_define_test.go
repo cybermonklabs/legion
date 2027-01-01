@@ -792,7 +792,7 @@ func TestTheRewriteEventsAreQuietAndReachNoSession(t *testing.T) {
 	rig.Rewrite(id)
 	rig.WaitRewrite(id, model.RewriteFailed)
 	rows, err := rig.Database.Pool.Query(context.Background(), `
-		select type, notify, payload, published_destinations from events
+		select type, notify, payload, published_destinations from event_delivery
 		where type in ('ask.rewriting', 'ask.rewrite_failed') and payload->>'id' = $1 order by id`, id)
 	if err != nil {
 		t.Fatal(err)

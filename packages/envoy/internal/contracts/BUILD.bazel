@@ -63,6 +63,7 @@ go_test(
         "approval_frame_test.go",
         "ci_lane_test.go",
         "ci_observations_test.go",
+        "ci_reference_test.go",
         "ci_repair_test.go",
         "ci_unattributed_test.go",
         "decode_fault_test.go",

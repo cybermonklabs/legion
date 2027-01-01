@@ -525,6 +525,50 @@ test("on a phone a full review panel leaves every button of the selection bar in
   }
 });
 
+// SLOW(>=2s): it opens the spec once for each of the four buttons.
+test("on a phone a tap on each button of the selection bar acts, also where the browser takes the focus from the editor first, as Safari on an iPhone does @phone @phone-only", async ({
+  browser,
+}) => {
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    await openOnAPhone(page, "A bar pressed by touch");
+    await page.addInitScript(() => {
+      window.addEventListener(
+        "pointerdown",
+        (event) => {
+          event.preventDefault = () => {};
+        },
+        { capture: true }
+      );
+      window.addEventListener("mousedown", (event) => {
+        if (event.defaultPrevented) return;
+        event.preventDefault();
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      });
+    });
+    const opens = {
+      Ask: composer(page),
+      Comment: composer(page),
+      Define: page.locator("[data-define-popover]"),
+      Suggest: composer(page),
+    };
+    for (const [name, opened] of Object.entries(opens)) {
+      await test.step(name, async () => {
+        await page.reload();
+        await selectEditorText(page, "brown");
+        await expect(opened).toHaveCount(0);
+        await actionBar(page).getByRole("button", { exact: true, name }).tap();
+        await expect(opened).toBeInViewport();
+        await expect(actionBar(page)).toBeHidden();
+      });
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("a phone can open a project document's Comments margin sheet @phone @phone-only", async ({
   browser,
