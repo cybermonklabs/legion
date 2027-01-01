@@ -248,7 +248,7 @@ func scanPullRequest(row pgx.Row, extra ...any) (DeliveryPullRequest, error) {
 	return pr, nil
 }
 
-func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullRequest, stale bool, mergeEventAt *time.Time) error {
+func upsertPullRequestRow(ctx context.Context, tx pgx.Tx, pr DeliveryPullRequest, stale bool, mergeEventAt *time.Time) error {
 	sessions := pr.Sessions
 	if sessions == nil {
 		sessions = []string{}
@@ -260,7 +260,10 @@ func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullReques
 			nonNil(a.BodyTrailerKeys), nonNil(a.CommitTrailerKeys), nonNil(a.TitleOnlyKeys)}
 		headRepo = a.HeadRepo
 	}
-	_, err := q.Exec(ctx, `
+	if err := lockPullRequestRows(ctx, tx, pr.Repo, pr.Number); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
 		insert into delivery_pull_requests (
 			repo, number, title, url, author, created_at, merged_at, first_commit_at,
 			merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial,
@@ -303,7 +306,10 @@ func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullReques
 		pr.Repo, pr.Number, pr.Title, pr.URL, pr.Author, pr.CreatedAt, pr.MergedAt, pr.FirstCommitAt,
 		pr.MergeCommitSHA, pr.Additions, pr.Deletions, pr.Rework, pr.IssueKey, sessions, pr.Partial,
 		inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5], headRepo, stale, inputs[6], mergeEventAt,
-	)
+	); err != nil {
+		return err
+	}
+	_, err := writeAttributions(ctx, tx, deployOfAnotherMergeQuery, pr.Repo, pr.Number)
 	return err
 }
 

@@ -18,7 +18,7 @@ import (
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -2086,9 +2086,6 @@ func sha256ReviewHeadsDrift(rt runtime.Runtime, issue, pod string, group []super
 	return reasons
 }
 
-// sha256ReviewHeadLack says whether c's launch waits on pod because it reviews a SHA-256
-// repository's head and the pod's role-init cannot prepare one (the sandbox's
-// reviewRoleAwaitsCommits refuses that launch until a round replaces the pod).
 func sha256ReviewHeadLack(rt runtime.Runtime, issue, pod string, c supervise.Claim) (runtime.DriftReason, bool) {
 	heads, ok := rt.(runtime.IssuePodSHA256ReviewHeads)
 	if !ok || pod == "" || c.Locator != nil || podOf(c.AwaitsPod) != pod || commitid.FormatName(c.ReviewLaunchHead) != commitid.SHA256 {
@@ -2292,11 +2289,6 @@ func groupPod(group []supervise.Claim) (string, bool) {
 	return pod, false
 }
 
-// forgetLeftPods clears, in this reading of an issue's claims, the process of each claim that runs
-// nothing in a pod that no other claim of the issue runs in or waits on. A claim keeps the place of
-// its last process, and a replacement starts no agent whose work ended in the new pod, so that place
-// would read as a second pod for as long as the issue lives, and no round would open again. A claim
-// that records the round over that pod keeps it: the replacement is in flight.
 func forgetLeftPods(group []supervise.Claim) {
 	used := map[string]bool{}
 	for _, c := range group {
@@ -2723,7 +2715,7 @@ func blockedVolumeRestart(reason string) string {
 
 func keptDiskLocation(issue, unpushed string, moved repositoryMove) string {
 	if !moved.from.IsZero() {
-		if old, err := sandbox.WorkspaceDir(moved.from, issue); err == nil {
+		if old, err := rolestart.WorkspaceDir(moved.from, issue); err == nil {
 			return fmt.Sprintf("%[3]s is on that volume, in the workspace of `%[1]s` at `%[2]s`. When you can access the retained volume, read that work at `%[2]s`. ", moved.from, old, unpushed) +
 				saveOldWork
 		}
@@ -2788,7 +2780,7 @@ const saveOldWork = "Have each role resolve only its own unpublished work. Push 
 
 func keptDiskMessage(issue, unpushed string, moved repositoryMove) string {
 	if moved != (repositoryMove{}) {
-		if old, err := sandbox.WorkspaceDir(moved.from, issue); err == nil {
+		if old, err := rolestart.WorkspaceDir(moved.from, issue); err == nil {
 			if moved.unread() {
 				return fmt.Sprintf("%[3]s is on that volume, "+
 					"in the workspace of `%[1]s` at `%[2]s`. "+
