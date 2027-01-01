@@ -2168,12 +2168,12 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 				t.Errorf("replaySchemas refused %q, want %q\nerror: %v", refusals, tc.wantRefusals, err)
 			}
 			for _, column := range tc.wantNotRun {
-				want := "Subtests named " + column + " not covered: the candidate migrations add that column, and no subtest of that name ran on the untouched v49.0.0 schema\n"
+				want := "Left out on the candidate-migrated schema: any subtest named " + column + " one level below a test; the candidate migrations add that column, and no subtest of that name ran on the untouched v49.0.0 schema\n"
 				if !strings.Contains(out.String(), want) {
 					t.Errorf("output does not say %q:\n%s", want, out.String())
 				}
 			}
-			if got := strings.Count(out.String(), "Subtests named "); got != len(tc.wantNotRun) {
+			if got := strings.Count(out.String(), "Left out on the candidate-migrated schema: "); got != len(tc.wantNotRun) {
 				t.Errorf("output names %d left-out subtests, want %d:\n%s", got, len(tc.wantNotRun), out.String())
 			}
 			if strings.Contains(out.String(), "the replay ran an old catalog assertion") {
