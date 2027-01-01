@@ -8,6 +8,8 @@ A new test of a subject that has more than one goes to the one of its topic:
 
 |Package|What it tests|
 |---|---|
+|`documents`|a document's text, blocks, anchors and edits|
+|`artifacts`|artifacts: uploads, versions, approvals, reviews and reads, a document's socket and its search, and suggestions of similar issues|
 |`issues`|an issue's fields, tree, links and steps|
 |`issuelists`|the lists of issues and their query plans|
 |`issuestate`|status changes, closes, claims and role holders|
