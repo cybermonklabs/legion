@@ -109,7 +109,7 @@ async function unreadThreads(): Promise<string[]> {
 }
 
 const DESKTOP = {
-  colorScheme: "light",
+  colorScheme: "dark",
   deviceScaleFactor: 2,
   viewport: { height: 900, width: 1440 },
 } as const;
@@ -130,10 +130,16 @@ test("pictures of the kind signs in the Inbox and the answer panel", async ({
     await page.locator(`[data-inbox-row="${seeded.question}"]`).first().click();
     await expect(page.locator("[data-ask-glyph]").first()).toBeVisible();
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
-    await testInfo.attach("inbox.png", {
-      body: await page.screenshot({ animations: "disabled" }),
-      contentType: "image/png",
-    });
+    for (const shown of ["before", "after"]) {
+      await page.evaluate((set) => {
+        for (const sign of document.querySelectorAll<SVGElement>("[data-signs-set]"))
+          sign.style.display = sign.dataset["signsSet"] === set ? "" : "none";
+      }, shown);
+      await testInfo.attach(`inbox-${shown}-dark.png`, {
+        body: await page.screenshot({ animations: "disabled" }),
+        contentType: "image/png",
+      });
+    }
     await page.route("**/api/v1/going/capability", (route) =>
       route.fulfill({
         json: {
