@@ -91,6 +91,9 @@ func ServerRefusal(err error) (words string, refused bool) {
 	if denied, ok := errors.AsType[*publishDenied](err); ok {
 		return denied.violation.Error(), true
 	}
+	if uncertain, ok := errors.AsType[*publishUncertain](err); ok {
+		return uncertain.violation.Error(), true
+	}
 	if replies, ok := errors.AsType[*repliesRefused](err); ok {
 		return replies.refusal.Error(), true
 	}
@@ -470,6 +473,9 @@ func (r *RoleServiceRequester) requestOnItsReply(ctx context.Context, watch conn
 		doubt.Store(&sent)
 	}
 	alone := r.sends.end(send, sent == nil || denied || unconfirmed)
+	if uncertain, ok := errors.AsType[*publishUncertain](sent); ok && alone {
+		sent, denied, unconfirmed = deniedPublishError(uncertain.subject, uncertain.violation), true, false
+	}
 	switch {
 	case sent == nil, unconfirmed, denied && !alone:
 	case errors.Is(sent, ErrRequestLostWithConnection):

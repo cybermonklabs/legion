@@ -5,14 +5,12 @@ import (
 	"errors"
 	"slices"
 	"sync"
-	"time"
 
 	"github.com/nats-io/nats.go"
 )
 
 type heardErrors struct {
 	mu      sync.Mutex
-	last    time.Time
 	handled map[*nats.Conn]handledErrors
 	watches map[*errorWatch]struct{}
 }
@@ -35,18 +33,8 @@ type errorWatch struct {
 	down       bool
 	reconnects uint64
 	behind     bool
-	from       time.Time
 	heard      []heardError
 	more       chan struct{}
-}
-
-func (h *heardErrors) nextLocked() time.Time {
-	at := time.Now()
-	if !at.After(h.last) {
-		at = h.last.Add(1)
-	}
-	h.last = at
-	return at
 }
 
 func (h *heardErrors) handledLocked(conn *nats.Conn, change func(*handledErrors)) {
@@ -59,10 +47,9 @@ func (h *heardErrors) handledLocked(conn *nats.Conn, change func(*handledErrors)
 	h.handled[conn] = handled
 }
 
-func (h *heardErrors) hear(conn *nats.Conn, err error) (at time.Time) {
+func (h *heardErrors) hear(conn *nats.Conn, err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	at = h.nextLocked()
 	if errors.Is(err, nats.ErrPermissionViolation) {
 		h.handledLocked(conn, func(handled *handledErrors) { handled.refusal = err })
 	}
@@ -76,7 +63,6 @@ func (h *heardErrors) hear(conn *nats.Conn, err error) (at time.Time) {
 			watch.caughtUpLocked()
 		}
 	}
-	return at
 }
 
 func (h *heardErrors) reconnected(conn *nats.Conn) {
@@ -118,7 +104,6 @@ func (h *heardErrors) open(watch *errorWatch, seen uint64) bool {
 	if handled.events != seen {
 		return false
 	}
-	watch.from = h.nextLocked()
 	switch {
 	case watch.before == nil:
 		watch.behind = watch.down || handled.reconnects != watch.reconnects
@@ -133,19 +118,13 @@ func (h *heardErrors) open(watch *errorWatch, seen uint64) bool {
 }
 
 func (w *errorWatch) caughtUpLocked() {
-	w.behind, w.from = false, w.errors.nextLocked()
+	w.behind = false
 }
 
 func (w *errorWatch) stop() {
 	w.errors.mu.Lock()
 	defer w.errors.mu.Unlock()
 	delete(w.errors.watches, w)
-}
-
-func (w *errorWatch) refusalsFrom() (from time.Time, known bool) {
-	w.errors.mu.Lock()
-	defer w.errors.mu.Unlock()
-	return w.from, !w.behind && (w.before == nil || errors.Is(w.before, nats.ErrPermissionViolation))
 }
 
 func (w *errorWatch) find(conn *nats.Conn, matches func(error) bool) (found error, more <-chan struct{}) {

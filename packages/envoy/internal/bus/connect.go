@@ -546,6 +546,7 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 				return nil, err
 			}
 		}
+		next.AsyncErrorCB = hearingPublishRefusals(next.AsyncErrorCB)
 		if oneByOne {
 			next.Servers = pools[try%len(pools)]
 			next.IgnoreDiscoveredServers = true

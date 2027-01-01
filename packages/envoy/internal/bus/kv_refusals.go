@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"time"
@@ -13,7 +14,7 @@ import (
 )
 
 func refusedOn[T any](kv KeyValue, subjects []string, call func() (T, error)) (T, error) {
-	return refusedBy(kv.owner, subjects, call)
+	return refusedByMatch(kv.owner, kv.Conn(), subjectIn(subjects), call, nil, subjects...)
 }
 
 func (kv KeyValue) watchRefused(ctx context.Context, create watchCreate, watch func(context.Context) (jetstream.KeyWatcher, error)) (*KeyWatcher, error) {
@@ -26,9 +27,8 @@ func (kv KeyValue) watchRefused(ctx context.Context, create watchCreate, watch f
 	if kv.owner == nil {
 		return keyWatcher(kv.watchWithin(ctx, watch))
 	}
-	denied := func(sentAt time.Time) error { return kv.owner.deniedPublishMatching(create.matches, sentAt) }
 	held := func() (*KeyWatcher, error) { return keyWatcher(kv.watchWithin(ctx, watch)) }
-	watcher, err := refusedByRecord(kv.owner, denied, held, func(watcher *KeyWatcher) { kv.retireWatcher(watcher) })
+	watcher, err := refusedByMatch(kv.owner, kv.Conn(), create.matches, held, func(watcher *KeyWatcher) { kv.retireWatcher(watcher) })
 	if err == nil && kv.owner.hasBucketRefusalLog.Load() {
 		kv.owner.clearBucketRefusals([]string{create.prefix})
 	}
@@ -36,7 +36,45 @@ func (kv KeyValue) watchRefused(ctx context.Context, create watchCreate, watch f
 }
 
 func refusedAfterOn[T any](kv KeyValue, subjects func() []string, call func() (T, error)) (T, error) {
-	return refusedAfter(kv.owner, subjects, call)
+	return refusedAfter(kv.owner, kv.Conn(), subjects, call)
+}
+
+// readDefinitely gives a read of kv that a refusal left uncertain its definite answer: read runs again
+// on a connection of its own, against a handle of kv's bucket that it opens there as the bus opens its
+// handles (legacyOn, watchOn), so each publish on that connection is the read's (answeredDefinitely).
+// A handle with no client keeps the uncertain outcome.
+func readDefinitely[T any](ctx context.Context, kv KeyValue, value T, err error, read func(ctx context.Context, nc *nats.Conn) (T, error)) (T, error) {
+	return answeredDefinitely(ctx, kv.owner, value, err, read)
+}
+
+// legacyOn opens kv's bucket on nc as a nats.go legacy handle, reading its messages as kv's handle
+// reads them (newStreamMessageReads).
+func (kv KeyValue) legacyOn(nc *nats.Conn) (nats.KeyValue, error) {
+	js, err := JetStreamOn(nc)
+	if err != nil {
+		return nil, err
+	}
+	legacy, err := js.KeyValue(kv.Bucket())
+	if err != nil {
+		return nil, err
+	}
+	if _, reads := kv.legacy.(streamMessageReads); reads || kv.owner != nil && kv.owner.streamMessageReads {
+		return newStreamMessageReads(kv.owner, nc, legacy)
+	}
+	return legacy, nil
+}
+
+// watchOn opens kv's bucket on nc as a jetstream handle with kv's client's options.
+func (kv KeyValue) watchOn(ctx context.Context, nc *nats.Conn) (jetstream.KeyValue, error) {
+	opts := kv.owner.jetStreamOptions()
+	if kv.defaultWait > 0 {
+		opts = append(opts, jetstream.WithDefaultTimeout(kv.defaultWait))
+	}
+	js, err := jetstream.New(nc, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return js.KeyValue(ctx, kv.Bucket())
 }
 
 func writtenOn[T any](kv KeyValue, key string, send func() (T, error)) (T, error) {
@@ -142,8 +180,8 @@ func (kv KeyValue) StreamGone(ctx context.Context) bool {
 			return err
 		},
 		func(readCtx context.Context) (bool, error) {
-			return refusedOn(kv, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) {
-				lister := kv.streams.StreamNames(readCtx, jetstream.WithStreamListSubject(subject))
+			listed := func(ctx context.Context, streams jetstream.JetStream) (bool, error) {
+				lister := streams.StreamNames(ctx, jetstream.WithStreamListSubject(subject))
 				found := false
 				for name := range lister.Name() {
 					if name == stream {
@@ -155,6 +193,14 @@ func (kv KeyValue) StreamGone(ctx context.Context) bool {
 					return false, err
 				}
 				return found, nil
+			}
+			found, err := refusedOn(kv, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) { return listed(readCtx, kv.streams) })
+			return readDefinitely(readCtx, kv, found, err, func(ctx context.Context, nc *nats.Conn) (bool, error) {
+				streams, err := jetstream.New(nc, kv.owner.jetStreamOptions()...)
+				if err != nil {
+					return false, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
+				}
+				return listed(ctx, streams)
 			})
 		},
 	)

@@ -42,7 +42,11 @@ func refuseCrossed(asked, answered string) error {
 }
 
 func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
-	js, err := JetStreamOn(kv.streams.Conn())
+	return kv.newestMessageOn(kv.streams.Conn(), key, opts...)
+}
+
+func (kv KeyValue) newestMessageOn(conn *nats.Conn, key string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+	js, err := JetStreamOn(conn)
 	if err != nil {
 		return nil, err
 	}
@@ -318,7 +322,7 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 		return nil, err
 	}
 	conn, stream := kv.streams.Conn(), "KV_"+kv.Bucket()
-	return leaderGet(kv.owner, ctx, kv.owner.ownBucketReadTimeout(), stream, func(ctx context.Context) (*storedAnswer, error) {
+	return leaderGet(kv.owner, ctx, kv.owner.ownBucketReadTimeout(), conn, stream, func(ctx context.Context) (*storedAnswer, error) {
 		return namedRead(namedRequests{conn: conn}, []nats.JSOpt{nats.Context(ctx)}, func(...nats.JSOpt) (*storedAnswer, error) {
 			answer, err := conn.RequestWithContext(ctx, jsAPI("STREAM.MSG.GET", stream), request)
 			if err != nil {
@@ -326,16 +330,26 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 			}
 			return readStoredMessage[storedAnswer](stream, answer.Data)
 		})
+	}, func(ctx context.Context, nc *nats.Conn) (*storedAnswer, error) {
+		answer, err := askDefinitely(ctx, nc, &nats.Msg{Subject: jsAPI("STREAM.MSG.GET", stream), Data: request}, nil)
+		if err != nil {
+			return nil, err
+		}
+		return readStoredMessage[storedAnswer](stream, answer.Data)
 	})
 }
 
-func leaderGet[T any](owner *Client, ctx context.Context, wait time.Duration, stream string, get func(ctx context.Context) (T, error)) (T, error) {
+// leaderGet runs get, a read of stream's messages from its leader on conn, open to refusals of
+// STREAM.MSG.GET (refusedByContext). A read that a refusal left uncertain runs again as repeat, the
+// same read on a connection of its own (answeredDefinitely).
+func leaderGet[T any](owner *Client, ctx context.Context, wait time.Duration, conn *nats.Conn, stream string, get func(ctx context.Context) (T, error), repeat func(context.Context, *nats.Conn) (T, error)) (T, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = clock.WithShownTimeout(owner.ownClock(), ctx, wait)
 		defer cancel()
 	}
-	return refusedByContext(owner, ctx, func() []string { return []string{jsAPI("STREAM.MSG.GET", stream)} }, get)
+	value, err := refusedByContext(owner, ctx, conn, func() []string { return []string{jsAPI("STREAM.MSG.GET", stream)} }, get)
+	return answeredDefinitely(ctx, owner, value, err, repeat)
 }
 
 func (kv KeyValue) entryOf(key string, message *storedAnswer) leaderEntry {

@@ -61,26 +61,24 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 	return b.outcome
 }
 
+// watch stops the batch when its connection is lost, and when the server refuses a publish to one of
+// its subjects on that connection while it is open. The refusal names the subject alone and can be
+// another send's, so the stop's cause is uncertain (ErrPublishUncertain): the items past Stored go
+// again one at a time, and each gets its own answer.
 func (b *batchSend) watch() {
-	signal := b.w.client.refusalSignal()
-	sentAt := time.Now()
+	subjects := make([]string, 0, len(b.messages))
+	for _, msg := range b.messages {
+		subjects = append(subjects, msg.Subject)
+	}
+	sent := openPublishOn(b.w.conn, subjectIn(subjects))
 	go func() {
-		for {
-			select {
-			case <-b.ctx.Done():
-				return
-			case <-b.life:
-				b.cancel(ErrUnavailable)
-				return
-			case <-signal:
-				signal = b.w.client.refusalSignal()
-				for _, msg := range b.messages {
-					if denied := b.w.client.deniedPublish(msg.Subject, sentAt); denied != nil {
-						b.cancel(&BatchStopError{Cause: denied})
-						return
-					}
-				}
-			}
+		defer sent.close()
+		select {
+		case <-b.ctx.Done():
+		case <-b.life:
+			b.cancel(ErrUnavailable)
+		case <-sent.heardRefusal():
+			b.cancel(&BatchStopError{Cause: sent.uncertain()})
 		}
 	}()
 }

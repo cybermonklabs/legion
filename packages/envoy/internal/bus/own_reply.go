@@ -20,20 +20,30 @@ func repliesUnder(prefix string) replyPrefix { return func(*nats.Conn) string { 
 
 func repliesOnOwnInbox(conn *nats.Conn) string { return conn.NewInbox() + "." }
 
+// askOnOwnReply sends request on client's connection with a reply subject under prefix and returns the
+// first reply. A refusal of request's subject while it waits makes it uncertain (refusedByContext); a
+// request that is safe to send twice (sendsSafelyTwice) then goes out again on a connection of its own
+// for the definite answer.
 func askOnOwnReply(ctx context.Context, client *Client, prefix replyPrefix, request *nats.Msg) (*nats.Msg, error) {
 	if client == nil {
 		return nil, ErrReconnecting
 	}
 	ctx, cancel := client.withinBucketRead(ctx)
 	defer cancel()
-	return RequestOnConnectionWithoutWait(ctx, client, func(ctx context.Context) (*nats.Msg, error) {
-		return refusedByContext(client, ctx, func() []string { return []string{request.Subject} }, func(ctx context.Context) (*nats.Msg, error) {
-			conn := client.Connection()
-			if conn == nil {
-				return nil, ErrReconnecting
-			}
+	reply, err := RequestOnConnectionWithoutWait(ctx, client, func(ctx context.Context) (*nats.Msg, error) {
+		conn := client.Connection()
+		if conn == nil {
+			return nil, ErrReconnecting
+		}
+		return refusedByContext(client, ctx, conn, func() []string { return []string{request.Subject} }, func(ctx context.Context) (*nats.Msg, error) {
 			return askOnce(ctx, conn, prefix(conn), request)
 		})
+	})
+	if !sendsSafelyTwice(request) {
+		return reply, err
+	}
+	return answeredDefinitely(ctx, client, reply, err, func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
+		return askDefinitely(ctx, nc, request, prefix)
 	})
 }
 

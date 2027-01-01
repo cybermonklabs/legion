@@ -2,14 +2,16 @@ package bus
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -53,7 +55,12 @@ func refusedSubscriptions() nats.Option {
 	}
 }
 
+// RefusedPublishSubject is the subject that err, a refusal of a publish, names. An uncertain outcome
+// (ErrPublishUncertain) names none: the refusal it quotes can be another send's.
 func RefusedPublishSubject(err error) (string, bool) {
+	if errors.Is(err, ErrPublishUncertain) {
+		return "", false
+	}
 	match := publishRefusal.FindStringSubmatch(err.Error())
 	if match == nil {
 		return "", false
@@ -65,181 +72,240 @@ func RefusedPublishSubject(err error) (string, bool) {
 	return subject, true
 }
 
-const publishDenialRetention = time.Minute
+// publishRefusalOf is the subject of err where err is the server's refusal of a publish as nats.go
+// reports it, on the connection's last error or its error callback.
+func publishRefusalOf(err error) (string, bool) {
+	if err == nil || !errors.Is(err, nats.ErrPermissionViolation) {
+		return "", false
+	}
+	return RefusedPublishSubject(err)
+}
 
-const publishDenialDepth = 256
+// ErrPublishUncertain is the outcome of a send on a connection that other sends share when NATS
+// refused a publish to the send's subject while the send was open, and neither a reply nor the
+// stream's acknowledgement came in. The server's refusal names the subject alone, and nats.go keeps
+// it as the connection's last error and hands it to the error callback later, so the refusal can be
+// an earlier send's of the same subject. It matches ErrPublishUnconfirmed, since the send may have
+// been taken, and never ErrPublishDenied: it starts no grant backoff. A send that is safe to send
+// twice gets a definite answer instead, from a connection of its own that carries it alone
+// (definiteCall); the rest keep this outcome.
+var ErrPublishUncertain = errors.New("NATS refused a publish to this subject while this send was open, and the refusal can be another send's")
 
-type publishViolation struct {
+type publishUncertain struct {
+	subject   string
 	violation error
-	at        time.Time
 }
 
-func (c *Client) recordPublishDenial(nc *nats.Conn, violation error, at time.Time) bool {
-	subject, ok := RefusedPublishSubject(violation)
+func (e *publishUncertain) Error() string {
+	return fmt.Sprintf("bus: %v to %q: %s", ErrPublishUncertain, e.subject, e.violation.Error())
+}
+
+func (e *publishUncertain) Unwrap() []error {
+	return []error{ErrPublishUncertain, ErrPublishUnconfirmed}
+}
+
+// uncertainOver returns uncertain over ended, the timeout or the end of the context the send stopped
+// on, so a caller that tries a timeout again still does.
+func uncertainOver(uncertain, ended error) error {
+	if ended == nil || errors.Is(ended, ErrPublishUncertain) {
+		return uncertain
+	}
+	return fmt.Errorf("%w: %w", uncertain, ended)
+}
+
+// openPublishes holds the bus's sends that are open on a connection: their publish is on its way or
+// made, and no answer has come. nats.go reports a refusal of a publish with its subject alone on the
+// connection's error callback, and each open send of that subject on that connection hears it
+// (hearPublishRefusal). A refusal that no open send hears is dropped: the bus keeps no record of
+// refusals, so a refusal can reach only a send that was open when it came.
+var openPublishes struct {
+	mu sync.Mutex
+	on map[*nats.Conn]map[*openPublish]struct{}
+}
+
+type openPublish struct {
+	conn    *nats.Conn
+	matches func(subject string) bool
+	heard   chan struct{}
+
+	// Guarded by openPublishes.mu.
+	closed    bool
+	subject   string
+	violation error
+}
+
+// openPublishOn opens a send on conn whose publishes go to subjects matches accepts. Open it before
+// the publish and close it once the send has its answer. A send with no connection hears nothing.
+func openPublishOn(conn *nats.Conn, matches func(subject string) bool) *openPublish {
+	p := &openPublish{conn: conn, matches: matches, heard: make(chan struct{})}
+	if conn == nil || matches == nil {
+		p.closed = true
+		return p
+	}
+	openPublishes.mu.Lock()
+	defer openPublishes.mu.Unlock()
+	if openPublishes.on == nil {
+		openPublishes.on = make(map[*nats.Conn]map[*openPublish]struct{})
+	}
+	sends := openPublishes.on[conn]
+	if sends == nil {
+		sends = make(map[*openPublish]struct{})
+		openPublishes.on[conn] = sends
+	}
+	sends[p] = struct{}{}
+	return p
+}
+
+func subjectIn(subjects []string) func(string) bool {
+	return func(subject string) bool { return slices.Contains(subjects, subject) }
+}
+
+func subjectIs(subject string) func(string) bool {
+	return func(refused string) bool { return refused == subject }
+}
+
+// close stops the send's hearing. A refusal it heard before stays its own.
+func (p *openPublish) close() {
+	if p == nil {
+		return
+	}
+	openPublishes.mu.Lock()
+	defer openPublishes.mu.Unlock()
+	if p.closed {
+		return
+	}
+	p.closed = true
+	sends := openPublishes.on[p.conn]
+	delete(sends, p)
+	if len(sends) == 0 {
+		delete(openPublishes.on, p.conn)
+	}
+}
+
+// hearingPublishRefusals has every connection the bus opens tell its open sends of each refusal of a
+// publish (connectTrying), before the error callback that settings installed.
+func hearingPublishRefusals(report nats.ErrHandler) nats.ErrHandler {
+	return func(nc *nats.Conn, sub *nats.Subscription, err error) {
+		if sub == nil {
+			hearPublishRefusal(nc, err)
+		}
+		if report != nil {
+			report(nc, sub, err)
+		}
+	}
+}
+
+func hearPublishRefusal(nc *nats.Conn, err error) {
+	subject, ok := publishRefusalOf(err)
 	if !ok {
-		return false
+		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if nc != c.Conn && nc != c.installing {
-		return true
-	}
-	if c.deniedPublishes == nil {
-		c.deniedPublishes = make(map[string][]publishViolation)
-	}
-	for recorded, queue := range c.deniedPublishes {
-		spent := 0
-		for spent < len(queue) && at.Sub(queue[spent].at) > publishDenialRetention {
-			spent++
-		}
-		switch {
-		case spent == len(queue):
-			delete(c.deniedPublishes, recorded)
-		case spent > 0:
-			c.deniedPublishes[recorded] = slices.Delete(queue, 0, spent)
+	openPublishes.mu.Lock()
+	defer openPublishes.mu.Unlock()
+	for p := range openPublishes.on[nc] {
+		if p.matches(subject) {
+			p.hearLocked(subject, err)
 		}
 	}
-	c.keepDeniedPublishes(subject, append(c.deniedPublishes[subject], publishViolation{violation: violation, at: at}))
-	c.signalRefusal()
-	return true
 }
 
-func (c *Client) keepDeniedPublishes(subject string, queue []publishViolation) {
-	if len(queue) > publishDenialDepth {
-		queue = slices.Delete(queue, 0, len(queue)-publishDenialDepth)
+// hear is a refusal of subject that the send read from its connection's last error after its own
+// flush.
+func (p *openPublish) hear(subject string, violation error) {
+	openPublishes.mu.Lock()
+	defer openPublishes.mu.Unlock()
+	if !p.closed && p.matches(subject) {
+		p.hearLocked(subject, violation)
 	}
-	c.deniedPublishes[subject] = queue
 }
 
-func (c *Client) deniedPublish(subject string, sentAt time.Time) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.deniedPublishLocked(subject, sentAt)
+func (p *openPublish) hearLocked(subject string, violation error) {
+	if p.violation != nil {
+		return
+	}
+	p.subject, p.violation = subject, violation
+	close(p.heard)
 }
 
-func (c *Client) deniedSend(subject string, sent *errorWatch) error {
-	if sent == nil {
+func (p *openPublish) heardRefusal() <-chan struct{} {
+	if p == nil {
 		return nil
 	}
-	if from, known := sent.refusalsFrom(); known {
-		return c.deniedPublish(subject, from)
-	}
-	return nil
+	return p.heard
 }
 
-func (c *Client) deniedPublishLocked(subject string, sentAt time.Time) error {
-	if taken, ok := c.takeDeniedPublishLocked(subject, sentAt); ok {
-		return taken.err()
+// uncertain is the send's outcome where it heard a refusal of its subject, and nil where it heard
+// none.
+func (p *openPublish) uncertain() error {
+	if p == nil {
+		return nil
 	}
-	return nil
+	openPublishes.mu.Lock()
+	defer openPublishes.mu.Unlock()
+	if p.violation == nil {
+		return nil
+	}
+	return &publishUncertain{subject: p.subject, violation: p.violation}
 }
 
-func (c *Client) takeDeniedPublishLocked(subject string, sentAt time.Time) (takenDenial, bool) {
-	queue := c.deniedPublishes[subject]
-	for index, denial := range queue {
-		if denial.at.Before(sentAt) {
-			continue
+type openPublishKey struct{}
+
+func withOpenPublish(ctx context.Context, p *openPublish) context.Context {
+	return context.WithValue(ctx, openPublishKey{}, p)
+}
+
+func openPublishIn(ctx context.Context) *openPublish {
+	p, _ := ctx.Value(openPublishKey{}).(*openPublish)
+	return p
+}
+
+// flushRead tells the send open in ctx what its flush on conn showed. An answer to the flush with no
+// new error on the connection since before the publish shows that the server took the publish, since
+// the server answers one connection's commands in order and a refusal comes before the flush's answer:
+// the send stops hearing. A new refusal of its subject is heard. Any other new error can hide a
+// refusal, so the send goes on hearing. nats.go sets some errors as the same value each time, and one
+// of those before the publish proves nothing when it is still there after.
+func flushRead(ctx context.Context, conn *nats.Conn, subject string, before, after connState, flushErr error) {
+	p := openPublishIn(ctx)
+	if p == nil || p.conn != conn || flushErr != nil || !after.connected || after.reconnects != before.reconnects {
+		return
+	}
+	if SameError(after.lastError, before.lastError) {
+		if !reusedError(before.lastError) {
+			p.close()
 		}
-		if len(queue) == 1 {
-			delete(c.deniedPublishes, subject)
-		} else {
-			c.deniedPublishes[subject] = slices.Delete(queue, index, index+1)
-		}
-		return takenDenial{subject: subject, publishViolation: denial}, true
+		return
 	}
-	return takenDenial{}, false
-}
-
-type takenDenial struct {
-	subject string
-	publishViolation
-}
-
-func (taken takenDenial) err() error {
-	return deniedPublishError(taken.subject, taken.violation)
-}
-
-func (c *Client) takeDeniedPublishOf(subjects []string, sentAt time.Time) (takenDenial, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, subject := range subjects {
-		if taken, ok := c.takeDeniedPublishLocked(subject, sentAt); ok {
-			return taken, true
-		}
-	}
-	return takenDenial{}, false
-}
-
-func (c *Client) putBackDeniedPublish(taken takenDenial) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.deniedPublishes == nil {
-		c.deniedPublishes = make(map[string][]publishViolation)
-	}
-	queue := c.deniedPublishes[taken.subject]
-	index, _ := slices.BinarySearchFunc(queue, taken.at, func(recorded publishViolation, at time.Time) int {
-		return recorded.at.Compare(at)
-	})
-	c.keepDeniedPublishes(taken.subject, slices.Insert(queue, index, taken.publishViolation))
-	c.signalRefusal()
-}
-
-func (c *Client) deniedPublishOf(subjects []string, sentAt time.Time) error {
-	if taken, ok := c.takeDeniedPublishOf(subjects, sentAt); ok {
-		return taken.err()
-	}
-	return nil
-}
-
-func (c *Client) deniedPublishMatching(matches func(subject string) bool, sentAt time.Time) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for subject := range c.deniedPublishes {
-		if !matches(subject) {
-			continue
-		}
-		if denial := c.deniedPublishLocked(subject, sentAt); denial != nil {
-			return denial
-		}
-	}
-	return nil
-}
-
-func (c *Client) refusalSignal() <-chan struct{} {
-	return c.refusalContext().Done()
-}
-
-func (c *Client) refusalContext() context.Context {
-	for {
-		if wake := c.refusal.Load(); wake != nil {
-			return wake.ctx
-		}
-		fresh := newRefusalWake()
-		if c.refusal.CompareAndSwap(nil, fresh) {
-			return fresh.ctx
-		}
-		fresh.cancel()
+	if refused, ok := publishRefusalOf(after.lastError); ok && refused == subject {
+		p.hear(subject, after.lastError)
 	}
 }
 
-type refusalWake struct {
-	ctx    context.Context
-	cancel context.CancelFunc
+func reusedError(err error) bool {
+	return errors.Is(err, nats.ErrSlowConsumer) || errors.Is(err, nats.ErrMaxSubscriptionsExceeded) || errors.Is(err, nats.ErrBadHeaderMsg)
 }
 
-func newRefusalWake() *refusalWake {
-	ctx, cancel := context.WithCancel(context.Background())
-	return &refusalWake{ctx: ctx, cancel: cancel}
+// answeredBeside reports whether err, a send's outcome, is an answer that wins over a refusal the send
+// heard: a reply, the server's API error, or the no-responders answer, which the server never gives to a
+// publish it refused.
+func answeredBeside(err error) bool {
+	return err == nil || serverAnswered(err) || errors.Is(err, nats.ErrNoResponders)
 }
 
-func (c *Client) signalRefusal() {
-	if old := c.refusal.Swap(newRefusalWake()); old != nil {
-		old.cancel()
+// sentNothing reports whether err says the send made no publish, so no refusal can be its own.
+func sentNothing(err error) bool {
+	return RequestUnsent(err) || errors.Is(err, ErrWindowEndedBeforePublish) || errors.Is(err, ErrUnsent)
+}
+
+// outcomeBeside is err, the outcome of a send that p held open, with the refusal p heard over it where
+// no answer won. An outcome that is already definite (ErrPublishDenied, from a connection of its own)
+// or uncertain stands.
+func outcomeBeside(p *openPublish, err error) error {
+	uncertain := p.uncertain()
+	if uncertain == nil || answeredBeside(err) || sentNothing(err) || errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrPublishUncertain) {
+		return err
 	}
-}
-
-func (c *Client) clearPublishDenials() {
-	clear(c.deniedPublishes)
+	return uncertainOver(uncertain, err)
 }
 
 type publishDenied struct {
@@ -296,16 +362,30 @@ func clockOwning(conn *nats.Conn) clock.Clock {
 	return clientOwning(conn).ownClock()
 }
 
-func refusedBy[T any](owner *Client, subjects []string, send func() (T, error)) (T, error) {
-	if owner == nil {
-		return send()
+func (c *Client) connectionOf() *nats.Conn {
+	if c == nil {
+		return nil
 	}
-	return refusedByRecord(owner, func(sentAt time.Time) error { return owner.deniedPublishOf(subjects, sentAt) }, send, nil, subjects...)
+	return c.Connection()
 }
 
-func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, send func() (T, error), release func(T), subjects ...string) (T, error) {
-	signal := owner.refusalSignal()
-	sentAt := time.Now()
+// refusedBy runs send, a call on owner's connection whose publishes the bus does not see, open to
+// refusals of subjects. A refusal of one of them while the call is open ends the call at once with
+// ErrPublishUncertain, since the refusal can be another send's; an answer that came first wins. A call
+// that is safe to send twice gets its definite answer from answeredDefinitely.
+func refusedBy[T any](owner *Client, subjects []string, send func() (T, error)) (T, error) {
+	return refusedByMatch(owner, owner.connectionOf(), subjectIn(subjects), send, nil, subjects...)
+}
+
+// refusedByMatch is refusedBy for a call on conn whose subjects matches accepts. release takes a value
+// the call answers after the refusal ended it.
+func refusedByMatch[T any](owner *Client, conn *nats.Conn, matches func(string) bool, send func() (T, error), release func(T), cleared ...string) (T, error) {
+	if conn == nil {
+		value, err := send()
+		return value, owner.afterAnswer(cleared, err, true)
+	}
+	p := openPublishOn(conn, matches)
+	defer p.close()
 	type answer struct {
 		value T
 		err   error
@@ -315,114 +395,308 @@ func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, 
 		value, err := send()
 		answered <- answer{value: value, err: err}
 	}()
-	for {
+	select {
+	case got := <-answered:
+		return got.value, owner.afterAnswer(cleared, outcomeBeside(p, got.err), true)
+	case <-p.heardRefusal():
 		select {
 		case got := <-answered:
-			if unanswered(got.err) {
-				if denial := denied(sentAt); denial != nil {
-					owner.backOffBucketRefusal(denial)
-					return got.value, denial
-				}
-			} else if len(subjects) != 0 && (got.err == nil || serverAnswered(got.err) || errors.Is(got.err, nats.ErrBucketNotFound)) {
-				owner.clearBucketRefusals(subjects)
-			}
-			return got.value, got.err
-		case <-signal:
-			signal = owner.refusalSignal()
-			denial := denied(sentAt)
-			owner.signalledRecordReadForTest(denial)
-			if denial != nil {
-				owner.backOffBucketRefusal(denial)
-				if release != nil {
-					go func() {
-						if got := <-answered; got.err == nil {
-							release(got.value)
-						}
-					}()
-				}
-				var none T
-				return none, denial
-			}
+			return got.value, owner.afterAnswer(cleared, outcomeBeside(p, got.err), true)
+		default:
 		}
+		if release != nil {
+			go func() {
+				if got := <-answered; got.err == nil {
+					release(got.value)
+				}
+			}()
+		}
+		var none T
+		return none, p.uncertain()
 	}
 }
 
-func refusedAfter[T any](owner *Client, subjects func() []string, send func() (T, error)) (T, error) {
-	if owner == nil {
+// refusedAfter runs send on conn, open to refusals of subjects, and reads what it heard once send
+// returns: a call that went unanswered after a refusal of one of its subjects came in is uncertain.
+func refusedAfter[T any](owner *Client, conn *nats.Conn, subjects func() []string, send func() (T, error)) (T, error) {
+	if conn == nil {
 		return send()
 	}
-	sentAt := time.Now()
+	named := subjects()
+	p := openPublishOn(conn, subjectIn(named))
+	defer p.close()
 	value, err := send()
-	return value, owner.sentAnswer(subjects, sentAt, err)
+	return value, owner.afterAnswer(named, outcomeBeside(p, err), false)
 }
 
-func refusedByContext[T any](owner *Client, ctx context.Context, subjects func() []string, send func(ctx context.Context) (T, error)) (T, error) {
-	if owner == nil {
+// refusedByContext runs send on conn, open to refusals of subjects, with a context that a refusal of
+// one of them ends. The context carries the open send, so a flush within send tells it what it showed
+// (flushRead). A send whose answer a refusal ended, or that went unanswered after one, is uncertain; an
+// answer that came first wins.
+func refusedByContext[T any](owner *Client, ctx context.Context, conn *nats.Conn, subjects func() []string, send func(ctx context.Context) (T, error)) (T, error) {
+	if conn == nil {
 		return send(ctx)
 	}
-	sentAt := time.Now()
-	sendCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	watch := &refusalWatch{owner: owner, subjects: subjects, sentAt: sentAt, cancel: cancel}
-	watch.arm()
+	named := subjects()
+	p := openPublishOn(conn, subjectIn(named))
+	defer p.close()
+	sendCtx, cancel := context.WithCancelCause(withOpenPublish(ctx, p))
+	defer cancel(nil)
+	go func() {
+		select {
+		case <-p.heardRefusal():
+			cancel(p.uncertain())
+		case <-sendCtx.Done():
+		}
+	}()
 	value, err := send(sendCtx)
-	if taken, ok := watch.stop(); ok {
-		if err != nil && !serverAnswered(err) {
-			return value, taken.err()
-		}
-		owner.putBackDeniedPublish(taken)
+	return value, owner.afterAnswer(named, outcomeBeside(p, err), false)
+}
+
+// uncertainThatEnded is the refusal that ended ctx, a context of refusedByContext, or nil.
+func uncertainThatEnded(ctx context.Context) error {
+	if cause := context.Cause(ctx); errors.Is(cause, ErrPublishUncertain) {
+		return cause
 	}
-	return value, owner.sentAnswer(subjects, sentAt, err)
+	return nil
 }
 
-type refusalWatch struct {
-	owner    *Client
-	subjects func() []string
-	sentAt   time.Time
-	cancel   context.CancelFunc
-	mu       sync.Mutex
-	stopped  bool
-	stopWake func() bool
-	taken    takenDenial
-	took     bool
-}
-
-func (w *refusalWatch) arm() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.stopWake = context.AfterFunc(w.owner.refusalContext(), w.wake)
-}
-
-func (w *refusalWatch) wake() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.stopped {
-		return
+// afterAnswer forgets the bucket refusals of subjects once one of them is answered. Where always is
+// false it reads them only while a bucket refusal is logged.
+func (c *Client) afterAnswer(subjects []string, err error, always bool) error {
+	if c == nil || len(subjects) == 0 || !always && !c.hasBucketRefusalLog.Load() {
+		return err
 	}
-	w.stopWake = context.AfterFunc(w.owner.refusalContext(), w.wake)
-	if taken, ok := w.owner.takeDeniedPublishOf(w.subjects(), w.sentAt); ok {
-		w.stopWake()
-		w.stopped = true
-		w.taken, w.took = taken, true
-		w.cancel()
-	}
-}
-
-func (w *refusalWatch) stop() (takenDenial, bool) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.stopped = true
-	w.stopWake()
-	return w.taken, w.took
-}
-
-func (c *Client) sentAnswer(subjects func() []string, sentAt time.Time, err error) error {
-	if unanswered(err) {
-		if denial := c.deniedPublishOf(subjects(), sentAt); denial != nil {
-			return denial
-		}
-	} else if c.hasBucketRefusalLog.Load() && (err == nil || serverAnswered(err) || errors.Is(err, nats.ErrKeyNotFound)) {
-		c.clearBucketRefusals(subjects())
+	if err == nil || serverAnswered(err) || errors.Is(err, nats.ErrKeyNotFound) || errors.Is(err, nats.ErrBucketNotFound) {
+		c.clearBucketRefusals(subjects)
 	}
 	return err
+}
+
+// errNoDefiniteAnswer wraps the failure of a definite answer's own connection or the end of its
+// context, where the repeat answered nothing.
+var errNoDefiniteAnswer = errors.New("bus: the connection for a definite answer answered nothing")
+
+// definiteAnswerWait bounds a definite answer whose caller gave no deadline: the dial of its own
+// connection (connectTimeout) and the answer.
+const definiteAnswerWait = connectTimeout + storedMessageWait
+
+// answeredDefinitely gives a send whose outcome is uncertain its definite answer: repeat sends it again
+// on a connection of its own (definiteCall). Only a send that is safe to send twice has a repeat. The
+// repeat's answer is the answer at the time of the repeat; a definite refusal starts the backoff that
+// limits repeated reads of a refused bucket. Where the repeat answers nothing, the uncertain outcome
+// stands.
+func answeredDefinitely[T any](ctx context.Context, owner *Client, value T, err error, repeat func(context.Context, *nats.Conn) (T, error)) (T, error) {
+	if repeat == nil || owner == nil || !errors.Is(err, ErrPublishUncertain) {
+		return value, err
+	}
+	answer, definite := definiteCall(ctx, owner, repeat)
+	if errors.Is(definite, errNoDefiniteAnswer) {
+		return value, err
+	}
+	if errors.Is(definite, ErrPublishDenied) {
+		owner.backOffBucketRefusal(definite)
+	}
+	return answer, definite
+}
+
+// definiteCall runs call on a connection of its own, which carries call's publishes alone, so each
+// refusal of a publish on it is call's: the error callback reports it at once, and a call that ends
+// unanswered is asked once more after a flush, since the server answers one connection's commands in
+// order and nats.go keeps a refusal as the connection's last error before the flush returns. The
+// connection closes when call ends. A ctx with no deadline waits definiteAnswerWait.
+func definiteCall[T any](ctx context.Context, owner *Client, call func(context.Context, *nats.Conn) (T, error)) (T, error) {
+	var none T
+	if err := ctx.Err(); err != nil {
+		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
+	}
+	if _, bounded := ctx.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, definiteAnswerWait)
+		defer cancel()
+	}
+	if owner == nil {
+		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, errNoDefiniteDial)
+	}
+	owner.beforeDefiniteDialForTest()
+	nc, refused, err := owner.definiteConn(ctx)
+	if err != nil {
+		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
+	}
+	defer nc.Close()
+	type answer struct {
+		value T
+		err   error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		value, err := call(ctx, nc)
+		answered <- answer{value: value, err: err}
+	}()
+	select {
+	case got := <-answered:
+		if answeredBeside(got.err) || errors.Is(got.err, ErrPublishDenied) {
+			return got.value, got.err
+		}
+		if denial := refusalOn(ctx, nc); denial != nil {
+			return none, denial
+		}
+		if ctx.Err() != nil {
+			return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, got.err)
+		}
+		return got.value, got.err
+	case violation := <-refused:
+		select {
+		case got := <-answered:
+			if got.err == nil {
+				return got.value, nil
+			}
+		default:
+		}
+		subject, _ := publishRefusalOf(violation)
+		return none, deniedPublishError(subject, violation)
+	}
+}
+
+// refusalOn is the refusal of a publish on nc, a connection of definiteCall, that a flush shows.
+func refusalOn(ctx context.Context, nc *nats.Conn) error {
+	flushing, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushWait)
+	defer cancel()
+	if nc.FlushWithContext(flushing) != nil {
+		return nil
+	}
+	last := nc.LastError()
+	if subject, ok := publishRefusalOf(last); ok {
+		return deniedPublishError(subject, last)
+	}
+	return nil
+}
+
+var errNoDefiniteDial = errors.New("bus: the client knows no server to open a connection for a definite answer")
+
+// definiteConn opens a connection of the client's own settings, servers and dialer for definiteCall. It
+// does not reconnect, calls none of the client's connection callbacks and error handlers, and reports
+// each refusal of a publish on refused.
+func (c *Client) definiteConn(ctx context.Context) (*nats.Conn, <-chan error, error) {
+	if c == nil || len(c.urls) == 0 {
+		return nil, nil, errNoDefiniteDial
+	}
+	refused := make(chan error, 1)
+	own := func(o *nats.Options) error {
+		o.AllowReconnect = false
+		o.RetryOnFailedConnect = false
+		o.ClosedCB, o.DisconnectedCB, o.ConnectedCB, o.ReconnectedCB, o.DiscoveredServersCB, o.LameDuckModeHandler = nil, nil, nil, nil, nil, nil
+		o.DisconnectedErrCB, o.ReconnectErrCB = nil, nil
+		o.AsyncErrorCB = func(_ *nats.Conn, sub *nats.Subscription, err error) {
+			if _, ok := publishRefusalOf(err); ok && sub == nil {
+				select {
+				case refused <- err:
+				default:
+				}
+			}
+		}
+		return nil
+	}
+	nc, err := connectTrying(ctx, 1, 0, c.ownDialClock(), newCallbackLines(c.log(), c.name), c.name, c.urls, allOf(c.connectionSettings, own), c.dialer, connectCallbacks{}, c.reconnectErrClock)
+	if err != nil {
+		return nil, nil, err
+	}
+	return nc, refused, nil
+}
+
+// definiteRequest sends msg on a connection of its own as that connection's only publish, with a PING
+// after it, and returns the first reply (askDefinitely). prefix names the reply subject's prefix where
+// the request is answered under one of its own; nil takes the connection's inbox.
+func (c *Client) definiteRequest(ctx context.Context, msg *nats.Msg, prefix replyPrefix) (*nats.Msg, error) {
+	return definiteCall(ctx, c, func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
+		return askDefinitely(ctx, nc, msg, prefix)
+	})
+}
+
+// askDefinitely subscribes a reply subject on nc, publishes msg to it and flushes. The server answers a
+// connection's commands in order, and nc carries this publish alone, so a refusal of a publish before
+// the flush's answer is msg's own, and nats.go has kept it as nc's last error when the flush returns.
+// Otherwise it waits for the first reply; the no-responders answer is nats.ErrNoResponders.
+func askDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix replyPrefix) (*nats.Msg, error) {
+	reply := nc.NewInbox()
+	if prefix != nil {
+		reply = prefix(nc) + rand.Text()
+	}
+	replies, err := nc.SubscribeSync(reply)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = replies.Unsubscribe() }()
+	if err := nc.PublishMsg(&nats.Msg{Subject: msg.Subject, Reply: reply, Header: msg.Header, Data: msg.Data}); err != nil {
+		return nil, err
+	}
+	if err := nc.FlushWithContext(ctx); err != nil {
+		return nil, err
+	}
+	if last := nc.LastError(); last != nil {
+		if subject, ok := publishRefusalOf(last); ok {
+			return nil, deniedPublishError(subject, last)
+		}
+	}
+	for {
+		answer, err := replies.NextMsgWithContext(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if answer.Subject == reply {
+			return answer, nil
+		}
+	}
+}
+
+// publishDefinitely sends msg, a publish that a stream stores, on nc as nc's only publish and returns
+// the stream's acknowledgement (askDefinitely).
+func publishDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg) (*nats.PubAck, error) {
+	reply, err := askDefinitely(ctx, nc, msg, nil)
+	if err != nil {
+		return nil, err
+	}
+	var answer replyAck
+	if err := json.Unmarshal(reply.Data, &answer); err != nil {
+		return nil, fmt.Errorf("%w: %w", nats.ErrInvalidJSAck, err)
+	}
+	if answer.Error != nil {
+		return nil, answer.Error
+	}
+	if answer.Stream == "" {
+		return nil, nats.ErrInvalidJSAck
+	}
+	return &answer.PubAck, nil
+}
+
+// sendsSafelyTwice reports whether msg has the outcome of one send when it goes out twice, so a
+// definite answer may send it again (answeredDefinitely): a JetStream read (account, stream and
+// consumer info, names and lists, message and direct gets), a request that sets a stream's or a
+// consumer's configuration to the one it carries, and a publish that a stream stores under a message id
+// with no expected last sequence, subject sequence or message id and outside a batch, whose second copy
+// the stream drops by that id. A publish with no message id, a delete, a purge and a key-value write are
+// not: the first send can have been taken, and a second one would then be taken again or refused for
+// that reason alone.
+func sendsSafelyTwice(msg *nats.Msg) bool {
+	if rest, ok := strings.CutPrefix(msg.Subject, "$JS.API."); ok {
+		if rest == "INFO" || rest == "STREAM.NAMES" || rest == "STREAM.LIST" {
+			return true
+		}
+		for _, prefix := range []string{"STREAM.INFO.", "CONSUMER.INFO.", "CONSUMER.NAMES.", "CONSUMER.LIST.", "STREAM.MSG.GET.", "DIRECT.GET.",
+			"CONSUMER.CREATE.", "CONSUMER.DURABLE.CREATE.", "STREAM.CREATE.", "STREAM.UPDATE."} {
+			if strings.HasPrefix(rest, prefix) {
+				return true
+			}
+		}
+		return false
+	}
+	if strings.HasPrefix(msg.Subject, "$") || msg.Header.Get(nats.MsgIdHdr) == "" {
+		return false
+	}
+	for name := range msg.Header {
+		if strings.HasPrefix(name, "Nats-Expected-Last") || strings.HasPrefix(name, "Nats-Batch-") {
+			return false
+		}
+	}
+	return true
 }

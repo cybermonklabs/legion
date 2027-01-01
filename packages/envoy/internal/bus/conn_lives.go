@@ -33,8 +33,6 @@ type connLife struct {
 	statusTaken  uint64
 	closing      bool
 	stateReading reportReading
-
-	refusals refusalOrder
 }
 
 type reconnectRead struct {

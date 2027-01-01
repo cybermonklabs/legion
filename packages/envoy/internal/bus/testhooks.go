@@ -83,7 +83,6 @@ type testHooks struct {
 	requestExpiry         func(deadline time.Time) (expired <-chan struct{}, flushSettled func())
 	beforeCoreSendFlush   func()
 	afterCoreSendFlush    func()
-	signalledRecordRead   func(found error)
 	closedHook            func()
 	afterPublishTransport func(topic string, jetStream bool)
 	replyPath             ReplyPathHooks
@@ -100,6 +99,7 @@ type clientTestHooks struct {
 	beforeConfirmedPublish atomic.Pointer[func(requestCtx context.Context)]
 	beforeCoreSubscription atomic.Pointer[func()]
 	afterCoreSubscription  atomic.Pointer[func(*nats.Subscription)]
+	beforeDefiniteDial     atomic.Pointer[func()]
 }
 
 // WithAfterPublishTransport calls after with each topic's transport once a publish has chosen it.
@@ -235,9 +235,9 @@ func (h *clientTestHooks) beforeCoreSendFlushForTest() { calledForTest(h.beforeC
 
 func (h *clientTestHooks) afterCoreSendFlushForTest() { calledForTest(h.afterCoreSendFlush) }
 
-func (h *clientTestHooks) signalledRecordReadForTest(found error) {
-	if h.signalledRecordRead != nil {
-		h.signalledRecordRead(found)
+func (h *clientTestHooks) beforeDefiniteDialForTest() {
+	if hook := h.beforeDefiniteDial.Load(); hook != nil {
+		(*hook)()
 	}
 }
 

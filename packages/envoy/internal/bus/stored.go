@@ -1070,13 +1070,26 @@ func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool, again t
 		if err != nil {
 			return nil, err
 		}
-		reply, err := refusedByContext(c, ctx, func() []string { return []string{msg.Subject} }, func(sends context.Context) (*nats.Msg, error) {
+		reply, err := refusedByContext(c, ctx, watch.conn, func() []string { return []string{msg.Subject} }, func(sends context.Context) (*nats.Msg, error) {
 			return c.requestConfirmedOn(sends, watch, msg, gated, again)
 		})
 		if !sentNothingWhileDown(ctx, err) {
+			reply, err = requestedDefinitely(ctx, c, msg, reply, err)
 			return reply, namedHeldOn(ctx, c.lockHeld(ctx), watch.conn, err)
 		}
 	}
+}
+
+// requestedDefinitely gives a request whose outcome is uncertain its definite answer, where msg is
+// safe to send twice (sendsSafelyTwice): owner sends it again on a connection of its own
+// (answeredDefinitely, askDefinitely).
+func requestedDefinitely(ctx context.Context, owner *Client, msg *nats.Msg, reply *nats.Msg, err error) (*nats.Msg, error) {
+	if !sendsSafelyTwice(msg) {
+		return reply, err
+	}
+	return answeredDefinitely(ctx, owner, reply, err, func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
+		return askDefinitely(ctx, nc, msg, nil)
+	})
 }
 
 func (c *Client) watchForSend(ctx context.Context) (connWatch, error) {
@@ -1098,7 +1111,9 @@ func RequestConfirmedOnConn(ctx context.Context, conn *nats.Conn, subject string
 
 // RequestConfirmedMsgOnConn sends msg on conn and returns the first answer. It ends with ctx, or at
 // the loss of conn, even while nats.go holds its connection lock. A publish that waits for that lock
-// then can still go out, so the caller never changes msg.
+// then can still go out, so the caller never changes msg. A refusal of msg's subject while it is open
+// makes it uncertain (ErrPublishUncertain); where a client owns conn and msg is safe to send twice, that
+// client sends it again on a connection of its own for the definite answer (requestedDefinitely).
 func RequestConfirmedMsgOnConn(ctx context.Context, conn *nats.Conn, msg *nats.Msg) (*nats.Msg, error) {
 	var unowned *Client
 	if _, ok := ctx.Deadline(); !ok {
@@ -1116,10 +1131,13 @@ func RequestConfirmedMsgOnConn(ctx context.Context, conn *nats.Conn, msg *nats.M
 		if !read {
 			return nil, unowned.unreadBeforeSend(ctx, conn)
 		}
-		reply, err := unowned.requestConfirmedOn(ctx, watch, msg, false, 0)
+		reply, err := refusedByContext(unowned, ctx, conn, func() []string { return []string{msg.Subject} }, func(sends context.Context) (*nats.Msg, error) {
+			return unowned.requestConfirmedOn(sends, watch, msg, false, 0)
+		})
 		if sentNothingWhileDown(ctx, err) {
 			continue
 		}
+		reply, err = requestedDefinitely(ctx, clientOwning(conn), msg, reply, err)
 		return reply, namedHeldOn(ctx, held, conn, err)
 	}
 }
@@ -1167,12 +1185,13 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 			return nil, err
 		}
-		replyCtx, stopHearing := endedByRefusal(requestCtx, conn, err)
-		reply, unanswered, waitErr := c.nextReply(replyCtx, replies, wait)
-		refused := refusalThatEnded(replyCtx)
-		stopHearing()
-		if waitErr != nil && refused != nil {
-			return nil, refused
+		reply, unanswered, waitErr := c.nextReply(requestCtx, replies, wait)
+		if heard := uncertainThatEnded(ctx); waitErr != nil && heard != nil {
+			if reply, refused := readyReply(replies); reply != nil || refused != nil {
+				replied = reply != nil
+				return reply, refused
+			}
+			return nil, heard
 		}
 		if unanswered {
 			if reply, waitErr = readyReply(replies); reply == nil && waitErr == nil {
@@ -1231,7 +1250,9 @@ func (c *Client) RequestCore(ctx context.Context, subject, reply string, header 
 		if err != nil {
 			return nil, err
 		}
-		answer, err := c.requestCoreOn(ctx, watch, subject, reply, header)
+		answer, err := refusedByContext(c, ctx, watch.conn, func() []string { return []string{subject} }, func(sends context.Context) (*nats.Msg, error) {
+			return c.requestCoreOn(sends, watch, subject, reply, header)
+		})
 		if !sentNothingWhileDown(ctx, err) {
 			return answer, err
 		}
@@ -1270,14 +1291,21 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 		return nil, err
 	}
 	c.replyWaitBeginsForTest()
-	replyCtx, stopHearing := endedByRefusal(requestCtx, watch.conn, err)
-	defer stopHearing()
 	var answer *nats.Msg
 	select {
 	case answer = <-replies:
-	case <-replyCtx.Done():
-		if refused := refusalThatEnded(replyCtx); refused != nil {
-			return nil, refused
+	case <-requestCtx.Done():
+		if heard := uncertainThatEnded(ctx); heard != nil {
+			select {
+			case answer = <-replies:
+				replied = true
+				if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
+					return nil, nats.ErrNoResponders
+				}
+				return answer, nil
+			default:
+				return nil, heard
+			}
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, cmp.Or(err, ctxErr)

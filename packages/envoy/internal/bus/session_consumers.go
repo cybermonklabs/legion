@@ -952,9 +952,52 @@ func (s *SessionConsumers) Info(ctx context.Context, sessionID string) (*jetstre
 	return s.standing(ctx, name)
 }
 
+// ProbeConsumerCalls asks whether the client's grant covers the session consumers' calls: it lists the
+// consumers of Stream past the last one, once the marker gate admits the client's connection
+// (markerUnreadWithin), on a connection of its own that carries the list alone (definiteRequest). The
+// server's refusal there is the probe's own, and the probe's refusal reaches no send on the client's
+// connection. A refusal is ErrConsumerNotGranted wrapping ErrPublishDenied; an answer records that the
+// server answered a consumer call (ConsumerCallAnswered). A ctx with no deadline waits the client's
+// confirmed wait.
 func (s *SessionConsumers) ProbeConsumerCalls(ctx context.Context) error {
-	_, err := s.listConsumerPage(ctx, math.MaxInt32)
-	return err
+	c := s.client
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.confirmedWait())
+		defer cancel()
+	}
+	if err := c.connForRequest(ctx); err != nil {
+		return closedIfStopped(err)
+	}
+	if err := c.markerUnreadWithin(ctx, c.Connection()); err != nil {
+		return err
+	}
+	data, err := json.Marshal(struct {
+		Offset int `json:"offset"`
+	}{math.MaxInt32})
+	if err != nil {
+		return err
+	}
+	reply, err := c.definiteRequest(ctx, &nats.Msg{Subject: sessionConsumerListSubject, Data: data}, nil)
+	if errors.Is(err, ErrPublishDenied) {
+		return fmt.Errorf("%w: %w", ErrConsumerNotGranted, err)
+	}
+	if err != nil {
+		return fmt.Errorf("bus: list the consumers of %s on a connection of its own: %w", Stream, err)
+	}
+	c.consumerAnswered.Store(true)
+	if w, ok := ctx.Value(consumerReplyWitnessKey{}).(*consumerReplyWitness); ok {
+		w.replied.Store(true)
+	}
+	var page consumerListPage
+	if err := json.Unmarshal(reply.Data, &page); err != nil {
+		return fmt.Errorf("bus: read the answer of %s: %w", sessionConsumerListSubject, err)
+	}
+	if page.Error != nil {
+		eventline.APIErrorCode("SessionConsumers.ProbeConsumerCalls", "CONSUMER.LIST", int(page.Error.ErrorCode))
+		return fmt.Errorf("bus: list the consumers of %s: %w", Stream, page.Error)
+	}
+	return nil
 }
 
 func (s *SessionConsumers) ConsumerCallAnswered() bool { return s.client.consumerAnswered.Load() }

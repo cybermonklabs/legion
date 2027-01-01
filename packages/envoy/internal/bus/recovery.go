@@ -55,7 +55,6 @@ func (c *Client) countConnectionEvent(nc *nats.Conn) {
 		return
 	}
 	c.markHooksDueLocked()
-	c.clearPublishDenials()
 	c.subscriptionsMu.Lock()
 	for _, core := range c.coreSubscriptions {
 		core.refused = false

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -51,7 +50,6 @@ type refusalReads struct {
 	conn           *nats.Conn
 	unwatched      bool
 	createsMissing bool
-	heard          *errorWatch
 }
 
 func refusalCall[T any](r refusalReads, ctx context.Context, send func(refusalReads) (T, error)) (T, error) {
@@ -62,18 +60,47 @@ func refusalCall[T any](r refusalReads, ctx context.Context, send func(refusalRe
 	})
 }
 
-func refusedVia[T any](r refusalReads, subjects []string, send func() (T, error)) (T, error) {
-	if r.owner == nil || r.heard == nil {
-		return refusedBy(r.owner, subjects, send)
+// refusedVia runs send, a call on r's connection, open to refusals of subjects (refusedByMatch). A
+// call that is safe to send twice passes repeat, the same call on a JetStream context of the same
+// options on another connection: where a refusal left the call uncertain, the repeat on a connection
+// of its own gives the definite answer (answeredDefinitely). ctx bounds the repeat.
+func refusedVia[T any](r refusalReads, ctx context.Context, subjects []string, send func() (T, error), repeat func(servedJetStream) (T, error)) (T, error) {
+	value, err := refusedByMatch(r.owner, r.conn, subjectIn(subjects), send, nil, subjects...)
+	if repeat == nil {
+		return value, err
 	}
-	return refusedByRecord(r.owner, func(time.Time) error { return r.owner.deniedSend(subjects[0], r.heard) }, send, nil, subjects...)
+	return answeredDefinitely(ctx, r.owner, value, err, func(_ context.Context, nc *nats.Conn) (T, error) {
+		js, err := jetStreamLike(r.servedJetStream, nc)
+		if err != nil {
+			var none T
+			return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
+		}
+		return repeat(js)
+	})
+}
+
+var errNoJetStreamOptions = errors.New("bus: the JetStream context keeps no options to open a copy of it on another connection")
+
+// jetStreamLike opens a JetStream context on nc with the options js was opened with.
+func jetStreamLike(js nats.JetStreamContext, nc *nats.Conn) (servedJetStream, error) {
+	switch wrapped := js.(type) {
+	case namedRequests:
+		if wrapped.opts != nil {
+			return jetStreamOn(nc, 0, *wrapped.opts...)
+		}
+	case refusalReads:
+		return jetStreamLike(wrapped.servedJetStream, nc)
+	case contextRequests:
+		return jetStreamLike(wrapped.servedJetStream, nc)
+	}
+	return nil, fmt.Errorf("JetStream context %T: %w", js, errNoJetStreamOptions)
 }
 
 func (r refusalReads) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
 	info, err := refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.StreamInfo, error) {
-		return refusedVia(r, []string{jsAPI("STREAM.INFO", stream)}, func() (*nats.StreamInfo, error) {
+		return refusedVia(r, requestContext(opts), []string{jsAPI("STREAM.INFO", stream)}, func() (*nats.StreamInfo, error) {
 			return r.servedJetStream.StreamInfo(stream, opts...)
-		})
+		}, func(js servedJetStream) (*nats.StreamInfo, error) { return js.StreamInfo(stream, opts...) })
 	})
 	return info, r.missing(stream, err)
 }
@@ -88,58 +115,58 @@ func (r refusalReads) missing(stream string, err error) error {
 
 func (r refusalReads) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
 	return refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.StreamInfo, error) {
-		return refusedVia(r, []string{jsAPI("STREAM.CREATE", cfg.Name)}, func() (*nats.StreamInfo, error) {
+		return refusedVia(r, requestContext(opts), []string{jsAPI("STREAM.CREATE", cfg.Name)}, func() (*nats.StreamInfo, error) {
 			return r.servedJetStream.AddStream(cfg, opts...)
-		})
+		}, func(js servedJetStream) (*nats.StreamInfo, error) { return js.AddStream(cfg, opts...) })
 	})
 }
 
 func (r refusalReads) createStream(cfg *nats.StreamConfig) (streamCreateOutcome, error) {
 	return refusalCall(r, context.Background(), func(r refusalReads) (streamCreateOutcome, error) {
-		return refusedVia(r, []string{jsAPI("STREAM.CREATE", cfg.Name)}, func() (streamCreateOutcome, error) {
+		return refusedVia(r, context.Background(), []string{jsAPI("STREAM.CREATE", cfg.Name)}, func() (streamCreateOutcome, error) {
 			return createStream(r.servedJetStream, cfg)
-		})
+		}, func(js servedJetStream) (streamCreateOutcome, error) { return createStream(js, cfg) })
 	})
 }
 
 func (r refusalReads) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
 	return refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.StreamInfo, error) {
-		return refusedVia(r, []string{jsAPI("STREAM.UPDATE", cfg.Name)}, func() (*nats.StreamInfo, error) {
+		return refusedVia(r, requestContext(opts), []string{jsAPI("STREAM.UPDATE", cfg.Name)}, func() (*nats.StreamInfo, error) {
 			return r.servedJetStream.UpdateStream(cfg, opts...)
-		})
+		}, func(js servedJetStream) (*nats.StreamInfo, error) { return js.UpdateStream(cfg, opts...) })
 	})
 }
 
 func (r refusalReads) streamInfoServed(stream string, opts ...nats.JSOpt) (servedStream, error) {
 	return refusalCall(r, requestContext(opts), func(r refusalReads) (servedStream, error) {
-		return refusedVia(r, []string{jsAPI("STREAM.INFO", stream)}, func() (servedStream, error) {
+		return refusedVia(r, requestContext(opts), []string{jsAPI("STREAM.INFO", stream)}, func() (servedStream, error) {
 			return r.servedJetStream.streamInfoServed(stream, opts...)
-		})
+		}, func(js servedJetStream) (servedStream, error) { return js.streamInfoServed(stream, opts...) })
 	})
 }
 
 func (r refusalReads) updateStreamServed(cfg *nats.StreamConfig, settings servedSettings, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
 	return refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.StreamInfo, error) {
-		return refusedVia(r, []string{jsAPI("STREAM.UPDATE", cfg.Name)}, func() (*nats.StreamInfo, error) {
+		return refusedVia(r, requestContext(opts), []string{jsAPI("STREAM.UPDATE", cfg.Name)}, func() (*nats.StreamInfo, error) {
 			return r.servedJetStream.updateStreamServed(cfg, settings, opts...)
-		})
+		}, func(js servedJetStream) (*nats.StreamInfo, error) { return js.updateStreamServed(cfg, settings, opts...) })
 	})
 }
 
 func (r refusalReads) PurgeStream(stream string, opts ...nats.JSOpt) error {
 	_, err := refusalCall(r, requestContext(opts), func(r refusalReads) (struct{}, error) {
-		return refusedVia(r, []string{jsAPI("STREAM.PURGE", stream)}, func() (struct{}, error) {
+		return refusedVia(r, requestContext(opts), []string{jsAPI("STREAM.PURGE", stream)}, func() (struct{}, error) {
 			return struct{}{}, r.servedJetStream.PurgeStream(stream, opts...)
-		})
+		}, nil)
 	})
 	return err
 }
 
 func (r refusalReads) ConsumerInfo(stream, consumer string, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
 	return refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.ConsumerInfo, error) {
-		return refusedVia(r, []string{jsAPI("CONSUMER.INFO", stream, consumer)}, func() (*nats.ConsumerInfo, error) {
+		return refusedVia(r, requestContext(opts), []string{jsAPI("CONSUMER.INFO", stream, consumer)}, func() (*nats.ConsumerInfo, error) {
 			return r.servedJetStream.ConsumerInfo(stream, consumer, opts...)
-		})
+		}, func(js servedJetStream) (*nats.ConsumerInfo, error) { return js.ConsumerInfo(stream, consumer, opts...) })
 	})
 }
 
@@ -185,9 +212,9 @@ func (r refusalReads) UpdateConsumer(stream string, cfg *nats.ConsumerConfig, op
 		if cfg == nil || cmp.Or(cfg.Name, cfg.Durable) == "" {
 			return r.servedJetStream.UpdateConsumer(stream, cfg, opts...)
 		}
-		return refusedVia(r, []string{consumerCreateSubject(r.conn.ConnectedServerVersion(), stream, cfg)}, func() (*nats.ConsumerInfo, error) {
+		return refusedVia(r, requestContext(opts), []string{consumerCreateSubject(r.conn.ConnectedServerVersion(), stream, cfg)}, func() (*nats.ConsumerInfo, error) {
 			return r.servedJetStream.UpdateConsumer(stream, cfg, opts...)
-		})
+		}, func(js servedJetStream) (*nats.ConsumerInfo, error) { return js.UpdateConsumer(stream, cfg, opts...) })
 	})
 }
 
@@ -213,14 +240,14 @@ func (r refusalReads) AddConsumer(stream string, cfg *nats.ConsumerConfig, opts 
 		if err != nil {
 			return nil, err
 		}
-		return refusedVia(r, []string{read}, func() (*nats.ConsumerInfo, error) {
+		return refusedVia(r, requestContext(opts), []string{read}, func() (*nats.ConsumerInfo, error) {
 			info, err := js.AddConsumer(stream, cfg, opts...)
 			if created {
 				return info, err
 			}
 			eventline.APIError("refusalReads.AddConsumer", "CONSUMER.INFO", err)
 			return info, eventline.Written(err)
-		})
+		}, func(js servedJetStream) (*nats.ConsumerInfo, error) { return js.AddConsumer(stream, cfg, opts...) })
 	})
 }
 
@@ -230,9 +257,9 @@ func consumerOrStreamMissing(err error) bool {
 
 func (r refusalReads) DeleteConsumer(stream, consumer string, opts ...nats.JSOpt) error {
 	_, err := refusalCall(r, requestContext(opts), func(r refusalReads) (struct{}, error) {
-		return refusedVia(r, []string{jsAPI("CONSUMER.DELETE", stream, consumer)}, func() (struct{}, error) {
+		return refusedVia(r, requestContext(opts), []string{jsAPI("CONSUMER.DELETE", stream, consumer)}, func() (struct{}, error) {
 			return struct{}{}, r.servedJetStream.DeleteConsumer(stream, consumer, opts...)
-		})
+		}, nil)
 	})
 	return err
 }
@@ -248,8 +275,7 @@ func (r refusalReads) createConsumer(ctx context.Context, stream string, cfg nat
 	}
 	return refusalCall(r, ctx, func(r refusalReads) (*nats.ConsumerInfo, error) {
 		subject := consumerCreateSubject(r.conn.ConnectedServerVersion(), stream, &cfg)
-		return refusedVia(r, []string{subject}, func() (*nats.ConsumerInfo, error) {
-			reply, err := r.conn.RequestWithContext(ctx, subject, data)
+		answered := func(reply *nats.Msg, err error) (*nats.ConsumerInfo, error) {
 			if err != nil {
 				return nil, fmt.Errorf("create consumer %s of %s: %w", name, stream, err)
 			}
@@ -258,6 +284,12 @@ func (r refusalReads) createConsumer(ctx context.Context, stream string, cfg nat
 				return nil, fmt.Errorf("create consumer %s of %s: %w", name, stream, err)
 			}
 			return info, nil
+		}
+		info, err := refusedVia(r, ctx, []string{subject}, func() (*nats.ConsumerInfo, error) {
+			return answered(r.conn.RequestWithContext(ctx, subject, data))
+		}, nil)
+		return answeredDefinitely(ctx, r.owner, info, err, func(ctx context.Context, nc *nats.Conn) (*nats.ConsumerInfo, error) {
+			return answered(askDefinitely(ctx, nc, &nats.Msg{Subject: subject, Data: data}, nil))
 		})
 	})
 }
@@ -289,7 +321,12 @@ func consumerActionAnswer(data []byte) (*nats.ConsumerInfo, error) {
 
 func (r refusalReads) KeyValue(bucket string) (nats.KeyValue, error) {
 	kv, err := refusalCall(r, context.Background(), func(r refusalReads) (nats.KeyValue, error) {
-		return refusedVia(r, []string{bucketOpenSubject(bucket)}, func() (nats.KeyValue, error) {
+		return refusedVia(r, context.Background(), []string{bucketOpenSubject(bucket)}, func() (nats.KeyValue, error) {
+			return r.servedJetStream.KeyValue(bucket)
+		}, func(js servedJetStream) (nats.KeyValue, error) {
+			if _, err := js.KeyValue(bucket); err != nil {
+				return nil, err
+			}
 			return r.servedJetStream.KeyValue(bucket)
 		})
 	})
@@ -298,9 +335,9 @@ func (r refusalReads) KeyValue(bucket string) (nats.KeyValue, error) {
 
 func (r refusalReads) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error) {
 	return refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.AccountInfo, error) {
-		return refusedVia(r, []string{jsAPI("INFO")}, func() (*nats.AccountInfo, error) {
+		return refusedVia(r, requestContext(opts), []string{jsAPI("INFO")}, func() (*nats.AccountInfo, error) {
 			return r.servedJetStream.AccountInfo(opts...)
-		})
+		}, func(js servedJetStream) (*nats.AccountInfo, error) { return js.AccountInfo(opts...) })
 	})
 }
 

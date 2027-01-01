@@ -91,7 +91,6 @@ go_library(
         "reach.go",
         "reconnecting.go",
         "recovery.go",
-        "refusal_order.go",
         "refusal_reads.go",
         "relay_frame.go",
         "renewal.go",

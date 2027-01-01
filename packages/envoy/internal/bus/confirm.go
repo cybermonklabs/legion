@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -179,12 +178,20 @@ func observeWithin(ctx context.Context, conn *nats.Conn) (connState, bool) {
 	return readWithin(ctx, func() connState { return observe(conn) })
 }
 
+// confirmPublished reads conn's state after the flush of a publish to subject, tells the send open in
+// ctx what it showed (flushRead), and judges the publish by it (confirmedAcross).
 func confirmPublished(ctx context.Context, conn *nats.Conn, subject string, before connState) error {
 	after, answered := observeWithin(ctx, conn)
 	after.connected = after.connected && answered
+	flushRead(ctx, conn, subject, before, after, nil)
 	return confirmedAcross(subject, before, after)
 }
 
+// confirmedAcross judges a publish to subject by conn's state before it and after the answer to a
+// flush behind it. No new error between the two means that the server took the publish. A new refusal
+// of subject is uncertain (ErrPublishUncertain): the connection carries other sends, and the refusal
+// can be an earlier one's of the same subject. Any other new error is unconfirmed, since it can hide a
+// refusal.
 func confirmedAcross(subject string, before, after connState) error {
 	if !after.connected || after.reconnects != before.reconnects {
 		return fmt.Errorf("bus: %w: NATS disconnected during the publish to %q", ErrPublishUnconfirmed, subject)
@@ -192,20 +199,11 @@ func confirmedAcross(subject string, before, after connState) error {
 	if SameError(after.lastError, before.lastError) {
 		return nil
 	}
-	if denied := publishDenial(after.lastError, subject); denied != nil {
-		return denied
+	if refused, ok := publishRefusalOf(after.lastError); ok && refused == subject {
+		return &publishUncertain{subject: subject, violation: after.lastError}
 	}
-	return undecidedPublish{subject: subject, before: before, after: after,
-		error: fmt.Errorf("bus: %w: NATS reported an error during the publish to %q: %w",
-			ErrPublishUnconfirmed, subject, natsconn.ConnectionError(after.lastError))}
-}
-
-func publishDenial(err error, subject string) error {
-	if errors.Is(err, nats.ErrPermissionViolation) &&
-		strings.Contains(err.Error(), fmt.Sprintf("Publish to %q", subject)) {
-		return deniedPublishError(subject, err)
-	}
-	return nil
+	return fmt.Errorf("bus: %w: NATS reported an error during the publish to %q: %w",
+		ErrPublishUnconfirmed, subject, natsconn.ConnectionError(after.lastError))
 }
 
 // SameError reports whether a and b are the same error value. nats.go records each permissions

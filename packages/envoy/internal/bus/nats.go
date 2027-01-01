@@ -420,7 +420,6 @@ type Client struct {
 	closeWatch        *closeWatch
 
 	heard                      heardErrors
-	deniedPublishes            map[string][]publishViolation
 	bucketGrantMu              sync.Mutex
 	bucketRefusalLogged        map[bucketRequestKey]struct{}
 	hasBucketRefusalLog        atomic.Bool
@@ -428,7 +427,6 @@ type Client struct {
 	bucketKeeperLogged         map[bucketRequestKey]struct{}
 	bucketProbes               map[bucketRequestKey]chan struct{}
 	copiedBucketNoGrantBackoff time.Duration
-	refusal                    atomic.Pointer[refusalWake]
 	streamNamesRefusalLogged   atomic.Bool
 	installing                 *nats.Conn
 
@@ -770,7 +768,6 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 	if opts.publishRefusalsUnlogged {
 		c.connectionSettings = allOf(c.connectionSettings, unloggedPublishRefusals(c.onAsyncError))
 	}
-	c.connectionSettings = allOf(c.connectionSettings, recordRefusals)
 	stream := opts.streamConfig()
 	if ownsStream {
 		c.streamConfig = &stream
@@ -858,7 +855,6 @@ func (c *Client) install(nc *nats.Conn, ensure, dialedUp bool) error {
 	c.markConnected(nc, dialedUp, maxPayload)
 	c.noteSeverable(nc)
 	c.connectionChangedLocked()
-	c.clearPublishDenials()
 	c.mu.Unlock()
 	registerClient(c)
 	if dialedUp {
@@ -963,20 +959,16 @@ func (c *Client) readDeployedSubjects(ctx context.Context, conn *nats.Conn, time
 }
 
 func (c *Client) readDeployedSubjectsAs(ctx context.Context, conn *nats.Conn, timeout time.Duration, started uint64) bool {
-	heard := c.heard.watch(conn)
-	defer heard.stop()
 	js, err := jetStreamOn(conn, 0, nats.MaxWait(timeout))
 	if err == nil {
 		var subjects []string
 		reads := c.readsOwnRefusals(conn, requestsUnder(ctx, js))
-		reads.heard = heard
 		if subjects, err = readStreamSubjects(reads); err == nil {
 			c.keepSubjects(started, subjects)
 			return true
 		}
 	}
-	after := conn.LastError()
-	if errors.Is(err, ErrPublishDenied) || !SameError(after, heard.before) && publishDenial(after, streamInfoSubject) != nil {
+	if errors.Is(err, ErrPublishDenied) {
 		c.log().Info("envoy nats may not read the stream's subjects; the client decides each topic's transport by the subjects it compiles",
 			slog.String("name", c.name), slog.String("subject", streamInfoSubject))
 		c.subjectsRefused.Store(true)
@@ -1824,12 +1816,12 @@ var subscriptionRefusal = regexp.MustCompile(`Subscription to ("(?:[^"\\]|\\.)*"
 
 func (c *Client) onAsyncError(nc *nats.Conn, err error) {
 	defer c.noteCoreAnswer(nc, err)
-	at := c.heard.hear(nc, err)
+	c.heard.hear(nc, err)
 	if errors.Is(err, nats.ErrSlowConsumer) {
 		c.slowConsumers.Add(1)
 		return
 	}
-	if errors.Is(err, nats.ErrPermissionViolation) && c.recordPublishDenial(nc, err, at) {
+	if _, publish := publishRefusalOf(err); publish {
 		return
 	}
 	refusal, ok := readSubscriptionRefusal(err)
@@ -2527,7 +2519,7 @@ func (c *Client) publishJetStreamAs(ctx context.Context, subject string, item co
 var ErrUnacknowledged = errors.New("the stream did not acknowledge the publish, so it may hold the message")
 
 func sendUnanswered(err error) bool {
-	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+	return errors.Is(err, ErrPublishUncertain) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
 		errors.Is(err, nats.ErrTimeout) || errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrDisconnected) ||
 		errors.Is(err, nats.ErrInvalidJSAck) ||
 		errors.Is(err, ErrRequestLostWithConnection) && !RequestUnsent(err)
@@ -2554,24 +2546,23 @@ var errHandleReplaced = errors.New("bus: the send's JetStream context is of a co
 
 func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (StoredAck, error) {
 	once := msg.Header.Get(nats.ExpectedLastSubjSeqHdr) != "" || msg.Header.Get(nats.MsgIdHdr) == ""
-	type answer struct {
-		ack *nats.PubAck
-		err error
+	definitely := func(ack *nats.PubAck, err error) (*nats.PubAck, error) {
+		if !sendsSafelyTwice(msg) {
+			return ack, err
+		}
+		return answeredDefinitely(ctx, c, ack, err, func(ctx context.Context, nc *nats.Conn) (*nats.PubAck, error) {
+			return publishDefinitely(ctx, nc, msg)
+		})
 	}
 	resent := false
-	var sent *atomic.Pointer[errorWatch]
 	send := func() (*nats.PubAck, error) {
 		c.mu.Lock()
 		handleConn, js := c.Conn, c.js
 		c.mu.Unlock()
-		signal := c.refusalSignal()
 		c.beforeStoredSendForTest(resent)
 		out := &nats.Msg{Subject: msg.Subject, Data: msg.Data, Header: maps.Clone(msg.Header)}
-		heard := new(atomic.Pointer[errorWatch])
-		sent = heard
-		answered := make(chan answer, 1)
-		go func() {
-			ack, err := RequestOnConnection(ctx, c, func(bound context.Context) (*nats.PubAck, error) {
+		return refusedByMatch(c, handleConn, subjectIs(msg.Subject), func() (*nats.PubAck, error) {
+			return RequestOnConnection(ctx, c, func(bound context.Context) (*nats.PubAck, error) {
 				if c.Connection() != handleConn {
 					return nil, c.lostOrClosed(errHandleReplaced, true)
 				}
@@ -2584,24 +2575,9 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 						return nil, err
 					}
 				}
-				watch := c.heard.watch(handleConn)
-				defer watch.stop()
-				heard.Store(watch)
 				return js.PublishMsg(out, nats.RetryAttempts(0), nats.Context(bound))
 			})
-			answered <- answer{ack: ack, err: err}
-		}()
-		for {
-			select {
-			case got := <-answered:
-				return got.ack, got.err
-			case <-signal:
-				signal = c.refusalSignal()
-				if denied := c.deniedSend(msg.Subject, heard.Load()); denied != nil {
-					return nil, denied
-				}
-			}
-		}
+		}, nil)
 	}
 	expected := msg.Header.Get(nats.ExpectedStreamHdr)
 	if expected == "" {
@@ -2615,13 +2591,21 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 				return info, err
 			},
 			func(readCtx context.Context) (bool, error) {
-				return refusedBy(c, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) {
-					name, err := c.JS().StreamNameBySubject(msg.Subject, nats.Context(readCtx))
+				named := func(js nats.JetStreamContext, ctx context.Context) (bool, error) {
+					name, err := js.StreamNameBySubject(msg.Subject, nats.Context(ctx))
 					eventline.APIError("Client.sendStored", "STREAM.NAMES", err)
 					if err != nil {
 						return false, err
 					}
 					return name == expected, nil
+				}
+				listed, err := refusedBy(c, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) { return named(c.JS(), readCtx) })
+				return answeredDefinitely(readCtx, c, listed, err, func(ctx context.Context, nc *nats.Conn) (bool, error) {
+					js, err := jetStreamLike(c.JS(), nc)
+					if err != nil {
+						return false, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
+					}
+					return named(js, ctx)
 				})
 			},
 		)
@@ -2633,7 +2617,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 			return send()
 		}, willNotTake)
 	}
-	ack, err := sentAgain()
+	ack, err := definitely(sentAgain())
 	if errors.Is(err, ErrPublishDenied) {
 		return StoredAck{}, err
 	}
@@ -2655,7 +2639,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 	if resend {
 		if !nearEnd(ctx) {
 			resent, firstMayHold = true, mayHold
-			ack, err = sentAgain()
+			ack, err = definitely(sentAgain())
 			if errors.Is(err, ErrPublishDenied) {
 				return StoredAck{}, unacknowledged(err, firstMayHold)
 			}
@@ -2663,9 +2647,6 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 		}
 	}
 	if err != nil {
-		if denied := c.deniedSend(msg.Subject, sent.Load()); denied != nil {
-			return StoredAck{}, unacknowledged(denied, firstMayHold)
-		}
 		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, msg)), mayHold)
 	}
 	if msg.Header.Get(nats.ExpectedStreamHdr) != "" && (ack == nil || ack.Stream != expected || ack.Sequence == 0) {
@@ -2885,28 +2866,39 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		return nil, err
 	}
 	conn := watch.conn
-	requestCtx, stopWatching := watch.bound(ctx)
+	sent := openPublishOn(conn, subjectIs(subject))
+	requestCtx, stopWatching := watch.bound(withOpenPublish(ctx, sent))
 	defer stopWatching()
 	forward.Reply = conn.NewInbox()
 	replies, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) { return conn.SubscribeSync(forward.Reply) })
 	if !subscribed {
+		sent.close()
 		return nil, c.endedBeforeSend(ctx, conn, subject)
 	}
 	if err != nil {
+		sent.close()
 		return nil, c.refusedAtSend(subject, err)
 	}
 	err = c.publishConfirmedOn(ctx, requestCtx, watch, forward)
+	pending := &PendingForward{client: c, msg: forward, sent: sent, replies: replies, watch: watch, unconfirmed: err}
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		if queued, _, pendingErr := replies.Pending(); errors.Is(err, ErrRequestLostWithConnection) && pendingErr == nil && queued > 0 {
-			return &PendingForward{replies: replies, watch: watch, unconfirmed: err}, nil
+			return pending, nil
 		}
+		sent.close()
 		endReplies(replies, false)
 		return nil, err
 	}
-	return &PendingForward{replies: replies, watch: watch, unconfirmed: err}, nil
+	return pending, nil
 }
 
+// PendingForward is a forward on its way to the stream, whose acknowledgement Wait reads. A refusal of
+// the forward's subject on its connection while it waits makes its outcome uncertain; a forward that is
+// safe to send twice (sendsSafelyTwice) then gets its definite answer from a connection of its own.
 type PendingForward struct {
+	client      *Client
+	msg         *nats.Msg
+	sent        *openPublish
 	replies     *nats.Subscription
 	watch       connWatch
 	ctx         context.Context
@@ -2917,6 +2909,7 @@ type PendingForward struct {
 func (f *PendingForward) Wait() (StoredAck, error) {
 	replied := false
 	defer func() { endReplies(f.replies, replied && lifeCurrent(f.watch.life)) }()
+	defer f.sent.close()
 	deadlineCtx := f.ctx
 	if deadlineCtx == nil {
 		var cancel context.CancelFunc
@@ -2925,15 +2918,23 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 	}
 	bounded, stop := f.watch.bound(deadlineCtx)
 	defer stop()
-	replyCtx, stopHearing := endedByRefusal(bounded, f.watch.conn, f.unconfirmed)
+	replyCtx, stopHearing := context.WithCancel(bounded)
 	defer stopHearing()
+	go func() {
+		select {
+		case <-f.sent.heardRefusal():
+			stopHearing()
+		case <-replyCtx.Done():
+		}
+	}()
 	for {
 		response, err := f.replies.NextMsgWithContext(replyCtx)
 		if err != nil {
-			if refused := refusalThatEnded(replyCtx); refused != nil {
-				return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, refused)
-			}
-			if named, lost := f.watch.lossOf(deadlineCtx, bounded, err); lost {
+			if heard := f.sent.uncertain(); heard != nil && bounded.Err() == nil {
+				if response, err = readyReply(f.replies); response == nil && err == nil {
+					return f.definitely(deadlineCtx, heard)
+				}
+			} else if named, lost := f.watch.lossOf(deadlineCtx, bounded, err); lost {
 				if response, err = readyReply(f.replies); response == nil && err == nil {
 					return StoredAck{}, named
 				}
@@ -2962,10 +2963,38 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 		}
 		return StoredAck{Sequence: ack.Seq, Duplicate: ack.Duplicate}, nil
 	}
+	if heard := f.sent.uncertain(); heard != nil {
+		return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, heard)
+	}
 	if f.unconfirmed != nil {
 		return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, f.unconfirmed)
 	}
 	return StoredAck{}, ErrForwardNotStored
+}
+
+// definitely is the outcome of a forward that heard a refusal of its subject and has no answer: a
+// forward that is safe to send twice goes out again on a connection of its own (answeredDefinitely),
+// and the rest stay uncertain.
+func (f *PendingForward) definitely(ctx context.Context, heard error) (StoredAck, error) {
+	if !sendsSafelyTwice(f.msg) {
+		return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, heard)
+	}
+	response, err := answeredDefinitely(ctx, f.client, nil, heard, func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
+		return askDefinitely(ctx, nc, f.msg, nil)
+	})
+	if err != nil {
+		return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, err)
+	}
+	ack, ok := readPublishAcknowledgement(response.Data)
+	switch {
+	case !ok && ack.Stream != "" && ack.Duplicate:
+		return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, ErrDuplicateWithoutSequence)
+	case !ok:
+		return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, heard)
+	case ack.Error != nil:
+		return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, duplicateInProcess(ack.Error))
+	}
+	return StoredAck{Sequence: ack.Seq, Duplicate: ack.Duplicate}, nil
 }
 
 var ErrDuplicateWithoutSequence = errors.New("the stream acknowledged a duplicate with no sequence")

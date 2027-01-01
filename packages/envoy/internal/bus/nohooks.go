@@ -62,7 +62,7 @@ func (*clientTestHooks) beforeCoreSendFlushForTest() {}
 
 func (*clientTestHooks) afterCoreSendFlushForTest() {}
 
-func (*clientTestHooks) signalledRecordReadForTest(error) {}
+func (*clientTestHooks) beforeDefiniteDialForTest() {}
 
 func (*clientTestHooks) closedHookForTest() {}
 

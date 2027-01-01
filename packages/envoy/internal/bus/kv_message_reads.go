@@ -14,6 +14,7 @@ import (
 type streamMessageReads struct {
 	nats.KeyValue
 	js    nats.JetStreamContext
+	conn  *nats.Conn
 	owner *Client
 }
 
@@ -22,7 +23,7 @@ func newStreamMessageReads(owner *Client, conn *nats.Conn, kv nats.KeyValue) (na
 	if err != nil {
 		return nil, fmt.Errorf("the stream message reads of KV bucket %s: %w", kv.Bucket(), err)
 	}
-	return streamMessageReads{KeyValue: kv, js: js, owner: owner}, nil
+	return streamMessageReads{KeyValue: kv, js: js, conn: conn, owner: owner}, nil
 }
 
 func (kv KeyValue) ReadingFromLeader() (KeyValue, error) {
@@ -76,18 +77,27 @@ func (kv streamMessageReads) read(key string, revision uint64) (nats.KeyValueEnt
 	}
 	bucket := kv.Bucket()
 	stream, subject := "KV_"+bucket, "$KV."+bucket+"."+key
-	message, err := leaderGet(kv.owner, context.Background(), kv.owner.jetStreamWait(), stream, func(ctx context.Context) (*nats.RawStreamMsg, error) {
+	get := func(ctx context.Context, js nats.JetStreamContext) (*nats.RawStreamMsg, error) {
 		if revision == 0 {
-			message, err := kv.js.GetLastMsg(stream, subject, nats.Context(ctx))
+			message, err := js.GetLastMsg(stream, subject, nats.Context(ctx))
 			eventline.APIError("streamMessageReads.read", "STREAM.MSG.GET", err)
 			if err != nil {
 				return nil, err
 			}
 			return message, refuseCrossed(subject, message.Subject)
 		}
-		message, err := kv.js.GetMsg(stream, revision, nats.Context(ctx))
+		message, err := js.GetMsg(stream, revision, nats.Context(ctx))
 		eventline.APIError("streamMessageReads.read", "STREAM.MSG.GET", err)
 		return message, err
+	}
+	message, err := leaderGet(kv.owner, context.Background(), kv.owner.jetStreamWait(), kv.conn, stream, func(ctx context.Context) (*nats.RawStreamMsg, error) {
+		return get(ctx, kv.js)
+	}, func(ctx context.Context, nc *nats.Conn) (*nats.RawStreamMsg, error) {
+		js, err := JetStreamOn(nc)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
+		}
+		return get(ctx, js)
 	})
 	if err == nil && revision != 0 && message.Subject != subject {
 		return nil, 0, nats.ErrKeyNotFound
