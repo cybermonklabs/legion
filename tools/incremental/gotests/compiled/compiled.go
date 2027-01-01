@@ -687,7 +687,11 @@ func (w *walk) why(path string, homes [][]string) error {
 		if at := w.p.of[node]; at > 0 {
 			return "func " + w.p.functions[at-1].label
 		}
-		return o.pkg + " | " + string(unnumbered(o.called(i)))
+		// Thousands of symbols differ in their number alone. What tells them apart from one build to another is what they come to.
+		if name := unnumbered(o.called(i)); !bytes.Equal(name, o.called(i)) {
+			return o.pkg + " | " + string(name) + "#" + hex.EncodeToString(w.digests[node][:4])
+		}
+		return o.pkg + " | " + string(o.called(i))
 	}
 	line := func(node int, ids []string, all sum) error {
 		o, i := w.p.at(node)
