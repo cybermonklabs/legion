@@ -1,3 +1,4 @@
+import type { AskUrgency } from "@legion/contracts";
 import {
   type ComponentProps,
   createContext,
@@ -5,8 +6,6 @@ import {
   type ReactNode,
   useContext,
 } from "react";
-
-import type { AskUrgency } from "../../api/types";
 import type { PriorityView } from "../../features/issue/issue-priority";
 import { closestMatching } from "../../features/shell/roving";
 import { listFocusRing, surfaceMutedBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";

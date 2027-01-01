@@ -6,6 +6,11 @@ type LogPosition struct {
 	LogSeq uint64
 }
 
+// NotAbove reports whether p and last count under the same log and p is no higher than last.
+func (p LogPosition) NotAbove(last LogPosition) bool {
+	return p.LogID == last.LogID && p.LogSeq <= last.LogSeq
+}
+
 // MoveSaved is the meaning of the host's opaque path_change_saved word.
 type MoveSaved struct {
 	Move  uint64

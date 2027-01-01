@@ -23,7 +23,6 @@ import (
 
 type (
 	TaskSlot         = report.TaskSlot
-	TaskChild        = report.TaskChild
 	TaskArchive      = report.TaskArchive
 	AttemptInput     = report.AttemptInput
 	AttemptLaunch    = report.AttemptLaunch

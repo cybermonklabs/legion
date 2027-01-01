@@ -276,7 +276,7 @@ var (
 	//carry:part documents_codes.go
 	//carry:part search_codes.go
 
-	TestModelRefused = both("TEST_MODEL_REFUSED", http.StatusBadRequest, "The Dispatch-Test-Model header names a test model, and the server runs without its test hooks or DISPATCH_TEST_MODELS does not list that model.")
+	TestModelRefused = v2Only("TEST_MODEL_REFUSED", http.StatusBadRequest, "The Dispatch-Test-Model header names a test model, and the server runs without its test hooks or DISPATCH_TEST_MODELS does not list that model.")
 )
 
 var (
