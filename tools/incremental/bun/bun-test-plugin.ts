@@ -201,6 +201,14 @@ class Contents {
   }
 }
 
+/** The directories that say where an import of a package leads, from the modules of packages among these. */
+function placesOf(files: Iterable<string>): string[] {
+  return aroundPackages(ROOT, [...files].filter((path) => path.split("/").includes("node_modules")));
+}
+function packages(dirs: string[]): unknown[] {
+  return dirs.length ? [[{ own: ["packages", pack(dirs)] }, lookAroundPackages(ROOT, dirs).answer]] : [];
+}
+
 /** Where Bun looks for a `package.json` and a `tsconfig.json` for these modules. It keeps what it read, so the recorder sees that only for
  *  the first test file of a process. */
 function settingsAbove(modules: Iterable<string>): string[] {
@@ -214,18 +222,29 @@ function settingsAbove(modules: Iterable<string>): string[] {
   return [...dirs].filter((dir) => !dir.endsWith("/node_modules")).flatMap((dir) => ["package.json", "tsconfig.json"].map((name) => join(dir, name)));
 }
 
-/** Writes the output of `bun test` on, without the marks in the lines of the program that Bun shows. */
-async function say(output: ReadableStream<Uint8Array>) {
+/** Writes the output of `bun test` on, without the marks in the lines of the program that Bun shows. Gives the test files, as Bun names them,
+ *  that had an error outside of every test: the report of `bun test` says nothing of it. */
+async function say(output: ReadableStream<Uint8Array>): Promise<Set<string>> {
+  const erred = new Set<string>();
+  let file = "";
+  const write = (lines: string) => {
+    for (const line of Bun.stripANSI(lines).split("\n")) {
+      if (line.endsWith(":") && TEST_FILE.test(line.slice(0, -1))) file = line.slice(0, -1);
+      else if (line.startsWith("# Unhandled error between tests")) erred.add(file);
+    }
+    process.stderr.write(lines.replace(mark, ""));
+  };
   const mark = new RegExp(`${MARKS_GLOBAL}\\[\\d+\\]\\[\\d+\\]=1[;,]|${PLACES_GLOBAL}(?=\\()`, "g");
   const text = new TextDecoder();
   let rest = "";
   for await (const bytes of output) {
     rest += text.decode(bytes, { stream: true });
     const end = rest.lastIndexOf("\n") + 1;
-    if (end) process.stderr.write(rest.slice(0, end).replace(mark, ""));
+    if (end) write(rest.slice(0, end));
     rest = rest.slice(end);
   }
-  process.stderr.write(rest.replace(mark, ""));
+  write(rest);
+  return erred;
 }
 
 /** How long each test file took, as `bun test --timings` reads and writes it: the slowest start first. Before its first test file a worker
@@ -299,7 +318,7 @@ async function run(id: number, units: string[]) {
     env: { ...process.env, INCREMENTAL_BUN_ROOT: ROOT, INCREMENTAL_BUN_SCRATCH: scratch, INCREMENTAL_BUN_UMASK: String(umask), BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" },
   });
   running.add(child);
-  const [code] = await Promise.all([child.exited, say(child.stdout), say(child.stderr)]);
+  const [code, , erred] = await Promise.all([child.exited, say(child.stdout), say(child.stderr)]);
   running.delete(child);
   times.keep(join(scratch, "times.json"));
   const results = existsSync(report) ? read(readFileSync(report, "utf8")) : new Map<string, Case[]>();
@@ -312,31 +331,35 @@ async function run(id: number, units: string[]) {
     const own = [...loaded].map(below).filter(isModule).sort();
     const used: Used = { ran: own.map((path) => [path, ran.get(path) ?? null]), places: said?.places ?? false };
     // The marks tell what of a module counts. Of everything else, the content does.
-    const files = new Set([...loaded].filter((path) => !ran.has(below(path))));
-    return { unit, said, cases: results.get(unit), loaded, files, used };
+    const files = new Set([...loaded].filter((path) => !ran.has(below(path))).concat(settingsAbove(loaded), SETTINGS));
+    return { unit, said, cases: results.get(unit), files, used };
   });
   const told = all.filter(({ said }) => said);
-  const loaded = new Set(told.flatMap(({ loaded }) => [...loaded]));
+  const failed = new Set(all.filter(({ unit, said, cases = [] }) => cases.some(({ ended }) => ended === "fail") || erred.has(relative(IN, join(ROOT, unit))) || (!said && code !== 0)).map(({ unit }) => unit));
+  // `bun test` failed, and nothing above says where.
+  if (code !== 0 && !failed.size) for (const unit of units) failed.add(unit);
   // What every test file had is one list, which the engine reads once.
-  const [first] = told;
-  const common = new Set([...(first?.files ?? []), ...settingsAbove(loaded), SETTINGS].filter((path) => contents.of(path) !== null && told.every(({ files }) => !first?.files.has(path) || files.has(path))));
-  if (told.length) send({ shared: { name: `modules of ${id}`, asked: [...common].map((path) => contents.asked(path)) } });
-  const around = pack(aroundPackages(ROOT, [...loaded].filter((path) => path.split("/").includes("node_modules"))));
-  const packages = [{ own: ["packages", around] }, lookAroundPackages(ROOT, unpack(around)).answer];
+  const common = new Set([...(told[0]?.files ?? [])].filter((path) => contents.of(path) !== null && told.every(({ files }) => files.has(path))));
+  const inEach = new Set(placesOf(common));
+  if (told.length) send({ shared: { name: `modules of ${id}`, asked: [...[...common].map((path) => contents.asked(path)), ...packages([...inEach])] } });
   for (const { unit, said, cases = [], files, used } of all) {
-    const hasFailed = cases.some(({ ended }) => ended === "fail") || (!said && code !== 0);
     const counts = [{ own: ["what counts", pack([unit, used])] }, project.key(unit, used)];
     send({
       ran: {
         unit,
-        ended: hasFailed ? "failed" : "done",
+        ended: failed.has(unit) ? "failed" : "done",
         outputs: { report: { text: cases.map(({ name, ended }) => `(${ended}) ${name}\n`).join("") } },
-        asked: [counts, packages, [{ own: ["flags", ""] }, flagsThatCount()], ...[...files].filter((path) => !common.has(path)).map((path) => contents.asked(path))],
+        asked: [
+          counts,
+          [{ own: ["flags", ""] }, flagsThatCount()],
+          ...packages(placesOf(files).filter((dir) => !inEach.has(dir))),
+          ...[...files].filter((path) => !common.has(path)).map((path) => contents.asked(path)),
+        ],
         shared: said ? [`modules of ${id}`] : [],
         parts: [
           { files: [scratch], asked: [counts] },
           // The version of this plug-in stands for its own modules.
-          { files: ["begin.ts", "end.ts", "hear.ts", "told.ts"].map((name) => join(HERE, name)), asked: [] },
+          { files: ["begin.ts", "end.ts", "hear.ts", "told.ts", "package.json", "tsconfig.json"].map((name) => join(HERE, name)), asked: [] },
         ],
         complete: said ? true : "the test file said nothing of its modules",
       },
