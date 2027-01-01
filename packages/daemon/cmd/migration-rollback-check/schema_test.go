@@ -140,8 +140,9 @@ func TestAMigrationThatCreatesInASchemaOtherThanPublicRefusesWithNoRecord(t *tes
 // statement that creates or renames a schema or grants a privilege on one, though it lists the
 // statement's finding: after CREATE SCHEMA AUTHORIZATION CURRENT_USER, the store's CREATE TABLE IF
 // NOT EXISTS claims, which names no schema, would create an empty table claims in that schema with no
-// refusal. The controls: a GRANT and a REVOKE on public, and a view and a table in a role schema, that
-// the record lists each pass.
+// refusal. The controls: a GRANT and a REVOKE on public, a REVOKE on another schema, which lets no
+// role search a schema it did not search before, an owner change of public, and a view and a table in
+// a role schema, that the record lists each pass.
 func TestARecordAcceptsOnlyTheStatementsItLists(t *testing.T) {
 	const view = "create view legion.claims as select token from public.claims where false;"
 	const table = "create table if not exists legion.claims (token text);"
@@ -149,6 +150,8 @@ func TestARecordAcceptsOnlyTheStatementsItLists(t *testing.T) {
 	const current = "create schema authorization current_user;"
 	const grantPublic = "grant usage on schema public to legion;"
 	const revokePublic = "revoke create on schema public from public;"
+	const revokeOther = "revoke usage on schema legion from legion;"
+	const ownerPublic = "alter schema public owner to legion;"
 	for _, tc := range []struct {
 		name, sql string
 		// listed holds the kind and the text of each statement whose finding the record lists, and
@@ -177,6 +180,10 @@ func TestARecordAcceptsOnlyTheStatementsItLists(t *testing.T) {
 			[]refusal{{"", "grant usage, create on schema legion to legion;", comesFirst("grants a privilege on schema legion")}}},
 		{"control: a GRANT and a REVOKE on public", grantPublic + "\n" + revokePublic,
 			[][2]string{{"GRANT", grantPublic}, {"GRANT", revokePublic}}, [][2]string{{"GRANT", grantPublic}, {"GRANT", revokePublic}}, nil},
+		{"control: a REVOKE on a schema other than public", revokeOther,
+			[][2]string{{"GRANT", revokeOther}}, [][2]string{{"GRANT", revokeOther}}, nil},
+		{"control: an owner change of public", ownerPublic,
+			[][2]string{{"ALTER OWNER", ownerPublic}}, [][2]string{{"ALTER OWNER", ownerPublic}}, nil},
 		{"control: a view and a table in a role schema", view + "\n" + table,
 			[][2]string{{"VIEW", view}, {"CREATE", table}}, [][2]string{{"VIEW", view}, {"CREATE", table}}, nil},
 	} {
