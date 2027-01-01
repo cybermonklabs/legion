@@ -315,7 +315,8 @@ class CredentialOwnershipTest(unittest.TestCase):
             executable.chmod(0o700)
         with mock.patch.object(self.proof, "run_docker", self.real_run_docker):
             self.assertEqual(self.proof.docker("probing Docker", "version").stdout, "supervised fixture\n")
-            self.assertEqual(self.proof.compose("rendering Compose", "config").stdout, "supervised fixture\n")
+            self.assertEqual(self.proof.compose(self.proof.starts[0], "rendering Compose", "config").stdout,
+                             "supervised fixture\n")
         logs = LIVE.ContainerLogs(self.proof, "fixture")
         self.assertEqual(logs.process.wait(timeout=2), 0)
         logs.close()
