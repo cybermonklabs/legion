@@ -48,7 +48,6 @@ import { chipName } from "../first-line";
 import type { NodeChip, TreeNode } from "../issue-tree";
 import { NodeFacts } from "../NodeFacts";
 import { NodeGlyph } from "../NodeGlyph";
-import { NODE_EDITED_MARKS } from "../NodeRow";
 import { DeletedLine, NodeParentLine } from "../node-line";
 import { shortDay } from "../node-time";
 import type { OutlineReads } from "../outline-reads";
@@ -67,6 +66,7 @@ import {
   sentenceCase,
   VERIFICATION_WORDS,
 } from "../page-words";
+import { EDITED_MARKS } from "../RowLabel";
 import { RowText } from "../RowText";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { moveToRow } from "../useTreeKeymap";
@@ -1138,7 +1138,7 @@ function OtherRow({ node, tabIndex }: { node: TreeNode; tabIndex: 0 | -1 }): Rea
     >
       <p className={`text-xs ${pageQuietText}`}>
         <span {...pageChrome}>{NODE_TYPE_NAMES[node.type]}</span>
-        <EditedMark at={node.editedAt} marks={NODE_EDITED_MARKS} />
+        <EditedMark at={node.editedAt} marks={EDITED_MARKS} />
       </p>
       <div className={`min-w-0 text-sm leading-prose ${pageWordsText}`} data-node-words="">
         {deleted === null ? (
