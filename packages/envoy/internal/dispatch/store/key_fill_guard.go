@@ -16,6 +16,24 @@ import (
 
 // ErrKeyFillStrayed is a transaction of the key fill that changed more than the keys it fills, or that could do so unseen.
 // It is rolled back, and the fill stays paused until its stop is cleared (Store.ClearKeyFillStop).
+//
+// keyFillGuard.begin takes the batch's turn where it has one, and reads the counts of written rows before the batch. It
+// then locks the table and the tables that take keys from it in ROW EXCLUSIVE, so no trigger can be added to them until the
+// transaction ends. A save takes the same mode, so it never waits for this lock; a migration that changes one of these
+// tables waits until the batch ends. It then reads the triggers that run before an update of the keys, since only those can
+// change another column of the same row, and takes only its own and the ones with a reason in the class list
+// (JudgedTriggers).
+//
+// keyFillGuard.end runs every deferred trigger and compares PostgreSQL's counts of written rows with its own: its table has
+// as many as the batch gave keys, each table that takes keys has as many as the propagations report
+// (dispatch.keys_passed_<table>), and every other table has none, but for one update of key_fills, in a batch that feeds
+// agent_sessions the writes of session_tuple_marks, and, in a step that can write embeddings, itself or by passing keys
+// on, the rows it adds to embeddings_write_counts (refuses). PostgreSQL keeps what a session's earlier transactions wrote
+// in these counts until the session reports it, so the check compares two readings of one transaction. A running server
+// installs triggers on embeddings that count each write in embeddings_write_counts. No migration makes those triggers, so
+// the guard names them (serverTriggers). A NOTIFY and a step of a sequence are not counted. A trigger that logs each
+// changed column of its table therefore has to leave the keys out before the table gets them, as those of delivery_runs
+// and delivery_run_jobs do not do yet.
 var ErrKeyFillStrayed = errors.New("the key fill would change more than keys")
 
 type countedRows struct{ Inserted, Updated, Deleted, Passed, Strayed int64 }
@@ -266,6 +284,12 @@ func (s *Store) stopKeyFill(ctx context.Context, reason string) error {
 // ClearKeyFillStop clears the stop that the key fill wrote when it refused one of its own transactions or could not run a
 // step, and keeps what was repaired in key_fill_control.last_repair. The fill stays paused. A stop that is not the one that
 // stands is refused, so nobody clears one that they have not seen.
+//
+// keyFill.faulted answers the reason with which a step whose statement fails at keyFillFaultTries tries stops the fill: the
+// step and its SQLSTATE. It answers none where the error can pass: a lock, a deadlock, a limit of time, memory or disk, a
+// server that stops, or a broken connection. Such an error leaves the step for the next round, five minutes later. The
+// reason has the server's message only for an error about names in the schema (class 42), because another message can quote
+// the words of a row; the log has the whole error.
 func (s *Store) ClearKeyFillStop(ctx context.Context, stop, repair string) error {
 	cleared, err := s.Pool.Exec(ctx, `
 		update key_fill_control set stopped_because = null, last_repair = $1::text || E'\nRepaired: ' || $2::text where stopped_because = $1::text`, stop, repair)

@@ -2198,12 +2198,6 @@
   {
     "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/components/list/status-select.tsx",
-    "to": "packages/dispatch/web/src/features/issue/badge-select.ts",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list/status-select.tsx",
     "to": "packages/dispatch/web/src/features/project/board-model.ts",
     "owner": "INFRA-7732"
   },
