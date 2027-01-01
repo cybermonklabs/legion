@@ -1768,6 +1768,29 @@ test("each handoff version is a card naming its phase, version and author, and e
   }
 });
 
+test("a handoff card opened after the connection was lost shows the fields read again, not the ones read before", async () => {
+  const user = userEvent.setup();
+  const record = handoffRecord("handoff-1", 1, '{"summary":"Read before"}', "2026-09-10T09:00:00Z");
+  const stub = stubLists({ handoffs: [record] });
+  const client = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, client));
+  try {
+    await user.click(await screen.findByRole("button", { name: "Show fields" }));
+    await screen.findByText("Read before");
+
+    stub.lists.handoffs = [{ ...record, body: '{"summary":"Read again"}' }];
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await waitFor(() => expect(screen.queryByText("Read before")).not.toBeInTheDocument());
+    await user.click(await screen.findByRole("button", { name: "Show fields" }));
+    expect(await screen.findByText("Read again")).toBeInTheDocument();
+    expect(screen.queryByText("Read before")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    client.clear();
+    stub.restore();
+  }
+});
+
 test("a handoff body that is not a JSON object is drawn whole by the renderer", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
