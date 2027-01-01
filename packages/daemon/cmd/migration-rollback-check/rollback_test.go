@@ -2655,15 +2655,11 @@ func probeRecord(sql string, previous ...string) acceptedMigration {
 
 var probeMigrations = []migrations.Migration{{Version: 20990101000000, Name: "20990101000000_probe.up.sql", SQL: probeSQL}}
 
-// thisCommit and probeOnly name the migrations that a record is compared with: those this commit
-// embeds, and probeMigrations.
 const (
 	thisCommit = "the migrations this commit embeds"
 	probeOnly  = "the probe's migration"
 )
 
-// recordMismatches lists each way record differs from the migration of its version in all, which from
-// names.
 func recordMismatches(from string, all []migrations.Migration, record acceptedMigration) []string {
 	i := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == record.version })
 	if i < 0 {
