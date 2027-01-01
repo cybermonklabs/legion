@@ -25,7 +25,7 @@ kubectl -n <namespace> exec -i <dispatch-pod> -c <app-container> -- envoy-dispat
   A head is a commit a pull request or a merge group points to; it reads whole when the record knows of no gap in its CI.
 
 - Legacy serving: Dispatch uses the listener's CI record for check-state settling and the merge window, and lists GitHub check runs when it reads results for an issue.
-  It keeps both legacy polling loops where NATS and a GitHub App key are configured.
+  It runs the [CI reconcile](/legion/dispatch/server/ci-reconcile/) where NATS and a GitHub App key are configured.
   This remains the default until `ci-lane serve`.
 
 - A control: an activation or a suspension.
@@ -173,9 +173,8 @@ Record the activation only where every replica of every path publishes the copie
 
 Before anything turns the copies off, such as a listener rollback or a roll back of `ENVOY_GITHUB_CI_COPIES`:
 
-1. Run `envoy-dispatch ci-lane legacy` to restore the issue results and merge readers and the CI reconcile and verify loops.
+1. Run `envoy-dispatch ci-lane legacy` to restore the issue results and merge readers and the CI reconcile.
    This changes serving only, so copies still arrive and the intake still stores them.
-   Then set `ENVOY_CI_VERIFY=on` again on every serving listener: with it off, a head can settle with no verify read.
 
 2. Run `ci-lane suspend --generation <N> --id <id>`, and wait for it to exit 0.
 
@@ -188,7 +187,6 @@ With copies off, a spec-file result write for an unrecorded check run returns `5
 When the copies are to carry every delivery again, and every Dispatch process runs the release that [searches needs by changed commits](#needs-by-changed-commits):
 
 1. Where `ci-lane status` still shows the lane active, run `ci-lane suspend --generation <N> --id <id>` first, because an activation follows a suspension.
-   If the lane was serving, set `ENVOY_CI_VERIFY=on` again on every serving listener.
 
 2. Check that every replica of every receiver path publishes the copies, as steps 1 to 4 of [The evidence record](#the-evidence-record) say.
 
@@ -203,15 +201,14 @@ When the copies are to carry every delivery again, and every Dispatch process ru
    The run names such a head and is complete without it, and Dispatch permits no merge by that head's checks.
 
 5. Verify every Dispatch replica runs the release that supports `ci-lane serve`.
-   Verify every webhook receiver runs the listener's suite-completeness guard, `listener-ci-repairs` is bound and has folded applicable backfill answers, and every serving listener has `ENVOY_CI_VERIFY` off.
-   Keep verification on until the guarded listener is deployed:
-   the verify loop cannot answer after the switch, and an unguarded listener can announce an incomplete head.
+   Verify every webhook receiver runs the listener's suite-completeness guard, and `listener-ci-repairs` is bound and has folded applicable backfill answers.
+   An unguarded listener can announce an incomplete head.
 
 6. Run `envoy-dispatch ci-lane serve --generation <N>` for the activation the full backfill covered.
    The first serve in a deployment runs only once the comparison of [Before the first serve](#before-the-first-serve) leaves no line that is neither explained nor repaired.
-   This switches issue results reads, check-state settling, merge decisions and, for a head that the record reads whole, the dashboard's GitHub proxy to the stored evidence, and stops both legacy CI polling loops without deploying a release.
+   This switches issue results reads, check-state settling, merge decisions and, for a head that the record reads whole, the dashboard's GitHub proxy to the stored evidence, and stops the CI reconcile without deploying a release.
    A new activation does not inherit the switch.
-   Run `envoy-dispatch ci-lane legacy` to reverse the switch without stopping copies, then set `ENVOY_CI_VERIFY=on` again on every serving listener.
+   Run `envoy-dispatch ci-lane legacy` to reverse the switch without stopping copies.
 
 ## Before the first serve
 
@@ -219,8 +216,18 @@ When the copies are to carry every delivery again, and every Dispatch process ru
 The copies alone fill the CI record, and from about 31,000 commits the repair's search ends at its limit and reads no incomplete object.
 Before that release, each pass of the repair looks for needs at every commit in its scope, and a full backfill gives all of these commits rows.
 
-`ci-lane serve` stops the legacy polling loops.
-So before the first serve in a deployment, once the full backfill of the activation is complete, compare the record with GitHub:
+`ci-lane serve` stops the CI reconcile.
+Leave `ENVOY_CI_VERIFY` on at the listeners, through the switch and after a return to legacy: the CI verify loop, which answers the listeners' verify and read requests, runs in both serving modes.
+
+Two limits hold while the lane serves:
+
+- A commit gets no result event from the listener if it stopped being its pull request's head while its CI ran (the pull request was closed, or a push moved it on), became the head again, and no new check arrives there.
+  A new CI run at the commit brings the event.
+
+- A commit of which no CI message arrived at all gets no event from the listener.
+  Start a new CI run at that commit, or start the work that waits for it again by hand.
+
+Before the first serve in a deployment, once the full backfill of the activation is complete, compare the record with GitHub:
 
 ```sh
 envoy-dispatch ci-backfill --compare
@@ -241,4 +248,4 @@ No repair and no backfill reads a merge group's head for that: one that `status_
 No existing alert detects copies that are off.
 A listener replica whose copies are off logs, at its start, `ENVOY_GITHUB_CI_COPIES unset: no copy of a CI delivery is published on GitHub's lane` (`packages/envoy/cmd/listener/main.go`).
 From the first delivery such a replica takes until a suspension applies, the record can read a head whole while it lacks some of the head's CI, since it cannot know that the lane missed deliveries.
-When you find such a replica, run `ci-lane suspend --generation <N> --id <id>` at once, set `ENVOY_CI_VERIFY=on` again on every serving listener if the lane was serving, and then follow [Recovery](#recovery).
+When you find such a replica, run `ci-lane suspend --generation <N> --id <id>` at once, and then follow [Recovery](#recovery).
