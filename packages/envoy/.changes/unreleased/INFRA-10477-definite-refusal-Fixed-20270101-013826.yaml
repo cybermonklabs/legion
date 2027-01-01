@@ -5,9 +5,12 @@ body: |-
   the earlier refusal, and a publish that the server took could get HTTP 403. Now a refusal of a
   publish's subject that arrives while the publish is open makes its result uncertain
   (`bus.ErrPublishUncertain`), and a refusal from before the bus gave the publish to nats.go stops
-  nothing. A send that is safe to send twice (a JetStream read, a create of a named consumer, or a
-  stored publish under a `Nats-Msg-Id` with no expected-last and no batch header) is sent again as the
-  one publish of a connection of its own, whose refusal is its own (`bus.ErrPublishDenied`). The
+  nothing. A send that is safe to send twice (a JetStream read, a create of a named consumer or of a
+  stream, or a stored publish under a `Nats-Msg-Id` with no expected-last and no batch header) is sent
+  again as the one publish of a connection of its own, whose refusal is its own (`bus.ErrPublishDenied`).
+  A stream update whose refusal is uncertain is read back, and where the stream does not hold it, the
+  update built from that read goes once on such a connection, so a start still names a bucket's update
+  that the grant refuses as the grant's refusal. The
   listener answers a publish that stays uncertain HTTP 503 with code `maybe_stored` and
   `Retry-After: 1` in place of HTTP 403. The listener's check of the session consumer grant sends its
   probe only on such a connection, so the server logs one refusal for each refused probe.

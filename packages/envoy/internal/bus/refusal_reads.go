@@ -65,8 +65,12 @@ func refusalCall[T any](r refusalReads, ctx context.Context, send func(refusalRe
 // repeat, the same call on a JetStream context of the same options on another connection: where a
 // refusal left the call uncertain, the repeat on a connection that carries its one publish gives the
 // definite answer (answeredDefinitely), also on a connection that Dial opened (definiteOwner). ctx
-// bounds the repeat. A stream create or update, a delete, a purge, and nats.go's AddConsumer, which
-// reads the consumer before it creates it, pass none.
+// bounds the repeat. nats.go's AddStream passes one too: the server answers a second copy of a
+// stream create with the stream the first made, or refuses one of another configuration ("stream
+// name already in use"), so it creates and changes nothing. A confirmed create (createStream), whose
+// answer says whether this copy made the stream, a stream update, a delete, a purge, and nats.go's
+// AddConsumer, which reads the consumer before it creates it, pass none; an uncertain update is
+// settled by updateStream (settledAlone).
 func refusedVia[T any](r refusalReads, ctx context.Context, subjects []string, send func() (T, error), repeat func(servedJetStream) (T, error)) (T, error) {
 	value, err := refusedByMatch(r.owner, r.conn, subjectIn(subjects), send, nil, subjects...)
 	if repeat == nil {
@@ -100,6 +104,26 @@ func jetStreamLike(js nats.JetStreamContext, nc *nats.Conn) (servedJetStream, er
 	return jetStreamOn(nc, 0)
 }
 
+// settledAlone gives err, the uncertain outcome of a send on the connection of js, a refusalReads, the
+// definite answer of call: call sends its one publish on a JetStream context of js's options on a
+// connection of its own (answeredDefinitely), the connection of js's client or of its Dial
+// (definiteOwner), so a refusal there is call's own (ErrPublishDenied). Where js reads no refusals of
+// its own, or that connection gives no answer, value and err stand. ctx bounds call.
+func settledAlone[T any](ctx context.Context, js servedJetStream, value T, err error, call func(servedJetStream) (T, error)) (T, error) {
+	r, ok := js.(refusalReads)
+	if !ok {
+		return value, err
+	}
+	return answeredDefinitely(ctx, definiteOwner(r.owner, r.conn), value, err, func(_ context.Context, nc *nats.Conn) (T, error) {
+		alone, openErr := jetStreamLike(r.servedJetStream, nc)
+		if openErr != nil {
+			var none T
+			return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, openErr)
+		}
+		return call(alone)
+	})
+}
+
 func (r refusalReads) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
 	info, err := refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.StreamInfo, error) {
 		return refusedVia(r, requestContext(opts), []string{jsAPI("STREAM.INFO", stream)}, func() (*nats.StreamInfo, error) {
@@ -121,7 +145,7 @@ func (r refusalReads) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*na
 	return refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.StreamInfo, error) {
 		return refusedVia(r, requestContext(opts), []string{jsAPI("STREAM.CREATE", cfg.Name)}, func() (*nats.StreamInfo, error) {
 			return r.servedJetStream.AddStream(cfg, opts...)
-		}, nil)
+		}, func(js servedJetStream) (*nats.StreamInfo, error) { return js.AddStream(cfg, opts...) })
 	})
 }
 

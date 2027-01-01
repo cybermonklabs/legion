@@ -1689,6 +1689,12 @@ type streamUpdate struct {
 	declined     bool
 }
 
+// updateStream sends the update change builds from info until the stream, read again, holds it. An
+// update whose answer never came is read again and, where the stream does not hold it, sent again,
+// built from that read. So is an update whose refusal is uncertain (ErrPublishUncertain), but it is
+// sent again once, as the one publish of a connection of its own (settledAlone), where a refusal is
+// its own (ErrPublishDenied). Either second update is built from the read after the first, not
+// copied from it, so it keeps what a newer configuration changed.
 func updateStream(ctx context.Context, logger *slog.Logger, js servedJetStream, info *nats.StreamInfo, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {
 	name := info.Config.Name
 	request, limit := name+" STREAM.INFO", readLimitOf(ctx)
@@ -1734,6 +1740,29 @@ func updateStream(ctx context.Context, logger *slog.Logger, js servedJetStream, 
 			return result, fmt.Errorf("the update drew no answer when the wait ended: %w", context.Cause(ctx))
 		case overlapRefused(err):
 			overlaps++
+		case errors.Is(err, ErrPublishUncertain):
+			again, readErr := read()
+			switch {
+			case readErr != nil:
+				return result, fmt.Errorf("%w, and the read after it: %w", err, readErr)
+			case holds(again.info):
+				return result, nil
+			}
+			result.from, settings = again.info, again.settings
+			result.fewestCopies = min(result.fewestCopies, result.from.Config.Replicas)
+			if update, write = change(result.from); !write {
+				result.declined = true
+				return result, nil
+			}
+			result.sent = update
+			_, err = settledAlone[*nats.StreamInfo](ctx, js, nil, err, func(alone servedJetStream) (*nats.StreamInfo, error) {
+				if keeps {
+					return alone.updateStreamServed(&update, settings)
+				}
+				return alone.UpdateStream(&update)
+			})
+			eventline.APIError("updateStream", "STREAM.UPDATE", err)
+			return result, err
 		case !unanswered(err):
 			return result, err
 		}

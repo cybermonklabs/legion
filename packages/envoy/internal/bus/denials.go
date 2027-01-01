@@ -877,9 +877,11 @@ func consumerCreateOnly(data []byte) bool {
 // a publish outside $ that a stream stores
 // under a message id with no expected last sequence, subject sequence or message id and outside a
 // batch, whose second copy the stream drops by that id. The rest are not: a publish with no message id,
-// a key-value write, a delete, a purge, a stream create or update and a consumer update or a create
-// with no action, which can overwrite a newer configuration, and the create of a consumer with no
-// name, which can make a second consumer.
+// a key-value write, a delete, a purge, a stream update and a consumer update or a create with no
+// action, which can overwrite a newer configuration, a stream create sent as a message, whose reply
+// says whether this copy made the stream (requestStreamCreate; refusedVia repeats nats.go's
+// AddStream, whose answer does not), and the create of a consumer with no name, which can make a
+// second consumer.
 func sendsSafelyTwice(msg *nats.Msg) bool {
 	if rest, ok := strings.CutPrefix(msg.Subject, "$JS.API."); ok {
 		if rest == "INFO" || rest == "STREAM.NAMES" || rest == "STREAM.LIST" {
