@@ -2,12 +2,19 @@ import type { IssueReadV2 } from "@legion/contracts/dispatch-api-v2";
 
 type LegionState = NonNullable<NonNullable<IssueReadV2["legion"]>["state"]>;
 
-export function legionLines(read: IssueReadV2 | string): readonly string[] {
+const LEGION_LABEL = "legion";
+
+export function legionLines(
+  read: IssueReadV2 | string,
+  labels: readonly string[]
+): readonly string[] {
   if (typeof read === "string") return [`Legion: ${read}`];
   const { legion, start_wait: wait } = read;
   if (wait !== undefined) return [`Legion: has not started it: ${startWait(read, wait)}`];
   if (legion === undefined || !legion.configured) return [];
-  return legion.state === null ? [] : [`Legion: ${standing(legion.state)}`];
+  const handedOver = labels.some((label) => label.toLowerCase() === LEGION_LABEL);
+  if (legion.state === null || !handedOver) return [];
+  return [`Legion: ${standing(legion.state)}`];
 }
 
 function startWait(read: IssueReadV2, wait: NonNullable<IssueReadV2["start_wait"]>): string {

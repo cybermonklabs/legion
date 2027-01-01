@@ -540,7 +540,7 @@ export function issueSummary(
     `Claimed by: ${issue.claim === null ? "nobody" : claimText(issue.claim, agents, { read: issue, asOf })}`,
     ...(priority === undefined ? [] : [`Priority: ${priority}`]),
     `Labels: ${labels.length === 0 ? "none" : labels.join(", ")}`,
-    ...legionLines(legion),
+    ...legionLines(legion, labels),
     componentsLine(issue.components, asOf),
     advancesLine(issue),
     `Route: ${routeText(issue, { titles: agents?.titles, asOf })}`,

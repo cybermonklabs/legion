@@ -5,6 +5,8 @@ import { legionLines } from "../dispatch-commands/legion-state";
 type Legion = NonNullable<IssueReadV2["legion"]>;
 type State = NonNullable<Legion["state"]>;
 
+const LABELED = ["legion"];
+
 const STATE: State = {
   phase: "admitted",
   phase_since: "2027-01-01T10:00:00Z",
@@ -99,14 +101,21 @@ describe("the line Legion of an issue's read", () => {
     ["a read that failed", "unavailable", "unavailable"],
   ] as const) {
     test(name, () => {
-      expect(legionLines(issue)).toEqual([`Legion: ${want}`]);
+      expect(legionLines(issue, ["cli", "Legion"])).toEqual([`Legion: ${want}`]);
     });
   }
 
   test("an issue that Legion does not work has no such line", () => {
-    expect(legionLines(read({}))).toEqual([]);
-    expect(legionLines(read({}, null, {}, "done"))).toEqual([]);
-    expect(legionLines(read({}, null, { configured: false }))).toEqual([]);
-    expect(legionLines({ key: "ACME-2", status: "todo" } as IssueReadV2)).toEqual([]);
+    expect(legionLines(read({}), LABELED)).toEqual([]);
+    expect(legionLines(read({}, null, {}, "done"), LABELED)).toEqual([]);
+    expect(legionLines(read({}, null, { configured: false }), LABELED)).toEqual([]);
+    expect(legionLines({ key: "ACME-2", status: "todo" } as IssueReadV2, LABELED)).toEqual([]);
+  });
+
+  test("an issue without the label legion has none, whatever Dispatch kept of an earlier run", () => {
+    expect(legionLines(read({}, STATE), ["cli"])).toEqual([]);
+    expect(legionLines(read({}, STATE), LABELED)).toHaveLength(1);
+    expect(legionLines(read({}, STATE, {}, "in_progress"), [])).toEqual([]);
+    expect(legionLines(read({ start_wait: "capacity" }, STATE), [])).toHaveLength(1);
   });
 });
