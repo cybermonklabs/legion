@@ -1903,6 +1903,33 @@ func TestMergeBotRehearsalSpecPagesMatchThePager(t *testing.T) {
 	}
 }
 
+// TestMergeBotRehearsalSpecCheckRunBodiesShowEachPatch checks that the observation of the check runs
+// on a head shows each write in order: the POST that created a run and each PATCH of it, so a success
+// that a later PATCH replaced cannot read as the last word. A run on another head stays out.
+func TestMergeBotRehearsalSpecCheckRunBodiesShowEachPatch(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2027, 1, 1, 20, 45, 22, 0, time.UTC)
+	checks := runtimeRepoPath + "/check-runs"
+	h := &mergeBotRuntime{}
+	for _, call := range []runtimeHTTP{
+		{At: at, Method: http.MethodPost, URL: checks, Status: http.StatusCreated,
+			Body:   `{"head_sha":"head-2","name":"merge-window","conclusion":"success","output":{"title":"No ready pull request of higher delivery rank conflicts with #2"}}`,
+			Answer: `{"id":7,"name":"merge-window","head_sha":"head-2"}`},
+		{At: at.Add(time.Second), Method: http.MethodPost, URL: checks, Status: http.StatusCreated,
+			Body: `{"head_sha":"head-3","name":"merge-window","conclusion":"success"}`, Answer: `{"id":8,"name":"merge-window","head_sha":"head-3"}`},
+		{At: at.Add(7 * time.Second), Method: http.MethodPatch, URL: checks + "/7", Status: http.StatusOK,
+			Body: `{"output":{"title":"#2 conflicts with main: GitHub holds it until main is merged in"}}`},
+		{At: at.Add(8 * time.Second), Method: http.MethodPatch, URL: checks + "/8", Status: http.StatusOK, Body: `{"conclusion":"failure"}`},
+	} {
+		h.recorder.add(call)
+	}
+	got := (&specRun{h: h}).checkRunBodies("head-2")
+	if len(got) != 2 || !strings.HasPrefix(got[0], "POST ") || !strings.Contains(got[0], "No ready pull request") ||
+		!strings.HasPrefix(got[1], "PATCH ") || !strings.Contains(got[1], "#2 conflicts with main") {
+		t.Fatalf("checkRunBodies(head-2) = %q; want the POST that created run 7, then its PATCH, and nothing of head-3's run 8", got)
+	}
+}
+
 // specHasTag reports whether text holds tag, as "#2", not followed by another digit.
 func specHasTag(text, tag string) bool {
 	for rest := text; ; {
