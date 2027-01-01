@@ -2,8 +2,9 @@ import type { QueryKey } from "@tanstack/react-query";
 
 import type { WriteRequest } from "../../api/client";
 import { type Attempt, endedWithoutVerdict } from "./keyed-write";
+import { kinds } from "./write-kind";
 import type { Write } from "./write-rows";
-import { type KeptState, keptRefusal } from "./write-storage";
+import { type KeptState, type KeptWrite, keptRefusal, keptRequest } from "./write-storage";
 
 export type InlineRefusal = boolean | ((refusal: Error, awaited: boolean) => boolean | "claim");
 
@@ -90,4 +91,59 @@ export function keptState(write: Write): KeptState | undefined {
     case "made":
       return undefined;
   }
+}
+
+export function newEntry(
+  given: Pick<Entry, "attempt" | "request" | "write"> & Partial<Entry>
+): Entry {
+  return {
+    endsWithSession: false,
+    expiry: undefined,
+    file: undefined,
+    follows: undefined,
+    held: false,
+    inline: false,
+    keeping: undefined,
+    out: false,
+    outdated: false,
+    press: undefined,
+    replaces: [],
+    stop: new AbortController(),
+    takenUpFrom: undefined,
+    turn: undefined,
+    unkept: false,
+    ...given,
+  };
+}
+
+export function keptOf(
+  { request, write }: Entry,
+  { carried, login, state }: Pick<KeptWrite, "carried" | "login" | "state">
+): KeptWrite {
+  const kind = kinds.get(write.kind);
+  return {
+    carried,
+    detail: kind?.keep === undefined ? write.detail : kind.keep(write.detail),
+    ...(write.about === undefined ? {} : { about: write.about }),
+    ...(write.done === undefined ? {} : { done: write.done }),
+    issue: write.issue ?? null,
+    key: write.key,
+    keyed: write.keyed,
+    kind: write.kind,
+    label: write.label,
+    login,
+    made: write.made,
+    presentation:
+      write.presentation === "composer" && kind?.keptInIndicator?.(write.detail) === true
+        ? "indicator"
+        : write.presentation,
+    ...(write.firstPressedAt === undefined ? {} : { firstPressedAt: write.firstPressedAt }),
+    pressedAt: write.pressedAt,
+    request: request === null ? null : keptRequest(request),
+    sent: write.sent,
+    state,
+    ...(write.subject === undefined ? {} : { subject: write.subject }),
+    target: write.target ?? null,
+    ...(write.unseen === undefined ? {} : { unseen: write.unseen }),
+  };
 }
