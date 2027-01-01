@@ -47,7 +47,7 @@ func TestADispatchAppCallSendsNothingWhileAnotherProcessCarriesTheListenersLimit
 	holdsA := newListenerAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook, report)
 	var errB error
 	interleaved := false
-	processA := h.dispatchClient(github.url, func(ctx context.Context) (func(githubapp.AppCallEnd), error) {
+	processA := h.dispatchClient(github.url, func(ctx context.Context) (githubapp.AppAdmission, error) {
 		if !interleaved {
 			interleaved = true
 			_, errB = processB.Installed(ctx, "acme", "widgets")
@@ -167,10 +167,10 @@ func checkOneAppCallAtATime(t *testing.T, limits *ratelimit.Store, holds githuba
 // countedAppHolds answers holds, which may be nil and then holds nothing, counting each read of it.
 func countedAppHolds(holds githubapp.AppHolds) (*atomic.Int64, githubapp.AppHolds) {
 	reads := &atomic.Int64{}
-	return reads, func(ctx context.Context) (func(githubapp.AppCallEnd), error) {
+	return reads, func(ctx context.Context) (githubapp.AppAdmission, error) {
 		reads.Add(1)
 		if holds == nil {
-			return nil, nil
+			return githubapp.AppAdmission{}, nil
 		}
 		return holds(ctx)
 	}
@@ -555,6 +555,41 @@ func TestAppCallsAtTheEarlyEndOfACarriedLimitMeetAtMostOneRefusal(t *testing.T) 
 	h.age(githubapp.AppScope, 91*time.Second)
 	holds.now = func() time.Time { return time.Now().Add(91 * time.Second) }
 	checkOneAppCallAtATime(t, h.limits, holds.read)
+}
+
+// B2 in a process that did not carry the hold: the carried hold's early end is in the rate limits,
+// where every Dispatch process reads it, and the bound is 1 refused request per early end in each
+// process that carried the hold or read it there. Here process A, the server's periodic carry,
+// carries GitHub's 120 s limit as 90 s (the listener's clock is 90 s behind) and clears it from the
+// bucket. Process B carried nothing: one of its App calls reads the hold in the rate limits and is
+// held. After the early end, three App calls of B queue: the first must take the slot and the
+// others wait for its answer, so GitHub's refusal of it holds them all, and GitHub must get exactly
+// 1 request, not 3. Fails at 93aa4698, whose process B let its calls go out together, since only a
+// carry of its own or a refusal it met made them go one at a time, and with the control that arms
+// only on those (controls/round5/1-ledger-end.patch).
+func TestAppCallsAtTheEarlyEndOfALimitAnotherProcessCarriedMeetAtMostOneRefusal(t *testing.T) {
+	t.Parallel()
+	h := newHandoff(t, "")
+	h.clock.Set(time.Now().Add(-90 * time.Second))
+	h.listenerLimitAwaitingForwarding("120")
+	h.carryOnce()
+	if owed := h.owedAppLimits(); len(owed) != 0 {
+		t.Fatalf("UNKNOWN: the bucket still owes Dispatch %v after process A's carry reported it", owed)
+	}
+	carried, found, err := h.limits.InForce(t.Context(), githubapp.AppScope)
+	if err != nil || !found || carried.Wait <= 80*time.Second || carried.Wait > 90*time.Second {
+		t.Fatalf("UNKNOWN: the App's ledger holds %+v (present %t, %v), want the carried hold of about 90 s, 30 s short of GitHub's 120 s", carried, found, err)
+	}
+	processB := newProcessAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook, func(limitstate.Limit) {})
+	github := newAppJWTGitHub(t)
+	var held *githubapp.RateLimitError
+	if _, err := h.dispatchClient(github.url, processB.read).Installed(t.Context(), "acme", "widgets"); !errors.As(err, &held) || !held.Held || github.requests.Load() != 0 {
+		t.Fatalf("UNKNOWN: process B's App call answered %v after GitHub got %d requests, want the carried hold read in the rate limits and none", err, github.requests.Load())
+	}
+	// The carried hold ends, early: in the ledger, and on process B's clock, which reads 91 s on.
+	h.age(githubapp.AppScope, 91*time.Second)
+	processB.now = func() time.Time { return time.Now().Add(91 * time.Second) }
+	checkOneAppCallAtATime(t, h.limits, processB.read)
 }
 
 // Main's sweep's client reported each App limit it recorded in the App's github_rate message at the

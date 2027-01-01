@@ -145,18 +145,19 @@ func (c *holdCarry) carryWith(ctx context.Context, kv bus.KeyValue) (redeliver.H
 //
 // A carried limit's end can come early: the carry measures GitHub's wait on the sweep's clock,
 // which may be more than redeliver's clock allowance apart from Dispatch's. So from the end of each
-// limit the process carried (carried) or met, its App calls go out one at a time again until GitHub
-// answers one without a refusal: the first call takes the slot, the others wait for its answer, and
-// a refusal holds them all (held). Then they go out freely again. That costs at most one App call's
-// round trip of waiting after each such end, and lets GitHub refuse at most one App-JWT request of
-// this process per early end.
+// limit the process carried (carried) or met, and of each App hold a call of the process read in
+// the rate limits, which another process may have carried (ledgerHeld), its App calls go out one at
+// a time again until GitHub answers one without a refusal: the first call takes the slot, the
+// others wait for its answer, and a refusal holds them all (held). Then they go out freely again.
+// That costs at most one App call's round trip of waiting after each such end, and lets GitHub
+// refuse at most one App-JWT request of this process per early end.
 type listenerAppHolds struct {
 	open   func(context.Context) (bus.KeyValue, error)
 	limits *ratelimit.Store
 	hook   string
 	report func(limitstate.Limit)
 	// slot holds the one App call of this process that may be in flight while the bucket cannot be
-	// read, or while the end of a limit the process carried or met may have come early.
+	// read, or while the end of a limit the process carried, met or read may have come early.
 	slot chan struct{}
 	// now is the process's clock for the ends it keeps; time.Now outside tests.
 	now func() time.Time
@@ -221,16 +222,17 @@ func newBucketAppHolds(open func(context.Context) (bus.KeyValue, error), limits 
 // Otherwise it waits, as long as ctx allows, until no other such App call of this process is in
 // flight, and answers the release of the slot that lets the next one go, or the hold a limit that
 // call met gave; where ctx ends first, it answers githubapp.ErrAppCallNotAdmitted and no slot, and
-// the call sends nothing.
-func (h *listenerAppHolds) read(ctx context.Context) (func(githubapp.AppCallEnd), error) {
+// the call sends nothing. An admitted call hands each App hold it then reads in the rate limits
+// to ledgerHeld.
+func (h *listenerAppHolds) read(ctx context.Context) (githubapp.AppAdmission, error) {
 	bounded, cancel := context.WithTimeout(ctx, githubapp.AppHoldsTimeout)
 	err := h.carry(bounded)
 	cancel()
 	if held := h.held(); held != nil {
-		return nil, held
+		return githubapp.AppAdmission{}, held
 	}
 	if err == nil && !h.serial() {
-		return nil, nil
+		return githubapp.AppAdmission{LedgerHold: h.ledgerHeld}, nil
 	}
 	if errors.Is(err, errNATSNotConnected) || errors.Is(err, errNoNATSClient) || errors.Is(err, errNoRedeliveryBucket) {
 		err = nil
@@ -246,11 +248,11 @@ func (h *listenerAppHolds) read(ctx context.Context) (func(githubapp.AppCallEnd)
 		}
 		if held := h.held(); held != nil {
 			release(githubapp.AppCallEnd{})
-			return nil, held
+			return githubapp.AppAdmission{}, held
 		}
-		return release, err
+		return githubapp.AppAdmission{Release: release, LedgerHold: h.ledgerHeld}, err
 	case <-ctx.Done():
-		return nil, errors.Join(err, fmt.Errorf("%w: wait for the App call in flight while the webhook redelivery bucket cannot be read or a limit's end may have come early: %w",
+		return githubapp.AppAdmission{}, errors.Join(err, fmt.Errorf("%w: wait for the App call in flight while the webhook redelivery bucket cannot be read or a limit's end may have come early: %w",
 			githubapp.ErrAppCallNotAdmitted, context.Cause(ctx)))
 	}
 }
@@ -286,12 +288,29 @@ func (h *listenerAppHolds) hold(wait time.Duration) {
 // it lets them go one at a time until GitHub answers one without a refusal.
 func (h *listenerAppHolds) holdLocked(now time.Time, wait time.Duration) {
 	end := now.Add(wait)
-	if h.serialAfter.IsZero() || end.After(h.serialAfter) {
-		h.serialAfter = end
-	}
+	h.armLocked(end)
 	if end.After(h.heldUntil) {
 		h.heldUntil, h.heldAt = end, now
 	}
+}
+
+// armLocked lets the process's App calls past end go one at a time until GitHub answers one
+// without a refusal.
+func (h *listenerAppHolds) armLocked(end time.Time) {
+	if h.serialAfter.IsZero() || end.After(h.serialAfter) {
+		h.serialAfter = end
+	}
+}
+
+// ledgerHeld takes an App hold a call of the process read in the rate limits, held from now for
+// wait (githubapp.AppAdmission.LedgerHold). Its end may come early: another process may have
+// carried it and measured GitHub's wait on the sweep's clock. So past it the process's App calls go
+// one at a time until GitHub answers one without a refusal, as past the end of a limit this process
+// carried. It does not hold the calls itself, since each reads the rate limits.
+func (h *listenerAppHolds) ledgerHeld(wait time.Duration) {
+	h.ends.Lock()
+	defer h.ends.Unlock()
+	h.armLocked(h.now().Add(wait))
 }
 
 // carried takes an App limit a carry handed the process, held from now for its Wait (which may

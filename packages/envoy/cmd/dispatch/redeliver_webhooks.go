@@ -61,9 +61,9 @@ type localRedelivery struct {
 func (l localRedelivery) RequestDispatchRedelivery(ctx context.Context, request bus.DispatchRedeliveryRequest) (bus.DispatchRedeliveryAnswer, error) {
 	var processHeld *githubapp.RateLimitError
 	if request.Operation == bus.RedeliveryAdmit && l.appHolds != nil {
-		release, err := l.appHolds(ctx)
-		if release != nil {
-			release(githubapp.AppCallEnd{})
+		admitted, err := l.appHolds(ctx)
+		if admitted.Release != nil {
+			admitted.Release(githubapp.AppCallEnd{})
 		}
 		if !errors.As(err, &processHeld) || !processHeld.Held {
 			processHeld = nil
