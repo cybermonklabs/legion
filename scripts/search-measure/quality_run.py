@@ -359,6 +359,18 @@ def _run_input(path, *, half="all", set_issue=REFERENCE_SET_ISSUE):
     return query_set.version, queries
 
 
+def search_parameters(text, filters, mode, limit):
+    """The query of one search: its text, its filters other than a blank project, and its mode."""
+    parameters = {"q": text, "limit": limit}
+    for name, parameter in SEARCH_FILTERS.items():
+        value = filters.get(name)
+        if value is not None and (name != "project" or value.strip()):
+            parameters[parameter] = value
+    if mode == "keywords_only":
+        parameters["keywords_only"] = "true"
+    return parameters
+
+
 def _wall():
     return datetime.now(timezone.utc)
 
@@ -854,13 +866,7 @@ def _answer_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, 
         return {"id": qid, "requests": requests, "results": results}
 
     for row, (qid, text, filters) in enumerate(queries, 1):
-        parameters = {"q": text, "limit": limit}
-        for name, parameter in SEARCH_FILTERS.items():
-            value = filters.get(name)
-            if value is not None and (name != "project" or value.strip()):
-                parameters[parameter] = value
-        if mode == "keywords_only":
-            parameters["keywords_only"] = "true"
+        parameters = search_parameters(text, filters, mode, limit)
         for side in sides if row % 2 else sides[::-1]:
             side.lines.append(ask(side, row, qid, parameters))
         if row % 25 == 0 or row == len(queries):

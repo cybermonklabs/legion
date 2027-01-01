@@ -189,6 +189,56 @@ CHANGE_ISSUE=ACME-2 RECORD_ISSUE=ACME-3 AIMS=(--aim short --aim question)
    Then run the gate: `proxied python3 scripts/search-measure/score_set.py gate --issue "$CHANGE_ISSUE" "${GATE[@]}"`.
    It reuses the dry run's grades and prints last `Gate verdict: pass` or `Gate verdict: fail`.
 
+### Timing a request header
+
+`score_set.py paired-times` measures the time that a request header adds to a search, such as `Dispatch-Reranker: on`.
+It asks each query of the set in two rounds, and in each round twice, one request directly after the other: once without the header (the off arm) and once with it (the on arm).
+In round 1 the on arm goes first when the first byte of the SHA-256 of the query's id is odd; round 2 asks the other arm first, so that a cache the first request warms favours neither arm.
+Round 2 starts after round 1 has asked every query.
+One request is in flight at a time, each starts `--gap` seconds (6 unless set) or more after the answer before it, and the run tries no request again.
+`--client-timeout` (60 s unless set) is longer than the bounds of the server (15 s for the search statement, 1 s for its fallback and less than 15 s for the reranker), so a client timeout means that Dispatch did not answer within them.
+`--stop-on-5xx` stops the run at the first request after which 3 or more of the last 20 requests answered 5xx.
+`--query-ids FILE` asks only the queries that FILE names, one id on each line, in the set's order.
+`--commit` refuses the run when `/healthz` names another commit before the first search or after the last.
+
+With `proxied` and the set file of the run sheet above:
+
+```bash
+proxied python3 scripts/search-measure/score_set.py paired-times --set set.jsonl.gz --url "$DISPATCH_URL" \
+  --half tuning --query-ids query-ids.txt --mode full --limit 20 --commit "$PRODUCTION_COMMIT" \
+  --paired-header Dispatch-Reranker=on --stop-on-5xx --out times.jsonl
+```
+
+`--out` must name a new file.
+Its first line holds the run's settings, each next line one request, and its last line the end of the run and, if the run stopped early, why.
+The run writes each line when its answer arrives, so a run cut short keeps the requests it made.
+A request line holds:
+
+- `search`, the query's id in the set, `arm` (`on` or `off`), `round` (1 or 2) and `order` (1 or 2 within its pair);
+
+- `at`, when the request started, `wall_ms`, the client's time from the request to the whole answer, and `took_ms`, the time that Dispatch reports;
+
+- `status`, the HTTP status, or null for a request with no answer, whose `error` is `timeout` for a client timeout;
+
+- `rerank_fallback`, `timed_out` or `failed` when the reranker did not order the page;
+
+- `search_record`, the `search_id` of the answer, the id of the search's record;
+
+- `chars`, the length of the query's text in characters, and `keys_alone`, whether every word of the text is an issue key, as Dispatch reads a search that it never reranks;
+
+- `results`, the kind and the id of the answer's first 20 results, in order.
+
+The file holds no text of a query or of an item.
+
+At the end the run prints a summary, and `paired-times-summary --times FILE` prints it again from the file.
+Times count answers with status 200 alone.
+For each arm the summary gives the median and the p95 of the wall time, and the counts of 5xx, of 503, of client timeouts and of other failures.
+A query's difference is the mean, over the rounds whose two requests both answered 200, of on minus off.
+The summary gives the median and the p95 of these differences, each with a 95% bootstrap interval over queries (10,000 resamples with the seed `--seed`, 7 unless set), and the share of answered on-requests whose reranker fell back.
+It gives all of this for all queries, for the queries of issue keys alone apart, as a control where on and off should not differ, and for the other queries by the length of their text: 1 to 12, 13 to 24, 25 to 48, and 49 or more characters.
+The reranker sends the text with each document it scores, and the keyword half of search reads each word, so the time may grow with the length.
+The edges double, so that each bucket holds a share of the set's agent queries, most of which are 13 to 48 characters long.
+
 ## A run, end to end
 
 ```bash
