@@ -511,6 +511,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     rowsReady: active && ready,
     snoozeRefused: acts.snoozeRefused,
     snoozing: acts.snoozing,
+    stillListed,
   });
   const ownSend: OwnSendHold<Row> = useInboxOwnSend({
     idOf,

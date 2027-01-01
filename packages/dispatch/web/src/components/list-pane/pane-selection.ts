@@ -96,6 +96,7 @@ export interface PaneSelectionOptions<Row extends ListRow> {
   rowsReady: boolean;
   snoozeRefused: (id: string) => boolean;
   snoozing: ReadonlySet<string>;
+  stillListed?: (id: string) => boolean;
 }
 
 export interface PaneSelection<Row extends ListRow> {
@@ -146,6 +147,7 @@ export function usePaneSelection<Row extends ListRow>({
   rowsReady,
   snoozeRefused,
   snoozing,
+  stillListed = () => false,
 }: PaneSelectionOptions<Row>): PaneSelection<Row> {
   const historyEntry = useHistoryEntry();
   const [picked, setPicked] = useState<{ id: string | undefined; entry?: string }>({
@@ -488,7 +490,7 @@ export function usePaneSelection<Row extends ListRow>({
   const takeUnlisted = (visible: readonly PlacedRow<Row>[]): boolean => {
     if (keepsUnlisted(visible)) return true;
     const id = address.item;
-    if (!opensUnlisted || id === undefined) return false;
+    if (!opensUnlisted || id === undefined || (address.automatic && stillListed(id))) return false;
     if (id === shownItem.current && id !== selectedId) return false;
     if (listedRows.current.some((placed) => idOf(placed.row) === id)) return false;
     shownItem.current = id;

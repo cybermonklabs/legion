@@ -59,7 +59,6 @@ import {
 } from "../inbox/Inbox";
 import {
   type InboxListRow,
-  inboxRowOf,
   rowDocumentAddress,
   rowId,
   rowLastActivityAt,
@@ -1006,7 +1005,11 @@ function ThreadsOfIssue({
           openItemClosed={openAskClosed}
           opensUnlisted
           pane={() => pane}
-          readingHead={inboxRowOf}
+          readingHead={(row) =>
+            row.kind === "handoff"
+              ? { id: threadsRowId(row), kind: "item", owner: { issue: { key: issueKey, title } } }
+              : row
+          }
           ready={!list.pending}
           refs={{ list: paneList, listScroller }}
           search={{ field: searchField, label: "Search threads" }}
