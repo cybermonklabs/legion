@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -107,21 +108,49 @@ func (s *Service) makeSpace(ctx context.Context, ended <-chan struct{}, room str
 	}
 	defer func() { <-s.limitTurn }()
 	for ctx.Err() == nil {
-		fits, loads := s.takeSocket(room, charge)
-		if fits || !s.closeUnusedRoom() {
-			return fits, loads
+		if fits, _ := s.takeSocket(room, charge); fits {
+			return true, nil
+		}
+		if s.closeUnusedRoom() {
+			continue
+		}
+		closing, retiring := s.closingRoom()
+		if retiring == nil {
+			return s.takeSocket(room, charge)
+		}
+		s.serviceSeams.runAwaitingRetirement(closing)
+		select {
+		case <-retiring.done:
+		case <-ended:
+			if ctx.Err() != nil {
+				return false, nil
+			}
+			return s.takeSocket(room, charge)
 		}
 	}
 	return false, nil
 }
 
-func (s *Service) awaitRoomRetirement(ctx context.Context, room string) error {
+func (s *Service) closingRoom() (room string, retiring *retirement) {
+	for _, room := range s.openRooms() {
+		if retiring := s.retirementOf(room); retiring != nil {
+			return room, retiring
+		}
+	}
+	return "", nil
+}
+
+func (s *Service) retirementOf(room string) *retirement {
 	state := s.lockExistingState(room)
 	if state == nil {
 		return nil
 	}
-	retiring := state.retiring
-	s.unlockState(room, state)
+	defer s.unlockState(room, state)
+	return state.retiring
+}
+
+func (s *Service) awaitRoomRetirement(ctx context.Context, room string) error {
+	retiring := s.retirementOf(room)
 	if retiring == nil {
 		return nil
 	}
@@ -165,12 +194,12 @@ func (s *Service) closeUnusedRoom() bool {
 		if state == nil {
 			continue
 		}
-		unused := s.unusedLocked(state)
+		unused, kept := s.unusedLocked(state), state.everKeptLocked()
 		s.unlockState(room, state)
 		if !unused {
 			continue
 		}
-		closed, err := s.retireRoom(ctx, room, func(*roomState, *crdt.Doc) bool { return true })
+		closed, err := s.retireRoom(ctx, room, func(state *roomState, _ *crdt.Doc) bool { return !s.isSettleTimerArmed(state.settle) }, retireOptions{leaveRows: kept})
 		if err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
 			s.log().Warn("dispatch: close an unused document for the limit on open documents", "room", room, "error", err)
 		}
@@ -186,11 +215,14 @@ func (s *Service) openRooms() []string {
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
 	rooms := make([]string, 0, len(s.roomSlots.rooms))
+	used := make(map[string]time.Time, len(s.roomSlots.rooms))
 	for room, slot := range s.roomSlots.rooms {
 		if len(slot.loads) > 0 {
 			rooms = append(rooms, room)
+			used[room] = slot.loads[len(slot.loads)-1].used
 		}
 	}
+	slices.SortFunc(rooms, func(a, b string) int { return used[a].Compare(used[b]) })
 	return rooms
 }
 

@@ -11,6 +11,8 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"golang.org/x/sync/semaphore"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type roomInstance struct {
@@ -42,6 +44,7 @@ type roomInstance struct {
 
 type roomLoad struct {
 	mu           sync.Mutex
+	attempt      *store.Attempt
 	head         int64
 	generation   int64
 	state        []byte
@@ -63,8 +66,8 @@ type loadReservation struct {
 	stored     bool
 }
 
-func (s *Service) beginRoomLoad(room string) *roomLoad {
-	load := &roomLoad{}
+func (s *Service) beginRoomLoad(attempt *store.Attempt, room string) *roomLoad {
+	load := &roomLoad{attempt: attempt}
 	s.roomLoads.Store(room, load)
 	return load
 }
@@ -99,12 +102,12 @@ func (load *roomLoad) takeState() []byte {
 	return state
 }
 
-func (load *roomLoad) takeGuarded() guardedPart {
+func (load *roomLoad) takeGuarded() (guarded guardedPart, attempt *store.Attempt) {
 	load.mu.Lock()
 	defer load.mu.Unlock()
-	guarded := load.guarded
-	load.guarded = guardedPart{}
-	return guarded
+	guarded, attempt = load.guarded, load.attempt
+	load.guarded, load.attempt = guardedPart{}, nil
+	return guarded, attempt
 }
 
 func (load *roomLoad) takeLoaded() (size int, rendered admissionRendering) {
@@ -201,7 +204,7 @@ func (s *Service) tookResidentVersions(room string, generation int64, versions [
 func (s *Service) keepInstance(room string, live *crdt.Doc, counted *residentLoad, clients *roomClients, deletes int64) *roomInstance {
 	load := s.currentLoad(room)
 	if load == nil {
-		load = s.beginRoomLoad(room)
+		load = s.beginRoomLoad(nil, room)
 	}
 	instance, refused, tooLarge := load.start(counted, clients, deletes)
 	instance.resyncs.live, instance.resyncs.resync = weak.Make(live), s.srv.ResyncPeer

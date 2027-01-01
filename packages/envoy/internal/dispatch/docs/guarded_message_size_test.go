@@ -322,6 +322,42 @@ func TestADeletionThatWaitsAfterItsTextArrivedIsHeldUntilItIsCredited(t *testing
 	}
 }
 
+func TestAnEditsCopyTakesNoNewerRowWhileAMessageHoldsADeletion(t *testing.T) {
+	t.Parallel()
+	for _, held := range []bool{false, true} {
+		t.Run(fmt.Sprintf("held=%t", held), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			var p *PgVersioned
+			var room string
+			if held {
+				_, p, room, _, _ = storeHeldDeletion(t, false)
+			} else {
+				var f guardedHistory
+				_, p, room, f = storeWaitingBase(t)
+				_, targets := typedIntoBase(t, f, 73, heldText)
+				appendWaitingMessage(t, p, room, f.update, messageSize{growth: -10}, targets...)
+			}
+			loaded, err := loadRoomHistory(ctx, p, room)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writer := copyPageDocument(t, loaded.Update, 74)
+			run := firstPageText(t, elementOfType(t, writer.GetXmlFragment(fragmentName), "paragraph"))
+			appendUpdates(t, p, room, docspeer.Transact(writer, func(tx *crdt.Transaction) { run.Insert(tx, run.Len(), " and newer", nil) }))
+			doc := copyPageDocument(t, loaded.Update, 76)
+			_, added, err := caughtUp(ctx, p.pool(), room, roomStand{through: int64(loaded.Version), generation: loaded.Generation}, doc)
+			if err != nil || added == held {
+				t.Fatalf("the copy took the newer row: %t, %v, want %t", added, err, !held)
+			}
+			markdown, err := renderDocument(doc)
+			if err != nil || strings.Contains(markdown, " and newer") == held {
+				t.Fatalf("the copy reads %q, %v, want the newer text in it: %t", markdown, err, !held)
+			}
+		})
+	}
+}
+
 func TestALoadAppliesAHeldDeletionAndCreditsItsMessageOnce(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
