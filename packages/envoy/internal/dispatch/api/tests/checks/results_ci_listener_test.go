@@ -43,7 +43,7 @@ func readBridgeGateChecks(t *testing.T, served *api.ServerForTest, repo string, 
 		Modes: mergebot.Modes{repo: mergebot.ModePrint},
 		Results: func(ctx context.Context, issue, head, _, _ string, _ int) (mergebot.IssueResults, error) {
 			called = true
-			body, _, readErr = api.ServerReadIssueChecksForTest(served, ctx, issue, head, false, apidelivery.NewCIGateForTest(repo, pr.Number), nil)
+			body, _, readErr = api.ServerReadIssueChecksForTest(served, ctx, issue, head, apidelivery.NewCIGateForTest(repo, pr.Number))
 			return mergebot.IssueResults{Read: true}, readErr
 		},
 	}}
@@ -316,12 +316,12 @@ func TestAResultCountsOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T) {
 		t.Errorf("an agent's result at an absent former head, beside the run that superseded the earlier fallback, is kept: %d %s",
 			response.Code, response.Body.String())
 	}
-	named, _, err := api.ServerReadIssueChecksForTest(served, t.Context(), issue.Key, apitest.HeadCommit, false, nil, nil)
+	named, _, err := api.ServerReadIssueChecksForTest(served, t.Context(), issue.Key, apitest.HeadCommit, nil)
 	if err != nil || len(named.Checks) != 2 || named.Checks[0].CI == nil || named.Checks[0].CI.State != model.CIStateUnread || named.Checks[0].PassStands.Answer == model.PassStandsYes {
 		t.Errorf("an absent former head must not recover a superseded verdict: %+v, err=%v", named, err)
 	}
 	f.Set(cirecord.State{}, false, nil)
-	named, _, err = api.ServerReadIssueChecksForTest(served, t.Context(), issue.Key, apitest.HeadCommit, false, nil, nil)
+	named, _, err = api.ServerReadIssueChecksForTest(served, t.Context(), issue.Key, apitest.HeadCommit, nil)
 	if err != nil || len(named.Checks) != 2 || named.Checks[0].CI == nil || named.Checks[0].CI.State != model.CIStateUnread || named.Checks[0].PassStands.Answer == model.PassStandsYes {
 		t.Errorf("expiry must not recover a verdict or revive the old fallback: %+v, err=%v", named, err)
 	}
@@ -461,7 +461,7 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 			}
 			namedAt := func() string {
 				t.Helper()
-				body, _, err := api.ServerReadIssueChecksForTest(served, t.Context(), issue.Key, apitest.HeadCommit, false, nil, nil)
+				body, _, err := api.ServerReadIssueChecksForTest(served, t.Context(), issue.Key, apitest.HeadCommit, nil)
 				if err != nil || len(body.Checks) != 1 {
 					t.Fatalf("named read of the tested head: %+v, err=%v", body, err)
 				}
@@ -1347,7 +1347,7 @@ func TestAResultKeptBesideARunNeverDecidesAfterTheListenerLosesTheRun(t *testing
 			settler := *apidelivery.NewCheckStatesSettlerForTest2(apidelivery.CheckStatesSettlerFieldsForTest{Pool: database.Pool, Docs: deps.Docs, Heads: deps.Attributor, CiRecords: f, StagedCI: true})
 			named := func() (string, string) {
 				t.Helper()
-				body, _, err := api.ServerReadIssueChecksForTest(served, t.Context(), issue.Key, apitest.HeadCommit, false, nil, nil)
+				body, _, err := api.ServerReadIssueChecksForTest(served, t.Context(), issue.Key, apitest.HeadCommit, nil)
 				if err != nil || len(body.Checks) != 1 {
 					t.Fatalf("named read: %+v %v", body, err)
 				}

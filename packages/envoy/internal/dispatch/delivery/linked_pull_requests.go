@@ -91,9 +91,9 @@ func headAttributedQuery() string {
 // issueKey's: attributed to it, or linked from it in a repository it does not resolve to
 // (linkedPullRequestTerms). It is the test a `before_merge` result's commit passes to stand at
 // one of the heads its check is compared with. A closed-unmerged pull request's head proves
-// nothing. A pull request attributed to another issue never answers for this one; the write of
-// a result asks this about the check's own issue, so a child's pull request never answers for a
-// check above it (issues' Server.readThroughPullRequests).
+// nothing. A pull request attributed to another issue answers for this one only through such a
+// link; the write of a result asks this about the check's own issue, so a child's pull request does
+// not answer for a check above it by its attribution (issues' Server.readThroughPullRequests).
 func (a *Attributor) HeadAttributedTo(ctx context.Context, pool *store.Pool, issueKey, sha string) (bool, error) {
 	var found bool
 	if err := pool.QueryRow(ctx, a.headQuery, issueKey, sha).Scan(&found); err != nil {

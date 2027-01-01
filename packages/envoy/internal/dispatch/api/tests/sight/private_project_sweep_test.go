@@ -25,6 +25,7 @@ var sweepKinds = []string{"issues", "projects", "artifacts", "asks", "comments",
 
 func sweepKind(pattern string) string {
 	_, versioned, _ := strings.Cut(strings.TrimPrefix(pattern, "/api/"), "/")
+	versioned = strings.TrimPrefix(versioned, "_test/")
 	kind, object, _ := strings.Cut(versioned, "/")
 	if !slices.Contains(sweepKinds, kind) || !strings.HasPrefix(object, "{") {
 		return ""
@@ -83,7 +84,7 @@ func writesAProject(route core.ApiRouteForTest) bool {
 
 func projectWriteRoutes() []core.ApiRouteForTest {
 	var routes []core.ApiRouteForTest
-	for _, route := range apptest.Table(true) {
+	for _, route := range core.RoutesAndEntries(apptest.ReadOnlyTable()) {
 		if writesAProject(route) {
 			routes = append(routes, route)
 		}
@@ -203,7 +204,7 @@ func sweepVisits(t *testing.T) (*apptest.Visits, map[string]string) {
 			}
 		}
 	}
-	return apptest.VisitsOf(t, true, func(route core.ApiRouteForTest) bool {
+	return apptest.VisitsOfEntries(t, true, func(route core.ApiRouteForTest) bool {
 		return writesAProject(route) && leftOut[apptest.RouteName(route)] == ""
 	}), leftOut
 }
@@ -222,16 +223,24 @@ func sweepTokens(rig *testserver.PrivateProjectRig, route core.ApiRouteForTest) 
 	return outside, naming
 }
 
+func sweepRig(t *testing.T) *testserver.PrivateProjectRig {
+	t.Helper()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, testserver.MadeUpRows(rig.Served)...)
+	return rig
+}
+
 // If this test fails because it is brittle, delete it.
 func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	rig := sweepRig(t)
 	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": "PUB", "name": "PUB"}); created.Code != http.StatusCreated {
 		t.Fatalf("create project PUB: status=%d body=%s", created.Code, created.Body.String())
 	}
 	visits, leftOut := sweepVisits(t)
+	table := apptest.ReadOnlyTable()
 	for _, served := range projectWriteRoutes() {
-		route, method, pattern := apptest.RouteName(served), served.Method, served.Pattern
+		route, pattern := apptest.RouteName(served), served.Pattern
 		t.Run("each route/"+route, func(t *testing.T) {
 			t.Parallel()
 			if reason := leftOut[route]; reason != "" {
@@ -242,7 +251,7 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 				return
 			}
 			outside, _ := sweepTokens(rig, served)
-			absent := rig.SweepSend(t, outside, method, sweepMissing(pattern, kind))
+			absent := rig.SweepSend(t, outside, table, served, sweepMissing(pattern, kind))
 			if !apitest.AnswersCode(absent.Code, apicode.ProjectScope) {
 				if leftOut[route] == "" {
 					t.Errorf("%s at an object that does not exist: %d %s, want 403 %s, or the reason it is left out in sweepLeftOut",
@@ -251,7 +260,7 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 				return
 			}
 			for _, path := range sweepHeld(pattern, rig.SweepMake(t, "PUB", kind)) {
-				if got := rig.SweepSend(t, outside, method, path); apitest.AnswersCode(got.Code, apicode.ProjectScope) != servesItsOwnProjectAlone(served) {
+				if got := rig.SweepSend(t, outside, table, served, path); apitest.AnswersCode(got.Code, apicode.ProjectScope) != servesItsOwnProjectAlone(served) {
 					t.Errorf("%s at %s: %d %s; refused %s = %v, want %v", route, path, got.Status, got.Code,
 						apicode.ProjectScope.Name(), !servesItsOwnProjectAlone(served), servesItsOwnProjectAlone(served))
 				}
@@ -272,6 +281,7 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 	}
 	storetest.SkipWithoutDatabase(t)
 	visits, leftOut := sweepVisits(t)
+	table := apptest.ReadOnlyTable()
 	var refused, routes atomic.Int64
 	testcleanup.Add(t, func() {
 		if t.Failed() {
@@ -285,7 +295,7 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 	for _, kind := range sweepKinds {
 		t.Run("each kind/"+kind, func(t *testing.T) {
 			t.Parallel()
-			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+			rig := sweepRig(t)
 			type objects struct {
 				route   core.ApiRouteForTest
 				held    []string
@@ -295,7 +305,7 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 			for _, route := range byKind[kind] {
 				missing := sweepMissing(route.Pattern, kind)
 				if leftOut[apptest.RouteName(route)] != "" {
-					if rig.SweepSend(t, apitest.ScopedToken, route.Method, missing).OfARoute() {
+					if rig.SweepSend(t, apitest.ScopedToken, table, route, missing).OfARoute() {
 						visits.Add(route)
 					}
 					continue
@@ -305,13 +315,13 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 			}
 			rig.MakePrivate(t)
 			for _, set := range filed {
-				name, method := apptest.RouteName(set.route), set.route.Method
+				name := apptest.RouteName(set.route)
 				outside, _ := sweepTokens(rig, set.route)
 				before := rig.Written(t)
-				absent := rig.SweepSend(t, outside, method, set.missing)
+				absent := rig.SweepSend(t, outside, table, set.route, set.missing)
 				reached := false
 				for _, path := range set.held {
-					got := rig.SweepSend(t, outside, method, path)
+					got := rig.SweepSend(t, outside, table, set.route, path)
 					if got.Status < http.StatusBadRequest {
 						t.Errorf("%s at %s by a token that does not name the private project: %d, want a refusal", name, path, got.Status)
 					}
@@ -336,7 +346,7 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 			for _, set := range filed {
 				_, naming := sweepTokens(rig, set.route)
 				for _, path := range sweepHeld(set.route.Pattern, rig.SweepMake(t, apitest.PrivateTestProject, kind)) {
-					if got := rig.SweepSend(t, naming, set.route.Method, path); apitest.AnswersCode(got.Code, apicode.ProjectScope) {
+					if got := rig.SweepSend(t, naming, table, set.route, path); apitest.AnswersCode(got.Code, apicode.ProjectScope) {
 						t.Errorf("%s at %s by the token that names the private project: %d %s, want the handler's answer", apptest.RouteName(set.route), path, got.Status, got.Code)
 					}
 				}

@@ -88,7 +88,6 @@ type resultRequest struct {
 	actor          model.Actor
 	check          ResolvedCheck
 	repo           *string
-	words          checkkit.LineWords
 	waitedForIndex bool
 }
 
@@ -153,7 +152,7 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
 	written.result.NotCounted = s.declaredNotCounted(r.Context(), written.check, written.result.CommitSHA)
 	routing.WriteJSON(w, http.StatusCreated, checkResultRecorded{
-		Line:       checkResultLine(written.check, written.result, request.words),
+		Line:       checkResultLine(written.check, written.result),
 		Result:     written.result,
 		RoleNotice: noResultRoleReason(request.issueKey, written.role, written.result.Session),
 	})
@@ -237,7 +236,7 @@ func (s *Server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	}
 	routing.WriteJSON(w, http.StatusOK, checkResultDryRun{Line: checkResultLine(request.check, displaymodel.CheckResult{
 		Role: role.Role, Observed: request.input.Observed, CommitSHA: request.input.Commit, Verdict: request.input.Verdict,
-	}, request.words)})
+	})})
 }
 
 func (s *Server) refreshResultPreview(ctx context.Context, request *resultRequest) error {
@@ -309,11 +308,6 @@ func (s *Server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		repo: checkRepo, waitedForIndex: waitedForIndex,
 	}
 	request.check.checkResolution, err = s.resolveResultRequestCommit(r.Context(), &request, check.checkResolution)
-	if err != nil {
-		return refused(err)
-	}
-
-	request.words, err = checkkit.Of(s.Server).ReadLineWords(r.Context(), pool)
 	if err != nil {
 		return refused(err)
 	}
@@ -849,7 +843,7 @@ func ciResultRefusal(block, job, detail string) error {
 	return core.Errorf(apicode.CheckProvedByCI, "check %s uses CI job %q: %s. No agent result was recorded", block, job, detail)
 }
 
-func checkResultLine(check ResolvedCheck, result displaymodel.CheckResult, words checkkit.LineWords) string {
+func checkResultLine(check ResolvedCheck, result displaymodel.CheckResult) string {
 	recorder := "by " + result.Role
 	if result.Role == "" {
 		recorder = "with no role of the issue"
@@ -859,7 +853,7 @@ func checkResultLine(check ResolvedCheck, result displaymodel.CheckResult, words
 	if strings.TrimSpace(result.Observed) == "" {
 		return line + " The role recorded no reading."
 	}
-	tail := words.Cut(words.KeepThrough(result.Observed, checkkit.CheckResultReadingRunes))
+	tail := checkkit.LineText(result.Observed)
 	if tail == "" {
 		return line + " The reading holds only words this line leaves out."
 	}
