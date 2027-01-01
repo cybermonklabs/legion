@@ -1649,7 +1649,7 @@ func (sampler cutReadsSampler) armBlocks(t *testing.T, statement explaintest.Sta
 	}
 	walkLevel := func(at int) bool {
 		node := tree.Nodes[at]
-		return (node.Type == "Subquery Scan" || node.FunctionName == apitest.SearchTextsNearest) && cutReadsWalkLevel.MatchString(node.Alias)
+		return (node.Type == "Subquery Scan" || apitest.ComparesTexts(node)) && cutReadsWalkLevel.MatchString(node.Alias)
 	}
 	read := make(map[string]cutReadsArm, len(arms))
 	for kind, nodes := range arms {
@@ -1662,7 +1662,7 @@ func (sampler cutReadsSampler) armBlocks(t *testing.T, statement explaintest.Sta
 			relation := tree.RelationOf(t, at, catalog)
 			if relation == "embeddings" && !tree.UnderRelation(t, at, "embeddings", catalog) {
 				arm.walk += node.SharedHitBlocks + node.SharedReadBlocks
-				if node.FunctionName == apitest.SearchTextsNearest {
+				if apitest.ComparesTexts(node) {
 					for _, check := range tree.Children[at] {
 						arm.walk -= tree.Nodes[check].SharedHitBlocks + tree.Nodes[check].SharedReadBlocks
 					}

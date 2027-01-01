@@ -3,6 +3,7 @@ package searchkit
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -306,8 +307,14 @@ func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kind
 	return joinMeaningSearchArms(kinds|searchMeaningUnindexedKinds, [...]string{issue, "", "", ask, message})
 }
 
+const (
+	searchCopiedMargin = "0.00137"
+	searchCopiedTexts  = "6000"
+	searchCopiedIssues = "1500"
+)
+
 func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, windowFilter, visible, kept, check, limit string) string {
-	project, filter := "null", ""
+	project, filter, depth := "null", "", strings.TrimPrefix(limit, "limit ")
 	if scope == meaningOneProject {
 		project = "$2"
 	}
@@ -315,13 +322,46 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, window
 		filter = `
            where ` + windowFilter
 	}
+	first := searchCopiedTexts
+	if kind == "issue" {
+		first = searchCopiedIssues
+	}
+	texts := `('` + kind + `', $11, ` + cut + `, ` + project + `, $9::vector`
 	return `(
+      with copies as materialized (
+        select public.meaning_vectors_kind_filled('` + kind + `') and public.vector_norm($9::vector) between 0.1 and 1000 as ready
+      ),
+      first as materialized (
+        select n.id, n.covers, n.distance, row_number() over () as place
+          from public.search_texts_copied` + texts + `, ` + first + `) n
+         where (select copies.ready from copies)
+      ),
+      reach as materialized (
+        select case when copies.ready then coalesce(least(
+                 (select f.distance from first f where f.place = ` + depth + `::bigint * 5 / 4 + 100) + 2 * ` + searchCopiedMargin + `,
+                 (select f.distance from first f where f.place = ` + first + `)), 'infinity') else '-infinity' end as half
+          from copies
+      )
       select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
         from (
           select e.id as window_id, e.covers, ` + item + ` as item, e.distance,
                  case when ` + visible + ` then (select ` + kept + check + `
                    limit 1) end as kept
-            from public.search_texts_nearest('` + kind + `', $11, ` + cut + `, ` + project + `, $9::vector) e` + filter + `
+            from (
+              (select exact.id, exact.covers, exact.distance
+                 from (select f.id, f.covers,
+                              (select (x.embedding <=> $9::vector) + 0 from public.embeddings x where x.kind = '` + kind + `' and x.id = f.id) as distance
+                         from first f
+                        where f.distance <= (select reach.half from reach)
+                       offset 0) exact
+                where exact.distance <= (select reach.half - ` + searchCopiedMargin + ` from reach)
+                order by exact.distance, exact.id)
+              union all
+              (select n.id, n.covers, n.distance
+                 from public.search_texts_nearest` + texts + `) n
+                where (select reach.half < 'infinity' from reach)
+                  and n.distance > (select reach.half - ` + searchCopiedMargin + ` from reach))
+            ) e` + filter + `
           offset 0
         ) tested
        where tested.kept is not null
