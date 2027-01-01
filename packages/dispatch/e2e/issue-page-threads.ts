@@ -16,7 +16,7 @@ import type {
   MessageWithTrees,
   MyReplyRow,
 } from "../web/src/api/types";
-import { agentRoleWord } from "../web/src/features/conversation-tree/agent-role";
+import { agentRoleWord } from "../web/src/features/issue-page/agent-role";
 import { isViewer } from "../web/src/features/refs/actor";
 import { partyOfAddress } from "../web/src/features/refs/party-mention";
 import { mentionOptions, stoppedRoleOptions } from "../web/src/features/refs/party-options";
