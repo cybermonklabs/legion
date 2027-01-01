@@ -9,7 +9,7 @@ import {
   replay,
 } from "../../test/kind-at-cut/recordings";
 import { bearerCredential } from "../bearer";
-import { ReadCut } from "../dispatch-commands/as-of";
+import { LEFT_OUT, ReadCut } from "../dispatch-commands/as-of";
 import { DispatchClient } from "../dispatch-http";
 import { readPictures } from "../dispatch-picture-tools";
 
@@ -67,6 +67,13 @@ describe("a document whose kind Dispatch left out at the cut", () => {
 
 const BASE_SERVED_CASES: readonly ReaderCase[] = READER_CASES.filter((name) => name !== "inbox");
 
+// The base reader had no check-in to leave out at the cut; the current one names it in two places.
+function withoutCheckInNotices(stdout: string): string {
+  return stdout
+    .replace(`, ${LEFT_OUT.checkIn}`, "")
+    .replace(`Check-in: left out at ${base.cut}\n`, "");
+}
+
 describe("the current server's answers keep the base reader's output", () => {
   test("the base server's answers hold no GET /api/v2/me/inbox, the read dispatch inbox sends", () => {
     expect(
@@ -80,9 +87,11 @@ describe("the current server's answers keep the base reader's output", () => {
       const result = await runCapturedCli(base, name, makeDirectory());
       const expected = base.runs[name];
       if (expected === undefined) throw new Error(`Missing base invocation ${name}`);
-      expect({ code: result.code, stdout: result.stdout, stderr: result.stderr }).toEqual(
-        outputOf(expected)
-      );
+      expect({
+        code: result.code,
+        stdout: withoutCheckInNotices(result.stdout),
+        stderr: result.stderr,
+      }).toEqual(outputOf(expected));
     });
   }
 });

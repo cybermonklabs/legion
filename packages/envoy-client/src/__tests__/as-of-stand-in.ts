@@ -85,6 +85,7 @@ const NO_HISTORY_ROUTES = [
   "/api/v1/issues/{key}/references",
   "/api/v2/issues/{key}/reference-summary",
   "/api/v1/issues/{key}/coverage",
+  "/api/v2/issues/{key}",
   "/api/v2/agents/states",
   "/api/v2/credential-requests",
 ];
