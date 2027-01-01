@@ -1363,9 +1363,10 @@ func TestASignInsLiveUpgradeIsCheckedWhileItsViewerGateWaits(t *testing.T) {
 }
 
 // A personal token's live upgrade is checked while its viewer gate's read waits, as a sign-in's
-// is: the token is revoked through A, B's clock moves a check at a time to the end of B's entry for
-// the token, whose check refuses it, and the upgrade is refused 401 TOKEN_REVOKED, what a request
-// with the token is answered.
+// is: the token is revoked in the database, since a revoke through A reads its caller's viewer and
+// would wait on the same lock, B's clock moves a check at a time to the end of B's entry for the
+// token, whose check refuses it, and the upgrade is refused 401 TOKEN_REVOKED, what a request with
+// the token is answered.
 //
 // Control: socketCheckRefusal answering every end but a sign-in's (ErrNoIdentity) as
 // errCheckPastBound, planted after its brokerTokenRefusal case and before its last return, answers
@@ -1380,8 +1381,8 @@ func TestAPersonalTokensLiveUpgradeIsCheckedWhileItsViewerGateWaits(t *testing.T
 		return dialHeld(t, pair.B.WsURL("/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev"), apitest.WithBearer(secret))
 	})
 	apitest.AwaitArmedAt(t, pair.B.Clock, "the upgrade's first check while its viewer read waits", opened.Add(check))
-	if response := pair.A.Serve(t, http.MethodDelete, "/api/v2/tokens/"+id, nil, pair.Cookie); response.Code != http.StatusNoContent {
-		t.Fatalf("revoke the token on A: status=%d body=%s", response.Code, response.Body.String())
+	if _, err := pair.Database.Pool.Exec(t.Context(), `update agent_tokens set revoked_at = now() where id = $1`, id); err != nil {
+		t.Fatalf("revoke the token in the database: %v", err)
 	}
 	next := opened.Add(identity.IdentityCacheTTL)
 	testserver.SocketChecksResolve(t, pair.B.Served, pair.B.Clock, pair.B.Reads, opened.Add(check), next, check, nil, "the revoked token's live upgrade")

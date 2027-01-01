@@ -551,7 +551,7 @@ func TestTheWalkPassesAKeyOnlyWhereTheRequestCarriedItOrTheReaderOwnsItsRow(t *t
 
 		{"the reader's own tokens", get, tokens, tokens, nil, ok, `{"items":[{"id":"own-token","projects":["HIDDEN"]}]}`, nil},
 		{"the reader's own tokens, first version", get, "/api/v1/me/agent-tokens", "/api/v1/me/agent-tokens", nil, ok, `[{"id":"own-token","projects":["HIDDEN"]}]`, nil},
-		{"the reader's own token, changed", patch, tokens + "/{id}", tokens + "/own-token", nil, ok, `{"id":"own-token","projects":["HIDDEN"]}`, nil},
+		{"the reader's own token, changed", patch, "/api/v2/tokens/{id}", "/api/v2/tokens/own-token", nil, ok, `{"id":"own-token","projects":["HIDDEN"]}`, nil},
 		{"somebody else's token", get, tokens, tokens, nil, ok, `{"items":[{"id":"own-token","projects":["HIDDEN"]},{"id":"another","projects":["HIDDEN"]}]}`, []string{"items[].projects[]"}},
 		{"another key in the reader's own token", get, tokens, tokens, nil, ok, `{"items":[{"id":"own-token","projects":["HIDDEN-2"]}]}`, []string{"items[].projects[]"}},
 		{"another field of the reader's own token", get, tokens, tokens, nil, ok, `{"items":[{"id":"own-token","name":"HIDDEN","projects":["HIDDEN"]}]}`, []string{"items[].name"}},
