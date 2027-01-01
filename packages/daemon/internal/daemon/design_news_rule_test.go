@@ -293,3 +293,43 @@ func TestNewsRuleAPersonsStopAndStart(t *testing.T) {
 		}
 	}
 }
+
+// TestNewsRuleAnApprovalWhileATypedTaskWaits: a typed agent holds a task that it has not taken, and a version is
+// approved. The look leaves the agent to that task. The task was written before the approval, so when the agent has
+// taken it, somebody has to look again.
+func TestNewsRuleAnApprovalWhileATypedTaskWaits(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		version int
+		gives   func(*newsRuleRig)
+	}{
+		"a task of news": {version: 6, gives: func(r *newsRuleRig) {
+			r.approves(5)
+			r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise)
+		}},
+		"a task of its step": {version: 5, gives: func(r *newsRuleRig) {
+			r.architectRow(2, "Take the tree up again.")
+			r.queueArchitectStart(record.SuperviseRequest{Task: "Take the tree up again.", Entry: 2})
+			r.runs(record.OutboxKindSupervise)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newNewsRuleRig(t, false)
+			before := len(r.sent)
+			c.gives(r)
+			testwait.Returns(t, "the machine's decisions in flight to end", r.machine.Wait)
+			if p := r.machine.Claim().Pending; p == nil || p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
+				t.Fatalf("UNKNOWN: the architect holds %+v, want a task that was typed and not taken", p)
+			}
+			r.approves(c.version)
+			for range 2 {
+				r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
+			}
+			looks, starts, messages := r.left()
+			t.Logf("OBSERVED: while the task waits %d looks, %d starts, %d messages wait", looks, starts, messages)
+			r.takesItsTasks()
+			r.wantsTold(before, c.version)
+		})
+	}
+}
