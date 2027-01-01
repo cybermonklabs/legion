@@ -5464,6 +5464,49 @@ test("a stale approval of the primary document draws Approve of its latest versi
   }
 });
 
+test("on an issue with no gate, Review names the spec step and links the version that waits for approval, as main's Details does", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  const approval = {
+    at: "2026-09-10T00:00:00Z",
+    by: { id: "alice", kind: "user" as const },
+    carries_version: null,
+    latest_version: 2,
+    state: "awaiting",
+    version: 2,
+  };
+  getIssue.mockResolvedValue({
+    ...issue,
+    approval_gate: [],
+    artifacts: [{ ...specArtifact, approval }],
+  } satisfies IssueDetails);
+  const { unmount } = renderDetails(undefined, OPEN_DRAWER);
+
+  try {
+    const steps = await screen.findByTestId("issue-details-approval-steps");
+    const spec = steps.querySelector<HTMLElement>('[data-approval-step="spec"]');
+    expect(spec, "Review draws no spec step for the primary document").not.toBeNull();
+    if (spec === null) return;
+    expect(within(spec).getByText("Spec"), "Review does not name the spec step").not.toBeNull();
+    expect(
+      spec.querySelector(`[data-approval-artifact="${specArtifact.id}"]`),
+      "the spec step draws no approval of the primary document"
+    ).not.toBeNull();
+    const version = within(spec).getByRole("link", { name: "spec.md, version 2" });
+    expect(version.getAttribute("href")).toBe(
+      buildIssuePath({ key: "CORE-1", kind: "artifact", slug: specArtifact.slug, version: 2 })
+    );
+    expect(
+      within(spec)
+        .getAllByRole("button", { name: /^(Approve|Request changes)$/ })
+        .map((button) => button.textContent?.trim()),
+      "Review's one approval does not keep Approve and Request changes under their own names"
+    ).toEqual(["Approve", "Request changes"]);
+  } finally {
+    unmount();
+    restore();
+  }
+});
+
 function gatedReview(relations: Pick<IssueDetails, "blocked_by" | "blocks" | "needs" | "parent">) {
   const approval = {
     at: "2026-09-10T00:00:00Z",

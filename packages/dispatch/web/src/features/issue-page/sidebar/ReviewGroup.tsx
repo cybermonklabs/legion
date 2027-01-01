@@ -2,17 +2,13 @@ import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/
 import { type ReactNode, useRef } from "react";
 
 import type { Artifact, IssueDetails } from "../../../api/types";
-import { approvalPillClassName } from "../../../components/Pill";
 import { pressClearance, pressClearanceAround } from "../../../theme/shell-classes";
 import { requestedDocument, useWaitingItems } from "../../dashboard/useWaitingItems";
-import { ApprovalChip } from "../../doc/ApprovalChip";
-import { ApprovalSteps, StepReason } from "../../issue/ApprovalSteps";
+import { ApprovalSteps } from "../../issue/ApprovalSteps";
 import { gatedStepEntries, STEP_LABELS } from "../../issue/gated-steps";
 import { useKeymap } from "../../shell/keymap";
 import { chipOfLostAction, focusedApprovalAction } from "../approval-chip-box";
 import { useFocusKeeper } from "../focus-keeper";
-import { pageChrome } from "../page-structure";
-import { CONTROL_LABELS } from "../page-words";
 import { PROPERTY_LABELS } from "../property-labels";
 import { GROUP_TITLES, groupId, rowMarks } from "./group-parts";
 
@@ -80,47 +76,25 @@ function ReviewRows({
   const requested = waiting.flatMap((item) =>
     item.kind === "approval" ? [requestedDocument(item.ask, issue)] : []
   );
-  const entries = gatedStepEntries(issue);
-  const stepHoldsPrimaryDocument = entries.some(
-    (entry) => entry.document?.id === issue.primary_artifact_id
+  const gated = gatedStepEntries(issue);
+  const entries =
+    documentArtifact === undefined ||
+    gated.some((entry) => entry.step === "spec" || entry.document?.id === issue.primary_artifact_id)
+      ? gated
+      : [{ document: documentArtifact, label: STEP_LABELS.spec, step: "spec" as const }, ...gated];
+  const drawn = new Set(entries.flatMap((entry) => entry.document?.id ?? []));
+  const actionsOn = [...new Set([...requested, issue.primary_artifact_id])].filter((id) =>
+    drawn.has(id)
   );
-  const approval = documentArtifact?.approval;
-  return (
-    <>
-      {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : approval === undefined ||
-        approval.state === "draft" ? (
-        <span className={approvalPillClassName("draft", "compact")} {...pageChrome}>
-          {CONTROL_LABELS.not_requested}
-        </span>
-      ) : (
-        <ApprovalChip
-          artifact={documentArtifact}
-          layout="contents"
-          showActions
-          size="compact"
-          variant="header"
-        />
-      )}
-      {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : (
-        <div className="min-w-0 basis-full">
-          <StepReason
-            entry={{ document: documentArtifact, label: STEP_LABELS.spec, step: "spec" }}
-          />
-        </div>
-      )}
-      {entries.length === 0 ? null : (
-        <ApprovalSteps
-          actionsTogether={false}
-          actionsOn={[...new Set([...requested, issue.primary_artifact_id])]}
-          entries={entries}
-          layout="contents"
-          primaryArtifactId={issue.primary_artifact_id}
-          reasons
-          size="compact"
-          testId="issue-details-approval-steps"
-          versions={{ asks: issue.open_asks ?? [], issueKey: issue.key }}
-        />
-      )}
-    </>
+  return entries.length === 0 ? null : (
+    <ApprovalSteps
+      actionsOn={actionsOn}
+      entries={entries}
+      primaryArtifactId={issue.primary_artifact_id}
+      reasons
+      size="compact"
+      testId="issue-details-approval-steps"
+      versions={{ asks: issue.open_asks ?? [], issueKey: issue.key }}
+    />
   );
 }

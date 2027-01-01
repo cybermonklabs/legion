@@ -147,7 +147,7 @@ function StepState({
   );
 }
 
-export function StepReason({ entry }: { entry: StepEntry }): ReactNode {
+function StepReason({ entry }: { entry: StepEntry }): ReactNode {
   const page = usePageWords();
   const approval = entry.document?.approval;
   if (approval === undefined || approval.state !== "changes_requested") {
@@ -202,7 +202,6 @@ export function StepReason({ entry }: { entry: StepEntry }): ReactNode {
 export function ApprovalSteps({
   actions = true,
   actionsOn,
-  actionsTogether,
   entries,
   layout = "block",
   primaryArtifactId,
@@ -214,7 +213,6 @@ export function ApprovalSteps({
 }: {
   actions?: boolean;
   actionsOn?: readonly string[];
-  actionsTogether?: boolean;
   entries: StepEntry[];
   layout?: "block" | "contents";
   primaryArtifactId: string;
@@ -257,7 +255,7 @@ export function ApprovalSteps({
             <StepState
               actions={actions}
               actionsOn={actionsOn}
-              actionsTogether={actionsTogether ?? contents}
+              actionsTogether={contents}
               entry={entry}
               primaryArtifactId={primaryArtifactId}
               primaryPageVersion={primaryPageVersion}
