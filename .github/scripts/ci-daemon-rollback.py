@@ -467,7 +467,7 @@ def element_read(tokens, at):
         if depth <= 0 and word == ";":
             return True
         depth += (word in ("(", "[", "{")) - (word in (")", "]", "}"))
-        if depth < 0 and word in ("]", "}"):
+        if depth < 0:
             return True
     return True
 
