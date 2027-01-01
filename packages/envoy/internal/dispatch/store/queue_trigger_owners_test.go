@@ -13,12 +13,14 @@ import (
 
 const queueTriggerOwners = 20261229080241
 
-var queueTables = []string{"refs_forms_owed", "refs_grammar_owed", "block_grammar_owed"}
+var queueTables = []string{
+	"refs_forms_owed", "refs_grammar_owed", "refs_decisions_forms_owed",
+}
 
 const queueRowsSQL = `select coalesce(string_agg(entry, ' ' order by entry collate "C"), '') from (
 	select 'forms:' || kind || ':' || right(id::text, 2) as entry from refs_forms_owed
 	union all select 'grammar:' || kind || ':' || right(id::text, 2) from refs_grammar_owed
-	union all select 'block:' || kind || ':' || right(id::text, 2) from block_grammar_owed) stored`
+	union all select 'decisions:' || kind || ':' || right(id::text, 2) from refs_decisions_forms_owed) stored`
 
 type queueWrite struct {
 	name, function, before, write, stored string
@@ -177,7 +179,7 @@ func TestTheQueueTriggersChangeOwnerBesideHeldTables(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(context.WithoutCancel(t.Context())) }()
-	queueExec(t, holder, `lock table comments, asks, messages, artifact_versions, refs, block_refs, comment_block_refs, ask_block_refs, refs_decisions_forms_owed, `+strings.Join(queueTables, ", ")+` in access exclusive mode`)
+	queueExec(t, holder, `lock table comments, asks, messages, artifact_versions, refs, block_refs, comment_block_refs, ask_block_refs, `+strings.Join(queueTables, ", ")+` in access exclusive mode`)
 	migrateThrough(t, database, queueTriggerOwners)
 	var owners int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from pg_proc where prosecdef and proname = 'refs_forms_owe'`).Scan(&owners); err != nil || owners != 1 {

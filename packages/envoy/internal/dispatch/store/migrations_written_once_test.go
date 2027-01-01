@@ -146,6 +146,7 @@ var writtenAgain = map[string]string{
 	"trigger delivery_rank_finalization_inputs on events":              "the first one queues a wake for a protected outcome alone, and no row keeps which outcomes queued one",
 	"function dispatch_privacy_active":                                 "the release that made it keeps its file, and the later form differs only for a value that no check allows yet",
 	"function dispatch_role_for_build":                                 "the release that made it answers its own servers by the first form",
+	"function refs_grammar_owe_ask_scope":                              "the first one queues a moved question's texts for the releases before alone, and 20270101050002 copies the rows that wait there",
 	"function search_coverage_artifact_versions_refresh":               "the first one goes on writing the older counts once search upkeep has switched, and nothing reads those from then on",
 	"function session_clause_visible":                                  "the first one takes a row that only a migration made for a record of a session, and no row keeps what it answered",
 	"function session_content_visible":                                 "the first one answers a full member by fewer records, and no row keeps what it answered",
