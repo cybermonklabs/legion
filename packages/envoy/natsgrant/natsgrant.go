@@ -155,6 +155,8 @@ func Presence() []string {
 // through the stream's info.
 // They also take edge handoff requests on bus.EdgeWaitingSubjects in bus.EdgeWaitingQueue and answer under
 // bus.EdgeWaitingReplyPrefix. Edge holds only its own machine's request publication and reply subscription.
+// Listener holds the exact $JS.API.STREAM.INFO.ENVOY_CI_COPIES beside the copy GET, and supplies it to ListenerHost and
+// Edge, not to the base shared by Host and Dispatch.
 func Listener(machineID string, storeWords []string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
@@ -660,7 +662,7 @@ func DispatchOutboxInbox(machineID string) string {
 // an allow, so the whole lane must come off the deny for those messages to reach the stream.
 //
 // It keeps the rest of the listener's own lanes, the kept lane (bus.KeptTopicPrefix) and the
-// takeover lane (bus.TakeoverSubjectPrefix), and every wake subject (bus.IsLegionWakeSubject),
+// takeover lane (bus.TakeoverSubjectPrefix), and every public wake subject (named below),
 // since this user publishes them. The outbox keeps a role route's copy on the kept lane
 // (internal/dispatch/outbox/role.go). The listener beside envoy-dispatch keeps a role message with
 // no holder there and moves the kept lane's drain cursors (cmd/listener/role_keep.go). Its sweep
