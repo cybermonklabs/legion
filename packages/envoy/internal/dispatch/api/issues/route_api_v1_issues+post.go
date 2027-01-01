@@ -62,7 +62,7 @@ var RoutePostV1Issues = core.DeclareRoute(core.RouteDecl{
 		"an import.",
 		contracts.IssueTitleMax, contracts.MaxIssueAdvances, core.ParentDepthCap,
 		core.RouteDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements), pmdoc.MaxDocumentBytes>>20,
-	),
+	) + " " + core.PointerIndexOwedDescription,
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).createIssue(arg0, arg1)
 	},

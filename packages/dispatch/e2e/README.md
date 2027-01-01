@@ -90,6 +90,18 @@ A row that saves a message and expects that none is sent first waits until the d
 
 Set `DISPATCH_E2E_SERVER_BIN` to a prebuilt server, or `DISPATCH_E2E_BINARY_B` to the second server in two-process mode.
 The previous-release floor is `legion-envoy-v65.6.0`.
+`build-dispatch-build.sh` holds that floor for a build from a tag; Bazel's release builds come from `--archive` and need only `FLOOR_COMMIT` of `packages/envoy/scripts/dispatch-build-pins.txt` to be older.
+The five earlier-page cross-build targets, `e2e_cross_build_previous_` with `count_zero`, `deleted_on_return`, `earlier_input`, `returning_tab` or `stale_reconnect`, run `EARLIER_PAGE_COMMIT` (`legion-envoy-v44.1.0`, a page from before the document-delete capability) as B; a `--two-builds-previous` release replaces it there too.
+That release cannot start on this tree's migrated schema, so these cases never start B a second time.
+Each of them, and `e2e_cross_build_previous_safe_delete`, fails when a selected case is skipped (`DISPATCH_E2E_REQUIRE_ALL_CASES`).
+`returning_tab` and `deleted_on_return` each run one case as the last one on their stack: the case ends by resetting A and leaving B stopped (`restoreAfterTerminalCase`), the stack then refuses every process control, and `cross-build-driver.ts` fails the target unless exactly one case ran once (`DISPATCH_E2E_TERMINAL_CASE`).
+Only `cross-build-driver.ts` starts a stack that allows this reset; a stack from the ordinary launcher refuses it, also when `DISPATCH_E2E_TERMINAL_CASE=1` is set by hand.
+A stack that does not stop cleanly fails its run: each stop still runs, and each failure is reported.
+When the stop of a Postgres that `pg_ctl` started fails, its data directory stays on disk, because the reaper's `pg_ctl -D <pgdata> -m immediate -w stop` reads it to stop that server after the run ends; the rest of what the stop's clear removes still goes.
+The reaper's plan on disk never removes more than the stop's clear removes in the mode the run ends in, also when the run is killed before its clear or a write of the plan fails.
+With `DISPATCH_E2E_KEEP_LOGS=1`, or more than one stack, the run directory's entry removes only each stack's `pgdata` and `nats-store` from its start, so it removes no log.
+Only one stack without `DISPATCH_E2E_KEEP_LOGS=1` gets the whole run directory: its clear removes that too, also after a failed run, because a failed run keeps its logs only when a stack has a per-worker log directory, which only a run of more than one stack gives it (`clearRunDir` and `startPool` in `harness-pool.ts`).
+After a clear that leaves paths, such as the data of a Postgres whose stop failed, the entry removes only those paths, after the reaper stops the server; a write of the plan that fails keeps the entry before it, and its failure is thrown after the stop's and the removals' failures.
 `run-server.sh` passes only the `DISPATCH_TEST_*` settings the server lists, retaining `DISPATCH_TEST_HOOKS=1` while a supported build needs that runtime switch, whether or not it has the Go tag `testhooks`.
 The IAP test executable is not probed because asking it for settings would run its tests.
 Only the known exit-2 unknown-`settings` response permits the legacy fallback; other probe failures stop the launch with their diagnostic.
