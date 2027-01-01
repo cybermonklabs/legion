@@ -62,6 +62,7 @@ import {
   graphSections,
   issueCoverageOrReason,
   issueReferencesOrUnavailable,
+  legionStateOrReason,
   linksEndingInside,
   typedBlockOf,
 } from "./render-graph";
@@ -72,6 +73,7 @@ import {
   liveAgents,
   logSummary,
   olderServerWarnings,
+  readIssueCheckIn,
   readIssueReferences,
   sessionsNamedBy,
 } from "./render-issue";
@@ -462,9 +464,10 @@ export async function readCommand(
   }
   const readPromise = client.read(issueKey, readEvents, cut);
   const referencesPromise = issueReferencesOrUnavailable(client, issueKey, cut);
+  const checkInPromise = readIssueCheckIn(client, issueKey, cut);
   const read = await readPromise;
   const issueRef = dispatchIssueRef(read.issue.key);
-  const [references, setOnPurposeIn, inside, outgoing, agents, pictures, coverage] =
+  const [references, setOnPurposeIn, inside, outgoing, agents, pictures, coverage, legion] =
     await Promise.all([
       referencesPromise,
       edgesSetOnPurposeIn(client, issueRef, cut),
@@ -479,6 +482,7 @@ export async function readCommand(
         ...(await eventTextsWhole(client, read.events, cut)),
       ]),
       issueCoverageOrReason(client, read.issue.key, cut),
+      legionStateOrReason(client, read.issue.key, cut),
     ]);
   return {
     text: issueSummary(
@@ -490,8 +494,10 @@ export async function readCommand(
       outgoing,
       linkBase,
       coverage,
+      legion,
       agents,
-      cut?.asOf
+      cut?.asOf,
+      await checkInPromise
     ),
     details: { issue: read.issue.key },
     ...showImages(pictures),

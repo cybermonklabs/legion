@@ -222,7 +222,7 @@ func TestAFastBatchOnAStreamThatAllowsNoBatchesSendsNothing(t *testing.T) {
 func stopAfterThird(t *testing.T, client *bus.Client, cancel context.CancelFunc) func() time.Time {
 	t.Helper()
 	var firstAnswered atomic.Bool
-	client.ObserveAcknowledgedSends(func(time.Duration) { firstAnswered.Store(true) })
+	client.ObserveSends(func(bus.AcknowledgedSend) { firstAnswered.Store(true) })
 	var checked atomic.Int32
 	return func() time.Time {
 		if firstAnswered.Load() && checked.Add(1) >= 3 {
@@ -263,7 +263,7 @@ func TestAFastBatchWhoseDeadlinePassesAfterItsCommitIsCovered(t *testing.T) {
 	_, url := testnats.Start(t)
 	client := batchClient(t, url)
 	var answers atomic.Int32
-	client.ObserveAcknowledgedSends(func(time.Duration) { answers.Add(1) })
+	client.ObserveSends(func(bus.AcknowledgedSend) { answers.Add(1) })
 	deadline := func() time.Time {
 		if answers.Load() >= 2 {
 			return time.Now().Add(-time.Minute)
@@ -339,7 +339,7 @@ func TestAFastBatchThatStopsLeavesNoSubscription(t *testing.T) {
 				resumed := sync.OnceFunc(func() { close(resume) })
 				t.Cleanup(resumed)
 				var firstAnswered atomic.Bool
-				client.ObserveAcknowledgedSends(func(time.Duration) { firstAnswered.Store(true) })
+				client.ObserveSends(func(bus.AcknowledgedSend) { firstAnswered.Store(true) })
 				var checked atomic.Int32
 				until = func() time.Time {
 					if firstAnswered.Load() && checked.Add(1) == 3 {

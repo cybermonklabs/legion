@@ -1,0 +1,27 @@
+{"program":"Claude Code 2.1.355","adapter":"claude-agent-acp 0.120.1 with Legion's message IDs, without its change for steered messages","model":"claude-haiku-5-5","recorded":"2026-12-31"}
+{"ms":0.0,"launcher":"prompt","id":"p1"}
+{"ms":45.8,"claude":{"type":"system","subtype":"session_state_changed","state":"running"}}
+{"ms":46.5,"claude":{"type":"command_lifecycle","state":"queued","command_uuid":"p1"}}
+{"ms":46.5,"claude":{"type":"command_lifecycle","state":"started","command_uuid":"p1"}}
+{"ms":57.3,"claude":{"type":"system","subtype":"status","status":"requesting","user_message_uuids":["p1"]}}
+{"ms":897.9,"claude":{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"j1","task_type":"local_bash","description":"Run delayed echo in background"}]}}
+{"ms":905.1,"claude":{"type":"system","subtype":"status","status":"requesting","user_message_uuids":["p1"]}}
+{"ms":1430.6,"claude":{"type":"result","subtype":"success","terminal_reason":"completed","is_error":false,"origin":{"kind":"human"},"total_cost_usd":0.010664,"stop_reason":"end_turn","num_turns":2,"user_message_uuids":["p1"]}}
+{"ms":1431.0,"adapter":"answers","id":"p1","result":"end_turn"}
+{"ms":1431.1,"claude":{"type":"command_lifecycle","state":"completed","command_uuid":"p1"}}
+{"ms":1431.3,"claude":{"type":"system","subtype":"session_state_changed","state":"idle"}}
+{"ms":1431.7,"launcher":"prompt","id":"p2"}
+{"ms":1474.0,"claude":{"type":"command_lifecycle","state":"queued","command_uuid":"p2"}}
+{"ms":1474.9,"claude":{"type":"system","subtype":"session_state_changed","state":"running"}}
+{"ms":1484.2,"claude":{"type":"command_lifecycle","state":"started","command_uuid":"p2"}}
+{"ms":1494.6,"claude":{"type":"system","subtype":"status","status":"requesting","user_message_uuids":["p2"]}}
+{"ms":2499.4,"launcher":"cancel"}
+{"ms":2500.5,"adapter":"answers","id":"p2","result":"cancelled"}
+{"ms":2534.0,"claude":{"type":"result","subtype":"error_during_execution","terminal_reason":"aborted_streaming","is_error":true,"origin":{"kind":"human"},"total_cost_usd":0.010664,"num_turns":2,"user_message_uuids":["p2"]}}
+{"ms":2534.9,"claude":{"type":"command_lifecycle","state":"cancelled","idle":true,"command_uuid":"p2"}}
+{"ms":2535.1,"claude":{"type":"system","subtype":"session_state_changed","state":"idle"}}
+{"ms":13656.3,"claude":{"type":"system","subtype":"background_tasks_changed","tasks":[]}}
+{"ms":13656.3,"claude":{"type":"system","subtype":"session_state_changed","state":"running"}}
+{"ms":13656.3,"claude":{"type":"system","subtype":"status","status":"requesting"}}
+{"ms":17241.8,"claude":{"type":"result","subtype":"success","terminal_reason":"completed","is_error":false,"origin":{"kind":"task-notification"},"total_cost_usd":0.01133,"stop_reason":"end_turn","num_turns":1}}
+{"ms":17251.7,"claude":{"type":"system","subtype":"session_state_changed","state":"idle"}}

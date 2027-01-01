@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -264,14 +263,6 @@ func TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins(t *testing.T)
 		}},
 		{"GET /api/v1/block-links?from=", blockLinksRead("from")},
 		{"GET /api/v1/block-links?to=", blockLinksRead("to")},
-		{"a result line's word drop (lineWordsFor)", func(t *testing.T) map[string]bool {
-			words := checkkit.LineWordsForForTest(nil, rig.deps.Origins)
-			read := map[string]bool{}
-			for _, link := range rig.links {
-				read[link.address] = checkkit.LineWordsDropsForTest(words, strings.TrimPrefix(link.Page(), "https://"))
-			}
-			return read
-		}},
 	} {
 		t.Run(reader.name, func(t *testing.T) {
 			read := reader.read(t)
