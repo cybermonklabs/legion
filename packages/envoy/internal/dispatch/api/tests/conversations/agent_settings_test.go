@@ -152,7 +152,7 @@ func TestAChangeThatNamesNotExactlyOneSettingReachesNoAgent(t *testing.T) {
 	}
 	for _, member := range []string{"model", "thinking"} {
 		response := apitest.DispatchRequest(t, handler, http.MethodPatch, agentPath, map[string]any{member: 1}, "alice")
-		expectSettingRefusal(t, response, http.StatusBadRequest, "INVALID_JSON", member+":")
+		expectSettingRefusal(t, response, http.StatusBadRequest, "INVALID_JSON", member+" takes a string, not a number")
 	}
 	for _, id := range []string{"%3E", "a.b", "not-a-uuid"} {
 		response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/agents/"+id, map[string]string{"model": "opus"}, "alice")
