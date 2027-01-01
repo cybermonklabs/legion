@@ -5,18 +5,20 @@ package catchup_test
 import (
 	"testing"
 
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
+	"github.com/sjawhar/envoy/internal/sessionmove/live"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func TestTheMoveToolEndsTheListOfASession(t *testing.T) {
 	const session, move = "ses_a", 7
-	h := startMailHubWith(t, natsgrant.CatchupStore(), []string{userEntry("tool", "tool", natsgrant.SessionMove())}, session)
+	h := startMailHubWith(t, natsgrant.CatchupStore(), []string{userEntry(natscred.ServiceUser, "tool", natsgrant.SessionMove())}, session)
 	h.run(runsAs{old: h.box})
 	h.session(session).signIn(ownTopic)
 	h.fanoutReads(session)
@@ -26,21 +28,16 @@ func TestTheMoveToolEndsTheListOfASession(t *testing.T) {
 		return &native.LogPlace{LogID: h.logName(), LogSeq: h.lastEntry(session).seq}
 	}
 
-	tool := connectAs(t, h.url, natsgo.UserInfo("tool", "tool"), natsgo.CustomInboxPrefix(natsgrant.CatchupSessionMoveInbox))
+	hub, err := live.Open([]string{h.url}, natscred.ServiceFile(tokenFile(t, "tool"), "--token-file"), clock.Real())
+	require.NoError(t, err)
+	t.Cleanup(hub.Close)
+	tool := hub.NewSide(hub)
 	asks := func(request native.MoveEndRequest) native.MoveEndResult {
 		t.Helper()
-		subject, err := native.CatchupMoveEndSubject(session)
-		require.NoError(t, err)
 		request.RequestID = newRequestID()
-		body, err := native.EncodeMoveEndRequest(request)
+		result, err := tool.MoveEnd(testwait.Context(t), session, request)
 		require.NoError(t, err)
-		msg, err := tool.RequestWithContext(testwait.Context(t), subject, body)
-		require.NoError(t, err)
-		answer, err := native.DecodeMoveEndAnswer(msg.Data)
-		require.NoError(t, err)
-		require.Equal(t, request.RequestID, answer.RequestID)
-		require.Nil(t, answer.Refusal)
-		return *answer.Result
+		return result
 	}
 
 	read := standsLast()
