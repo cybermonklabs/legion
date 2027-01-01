@@ -15,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -122,6 +123,23 @@ func (p *filePod) mountDir(volume string) string {
 		return p.dir
 	}
 	return filepath.Join(p.dir, volume)
+}
+
+func (p *filePod) configDir() string {
+	return filepath.Dir(p.podArgs[slices.Index(p.podArgs, "--config")+1])
+}
+
+func (p *filePod) configFiles(t *testing.T) map[string]string {
+	t.Helper()
+	entries, err := os.ReadDir(p.configDir())
+	require.NoError(t, err)
+	files := map[string]string{}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), "..") {
+			files[entry.Name()] = fileSHA256(t, filepath.Join(p.configDir(), entry.Name()))
+		}
+	}
+	return files
 }
 
 func (p *filePod) restartExited(t *testing.T) {
@@ -351,7 +369,9 @@ func (h *fileHub) servers(t *testing.T) []fileServer {
 	return servers
 }
 
-func (h *fileHub) requireReload(t *testing.T, before []fileServer) {
+var reloadedFor = regexp.MustCompile(`signal to reload changes from: \[(.*)\]`)
+
+func (h *fileHub) requireReload(t *testing.T, before []fileServer, changed ...string) {
 	t.Helper()
 	after := testwait.Until(t, "each server to reload", func() ([]fileServer, bool) {
 		now := h.servers(t)
@@ -366,18 +386,27 @@ func (h *fileHub) requireReload(t *testing.T, before []fileServer) {
 		after[i].Reloads = before[i].Reloads
 	}
 	require.Equal(t, before, after, "no server restarts for it, and each keeps the name of its file, its accounts and its store")
+	for i, pod := range h.pods {
+		for _, signal := range reloadedFor.FindAllStringSubmatch(pod.reloader.Output.String(), -1) {
+			for _, file := range strings.Fields(signal[1]) {
+				require.Contains(t, changed, filepath.Base(file), "server %d reloads for no other file", i)
+			}
+		}
+	}
 }
 
 func (h *fileHub) requireRuns(t *testing.T, i int, r fileHubRender) {
 	t.Helper()
 	pod := h.pods[i]
 	server := pod.server(t)
-	require.Subset(t, server.Accounts, r.accounts, "server %d has each account of its file", i)
+	accounts := slices.DeleteFunc(server.Accounts, func(name string) bool {
+		return name == natslayout.SystemAccount || name == natslayout.GlobalAccount
+	})
+	require.ElementsMatch(t, r.accounts, accounts, "server %d has the accounts of its file, and no other beside NATS's own two", i)
 	require.Equal(t, r.entry, server.Names, "server %d reports the name of its file, or none where the file has no accounts", i)
 	require.Equal(t, int64(r.settings.MaxFileStoreGb)<<30, server.MaxStore, "server %d runs the nats.conf of its file", i)
-	dir := filepath.Dir(pod.podArgs[slices.Index(pod.podArgs, "--config")+1])
-	require.Equal(t, r.volume, filepath.Base(dir), "server %d reads its file from the volume of this form", i)
-	text, err := os.ReadFile(filepath.Join(dir, clusteredHubAuthConfKey))
+	require.Equal(t, r.volume, filepath.Base(pod.configDir()), "server %d reads its file from the volume of this form", i)
+	text, err := os.ReadFile(filepath.Join(pod.configDir(), clusteredHubAuthConfKey))
 	require.NoError(t, err)
 	require.True(t, bytes.Equal([]byte(r.settings.AuthConf), text), "server %d has each byte of its file", i)
 }
@@ -437,7 +466,7 @@ func TestHubFileReload(t *testing.T) {
 	before := h.servers(t)
 
 	h.deploy(t, changed, 0)
-	h.requireReload(t, before)
+	h.requireReload(t, before, clusteredHubAuthConfKey)
 	for i := range h.pods {
 		h.requireRuns(t, i, changed)
 	}
@@ -445,19 +474,25 @@ func TestHubFileReload(t *testing.T) {
 
 // TestHubFileAccounts holds the roll of a hub from one file with accounts to another after one server. That
 // server runs the new file, and the two others still have theirs: each of the three that is killed starts
-// again on its store with the file that it had. No reloader runs, so a server that lost its file shows that
-// at its next start.
+// again on its store with the file and the accounts that it had, and with no other. No reloader runs, so a
+// server that lost its file shows that at its next start.
 func TestHubFileAccounts(t *testing.T) {
 	t.Parallel()
 	a, b := fileHubsWithAccounts(t, func(*gcp.ClusteredNatsHubArgs) {})
 	h := startFileHub(t, a, "", nil)
+	files := make([]map[string]string, len(h.pods))
+	for i, pod := range h.pods {
+		files[i] = pod.configFiles(t)
+	}
 	h.deploy(t, b, 2)
 	h.requireRuns(t, 2, b)
+	files[2] = h.pods[2].configFiles(t)
 
 	for i, file := range []fileHubRender{a, a, b} {
 		h.pods[i].kill(t)
 		require.NoError(t, h.pods[i].tryStart(t), "server %d starts again", i)
 		h.requireRuns(t, i, file)
+		require.Equal(t, files[i], h.pods[i].configFiles(t), "server %d has the configuration files that it had, and no other", i)
 	}
 }
 
@@ -465,24 +500,27 @@ func TestHubFileAccounts(t *testing.T) {
 // and then renews the certificate of the WebSocket listener in the Secret that the three servers mount.
 // Each server's reloader brings the renewed certificate in with no restart. The server then reads all of its
 // files again, so each of the two that the roll has not reached would show now that the roll changed its file.
+// A reloader handles changes in their order and logs the file of each reload, so its log shows by then that the
+// roll made none.
 func TestHubFileCertificate(t *testing.T) {
 	t.Parallel()
-	first, onlyFirst := fileHubCertificate(t)
+	old, onlyOld := fileHubCertificate(t)
 	renewed, onlyRenewed := fileHubCertificate(t)
 	a, b := fileHubsWithAccounts(t, func(args *gcp.ClusteredNatsHubArgs) {
 		args.Websocket = &gcp.ClusteredHubWebsocketArgs{Hostname: "nats.internal.example", TLSSecretName: fileHubTLSSecret}
 	})
-	h := startFileHub(t, a, hubFixturePath(t, reloaderTool), map[string]map[string]string{fileHubTLSSecret: first})
-	h.requirePresent(t, "the first certificate", onlyFirst)
-	before := h.servers(t)
+	h := startFileHub(t, a, hubFixturePath(t, reloaderTool), map[string]map[string]string{fileHubTLSSecret: old})
+	h.requirePresent(t, "the first certificate", onlyOld)
+	first := h.servers(t)
 	h.deploy(t, b, 2)
 	h.requireRuns(t, 2, b)
-	before[2] = h.pods[2].server(t)
+	before := h.servers(t)
+	require.Equal(t, first[:2], before[:2], "a server that the roll has not reached neither restarts nor reloads")
 
 	h.objects[fileHubTLSSecret] = renewed
 	for _, pod := range h.pods {
 		h.mount(t, pod)
 	}
 	h.requirePresent(t, "the renewed certificate", onlyRenewed)
-	h.requireReload(t, before)
+	h.requireReload(t, before, "tls.crt", "tls.key")
 }
