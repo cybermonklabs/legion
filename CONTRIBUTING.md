@@ -170,7 +170,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   An enum there refuses, since a superuser can put one in another session's temporary schema, which that session searches first for a type named without a schema.
   It also refuses a `CREATE TABLE`, `CREATE VIEW` or `CREATE TYPE` that names no schema and creates a name that the previous release's migrations leave in `public`, also with `IF NOT EXISTS`.
   PostgreSQL creates such a relation or type in the first schema of the search path that exists and that the role may use, and in `public` the statement fails, or with `IF NOT EXISTS` does nothing, so it takes effect only in a schema before `public`, such as one made outside the migrations, where it hides the previous build's.
-  It reads those names from the statements of the previous release's migrations that it can parse, where an index goes with its table, but it does not follow a `DROP ... CASCADE`, so the name of a view that a cascade drops still refuses.
+  It reads those names from the statements of the previous release's migrations, fails on a statement it cannot parse, and cannot read a name inside a `DO` block or a function body.
+  An index goes with its table, but the check does not follow a `DROP ... CASCADE`, so the name of a view that a cascade drops still refuses.
   So does an enum that takes the name of an index or a sequence, although PostgreSQL creates it in `public`, since neither has a row type.
   A record's audit of one of these statements checks that no schema where the statement can create comes before `public` on a daemon's search path, or that the previous build uses no name of what the statement creates without a schema.
   The check also refuses each `CREATE SCHEMA` and `ALTER SCHEMA ... RENAME TO`, and each `ALTER SCHEMA ... OWNER TO` or `GRANT` on a schema other than `public`, with no finding a record can list.
