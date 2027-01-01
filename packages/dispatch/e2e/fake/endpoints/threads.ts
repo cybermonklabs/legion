@@ -13,6 +13,7 @@ import {
 } from "../endpoint";
 import type { AskThread, ThreadReply, World } from "../world";
 import { agentStates } from "./agents";
+import { scenarioIssue } from "./issues";
 
 function tree(text: string) {
   return { content: [{ content: [{ text, type: "text" }], type: "paragraph" }], type: "doc" };
@@ -299,8 +300,7 @@ const askDetail: Endpoint = {
 };
 
 const issueSubscribers: Endpoint = getEndpoint("/api/v1/issues/{key}/subscribers", (world, ask) => {
-  const { key } = named(issueSubscribers, ask);
-  if (!world.threads.some((thread) => thread.issue.key === key)) {
+  if (scenarioIssue(world, named(issueSubscribers, ask).key) === undefined) {
     throw new UnmodelledRequest("issue absent from the fixture");
   }
   return [];

@@ -58,6 +58,24 @@ export function shellScenario(): Scenario {
           },
           title: "Lease handover",
         },
+        {
+          key: "INFRA-7",
+          project: "INFRA",
+          spec: {
+            id: "019a2c01-0000-7000-8000-00000000e007",
+            text: "# Mirror restart\n\n- [ ] Restart the mirror after it syncs\n",
+          },
+          title: "Mirror restart",
+        },
+        {
+          key: "CORE-9",
+          project: "CORE",
+          spec: {
+            id: "019a2c01-0000-7000-8000-00000000d009",
+            text: "# Search timeout notice\n\n- [x] Say that the search timed out\n",
+          },
+          title: "Search timeout notice",
+        },
       ],
       projects: [project({ key: "CORE", name: "Core" }), project({ key: "INFRA", name: "Infra" })],
       signedInAs: alice,

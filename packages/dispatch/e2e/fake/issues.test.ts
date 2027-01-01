@@ -1,7 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 
+import type { Result } from "../../web/src/api/paths";
+import type { IssueSummary } from "../../web/src/api/types";
 import type { Endpoint } from "./endpoint";
 import { changeIssueState, isIssueClosed, issueEndpoints, issueState } from "./endpoints/issues";
+import { threadEndpoints } from "./endpoints/threads";
 import { shellScenario } from "./scenarios/shell";
 import { type Fake, startFake } from "./server";
 import { person, project, type World, world } from "./world";
@@ -29,13 +32,14 @@ async function call(
   running: Fake,
   method: string,
   path: string,
-  given: { body?: unknown; login?: string } = {}
+  given: { body?: unknown; login?: string; rawBody?: string } = {}
 ): Promise<{ status: number; body: unknown }> {
   const headers: Record<string, string> = { origin: running.url };
   if (given.login !== undefined) headers.cookie = `dispatch_fake_login=${given.login}`;
-  if (given.body !== undefined) headers["content-type"] = "application/json";
+  const body = given.rawBody ?? (given.body === undefined ? undefined : JSON.stringify(given.body));
+  if (body !== undefined) headers["content-type"] = "application/json";
   const response = await fetch(`${running.url}${path}`, {
-    body: given.body === undefined ? undefined : JSON.stringify(given.body),
+    body,
     headers,
     method,
   });
@@ -58,17 +62,15 @@ async function report(running: Fake) {
 async function readIssue(running: Fake, key: string, login?: string) {
   const read = await call(running, "GET", `/api/v1/issues/${key}${PAGE_QUERY}`, { login });
   expect(read.status).toBe(200);
-  return read.body as {
-    artifacts: { id: string; primary: boolean; slug: string }[];
-    artifact_count: number;
-    closed_at: string | null;
-    conversation_nodes: boolean;
-    key: string;
-    last_seq: number;
-    primary_artifact_id: string;
-    progress: { tasks: { done: number; total: number } | null };
-    status: string;
-  };
+  return read.body as Result<"/api/v1/issues/{key}", "get">;
+}
+
+function mark(running: Fake, key: string, body: unknown) {
+  return call(running, "PUT", `/api/v1/me/issues/${key}/state`, { body });
+}
+
+function patchIssue(running: Fake, key: string, body: unknown) {
+  return call(running, "PATCH", `/api/v1/issues/${key}`, { body });
 }
 
 test("GET /api/v1/me/state answers {} before the person marks any issue, on the contract", async () => {
@@ -83,19 +85,12 @@ test("GET /api/v1/me/state answers {} before the person marks any issue, on the 
 test("a mark PUT on an issue is read back by GET /api/v1/me/state, and each member left out keeps its value", async () => {
   const { running } = shell();
 
-  const first = await call(running, "PUT", "/api/v1/me/issues/CORE-12/state", {
-    body: { last_read_seq: 3 },
-  });
-  const second = await call(running, "PUT", "/api/v1/me/issues/CORE-12/state", {
-    body: { pinned: true, seq: 4 },
-  });
-  const third = await call(running, "PUT", "/api/v1/me/issues/CORE-12/state", {
-    body: { dismissed: ["row-2"], pinned: null },
-  });
-  const other = await call(running, "PUT", "/api/v1/me/issues/CORE-9/state", {
-    body: { dismissed: ["row-1"] },
-  });
+  const other = await mark(running, "CORE-9", { dismissed: ["row-1"] });
+  const first = await mark(running, "CORE-12", { last_read_seq: 3 });
+  const second = await mark(running, "CORE-12", { pinned: true, seq: 4 });
+  const third = await mark(running, "CORE-12", { dismissed: ["row-2"], pinned: null });
   const state = await call(running, "GET", "/api/v1/me/state");
+  const cleared = await mark(running, "CORE-9", { dismissed: [], last_read_seq: 0, pinned: false });
 
   const core12 = { dismissed: ["row-2"], last_read_seq: 3, pinned: true, seq: 4 };
   const core9 = { dismissed: ["row-1"], last_read_seq: 0, pinned: false, seq: 0 };
@@ -111,25 +106,23 @@ test("a mark PUT on an issue is read back by GET /api/v1/me/state, and each memb
   expect(other).toEqual({ body: core9, status: 200 });
   expect(state).toEqual({ body: { "CORE-9": core9, "CORE-12": core12 }, status: 200 });
   expect(keysOf(state.body)).toEqual(["CORE-12", "CORE-9"]);
-  expect(await report(running)).toEqual({ checked: 5, offContract: [], unanswered: [] });
+  expect(cleared).toEqual({
+    body: { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
+    status: 200,
+  });
+  expect(await report(running)).toEqual({ checked: 6, offContract: [], unanswered: [] });
 });
 
 test("a mark PUT is refused as Dispatch refuses it: a last_read_seq out of range, and a stale seq with the mark held", async () => {
   const { running } = shell();
-  await call(running, "PUT", "/api/v1/me/issues/CORE-12/state", { body: { seq: 5 } });
+  await mark(running, "CORE-12", { seq: 5 });
 
-  const negative = await call(running, "PUT", "/api/v1/me/issues/CORE-12/state", {
-    body: { last_read_seq: -1 },
-  });
-  const past = await call(running, "PUT", "/api/v1/me/issues/CORE-12/state", {
-    body: { last_read_seq: 2_147_483_648 },
-  });
-  const stale = await call(running, "PUT", "/api/v1/me/issues/CORE-12/state", {
-    body: { pinned: true, seq: 5 },
-  });
-  const unknown = await call(running, "PUT", "/api/v1/me/issues/CORE-404/state", {
-    body: { pinned: true },
-  });
+  const negative = await mark(running, "CORE-12", { last_read_seq: -1 });
+  const past = await mark(running, "CORE-12", { last_read_seq: 2_147_483_648 });
+  const stale = await mark(running, "CORE-12", { pinned: true, seq: 5 });
+  const lower = await mark(running, "CORE-12", { pinned: true, seq: 4 });
+  const unknown = await mark(running, "CORE-404", { pinned: true });
+  const member = await mark(running, "CORE-12", { colour: "red", pinned: true });
   const state = await call(running, "GET", "/api/v1/me/state");
 
   const range = "last_read_seq must be from 0 to 2147483647";
@@ -140,20 +133,25 @@ test("a mark PUT is refused as Dispatch refuses it: a last_read_seq out of range
     body: { code: "STATE_STALE", error: "user state was updated by another write", state: held },
     status: 409,
   });
+  expect(lower).toEqual(stale);
   expect(unknown.status).toBe(501);
+  expect(member.status).toBe(501);
   expect(state).toEqual({ body: { "CORE-12": held }, status: 200 });
   expect(await report(running)).toEqual({
-    checked: 5,
+    checked: 6,
     offContract: [],
-    unanswered: ["PUT /api/v1/me/issues/CORE-404/state: issue absent from the fixture"],
+    unanswered: [
+      "PUT /api/v1/me/issues/CORE-404/state: issue absent from the fixture",
+      "PUT /api/v1/me/issues/CORE-12/state: unmodelled mark field: colour",
+    ],
   });
 });
 
 test("another world reads neither the marks nor the status one world wrote", async () => {
   const { running } = shell();
 
-  await call(running, "PUT", "/api/v1/me/issues/CORE-12/state", { body: { pinned: true } });
-  await call(running, "PATCH", "/api/v1/issues/CORE-12", { body: { status: "done" } });
+  await mark(running, "CORE-12", { pinned: true });
+  await patchIssue(running, "CORE-12", { status: "done" });
 
   expect(await call(running, "GET", "/api/v1/me/state", { login: "bob" })).toEqual({
     body: {},
@@ -169,14 +167,11 @@ test("the issue read answers the page's query from the world's state, and Close 
   const { running } = shell();
 
   const before = await readIssue(running, "CORE-12");
-  const closed = await call(running, "PATCH", "/api/v1/issues/CORE-12", {
-    body: { status: "done" },
-  });
+  const closed = await patchIssue(running, "CORE-12", { status: "done" });
   const afterClose = await readIssue(running, "CORE-12");
-  const reopened = await call(running, "PATCH", "/api/v1/issues/CORE-12", {
-    body: { status: "backlog" },
-  });
+  const reopened = await patchIssue(running, "CORE-12", { status: "backlog" });
   const afterReopen = await readIssue(running, "CORE-12");
+  const other = await readIssue(running, "CORE-9");
 
   expect(before).toMatchObject({
     artifacts: [{ id: "019a2c01-0000-7000-8000-00000000d012", primary: true, slug: "spec" }],
@@ -190,21 +185,20 @@ test("the issue read answers the page's query from the world's state, and Close 
   expect(afterClose).toMatchObject({ last_seq: 1, status: "done" });
   expect(closed.body).toMatchObject({ closed_at: afterClose.closed_at });
   expect(Number.isNaN(Date.parse(afterClose.closed_at ?? ""))).toBe(false);
+  expect(reopened.status).toBe(200);
   expect(reopened.body).toMatchObject({ closed_at: null, last_seq: 2, status: "backlog" });
   expect(afterReopen).toMatchObject({ closed_at: null, last_seq: 2, status: "backlog" });
-  expect(await report(running)).toEqual({ checked: 5, offContract: [], unanswered: [] });
+  expect(other).toMatchObject({ closed_at: null, key: "CORE-9", last_seq: 0, status: "triage" });
+  expect(await report(running)).toEqual({ checked: 6, offContract: [], unanswered: [] });
 });
 
 test("the status write is refused as Dispatch refuses a blank status and one outside the lifecycle, and leaves other fields unmodelled", async () => {
   const { running } = shell();
 
-  const blank = await call(running, "PATCH", "/api/v1/issues/CORE-12", { body: { status: " " } });
-  const unknown = await call(running, "PATCH", "/api/v1/issues/CORE-12", {
-    body: { status: "closed" },
-  });
-  const title = await call(running, "PATCH", "/api/v1/issues/CORE-12", {
-    body: { title: "Renamed" },
-  });
+  const blank = await patchIssue(running, "CORE-12", { status: " " });
+  const unknown = await patchIssue(running, "CORE-12", { status: "closed" });
+  const title = await patchIssue(running, "CORE-12", { title: "Renamed" });
+  const empty = await patchIssue(running, "CORE-12", {});
   const bare = await call(running, "GET", "/api/v1/issues/CORE-12");
 
   expect(blank).toEqual({
@@ -216,6 +210,7 @@ test("the status write is refused as Dispatch refuses a blank status and one out
     status: 400,
   });
   expect(title.status).toBe(501);
+  expect(empty.status).toBe(501);
   expect(bare.status).toBe(501);
   expect((await readIssue(running, "CORE-12")).status).toBe("triage");
   expect(await report(running)).toEqual({
@@ -223,6 +218,7 @@ test("the status write is refused as Dispatch refuses a blank status and one out
     offContract: [],
     unanswered: [
       "PATCH /api/v1/issues/CORE-12: unmodelled issue field: title",
+      "PATCH /api/v1/issues/CORE-12: expected status as a string",
       "GET /api/v1/issues/CORE-12: expected artifacts=documents, versions=latest and referenced_by_count=none",
     ],
   });
@@ -256,6 +252,7 @@ test("an endpoint of another group reads and writes an issue's status through is
     status: "done",
   });
   expect(() => changeIssueState(held, "CORE-404", {})).toThrow("issue absent from the fixture");
+  expect(() => isIssueClosed(held, "CORE-404")).toThrow("issue absent from the fixture");
 });
 
 test("a scenario gives an issue a spec document or leaves it out, and the issue read carries it", async () => {
@@ -282,6 +279,9 @@ test("a scenario gives an issue a spec document or leaves it out, and the issue 
   const without = await readIssue(running, "CORE-2");
 
   expect(withSpec).toMatchObject({
+    approval_gate: [
+      { approval: { state: "draft" }, artifact_id: "019a2c01-0000-7000-8000-00000000d001" },
+    ],
     artifact_count: 1,
     artifacts: [{ id: "019a2c01-0000-7000-8000-00000000d001", primary: true, slug: "spec" }],
     conversation_nodes: true,
@@ -290,6 +290,7 @@ test("a scenario gives an issue a spec document or leaves it out, and the issue 
     status: "triage",
   });
   expect(without).toMatchObject({
+    approval_gate: [{ approval: null, artifact_id: null }],
     artifact_count: 0,
     artifacts: [],
     closed_at: given.at,
@@ -299,4 +300,210 @@ test("a scenario gives an issue a spec document or leaves it out, and the issue 
     status: "done",
   });
   expect(await report(running)).toEqual({ checked: 2, offContract: [], unanswered: [] });
+});
+
+test("issue reads refuse invalid and repeated options in Go's order before looking up the key", async () => {
+  const { running } = shell();
+  const path = "/api/v1/issues/CORE%2D404";
+  for (const [query, error] of [
+    [
+      "?artifacts=bad&versions=bad&referenced_by_count=none&referenced_by_count=none",
+      "referenced_by_count must be given once, as none",
+    ],
+    ["?artifacts=documents&artifacts=documents", "artifacts must be given once, as documents"],
+    [`${PAGE_QUERY}&versions=all`, "versions must be given once, as latest"],
+    ["?versions=LATEST", "versions must be given once, as latest"],
+  ]) {
+    expect(await call(running, "GET", `${path}${query}`)).toEqual({
+      body: { code: "INVALID_QUERY", error },
+      status: 400,
+    });
+  }
+  expect(await report(running)).toEqual({ checked: 4, offContract: [], unanswered: [] });
+});
+
+test("issue PATCH validates status before looking up an issue", async () => {
+  const { running } = shell();
+  const path = "/api/v1/issues/CORE%2D404";
+  expect(await call(running, "PATCH", path, { body: { status: " " } })).toEqual({
+    body: { code: "INVALID_ISSUE", error: "status must not be blank" },
+    status: 400,
+  });
+  expect(await call(running, "PATCH", path, { body: { status: "invalid" } })).toEqual({
+    body: { code: "INVALID_STATUS", error: "status is not in the Legion lifecycle" },
+    status: 400,
+  });
+  expect((await call(running, "PATCH", path, { body: { status: "done" } })).status).toBe(501);
+});
+
+test("issue PATCH trims Go whitespace around a status", async () => {
+  const { running } = shell();
+  const path = "/api/v1/issues/CORE-12";
+  expect(await call(running, "PATCH", path, { body: { status: "\uFEFFdone" } })).toEqual({
+    body: { code: "INVALID_STATUS", error: "status is not in the Legion lifecycle" },
+    status: 400,
+  });
+  const written = await call(running, "PATCH", path, { body: { status: "\u0085done\u00A0" } });
+  expect(written.status).toBe(200);
+  expect(written.body).toMatchObject({ last_seq: 1, status: "done" });
+});
+
+test("a repeat of Close issue returns a conflict and leaves the closed issue intact", async () => {
+  const { running } = shell();
+  const path = "/api/v1/issues/CORE-12";
+  expect((await call(running, "PATCH", path, { body: { status: "done" } })).status).toBe(200);
+  const closed = await readIssue(running, "CORE-12");
+  expect(await call(running, "PATCH", path, { body: { status: "done" } })).toEqual({
+    body: { code: "ISSUE_CLOSED", error: "issue is closed" },
+    status: 409,
+  });
+  expect(await readIssue(running, "CORE-12")).toEqual(closed);
+
+  expect((await call(running, "PATCH", path, { body: { status: "backlog" } })).status).toBe(200);
+  expect((await call(running, "PATCH", path, { body: { status: "done" } })).status).toBe(200);
+  expect(await readIssue(running, "CORE-12")).toMatchObject({ last_seq: 3, status: "done" });
+  expect(await report(running)).toEqual({ checked: 7, offContract: [], unanswered: [] });
+});
+
+test("encoded issue paths share state with literal paths only within their login", async () => {
+  const { running } = shell();
+  const marked = await call(running, "PUT", "/api/v1/me/issues/%43ORE%2D12/state", {
+    body: { pinned: true, seq: 1 },
+  });
+  expect(marked.status).toBe(200);
+  expect(
+    (await call(running, "PATCH", "/api/v1/issues/%43ORE%2D12", { body: { status: "done" } }))
+      .status
+  ).toBe(200);
+  expect(await readIssue(running, "CORE-12")).toMatchObject({ key: "CORE-12", status: "done" });
+  expect(await call(running, "GET", "/api/v1/me/state")).toEqual({
+    body: { "CORE-12": marked.body },
+    status: 200,
+  });
+
+  const bob = await call(running, "PUT", "/api/v1/me/issues/CORE-12/state", {
+    body: { pinned: false, seq: 1 },
+    login: "bob",
+  });
+  expect(bob.status).toBe(200);
+  expect(await readIssue(running, "%43ORE%2D12", "bob")).toMatchObject({ status: "triage" });
+  expect((await call(running, "GET", "/api/v1/me/state", { login: "bob" })).body).toEqual({
+    "CORE-12": bob.body,
+  });
+  expect((await call(running, "GET", "/api/v1/me/state")).body).toEqual({ "CORE-12": marked.body });
+  for (const key of ["%2543ORE-12", "CORE%2F12", "CORE-%", "CORE-12%00"]) {
+    expect((await call(running, "GET", `/api/v1/issues/${key}${PAGE_QUERY}`)).status).toBe(501);
+  }
+  expect((await report(running)).offContract).toEqual([]);
+});
+
+test("a later issue write keeps updated_at when the clock moves backwards", async () => {
+  const { running, world: held } = shell();
+  const later = new Date(Date.parse(held.at) + 2_000).toISOString();
+  const earlier = new Date(Date.parse(held.at) + 1_000).toISOString();
+  changeIssueState(held, "CORE-12", { status: "done" }, later);
+  changeIssueState(held, "CORE-12", { status: "backlog" }, earlier);
+  expect(await readIssue(running, "CORE-12")).toMatchObject({
+    last_seq: 2,
+    status: "backlog",
+    updated_at: later,
+  });
+});
+
+test("issue task progress counts Markdown list items and ignores task-looking code", async () => {
+  const given = world({
+    issues: [
+      {
+        key: "CORE-1",
+        project: "CORE",
+        spec: {
+          id: "019a2c01-0000-7000-8000-00000000d001",
+          text: "```markdown\n- [x] sample only\n```\n\n1. [x] real task\n2. [ ] pending task\n",
+        },
+        title: "Task progress",
+      },
+    ],
+  });
+  const running = fake(issueEndpoints, given);
+  expect((await readIssue(running, "CORE-1")).progress).toEqual({
+    children: null,
+    tasks: { done: 1, total: 2 },
+  });
+});
+
+test("the Spec tab reads the spec's text and an empty page of its comment threads", async () => {
+  const { running } = shell();
+  const spec = "019a2c01-0000-7000-8000-00000000d012";
+  const comments = `/api/v1/issues/CORE-12/comments?artifact=${spec}&limit=100&order=activity`;
+
+  const text = await call(running, "GET", `/api/v1/artifacts/${spec}/text`);
+  const page = await call(running, "GET", comments);
+  const otherDocument = await call(
+    running,
+    "GET",
+    "/api/v1/artifacts/019a2c01-0000-7000-8000-00000000d404/text"
+  );
+  const list = await call(running, "GET", `/api/v1/issues/CORE-12/comments?artifact=${spec}`);
+  const otherArtifact = await call(
+    running,
+    "GET",
+    "/api/v1/issues/CORE-9/comments?artifact=x&limit=100&order=activity"
+  );
+
+  expect(text).toEqual({
+    body: {
+      asks: [],
+      markdown: "# Lease handover\n\n- [x] Hand the lease over on restart\n- [ ] Ship it\n",
+      token: `${spec}:1`,
+      unsettled: false,
+      version: 1,
+    },
+    status: 200,
+  });
+  expect(page).toEqual({ body: { before: null, remaining: 0, threads: [] }, status: 200 });
+  expect([otherDocument.status, list.status, otherArtifact.status]).toEqual([501, 501, 501]);
+  expect(await report(running)).toEqual({
+    checked: 2,
+    offContract: [],
+    unanswered: [
+      "GET /api/v1/artifacts/019a2c01-0000-7000-8000-00000000d404/text: document absent from the fixture",
+      `GET /api/v1/issues/CORE-12/comments?artifact=${spec}: expected artifact=<the issue's spec>, limit=100 and order=activity`,
+      "GET /api/v1/issues/CORE-9/comments?artifact=x&limit=100&order=activity: expected artifact=<the issue's spec>, limit=100 and order=activity",
+    ],
+  });
+});
+
+test("the pinned list follows the marks: Pin adds an issue, Unpin takes it off, a seed stays until unpinned", async () => {
+  const { running, world: held } = shell();
+  const pinnedList = async (target: Fake) =>
+    (await call(target, "GET", "/api/v1/issues?pinned=true")).body as IssueSummary[];
+
+  expect(await pinnedList(running)).toEqual([]);
+  await mark(running, "CORE-12", { pinned: true });
+  await patchIssue(running, "CORE-12", { status: "done" });
+  const pinned = await pinnedList(running);
+  await mark(running, "CORE-12", { pinned: false });
+
+  expect(
+    pinned.map(({ key, open_asks, status, title }) => ({ key, open_asks, status, title }))
+  ).toEqual([{ key: "CORE-12", open_asks: 0, status: "done", title: "Lease handover" }]);
+  expect(Number.isNaN(Date.parse(pinned[0]?.closed_at ?? ""))).toBe(false);
+  expect(await pinnedList(running)).toEqual([]);
+  const seeded = fake(shellScenario().endpoints, { ...held, pinnedIssues: pinned });
+  expect((await pinnedList(seeded)).map(({ key }) => key)).toEqual(["CORE-12"]);
+  await mark(seeded, "CORE-12", { pinned: false });
+  expect(await pinnedList(seeded)).toEqual([]);
+  expect((await report(running)).offContract).toEqual([]);
+  expect((await report(seeded)).offContract).toEqual([]);
+});
+
+test("the subscriber read answers an issue the scenario lists only among its issues", async () => {
+  const given = world({ issues: [{ key: "CORE-1", project: "CORE", title: "Alone" }] });
+  const running = fake([...issueEndpoints, ...threadEndpoints], given);
+
+  expect(await call(running, "GET", "/api/v1/issues/CORE-1/subscribers")).toEqual({
+    body: [],
+    status: 200,
+  });
+  expect((await call(running, "GET", "/api/v1/issues/CORE-2/subscribers")).status).toBe(501);
 });
