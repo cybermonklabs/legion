@@ -35,6 +35,7 @@ type moveRecord struct {
 	start      uint64
 	startKnown bool
 	topics     []string
+	lost       []native.TransferLoss
 }
 
 func readMove(ctx context.Context, store *stores.Store, session string) moveRecord {
@@ -72,6 +73,7 @@ func endedMove(opened time.Time, change *native.TransferChange) moveRecord {
 		if !start.At.IsZero() {
 			record.began = start.At
 		}
+		record.lost = start.Lost
 	}
 	return record
 }
@@ -88,7 +90,7 @@ func (c *Calls) admit(session string, record moveRecord, request native.SessionL
 	}
 	access := mailrules.MoveAccess(mailrules.MoveAccessFacts{
 		State: record.state, PathChange: named, LastCameBy: cameBy, LastLeftBy: valueOf(last.LeftBy),
-		RecordChange: record.change, OnNewPath: record.onNewPath,
+		RecordChange: record.change, OnNewPath: record.onNewPath, Start: request.Start, Saved: readSavedWord(request.PathChangeSaved),
 	})
 	if access.Alarm {
 		c.settings.Found(MoveUnknown, session)
@@ -101,9 +103,10 @@ func (c *Calls) admit(session string, record moveRecord, request native.SessionL
 
 type stay struct {
 	mailrules.MoveDecision
-	move  uint64
-	old   []string
-	saved string
+	move     uint64
+	moveLost uint64
+	old      []string
+	saved    string
 }
 
 func stayOf(record moveRecord, request native.SessionListRequest, at lists.State) stay {
@@ -116,6 +119,9 @@ func stayOf(record moveRecord, request native.SessionListRequest, at lists.State
 		if out.GetsOldTopics {
 			out.old = record.topics
 		}
+	}
+	if len(record.lost) != 0 && !out.Gap {
+		out.moveLost = record.change
 	}
 	return out
 }
