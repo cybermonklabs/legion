@@ -866,13 +866,17 @@ exit "$(cat "$call/exit")"
       )
     }
 
-    const relay = async (frame: RelayedFrame): Promise<Fate> => {
+    const relayUntilTaken = async (frame: RelayedFrame): Promise<Fate> => {
       for (;;) {
         const fate = await relayOnce(frame)
-        if (fate === "nak") continue
-        if (fate === "queued") (await nextRun()).end()
-        return fate
+        if (fate !== "nak") return fate
       }
+    }
+
+    const relay = async (frame: RelayedFrame): Promise<Fate> => {
+      const fate = await relayUntilTaken(frame)
+      if (fate === "queued") (await nextRun()).end()
+      return fate
     }
 
     const holdStep = (step: DispatchStep): Promise<HeldRequest> => {
@@ -1233,7 +1237,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       handOver,
       nativeQueue,
       relay,
-      relayOnce,
+      relayUntilTaken,
       killAt,
       fates,
       queuedRuns,
