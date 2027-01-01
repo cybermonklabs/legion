@@ -310,7 +310,15 @@ export function useBlockQuestionPlacement({
         ? own.draft
         : draft
       : undefined;
-  const receipt = !growing && rewrite?.state === "rewritten" ? rewrite.block_receipt : undefined;
+  // PLANTED for a control run only: the page ignores a receipt of a run it did not start.
+  const receipt =
+    !growing &&
+    rewrite?.state === "rewritten" &&
+    runAt !== undefined &&
+    rewrite.block_receipt != null &&
+    compareTimestamps(rewrite.block_receipt.run_at, runAt) === 0
+      ? rewrite.block_receipt
+      : undefined;
   const previous =
     lastRead.current?.askId === ask.id && lastRead.current.slot === slot
       ? lastRead.current
