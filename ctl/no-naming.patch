@@ -1,0 +1,12 @@
+diff --git a/packages/envoy-client/src/host/session-transport.ts b/packages/envoy-client/src/host/session-transport.ts
+--- a/packages/envoy-client/src/host/session-transport.ts
++++ b/packages/envoy-client/src/host/session-transport.ts
+@@ -468,7 +468,7 @@
+     async start() {
+       if (replaces === undefined) {
+         takenOver.resolve();
+-        await nameReplacedBefore();
++        named.resolve();
+       } else await takeOver(replaces);
+       const { native } = await setup.view();
+       const told = await toldBefore(native.noticeIds);

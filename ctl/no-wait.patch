@@ -1,0 +1,15 @@
+diff --git a/packages/claude-envoy/src/envoy-channel-server.ts b/packages/claude-envoy/src/envoy-channel-server.ts
+--- a/packages/claude-envoy/src/envoy-channel-server.ts
++++ b/packages/claude-envoy/src/envoy-channel-server.ts
+@@ -5820,10 +5820,7 @@
+ 
+   followedTopics.follow(vars.directSubject)
+   await restoreTurns()
+-  vars.cameFrom =
+-    handoffFile === undefined
+-      ? undefined
+-      : await readLeftSession(options.stateDirectory, identity.id)
++  vars.cameFrom = undefined
+   vars.startOpening = openDelivery()
+   await vars.startOpening.catch(() => undefined)
+   if (!areInterestsAdopted) {
