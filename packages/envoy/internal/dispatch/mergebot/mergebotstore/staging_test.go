@@ -806,3 +806,45 @@ func TestRecordLandingDepartureKeepsItsLogLine(t *testing.T) {
 		t.Fatalf("departure log lines %v; want #1's %q, none for #2, and #3's with U+FFFD for the NUL", logs, line)
 	}
 }
+
+// landingDepartureState reads which members left staging g's landing, and whether the landing still
+// holds a wait.
+func landingDepartureState(t *testing.T, s *mergebotstore.Store, p *store.Pool, g mergebot.Staging) (map[int]string, bool) {
+	t.Helper()
+	departed, err := s.LandingDepartures(t.Context(), g.Repo, g.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var waits bool
+	if err := p.QueryRow(t.Context(), `select landing_wait is not null from merge_bot_stagings where repo=$1 and id=$2`, g.Repo, g.ID).Scan(&waits); err != nil {
+		t.Fatal(err)
+	}
+	return departed, waits
+}
+
+// RecordLandingDepartures writes the departures of one landing, whose wait they end. Departures of
+// two landings are refused whole: no member leaves, and each landing keeps its wait.
+func TestRecordLandingDeparturesTakesTheDeparturesOfOneLanding(t *testing.T) {
+	t.Parallel()
+	s, p, g := stagingFixture(t)
+	other := mergebot.Staging{Repo: "acme/gadgets", ID: newID(t), Group: newID(t), BaseSHA: "base", Members: []mergebot.Member{{Number: 1, Head: "head-1"}}, StartedMode: mergebot.ModeLand}
+	if ok, err := s.StartStaging(t.Context(), other, nil); !ok || err != nil {
+		t.Fatalf("StartStaging = %v, %v", ok, err)
+	}
+	for _, landing := range []mergebot.Staging{g, other} {
+		if err := s.SetLandingWait(t.Context(), landing.Repo, landing.ID, &mergebot.LandingHold{Reason: "GitHub does not answer", Member: 1, Since: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recordErr := s.RecordLandingDepartures(t.Context(), []mergebot.StagingLeft{
+		{Repo: g.Repo, Staging: g.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftNotReady},
+		{Repo: other.Repo, Staging: other.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftNotReady},
+	})
+	for _, landing := range []mergebot.Staging{g, other} {
+		if departed, waits := landingDepartureState(t, s, p, landing); recordErr == nil || len(departed) != 0 || !waits {
+			t.Fatalf("RecordLandingDepartures of two landings = %v; %s staging %s: departures %v, wait held %t; want a refusal, no departure and the wait",
+				recordErr, landing.Repo, landing.ID, departed, waits)
+		}
+	}
+}
+
