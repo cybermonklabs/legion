@@ -169,7 +169,7 @@ func TestLauncherReadsOhMyPisDatabase(t *testing.T) {
 			env = append(env, "HOME="+t.TempDir(), ompsessions.StorageVariable+"="+ompsessions.SQLStorage, ompsessions.DSNFileVariable+"="+role)
 			active.sessions = sessions
 			programs := make(chan agentrun.Program, 1)
-			m.cfg.runAgent = func(_ context.Context, _ agentrun.Settings, program agentrun.Program, _ agentrun.Host, _ agentrun.Daemon) error {
+			m.cfg.runAgent = func(_ context.Context, _ agentrun.Settings, program agentrun.Program, _ agentrun.Host, _ agentrun.Daemon, _ agentrun.Dispatch) error {
 				programs <- program
 				return nil
 			}
@@ -289,7 +289,7 @@ func TestOnlyOhMyPiGetsTimeToEnd(t *testing.T) {
 			t.Parallel()
 			m, command, env, dir, active := agentOrder(t)
 			command.Agent.Program = program
-			m.cfg.runAgent = func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon) error {
+			m.cfg.runAgent = func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon, agentrun.Dispatch) error {
 				return nil
 			}
 			_ = m.startAgentRun(t.Context(), command, env, dir, active, startMark{stopped: make(chan struct{})})

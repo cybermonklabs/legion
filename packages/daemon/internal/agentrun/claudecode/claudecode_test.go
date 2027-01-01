@@ -348,25 +348,28 @@ func TestEachRunOfASubagentIsAJobOfItsOwn(t *testing.T) {
 	})
 }
 
-// An idle names no turn. The one of a result can come after the first output of the next turn that Claude Code
+// An idle names no turn. The one of a result can come after the first request of the next turn that Claude Code
 // starts itself. While a subagent runs, Claude Code is not idle after a result, and says so once after the last one.
+// Text is no request: the adapter sends the text of a result once more after it, before the idle.
 func TestTheIdleOfAnEarlierResultEndsNoLaterTurn(t *testing.T) {
 	t.Parallel()
 	const (
-		idle      = `{"type":"system","subtype":"session_state_changed","state":"idle"}`
-		result    = `{"type":"result","subtype":"success"}`
-		subagents = `{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"a1","task_type":"local_agent","description":"Read"}]}`
-		output    = "output"
+		idle       = `{"type":"system","subtype":"session_state_changed","state":"idle"}`
+		result     = `{"type":"result","subtype":"success"}`
+		subagents  = `{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"a1","task_type":"local_agent","description":"Read"}]}`
+		compacting = `{"type":"system","subtype":"status","status":"compacting"}`
+		output     = "output"
 	)
 	for name, tc := range map[string]struct {
 		messages []string
 		ends     []bool
 	}{
 		"in its time":                              {[]string{result, idle}, []bool{true}},
-		"in the next turn":                         {[]string{result, output, idle, output, result, idle}, []bool{false, true}},
+		"after the text of its result once more":   {[]string{result, output, idle}, []bool{true}},
 		"after the request of the next turn":       {[]string{result, requesting, idle, output, result, idle}, []bool{false, true}},
-		"in a next turn that never gets a result":  {[]string{result, output, idle, output, idle}, []bool{false, true}},
-		"while a subagent runs, for the next turn": {[]string{subagents, result, output, idle}, []bool{true}},
+		"after the compaction of the next turn":    {[]string{result, compacting, idle, result, idle}, []bool{false, true}},
+		"in a next turn that never gets a result":  {[]string{result, requesting, output, idle, output, idle}, []bool{false, true}},
+		"while a subagent runs, for the next turn": {[]string{subagents, result, requesting, idle}, []bool{true}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -391,14 +394,14 @@ func TestMessagesOfClaudeCode(t *testing.T) {
 	for message, want := range map[string]agentrun.Signal{
 		`{"type":"system","subtype":"session_state_changed","state":"running"}`: {Running: true},
 		`{"type":"system","subtype":"session_state_changed","state":"idle"}`:    {Idle: true},
-		requesting: {Running: true},
-		`{"type":"system","subtype":"status","status":"requesting","user_message_uuids":["67df848a-03fd-4c51-96e2-652c033f3e11"]}`: {},
-		`{"type":"system","subtype":"status","status":"compacting"}`:                                                               {},
+		requesting: {Running: true, Asked: true},
+		`{"type":"system","subtype":"status","status":"requesting","user_message_uuids":["67df848a-03fd-4c51-96e2-652c033f3e11"]}`: {Asked: true},
+		`{"type":"system","subtype":"status","status":"compacting"}`:                                                               {Running: true, Asked: true},
 		`{"type":"system","subtype":"status","status":null}`:                                                                       {},
 		`{"type":"command_lifecycle","command_uuid":"67df848a-03fd-4c51-96e2-652c033f3e11","state":"queued"}`:                      {},
 		`{"type":"command_lifecycle","command_uuid":"67df848a-03fd-4c51-96e2-652c033f3e11","state":"started"}`:                     {Took: "67df848a-03fd-4c51-96e2-652c033f3e11"},
 		`{"type":"command_lifecycle","command_uuid":"67df848a-03fd-4c51-96e2-652c033f3e11","state":"completed"}`:                   {},
-		`{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"error_status":529,"error":"overloaded"}`:             {},
+		`{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"error_status":529,"error":"overloaded"}`:             {Asked: true},
 		`{"type":"result","origin":{"kind":"human"},"user_message_uuids":["67df848a-03fd-4c51-96e2-652c033f3e11"]}`:                {Took: "67df848a-03fd-4c51-96e2-652c033f3e11", Result: true},
 		`{"type":"result","uuid":"c98f5731-0889-4df8-95a7-ffeeeae3a0f8","origin":{"kind":"human"}}`:                                {Took: "c98f5731-0889-4df8-95a7-ffeeeae3a0f8", Result: true},
 		`{"type":"result","uuid":"c98f5731-0889-4df8-95a7-ffeeeae3a0f8","origin":{"kind":"task-notification"}}`:                    {Result: true},
@@ -823,17 +826,17 @@ func TestTheUpdatesOfASubagentAreNested(t *testing.T) {
 	const child = "ac41f0feab8be2990"
 	for name, tc := range map[string]struct {
 		session, kind, update string
-		nested, working       bool
+		nested                bool
 	}{
-		"with the mark":                     {conversation, "tool_call", `{"sessionUpdate":"tool_call","_meta":{"claudeCode":{"parentToolUseId":"toolu_1"}}}`, true, false},
-		"on its own session":                {child, "agent_message_chunk", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"CHILD"}}`, true, false},
-		"the use of its own session":        {child, "usage_update", `{"sessionUpdate":"usage_update","_meta":{"_claude/model":"claude-of-the-child"}}`, true, false},
-		"a tool call of the agent":          {conversation, "tool_call", `{"sessionUpdate":"tool_call","_meta":{"claudeCode":{"toolName":"Bash"}}}`, false, true},
-		"a text of the agent":               {conversation, "agent_message_chunk", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"MAIN"}}`, false, true},
-		"the end of the subagent":           {conversation, "subagent_update", `{"sessionUpdate":"subagent_update","sessionId":"` + child + `","state":{"state":"idle","stopReason":"end_turn"}}`, false, false},
-		"the start of a compaction":         {conversation, "compaction_update", `{"sessionUpdate":"compaction_update","compactionId":"c-1","status":"in_progress"}`, false, true},
-		"the end of a compaction":           {conversation, "compaction_update", `{"sessionUpdate":"compaction_update","compactionId":"c-1","status":"completed"}`, false, false},
-		"a message of the agent's own user": {conversation, "user_message_chunk", `{"sessionUpdate":"user_message_chunk","messageId":"u1"}`, false, false},
+		"with the mark":                     {conversation, "tool_call", `{"sessionUpdate":"tool_call","_meta":{"claudeCode":{"parentToolUseId":"toolu_1"}}}`, true},
+		"on its own session":                {child, "agent_message_chunk", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"CHILD"}}`, true},
+		"the use of its own session":        {child, "usage_update", `{"sessionUpdate":"usage_update","_meta":{"_claude/model":"claude-of-the-child"}}`, true},
+		"a tool call of the agent":          {conversation, "tool_call", `{"sessionUpdate":"tool_call","_meta":{"claudeCode":{"toolName":"Bash"}}}`, false},
+		"a text of the agent":               {conversation, "agent_message_chunk", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"MAIN"}}`, false},
+		"the end of the subagent":           {conversation, "subagent_update", `{"sessionUpdate":"subagent_update","sessionId":"` + child + `","state":{"state":"idle","stopReason":"end_turn"}}`, false},
+		"the start of a compaction":         {conversation, "compaction_update", `{"sessionUpdate":"compaction_update","compactionId":"c-1","status":"in_progress"}`, false},
+		"the end of a compaction":           {conversation, "compaction_update", `{"sessionUpdate":"compaction_update","compactionId":"c-1","status":"completed"}`, false},
+		"a message of the agent's own user": {conversation, "user_message_chunk", `{"sessionUpdate":"user_message_chunk","messageId":"u1"}`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -844,8 +847,8 @@ func TestTheUpdatesOfASubagentAreNested(t *testing.T) {
 			claude.Update(update(conversation, "usage_update", `{"sessionUpdate":"usage_update","_meta":{"_claude/model":"claude-of-the-agent"}}`))
 			claude.Update(update(conversation, "subagent_update", `{"sessionUpdate":"subagent_update","sessionId":"`+child+`","state":{"state":"running"}}`))
 			u := update(tc.session, tc.kind, tc.update)
-			if nested, working := claude.Nested(u), claude.Update(u).Working; nested != tc.nested || working != tc.working {
-				t.Errorf("nested %t and working %t, want %t and %t", nested, working, tc.nested, tc.working)
+			if nested, says := claude.Nested(u), claude.Update(u); nested != tc.nested || !reflect.DeepEqual(says, agentrun.Signal{}) {
+				t.Errorf("nested %t, and the update says %+v; want %t, and nothing of the turn", nested, says, tc.nested)
 			}
 			if model := claude.Ending(acp.PromptResponse{StopReason: acp.StopReasonCancelled}, nil).Model; model != "claude-of-the-agent" {
 				t.Errorf("the turn has the model %q, want the agent's own", model)

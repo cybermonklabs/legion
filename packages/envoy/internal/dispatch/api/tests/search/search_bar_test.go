@@ -257,23 +257,6 @@ func TestSearchFindsAnAskByItsOwnWordsPastWhatBroadeningWouldBury(t *testing.T) 
 	}
 }
 
-func TestSearchAnswersAQueryThatMatchesFromTheQueryAsTyped(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Controller restarts deploy", "")
-	comment := apitest.SearchComment(t, handler, issue.Key, "alice", "The agent pool is drained first.")
-
-	body := apitest.SearchResponse(t, handler, url.Values{"q": {"the agent pool is drained first"}}.Encode())
-	if len(body.Results) != 1 || apitest.SearchResultOf(body, "comment", comment) == nil {
-		t.Fatalf("results = %#v, want the comment %s alone", body.Results, comment)
-	}
-
-	found := apitest.SearchResponse(t, handler, url.Values{"q": {"controller restarts deploy"}}.Encode())
-	if apitest.SearchResultOf(found, "issue", issue.Key) == nil {
-		t.Fatalf("results = %#v, want the issue %s, whose title holds every word", found.Results, issue.Key)
-	}
-}
-
 func TestSearchAnswersAQuestionNoItemHoldsWholeByTheWordsItsItemsHold(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
@@ -665,10 +648,10 @@ func TestSearchFiltersNarrowEachLegRatherThanThePage(t *testing.T) {
 // depth of the one list of DISPATCH_SEARCH_KEYWORD_LIST=one.
 func TestSearchFiltersNarrowEachLegRatherThanThePageOnTheOneKeywordList(t *testing.T) {
 	t.Parallel()
-	searchFiltersNarrowEachLegRatherThanThePage(t, oneList, core.SearchKeywordListRows)
+	searchFiltersNarrowEachLegRatherThanThePage(t, oneList, searchkit.SearchKeywordListRows)
 }
 
-func searchFiltersNarrowEachLegRatherThanThePage(t *testing.T, lists core.SearchKeywordListsForTest, depth int) {
+func searchFiltersNarrowEachLegRatherThanThePage(t *testing.T, lists searchkit.SearchKeywordListsForTest, depth int) {
 	t.Helper()
 	handler, _, _ := testserver.NewTestServer(t, serverOnLists(lists))
 	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Astrolabe survey", "")

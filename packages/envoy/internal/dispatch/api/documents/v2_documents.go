@@ -241,6 +241,7 @@ func (s *Server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
+	core.DeclareReadBoundAtCut(w, r, artifactTextAtCutReadBound)
 	include := core.V2Query[artifactReadV2Query](r).Include
 	var shape core.ReadShape
 	shape.List("include", include)
@@ -294,6 +295,7 @@ type ApprovalRequestV2 struct {
 	Approval       displaymodel.ArtifactApprovalWithTree `json:"approval"`
 	Coverage       []string                              `json:"coverage"`
 	CoverageUnread bool                                  `json:"coverage_unread,omitempty"`
+	IndexOwed      *displaymodel.IndexOwed               `json:"index_owed,omitempty"`
 }
 
 func (s *Server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) {
@@ -651,7 +653,6 @@ func (s *Server) getArtifactChangesV2(w http.ResponseWriter, r *http.Request) {
 	s.writeArtifactChanges(w, r, artifact.ID, *query.VersionFrom, *query.VersionTo)
 }
 
-// body was read (RefuseUploadToAClosedIssue, the row's RefusesClosedOwner).
 func (s *Server) uploadIssueArtifactV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	s.UploadArtifactV2(w, r, core.ArtifactTarget{IssueKey: &key})
@@ -716,9 +717,9 @@ const UploadPreconditionRefusalText = "A stale token is 409 PRECONDITION_FAILED 
 
 const ArtifactUploadPreconditionText = "To replace a document, precondition {document} names the token " +
 	"GET /api/v2/artifacts/{id}?include=text answers (multipart takes the same JSON in the precondition field), " +
-	"which Dispatch checks under the write lock; a replacement naming none is taken for now and counted " +
-	"(envoy_dispatch_document_replacements_unguarded_total on /metrics). A repair of a document outside the " +
-	"Proof schema has no token to name and is counted apart (envoy_dispatch_document_repairs_total). " +
+	"which Dispatch checks under the write lock; a replacement naming none is 400 PRECONDITION_REQUIRED and " +
+	"writes nothing. A repair of a document outside the Proof schema has no token to name and is counted " +
+	"(envoy_dispatch_document_repairs_total on /metrics). " +
 	FileReplacementText + " " + UploadPreconditionRefusalText
 
 const ArtifactUploadAnswerText = "Answers 201, artifact the artifact's row as it stands once the " +
@@ -855,13 +856,13 @@ func (s *Server) UploadArtifactV2(w http.ResponseWriter, r *http.Request, target
 }
 
 func (s *Server) answerUploadV2(r *http.Request) uploadAnswer {
-	return func(ctx context.Context, tx core.Queryer, stored model.Artifact, version model.Version) (any, error) {
+	return uploadAnswer{body: func(ctx context.Context, tx core.Queryer, stored model.Artifact, version model.Version) (any, error) {
 		artifact, err := core.LoadArtifactRowByID(ctx, tx, stored.ID)
 		if err != nil {
 			return nil, err
 		}
 		return s.uploadRowV2(ctx, tx, r, artifact, version)
-	}
+	}}
 }
 
 func (s *Server) ReplayedUploadV2(ctx context.Context, r *http.Request, point core.UploadRecovery) (any, error) {
@@ -932,7 +933,7 @@ func (s *Server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Reques
 	}
 	reply := ApprovalRequestV2{
 		ArtifactID: answer.ArtifactID, Version: answer.Version, Approval: answer.Approval,
-		Coverage: answer.Coverage, CoverageUnread: answer.CoverageUnread,
+		Coverage: answer.Coverage, CoverageUnread: answer.CoverageUnread, IndexOwed: answer.IndexOwed,
 	}
 	if answer.Ask != nil {
 		ask, err := written.Row(r)

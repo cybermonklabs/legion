@@ -1,9 +1,14 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 
 	"slices"
+	"strconv"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 const SearchAsOfTextsOfProject = `
@@ -44,4 +49,28 @@ func SearchAsOfIssueOf(row string) string {
     cross join lateral (select (select k.issues from text_issues_by_key k) -> ` + row + `.issue_key as at_cut offset 0) held
     cross join lateral (select held.at_cut ->> 0 as project_key, held.at_cut ->> 1 as title, held.at_cut ->> 2 as status,
                                (held.at_cut ->> 3)::timestamptz as updated_at) i`
+}
+
+type AsksAtTheCut struct {
+	Moved, WordingUnknown map[string]bool `json:"-" dispatch:"private"`
+}
+
+func (r *AsksAtTheCut) LeaveOut(ctx context.Context, results []displaymodel.SearchResult, asks []string, trees bool) {
+	for index, result := range results {
+		if result.Kind != "ask" {
+			continue
+		}
+		place := "/results/" + strconv.Itoa(index)
+		lost := !slices.Contains(asks, result.ID)
+		if lost || r.Moved[result.ID] {
+			asof.LeaveOut(ctx, place+"/href")
+		}
+		if lost || r.WordingUnknown[result.ID] {
+			asof.LeaveOut(ctx, place+"/snippet")
+			if trees {
+				asof.LeaveOut(ctx, place+"/snippet_tree")
+				asof.LeaveOut(ctx, place+"/snippet_tree_task_comments")
+			}
+		}
+	}
 }

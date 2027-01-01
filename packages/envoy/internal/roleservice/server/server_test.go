@@ -313,7 +313,7 @@ func runShifts(t *testing.T, shifts *Shifts) (base string, stop context.CancelFu
 	require.NoError(t, err)
 	ctx, stop := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- runOn(ctx, address, shifts, slog.New(slog.DiscardHandler)) }()
+	go func() { done <- RunOn(ctx, address, shifts, slog.New(slog.DiscardHandler)) }()
 	return "http://" + address.Addr().String(), stop, done
 }
 

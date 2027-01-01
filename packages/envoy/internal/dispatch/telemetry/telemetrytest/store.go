@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -60,6 +61,7 @@ type Options struct {
 	WithoutCI, KeepSchema bool
 	NotificationLanes     []string
 	Replicas              int
+	Logger                *slog.Logger
 	// Migrations is the number of migrations the schema holds. A Start of the two replicas needs it:
 	// MigrateSchema checks that the first migration after a reset applied that many.
 	Migrations int
@@ -117,6 +119,7 @@ type Store struct {
 	servers         []Server
 	down            map[string]bool
 	managedReplicas bool
+	streams         testnatsstream.Settings
 	// reset holds whether Start dropped the store and no migration has run on it since.
 	reset bool
 	// migrations is Options.Migrations.
@@ -186,7 +189,9 @@ func Start(t testing.TB, options Options) *Store {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	provisioned, err := testnatsstream.ProvisionNotifications([]string{natsURL}, streamSettings, options.NotificationLanes...)
+	streams := streamSettings
+	streams.Logger = options.Logger
+	provisioned, err := testnatsstream.ProvisionNotifications([]string{natsURL}, streams, options.NotificationLanes...)
 	if err != nil {
 		t.Fatalf("provision the event store's notification stream on %s: %v", natsURL, err)
 	}
@@ -222,7 +227,7 @@ func Start(t testing.TB, options Options) *Store {
 	}
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
-		servers:  servers, down: map[string]bool{}, managedReplicas: replicated, holdsViews: options.holdsViews, reset: reset, migrations: options.Migrations, ownDDLWait: options.OwnDDLWait}
+		servers:  servers, down: map[string]bool{}, managedReplicas: replicated, holdsViews: options.holdsViews, reset: reset, migrations: options.Migrations, ownDDLWait: options.OwnDDLWait, streams: streams}
 	if !options.WithoutCI {
 		store.ProvisionCI(t)
 	}
@@ -469,7 +474,7 @@ func migrateRelease(ctx context.Context, client *telemetry.Client, holds func(pg
 
 func (s *Store) ProvisionCI(t testing.TB) {
 	t.Helper()
-	if err := testnatsstream.ProvisionCI([]string{s.NATSURL}, streamSettings); err != nil {
+	if err := testnatsstream.ProvisionCI([]string{s.NATSURL}, s.streams); err != nil {
 		t.Fatalf("provision the CI stream on %s: %v", s.NATSURL, err)
 	}
 	s.durables[testnatsstream.CIStream] = testnatsstream.CIDurable
@@ -552,11 +557,13 @@ func (s *Store) StopServer(t testing.TB, name string) { s.takeDown(t, name, "sto
 // DropConnections readies a graceful stop of the store's server name that should not wait out idle
 // connections; StopServer drops none. A graceful stop waits for every open connection, up to
 // shutdown_wait_unfinished, and an idle HTTP keep-alive one ends only at keep_alive_timeout, 30
-// seconds: the test's client holds one, and so does the other replica's pool once a part fetch
-// from name ends. So each other running server drops its connection cache until it holds no fetch
-// and no HTTP session, and the test closes its idle connections. The drop takes at most
-// keep_alive_timeout in all; past that, or when a server does not answer it, it logs that and
-// returns, and the stop that follows waits for the connections.
+// seconds. The other replica's pool holds one once a part fetch from name ends. So does
+// http.DefaultTransport once a request through it reached name, as the /ping with which StartServer
+// waits for a server it started again does. So each other running server drops its connection cache
+// until it holds no fetch and no HTTP session, and the test closes the idle connections of
+// http.DefaultTransport, which http.DefaultClient uses. The drop takes at most keep_alive_timeout in
+// all; past that, or when a server does not answer it, it logs that and returns, and the stop that
+// follows waits for the connections.
 func (s *Store) DropConnections(t testing.TB, name string) {
 	t.Helper()
 	s.acted(t, name)

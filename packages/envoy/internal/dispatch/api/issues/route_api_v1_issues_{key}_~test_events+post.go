@@ -17,8 +17,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Description: "Test hook: {type, payload} appends an artifact.removed or artifact.restored event to the issue " +
 		"as the caller, using an empty artifact when payload is absent, and answers the event 201. An unknown issue is " +
 		"404 ISSUE_NOT_FOUND; a missing or unsupported type is 400 INVALID_BODY.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).appendTestEvent(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).appendTestEvent(arg0, arg1)
 	},
 	TestHook:   true,
 	WriteClass: core.ScopeDeploymentForAPI,

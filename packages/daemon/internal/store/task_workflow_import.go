@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -134,6 +135,18 @@ type LegacyTaskClaim struct {
 func (c LegacyTaskClaim) live() bool {
 	return c.Token != "" && c.Session != "" && c.Generation > 0 && c.EndedGeneration != c.Generation &&
 		c.State != "failed" && c.State != "retired"
+}
+
+// failedAtItsLaunch reports whether c is a claim whose launch failed at each try with its session
+// kept: the release before recorded launch_refused or never_registered as its cause. The release
+// before held its issue then, and sent such a claim its run's entry again once the hold was released
+// (admit's entryCovered; 20261223231252_obsolete_holds): the claim goes on in its session. A claim
+// that failed for any other cause, such as a provider error after a turn, failed its work, not its
+// launch. LiveTaskLaunches gives it only the run the import opened for the step its phase row
+// names, one no start of the release before counted.
+func (c LegacyTaskClaim) failedAtItsLaunch() bool {
+	return c.State == "failed" && slices.Contains(supervise.ImportedFailedLaunchCauses(), c.FailureCause) &&
+		c.Token != "" && c.Session != "" && c.Generation > 0 && c.EndedGeneration != c.Generation
 }
 
 type LegacyTaskDelivery struct {
@@ -351,6 +364,11 @@ type LegacyCompletionPull struct {
 
 // WithEndedReports recovers exact pending positional completions in the decoded import source.
 func (s LegacyTaskSource) WithEndedReports(issue string) (LegacyTaskSource, error) {
+	return s.WithEndedReportsForImport(issue, 0)
+}
+
+// WithEndedReportsForImport also recovers failed implementation and join work before the selected generation.
+func (s LegacyTaskSource) WithEndedReportsForImport(issue string, generation int64) (LegacyTaskSource, error) {
 	if s.endedReportsNormalized || len(s.Outbox) == 0 {
 		return s, nil
 	}
@@ -410,8 +428,13 @@ func (s LegacyTaskSource) WithEndedReports(issue string) (LegacyTaskSource, erro
 			run.StartedAt == nil || write.StartedAt == nil || run.StartedAt.UnixMicro() != write.StartedAt.UnixMicro() ||
 			write.EndedAt.Before(*run.StartedAt) || write.Generation != uint64(run.Generation) ||
 			write.Task != run.Task || write.Kind != run.Kind || write.Step != run.Place || write.Role != run.Role ||
-			write.Agent != run.Claim || (*write.Result != "passed" && (*write.Result != "failed" || run.Role != "tester")) || write.EndCommit == nil ||
+			write.Agent != run.Claim || write.EndCommit == nil ||
 			!commitid.Valid(run.EndCommit) || *write.EndCommit != run.EndCommit {
+			continue
+		}
+		earlierWork := generation > 0 && run.Generation < generation &&
+			(run.Role == string(claim.RoleImplementer) || run.Role == "joiner")
+		if result := *write.Result; result != "passed" && (result != "failed" || run.Role != "tester" && !earlierWork) {
 			continue
 		}
 		if target := write.LegacyCompletionPull; target != nil {
@@ -533,13 +556,14 @@ func (s LegacyTaskSource) LiveTaskLaunches(issue string, generation int64, bindi
 	}
 	live := make(map[string]LegacyTaskBinding)
 	for _, c := range s.Claims {
-		if !c.live() {
+		failedLaunch := c.failedAtItsLaunch()
+		if !c.live() && !failedLaunch {
 			continue
 		}
 		var held LegacyTaskBinding
 		var unknown []LegacyTaskRun
 		for _, run := range s.Runs {
-			if run.Claim != c.Token || !s.open(run) {
+			if run.Claim != c.Token || !s.open(run) || failedLaunch && !run.Uncounted {
 				continue
 			}
 			if run.Kind == "merge" && c.State == "queued" && c.Locator == nil {

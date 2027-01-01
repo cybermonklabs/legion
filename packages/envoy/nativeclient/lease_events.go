@@ -148,6 +148,7 @@ func (l *lease) answered(number uint64, a leaseAnswer, now time.Time) leaseOut {
 		}
 		if t.call.verb == native.RoleCallVerbRead {
 			l.asked[len(l.asked)-1].hasToWait = true
+			l.judges(t, isLast, now)
 		}
 		return l.concludes(now)
 	}
@@ -165,7 +166,9 @@ func (l *lease) answered(number uint64, a leaseAnswer, now time.Time) leaseOut {
 		}
 	}
 	judged := *t
-	l.judges(&judged, isLast, now)
+	if !t.call.isSlow || l.isMe(a.holder) {
+		l.judges(&judged, isLast, now)
+	}
 	if judged.call.verb == native.RoleCallVerbRead && judged.order > l.looked.order {
 		l.looked = judged.moment
 	}
@@ -223,7 +226,7 @@ func (l *lease) belief(now time.Time) (leaseHeard, leaseHolder) {
 		if l.holds() {
 			return heardHeld, leaseHolder{}
 		}
-	case l.isWishOpen() && last != heardHeld && !(who.isPending() && (l.word.served.order != 0 || l.word.returned.order != 0 && !l.isForcing())):
+	case l.isWishOpen() && last != heardHeld && !(who.isPending() && (l.word.served.order != 0 || (l.word.lost.order != 0 || l.word.returned.order != 0) && !l.isForcing())):
 	case who.isPending() && isNews && l.isWanted():
 		return heardPending, l.known.holder
 	case (who == leaseOther || who == leaseHidden) && isNews:

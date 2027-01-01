@@ -126,9 +126,44 @@ func (s *state) lastEnd() (End, bool) {
 	return End{}, false
 }
 
+func (s *state) lastWork() (End, bool) {
+	for _, end := range slices.Backward(s.Ends) {
+		if end.Conversation == s.Conversation.ID && end.work() {
+			return end, true
+		}
+	}
+	return End{}, false
+}
+
+func (s *state) lastTry() (End, bool) {
+	for _, end := range slices.Backward(s.Ends) {
+		if end.Conversation == s.Conversation.ID && (end.work() || end.Reason == launcherwire.EndReasonFailed) {
+			return end, true
+		}
+	}
+	return End{}, false
+}
+
+func (s *state) newest() []string {
+	last, _ := s.lastEnd()
+	work, _ := s.lastWork()
+	tried, _ := s.lastTry()
+	return []string{last.Turn, work.Turn, tried.Turn}
+}
+
+func (s *state) works(kind Kind) {
+	for id, m := range s.Messages {
+		m.Stopped = m.Stopped && kind == KindProgram
+		s.Messages[id] = m
+	}
+}
+
 func (s *state) rests(kind Kind) bool { return kind == KindProgram && s.Halted }
 
 func (s *state) owe(kind Kind, end End, calls []Call) {
+	if end.Command && end.Reason == launcherwire.EndReasonFailed {
+		kind = KindCompact
+	}
 	if s.Owed != nil && (kind == KindWork || kind == KindProgram && end.Reason == launcherwire.EndReasonStopped ||
 		len(end.Saved) > 0 || end.Conversation != s.Owed.End.Conversation) {
 		s.Owed = nil

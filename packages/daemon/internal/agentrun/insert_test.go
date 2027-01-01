@@ -99,6 +99,9 @@ func (p jobs) Update(update acpclient.Update) agentrun.Signal {
 	return p.Program.Update(update)
 }
 
+// Asks is false for a program that says nothing, as for Codex: each of its turns counts as asking the model.
+func (p jobs) Asks() bool { return !p.silent && p.Program.Asks() }
+
 func (p jobs) Extension(method string, params json.RawMessage) agentrun.Signal {
 	if p.silent {
 		return agentrun.Signal{}
@@ -299,6 +302,21 @@ func TestANoteThatTheConversationDoesNotShowGoesOutOnceWhenATurnHadIt(t *testing
 			t.Fatalf("the prompts are %q, want the words about both jobs in the third one alone", got)
 		}
 		v.wantStates("job:One", "saved")
+	})
+}
+
+func TestAQuietJobIsSavedWhenTheTurnThatHadItEnds(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.launch()
+		r.stoppedTurn()
+		pass(time.Minute)
+		wantHeld(t, r, "job:One")
+		r.agent.Play = endsBetweenLooks
+		r.turn("m-2", "Go on.")
+		pass(20 * time.Millisecond)
+		wantHeld(t, r)
 	})
 }
 

@@ -148,6 +148,41 @@ export function useIdentityBlock(
   return { condensed: under > CONDENSED_AFTER, scrolled: under > 0 };
 }
 
+export function useTitleGone(
+  line: RefObject<HTMLElement | null>,
+  title: RefObject<HTMLElement | null>
+): boolean {
+  const [gone, setGone] = useState(false);
+  useEffect(() => {
+    const narrow = window.matchMedia(HEADER_SCROLLS_QUERY);
+    const measure = () => {
+      const lineBox = line.current?.getBoundingClientRect();
+      const titleBox = title.current?.getBoundingClientRect();
+      setGone(
+        !narrow.matches &&
+          lineBox !== undefined &&
+          titleBox !== undefined &&
+          lineBox.height > 0 &&
+          titleBox.height > 0 &&
+          titleBox.bottom <= lineBox.bottom
+      );
+    };
+    const sizes = new ResizeObserver(measure);
+    if (title.current !== null) sizes.observe(title.current);
+    window.addEventListener("scroll", measure, { passive: true });
+    window.addEventListener("resize", measure);
+    narrow.addEventListener("change", measure);
+    measure();
+    return () => {
+      sizes.disconnect();
+      window.removeEventListener("scroll", measure);
+      window.removeEventListener("resize", measure);
+      narrow.removeEventListener("change", measure);
+    };
+  }, [line, title]);
+  return gone;
+}
+
 function stickyAncestor(element: Element | null): Element | null {
   for (let at = element; at !== null; at = at.parentElement) {
     if (getComputedStyle(at).position === "sticky") return at;

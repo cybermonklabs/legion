@@ -63,8 +63,9 @@ func (r result) prompt() string {
 	}
 }
 
-// Update reads the model of the turn, whether Claude Code works, and which subagents it has. What a
-// subagent says on its own session says nothing of the turn.
+// Update reads the model of the turn and which subagents it has. Text, thoughts and tool calls say nothing of the turn:
+// only a request to the model is work, and Extension reads those. What a subagent says on its own session says nothing
+// either.
 func (c *Claude) Update(update acpclient.Update) agentrun.Signal {
 	if c.Nested(update) {
 		return agentrun.Signal{}
@@ -76,7 +77,6 @@ func (c *Claude) Update(update acpclient.Update) agentrun.Signal {
 		var params struct {
 			Update struct {
 				Session acp.SessionId `json:"sessionId"`
-				Status  string        `json:"status"`
 				Meta    struct {
 					Model string `json:"_claude/model"`
 				} `json:"_meta"`
@@ -89,10 +89,6 @@ func (c *Claude) Update(update acpclient.Update) agentrun.Signal {
 			c.children[child] = true
 		}
 		c.turn.model = cmp.Or(params.Update.Meta.Model, c.turn.model)
-		return agentrun.Signal{Working: params.Update.Status == "in_progress"}
-	case "agent_message_chunk", "agent_thought_chunk", "tool_call":
-		c.worked = true
-		return agentrun.Signal{Working: true}
 	}
 	return agentrun.Signal{}
 }
@@ -120,7 +116,7 @@ func (c *Claude) Nested(update acpclient.Update) bool {
 
 // Extension reads Claude Code's own messages, which the adapter passes on. A result that names a
 // prompt answers it, and so does one whose work Claude Code did not start itself: the adapter tells
-// them apart in the same way.
+// them apart in the same way. Claude Code asks the model when it says that it requests, retries a request or compacts.
 func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signal {
 	if method != rawMessage {
 		return agentrun.Signal{}
@@ -163,11 +159,15 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		return agentrun.Signal{Running: message.State == "running", Idle: idle}
 	case message.Subtype == "status" && message.Phase == "requesting":
 		c.unread, c.missed, c.worked = nil, 0, true
-		return agentrun.Signal{Running: len(message.Prompts) == 0}
+		return agentrun.Signal{Running: len(message.Prompts) == 0, Asked: true}
+	case message.Subtype == "status" && message.Phase == "compacting":
+		c.worked = true
+		return agentrun.Signal{Running: true, Asked: true}
 	case message.Type == "command_lifecycle" && message.State == "started":
 		return agentrun.Signal{Took: message.Command}
 	case message.Subtype == "api_retry":
 		c.turn.status = message.Status
+		return agentrun.Signal{Asked: true}
 	case message.Subtype == "background_tasks_changed":
 		before := c.jobs
 		c.jobs, c.subagents = nil, false

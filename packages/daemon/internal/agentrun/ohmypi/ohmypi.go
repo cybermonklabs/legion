@@ -179,6 +179,10 @@ func (o *OhMyPi) Takes(block acp.ContentBlock) bool {
 // command of its own, it asks the model with it at once, and sends no client the answer.
 func (o *OhMyPi) Keeps() bool { return true }
 
+// Asks is false: Oh My Pi 19 says nothing over ACP when it begins a request to the model, so each of its turns
+// counts as asking the model from its start.
+func (o *OhMyPi) Asks() bool { return false }
+
 // Update has nothing to say, because no turn begins or ends with an update.
 func (o *OhMyPi) Update(acpclient.Update) agentrun.Signal { return agentrun.Signal{} }
 
