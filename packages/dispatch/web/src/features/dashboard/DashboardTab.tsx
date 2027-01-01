@@ -48,6 +48,8 @@ function threadReads(
   };
 }
 
+const RESULTS_JUST_READ_MS = 10_000;
+
 export default function DashboardTab({
   active = true,
   issueKey,
@@ -65,6 +67,7 @@ export default function DashboardTab({
     ...standingResultsQuery(issueKey, false),
     ...EVENT_FRESH,
     enabled: active,
+    refetchOnMount: ({ state }) => Date.now() - state.dataUpdatedAt > RESULTS_JUST_READ_MS,
     staleTime: 0,
   });
   const coverage = useQuery({ ...issueCoverageQuery(issueKey, trees), ...EVENT_FRESH });

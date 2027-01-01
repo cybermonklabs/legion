@@ -1,10 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 
-import { issueAsksQuery } from "../../api/queries";
+import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "../../api/queries";
 import { keptThreadsSwitch } from "../issue/conversation-switch";
 import type { ItemLanding, ItemRoute } from "../issue/useItemLanding";
 import { historyIds } from "../issue-page/agents-only";
-import { issueCommentsQuery, issueMessagesQuery } from "../issue-page/useIssueTree";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { commentQuery, messageQuery } from "../refs/reference-target";

@@ -1,0 +1,203 @@
+import type {
+  Actor,
+  Artifact,
+  Decision,
+  DecisionEntry,
+  IssueCoverage,
+  IssueDecisions,
+  IssueDetails,
+} from "@legion/contracts";
+import { decision, KEY, type MadeDecision } from "../decision-card/decision-fixture";
+import type { TreeNode } from "./issue-tree";
+import type { NodeType } from "./page-words";
+
+export const SPEC_SLUG = "spec";
+
+export const READER = "alice";
+export const READER_ACTOR: Actor = { id: READER, kind: "user" };
+
+export const AGENT: Actor = {
+  id: "session-architect",
+  kind: "session",
+  origin: { session_title: "Architect" },
+};
+
+export function artifact(id: string, slug: string, primary = false): Artifact {
+  return {
+    created_at: "2026-11-05T00:00:00Z",
+    created_by: READER_ACTOR,
+    id,
+    issue_key: KEY,
+    kind: "doc",
+    name: slug,
+    primary,
+    project: "CORE",
+    ref_key: `artifact:${id}`,
+    session_id: null,
+    slug,
+    versions: [],
+  };
+}
+
+export const SPEC_DOCUMENT = artifact("artifact-spec", SPEC_SLUG, true);
+
+export function issueDetails(): IssueDetails {
+  return {
+    advances: [],
+    advances_revision: 0,
+    artifacts: [SPEC_DOCUMENT],
+    assignee: null,
+    blocked_by: [],
+    needs: [],
+    children: [],
+    claim: null,
+    closed_at: null,
+    components: { ids: [], inherited_from: null, mode: "inherit", reason: null, unknown: [] },
+    created_at: "2026-11-05T00:00:00Z",
+    created_by: READER_ACTOR,
+    decisions_artifact_id: "",
+    design_gates: [],
+    due_date: null,
+    external_links: [],
+    holder_state: null,
+    key: KEY,
+    labels: [],
+    last_seen: null,
+    last_seq: 1,
+    number: 1,
+    open_asks: [],
+    parent: null,
+    plan_artifact_id: "",
+    primary_artifact_id: SPEC_DOCUMENT.id,
+    priority: null,
+    priority_from: null,
+    resolved_priority: null,
+    progress: { children: null, tasks: null },
+    project: "CORE",
+    rank: "U",
+    referenced_by_count: null,
+    repo: null,
+    resolved_repo: null,
+    route: null,
+    route_holder: null,
+    route_status: null,
+    route_status_reason: null,
+    status: "todo",
+    takeable_at: null,
+    title: "The issue page draws one ordered body",
+    updated_at: "2026-11-05T00:00:00Z",
+    verification_artifact_id: "",
+  };
+}
+
+export function node(partial: Partial<TreeNode> & { id: string; type: NodeType }): TreeNode {
+  return {
+    alsoUnder: [],
+    children: [],
+    chips: [],
+    facts: [],
+    gaps: [],
+    held: 0,
+    question: false,
+    replaced: false,
+    text: partial.id,
+    transcluded: false,
+    waiting: false,
+    ...partial,
+  };
+}
+
+export const askRef = (id: string) => `dispatch://${KEY}/ask/${id}`;
+
+export function personDecision(id: string, partial: Partial<Decision> = {}): Decision {
+  return decision("", {
+    asks: [id],
+    heading: `Question ${id}?`,
+    kind: "person",
+    ref: askRef(id),
+    text: `Question ${id}?`,
+    text_sha256: `sha256:${id}`,
+    waiting_review: false,
+    ...partial,
+  });
+}
+
+export function entryOf(row: MadeDecision, spec: SpecDocument = SPEC_DOCUMENT): DecisionEntry {
+  const person = row.kind === "person";
+  const block = `${spec.ref_key}#${row.block_id}`;
+  const decider: DecisionEntry["decided_by"] = person
+    ? { id: READER, kind: "person" }
+    : { id: AGENT.id, kind: "session" };
+  return {
+    answer: null,
+    answer_state: person ? "answered" : null,
+    answered_at: null,
+    answered_by: null,
+    changed_at: row.changed_at,
+    changed_version: row.changed_version,
+    decided_by: row.decided_by === undefined ? decider : row.decided_by,
+    declined: false,
+    declined_note: null,
+    document: person
+      ? null
+      : {
+          artifact_id: spec.id,
+          block,
+          block_id: row.block_id,
+          ref: `dispatch://${KEY}/${spec.slug}`,
+        },
+    from_ask: person ? [] : (row.asks ?? []),
+    kept: row.kept,
+    kept_by: row.kept?.kept_by ?? null,
+    kept_text_sum: row.kept === null ? null : row.text_sha256,
+    kind: row.kind,
+    multiple: null,
+    node: person ? { id: row.asks?.[0] ?? "", kind: "ask" } : { id: block, kind: "block" },
+    options: null,
+    question: person ? row.heading : null,
+    readings: [],
+    ref: row.ref,
+    replaced: row.replaced,
+    resolution: null,
+    selected: null,
+    shaped: row.links,
+    text: row.text,
+    text_sha256: row.text_sha256,
+    ...(row.text_tree === undefined ? {} : { text_tree: row.text_tree }),
+    uncertainty: row.unsure ? "high" : null,
+    uncertainty_reason: null,
+    urgency: null,
+    waiting_review: row.waiting_review,
+  };
+}
+
+type SpecDocument = Pick<Artifact, "id" | "ref_key" | "slug">;
+
+export function decisionsRead(
+  made: readonly MadeDecision[],
+  spec: SpecDocument = SPEC_DOCUMENT
+): IssueDecisions {
+  return {
+    decisions: [],
+    document: null,
+    entries: made.map((row) => entryOf(row, spec)),
+    open_questions: [],
+  };
+}
+
+export function coverageRead(blocks: readonly string[]): IssueCoverage {
+  return {
+    gaps: [],
+    has_plan: false,
+    issue: KEY,
+    requirements: blocks.map((block) => ({
+      block_id: block,
+      checks: 1,
+      gaps: [],
+      plan_tasks: 1,
+      ref: `dispatch://${KEY}/${SPEC_SLUG}#b-${block}`,
+      text: `**${block.toUpperCase()}.** The page draws ${block}.`,
+    })),
+    spec_artifact_id: "artifact-spec",
+  };
+}

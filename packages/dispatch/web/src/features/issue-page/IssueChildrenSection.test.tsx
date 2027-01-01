@@ -16,8 +16,8 @@ import {
   parseIssuePath,
 } from "../refs/page-routes";
 import { useKeymapScope } from "../shell/keymap";
-import { issueDetails } from "./decisions-filter/decisions-fixtures";
 import { ChildrenSection } from "./IssueChildrenSection";
+import { issueDetails } from "./issue-read-fixtures";
 import { SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { AppProviders } from "./slots/stage-fixtures";
 

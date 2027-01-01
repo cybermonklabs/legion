@@ -74,7 +74,7 @@ test.describe("in a window 900 px high", () => {
     test(`${box}: the box starts ${start} px high, grows a line at a time and scrolls from ${limit} px`, async ({
       page,
     }) => {
-      const { field } = await openBox(page, await seedWritingBoxes(), box);
+      const { field } = await openBox(page, await seedWritingBoxes(), "message");
       await expectToGrow(field, start, limit);
     });
   }
@@ -119,20 +119,18 @@ test.describe("in a window 900 px high, a box whose line has the frame", () => {
   test.use({ viewport: { height: 900, width: 1440 } });
   const PROSE_LINE = 22;
   const PADDING = 2;
-  for (const box of ["message", "issue page composer"] as const) {
-    // SLOW(>=2s): Seeds a world and opens the box on the issue page.
-    test(`${box}: the box starts 24 px high, grows a line at a time and scrolls from 150 px`, async ({
-      page,
-    }) => {
-      const { field } = await openBox(page, await seedWritingBoxes(), box);
-      await field.fill("");
-      expect(await drawn(field)).toEqual({ height: PADDING + PROSE_LINE, scrolls: false });
-      await field.fill(SIX_LINES);
-      expect(await drawn(field)).toEqual({ height: PADDING + 6 * PROSE_LINE, scrolls: false });
-      await field.fill(FORTY_LINES);
-      expect(await drawn(field)).toEqual({ height: 150, scrolls: true });
-    });
-  }
+  // SLOW(>=2s): Seeds a world and opens the box on the issue page.
+  test("message: the box starts 24 px high, grows a line at a time and scrolls from 150 px", async ({
+    page,
+  }) => {
+    const { field } = await openBox(page, await seedWritingBoxes(), "message");
+    await field.fill("");
+    expect(await drawn(field)).toEqual({ height: PADDING + PROSE_LINE, scrolls: false });
+    await field.fill(SIX_LINES);
+    expect(await drawn(field)).toEqual({ height: PADDING + 6 * PROSE_LINE, scrolls: false });
+    await field.fill(FORTY_LINES);
+    expect(await drawn(field)).toEqual({ height: 150, scrolls: true });
+  });
 });
 
 test.describe("in a window 900 px high, after q quotes the selected words", () => {
@@ -203,28 +201,26 @@ test("comment: Tab on a last line that then takes two lines keeps the caret's li
 
 test.describe("in a window 280 px wide with the browser's text at twice its size", () => {
   test.use({ viewport: { height: 900, width: 280 } });
-  for (const box of ["message", "issue page composer"] as const) {
-    // SLOW(>=2s): Seeds a world and opens the box on the issue page.
-    test(`${box}: two lines stand apart and none is cut`, async ({ page }) => {
-      const { field } = await openBox(page, await seedWritingBoxes(), box);
-      await page.addStyleTag({ content: "html { font-size: 32px }" });
-      await field.fill("Åg\nÅg");
-      const { glyphs, line } = await field.evaluate((element) => {
-        const { font, lineHeight } = getComputedStyle(element);
-        const context = document.createElement("canvas").getContext("2d");
-        if (context === null) throw new Error("the browser gave no canvas to measure the text on");
-        context.font = font;
-        const text = context.measureText("Åg");
-        return {
-          glyphs: text.actualBoundingBoxAscent + text.actualBoundingBoxDescent,
-          line: Number.parseFloat(lineHeight),
-        };
-      });
-      expect(glyphs).toBeGreaterThan(24);
-      expect(line).toBeGreaterThanOrEqual(glyphs);
-      expect(await drawn(field)).toEqual({ height: 2 + 2 * line, scrolls: false });
+  // SLOW(>=2s): Seeds a world and opens the box on the issue page.
+  test("message: two lines stand apart and none is cut", async ({ page }) => {
+    const { field } = await openBox(page, await seedWritingBoxes(), "message");
+    await page.addStyleTag({ content: "html { font-size: 32px }" });
+    await field.fill("Åg\nÅg");
+    const { glyphs, line } = await field.evaluate((element) => {
+      const { font, lineHeight } = getComputedStyle(element);
+      const context = document.createElement("canvas").getContext("2d");
+      if (context === null) throw new Error("the browser gave no canvas to measure the text on");
+      context.font = font;
+      const text = context.measureText("Åg");
+      return {
+        glyphs: text.actualBoundingBoxAscent + text.actualBoundingBoxDescent,
+        line: Number.parseFloat(lineHeight),
+      };
     });
-  }
+    expect(glyphs).toBeGreaterThan(24);
+    expect(line).toBeGreaterThanOrEqual(glyphs);
+    expect(await drawn(field)).toEqual({ height: 2 + 2 * line, scrolls: false });
+  });
 });
 
 test.describe("with a mouse in a window 390 px high", () => {

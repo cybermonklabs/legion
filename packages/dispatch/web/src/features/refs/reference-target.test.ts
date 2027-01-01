@@ -31,7 +31,7 @@ import { artifactAtAddress } from "../../api/issue-cache";
 import { whoAmIQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
-import { artifact as artifactFixture } from "../issue-page/decisions-filter/decisions-fixtures";
+import { artifact as artifactFixture } from "../issue-page/issue-read-fixtures";
 import { appClient, refocus } from "../issue-page/window-focus-fixture";
 import { anchoredAsk, comment as commentFixture } from "../margin/margin-fixture";
 import { namesValues } from "./agent-registry";

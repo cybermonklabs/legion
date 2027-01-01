@@ -6,9 +6,9 @@ import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { EditedMark } from "../refs/PostMarks";
 import { NodeGlyph } from "./NodeGlyph";
 import { authorText, freeze, pageChrome } from "./page-structure";
-import { type AuthorKind, CONTROL_LABELS, GLYPH_TOKENS } from "./page-words";
+import { type AuthorKind, GLYPH_TOKENS } from "./page-words";
 
-export const EDITED_MARKS: Readonly<Record<string, string>> = freeze({
+const EDITED_MARKS: Readonly<Record<string, string>> = freeze({
   "data-node-edited": "",
   ...pageChrome,
 });
@@ -182,45 +182,4 @@ export function RowLabelRoom({ children }: { readonly children: ReactNode }): Re
 
 export function RowLabelShown({ children }: { readonly children: ReactNode }): ReactNode {
   return <span className="col-start-1 row-start-1 flex items-center">{children}</span>;
-}
-
-/** A row's label: its kind, its author and day, and under them its state. */
-export function RowLabel({
-  place,
-  kind,
-  children,
-  author,
-  at,
-  editedAt,
-  state,
-  unsure = false,
-  marks,
-}: {
-  readonly place: RowLabelPlace;
-  readonly kind?: RowLabelKind | undefined;
-  readonly children?: ReactNode;
-  readonly author?: RowLabelAuthor | undefined;
-  readonly at?: string | null | undefined;
-  readonly editedAt?: string | null | undefined;
-  readonly state?: RowLabelState | undefined;
-  readonly unsure?: boolean;
-  readonly marks?: Readonly<Record<string, string>>;
-}): ReactNode {
-  return (
-    <RowLabelBox marks={marks} place={place}>
-      <RowLabelLine at={at} author={author} editedAt={editedAt} kind={kind} place={place}>
-        {children}
-      </RowLabelLine>
-      {state === undefined && !unsure ? null : (
-        <RowLabelStateLine place={place}>
-          {state === undefined ? null : <StateWord state={state} />}
-          {unsure ? (
-            <span data-node-unsure="" {...pageChrome}>
-              {CONTROL_LABELS.unsure}
-            </span>
-          ) : null}
-        </RowLabelStateLine>
-      )}
-    </RowLabelBox>
-  );
 }

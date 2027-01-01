@@ -3,7 +3,7 @@ import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tans
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
 import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -22,7 +22,6 @@ import {
 } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, AskFollower, AskRead, Subscriber } from "../../api/types";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
 import {
   AskReaches,

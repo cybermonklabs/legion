@@ -5,10 +5,10 @@ import { act, type RenderResult, render, screen, waitFor } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { nextFrame } from "../../__tests__/frames";
+import { framesByHand } from "../../__tests__/held-frames";
 import { api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { FOOT_BOX_ATTRIBUTE, FOOT_BOX_TEST_ID } from "./identity-block";
-import { framesByHand } from "./outline-fixtures";
 import {
   type Landing,
   newOwnNode,

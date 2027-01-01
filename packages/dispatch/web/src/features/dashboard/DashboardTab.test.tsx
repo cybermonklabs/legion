@@ -5,9 +5,9 @@ import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
-import { issueQuery } from "../../api/queries";
+import { issueQuery, standingResultsQuery } from "../../api/queries";
 import { KEY } from "../decision-card/decision-fixture";
-import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
+import { issueDetails } from "../issue-page/issue-read-fixtures";
 import { AppProviders, stubReads } from "../issue-page/slots/stage-fixtures";
 import DashboardTab from "./DashboardTab";
 import configuredFalse from "./fixtures/legion-issue/configured-false.json";
@@ -19,7 +19,8 @@ const PAGES = [
 
 async function withDashboard(
   { full, page }: (typeof PAGES)[number],
-  check: (view: RenderResult, issueReads: readonly unknown[]) => void
+  check: (view: RenderResult, issueReads: readonly unknown[]) => void,
+  seed: (client: QueryClient) => void = () => {}
 ): Promise<void> {
   const issue = issueDetails();
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
@@ -42,6 +43,7 @@ async function withDashboard(
     issue: KEY,
     project: issue.project,
   });
+  seed(client);
   const view = render(
     <MemoryRouter>
       <AppProviders client={client}>
@@ -76,4 +78,26 @@ test.each([...PAGES])(
         page.page === "new" ? 1 : 0
       );
     })
+);
+
+test.each([
+  { ago: 0, reads: 0 },
+  { ago: 60_000, reads: 1 },
+])(
+  "opened $ago ms after the checks' results were read, the Dashboard view reads them $reads times",
+  async ({ ago, reads }) => {
+    await withDashboard(
+      PAGES[0],
+      () => {
+        expect(api.getIssueResults).toHaveBeenCalledTimes(reads);
+      },
+      (client) => {
+        client.setQueryData(
+          standingResultsQuery(KEY, false).queryKey,
+          { checks: [], issue: KEY, verification_artifact_id: "" },
+          { updatedAt: Date.now() - ago }
+        );
+      }
+    );
+  }
 );

@@ -2,9 +2,8 @@ import type { Comment, MessageRead } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
-import { issueAsksQuery } from "../../api/queries";
+import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "../../api/queries";
 import { historyIds } from "../issue-page/agents-only";
-import { issueCommentsQuery, issueMessagesQuery } from "../issue-page/useIssueTree";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { type AssembledTree, rowIdOf } from "./assemble";
 
