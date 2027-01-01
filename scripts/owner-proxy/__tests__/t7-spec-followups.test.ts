@@ -123,7 +123,9 @@ if (args.includes('--method')) {
     emit({ status: 'replayed', receipt: existing.receipt });
     return end(0);
   }
-  if (fault === 'never posted' && doc?.project === 'CASE' && !afterRestart) return end(1);
+  if (fault === 'never posted' && doc?.project === 'CASE' &&
+      state.attempts.filter((attempt) => attempt.path === path).length === 1)
+    return end(1);
   const eventId = 100 + state.writes.length;
   const seq = 1 + state.events.filter((event) => event.root === root).length;
   const id = 'd4176b19-2a0a-46d8-94cc-' + String(eventId).padStart(12, '0');
@@ -269,7 +271,7 @@ return end(0);
 async function withFixture(
   fn: (fixture: {
     records: ProxyEntry[];
-    run: (edits: AppliedSpecEdit[], session?: string) => Promise<number>;
+    run: (edits: AppliedSpecEdit[], session?: string, at?: string) => Promise<number>;
     state: () => Promise<{
       attempts: Write[];
       writes: Write[];
@@ -343,7 +345,7 @@ async function withFixture(
     await fn({
       records,
       failures,
-      async run(edits, session = "first-session") {
+      async run(edits, session = "first-session", at?: string) {
         process.env.OMP_SESSION_ID = session;
         const journal: LearningJournal = {
           records,
@@ -356,7 +358,13 @@ async function withFixture(
           beforeWrite: async () => {},
           verifyWriter: async () => {},
           async append(fields) {
-            const row = newEntry({ ...fields, kind: "proxy", session, actor: `agent:${session}` });
+            const row = newEntry({
+              ...fields,
+              ...(at === undefined ? {} : { at }),
+              kind: "proxy",
+              session,
+              actor: `agent:${session}`,
+            });
             records.push(row);
             return row;
           },
@@ -517,32 +525,47 @@ test.each([
   );
 });
 
-test("resends an approval only after a complete event read proves absence", async () => {
-  await withFixture(
-    async ({ run, state, records }) => {
-      expect(await run([applied])).toBe(1);
-      expect((await state()).writes).toEqual([]);
-      expect(await run([applied], "next-session")).toBe(0);
-      const { attempts, writes, reads, events } = await state();
-      expect(attempts).toHaveLength(2);
-      expect(attempts[0]).toEqual(attempts[1]);
-      expect(writes).toEqual([attempts[1]]);
-      const path = `/api/v1/artifacts/${artifact}`;
-      expect(reads.slice(reads.indexOf(`${path}/approval-requests`) + 1, -1)).toContain(
-        `${path}/events?order=desc&limit=1`
-      );
-      expect(events).toMatchObject([
-        {
-          type: "ask.opened",
-          actor: { id: "next-session" },
-          payload: { author: { id: "next-session" } },
-        },
-      ]);
-      expect(pendingDailySpecFollowups(records, [applied])).toBe(false);
-    },
-    { fault: "never posted" }
-  );
-});
+test.each(["first-session", "next-session"])(
+  "records every approval send after a complete event read proves absence (%s)",
+  async (retrySession) => {
+    await withFixture(
+      async ({ run, state, records }) => {
+        const firstAt = "2026-12-30T00:10:00.000Z";
+        const retryAt = "2026-12-30T00:30:00.000Z";
+        expect(await run([applied], "first-session", firstAt)).toBe(1);
+        expect((await state()).writes).toEqual([]);
+        expect(await run([applied], retrySession, retryAt)).toBe(0);
+        const { attempts, writes, reads, events } = await state();
+        expect(attempts).toHaveLength(2);
+        expect(attempts[0]).toEqual(attempts[1]);
+        expect(writes).toEqual([attempts[1]]);
+        const key = attempts[0]?.key;
+        expect(
+          records.filter(
+            ({ state, write_operation }) =>
+              state === "sending" && write_operation === "learning_daily_approval"
+          )
+        ).toEqual([
+          expect.objectContaining({ at: firstAt, session: "first-session", request_key: key }),
+          expect.objectContaining({ at: retryAt, session: retrySession, request_key: key }),
+        ]);
+        const path = `/api/v1/artifacts/${artifact}`;
+        expect(reads.slice(reads.indexOf(`${path}/approval-requests`) + 1, -1)).toContain(
+          `${path}/events?order=desc&limit=1`
+        );
+        expect(events).toMatchObject([
+          {
+            type: "ask.opened",
+            actor: { id: retrySession },
+            payload: { author: { id: retrySession } },
+          },
+        ]);
+        expect(pendingDailySpecFollowups(records, [applied])).toBe(false);
+      },
+      { fault: "never posted" }
+    );
+  }
+);
 
 test("rejects an approval event written with a delegated token", async () => {
   await withFixture(

@@ -463,11 +463,43 @@ test.each([eventHead(root), eventPage(root, 2)])(
     const failureAt = `${day}T00:12:00.000001Z`;
     const betweenAt = `${day}T00:12:00.000002Z`;
     const lastSendAt = `${day}T00:12:00.000003Z`;
-    const laterAt = `${day}T00:12:00.000004Z`;
+    const withinMargin = `${day}T00:27:40.000003Z`;
+    const laterAt = `${day}T00:27:40.000004Z`;
     const possible = `dispatch://CASE/artifact/${artifact}/ask/20000000-0000-4000-8000-000000000001`;
     const human = `dispatch://OTHER/artifact/${otherArtifact}/ask/20000000-0000-4000-8000-000000000002`;
     const between = `dispatch://CASE/artifact/${artifact}/ask/20000000-0000-4000-8000-000000000006`;
     const later = `dispatch://CASE/artifact/${artifact}/ask/20000000-0000-4000-8000-000000000005`;
+    const lateOwn = `dispatch://CASE/artifact/${artifact}/ask/20000000-0000-4000-8000-000000000007`;
+    const sameSpecHuman = `dispatch://CASE/artifact/${artifact}/ask/20000000-0000-4000-8000-000000000008`;
+    const unknownWriter = `dispatch://CASE/artifact/${artifact}/ask/20000000-0000-4000-8000-000000000009`;
+    const delegated = `dispatch://CASE/artifact/${artifact}/ask/20000000-0000-4000-8000-000000000010`;
+    const otherSession = `dispatch://CASE/artifact/${artifact}/ask/20000000-0000-4000-8000-000000000011`;
+    const missingAsk = `dispatch://CASE/artifact/${artifact}/ask/20000000-0000-4000-8000-000000000012`;
+    const askReads: string[] = [];
+    const nativeAsks = new Map([
+      [possible, { created_at: at }],
+      [between, { created_at: betweenAt }],
+      [later, { created_at: laterAt }],
+      [lateOwn, { created_at: laterAt, author: { kind: "session", id: writer, proven: true } }],
+      [sameSpecHuman, { created_at: at, author: { kind: "user", id: owner, proven: true } }],
+      [unknownWriter, { created_at: withinMargin }],
+      [
+        delegated,
+        {
+          created_at: laterAt,
+          author: {
+            kind: "user",
+            id: owner,
+            proven: true,
+            act: { session: writer, session_proven: true },
+          },
+        },
+      ],
+      [
+        otherSession,
+        { created_at: at, author: { kind: "session", id: "different-writer", proven: true } },
+      ],
+    ]);
     const edit = { ...first, block, version: 2, editKey: `owner-proxy:${"c".repeat(64)}` };
     const reports: string[] = [];
     const record = (fields: Record<string, unknown>) =>
@@ -485,7 +517,11 @@ test.each([eventHead(root), eventPage(root, 2)])(
     const state = new WakeState({
       now: new Date(at),
       config,
-      records: [found(possible, "CASE", artifact), found(human, "OTHER", otherArtifact)],
+      records: [
+        found(possible, "CASE", artifact),
+        found(human, "OTHER", otherArtifact),
+        found(sameSpecHuman, "CASE", artifact),
+      ],
       sources: [
         {
           kind: "approvals",
@@ -524,6 +560,31 @@ test.each([eventHead(root), eventPage(root, 2)])(
         }
         const read = options.cmd[3];
         expect(options.cmd).toEqual(["dispatch", "api", "--path", read]);
+        if (read.startsWith("/api/v1/asks/")) {
+          const id = read.slice("/api/v1/asks/".length);
+          const ref = `dispatch://CASE/artifact/${artifact}/ask/${id}`;
+          if (ref === missingAsk)
+            return {
+              stdout: new Response('{"code":"NOT_FOUND"}').body,
+              stderr: new Response("dispatch: status: 404").body,
+              exited: Promise.resolve(1),
+              kill() {},
+            };
+          const native = nativeAsks.get(ref);
+          expect(native).toBeDefined();
+          askReads.push(ref);
+          return {
+            stdout: new Response(
+              JSON.stringify({
+                ask: { id, kind: "approval", issue_key: null, artifact_id: artifact, ...native },
+                replies: [],
+              })
+            ).body,
+            stderr: new Response("").body,
+            exited: Promise.resolve(0),
+            kill() {},
+          };
+        }
         asked.push(read);
         const missing = read === path;
         if (!missing) expect(read).toBe(eventHead(root));
@@ -538,6 +599,7 @@ test.each([eventHead(root), eventPage(root, 2)])(
       expect(asked).toEqual(path === eventHead(root) ? [path] : [eventHead(root), path]);
       expect(state.ownerHolds.some((holds) => holds("approvals", possible))).toBe(true);
       expect(state.ownerHolds.some((holds) => holds("approvals", human))).toBe(false);
+      expect(state.ownerHolds.some((holds) => holds("approvals", sameSpecHuman))).toBe(false);
       expect(state.records.filter(({ type }) => type === "verdict")).toEqual([
         expect.objectContaining({ verdict: "cannot_judge", item: spec, required_read: path }),
       ]);
@@ -547,6 +609,11 @@ test.each([eventHead(root), eventPage(root, 2)])(
         { ...found(possible, "CASE", artifact), revision_arrived: laterAt },
         found(between, "CASE", artifact, betweenAt),
         found(later, "CASE", artifact, laterAt),
+        found(lateOwn, "CASE", artifact, laterAt),
+        found(unknownWriter, "CASE", artifact, withinMargin),
+        found(delegated, "CASE", artifact, laterAt),
+        found(otherSession, "CASE", artifact),
+        found(missingAsk, "CASE", artifact, laterAt),
       ]);
       state.ownerHolds.length = 0;
       const lastSend = record({ ...sending, id: undefined, at: lastSendAt });
@@ -555,6 +622,24 @@ test.each([eventHead(root), eventPage(root, 2)])(
       expect(state.ownerHolds.some((holds) => holds("approvals", possible))).toBe(true);
       expect(state.ownerHolds.some((holds) => holds("approvals", human))).toBe(false);
       expect(state.ownerHolds.some((holds) => holds("approvals", between))).toBe(true);
+      const isHeld = (ref: string) => state.ownerHolds.some((holds) => holds("approvals", ref));
+      expect({
+        lateOwn: isHeld(lateOwn),
+        sameSpecHuman: isHeld(sameSpecHuman),
+        unknownWriter: isHeld(unknownWriter),
+        delegated: isHeld(delegated),
+        otherSession: isHeld(otherSession),
+        missingAsk: isHeld(missingAsk),
+      }).toEqual({
+        lateOwn: true,
+        sameSpecHuman: false,
+        unknownWriter: true,
+        delegated: true,
+        otherSession: false,
+        missingAsk: true,
+      });
+      expect(askReads).toContain(lateOwn);
+      expect(askReads).toContain(sameSpecHuman);
       expect(state.ownerHolds.some((holds) => holds("approvals", later))).toBe(false);
       expect(reports).toEqual([`cannot_judge:${spec}`]);
     } finally {

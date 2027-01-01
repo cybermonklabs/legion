@@ -2,17 +2,18 @@ import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
 import { PersistentJudgeReadFailure } from "./judge-read-failures.ts";
 import {
-  approvalCreatedAfterFailure,
   dailyApprovalEventMatches,
   dailyApprovalFollowups,
   pendingDailyApproval,
   recordedDailyApprovalReadFailure,
+  unresolvedDailyApprovalOwnership,
 } from "./learning-daily-approval-attribution.ts";
 import type { AppliedSpecEdit } from "./learning-daily-followups.ts";
 import { positiveFollowupNumber } from "./learning-daily-followups-entries.ts";
 import { specRef } from "./learning-daily-followups-native.ts";
 import { DailyReadFailure, dailyFactReader, dailyReadKey } from "./learning-daily-history-read.ts";
 import { reviewAskId } from "./learning-review-ref.ts";
+import { WakeDeadlineExceeded } from "./wake-deadline.ts";
 import type { WakeState } from "./wake-state.ts";
 
 export async function holdDailyApprovals(
@@ -33,7 +34,7 @@ export async function holdDailyApprovals(
     const { edit } = group;
     const { artifact, version } = pending;
 
-    const candidates = new Map<string, { project: string; createdAt: unknown }>();
+    const candidates = new Map<string, string>();
     let ref = edit && specRef(edit);
     for (const entry of state.latest.values()) {
       if (
@@ -56,20 +57,23 @@ export async function holdDailyApprovals(
         positiveFollowupNumber(document.version) &&
         document.version >= version
       ) {
-        candidates.set(id, { project: entry.project, createdAt: entry.arrived });
+        candidates.set(id, entry.project);
         ref ??= root;
       }
     }
-    const project = candidates.values().next().value?.project;
+    const project = candidates.values().next().value;
     if (!ref || !project) continue;
     const item = ref;
 
     const owner = config?.owner.email.toLowerCase();
     const terminal = recordedDailyApprovalReadFailure(state.records, owner, item, key, artifact);
-    if (terminal) {
-      for (const [id, candidate] of candidates) {
-        if (!approvalCreatedAfterFailure(pending, candidate.createdAt, terminal.at)) held.add(id);
+    const holdUnresolved = async (failure?: Record<string, unknown>) => {
+      for (const id of candidates.keys()) {
+        if ((await unresolvedDailyApprovalOwnership(pending, id, failure)) !== "independent")
+          held.add(id);
       }
+    };
+    if (terminal) {
       await state.report({
         type: "cannot_judge",
         kind: "approvals",
@@ -77,6 +81,7 @@ export async function holdDailyApprovals(
         item,
         message: String(terminal.cannot_judge_reason),
       });
+      await holdUnresolved(terminal);
       continue;
     }
 
@@ -90,18 +95,18 @@ export async function holdDailyApprovals(
         arrived: null,
       });
       for await (const match of dailyApprovalEventMatches(pending, item, read)) {
-        if (candidates.get(match.id)?.project === match.project) {
+        if (candidates.get(match.id) === match.project) {
           held.add(match.id);
           candidates.delete(match.id);
         }
         if (!candidates.size) break;
       }
     } catch (error) {
-      for (const id of candidates.keys()) held.add(id);
+      if (error instanceof WakeDeadlineExceeded) throw error;
       if (owner && error instanceof DailyReadFailure && error.terminal) {
         const failureKey = dailyReadKey(owner, item, key, error.read);
         const { cause } = error;
-        await state.append({
+        const failure = await state.append({
           type: "verdict",
           kind: "proxy",
           state: "verdict",
@@ -125,6 +130,7 @@ export async function holdDailyApprovals(
           item,
           message: error.message,
         });
+        await holdUnresolved(failure);
         continue;
       }
       await state.report({
@@ -134,6 +140,7 @@ export async function holdDailyApprovals(
         item,
         message: `Could not verify the daily learning approval: ${String(error)}`,
       });
+      await holdUnresolved();
     }
   }
 }

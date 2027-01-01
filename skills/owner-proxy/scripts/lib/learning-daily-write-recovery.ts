@@ -31,7 +31,12 @@ export async function recordDailyWriteAttempt(
   const now = new Date();
   const expired = since !== undefined && +now - Date.parse(since) >= requestKeyTtlMs;
   const key = expired ? dispatchCreateKey("learning-daily-resend", write.key, previous) : previous;
-  if (!last || expired || last.session !== session) {
+  if (
+    write.operation === "learning_daily_approval" ||
+    !last ||
+    expired ||
+    last.session !== session
+  ) {
     await save({
       request_key: key,
       request_key_since: expired || since === undefined ? now.toISOString() : since,

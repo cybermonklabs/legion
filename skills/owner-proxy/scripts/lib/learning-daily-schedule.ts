@@ -4,11 +4,11 @@ import type { ProxyEntry } from "./entry.ts";
 import { asObject, isStrings } from "./json.ts";
 import { PersistentJudgeReadFailure, UnreadableJudgeFact } from "./judge-read-failures.ts";
 import {
-  approvalOpenedAfterFailure,
   dailyApprovalEventMatches,
   dailyApprovalFollowups,
   pendingDailyApproval,
   recordedDailyApprovalReadFailure,
+  unresolvedDailyApprovalOwnership,
 } from "./learning-daily-approval-attribution.ts";
 import { holdDailyApprovals } from "./learning-daily-approval-holds.ts";
 import { recoverDailyAsk, savedDailyAskId } from "./learning-daily-asks.ts";
@@ -262,19 +262,21 @@ export async function isOwnLearningApproval(
       : `dispatch://${item.project}/artifact/${pending.artifact}`;
     const terminal = recordedDailyApprovalReadFailure(records, owner, ref, key, pending.artifact);
     const uncertain = "The proxy cannot tell whose approval request this is";
-    try {
-      if (terminal) {
-        if (await approvalOpenedAfterFailure(pending, id, item.arrived, terminal.at)) continue;
-      } else {
+    let eventFailure: unknown;
+    if (!terminal) {
+      try {
         for await (const match of dailyApprovalEventMatches(pending, ref)) {
           if (match.id === id && match.project === item.project) return true;
         }
         continue;
+      } catch (cause) {
+        eventFailure = cause;
       }
-    } catch (cause) {
-      throw new UnreadableJudgeFact(uncertain, { cause });
     }
-    throw new UnreadableJudgeFact(uncertain);
+    const ownership = await unresolvedDailyApprovalOwnership(pending, id, terminal);
+    if (ownership === "own") return true;
+    if (ownership !== "independent")
+      throw new UnreadableJudgeFact(uncertain, { cause: eventFailure });
   }
   return false;
 }

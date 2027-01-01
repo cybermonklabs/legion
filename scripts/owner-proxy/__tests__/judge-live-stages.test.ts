@@ -124,7 +124,11 @@ interface LiveStageFixture {
   wording?: "omitted" | "blank";
   standalone?: boolean;
   ownLearningAsk?: "question" | "approval";
-  terminalLearningApproval?: "before failure" | "after failure";
+  terminalLearningApproval?: {
+    author?: { kind: "user" | "session"; id: string; proven?: true };
+    sentAt?: string;
+    hold?: "own" | "uncertain";
+  };
   changeDuringFacts?: "edit" | "hand-back";
   approvalScenario?: "intact" | "hand-back-after-verdict";
   measurePreparation?: boolean;
@@ -462,7 +466,7 @@ const fixtures: LiveStageFixture[] = [
             message: "Review the build queue policy.",
             session: "fixture-learning",
             actor: "agent:fixture-learning",
-            at: "2026-01-01T22:00:00.000Z",
+            at: fixture.terminalLearningApproval.sentAt ?? "2026-01-01T23:59:30.000Z",
           })
         );
         await records.append(
@@ -480,7 +484,7 @@ const fixtures: LiveStageFixture[] = [
             cannot_judge_reason: "The approval event history is unreadable.",
             session: "fixture-learning",
             actor: "agent:fixture-learning",
-            at: "2026-01-01T23:30:00.000Z",
+            at: "2026-01-01T23:59:45.000Z",
           })
         );
       }
@@ -490,8 +494,8 @@ const fixtures: LiveStageFixture[] = [
         ...(projectApproval ? { artifact_id: approvedDocument.artifact_id } : {}),
         kind: approval ? "approval" : "question",
         state: "open",
-        ...(fixture.terminalLearningApproval && {
-          author: { kind: "person", id: "maintainer@example.test", proven: true },
+        ...(fixture.terminalLearningApproval?.author && {
+          author: fixture.terminalLearningApproval.author,
         }),
         created_at: fixture.createdAt ?? arrived,
         edited_at: fixture.createdAt ? arrived : null,
@@ -1168,11 +1172,14 @@ parentPort.postMessage(JSON.stringify(outcome) + "\\n");
       }
       if (fixture.terminalLearningApproval) {
         const rows = await openLedger(outputLedger).readDays();
-        if (fixture.terminalLearningApproval === "before failure") {
+        if (fixture.terminalLearningApproval.hold) {
           expect(await Bun.file(modelStarted).exists()).toBe(false);
           expect(child.exitCode).not.toBe(0);
           expect(JSON.parse(child.stdout.toString())).toEqual({
-            error: "The proxy cannot tell whose approval request this is",
+            error:
+              fixture.terminalLearningApproval.hold === "own"
+                ? "The owner reviews the proxy's daily Spec approvals"
+                : "The proxy cannot tell whose approval request this is",
           });
           expect(rows).toEqual([]);
         } else {
@@ -1619,17 +1626,52 @@ parentPort.postMessage(JSON.stringify(outcome) + "\\n");
         ownLearningAsk: kind,
       })
   );
-  test.each(["before failure", "after failure"] as const)(
-    "the standalone judge bounds a recorded daily approval hold for a request created %s",
-    (when) =>
+  const pendingApprovalCases = [
+    {
+      name: "the proxy's request created after the recorded failure stays held",
+      createdAt: arrived,
+      record: {
+        author: { kind: "session", id: "fixture-learning", proven: true },
+        sentAt: "2026-01-01T23:40:00.000Z",
+        hold: "own",
+      },
+    },
+    {
+      name: "a human request created before the recorded failure reaches judgment",
+      createdAt: "2026-01-01T23:59:40.000Z",
+      record: { author: { kind: "user", id: "maintainer@example.test", proven: true } },
+    },
+    {
+      name: "an unreadable writer on an earlier request stays held",
+      createdAt: "2026-01-01T23:59:40.000Z",
+      record: { hold: "uncertain" },
+    },
+    {
+      name: "an unreadable writer at the end of the in-flight margin stays held",
+      createdAt: arrived,
+      record: { hold: "uncertain", sentAt: "2026-01-01T23:44:20.000Z" },
+    },
+    {
+      name: "an unreadable writer beyond the in-flight margin reaches judgment",
+      createdAt: arrived,
+      record: { sentAt: "2026-01-01T23:44:19.999999Z" },
+    },
+  ] satisfies {
+    name: string;
+    createdAt: string;
+    record: NonNullable<LiveStageFixture["terminalLearningApproval"]>;
+  }[];
+  test.each(pendingApprovalCases)(
+    "the standalone judge checks pending approval attribution when $name",
+    ({ name, createdAt, record }) =>
       run({
-        name: `project approval created ${when}`,
+        name,
         currentTitle: title,
         label: "Keep the existing queue",
         lateHold: false,
         approvalScenario: "intact",
-        createdAt: when === "before failure" ? "2026-01-01T23:00:00.000Z" : arrived,
-        terminalLearningApproval: when,
+        createdAt,
+        terminalLearningApproval: record,
       })
   );
 }

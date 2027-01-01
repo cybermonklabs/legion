@@ -8,6 +8,20 @@ import { followupID, positiveFollowupNumber } from "./learning-daily-followups-e
 import { approvalFollowupEvent, approvalFollowupKey } from "./learning-daily-followups-native.ts";
 import { type DailyFactRead, dailyReadKey, getDailyFact } from "./learning-daily-history-read.ts";
 import { dailyWriteEvents } from "./learning-daily-write-recovery.ts";
+import { LEARNING_CREATE_TIMEOUT_MS, learningWriter } from "./learning-dispatch-create.ts";
+import { WakeDeadlineExceeded } from "./wake-deadline.ts";
+
+/** @internal Dispatch uses KeyedBookkeeping for the claim and IdempotencyRunLimit for the handler. */
+const dispatchKeyClaimLimitMs = 10_000;
+const dispatchKeyedRunLimitMs = 10 * 60_000;
+const dispatchClockSkewMs = 5 * 60_000;
+const approvalSendMarginMicros =
+  BigInt(
+    LEARNING_CREATE_TIMEOUT_MS +
+      dispatchKeyClaimLimitMs +
+      dispatchKeyedRunLimitMs +
+      dispatchClockSkewMs
+  ) * 1_000n;
 
 interface ApprovalFollowup {
   rows: ProxyEntry[];
@@ -112,38 +126,66 @@ export function recordedDailyApprovalReadFailure(
   );
 }
 
-export function approvalCreatedAfterFailure(
+type ApprovalOwnership = "own" | "independent" | "uncertain";
+
+function recordedApprovalWriter(
   pending: PendingApproval,
-  createdAt: unknown,
-  failureAt: unknown
-) {
-  const created = requestMicros(createdAt);
-  const failed = requestMicros(failureAt);
-  return (
-    created !== undefined &&
-    failed !== undefined &&
-    created > failed &&
-    pending.attempts.every(({ at }) => {
-      const sent = requestMicros(at);
-      return sent !== undefined && created > sent;
-    })
-  );
+  value: unknown
+): ApprovalOwnership | undefined {
+  const author = asObject(value);
+  if (typeof author?.id !== "string" || !author.id.trim()) return;
+  const act = asObject(author.act);
+  const isPendingSession = (id: unknown) => pending.attempts.some(({ session }) => session === id);
+  if (author.kind === "session" && isPendingSession(author.id)) {
+    return learningWriter(author, author.id) ? "own" : "uncertain";
+  }
+  if (isPendingSession(act?.session)) return "uncertain";
+  if (author.kind === "system" && author.act === undefined) return "independent";
+  if (author.kind !== "user" && (author.kind !== "session" || author.proven !== true)) return;
+  if (author.proven !== undefined && author.proven !== true) return;
+  if (
+    author.act === undefined ||
+    (typeof act?.session === "string" && act.session.trim() && act.session_proven === true)
+  )
+    return "independent";
 }
 
-export async function approvalOpenedAfterFailure(
+function approvalCreatedAfterSend(
+  pending: PendingApproval,
+  createdAt: unknown,
+  failure?: Record<string, unknown>
+) {
+  const created = requestMicros(createdAt);
+  if (created === undefined) return false;
+  if (failure) {
+    const failed = requestMicros(failure.at);
+    if (failed === undefined || created <= failed) return false;
+  }
+  return pending.attempts.every(({ at }) => {
+    const sent = requestMicros(at);
+    return sent !== undefined && created > sent + approvalSendMarginMicros;
+  });
+}
+
+export async function unresolvedDailyApprovalOwnership(
   pending: PendingApproval,
   id: string,
-  requestArrival: string,
-  failureAt: unknown
-) {
-  if (!approvalCreatedAfterFailure(pending, requestArrival, failureAt)) return false;
+  failure?: Record<string, unknown>
+): Promise<ApprovalOwnership> {
   const path = `/api/v1/asks/${id}`;
-  const ask = matchingAsk(await getDailyFact(path), id, path);
+  let ask: Record<string, unknown>;
+  try {
+    ask = matchingAsk(await getDailyFact(path), id, path);
+  } catch (error) {
+    if (error instanceof WakeDeadlineExceeded) throw error;
+    return "uncertain";
+  }
   if (ask.kind !== "approval" || ask.issue_key !== null || ask.artifact_id !== pending.artifact)
-    throw new UnreadableJudgeFact(
-      `Dispatch returned an approval request outside ${pending.artifact}`
-    );
-  return approvalCreatedAfterFailure(pending, ask.created_at, failureAt);
+    return "uncertain";
+  return (
+    recordedApprovalWriter(pending, ask.author) ??
+    (approvalCreatedAfterSend(pending, ask.created_at, failure) ? "independent" : "uncertain")
+  );
 }
 
 export async function* dailyApprovalEventMatches(

@@ -11,6 +11,7 @@ import {
 import { appendRunReportOnce } from "./run-report-file.ts";
 
 const failureType = "dispatch_committed_unattributed";
+export const LEARNING_CREATE_TIMEOUT_MS = 30_000;
 
 export function learningWriter(value: unknown, session: string): boolean {
   const actor = asObject(value);
@@ -59,7 +60,7 @@ export async function postLearningCreate(
   body: Record<string, unknown>,
   requestKey = key
 ): Promise<LearningCreateOutcome> {
-  const options = { timeoutMs: 30_000, keyedOutcome: true } as const;
+  const options = { timeoutMs: LEARNING_CREATE_TIMEOUT_MS, keyedOutcome: true } as const;
   const result = await captureKeyedDispatchCreate(parent, requestKey, body, options);
   if (result.dispatchRefusal) throw new DispatchDestinationRefused(result.dispatchRefusal);
 
