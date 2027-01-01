@@ -65,7 +65,8 @@ func reopenIssuePayload(key, status, parent string, labelled bool, seq int64) ma
 // status write. The child re-enters the root's tree, and the shut design gate holds it; the bus can deliver the
 // child's todo before the root's move, and a labelled child's todo then waits for the root instead of leaving the
 // tree as a root of its own. A labelled child takes its slot after the architect registers the existing approved
-// spec. The daemon takes the write from the bus or from Dispatch at boot (R53).
+// spec. The daemon takes the write from the bus or from Dispatch at boot (R53). When the bus delivers only the
+// child's move, the daemon's own read of the root finds the rule's reopen, and the child's todo is decided again.
 func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChild(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -74,11 +75,13 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 		labelledChild  bool
 		closedOnChecks bool
 		laterEdit      bool
+		childOnly      bool
 	}{
 		{name: "the bus delivers the write's events"},
 		{name: "the bus delivers the write's events over a labelled child", labelledChild: true},
 		{name: "the daemon was down when Dispatch committed the write", missed: true, labelledChild: true, closedOnChecks: true},
 		{name: "a person's later edit of the root reaches the daemon before the child's move", labelledChild: true, laterEdit: true},
+		{name: "the bus delivers only the child's move of a labelled child", labelledChild: true, childOnly: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -232,6 +235,11 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 			if !tc.missed {
 				commit()
 				for _, move := range moves {
+					if tc.childOnly && move.key != child {
+						// Dispatch holds the root's events, but the bus does not deliver them: only the daemon's own
+						// read of the root can find the rule's reopen.
+						continue
+					}
 					var header struct {
 						ID   int64  `json:"id"`
 						Type string `json:"type"`
