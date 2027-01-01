@@ -280,6 +280,16 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261231110458_graph_tuples_person_nodes_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
+		"20270101051001_key_fill_leaves_two_tables": {
+			"key_fills": {"RowExclusiveLock"},
+		},
+		"20270101051004_drop_repo_projects": {
+			"projects":      {"AccessExclusiveLock"},
+			"repo_projects": {"AccessExclusiveLock"},
+		},
+		"20270101051005_drop_events_repo_project": {
+			"events": {"ShareUpdateExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
@@ -409,7 +419,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := heldRelationLockErrors(controlLocks, existingRelations, heldRelations); !slices.Equal(got, []string{"comments"}) {
+	if got := heldRelationLockErrors(controlLocks, existingRelations, nil, heldRelations); !slices.Equal(got, []string{"comments"}) {
 		t.Fatalf("a transaction that alters comments and reads messages violates the rule on %v, want [comments]; its locks: %v", got, controlLocks)
 	}
 	if err := control.Rollback(ctx); err != nil {
@@ -435,7 +445,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		for relation := range standing {
 			existing[relation] = true
 		}
-		for _, relation := range heldRelationLockErrors(locks, existing, heldRelations) {
+		dropped := droppedRelations(standing, readRelationShapes(t, ctx, runnerConn))
+		for _, relation := range heldRelationLockErrors(locks, existing, dropped, heldRelations) {
 			t.Errorf("%s took AccessExclusiveLock on held relation %s beside another existing relation", name, relation)
 		}
 		aboveRead := map[string][]string{}

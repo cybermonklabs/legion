@@ -47,15 +47,16 @@ func readStandingRelations(t *testing.T, ctx context.Context, db *Store) map[str
 	return standing
 }
 
-// readRelationShapes gives each table and view in the current schema as its columns, its options, its policies and its
-// triggers. Rights are left out: a grant takes no lock on the relation.
+// readRelationShapes gives each table and view in the current schema as its columns, its options, its policies, its
+// triggers and the foreign keys that point to it. Rights are left out: a grant takes no lock on the relation.
 func readRelationShapes(t *testing.T, ctx context.Context, q Queryer) map[string]string {
 	t.Helper()
 	rows, err := q.Query(ctx, `
 		select c.relname::text, concat_ws(' ', c.relrowsecurity, c.relforcerowsecurity, c.reloptions,
 			(select string_agg(concat_ws(' ', a.attname, a.atttypid, a.attnotnull, a.atthasdef, a.attisdropped), ', ' order by a.attnum) from pg_attribute a where a.attrelid = c.oid),
 			(select string_agg(p.polname, ', ' order by p.polname) from pg_policy p where p.polrelid = c.oid),
-			(select string_agg(g.tgname, ', ' order by g.tgname) from pg_trigger g where g.tgrelid = c.oid and not g.tgisinternal))
+			(select string_agg(g.tgname, ', ' order by g.tgname) from pg_trigger g where g.tgrelid = c.oid and not g.tgisinternal),
+			(select string_agg(k.conname, ', ' order by k.conname) from pg_constraint k where k.confrelid = c.oid and k.contype = 'f'))
 		from pg_class c where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p', 'v')`)
 	if err != nil {
 		t.Fatal(err)
@@ -69,6 +70,16 @@ func readRelationShapes(t *testing.T, ctx context.Context, q Queryer) map[string
 		t.Fatal(err)
 	}
 	return shapes
+}
+
+func droppedRelations(standing map[string]standingRelation, after map[string]string) map[string]bool {
+	dropped := map[string]bool{}
+	for name := range standing {
+		if _, stands := after[name]; !stands {
+			dropped[name] = true
+		}
+	}
+	return dropped
 }
 
 // saveStoppingModes are the lock modes that hold up a save, each stronger than the one before. The last stops reads too.
@@ -97,7 +108,8 @@ func strongLocks(locks map[string][]string, standing map[string]standingRelation
 // and waits for the next can close a circle with a save, and Postgres may end the save. So a migration that locks several
 // never waits: it is refused at once, which frees what it held, and the runner tries it again. Each try costs what the
 // migration does before that, so its first statement that locks one takes them all. It stops the reads of no busy table
-// (busy_tables.txt), which is seldom free. A partitioned table is several relations. Postgres takes the lock of an "add
+// (busy_tables.txt), which is seldom free, beside another table that stays. The drop of a table that points to a busy one
+// locks both, so a table that the migration drops counts as no other. A partitioned table is several relations. Postgres takes the lock of an "add
 // column if not exists" before it looks for the column, so a migration names no table that it leaves as it was.
 type lockTrace struct {
 	// wait is the lock_timeout under which the first of these locks was asked for.
@@ -111,6 +123,8 @@ type lockTrace struct {
 	strengthened []string
 	// idle are the relations whose reads it stops although it leaves them as they were.
 	idle []string
+	// dropped are the relations that it drops.
+	dropped map[string]bool
 }
 
 func (l lockTrace) several(standing map[string]standingRelation) bool {
@@ -125,11 +139,13 @@ func (l lockTrace) several(standing map[string]standingRelation) bool {
 func (l lockTrace) alone(standing map[string]standingRelation) []string {
 	roots := map[string]bool{}
 	for name := range l.locks {
-		roots[standing[name].root] = true
+		if !l.dropped[name] {
+			roots[standing[name].root] = true
+		}
 	}
 	var failures []string
 	for _, name := range slices.Sorted(maps.Keys(l.locks)) {
-		if len(roots) > 1 && l.locks[name] == "AccessExclusiveLock" && busyTable(standing[name].root) {
+		if len(roots) > 1 && !l.dropped[name] && l.locks[name] == "AccessExclusiveLock" && busyTable(standing[name].root) {
 			failures = append(failures, fmt.Sprintf("stops the reads of the busy table %s beside other relations", name))
 		}
 	}
@@ -223,6 +239,7 @@ func (p lockProbe) trace(t *testing.T, sql string, standing map[string]standingR
 		}
 	}
 	after := readRelationShapes(t, p.ctx, tx)
+	trace.dropped = droppedRelations(standing, after)
 	for _, name := range slices.Sorted(maps.Keys(trace.locks)) {
 		if trace.locks[name] == "AccessExclusiveLock" && before[name] == after[name] {
 			trace.idle = append(trace.idle, name)
@@ -325,6 +342,7 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 	db := openEmptyTestStore(t)
 	if _, err := db.Pool.Exec(ctx, `
 		create table comments (a text); create table quiet (a text); create table quiet_too (a text); create table quiet_third (a text); create view seen as select a from quiet;
+		create table projects (key text primary key); create table marks (project_key text references projects);
 		create table meaning_vectors (a text) partition by list (a); create table meaning_vectors_default partition of meaning_vectors default;`); err != nil {
 		t.Fatal(err)
 	}
@@ -359,6 +377,10 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 		{"several at once in a weak mode, a stronger one later", `set local lock_timeout = '3s'; lock table quiet, quiet_too in share mode nowait; lock table quiet in exclusive mode`, "waits for quiet while it holds quiet, quiet_too"},
 		{"a busy table's reads beside others", `lock table comments, quiet in access exclusive mode nowait; alter table quiet add column b text`, "stops the reads of the busy table comments"},
 		{"a busy table's saves beside others", `lock table comments, quiet in share row exclusive mode nowait`, ""},
+		{"a busy table's reads beside a table that it drops", `lock table projects, marks in access exclusive mode nowait; drop table marks`, ""},
+		{"a busy table's reads beside a table that it drops, each waited for", `set local lock_timeout = '3s'; drop table marks`, "waits for projects while it holds marks"},
+		{"a busy table's reads beside a table that it drops and one that stays", `lock table projects, marks, quiet in access exclusive mode nowait; drop table marks; alter table quiet add column b text`, "stops the reads of the busy table projects"},
+		{"a busy table's reads beside a table that it drops and that does not point there", `lock table comments, quiet_too in access exclusive mode nowait; drop table quiet_too`, "stops the reads of comments and leaves it as it was"},
 		{"a partitioned table at once", `lock table meaning_vectors in access exclusive mode nowait; alter table meaning_vectors add column b text`, ""},
 		{"a partitioned table, waited for", `set local lock_timeout = '3s'; alter table meaning_vectors add column b text`, "waits for meaning_vectors_default while it holds meaning_vectors"},
 	} {
@@ -371,10 +393,10 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 	}
 }
 
-func heldRelationLockErrors(locks map[string][]string, existing, held map[string]bool) []string {
+func heldRelationLockErrors(locks map[string][]string, existing, dropped, held map[string]bool) []string {
 	var relations int
 	for relation := range locks {
-		if existing[relation] {
+		if existing[relation] && !dropped[relation] {
 			relations++
 		}
 	}
@@ -383,7 +405,7 @@ func heldRelationLockErrors(locks map[string][]string, existing, held map[string
 	}
 	var failures []string
 	for relation, modes := range locks {
-		if existing[relation] && held[relation] && slices.Contains(modes, "AccessExclusiveLock") {
+		if existing[relation] && !dropped[relation] && held[relation] && slices.Contains(modes, "AccessExclusiveLock") {
 			failures = append(failures, relation)
 		}
 	}
@@ -393,21 +415,24 @@ func heldRelationLockErrors(locks map[string][]string, existing, held map[string
 
 func TestHeldRelationLockRuleAllowsOnlyOneExistingRelation(t *testing.T) {
 	t.Parallel()
-	existing := map[string]bool{"comments": true, "messages": true}
+	existing := map[string]bool{"comments": true, "messages": true, "asks": true}
 	held := map[string]bool{"comments": true}
 	for _, test := range []struct {
-		name  string
-		locks map[string][]string
-		want  []string
+		name    string
+		locks   map[string][]string
+		dropped map[string]bool
+		want    []string
 	}{
-		{"held alone", map[string][]string{"comments": {"AccessExclusiveLock"}}, nil},
-		{"held beside new table", map[string][]string{"comments": {"AccessExclusiveLock"}, "new_table": {"AccessExclusiveLock"}}, nil},
-		{"held beside existing read", map[string][]string{"comments": {"AccessExclusiveLock"}, "messages": {"AccessShareLock"}}, []string{"comments"}},
-		{"held beside existing write", map[string][]string{"comments": {"AccessExclusiveLock"}, "messages": {"ShareRowExclusiveLock"}}, []string{"comments"}},
-		{"trigger beside existing read", map[string][]string{"comments": {"ShareRowExclusiveLock"}, "messages": {"AccessShareLock"}}, nil},
+		{"held alone", map[string][]string{"comments": {"AccessExclusiveLock"}}, nil, nil},
+		{"held beside new table", map[string][]string{"comments": {"AccessExclusiveLock"}, "new_table": {"AccessExclusiveLock"}}, nil, nil},
+		{"held beside existing read", map[string][]string{"comments": {"AccessExclusiveLock"}, "messages": {"AccessShareLock"}}, nil, []string{"comments"}},
+		{"held beside existing write", map[string][]string{"comments": {"AccessExclusiveLock"}, "messages": {"ShareRowExclusiveLock"}}, nil, []string{"comments"}},
+		{"trigger beside existing read", map[string][]string{"comments": {"ShareRowExclusiveLock"}, "messages": {"AccessShareLock"}}, nil, nil},
+		{"held beside the table that it drops", map[string][]string{"comments": {"AccessExclusiveLock"}, "messages": {"AccessExclusiveLock"}}, map[string]bool{"messages": true}, nil},
+		{"held beside the table that it drops and another read", map[string][]string{"comments": {"AccessExclusiveLock"}, "messages": {"AccessExclusiveLock"}, "asks": {"AccessShareLock"}}, map[string]bool{"messages": true}, []string{"comments"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := heldRelationLockErrors(test.locks, existing, held); !slices.Equal(got, test.want) {
+			if got := heldRelationLockErrors(test.locks, existing, test.dropped, held); !slices.Equal(got, test.want) {
 				t.Fatalf("held-relation violations = %v, want %v", got, test.want)
 			}
 		})

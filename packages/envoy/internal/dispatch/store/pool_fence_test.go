@@ -32,7 +32,7 @@ func TestTheFenceStepRunsBeforeTheCommitMark(t *testing.T) {
 	database := openEmptyTestStore(t)
 	if _, err := database.Pool.Exec(context.Background(), `
 		create table seam_writes (n integer primary key);
-		create table doc_conditional_edit_queue (n integer primary key)
+		create table request_keys (n integer primary key)
 	`); err != nil {
 		t.Fatalf("create the tables the transactions write: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestTheFenceStepRunsBeforeTheCommitMark(t *testing.T) {
 			ran = nil
 			table := "seam_writes"
 			if row.books {
-				table = "doc_conditional_edit_queue"
+				table = "request_keys"
 			}
 			statement := `insert into ` + table + ` (n) values ($1)`
 			var options pgx.TxOptions

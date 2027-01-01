@@ -106,11 +106,7 @@ func guardedStampLocks(t *testing.T, stamp string) []string {
 
 func TestPrimaryKeyStampReadsPreservePredecessorLocks(t *testing.T) {
 	t.Parallel()
-	sql, err := RowSecurityPrimaryKeyReadSQL()
-	if err != nil {
-		t.Fatal(err)
-	}
-	up := primaryKeyStampDefinitions(t, sql)
+	up := primaryKeyStampDefinitions(t, heldMigration(t, "migrations/20261231231143_primary_key_stamp_read.up.sql"))
 	down := primaryKeyStampDefinitions(t, heldMigration(t, "migrations/20261231231143_primary_key_stamp_read.down.sql"))
 	if len(up) != 72 || len(down) != 72 {
 		t.Fatalf("expected 72 stamps in each direction, got %d up and %d down", len(up), len(down))

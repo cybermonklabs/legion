@@ -60,6 +60,13 @@ var retiredIndexes = []retiredIndex{{
 	build:      "(key) where closed_at is null and status in ('in_progress', 'testing', 'needs_review', 'retro')",
 	droppedBy:  "20261207080201_drop_issues_in_flight",
 }, {
+	schema:     "public",
+	table:      "events",
+	name:       "events_repo_project",
+	definition: "CREATE INDEX %I ON public.events USING btree (created_at) WHERE (type = 'settings.repo_project.updated'::text)",
+	build:      "(created_at) where type = 'settings.repo_project.updated'",
+	droppedBy:  "20270101051005_drop_events_repo_project",
+}, {
 	schema:                "public",
 	table:                 "user_threads",
 	name:                  "user_threads_unread",

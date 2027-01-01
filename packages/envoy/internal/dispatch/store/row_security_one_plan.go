@@ -19,8 +19,8 @@ const (
 // when the table has grown, so the function also searches an index where there is one.
 const onePlanSettings = " " + planOnceSetting + " " + searchIndexSetting
 
-// firstOnePlanFunctions is the list of 20261231060000_one_plan alone. A deployed database does not run that file again, so a
-// later function stands in onePlanFunctions and not here.
+// firstOnePlanFunctions is the list of 20261231060000_one_plan alone, without the functions that later files drop. A
+// deployed database does not run that file again, so a later function stands in onePlanFunctions and not here.
 var firstOnePlanFunctions = []string{
 	"agent_sessions_row_security_stamp()",
 	"answer_agreements_row_security_stamp()",
@@ -69,7 +69,6 @@ var firstOnePlanFunctions = []string{
 	"doc_ask_block_authors_row_security_stamp()",
 	"doc_checkpoints_row_security_stamp()",
 	"doc_closed_edit_sources_row_security_stamp()",
-	"doc_conditional_edit_queue_row_security_stamp()",
 	"doc_guarded_ranges_row_security_stamp()",
 	"doc_pending_authors_row_security_stamp()",
 	"doc_refused_clients_row_security_stamp()",

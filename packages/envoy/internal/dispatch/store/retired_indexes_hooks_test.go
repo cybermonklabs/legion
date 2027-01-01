@@ -105,8 +105,8 @@ func TestEachIndexALandedMigrationDropsIsRetiredWithItsDefinition(t *testing.T) 
 			}
 		}
 	}
-	if dropped != 4 {
-		t.Errorf("retiredIndexes holds %d indexes a landed migration drops, want 4", dropped)
+	if dropped != 5 {
+		t.Errorf("retiredIndexes holds %d indexes a landed migration drops, want 5", dropped)
 	}
 }
 
