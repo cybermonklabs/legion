@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -12,15 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
-
-var errFailNextAppend = errors.New("the safe-delete switch fail_next_append failed this append")
-
-func (s *Service) failNextAppend(room string) error {
-	if s.safeDeleteHooks.FailNextAppend(room) {
-		return errFailNextAppend
-	}
-	return nil
-}
 
 func (instance *roomInstance) queueParked(origin any) (uint64, *schemaAdmission) {
 	if instance == nil {
@@ -98,7 +88,7 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 		}
 		return
 	}
-	err := s.failNextAppend(room)
+	err := s.safeDeleteHooks.BeforeAppend(room)
 	var version persistence.Version
 	var cut [][2]uint64
 	started := time.Now()

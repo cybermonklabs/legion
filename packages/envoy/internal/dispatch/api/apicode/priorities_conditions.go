@@ -1,7 +1,7 @@
 package apicode
 
 var (
-	PriorityMissing = Condition{"priority missing"}
+	PriorityMissing = shared("priority missing", PriorityNotFound)
 )
 
 var (

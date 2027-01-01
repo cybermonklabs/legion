@@ -45,4 +45,4 @@ The activation pull request records the capable build's commit and the completed
 
 ## Tests
 
-Run `bazel test //packages/envoy/cmd/dispatch:dispatch_test` from the repository root for the first shard of this package's tests, and `:dispatch_test_shard_<n>` for each other one.
+Run `bazel test //packages/envoy/cmd/dispatch:dispatch_test` from the repository root for all shards of `dispatch_test` and every test target made from it, and `:dispatch_test_shard_<n>` for one shard.

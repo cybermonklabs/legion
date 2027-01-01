@@ -1,5 +1,5 @@
+import type { DispatchEvent } from "@legion/contracts";
 import type { ReadHold } from "./query-client";
-import type { DispatchEvent } from "./types";
 
 type WriteEvent = NonNullable<ReadHold["endsOn"]>;
 
