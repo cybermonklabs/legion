@@ -1,9 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
-import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { apiRoutes } from "../shared/routes";
 import { createHandler, routeRunner } from "./http";
@@ -17,10 +17,12 @@ import {
   fixtureMainRoutes,
   fixtureReader,
   fixtureRoutes,
+  holdRestartTimers,
   recordedPool,
 } from "./read-pool.fixture";
 import {
   childProcesses,
+  fixtureServiceRoutes,
   type ServiceRoute,
   serviceEntry,
   serviceEnvironment,
@@ -38,10 +40,42 @@ import {
 } from "./surface-modules";
 import { registerSurfaces } from "./surface-registry";
 
-const temp = temporaryDirectories("activity-read-pool", {
+// Each row works in directories of its own inside two that are removed after the last row: a
+// removal after each row started a process each time.
+const tempRoot = temporaryDirectory("activity-read-pool", {
   root: memoryRoot({ need: 8 * 1024 * 1024 }),
 });
-const entries = temporaryDirectories("activity-read-pool-entry", { root: bunModuleRoot() });
+const temp = () => mkdtempSync(join(tempRoot, "row-"));
+const entryRoot = temporaryDirectory("activity-read-pool-entry", { root: bunModuleRoot() });
+const entries = () => mkdtempSync(join(entryRoot, "row-"));
+const modulePath = (name: string) => JSON.stringify(join(import.meta.dir, name));
+// The end of the entry files that service rows write. Its read workers load no surface module,
+// which takes most of a read worker's start, so a setup that waits for one ends sooner: each
+// serves one route that reads the read model, as the fixture service's eager route does. The
+// service's other children run the fixture service. It imports after any code before it, so a
+// worker that code stops loads nothing.
+const quickReadersEntry = `const { runService } = await import(${modulePath("index.ts")});
+if (process.argv[2] === "--read") {
+  const { defineRoute } = await import(${modulePath("http.ts")});
+  const { z } = await import(${JSON.stringify(Bun.resolveSync("zod", import.meta.dir))});
+  const eager = {
+    routes({ model }) {
+      const one = model.db.query("SELECT 1 AS one");
+      return [
+        defineRoute({
+          path: ${JSON.stringify(fixtureServiceRoutes.eager)},
+          schema: z.int(),
+          handle: () => one.get()?.one ?? 0,
+        }),
+      ];
+    },
+  };
+  await runService(() => ({ path: import.meta.path, surfaces: [eager] }));
+} else {
+  const { serviceEntry } = await import(${modulePath("service.fixture.ts")});
+  await runService(async () => ({ ...(await serviceEntry()), path: import.meta.path }));
+}
+`;
 const headers = { "Tailscale-User-Login": "operator@example.com" };
 const empty: Sources = {
   async *issues() {},
@@ -219,9 +253,12 @@ processRowWithSetup(
     } finally {
       writer.close();
     }
+    // The row reads only main routes; the probe child runs the fixture service.
+    const entryPath = join(entries(), "entry.ts");
+    await Bun.write(entryPath, quickReadersEntry);
     return startService(
       directory,
-      undefined,
+      { ...(await serviceEntry()), path: entryPath },
       { ACTIVITY_DISPATCH_URL: dispatchOrigin },
       async (request) => {
         const query = (await request.formData()).get("query");
@@ -524,7 +561,7 @@ processRowWithSetup(
   async () => {
     const directory = temp();
     const release = join(directory, "release");
-    const entryPath = join(await entries(), "entry.ts");
+    const entryPath = join(entries(), "entry.ts");
     // serviceSettings starts one read of the read model at once: two model-lane workers and one
     // store-lane worker. The first model-lane worker to start stops as one that cannot open the
     // read model does; its restart waits for `release`, so the health check reads the warming
@@ -532,8 +569,6 @@ processRowWithSetup(
     await Bun.write(
       entryPath,
       `import { closeSync, existsSync, openSync } from "node:fs";
-import { runService } from ${JSON.stringify(join(import.meta.dir, "index.ts"))};
-import { serviceEntry } from ${JSON.stringify(join(import.meta.dir, "service.fixture.ts"))};
 if (process.argv[2] === "--read" && process.argv[3] === "model") {
   let start = 1;
   for (;; start++) {
@@ -547,8 +582,7 @@ if (process.argv[2] === "--read" && process.argv[3] === "model") {
   if (start === 1) process.exit(3);
   if (start > 2) while (!existsSync(${JSON.stringify(release)})) await Bun.sleep(10);
 }
-await runService(async () => ({ ...(await serviceEntry()), path: import.meta.path }));
-`
+${quickReadersEntry}`
     );
     const refreshHours = 1;
     const data = join(directory, "data");
@@ -569,14 +603,19 @@ await runService(async () => ({ ...(await serviceEntry()), path: import.meta.pat
       writer.close();
     }
     const entry = { ...(await serviceEntry()), path: entryPath };
-    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    const restarts = holdRestartTimers();
+    const starting = startService(directory, entry, {
+      ACTIVITY_REFRESH_HOURS: String(refreshHours),
+    });
+    starting.catch(() => undefined);
     try {
-      const service = await startService(directory, entry, {
-        ACTIVITY_REFRESH_HOURS: String(refreshHours),
-      });
+      // The failed start's restart runs at once, not after its delay of 1 s, so it loads beside
+      // the other workers.
+      (await until("the failed start's restart timer", () => restarts.held[0])).release();
+      const service = await starting;
       let closing: Promise<void> | undefined;
       function close() {
-        errors.mockRestore();
+        restarts.restore();
         return service.stop();
       }
       return {
@@ -586,7 +625,11 @@ await runService(async () => ({ ...(await serviceEntry()), path: import.meta.pat
         stop: () => (closing ??= close()),
       };
     } catch (cause) {
-      errors.mockRestore();
+      restarts.restore();
+      await starting.then(
+        (service) => service.stop(),
+        () => undefined
+      );
       throw cause;
     }
   },
@@ -617,15 +660,11 @@ processRow(
   "when no read worker can load the read model, health and data requests say unavailable, not warming",
   async () => {
     const directory = temp();
-    const entryPath = join(await entries(), "entry.ts");
+    const entryPath = join(entries(), "entry.ts");
     // Every read worker stops as one that cannot open the read model does.
     await Bun.write(
       entryPath,
-      `import { runService } from ${JSON.stringify(join(import.meta.dir, "index.ts"))};
-import { serviceEntry } from ${JSON.stringify(join(import.meta.dir, "service.fixture.ts"))};
-if (process.argv[2] === "--read") process.exit(3);
-await runService(async () => ({ ...(await serviceEntry()), path: import.meta.path }));
-`
+      `if (process.argv[2] === "--read") process.exit(3);\n${quickReadersEntry}`
     );
     const store = Bun.serve({
       hostname: "127.0.0.1",
