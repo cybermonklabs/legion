@@ -263,10 +263,9 @@ function SpecDocument({
   trees: boolean;
 }): ReactNode {
   const coverage = useQuery(issueCoverageQuery(issueKey, trees));
+  const failed = coverage.isError || coverage.errorUpdatedAt > coverage.dataUpdatedAt;
   const requirements =
-    coverage.isError || coverage.data === undefined
-      ? undefined
-      : (coverage.data.requirements ?? []);
+    failed || coverage.data === undefined ? undefined : (coverage.data.requirements ?? []);
   const live = documentProps.version === undefined;
   const [documentHasWords, setDocumentHasWords] = useState<boolean | undefined>(undefined);
   return (
@@ -277,8 +276,13 @@ function SpecDocument({
         onFirstText={setDocumentHasWords}
         requirementCoverage={{ requirements }}
       />
-      {live && coverage.isError ? (
-        <p className={dangerText}>Could not load the requirement coverage.</p>
+      {live && failed ? (
+        <QueryError
+          error={coverage.error}
+          message="Could not load the requirement coverage."
+          onRetry={() => coverage.refetch()}
+          retrying={coverage.isFetching}
+        />
       ) : null}
       {live && !besideTree && requirements?.length === 0 ? (
         <EmptyState
