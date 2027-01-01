@@ -215,6 +215,7 @@ go_library(
         "empty_document.go",
         "event_body.go",
         "event_horizon_helpers.go",
+        "event_stream.go",
         "event_stream_relay.go",
         "events.go",
         "events_exclude.go",

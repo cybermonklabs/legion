@@ -57,7 +57,7 @@ const accessCaseDefinition = `{"definitions":[{"words":"way","meaning":"The cour
 
 const (
 	accessCaseDefinitionPost = "POST /api/v2/definitions (the private project's ask by ask_id)"
-	accessCaseDefinitionList = "GET /api/v2/me/definitions"
+	accessCaseDefinitionList = "GET /api/v2/definitions"
 	sessionAnswersRoute      = http.MethodGet + " /api/v1/agents/{session_id}/answers"
 	sessionAnswersV2Route    = http.MethodGet + " /api/v2/agents/{session_id}/answers"
 )
@@ -832,7 +832,7 @@ func accessCaseInboxRows() []accessCaseRow {
 			http.MethodGet, "/api/v2/me/marks/thread/{thread}", ""),
 		accessCaseTwin("8", "GET /api/v2/definitions/{id} (bob's own definition of the private project's ask)", bob, accessCaseBob,
 			http.MethodGet, "/api/v2/definitions/{definition}", ""),
-		accessCaseNamesRow("8", accessCaseDefinitionList, bob, accessCaseBob, http.MethodGet, "/api/v2/me/definitions", "",
+		accessCaseNamesRow("8", accessCaseDefinitionList, bob, accessCaseBob, http.MethodGet, "/api/v2/definitions", "",
 			"{definition}", "{document_definition}"),
 	}
 }
@@ -1149,7 +1149,7 @@ func TestTheAccessCaseMarksTellOneSeededRowFromAnother(t *testing.T) {
 
 	t.Run("definition response durations", func(t *testing.T) {
 		const post = "POST /api/v2/definitions (the private project's ask by ask_id)"
-		const list = "GET /api/v2/me/definitions"
+		const list = "GET /api/v2/definitions"
 		const seven = `{"id":"` + privateDef + `","calls":[{"elapsed_ms":7}]}`
 		const six = `{"id":"` + privateDef + `","calls":[{"elapsed_ms":6}]}`
 		listOf := func(definition string) string { return `{"items":[` + definition + `]}` }

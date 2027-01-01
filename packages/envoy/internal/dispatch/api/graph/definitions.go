@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-
+	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -403,7 +403,39 @@ func (s *Server) loadDefinition(ctx context.Context, id, person string, viewer m
 	return read, err
 }
 
+type definitionsQuery struct {
+	Limit int `query:"limit"`
+}
+
+// DefinitionList is the newest of a person's definitions, and how many the person has.
+type DefinitionList struct {
+	Items []graphkit.DefinitionRead `json:"items"`
+	Total int                       `json:"total"`
+}
+
+func (s *Server) listDefinitions(w http.ResponseWriter, r *http.Request) {
+	person, ok := s.ActingPerson(w, r)
+	if !ok {
+		return
+	}
+	viewer, err := s.CallerViewer(r)
+	if err != nil {
+		s.WriteAuthenticationError(w, r, err)
+		return
+	}
+	items, total, err := graphkit.Of(s.Server).DefinitionsOf(r.Context(), person.ID, viewer, core.PageQuery{Limit: core.V2Query[definitionsQuery](r).Limit})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, DefinitionList{Items: items, Total: total})
+}
+
 func (s *Server) getDefinition(w http.ResponseWriter, r *http.Request) {
+	if draftstream.Asked(w, r) {
+		s.streamDefinition(w, r)
+		return
+	}
 	person, ok := s.ActingPerson(w, r)
 	if !ok || !core.RequireUUIDPath(w, r, "definition", apicode.DefinitionNotFound) {
 		return
