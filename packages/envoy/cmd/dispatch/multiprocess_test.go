@@ -749,7 +749,7 @@ func TestALeasedLoopRunsOnceAcrossAStaggeredStart(t *testing.T) {
 	fake := startGitHubFake(t)
 	fake.Release()
 	env := githubAppEnv(t, fake.URL())
-	interval := 100 * 365 * 24 * time.Hour
+	interval := 50 * 365 * 24 * time.Hour // PLANT interval-period-short
 	period := duty.LeasePeriod(interval)
 	if time.Since(time.Unix(0, 0)) >= period {
 		t.Fatalf("the webhook redelivery interval %v has a lease period of %v, shorter than the time since 1970, so its current period began after 1970 and the two processes' first passes may fall in two periods", interval, period)
