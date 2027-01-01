@@ -1706,7 +1706,7 @@ func (j *judgedChange) judgeRows() {
 			j.fault("row: the %s comment stands on %v, and its row has the quote %q, not %q", what, j.settled.comments[id], row.quote, was.quote)
 		case len(stands) == 1 && row.block != stands[0].paragraph:
 			j.fault("row: the %s comment stands on %s in the block %s, and its row names %q", what, stands[0].place, stands[0].paragraph, row.block)
-		case len(stands) == 0 && !row.orphaned && !row.resolved:
+		case len(stands) == 0 && !row.orphaned:
 			j.fault("row: the %s comment stands on no text, and its row is no orphan", what)
 		case len(stands) == 1 && !row.resolved && j.published[id] > 0:
 			j.fault("published: the open comment stands on %s, and was published as an orphan %d times on the way", stands[0].place, j.published[id])

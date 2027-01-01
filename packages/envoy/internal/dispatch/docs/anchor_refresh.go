@@ -466,8 +466,8 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 				refreshed.Quote = place.quote
 			}
 		}
-		if mark.closed && (doubtful || place.found) {
-			refreshed.Orphaned = doubtful
+		if lostText := !place.marked && mark.markType != string(MarkSuggestion); mark.closed && (doubtful || lostText || place.found) {
+			refreshed.Orphaned = !place.found
 		}
 		if record.kind == markRemoved && record.quote != mark.anchor.Quote {
 			record = markRecord{kind: markUnknown}

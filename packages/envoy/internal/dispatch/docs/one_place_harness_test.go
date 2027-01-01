@@ -367,7 +367,7 @@ func (d *onePlaceDocument) require(t *testing.T, want onePlaceWant) {
 		if strings.TrimSpace(row.quote) != wantQuote && (len(wantMarked) < 2 || withoutSpace(row.quote) != withoutSpace(wantQuote)) {
 			t.Errorf("the quote of %s = %q, want %q", anchor.name, row.quote, wantQuote)
 		}
-		if wantOrphan := len(wantMarked) == 0; row.orphaned != wantOrphan && (!wantOrphan || !anchor.closed) {
+		if wantOrphan := len(wantMarked) == 0; row.orphaned != wantOrphan {
 			t.Errorf("%s is an orphan = %t, want %t", anchor.name, row.orphaned, wantOrphan)
 		}
 		wantBlock := "no block of the document"
