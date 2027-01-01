@@ -12,10 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-func QueueDocumentAskOwner(b *pgx.Batch, r *http.Request) (string, error) {
+func queueDocumentAskOwner(b *pgx.Batch, r *http.Request) error {
 	id, err := core.SeenArtifactID(r.Context(), r.PathValue("id"))
 	if err != nil {
-		return "", err
+		return err
 	}
 	b.Queue(core.ArtifactByIDStatement, id).QueryRow(func(row pgx.Row) error {
 		artifact, err := core.ScanArtifactOrNotFound(row)
@@ -24,7 +24,7 @@ func QueueDocumentAskOwner(b *pgx.Batch, r *http.Request) (string, error) {
 		}
 		return core.RefuseNoProjectDocument(core.RequestAPIVersion(r), artifact)
 	})
-	return id, nil
+	return nil
 }
 
 func (s *Server) listArtifactComments(w http.ResponseWriter, r *http.Request) {
