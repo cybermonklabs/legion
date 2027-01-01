@@ -82,18 +82,20 @@ func windowReadsOwedOfTheChain(t *testing.T, r *WindowReconcile) int {
 // comes. A complete read of the repository stores the stack at its next pass: a cold start's, the
 // slow reconcile's or any pass's with no event feed. With the event feed caught up, as the merge
 // bot's repositories run, the window's Run reads only the pull requests that owe a read at its
-// bounded repair passes: where the merge bot's stack call owed a read of each layer
-// (OweWindowReads, in any case of the repository's name, as mergebotgithub.LandWrites owes them),
-// the next repair pass, one WindowReconcileInterval after the cold start, reads #7 and #8, stores
-// the stack with no list of the open pull requests and ends both repairs; where none is owed, the
-// stack waits for the slow reconcile an hour after the cold start (windowColdStartOwed). The
-// snapshot the window's pass then judges (LoadEveryWindowSnapshot, HandChains) places both in
-// stack 77 on main, known and with no unread stack, #8 is no longer a layer of a chain made by
-// hand, and the input the pass records, which the merge bot's landing compares with the evaluation
-// it holds (StagingWindowInput), moves. In each control GitHub answers the chain in no stack again:
-// the same passes leave both in no stack, #8 still on main by hand, and the input as it was.
+// bounded repair passes: where the merge bot owed a read of each layer (OweWindowReads, in any case
+// of the repository's name, as mergebotgithub.LandWrites owes them), after its stack call
+// (WindowRepairStackMade) or after it read the stack the window did not hold
+// (WindowRepairStackSeen), the next repair pass, one WindowReconcileInterval after the cold start,
+// reads #7 and #8, stores the stack with no list of the open pull requests and ends both repairs;
+// where none is owed, the stack waits for the slow reconcile an hour after the cold start
+// (windowColdStartOwed). The snapshot the window's pass then judges (LoadEveryWindowSnapshot,
+// HandChains) places both in stack 77 on main, known and with no unread stack, #8 is no longer a
+// layer of a chain made by hand, and the input the pass records, which the merge bot's landing
+// compares with the evaluation it holds (StagingWindowInput), moves. In the controls where GitHub
+// answers the chain in no stack again, the same passes leave both in no stack, #8 still on main by
+// hand, and the input as it was; in the Run's control with no read owed, the stack waits the hour.
 //
-// Fails without the owed reads: the owed row's stack is stored only at 1h0m0s, after one list read.
+// Fails without the owed reads: an owed row's stack is stored only at 1h0m0s, after one list read.
 func TestAStackTheMergeBotMadeOfAChainMadeByHandReachesTheWindow(t *testing.T) {
 	t.Parallel()
 	byHand := []string{
@@ -108,13 +110,14 @@ func TestAStackTheMergeBotMadeOfAChainMadeByHandReachesTheWindow(t *testing.T) {
 		name    string
 		run     bool
 		stacked bool
-		owed    bool
+		owed    string
 	}{
-		{"a complete pass", false, true, false},
-		{"control: a complete pass, GitHub answers no stack", false, false, false},
-		{"the window's Run with its events caught up, the stack's layers owed a read", true, true, true},
-		{"control: the window's Run with its events caught up, no read owed", true, true, false},
-		{"control: the window's Run with its events caught up, GitHub answers no stack", true, false, false},
+		{"a complete pass", false, true, ""},
+		{"control: a complete pass, GitHub answers no stack", false, false, ""},
+		{"the window's Run with its events caught up, the layers owed a read after the stack call", true, true, WindowRepairStackMade},
+		{"the window's Run with its events caught up, the layers owed a read after the stack was seen", true, true, WindowRepairStackSeen},
+		{"control: the window's Run with its events caught up, no read owed", true, true, ""},
+		{"control: the window's Run with its events caught up, GitHub answers no stack", true, false, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -153,8 +156,8 @@ func TestAStackTheMergeBotMadeOfAChainMadeByHandReachesTheWindow(t *testing.T) {
 				}
 				fake.mu.Unlock()
 			}
-			if row.owed {
-				if err := OweWindowReads(ctx, r.pool, "Acme/Widgets", []int{7, 8}, WindowRepairStackMade); err != nil {
+			if row.owed != "" {
+				if err := OweWindowReads(ctx, r.pool, "Acme/Widgets", []int{7, 8}, row.owed); err != nil {
 					t.Fatalf("owe the window reads of #7 and #8: %v", err)
 				}
 			}
@@ -174,7 +177,7 @@ func TestAStackTheMergeBotMadeOfAChainMadeByHandReachesTheWindow(t *testing.T) {
 				switch {
 				case !row.stacked:
 					want = "not stored at 1h0m0s after the cold start, after 1 list reads, with 0 reads owed"
-				case !row.owed:
+				case row.owed == "":
 					want = "stored at 1h0m0s after the cold start, after 1 list reads, with 0 reads owed"
 				}
 				if got != want {

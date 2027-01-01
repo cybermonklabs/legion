@@ -52,10 +52,16 @@ const (
 	windowRepairReadFailed    = "read_failed"
 )
 
-// WindowRepairStackMade is the repair reason of a pull request the merge bot named in a call that
-// made a GitHub stack or added layers to one (OweWindowReads): the window holds a pull request's
-// stack as its last read of the pull request answered it.
-const WindowRepairStackMade = "stack_made"
+// The repair reasons of the merge bot's owed reads (OweWindowReads). The window holds a pull
+// request's stack as its last read of the pull request answered it.
+const (
+	// WindowRepairStackMade is the reason of a pull request the merge bot named in a call that made
+	// a GitHub stack or added layers to one.
+	WindowRepairStackMade = "stack_made"
+	// WindowRepairStackSeen is the reason of a pull request the merge bot read in a GitHub stack
+	// that the window's snapshot does not hold.
+	WindowRepairStackSeen = "stack_seen"
+)
 
 const windowRepairOwedAgain = `on conflict (repo, number) do update set
 	owed_at = case when not merge_window_repairs.read_owed and merge_window_repairs.reason = 'mergeable' then excluded.owed_at
