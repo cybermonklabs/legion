@@ -33,6 +33,9 @@ Repeat such a run.
 
 - In `killed-before`, nobody sees whether the agent program had the message in its memory.
 
+- `ten-pods` and `no-report` show that Envoy took a message for an agent, not that the agent read it.
+  That holds for the agents of the ten ended pods and for the architect.
+
 - In `no-report`, the implementer starts its task.
   No case shows an agent that reads the message about its task and never starts the task, or one whose background job still runs.
 
