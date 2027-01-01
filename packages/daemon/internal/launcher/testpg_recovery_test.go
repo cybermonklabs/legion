@@ -7,11 +7,19 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const pgDiskPage = 8192
+
+func pgRecoveryPhase(t *testing.T, name string, began time.Time) time.Time {
+	t.Helper()
+	now := time.Now()
+	t.Logf("pg recovery timing: %s %s", name, now.Sub(began))
+	return now
+}
 
 func (r *pgDiskRig) asSuperuser(t *testing.T, sql string) string {
 	t.Helper()
@@ -24,17 +32,22 @@ func (r *pgDiskRig) asSuperuser(t *testing.T, sql string) string {
 
 func newUnrecoverablePGDiskRig(t *testing.T) *pgDiskRig {
 	t.Helper()
+	phase := time.Now()
 	r := newPGDiskRig(t)
+	phase = pgRecoveryPhase(t, "initial cluster", phase)
 	r.makeDatabases(t, "tpg_one")
 	r.asSuperuser(t, "create table tpg_page (n integer) with (autovacuum_enabled = false)")
 	r.asSuperuser(t, "insert into tpg_page values (1)")
 	r.asSuperuser(t, "checkpoint")
 	page := filepath.Join(r.dir, "data", r.asSuperuser(t, "select pg_relation_filepath('tpg_page')"))
 	r.asSuperuser(t, "set synchronous_commit = on; insert into tpg_page values (2)")
+	phase = pgRecoveryPhase(t, "seed and checkpoint", phase)
 	r.stop(t)
+	phase = pgRecoveryPhase(t, "stop", phase)
 	if err := os.WriteFile(page, bytes.Repeat([]byte{0xa5}, pgDiskPage), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	pgRecoveryPhase(t, "corrupt page", phase)
 	return r
 }
 
@@ -64,12 +77,14 @@ func (r *pgDiskRig) assertReplaced(t *testing.T) string {
 func TestPGDiskAClusterWhoseCrashRecoveryFailsIsReplaced(t *testing.T) {
 	t.Parallel()
 	r := newUnrecoverablePGDiskRig(t)
+	phase := time.Now()
 	if err := os.MkdirAll(filepath.Join(r.dir, pgDiskBrokenName, "base"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.ensure(); err != nil {
 		t.Fatalf("ensure over a cluster that cannot recover: %v\n%s\n%s", err, r.log, r.serverLog(t))
 	}
+	phase = pgRecoveryPhase(t, "replacing ensure", phase)
 	line := r.assertReplaced(t)
 	if !strings.Contains(line, "FATAL") || !strings.Contains(line, "invalid page in block 0") {
 		t.Errorf("the line %q does not end with the server's reason, an invalid page in block 0", line)
@@ -77,6 +92,7 @@ func TestPGDiskAClusterWhoseCrashRecoveryFailsIsReplaced(t *testing.T) {
 	if !strings.Contains(r.log.String(), line+"\n") {
 		t.Errorf("the container's log does not hold %q:\n%s", line, r.log)
 	}
+	pgRecoveryPhase(t, "verify replacement", phase)
 }
 
 func TestPGDiskAReplacementCutDuringItsInitdbStillSaysWhatWasLost(t *testing.T) {
@@ -131,9 +147,13 @@ func TestPGDiskAReplacementCutDuringItsInitdbStillSaysWhatWasLost(t *testing.T) 
 
 func TestPGDiskAStartThatFailsForAnotherReasonKeepsTheCluster(t *testing.T) {
 	t.Parallel()
+	phase := time.Now()
 	r := newPGDiskRig(t)
+	phase = pgRecoveryPhase(t, "initial cluster", phase)
 	r.makeDatabases(t, "tpg_one")
+	phase = pgRecoveryPhase(t, "seed", phase)
 	r.stop(t)
+	phase = pgRecoveryPhase(t, "stop", phase)
 	earlier := r.serverLog(t) + "LOG:  shutting down due to startup process failure\n"
 	if err := os.WriteFile(testPGLog(r.cfg.RolesDir), []byte(earlier), 0o600); err != nil {
 		t.Fatal(err)
@@ -146,12 +166,16 @@ func TestPGDiskAStartThatFailsForAnotherReasonKeepsTheCluster(t *testing.T) {
 	if err := os.WriteFile(settings, append(bytes.Clone(held), "no_such_setting = 1\n"...), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	phase = pgRecoveryPhase(t, "plant bad settings and earlier failure log", phase)
 	if err := r.ensure(); err == nil {
 		t.Fatal("ensure served a cluster whose settings the server refuses")
+	} else {
+		t.Logf("pg recovery timing: refused ensure returned %v", err)
 	}
 	if log := r.serverLog(t); !strings.Contains(log, "no_such_setting") {
 		t.Fatalf("the start failed for another reason than its settings:\n%s", log)
 	}
+	phase = pgRecoveryPhase(t, "refused ensure", phase)
 
 	if err := os.WriteFile(settings, held, 0o600); err != nil {
 		t.Fatal(err)
@@ -159,7 +183,9 @@ func TestPGDiskAStartThatFailsForAnotherReasonKeepsTheCluster(t *testing.T) {
 	if err := r.ensure(); err != nil {
 		t.Fatalf("ensure once the settings are repaired: %v\n%s", err, r.log)
 	}
+	phase = pgRecoveryPhase(t, "repaired ensure", phase)
 	if made := r.made(t); len(made) != 1 || made[0] != "tpg_one" {
 		t.Errorf("after the failed start the server holds the databases %v, want tpg_one", made)
 	}
+	pgRecoveryPhase(t, "verify kept database", phase)
 }
