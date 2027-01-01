@@ -346,7 +346,7 @@ func TestAnAcceptedSuggestionIsRefusedWhenAConcurrentChangeRemovesItsText(t *tes
 			joined, ledger := service.Join(ctx, tx)
 			defer ledger.Discard()
 			human := model.Actor{Kind: "user", ID: "alice"}
-			if err := service.AcceptSuggestion(joined, artifactID, "", "s1", "Omega", human); err != nil {
+			if _, err := service.AcceptSuggestion(joined, artifactID, "", "s1", "Omega", human); err != nil {
 				t.Fatalf("accept the suggestion: %v", err)
 			}
 			deleteTheParagraph := func() {

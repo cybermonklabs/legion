@@ -20,7 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"rejected is closed. {state: open} reopens a resolved thread root (a reply or an ask thread's comment is " +
 			"400 INVALID_COMMENT, whatever its own state). {state: accepted} accepts a suggestion: its replacement is " +
 			"applied to the live document and a version is named after the comment, and the answer carries lost, whether " +
-			"the document already lacks the accepted text (null when the check reached no verdict); an anchor the document no longer " +
+			"the document already lacks the accepted text (null when the check reached no verdict). " + acceptAnswerText + " An anchor the document no longer " +
 			"holds is recorded orphaned and refused. {state: rejected} rejects a suggestion and removes its mark. Each " +
 			"of open, accepted and rejected records its writer: a session names itself in actor where its credential " +
 			"proves none; a person's own credential - a browser cookie, or a personal token holding the person scope - " +
@@ -29,7 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Accepting, rejecting or resolving a suggestion already accepted or rejected is 409 ALREADY_ACTIONED, but for " +
 			"the body equal to its state from the writer who decided it, whoever has resolved its thread since. A " +
 			"body equal to the comment's present state, from the caller who set it, answers 200 and writes nothing (an " +
-			"accept's answer with lost null), and {state: resolved} on a decided suggestion is such a body from the " +
+			"accept's answer with lost, sentence and before_version null), and {state: resolved} on a decided suggestion is such a body from the " +
 			"writer who last resolved its thread, as its accept or reject does; an open thread records no setter, so a " +
 			"body of open on an open thread writes nothing whoever sends it. Answers the comment; 400 STATE_INVALID " +
 			"for any other state, 409 ISSUE_CLOSED on a closed issue for every body but one that writes nothing and a " +

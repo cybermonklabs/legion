@@ -114,7 +114,7 @@ type FirstReplaceGate struct {
 	second        sync.Once
 }
 
-func (g *FirstReplaceGate) AcceptSuggestion(ctx context.Context, artifactID, commentID, markID, replacement string, actor model.Actor) error {
+func (g *FirstReplaceGate) AcceptSuggestion(ctx context.Context, artifactID, commentID, markID, replacement string, actor model.Actor) (docs.AcceptedSuggestion, error) {
 	first := false
 	g.first.Do(func() {
 		first = true
