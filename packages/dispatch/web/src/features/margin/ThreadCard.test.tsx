@@ -33,6 +33,7 @@ import { ApiError, api, commentBodyRequest } from "../../api/client";
 import type { Comment, DisplayTree } from "../../api/types";
 import { TurnFirstScreen } from "../../components/turn-first-screen";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
+import { commentDeliveries } from "../conversation/delivery";
 import { heldSends } from "../conversation/held-sends";
 import { saveCommentEdit } from "../conversation/send-request";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
@@ -1427,6 +1428,28 @@ test("an orphaned suggestion shows its diff and Text changed but offers neither 
   }
 });
 
+test("an open suggestion card shows the words it replaces once, struck out beside the new words, and a comment keeps its quote", () => {
+  const suggested = renderCard(suggestionThread());
+  try {
+    const card = screen.getByTestId("margin-comment-root-1");
+    expect(card.querySelector("del")).toHaveTextContent("selected text");
+    expect(card.querySelector("ins")).toHaveTextContent("Replacement");
+    expect(
+      within(card).getAllByText("selected text"),
+      "the replaced words stand again as a quote above their struck-out copy"
+    ).toHaveLength(1);
+  } finally {
+    suggested.unmount();
+  }
+  const commented = renderCard(thread());
+  try {
+    const card = screen.getByTestId("margin-comment-root-1");
+    expect(card.querySelector("blockquote")).toHaveTextContent("selected text");
+  } finally {
+    commented.unmount();
+  }
+});
+
 test("a suggestion tied to no text offers Reject and no Accept", () => {
   const floating = suggestionThread({ anchor: null });
 
@@ -1497,17 +1520,33 @@ test("a collapsed card's delivery controls sit outside the toggle button and don
     onToggle: () => {
       toggled = true;
     },
-    renderDeliveries: (comment) =>
-      comment.id === root.id ? (
-        <button
-          onClick={() => {
-            retried = true;
-          }}
-          type="button"
-        >
-          Retry
-        </button>
-      ) : null,
+    deliveries: {
+      of: (commentId) =>
+        commentId === root.id
+          ? commentDeliveries([
+              {
+                attempt: 1,
+                comment_id: root.id,
+                created_at: new Date().toISOString(),
+                delivery: "steer",
+                duplicate: false,
+                envelope_id: null,
+                error: null,
+                reply_id: null,
+                resolve_error: null,
+                session_id: "worker-session",
+                state: "failed",
+                target: "session:worker-session",
+              },
+            ])
+          : [],
+      retry: {
+        press: () => {
+          retried = true;
+        },
+        retrying: false,
+      },
+    },
   });
 
   try {

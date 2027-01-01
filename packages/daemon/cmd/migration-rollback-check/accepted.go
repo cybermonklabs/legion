@@ -37,7 +37,22 @@ type acceptedMigration struct {
 	reason     string
 }
 
-var acceptedMigrations = []acceptedMigration{}
+var acceptedMigrations = []acceptedMigration{{
+	version:    20270101200110,
+	path:       daemon + "/internal/store/migrations/20270101200110_pause_task_starts.up.sql",
+	fileSHA256: "8221409906d23625e0ffadf5ece511db4c44ba2cc31ff10ce05cf4e811556fa9",
+	previous: []string{"8325873f9578cd724c4afdf7feb85467ca7fabe2", "003ec7da509f0bca792a205ddff78df129ed8d1b", "65532ff19fe49e5c794f238bd8c5996eea9bdd86", "d32d78ca9f3f664c7cd670bc11b1073ee9bd46f7",
+		"c484c76059722b8d65d657d8e97d7cbfb7a779c3", "8bf5efed8e1919009ca3bda2808a1964f1dc4bb7", "b9da5401e8382ad02b64c423ffa7b825fe1b7d23", "13c555a106b192fde83bfe443486014220725edc",
+		"89c1dd2d00ca04c3a3efbfb38624b4885f5df174"},
+	findings: []string{
+		"CREATE TRIGGER project_pause_task_starts_tree_fence ON public.project_pause_task_starts",
+		"CREATE TRIGGER project_pause_task_starts_truncate_fence ON public.project_pause_task_starts",
+	},
+	reason: "the two triggers are on project_pause_task_starts, a table that this migration makes, and run legion_tree_fence, which writes no row. " +
+		"The check's classifier reads no CREATE TRIGGER, so each trigger is a finding that only an audit can accept; the replay then runs the previous release's TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason, which needs both triggers on the table. " +
+		"No earlier release knows the table: none of 55.2.0 (8325873f), 55.3.0 (003ec7da), 55.4.0 (65532ff1), 56.0.0 (d32d78ca), 57.0.0 (c484c760), 58.0.0 (8bf5efed), 58.1.0 (b9da5401), 58.2.0 (13c555a1) and 58.3.0 (89c1dd2d) names project_pause_task_starts, so no write of theirs reaches the triggers. " +
+		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
+}}
 
 type recordMatch struct {
 	*acceptedMigration

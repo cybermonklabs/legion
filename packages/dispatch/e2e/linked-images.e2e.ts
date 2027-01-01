@@ -198,7 +198,7 @@ test("a linked picture written through the documents API opens its link, a linke
   browser,
 }) => {
   const issue = await specIssue("Linked pictures written by an agent");
-  await uploadShot(issue.key);
+  const shotPath = await uploadShot(issue.key);
   await createIssueArtifact(issue.key, { content: "# Notes\n", name: "notes.md" }, agentSession);
   const shot = `dispatch://${issue.key}/artifact/shot-png@v1`;
   const notes = `dispatch://${issue.key}/artifact/notes-md@v1`;
@@ -232,10 +232,7 @@ test("a linked picture written through the documents API opens its link, a linke
 
     const shotPicture = editor.getByRole("img", { name: "shot.png" });
     await expectLoaded(shotPicture);
-    await expect(shotPicture).toHaveAttribute(
-      "src",
-      `/api/v1/issues/${issue.key}/artifacts/shot-png/versions/1`
-    );
+    await expect(shotPicture).toHaveAttribute("src", shotPath);
     const shotLink = linkAround(shotPicture);
     await expect(shotLink).toHaveAttribute("href", BUILD);
     await shotPicture.click();
@@ -262,10 +259,7 @@ test("a linked picture written through the documents API opens its link, a linke
     await expect.poll(opened).toEqual(buildTabs(3));
     const pastShot = versionView.getByRole("img", { name: "shot.png" });
     await expectLoaded(pastShot);
-    await expect(pastShot).toHaveAttribute(
-      "src",
-      `/api/v1/issues/${issue.key}/artifacts/shot-png/versions/1`
-    );
+    await expect(pastShot).toHaveAttribute("src", shotPath);
     await expect(linkAround(pastShot)).toHaveAttribute("href", BUILD);
     await pastShot.click();
     await expect.poll(opened).toEqual(buildTabs(4));

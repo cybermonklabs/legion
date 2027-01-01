@@ -19,42 +19,31 @@ func DisplayJSONBounded(markdown string, mode DisplayMode, maxBytes int) (json.R
 	if markdown == "" {
 		return nil, true
 	}
-	key := displayCacheKey{sum: TextSum(markdown), mode: mode}
-	if tree, held := displayCache().Get(key); held {
-		if len(tree) > maxBytes {
-			return nil, false
+	sum := TextSum(markdown)
+	tree, schema := readUnderOneSchema(func(schema Schema) json.RawMessage {
+		if tree, held := HeldDisplayTreeUnder(schema, sum, mode); held {
+			if len(tree) > maxBytes {
+				return nil
+			}
+			return tree
 		}
-		return tree, true
-	}
-	countDisplayTreeBuild()
-	tree, fits := ReadForDisplay(markdown, mode).DisplayJSONBounded(maxBytes)
-	if !fits {
-		return nil, false
-	}
-	keepDisplayTree(key, tree)
-	return tree, true
+		countDisplayTreeBuild()
+		tree, _ := ReadForDisplay(markdown, mode).DisplayJSONBounded(maxBytes)
+		return tree
+	})
+	PutStoredDisplayTreeUnder(schema, sum, mode, tree)
+	return tree, tree != nil
 }
 
 // DisplayJSONBounded returns the node's complete display JSON when it fits maxBytes.
 // It does not change the node or cache its encoding.
 func (n *Node) DisplayJSONBounded(maxBytes int) (json.RawMessage, bool) {
-	return n.displayJSONBounded(maxBytes, nil)
-}
-
-type displayJSONWork struct {
-	nodes int
-	bytes int
-}
-
-func (n *Node) displayJSONBounded(maxBytes int, work *displayJSONWork) (json.RawMessage, bool) {
 	budget := displayJSONBudget{left: maxBytes}
 	if maxBytes < 0 || !budget.node(n) {
 		return nil, false
 	}
-	tree, err := json.Marshal(n.toDisplayJSONWithWork(work))
-	if work != nil {
-		work.bytes += len(tree)
-	}
+	tree, err := json.Marshal(n.toDisplayJSON())
+	countDisplayBytes(len(tree))
 	if err != nil {
 		slog.Warn("dispatch: display tree encoding failed", "error", err)
 		return nil, false

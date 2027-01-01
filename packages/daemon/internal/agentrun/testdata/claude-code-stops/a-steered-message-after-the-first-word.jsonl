@@ -1,0 +1,15 @@
+{"program":"Claude Code 2.1.355","adapter":"claude-agent-acp 0.120.1 with Legion's message IDs, without its change for steered messages","model":"claude-haiku-5-5","recorded":"2026-12-31"}
+{"ms":0.0,"launcher":"prompt","id":"p1"}
+{"ms":36.4,"claude":{"type":"system","subtype":"session_state_changed","state":"running"}}
+{"ms":36.6,"claude":{"type":"command_lifecycle","state":"queued","command_uuid":"p1"}}
+{"ms":36.6,"claude":{"type":"command_lifecycle","state":"started","command_uuid":"p1"}}
+{"ms":62.0,"claude":{"type":"system","subtype":"status","status":"requesting","user_message_uuids":["p1"]}}
+{"ms":1591.7,"launcher":"steer","id":"p2"}
+{"ms":1593.9,"adapter":"answers","id":"p2","result":"injected"}
+{"ms":1594.9,"claude":{"type":"command_lifecycle","state":"queued","command_uuid":"p2"}}
+{"ms":1621.9,"launcher":"cancel"}
+{"ms":1624.2,"claude":{"type":"command_lifecycle","state":"cancelled","command_uuid":"p2"}}
+{"ms":1628.8,"claude":{"type":"result","subtype":"error_during_execution","terminal_reason":"aborted_streaming","is_error":true,"origin":{"kind":"human"},"total_cost_usd":0.004992,"num_turns":2,"user_message_uuids":["p1"]}}
+{"ms":1629.3,"adapter":"answers","id":"p1","result":"cancelled"}
+{"ms":1631.8,"claude":{"type":"command_lifecycle","state":"cancelled","idle":true,"command_uuid":"p1"}}
+{"ms":1631.9,"claude":{"type":"system","subtype":"session_state_changed","state":"idle"}}

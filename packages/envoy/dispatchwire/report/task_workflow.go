@@ -78,7 +78,7 @@ type TaskLaunchQuery struct {
 // TaskLaunchEligibility confirms that the exact bound launch may receive work.
 type TaskLaunchEligibility struct {
 	Eligible bool           `json:"eligible"`
-	TaskText *SavedTaskText `json:"task_text,omitempty" description:"When the launch's task text was saved and first read. It never holds the text."`
+	TaskText *SavedTaskText `json:"task_text,omitempty" description:"When the task text was saved and first read. Includes the saved text for the executing daemon with exact launch proof."`
 }
 
 // IssueWorkflowSnapshot is the answer to GET /api/v2/issues/{key}/workflow.
@@ -106,6 +106,23 @@ type TaskLifecycle struct {
 	HoldSeq          int64                  `json:"hold_sequence,omitempty"`
 	CloseSeq         int64                  `json:"close_sequence,omitempty"`
 	UnattributedTodo *TaskLifecycleEventRef `json:"unattributed_todo,omitempty"`
+	Readmission      *TaskReadmission       `json:"readmission,omitempty"`
+}
+
+// TaskReadmission is the close, its surviving Todo, and the closed-period receipts at the snapshot revision.
+type TaskReadmission struct {
+	Close                *TaskLifecycleEventRef  `json:"close,omitempty"`
+	CloseWasRoot         bool                    `json:"close_was_root,omitempty"`
+	PreviousRootCloseSeq int64                   `json:"previous_verified_root_close_seq,omitempty"`
+	ParentChangeSeq      int64                   `json:"parent_change_seq,omitempty"`
+	RootStartFenceSeq    int64                   `json:"root_start_fence_seq,omitempty"`
+	InvalidRootMoveSeq   int64                   `json:"invalid_root_move_seq,omitempty"`
+	CloseClear           *TaskLifecycleEventRef  `json:"close_clear,omitempty"`
+	Todo                 *TaskLifecycleEventRef  `json:"todo,omitempty"`
+	Failures             []TaskLifecycleEventRef `json:"failures,omitempty"`
+	Retractions          []TaskLifecycleEventRef `json:"retractions,omitempty"`
+	WithdrawnFailures    []TaskLifecycleEventRef `json:"withdrawn_failures,omitempty"`
+	ReachedStops         []TaskLifecycleEventRef `json:"reached_stops,omitempty"`
 }
 
 // TaskLifecycleEventRef names the stored event without assigning it an effect on the hold.
