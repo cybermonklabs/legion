@@ -80,7 +80,7 @@ func (p *plugin) compile(ctx context.Context, of listed, source *analysis.Binary
 	began := time.Now()
 	at := filepath.Join(p.keep, "programs", digest(p.root, of.Name)[:16])
 	out := filepath.Join(at, "flags")
-	if err := errors.Join(os.RemoveAll(out), os.MkdirAll(out, 0o755)); err != nil {
+	if err := os.MkdirAll(out, 0o755); err != nil {
 		return nil, err
 	}
 	overlay, tables, err := flags.Write(out, source)

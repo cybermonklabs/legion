@@ -2,9 +2,11 @@ package groups_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -320,6 +322,52 @@ func TestAKilledProcessHasSaidWhatItRan(t *testing.T) {
 	}
 	if !slices.Contains(all.Ran, "example.com/m.Gone") {
 		t.Errorf("the process says that it ran %v", all)
+	}
+}
+
+// TestCopiesServeUntilTheirSourcesChange writes the copies of a program three times into one directory, the last time after an edit.
+func TestCopiesServeUntilTheirSourcesChange(t *testing.T) {
+	dir, out := module(t), t.TempDir()
+	type copied struct {
+		at   time.Time
+		text string
+	}
+	look := func() (map[string]copied, *flags.Tables) {
+		t.Helper()
+		b, err := analysis.Load(context.Background(), dir, ".", analysis.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, tables, err := flags.Write(out, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all := map[string]copied{}
+		names, err := filepath.Glob(filepath.Join(out, "*", "low.go"))
+		for _, name := range names {
+			info, failed := os.Stat(name)
+			text, more := os.ReadFile(name)
+			if err = errors.Join(err, failed, more); err != nil {
+				break
+			}
+			all[name] = copied{info.ModTime(), string(text)}
+		}
+		if err != nil || len(all) != 1 {
+			t.Fatalf("low.go has the copies %v: %v", names, err)
+		}
+		return all, tables
+	}
+	first, tables := look()
+	again, same := look()
+	if !reflect.DeepEqual(first, again) || !reflect.DeepEqual(tables, same) {
+		t.Errorf("without an edit the copies are others: %v and %v, %v and %v", first, again, tables, same)
+	}
+	write(t, dir, "low/low.go", strings.Replace(files["low/low.go"], `"as written"`, `"as edited"`, 1))
+	last, _ := look()
+	for name, one := range last {
+		if _, old := first[name]; old || !strings.Contains(one.text, `"as edited"`) {
+			t.Errorf("after an edit the copy is still %s", name)
+		}
 	}
 }
 
