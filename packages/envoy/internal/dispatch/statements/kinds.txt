@@ -60,7 +60,7 @@ link/copied_from link | a question in a document has its words from a question t
 link/decided_by link | a question or a decision was settled by this person or session
 link/delivered_to link | a comment, a question or a message reached this session or role | until every answer takes it from the record of deliveries, then INFRA-10505 deletes it
 link/depends_on link | a component needs another component to work | until needs holds its links, then INFRA-10503 deletes it | into link/needs
-link/followed_by link | a question sends its news to this session
+link/followed_by link | a question, or the thread of a comment, sends its news to this session
 link/from_ask link | a decision came out of the answer to this question
 link/has_kind link | an analysis is of this kind of analysis
 link/held_by link | a role is filled by this session now
