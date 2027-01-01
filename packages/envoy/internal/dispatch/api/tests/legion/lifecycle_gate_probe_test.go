@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func TestOnlyThePersonsTodoClearsTheStoppedRootForANewLaunch(t *testing.T) {
@@ -191,6 +192,13 @@ func TestAReparentedRootStillNeedsItsPersonsTodo(t *testing.T) {
 				patch(person, map[string]any{"parent": parent})
 			}
 			checkLifecycle(stop, true)
+			if name == "relabel in the Backlog write" {
+				icebox := patch(person, map[string]any{"status": "icebox"})
+				if icebox <= stop {
+					t.Fatalf("the person's Icebox did not commit after stop %d: sequence %d", stop, icebox)
+				}
+				checkLifecycle(stop, true)
+			}
 			controllerSeq := patch(testserver.TourCaller{Broker: controller, Token: credential}, map[string]any{"status": "todo"})
 			if controllerSeq <= stop {
 				t.Fatalf("the controller's board Todo did not commit after stop %d: sequence %d", stop, controllerSeq)
@@ -208,6 +216,17 @@ func TestAReparentedRootStillNeedsItsPersonsTodo(t *testing.T) {
 				t.Fatalf("the person's Todo %d proves stop %d (%v), want stop %d", resume, provedStop, err, stop)
 			}
 			checkLifecycle(resume, false)
+			if name == "relabel in the Backlog write" {
+				state, err := workflowstore.ReadTaskLifecycle(ctx, pool, issue, false, func(key string) bool { return key == issue })
+				if err != nil {
+					t.Fatalf("read the root's lifecycle after confirmation: %v", err)
+				}
+				if state.Holding != nil || state.HoldSeq != 0 || state.Resumed == nil ||
+					state.Resumed.Seq != int64(resume) || state.Resumed.StopProof != int64(stop) || state.Resumed.ClearsSeq != int64(stop) {
+					t.Errorf("recovery holds %+v at %d and resumed %+v, want Todo %d to clear stop %d",
+						state.Holding, state.HoldSeq, state.Resumed, resume, stop)
+				}
+			}
 		})
 	}
 }

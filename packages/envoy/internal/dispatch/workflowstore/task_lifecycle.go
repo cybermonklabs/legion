@@ -52,7 +52,10 @@ func ReadTaskLifecycle(ctx context.Context, q store.Queryer, issue string, bound
 			select id, seq, bool_or(stops_work) as stops_work, bool_or(resumes_work) as resumes_work
 			from candidates group by id, seq
 		)
-		select e.id, e.seq, e.type, e.actor, e.payload, f.stops_work, f.resumes_work
+		select e.id, e.seq, e.type, e.actor, e.payload,
+			case when f.stops_work then true when e.type = 'issue.updated'
+				then workflow_task_status_stop(e.issue_key, e.seq, e.payload) else false end,
+			f.resumes_work
 		from facts f join events e on e.id = f.id order by f.seq`, issue)
 	if err != nil {
 		return nil, err
@@ -136,7 +139,7 @@ func foldTaskLifecycle(state report.TaskLifecycle, issue, kind string, event *re
 		event.Cause = "label_removed"
 	case event.Status == "backlog" && payload.Rights && !moved:
 		event.Cause, event.ExplicitStop = "backlog", true
-	case !labelRemoved && (stops || moved && slices.Contains([]string{"backlog", "icebox", "triage"}, event.Status)):
+	case stops:
 		event.Cause = "backlog"
 	}
 	if event.Cause != "" {
