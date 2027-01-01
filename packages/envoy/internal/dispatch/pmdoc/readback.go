@@ -112,9 +112,13 @@ func readBack(doc *Node, spanCells int, kept *WrittenReadBack) (*Node, error) {
 	return read.Tree, err
 }
 
+func (r *WrittenReadBack) holds(markdown string, schema Schema) bool {
+	return r != nil && (r.Tree != nil || r.refused != nil) && r.schema == schema && r.Markdown == markdown
+}
+
 func readKept(doc *Node, markdown string, kept *WrittenReadBack) (WrittenReadBack, error) {
 	schema := ServedSchema()
-	if kept != nil && (kept.Tree != nil || kept.refused != nil) && kept.schema == schema && kept.Markdown == markdown {
+	if kept.holds(markdown, schema) {
 		return *kept, renderedNesting(doc, kept.refused)
 	}
 	countReadBack(len(markdown))
