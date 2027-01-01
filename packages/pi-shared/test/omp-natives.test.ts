@@ -350,8 +350,10 @@ for (const row of [
             "the resolver's answer for a FIFO put in place of omp.real",
             answer
           ).catch((error: unknown) => {
-            // The resolver blocked opening the FIFO: a writer lets its open return. The wait's own
-            // error stays the thrown one; a failed writer open is added to it.
+            // The resolver has not answered: with Bun 1.4.4, main's resolver holds the FIFO open
+            // for reading and waits for bytes that no writer sends. Opening the FIFO for writing
+            // and closing it again ends that read with no bytes; ENXIO means no reader holds it.
+            // The wait's own error stays the thrown one; a failed writer open is added to it.
             if (!answered) {
               try {
                 closeSync(openSync(backing, constants.O_WRONLY | constants.O_NONBLOCK));
