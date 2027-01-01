@@ -26,9 +26,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"bearer caller names its own session, so a caller whose credential proves no session and acts for no "+
 			"person, such as the shared token, can name the session of the issue's project's daemon, and so can the "+
 			"daemon's own broker token, which holds legion-status and proves that session, and a credential "+
-			"that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 "+
-			"ROLE_HOLDER_FORBIDDEN whatever session it names, as is a broker token that proves the session of the "+
-			"issue's project's daemon and holds no legion-status. While the project's proven_sessions is on (PATCH "+
+			"that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is "+
+			"refused whatever session it names, with 403 ACTOR_SESSION_MISMATCH where an agent token without the "+
+			"scope person names a Legion daemon's session or another person's, and with 403 ROLE_HOLDER_FORBIDDEN "+
+			"otherwise. A broker token that proves the session of the issue's project's daemon and holds no "+
+			"legion-status is 403 ROLE_HOLDER_FORBIDDEN too. While the project's proven_sessions is on (PATCH "+
 			"/api/v2/projects/{key}), the route takes a write only on a credential that proves that session, a broker "+
 			"token of it, and any other is 403 ROLE_HOLDER_NOT_PROVEN, after the 400 refusals below. The body is the "+
 			"issue's whole set and replaces the stored set under the issue's owner lock, so a session that it does "+

@@ -26,7 +26,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"equal or earlier attempts and entries for the same key. The actor must be session " +
 			"legion-daemon:<PROJECT> of the issue's project, or session legion-daemon:<P> of another project's daemon " +
 			"whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise); a " +
-			"credential that acts for a person is 403 STEP_WRITER whatever session it names. A closed issue takes it " +
+			"credential that acts for a person is refused whatever session it names, with 403 ACTOR_SESSION_MISMATCH " +
+			"where an agent token without the scope person names a Legion daemon's session or another person's, and with " +
+			"403 STEP_WRITER otherwise. A closed issue takes it " +
 			"too, and no write appends an issue event. Answers 200 the attestation as it stands after the write: " +
 			"{issue, generation, task, attester, place, task_block_id?, attester_block_id?, repo, pull_request, " +
 			"step, entry, attempt, source_head, read_head, verdict, report, writer, written_at}. " +

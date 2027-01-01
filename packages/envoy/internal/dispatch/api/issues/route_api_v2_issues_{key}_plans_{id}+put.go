@@ -68,7 +68,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the airlock a bearer caller names its own session, so a caller whose credential proves no session and " +
 			"acts for no person, such as the shared token, can name the session of the issue's project's daemon; a " +
 			"credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, " +
-			"is 403 STEP_WRITER whatever session it names. A broker token that proves the session of the issue's " +
+			"is refused whatever session it names, with 403 ACTOR_SESSION_MISMATCH where an agent token without the " +
+			"scope person names a Legion daemon's session or another person's, and with 403 STEP_WRITER otherwise. " +
+			"A broker token that proves the session of the issue's " +
 			"project's daemon writes only while it holds legion-status. " + planEventText + " While its Idempotency-Key is still held, a " +
 			"cancellation sent again under that key with other bytes is 422 KEY_REUSED, before Dispatch reads the plan version's " +
 			"receipt. Once the key has expired, such a write reaches the receipt, which compares the decoded body as above. " +
