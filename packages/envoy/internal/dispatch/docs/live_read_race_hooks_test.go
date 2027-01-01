@@ -6,6 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime/pprof"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -20,6 +23,24 @@ import (
 
 func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 	t.Parallel()
+	directory := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if directory == "" {
+		t.Fatal("UNKNOWN: no output directory for the live read profile")
+	}
+	file, err := os.Create(filepath.Join(directory, "live-read-cpu.pprof"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pprof.StartCPUProfile(file); err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		pprof.StopCPUProfile()
+		if err := file.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	seeded := "# Heading\n\n" + rules(200) + "before\n\nafter\n"
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	reads := []struct {
@@ -115,7 +136,14 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			client, _ := peer.Load().(crdt.ClientID)
 			return peerApplied(service, artifactID, client)
 		}
-		service.afterReadWarm = func(string) { held.Store(applied() + 1) }
+		origin := time.Now()
+		var warmed atomic.Int64
+		var beforeWarm, afterWarm time.Duration
+		var captures, warmHooks int
+		service.afterReadWarm = func(string) {
+			held.Store(applied() + 1)
+			warmed.Store(time.Since(origin).Nanoseconds())
+		}
 		peer.Store(typeIntoDocument(t, service, serverURL, artifactID))
 		typeIntoDocument(t, service, serverURL, artifactID)
 		ctx := context.Background()
@@ -128,12 +156,23 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			defer tx.Rollback(ctx)
 			joined, ledger := service.Join(ctx, tx)
 			defer ledger.Discard()
+			warmed.Store(0)
+			begin := time.Since(origin)
 			if _, err := service.SnapshotVersion(joined, artifactID, alice); err != nil {
 				t.Fatalf("capture a version of the live document: %v", err)
+			}
+			end := time.Since(origin)
+			captures++
+			if at := time.Duration(warmed.Load()); at >= begin && at <= end {
+				warmHooks++
+				beforeWarm += at - begin
+				afterWarm += end - at
 			}
 			at := held.Load()
 			return at > 0 && applied()+1 > at
 		})
+		t.Logf("live read capture: calls=%d hooks=%d before_warm_ns=%d after_warm_ns=%d",
+			captures, warmHooks, beforeWarm.Nanoseconds(), afterWarm.Nanoseconds())
 	})
 
 	t.Run("unrecorded mark sweep", func(t *testing.T) {
@@ -186,8 +225,18 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			client, _ := peer.Load().(crdt.ClientID)
 			return peerApplied(service, artifactID, client)
 		}
-		service.afterSettleLock = func(string) { locked.Store(applied()) }
-		service.afterSettleRead = func(string) { read.Store(applied()) }
+		origin := time.Now()
+		var atLock, atRead atomic.Int64
+		var beforeLock, lockedToRead, afterRead time.Duration
+		var settlements, fullHooks int
+		service.afterSettleLock = func(string) {
+			locked.Store(applied())
+			atLock.Store(time.Since(origin).Nanoseconds())
+		}
+		service.afterSettleRead = func(string) {
+			read.Store(applied())
+			atRead.Store(time.Since(origin).Nanoseconds())
+		}
 		peer.Store(typeIntoDocument(t, service, serverURL, artifactID))
 		overlapping(t, func() bool {
 			state := service.room(artifactID)
@@ -195,9 +244,23 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			generation := state.roomGeneration
 			state.mu.Unlock()
 			read.Store(0)
+			atLock.Store(0)
+			atRead.Store(0)
+			begin := time.Since(origin)
 			service.settleRoom(artifactID, generation)
+			end := time.Since(origin)
+			settlements++
+			lock, readAt := time.Duration(atLock.Load()), time.Duration(atRead.Load())
+			if begin <= lock && lock <= readAt && readAt <= end {
+				fullHooks++
+				beforeLock += lock - begin
+				lockedToRead += readAt - lock
+				afterRead += end - readAt
+			}
 			return read.Load() > locked.Load()
 		})
+		t.Logf("live read settlement: calls=%d hooks=%d before_lock_ns=%d lock_to_read_ns=%d after_read_ns=%d",
+			settlements, fullHooks, beforeLock.Nanoseconds(), lockedToRead.Nanoseconds(), afterRead.Nanoseconds())
 	})
 
 	t.Run("TextWithAsks", func(t *testing.T) {

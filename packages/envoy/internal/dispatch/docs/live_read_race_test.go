@@ -124,6 +124,7 @@ func overlapping(t *testing.T, read func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(testwait.Remaining(t, overlapMargin))
 	runs := 0
+	var covered, missed time.Duration
 	for overlapped := 0; overlapped < overlapsWanted; runs++ {
 		if t.Failed() {
 			t.Fatalf("%d of %d runs overlapped a peer's update before the test failed, want %d", overlapped, runs, overlapsWanted)
@@ -131,10 +132,15 @@ func overlapping(t *testing.T, read func() bool) {
 		if time.Now().After(deadline) {
 			t.Fatalf("%d of %d runs overlapped a peer's update with %s left before the test binary's deadline, want %d", overlapped, runs, overlapMargin, overlapsWanted)
 		}
+		started := time.Now()
 		if read() {
+			covered += time.Since(started)
 			overlapped++
+		} else {
+			missed += time.Since(started)
 		}
 	}
+	t.Logf("live read overlap: covered_ns=%d missed_ns=%d", covered.Nanoseconds(), missed.Nanoseconds())
 	t.Logf("%d runs, %d of them beside a peer's update", runs, overlapsWanted)
 }
 
@@ -153,10 +159,22 @@ func peerApplied(service *Service, artifactID string, peer crdt.ClientID) uint64
 
 func newPeeredService(t *testing.T, markdown string) (*Service, string, string) {
 	t.Helper()
+	started := time.Now()
 	service, artifactID := newTestService(t)
+	opened := time.Now()
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, markdown)
+	seeded := time.Now()
 	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
+	httpReady := time.Now()
+	if strings.HasPrefix(t.Name(), "TestReadsOfALiveDocumentRunBesideItsPeers") {
+		before := readRenderPaths(service)
+		t.Cleanup(func() {
+			t.Logf("live read fixture: store_and_service_ns=%d seed_ns=%d http_ns=%d render_paths=%+v",
+				opened.Sub(started).Nanoseconds(), seeded.Sub(opened).Nanoseconds(),
+				httpReady.Sub(seeded).Nanoseconds(), readRenderPaths(service).minus(before))
+		})
+	}
 	testcleanup.Add(t, server.Close)
 	return service, artifactID, server.URL
 }
@@ -199,7 +217,9 @@ func typeIntoDocument(t *testing.T, service *Service, serverURL, artifactID stri
 
 func runPeerRounds(t *testing.T, service *Service, serverURL, artifactID string, label string, round func(*crdt.YXmlFragment) []func(*crdt.Transaction)) crdt.ClientID {
 	t.Helper()
+	connection := time.Now()
 	peer := connectWriter(t, serverURL, artifactID, "alice")
+	connectNS := time.Since(connection).Nanoseconds()
 	fragment := peer.Doc.GetXmlFragment(fragmentName)
 	stopped := make(chan struct{})
 	first, ended := make(chan struct{}), make(chan struct{})
@@ -208,6 +228,8 @@ func runPeerRounds(t *testing.T, service *Service, serverURL, artifactID string,
 	value, _ := typists.LoadOrStore(artifactID, new(atomic.Int64))
 	typing := value.(*atomic.Int64)
 	typing.Add(1)
+	var polls, updates int
+	var pace, pause time.Duration
 	done.Go(func() {
 		defer close(ended)
 		for {
@@ -226,15 +248,23 @@ func runPeerRounds(t *testing.T, service *Service, serverURL, artifactID string,
 					return
 				}
 				wrote.Do(func() { close(first) })
-				keepUp(service, artifactID, peer.Doc, stopped)
+				began := time.Now()
+				polls += keepUp(service, artifactID, peer.Doc, stopped)
+				pace += time.Since(began)
+				updates++
+				began = time.Now()
 				testwait.Span(t, rand.N(2*time.Millisecond), "the span is the race's load, the peer's pause between two edits")
+				pause += time.Since(began)
 			}
 		}
 	})
 	testcleanup.Add(t, func() {
 		close(stopped)
 		done.Wait()
+		began := time.Now()
 		awaitPeerApplied(t, service, artifactID, peer)
+		t.Logf("live read peer: connect_ns=%d updates=%d polls=%d pacing_ns=%d jitter_ns=%d ack_ns=%d",
+			connectNS, updates, polls, pace.Nanoseconds(), pause.Nanoseconds(), time.Since(began).Nanoseconds())
 		if typing.Add(-1) > 0 {
 			return
 		}
@@ -266,7 +296,7 @@ const (
 	typingBacklog = 16
 )
 
-func keepUp(service *Service, artifactID string, peer *crdt.Doc, stopped <-chan struct{}) {
+func keepUp(service *Service, artifactID string, peer *crdt.Doc, stopped <-chan struct{}) (polls int) {
 	client := peer.ClientID()
 	sent := peer.StateVector().Clock(client)
 	state := service.room(artifactID)
@@ -286,6 +316,7 @@ func keepUp(service *Service, artifactID string, peer *crdt.Doc, stopped <-chan 
 		case <-stopped:
 			return
 		case <-time.After(100 * time.Microsecond):
+			polls++
 		}
 	}
 }
