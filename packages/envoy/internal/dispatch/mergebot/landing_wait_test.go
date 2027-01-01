@@ -635,7 +635,9 @@ func TestALandingKeepsItsMembersDuringAGitHubOutageEvenWithANextGroup(t *testing
 	}
 }
 
-func TestALandingKeepsASilentMemberWhenTheNextGroupTakesIt(t *testing.T) {
+// A fact that Dispatch stores comes from the window's reads, so the window's next group says whether
+// the bot can go on without the member: while that group takes it, the landing keeps it.
+func TestALandingKeepsAMemberWithoutStoredFactsWhileTheNextGroupTakesIt(t *testing.T) {
 	w := newWaitingLanding(t, 3)
 	const reason = "Dispatch holds no GitHub facts of #1"
 	w.pull(1).GitHubReadiness = nil

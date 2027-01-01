@@ -764,7 +764,9 @@ next ready pull request. At each step the bot reads the waits of its last group'
 the pull requests that group leaves out as `cooling_down` or `beyond_size`, and when a wait
 begins it builds the group again, without waiting for the window's next pass. The window takes a
 waiting pull request as one that the bot will not take, so it holds no other pull request. When
-the wait ends, the pull request returns with the window's next judgment. A start of a staging reads
+the wait ends, the pull request returns with the window's next judgment. A head that left a landing
+because GitHub gave no answer for it is left out as `github_silent` in the same way, until GitHub
+answers for it (see "Members that leave"). A start of a staging reads
 its members' waits again in its own transaction. The notice of a `stalled` or
 `cancelled_three_times` ending includes the member's own database-derived retry deadline. The notice
 of a member whose merge GitHub refused twice has none, since its staging has not ended by then. The
@@ -1074,11 +1076,20 @@ A member leaves:
   so a bot that restarts still counts them. They count also where GitHub does not answer the read of the
   pull request after them. The member then waits at that head before the bot tests it again: 30
   minutes after the staging ended, then 1, 2 and 4 hours (see "Holds and cooldowns");
-- after the landing has waited for that member for 10 minutes (`mergebot.LandingWaitLimit`), if
-  the most recently recorded group in the same mode and on the same base goes without it.
-  A member waiting for a GitHub fact can leave if GitHub gives the fact for another member.
+- after the landing has waited for that member for 10 minutes (`mergebot.LandingWaitLimit`).
+  A member that waits for a fact that the bot reads from GitHub for the landing itself (the pull
+  request, its changed files, or the base of a stack layer) leaves if GitHub gives that fact for
+  another member, whatever the next group holds. Before it leaves, the bot stores its head
+  (`merge_bot_silent_heads`): later groups leave that head out as `github_silent`, with the fact, and
+  the window takes it as a head that the bot will not take. Before each group the bot asks GitHub
+  once for the fact of each stored head, each within 5 seconds, and the head comes back once GitHub
+  answers or the pull request no longer has that head open. The stored heads stay across a restart
+  and a handover to another process, so no later landing waits for the head again while GitHub
+  still gives no answer. Any other member leaves if the most recently recorded group in the same mode
+  and on the same base goes without it. A member that waits for a GitHub fact that Dispatch stores,
+  such as its review decision and checks, must also find the fact given for another member.
   The bot asks for the fact of each other member. Members that have waited the full limit and meet
-  the next-group condition can leave in one step. Members that already merged count as peers for
+  the condition for their wait can leave in one step. Members that already merged count as peers for
   facts that the bot reads from GitHub.
   It asks once a minute where it must read GitHub, and at each step for a fact that Dispatch
   stores. It asks the members side by side, and a member for which no answer comes within 5 seconds

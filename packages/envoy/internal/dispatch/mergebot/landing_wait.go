@@ -1,6 +1,7 @@
 package mergebot
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,9 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// LandingWaitLimit is the interval between warnings when a landing makes no progress.
-// A member can leave after waiting that long if the next group goes on without it.
-// For an unanswered GitHub fact, GitHub must also answer for another member.
+// LandingWaitLimit is the interval between warnings when a landing makes no progress, and how long
+// a member waits before it can leave. A member that waits for a fact that the landing reads from
+// GitHub itself, such as the pull request or its changed files, leaves at the limit where GitHub
+// answers that fact for another member, and later groups leave its head out until GitHub answers it
+// (SilentHead). A member that waits for anything else leaves only where the next group goes on
+// without it; for a GitHub fact that Dispatch stores, GitHub must also answer for another member.
 // The bot keeps each member's time across the departure of another member.
 const LandingWaitLimit = 10 * time.Minute
 
@@ -29,7 +33,7 @@ const MergeCallWait = time.Minute
 
 // GitHubAskLimit is how long GitHub has to give a fact for each other member of a landing, all asked
 // side by side, while the landing waits for that fact of one member. A member for which no answer came
-// by then lacks the fact.
+// by then lacks the fact. It also bounds the one read of each silent head before a group (SilentHead).
 const GitHubAskLimit = 5 * time.Second
 
 const storedFactsAtOnce = 8
@@ -318,12 +322,15 @@ func (l *landing) hold(ctx context.Context, clock *landingClock, err error) erro
 			memberSince, silent = clock.answers.silent[m.Number]
 			eligible = silent && clock.answers.any
 		}
+		live := wait.fact.code() != ""
 		var without bool
 		if eligible && now.Sub(memberSince) >= LandingWaitLimit {
-			var readErr error
-			without, readErr = l.nextGroupGoesWithout(ctx, *m)
-			if readErr != nil {
-				return errors.Join(err, readErr)
+			without = live
+			if !live {
+				var readErr error
+				if without, readErr = l.nextGroupGoesWithout(ctx, *m); readErr != nil {
+					return errors.Join(err, readErr)
+				}
 			}
 		}
 		if without {
@@ -336,8 +343,15 @@ func (l *landing) hold(ctx context.Context, clock *landingClock, err error) erro
 		}
 		if without {
 			reason := fmt.Sprintf("no merge for %d minutes: %s", int(LandingWaitLimit.Minutes()), wait.reason)
+			head := l.memberHead(m.Number)
 			l.b.log().Warn(landingStandsStill, fields(fmt.Sprintf("#%d leaves: %s", m.Number, reason), memberSince)...)
-			return l.leaveNotReady(ctx, *m, l.memberHead(m.Number), reason, wait.named)
+			if live {
+				silent := SilentHead{Number: m.Number, Head: cmp.Or(head, m.Head), Fact: wait.fact.code(), Reason: wait.reason}
+				if recordErr := l.b.Stagings.RecordSilentHead(ctx, l.s.Repo, silent); recordErr != nil {
+					return errors.Join(err, recordErr)
+				}
+			}
+			return l.leaveNotReady(ctx, *m, head, reason, wait.named)
 		}
 	}
 	if longWait && now.Sub(clock.warned) >= LandingWaitLimit {
@@ -438,18 +452,11 @@ func (l *landing) askedMembers(ctx context.Context, awaited Member) (open, merge
 }
 
 func (l *landing) askFact(ctx context.Context, fact gitHubFact, m Member) gitHubGives {
-	switch fact {
-	case factChangedFiles:
-		if _, err := l.b.membersChangeWorkflows(ctx, l.s.Repo, []Member{m}); err != nil {
-			return givesNoFact
+	if code := fact.code(); code != "" {
+		if l.b.answersLiveFact(ctx, l.s.Repo, code, m) {
+			return givesFact
 		}
-		return givesFact
-	case factPullRequest, factLayerBase:
-		pull, err := l.reads.PullRequest(ctx, l.s.Repo, m.Number)
-		if err != nil || fact == factLayerBase && pull.BaseSHA == "" {
-			return givesNoFact
-		}
-		return givesFact
+		return givesNoFact
 	}
 	seen := l.b.latest[l.s.Repo]
 	i := slices.IndexFunc(seen.snapshot.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.Number == m.Number })
@@ -468,6 +475,64 @@ func (l *landing) askFact(ctx context.Context, fact gitHubFact, m Member) gitHub
 		return givesNoFact
 	}
 	return givesOther
+}
+
+func (f gitHubFact) code() string {
+	switch f {
+	case factPullRequest:
+		return LeftOutFactPullRequest
+	case factLayerBase:
+		return LeftOutFactLayerBase
+	case factChangedFiles:
+		return LeftOutFactChangedFiles
+	}
+	return ""
+}
+
+func (b *Bot) answersLiveFact(ctx context.Context, repo, fact string, m Member) bool {
+	switch fact {
+	case LeftOutFactChangedFiles:
+		_, err := b.membersChangeWorkflows(ctx, repo, []Member{m})
+		return err == nil
+	case LeftOutFactPullRequest, LeftOutFactLayerBase:
+		if b.StagingGitHub == nil {
+			return false
+		}
+		pull, err := b.StagingGitHub.PullRequest(ctx, repo, m.Number)
+		return err == nil && (fact != LeftOutFactLayerBase || pull.BaseSHA != "")
+	}
+	return true
+}
+
+func (b *Bot) silentHeads(ctx context.Context, repo string, open []Member) (map[int]SilentHead, error) {
+	stored, err := b.Stagings.SilentHeads(ctx, repo, open)
+	if err != nil {
+		return nil, err
+	}
+	answers := make([]bool, len(stored))
+	var asks errgroup.Group
+	for i, h := range stored {
+		asks.Go(func() error {
+			ctx, cancel := context.WithTimeout(ctx, GitHubAskLimit)
+			defer cancel()
+			answers[i] = b.answersLiveFact(ctx, repo, h.Fact, Member{Number: h.Number, Head: h.Head})
+			return nil
+		})
+	}
+	_ = asks.Wait()
+	silent := map[int]SilentHead{}
+	var answered []Member
+	for i, h := range stored {
+		if answers[i] {
+			answered = append(answered, Member{Number: h.Number, Head: h.Head})
+		} else {
+			silent[h.Number] = h
+		}
+	}
+	if err := b.Stagings.ForgetSilentHeads(ctx, repo, open, answered); err != nil {
+		return nil, err
+	}
+	return silent, nil
 }
 
 func waitFields(now, since time.Time, member int, named ...any) []any {

@@ -451,6 +451,7 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 		return false, err
 	}
 	var excluded, coolingDown map[int][]string
+	var silent map[int]SilentHead
 	var evidenceFor []int
 	mode := b.Modes.Of(repo)
 	if (mode == ModeStage || mode == ModeLand) && b.Stagings != nil {
@@ -479,10 +480,14 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 			log.Error("dispatch: merge bot: read the in-flight and pending staging members", "error", err)
 			return false, err
 		}
+		if silent, err = b.silentHeads(ctx, repo, candidates); err != nil {
+			log.Error("dispatch: merge bot: read the heads that GitHub gave a landing no answer for", "error", err)
+			return false, err
+		}
 	}
 	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: mode, Snapshot: seen.snapshot,
 		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen), Size: b.GroupSizes[repo], Excluded: excluded,
-		CoolingDown: coolingDown, StacksProven: b.Stacks[repo], EvidenceFor: evidenceFor})
+		CoolingDown: coolingDown, Silent: silent, StacksProven: b.Stacks[repo], EvidenceFor: evidenceFor})
 	inserted, err := b.Store.RecordGroup(ctx, group)
 	if err != nil {
 		log.Error("dispatch: merge bot: record the group", "group", group.ID, "error", err)

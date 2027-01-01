@@ -52,7 +52,7 @@ func goalLeftOutState(left goalLeftOut) goalState {
 		}
 		reason = mergebot.LeftOutReason(left.OwnReadiness)
 	}
-	if reason == mergebot.LeftOutFactNotRead || reason == mergebot.LeftOutNotJudged {
+	if reason == mergebot.LeftOutFactNotRead || reason == mergebot.LeftOutNotJudged || reason == mergebot.LeftOutGitHubSilent {
 		return goalReadyUnknown
 	}
 	return goalNotReady

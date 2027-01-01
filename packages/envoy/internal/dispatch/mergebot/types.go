@@ -211,6 +211,10 @@ const (
 	// layer stacked on it is LeftOutWaitsForLayer, and the bot builds its group again when a wait
 	// begins or ends.
 	LeftOutCoolingDown LeftOutReason = "cooling_down"
+	// LeftOutGitHubSilent is a head that left a landing because GitHub gave no answer for one of its
+	// facts, LeftOut.Fact, while it answered for the other members (SilentHead). The bot asks GitHub
+	// for that fact once before each group, and the head comes back once GitHub answers it.
+	LeftOutGitHubSilent LeftOutReason = "github_silent"
 )
 
 // LeftOut.Fact names the unread pull request input, delivery rank or issue gate.
@@ -225,7 +229,24 @@ const (
 	LeftOutFactDefaultBranch = "default_branch"
 	LeftOutFactRank          = "rank"
 	LeftOutFactIssueResults  = "issue_results"
+	// The facts that the bot reads from GitHub for a landing itself (LeftOutGitHubSilent): the pull
+	// request, its changed files, and the head of the layer below as the base of a stack layer.
+	LeftOutFactPullRequest  = "pull_request"
+	LeftOutFactChangedFiles = "changed_files"
+	LeftOutFactLayerBase    = "layer_base"
 )
+
+// SilentHead is a pull request head that left a landing because GitHub gave no answer for Fact, one
+// of the LeftOutFact codes that the bot reads from GitHub, for LandingWaitLimit while it answered for
+// another member. Reason holds the landing's words for the wait, and Since when the landing stored
+// it. Later groups leave the head out (LeftOutGitHubSilent) until GitHub answers for it.
+type SilentHead struct {
+	Number int
+	Head   string
+	Fact   string
+	Reason string
+	Since  time.Time
+}
 
 // Outcome is how one pull-request head ended, recorded once when it ends: when it merged or left
 // the merge queue. A run that was cancelled ends no head, so it records none. Kind is OutcomeLanded,
@@ -330,7 +351,8 @@ const (
 	// when a half of its split was consumed without it (StagingDrop, a departure of the split).
 	// It is also a member that left its landing: GitHub refused its merge twice, or the landing
 	// waited for it past LandingWaitLimit.
-	// The departure's Test names the fact that held it. It holds no head out of a later group.
+	// The departure's Test names the fact that held it. It holds no head out of a later group, but
+	// for a head that GitHub gave the landing no answer for, which the bot stores (SilentHead).
 	LeftNotReady = "not_ready"
 	// LeftFailedAlone is a member of a group of one member, or a layer of a group of one stack's
 	// unit, whose run failed on readable evidence that is not complete and names no member alone:
