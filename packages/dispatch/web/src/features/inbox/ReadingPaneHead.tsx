@@ -1,6 +1,5 @@
+import type { ApprovalGateLine, ArtifactApproval, InboxRow } from "@legion/contracts";
 import type { ReactNode } from "react";
-
-import type { ApprovalGateLine, ArtifactApproval, InboxRow } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { gateStepLabel } from "../issue/gated-steps";

@@ -1,7 +1,6 @@
+import type { MyReplyRow, MyReplyThreadRow } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import type { ReactNode } from "react";
-
-import type { MyReplyRow, MyReplyThreadRow } from "../../api/types";
 import type { ProofDocumentProps } from "../doc/ProofDocument";
 import { unreadWrites } from "../threads/thread-layout";
 import { ASK_CARD_FRAME, AskCard, type AskCardHead } from "./AskCard";
