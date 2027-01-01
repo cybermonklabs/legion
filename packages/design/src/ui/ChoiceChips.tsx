@@ -6,7 +6,7 @@ interface ChoiceChip<Value extends string = string> {
   readonly label: string;
   readonly marks?: MarkedValue["marks"];
   readonly value: Value;
-  readonly tone?: ChoiceTone;
+  readonly tone?: ChoiceTone | undefined;
 }
 
 export interface ChoiceChipsProps<Value extends string = string> {

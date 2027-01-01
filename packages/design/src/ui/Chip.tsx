@@ -159,7 +159,7 @@ export type ChipProps = Omit<
         readonly selected: boolean;
         readonly size: "page";
         readonly smallOnPhone?: boolean;
-        readonly tone?: ChoiceTone;
+        readonly tone?: ChoiceTone | undefined;
         readonly value?: MarkedValue | undefined;
         readonly wrap?: never;
       }
