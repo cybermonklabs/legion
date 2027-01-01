@@ -62,12 +62,15 @@ type dispatchStagingPush struct {
 }
 
 // A dispatchStagingPushCancel is the lost work Dispatch stored for a push: the reason of the push
-// after it, the pull requests its departures name, and each lost work, ordered by work.
+// after it, the pull requests its departures name, the wait for a listed check that the bot was
+// under then (a Go duration, null where an earlier build stored the lost work), and each lost work,
+// ordered by work.
 type dispatchStagingPushCancel struct {
 	closedObject
-	Reason string                          `json:"reason"`
-	Named  []int                           `json:"named"`
-	Works  []dispatchStagingPushCancelWork `json:"works"`
+	Reason    string                          `json:"reason"`
+	Named     []int                           `json:"named"`
+	CheckWait *string                         `json:"check_wait"`
+	Works     []dispatchStagingPushCancelWork `json:"works"`
 }
 
 type dispatchStagingPushCancelWork struct {

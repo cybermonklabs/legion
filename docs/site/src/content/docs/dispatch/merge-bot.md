@@ -1119,6 +1119,7 @@ Each push also gives how it ended.
 `completed_at` is the database time at which the bot first saw the push's run end (`merge_bot_staging_pushes.completed_at`), or null.
 `timed_out` is the jobs of the run that GitHub ended at their time limit, stored with the run's end.
 `cancel` is the lost work the bot stored for the push (`merge_bot_staging_cancels`), or null: the reason of the push after it, the pull requests its departures name, and each lost work with its run and the time the bot stored it (`observed_at`), ordered by work.
+Its `check_wait` is the wait for a listed check that the bot was under when it stored the lost work (`merge_bot_staging_pushes.cancel_check_wait`), a Go duration such as `10m0s`, or null for lost work that a release before it stored; the bot waits twice that before a run has no result, so a reader can judge whether the bot gave the push up before both waits ended.
 For a staging that holds a pull request the reader does not see, these works and jobs have empty names, as the staging's `cancels` do.
 Each staging gives `tested_at`, the database time at which the bot stored a passed verdict (`merge_bot_stagings.tested_at`), as stored.
 It is null for a staging that did not pass, and for a passed staging that an earlier build ended before it stored this time.

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  In the Dispatch `/api/v2` document, `MergeBotStagingPushCancelV2` requires `check_wait`: a string
+  or null. It is the wait for a listed check that the merge bot was under when it stored the lost
+  work, a Go duration such as `10m0s`, and null for lost work stored before Dispatch kept it.
+time: 2027-01-01T18:06:45Z
+custom:
+  Issue: INFRA-7964

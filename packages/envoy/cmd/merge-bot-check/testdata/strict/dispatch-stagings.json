@@ -39,6 +39,7 @@
           "cancel": {
             "reason": "outside_cancel",
             "named": [101],
+            "check_wait": "10m0s",
             "works": [{ "work": "plan", "run": 0, "observed_at": "2026-12-24T10:20:00Z" }]
           },
           "build": {

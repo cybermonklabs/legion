@@ -51,6 +51,7 @@ const report: MergeBotStagingsV2 = {
           cancel: {
             reason: "outside_cancel",
             named: [],
+            check_wait: "10m0s",
             works: [{ work: "shard (1)", run: 41, observed_at: "2026-12-07T00:01:50Z" }],
           },
         },

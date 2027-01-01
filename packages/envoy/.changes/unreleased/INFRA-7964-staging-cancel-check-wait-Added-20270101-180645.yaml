@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The merge bot keeps, with a push's first lost work, the wait for a listed check that it was
+  under (`DISPATCH_MERGE_BOT_CHECK_WAIT`, 10 minutes where unset): the new column
+  `merge_bot_staging_pushes.cancel_check_wait` (an interval; migration
+  `20270101174530_merge_bot_staging_cancel_check_wait`). A resumed recovery keeps the first wait.
+  `GET /api/v2/merge-bot/staging` gives it in each push's `cancel` as `check_wait`, a Go duration
+  such as `10m0s`, or null for lost work that an earlier release stored; the bot waits twice that
+  before a run has no result. `merge-bot-check` reads the member in its mirror of the answer.
+time: 2027-01-01T18:06:45Z
+custom:
+  Issue: INFRA-7964
