@@ -35,6 +35,7 @@ import (
 // defect open. A failure recorded on a child that the reader does not see holds the close, and the
 // close state names no result for it.
 func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name                                     string
 		atMerge, architect, onChild, hiddenChild bool
@@ -47,6 +48,7 @@ func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.
 	} {
 		atMerge := row.atMerge
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			work := map[string]any{"id": "work", "role": "implementer", "merges": false}
 			f := testserver.NewTaskSettlementFixture(t, work)
 			apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)

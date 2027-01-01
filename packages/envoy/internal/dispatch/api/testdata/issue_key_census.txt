@@ -912,7 +912,7 @@ issues.IssueDesignGatesInput actor.service none
 issues.IssueDesignGatesInput gates[].artifact_id none
 issues.IssueDesignGatesInput gates[].holds none
 issues.IssueDesignGatesInput gates[].step none
-issues.IssueDesignGatesInput open none
+issues.IssueDesignGatesInput open none decoded as true, false or null, else refused; holds no issue key
 inbox.issueMarkV2Input actor.act.agent none
 inbox.issueMarkV2Input actor.act.run none
 inbox.issueMarkV2Input actor.act.scopes[] none
@@ -1182,6 +1182,7 @@ requestkit.NodeOperationsInput ops[].fields{} none
 requestkit.NodeOperationsInput ops[].informed_by[] issue
 requestkit.NodeOperationsInput ops[].kind none
 requestkit.NodeOperationsInput ops[].node none
+requestkit.NodeOperationsInput ops[].of none
 requestkit.NodeOperationsInput ops[].op none
 requestkit.NodeOperationsInput ops[].revision none
 requestkit.NodeOperationsInput ops[].serves[] none
@@ -1397,7 +1398,6 @@ core.PlanRecordInput passes_over_version none
 core.PlanRecordInput plan_attempt none
 core.PlanRecordInput plan_group none
 core.PlanRecordInput previous_version none
-core.PlanRecordInput production_check_role none
 core.PlanRecordInput source none
 core.PlanRecordInput tasks[].agent none
 core.PlanRecordInput tasks[].attesters[].place none
@@ -1718,6 +1718,33 @@ issues.riskInput lens issue
 issues.riskInput prevented_by issue
 issues.riskInput prevention none
 issues.riskInput visibility none
+issues.roleFailureInput actor.act.agent none
+issues.roleFailureInput actor.act.run none
+issues.roleFailureInput actor.act.scopes[] none
+issues.roleFailureInput actor.act.session none
+issues.roleFailureInput actor.act.session_proven none
+issues.roleFailureInput actor.act.token_id none
+issues.roleFailureInput actor.act.token_name none
+issues.roleFailureInput actor.id none
+issues.roleFailureInput actor.kind none
+issues.roleFailureInput actor.origin.cwd none
+issues.roleFailureInput actor.origin.host none
+issues.roleFailureInput actor.origin.machine none
+issues.roleFailureInput actor.origin.pane none
+issues.roleFailureInput actor.origin.session_title none
+issues.roleFailureInput actor.origin.tmux none
+issues.roleFailureInput actor.owner none
+issues.roleFailureInput actor.project none
+issues.roleFailureInput actor.proven none
+issues.roleFailureInput actor.service none
+issues.roleFailureInput at none
+issues.roleFailureInput cause none
+issues.roleFailureInput detail none
+issues.roleFailureInput kind none
+issues.roleFailureInput launch none
+issues.roleFailureInput role none
+issues.roleFailureInput session none
+issues.roleFailureInput task none
 documents.roomLimitInput full none
 issues.runReportReturnInput reason none
 documents.safeDeleteSwitchesInput capability_check_off none
@@ -2119,6 +2146,7 @@ path steps/{id} none
 path subscribers/{session_id} none
 path tasks/{task} none
 path threads/{id} none
+path tokens/{id} none
 path unsubscribe-requests/{event_id} none
 path versions/{number} none
 path waits/{id} none
@@ -2580,7 +2608,6 @@ workflowstore.TaskWorkflowImport plan.generation none
 workflowstore.TaskWorkflowImport plan.id none
 workflowstore.TaskWorkflowImport plan.issue issue
 workflowstore.TaskWorkflowImport plan.plan_group none
-workflowstore.TaskWorkflowImport plan.production_check_role none
 workflowstore.TaskWorkflowImport plan.source none
 workflowstore.TaskWorkflowImport plan.tasks[].agent none
 workflowstore.TaskWorkflowImport plan.tasks[].attesters[].place none

@@ -216,6 +216,7 @@ type callerWorld struct {
 	appKey                         string
 	armed                          []string
 	note                           func(state sidebyside.State)
+	socketServed                   func(t *testing.T)
 }
 
 type callerFakes struct {
@@ -454,7 +455,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 	}
 	routes := map[string]core.ApiRouteForTest{}
 	for _, route := range testserver.ServedRoutes(served) {
-		if core.ApiRouteV2BoundForTest(route) || strings.HasPrefix(route.Pattern, "/api/v2/_test/") {
+		if testserver.Toured(route) || strings.HasPrefix(route.Pattern, "/api/v2/_test/") {
 			routes[route.Method+" "+route.Pattern] = route
 		}
 	}
@@ -675,7 +676,7 @@ func (w *callerWorld) placeSession(t *testing.T, session, project string) {
 			delete from session_projects where session_id = $1 and project_key <> $2
 		)
 		insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`, session, project)
-	if err := access.TieSession(t.Context(), w.database.Pool, session, apitest.DrivePerson); err != nil {
+	if _, err := access.TieSession(t.Context(), w.database.Pool, session, apitest.DrivePerson, access.ProofHeld); err != nil {
 		t.Fatalf("tie %s to a person who is no caller's: %v", session, err)
 	}
 }

@@ -10,6 +10,7 @@ import {
   epochOf,
   free,
   held,
+  idle,
   newBench,
   runTo,
   takeOver,
@@ -54,6 +55,59 @@ const refusedFor = (process: string) =>
 function answersWith(bench: Bench, answers: Partial<Record<Verb, () => string>>): void {
   bench.service.instead = (verb) => answers[verb]?.();
 }
+
+describe("a role that the host wants, and no claim brings it", () => {
+  const isClaim = (text: string) => text.startsWith("claim");
+  async function standsStillAfter(bench: Bench, seconds: number) {
+    await bench.run(seconds - 1);
+    expect(bench.hears()).toEqual([]);
+    await bench.run(2);
+    expect(bench.hears()).toEqual(["reviewer silent"]);
+    await bench.run(3 * MINUTE);
+    expect(bench.hears()).toEqual([]);
+  }
+  async function pendingWithAnotherProcess() {
+    const bench = await idle();
+    bench.service.give("reviewer", SESSION, "process-0");
+    bench.program.mail.want(REVIEWER);
+    await bench.run(1);
+    expect(bench.hears()).toEqual(["reviewer pending"]);
+    return bench;
+  }
+
+  for (const isLetGo of [true, false]) {
+    test(`K10, sixth run: no claim has an answer, and the host hears that the role stands still two minutes after ${isLetGo ? "it has let the role go and asked for it again" : "its word"}`, async () => {
+      const bench = await idle();
+      bench.service.isSilentTo = isClaim;
+      bench.program.mail.want(REVIEWER);
+      if (isLetGo) {
+        await bench.run(78);
+        void bench.program.mail.release(REVIEWER, "release");
+        bench.program.mail.want(REVIEWER);
+      }
+      await standsStillAfter(bench, 2 * MINUTE);
+    });
+  }
+
+  test("K10, seventh run: each look names another process of this session, no claim after the first has an answer, and the host hears that the role stands still two minutes after the first of those claims", async () => {
+    const bench = await pendingWithAnotherProcess();
+    bench.service.isSilentTo = isClaim;
+    while (bench.asked("claim").length < 2) await bench.run(0.1);
+    await standsStillAfter(bench, 2 * MINUTE);
+  });
+
+  for (const isEarly of [false, true]) {
+    test(`K10, eighth run: a look names another process of this session for the last time, each claim ${isEarly ? "since the first" : "after that"} is answered unavailable, and the host hears that the role stands still two minutes after that look`, async () => {
+      const bench = await pendingWithAnotherProcess();
+      const raw = encodeRoleClaimAnswer({ result: "unavailable", retry_after_ms: 10_000 });
+      if (isEarly) answersWith(bench, { claim: () => raw });
+      while (bench.asked("read").length === 0) await bench.run(0.1);
+      answersWith(bench, { claim: () => raw });
+      bench.service.isSilentTo = (text) => text.startsWith("read");
+      await standsStillAfter(bench, 2 * MINUTE);
+    });
+  }
+});
 
 describe("the pauses of claims that follow each other", () => {
   test("K10, 4: each claim is answered held for an epoch that is over, after 61 seconds in which its repeats have no answer", async () => {

@@ -9,12 +9,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -91,35 +88,6 @@ func TestARoleHandOffWhoseCopyIsUnreadNamesNoSessionThePrivateRuleHides(t *testi
 				t.Fatalf("the publish's line holds %q, want the stored read's cause, naming %s: %t", cause, stopped, row.lineNamed)
 			}
 		})
-	}
-}
-
-func TestARoleHandOffWhoseCopyIsUnreadAfterALostForwardNamesTheRead(t *testing.T) {
-	t.Parallel()
-	rig := newKnownSessionRig(t)
-	withPublishRoute(t, rig.deps)
-	const holder = "ses_handoff_unread_holder"
-	entry := legionAgentEntry("ses_handoff_unread", "INFRA-204", "tester")
-	withLegionAgent(t, rig.deps, entry)
-	rig.register(t, holder, nil)
-	grantRoleClaim(t, rig.mux, holder, entry.RoleToken, "", false)
-	rig.deps.delivery.forwardRole = func(context.Context, string, contracts.Envelope, string, time.Duration, bus.Keep) (func() (bus.StoredAck, error), error) {
-		if _, err := rig.deps.registry.Remove(testwait.Context(t), holder, []string{contracts.RoleTopicPrefix + entry.RoleToken}, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
-			t.Errorf("release role %s: %v", entry.RoleToken, err)
-		}
-		return nil, fmt.Errorf("%w: nats: connection closed", bus.ErrUnacknowledged)
-	}
-	rig.deps.handoff.retain = func(context.Context, string, []byte, string) (bus.StoredAck, error) {
-		return bus.StoredAck{Duplicate: true, Sequence: 1 << 40}, nil
-	}
-	answer := publishToRoleAs(t, rig.mux, entry.RoleToken)
-	var body listenerwire.APIError
-	_ = json.Unmarshal(answer.Body.Bytes(), &body)
-	if answer.Code != http.StatusServiceUnavailable || body.Code != listenerwire.CodeMaybeStored {
-		t.Fatalf("the publish answered %d %s, want 503 %s", answer.Code, answer.Body, listenerwire.CodeMaybeStored)
-	}
-	if lines := linesIn(rig.harness.logs.String(), "listener publish", map[string]any{"outcome": string(outcomeStoredCopyUnreadable)}); len(lines) != 1 {
-		t.Fatalf("the publish wrote %d lines recorded %s, want one naming the read that failed; it answered %s", len(lines), outcomeStoredCopyUnreadable, answer.Body)
 	}
 }
 

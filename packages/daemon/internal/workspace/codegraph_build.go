@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
 var codegraphMemoryCap uint64 = 3328 << 20
@@ -41,6 +43,8 @@ type warmBuild struct {
 	Cap        uint64    `json:"cap_bytes"`
 	Peak       uint64    `json:"peak_bytes,omitempty"`
 	Exits      int       `json:"exits,omitempty"`
+	Run        string    `json:"run,omitempty"`
+	PID        int       `json:"pid,omitempty"`
 }
 
 func (rec warmBuild) sameRun(version string, capBytes uint64, created time.Time, createdOK bool) bool {
@@ -52,11 +56,27 @@ func (rec warmBuild) sameRun(version string, capBytes uint64, created time.Time,
 
 func (rec warmBuild) exited() bool { return strings.HasPrefix(rec.Outcome, "exit ") }
 
-func (rec warmBuild) holds(version string, capBytes uint64, created time.Time, createdOK bool) bool {
+func (rec warmBuild) died() bool { return rec.Outcome == warmOutcomeRunning }
+
+// wrote says whether a lock is one of this build: it names the process of the build and was written after the build
+// began. A record that names no process knows no lock as its own.
+func (rec warmBuild) wrote(written time.Time, pid int) bool {
+	return rec.PID != 0 && pid == rec.PID && !rec.Started.After(written.Add(codegraphHolderSlack))
+}
+
+func (rec warmBuild) failures(run string) int {
+	launcher, _, named := strings.Cut(rec.Run, "/")
+	if rec.died() && !(named && rec.Run != run && strings.HasPrefix(run, launcher+"/")) {
+		return rec.Exits + 1
+	}
+	return rec.Exits
+}
+
+func (rec warmBuild) holds(version string, capBytes uint64, created time.Time, createdOK bool, run string) bool {
 	if !rec.sameRun(version, capBytes, created, createdOK) {
 		return false
 	}
-	return !rec.exited() || rec.Exits >= warmExitsHeld
+	return !rec.exited() && !rec.died() || rec.failures(run) >= warmExitsHeld
 }
 
 func (rec warmBuild) describe() string {
@@ -79,20 +99,25 @@ func readWarmBuild(path string) (rec warmBuild, found bool, err error) {
 	} else if !info.Mode().IsRegular() {
 		return warmBuild{}, false, fmt.Errorf("%s is no regular file", path)
 	}
-	body, err := io.ReadAll(io.LimitReader(f, warmBuildRecordLimit+1))
+	rec, err = parseWarmBuild(f, path)
+	return rec, err == nil, err
+}
+
+func parseWarmBuild(file io.Reader, path string) (rec warmBuild, err error) {
+	body, err := io.ReadAll(io.LimitReader(file, warmBuildRecordLimit+1))
 	if err != nil {
-		return warmBuild{}, false, err
+		return warmBuild{}, err
 	}
 	if len(body) > warmBuildRecordLimit {
-		return warmBuild{}, false, fmt.Errorf("%s holds more than %d bytes", path, warmBuildRecordLimit)
+		return warmBuild{}, fmt.Errorf("%s holds more than %d bytes", path, warmBuildRecordLimit)
 	}
 	if err := json.Unmarshal(body, &rec); err != nil {
-		return warmBuild{}, false, fmt.Errorf("%s does not parse: %w", path, err)
+		return warmBuild{}, fmt.Errorf("%s does not parse: %w", path, err)
 	}
 	if rec.Subcommand == "" || rec.Outcome == "" || rec.Started.IsZero() {
-		return warmBuild{}, false, fmt.Errorf("%s names no build: %q", path, body)
+		return warmBuild{}, fmt.Errorf("%s names no build: %q", path, body)
 	}
-	return rec, true, nil
+	return rec, nil
 }
 
 func writeWarmBuild(path string, rec warmBuild) error {
@@ -129,6 +154,59 @@ func removeWarmBuild(dir, path string) {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s could not remove its build record: %s\n", dir, err)
 	}
+}
+
+// ForgetStoppedCodegraphBuild takes back the build of the index of dir that a stop of run ended, once no process of run
+// is left: its record, so that it is no failed build, and the locks and the lease that it left, so that the next warm-up
+// begins at once. A stop before the record was written leaves only the lease, which names run. Any other build, any
+// other lease and any lock that another process wrote stay as they are. It follows no symlink, since an agent can write
+// in dir.
+func ForgetStoppedCodegraphBuild(dir, run string) error {
+	kept, err := forgetStoppedRecord(dir, run)
+	if kept {
+		return err
+	}
+	return errors.Join(err, forgetRunLease(dir, run))
+}
+
+func forgetStoppedRecord(dir, run string) (kept bool, err error) {
+	record := filepath.Join(dir, ".codegraph", warmBuildName)
+	file, err := rolefile.OpenFile(record, unix.O_RDONLY, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return true, err
+	}
+	defer file.Close()
+	rec, err := parseWarmBuild(file, record)
+	if err != nil || !rec.died() || rec.Run != run {
+		return false, nil
+	}
+	if err := rolefile.Remove(record); err != nil {
+		return true, err
+	}
+	return false, removeCodegraphLocks(dir, rec.wrote)
+}
+
+func forgetRunLease(dir, run string) error {
+	path := filepath.Join(dir, ".codegraph", warmLeaseName)
+	lease, err := rolefile.OpenFile(path, unix.O_RDONLY, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	body, err := rolefile.ReadBounded(lease, path, codegraphLockLimit)
+	_ = lease.Close()
+	if err != nil || !strings.HasPrefix(string(body), run+" ") {
+		return err
+	}
+	if err := rolefile.Remove(path); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func codegraphVersion(codegraphPath string) string {

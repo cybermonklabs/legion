@@ -288,6 +288,8 @@ func generatedStatements(t *testing.T) []string {
 	for _, render := range []func() (string, error){
 		RowSecurityDocumentRevisionsSQL,
 		RowSecurityErrorAuthorMarkSQL,
+		func() (string, error) { return RowSecurityIssueNamesSQL(RowSecurityClasses) },
+		RowSecuritySupersessionsSQL,
 		RowSecurityDocumentRoomsSQL,
 		RowSecurityRoleHolderRevisionsSQL,
 		func() (string, error) { return RowSecurityClasses.stampSQL("search_coverage_issues") },
@@ -299,6 +301,7 @@ func generatedStatements(t *testing.T) []string {
 		func() (string, error) { return RowSecurityClasses.stampSQL("workflow_run_reports") },
 		RowSecurityNodeChangedSQL,
 		RowSecurityLeftToFillSQL,
+		RowSecurityRoleFailedSQL,
 		RowSecurityPrimaryKeyReadSQL,
 	} {
 		text, err := render()

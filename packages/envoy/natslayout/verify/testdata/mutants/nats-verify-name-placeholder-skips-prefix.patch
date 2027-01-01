@@ -5,7 +5,7 @@
 # must fail: TestAPlaceholderInAnyNameOfALayoutIsRefused
 --- a/packages/envoy/natslayout/verify/verify.go
 +++ b/packages/envoy/natslayout/verify/verify.go
-@@ -344,7 +344,6 @@
+@@ -345,7 +345,6 @@
  		case reflect.Struct:
  			switch held := v.Interface().(type) {
  			case natslayout.Local:

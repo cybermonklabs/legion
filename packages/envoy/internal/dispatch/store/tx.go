@@ -57,7 +57,8 @@ func (e *CommitNotSentError) Unwrap() error { return e.Err }
 // error once PostgreSQL has answered COMMIT, since PostgreSQL can raise one after that answer. Every
 // other error leaves the outcome unknown, since this list names only errors that are known to come
 // before the commit's record: a session ended while it waits for a synchronous standby has committed
-// already, and a cancellation without PostgreSQL's answer says nothing.
+// already, and a cancellation without PostgreSQL's answer says nothing. In the class of the rollbacks
+// (40), 40003 says that the outcome is unknown.
 // Use it only on an error of Commit, or of a COMMIT whose tag was read the same way (AnsweredCommit),
 // not on an arbitrary statement error, whose transaction can still commit. The proof does not
 // authorize a retry.
@@ -70,7 +71,7 @@ func CommitStoredNothing(err error) bool {
 	state := ReadSQLState(err)
 	refused := state.PgError()
 	return refused != nil && refused.SeverityUnlocalized == "ERROR" &&
-		(state.IntegrityConstraintViolation() || state.TransactionRollback() || state.ObjectNotInPrerequisiteState() ||
+		(state.IntegrityConstraintViolation() || state.TransactionRollback() && !state.Is(pgerrcode.StatementCompletionUnknown) || state.ObjectNotInPrerequisiteState() ||
 			state.PLpgSQLError() || state.Is(pgerrcode.QueryCanceled))
 }
 
@@ -180,6 +181,7 @@ type classedTx struct {
 	savepoint string
 	wrote     bool
 	closed    bool
+	observer  txObserver
 }
 
 type transactionState struct {
@@ -198,6 +200,8 @@ type transactionState struct {
 	viewed        bool
 	role          *txRole
 	viewerContext context.Context
+	viewer        *PreparedViewer
+	observer      txObserver
 	oracle        oracleStatements
 	savepoints    int
 }
@@ -205,7 +209,7 @@ type transactionState struct {
 var _ pgx.Tx = (*classedTx)(nil)
 
 func newClassedTx(inner pgx.Tx, state *transactionState) *classedTx {
-	state.root = classedTx{inner: inner, state: state}
+	state.root = classedTx{inner: inner, state: state, observer: state.observer}
 	state.active = &state.root
 	return &state.root
 }
@@ -227,6 +231,15 @@ func refuseBeginOptions(options pgx.TxOptions) error {
 		return nil
 	}
 	return &RefusedMethodError{Method: refused}
+}
+
+func (t *classedTx) isWithin(outer *classedTx) bool {
+	for level := t; level != nil; level = level.parent {
+		if level == outer {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *transactionState) holdsWrite() bool {
@@ -275,7 +288,7 @@ func (t *classedTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	if _, err := t.inner.Exec(ctx, "savepoint "+name); err != nil {
 		return nil, err
 	}
-	savepoint := &classedTx{inner: t.inner, state: t.state, parent: t.state.active, savepoint: name}
+	savepoint := &classedTx{inner: t.inner, state: t.state, parent: t.state.active, savepoint: name, observer: t.observer}
 	t.state.active = savepoint
 	return savepoint, nil
 }
@@ -319,6 +332,8 @@ func (t *classedTx) Commit(ctx context.Context) error {
 			_ = t.Rollback(ctx)
 			return &BeforeCommitError{Err: err}
 		}
+	} else {
+		watchUnchecked(t.inner)
 	}
 	var stored bool
 	err := t.inner.Commit(context.WithValue(ctx, commitStoredKey{}, &stored))
@@ -452,6 +467,7 @@ func (t *classedTx) record(ctx context.Context, sql string, args []any) (sent fu
 		return nil, err
 	}
 	t.state.record(sql, class)
+	t.observer.see(ctx, sql, args)
 	return t.state.send(), nil
 }
 
@@ -482,6 +498,7 @@ func (t *classedTx) recordBatch(ctx context.Context, batch *pgx.Batch, unnamed b
 	}
 	recorded = batchOver(batch, refusingResults)
 	t.state.recordBatch(recorded, classes)
+	t.observer.seeBatch(ctx, recorded)
 	return recorded, t.state.send(), nil
 }
 
