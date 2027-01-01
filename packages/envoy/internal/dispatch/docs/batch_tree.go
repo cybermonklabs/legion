@@ -76,7 +76,7 @@ func (b editBatch) writes(candidates map[string]struct{}) []map[string]struct{} 
 }
 
 func (b editBatch) outcome(applied int) (EditOutcome, pmdoc.ValidDocument, error) {
-	valid, err := pmdoc.ValidateDocument(b.tree, "EncodeTokenJSON")
+	valid, err := pmdoc.ValidateDocument(b.tree, "the edit's outcome")
 	if err != nil {
 		return EditOutcome{}, pmdoc.ValidDocument{}, err
 	}
@@ -598,9 +598,9 @@ func (t *batchTree) validated(operation string) (pmdoc.ValidDocument, error) {
 
 func (t *batchTree) readByCaller() (pmdoc.ValidDocument, error) {
 	if t.asRead != nil {
-		return pmdoc.ValidateDocument(t.asRead, "EncodeTokenJSON")
+		return pmdoc.ValidateDocument(t.asRead, "the edit's precondition")
 	}
-	return t.validated("EncodeTokenJSON")
+	return t.validated("the edit's precondition")
 }
 
 func (t *batchTree) finder() (*pmdoc.QuoteFinder, error) {
@@ -657,7 +657,7 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 		if batch, err = settleBatchTree(batch); err != nil {
 			return nil, err
 		}
-		valid, err := pmdoc.ValidateDocument(batch.tree, "EncodeTokenJSON")
+		valid, err := pmdoc.ValidateDocument(batch.tree, "the retry of a placement")
 		if err != nil {
 			return nil, err
 		}
@@ -744,7 +744,7 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 	tree.footnotes = labels
 	beforeTree := start.node
 	budget := pmdoc.NewWriteBudget()
-	if _, err := tree.validated("EncodeTokenJSON"); err != nil {
+	if _, err := tree.validated("the batch of edits"); err != nil {
 		return editBatch{}, err
 	}
 	removed := make(map[string]batchRemoval)

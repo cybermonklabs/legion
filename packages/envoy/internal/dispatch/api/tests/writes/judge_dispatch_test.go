@@ -69,7 +69,7 @@ func newJudgeDispatchFixture(t *testing.T) judgeDispatchFixture {
 			verifier, err := ciphertoken.New(ciphertoken.Options{
 				BrokerURL: broker, Origins: []string{origin},
 				Account: ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", apitest.AccountTokenFile(t, "fixture-introspection-caller")),
-				Replay:  dpopreplay.NewPatientDPoPProofsForTest(database.Pool), ServesReadOnly: true,
+				Replay:  dpopreplay.NewArmedDPoPProofs(database.Pool, apitest.StubBrokerArm(t)), ServesReadOnly: true,
 				Address: auth.ForwardedAddress,
 			})
 			if err != nil {
