@@ -166,7 +166,7 @@ func TestABatchAnswersAsWhereEachOperationReadsADocumentOfItsOwn(t *testing.T) {
 	if spared := done["never read whole"] - done["reads nothing back"]; spared < 20 {
 		t.Errorf("the changed blocks answered for the whole document in %d batches, too few to compare", spared)
 	}
-	for _, name := range []string{"replace", "insert", "delete", "move", "retype", "delete_row", "delete_column", "refused"} {
+	for _, name := range []string{"replace", "insert", "delete", "move", "retype", "delete_row", "delete_column", "refused", "changed blocks read back"} {
 		if done[name] < 20 {
 			t.Errorf("%s: %d, too few to compare", name, done[name])
 		}
@@ -218,7 +218,11 @@ func requireBatchLikeOneOnDocumentsOfItsOwn(t *testing.T, seed uint64, done map[
 	if err == nil && batch.kept.Tree == nil {
 		done["never read whole"]++
 	}
-	batch, err = runBatch(validatedBatchTree(valid), ops, nil, blockReadBacks{}, notInTransaction)
+	edited, err := editTree(valid, func() (*pmdoc.Node, error) { return tree, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err = runBatch(edited, ops, nil, blockReadBacks{}, notInTransaction)
 	if err == nil && batch.kept.Tree == nil {
 		done["reads nothing back"]++
 	}
@@ -230,6 +234,20 @@ func requireBatchLikeOneOnDocumentsOfItsOwn(t *testing.T, seed uint64, done map[
 	if same("the settled batch", describedBatch(batch, err), describedBatch(settleBatchTree(want))); err != nil {
 		done["refused"]++
 		return
+	}
+	settled, err := pmdoc.ValidateDocument(batch.tree, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	markdown, offsets, err := settled.RenderWithBlockOffsets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole := batch
+	whole.distinctIDs = false
+	same("the read-back of", batch.readBack(batch.tree, markdown, offsets), whole.readBack(batch.tree, markdown, offsets))
+	if batch.distinctIDs {
+		done["changed blocks read back"]++
 	}
 	for _, op := range ops {
 		done[op.Op]++
@@ -249,6 +267,40 @@ func renderingThatReadsBack(t *testing.T, valid pmdoc.ValidDocument) (*pmdoc.Ren
 	return &pmdoc.RenderedDocument{
 		Tree: valid.Node(), Markdown: markdown, Offsets: offsets, Layout: layout.WithReading(verdict.Reading), Schema: pmdoc.ServedSchema(),
 	}, nil
+}
+
+func TestABlockMovedToItsOwnPlaceBehindADeletedOneIsNamed(t *testing.T) {
+	t.Parallel()
+	tree, err := pmdoc.Parse("Before.\n\nDeleted.\n\nMoved.\n\nAfter.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index, id := range []string{"before", "deleted", "moved", "after"} {
+		tree.Children[index].SetID(id)
+	}
+	valid, err := pmdoc.ValidateDocument(tree, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, err := editTree(valid, func() (*pmdoc.Node, error) { return tree, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err := runBatch(start, []model.EditOp{{Op: "delete", Block: "deleted"}, {Op: "move", Block: "moved", After: "block:before"}}, nil, nil, notInTransaction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, written, err := batch.outcome(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markdown, offsets, err := written.RenderWithBlockOffsets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer := batch.readBack(written.Node(), markdown, offsets); !strings.Contains(answer, "moved paragraph: moved after before") {
+		t.Errorf("the answer is %q, want it to name the block that the edit moved", answer)
+	}
 }
 
 func TestAReplacementByBlocksWritesIntoNoBlockThatTwoTreesHold(t *testing.T) {

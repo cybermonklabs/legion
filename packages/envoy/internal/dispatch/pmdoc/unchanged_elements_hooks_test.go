@@ -68,7 +68,8 @@ func childrenListedBy(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, 
 	runs := (&RenderedDocument{Tree: before.Node()}).RunsTo(edited)
 	from := UpdateWork()
 	if err := doc.TransactE(func(txn *crdt.Transaction) error {
-		return UpdateEditedDocument(txn, fragment, before, runs, want, before.Node())
+		_, err := UpdateEditedDocument(txn, fragment, before, runs, want, before.Node())
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}

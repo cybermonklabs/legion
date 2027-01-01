@@ -823,6 +823,37 @@ func requireReadFromAndWrittenFrom(t *testing.T, element Element, since, creatab
 // tasks, but it cannot read or write one that holds merges.
 //
 //nolint:paralleltest // it installs the process-wide manifest at two versions.
+func TestAnEditUnderAnotherSchemaValidatesTheBlocksItLeaves(t *testing.T) {
+	const before = 10
+	doc, err := Parse(planTaskWithMerges("true") + "\nBeside it.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid, err := ValidateDocument(doc, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beside := quoteRange(t, doc, "Beside")
+	if _, err := valid.Splice(beside, inlineReplacement("Under")); err != nil {
+		t.Fatalf("the edit under the schema that the document was validated by: %v", err)
+	}
+	restore, err := UseManifestForTest(manifestAsOf(t, before))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", before, err)
+	}
+	t.Cleanup(restore)
+	refusal := doc.Validate()
+	if refusal == nil {
+		t.Fatalf("version %d admits a plan task carrying merges", before)
+	}
+
+	_, err = valid.Splice(beside, inlineReplacement("Under"))
+
+	if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "merges") {
+		t.Errorf("the edit beside a block of a later version = %v, want the refusal of the whole document: %v", err, refusal)
+	}
+}
+
 func TestTheAttributeMergesIsUnknownToABuildOneVersionBack(t *testing.T) {
 	const reads, creates = 11, 12
 	attribute := Element{Kind: AttributeElement, Block: "plan_task", Name: "merges"}
