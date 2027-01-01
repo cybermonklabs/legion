@@ -1455,11 +1455,14 @@ func TestExperimentReads(t *testing.T) {
 				PublishedAt: experimentsPublished}}
 		experimenttest.WriteSessions(t, store, fill)
 		paged := []string{"XA-6"}
-		whole, err := reader.ExperimentSessionSums(ctx, experimentsScope, paged, since, until, telemetry.ExperimentPage{}, "")
-		if err != nil || len(whole) != fill.Count {
-			t.Fatalf("UNKNOWN: the reader's sums of the page answer %d sessions (%v), want the fixture's %d", len(whole), err, fill.Count)
-		}
-		bytes := experimenttest.LastReadBytes(t, store, telemetrytest.DispatchReader, experimenttest.HoursView)
+		var whole []telemetry.ExperimentSessionSum
+		bytes := experimenttest.ReadBytes(t, store, telemetrytest.DispatchReader, experimenttest.HoursView, func() {
+			var err error
+			whole, err = reader.ExperimentSessionSums(ctx, experimentsScope, paged, since, until, telemetry.ExperimentPage{}, "")
+			if err != nil || len(whole) != fill.Count {
+				t.Fatalf("UNKNOWN: the reader's sums of the page answer %d sessions (%v), want the fixture's %d", len(whole), err, fill.Count)
+			}
+		})
 		middle, ids, err := reader.ExperimentPageMidpoint(ctx, experimentsScope, paged, since, until, telemetry.ExperimentPage{}, "")
 		if err != nil {
 			t.Fatal(err)
@@ -1470,11 +1473,12 @@ func TestExperimentReads(t *testing.T) {
 		halves := []telemetry.ExperimentPage{experimentPage("", middle), experimentPage(middle, "")}
 		var most uint64
 		for _, half := range halves {
-			rows, err := reader.ExperimentSessionSums(ctx, experimentsScope, paged, since, until, half, "")
-			if err != nil || len(rows) != fill.Count/2 {
-				t.Fatalf("unrestricted half [%q, %q) answers %d sessions (%v), want %d", half.FirstID, half.EndID, len(rows), err, fill.Count/2)
-			}
-			most = max(most, experimenttest.LastReadBytes(t, store, telemetrytest.DispatchReader, experimenttest.HoursView))
+			most = max(most, experimenttest.ReadBytes(t, store, telemetrytest.DispatchReader, experimenttest.HoursView, func() {
+				rows, err := reader.ExperimentSessionSums(ctx, experimentsScope, paged, since, until, half, "")
+				if err != nil || len(rows) != fill.Count/2 {
+					t.Fatalf("unrestricted half [%q, %q) answers %d sessions (%v), want %d", half.FirstID, half.EndID, len(rows), err, fill.Count/2)
+				}
+			}))
 		}
 		if most >= bytes {
 			t.Fatalf("UNKNOWN: a half of the page reads %d bytes and the page %d, so no read limit refuses the page and passes both halves", most, bytes)
@@ -1491,12 +1495,16 @@ func TestExperimentReads(t *testing.T) {
 		}
 		var sums []telemetry.ExperimentSessionSum
 		for _, half := range halves {
-			got, err := limited.ExperimentSessionSums(ctx, experimentsScope, paged, since, until, half, "")
-			if err != nil {
-				t.Fatalf("the half [%q, %q) of the refused page, under the same limit: %v", half.FirstID, half.EndID, err)
-			}
+			var got []telemetry.ExperimentSessionSum
+			read := experimenttest.ReadBytes(t, store, within, experimenttest.HoursView, func() {
+				var err error
+				got, err = limited.ExperimentSessionSums(ctx, experimentsScope, paged, since, until, half, "")
+				if err != nil {
+					t.Fatalf("the half [%q, %q) of the refused page, under the same limit: %v", half.FirstID, half.EndID, err)
+				}
+			})
 			t.Logf("the half [%q, %q) sums %d sessions in %d bytes, under the limit %d that refuses the page's %d", half.FirstID, half.EndID, len(got),
-				experimenttest.LastReadBytes(t, store, within, experimenttest.HoursView), limit, bytes)
+				read, limit, bytes)
 			sums = append(sums, got...)
 		}
 		if got, want := experimentSumLines(sums), experimentSumLines(whole); got != want {

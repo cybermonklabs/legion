@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Period is one period of a session's tie, a half-open window in UTC milliseconds.
@@ -390,22 +391,44 @@ func LimitedReader(t testing.TB, store *telemetrytest.Store, bytes uint64) telem
 	return login
 }
 
-// LastReadBytes is the bytes ClickHouse read for the newest statement login finished that names
-// view, from the store's query log.
-func LastReadBytes(t testing.TB, store *telemetrytest.Store, login telemetry.Login, view string) uint64 {
+// ReadBytes runs read, which must send login's one statement that names view, and is the bytes
+// ClickHouse read for that statement. It finds the statement by the query ID of its QueryStart row,
+// which the server logs before it runs the statement, and waits for that query ID's QueryFinish
+// row: the server can log it after the reader has the whole answer.
+func ReadBytes(t testing.TB, store *telemetrytest.Store, login telemetry.Login, view string, read func()) uint64 {
 	t.Helper()
 	admin := store.Client(telemetrytest.Admin)
-	if err := admin.Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
-		t.Fatalf("flush the store's logs: %v", err)
+	ask := func(statement string) string {
+		t.Helper()
+		answer, err := admin.Query(t.Context(), statement+" FORMAT TabSeparated")
+		if err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+		return strings.TrimSpace(answer)
 	}
-	answer, err := admin.Query(t.Context(), "SELECT read_bytes FROM system.query_log WHERE type = 'QueryFinish' AND user = "+quote(login.User)+
-		" AND position(query, "+quote(view)+") > 0 AND position(query, 'system.query_log') = 0 ORDER BY event_time_microseconds DESC LIMIT 1 FORMAT TabSeparated")
-	if err != nil {
-		t.Fatalf("read the bytes of %s's newest read of %s: %v", login.User, view, err)
+	flush := func() {
+		t.Helper()
+		if err := admin.Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
+			t.Fatalf("flush the store's logs: %v", err)
+		}
 	}
-	bytes, err := strconv.ParseUint(strings.TrimSpace(answer), 10, 64)
-	if err != nil || bytes == 0 {
-		t.Fatalf("UNKNOWN: the query log holds no finished read of %s by %s (%q)", view, login.User, answer)
+	since := ask("SELECT toString(now64(6))")
+	read()
+	flush()
+	started := ask("SELECT arrayStringConcat(arraySort(groupArray(query_id)), ' ') FROM system.query_log WHERE type = 'QueryStart' AND is_initial_query = 1 AND user = " +
+		quote(login.User) + " AND position(query, " + quote(view) + ") > 0 AND position(query, 'system.query_log') = 0 AND event_time_microseconds >= " + quote(since))
+	if started == "" || strings.Contains(started, " ") {
+		t.Fatalf("UNKNOWN: %s started the statements [%s] that name %s since %s, want one", login.User, started, view, since)
+	}
+	ended := testwait.Until(t, "the query log to hold how the statement "+started+" of "+login.User+" ended", func() (string, bool) {
+		flush()
+		ended := ask("SELECT concat(toString(type), ' ', toString(read_bytes)) FROM system.query_log WHERE query_id = " + quote(started) + " AND type != 'QueryStart'")
+		return ended, ended != ""
+	})
+	kind, count, _ := strings.Cut(ended, " ")
+	bytes, err := strconv.ParseUint(count, 10, 64)
+	if kind != "QueryFinish" || err != nil || bytes == 0 {
+		t.Fatalf("UNKNOWN: the statement %s of %s that names %s ended %q, want a QueryFinish row that read some bytes", started, login.User, view, ended)
 	}
 	return bytes
 }
