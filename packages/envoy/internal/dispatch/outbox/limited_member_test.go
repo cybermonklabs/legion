@@ -157,7 +157,7 @@ func TestACopyOfALimitedMembersEventGoesOnlyToLoginsThatNameItsProject(t *testin
 			}
 
 			sent := payloadsByTopic(publisher)
-			onIssue := sent[contracts.LegacyDispatchIssueSubject("T-1", event.Type)]
+			onIssue := sent[contracts.DispatchIssueSubject("TT", "T-1", event.Type)]
 			whole, marked := strings.CutSuffix(onIssue, test.onTopic+"}")
 			if !marked || strings.Contains(whole, "protected_projects") || strings.Contains(whole, "payload_omitted") != test.small {
 				t.Fatalf("the issue's subject took %q, want the event with its payload left out %t and %q at its end", onIssue, test.small, test.onTopic)
@@ -167,7 +167,7 @@ func TestACopyOfALimitedMembersEventGoesOnlyToLoginsThatNameItsProject(t *testin
 			if test.onTopic != "" {
 				reached, role.State, role.SessionID = []string{"with-login"}, "will_keep", nil
 			}
-			want := map[string]string{contracts.DispatchIssueSubject("TT", "T-1", event.Type): onIssue}
+			want := map[string]string{}
 			for _, session := range reached {
 				want[contracts.LegacyAgentSubject(session)] = whole + test.direct + "}"
 			}

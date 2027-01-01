@@ -90,7 +90,7 @@ func TestAPageTimesOnlyTheEventsCommittedSinceItSubscribed(t *testing.T) {
 			other := testserver.CreatePlainIssue(t, rig.Handler, "LATE")
 			if test.aProjectIsPrivate {
 				testserver.CreatePlainIssue(t, rig.Handler, "PRIVATE")
-				testserver.MakeProjectPrivate(t, rig.Database, api.ServerDepsForTest(rig.Served), "PRIVATE")
+				testserver.MakeProjectPrivate(t, rig.Database, *api.ServerDepsForTest(rig.Served), "PRIVATE")
 			}
 			reads := rig.holdableReads()
 			open := func() *testserver.SocketClient {

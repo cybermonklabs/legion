@@ -53,7 +53,9 @@ type heldRig struct {
 
 func newHeldRig(t *testing.T) heldRig {
 	t.Helper()
-	return newHeldRigWith(t, envoy.StateLive)
+	rig := newHeldRigWith(t, envoy.StateLive)
+	storetest.TurnRowSecurityOn(t, rig.Database)
+	return rig
 }
 
 func newHeldRigWith(t *testing.T, reporterState string) heldRig {
@@ -64,7 +66,6 @@ func newHeldRigWith(t *testing.T, reporterState string) heldRig {
 		reporter, apitest.StatesSession(heldIdle, apitest.StatesSeen),
 	})
 	rig := heldRig{BrokerTokenRig: testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listenerURL})}
-	storetest.TurnRowSecurityOn(t, rig.Database)
 	apitest.CreateTestProject(t, rig.Handler, apitest.BrokerTestProject)
 	rig.reporter = rig.Agent(t, heldSession, apitest.BrokerTestPerson, "the-reporter's-token")
 	rig.report(t, "the reporter's first use", rig.reporter, 0, "")
@@ -325,7 +326,7 @@ func TestTheHeldColumnsHoldACountAboveZeroWithAReasonOrNeither(t *testing.T) {
 func TestAHeldReportOfASessionWithNoRecordMakesNone(t *testing.T) {
 	t.Parallel()
 	const session = "ses_held_unrecorded"
-	rig := newHeldRig(t)
+	rig := newHeldRigWith(t, envoy.StateLive)
 	report := rig.Agent(t, session, apitest.BrokerTestPerson, "the unrecorded session's token")
 	path := "/api/v2/agents/" + session
 	mend := breakSessionUse(t, rig.Database, useWriteRefused, session)

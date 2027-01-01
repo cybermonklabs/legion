@@ -125,7 +125,7 @@ func TestTheCommentOnAnUndeliveredDeliveryNamesThePeopleBehindTheDelivery(t *tes
 		if err != nil || commit == nil {
 			t.Fatalf("the end of the send queued a comment %t with error %v, want one", commit != nil, err)
 		}
-		if err := commit(t.Context(), func(context.Context, pgx.Tx) error { return nil }); err != nil {
+		if _, err := commit(t.Context(), func(context.Context, pgx.Tx) error { return nil }); err != nil {
 			t.Fatalf("commit the comment: %v", err)
 		}
 		var causedBy string
