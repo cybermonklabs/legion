@@ -1093,7 +1093,7 @@ begin
     if v_keys is null then
         return;
     end if;
-    -- One search for all keys compares each row that it finds with every key, which takes minutes for the issues of a project.
+    -- One search for all keys compares each row that it finds with every key, which takes minutes for a subtree of thousands.
     -- The pattern of an address costs more than the searches, so it runs once for each link.
     with named as materialized (
         select public.item_search_hashes(array[key]) as hashes from unnest(v_keys) k(key)
@@ -1151,12 +1151,17 @@ end $$;
 create or replace function public.projects_item_claims() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
-    v_keys text[];
+    v_writes jsonb;
 begin
-    select array_agg(i.key) into v_keys
-    from new_rows n join old_rows o on o.key = n.key join public.issues i on i.project_key = n.key
-    where n.default_repo is distinct from o.default_repo;
-    perform public.refresh_issue_pull_request_item_claims(v_keys);
+    -- A default repository decides only whether the words of a pull request of that repository chose its issue. A head row says so
+    -- by itself, and without an issue there is nothing to say.
+    select jsonb_agg(distinct jsonb_build_object('repo', moved.repo, 'number', d.number)) into v_writes
+    from new_rows n join old_rows o on o.key = n.key
+    cross join lateral unnest(array[lower(o.default_repo), lower(n.default_repo)]) moved(repo)
+    join public.delivery_pull_requests d on regexp_replace(lower(d.repo), '\.git$', '') = moved.repo
+    where lower(n.default_repo) is distinct from lower(o.default_repo) and d.issue_key is not null
+        and not exists (select from public.pull_request_heads h where regexp_replace(lower(h.repo), '\.git$', '') = moved.repo and h.number = d.number);
+    perform public.maintain_pull_request_item_claims(v_writes);
     return null;
 end $$;
 

@@ -189,21 +189,16 @@ func TestAMovedIssueFindsEveryPullRequestThatNamesItsSubtreeByAnIndex(t *testing
 		if !indexed {
 			exec(`set local enable_bitmapscan = off`)
 		}
-		for _, move := range []string{
-			`update issues set parent_key = 'FIND-1' where key = 'FIND-2'`,
-			`update projects set default_repo = 'acme/moved' where key = 'FIND'`,
-		} {
-			exec(`delete from pull_request_item_claim_marks`)
-			if searched := pullRequestsReadInOrder(t, tx, func() { exec(move) }); (searched == 0) != indexed {
-				t.Errorf("%s reads %d rows one after another, with its indexes in use: %t", move, searched, indexed)
-			}
-			var marked []int
-			if err := tx.QueryRow(ctx, `select array_agg(distinct number order by number) from pull_request_item_claim_marks where repo = 'acme/found'`).Scan(&marked); err != nil {
-				t.Fatal(err)
-			}
-			if !slices.Equal(marked, want) {
-				t.Errorf("%s marks the pull requests %v, want %v", move, marked, want)
-			}
+		exec(`delete from pull_request_item_claim_marks`)
+		if searched := pullRequestsReadInOrder(t, tx, func() { exec(`update issues set parent_key = 'FIND-1' where key = 'FIND-2'`) }); (searched == 0) != indexed {
+			t.Errorf("the move reads %d rows one after another, with its indexes in use: %t", searched, indexed)
+		}
+		var marked []int
+		if err := tx.QueryRow(ctx, `select array_agg(distinct number order by number) from pull_request_item_claim_marks where repo = 'acme/found'`).Scan(&marked); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(marked, want) {
+			t.Errorf("the move marks the pull requests %v, want %v", marked, want)
 		}
 		if err := tx.Rollback(ctx); err != nil {
 			t.Fatal(err)
