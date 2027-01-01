@@ -4,8 +4,10 @@ package routes_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,7 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // An entry may answer in another form than the address whose name it has. What one of the two hides in
@@ -75,6 +80,83 @@ func TestAnEntryMayAnswerInAnotherFormThatHidesTheSame(t *testing.T) {
 			changeCase(row, "vote", func(stated *core.Case) { stated.Entry.Query = switchedQuery{} })
 		}, beside: []core.RouteRowForTest{faultPosts().Cases["vote"].Entry}}, "differs from it in Query"),
 	})
+}
+
+// Each row that the checks go over has a name of its own. An entry equal to the row of its name is
+// that row; one in another form is a second row, under the address and the case that a client calls.
+func TestAnEntryInAnotherFormIsARowOfItsOwn(t *testing.T) {
+	t.Parallel()
+	const vote, called = "POST /api/v2/issues/{key}/made-up-votes", "POST /api/v2/made-up-posts (vote)"
+	served := func() core.RouteRowForTest { return faultPosts().Cases["vote"].Entry }
+	created := func(stated *core.Case) { stated.Entry.Shape.Status = http.StatusAccepted }
+	inAnotherForm := faultPosts()
+	changeCase(&inAnotherForm, "vote", created)
+	elsewhere := faultLone()
+	elsewhere.Pattern, elsewhere.Cases = "/made-up-votes", core.Cases{"note": {Entry: served(), Path: map[string]string{"key": "issue"}}}
+	tried := faultPosts()
+	changeDry(&tried, "note", created)
+	for name, stated := range map[string]struct {
+		rows []core.RouteRowForTest
+		want []string
+	}{
+		"an entry without an old address":   {rows: []core.RouteRowForTest{faultPosts()}, want: []string{vote}},
+		"an entry equal to its old address": {rows: []core.RouteRowForTest{served(), faultPosts()}, want: []string{vote}},
+		"an entry in another form":          {rows: []core.RouteRowForTest{served(), inAnotherForm}, want: []string{vote, called}},
+		"two addresses and no old one":      {rows: []core.RouteRowForTest{elsewhere, inAnotherForm}, want: []string{vote, called}},
+		"a dry run in another form": {rows: []core.RouteRowForTest{tried.DryRun["note"].Entry, faultPosts(), tried},
+			want: []string{vote, "POST /api/v2/made-up-posts (note, dry run)"}},
+	} {
+		var routes []core.ApiRoute
+		for _, row := range stated.rows {
+			routes = append(routes, requestkit.MountRowForTest(row)...)
+		}
+		var names []string
+		for _, route := range core.RoutesAndEntries(routes) {
+			names = append(names, route.TableName())
+		}
+		if sorted := slices.Sorted(slices.Values(names)); len(slices.Compact(sorted)) != len(names) {
+			t.Errorf("%s: two rows have one name: %q", name, names)
+		}
+		names = slices.DeleteFunc(names, func(held string) bool { return held != vote && !strings.Contains(held, "(") })
+		if !slices.Equal(names, stated.want) {
+			t.Errorf("%s: the rows are %q, want %q", name, names, stated.want)
+		}
+	}
+}
+
+// The start reads the form of an entry while its old address still serves another one.
+func TestTheServerStartsWithNoFaultInTheFormOfACaseWhoseOldAddressStays(t *testing.T) {
+	t.Parallel()
+	for name, stated := range map[string]struct {
+		status int
+		said   string
+	}{
+		"another form":              {status: http.StatusAccepted},
+		"a form without its status": {said: "POST /api/v2/made-up-posts (note): no shape"},
+	} {
+		row := faultPosts()
+		held := func(stated *core.Case) { stated.Entry.Sight = core.SightPathForAPI }
+		changeCase(&row, "note", held)
+		changeCase(&row, "vote", held)
+		changeDry(&row, "note", held)
+		old := row.Cases["note"].Entry
+		changeCase(&row, "note", func(held *core.Case) { held.Entry.Shape.Status = stated.status })
+		registries := testserver.RegistriesWithRows(
+			func(*core.Server) core.RouteRow { return old },
+			func(*core.Server) core.RouteRow { return row })
+		said := ""
+		func() {
+			defer func() {
+				if refused := recover(); refused != nil {
+					said = fmt.Sprint(refused)
+				}
+			}()
+			app.MountTableForTest(registries)(&routing.RecordingMux{}, t.Context(), core.Deps{Docs: callerDocumentService{}})
+		}()
+		if stated.said == "" && said != "" || !strings.Contains(said, stated.said) {
+			t.Errorf("%s: the start said %q, want %q", name, said, stated.said)
+		}
+	}
 }
 
 // A write that is repeated under its Idempotency-Key at the other address gets the answer as it was

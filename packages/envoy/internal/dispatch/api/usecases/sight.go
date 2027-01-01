@@ -31,7 +31,7 @@ func (s *Server) documentSocketViewer(r *http.Request) (*http.Request, model.Vie
 func SightClassRefusals(routes []core.ApiRoute) []string {
 	var refused []string
 	for _, route := range routes {
-		name := route.Method + " " + route.Pattern
+		name := route.TableName()
 		_, addressed := core.SightRows[route.ProjectOf]
 		pathHeld := requestkit.SightReadsPathRow(route.Sight)
 		switch {

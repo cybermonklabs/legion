@@ -11,7 +11,7 @@ func unstatedKeptAnswers(routes []core.ApiRoute) []string {
 	var refused []string
 	for _, route := range routes {
 		if usecases.KeyedMethod(route) && !requestkit.SightReadsPathRow(route.Sight) && usecases.KeptAnswerOf(route) == usecases.KeptUnstated {
-			refused = append(refused, route.Method+" "+route.Pattern)
+			refused = append(refused, route.TableName())
 		}
 	}
 	return refused
@@ -28,7 +28,7 @@ func recoveredNamingWrites(routes []core.ApiRoute) []string {
 		switch usecases.KeptAnswerOf(route) {
 		case usecases.KeptIssue, usecases.KeptProject, usecases.KeptQuestion, usecases.KeptCheck, usecases.KeptRun:
 			if route.Replay != nil || route.Resumes || route.KeyedFor != nil {
-				refused = append(refused, route.Method+" "+route.Pattern)
+				refused = append(refused, route.TableName())
 			}
 		}
 	}

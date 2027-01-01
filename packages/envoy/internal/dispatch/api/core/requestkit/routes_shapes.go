@@ -11,7 +11,7 @@ import (
 func ShapelessRoutes(routes []core.ApiRoute) []string {
 	var shapeless []string
 	for _, route := range routes {
-		name := route.Method + " " + route.Pattern
+		name := route.TableName()
 		shape := route.Shape
 		switch {
 		case !route.Columns:

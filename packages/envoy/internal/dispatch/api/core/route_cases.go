@@ -252,6 +252,14 @@ type CaseEntry struct {
 	Route  ApiRoute          `json:"-" dispatch:"private"`
 }
 
+// Title names the entry among those of its route: by its case, and whether it is the dry run.
+func (entry CaseEntry) Title() string {
+	if entry.DryRun {
+		return entry.Name + ", dry run"
+	}
+	return entry.Name
+}
+
 // MountCases gives a mounted route the entries of its cases and then those of their dry runs, in
 // the order of their names, the largest of their limits of a body where the row states none, and the
 // Pick of a choice that its By states in words alone.
@@ -263,6 +271,7 @@ func (route *ApiRoute) MountCases() {
 			held := cases[name]
 			entry := CaseEntry{Name: name, DryRun: len(route.Entries) >= len(route.Cases), Path: map[string]string{}, Takes: held.Takes}
 			entry.Route = ApiRoute{RouteRow: held.Entry, Version: ApiV2, Columns: true, Ref: RouteRef{Entry: true}, Called: RowAddress{Method: route.Method, Pattern: route.Pattern}}
+			entry.Route.CalledCase = entry.Title()
 			entry.Route.Versions = OnlyV2
 			entry.Route.ProjectOf = ProjectPathOf(held.Entry.ProjectOf, held.Entry.Pattern)
 			entry.Route.Pattern = VersionPrefix(ApiV2) + held.Entry.Pattern
@@ -339,26 +348,42 @@ func AnsweringRoutes(routes []ApiRoute) iter.Seq[*ApiRoute] {
 	}
 }
 
-// RoutesAndEntries are routes as the checks of the table judge them: AnsweringRoutes, and once an
-// entry that its old address serves too.
+// RoutesAndEntries are routes as the checks of the table judge them, each under a TableName of its
+// own: AnsweringRoutes, without an entry that a row of its name is equal to. An entry that answers
+// in another form than that row is OtherForm.
 func RoutesAndEntries(routes []ApiRoute) []ApiRoute {
 	judged := make([]ApiRoute, 0, len(routes))
-	served := make(map[string]bool, len(routes))
+	rows := make(map[string]*RouteRow, len(routes))
 	for index := range routes {
 		if !routes[index].HasCases() {
-			served[routes[index].Method+" "+routes[index].Pattern] = true
+			rows[routes[index].TableName()] = &routes[index].RouteRow
 		}
 	}
 	for route := range AnsweringRoutes(routes) {
-		if name := route.Method + " " + route.Pattern; route.Ref.Entry {
-			if served[name] {
+		answering := *route
+		if route.Ref.Entry {
+			row, named := rows[route.TableName()]
+			switch {
+			case !named:
+				rows[route.TableName()] = &route.RouteRow
+			case len(DifferingColumns(*row, route.RouteRow)) == 0:
 				continue
+			default:
+				answering.OtherForm = true
 			}
-			served[name] = true
 		}
-		judged = append(judged, *route)
+		judged = append(judged, answering)
 	}
 	return judged
+}
+
+// TableName names the route among RoutesAndEntries: by its method and pattern, and an entry of
+// OtherForm by the address that a client calls and its case.
+func (route ApiRoute) TableName() string {
+	if route.OtherForm {
+		return route.Called.Method + " " + route.Called.Pattern + " (" + route.CalledCase + ")"
+	}
+	return route.Method + " " + route.Pattern
 }
 
 // AuthForAPI is what the descriptions of the routes say of the caller, and for a route with cases

@@ -36,7 +36,7 @@ func CallerRuleRefusals(routes []core.ApiRoute, sockets []core.RouteDecl) []stri
 		}
 	}
 	for _, route := range routes {
-		name := route.Method + " " + route.Pattern
+		name := route.TableName()
 		refuse(name, route.Caller)
 		facts, kind := core.CallerKindFactsOf(route.Caller.Kind), requestkit.CallerKindName(route.Caller.Kind)
 		switch oneSession := access.AddressesOneSession(route); {

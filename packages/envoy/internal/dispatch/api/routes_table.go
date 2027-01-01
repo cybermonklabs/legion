@@ -22,7 +22,7 @@ func hasIDWildcard(pattern string) bool {
 func undecidedIDRoutes(routes []core.ApiRoute) []string {
 	var undecided []string
 	for _, route := range routes {
-		name := route.Method + " " + route.Pattern
+		name := route.TableName()
 		entry := route.IDs
 		source := "its ID"
 		if route.Columns {
@@ -58,9 +58,9 @@ func undecidedIDRoutes(routes []core.ApiRoute) []string {
 func readClassRefusals(routes []core.ApiRoute) []string {
 	var refused []string
 	for _, route := range routes {
-		name, entry := route.Method+" "+route.Pattern, route.Read
+		name, row, entry := route.TableName(), route.Method+" "+route.Pattern, route.Read
 		if route.CallerIntrospection {
-			if !apirequestkit.CallerIntrospectionRoutes(name) {
+			if !apirequestkit.CallerIntrospectionRoutes(row) {
 				refused = append(refused, name+": this route may not state CallerIntrospection")
 			}
 			if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
@@ -84,11 +84,11 @@ func readClassRefusals(routes []core.ApiRoute) []string {
 		switch entry.AsOf {
 		case core.AsOfAnswersForAPI, core.AsOfNoHistoryForAPI:
 		case core.AsOfCallerForAPI:
-			if !usecases.AsOfCallerRows(name) {
+			if !usecases.AsOfCallerRows(row) {
 				refused = append(refused, name+": its read class's AsOf is asOfCaller, which only "+apiaccess.AsOfCallerRow+" and "+apirequestkit.AsOfCallerV2Row+" may hold: the route would answer a read-only token's cut with the present")
 			}
 		case core.AsOfMemberReadsForAPI:
-			if !apirequestkit.AsOfMemberReadsRows(name) {
+			if !apirequestkit.AsOfMemberReadsRows(row) {
 				refused = append(refused, name+": its read class's AsOf is asOfMemberReads, which only "+apirequestkit.AsOfMemberReadsRow+" and "+apirequestkit.AsOfMemberReadsV2Row+" may hold: the route must leave each single read to answer a read-only token's cut")
 			}
 		case apirequestkit.AsOfUnset:

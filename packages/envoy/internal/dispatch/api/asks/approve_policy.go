@@ -15,7 +15,7 @@ func ApprovePolicyFaults(table []core.ApiRoute) []string {
 	var faults []string
 	for _, route := range table {
 		if fault := approveFault(route); fault != "" {
-			faults = append(faults, route.Method+" "+route.Pattern+" "+fault)
+			faults = append(faults, route.TableName()+" "+fault)
 		}
 	}
 	slices.Sort(faults)

@@ -438,7 +438,7 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 func UndecodableRoutes(routes []core.ApiRoute) []string {
 	var faults []string
 	for _, route := range routes {
-		name := route.Method + " " + route.Pattern
+		name := route.TableName()
 		if (!route.Decoded() || route.Body.Sensitive ||
 			(route.Body.Kind != core.BodyJSONForAPI && route.Body.Kind != core.BodyStateUnionForAPI && route.Body.Kind != core.BodyKindUnionForAPI)) &&
 			access.AddressesSessions(route.Body) {

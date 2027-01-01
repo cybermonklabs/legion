@@ -12,7 +12,7 @@ func MisplacedIssueTargets(routes []core.ApiRoute) []string {
 	var refused []string
 	for _, route := range routes {
 		if route.TargetsPathIssue && !RowHeld(issueTargetRows, route.RowAddress().Method, route.RowAddress().Pattern) {
-			refused = append(refused, route.Method+" "+route.Pattern)
+			refused = append(refused, route.TableName())
 		}
 	}
 	return refused

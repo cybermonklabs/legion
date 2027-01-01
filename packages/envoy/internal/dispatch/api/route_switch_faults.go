@@ -250,14 +250,8 @@ func (held *switchCase) reads(field string) bool {
 	return slices.Contains(slices.Collect(maps.Values(held.path)), field)
 }
 
-func zero(columns ...any) {
-	for _, column := range columns {
-		reflect.ValueOf(column).Elem().SetZero()
-	}
-}
-
 func columnsOfEntries(row core.RouteRow) []string {
-	zero(&row.Method, &row.Pattern, &row.Description, &row.Versions, &row.Internal, &row.Resource, &row.Kind, &row.Key, &row.TimeFields, &row.Position, &row.CrossProject,
+	core.ClearColumns(&row.Method, &row.Pattern, &row.Description, &row.Versions, &row.Internal, &row.Resource, &row.Kind, &row.Key, &row.TimeFields, &row.Position, &row.CrossProject,
 		&row.Query, &row.Body, &row.Shape, &row.Refusals, &row.RefusalForm, &row.List, &row.CLI, &row.NoCommand, &row.DataChecks, &row.BodyLimit, &row.NoSession,
 		&row.By, &row.Cases, &row.DryRun)
 	var stated []string
@@ -289,7 +283,7 @@ func driftFaults(routes []core.ApiRoute) []string {
 			refuse := func(format string, words ...any) {
 				faults = append(faults, fmt.Sprintf("%s %s: the entry of %s is %s, and another row of that name ", route.Method, route.Pattern, entry.Name, name)+fmt.Sprintf(format, words...))
 			}
-			if columns := differingColumns(withoutForm(row), withoutForm(entry.Route.RouteRow)); len(columns) > 0 {
+			if columns := core.DifferingColumns(withoutForm(row), withoutForm(entry.Route.RouteRow)); len(columns) > 0 {
 				refuse("differs from it in %s", strings.Join(columns, ", "))
 			}
 			if row.Method == http.MethodGet {
@@ -308,10 +302,10 @@ func driftFaults(routes []core.ApiRoute) []string {
 }
 
 func withoutForm(row core.RouteRow) core.RouteRow {
-	zero(&row.Shape.Status, &row.Shape.Response, &row.Shape.Also, &row.Shape.Refusals, &row.Shape.Headers, &row.Shape.Nullable, &row.Shape.Advice, &row.Shape.OtherAdvice,
+	core.ClearColumns(&row.Shape.Status, &row.Shape.Response, &row.Shape.Also, &row.Shape.Refusals, &row.Shape.Headers, &row.Shape.Nullable, &row.Shape.Advice, &row.Shape.OtherAdvice,
 		&row.Refusals, &row.RefusalForm, &row.Caller.Refusal)
 	if row.Method == http.MethodGet {
-		zero(&row.Query, &row.Position, &row.List)
+		core.ClearColumns(&row.Query, &row.Position, &row.List)
 	}
 	return row
 }
@@ -321,66 +315,6 @@ func cutsIn(cuts []string) string {
 		return "nothing"
 	}
 	return strings.Join(cuts, " and ")
-}
-
-func differingColumns(left, right core.RouteRow) []string {
-	for _, row := range []*core.RouteRow{&left, &right} {
-		zero(&row.Handler, &row.Description, &row.CLI, &row.NoCommand, &row.Versions, &row.By, &row.Cases, &row.DryRun)
-	}
-	var columns []string
-	one, other := reflect.ValueOf(left), reflect.ValueOf(right)
-	for index := range one.NumField() {
-		if !alike(one.Field(index), other.Field(index)) {
-			columns = append(columns, one.Type().Field(index).Name)
-		}
-	}
-	return columns
-}
-
-func alike(one, other reflect.Value) bool {
-	if one.Type() == reflect.TypeFor[reflect.Type]() {
-		return one.Equal(other)
-	}
-	switch one.Kind() {
-	case reflect.Interface:
-		if one.IsNil() || other.IsNil() {
-			return one.IsNil() == other.IsNil()
-		}
-		return one.Elem().Type() == other.Elem().Type() && alike(one.Elem(), other.Elem())
-	case reflect.Map:
-		for _, key := range one.MapKeys() {
-			if value := other.MapIndex(key); !value.IsValid() || !alike(one.MapIndex(key), value) {
-				return false
-			}
-		}
-		return one.Len() == other.Len()
-	case reflect.Func:
-		return one.IsNil() == other.IsNil()
-	case reflect.Struct:
-		for index := range one.NumField() {
-			if !alike(one.Field(index), other.Field(index)) {
-				return false
-			}
-		}
-		return true
-	case reflect.Pointer:
-		if one.IsNil() || other.IsNil() {
-			return one.IsNil() == other.IsNil()
-		}
-		return alike(one.Elem(), other.Elem())
-	case reflect.Slice:
-		if one.Len() != other.Len() {
-			return false
-		}
-		for index := range one.Len() {
-			if !alike(one.Index(index), other.Index(index)) {
-				return false
-			}
-		}
-		return true
-	default:
-		return one.Equal(other)
-	}
 }
 
 func ownerFaults(served *routeSwitch) []string {

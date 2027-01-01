@@ -149,7 +149,7 @@ func (s *Server) UndecidableWrites(routes []core.ApiRoute) []string {
 		if route.Method == http.MethodGet {
 			continue
 		}
-		name := route.Method + " " + route.Pattern
+		name := route.TableName()
 		switch route.Scope {
 		case core.ScopeSessionForAPI, core.ScopeDeploymentForAPI, core.ScopeProjectInBodyForAPI, core.ScopeNoWriteForAPI:
 		case core.ScopeProjectForAPI:

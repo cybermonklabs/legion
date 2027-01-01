@@ -73,7 +73,7 @@ func ControllerRuleFaults(routes []core.ApiRoute) []string {
 		return ""
 	}
 	for _, route := range routes {
-		name := route.Method + " " + route.Pattern
+		name := route.TableName()
 		if CallerRuleAlternative(route.Caller) == core.ControllerRuleForAPI {
 			if fault := placed(route, CallerRuleScopes(route.Caller)); fault != "" {
 				faults = append(faults, name+": "+fault)
