@@ -415,11 +415,12 @@ func TestADefiniteAskCountsItsFlushBehindTheSubjectItSentWhereItsCallerReusesIts
 	t.Cleanup(func() { definiteAskFlushAnswered.Store(nil) })
 	counted := make(chan []string, 1)
 	got := definiteWithin(t, connectBudget, ownDial(&own, DialWith(url)), func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
+		refusals := askRefusalsOf(nc)
 		msg := &nats.Msg{Subject: "definite.asked"}
 		reply, err := AskDefinitely(ctx, nc, msg)
 		msg.Subject = "definite.other"
 		close(reused)
-		counted <- flushedOn(ctx, nc)
+		counted <- flushedOn(ctx, refusals)
 		return reply, err
 	})
 	var subjects []string
@@ -433,8 +434,10 @@ func TestADefiniteAskCountsItsFlushBehindTheSubjectItSentWhereItsCallerReusesIts
 	}
 }
 
-func flushedOn(ctx context.Context, nc *nats.Conn) []string {
-	refusals := askRefusalsOf(nc)
+func flushedOn(ctx context.Context, refusals *askRefusals) []string {
+	if refusals == nil {
+		return nil
+	}
 	for {
 		refusals.mu.Lock()
 		subjects := slices.Sorted(maps.Keys(refusals.flushed))
