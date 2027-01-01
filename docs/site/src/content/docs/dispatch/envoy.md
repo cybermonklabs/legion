@@ -155,13 +155,21 @@ Only the merge window's App (`ENVOY_MERGE_WINDOW_APP_ID`) can supply a `status` 
 A copy past the bus's maximum payload is stored as a marker that names the delivery and object.
 Dispatch reads a body-free receipt for every copy from `ENVOY_CI_RECEIPTS`, which retains receipts for up to 72 hours.
 Before publishing the copy, the listener stores a receipt with the copy stream's creation time in Unix microseconds and a lower bound on the copy sequence.
-JetStream accepts the copy only when it still holds the listener's marker for that incarnation.
-After JetStream acknowledges the copy, the listener confirms the epoch and stores a second receipt with the exact accepted sequence.
+The listener takes the epoch before it stores that receipt, and after the stream acknowledges the copy it asks the stream's leader for the epoch again.
+It stores a second receipt with the exact accepted sequence only when that answer is the epoch it took before the first receipt.
+When the answer is another epoch or no stream, or the read fails, the delivery gets a 503 and that attempt stores no second receipt; `envoy-dispatch redeliver-webhooks` asks GitHub to send failed deliveries again.
 Neither receipt uses `Nats-Msg-Id`.
 The listener finishes these stores and the CI lane's write before it writes its own CI records and before it notifies any session.
 So a delivery whose record write is refused with a 503, and that GitHub never sends again, is still whole in Dispatch.
 When a store fails or the epoch cannot be confirmed, the listener still writes its records and publishes the delivery's envelopes, and then answers with the error of the store.
-The [webhook redelivery sweep](/legion/dispatch/server/webhook-redelivery/) can ask GitHub to send the delivery again.
+
+This check has a limit after a recreation.
+A reply to a stream delete is evidence only about the server that sent it: a member that sees no group leader can send it, and so can the metadata leader when every peer of the group is offline, and nothing retires every former replica.
+A server that still holds the deleted stream and counts itself its leader can then answer the read first with the old epoch, and the receipts name the old epoch with the new stream's sequence.
+Dispatch still applies the copy when its consumer reads it from the new stream.
+If that copy is lost first, the receipt cannot repair it: either Dispatch never records the delivery's CI state from events, or it keeps the receipt open and the merge window does not merge that head commit until a new push or until the operator clears the receipt.
+JetStream does not check the epoch when it takes the copy, so a stream replaced between the first receipt and the publish takes the copy with no receipt of its epoch at or below it; the epoch read after the acknowledgement answers that attempt 503, and only the redelivery's second receipt names the copy.
+Suspend the CI lane and drain the copy writers before you replace the stream, as [CI repair](/legion/dispatch/server/ci-repair/) says.
 When an answer names an epoch whose stream a newer one had replaced before the read was sent, the listener logs the WARN line `CI copy stream identity: a read answered the epoch of a replaced stream` and counts it in `envoy_listener_ci_copy_stale_epoch_answers_total`.
 Before you delete or recreate `ENVOY_CI_COPIES`, and when you see that line, follow [Recreating `ENVOY_CI_COPIES`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#recreating-envoy_ci_copies).
 

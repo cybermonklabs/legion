@@ -127,8 +127,10 @@ A stream identity change or insufficient receipt coverage leaves the record unkn
 The webhook listener stores a receipt in `ENVOY_CI_RECEIPTS` before publishing a copy to `ENVOY_CI_COPIES`.
 The receipt names the copy stream incarnation and the sequence after the last copy the listener saw.
 Another delivery can take that sequence before the copy arrives.
-JetStream checks that the copy stream still holds the writer's marker for that incarnation before accepting the copy.
-The listener then stores the broker's accepted sequence before answering GitHub with success.
+JetStream does not check the incarnation: a stream replaced between the receipt and the publish takes the copy.
+So after the broker acknowledges the copy, the listener reads the copy stream's incarnation from its leader again; where it changed, the listener answers 503 and stores no accepted sequence, and the redelivery copies the delivery again.
+Otherwise the listener stores the broker's accepted sequence before answering GitHub with success.
+A copy that lands in a replacement this way has no receipt of that incarnation at or below it, only the redelivery's receipt that names its accepted sequence; the rule below on replacing either stream excludes it.
 The [webhook redelivery sweep](/legion/dispatch/server/webhook-redelivery/) retries 5xx answers for the GitHub App's webhook.
 
 Dispatch uses the accepted sequence to prove the delivery belongs to a lost range before it asks GitHub for the object.
