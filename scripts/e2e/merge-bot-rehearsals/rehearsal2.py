@@ -45,6 +45,9 @@ import tarfile
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -115,10 +118,38 @@ def run(cmd, **kw) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
 
+_gcs_token: list = []
+
+
 def gcs_cat(uri: str):
-    """The object's text, or None when it does not exist or cannot be read."""
-    p = run(["gcloud", "storage", "cat", uri])
-    return p.stdout if p.returncode == 0 else None
+    """The object's text, or None when it does not exist or cannot be read. It reads the storage JSON API with
+    one access token from gcloud: `gcloud storage cat` took about a minute of several cores for each 8 KiB
+    object in this pod, which made `status` over 38 parts run past 15 minutes."""
+    m = re.match(r"^gs://([^/]+)/(.+)$", uri)
+    if not m:
+        die(f"not a gs:// object: {uri}")
+    with lock:
+        if not _gcs_token:
+            p = run(["gcloud", "auth", "print-access-token"])
+            if p.returncode != 0 or not p.stdout.strip():
+                die(f"gcloud auth print-access-token failed: {p.stderr[:300]}", 3)
+            _gcs_token.append(p.stdout.strip())
+    url = f"https://storage.googleapis.com/storage/v1/b/{m.group(1)}/o/{urllib.parse.quote(m.group(2), safe='')}?alt=media"
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {_gcs_token[0]}"})
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                return r.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            if e.code < 500 and e.code != 429:
+                print(f"rehearsal2: reading {uri}: HTTP {e.code}", file=sys.stderr)
+                return None
+        except (urllib.error.URLError, TimeoutError) as e:
+            print(f"rehearsal2: reading {uri}: {e}", file=sys.stderr)
+        time.sleep(5 * (attempt + 1))
+    return None
 
 
 # ---------------------------------------------------------------- stagings and pick
@@ -428,6 +459,10 @@ def cmd_status(a) -> None:
     neither = [l.strip() for l in (qwork / "tests-neither.txt").read_text().splitlines() if l.strip()]
     covered: dict[str, list[str]] = {}
     train_runs, unknown, failed_parts = [], [], []
+    rids = [((state["parts"].get(p["name"], {}).get("tries") or [{}])[-1]).get("run") for p in plan["parts"]]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        records = dict(zip([r for r in rids if r], pool.map(
+            lambda r: gcs_cat(f"gs://theorem-build-io/out/legion/{r}/run-record.json"), [r for r in rids if r])))
     for p in plan["parts"]:
         rec = state["parts"].get(p["name"], {})
         tries = rec.get("tries", [])
@@ -437,10 +472,12 @@ def cmd_status(a) -> None:
             unknown.append(f"{p['name']}: not started")
             continue
         if "exit" not in t:
-            pod = gcs_cat(f"gs://theorem-build-io/out/legion/{rid}/pod.log")
+            # A part whose launch thread stopped has no exit in runs.json: its followed log has it, else the stored pod log.
+            local = Path(t["log"]).read_text(errors="replace") if t.get("log") and Path(t["log"]).exists() else ""
+            pod = local if EXIT_RE.findall(local) else gcs_cat(f"gs://theorem-build-io/out/legion/{rid}/pod.log")
             if pod and (m := EXIT_RE.findall(pod)):
                 t["exit"] = int(m[-1])
-        record_text = gcs_cat(f"gs://theorem-build-io/out/legion/{rid}/run-record.json")
+        record_text = records.get(rid)
         if record_text is None:
             unknown.append(f"{p['name']}: run {rid} has no stored run record (exit {t.get('exit', 'not yet')})")
             continue
