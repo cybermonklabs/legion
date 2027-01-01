@@ -424,10 +424,7 @@ func (c *Client) readStoredDuplicate(ctx context.Context, session string, effect
 	}
 	plain := stored.Subject == effect.Subject && header.Get(ControllerDeliveryEpochHeader) == ""
 	if !plain && !c.admittedOnOtherForm(ctx, session, stored, header, effect) {
-		if stored.Subject != effect.Subject {
-			return StoredAck{}, errors.Join(refusal, &StoredOnAnotherSubjectError{Sequence: stored.Sequence, Subject: stored.Subject})
-		}
-		return StoredAck{}, refusal
+		return StoredAck{}, errors.Join(refusal, &StoredOnAnotherSubjectError{Sequence: stored.Sequence, Subject: stored.Subject})
 	}
 	return StoredAck{Sequence: stored.Sequence, Duplicate: true}, nil
 }
