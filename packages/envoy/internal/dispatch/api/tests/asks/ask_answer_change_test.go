@@ -313,6 +313,9 @@ func TestWithdrawAnswerReopensTheAskAndRecordsOneEvent(t *testing.T) {
 	if err := json.Unmarshal(after[before].Payload, &payload); err != nil {
 		t.Fatal(err)
 	}
+	if payload.OpenedEventID == nil || ask.OpenedEventID == nil || *payload.OpenedEventID != *ask.OpenedEventID {
+		t.Errorf("withdrawal opened_event_id = %v, want the ask's original opening %v", payload.OpenedEventID, ask.OpenedEventID)
+	}
 	if got := payload.WithdrawnAnswer; got == nil || !got.At.Equal(answer.At) || got.User != "alice" || len(got.Selected) != 1 || got.Selected[0] != "Ship" {
 		t.Fatalf("withdrawn_answer = %+v, want %+v", got, answer)
 	}
@@ -421,6 +424,7 @@ func TestWithdrawAnswerMarksHistoryAndLedgersAndReturnsTheAskToInbox(t *testing.
 			t.Errorf("%s: ledger = %+v, want the withdrawn answer ahead of its unmarked predecessor", path, items)
 		}
 	}
+	f.PublishOutbox(t)
 	session := f.List(t, apitest.AnswersSession, "")
 	if len(session.Items) != 1 || session.Items[0].ID != askID || session.Items[0].WithdrawnAt == nil || session.Items[0].Text != "My last answer." {
 		t.Errorf("session answers = %+v, want one withdrawn answer", session.Items)

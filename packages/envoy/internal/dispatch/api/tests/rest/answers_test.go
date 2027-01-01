@@ -501,7 +501,14 @@ func TestThePageAndCountOfMyAnswersReadTheIndexAloneForAReaderWhoMayNotReadEvery
 		plan := explaintest.AnalyzedPlanUnder(t, t.Context(), f.database.Pool, statement.SQL,
 			[]string{"set local enable_seqscan = off", "set local enable_bitmapscan = off"}, statement.Args...)
 		scans := 0
+		withdrawalReads := 0
 		for _, node := range explaintest.Nodes(t, plan) {
+			if node.Alias == "withdrawal" {
+				withdrawalReads++
+				if node.Index != "events_ask_payload_id" && node.Index != "events_ask_state" {
+					t.Errorf("GET %s reads withdrawals by %s %s, want a lookup by the ask id", route, node.Type, node.Index)
+				}
+			}
 			if node.Relation != "person_answers" {
 				continue
 			}
@@ -512,6 +519,9 @@ func TestThePageAndCountOfMyAnswersReadTheIndexAloneForAReaderWhoMayNotReadEvery
 		}
 		if scans != 2 {
 			t.Errorf("GET %s: %d scans of person_answers, want the count's and the page's: %s", route, scans, plan)
+		}
+		if withdrawalReads != 1 {
+			t.Errorf("GET %s: %d reads of withdrawals, want one after paging: %s", route, withdrawalReads, plan)
 		}
 	}
 }
