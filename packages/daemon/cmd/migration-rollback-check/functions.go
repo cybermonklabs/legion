@@ -222,7 +222,7 @@ func (c *columnCatalog) added(base map[tableColumn]bool, created map[int]bool) m
 	}
 	added := map[tableColumn]column{}
 	for key := range c.columns {
-		if r, ok := names[key.table]; ok && !base[key] && !created[key.table] {
+		if r, ok := names[key.table]; ok && !base[key] {
 			added[key] = column{relation: r, name: key.name}
 		}
 	}
