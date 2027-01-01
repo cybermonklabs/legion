@@ -29,9 +29,10 @@ const launchCredential = "the controller launch's GitHub credential"
 // a chain:
 //   - a relaunch takes the App's owners from the last listing the Manager holds, of any age, and
 //     reads them only where it holds none, or where the listing lacks the owner the launch asks for;
-//   - a credential that fails on GitHub is sent again at most five times, then parked. A failure
-//     that is not GitHub's, such as a token command's or a wait on a person's approval, is not
-//     counted and ends the park;
+//   - a credential GitHub does not answer (an outage, a rate limit, no answer in time) is sent
+//     again at most five times, then parked. A definite answer, and a failure that is not
+//     GitHub's, such as a token command's or a wait on a person's approval, is not counted and
+//     ends the park;
 //   - a parked credential sends nothing. Nothing wakes its launch: the machine's retries and the
 //     keeper's relaunches call it. It lets through the first call after a new spawn request, the
 //     first call after GitHub answers the App for another caller, and 24 hourly tries, each at
@@ -249,8 +250,8 @@ func (l *LaunchReads) nextLocked(now time.Time) (string, time.Duration) {
 }
 
 func gitHubFailed(err error) bool {
-	if err == nil || Pending(err) || errors.As(err, new(*commandFailed)) || errors.As(err, new(*commandOutlived)) {
+	if Pending(err) || errors.As(err, new(*commandFailed)) || errors.As(err, new(*commandOutlived)) {
 		return false
 	}
-	return errors.As(err, new(*TransientError)) || errors.As(err, new(*AnswerError))
+	return errors.As(err, new(*TransientError))
 }

@@ -757,10 +757,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - The keeper bounds the GitHub reads of its controller's launches in a launch chain, which a spawn request or a relaunch starts and the controller's running ends (`LaunchReads` in `internal/appauth/launch_reads.go`).
   A relaunch takes the owners from the last installation list the daemon holds, of any age, and lists again only where it holds none or the list lacks the owner the launch asks for, so a relaunch after a failure that is not GitHub's lists nothing.
-  A launch credential that fails on GitHub is sent again at most five times, then parked, and a parked credential sends nothing; the machine's retries and the keeper's relaunches keep their own timers.
+  A launch credential GitHub does not answer (an outage, a rate limit, no answer in time) is sent again at most five times, then parked, and a parked credential sends nothing; the machine's retries and the keeper's relaunches keep their own timers.
   It lets through the first try after a new spawn request, the first after GitHub answers the App for another caller, and 24 hourly tries; after those, one try after a spawn request, a relaunch or such an answer, at most one an hour.
   So a GitHub fault's end can reach the controller up to an hour late, the price of not listing at every relaunch of a long fault.
-  A failure that is not GitHub's, such as a token command's or a wait on a person's approval, is not counted and ends the park; a credential refresh reads as out of a chain, and a restarted daemon holds nothing parked.
+  A definite answer, and a failure that is not GitHub's, such as a token command's or a wait on a person's approval, is not counted and ends the park; a credential refresh reads as out of a chain, and a restarted daemon holds nothing parked.
 
 - An outbox hand-over retry takes the answers an earlier attempt of its row read for the same repository: each role App's installation, the kept name and default branch, and the webhook App check, each where that attempt answered it (`handoverRead` in `internal/daemon/outbox.go`).
   A Dispatch failure or a refused transaction starts such a retry, not a change on GitHub, so it reads GitHub only for what the earlier attempt left unanswered.

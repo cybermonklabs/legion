@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -317,9 +319,11 @@ func (f *failingOwners) ReadToken(context.Context, AppRole, string) (Lease, erro
 	return Lease{}, f.err
 }
 
-func TestALaunchChainCountsOnlyGitHubsFailures(t *testing.T) {
+func TestALaunchChainCountsOnlyTheReadsGitHubDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 	for name, failure := range map[string]error{
+		"a definite answer": &AnswerError{Err: errors.New("read the App's installations failed (404)"),
+			Answer: &githubrest.Answer{Method: http.MethodGet, Path: "/app/installations", Status: http.StatusNotFound}},
 		"a grant that waits on a person's approval": &TransientError{Err: approvalPending{err: errors.New("token_command failed (exit 75)")}},
 		"a token command still running":             &TransientError{Err: fmt.Errorf("token_command is still running: %w", ErrCommandPending)},
 		"a token command past its limit":            &TransientError{Err: &commandOutlived{err: fmt.Errorf("token_command did not finish: %w", context.DeadlineExceeded)}},
