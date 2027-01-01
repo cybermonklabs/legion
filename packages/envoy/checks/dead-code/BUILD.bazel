@@ -37,10 +37,6 @@ _PENDING = [
     "internal/dispatch/mergebot",
     # keep: server-command
     # keep: api
-    # keep: what only the capability check called; the next changes delete it, so do not edit it unless it stops the build
-    "internal/dispatch/api/core",
-    "internal/dispatch/api/core/requestkit",
-    "internal/dispatch/api/going",
     # keep: apirefusal
 ]
 

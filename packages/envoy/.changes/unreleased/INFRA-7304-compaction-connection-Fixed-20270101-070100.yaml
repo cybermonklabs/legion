@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Each compaction of a document's history made Dispatch close a database connection and open a new
+  one. The connection now goes back to its pool and serves the next work.
+time: 2027-01-01T07:01:00Z
+custom:
+  Issue: INFRA-7304

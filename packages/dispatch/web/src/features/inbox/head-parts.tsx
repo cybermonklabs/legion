@@ -1,9 +1,8 @@
+import type { Ask, AskUrgency, InboxThreadType, MyReplyRow } from "@legion/contracts";
 import { useFittedTitle } from "@legion/design/compositions";
 import { Sign } from "@legion/design/forms";
 import { type ReactNode, type RefObject, useContext, useLayoutEffect, useRef } from "react";
 import { Link } from "react-router-dom";
-
-import type { Ask, AskUrgency, InboxThreadType, MyReplyRow } from "../../api/types";
 import { dsHeight } from "../../components/design-controls";
 import { Timestamp } from "../../components/list/age";
 import { PriorityControl } from "../../components/list/priority";

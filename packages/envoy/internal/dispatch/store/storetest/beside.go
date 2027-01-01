@@ -32,7 +32,16 @@ const BesideTemplateLimit = 2 * time.Minute
 func RunBesideFrom(run func() int, from []From, before, beside []Filled) int {
 	return runPackage(0, 0, func(int) int { return run() }, func(raw string, atOnce int) {
 		makeEagerly(raw, atOnce, from, before, nil, madeBeforeTests)
-		templatesBeside.prepare(raw, atOnce, beside)
+		templatesBeside.prepare(raw, atOnce, nil, beside)
+	})
+}
+
+// RunFromBeside is Run, and makes the templates that beside names for OpenFrom beside the
+// package's parallel tests, as RunBesideFrom makes its Filled ones.
+func RunFromBeside(run func() int, beside ...From) int {
+	return runPackage(0, 0, func(int) int { return run() }, func(raw string, atOnce int) {
+		makeEagerly(raw, atOnce, nil, nil, nil, madeBeforeTests)
+		templatesBeside.prepare(raw, atOnce, beside, nil)
 	})
 }
 
@@ -54,20 +63,23 @@ type besideTemplates struct {
 
 var templatesBeside = &besideTemplates{limit: BesideTemplateLimit, wait: func(t *testing.T, wait func()) { slotwait.ForSlot(t, wait) }}
 
-func (b *besideTemplates) prepare(raw string, atOnce int, filled []Filled) {
-	if len(filled) == 0 {
+func (b *besideTemplates) prepare(raw string, atOnce int, from []From, filled []Filled) {
+	if len(from) == 0 && len(filled) == 0 {
 		return
 	}
 	b.giveUp, b.bounded = testwait.MainGiveUpAt()
-	b.ended = make(map[string]chan struct{}, len(filled))
+	b.ended = make(map[string]chan struct{}, len(from)+len(filled))
 	b.from = make(map[string]string, len(filled))
+	for _, each := range from {
+		b.ended[each.Key] = make(chan struct{})
+	}
 	for _, each := range filled {
 		b.ended[each.Key] = make(chan struct{})
 		if each.From != nil {
 			b.from[each.Key] = each.From.Key
 		}
 	}
-	b.begin = func() { b.making.Go(func() { makeEagerly(raw, atOnce, nil, filled, nil, b.made) }) }
+	b.begin = func() { b.making.Go(func() { makeEagerly(raw, atOnce, from, filled, nil, b.made) }) }
 }
 
 func (b *besideTemplates) made(key string, build func() error) {

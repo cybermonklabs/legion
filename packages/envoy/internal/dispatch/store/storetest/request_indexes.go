@@ -197,6 +197,7 @@ var indexExceptions = append([]indexException{
 	{table: "projects", function: "dispatch_projects_cover_all", reason: "deciding whether a list of projects covers every project reads every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_viewer_projects", reason: "while nothing is private, the projects of an open viewer are every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_agent_standings", reason: "finds the projects hidden from the reader among every project", sizeBound: "one row per project, created by a person"},
+	{table: "projects", function: "dispatch_session_hidden", reason: "finds whether a project of the session is hidden from the reader", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_hidden_projects", reason: "asks dispatch_viewer_projects, which reads every project for an open viewer while nothing is private", sizeBound: "one row per project, created by a person"},
 	{table: "project_privacy_preparations", function: "dispatch_privacy_active", reason: "the newest preparation of each project decides whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
 	{table: "row_security_switch", function: "dispatch_role_for_build", reason: "counts the rows of the switch, since only exactly one says that it is off", sizeBound: "one row"},
@@ -215,6 +216,7 @@ var indexExceptions = append([]indexException{
 	{table: "projects", function: "session_content_visible", reason: "a server of an earlier build asks it whether a session's person sees a project that the reader does not, among every project", sizeBound: "one row per project, created by a person"},
 	{table: "search_coverage_counts", function: "dispatch_search_coverage", reason: "sums every stored coverage count, as main does", sizeBound: "one row per kind, model and state"},
 	{table: "search_coverage_deltas", function: "dispatch_search_coverage", reason: "sums stored coverage deltas under its statement limit, as main does", sizeBound: "limit 100001 in the statement"},
+	{table: "artifact_versions", function: "document_version_words_may_wait", reason: "reads every version that still lacks its search words, by the index of those alone, and each version of the check's database lacks them", sizeBound: "a save leaves its words out only while less than 3 MB of text waits"},
 }, eventKeyExceptions()...)
 
 func eventKeyExceptions() []indexException {
@@ -230,6 +232,8 @@ func eventKeyExceptions() []indexException {
 // policies, with the tables that it loses it in. Only a test sends one as store.RequestRole: no server works under the
 // policies before these statements read as the owner. The change that moves one there takes it out of this list.
 var statementsBeforeTheOwnerReads = map[string][]string{
+	"internal/dispatch/api/access.(*Server).agentLastActivity":     {"events"},
+	"internal/dispatch/api/access.(*Server).agentOpenAskCounts":    {"asks"},
 	"internal/dispatch/api/issues.(*Server).ReadIssueParts":        {"artifacts", "events", "projects", "workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/api/issues.scanIssuePageV2":                 {"events", "workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/asks.(*Reads).SaidBy":                       {"artifacts", "asks", "issues", "projects"},
@@ -239,6 +243,8 @@ var statementsBeforeTheOwnerReads = map[string][]string{
 	"internal/dispatch/goingrun.Create":                            {"issues", "projects"},
 	"internal/dispatch/issuetree.(*StoreSource).conversationNodes": {"artifacts", "asks", "comments", "messages"},
 	"internal/dispatch/refs.writeWindows":                          {"embeddings"},
+	"internal/dispatch/sessionanswers.PositionAt":                  {"asks", "events", "session_owners"},
+	"internal/dispatch/sessionanswers.list":                        {"asks", "comments", "events", "messages", "session_owners"},
 	"internal/dispatch/workflowstore.readTaskWorkflowFacts":        {"artifact_reviews"},
 }
 

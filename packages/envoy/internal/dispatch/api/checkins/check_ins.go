@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -504,7 +503,7 @@ func (s *Server) readIssueCheckInSnapshot(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
-	err = legionkit.Of(s.Server).InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
+	err = s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
 		ctx, _, err := core.SnapshotViewerOf(r.Context(), tx)
 		if err != nil {
 			return err

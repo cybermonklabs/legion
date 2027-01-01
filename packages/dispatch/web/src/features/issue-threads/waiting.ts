@@ -1,7 +1,6 @@
+import type { InboxRow, MyReplyRow } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
-
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
-import type { InboxRow, MyReplyRow } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { dashboardRepliesQuery, isDaemon } from "../dashboard/unread-replies";
 import { waitingOnYou } from "../inbox/BlockedOnYou";

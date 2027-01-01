@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -96,6 +97,19 @@ func (rig TaskWorkflowRig) SetPlan(t *testing.T, tasks ...map[string]any) {
 func (rig TaskWorkflowRig) Snapshot(t *testing.T) apitest.TaskWorkflowSnapshot {
 	t.Helper()
 	return apitest.DecodeBody[apitest.TaskWorkflowSnapshot](t, apitest.WantStatus(t, "read the intended issue's workflow", rig.Call(t, http.MethodGet, "/workflow", TourPerson("alice"), nil), http.StatusOK))
+}
+
+// KeepStatementPlans makes each connection to the rig's database plan a statement once and keep
+// that plan. By default PostgreSQL can plan a statement again at each call, and the read of a task
+// workflow takes longer to plan than to run.
+func (rig TaskWorkflowRig) KeepStatementPlans(t *testing.T) {
+	t.Helper()
+	conn := apitest.ConnectOwn(t, rig.Database)
+	if _, err := conn.Exec(t.Context(), "alter database "+pgx.Identifier{conn.Config().Database}.Sanitize()+
+		" set plan_cache_mode = force_generic_plan"); err != nil {
+		t.Fatalf("keep the plan of each statement: %v", err)
+	}
+	rig.Database.Pool.Reset()
 }
 
 // HeldWorkflow reads the issue's task workflow, holds the answer to the route's schema and decodes it

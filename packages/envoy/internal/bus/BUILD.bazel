@@ -440,6 +440,7 @@ go_test(
         "rooms_connection_test.go",
         "rooms_hooks_test.go",
         "rooms_loss_test.go",
+        "rooms_renewal_test.go",
         "rooms_test.go",
         "send_core_reconnect_test.go",
         "sequence_presence_test.go",

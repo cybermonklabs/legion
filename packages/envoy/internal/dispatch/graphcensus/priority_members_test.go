@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -392,44 +390,6 @@ func seedProductionCountsCorpus(t *testing.T, database *store.Store) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func versionBefore(t *testing.T, first int) int {
-	t.Helper()
-	entries, err := os.ReadDir("../store/migrations")
-	if err != nil {
-		t.Fatalf("read the migrations directory: %v", err)
-	}
-	before := 0
-	for _, entry := range entries {
-		digits, _, _ := strings.Cut(entry.Name(), "_")
-		number, err := strconv.Atoi(digits)
-		if err != nil {
-			t.Fatalf("%s: %v", entry.Name(), err)
-		}
-		if number < first && number > before {
-			before = number
-		}
-	}
-	if before == 0 {
-		t.Fatalf("no migration sorts before %d", first)
-	}
-	return before
-}
-
-func openBefore(t *testing.T, first int) *store.Store {
-	t.Helper()
-	before := versionBefore(t, first)
-	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d", before), func(databaseURL string) error {
-		ctx := context.Background()
-		database, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return fmt.Errorf("open the database: %w", err)
-		}
-		storetest.WithBuildDeadline(database)
-		defer database.Pool.Close()
-		return storetest.MigrateThrough(ctx, database, before)
-	})
 }
 
 func TestConcurrentReparentAndAncestorAssertLeavePriorityMembersEqualToTheWalk(t *testing.T) {

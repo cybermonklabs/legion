@@ -199,10 +199,10 @@ func writeAuthorOnlyLens(t *testing.T, database *store.Store, issue string, auth
 	t.Helper()
 	id := uuid.NewString()
 	testserver.WriteReasoningAs(t, database, issue, author, *issuekit.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
-		Kind: graphstore.KindLens, Id: id, Visibility: graphstore.VisibilityAuthor,
+		Type: graphstore.TypeLens, Id: id, Visibility: graphstore.VisibilityAuthor,
 		ParentKind: graphstore.KindIssue, ParentID: issue,
 		Attributes: graphstore.LensAttributes{Verdict: verdict},
-		Tuples: []graphstore.Tuple{{FromKind: graphstore.KindLens, FromID: id, Kind: graphstore.TupleHasKind,
+		Tuples: []graphstore.Tuple{{FromKind: graphstore.KindLens, FromID: id, Kind: graphstore.LinkHasKind,
 			ToKind: graphstore.KindLensKind, ToID: "trade-off"}},
 	}))
 	return id

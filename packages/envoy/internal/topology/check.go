@@ -27,9 +27,14 @@ type Difference struct {
 	Consumer           string
 	Field              string
 	Declared, Deployed string
+	// Lane is set for a lane that CheckLanes misses, and Consumer and Field are then empty.
+	Lane string
 }
 
 func (d Difference) String() string {
+	if d.Lane != "" {
+		return named(d.Stream, "") + " lacks the lane " + d.Lane
+	}
 	if d.Field == "" {
 		return named(d.Stream, d.Consumer) + " is missing"
 	}
