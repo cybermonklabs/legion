@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -24,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-type MergeBotTeller struct{ s *apiMoveCore.Server }
+type MergeBotTeller struct{ s *core.Server }
 
 var _ mergebot.Teller = (*MergeBotTeller)(nil)
 
@@ -68,7 +67,8 @@ func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.Stag
 				return err
 			}
 			if !inserted {
-				return tx.Rollback(ctx)
+				_ = tx.Rollback(ctx)
+				return nil
 			}
 			told = true
 			if quiet {

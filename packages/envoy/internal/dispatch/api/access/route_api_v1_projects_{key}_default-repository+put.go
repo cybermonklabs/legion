@@ -20,8 +20,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"belongs to the deployment. A project-scoped credential gets 403 PROJECT_SCOPE_DEPLOYMENT even when " +
 		"it names this project. Each project stores its own default repository. No server setting sets it. " +
 		"The dashboard's Settings → Projects screen changes the same value.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).putProjectDefaultRepository(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).putProjectDefaultRepository(arg0, arg1)
 	},
 	GoingExempt: core.GoingWriteNoToolYet,
 	Successor:   core.SuccessorIs(http.MethodPatch, "/projects/{key}"),

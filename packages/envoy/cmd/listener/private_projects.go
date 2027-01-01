@@ -20,10 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/refusal"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/visible"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 // dropRefusedStored holds sessionID's stored interests and role claims to hold's private rule for
@@ -115,7 +117,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 		logger.Warn("listener could not hold the stored interests of a session whose registration it refused for a private project's topic; the registration is answered 503 registration_repair_failed",
 			slog.String("session_id", sessionID), slog.String("step", what), slog.String("error", err.Error()))
 		return func(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals) {
-			registrationRepairRefusal().writeRegistration(w, r, refusals, refusedRegistrationRepairFailed)
+			registrationRepairRefusal().writeRegistration(w, r, refusals, refusal.RegistrationRepairFailed)
 		}
 	}
 	if err := releaseJudgedRoles(ctx, d, hold, held); err != nil {
@@ -164,7 +166,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 		refused, _, err := hold.private.refusedTopics(sessionID, stored.Topics)
 		if err != nil {
 			return func(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals) {
-				privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusedPrivateProjectsUnknown)
+				privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusal.PrivateProjectsUnknown)
 			}
 		}
 		if len(refused) > 0 {
@@ -422,15 +424,13 @@ func entryNames(sessions *session.SessionRegistry, entry session.SessionEntry, p
 	return len(projects) > 0 && sameProjects(projects, entry.TokenProjects().Received()), sessions.Narrowing(entry)
 }
 
-const registrationRepairFailed = listenerwire.CodeRegistrationRepairFailed
-
 // registrationRepairRefusal is that 503, with Retry-After: 1: the client's next registration
 // repairs what this one could not. It names no cause, which the listener logs.
 func registrationRepairRefusal() *edgeRefusal {
-	refusal := refuseEdge(http.StatusServiceUnavailable, registrationRepairFailed,
+	answer := refuseEdge(http.StatusServiceUnavailable, refusal.RegistrationRepairFailed.String(),
 		"this listener could not hold the session to the projects the access token names; register again")
-	refusal.retryAfter = 1
-	return refusal
+	answer.retryAfter = 1
+	return answer
 }
 
 const privateProjectsRefresh = 2 * time.Second
@@ -438,8 +438,6 @@ const privateProjectsRefresh = 2 * time.Second
 const privateProjectsStale = 30 * time.Second
 
 const privateProjectsRefusalBackoff = bus.PrivateProjectsNoGrantBackoff
-
-const privateProjectsUnknown = listenerwire.CodePrivateProjectsUnknown
 
 const privateProjectsUnknownLogEvery = 30 * time.Second
 
@@ -542,6 +540,20 @@ func (p *privateProjects) current() ([]string, bool) {
 		return nil, false
 	}
 	return view.projects, true
+}
+
+func (p *privateProjects) public(project string) rolelease.Answer {
+	if p == nil {
+		return rolelease.Yes
+	}
+	private, known := p.current()
+	switch {
+	case !known:
+		return rolelease.Unknown
+	case slices.Contains(private, project):
+		return rolelease.No
+	}
+	return rolelease.Yes
 }
 
 func (p *privateProjects) visibilityList() visible.PrivateList {
@@ -867,7 +879,7 @@ func (h *privateHold) publishRefusal(topic string) *edgeRefusal {
 	if !refused {
 		return nil
 	}
-	return refuseEdge(http.StatusForbidden, edgeTopicNotInProject,
+	return refuseEdge(http.StatusForbidden, refusal.TopicNotInProject.String(),
 		fmt.Sprintf("%s is not published here: it is a subject of a private project the access token does not name", topic), "topic")
 }
 
@@ -899,7 +911,7 @@ func (h *privateHold) refusedTopics(sessionID string, topics []string) ([]string
 			refused = append(refused, topic)
 		}
 	}
-	return refused, edgeTopicNotInProject, nil
+	return refused, refusal.TopicNotInProject.String(), nil
 }
 
 func (h *privateHold) hides(projects []string) (bool, error) {
@@ -1095,6 +1107,34 @@ func (h *privateHold) hidesHolder(sessions *session.SessionRegistry, known *sess
 	return false, nil
 }
 
+func (h *privateHold) shownHolder(sessions *session.SessionRegistry, known *session.KnownSessions, result roles.Resolution) (roles.Resolution, error) {
+	if result.State == roles.Unclaimed {
+		return result, nil
+	}
+	hidden, err := h.hidesHolder(sessions, known, result.Holder, result.Entry)
+	if err != nil || hidden {
+		return roles.Resolution{State: roles.Unclaimed}, err
+	}
+	if h.over(result.Holder).mayHide() {
+		result.LastSeen = h.shownHeartbeat(result.Holder, result.LastSeenEntry)
+	}
+	return result, nil
+}
+
+func (h *privateHold) shownHeartbeat(sessionID string, registration session.SessionEntry) int64 {
+	if hidden, err := h.hidesSessionScope(sessionID, entryScope(registration)); hidden || err != nil {
+		return 0
+	}
+	return registration.UpdatedAt
+}
+
+func (h *privateHold) shownRow(item store.Interest) store.Interest {
+	if h.over(item.SessionID).mayHide() {
+		item.UpdatedAt = 0
+	}
+	return item
+}
+
 func (h *privateHold) hidesEntry(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string, entry session.SessionEntry) (bool, error) {
 	if entry.MachineID != "" && notGone(sessions.EntryState(entry)) {
 		return h.hidesSessionScope(sessionID, entryScope(entry))
@@ -1156,8 +1196,8 @@ func (h *privateHold) topics(sessionID string, topics []string) ([]string, error
 }
 
 func privateProjectsUnknownRefusal() *edgeRefusal {
-	refusal := refuseEdge(http.StatusServiceUnavailable, privateProjectsUnknown,
-		"this listener has not read the list of private projects yet, or its last read is too old, so it acts for no project the access token does not name; try again shortly")
-	refusal.retryAfter = 1
-	return refusal
+	answer := refuseEdge(http.StatusServiceUnavailable, refusal.PrivateProjectsUnknown.String(),
+		"this listener holds no list of private projects it may act on, so it acts for no project the access token does not name; try again shortly")
+	answer.retryAfter = 1
+	return answer
 }

@@ -38,6 +38,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: nodeStateV2Input{}},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: nodeStateWritten{}},
 		Scope:       core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		WithholdsStoredSuccess: func(r *http.Request, stored []byte) (bool, error) {
+			return withholdsStoredNodeState(s, r, stored)
+		},
 		IDs: &nodeIDRoute,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.DocumentDeletedRefusal, documentkit.IssueMissingRefusal,

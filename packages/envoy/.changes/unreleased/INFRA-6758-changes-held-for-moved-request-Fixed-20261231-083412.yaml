@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When Dispatch refuses an approval, an answer or a request for changes because the request moved to a new version, the Inbox no longer sends the refused version again. Until Dispatch has read the request again, Approve, Answer and Send request for changes are held and say that the answer was not saved because the question changed. Once a read brings the new version, the card draws it, its documents too, and holds the buttons, saying which version the reader is reading and which one the request names, until that version is drawn. Before, a second press could send the refused version again, or record the request for changes against the new version while the old one was still on screen.
+time: 2026-12-31T08:34:12Z
+custom:
+  Issue: INFRA-6758

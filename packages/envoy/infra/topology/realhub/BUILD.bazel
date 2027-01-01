@@ -2,6 +2,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 
 # gazelle:exclude commands_test.go
 # gazelle:exclude fixture_test.go
+# gazelle:exclude fanout_test.go
 # gazelle:exclude intake_test.go
 # gazelle:exclude route_settle_test.go
 
@@ -9,6 +10,7 @@ exports_files(
     [
         "commands_test.go",
         "fixture_test.go",
+        "fanout_test.go",
         "intake_test.go",
         "route_settle_test.go",
     ],

@@ -31,6 +31,33 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestWorkflowPeopleLeaveOutAPersonWhoOnlySnoozed(t *testing.T) {
+	tour := testserver.NewRouteTour(t)
+	issue := tour.Issue(t)
+	storetest.LetThreadRowsLackAPart(t, tour.Database)
+	root := apitest.CreateThreadComment(t, tour.Handler, issue.Key, map[string]any{"body": "Which canary gets it?"}, "alice").ID
+	apitest.SeedPeople(t, tour.Database, apitest.MentionBob)
+	storetest.PlantSnoozeAlone(t, tour.Database, apitest.MentionBob, "comment", root)
+	session := testserver.PeopleSession(t, tour, issue, apitest.TourSession)
+	requireOwed := func(body string, want map[string]bool) {
+		t.Helper()
+		apitest.WantStatus(t, "the session's reply", testserver.PeopleRequest(t, tour, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", session, map[string]any{
+			"body": body, "reply_to": root, "actor": map[string]string{"kind": "session", "id": apitest.TourSession},
+		}), http.StatusCreated)
+		for login, owed := range want {
+			got := false
+			for _, notice := range testserver.ReadPeopleSnapshot(t, tour, issue, testserver.TourPerson(login)).People.Notices {
+				got = got || notice.ID == root && notice.Recipient == "user:"+login
+			}
+			if got != owed {
+				t.Errorf("the reply %q is owed to %s: %t, want %t", body, login, got, owed)
+			}
+		}
+	}
+	requireOwed("The first one.", map[string]bool{"alice": true, apitest.MentionBob: false})
+	requireOwed("The second one, "+apitest.BobLink+".", map[string]bool{"alice": true, apitest.MentionBob: true})
+}
+
 func TestWorkflowPeopleKeepsAnsweredWaitWhileAnotherAskOpens(t *testing.T) {
 	tour := testserver.NewRouteTour(t)
 	issue := tour.Issue(t)
@@ -187,6 +214,7 @@ func requireWaitPayloads(t *testing.T, tour *testserver.RouteTour, issue, wait s
 }
 
 func TestWorkflowPeopleKeepsAnOwedNoticeAcrossAnUnrelatedAck(t *testing.T) {
+	t.Parallel()
 	tour := testserver.NewRouteTour(t)
 	issue := tour.Issue(t)
 	first := tour.TargetedMessage(t, issue)
@@ -484,8 +512,10 @@ func TestWorkflowPeopleHandOnPreservesDeclaredWait(t *testing.T) {
 }
 
 func TestWorkflowPeoplePersonActionResolvesWait(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"resolved", "retracted", "comment"} {
 		t.Run(action, func(t *testing.T) {
+			t.Parallel()
 			f := newPeopleReviewFixture(t)
 			ask, wait := f.Wait(t)
 			var source apitest.PeopleTestSource
@@ -538,6 +568,7 @@ func TestWorkflowPeopleAnswerReplacementOwesTheCurrentEvent(t *testing.T) {
 }
 
 func TestWorkflowPeopleDeadlineWinsBeforeALateAnswer(t *testing.T) {
+	t.Parallel()
 	f := newPeopleReviewFixture(t)
 	contract, waitRoute := testserver.NewTourContract(t), f.Tour.RequireMounted(t, http.MethodPut, "/issues/{key}/workflow/waits/{id}")
 	ackRoute := f.Tour.RequireMounted(t, http.MethodPut, "/issues/{key}/workflow/waits/{id}/acknowledgement")
@@ -613,8 +644,10 @@ func TestWorkflowPeopleWaitEventsAreKnownToEventReads(t *testing.T) {
 }
 
 func TestWorkflowPeopleLeavesListenerAuthorityOnTheDeliveryRoutes(t *testing.T) {
+	t.Parallel()
 	for _, route := range []string{"role", "successor"} {
 		t.Run(route, func(t *testing.T) {
+			t.Parallel()
 			listener := apitest.NewRoleRouteListener(t)
 			var authorityReads atomic.Int64
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

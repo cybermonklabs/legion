@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -21,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type RouteRoster struct {
@@ -39,7 +39,7 @@ type RouteRoster struct {
 
 // SessionIDsIn answers the ids of every listed session in order, in a slice of the caller's own: every
 // read until the next fetch shares the roster.
-func (r RouteRoster) SessionIDsIn(order QuerySort) []string {
+func (r RouteRoster) SessionIDsIn(order routing.QuerySort) []string {
 	ids, reversed := r.newest, !order.Descending
 	if order.Field == "session_id" {
 		ids, reversed = r.byID, order.Descending
@@ -101,7 +101,7 @@ type RosterCache struct {
 	fetch       *rosterFetch
 	storing     *rosterStorage
 	pending     *rosterStorage
-	waiting     atomic.Int32
+	Hooks       rosterCacheHooks `json:"-" dispatch:"private"`
 }
 
 type rosterFetch struct {
@@ -225,8 +225,7 @@ func (s *Server) currentRouteRoster(ctx context.Context, read *QueuedRouteRoster
 }
 
 func (c *RosterCache) await(ctx context.Context, done <-chan struct{}) error {
-	c.waiting.Add(1)
-	defer c.waiting.Add(-1)
+	defer c.Hooks.BeforeWait()()
 	select {
 	case <-done:
 		return nil

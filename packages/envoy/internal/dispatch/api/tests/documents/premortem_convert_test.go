@@ -459,7 +459,7 @@ func TestThePremortemRouteCountsItsRetirementsEventOnceItCommits(t *testing.T) {
 	rig := testserver.NewPremortemRigOn(t, testserver.TestServerOptions{Metrics: registry})
 	testserver.AwaitSettledDocuments(t, rig.Database)
 	path := "/api/v1/issues/" + rig.Issue + "/artifacts/" + rig.Slug + "/premortem-convert"
-	rig.Deps.Events.Count(registry)
+	t.Cleanup(rig.Deps.Events.Count(registry, rig.Database.Pool))
 	beforeRows := apitest.EventTypeRows(t, rig.Database)
 
 	previewed := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, map[string]any{"prevented_by": rig.PremortemMap(), "dry_run": true}, "alice")
@@ -479,6 +479,28 @@ func TestThePremortemRouteCountsItsRetirementsEventOnceItCommits(t *testing.T) {
 	want := map[string]int64{"document.retired": 1}
 	if rows, counted := apitest.GainedSince(beforeRows, apitest.EventTypeRows(t, rig.Database)), apitest.CommittedCounts(t, registry); !maps.Equal(rows, want) || !maps.Equal(counted, want) {
 		t.Fatalf("the conversion persisted %v and counted %v, want %v", rows, counted, want)
+	}
+}
+
+// The conversion retires its document in the running server, so with recipients recorded at the
+// commit the retirement's event has them as every other write's has.
+func TestTheRetirementOfAConvertedPremortemRecordsItsRecipientsAtTheCommit(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPremortemRigOn(t, testserver.TestServerOptions{RecipientsAtCommit: true})
+	testserver.AwaitSettledDocuments(t, rig.Database)
+	w := &testserver.AtCommitWorld{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps}
+	w.Route(t, rig.Issue, "session:"+apitest.AtCommitRouted)
+	since := w.Since(t)
+	w.Must(t, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/artifacts/"+rig.Slug+"/premortem-convert",
+		map[string]any{"prevented_by": rig.PremortemMap()}, "alice")
+
+	event := w.Written(t, model.DocumentRetiredEventType, since)
+	_, named := w.Describe(t, event)
+	if !w.Marked(t, event, named) {
+		t.Errorf("%s has no row in event_recipients_written", named)
+	}
+	if rows := w.RecipientRows(t, event, named); rows[apitest.SessionAddressee(apitest.AtCommitRouted)] != model.RecipientReasonRoute {
+		t.Errorf("%s: event_recipients holds %v, want %s with reason %s", named, rows, apitest.AtCommitRouted, model.RecipientReasonRoute)
 	}
 }
 

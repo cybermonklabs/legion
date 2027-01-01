@@ -27,8 +27,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		" row also carries the newest title the session stamped on what it wrote. The route asks no listener, so legion_registry" +
 		" is ok; a server of an earlier release answers unavailable when its listener did not answer, with only the sessions" +
 		" the events name. An unknown issue returns 404 NOT_FOUND.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).getIssueCollaborators(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).getIssueCollaborators(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/issues/{key}/collaborators"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},

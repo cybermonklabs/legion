@@ -34,6 +34,7 @@ const (
 )
 
 func (o *Outbox) passKeptExpiries(ctx context.Context, hold fence) (full, failed bool) {
+	ctx = store.WithBackgroundPass(ctx)
 	readFull, readFailed := o.readKeptExpiries(ctx, hold)
 	keepFull, keepFailed := o.keepExpiredCopiesAgain(ctx, hold)
 	postFull, postFailed := o.postUndeliveredNotes(ctx, hold)
@@ -198,7 +199,7 @@ type expiredCopy struct {
 	triedInVain    bool
 }
 
-const failedTrySQL = `(exists (select 1 from events tried where tried.id = c.event_id and tried.attempt_count > 0)
+const failedTrySQL = `(exists (select 1 from event_delivery tried where tried.id = c.event_id and tried.attempt_count > 0)
 			or exists (select 1 from outbox_role_copy_expiries tried
 				where tried.event_id = c.event_id and tried.role = c.role and tried.attempt_count > 0))`
 
@@ -281,7 +282,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		}
 		resolution, resolveErr := resolveRole(ctx, deps, held.role)
 		holder := ""
-		if deps.RoleSender != nil {
+		if deps.atService() {
 			holder = resolution.Holder
 		}
 		event, taken, err := eventKeptAgain(ctx, deps, held, holder)
@@ -401,9 +402,10 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy, holder str
 		return nil, false, err
 	}
 	notices.hideOrigins(ctx, deps)
+	event.item.Payload = event.protected.AddTo(event.item.Payload)
 	event.item.Topic = subjectnames.RoleTopic(held.role)
 	event.item.DedupeKey = held.dedupeKey
-	if !carriesMentionIntents(event.event) {
+	if !mayCarryIntents(event.event) {
 		return event, false, nil
 	}
 	found := &lookups{eventIntents: map[int64][]eventIntent{}}
@@ -411,9 +413,8 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy, holder str
 		return nil, false, err
 	}
 	intents := found.intentsOfEvent(held.eventID)
-	if targets := intentTargetsOf(intents); len(targets) > 0 {
-		comment, _ := commentOf(event.event)
-		taken, event.item.MentionDedupeKeys, err = decideRoleIntentCopy(ctx, deps, comment.ID, held.eventID, held.role, holder, targets, lostAnswersOf(intents))
+	if comment := intentCommentOf(intents); comment != "" {
+		taken, event.item.MentionDedupeKeys, err = decideRoleIntentCopy(ctx, deps, comment, held.eventID, held.role, holder, intentTargetsOf(intents), lostAnswersOf(intents))
 	}
 	return event, taken, err
 }

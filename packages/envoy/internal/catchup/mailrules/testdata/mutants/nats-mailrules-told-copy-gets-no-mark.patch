@@ -1,0 +1,13 @@
+# nats-mailrules-told-copy-gets-no-mark: the write of the gap for an unseen copy leaves out that it was told.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAnUnseenCopyIsToldByItsMarkAlone
+--- a/packages/envoy/internal/catchup/mailrules/gap.go
++++ b/packages/envoy/internal/catchup/mailrules/gap.go
+@@ -287,7 +287,6 @@
+ 	}
+ 	out := record
+ 	out.Gaps, out.NotedLost = decision.Gaps, boundNotedRanges(joinTouchingRanges(noted), place, restsOn, askedFor)
+-	out.PassedUnseen, out.OthersPassedUnseen = record.PassedUnseen.toldBy(f.Losses), record.OthersPassedUnseen.toldBy(f.Losses)
+ 	return MailboxRecoveryDecision{Record: out, Write: true}
+ }
+ 

@@ -10,10 +10,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
-	"github.com/yuin/goldmark/text"
+	gmtext "github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
 )
 
@@ -73,7 +74,7 @@ func (s *Sender) payload(pair WaitingPair, waiting []WaitingPair, origin string,
 	ids = ids[:min(len(ids), maxWaitingIDs)]
 	m := message{WebPush: 8030, Mutable: true, AppBadge: len(waiting),
 		Notification: notification{
-			Title: firstRunes(title, 200), Body: plainQuestion(pair.Question), Navigate: navigate, Tag: "ask-" + pair.AskID, Lang: "en", Mutable: true,
+			Title: text.HeadRunes(title, 200), Body: plainQuestion(pair.Question), Navigate: navigate, Tag: "ask-" + pair.AskID, Lang: "en", Mutable: true,
 			Data: notificationData{AskID: pair.AskID, Waiting: ids, Complete: len(ids) == len(waiting),
 				AsOf: pair.AsOf.UTC().Format("2006-01-02T15:04:05.000Z07:00"), FoundAt: found.UTC().Format(time.RFC3339Nano), Navigate: navigate},
 		}}
@@ -102,16 +103,6 @@ func (s *Sender) payload(pair WaitingPair, waiting []WaitingPair, origin string,
 	return json.Marshal(m)
 }
 
-func firstRunes(s string, n int) string {
-	for i := range s {
-		if n == 0 {
-			return s[:i]
-		}
-		n--
-	}
-	return s
-}
-
 var questionParser = goldmark.New(goldmark.WithExtensions(extension.GFM)).Parser()
 
 func plainQuestion(question string) string {
@@ -127,7 +118,7 @@ func plainQuestion(question string) string {
 			left--
 		}
 	}
-	root := questionParser.Parse(text.NewReader(source))
+	root := questionParser.Parse(gmtext.NewReader(source))
 	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			if node.Type() == ast.TypeBlock && node.NextSibling() != nil {

@@ -10,7 +10,12 @@ import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
 import { useSending } from "../../hooks/useSending";
 import { highlightRing, textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
-import type { ComposerAnchor, ComposerKind, ComposerOwner } from "../conversation/composer-model";
+import {
+  type ComposerAnchor,
+  type ComposerKind,
+  type ComposerOwner,
+  composerAnchorKey,
+} from "../conversation/composer-model";
 import { useHeldSend, useHeldSends } from "../conversation/held-sends";
 import { DraftOffer, KIND_WORDS } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
@@ -33,7 +38,8 @@ import type {
 } from "./useMarginItems";
 
 export interface MarginComposer {
-  anchor: ComposerAnchor;
+  anchor?: ComposerAnchor;
+  artifact: string;
   kind: ComposerKind;
   owner: ComposerOwner;
   seq: number | undefined;
@@ -94,19 +100,13 @@ export function MarginComposerSlot({
   onScreen: boolean;
 }): ReactNode {
   const { anchorRefusal, composeFocus } = useMargin();
-  const artifact = composer.anchor.artifact;
+  const artifact = composer.artifact;
   const takeAutoFocus = useCallback(
     () => composeFocus?.artifact === artifact && composeFocus.take(),
     [artifact, composeFocus]
   );
-  const sendKey = useMemo(
-    () => marginComposeSendKey(composer.anchor.artifact),
-    [composer.anchor.artifact]
-  );
-  const keptKey = useMemo(
-    () => marginComposeKeptKey(composer.anchor.artifact),
-    [composer.anchor.artifact]
-  );
+  const sendKey = useMemo(() => marginComposeSendKey(artifact), [artifact]);
+  const keptKey = useMemo(() => marginComposeKeptKey(artifact), [artifact]);
   const { sending } = useSending(sendKey);
   const store = useHeldSends();
   const keptAside = useHeldSend(keptKey);
@@ -142,7 +142,11 @@ export function MarginComposerSlot({
         replyTo={null}
         stoppedAside={stoppedAside}
         takeAutoFocus={takeAutoFocus}
-        onKindChange={(kind) => onKindChange(composer.anchor.artifact, kind)}
+        onKindChange={
+          composer.anchor?.mark_id === undefined
+            ? undefined
+            : (kind) => onKindChange(artifact, kind)
+        }
       />
     </div>
   );
@@ -157,18 +161,19 @@ export function MarginKeptDrafts({
   hidden: boolean;
   onDiscard: (away: AwayDraft) => void;
 }): ReactNode {
-  const kept = drafts.filter(
-    (away): away is AwayDraft & { anchor: ComposerAnchor } => away.anchor !== undefined
-  );
-  if (kept.length === 0) return null;
+  if (drafts.length === 0) return null;
   return (
     <div className="space-y-3 pt-3" hidden={hidden}>
-      {kept.map((away) => (
+      {drafts.map((away) => (
         <DraftOffer
           body={away.draft.body}
           drop={{ label: "Discard my draft", press: () => onDiscard(away) }}
-          key={`${away.anchor.mark_id ?? ""}:${away.anchor.occurrence ?? ""}:${away.anchor.quote}`}
-          lead={`You wrote this draft${away.kind === undefined || away.kind === "comment" ? "" : ` as ${KIND_WORDS[away.kind]},`} for the words “${away.anchor.quote}”. It is kept here, and offered in the next compose you open on this document:`}
+          key={away.anchor === undefined ? "" : composerAnchorKey(away.anchor)}
+          lead={
+            away.anchor === undefined
+              ? "You wrote this draft on a saved version. It is kept here, and comes back in the next compose you open on this document:"
+              : `You wrote this draft${away.kind === undefined || away.kind === "comment" ? "" : ` as ${KIND_WORDS[away.kind]},`} for the words “${away.anchor.quote}”. It is kept here, and offered in the next compose you open on this document:`
+          }
           replacement={away.draft.replacement}
         />
       ))}

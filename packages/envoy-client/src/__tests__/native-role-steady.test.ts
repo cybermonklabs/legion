@@ -5,7 +5,7 @@ import type { OrderLibrary } from "../../test/native/role-orders/world";
 import { endTimes, hasEnded } from "../native/role";
 import { RoleActor } from "../native/role-actor";
 
-const [nth, of] = (process.env.LEGION_TEST_ROLE_STEADY_SHARE ?? "").split("/").map(Number);
+const [nth, of] = (process.env["LEGION_TEST_ROLE_STEADY_SHARE"] ?? "").split("/").map(Number);
 const DRAWN = 100;
 
 const library: OrderLibrary = { RoleActor, endTimes, hasEnded };

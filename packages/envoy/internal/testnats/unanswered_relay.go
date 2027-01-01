@@ -36,6 +36,58 @@ func RespondOn(t testing.TB, conn *natsgo.Conn, subject, answer string) {
 	}
 }
 
+// CountOn answers each request sent on subject, over conn, as a server does that still counts the
+// messages that wait for a consumer: with the server's answer to the same request on read, in which
+// each consumer carries "counting": true. A relay misdirects a consumer read or a list of consumers
+// to subject (UnansweredRelay.Misdirect).
+func CountOn(t testing.TB, conn *natsgo.Conn, subject, read string) {
+	t.Helper()
+	ctx := Context(t)
+	if _, err := conn.Subscribe(subject, func(msg *natsgo.Msg) {
+		answer, err := conn.RequestWithContext(ctx, read, msg.Data)
+		if err != nil {
+			t.Errorf("read the answer that %s gives: %v", subject, err)
+			return
+		}
+		data, err := stillCounting(answer.Data)
+		if err != nil {
+			t.Errorf("mark the answer that %s gives: %v", subject, err)
+			return
+		}
+		_ = msg.Respond(data)
+	}); err != nil {
+		t.Fatalf("answer %s: %v", subject, err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatalf("flush the answerer of %s: %v", subject, err)
+	}
+}
+
+func stillCounting(answer []byte) ([]byte, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(answer, &fields); err != nil {
+		return nil, err
+	}
+	listed, isList := fields["consumers"]
+	if !isList {
+		fields["counting"] = json.RawMessage("true")
+		return json.Marshal(fields)
+	}
+	var consumers []map[string]json.RawMessage
+	if err := json.Unmarshal(listed, &consumers); err != nil {
+		return nil, err
+	}
+	for _, consumer := range consumers {
+		consumer["counting"] = json.RawMessage("true")
+	}
+	marked, err := json.Marshal(consumers)
+	if err != nil {
+		return nil, err
+	}
+	fields["consumers"] = marked
+	return json.Marshal(fields)
+}
+
 type UnansweredRelay struct {
 	subject                   string
 	carries                   []byte
@@ -53,6 +105,7 @@ type UnansweredRelay struct {
 	release                   <-chan struct{}
 	writes                    sync.Mutex
 	shift                     func(time.Time) time.Time
+	shiftsBuckets             bool
 	answersAhead              time.Duration
 	overcounts                bool
 	overcounted               int

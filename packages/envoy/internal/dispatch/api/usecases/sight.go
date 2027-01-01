@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -14,20 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-// HoldOwnListedProject counts the project of a token that writes by its list alone as seen for the rest of the request.
-func (s *Server) HoldOwnListedProject(r *http.Request) error {
-	caller, _, _ := core.AdmittedCallerOf(r)
-	viewer, carried := core.ViewerFrom(r.Context())
-	if !carried || !access.WritesByItsListAlone(caller.Credential) {
-		return nil
-	}
-	listed, err := s.CallerProject(r)
-	if err == nil {
-		apiaccess.HoldListedProject(r.Context(), caller.Credential, viewer, listed.Key())
-	}
-	return err
-}
 
 func (s *Server) documentSocketViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
 	reader, judged := r.Context().Value(documents.DocumentSocketReaderKey{}).(documents.DocumentSocketReader)
@@ -77,7 +62,7 @@ func SightClassRefusals(routes []core.ApiRoute) []string {
 			(route.Method != http.MethodGet || route.Version != core.ApiV2 || requestkit.ReachPath(route) != core.ExclusionRosterPattern):
 			refused = append(refused, name+": callerExclusionRosterReader lets a caller reach a project it does not see, "+
 				"and this route is not the read of a project's exclusion roster at v2")
-		case route.PrivacyStoresReach && (route.Caller.Kind != core.CallerPrivacyStoreForAPI || !requestkit.RowHeld(apiaccess.PrivacyStoresReachRows, route.Method, requestkit.ReachPath(route))):
+		case route.PrivacyStoresReach && (route.Caller.Kind != core.CallerPrivacyStoreForAPI || !requestkit.RowHeld(apiaccess.PrivacyStoresReachRows, route.RowAddress().Method, requestkit.ReachPath(route))):
 			refused = append(refused, name+": PrivacyStoresReach is permitted only on the read of a project's privacy state and the write of an acknowledgement "+
 				"(privacyStoresReachRows) whose caller kind is callerPrivacyStore")
 		}

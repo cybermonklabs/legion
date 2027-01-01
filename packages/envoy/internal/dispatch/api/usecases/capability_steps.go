@@ -83,9 +83,6 @@ func noDeclarationReason(command string) string {
 			return "the going catalogue leaves " + command + " out, so no declaration covers it: " + left.Reason
 		}
 	}
-	if rows, writes := goingtools.WritesV2()[command]; writes && len(rows) == 0 {
-		return command + " is bound to no /api/v2 route yet, and its /api/v1 route is no declaration, so no declaration covers it"
-	}
 	if slices.ContainsFunc(toolspec.DispatchTools, func(tool toolspec.DispatchTool) bool { return tool.Name == command }) {
 		return command + " is a read, which the going catalogue maps to no write, so no declaration covers it"
 	}
@@ -111,6 +108,9 @@ func goingSteps(routes []core.ApiRoute, entry core.GoingAction, arguments goingt
 		called[name] = arguments[name]
 	}
 	if reason := apigoing.CheckGoingOneOf(entry.Action, called); reason != "" {
+		return nil, nil, core.Errorf(apicode.InvalidBody, "%s: %s", entry.Action, reason)
+	}
+	if reason := apigoing.CheckGoingEndedClose(entry.Action, called); reason != "" {
 		return nil, nil, core.Errorf(apicode.InvalidBody, "%s: %s", entry.Action, reason)
 	}
 	var steps []requestkit.PlannedStep

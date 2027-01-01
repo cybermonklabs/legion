@@ -406,6 +406,10 @@ class Expression:
         return node
 
 
+class TemplateError(ValueError):
+    """An expression that GitHub also refuses to evaluate, and reports as "The template is not valid"."""
+
+
 def evaluate(node, context, successful, cancelled):
     op = node[0]
     if op == "literal":
@@ -436,7 +440,10 @@ def evaluate(node, context, successful, cancelled):
         return {"always": True, "success": successful, "cancelled": cancelled}[name]
     args = [evaluate(arg, context, successful, cancelled) for arg in node[2]]
     if name == "fromjson":
-        return json.loads(args[0])
+        try:
+            return json.loads(args[0])
+        except (TypeError, ValueError) as error:
+            raise TemplateError(f"fromJSON({args[0]!r}): {error}") from error
     if name == "tojson":
         return json.dumps(args[0])
     if name == "format":
@@ -475,7 +482,9 @@ def read_values(node, context):
         return []
     if node[0] in ("context", "property") or node[:2] in (("call", "fromjson"), ("call", "tojson")):
         try:
-            return [evaluate(node, context, True, False)]
+            return [["value", evaluate(node, context, True, False)]]
+        except TemplateError as error:
+            return [["template error", str(error)]]
         except (TypeError, ValueError):
             return [None]
     children = node[2] if node[0] == "call" else node[1:]
@@ -501,6 +510,18 @@ def rendered(value, context):
 
 def env_value(value):
     return string(value) if isinstance(value, (bool, int, float)) else value
+
+
+def env_template_error(step, ctx):
+    """The runner evaluates a step's env before its if, and a template error there fails the step even
+    when its if is false; its continue-on-error is not applied (actions/runner 55f52e57,
+    src/Runner.Worker/StepsRunner.cs:120-141, and :353, which is reached only by a step that runs)."""
+    for name, value in (step.get("env") or {}).items():
+        try:
+            rendered(value, ctx)
+        except TemplateError as error:
+            return f"{name}: {error}"
+    return ""
 
 
 def packed(name, content):
@@ -1460,7 +1481,7 @@ class WorkflowRun:
     def run_steps(self, scoped, job_id, job, ctx, kind):
         safe = scoped.replace("/", "__")
         job_text = json.dumps(job)
-        readers = {"FIXTURE_PLANS": ("release-plan",), "FIXTURE_ANSWERS": ("--reserve",),
+        readers = {"FIXTURE_PLANS": ("release-plan", "release-rollback-target"), "FIXTURE_ANSWERS": ("--reserve",),
                    "FIXTURE_ACTION": ("aws-provider-decision",), "FIXTURE_SCHEMA": ("build.sh verify",),
                    "FIXTURE_RECORDED": ("build.sh record",),
                    "FIXTURE_CLI_ATTESTATIONS": ("attestation verify", "legion-cli-release image-assets"),
@@ -1514,7 +1535,11 @@ class WorkflowRun:
             if f"{scoped}:{key}" in self.on_before_step:
                 self.on_before_step[f"{scoped}:{key}"](self)
             outcome, outputs = "skipped", {}
-            if self.met(step, ctx, not failed):
+            template_error = env_template_error(step, ctx)
+            if template_error:
+                self.record("template-error", scoped, key, template_error)
+                outcome, failed = "failure", True
+            elif self.met(step, ctx, not failed):
                 done = f"{scoped}:{key}" not in self.failures and f"{job_id}:{key}" not in self.failures
                 if done:
                     done, outputs = self.run_step(scoped, job_id, key, step, job, ctx, kind, repo, temp)
@@ -1709,6 +1734,8 @@ class WorkflowRun:
         return True, {}
 
     def assert_published(self, *groups):
+        if self.ledger("template-error"):
+            raise AssertionError(f"{self.name}: template error: {self.ledger('template-error')}")
         if self.ledger("unanswered"):
             raise AssertionError(f"{self.name}: a release asks GitHub for more than tags and releases: {self.ledger('unanswered')}")
         wanted = Counter(effect for group in groups for effect in expected_effects(self.sha)[group])

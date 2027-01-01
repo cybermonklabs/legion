@@ -42,9 +42,11 @@ import type {
 } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
+import { useInboxOwnSend } from "../../components/list-pane/own-send-landing";
 import type { PlacedRow } from "../../components/list-pane/selection-place";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { loadDraftParties } from "../refs/draft-party-reader";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
 import { AskCard } from "./AskCard";
@@ -60,12 +62,12 @@ import {
   AskReplyWritesContext,
   useOutstandingAnswerWrites,
 } from "./outstanding-answers";
-import { useInboxOwnSend } from "./own-send-landing";
 import { InboxOwnSendContext } from "./send-form-landing";
 import { threadSendKey } from "./ThreadBody";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadDraftParties();
 });
 
 installAskCardApiMocks();
@@ -84,8 +86,9 @@ function OwnSendHold({
   const [, setReleased] = useState(0);
   const renders = useRef(0);
   renders.current += 1;
-  const presented = useRef<readonly PlacedRow[]>([]);
+  const presented = useRef<readonly PlacedRow<InboxListRow>[]>([]);
   const ownSend = useInboxOwnSend({
+    idOf: rowId,
     inInbox: () => true,
     presented,
     readsAdopted: true,
@@ -1182,8 +1185,9 @@ function KeptHostInbox({
   const [, setReleased] = useState(0);
   const renders = useRef(0);
   renders.current += 1;
-  const presented = useRef<readonly PlacedRow[]>([]);
+  const presented = useRef<readonly PlacedRow<InboxListRow>[]>([]);
   const ownSend = useInboxOwnSend({
+    idOf: rowId,
     inInbox: () => true,
     presented,
     readsAdopted: true,

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type lossNote struct {
@@ -38,6 +39,7 @@ func TestEachWayToLoseAProjectWritesItsNote(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := seedAccess(t)
+	storetest.TurnRowSecurityOn(t, database)
 	broker := events.NewBroker()
 	by := model.Actor{Kind: "user", ID: olga}
 	setOwner := func(key, person string) func(pgx.Tx) error {
