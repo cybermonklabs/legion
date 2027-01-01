@@ -5,8 +5,8 @@ import { MemoryRouter } from "react-router-dom";
 
 import { renderWithQueries } from "../../../__tests__/query-provider";
 import { api } from "../../../api/client";
-import { PriorityEditor } from "../../../components/list/priority";
 import { issuePriority } from "../../../components/list/issue-priority";
+import { PriorityEditor } from "../../../components/list/priority";
 import type { BlockOf } from "./block-cells";
 import { TableBlock } from "./TableBlock";
 

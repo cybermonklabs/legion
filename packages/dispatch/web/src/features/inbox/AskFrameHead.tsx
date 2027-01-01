@@ -2,10 +2,10 @@ import type { Ask, InboxRow, InboxThreadType, MyReplyRow } from "@legion/contrac
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext } from "react";
 import { issueQuery } from "../../api/queries";
+import { issuePriority } from "../../components/list/issue-priority";
 import { askUrgency } from "../../components/list/urgency-words";
 import { approvalDocuments } from "../doc/approval-documents";
 import { projectArtifactQuery } from "../document/useProjectArtifact";
-import { issuePriority } from "../../components/list/issue-priority";
 import { askResolutionBadge } from "../refs/actor";
 import {
   buildDispatchReference,
