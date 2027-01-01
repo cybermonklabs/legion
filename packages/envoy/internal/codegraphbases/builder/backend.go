@@ -133,13 +133,13 @@ func (b jobStorage) readTarget(ctx context.Context) (string, error) {
 	if !found {
 		return "", nil
 	}
+	b.job.result.TargetCommit = record.Commit
 	if record.DefaultBranch != b.request.DefaultBranch {
 		return "", fmt.Errorf("run %s recorded target %s on branch %q, not on the run's branch %q", b.request.Run, record.Commit, record.DefaultBranch, b.request.DefaultBranch)
 	}
 	if b.request.Commit != "" && b.request.Commit != record.Commit {
 		return "", fmt.Errorf("the request names commit %s, but run %s recorded target %s", b.request.Commit, b.request.Run, record.Commit)
 	}
-	b.job.result.TargetCommit = record.Commit
 	return record.Commit, nil
 }
 
@@ -154,6 +154,7 @@ func (b jobStorage) recordTarget(ctx context.Context, input SourceInputs) error 
 	} else if err := CheckoutSource(ctx, input); err != nil {
 		return err
 	}
+	b.job.result.TargetCommit = candidate
 	recordCtx, cancel := context.WithTimeout(ctx, targetRecordTimeout)
 	defer cancel()
 	held, err := sourcetarget.Record(recordCtx, b.store, b.targetPair(), b.request.Repo, b.request.Engine.Hash, sourcetarget.Target{
@@ -163,10 +164,10 @@ func (b jobStorage) recordTarget(ctx context.Context, input SourceInputs) error 
 	if err != nil {
 		return &typedReason{reason: "the run's target record could not be written", err: err}
 	}
+	b.job.result.TargetCommit = held.Commit
 	if held.DefaultBranch != b.request.DefaultBranch {
 		return fmt.Errorf("run %s recorded target %s on branch %q, not on the run's branch %q", b.request.Run, held.Commit, held.DefaultBranch, b.request.DefaultBranch)
 	}
-	b.job.result.TargetCommit = held.Commit
 	if held.Commit == candidate {
 		return nil
 	}
