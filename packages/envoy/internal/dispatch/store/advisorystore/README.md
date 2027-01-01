@@ -82,8 +82,8 @@ A PATCH that moves an issue's rank takes `issue-rank` first (`writeIssue`), then
 `document-room` comes before `spec-terms`.
 A version write takes its document's room, and takes its spec root's `spec-terms` only when it carries an approval under that root, as a settlement that carries an approval does.
 With `spec-terms` first, a version write under a spec root would take its root's terms before its room, and one that carries no approval would wait for terms it never reads.
-Two writers take them the other way: a PATCH that reopens an issue under the parent-status rule, and the decisions step's restore.
-Each of them first holds the owner lock of the same issue on the same key as a writer that takes them in the published order, so the two take turns there.
+One writer takes them the other way: a PATCH that reopens an issue under the parent-status rule.
+It first holds the owner lock of the same issue on the same key as a writer that takes them in the published order, so the two take turns there.
 
 `person-nodes-session` and then `person-nodes-person` come after `priority-members` and `command-bar-item`, which other deferred triggers take, because the deferred trigger that takes them, `person_nodes_settle`, runs behind every other deferred trigger of a commit.
 The triggers that tell it what a write changed are themselves deferred, and they only insert a note.
@@ -122,8 +122,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `owner-lock/project`
 - `issue-rank`
 - `project-copies`
-- `decision-step`
-- `decision-restore`
 - `document-room`
 - `spec-terms`
 - `priority-rank`
@@ -177,7 +175,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 ## How callers take their rows
 
 A take that waits (`Take.waits`: neither a try nor a take that a statement embeds) lifts the role's default `statement_timeout` for its wait alone, and keeps a bound that its transaction or its session set of its own, unless that bound equals the default the connection recorded, which reads as no bound (`lockwait.go`), so a holder that rightly holds a lock past the default fails no waiter.
-So each of these takes waits past the default: those of `access` (`access-group-name`, `group-owner`, `slack-channels`, `session-owner`, `session-tie`), `prioritystore` (`priority-rank`) and the dashboard (`dashboard-assets`); delivery's link reads (`pull-request-link-read`) of the window's park (through `lockParkableLinkReadsOf`), its deploy waits (`deploy-program-set` shared, then `deploy-program`, through `lockDeployProgram`) and, in a `testhooks` build alone, its session groups (`delivery-session-groups`, through `lockSessionGroups`); docs' decision step (`decision-step`, which `Boot` and a run by hand wait for, and `decision-restore`, which a run by hand waits for, where a tick tries both), its room lock (`document-room`, through `lockDocumentRoom`, the opening of a room append, and `withRoomTx` when its caller waits, where it tries otherwise) and its project's copied asks (`project-copies`, through `lockProjectCopies`, which waits where no room is held and tries where one is); and the merge window's post budget (`merge-window-post-budget`, through `lockPostBudget`).
+So each of these takes waits past the default: those of `access` (`access-group-name`, `group-owner`, `slack-channels`, `session-owner`, `session-tie`), `prioritystore` (`priority-rank`) and the dashboard (`dashboard-assets`); delivery's link reads (`pull-request-link-read`) of the window's park (through `lockParkableLinkReadsOf`), its deploy waits (`deploy-program-set` shared, then `deploy-program`, through `lockDeployProgram`) and, in a `testhooks` build alone, its session groups (`delivery-session-groups`, through `lockSessionGroups`); docs' room lock (`document-room`, through `lockDocumentRoom`, the opening of a room append, and `withRoomTx` when its caller waits, where it tries otherwise) and its project's copied asks (`project-copies`, through `lockProjectCopies`, which waits where no room is held and tries where one is); and the merge window's post budget (`merge-window-post-budget`, through `lockPostBudget`).
 Two of docs' waits lift the default the same way through `store`'s `QueueLockWait` rather than a take of this package: the owner lock that `lockArtifactOwner` takes through `store.HoldOwnerAndRead` (in a turn's opening it is a try, and the queue does the waiting), and the settlement's row fence (`lockSettlementFence`, a `for no key update` read of the document's block versions).
 A third, the lock of a project's documents (`project-artifacts`, through `LockProjectArtifacts`), lifts it through `store.LockAdvisory`, which is a try in a turn's opening too.
 Delivery's locks of a head write and of the pass over stored pull requests go the same way: `repository-default-branch` (through `LockRepositoryHeadWrites`, and exclusive in the write of the branch) and `pull-request-link-read` (through `lockHeadLinkReadOf` and `lockStoredPullRequestHeads`).

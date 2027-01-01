@@ -62,7 +62,7 @@ func TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass(t *testing.T
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
-	row := releasePassFixtureFor(t, readiness.PassDecisionsPhase1)
+	row := releasePassFixtureFor(t, readiness.PassVersionCountsFill)
 	migrateSQL(t, db, row.change)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, row.missing)
@@ -106,7 +106,7 @@ func TestAClickHouseOutageHoldsNeitherMigrateNorReadiness(t *testing.T) {
 	if n := requests.Load(); n != 0 {
 		t.Fatalf("migrate sent ClickHouse %d requests, want none", n)
 	}
-	row := releasePassFixtureFor(t, readiness.PassDecisionsPhase1)
+	row := releasePassFixtureFor(t, readiness.PassVersionCountsFill)
 	migrateSQL(t, db, row.change)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, row.missing)
@@ -598,7 +598,7 @@ func TestAStepOnServerIsReadyAndMigrateEndsWithTaskRunStartsOwed(t *testing.T) {
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
 	migrateSQL(t, db, `delete from release_pass_receipts where pass <> all($1::text[])`, []string{
-		readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill, readiness.PassPersonAnswersFill, readiness.PassPersonNodesFill, readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair,
+		readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill, readiness.PassPersonAnswersFill, readiness.PassPersonNodesFill, readiness.PassParentStatusRepair,
 	})
 	seedReleaseFill(t, db, 1)
 	const doc = "00000000-0000-0000-0000-000000000001"
@@ -732,47 +732,18 @@ func TestAStepOffServerFillsPastUnreadableTaskVersions(t *testing.T) {
 	}
 }
 
-func TestTheDecisionsPassRecordsItsEndWhenNothingIsOwed(t *testing.T) {
-	t.Parallel()
-	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
-	build, err := identifyReleaseExecutable(binary)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, row := range []struct {
-		name     string
-		hold     bool
-		receipts []string
-	}{
-		{"normal", false, []string{build}}, {"held", true, []string{}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			db := storetest.Open(t)
-			env := stepEnvironment(t, db)
-			if row.hold {
-				env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
-			}
-			if n := migrateRead[int](t, db, `select count(*) from asks`); n != 0 {
-				t.Fatalf("test database has %d asks", n)
-			}
-			releaseResult(t, env, 0, "", "migrate")
-			requireDecisionsReceipts(t, db, row.receipts...)
-		})
-	}
-}
-
-func requireDecisionsReceipts(t *testing.T, db *store.Store, builds ...string) {
+func requireVersionCountReceipts(t *testing.T, db *store.Store, builds ...string) {
 	t.Helper()
 	got := migrateRead[[]string](t, db, `select coalesce(array_agg(build order by build collate "C"), '{}')
-		from release_pass_receipts where pass = $1`, readiness.PassDecisionsPhase1)
+		from release_pass_receipts where pass = $1`, readiness.PassVersionCountsFill)
 	slices.Sort(builds)
 	if !slices.Equal(got, builds) {
-		t.Fatalf("decisions receipts = %v, want %v", got, builds)
+		t.Fatalf("version count receipts = %v, want %v", got, builds)
 	}
 }
 
 //nolint:paralleltest // build B's migrate wait --timeout 45s must outlast B's wait for a process slot (dispatchSlots.take), which other tests' processes would lengthen, B's boot and B's migrate step: a wall-clock bound load could make a correct product miss.
-func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
+func TestAVersionCountReceiptForAnotherBuildReleasesNoWait(t *testing.T) {
 	db := storetest.Open(t)
 	facts.LetRowsDiffer(t, db.Pool)
 	env := stepEnvironment(t, db)
@@ -787,15 +758,15 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 		t.Fatalf("build IDs: A %q, B %q (%v), want different release builds", aID, bID, err)
 	}
 	releaseResult(t, env, 0, aID, "migrate")
-	requireDecisionsReceipts(t, db, aID)
-	for _, pass := range []string{readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill, readiness.PassPersonAnswersFill, readiness.PassPersonNodesFill} {
+	requireVersionCountReceipts(t, db, aID)
+	for _, pass := range []string{readiness.PassIssueLastEventFill, readiness.PassPersonAnswersFill, readiness.PassPersonNodesFill} {
 		if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, pass, bID); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	unlock := holdServingRegistry(t, db)
-	const waiterName = "decisions-build-b-waiter"
+	const waiterName = "receipt-build-b-waiter"
 	waitEnv := map[string]string{
 		"DATABASE_URL":      releaseDSN(t, env["DATABASE_URL"], "application_name", waiterName),
 		"DISPATCH_WEB_DIST": env["DISPATCH_WEB_DIST"],
@@ -811,28 +782,17 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 			where datname = current_database() and application_name = $1 and query = 'rollback')`, waiterName)
 	})
 	p := startDispatchProcessWith(t, env["DATABASE_URL"], dispatchOptions{Binary: b, Env: env, WebDist: env["DISPATCH_WEB_DIST"]})
-	waitReadyz(t, p, "pass decisions-phase-1")
+	waitReadyz(t, p, "pass version-counts-fill")
 	select {
 	case <-wait.Exited:
 		t.Fatalf("build B's waiter exited using A's receipt:\n%s", wait.Output)
 	default:
 	}
 
-	migrateSQL(t, db, migrateProject+`
-		create function leave_old_ask() returns trigger language plpgsql as $$
-		begin
-			insert into asks (issue_key, author, question) values ('REL-1', '{"kind":"user","id":"operator@example.com"}', 'Still owed?');
-			return new;
-		end $$;
-		create trigger leave_old_ask after insert on release_pass_receipts for each row
-			when (new.pass = 'decisions-phase-1') execute function leave_old_ask();`)
 	step := startForReleaseBuild(t, b, env, "migrate")
 	releaseProcessExit(t, wait, 0)
-	requireDecisionsReceipts(t, db, aID, bID)
+	requireVersionCountReceipts(t, db, aID, bID)
 	waitReadyz(t, p, "registry")
-	if n := migrateRead[int](t, db, `select count(*) from asks where node_kind is null`); n != 1 {
-		t.Fatalf("unmarked legacy asks before the gate opens = %d, want one", n)
-	}
 	unlock()
 	releaseProcessExit(t, step, 0)
 	waitReadyz(t, p)
@@ -844,5 +804,5 @@ func startForReleaseBuild(t *testing.T, binary string, env map[string]string, ar
 	t.Helper()
 	cmd := releaseCommand(t, env, args...)
 	cmd.Path, cmd.Args[0] = binary, binary
-	return startCommand(t, strings.Join(args, " "), cmd)
+	return cmdtest.Start(t, strings.Join(args, " "), cmd)
 }

@@ -529,8 +529,6 @@ var Order = []string{
 	OwnerProject.Name,
 	IssueRank.Name,
 	ProjectCopies.Name,
-	DecisionStep.Name,
-	DecisionRestore.Name,
 	DocumentRoom.Name,
 	SpecTerms.Name,
 	PriorityRank.Name,
