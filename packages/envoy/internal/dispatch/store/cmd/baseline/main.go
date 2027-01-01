@@ -49,7 +49,7 @@ const urlFlag = "--database-url"
 
 const holdsLogin = " has a value in the form of a login, and only " + urlFlag + " takes one"
 
-var loginForm = regexp.MustCompile(`(?i)://|password\s*=`)
+var loginForm = regexp.MustCompile(`(?i)://|password\s*=|:[^/@ ]*@`)
 
 const usage = `usage:
   baseline cut [--database-url <server> --recorded <name>=<file> ...] [--calibrate] [--calibration <directory>]

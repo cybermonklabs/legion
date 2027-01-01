@@ -13,7 +13,6 @@ go_test(
     args = [
         "-nats-server=$(rootpath //bazel/tools:nats_server_2_15_4)",
         "-envoy-infra=$(rootpath //packages/envoy/infra/cmd/envoy-infra)",
-        "-envoy-intake-receiver=$(rootpath //packages/envoy/cmd/intake-receiver)",
         "-calloutd=$(rootpath //packages/envoy/internal/testnats/cmd/calloutd)",
         "-test.parallel=4",
         "-test.v",
@@ -21,7 +20,6 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/topology/realhub/realhub_test.tsv",
     data = [
         "//bazel/tools:nats_server_2_15_4",
-        "//packages/envoy/cmd/intake-receiver",
         "//packages/envoy/infra/cmd/envoy-infra",
         "//packages/envoy/internal/testnats/cmd/calloutd",
     ],  # keep
@@ -42,8 +40,6 @@ go_test(
         "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/intake/delivery",
-        "//packages/envoy/internal/intake/intaketest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testnats",

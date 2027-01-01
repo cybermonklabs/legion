@@ -51,6 +51,8 @@ type reading struct {
 	pieces []piece
 }
 
+// singleflight does not fit: a session has one read at a time whatever its place, and the next caller
+// reads again after a failure.
 type agentReads struct {
 	slot   chan struct{}
 	users  int

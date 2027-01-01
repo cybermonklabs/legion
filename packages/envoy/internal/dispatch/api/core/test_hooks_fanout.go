@@ -363,7 +363,6 @@ func (f *TestHookFanout) awaitOwnLock(ctx context.Context) ([]string, error) {
 		if own != 0 && slices.Contains(held, strconv.Itoa(int(own))) {
 			return held, nil
 		}
-		// The server's clock can be a test's that nothing moves here.
 		if err := clock.Real().Sleep(ctx, testHookPoll); err != nil {
 			return nil, err
 		}

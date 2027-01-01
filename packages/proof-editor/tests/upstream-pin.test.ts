@@ -1,4 +1,4 @@
-import { beforeAll, expect, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -6,20 +6,25 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import type { Ctx } from "@milkdown/kit/ctx";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { EditorState, Plugin } from "@milkdown/kit/prose/state";
+import { Transform } from "@milkdown/kit/prose/transform";
 import { EditorView } from "@milkdown/kit/prose/view";
 import {
   applyRemoteMarks,
   comment,
   deleteMark,
+  getMarks,
   marksPlugin,
   marksPluginKey,
   reject,
 } from "proof-sdk-upstream/src/editor/plugins/marks";
 import { renderProofMermaidSvg } from "proof-sdk-upstream/src/editor/plugins/mermaid-diagrams";
 import type { StoredMark } from "proof-sdk-upstream/src/formats/marks";
+import { prosemirrorToYXmlFragment } from "y-prosemirror";
+import * as Y from "yjs";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { withDomWindow } from "./dom-window";
 import { markedText } from "./mark-text";
+import { typeText, withMarksEditor } from "./marks-editor";
 import { viewDouble } from "./view-double";
 
 const packageDir = join(import.meta.dir, "..");
@@ -238,4 +243,36 @@ test("every exports entry in the committed tarball resolves to existing types (.
     })
   );
   expect(unresolved).toEqual([]);
+});
+
+test("the pinned dependency reads the document as often for many authored texts as for few", async () => {
+  const { parseMarkdown, schema } = await createHeadlessProof();
+  const authored = schema.marks.proofAuthored;
+  if (authored === undefined) throw new Error("the editor schema has no proofAuthored mark");
+  const readsOfAKey = async (paragraphs: number): Promise<number> => {
+    const text = Array.from({ length: paragraphs }, (_, index) => `Entry ${index}.`).join("\n\n");
+    const parsed = parseMarkdown(`${text}\n`);
+    const { doc } = new Transform(parsed).addMark(
+      0,
+      parsed.content.size,
+      authored.create({ by: "human:alice" })
+    );
+    const ydoc = new Y.Doc();
+    prosemirrorToYXmlFragment(doc, ydoc.getXmlFragment("prosemirror"));
+    let reads = 0;
+    await withMarksEditor(ydoc, ({ view }) => {
+      expect(view.state.doc.childCount).toBe(paragraphs);
+      expect(getMarks(view.state)).toHaveLength(paragraphs);
+      const textBetween = spyOn(Object.getPrototypeOf(view.state.doc), "textBetween");
+      try {
+        typeText(view, "x");
+        reads = textBetween.mock.calls.length;
+      } finally {
+        textBetween.mockRestore();
+      }
+    });
+    return reads;
+  };
+
+  expect(await readsOfAKey(60)).toBe(await readsOfAKey(3));
 });

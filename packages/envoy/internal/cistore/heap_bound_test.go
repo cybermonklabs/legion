@@ -672,7 +672,11 @@ func heapSeed(i int, legacy bool, eventTime int64, shape *heapShape) []byte {
 	}
 	for s := range heapSuites {
 		id := strconv.FormatUint(heapSuiteBase+uint64(i*heapSuites+s), 10)
-		st.Suites[id] = Suite{ID: id, AppID: "15368", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-24T12:34:56Z"}
+		suite := Suite{ID: id, AppID: "15368", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-24T12:34:56Z"}
+		if legacy {
+			suite.LatestRuns = countedNoRuns
+		}
+		st.Suites[id] = suite
 	}
 	shape.add(st)
 	var value []byte

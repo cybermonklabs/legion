@@ -54,12 +54,10 @@ Repeated results reads can exhaust that budget and hold its other callers off Gi
 The undo is to end the poll, or to end the read-only token, by its kind.
 The person whose token, sign-in or login it is has to send each of the first three revokes, but an administrator can revoke any personal token:
 
-- Revoke a personal token with `DELETE /api/v2/me/agent-tokens/{id}`, or, as a person `DISPATCH_ADMINS` names, anyone's with `DELETE /api/v2/agent-tokens/{id}`.
-  That second route refuses a credential that lists projects, an administrator's own included.
+- Revoke a personal token with `DELETE /api/v2/tokens/{id}`: your own, or anyone's as a full member whom `DISPATCH_ADMINS` names.
+  For anyone's, the credential lists no project and is no approve-only token.
   The token's owner then sees in Settings who revoked it and when.
   The read role finds the id by the token's first characters after `dsp_`: `select id, owner, name from agent_tokens where prefix = '<8 characters>'`, and the same on `agent_read_tokens`.
-  A personal token that lists projects cannot make itself one that the second route takes: it makes no writing token without `projects`, and gives a token that lists none no new scope.
-  Both answer `400 PROJECTS_REQUIRED`.
 
 - One the broker narrowed from a person's sign-in: the sign-in's revoke (`DELETE /api/v2/me/signins/{id}`).
 
@@ -133,6 +131,8 @@ A lost project is one that the broker's answer names in `issued_projects` and le
 A results token that lost its project writes no result.
 A restricted member's token that lost every project that it listed reaches no project, whatever its project scope.
 Judge such a token by the lost list and never by its empty one, because an empty list also belongs to an account that never had a project and writes the whole deployment as its service.
+A personal token that lists projects cannot make itself a token without that limit: it makes no writing token without `projects`, and gives a token that lists none no new scope.
+Both answer `400 PROJECTS_REQUIRED`.
 The project check gives a missing target and an out-of-list private target one refusal, so the refusal itself does not disclose that private object.
 Check the body's project, parent and dependency targets before resolving an imported issue or running a near-copy check, so a rejected private target neither exposes an existing issue nor leaves a check record.
 The check also comes before a `PATCH` settles the documents of an issue that it closes, so a key that the body adds gets one answer, private or missing, whatever else the body holds.

@@ -7,9 +7,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -17,12 +17,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/snippet", Caller: routing.Caller{Kind: routing.CallerSignedIn},
 		Sight: routing.SightFiltered,
 		OwnerRules: []ownerrule.Rule{
-			store.OwnerReadsGitHubSnippetAuthority, store.OwnerClaimsGitHubSnippetRead,
-			store.OwnerReadsGitHubSnippetCache, store.OwnerPublishesGitHubSnippetRead,
+			dispatchgithub.OwnerReadsSnippetAuthority, dispatchgithub.OwnerClaimsSnippetRead,
+			dispatchgithub.OwnerReadsSnippetCache, dispatchgithub.OwnerPublishesSnippetRead,
 		},
 		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory,
 			WriteNote: "Writes only GitHub file/ref caches, visibility decisions, reader proofs and finite read claims, which cache GitHub state and change no Dispatch project or document, " +
-				"and, for a verified browser person whose linked GitHub account's access token has expired, that token's refresh in github_connections (store.GitHubConnections.Refresh): " +
+				"and, for a verified browser person whose linked GitHub account's access token has expired, that token's refresh in github_connections (github.Connections.Refresh): " +
 				"the claim of the connection, then the rotated sealed token pair, reconnect_required with both tokens removed, or the claim's release where GitHub spent nothing. " +
 				"No read-only token reaches the refresh: snippetReader links a verified browser person's account alone."},
 		Description: "Read the lines of a GitHub file link as snippet {commit, path, lines}, or snippet null. " +

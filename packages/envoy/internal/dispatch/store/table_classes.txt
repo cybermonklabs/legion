@@ -151,6 +151,7 @@ document_block_versions owned content
 document_blocks owned content
 document_edit_notices owned content
 document_indexed_versions owned content
+document_scope_questions server content
 document_search owned content
 dpop_proofs server content
 duty_holds server repositories

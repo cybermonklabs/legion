@@ -20,6 +20,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Successor:   core.SuccessorIs(http.MethodPatch, "/issues/{key}"),
 	WriteClass:  routing.ScopeProject,
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: issueDesignGates{}, Request: issueDesignGatesInput{},
+		Status: http.StatusOK, Response: issueDesignGates{}, Request: IssueDesignGatesInput{},
 	},
 })

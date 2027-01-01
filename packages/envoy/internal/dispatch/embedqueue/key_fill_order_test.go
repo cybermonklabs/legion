@@ -22,9 +22,9 @@ func TestAKeyFillGivesWayToTheEmbedder(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
+	rows, _ := seedChangedDocument(t, database)
 	activateTestQueue(t, database)
 	deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: &fakeEmbedder{}})
-	rows, _ := seedChangedDocument(t, database)
 	unkey := `update embeddings set ` + strings.Join(store.RowSecurityClasses.KeyColumns("embeddings"), ` = null, `) + ` = null`
 	withTableTriggersOff(t, database, "embeddings", func(q querier) { mustExec(t, q, unkey) })
 

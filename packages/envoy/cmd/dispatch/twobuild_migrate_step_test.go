@@ -311,7 +311,7 @@ func servedSchemaMembers(t *testing.T, p *dispatchProcess) map[string]string {
 		Marks   any `json:"marks"`
 		Types   any `json:"types"`
 	}
-	getJSON(t, p, "/api/v1/schema/blocks", &schema)
+	getJSON(t, p, "/api/v2/block-schema", &schema)
 	members := map[string]string{}
 	var add func(path string, value any)
 	add = func(path string, value any) {

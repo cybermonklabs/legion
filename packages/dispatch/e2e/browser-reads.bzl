@@ -15,6 +15,9 @@ E2E_READS = {
     "e2e/chromium-network.ts": ["e2e/chromium-netlink.c"],
     "e2e/csp.e2e.ts": ["e2e/fixtures/file-kinds/clip.webm"],
     "e2e/disk-stall.ts": ["e2e/fsync-stall.c"],
+    "e2e/document-issue-queries.e2e.ts": [
+        "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
+    ],
     "e2e/dispatch-cli.ts": ["//packages/dispatch-client:dispatch_cli"],
     "e2e/fake-github-oauth.ts": ["e2e/testdata/github-provider/**"],
     "e2e/file-kinds.ts": ["e2e/fixtures/file-kinds/**"],
@@ -26,6 +29,7 @@ E2E_READS = {
         "web/src/features/issue-page/IssueComposer.tsx",
     ],
     "e2e/layout-check.ts": ["e2e/fonts/**"],
+    "e2e/sender-badge.e2e.ts": ["e2e/fonts/noto-emoji/**"],
     "e2e/served-addresses.e2e.ts": ["e2e/run-signin-issuer.sh"],
     "e2e/task-drawing/paint-probes.ts": [
         "web/src/features/refs/MarkdownBody.tsx",

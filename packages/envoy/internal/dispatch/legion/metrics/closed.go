@@ -7,30 +7,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// closed.go is the facts as a stored row holds them (dispatch://INFRA-2916, R21): each issue's
-// facts closed at the moment of the newest input they read, with how fast each grows after it,
-// so a row that no input moved is the same row whatever the clock says, and Grown gives each fact
-// at a later clock with no second rule.
-//
-// What makes that possible is the shape of the computation. Every fact is span algebra over the
-// issue's inputs (timeline.go's normalize, intersect and subtract, with no length that decides a
-// rule), and every span still open ends at the population's To, through issueEnd or the slot
-// hours' end. Past the newest input an issue's facts read, no span starts, ends or changes
-// phase, so each hours fact grows by a constant whole number of hours an hour, the last moment
-// of a bar still open is the clock itself, and every count and every moment else stands still.
-// The stored row is therefore two numbers a fact, its value at that moment and its rate, and
-// ProjectFactsClosed measures both from the one computation (factsOf) run at two moments after
-// it. It is the one caller of that computation.
-
 // growthSpan is how far apart the two moments are that each fact's growth is measured between.
 // An hour makes each whole-number rate an exact number of the four decimals every hours value is
 // rounded to (round), so a rate carries no noise of its own.
 const growthSpan = time.Hour
 
 // ClosedFacts is one issue's facts closed at AsOf, the newest input its facts read (newestInput),
-// and how fast each grows after it (Growth). The facts at any moment after AsOf are the facts
-// grown by the time between (IssueFacts.Grown), which is the value the computation (factsOf)
-// answers of the same inputs at that moment.
+// and how fast each grows after it (Growth). Past AsOf no span of the issue starts, ends or changes
+// phase, so each hours fact grows by a constant whole number of hours an hour, the last moment of a
+// bar still open is the clock itself, and every count and every other moment stands still. The facts
+// at any moment after AsOf are therefore the facts grown by the time between (IssueFacts.Grown),
+// which is the value the computation (factsOf) answers of the same inputs at that moment.
 //
 // The facts are the ones the computation answers just after AsOf: a span an input opened at AsOf
 // itself holds no time at AsOf and does after it, so a count that span starts - a review round, a
@@ -42,11 +29,10 @@ type ClosedFacts struct {
 	Growth Growth
 }
 
-// ProjectFactsClosed is the per-issue facts as a stored row holds them: every issue of the
-// population with Legion phase work that wanted names (every one where wanted is nil, by the one
-// selection of them, factsIssues), its facts closed at the newest input they read and their
-// growth after it. Its facts are the one computation's (factsOf), so no second rule computes a
-// fact (R20).
+// ProjectFactsClosed is the facts of every issue of the population with Legion phase work that
+// wanted names (every one where wanted is nil, by the one selection of them, factsIssues), closed at
+// the newest input they read, and their growth after it. They are the one computation's (factsOf),
+// so no second rule computes a fact.
 //
 // Each issue is computed at two moments past its newest input, an hour apart, and its facts are
 // closed back at that input from the first of them with the rate the two measured (Grown with a
@@ -54,9 +40,8 @@ type ClosedFacts struct {
 // newest input falls on one day are computed in one computation at each moment, and a whole
 // project costs two computations a day of its history's newest inputs rather than two an issue.
 // The moment is a function of the input alone, and the facts of an issue read the inputs of its
-// own tree alone, so one issue's row is the same whichever population it was computed in: a
-// pass over its tree and a whole read of its project write the same values, and a pass whose
-// inputs did not move writes none.
+// own tree alone, so one issue's facts are the same whichever population they are computed in: a
+// read of its tree (ReadIssues) and a whole read of its project (ReadProject) give the same values.
 func ProjectFactsClosed(population *Population, wanted map[string]bool) map[string]ClosedFacts {
 	base := newComputation(population)
 	asOf := map[string]time.Time{}
@@ -142,8 +127,8 @@ func growthBetween(first, later IssueFacts) Growth {
 //     which are the whole of what those spans are made of (Phases and workedOf).
 //
 // An input of another issue that no rule of this one reads moves nothing of its facts, and is
-// left out so that it moves nothing of its row either: a row closed at a later moment holds other
-// values of the same growing facts, and would be written for a change that changed nothing.
+// left out so that it does not move AsOf: facts closed at a later moment hold other values of the
+// same growing facts.
 func (c *computation) newestInput(issue *Issue) time.Time {
 	population := c.population
 	end := population.issueEnd(issue)

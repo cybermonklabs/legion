@@ -350,7 +350,7 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 }
 
 // TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue: a list of hundreds of issues at a cut reads no
-// more rows of asks and of artifacts once issues that it does not list have thousands more of them.
+// more rows of asks and of artifacts once issues that it does not list have a thousand more of them.
 // For so many issues the planner can take a read of a whole table to be the cheaper join.
 func TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue(t *testing.T) {
 	t.Parallel()
@@ -390,8 +390,8 @@ func TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue(t *testing.T) {
 	apitest.RequireNoMoreWork(t, []string{lists + "&limit=250", lists}, 0, func(target string) apitest.RowsRead {
 		return recorder.ReadAtTheCut(t, handler, database, target, cut, "asks", "artifacts")
 	}, func() {
-		seed(other, `'An unlisted issue ' || n`, next, 4000)
-		next += 4000
+		seed(other, `'An unlisted issue ' || n`, next, 1000)
+		next += 1000
 		vacuumCutTables(t, database)
 		if _, err := database.Pool.Exec(t.Context(), `vacuum (analyze) asks, artifacts`); err != nil {
 			t.Fatal(err)

@@ -183,17 +183,16 @@ func TestRetryingRoomsKeepLongTurnsUnderContention(t *testing.T) {
 	defer cancel()
 	for index := range rooms {
 		waiting.Go(func() {
-			var wait int64
+			var wait time.Duration
 			finished <- service.roomReread.locks.underLock(ctx, func(tx pgx.Tx) error {
 				if wait == 0 {
 					first.Add(1)
 				}
-				var milliseconds int64
-				if err := tx.QueryRow(ctx, `select setting::bigint from pg_settings where name = 'lock_timeout'`).Scan(&milliseconds); err != nil {
+				var err error
+				if wait, err = lockTimeout(ctx, tx); err != nil {
 					return err
 				}
-				wait = milliseconds
-				if first.Load() == rooms && wait >= 2_000 {
+				if first.Load() == rooms && wait >= 2*time.Second {
 					select {
 					case long <- index:
 					default:
@@ -201,7 +200,7 @@ func TestRetryingRoomsKeepLongTurnsUnderContention(t *testing.T) {
 				}
 				return lockDocumentRoom(ctx, tx, room)
 			}, func(pgx.Tx) error {
-				if wait >= 2_000 {
+				if wait >= 2*time.Second {
 					acquired <- index
 				}
 				return nil
@@ -274,4 +273,55 @@ func TestEightRetryingRoomsLeaveALockPlaceForANewRoom(t *testing.T) {
 			t.Errorf("a retrying room ended with %v, want context.Canceled", err)
 		}
 	}
+}
+
+func TestARetryingRoomDoublesItsLockWaitUpToTheLongest(t *testing.T) {
+	t.Parallel()
+	locks := newRoomLockWaits(storetest.Open(t))
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	refused := &pgconn.PgError{Code: pgerrcode.LockNotAvailable}
+	nothing := func(pgx.Tx) error { return nil }
+	front := make(chan struct{})
+	var waiting sync.WaitGroup
+	defer waiting.Wait()
+	defer cancel()
+	waiting.Go(func() {
+		first := true
+		_ = locks.underLock(ctx, func(pgx.Tx) error {
+			if first {
+				first = false
+				return refused
+			}
+			close(front)
+			<-ctx.Done()
+			return ctx.Err()
+		}, nothing)
+	})
+	testwait.Receive(t, "another room to retry at the front of the queue", front)
+	want := []time.Duration{
+		10 * time.Millisecond, 20 * time.Millisecond, 40 * time.Millisecond, 80 * time.Millisecond, 160 * time.Millisecond,
+		320 * time.Millisecond, 640 * time.Millisecond, 1280 * time.Millisecond, 2 * time.Second, 2 * time.Second,
+	}
+	var waits []time.Duration
+	if err := locks.underLock(ctx, func(tx pgx.Tx) error {
+		wait, err := lockTimeout(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if waits = append(waits, wait); len(waits) < len(want) {
+			return refused
+		}
+		return nil
+	}, nothing); err != nil {
+		t.Fatalf("take the lock after %d refused tries: %v", len(want)-1, err)
+	}
+	if !slices.Equal(waits, want) {
+		t.Errorf("the room's tries waited %v for the lock, want %v", waits, want)
+	}
+}
+
+func lockTimeout(ctx context.Context, tx pgx.Tx) (time.Duration, error) {
+	var milliseconds int64
+	err := tx.QueryRow(ctx, `select setting::bigint from pg_settings where name = 'lock_timeout'`).Scan(&milliseconds)
+	return time.Duration(milliseconds) * time.Millisecond, err
 }
