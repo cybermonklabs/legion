@@ -826,3 +826,42 @@ func TestMergeBotStagesAGroupOnAMainSetBackToTheBaseOfALandingMerge(t *testing.T
 			reset, len(all)-1, all)
 	}
 }
+
+// TestMergeBotStagesNothingFromAGroupJudgedBeforeAStackMergedInPart: where GitHub merged a stack's
+// lower layer and failed the stack, the lower layer's squash is on the row of the stack's failure,
+// with no confirmation, and it moved main past the base of a group judged before it. Before the merge
+// window judged the main it moved to, the bot stages nothing from that group (spec R6), and it
+// stages a group judged on the main it finds.
+func TestMergeBotStagesNothingFromAGroupJudgedBeforeAStackMergedInPart(t *testing.T) {
+	t.Parallel()
+	r, g := newLandingRig(t, 2, 3)
+	g.autoMerge[2] = true
+	r.b.Writes = refusedStackAnswer{g}
+	for range 6 {
+		if !r.first(t).EndedAt.IsZero() {
+			break
+		}
+		r.landSteps(t, g, 1)
+	}
+	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+	if err != nil || len(rows) != 2 || rows[1].Action != mergebot.MergeFailurePosted || !rows[1].ConfirmedAt.IsZero() ||
+		rows[1].Layers[0].Commit == "" || rows[1].Main == "" || rows[1].Main == g.main || r.first(t).EndedAt.IsZero() {
+		t.Fatalf("journal = %+v, %v; staging = %+v; want an ended landing whose stack merged #2 alone, on the row of its failure",
+			rows, err, r.first(t))
+	}
+	stale := rows[1].Main
+	r.group.Members, r.group.BaseSHA = []mergebot.Member{{Number: 5, Head: "head-5"}}, stale
+	r.recordGroup(t)
+	r.step(t)
+	r.step(t)
+	if all := r.all(t); len(all) != 1 {
+		t.Fatalf("from a group judged on %s, under the merge of the stack's lower layer, the bot started %d stagings; want none",
+			stale, len(all)-1)
+	}
+	r.group.BaseSHA = g.main
+	r.recordGroup(t)
+	r.step(t)
+	if all := r.all(t); len(all) != 2 {
+		t.Fatalf("control: from a group judged on %s, the main it finds, the bot started %d stagings, want 1", g.main, len(all)-1)
+	}
+}
