@@ -745,28 +745,28 @@ func TestTheSweepKeepsItsCauseUntilAPassFinishes(t *testing.T) {
 		grant.Grant(t, slices.DeleteFunc(slices.Clone(allow), func(subject string) bool { return subject == list })...)
 
 		rig.sweep.pass(context.Background())
-		if sent := relay.Sent(); sent != 1 {
-			t.Fatalf("the pass under the refused grant sent %d lists, want the one the server refused", sent)
+		if sent := relay.Sent(); sent != refusedReadSends {
+			t.Fatalf("the pass under the refused grant sent %d lists, want %d: the one list the server refused, sent on the shared connection and again on a connection of its own", sent, refusedReadSends)
 		}
 		if !rig.deps.consumers.grantRefused() {
 			t.Fatal("the refused list started no refusal episode")
 		}
 		rig.sweep.pass(context.Background())
-		if sent := relay.Sent(); sent != 1 {
-			t.Fatalf("the passes sent %d lists, want no call while the refusal stands", sent)
+		if sent := relay.Sent(); sent != refusedReadSends {
+			t.Fatalf("the passes sent %d lists, want %d: no call while the refusal stands", sent, refusedReadSends)
 		}
 		rig.requireConsumer(t, ended)
 
 		grant.Grant(t, allow...)
 		episodes.Advance(noGrantBackoff)
 		rig.sweep.pass(context.Background())
-		if sent := relay.Sent(); sent != 2 {
-			t.Fatalf("the pass after the refusal sent %d lists in all, want 2: its cause stands", sent)
+		if sent := relay.Sent(); sent != refusedReadSends+1 {
+			t.Fatalf("the pass after the refusal sent %d lists in all, want %d: its cause stands", sent, refusedReadSends+1)
 		}
 		rig.requireNoConsumer(t, ended)
 		rig.sweep.pass(context.Background())
-		if sent := relay.Sent(); sent != 2 {
-			t.Fatalf("the pass after the one that finished sent %d lists in all, want still 2", sent)
+		if sent := relay.Sent(); sent != refusedReadSends+1 {
+			t.Fatalf("the pass after the one that finished sent %d lists in all, want still %d", sent, refusedReadSends+1)
 		}
 	})
 }

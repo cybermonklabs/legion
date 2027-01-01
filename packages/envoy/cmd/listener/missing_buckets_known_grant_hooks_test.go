@@ -106,8 +106,8 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	copied := listenerCopiedBuckets(false)
 	keeps.AwaitArmedAt(t, "keeper's first pass", start.Add(tick))
 	fake.AwaitArmedAt(t, "store's first repair", start.Add(backoff))
-	if got := refused(); got != 1 {
-		t.Fatalf("refused reads at startup = %d, want 1", got)
+	if got := refused(); got != refusedReadSends {
+		t.Fatalf("refused reads at startup = %d, want %d: the store's one read, refused on the shared connection and again on a connection of its own", got, refusedReadSends)
 	}
 	advance := func(from, through time.Duration) {
 		t.Helper()
@@ -119,9 +119,9 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 			if elapsed%backoff == 0 && elapsed < 3*backoff {
 				fake.AwaitArmedAt(t, "store's next repair", start.Add(elapsed+backoff))
 			}
-			want := min(1+int(elapsed/backoff), 3)
+			want := min(1+int(elapsed/backoff), 3) * refusedReadSends
 			if got := refused(); got != want {
-				t.Fatalf("refused reads at %s = %d, want %d", elapsed, got, want)
+				t.Fatalf("refused reads at %s = %d, want %d: %d reads of the store, each refused on two connections", elapsed, got, want, want/refusedReadSends)
 			}
 		}
 	}
@@ -141,10 +141,10 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	if wait := bus.CopiedBucketGrantWait(conn, bus.KnownSessionBucket); wait != backoff-reconnectAt {
 		t.Fatalf("the reconnect left %s of grant backoff, want %s", wait, backoff-reconnectAt)
 	}
-	if testwait.Holds(100*time.Millisecond, time.Millisecond, func() bool { return refused() != 1 }) {
-		t.Fatalf("refused reads after reconnect at 5m = %d, want 1 across both connections", refused())
+	if testwait.Holds(100*time.Millisecond, time.Millisecond, func() bool { return refused() != refusedReadSends }) {
+		t.Fatalf("refused reads after reconnect at 5m = %d, want %d across all connections: the startup read alone", refused(), refusedReadSends)
 	}
-	t.Logf("5m: reconnected inside grant backoff; %d refused read across all connections (0 on reconnect)", refused())
+	t.Logf("5m: reconnected inside grant backoff; %d refused reads across all connections (0 on reconnect)", refused())
 	advance(reconnectAt+tick, 25*time.Minute)
 	asyncRefusal := func(line string) bool {
 		return strings.Contains(line, "envoy nats async error") && strings.Contains(line, stream)
@@ -232,8 +232,8 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	if got, other := warningCounts(asyncRefusal); got != 2 || other != 0 {
 		t.Fatalf("after revocation: async refusal WARNs = %d, other levels = %d, want 2 and 0\n%s", got, other, logs.String())
 	}
-	if got := refused(); got != 5 {
-		t.Fatalf("refused reads after revocation = %d, want 5", got)
+	if got, want := refused(), 5*refusedReadSends; got != want {
+		t.Fatalf("refused reads after revocation = %d, want %d: 5 reads, each refused on two connections", got, want)
 	}
-	t.Log("30m: grant answered and the store opened; after revocation: 5 refused reads total, 2 async refusal WARNs total")
+	t.Log("30m: grant answered and the store opened; after revocation: 5 refused reads, each on two connections, 2 async refusal WARNs total")
 }
