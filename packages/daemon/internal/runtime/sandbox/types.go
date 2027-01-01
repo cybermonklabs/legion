@@ -164,7 +164,7 @@ type Options struct {
 	DaemonURL, EnvoyURL, DispatchURL         string
 	Dispatch                                 DispatchCredential
 	ListenerBroker                           bool
-	NATSURLs                                 []string
+	NATSURLs, NativeNATSURLs                 []string
 	Tools                                    Tools
 	AgentSecrets                             *AgentSecrets
 	Pod                                      Pod

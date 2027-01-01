@@ -19,13 +19,14 @@ Before deploying this version, deploy `legion-envoy-v64.4.0` or a later release,
 The bridge supports the room bus, the room state row and the owner fence while still serving beside its predecessor.
 Check each process's commit through `/healthz` to confirm that every process runs the bridge.
 This version removes PostgreSQL room state, query and issue notifications, so rollback requires a release that holds the bridge.
-An open page shows changes made by `premortem-convert`, `backfill-block-ids`, `backfill-anchor-blocks` or the parent status repair in `migrate` within 15 seconds through the periodic reread.
+An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
 Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the deployment's rollback floor; fix forward instead.
 A build without cybermonklabs/legion#6816 looks for text that needs a vector in `embeddings` alone, so text that waits in `embedding_queue` gets no vector from it.
 Such a build also leaves the block IDs of a stored window as they were when its text stays the same, and the repair of those block IDs runs only once ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
 A build without cybermonklabs/legion#16141 reads from `embeddings` alone whether a block has its vector, so it can call a block current whose new text still waits.
 A build without cybermonklabs/legion#16183 does not hear on the room bus that an issue closed or reopened, or that a document changed, and this version announces those changes nowhere else.
+A build without cybermonklabs/legion#19560, which `legion-envoy-v82.0.0` is the first release to hold, waits for a PostgreSQL notification of each event write, which this version no longer sends: deploy this version only where every serving process holds that change, and for a rollback to a build without it, restore the triggers first ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
 Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
 These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.
@@ -76,10 +77,15 @@ What several processes share, and what each keeps of its own:
   A stalled topic send therefore delays that owner's session copies too, and an owner with an unanswered send is left out of every other batch, but for a project's controller feed, which has a lane of its own.
   Up to four concurrent batches let unrelated owners proceed while a role forward waits for acknowledgement.
   Once every `worker` process's NATS client has reported itself disconnected for 3 seconds, a Retry answers `pending`, as a message's create does from the start of the loss; nothing is lost, and the intents go out once a `worker` process reconnects, each within its own bound (`model.DeliveryIntent.RetryDeadline`).
-  An intent that a process first tried within `model.IntentMaxRetryAge` of its commit ends then; one that nobody tried by then, unless it is a message meant only for a running session, can still go out until the stream's duplicate window ends, counted from the earlier of its commit and its attempt's creation (`model.IntentSendWindow`), because a send of a later build can wait that long beside this build or after a rollback to it.
-  Neither bound may pass the duplicate window, after which the stream stores a repeat as a new message.
+  A tried intent for a role ends 72 hours after its first try, and no try starts in the last 30 seconds of them (`model.RoleMaxTryAge`).
+  For other intents, a first try within `model.IntentMaxRetryAge` of the commit keeps the end of that first day or the window bound, whichever comes first.
+  One that nobody tried by then, including a post to a role, can still go out until the stream's duplicate window ends, counted from the earlier of its commit and its attempt's creation (`model.IntentSendWindow`).
+  A message meant only for a running session still ends after its first day.
+  A send of a later build can wait untried beside this build or after a rollback to it, so these bounds must agree.
+  No retry may pass the stream's duplicate window from its first try, after which the stream stores a repeat as a new message.
   The log line that ends a publisher's turn carries `stopped` and `stopped_by`, which bound the moment that it stopped; the one that begins a turn (`took the publisher hold`) carries `started`, read before it published.
   Keep batch statements off the connection reserved for hold renewal, because a long statement must not make a live publisher lose its hold.
+  The listener's shorter waits stay: one hour for a role that nobody holds (`roleHolderWait`), and 12 seconds for no live session (`listenerTakeoverWindow`).
 
 - One `worker` process at a time joins segments of a keyword index (`search index compaction`), under the lease `search-index-compaction`, which each step takes for its own transaction.
   The same job writes the keyword indexes out of their memory under that lease, and then clears `search_items_unwritten`, the notes of the rows that were only there ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
@@ -453,6 +459,11 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   So a server writes no mark unless `DISPATCH_RECIPIENTS_AT_COMMIT` is `on`, and while it is `off`, both builds choose an event's recipients by their lookups.
   Leave it off until the release that turns it on: before that, a server of an earlier release can still take the publisher hold, during a roll or after a rollback.
   [The recipients' catch-up pass](/legion/dispatch/server/backfills/#the-recipients-catch-up-pass) records what the build before published.
+  A role's row holds when the event's copy was first tried and why its last try failed.
+  `outbox_role_copy_expiries` keeps those facts after the first kept copy expires.
+  Dispatch stops retrying a role's copy 72 hours after its first try, except for the controller feed.
+  A build before these columns ignores them and retries the copy without this limit.
+  The comment about a copy that an older build may have tried says that the first try's time is not known.
   Each build refuses the other's answers cursor: this one with `409 ANSWERS_CURSOR_STALE`, the build before with `400 INVALID_QUERY`.
   A consumer then reads the whole list and replaces its items and its cursor, so requests that alternate between the builds can read the whole list again and again.
   An `after` read misses a delivery that the build before changed with no receipt or event, until the next read of the whole list.

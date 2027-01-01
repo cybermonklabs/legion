@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
 const readinessRepairLogMessage = "dispatch: merge window readiness repair"
@@ -42,6 +40,10 @@ func readinessOwedTest(t *testing.T, r *WindowReconcile) bool {
 
 func recordsAtLevel(buffer *lockedBuffer, level string) []map[string]any {
 	return slices.DeleteFunc(loggedRecords(buffer), func(record map[string]any) bool { return record["level"] != level })
+}
+
+func readinessRepairReviewPage() map[string]any {
+	return map[string]any{"pageInfo": map[string]any{"hasNextPage": true, "endCursor": "page-0"}, "nodes": []any{}}
 }
 
 func readinessTestPullOf(number int) map[string]any {
@@ -142,7 +144,7 @@ func TestAReadinessRepairLogsAnIncompleteReadAtWarn(t *testing.T) {
 			fake.pulls[0]["statusCheckRollup"] = readinessCheckRollup("other-7", "ci-ok", "COMPLETED", "SUCCESS", 10)
 		}, "WARN", []string{"readiness sweep incomplete: evidence of #7"}},
 		{"review page of a moved head", func(fake *windowTestGitHub) {
-			withReviewPage(fake.pulls[0], windowMorePages())
+			fake.pulls[0]["latestOpinionatedReviews"] = readinessRepairReviewPage()
 			fake.pulls[0]["statusCheckRollup"] = readinessCheckRollup("other-7", "ci-ok", "COMPLETED", "SUCCESS", 10)
 			fake.reviewPageHead = "head-moved"
 		}, "WARN", []string{`readiness sweep incomplete: #7: the read of page 2 of its reviews failed: GitHub answered reviews at head "head-moved"`}},
@@ -155,7 +157,7 @@ func TestAReadinessRepairLogsAnIncompleteReadAtWarn(t *testing.T) {
 		}, "ERROR", []string{"acme/widgets#7 github_readiness_stack: GitHub refused the stack of the pull request"}},
 		{"failed rules read", func(fake *windowTestGitHub) { fake.readinessRulesFail = true }, "ERROR",
 			[]string{"readiness sweep incomplete: evidence of #7",
-				"acme/widgets#7 github_readiness_rules: could not read or verify the readiness rules (GitHub answered 500)"}},
+				"acme/widgets#7 github_readiness_rules: could not read the readiness rules (GitHub answered 500)"}},
 		{"failed check page request", func(fake *windowTestGitHub) {
 			fake.pulls[0]["statusCheckRollup"] = map[string]any{"commit": map[string]any{"oid": "head-7"}, "contexts": map[string]any{
 				"totalCount": 2, "pageInfo": map[string]any{"hasNextPage": true, "endCursor": "1"}, "nodes": []any{map[string]any{
@@ -164,7 +166,7 @@ func TestAReadinessRepairLogsAnIncompleteReadAtWarn(t *testing.T) {
 		}, "ERROR", []string{"readiness sweep incomplete: evidence of #7",
 			"acme/widgets#7 github_readiness_head_checks: could not read the readiness head checks"}},
 		{"failed review page request", func(fake *windowTestGitHub) {
-			withReviewPage(fake.pulls[0], windowMorePages())
+			fake.pulls[0]["latestOpinionatedReviews"] = readinessRepairReviewPage()
 			fake.reviewsRefused, fake.refuseInternal = true, true
 		}, "ERROR", []string{"acme/widgets#7 github_readiness_reviews: could not read a page of the readiness reviews"}},
 	} {
@@ -230,37 +232,6 @@ func TestReadinessIncompleteOnlyLooksThroughEveryWrapAndJoin(t *testing.T) {
 	} {
 		if got := readinessIncompleteOnly(tc.err); got != tc.want {
 			t.Errorf("%s: readinessIncompleteOnly(%v) = %t, want %t", tc.name, tc.err, got, tc.want)
-		}
-	}
-}
-
-// TestReadinessPolicyVerificationTellsAFailedReadFromAMismatch verifies a delivered ruleset policy
-// against effective rules that do not show it. Where the policy's rules came with it, the result is
-// a mismatch, which a later read settles. Where its ruleset must be read and GitHub fails that
-// request, the result is a failed read.
-func TestReadinessPolicyVerificationTellsAFailedReadFromAMismatch(t *testing.T) {
-	t.Parallel()
-	r, fake := newReadinessTestReconcile(t)
-	fake.app.handle("GET /repos/{owner}/{repo}/rulesets/{id}", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-		mustEncode(t, w, map[string]any{"message": "Server Error " + readinessRepairCanary})
-	})
-	repo := windowRepo{full: "acme/widgets", owner: "acme", name: "widgets"}
-	policy := windowReadinessPolicy{Action: "edited", BranchRulesetSnapshot: githubapp.BranchRulesetSnapshot{
-		ID: 5, Target: "branch", Enforcement: "active", UpdatedAt: windowTestStart}}
-	delivered := policy
-	delivered.Rules = []githubapp.BranchRuleEvidence{{Type: "pull_request"}}
-	for _, tc := range []struct {
-		name   string
-		policy windowReadinessPolicy
-		failed bool
-	}{
-		{"rules delivered with the policy", delivered, false},
-		{"ruleset read fails", policy, true},
-	} {
-		err := r.verifyReadinessPolicies(t.Context(), repo, windowRulesRead{branch: "main"}, []windowReadinessPolicy{tc.policy})
-		if err == nil || errors.As(err, new(windowReadFailure)) != tc.failed {
-			t.Errorf("%s: verifyReadinessPolicies = %v, want an error that is a failed read: %t", tc.name, err, tc.failed)
 		}
 	}
 }
