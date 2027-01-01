@@ -32,6 +32,11 @@ type step struct {
 	WayBack []string
 	// Refusal says why the step cannot run; "" where it can.
 	Refusal string
+	// Shared says whether the step's way back, run by the runner or by hand, changes what every
+	// project of the database shares: each way back the runner runs, and each it cannot run unless
+	// every statement of it names <PROJECT> (projectLocal). A migration with no way back changes
+	// nothing.
+	Shared bool
 }
 
 func migrationName(m migrations.Migration) string { return strings.TrimSuffix(m.Name, ".up.sql") }
@@ -104,5 +109,5 @@ func stepOf(m migrations.Migration, keeping Keeping) step {
 		return step{Migration: m, Refusal: fmt.Sprintf("its header holds no way back: %v", err)}
 	}
 	statements, refusal := checkBlock(block)
-	return step{Migration: m, WayBack: statements, Refusal: refusal}
+	return step{Migration: m, WayBack: statements, Refusal: refusal, Shared: statements != nil || !projectLocal(block)}
 }

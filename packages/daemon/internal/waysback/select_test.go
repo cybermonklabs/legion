@@ -161,3 +161,28 @@ func TestTheRunnerMarksEachStepItCannotRun(t *testing.T) {
 		t.Errorf("0004_kept, which the table keeps and whose header asks for no restore, is refused for %q", refused["0004_kept"])
 	}
 }
+
+// TestTheRunnerReadsWhetherAWayBackChangesWhatEveryProjectShares reads each step's scope from the
+// text of its way back, whether the runner runs it or leaves it for the hand: a way back with a
+// statement that names no <PROJECT> changes what every project shares.
+func TestTheRunnerReadsWhetherAWayBackChangesWhatEveryProjectShares(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		migration migrations.Migration
+		shared    bool
+	}{
+		{withWayBack(1, "0001_runs", "drop table a;", "delete from schema_version where version = 1;"), true},
+		{withWayBack(2, "0002_drops_by_hand", "drop table b;", "delete from outbox where split_part(issue, '-', 1) = '<PROJECT>';"), true},
+		{withWayBack(3, "0003_ledger_by_hand", "delete from outbox where split_part(issue, '-', 1) = '<PROJECT>';", "delete from schema_version where version = 3;"), true},
+		// A comment that names <PROJECT> does not make the drop after it one project's.
+		{plantedMigration(4, "0004_commented", "-- Block A, with <PROJECT> its key.", "delete from outbox where project = '<PROJECT>';", "-- Block B, once.", "alter table c drop column d;"), true},
+		{plantedMigration(5, "0005_rows_by_hand", "delete from outbox where split_part(issue, '-', 1) = '<PROJECT>';", "update issues set hold_reason = null where project = '<PROJECT>';"), false},
+		{withWayBack(6, "0006_rows_in_one_transaction", "do $$ begin perform 1 from issues where project = '<PROJECT>'; end $$;", "delete from intake_failures where project = '<PROJECT>';"), false},
+		{withNoWayBack(7, "0007_none"), false},
+	} {
+		s := stepOf(tc.migration, Kept)
+		if s.Shared != tc.shared {
+			t.Errorf("%s: Shared = %t (runs %t, refused %q), want %t", tc.migration.Name, s.Shared, s.WayBack != nil, s.Refusal, tc.shared)
+		}
+	}
+}

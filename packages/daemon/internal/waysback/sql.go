@@ -366,6 +366,34 @@ func checkBlock(block string) (statements []string, refusal string) {
 	return prepare(block, false)
 }
 
+// projectLocal says whether each statement of a way back names <PROJECT> in a quoted text, so that
+// the way back, run once for a project with its key in place, changes that project's rows alone. A
+// statement that names no project, such as a drop or an alter of a table, the delete of a
+// schema_version row or an update of every project's rows, changes what every project of the
+// database shares; so does a text the runner cannot split. A comment names nothing.
+func projectLocal(block string) bool {
+	parsed, err := split(block)
+	if err != nil {
+		return false
+	}
+	named := 0
+	for _, s := range parsed {
+		w := s.words()
+		if len(w) == 0 || isBegin(w) || isCommit(w) {
+			continue
+		}
+		names := false
+		for _, body := range s.bodies {
+			names = names || strings.Contains(body, "<PROJECT>")
+		}
+		if !names {
+			return false
+		}
+		named++
+	}
+	return named > 0
+}
+
 // checkProcedure returns the SQL of a procedure of packages/daemon/internal/store for one project,
 // its begin and commit taken off.
 func checkProcedure(text, project string) (statements []string, refusal string) {

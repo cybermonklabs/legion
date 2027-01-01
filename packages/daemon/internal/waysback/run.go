@@ -363,13 +363,17 @@ func (r *runner) inTransaction(ctx context.Context, tx *pg.MigrationTx, write bo
 	}
 	steps, refusals := selectSteps(recorded, r.o.Manifest.Migrations, r.newer, NoWayBack)
 	r.refusals = append(r.refusals, refusals...)
-	shared := false
+	// runs says whether a way back runs here; shared, whether a way back, run here or by hand,
+	// changes what every project of the database shares (step.Shared), so that every project rolls
+	// back and each check reads every project.
+	runs, shared := false, false
 	for _, s := range steps {
 		r.result.Selected = append(r.result.Selected, Selected{Version: s.Migration.Version, Name: s.Migration.Name, WayBack: s.WayBack != nil})
 		if s.Refusal != "" {
 			r.refuse("%s: %s", migrationName(s.Migration), s.Refusal)
 		}
-		shared = shared || s.WayBack != nil
+		runs = runs || s.WayBack != nil
+		shared = shared || s.Shared
 	}
 
 	projects, err := census(ctx, tx)
@@ -428,7 +432,7 @@ func (r *runner) inTransaction(ctx context.Context, tx *pg.MigrationTx, write bo
 	}
 	// A run writes where a migration's way back, a procedure or a delete runs. One that writes
 	// nothing changes no sequence, so it holds none and refuses none.
-	if shared || len(r.procedures)+len(deletable) > 0 {
+	if runs || len(r.procedures)+len(deletable) > 0 {
 		if r.sequences, err = readSequences(ctx, tx); err != nil {
 			return 0, err
 		}
@@ -467,7 +471,7 @@ func (r *runner) inTransaction(ctx context.Context, tx *pg.MigrationTx, write bo
 	case len(steps)+len(r.procedures)+len(deletable) == 0:
 		_, _ = fmt.Fprintln(r.out, "nothing to do: the store holds no migration the target lacks, and no procedure or delete applies")
 		return ExitDone, nil
-	case !shared && len(r.procedures)+len(deletable) == 0:
+	case !runs && len(r.procedures)+len(deletable) == 0:
 		for _, s := range steps {
 			r.result.Kept = append(r.result.Kept, s.Migration.Version)
 			_, _ = fmt.Fprintf(r.out, "stays recorded: %d\n", s.Migration.Version)
