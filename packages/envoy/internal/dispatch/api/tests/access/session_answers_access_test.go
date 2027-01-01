@@ -256,6 +256,11 @@ func TestATokenWithoutAPersonFindsAHiddenAgentsAnswersAsThoseOfAnAgentWithoutARe
 		insert into events (issue_key, seq, type, actor, payload, notify, published_at, published_destinations)
 		select issue_key, 1000, 'comment.created', author, to_jsonb(c), true, now(), array[$2::text, $3::text]
 		from comments c where id = $1`, comment, contracts.LegacyAgentSubject(hidden), contracts.LegacyAgentSubject(unknown))
+	apitest.SeedExec(t, f.Database, "both agents as that event's recipients", `
+		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+		select e.id, $2, agent, $3, 1, true, false, e.created_at
+		from events e cross join unnest(array[$4::text, $5::text]) agent
+		where e.issue_key = $1 and e.seq = 1000`, issue.Key, model.RecipientKindSession, model.RecipientReasonPublished, hidden, unknown)
 	rig.Settle(t)
 	cut := apitest.DatabaseCut(t, f.Database)
 	read := func(t *testing.T, path string) *httptest.ResponseRecorder {
