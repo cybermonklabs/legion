@@ -343,7 +343,7 @@ func (v *readsOneIssue) readsIssueViews() {
 	readStarted := time.Now()
 	const (
 		timelineRowsGranule = 256
-		timelineRowsBound   = 4 * timelineRowsGranule
+		timelineRowsBound   = 0 * timelineRowsGranule
 		timelineRowBytes    = 256
 	)
 	readsBegan := store.Query(t, telemetrytest.Admin, "SELECT toString(now64(6, 'UTC'))")
