@@ -238,6 +238,8 @@ func TestTheEarlierBuildKeepsTheFinalIssueTextBeforeTheSwitch(t *testing.T) {
 	hold := takeUpkeepLaneHold(t, run.database)
 	run.earlier = run.startPrevious(t, switchWithoutEmbedder())
 	upkeepExec(t, run.database, `delete from search_upkeep_enqueues`)
+	upkeepExec(t, run.database, `create function public.scratch_lose_gamma() returns trigger language plpgsql as 'begin if position(''gamma'' in new.text_snapshot) > 0 then return null; end if; return new; end'`)
+	upkeepExec(t, run.database, `create trigger scratch_lose_gamma before insert on public.embedding_queue for each row execute function public.scratch_lose_gamma()`)
 	upkeepTitle(t, run.earlier, run.issue.Key, switchIssueTitleB)
 	upkeepTitle(t, run.earlier, run.issue.Key, switchIssueTitleA)
 	upkeepTitle(t, run.earlier, run.issue.Key, switchIssueTitleC)
