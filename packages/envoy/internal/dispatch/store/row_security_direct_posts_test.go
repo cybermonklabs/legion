@@ -37,7 +37,6 @@ func openDirectPostStore(t *testing.T) (database *Store, request *Pool) {
 		('DIRPUB', 'direct public', 'alice', 'public', null), ('DIRPRIV', 'direct private', 'alice', 'private', 'alice')`)
 	changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, person) values
 		($1, 'DIRPRIV', true, 'bob'), ($2, 'DIRPUB', true, 'bob'), ($3, null, null, 'bob')`, agentOfPrivate, agentOfPublic, agentUnplaced)
-	changeRow(t, database, messageBridgeOffForTest)
 	turnRowSecurityOnForTest(t, database)
 	beginKeyFills(t, database)
 	request, err := OpenRequestPoolForTest(t.Context(), database.Pool)
