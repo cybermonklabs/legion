@@ -1156,13 +1156,10 @@ function SelectionHeader({
     () => null
   );
   return (
-    // Reserve 44 px on touch: Clear selection does not move the list when a row is selected, and
-    // the press square of the box stays clear of the search field. With a mouse alone, the header
-    // stays 32 px from 768 px.
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the header took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the header (`armOnPress`), so the header needs no role of its own.
     <div
       // biome-ignore lint/plugin/literal-style: 13 px is a row's edge of 1 px and its padding of 12 px, so this box stands right above the boxes of the rows
-      className="mb-2 flex min-h-11 items-center gap-x-2 px-[13px] md:min-h-8 any-pointer-coarse:min-h-11"
+      className="mb-2 flex min-h-11 flex-wrap items-center gap-x-2 px-[13px] md:min-h-8 any-pointer-coarse:min-h-11"
       {...ARM_ON_PRESS}
       onFocus={noteFocus}
       ref={header}

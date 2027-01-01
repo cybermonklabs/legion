@@ -113,6 +113,7 @@ export function ArtifactHeader({
         onClick={heldPress(toolbar.isNamingVersion, toolbar.requestNamedVersion).onClick}
         pending={toolbar.isNamingVersion}
         {...refusedFor(isClosed ? CLOSED_ISSUE_NAME_VERSION_REFUSAL : undefined)}
+        wrap
       >
         {toolbar.isNamingVersion ? "Naming…" : "Name version"}
       </Button>
@@ -175,7 +176,7 @@ export function ArtifactHeader({
           )}
         </div>
         {showVersionPicker || toolbar !== undefined ? (
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div className={`flex min-w-0 flex-wrap items-center gap-2 ${pressClearance}`}>
             {showVersionPicker ? (
               <div
                 className={`flex min-h-11 min-w-0 items-center gap-2 text-sm font-medium ${textSecondaryOnSurface}`}
@@ -228,7 +229,7 @@ export function ArtifactHeader({
               </div>
             ) : null}
             {toolbar === undefined ? null : (
-              <div className={`flex flex-wrap items-center gap-2 ${pressClearance}`}>
+              <>
                 {!correctionIsOffered(artifact) ? null : (
                   <CorrectTitle
                     artifact={artifact}
@@ -263,7 +264,7 @@ export function ArtifactHeader({
                     pending={toolbar.pending}
                   />
                 </div>
-              </div>
+              </>
             )}
           </div>
         ) : null}

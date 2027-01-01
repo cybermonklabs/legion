@@ -237,6 +237,7 @@ export function BroadcastSends({
                         ? undefined
                         : { id: restoreReasonId, words: restoreRefusal }
                     }
+                    wrap
                   >
                     Restore draft
                   </Button>

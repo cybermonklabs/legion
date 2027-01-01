@@ -127,6 +127,7 @@ export function CorrectTitle({
           }).onClick
         }
         refused={refusal ?? undefined}
+        wrap
       >
         Correct title
       </Button>
