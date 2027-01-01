@@ -56,7 +56,7 @@ func DispatchTokenFiles(getenv func(string) string) (TokenFiles, bool, error) {
 		"DISPATCH_TOKEN", "DISPATCH_TOKEN_FILE", BrokerURLVar, IdentityVar,
 	} {
 		if getenv(name) != "" {
-			problems = append(problems, name+" is set")
+			problems = append(problems, "a credential setting is set")
 		}
 	}
 	if len(problems) != 0 {

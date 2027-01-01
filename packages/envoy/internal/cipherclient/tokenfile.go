@@ -74,7 +74,7 @@ func (f *tokenFile) token(session string, now func() time.Time) (*Token, error) 
 		return nil, fmt.Errorf("token file %s does not hold a DPoP access token with an RFC 3339 expiry", f.name)
 	}
 	if file.Session != session {
-		return nil, fmt.Errorf("token file %s belongs to a different or missing session", f.name)
+		return nil, fmt.Errorf("token file %s belongs to the session %s", f.name, file.Session)
 	}
 	if !now().Before(file.Expiry) {
 		return nil, fmt.Errorf("token file %s holds an expired token", f.name)

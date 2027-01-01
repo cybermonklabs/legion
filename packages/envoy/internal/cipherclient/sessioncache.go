@@ -62,7 +62,7 @@ func (l sessionCacheLookup) failed(operation string, err error) {
 		l.log.Warn("session cache operation failed", "operation", operation, "error_class", class)
 		return
 	}
-	_, _ = fmt.Fprintf(os.Stderr, "session cache: %s: %s\n", operation, class)
+	_, _ = fmt.Fprintf(os.Stderr, "session cache: %s\n", operation)
 }
 
 func cacheErrorClass(err error) string {

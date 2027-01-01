@@ -159,6 +159,6 @@ func (a *SignInAuthority) markRefused(name, person, code string) {
 	a.held, a.heldFor, a.heldCredential = nil, "", ""
 	if a.Log != nil {
 		a.Log.Warn("this machine's sign-in was refused; sessions enrol under this machine's own authority",
-			"person", person, "code", code)
+			"person", person, "reason", code)
 	}
 }

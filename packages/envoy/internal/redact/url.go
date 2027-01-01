@@ -447,7 +447,7 @@ func class(err error, server string) string {
 	case errors.As(err, &dns):
 		return ClassNameResolution
 	case errors.Is(err, syscall.ECONNREFUSED):
-		return ClassRefused
+		return ClassRequestFailed
 	case nettimeout.InChain(err):
 		return ClassTimedOut
 	case tlsFailure(err):

@@ -557,7 +557,7 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) 
 			}
 			if logged.IsZero() || now.Sub(logged) >= unregisteredLogEvery {
 				c.logf(ctx, "the secrets broker has no registration for this pod's session yet; trading again until it lands",
-					"session", c.session, "waited", now.Sub(since), "status", refused.Status, "code", refused.Code, "in", step.String())
+					"session", c.session, "waited", now.Sub(since), "status", refused.Status, "code", refused.Code)
 				logged = now
 			}
 		default:

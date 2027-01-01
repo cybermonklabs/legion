@@ -89,7 +89,7 @@ func waitForLauncherFiles(ctx context.Context, dir string, wait time.Duration) (
 		left := time.Until(deadline)
 		if left <= 0 {
 			return sawPending, fmt.Errorf("wait for %s: its launcher's %s is still there and no %s within %s; try again once the launcher has enrolled this box",
-				roleKeyNamed, pendingEnrollmentFile, strings.Join(missing, " and "), EnrollWaitVar)
+				roleKeyNamed, pendingEnrollmentFile, strings.Join(missing, " and "), "the wait")
 		}
 		timer := time.NewTimer(min(left, enrollmentPoll))
 		select {

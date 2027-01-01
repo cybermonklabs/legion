@@ -160,7 +160,7 @@ func machineIdentity(getenv func(string) string, client *http.Client) (Source, e
 			if path := strings.TrimSpace(getenv(MachineTokenFileVar)); path != "" {
 				return NewWorkflowRunTokenFile(path), nil
 			}
-			return nil, fmt.Errorf("%s is required by %s=%s", ActionsIDTokenRequestURLVar, IdentityVar, kind)
+			return nil, fmt.Errorf("%s is required by %s=%s", ActionsIDTokenRequestTokenVar, IdentityVar, kind)
 		}
 		requestToken, err := required(getenv, ActionsIDTokenRequestTokenVar, kind)
 		if err != nil {

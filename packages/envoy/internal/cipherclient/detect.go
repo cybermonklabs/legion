@@ -150,7 +150,7 @@ func (e *ExternalAccountIdentity) Token(ctx context.Context) (string, string, er
 	if repeated, err := repeatsKey(e.CredentialsJSON, credentialFieldsType); err != nil {
 		return "", "", errCredentialUnread
 	} else if repeated {
-		return "", "", errCredentialRepeatsKey
+		return "", "", errors.New(errCredentialRepeatsKey.Error())
 	}
 	credential := e.CredentialsJSON
 	fields, err := readCredentialFields(credential)
