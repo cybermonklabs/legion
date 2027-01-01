@@ -884,9 +884,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A target is taken once, so the finish of a record deletes every record that names a target the act took (`FinishPodReplacement`, which first locks every record of the issue in one statement, oldest first, so two finishes of one issue at once take the rows in one order and neither is aborted as a deadlock).
   A yield deletes the record that yields and changes nothing of the record it yields to.
 
-- `legion project release` waits, for each issue pod on its own and all pods at the same time, while a role of it is in a turn or its last activity report names a running subagent or background job, until none of its roles does or until the bound.
+- `legion project release` waits, for each issue pod of its first list on its own and all those pods at the same time, while a role of it is in a turn or its last activity report names a running subagent or background job, until none of its roles does or until the bound.
   A report that has not come holds nothing, and neither does a report the daemon cannot read.
-  The release reads the roles' activity reports again every 5 seconds.
+  Every 5 seconds the release reads each pod's holds again, and it reads the roles' activity reports only where no role of the pod is in a turn.
   A pod none of whose roles is in a turn or reports such work is not held, and neither is a pod in which no role runs.
   A pod is held as well while a started agent of it has begun a task that is unfinished, between its turns and in a declared wait too, and no bound ends that hold: the bound comes, the release logs once that the task still holds the pod, and it goes on waiting.
   The hold is the one an update round reads (`unfinishedTask`).
@@ -894,6 +894,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The release logs which hold keeps the pod, an unfinished task or a turn or background work, and logs it again when that changes: a task can end while a turn goes on, and from then on the bound ends the wait.
   As each pod's wait ends, the release stops its role processes, and a pod no role held is deleted as soon as its stop is done.
   What a turn the bound cuts wrote goes with the pod.
+  Once every issue pod ended, the release lists the project's Sandboxes again, from the Kubernetes API rather than the daemon's watch of it, since a Sandbox whose create the daemon sent just as the release began can land after the first list.
+  Each issue pod that the first list did not hold is taken as above, waited for and stopped, from its claims as they stand then.
+  A list that fails here is tried again, up to four tries 10 seconds apart, as the release's first list is, and one that fails each time stops the release short.
 
 - Before an update round replaces a pod, each member's claim durably records the replacement, its old incarnation and the pod's UID.
   Shutdown can report a turn's end before the runtime sees the pod displaced.
