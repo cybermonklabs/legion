@@ -369,6 +369,7 @@ type goingMadeFrom struct {
 type goingSourceList struct {
 	mu             sync.Mutex
 	saved, unsaved goingSources
+	recorded       goingSources
 	unmentioned    []string
 	offered        map[string]string
 }
@@ -465,6 +466,15 @@ func (l *goingSourceList) add(read goingSources) {
 	maps.DeleteFunc(l.unsaved, func(source goingSource, _ bool) bool { return l.saved[source] })
 }
 
+func (l *goingSourceList) hold(recorded goingSources) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.recorded == nil {
+		l.recorded = make(goingSources)
+	}
+	maps.Copy(l.recorded, recorded)
+}
+
 func (l *goingSourceList) wantsSaving() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -474,7 +484,8 @@ func (l *goingSourceList) wantsSaving() bool {
 func (l *goingSourceList) all() goingSources {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	all := make(goingSources, len(l.saved)+len(l.unsaved)+len(l.offered))
+	all := make(goingSources, len(l.recorded)+len(l.saved)+len(l.unsaved)+len(l.offered))
+	maps.Copy(all, l.recorded)
 	maps.Copy(all, l.saved)
 	maps.Copy(all, l.unsaved)
 	for key := range l.offered {
