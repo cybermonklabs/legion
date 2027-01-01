@@ -74,7 +74,7 @@ func (r *router) passkeyHere(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if !r.sameBrowserOrigin(req) {
-			apirefusal.Write(w, req, routeRefusalForm(req), apicode.OriginRefused, "invalid request origin")
+			apirefusal.Write(w, req, routing.FormOfPath(req), apicode.OriginRefused, "invalid request origin")
 			return
 		}
 		next(w, req)

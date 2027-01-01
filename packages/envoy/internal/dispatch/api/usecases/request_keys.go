@@ -187,8 +187,23 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		runs := context.WithValue(detached, core.RequestKeyClaimKey{}, claim)
 		runs = context.WithValue(runs, core.DropKeyedAnswerKey{}, &dropsAnswer)
 		runs = context.WithValue(runs, core.ReadCheckPassedKey{}, &readChecked)
+		runs = context.WithValue(runs, RequestClientKey{}, r.Context())
 		runs = context.WithValue(runs, core.OutsideWriteMayStandKey{}, &outsideMayStand)
 		runs = store.WithBeforeCommit(runs, requestkit.MarkRequestKeyCommitted(claim, &running, func() string { return accesslog.ActingSession(r.Context()) }))
+		prepared.Attempts = &core.KeyedAttempts{
+			Begin: func() {
+				dropsAnswer.Store(false)
+				readChecked.Store(false)
+				outsideMayStand.Store(false)
+			},
+			Refuse: func(w http.ResponseWriter, r *http.Request, err error) {
+				recovery, readErr := s.claimRecovery(r.Context(), route, claim)
+				if readErr != nil {
+					slog.Error("dispatch: read the recovery point of a conflicting write", "error", readErr)
+				}
+				s.RefuseKeyed(w, r, route, err, recovery)
+			},
+		}
 		if prepared.InspectErr != nil {
 			s.WriteHandlerError(answer, r.WithContext(runs), prepared.InspectErr)
 		} else {
@@ -317,13 +332,13 @@ func (s *Server) ClaimRequestKey(
 			tag, err = pool.Exec(ctx, `
 				update request_keys set attempt = attempt + 1, leased_at = now()
 				where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
-				  and (recovery is null or not coalesce((recovery->>'`+apiissues.PointFinished+`')::boolean, false))
+				  and not `+recoveryPointFinished+`
 			`, login, claim.Key, held.Attempt, held.CreatedAt)
 		} else {
 			tag, err = pool.Exec(ctx, `
 				update request_keys set attempt = attempt + 1, leased_at = now()
 				where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4
-				  and status is null and (recovery is null or recovery ? '`+core.PointOutside+`') and committed_at is null
+				  and status is null and (`+core.RecoveryPointAbsent+` or recovery ? '`+core.PointOutside+`') and committed_at is null
 			`, login, claim.Key, held.Attempt, held.CreatedAt)
 		}
 		if err != nil {
@@ -352,7 +367,7 @@ func (s *Server) ReadHeldRequestKeyReleasingRefusal(
 			delete from request_keys where login = $1 and idempotency_key = $2 and `+releasedRefusal+`
 		)
 		select request_digest, method, path, attempt, created_at, status, headers, response,
-		       response is not null, `+apiissues.RecoveryPointRead+`, coalesce((recovery->>'`+apiissues.PointFinished+`')::boolean, false),
+		       response is not null, `+core.RecoveryPointRead+`, `+recoveryPointFinished+`,
 		       committed_at is not null,
 		       leased_at is null or leased_at < now() - make_interval(secs => $3),
 		       `+platform.RequestKeyExpired("$4")+`, coalesce(charged_session, ''), answered_before_read_check
@@ -510,17 +525,10 @@ func (s *Server) answerFromKeyAlone(
 }
 
 func (s *Server) writeUnjudgedKeyInFlight(w http.ResponseWriter, r *http.Request, route core.KeyedRoute, login, storageKey, key string) {
-	var recovery json.RawMessage
-	if route.Refuse != nil {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), core.KeyedBookkeeping)
-		defer cancel()
-		err := s.Deps.Store.Pool.QueryRow(ctx, `
-			select `+apiissues.RecoveryPointRead+` from request_keys where login = $1 and idempotency_key = $2
-		`, login, storageKey).Scan(&recovery)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			s.RefuseKeyed(w, r, route, fmt.Errorf("read the recovery point of an idempotency key: %w", err), nil)
-			return
-		}
+	recovery, err := s.keptRecovery(r.Context(), route, login, storageKey)
+	if err != nil {
+		s.RefuseKeyed(w, r, route, err, nil)
+		return
 	}
 	requestkit.Of(s.Server).WriteKeyInFlight(w, r, route, key, recovery)
 }

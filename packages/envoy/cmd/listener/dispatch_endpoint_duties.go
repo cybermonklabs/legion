@@ -305,6 +305,9 @@ func sessionRoles(ctx context.Context, d *listenerDeps, request listenerwire.Ses
 	if d.known == nil || d.known.Unreadable() {
 		return "", nil, session.ErrKnownSessionsUnavailable
 	}
+	if d.known.BucketMissing() {
+		return "", nil, fmt.Errorf("%s: %w", bus.KnownSessionBucket, bus.ErrBucketMissing)
+	}
 	query := listenerwire.SessionsQuery{IncludeUnresponsive: true}
 	entries, err := listedSessions(d.registry, d.sessions, d.sessions.List, append(slices.Clip(sessionsListing), session.IncludeUnresponsive())...)
 	if err != nil {
@@ -316,7 +319,7 @@ func sessionRoles(ctx context.Context, d *listenerDeps, request listenerwire.Ses
 	}
 	readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
 	defer cancel()
-	running, err := listedWithoutEntry(readCtx, d, nil, held, d.sessions.GoneIDs(), query, entries, nil)
+	running, err := listedWithoutEntry(readCtx, d, d.known.Look(), nil, held, d.sessions.GoneIDs(), query, entries, nil)
 	if err != nil {
 		return "", nil, err
 	}
