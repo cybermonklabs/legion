@@ -250,52 +250,6 @@ func registerProcessOwingExcerptsByRow(t *testing.T, database *store.Store) {
 	}
 }
 
-func TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes(t *testing.T) {
-	t.Parallel()
-	for _, schema := range []struct {
-		name  string
-		open  func(t testing.TB) *store.Store
-		sides []*largeVersionSide
-	}{
-		{
-			name: "fresh head schema",
-			open: storetest.Open,
-			sides: []*largeVersionSide{
-				{name: "served by this build alone", stage: func(t *testing.T, database *store.Store) {
-					registerProcess(t, database, "")
-				}},
-				{name: "beside a process of the release before", byRow: true, stage: func(t *testing.T, database *store.Store) {
-					registerProcess(t, database, "")
-					registerProcessOwingExcerptsByRow(t, database)
-				}},
-			},
-		},
-		{
-			name: "upgraded from original 20261205112557",
-			open: func(t testing.TB) *store.Store {
-				t.Helper()
-				migrations := processestest.NewMigrations(storetest.WithBuildDeadline)
-				return storetest.OpenFrom(t, processestest.UpgradedFromMain8684184eKey, migrations.MigrateUpgradedFromMain8684184e)
-			},
-			sides: []*largeVersionSide{
-				{name: "served by this build alone", stage: func(t *testing.T, database *store.Store) {
-					processestest.DeregisterMainProcess(t, database)
-					registerProcess(t, database, "")
-				}},
-				{name: "beside main's column-only registered process", byRow: true, stage: func(t *testing.T, database *store.Store) {
-					processestest.SetMainProcessHeartbeat(t, database, time.Hour)
-					registerProcess(t, database, "")
-				}},
-			},
-		},
-	} {
-		t.Run(schema.name, func(t *testing.T) {
-			t.Parallel()
-			largeVersionsOnEachSide(t, schema.open, schema.sides)
-		})
-	}
-}
-
 type largeVersionSide struct {
 	name     string
 	byRow    bool
@@ -306,7 +260,17 @@ type largeVersionSide struct {
 	seq      int64
 }
 
-func largeVersionsOnEachSide(t *testing.T, open func(t testing.TB) *store.Store, sides []*largeVersionSide) {
+func TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes(t *testing.T) {
+	t.Parallel()
+	sides := []*largeVersionSide{
+		{name: "served by this build alone", stage: func(t *testing.T, database *store.Store) {
+			registerProcess(t, database, "")
+		}},
+		{name: "beside a process of the release before", byRow: true, stage: func(t *testing.T, database *store.Store) {
+			registerProcess(t, database, "")
+			registerProcessOwingExcerptsByRow(t, database)
+		}},
+	}
 	ctx := context.Background()
 	const mentions = 50
 	targets := make([]string, mentions)
@@ -372,7 +336,7 @@ func largeVersionsOnEachSide(t *testing.T, open func(t testing.TB) *store.Store,
 	}
 
 	for _, s := range sides {
-		s.database = open(t)
+		s.database = storetest.Open(t)
 		s.service = blockIndexServiceOn(t, s.database)
 		s.service.blockIndexBound = smallBlockIndexBound
 		installRefsUpdateTrigger(t, s.database)

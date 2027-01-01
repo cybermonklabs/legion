@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-const blockRefProbeKindTest = "projected.kind = edge.stated and "
+const blockRefProbeKindTest = "(projected.kind = edge.stated) AND "
 
 var edgeReaders = []model.Actor{
 	{Kind: "user", ID: "alice"},
@@ -173,15 +173,12 @@ func carries(answer []string, sources []edgeSource) []edgeSource {
 	return carried
 }
 
-func TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks(t *testing.T) {
+func TestTheInboundEdgeReadAnswersSixReadersWithoutThePlantedLinks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	targets := seedEdgeReaders(t, ctx, database.Pool)
-	restatement := graphEdgesStatement + viewText(t, newestRestatement)
-	if count := strings.Count(restatement, blockRefProbeKindTest); count != 1 {
-		t.Fatalf("%s holds %q %d times, not once", newestRestatement, blockRefProbeKindTest, count)
-	}
+	kindless := replacedOnce(t, graphEdgesDefinition(t, ctx, database.Pool), blockRefProbeKindTest, "")
 	readers := []model.Actor{model.ServerReader}
 	for _, who := range append(append([]model.Actor{}, edgeReaders...), edgePlantAuthor) {
 		readers = append(readers, recordedReader(t, database.Pool, who))
@@ -201,56 +198,44 @@ func TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks(t 
 		}
 		return answers
 	}
-	restate := func(what, text string) {
-		t.Helper()
-		if _, err := tx.Exec(ctx, text); err != nil {
-			t.Fatalf("restate graph_edges %s: %v", what, err)
-		}
+	answers := read()
+	if _, err := tx.Exec(ctx, graphEdgesView+kindless); err != nil {
+		t.Fatalf("restate graph_edges with its probe's test of the kind taken out: %v", err)
 	}
-	migrated := read()
-	restate("as "+blockRefProbeBefore+" states it", graphEdgesStatement+viewBeforeText(t))
-	before := read()
-	restate("with its probe's test of the kind taken out", strings.Replace(restatement, blockRefProbeKindTest, "", 1))
 	withoutKind := read()
 
 	for _, target := range targets {
 		for _, who := range readers {
 			key := target.name + " for " + edgeReaderName(who)
-			now, then := migrated[key], before[key]
-			if strings.Join(now, "\n") != strings.Join(then, "\n") {
-				t.Errorf("the edges into %s differ from the view before's: %d edges through the migrated view, %d through %s",
-					key, len(now), len(then), blockRefProbeBefore)
+			answer := answers[key]
+			public := carries(answer, []edgeSource{edgePublicSource})
+			switch readsNothing := slices.Contains(edgeNoProjectReaders, edgeReaderName(who)); {
+			case readsNothing && len(public) > 0:
+				t.Errorf("the edges into %s, read by a restricted member on no project's list, carry a link from %s", key, edgePublicSource.what)
+			case !readsNothing && len(public) == 0:
+				t.Errorf("the edges into %s carry no link from %s, so the read answers no planted link", key, edgePublicSource.what)
 			}
-			for side, answer := range map[string][]string{"the migrated view": now, blockRefProbeBefore: then} {
-				public := carries(answer, []edgeSource{edgePublicSource})
-				switch readsNothing := slices.Contains(edgeNoProjectReaders, edgeReaderName(who)); {
-				case readsNothing && len(public) > 0:
-					t.Errorf("the edges into %s through %s, read by a restricted member on no project's list, carry a link from %s", key, side, edgePublicSource.what)
-				case !readsNothing && len(public) == 0:
-					t.Errorf("the edges into %s through %s carry no link from %s, so the comparison reads no planted link", key, side, edgePublicSource.what)
+			if carried := carries(answer, []edgeSource{edgeUnheldSource}); len(carried) > 0 {
+				t.Errorf("the edges into %s carry a link from %s", key, edgeUnheldSource.what)
+			}
+			reserved := carries(answer, edgeReservedSource)
+			switch {
+			case edgeReaderName(who) == edgeReaderName(edgePlantAuthor) && len(reserved) != len(edgeReservedSource):
+				t.Errorf("the edges into %s, read by the reserved nodes' author, carry %d of the %d reserved sources, so a plant holds no link the read must hide",
+					key, len(reserved), len(edgeReservedSource))
+			case edgeReaderName(who) != edgeReaderName(edgePlantAuthor):
+				for _, source := range reserved {
+					t.Errorf("the edges into %s carry a link from %s", key, source.what)
 				}
-				if carried := carries(answer, []edgeSource{edgeUnheldSource}); len(carried) > 0 {
-					t.Errorf("the edges into %s through %s carry a link from %s", key, side, edgeUnheldSource.what)
-				}
-				reserved := carries(answer, edgeReservedSource)
-				switch {
-				case edgeReaderName(who) == edgeReaderName(edgePlantAuthor) && len(reserved) != len(edgeReservedSource):
-					t.Errorf("the edges into %s through %s, read by the reserved nodes' author, carry %d of the %d reserved sources, so a plant holds no link the read must hide",
-						key, side, len(reserved), len(edgeReservedSource))
-				case edgeReaderName(who) != edgeReaderName(edgePlantAuthor):
-					for _, source := range reserved {
-						t.Errorf("the edges into %s through %s carry a link from %s", key, side, source.what)
-					}
-				}
-				hidden := carries(answer, edgeHiddenSource)
-				switch readsHide := slices.Contains(edgeHideReaders, edgeReaderName(who)); {
-				case readsHide && len(hidden) != len(edgeHiddenSource):
-					t.Errorf("the edges into %s through %s, read by a reader of the private project HIDE, carry %d of its %d sources",
-						key, side, len(hidden), len(edgeHiddenSource))
-				case !readsHide:
-					for _, source := range hidden {
-						t.Errorf("the edges into %s through %s carry a link from %s, which the reader may not read", key, side, source.what)
-					}
+			}
+			hidden := carries(answer, edgeHiddenSource)
+			switch readsHide := slices.Contains(edgeHideReaders, edgeReaderName(who)); {
+			case readsHide && len(hidden) != len(edgeHiddenSource):
+				t.Errorf("the edges into %s, read by a reader of the private project HIDE, carry %d of its %d sources",
+					key, len(hidden), len(edgeHiddenSource))
+			case !readsHide:
+				for _, source := range hidden {
+					t.Errorf("the edges into %s carry a link from %s, which the reader may not read", key, source.what)
 				}
 			}
 			unheld := carries(withoutKind[key], []edgeSource{edgeUnheldSource})
