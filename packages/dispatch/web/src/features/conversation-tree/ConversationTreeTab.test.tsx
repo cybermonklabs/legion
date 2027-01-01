@@ -2866,3 +2866,27 @@ test("under a statement one quiet line names each decision it does not stand und
     expect(given.sent).toEqual([]);
   });
 });
+
+test("f moves the focus through the links of the focused row, its decision lines among them, and Enter on a line opens that row", async () => {
+  const page = citingTheFirstRule();
+  const given = server({
+    ...page,
+    nodes: informedBy([...page.nodes], { [IDS.r3]: [`dispatch://${KEY}/ask/${IDS.q1}`] }),
+  });
+  await withTree(given, async ({ row, user }) => {
+    await pick(user, row(R3));
+    const cited = await linkIn(row(R3), CITED);
+    const line = await linkIn(row(R3), `[data-tree-decided="${ANSWER_ROW}"]`);
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(cited);
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(line);
+    await user.keyboard("f");
+    expect(document.activeElement, "after the last link f comes back to the first").toBe(cited);
+    await user.keyboard("f");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(row(ANSWER_ROW).getAttribute("aria-selected")).toBe("true"));
+    expect(document.activeElement).toBe(row(ANSWER_ROW));
+    expect(given.sent).toEqual([]);
+  });
+});
