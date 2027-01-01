@@ -486,7 +486,7 @@ func (r *Runner) write(ctx context.Context, p requests.PendingRequest, row verdi
 	case failed != nil && !r.opts.SkipChecks:
 	case row.asked && row.err != nil:
 	case row.asked && row.verdict.Word == Grant:
-		dec, err := r.opts.Requests.ApplyJudgeDecision(ctx, p.RecordID, modelID, row.detail(modelID), row.scopeDigest)
+		dec, err := r.opts.Requests.ApplyJudgeDecision(ctx, p.RequestID, modelID, row.detail(modelID), row.scopeDigest)
 		if err == nil {
 			row.decided = dec.State
 			r.logged(p, row)
