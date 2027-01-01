@@ -45,6 +45,7 @@ const (
 	sourceOpen     = "open"
 	sourceOwn      = "own"
 	sourceUnknown  = "unknown"
+	sourceRepo     = goingrun.MadeFromRepository
 )
 
 type goingSource struct{ kind, id string }
@@ -845,7 +846,7 @@ func hiddenRows(ctx context.Context, q core.Queryer, reader model.Actor, viewer 
 	asked := make(map[string][]string)
 	for source := range wanted {
 		switch source.kind {
-		case sourceProject, sourceIssue, sourcePlace, sourceDocument, sourceComment, sourceAsk, sourceMessage, sourcePerson:
+		case sourceProject, sourceIssue, sourcePlace, sourceDocument, sourceComment, sourceAsk, sourceMessage, sourcePerson, sourceRepo:
 			asked[source.kind] = append(asked[source.kind], source.id)
 		case sourceSession:
 		case sourceOpen:
@@ -862,7 +863,7 @@ func hiddenRows(ctx context.Context, q core.Queryer, reader model.Actor, viewer 
 	}
 	rows, err := q.Query(ctx, hiddenSourcesSQL, access.VisibilityArgument(viewer), refs.VisibilityArg(reader), access.SeesEveryRow(viewer),
 		asked[sourceProject], asked[sourceDocument], asked[sourceComment], asked[sourceAsk], asked[sourceMessage], asked[sourceIssue], asked[sourcePerson],
-		asked[sourcePlace])
+		asked[sourcePlace], asked[sourceRepo])
 	if err != nil {
 		return nil, fmt.Errorf("read which sources a reader may not see: %w", err)
 	}
@@ -919,7 +920,9 @@ var hiddenSourcesSQL = `
 	union all
 	select 'place_issue', wanted.key from unnest($11::text[]) wanted(key) where (not $3 and ` + access.IssueKeyHiddenClause("wanted.key", "$1") + `)
 		or (not exists (select from issues i where i.key = wanted.key) and exists (select from projects p
-			where p.key = substring(wanted.key from '^(.*)-[^-]*$') and substring(wanted.key from '-([0-9]+)$')::numeric < p.next_number))`
+			where p.key = substring(wanted.key from '^(.*)-[^-]*$') and substring(wanted.key from '-([0-9]+)$')::numeric < p.next_number))
+	union all
+	select '` + sourceRepo + `', wanted.id from unnest($12::text[]) wanted(id) where ` + access.RepositoryHiddenClause("wanted.id", "$1")
 var (
 	projectKeyInText       = regexp.MustCompile(keyshape.ProjectKeyShape)
 	goingEveryProjectReads = []string{"/api/v2/agents", "/api/v2/priorities"}
@@ -985,4 +988,14 @@ func (g goingSources) projects() []string {
 		}
 	}
 	return keys
+}
+
+func (g goingSources) repositories() []string {
+	var repos []string
+	for source := range g {
+		if source.kind == sourceRepo {
+			repos = append(repos, source.id)
+		}
+	}
+	return repos
 }

@@ -3,6 +3,7 @@
 package going_test
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -18,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // TestAutoReviewWaitsForAStopOfWorkBeneathTheIssue: a move of an issue to the backlog, the icebox
@@ -109,6 +113,81 @@ func TestAutoReviewWaitsForAStopOfWorkBeneathTheIssue(t *testing.T) {
 			}
 			if after := state(); tc.want != going.ReviewAskedForTest && after != before {
 				t.Fatalf("the parent is %q after a row that waits, want %q as before", after, before)
+			}
+		})
+	}
+}
+
+// TestAutoReviewWaitsForAPriorityThatAClaimedChildTakes: a priority set on an issue changes the
+// priority of each issue beneath it that takes its priority from it, and the write stores an
+// issue.updated on each. So in Auto-review the row waits where an agent session claims such a
+// child: agent_session where the person can read the child, unsure where they cannot. The claim is
+// read again inside the write: a claim taken after the plan puts the row back and no priority is
+// written. Where nobody claims the child, the priority passes and is written.
+func TestAutoReviewWaitsForAPriorityThatAClaimedChildTakes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		private bool
+		claim   string
+		want    string
+	}{
+		{"a session claims the child", false, "before", going.ReviewAgentSessionForTest},
+		{"a session claims a child the person cannot read", true, "before", going.ReviewUnsureForTest},
+		{"a session claims the child after the plan", false, "after", going.ReviewAgentSessionForTest},
+		{"nobody claims the child", false, "", going.ReviewAskedForTest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, _ := testserver.NewAutoReviewWitness(t, map[string]string{"row_0": "yes"})
+			w.SaveMode(t, w.Alice, goingrun.ModeAutoReview)
+			parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Overhaul the ferry")
+			child := autoReviewOtherIssue(t, w, tc.private)
+			apitest.SeedExec(t, w.Db, "the parent has no priority", `update issues set priority = null where key = $1`, parent)
+			apitest.SeedExec(t, w.Db, "the child takes its parent's priority", `update issues set parent_key = $1, priority = null where key = $2`, parent, child)
+			claim := func() {
+				apitest.SeedExec(t, w.Db, "a session claims the child", `update issues set claimed_by = '{"kind":"session","id":"s-child"}'::jsonb,
+					claimed_at = now() where key = $1`, child)
+			}
+			if tc.claim == "before" {
+				claim()
+			}
+			priority := func() string {
+				var set string
+				if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(priority::text, '') from issues where key = $1`, parent).Scan(&set); err != nil {
+					t.Fatal(err)
+				}
+				return set
+			}
+			r := w.ProposeReviewed(t, "set the priority of "+parent, apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+parent, map[string]any{"priority": 1}))
+			switch {
+			case tc.claim == "after":
+				if got := r.Released(); !slices.Equal(got, []int{0}) {
+					t.Fatalf("the plan answer releases %v, want the passed row", got)
+				}
+				claim()
+				apitest.RequireAgentCode(t, r.Write(t, 0), apicode.AgentRowWaits.FrameName())
+			case tc.want == going.ReviewAskedForTest:
+				if got := r.Released(); !slices.Equal(got, []int{0}) {
+					t.Fatalf("the plan answer releases %v, want the passed row", got)
+				}
+				if err := r.Write(t, 0); err != nil {
+					t.Fatalf("the priority was not written: %v", err)
+				}
+			default:
+				if got := r.Released(); len(got) != 0 {
+					t.Fatalf("the plan answer releases %v, want none", got)
+				}
+			}
+			if review := apitest.ReviewOf(t, w.ReadPlan(t, r.Path).Rows[0]); review.Reason != tc.want {
+				t.Fatalf("the row's review is %+v, want %s", review, tc.want)
+			}
+			want := ""
+			if tc.want == going.ReviewAskedForTest {
+				want = "1"
+			}
+			if got := priority(); got != want {
+				t.Fatalf("the parent's priority is %q after the row, want %q", got, want)
 			}
 		})
 	}
@@ -455,4 +534,73 @@ func goingReachWalk(t *testing.T, pattern string, target func(goingReachFixture)
 		}
 	}
 	return reached
+}
+
+type countedReads struct {
+	q     store.Queryer
+	reads int
+}
+
+func (c *countedReads) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	c.reads++
+	return c.q.Query(ctx, sql, args...)
+}
+
+func (c *countedReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	c.reads++
+	return c.q.QueryRow(ctx, sql, args...)
+}
+
+// TestAutoReviewAsksWhoClaimsTheWorkBeneathInTwoReadsWhateverItsSize: the claims question of
+// Auto-review, which issue that a stop or a change reaches an agent session claims and whether the
+// person reads it, is one read of the claims and, only where a session claims one, one read of the
+// person's sight: the same for a parent with one child as with 200. A row that the write stored reads
+// what its events reach in one read more, for 200 events as for one. The control is the answer of
+// each question.
+func TestAutoReviewAsksWhoClaimsTheWorkBeneathInTwoReadsWhateverItsSize(t *testing.T) {
+	t.Parallel()
+	ctx, w := t.Context(), testserver.NewCommandWitness(t)
+	parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Overhaul the ferry")
+	children := make([]string, 200)
+	for i := range children {
+		children[i] = w.NewChild(t, fmt.Sprintf("Refit ferry cabin %d", i+1), parent)
+	}
+	sight, err := going.AutoReviewSightForTest(ctx, w.Db.Pool, apitest.CommandWitnessAlice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := children[len(children)-1:]
+	for _, tc := range []struct {
+		name    string
+		claimed bool
+		changed []string
+		reason  string
+		reads   int
+	}{
+		{"one child, unclaimed", false, last, "", 1},
+		{"200 children, unclaimed", false, children, "", 1},
+		{"one child, claimed", true, last, going.ReviewAgentSessionForTest, 2},
+		{"200 children, one claimed", true, children, going.ReviewAgentSessionForTest, 2},
+	} {
+		if tc.claimed {
+			apitest.SeedExec(t, w.Db, "a session claims the last child", `update issues set claimed_by = '{"kind":"session","id":"s-child"}'::jsonb,
+				claimed_at = now() where key = $1`, last[0])
+		}
+		counted := &countedReads{q: w.Db.Pool}
+		reason, err := going.AutoReviewStoppedWorkForTest(ctx, counted, sight, nil, tc.changed)
+		if err != nil || reason != tc.reason || counted.reads != tc.reads {
+			t.Errorf("%s: the claims question answers %q, %v in %d reads; want %q in %d", tc.name, reason, err, counted.reads, tc.reason, tc.reads)
+		}
+	}
+	var ids []int64
+	if err := w.Db.Pool.QueryRow(ctx, `select array(select id from events where issue_key = any($1) order by id)`, children).Scan(&ids); err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) < len(children) {
+		t.Fatalf("the children have %d events, want at least %d", len(ids), len(children))
+	}
+	counted := &countedReads{q: w.Db.Pool}
+	if _, _, _, err := going.AutoReviewStoredEffectsForTest(ctx, counted, ids); err != nil || counted.reads != 1 {
+		t.Errorf("what %d stored events reach is read in %d reads, %v; want 1", len(ids), counted.reads, err)
+	}
 }

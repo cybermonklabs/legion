@@ -27,6 +27,15 @@ func ProjectKeyHiddenClause(keyExpr, viewerParam string) string {
 	return clause("ProjectKeyHiddenClause", unseenProjectSQL(`array[`+keyExpr+`]`, viewerParam))
 }
 
+// RepositoryHiddenClause is true of a repository, as refs.ExternalRepo writes it, that is the default repository of no
+// project which the viewer may read, so that the viewer may not read it. A viewer that sees every row still reads only a
+// repository that some project has as its default repository.
+func RepositoryHiddenClause(repoExpr, viewerParam string) string {
+	return clause("RepositoryHiddenClause", `not exists (select 1 from projects repository_project
+		where repository_project.default_repo = `+repoExpr+` and (`+EveryRowSeen(viewerParam)+`
+			or `+ProjectClause("repository_project.key", viewerParam)+`))`)
+}
+
 // MissesListedProjectClause is true of a viewer whose credential lists a project that the viewer doesn't see, such as one
 // that the person of the credential has left. The list alone can't tell that from one they never were in. The list of a
 // token that lost a project no longer names it, so the projects that such a token was issued for count. What such a

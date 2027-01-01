@@ -3,6 +3,7 @@
 package going_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type goingReadsRig struct {
@@ -239,6 +241,56 @@ func TestAWebReadStaysPublicWithinOneMegabyteAndTenSeconds(t *testing.T) {
 	})
 }
 
+// TestAFailedWebReadLogsItsHostAlone holds the log of a failed web read to the host it asked: an
+// address can carry a signed link in its path and its query, and the error of the read repeats the
+// address, so neither stands in the server's log, whether the read reached an address that is not
+// public, got no HTTP or lost its page. The control is the line each failure logs with the host.
+func TestAFailedWebReadLogsItsHostAlone(t *testing.T) {
+	t.Parallel()
+	hijacked := func(w http.ResponseWriter, answer string) {
+		conn, buffered, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		_, _ = buffered.WriteString(answer)
+		_ = buffered.Flush()
+		_ = conn.Close()
+	}
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/away/"):
+			http.Redirect(w, r, "http://10.0.0.1/", http.StatusFound)
+		case strings.HasPrefix(r.URL.Path, "/broken/"):
+			hijacked(w, "HTTP/1.1 200 OK\r\nUPSTREAM-MARKER malformed header\r\n\r\n")
+		case strings.HasPrefix(r.URL.Path, "/cut/"):
+			hijacked(w, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial")
+		}
+	}))
+	testcleanup.Add(t, web.Close)
+	loopback := netip.MustParseAddrPort(web.Listener.Addr().String()).Addr()
+	logged, logger := apitest.ServerLog()
+	rig := newGoingReadsRigOn(t, testserver.TestServerOptions{Logger: logger}, func(agent *going.AgentListener) {
+		*going.GoingWebReaderAdmitForTest(&agent.Web) = func(address netip.Addr) bool { return address == loopback || going.GoingPublicAddressForTest(address) }
+	})
+	host := strings.TrimPrefix(web.URL, "http://")
+	for _, page := range []string{"away", "broken", "cut"} {
+		run, token := rig.working(t, "alice", "read the harbour pages")
+		before := len(logged.String())
+		if _, err := rig.webRead(t, run, token, 1, web.URL+"/"+page+"/path-secret-4242?X-Amz-Signature=query-secret-4242"); err == nil {
+			t.Fatalf("the read of /%s answered, want it refused", page)
+		}
+		lines := logged.String()[before:]
+		if !strings.Contains(lines, "dispatch: a web read") || !strings.Contains(lines, "host="+host) {
+			t.Errorf("the failed read of /%s logged %q, want a line that names the host %s", page, lines, host)
+		}
+		for _, secret := range []string{"path-secret-4242", "query-secret-4242"} {
+			if strings.Contains(lines, secret) {
+				t.Errorf("the failed read of /%s logged %q, which carries %s of the address", page, lines, secret)
+			}
+		}
+	}
+}
+
 type githubReadsRig struct {
 	goingReadsRig
 	host  string
@@ -401,6 +453,129 @@ func TestAGitHubRedirectIsJudgedWhereItLeads(t *testing.T) {
 	}
 	if got := rig.reads(); len(got) != 1 || got[0] != "GET /repos/acme/widgets/issues/7" {
 		t.Fatalf("the App was asked %v, want the one read the redirect named", got)
+	}
+}
+
+// TestARunThatReadARepositoryIsReadWhileAProjectItsPersonReadsMapsIt holds a GitHub read to R11: its
+// answer is made from the repository alone, which the run's person may read while some project that
+// they read has it as its default repository, as with a new read of it. COG and GEAR both map
+// acme/widgets, and the read goes through COG. Once the person loses COG, the run goes on through
+// GEAR: a new read answers, the lease is renewed, and the run and its conversation stay the person's.
+// Once the person loses both, or both map another repository, a new read is refused, the renewal
+// refuses the run as one whose person lost a source, and neither the run nor its conversation, with
+// its words, nor the count of the conversations holds it any more. The control is the same reads
+// before the change, which find the run and count its conversation. The run is held by the planner
+// listener, as the server holds every command-bar run, and saves the model step that notes the read.
+func TestARunThatReadARepositoryIsReadWhileAProjectItsPersonReadsMapsIt(t *testing.T) {
+	t.Parallel()
+	const words = "read the comments of acme/widgets issue 7"
+	for _, tc := range []struct {
+		name, change string
+		readable     bool
+	}{
+		{"the person loses the project the read went through", `update projects set visibility = 'private' where key = 'COG'`, true},
+		{"the person loses every project that maps the repository", `update projects set visibility = 'private' where key in ('COG', 'GEAR')`, false},
+		{"the projects the person reads map another repository", `update projects set default_repo = 'acme/elsewhere' where key in ('COG', 'GEAR')`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newGitHubReadsRig(t)
+			planner, err := (&going.Server{Server: rig.served.Server}).ListenPlannerAtItsDirectory("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			testcleanup.Add(t, func() { planner.Close(clock.Real(), time.Now().Add(time.Second)) })
+			rig.agent, rig.client = planner, agentwire.Client{Path: planner.Path(), Secret: planner.Secret()}
+			widgets := refs.ExternalRepo("acme", "widgets")
+			apitest.SeedExec(t, rig.db, "WIDGET maps no repository", `update projects set default_repo = null where key = 'WIDGET'`)
+			for _, key := range []string{"COG", "GEAR"} {
+				made := apitest.DispatchRequest(t, rig.mux, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": key}, "bob")
+				if made.Code != http.StatusCreated {
+					t.Fatalf("create the project %s: %d %s", key, made.Code, made.Body)
+				}
+			}
+			apitest.SeedExec(t, rig.db, "COG and GEAR map acme/widgets", `update projects set default_repo = $1 where key in ('COG', 'GEAR')`, widgets)
+			run, token := rig.working(t, "alice", words)
+			t.Cleanup(func() {
+				apitest.SeedExec(t, rig.db, "alice reads COG and GEAR again, so the run can be stopped",
+					`update projects p set visibility = kept.visibility, default_repo = $1 from projects kept
+					where kept.key = 'TOKENLESS' and p.key in ('COG', 'GEAR')`, widgets)
+			})
+			read := func(call int) error {
+				t.Helper()
+				_, err := rig.client.Call(t.Context(), agentwire.CallRequest{Run: run, LeaseToken: token, Step: 1, Call: call,
+					Kind: agentwire.KindGitHub, Path: "/repos/acme/widgets/issues/7/comments"})
+				return err
+			}
+			renew := func(wait time.Duration) agentwire.RenewAnswer {
+				t.Helper()
+				waiting, cancel := context.WithTimeout(t.Context(), wait)
+				defer cancel()
+				answer, refusal := going.AgentListenerRenewForTest(rig.agent, waiting, agentwire.RenewRequest{Instance: "bar-reads",
+					Leases: []agentwire.Lease{{Run: run, LeaseToken: token}}})
+				if refusal != nil && waiting.Err() == nil {
+					t.Fatalf("renew the lease: %v", refusal)
+				}
+				return answer
+			}
+			requireShown := func(when string, shown bool) {
+				t.Helper()
+				status := http.StatusNotFound
+				if shown {
+					status = http.StatusOK
+				}
+				apitest.RequireCommandStatus(t, when+" alice reads the run", apitest.DispatchRequest(t, rig.mux, http.MethodGet,
+					apitest.CommandBarRuns+"/"+run, nil, "alice"), status)
+				listed := apitest.DispatchRequest(t, rig.mux, http.MethodGet, apitest.GoingConversations, nil, "alice")
+				apitest.RequireCommandStatus(t, when+" alice lists her conversations", listed, http.StatusOK)
+				page := apitest.DecodeBody[struct {
+					Items []struct {
+						Title string `json:"title"`
+					} `json:"items"`
+					Total *int `json:"total"`
+				}](t, listed)
+				want := 0
+				if shown {
+					want = 1
+				}
+				if len(page.Items) != want || page.Total == nil || *page.Total != want || want == 1 && page.Items[0].Title != words {
+					t.Fatalf("%s alice's conversations are %s; want %d of them, %q, and that count", when, listed.Body, want, words)
+				}
+			}
+			if err := read(1); err != nil {
+				t.Fatalf("a read of the mapped repository: %v", err)
+			}
+			if _, err := rig.client.Step(t.Context(), agentwire.StepRequest{Run: run, LeaseToken: token, Step: 2,
+				Kind: agentwire.StepModel, Body: json.RawMessage(`{}`), Note: "Noted what was read"}); err != nil {
+				t.Fatalf("save the model step that notes the read: %v", err)
+			}
+			if answer := renew(time.Second); len(answer.Refused) != 0 || len(answer.Renewed) != 1 {
+				t.Fatalf("while COG maps acme/widgets the renewal answers %+v, want the lease renewed", answer)
+			}
+			requireShown("control: while alice reads COG and GEAR", true)
+			apitest.SeedExec(t, rig.db, tc.name, tc.change)
+			if tc.readable {
+				if err := read(2); err != nil {
+					t.Fatalf("once %s, a read of acme/widgets through GEAR: %v", tc.name, err)
+				}
+				if answer := renew(going.GoingRenewWaitForTest); len(answer.Refused) != 0 || len(answer.Renewed) != 1 {
+					t.Fatalf("once %s the renewal answers %+v, want the lease renewed", tc.name, answer)
+				}
+				requireShown("once "+tc.name, true)
+				return
+			}
+			apitest.RequireAgentCode(t, read(2), apicode.AgentRepositoryUnmapped.FrameName())
+			refused := testwait.Until(t, "the renewal to refuse the run", func() ([]agentwire.RefusedRun, bool) {
+				answer := renew(going.GoingRenewWaitForTest)
+				return answer.Refused, len(answer.Refused) != 0
+			})
+			if len(refused) != 1 || refused[0].Run != run || refused[0].Error == nil ||
+				refused[0].Error.Code != apicode.AgentGrantEnded.FrameName() || refused[0].Error.Reason != going.GoingGrantSourceLostForTest {
+				t.Fatalf("once %s the renewal refuses %+v, want run %s refused %s for %s",
+					tc.name, refused, run, apicode.AgentGrantEnded.FrameName(), going.GoingGrantSourceLostForTest)
+			}
+			requireShown("once "+tc.name, false)
+		})
 	}
 }
 

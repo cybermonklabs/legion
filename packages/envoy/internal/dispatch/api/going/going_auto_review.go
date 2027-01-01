@@ -328,17 +328,19 @@ func (s *Server) autoReviewHolds(ctx context.Context, q store.Queryer, row going
 	if err != nil {
 		return "", err
 	}
-	var stopped []string
+	var stopped, changed []string
 	takesBack := false
 	for _, event := range events {
 		switch {
 		case event.event.Type == model.IssueStopped.Type():
 			stopped = append(stopped, *event.event.IssueKey)
+		case event.event.Type == model.IssueUpdated.Type() && event.event.IssueKey != nil:
+			changed = append(changed, *event.event.IssueKey)
 		case row.Class == goingtools.Field && goingCloseTakesBack(event.event.Type):
 			takesBack = true
 		}
 	}
-	beneath, err := autoReviewStoppedWork(ctx, q, sight, stopped)
+	beneath, err := autoReviewStoppedWork(ctx, q, sight, stopped, changed)
 	if err != nil || beneath == reviewAgentSession {
 		return beneath, err
 	}
@@ -398,11 +400,11 @@ func (s *Server) autoReviewWritten(ctx context.Context, tx store.Queryer, row go
 	if err != nil {
 		return "", err
 	}
-	stopped, takesBack, err := autoReviewStoredEffects(ctx, tx, stored)
+	stopped, changed, takesBack, err := autoReviewStoredEffects(ctx, tx, stored)
 	if err != nil {
 		return "", err
 	}
-	beneath, err := autoReviewStoppedWork(ctx, tx, sight, stopped)
+	beneath, err := autoReviewStoppedWork(ctx, tx, sight, stopped, changed)
 	if err != nil || beneath == reviewAgentSession {
 		return beneath, err
 	}
@@ -434,38 +436,41 @@ func goingCloseTakesBack(kind string) bool {
 	return kind == "ask.resolved" || kind == "issue.released"
 }
 
-func autoReviewStoredEffects(ctx context.Context, q store.Queryer, ids []int64) (stopped []string, takesBack bool, err error) {
+func autoReviewStoredEffects(ctx context.Context, q store.Queryer, ids []int64) (stopped, changed []string, takesBack bool, err error) {
 	if len(ids) == 0 {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 	rows, err := q.Query(ctx, `select type, coalesce(issue_key, '') from events where id = any($1) order by id`, ids)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var kind, issue string
 		if err := rows.Scan(&kind, &issue); err != nil {
-			return nil, false, err
+			return nil, nil, false, err
 		}
 		switch {
 		case kind == model.IssueStopped.Type() && issue != "":
 			stopped = append(stopped, issue)
+		case kind == model.IssueUpdated.Type() && issue != "":
+			changed = append(changed, issue)
 		case goingCloseTakesBack(kind):
 			takesBack = true
 		}
 	}
-	return stopped, takesBack, rows.Err()
+	return stopped, changed, takesBack, rows.Err()
 }
 
-func autoReviewStoppedWork(ctx context.Context, q store.Queryer, sight []byte, stopped []string) (string, error) {
-	if len(stopped) == 0 {
+func autoReviewStoppedWork(ctx context.Context, q store.Queryer, sight []byte, stopped, changed []string) (string, error) {
+	if len(stopped) == 0 && len(changed) == 0 {
 		return "", nil
 	}
 	rows, err := q.Query(ctx, `select key from issues where key = any($1) and (claimed_by ->> 'kind' = 'session' or status = any($2))
-		order by key`, stopped, model.IssueStatusesInFlight)
+		or key = any($3) and claimed_by ->> 'kind' = 'session'
+		order by key`, stopped, model.IssueStatusesInFlight, changed)
 	if err != nil {
-		return "", fmt.Errorf("read the claims and the statuses of the issues a stop reaches: %w", err)
+		return "", fmt.Errorf("read the claims and the statuses of the issues a stop or a change reaches: %w", err)
 	}
 	working, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil || len(working) == 0 {
