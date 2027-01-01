@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
@@ -34,6 +35,11 @@ func controllerOrders(stdout, stderr io.Writer) []*cobra.Command {
 		controllerOrder("cancel-turn", "end the turn that an agent is in; its conversation stays", &defaultWait, cancelTurnOrder, stdout, stderr),
 		controllerOrder("compact", "shorten the conversation of an agent that is in no turn", &compactWait, compactOrder, stdout, stderr),
 		controllerOrder("new-conversation", "start an agent that is in no turn again, in a new conversation", &defaultWait, newConversationOrder, stdout, stderr),
+		controllerOrder("state", "print the daemon's state, as `legion state` does", &defaultWait, controllersState, stdout, stderr),
+		controllerOrder("pause", "hold new starts and task delivery of the project while running agents continue", &defaultWait, pauseOrder, stdout, stderr),
+		controllerOrder("resume", "end the project's pause and release the held work", &defaultWait, resumeOrder, stdout, stderr),
+		controllerOrder("stop", "stop an agent; its conversation stays", &defaultWait, stopOrder, stdout, stderr),
+		controllerOrder("retry", "start an agent again that is stopped, has failed or waits for its start", &defaultWait, retryOrder, stdout, stderr),
 		controllerOrder("replace-pod", "have the pod of an issue replaced, once no agent in it is in a turn or has an unfinished task", &defaultWait, replacePodOrder, stdout, stderr),
 	}
 }
@@ -49,7 +55,7 @@ func controllerOrder(use, short string, wait *time.Duration, declare func(c *con
 type controllerCall struct{ *operatorCall }
 
 func (c *controllerCall) agent() *string {
-	return c.flags.String("claim", "", "the agent's token, from `legion claims list` or `read_state` (required)")
+	return c.flags.String("claim", "", "the agent's token, from `legion controller state --json` (required)")
 }
 
 // give logs in and sends the order that body makes of the login's grant.
@@ -72,6 +78,85 @@ func (c *controllerCall) give(ctx context.Context, path string, body func(grant 
 		return c.printAnswer(daemon, "/legion/v1/grants", answer, func(io.Writer, []byte) error { return err })
 	}
 	return c.send(ctx, daemon, http.MethodPost, path, body(login.GrantID), print)
+}
+
+func controllersState(c *controllerCall) clicmd.Action {
+	asJSON := c.flags.Bool("json", false, "print the state as the daemon serves it")
+	return func(ctx context.Context, _ []string) int {
+		if code, ok := c.check(); !ok {
+			return code
+		}
+		secret, err := controllerStartSecret()
+		project := os.Getenv("LEGION_PROJECT")
+		if err == nil && project == "" {
+			err = errors.New("LEGION_PROJECT is not set: this command runs in the controller's own session")
+		}
+		if err != nil {
+			redact.PrintRefusal(c.stderr, c.name(), err)
+			return 1
+		}
+		daemon, ok := c.connect()
+		if !ok {
+			return 1
+		}
+		daemon.Bearer, daemon.Claim = secret, legionclaim.ControllerToken(project)
+		_, answer, ok := c.request(ctx, daemon, http.MethodGet, "/legion/v1/state", nil)
+		if !ok {
+			return 1
+		}
+		return printState(c.name(), daemon.Base, answer, *asJSON, c.stdout, c.stderr)
+	}
+}
+
+func pauseOrder(c *controllerCall) clicmd.Action {
+	reason := c.flags.String("reason", "", "why the project is paused; the pause records it (required)")
+	return func(ctx context.Context, _ []string) int {
+		if code, ok := c.check("reason"); !ok {
+			return code
+		}
+		return c.give(ctx, "/legion/v1/project/pause", func(grant string) any {
+			return api.ProjectPauseRequest{GrantID: grant, Reason: *reason}
+		}, printPauseAnswer)
+	}
+}
+
+func resumeOrder(c *controllerCall) clicmd.Action {
+	return func(ctx context.Context, _ []string) int {
+		if code, ok := c.check(); !ok {
+			return code
+		}
+		return c.give(ctx, "/legion/v1/project/resume", func(grant string) any {
+			return api.ProjectResumeRequest{GrantID: grant}
+		}, printResumeAnswer)
+	}
+}
+
+func stopOrder(c *controllerCall) clicmd.Action {
+	return agentAction(c, "/legion/v1/agents/stop", "stopped the agent")
+}
+
+func retryOrder(c *controllerCall) clicmd.Action {
+	return agentAction(c, "/legion/v1/agents/retry", "asked for a start of the agent")
+}
+
+func agentAction(c *controllerCall, path, did string) clicmd.Action {
+	agent := c.agent()
+	return func(ctx context.Context, _ []string) int {
+		if code, ok := c.check("claim"); !ok {
+			return code
+		}
+		return c.give(ctx, path, func(grant string) any {
+			return api.ClaimRequest{GrantID: grant, Claim: *agent}
+		}, func(w io.Writer, answer []byte) error {
+			var acted api.AgentActionResponse
+			err := decodeAnswer(answer, &acted)
+			if err == nil {
+				// The daemon says here that it did not start the work of the agent again.
+				_, err = fmt.Fprintln(w, cmp.Or(acted.PhaseNotRestarted, did+"; its state is "+acted.State))
+			}
+			return err
+		})
+	}
 }
 
 // controllerStartSecret reads the secret that this controller was started with: by legion controller

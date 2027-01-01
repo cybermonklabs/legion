@@ -48,7 +48,7 @@ In order, and keeping nothing until the daemon has answered, the command:
    the command puts the role file in the controller's prompt and writes the skills under `<state_dir>/controller`.
 
 4. writes the secret 0600 to `secrets/<controller claim>-<run>` under the local state directory (`state_dir`, by default `$XDG_STATE_HOME/legion/<project>-controller`), beside the `legion` launcher and the deployment instructions: the file is this run's own, and the command removes it when it ends;
-   the controller's own commands (`legion controller cancel-turn`, `compact`, `new-conversation` and `replace-pod`) log in with this secret until a later start replaces it;
+   the controller's own commands (`legion controller state`, `pause`, `resume`, `stop`, `retry`, `cancel-turn`, `compact`, `new-conversation` and `replace-pod`) log in with this secret until a later start replaces it;
 
 5. asks `POST /legion/v1/controller/github-credential` with the capability step 3 minted (`{"secret": <capability>}`).
    The daemon checks the capability and answers the review App's read-only tokens for its installed owners, rendered as a gh bundle under `<state_dir>/gh`.
