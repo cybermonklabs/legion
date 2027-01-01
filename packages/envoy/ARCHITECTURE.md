@@ -1735,6 +1735,9 @@ The four share one module, which pins their dependency versions, and one image; 
   `comments` and `asks` repeat these facts for the lists and for the row's protection, and the database fills and checks them by the same rules.
   Of an anchor the graph states the document alone: the quoted text and its place stand only in the row.
   A question in a block that quotes nothing has the block's document in the graph as its quoted document too, and there alone the two are not compared.
+  The answer or the resolution of a question is read from the graph alone, through the view `ask_answers` or from the same facts.
+  A read at a past time takes both from the question's events, because the view's stand-in there is made of them.
+  The server writes `asks.answer` and `asks.resolution` only for a server of the release before.
 
 - Each function that a trigger runs to keep `priority_members`, and each function it calls, runs as its owner, with `search_path` set to `pg_catalog, public, pg_temp` (`pg_temp` last, so a caller's temporary schema names no type or table a body reads) and every table named with its schema, so a writer whose row security shows it some projects still computes the projection from every issue.
   Those triggers are on `issues` and `priority_tuples`, except the one that keeps `newest_event_hour`, which is on `priority_members` itself.
