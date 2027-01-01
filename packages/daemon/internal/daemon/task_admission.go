@@ -46,24 +46,6 @@ func (w *workflowRuntime) reconcileTaskAdmissionAtBoot(ctx context.Context) erro
 }
 
 func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed []dispatch.IssueSummary, reads map[string]intake.DispatchIssue, boot bool, bootListing []dispatch.IssueSummary, owe func(string)) error {
-	reads = maps.Clone(reads)
-	listed = slices.Clone(listed)
-	versions := make(map[string]record.PullRequestLinkVersions, len(reads))
-	for _, key := range slices.Sorted(maps.Keys(reads)) {
-		confirmed, err := w.confirmIssueLinkRead(ctx, reads[key])
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			w.log.Warn("workflow: could not confirm a listing's link read; the issue reconcile reads it again", "issue", key, "error", err)
-			delete(reads, key)
-			listed = slices.DeleteFunc(listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
-			owe(key)
-			continue
-		}
-		versions[key] = confirmed
-	}
-	ctx = record.WithPullRequestLinkVersions(ctx, versions)
 	records, ancestry, err := w.listingAncestry(ctx, listed)
 	if err != nil {
 		return err
@@ -373,23 +355,7 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 		}
 		return nil
 	}
-	for {
-		err := store.TransactAdmission(ctx, w.pool, apply)
-		var changed *record.PullRequestLinkOwnershipChanged
-		if !errors.As(err, &changed) {
-			return err
-		}
-		key := changed.Issue
-		if _, read := reads[key]; !read {
-			return err
-		}
-		owe(key)
-		delete(reads, key)
-		delete(keys, key)
-		summaries = slices.DeleteFunc(summaries, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
-		candidates = slices.DeleteFunc(candidates, func(fact intake.DispatchIssue) bool { return fact.Key == key })
-		retained = slices.DeleteFunc(retained, func(fact intake.DispatchIssue) bool { return fact.Key == key })
-	}
+	return store.TransactAdmission(ctx, w.pool, apply)
 }
 
 func (w *workflowRuntime) readStandingStatusHistory(ctx context.Context, issue record.Issue, read intake.DispatchIssue) (bool, error) {

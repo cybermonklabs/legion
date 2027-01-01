@@ -75,9 +75,7 @@ func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 		}
 	}
 	if len(removed) == 0 && len(added) == 0 {
-		if expected, _ := record.ConfirmedPullRequestLinkVersions(ctx, issue.Key); len(expected) == 0 {
-			return false, nil
-		}
+		return false, nil
 	}
 	if err := e.store.ReplacePullRequestLinks(ctx, tx, issue.Key, given); err != nil {
 		return false, err
@@ -121,26 +119,6 @@ func (e *Engine) issueLinks(issue record.Issue, links []intake.PullRequestLink) 
 		}
 	}
 	return given
-}
-
-// ReadLinkVersions reads the ownership versions before the daemon confirms the Dispatch link set.
-func (e *Engine) ReadLinkVersions(ctx context.Context, tx pgx.Tx, read intake.DispatchIssue) (record.PullRequestLinkVersions, error) {
-	issue, err := e.store.Issue(ctx, tx, read.Key)
-	if err != nil {
-		return nil, err
-	}
-	if issue == nil {
-		resolution, err := e.ResolveIssueRepository(read)
-		if err != nil {
-			return nil, err
-		}
-		repo := resolution.GitHubRepo
-		if repo == "" {
-			repo = read.ResolvedRepo
-		}
-		issue = &record.Issue{Key: read.Key, GitHubRepo: repo}
-	}
-	return record.ReadPullRequestLinkVersions(ctx, tx, e.issueLinks(*issue, read.Links))
 }
 
 func linkedRow(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, repo string, number int) (*record.PullRequest, error) {

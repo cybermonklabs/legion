@@ -2004,10 +2004,6 @@ func (q *taskIssueQueue) readTaskIssue(ctx context.Context, what, key string) (*
 func (q *taskIssueQueue) takeCurrentLinks(ctx context.Context, hint intake.IssueHint) error {
 	row, err := q.work.readIssueThrough(ctx, hint.Issue, hint.Revision)
 	read := intake.ObservedIssue(row)
-	var versions record.PullRequestLinkVersions
-	if err == nil {
-		versions, err = q.work.confirmIssueLinkRead(ctx, read)
-	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -2017,43 +2013,9 @@ func (q *taskIssueQueue) takeCurrentLinks(ctx context.Context, hint intake.Issue
 		q.work.wakeIssueReconcileThrough(hint.Issue, max(hint.Revision, read.Seq))
 		return err
 	}
-	ctx = record.WithPullRequestLinkVersions(ctx, map[string]record.PullRequestLinkVersions{hint.Issue: versions})
-	err = store.Transact(ctx, q.work.pool, func(ctx context.Context, tx pgx.Tx) error {
+	return store.Transact(ctx, q.work.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return q.work.engine.TakeReadLinks(ctx, tx, read)
 	})
-	var changed *record.PullRequestLinkOwnershipChanged
-	if errors.As(err, &changed) {
-		q.work.wakeIssueReconcileThrough(hint.Issue, read.Seq)
-	}
-	return err
-}
-
-func (w *workflowRuntime) confirmIssueLinkRead(ctx context.Context, read intake.DispatchIssue) (record.PullRequestLinkVersions, error) {
-	if !read.LinksKnown || len(read.Links) == 0 {
-		return nil, nil
-	}
-	versions, err := store.ReadOnly(ctx, w.pool, "read versions before confirming Dispatch links", func(ctx context.Context, tx pgx.Tx) (record.PullRequestLinkVersions, error) {
-		return w.engine.ReadLinkVersions(ctx, tx, read)
-	})
-	if err != nil {
-		return nil, err
-	}
-	row, err := w.readIssueThrough(ctx, read.Key, 0)
-	if err != nil {
-		return nil, err
-	}
-	current := intake.ObservedIssue(row)
-	if !current.LinksKnown || current.Key != read.Key || current.Seq < read.Seq || len(current.Links) != len(read.Links) {
-		return nil, &record.PullRequestLinkOwnershipChanged{Issue: read.Key}
-	}
-	for _, link := range read.Links {
-		if !slices.ContainsFunc(current.Links, func(other intake.PullRequestLink) bool {
-			return other.Number == link.Number && strings.EqualFold(other.Repo, link.Repo)
-		}) {
-			return nil, &record.PullRequestLinkOwnershipChanged{Issue: read.Key}
-		}
-	}
-	return versions, nil
 }
 
 func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) (bool, error) {
@@ -2573,11 +2535,6 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 	if snapshot.Project != q.work.dispatchProject || fact.Key != snapshot.Issue || fact.Seq != snapshot.Revision || fact.Status != snapshot.Status {
 		return false, nil
 	}
-	versions, err := q.work.confirmIssueLinkRead(ctx, fact)
-	if err != nil {
-		return false, err
-	}
-	ctx = record.WithPullRequestLinkVersions(ctx, map[string]record.PullRequestLinkVersions{fact.Key: versions})
 	// This read goes on where the reconcile's earlier read of the log ended only while the record is
 	// as that read found it and that read took no stop. A stop can apply and leave the record as it
 	// was (a label removal at a closed status, a stop older than the issue's readmission); a read from

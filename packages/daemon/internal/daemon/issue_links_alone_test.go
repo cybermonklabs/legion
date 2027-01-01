@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -193,7 +192,6 @@ func (d *pausedLinkRead) IssueRow(ctx context.Context, key string) (dispatch.Iss
 
 func TestAReadInFlightLeavesALinkWithItsNewOwner(t *testing.T) {
 	t.Run("the original read", func(t *testing.T) { checkDelayedLinkRead(t, 1) })
-	t.Run("the confirming read", func(t *testing.T) { checkDelayedLinkRead(t, 2) })
 }
 
 func checkDelayedLinkRead(t *testing.T, pauseAt int32) {
@@ -226,9 +224,8 @@ func checkDelayedLinkRead(t *testing.T, pauseAt int32) {
 	want := linkedPull{Repo: "acme/widgets", Number: 8}
 	linked(t, rig, b, "the new owner's event while the old read is paused", want)
 	close(wrapped.resume)
-	var changed *record.PullRequestLinkOwnershipChanged
-	if err := testwait.Receive(t, "the first owner's event to finish", done); !errors.As(err, &changed) || changed.Issue != a {
-		t.Errorf("the first owner's event returned %v, want a retry after ownership changed", err)
+	if err := testwait.Receive(t, "the first owner's link read to finish", done); err != nil {
+		t.Errorf("the first owner's link read returned %v", err)
 	}
 	linked(t, rig, b, "the first owner's delayed read", want)
 	linkedAll(t, rig, a, "the first owner's delayed read")
@@ -253,7 +250,7 @@ func TestADelayedLinkReadDoesNotRestoreARemovedLink(t *testing.T) {
 	original := rig.client.linkPullRequest(t, a, aloneLinkURL)
 	wrapped := &pausedLinkRead{
 		droppingTaskDispatch: rig.w.dispatch.(*droppingTaskDispatch),
-		event:                original, at: 2, read: make(chan dispatch.Issue, 1), resume: make(chan struct{}),
+		event:                original, at: 1, read: make(chan dispatch.Issue, 1), resume: make(chan struct{}),
 	}
 	rig.w.dispatch = wrapped
 	rig.w.taskIssues.client = wrapped
@@ -262,9 +259,9 @@ func TestADelayedLinkReadDoesNotRestoreARemovedLink(t *testing.T) {
 	if !rig.w.taskIssues.offer(t.Context(), hint, func(err error) { done <- err }) {
 		t.Fatal("the issue worker refused the former owner's link event")
 	}
-	row := testwait.Receive(t, "the former owner's confirming read", wrapped.read)
+	row := testwait.Receive(t, "the former owner's Dispatch read", wrapped.read)
 	if len(row.Links) != 1 || row.Links[0].URL != aloneLinkURL {
-		t.Fatalf("the former owner's confirmation shows %v, want the link before transfer", row.Links)
+		t.Fatalf("the former owner's read shows %v, want the link before transfer", row.Links)
 	}
 	hideAloneLinks(rig, a)
 	rig.client.move(t, a, "external_links", func(*dispatch.IssueSummary) {})
@@ -278,14 +275,13 @@ func TestADelayedLinkReadDoesNotRestoreARemovedLink(t *testing.T) {
 	linkedAll(t, rig, a, "after the new owner removes the link and before the former read resumes")
 
 	close(wrapped.resume)
-	var changed *record.PullRequestLinkOwnershipChanged
-	if err := testwait.Receive(t, "the former owner's confirming read to finish", done); !errors.As(err, &changed) || changed.Issue != a {
-		t.Errorf("the former owner's confirming read returned %v, want a retry after ownership changed", err)
+	if err := testwait.Receive(t, "the former owner's Dispatch read to finish", done); err != nil {
+		t.Errorf("the former owner's link read returned %v", err)
 	}
 	if got := linksOf(t, rig, a); len(got) != 0 {
-		t.Errorf("the former owner's delayed confirmation restored links %+v after the new owner removed them", got)
+		t.Errorf("the former owner's delayed read restored links %+v after the new owner removed them", got)
 	}
-	linkedAll(t, rig, b, "after the former owner's delayed confirmation resumes")
+	linkedAll(t, rig, b, "after the former owner's delayed read resumes")
 	if got := readIssue(t, rig.w.pool, a); got == nil || got.LinksSeq != 0 {
 		t.Errorf("the rejected link read left %s at %+v, want its link sequence to remain zero", a, got)
 	}
@@ -602,74 +598,6 @@ func TestAGapListingTakesLinksWhenTheRecordAppearsDuringItsRead(t *testing.T) {
 		t.Errorf("the gap left %s at %+v, want Dispatch revision %d (owed %+v)", key, got, latest.Seq, left)
 	}
 	linked(t, rig, key, "the gap whose initial record snapshot missed the issue", linkedPull{Repo: "acme/widgets", Number: 8})
-}
-
-func TestANewerConfirmationProtectsAnUnchangedLinkOwner(t *testing.T) {
-	t.Run("the same owner", func(t *testing.T) { checkNewerLinkConfirmation(t, false) })
-	t.Run("the same owner beside a transfer", func(t *testing.T) { checkNewerLinkConfirmation(t, true) })
-}
-
-func checkNewerLinkConfirmation(t *testing.T, moveAnother bool) {
-	t.Helper()
-	rig := newIssueReconcileRig(t)
-	rig.useTaskIssueWorker(t)
-	a, b := reconcileRunning, reconcileWaiting
-	want := []linkedPull{{Repo: "acme/widgets", Number: 8}}
-	rig.receiveWithTaskWorker(t, rig.client.linkPullRequest(t, a, aloneLinkURL))
-	linkedAll(t, rig, a, "the initial native notification", want...)
-	if moveAnother {
-		seedCatchUp(t, rig.w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-			return records.ReplacePullRequestLinks(ctx, tx, b, []record.PullRequestLink{{Repo: "acme/widgets", Number: 9}})
-		})
-		linked(t, rig, b, "recording the second link before it moves", linkedPull{Repo: "acme/widgets", Number: 9})
-	}
-
-	hideAloneLinks(rig, a)
-	rig.client.move(t, a, "external_links", func(*dispatch.IssueSummary) {})
-	transfer := rig.client.linkPullRequest(t, b, aloneLinkURL)
-	wrapped := &pausedLinkRead{
-		droppingTaskDispatch: rig.w.dispatch.(*droppingTaskDispatch),
-		event:                transfer, at: 2, read: make(chan dispatch.Issue, 1), resume: make(chan struct{}),
-	}
-	rig.w.dispatch = wrapped
-	rig.w.taskIssues.client = wrapped
-	done := make(chan error, 1)
-	hint := intake.IssueHint{Issue: b, Revision: transfer.Seq, Event: 1000 + transfer.Seq, Kind: "issue.updated", Links: true}
-	if !rig.w.taskIssues.offer(t.Context(), hint, func(err error) { done <- err }) {
-		t.Fatal("the issue worker refused the link transfer")
-	}
-	row := testwait.Receive(t, "the transfer's confirming Dispatch read", wrapped.read)
-	if len(row.Links) != 1 || row.Links[0].URL != aloneLinkURL {
-		t.Fatalf("the confirming read shows %v, want B's link before it moves back", row.Links)
-	}
-
-	hideAloneLinks(rig, b)
-	rig.client.move(t, b, "external_links", func(*dispatch.IssueSummary) {})
-	returned := rig.client.linkPullRequest(t, a, aloneLinkURL)
-	if moveAnother {
-		returned = rig.client.linkPullRequest(t, a, "https://github.com/acme/widgets/pull/9")
-		want = append(want, linkedPull{Repo: "acme/widgets", Number: 9})
-	}
-	rig.receiveWithTaskWorker(t, returned)
-	linkedAll(t, rig, a, "the newer confirmation of the recorded owner", want...)
-	if got := readIssue(t, rig.w.pool, a); got == nil || got.LinksSeq != returned.Seq {
-		t.Fatalf("the newer confirmation left %s at %+v, want link sequence %d", a, got, returned.Seq)
-	}
-
-	close(wrapped.resume)
-	var changed *record.PullRequestLinkOwnershipChanged
-	if err := testwait.Receive(t, "the delayed transfer to finish", done); !errors.As(err, &changed) || changed.Issue != b {
-		t.Errorf("the delayed transfer returned %v, want a retry after the newer confirmation", err)
-	}
-	if got := linksOf(t, rig, a); !slices.Equal(got, want) {
-		t.Errorf("after the delayed transfer, the confirmed owner %s holds links %v, want %v", a, got, want)
-	}
-	if got := linksOf(t, rig, b); len(got) != 0 {
-		t.Errorf("after the delayed transfer, the former owner %s holds links %v, want none", b, got)
-	}
-	if got := readIssue(t, rig.w.pool, b); got == nil || got.LinksSeq != 0 {
-		t.Errorf("the rejected transfer left %s at %+v, want its link sequence to remain zero", b, got)
-	}
 }
 
 func TestAHistoricalParentChangeLeavesTheLinkWithItsCurrentOwner(t *testing.T) {

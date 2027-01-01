@@ -73,25 +73,6 @@ var acceptedMigrations = []acceptedMigration{{
 	reason: "the two triggers are on actor_owners, a table that this migration makes, and run legion_tree_fence, which writes no row. " +
 		"No earlier release knows the table: none of 43.3.0 (a4c3b9e6), 44.0.0 (0e0422dc), 45.0.0 (bb164fe0), 45.1.0 (73a2d3ca), 45.2.0 (fa79dfd4), 45.3.0 (7bc5c6d5), 45.4.0 (95f8f398), 45.5.0 (c17e1502), 46.0.0 (455f4773), 47.0.0 (2f7abf5f), 47.1.0 (6b009096), 47.2.0 (8651a9fd), 47.3.0 (44995289), 47.4.0 (64bb9e74), 47.5.0 (d140d9d6), 48.0.0 (37919afe), 48.1.0 (ef966fb4), 48.2.0 (fba5237a), 49.0.0 (4f379cec), 49.1.0 (a2ce8e9a), 49.1.1 (c9cbaba8), 49.1.2 (712f0b70), 49.1.3 (9ecc572b), 49.2.0 (b19cafb0), 50.0.0 (ed34e573), 50.0.1 (fd8c21f7), 50.0.2 (d490047b), 50.0.3 (77cf3658), 50.0.4 (466738af) and 51.0.0 (2f1a6c39) names actor_owners, so no write of theirs reaches the triggers. " +
 		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
-}, {
-	version:    20270101094245,
-	path:       daemon + "/internal/store/migrations/20270101094245_pull_request_link_versions.up.sql",
-	fileSHA256: "dc67888c782803fa0f3947fbef770aa70311977340e0261d7acf1c4bc005b4e9",
-	previous:   []string{"455f47731aee9c9fc04869f7570f4304b194dfd0", "2f7abf5fe083924b508b13a51b4e4392a1405da6", "2f1a6c395d2bca0947b7140fa8536d0899f9278d"},
-	findings: []string{
-		"CREATE TRIGGER pull_request_link_versions_tree_fence ON public.pull_request_link_versions",
-		"CREATE TRIGGER pull_request_link_versions_truncate_fence ON public.pull_request_link_versions",
-		"CREATE FUNCTION sha256:bba157ad4698058d44a7d923585aa48a4e5f11b644cc8b4117d277cd7e31a231",
-		"CREATE TRIGGER pull_request_link_version ON public.pull_request_links",
-		"INSERT sha256:b2bffe1f1acd5873507ae47284575a532d450b679a40a49592f9d12c14605791",
-	},
-	reason: "Legion v46.0.0 and v47.0.0 both enforce uniqueness on the normalized repository and pull request number. " +
-		"The backfill reads those unique keys and writes only the new table. The after-write trigger also writes only that table. " +
-		"It advances the changed keys on insert, transfer, rename or removal, including removal through the existing issue foreign key. " +
-		"A version can outlive its link and has no stable owning tree. The existing row fence requires the exclusive barrier, and the statement fence refuses TRUNCATE under a tree scope. " +
-		"Both releases take the exclusive barrier for link facts and repository renames. The released store retried inserts, transfers, unlinks, reinserts and cascading issue deletions under the exclusive barrier after the version table returned LGT01. " +
-		"Legion v51.0.0 keeps v47.0.0's link SQL, repository rename and workflow link writers byte for byte. " +
-		"The migration preserves the existing link rows, constraints, settings and catalog types. Its way back removes only the version machinery.",
 }}
 
 type recordMatch struct {
