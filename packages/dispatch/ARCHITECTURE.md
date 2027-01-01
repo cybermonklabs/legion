@@ -11,6 +11,8 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
 
 - `e2e/` is the Playwright suite, which runs against a real Dispatch server and its fakes.
   The stubbed layer (`e2e/stub/`) runs without that server and answers browser requests from typed fixtures or recorded traffic.
+  By default, `linux-sandbox` passes through the machine's `/etc/hosts` and `/etc/resolv.conf` without including their contents in the test's cache key, so machines with different copies can share a cached result.
+  With `--nosandbox_default_allow_network`, `linux-sandbox` gives actions without `requires-network` only loopback, so they cannot reach external nameservers listed in `/etc/resolv.conf`.
 
 - API types come from `@legion/contracts`, generated from the server's Go route table.
   Browser runtime helpers and Going constants come from schema-free contracts subpaths rather than the schema barrels.

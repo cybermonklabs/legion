@@ -68,6 +68,16 @@ type rhrRun struct {
 	puts                 []rhrPut
 }
 
+// The check's six negative controls are `-overlay` builds of the daemon package, handed to the script as `DRIVER`.
+// A daemon whose boot queues no publication (`queueRoleHoldersPublish` in `internal/daemon/workflow_publications.go` returns at once) must fail mode `r4` on the deleted row, and a daemon whose end never queues a publication must fail mode `owed` at the done that follows the repaired stop.
+// The end control cuts both paths that queue an end's publication: `putClaim` in `internal/store/claims.go`, which queues one where a claim leaves its role, and the trigger function `issues_status_moves_claims_over`, which queues one in the store itself when the person's done marks the issue's claims over.
+// The trigger's current body is the `create or replace` in `internal/store/migrations/20261228174929_open_check_claims_over.up.sql`, so the overlay replaces that file; an overlay of the first body alone, in `20261225235304_claims_over.up.sql`, leaves the later body in place.
+// A control that cuts `putClaim` alone passes mode `owed`, since the trigger still queues the done's publication, so it proves nothing.
+// A daemon whose task claim's ready queues no publication, and which queues one 1 s after that ready is written (`readyPublication` and `ready` in `internal/api/claims.go`, for the hashed task claim of the issue whose key ends `-57`), must fail mode `""` at step 1d, which needs the issue's queue between that claim's last move and its ready.
+// A daemon that does the same and, inside that ready, readies the issue's planner again through the planner's own machine, which queues the issue's publication there, must also fail step 1d: the step records each whole-row write of the issue's other claims, and needs the queue between the task claim's last move and its ready to come after every such write in that window.
+// A daemon whose launch over a kept session holds no role (`roleHolder` in `internal/store/role_holders.go` and `roleHoldingStates` in `internal/record/store.go` leave out `launching`), and which sends each publication of an issue with such a launch 2 s late (`publishRoleHolders` in `internal/daemon/outbox.go`), must fail mode `landed` at the same-session relaunch, on the PUT that drops the kept session.
+// A daemon that publishes each holder without its `works_step` (`publishRoleHolders` in `internal/daemon/outbox.go`) must fail mode `""` at its first comparison of the fold, which needs the published `works_step` of each holder to be the daemon's own.
+//
 //nolint:paralleltest // it gives the process back the operator's own environment (fixtureenv.Live).
 func TestRoleHoldersRealSessionsLive(t *testing.T) {
 	fixtureenv.Live(t)
