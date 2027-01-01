@@ -293,8 +293,8 @@ func TestAnInsertIsJudgedByItsOwnBlocksBehindParagraphsOfOneLineBreakEach(t *tes
 				t.Fatal("the document does not read back as itself")
 			}
 
-			batch, err := runBatch(known, insert, nil, blockReadBacks{}, notInTransaction)
-			_, whole := runBatch(validatedBatchTree(valid), insert, nil, blockReadBacks{}, notInTransaction)
+			batch, err := runBatch(known, insert, nil, newBlockReadBacks(), notInTransaction)
+			_, whole := runBatch(validatedBatchTree(valid), insert, nil, newBlockReadBacks(), notInTransaction)
 
 			if whole == nil || !strings.Contains(whole.Error(), pmdoc.ErrMisreadRendering.Error()) {
 				t.Fatalf("the comparison of the whole document answers %v, want that the text reads back otherwise", whole)
