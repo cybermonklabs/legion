@@ -40,8 +40,17 @@ export async function claimedRole(host: RoleHost, relay: Relay, listener: string
       return words;
     },
     async heldBy(session) {
-      await until("the session to hold its role", async () =>
-        (await holder()) === session ? true : undefined
+      const from = Date.now();
+      const held: { readonly afterMs: number; readonly by: string | null }[] = [];
+      await until(
+        "the session to hold its role",
+        async () => {
+          const by = (await holder()) ?? null;
+          if (held.length === 0 || held.at(-1)?.by !== by) held.push({ afterMs: Date.now() - from, by });
+          return by === session ? true : undefined;
+        },
+        60_000,
+        () => ({ wanted: session, held })
       );
     },
   };
