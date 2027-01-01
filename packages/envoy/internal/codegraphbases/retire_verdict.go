@@ -21,6 +21,7 @@ type retirementStatus struct {
 	SandboxOnly            []string               `json:"sandboxOnly"`
 	Records                []json.RawMessage      `json:"records"`
 	Publication            *retirementPublication `json:"publication"`
+	Census                 *retirementCensus      `json:"census,omitempty"`
 	VerificationCheckpoint *retirementCheckpoint  `json:"verificationCheckpoint,omitempty"`
 }
 
@@ -48,6 +49,7 @@ type retirementFirstPass struct {
 	SandboxOnly []string               `json:"sandboxOnly"`
 	Records     []json.RawMessage      `json:"records"`
 	Publication *retirementPublication `json:"publication"`
+	Census      *retirementCensus      `json:"census,omitempty"`
 }
 
 func (checkpoint *retirementCheckpoint) valid() bool {
@@ -278,7 +280,7 @@ func decideRetirementVerdict(request retirementRequest, resume *retirementCheckp
 	if readingSavedFirst {
 		saved := resume.First
 		first = &retirementStatus{IndexPath: saved.IndexPath, Mode: saved.Mode, State: saved.State,
-			ContentCheck: "sandbox-required", SandboxOnly: saved.SandboxOnly, Records: saved.Records, Publication: saved.Publication}
+			ContentCheck: "sandbox-required", SandboxOnly: saved.SandboxOnly, Records: saved.Records, Publication: saved.Publication, Census: saved.Census}
 	}
 	if first == nil {
 		request.Cursor = cursor
@@ -306,12 +308,18 @@ func decideRetirementVerdict(request retirementRequest, resume *retirementCheckp
 		}
 		return retirementPending(reason, detail)
 	}
+	if !first.Census.valid() {
+		if readingSavedFirst {
+			return retirementVerdict{next: request, restart: true}
+		}
+		return retirementPending("the native first pass named no valid census", retirementPrivateBytes(fmt.Appendf(nil, "%+v", first.Census)))
+	}
 
 	stopAt := func(verdict retirementVerdict, phase, sandboxVerdict string) retirementVerdict {
 		verdict.checkpoint.Phase = phase
 		verdict.checkpoint.SandboxVerdict = sandboxVerdict
 		verdict.checkpoint.First = &retirementFirstPass{IndexPath: first.IndexPath, Mode: first.Mode, State: first.State,
-			SandboxOnly: first.SandboxOnly, Records: first.Records, Publication: first.Publication}
+			SandboxOnly: first.SandboxOnly, Records: first.Records, Publication: first.Publication, Census: first.Census}
 		return verdict
 	}
 	sameReading := func(reply retirementStatus) retirementVerdict {
@@ -364,6 +372,7 @@ func decideRetirementVerdict(request retirementRequest, resume *retirementCheckp
 		next.FinalPass = true
 		next.Records = append([]json.RawMessage{}, first.Records...)
 		next.Publication = first.Publication
+		next.Census = first.Census
 		if phase == retirementPhaseNativeFinal {
 			next.Cursor = cursor
 		}

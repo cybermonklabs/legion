@@ -19,7 +19,8 @@ func TestRetirementVerdict(t *testing.T) {
 		overlapPub = `"publication":{"baseGeneration":"0f8fad5b-d9cb-469f-a165-70867728950e","overlayRevision":7,"overlayDigest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","scopeDigest":"57a2831bc43ab70471ca0292d1d082e889a5edfab88c76d4e640d13c0d168041"}`
 		widerPub   = `"publication":{"baseGeneration":"0f8fad5b-d9cb-469f-a165-70867728950e","overlayRevision":7,"overlayDigest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","scopeDigest":"678d7c20b0dd7d549fc22f52e68c9528c9c7b648a1865da895940626248c03fe"}`
 		ready      = `{"mode":"shared","state":"ready",`
-		paths      = `"sandboxOnly":["linked/outside.go"],"records":[{"path":"indexed.go","mountId":42,"device":2049,"inode":131074,"size":9,"mtimeNs":"1","ctimeNs":"2"}],`
+		census     = `"census":{"digest":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","startNs":"1767225600000000000"},`
+		paths      = `"sandboxOnly":["linked/outside.go"],"records":[{"path":"indexed.go","mountId":42,"device":2049,"inode":131074,"size":9,"mtimeNs":"1","ctimeNs":"2"}],` + census
 		first      = ready + `"contentCheck":"sandbox-required",` + paths + pub + `}`
 		first8     = ready + `"contentCheck":"sandbox-required",` + paths + pub8 + `}`
 		match      = ready + `"contentCheck":"match",` + pub + `}`
@@ -56,7 +57,7 @@ func TestRetirementVerdict(t *testing.T) {
 		{name: "R189c-2-sandbox-mismatch-and-native-unknown", route: "combined", first: first, sandbox: mismatch, final: unknown, want: "cancel", wantNative: []string{"native-runc:", "native-runc:final:"}, wantSandbox: []string{"sandbox:"}},
 		{name: "R189c-2-sandbox-unknown-and-native-mismatch", route: "combined", first: first, sandbox: unknown, final: mismatch, want: "cancel", wantNative: []string{"native-runc:", "native-runc:final:"}, wantSandbox: []string{"sandbox:"}},
 		{name: "R189d-3-mixed-publications-despite-sandbox-mismatch", route: "combined", first: first, sandbox: mismatch, final: match8, want: "pending", wantNative: []string{"native-runc:", "native-runc:final:"}, wantSandbox: []string{"sandbox:"}},
-		{name: "R189d-3-overlapping-scope-despite-mismatch", route: "combined", first: ready + `"contentCheck":"sandbox-required","sandboxOnly":["indexed.go"],"records":[{"path":"indexed.go"}],` + overlapPub + `}`, sandbox: ready + `"contentCheck":"mismatch",` + overlapPub + `}`, final: ready + `"contentCheck":"match",` + overlapPub + `}`, want: "pending", wantNative: []string{"native-runc:"}},
+		{name: "R189d-3-overlapping-scope-despite-mismatch", route: "combined", first: ready + `"contentCheck":"sandbox-required","sandboxOnly":["indexed.go"],"records":[{"path":"indexed.go"}],` + census + overlapPub + `}`, sandbox: ready + `"contentCheck":"mismatch",` + overlapPub + `}`, final: ready + `"contentCheck":"match",` + overlapPub + `}`, want: "pending", wantNative: []string{"native-runc:"}},
 		{name: "v20g-668-unreadable-mismatch-is-unverified", route: "microvm", sandbox: ready + `"contentCheck":"mismatch","unreadable":["indexed.go"]}`, want: "pending", wantSandbox: []string{"microvm:"}},
 		{name: "v20g-357-668-677-missing-required-digest", route: "sandbox", sandbox: ready + `"contentCheck":"unknown","unreadable":["."],"publication":null}`, want: "pending", wantLog: []string{"retirement coverage failure"}, wantSandbox: []string{"sandbox:"}},
 		{name: "v20g-668-684-match-with-checkpoint-is-unverified", route: "microvm", sandbox: ready + `"contentCheck":"match","verificationCheckpoint":{"cursor":"unfinished","checkedFiles":1,"reason":"time-cap"}}`, want: "pending", wantSandbox: []string{"microvm:"}},
@@ -186,7 +187,7 @@ func TestRetirementVerdictDecisions(t *testing.T) {
 		publication  = `{"baseGeneration":"0f8fad5b-d9cb-469f-a165-70867728950e","overlayRevision":7,"overlayDigest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","scopeDigest":"3ea1704f850d38db2a13c3c87cec2a402f4e0454375d83465e57a5846a67e9f9"}`
 		record       = `{"path":"indexed.go","mountId":42,"device":2049,"inode":131074,"size":9,"mtimeNs":"1","ctimeNs":"2"}`
 		source       = `"indexPath":"/fixture/.codegraph","mode":"shared","state":"ready",`
-		firstReading = source + `"sandboxOnly":["linked/outside.go"],"records":[` + record + `],"publication":` + publication
+		firstReading = source + `"sandboxOnly":["linked/outside.go"],"records":[` + record + `],"census":{"digest":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","startNs":"1767225600000000000"},"publication":` + publication
 		first        = `{"contentCheck":"sandbox-required",` + firstReading + `}`
 		match        = `{` + source + `"contentCheck":"match","publication":` + publication + `}`
 		legacyFinal  = `{"cursor":"old-final","checkedFiles":1,"reason":"time-cap","phase":"native-final","first":{` + firstReading + `}}`

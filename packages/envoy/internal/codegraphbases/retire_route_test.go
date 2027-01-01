@@ -144,6 +144,7 @@ func retirementRouteWithNative(t *testing.T, sandboxCheck, sandboxExtra string, 
 			IndexPath: index, Mode: "shared", State: "ready", ContentCheck: "sandbox-required",
 			SandboxOnly: []string{retirementRouteSandboxPath}, Records: []json.RawMessage{json.RawMessage(retirementRouteRecord)},
 			Publication: retirementRoutePublication(7, retirementRouteScope),
+			Census:      &retirementCensus{Digest: strings.Repeat("e", 64), StartNs: "1767225600000000000"},
 		},
 		final: retirementStatus{
 			IndexPath: index, Mode: "shared", State: "ready", ContentCheck: "match",
