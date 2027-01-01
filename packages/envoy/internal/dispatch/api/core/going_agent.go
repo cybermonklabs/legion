@@ -273,11 +273,7 @@ func (a *AgentListener) claim(ctx context.Context, request agentwire.ClaimReques
 }
 
 func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwire.ClaimedRun, error) {
-	take := goingrun.Claim
-	if a.Plans {
-		take = goingrun.ClaimSteps
-	}
-	run, err := take(ctx, a.S.Deps.Store.Pool, instance, a.leaseSlots.Load())
+	run, err := goingrun.ClaimSteps(ctx, a.S.Deps.Store.Pool, instance, a.leaseSlots.Load())
 	if err != nil || run == nil {
 		return nil, err
 	}
@@ -285,40 +281,6 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 	caller, refusal := a.authorizeCall(ctx, authority)
 	if refusal != nil {
 		return nil, a.finishRefusedClaim(ctx, run, refusal)
-	}
-	if len(run.History) != 0 && !a.Plans {
-		checked := make(map[string]bool)
-		for i := range run.History {
-			step := &run.History[i]
-			if step.Kind != agentwire.StepTool {
-				continue
-			}
-			tool, args, err := agentwire.ReadSavedCall(step.Source)
-			if err != nil {
-				refusal := GoingAgentRefusal(apicode.AgentCallRefused, "saved evidence has no readable source")
-				return nil, a.finishRefusedClaim(ctx, run, refusal)
-			}
-			if goingDispatchWrite(tool, args) {
-				saved, err := a.savedGoingWrite(ctx, run.ID, step.Number)
-				if err != nil {
-					return nil, a.finishRefusedClaim(ctx, run, GoingAgentRefusal(apicode.AgentCallFailed, "the server could not check saved write evidence"))
-				}
-				if !saved {
-					return nil, a.finishRefusedClaim(ctx, run, GoingAgentRefusal(apicode.AgentCallRefused, "saved write evidence has no committed row"))
-				}
-				step.Body, step.Note = nil, "Processed an approved change"
-				continue
-			}
-			if saved, err := agentwire.ReadSavedResult(step.Body); err == nil && saved.Status/100 != 2 {
-				continue
-			}
-			if refusal := a.checkSavedRead(ctx, caller, run.ID, tool, args, checked); refusal != nil {
-				return nil, a.finishRefusedClaim(ctx, run, refusal)
-			}
-		}
-		if _, refusal := a.authorizeCall(ctx, authority); refusal != nil {
-			return nil, a.finishRefusedClaim(ctx, run, refusal)
-		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, a.finishRefusedClaim(ctx, run, a.S.GoingAgentFailed(agentwire.CallClaim, err))
@@ -355,7 +317,7 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 		claimed.Continues = *run.Continues
 	}
 	for _, step := range run.History {
-		claimed.History = append(claimed.History, agentwire.SavedStep{Step: step.Number, Kind: step.Kind, Body: step.Body, Note: step.Note})
+		claimed.History = append(claimed.History, agentwire.SavedStep{Step: step.Number, Kind: step.Kind})
 	}
 	if a.Plans && len(rows) != 0 {
 		last, err := goingrun.ReleaseUnfinishedEnds(ctx, a.S.Deps.Store.Pool, run.ID)

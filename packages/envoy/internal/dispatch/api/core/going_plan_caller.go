@@ -796,10 +796,4 @@ func (s *Server) ServeGoingReversal(ctx context.Context, caller ResolvedCaller, 
 	}
 }
 
-func (a *AgentListener) savedGoingWrite(ctx context.Context, run string, step int) (bool, error) {
-	var found bool
-	err := a.S.Deps.Store.Pool.QueryRow(ctx, `select exists(select from going_plan_landings where run_id = $1::uuid and step = $2)`, run, step).Scan(&found)
-	return found, err
-}
-
 var errGoingMutation = errors.New("the canonical route did not match the prepared command change")

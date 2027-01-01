@@ -987,7 +987,7 @@ func TestApprovedCommandChecksTheIssueAgainAfterReview(t *testing.T) {
 	if state != "waiting" || !leaseCleared {
 		t.Errorf("refreshed run state = %q, lease cleared = %t; want waiting with no lease", state, leaseCleared)
 	}
-	claim, err := goingrun.Claim(t.Context(), w.Db.Pool, "command-refresh-before-review", 1)
+	claim, err := goingrun.ClaimSteps(t.Context(), w.Db.Pool, "command-refresh-before-review", 1)
 	if err != nil || claim != nil {
 		t.Fatalf("worker claimed the run before its fresh review: %+v (%v)", claim, err)
 	}
@@ -1051,7 +1051,7 @@ func TestCommandReviewReleasesOnlyExplicitlyTickedRows(t *testing.T) {
 						t.Errorf("empty review released row %d: %+v", row.Number, row)
 					}
 				}
-				claim, err := goingrun.Claim(t.Context(), w.Db.Pool, "command-empty-review", 1)
+				claim, err := goingrun.ClaimSteps(t.Context(), w.Db.Pool, "command-empty-review", 1)
 				if err != nil || claim != nil {
 					t.Fatalf("empty review released a claimable run: %+v (%v)", claim, err)
 				}

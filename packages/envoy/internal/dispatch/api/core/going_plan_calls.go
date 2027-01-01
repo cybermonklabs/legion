@@ -80,14 +80,6 @@ func (s *Server) goingApprovalAtCommit(run string, plan int, login string) store
 	}
 }
 
-func goingDispatchWrite(tool string, arguments json.RawMessage) bool {
-	if tool != agentwire.ToolDispatch {
-		return false
-	}
-	call, err := goingapi.ParseCall(arguments)
-	return err != nil || call.Method != http.MethodGet
-}
-
 func goingCallRequestKey(run string, plan int, row goingplan.Row) string {
 	digest := sha256.Sum256(row.Arguments)
 	return fmt.Sprintf("going.%s.%d.%d.%s", run, plan, row.Number, hex.EncodeToString(digest[:8]))

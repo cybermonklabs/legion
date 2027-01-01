@@ -35,14 +35,6 @@ type savedToolCall struct {
 	Arguments json.RawMessage `json:"arguments"`
 }
 
-func ReadSavedCall(raw json.RawMessage) (string, json.RawMessage, error) {
-	var call savedToolCall
-	if err := json.Unmarshal(raw, &call); err != nil {
-		return "", nil, err
-	}
-	return calledTool(call)
-}
-
 func calledTool(call savedToolCall) (string, json.RawMessage, error) {
 	if call.Tool == "" {
 		return "", nil, errors.New("the step names no tool call")

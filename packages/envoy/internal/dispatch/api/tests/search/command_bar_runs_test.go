@@ -26,7 +26,7 @@ func TestCommandBarRunCreateReadResumeAndStop(t *testing.T) {
 	if res.Code != http.StatusOK || apitest.DecodeBody[struct{ Words string }](t, res).Words != "What changed?" {
 		t.Fatalf("read run: status=%d body=%s", res.Code, res.Body)
 	}
-	lease, err := goingrun.Claim(t.Context(), db.Pool, "worker", 1)
+	lease, err := goingrun.ClaimSteps(t.Context(), db.Pool, "worker", 1)
 	if err != nil || lease == nil || lease.ID != run {
 		t.Fatalf("claim run: %+v, %v", lease, err)
 	}

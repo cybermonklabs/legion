@@ -113,7 +113,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 	say := func(t *testing.T, s stream, id string, texts ...string) {
 		t.Helper()
 		pool := api.ServerDepsForTest(s.served).Store.Pool
-		lease, err := goingrun.Claim(t.Context(), pool, "worker", 1)
+		lease, err := goingrun.ClaimSteps(t.Context(), pool, "worker", 1)
 		if err != nil || lease == nil || lease.ID != id {
 			t.Fatalf("claim the run: %+v, %v", lease, err)
 		}

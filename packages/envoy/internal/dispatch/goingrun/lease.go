@@ -20,9 +20,6 @@ const (
 	workingPerPerson = 3
 	stopsToEnd       = 3
 	claimBatch       = 32
-	historyFullTurns = 8
-	historyByteLimit = 2 << 20
-	historyTooLarge  = "HISTORY_TOO_LARGE: the saved history is more than 2 MiB"
 	killedUnended    = "AGENT_KILLED: the work on this run stopped three times without an end"
 	killedAlone      = "AGENT_KILLED: the command-bar worker died three times while working on this run alone"
 
@@ -58,24 +55,17 @@ type Claimed struct {
 type SavedStep struct {
 	Number int
 	Kind   string
-	Note   string
-	Body   json.RawMessage
-	// Source is the call descriptor for a tool step, even after its body is compacted.
-	Source json.RawMessage
 }
 
-// Claim takes the oldest ready run it can lock, or returns nil. A positive limit bounds the
+// ClaimSteps takes the oldest ready run it can lock, or returns nil. A positive limit bounds the
 // instance's live leases. Every takeover gives the run a new token, even for the same instance.
 // A lease that ran out counts against its run as a crash does, and the third ends the run instead.
 // So a server that dies counts against each run it held, unlike ReleaseInstance, which counts a
 // crash only against a run its process held alone. A run that HoldClaim set aside waits out its hold,
-// and Claim then takes it after every other ready run.
-func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) (*Claimed, error) {
-	return claim(ctx, pool, instance, limit, savedHistory)
-}
-
-func claim(ctx context.Context, pool *store.Pool, instance string, limit int64,
-	read func(context.Context, pgx.Tx, string) ([]SavedStep, bool, error)) (*Claimed, error) {
+// and ClaimSteps then takes it after every other ready run. The worker goes on from the number of its
+// last step and reads nothing that the steps hold: the History it gives has each step's number and
+// kind alone.
+func ClaimSteps(ctx context.Context, pool *store.Pool, instance string, limit int64) (*Claimed, error) {
 	if instance == "" {
 		return nil, errors.New("a claim must name its instance")
 	}
@@ -169,12 +159,9 @@ func claim(ctx context.Context, pool *store.Pool, instance string, limit int64,
 		if err := ensureGoingRunInteraction(ctx, tx, c.id); err != nil {
 			return nil, err
 		}
-		history, tooLarge, err := read(ctx, tx, c.id)
+		history, err := savedSteps(ctx, tx, c.id)
 		if err != nil {
 			return nil, err
-		}
-		if tooLarge {
-			return nil, commitEnd(ctx, tx, c.id, End{State: "failed", Reason: historyTooLarge})
 		}
 		claimed.History = history
 		if err := tx.Commit(ctx); err != nil {
@@ -185,59 +172,7 @@ func claim(ctx context.Context, pool *store.Pool, instance string, limit int64,
 	return nil, nil
 }
 
-// Older steps retain their notes, not the bodies or complete tool responses.
-func savedHistory(ctx context.Context, tx pgx.Tx, id string) ([]SavedStep, bool, error) {
-	rows, err := tx.Query(ctx, `
-		with tail as (
-			select step from going_run_steps where run_id = $1::uuid and step > 0 and kind = 'model'
-			order by step desc offset $2 limit 1
-		), history as (
-			select step, kind, note, case when step >= coalesce((select step from tail), 0) then body end as body,
-			  case when kind = 'tool' then body->'call' end as source
-			from going_run_steps where run_id = $1::uuid and step > 0
-			union all
-			select distinct l.step, 'plan-row', 'Processed an approved change', null::jsonb, null::jsonb
-			from going_plan_landings l where l.run_id = $1::uuid
-			and not exists (select from going_run_steps s where s.run_id = l.run_id and s.step = l.step)
-		), sized as (
-			select coalesce(sum(octet_length(note) + coalesce(octet_length(body::text), 0) +
-			  coalesce(octet_length(source::text), 0)), 0) > $3 as too_large
-			from history
-		)
-		select s.too_large, h.step, h.kind, h.note, h.body, h.source
-		from sized s left join history h on not s.too_large order by h.step
-	`, id, historyFullTurns-1, historyByteLimit)
-	if err != nil {
-		return nil, false, fmt.Errorf("read saved history: %w", err)
-	}
-	defer rows.Close()
-	var history []SavedStep
-	for rows.Next() {
-		var tooLarge bool
-		var number *int
-		var kind, note *string
-		var body, source []byte
-		if err := rows.Scan(&tooLarge, &number, &kind, &note, &body, &source); err != nil {
-			return nil, false, err
-		}
-		if tooLarge {
-			return nil, true, nil
-		}
-		if number != nil {
-			history = append(history, SavedStep{Number: *number, Kind: *kind, Note: *note, Body: body, Source: source})
-		}
-	}
-	return history, false, rows.Err()
-}
-
-// ClaimSteps claims as Claim does, for a worker that goes on from the number of its last step and
-// reads nothing that the steps hold: the History it gives has each step's number and kind alone, so
-// the size of the saved bodies ends no run.
-func ClaimSteps(ctx context.Context, pool *store.Pool, instance string, limit int64) (*Claimed, error) {
-	return claim(ctx, pool, instance, limit, savedSteps)
-}
-
-func savedSteps(ctx context.Context, tx pgx.Tx, id string) ([]SavedStep, bool, error) {
+func savedSteps(ctx context.Context, tx pgx.Tx, id string) ([]SavedStep, error) {
 	rows, err := tx.Query(ctx, `
 		select step, kind from going_run_steps where run_id = $1::uuid and step > 0
 		union all
@@ -246,14 +181,13 @@ func savedSteps(ctx context.Context, tx pgx.Tx, id string) ([]SavedStep, bool, e
 		order by step
 	`, id)
 	if err != nil {
-		return nil, false, fmt.Errorf("read the saved steps: %w", err)
+		return nil, fmt.Errorf("read the saved steps: %w", err)
 	}
-	steps, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (SavedStep, error) {
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (SavedStep, error) {
 		var step SavedStep
 		err := row.Scan(&step.Number, &step.Kind)
 		return step, err
 	})
-	return steps, false, err
 }
 
 // Renew extends a still-live lease belonging to instance. Expiry cannot be undone by renewal.

@@ -19,6 +19,7 @@ import (
 const (
 	offerContinue   = "continue"
 	planRejected    = "PLAN_REJECTED"
+	historyTooLarge = "HISTORY_TOO_LARGE: the saved history is more than 2 MiB"
 	agentLostWords  = "AGENT_LOST: this run's agent stopped holding it, and no agent took it up within %s"
 	agentLostNext   = "; Continue starts a follow-up"
 	timeBudgetWords = "TIME_BUDGET: this run's agent stopped, and no agent took it up within the %s a %s run may work"

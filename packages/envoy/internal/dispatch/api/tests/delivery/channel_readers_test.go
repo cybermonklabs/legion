@@ -55,7 +55,7 @@ func TestAGoingRunsWritesWakeItsReaders(t *testing.T) {
 	notices.Hub.Handle(goingrun.RunsChannel, readers.NotifyRunChanged)
 	settle := heardSoFar(t, database, notices)
 	notices.Run(t)
-	lease, err := goingrun.Claim(t.Context(), database.Pool, "worker", 1)
+	lease, err := goingrun.ClaimSteps(t.Context(), database.Pool, "worker", 1)
 	if err != nil || lease == nil || lease.ID != run {
 		t.Fatalf("claim the run: %+v, %v", lease, err)
 	}

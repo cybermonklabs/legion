@@ -28,24 +28,9 @@ func TestAClaimOfStepsTakesARunWhoseHistoryIsTooLarge(t *testing.T) {
 	var numbers []int
 	for _, step := range claimed.History {
 		numbers = append(numbers, step.Number)
-		if step.Body != nil || step.Note != "" || step.Source != nil {
-			t.Errorf("a claim of steps gives step %d with its content: %d bytes, note %q", step.Number, len(step.Body), step.Note)
-		}
 	}
 	if len(numbers) != 4 || numbers[2] != 3 || numbers[3] != 7 {
 		t.Errorf("a claim of steps gives steps %v, want 1, 2, 3 and the landed change's 7", numbers)
 	}
 
-	run = large("bob")
-	claimed, err = Claim(ctx, pool, "agent", 0)
-	if err != nil || claimed != nil {
-		t.Fatalf("a claim with its history = %+v, %v; want no run, for the history is too large", claimed, err)
-	}
-	var state, reason string
-	if err := pool.QueryRow(ctx, `select state, coalesce(stop_reason, '') from going_runs where id = $1`, run).Scan(&state, &reason); err != nil {
-		t.Fatal(err)
-	}
-	if state != "failed" || reason != historyTooLarge {
-		t.Fatalf("a claim with its history left the run %s %q, want failed %q", state, reason, historyTooLarge)
-	}
 }
