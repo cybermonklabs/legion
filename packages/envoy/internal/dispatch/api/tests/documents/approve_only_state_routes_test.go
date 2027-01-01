@@ -59,7 +59,7 @@ func TestAnApproveOnlyTokenKeepsADecisionOnBothVersions(t *testing.T) {
 				kept = rig.Caller.Presenting(t, http.MethodPost, version.Prefix+"/artifacts/"+decisions.ID+"/blocks/"+decision.BlockID+"/keep", rig.ApproveOnly,
 					map[string]any{"text_sha256": decision.TextSHA256})
 			} else {
-				kept = rig.Caller.Presenting(t, http.MethodPut, version.Prefix+"/issues/"+issue.Key+"/decisions/"+decision.BlockID+"/state", rig.ApproveOnly,
+				kept = rig.Caller.Presenting(t, http.MethodPut, version.Prefix+"/artifacts/"+decisions.ID+"/decisions/"+decision.BlockID+"/state", rig.ApproveOnly,
 					map[string]any{"state": "kept", "text_sha256": decision.TextSHA256})
 			}
 			response := rig.Serve(kept)

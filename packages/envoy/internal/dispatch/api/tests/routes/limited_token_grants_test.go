@@ -33,7 +33,6 @@ var limitedTokenGrantsV2 = map[string]limitedTokenGrant{
 	"PUT /api/v2/artifacts/{id}/decisions/{block_id}/state": {approveOnly: true, approveStates: "kept"},
 	"PUT /api/v2/asks/{id}/state":                           {approveOnly: true, approveStates: "answered", approvalAsks: true},
 	"PUT /api/v2/credential-requests/{id}/state":            {approveOnly: true, approveStates: "approved,denied"},
-	"PUT /api/v2/issues/{key}/decisions/{block_id}/state":   {approveOnly: true, approveStates: "kept"},
 
 	"POST /api/v2/artifacts/{id}/comments": {delegation: core.DelegationDocumentComment},
 	"POST /api/v2/comments/{id}/replies":   {delegation: core.DelegationCommentReply},
