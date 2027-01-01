@@ -237,6 +237,9 @@ fn nobody(_: &Path) {}
 #[test]
 fn child() {
     let Some(step) = std::env::var_os("KILLED_STEP") else { return };
+    // A shell starts what runs in the background with this signal ignored, and then it would end no child.
+    // SAFETY: it sets what the kernel does with a signal, and no handler.
+    unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) };
     let dir = PathBuf::from(std::env::var_os("KILLED_DIR").expect("the scratch directory"));
     let scratch = Scratch::of_parent(&dir);
     let (says, kill) = match step.to_str() {
