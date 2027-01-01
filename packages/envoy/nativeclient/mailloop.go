@@ -361,6 +361,9 @@ func (m *ownMail) reads(r native.SessionMailRequest) {
 						fmt.Errorf("message %s, number %d in the mailbox %s", c.MessageID, c.Seq, p.MailboxID))
 				}
 			}
+			for _, c := range p.GivenAgain {
+				m.pace.reaches(fmt.Sprint("the copies given again at ", c.GivenAt, " of ", c.Session), c.Seq)
+			}
 			for _, g := range p.Gaps {
 				m.pace.brings(gapKey(g.GapID))
 			}
@@ -580,7 +583,7 @@ func (m *ownMail) beaten(l *link, at time.Time, was mailBeat, mail *native.Heart
 			list: list, takenOff: mail.TakenOff, names: mail.ReplacesWanted, answers: was.answers, write: mail.ListWrite, listRead: mail.ListRead,
 			gaps: mail.Gaps, saves: was.saves, sent: at,
 		}, boxBeat{
-			at: at, store: mail.MailboxID, newest: mail.Newest[m.s.cfg.Session], others: mail.Newest, words: was.words, gaps: mail.Gaps, receipts: was.receipts,
+			at: at, store: mail.MailboxID, newest: mail.Newest[m.s.cfg.Session], others: mail.Newest, words: was.words, gaps: mail.Gaps, again: mail.GivenAgain, receipts: was.receipts,
 		}, m.now())
 	})
 }

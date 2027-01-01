@@ -98,7 +98,10 @@ type readService struct {
 	conn      *mailConnection
 	replaced  map[string]native.SessionReplaced
 	inherited map[string]*inheritedBox
+	again     *stretchGivenAgain
 }
+
+type stretchGivenAgain struct{ givenAt, next, to uint64 }
 
 func newReadService(t testing.TB, roles *service) *readService {
 	return &readService{t: t, roles: roles, session: mySession, log: "l1", store: "m1", lists: 100, refused: map[string]string{}, later: map[string]time.Duration{}, pageMost: 100, presence: map[string]bool{}}
@@ -279,7 +282,7 @@ func (s *readService) serve(q mailRequest, rights nativeclient.Rights) []byte {
 	case native.SessionCallVerbList:
 		return must(native.EncodeSessionListAnswer(native.SessionCallAnswer[native.SessionListResult]{RequestID: q.id, Result: s.states(q.list, rights)}))
 	case native.SessionCallVerbMail:
-		return must(native.EncodeSessionMailAnswer(native.SessionCallAnswer[native.SessionMailPage]{RequestID: q.id, Result: s.page(q.mail)}))
+		return must(native.EncodeSessionMailAnswer(native.SessionCallAnswer[native.SessionMailPage]{RequestID: q.id, Result: s.givesAgain(s.page(q.mail))}))
 	case native.SessionCallVerbReceipt:
 		if at, named := q.receipt.Places[s.session]; named && at.Seq > s.place.Seq {
 			s.place = at
@@ -293,6 +296,13 @@ func (s *readService) serve(q mailRequest, rights nativeclient.Rights) []byte {
 		}
 		if q.receipt.Handled != nil {
 			s.handled = q.receipt.Handled
+		}
+		for _, id := range q.receipt.GivenAgain {
+			if a := s.again; a != nil && a.givenAt == id.GivenAt && id.Session == s.session {
+				if a.next = max(a.next, id.Seq+1); a.next > a.to {
+					s.again = nil
+				}
+			}
 		}
 		s.gaps = slices.DeleteFunc(s.gaps, func(g native.SessionMailPageGap) bool {
 			return slices.Contains(q.receipt.Gaps, native.SessionGapID{Session: g.Session, GapID: g.GapID})
@@ -316,7 +326,7 @@ func (s *readService) serve(q mailRequest, rights nativeclient.Rights) []byte {
 	}
 	mail := native.HeartbeatMail{
 		State: native.HeartbeatMailStateKnown, MailboxID: s.store, LogID: s.log, ListRead: s.list != nil, Newest: map[string]uint64{s.session: s.seq},
-		TakenOff: map[string][]string{}, Gaps: len(s.gaps) > 0, ReplacesWanted: s.names,
+		TakenOff: map[string][]string{}, Gaps: len(s.gaps) > 0, GivenAgain: s.again != nil, ReplacesWanted: s.names,
 	}
 	for session, b := range s.inherited {
 		mail.Newest[session] = b.newest()
@@ -431,6 +441,20 @@ func (s *readService) page(r native.SessionMailRequest) *native.SessionMailPage 
 		p.RetryAfterMs = 1000
 	}
 	p.Through[s.session] = through
+	return p
+}
+
+func (s *readService) givesAgain(p *native.SessionMailPage) *native.SessionMailPage {
+	if s.again == nil {
+		return p
+	}
+	for _, m := range s.parcels {
+		if m.copy.Seq >= s.again.next && m.copy.Seq <= s.again.to && len(p.GivenAgain) < native.SessionMailPageMaxGivenAgain {
+			c := m.copy
+			c.HandledElsewhere = "no"
+			p.GivenAgain = append(p.GivenAgain, native.SessionGivenCopy{GivenAt: s.again.givenAt, SessionMailCopy: c})
+		}
+	}
 	return p
 }
 
@@ -666,7 +690,9 @@ func (h *mailHost) Give(ctx context.Context, item nativeclient.Item, answer func
 	g := &mailItem{At: time.Now(), Item: item, answer: answer}
 	switch m := item.Mail; {
 	case m.Message != nil:
-		g.Text = m.Message.Envelope.PayloadSummary
+		if g.Text = m.Message.Envelope.PayloadSummary; m.Message.GivenAt != 0 {
+			g.Text = fmt.Sprint(g.Text, " at ", m.Message.GivenAt)
+		}
 	case m.Unreadable != nil:
 		g.Text = "unreadable " + m.Unreadable.MessageID
 	default:

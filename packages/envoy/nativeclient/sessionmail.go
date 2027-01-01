@@ -191,9 +191,14 @@ type SessionItem struct {
 // SessionMessage is a copy as the service names it, and what its text says. Mail.Session is the session in whose
 // mailbox it lies: this one, or one that it replaced. Mail.HandledElsewhere says whether another session has handled
 // it, and is empty for a copy that came live.
+//
+// GivenAt is zero but for a message that an operator gives again, or that a server brought late. The host shows such a
+// message although it knows the id, once for each GivenAt, so its record keeps the two together. It stands in no order
+// with the other mail, a NotNow for it puts off nothing else, and a Never ends it without a word to its sender.
 type SessionMessage struct {
 	Mail     native.SessionMailCopy
 	Envelope listenerwire.Envelope
+	GivenAt  uint64
 }
 
 // UnreadableSessionMessage is a copy that this release cannot read. NewerFormat says that a later one can, and Format is
@@ -258,5 +263,6 @@ const (
 	ReadMore         ReadReason = "more"
 	ReadGap          ReadReason = "gap"
 	ReadPutOff       ReadReason = "put off"
+	ReadGivenAgain   ReadReason = "given again"
 	ReadAgain        ReadReason = "again"
 )

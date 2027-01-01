@@ -2430,8 +2430,8 @@ func TestInbox_TheSearchWasWrittenForEachFieldOfTheLibrary(t *testing.T) {
 		of     any
 		fields string
 	}{
-		{inbox{}, "mailbox others unpaged words isReplaced ending limits slept answerGaps waitsUntil online reads listDue sign signRead first items run handing handingIn given restUntil pauses gapHeard saved knownGaps refusals sentAway calls read readAfter othersAfter readWords receiptWords readStore readReach readWanted readForOther receipt placeFell sent toldHandled receipts beatAt enteredAt enteredWith pagedAt pagedWith readsGone oldsPutOff links kept settled finished sentFinished"},
-		{boxItem{}, "key copy gap fault state old given link page slept recordOnly store"},
+		{inbox{}, "mailbox others unpaged words isReplaced ending limits slept answerGaps waitsUntil online reads listDue sign signRead first items run handing handingIn given restUntil pauses gapHeard saved knownGaps refusals sentAway calls read readAfter othersAfter readWords receiptWords readStore readReach readWanted readForOther receipt placeFell sent toldHandled receipts beatAt enteredAt enteredWith pagedAt pagedWith readsGone oldsPutOff links kept regiven settled finished sentFinished"},
+		{boxItem{}, "key copy gap fault state old given link page slept recordOnly store givenAt"},
 		{boxCall{}, "number tries at beat until stale"},
 		{boxRefusal{}, "boxCall store session left leftAs seq went reason"},
 		{mailbox{}, "messages session otherStore reading number shown stands reach more isBelow until pastGaps sentMost came nothingMissing"},
@@ -2479,6 +2479,7 @@ func (w *mailWorld) clone() *mailWorld {
 			b.handing = &item
 		}
 	}
+	b.regiven = w.box.regiven.clone()
 	b.kept = make([]*boxItem, len(w.box.kept))
 	for at, old := range w.box.kept {
 		item := *old
@@ -3036,7 +3037,7 @@ func boxState(b *inbox) string {
 	var s strings.Builder
 	fmt.Fprint(&s, b.online, b.reads, b.listDue, b.sign, b.signRead, b.first, b.pastGaps, b.readStore, b.run, b.handingIn, b.restUntil, b.waitsUntil, b.pauses, b.gapHeard,
 		b.saved, b.calls, b.read, b.readReach, b.readWanted, b.readForOther, b.receipt, b.sent, b.toldHandled,
-		b.receipts, b.hostHad, b.beatAt, b.nothingMissing, b.sentAway, b.enteredWith, b.pagedWith, b.words, b.readWords, b.receiptWords, len(b.others), len(b.othersAfter), b.unpaged)
+		b.receipts, b.hostHad, b.beatAt, b.nothingMissing, b.sentAway, b.enteredWith, b.pagedWith, b.regiven.text(), b.words, b.readWords, b.receiptWords, len(b.others), len(b.othersAfter), b.unpaged)
 	for _, i := range b.kept {
 		fmt.Fprint(&s, "kept", i.key, i.copy, i.given, i.link)
 	}

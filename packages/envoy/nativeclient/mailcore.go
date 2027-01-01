@@ -69,7 +69,8 @@ func (c *mailCore) ends(until time.Time, pause time.Duration) {
 }
 
 func (c *mailCore) takesOver(ids []string) {
-	c.box.takesOver(ids)
+	c.box.takesOver(slices.DeleteFunc(slices.Clone(ids), isGivenKey))
+	c.box.regiven.knows(slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !isGivenKey(id) }))
 	c.list.awaitsIDs = false
 }
 

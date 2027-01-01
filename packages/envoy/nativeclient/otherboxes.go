@@ -130,6 +130,7 @@ func (b *inbox) nowRead(sessions iter.Seq[string], words uint64, isWhole bool) (
 
 func (b *inbox) leaves(session string) {
 	delete(b.others, session)
+	b.regiven.endsStretches(b.calls, func(of string) bool { return of == session })
 	b.items = slices.DeleteFunc(b.items, func(i *boxItem) bool { return i.state != open && i.copy != nil && i.session() == session })
 }
 
@@ -233,6 +234,7 @@ func (b *inbox) unconfirmed() (ids []string) {
 			ids = append(ids, id)
 		}
 	}
+	ids = append(ids, b.regiven.unconfirmed()...)
 	slices.Sort(ids)
 	return ids
 }

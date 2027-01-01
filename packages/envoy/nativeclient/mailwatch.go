@@ -249,6 +249,12 @@ func (m *ownMail) publish() {
 			openSince[i.session()] = at
 		}
 	}
+	for _, i := range b.regiven.items {
+		at, isOpen := m.watched.opened[i.key]
+		if was := openSince[i.copy.Session]; isOpen && (was.IsZero() || at.Before(was)) {
+			openSince[i.copy.Session] = at
+		}
+	}
 	for box := range b.boxes() {
 		if n := box.atHost(); n != 0 && len(r.atHost) <= mostOtherBoxes {
 			r.atHost[box.session] = n
@@ -281,7 +287,7 @@ func (m *ownMail) status() SessionMailStatus {
 	maps.Copy(s.Mailboxes, r.boxes)
 	own := s.Mailboxes[m.s.cfg.Session]
 	own.Reads = map[ReadReason]uint64{}
-	for why, name := range []ReadReason{ReadFirstPage, ReadHigherNumber, ReadMore, ReadGap, ReadPutOff, ReadAgain} {
+	for why, name := range []ReadReason{ReadFirstPage, ReadHigherNumber, ReadMore, ReadGap, ReadPutOff, ReadGivenAgain, ReadAgain} {
 		if n := r.reads[why]; n != 0 {
 			own.Reads[name] = n
 		}
