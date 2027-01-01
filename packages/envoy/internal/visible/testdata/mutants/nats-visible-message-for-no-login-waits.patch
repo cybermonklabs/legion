@@ -1,0 +1,17 @@
+# nats-visible-message-for-no-login-waits: a message that no login may have waits while the rights are not read, and holds up the messages behind it.
+# package: ./internal/visible/
+# must fail: TestADirectMessageReachesOnlyAnAgentThatSeesEachProjectThatProtectsIt/message/no-login-may-have-it-login-not-read
+# must fail: TestRecordedVisibility/no-login-may-have-it-login-not-read
+# package: ./cmd/listener/
+# must fail: TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord/a_message_for_no_login_while_the_login_is_not_known
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -557,7 +557,7 @@
+ 	switch {
+ 	case asked.FulfilledBy(r.names):
+ 		return seen
+-	case r.RightsKnown || !asked.Fulfillable():
++	case r.RightsKnown:
+ 		return hidden
+ 	}
+ 	return unread

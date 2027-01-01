@@ -58,7 +58,7 @@ func TestAnInsertPassesKeysOnToABroadcastAlone(t *testing.T) {
 // migration. The control compares them before the down file runs.
 func TestTheInsertPassGoesDownToWhatStoodBefore(t *testing.T) {
 	t.Parallel()
-	const version = 20270101112500
+	const version = 20270101125500
 	held := func(database *Store) []string {
 		return readNames(t, database.Pool, `select pg_get_functiondef(p.oid) || pg_get_triggerdef(g.oid)
 			from pg_trigger g join pg_proc p on p.oid = g.tgfoid

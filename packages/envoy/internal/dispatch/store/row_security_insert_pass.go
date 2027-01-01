@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-const insertPassHead = `-- 20270101112500_insert_pass.up.sql: an insert of a document, a comment or a message looks for no row that named it before.
+const insertPassHead = `-- 20270101125500_insert_pass.up.sql: an insert of a document, a comment or a message looks for no row that named it before.
 -- In the tables whose row rules are installed, such a row is written after the item, and its own trigger reads the keys.
 -- An update of the item passes them on as before. Only a broadcast is written before the row whose keys it takes, a
 -- message, so a message with a broadcast_id still passes its keys on to it at its insert, by a trigger of its own that
@@ -25,7 +25,7 @@ var changedRow = regexp.MustCompile(`\bt\.`)
 
 var insertPassTables = []string{"artifacts", "comments", "events", "messages"}
 
-// beforeInsertPass gives classes the form that the files before 20270101112500_insert_pass render: each insert of
+// beforeInsertPass gives classes the form that the files before 20270101125500_insert_pass render: each insert of
 // insertPassTables looked for the rows of these tables that name it.
 func beforeInsertPass(classes RowSecurityList) RowSecurityList {
 	for _, name := range insertPassTables {
