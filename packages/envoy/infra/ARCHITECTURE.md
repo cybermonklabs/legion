@@ -37,6 +37,10 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   The Job prints a digest and the deploy writes the proof, so an account that can start pods with the Job's identity can write no proof.
   The Job finds the servers by the Endpoints of a Service and not by the pods, because its identity holds no right on pods.
   It reads no EndpointSlices, though Kubernetes deprecates Endpoints for them: their names are generated, so a Role could not name the ones of one Service.
+  The Job also looks for a reader whose deliveries a store takes, or will take after the deploy.
+  Only the release that makes the stores knows which subjects they will take, and it can be another one than the comparison's.
+  So an init container of the Job asks that release's own `envoy-infra`, in the image of the Job that makes the stores.
+  It always succeeds, because the deploy reads the log of the comparison alone: a container that failed before it would end the Job with no reason that the deploy can show.
 
 - From a clustered hub's first file with accounts on, a server takes a new file only by a restart.
   A server that takes an account in at a reload does not learn what clients on the other servers follow in it, and a message that no store keeps then gets lost.

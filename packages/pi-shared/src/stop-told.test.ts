@@ -315,6 +315,31 @@ test("a refusal that a Stop's notice can stand behind is read, and the read deci
   }
 });
 
+test.each([
+  { says: "took", accepted_at: AT, turn: { body: "Ship it?", messageId: MESSAGE, mode: "steer" } },
+  { says: "did not take", accepted_at: undefined, turn: undefined },
+])(
+  "an attempt that Dispatch says this session $says before is its turn only where the host resumes a take",
+  async ({ accepted_at, turn }) => {
+    const shown = accepted_at === undefined ? {} : { accepted_at };
+    const takes = [true, false].map(async (resumesTake) => {
+      const { dispatch } = service(() => thread(shown), refusing("ACCEPT_ALREADY_ACCEPTED"));
+      const refusals: UserTurnRefusal["reason"][] = [];
+      const accepted = await acceptUnlessStopped({
+        ...acceptOptions(rendered, undefined),
+        resumesTake: async () => resumesTake,
+        dispatch,
+        warn: ({ reason }) => refusals.push(reason),
+      });
+      return { turn: accepted && "turn" in accepted ? accepted.turn : accepted, refusals };
+    });
+    expect(await Promise.all(takes)).toEqual([
+      { turn, refusals: turn === undefined ? ["failed"] : [] },
+      { turn: undefined, refusals: ["failed"] },
+    ]);
+  }
+);
+
 test("a direct post's refused accept is read at its comment, and the read decides", async () => {
   for (const code of ["ACCEPT_FAILED", "ACCEPT_SUPERSEDED", "ACCEPT_ALREADY_ACCEPTED"]) {
     for (const [shown, kind] of [

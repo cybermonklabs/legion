@@ -58,8 +58,7 @@ func recordFor(out io.Writer, path string, sql []byte, previous string) *recordM
 		if record.path != path {
 			continue
 		}
-		sum := sha256.Sum256(sql)
-		if got := hex.EncodeToString(sum[:]); got != record.fileSHA256 {
+		if got := sha256Hex(sql); got != record.fileSHA256 {
 			fmt.Fprintf(out, "record %d does not accept %s: its SHA-256 at the candidate is %s, the record's is %s\n", record.version, path, got, record.fileSHA256)
 			return nil
 		}
@@ -102,34 +101,73 @@ func (m migration) refuseStatements(out io.Writer, err error) error {
 	return fmt.Errorf("migration %s: %w", m.path, errors.Join(rest...))
 }
 
-func checkRecords(out io.Writer, candidateRef string, release bool) error {
+func checkRecords(out io.Writer, previousRef, candidateRef string, release bool) error {
 	candidate, err := commit(candidateRef)
 	if err != nil {
 		return fmt.Errorf("resolve daemon release candidate %q: %w", candidateRef, err)
 	}
 	if !release {
-		fmt.Fprintf(out, "Daemon rollback check records: candidate %s is not a release of main, so a record whose file it lacks is ignored; a record applies only to its exact file and SHA-256\n", candidate)
+		fmt.Fprintf(out, "Daemon rollback check records: candidate %s is not a release of main, so its records are not checked; a record applies only to a new file at its path with its SHA-256\n", candidate)
 		return nil
 	}
-	if err := staleRecords(candidate); err != nil {
+	previousCommit, err := commit(previousRef)
+	if err != nil {
+		return fmt.Errorf("resolve previous daemon release %q: %w", previousRef, err)
+	}
+	previousLabel := previousRef + " (" + previousCommit + ")"
+	if err := staleRecords(previousLabel, previousCommit, candidate); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Daemon rollback check records: release candidate %s has the file of each of %d accepted-migration records\n", candidate, len(acceptedMigrations))
+	if len(acceptedMigrations) == 0 {
+		fmt.Fprintf(out, "Daemon rollback check records: release candidate %s against previous release %s: no accepted-migration records\n", candidate, previousLabel)
+		return nil
+	}
+	fmt.Fprintf(out, "Daemon rollback check records: release candidate %s has the recorded bytes of each of %d accepted-migration records, and previous release %s has none of them\n",
+		candidate, len(acceptedMigrations), previousLabel)
 	return nil
 }
 
-func staleRecords(candidate string) error {
+func staleRecords(previousLabel, previousCommit, candidate string) error {
 	var problems []error
 	for _, record := range acceptedMigrations {
-		listed, err := git("ls-tree", "--full-tree", "-z", candidate, "--", record.path)
+		held, err := regularFileAt(candidate, record.path)
 		if err != nil {
 			return err
 		}
-		if !listsRegularFile(string(listed), record.path) {
+		if !held {
 			problems = append(problems, fmt.Errorf("record %d names %s, which candidate %s does not have as a regular file: delete the record", record.version, record.path, candidate))
+		} else {
+			sql, err := git("cat-file", "blob", candidate+":"+record.path)
+			if err != nil {
+				return err
+			}
+			if got := sha256Hex(sql); got != record.fileSHA256 {
+				problems = append(problems, fmt.Errorf("record %d names %s, whose SHA-256 at candidate %s is %s, not the record's %s: delete the record",
+					record.version, record.path, candidate, got, record.fileSHA256))
+			}
+		}
+		released, err := regularFileAt(previousCommit, record.path)
+		if err != nil {
+			return err
+		}
+		if released {
+			problems = append(problems, fmt.Errorf("record %d names %s, which previous release %s already has: delete the record", record.version, record.path, previousLabel))
 		}
 	}
 	return errors.Join(problems...)
+}
+
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func regularFileAt(commit, path string) (bool, error) {
+	listed, err := git("ls-tree", "--full-tree", "-z", commit, "--", path)
+	if err != nil {
+		return false, err
+	}
+	return listsRegularFile(string(listed), path), nil
 }
 
 func listsRegularFile(listed, path string) bool {
