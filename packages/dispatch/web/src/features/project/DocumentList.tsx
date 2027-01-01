@@ -1,3 +1,4 @@
+import { EmptyState } from "@legion/design/compositions";
 import { Button, Field, Input, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useRef } from "react";
@@ -5,7 +6,6 @@ import { Link } from "react-router-dom";
 
 import { projectDocumentsQuery } from "../../api/queries";
 import type { ArtifactV2 } from "../../api/types";
-import { EmptyState } from "../../components/EmptyState";
 import { focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
