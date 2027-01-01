@@ -38,7 +38,9 @@ function isCheckInNotOwner(error: unknown): boolean {
 
 export function useCheckInWrite(issueKey: string, done?: (act: CheckInAct) => void) {
   const client = useQueryClient();
+  const subject = `check-in:${issueKey}`;
   const write = useKeyedWrite<IssueCheckInPart, CheckInAct>({
+    drawnFor: subject,
     issue: issueKey,
     label: (act) => ACT_WORDS[act.kind],
     method: "PATCH",
@@ -56,6 +58,7 @@ export function useCheckInWrite(issueKey: string, done?: (act: CheckInAct) => vo
       return refreshCheckIns(client);
     },
     refreshesUnanswered: () => true,
+    subject: () => subject,
   });
   return { ...write, retry: isCheckInNotOwner(write.error) ? undefined : write.retry };
 }

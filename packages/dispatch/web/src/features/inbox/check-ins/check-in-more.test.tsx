@@ -32,9 +32,12 @@ function holdMove() {
   const started = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const sent: unknown[] = [];
+  const keys = new Set<string>();
   const moved = { ...issue, check_in: { ...checkIn, thread_id: "comment-2" } };
   answerRequests(
     http.patch(`/api/v2/issues/${issue.key}`, async ({ request }) => {
+      const key = request.headers.get("Idempotency-Key");
+      if (key !== null) keys.add(key);
       sent.push(await request.json());
       started.resolve();
       await release.promise;
@@ -72,6 +75,7 @@ function holdMove() {
   return {
     client,
     finish: () => release.resolve(),
+    keys,
     more: screen.getByRole("button", { name: "More" }),
     sent,
     user,
@@ -107,6 +111,33 @@ test("a pending check-in move marks More busy and sends only one PATCH", async (
     await waitFor(() => expect(more).toHaveAttribute("aria-expanded", "false"));
     expect(more).toHaveFocus();
     expect(moveWrite.sent).toEqual([{ check_in: { thread_id: "comment-2" } }]);
+  } finally {
+    await moveWrite.unmount();
+  }
+});
+
+test("reopening More keeps a check-in move busy while its PATCH is out", async () => {
+  const moveWrite = holdMove();
+  const { client, more, user } = moveWrite;
+  try {
+    await user.click(more);
+    const first = await moveWrite.start();
+    await user.click(more);
+    expect(first).not.toBeInTheDocument();
+    await user.click(more);
+    const move = await screen.findByRole("menuitem", { name: "Move it here" });
+    const busy = move.getAttribute("aria-busy");
+    const disabled = move.getAttribute("aria-disabled");
+    await user.click(move);
+    moveWrite.finish();
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+
+    expect({ busy, disabled, keys: moveWrite.keys.size, requests: moveWrite.sent.length }).toEqual({
+      busy: "true",
+      disabled: "true",
+      keys: 1,
+      requests: 1,
+    });
   } finally {
     await moveWrite.unmount();
   }

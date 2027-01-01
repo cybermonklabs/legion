@@ -122,6 +122,7 @@ export function CheckInMoreSection({
   const thread = useQuery({ ...commentQuery(threadId), enabled: false }).data;
   const agents = useAgentText(thread);
   const write = useCheckInWrite(issueKey, close);
+  const pending = write.isPending || write.keptPending;
   if (read === undefined || viewer?.kind !== "user") return null;
   const live = read.check_in;
   const failure = writeRefusal(write);
@@ -138,7 +139,7 @@ export function CheckInMoreSection({
         <SectionHead>The check-in is in another thread</SectionHead>
         <MenuRow
           onPress={() => write.mutate({ change: { thread_id: threadId }, kind: "move" })}
-          pending={write.isPending}
+          pending={pending}
         >
           Move it here
         </MenuRow>
@@ -156,7 +157,7 @@ export function CheckInMoreSection({
         data-check-in-more="choose"
         role="group"
       >
-        <MenuRow onPress={onChooseAgent} pending={write.isPending}>
+        <MenuRow onPress={onChooseAgent} pending={pending}>
           Get a check-in…
         </MenuRow>
       </span>
@@ -172,7 +173,7 @@ export function CheckInMoreSection({
         <MenuRow
           key={hours}
           onPress={() => write.mutate(createAct(threadId, newest.id, hours))}
-          pending={write.isPending}
+          pending={pending}
         >
           {scheduleWords(hours)}
         </MenuRow>
