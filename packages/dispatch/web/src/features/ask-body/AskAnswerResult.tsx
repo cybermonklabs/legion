@@ -4,13 +4,11 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useLayoutEffect } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
-import type { AskWithTrees } from "../../api/types";
+import type { AskOptionWithTrees, AskWithTrees } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { askAnswerBand } from "../../theme/classes";
 import { approvalAnswer } from "../inbox/ask-approval-answer";
-import { PlainText } from "../refs/plain-text";
-import { WHOLE_TEXT } from "../refs/task-comments";
 import { askTextSource } from "../refs/text-references";
 import { AskApprovalLink } from "./AskApprovalLink";
 import { AskOptionList } from "./AskOptionList";
@@ -37,8 +35,6 @@ function Answerer({
     </span>
   );
 }
-
-const ROW = ["", "row-start-1", "row-start-2", "row-start-3", "row-start-4"] as const;
 
 export function AskAnswerResult({
   ask,
@@ -76,9 +72,10 @@ export function AskAnswerResult({
   const options = ask.options ?? [];
   const chosen = answer.selected ?? [];
   const picked = options.filter((option) => chosen.includes(option.label));
+  const others = options.filter((option) => !chosen.includes(option.label));
+  const only = picked.length === 1 ? picked[0] : undefined;
   const tone =
     approval === "approved" ? band.approved : approval === undefined ? band.neutral : band.changes;
-  const named = approval === undefined && picked.length === 1 ? picked[0] : undefined;
   const act =
     approval === "approved"
       ? ASK_RECORD_WORDS.approved
@@ -86,7 +83,11 @@ export function AskAnswerResult({
         ? ASK_RECORD_WORDS.requested_changes
         : picked.length > 1
           ? `${ASK_RECORD_WORDS.chose} ${picked.length} ${ASK_RECORD_WORDS.of} ${options.length}`
-          : ASK_RECORD_WORDS.answered;
+          : only === undefined
+            ? ASK_RECORD_WORDS.answered
+            : ASK_RECORD_WORDS.chose;
+  const optionText = (markdown: string, tree: AskOptionWithTrees["label_tree"]): ReactNode =>
+    renderText({ markdown, source, surface: "ask-option-text", tree, variant: "inline" });
   const links =
     approval === undefined ||
     ask.approval === undefined ||
@@ -94,14 +95,11 @@ export function AskAnswerResult({
       <AskApprovalLink ask={ask} look="record" />
     );
   const changing = onChangeAnswer !== undefined;
-  const linksRow = links === null ? 0 : 2;
-  const noteRow = note === null ? 0 : linksRow === 0 ? 2 : 3;
-  const lastRow = Math.max(1, linksRow, noteRow) + 1;
   const wideEnd =
     links === null ? "@min-[30rem]/ask-result:col-start-2" : "@min-[30rem]/ask-result:col-start-3";
   const whenPlace = changing
-    ? ROW[lastRow]
-    : `${ROW[lastRow]} whitespace-nowrap @min-[16rem]/ask-result:col-start-2 @min-[16rem]/ask-result:row-start-1`;
+    ? ""
+    : "whitespace-nowrap @min-[16rem]/ask-result:col-start-2 @min-[16rem]/ask-result:row-start-1";
   return (
     <div
       className="@container/ask-result mt-4"
@@ -122,41 +120,40 @@ export function AskAnswerResult({
             className={`col-start-1 row-start-1 min-w-0 text-sm font-semibold wrap-break-word ${band.ink}`}
             data-ask-result-headline=""
           >
-            <Answerer answer={answer} askId={ask.id} />{" "}
-            {named === undefined ? (
-              act
-            ) : (
-              <PlainText
-                markdown={named.label}
-                source={source}
-                surface="ask-option-text"
-                taskComments={WHOLE_TEXT}
-                tree={named.label_tree}
-              >
-                {(words) =>
-                  words === undefined || words === "" ? (
-                    act
-                  ) : (
-                    <>
-                      {ASK_RECORD_WORDS.chose} {words}
-                    </>
-                  )
-                }
-              </PlainText>
+            <Answerer answer={answer} askId={ask.id} /> {act}
+            {approval !== undefined || only === undefined ? null : (
+              <> {optionText(only.label, only.label_tree)}</>
             )}
           </p>
           {links === null ? null : (
-            <p
-              className={`col-span-full ${ROW[linksRow]} min-w-0 text-sm @min-[30rem]/ask-result:col-span-1 @min-[30rem]/ask-result:col-start-2 @min-[30rem]/ask-result:row-start-1`}
-            >
+            <p className="col-span-full min-w-0 text-sm @min-[30rem]/ask-result:col-span-1 @min-[30rem]/ask-result:col-start-2 @min-[30rem]/ask-result:row-start-1">
               {links}
             </p>
           )}
-          {note === null ? null : (
-            <div
-              className={`col-span-full ${ROW[noteRow]} min-w-0 text-sm ${band.ink} @min-[30rem]/ask-result:row-start-2`}
-              data-ask-result-note=""
+          {only?.description === undefined || only.description === "" ? null : (
+            <p
+              className={`col-span-full min-w-0 text-sm wrap-break-word ${band.quiet}`}
+              data-ask-option-description=""
             >
+              {optionText(only.description, only.description_tree)}
+            </p>
+          )}
+          {picked.length < 2 ? null : (
+            <div className="col-span-full min-w-0">
+              <AskOptionList
+                bare
+                label={ASK_RECORD_WORDS.chosen}
+                options={picked}
+                palette={palette}
+                renderText={renderText}
+                selected={chosen}
+                source={source}
+                spaced={false}
+              />
+            </div>
+          )}
+          {note === null ? null : (
+            <div className={`col-span-full min-w-0 text-sm ${band.ink}`} data-ask-result-note="">
               {note}
             </div>
           )}
@@ -180,14 +177,15 @@ export function AskAnswerResult({
           </p>
         </div>
       </div>
-      {options.length === 0 ? null : (
-        <div className="mt-3 px-3">
+      {others.length === 0 ? null : (
+        <div className="mt-3 pr-3 pl-10">
           <AskOptionList
             bare
-            options={options}
+            heading={ASK_RECORD_WORDS.not_chosen}
+            options={others}
             palette={palette}
             renderText={renderText}
-            selected={chosen}
+            selected={[]}
             source={source}
             spaced={false}
           />

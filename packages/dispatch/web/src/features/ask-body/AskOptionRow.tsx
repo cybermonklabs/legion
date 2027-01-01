@@ -4,6 +4,7 @@ import { type ReactNode, useId } from "react";
 import type { AskOptionWithTrees } from "../../api/types";
 import { heldChoice } from "../../components/held-press";
 import {
+  askAnswerBand,
   cardHoverBorder,
   pageHairBorder,
   pageInkBorder,
@@ -42,10 +43,7 @@ const BARE_TONES = {
   },
 } as const;
 
-const SETTLED_TONES = {
-  main: { chosen: textPrimaryOnSurface, quiet: textMutedOnSurface },
-  page: { chosen: pageInkText, quiet: pageQuietText },
-} as const;
+export const settledInk = { main: textMutedOnSurface, page: pageQuietText } as const;
 
 const TONES = {
   main: {
@@ -265,24 +263,15 @@ export function AskRecordRow({
     );
   }
   if (bare) {
-    const settled = SETTLED_TONES[palette];
+    const quietInk = selected ? askAnswerBand[palette].quiet : settledInk[palette];
     const described = option.description !== undefined && option.description !== "";
     return (
       <li
         className="col-span-full grid grid-cols-subgrid items-start text-sm"
         data-selected={selected}
       >
-        {selected ? (
-          <span
-            aria-label={ASK_RECORD_WORDS.option_selected}
-            className={`col-start-1 row-start-1 flex h-5 items-center ${settled.chosen}`}
-            role="img"
-          >
-            <Icon name="check" />
-          </span>
-        ) : null}
         <span
-          className={`col-start-2 row-start-1 min-w-0 font-medium wrap-break-word ${selected ? settled.chosen : settled.quiet}${described ? "" : " -col-end-1"}`}
+          className={`col-start-1 row-start-1 min-w-0 font-medium wrap-break-word ${selected ? askAnswerBand[palette].ink : quietInk}${described ? "" : " -col-end-1"}`}
           data-ask-option-label=""
         >
           {renderText({
@@ -295,7 +284,7 @@ export function AskRecordRow({
         </span>
         {described ? (
           <span
-            className={`col-start-2 row-start-2 min-w-0 wrap-break-word ${settled.quiet} @min-[30rem]/ask-options:col-start-3 @min-[30rem]/ask-options:row-start-1`}
+            className={`col-start-1 row-start-2 min-w-0 wrap-break-word ${quietInk} @min-[30rem]/ask-options:col-start-2 @min-[30rem]/ask-options:row-start-1`}
             data-ask-option-description=""
           >
             {renderText({
