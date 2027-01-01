@@ -440,7 +440,7 @@ function hintLine(): string | undefined {
   return document.querySelector("[data-bar-hint]")?.textContent ?? undefined;
 }
 
-test("with Reject focused the hint says that Enter rejects, not that it approves, and Approve shows no Enter mark", async () => {
+test("with Discard focused the hint says that Enter discards, not that it approves, and Approve shows no Enter mark", async () => {
   const bar = openBar();
   const place = placePlan([140, 140, 140], 700);
   try {
@@ -449,7 +449,7 @@ test("with Reject focused the hint says that Enter rejects, not that it approves
     expect(enterMark()).not.toBeNull();
     const reject = screen.getByRole("button", { name: "Discard" });
     await focusOn(reject);
-    expect(enterHint()).toBe("Enter to reject");
+    expect(enterHint()).toBe("Enter to discard");
     expect(enterMark()).toBeNull();
     await focusOn(box());
     expect(enterHint()).toBe("Enter to approve");
