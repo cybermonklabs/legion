@@ -12,10 +12,10 @@ import (
 // ClockLimit is how far apart two clocks may be.
 const ClockLimit = 10 * time.Second
 
-const (
-	actLimit  = 30 * time.Second
-	groupsAge = 10 * time.Second
-)
+// ActLimit is how long after a read of the groups' records an act that goes by it can still write.
+const ActLimit = 30 * time.Second
+
+const groupsAge = 10 * time.Second
 
 // ErrListenerServes says that a listener serves the role. The program passes a send and a read of the
 // holder on to one.
@@ -70,7 +70,7 @@ func (g Groups) Of(role rolelease.Role) Group {
 }
 
 func (e *Engine) begin(ctx context.Context, role rolelease.Role, usesTime bool) (context.Context, context.CancelFunc, Group, error) {
-	ctx, cancel := context.WithTimeout(ctx, actLimit)
+	ctx, cancel := context.WithTimeout(ctx, ActLimit)
 	answer, asked, clockOK, err := e.groups.read(ctx)
 	group := answer.Of(role)
 	switch {
@@ -86,6 +86,6 @@ func (e *Engine) begin(ctx context.Context, role rolelease.Role, usesTime bool) 
 		cancel()
 		return nil, nil, Group{}, err
 	}
-	act, end := context.WithTimeout(ctx, actLimit-e.now().Sub(asked))
+	act, end := context.WithTimeout(ctx, ActLimit-e.now().Sub(asked))
 	return act, func() { end(); cancel() }, group, nil
 }
