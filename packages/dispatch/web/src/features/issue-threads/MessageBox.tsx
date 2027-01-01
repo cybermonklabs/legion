@@ -1,22 +1,16 @@
 import type { CreateMessageInput } from "@legion/contracts";
-import { GrowingTextarea } from "@legion/design/ui";
+import { Button, GrowingTextarea } from "@legion/design/ui";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 
 import { ApiError, api } from "../../api/client";
 import type { DeliveryCapability, Message } from "../../api/types";
-import {
-  heldField,
-  heldOrDisabled,
-  heldPress,
-  useHeldThroughAnswer,
-} from "../../components/held-press";
+import { heldField, heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSending } from "../../hooks/useSending";
-import { pageComposer, pageFailedText, pageLineField, pageSend } from "../../theme/classes";
-import { pageMutedText } from "../../theme/shell-classes";
+import { pageComposer, pageFailedText, pageLineField } from "../../theme/classes";
 import { composerNameOf } from "../conversation/composer-names";
 import { deliveryModesOf } from "../conversation/delivery";
 import { deliveryPlan } from "../conversation/send-request";
@@ -24,8 +18,6 @@ import { resetTextareaHistory, useTextareaHistory } from "../conversation/textar
 import { textareaListNewline } from "../conversation/textarea-list-keys";
 import { textareaListKey } from "../conversation/textarea-list-tab";
 import { useUnsentDrafts } from "../conversation/unsent-drafts";
-import { authorText, pageChrome } from "../issue-page/page-structure";
-import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../issue-page/page-words";
 import {
   type AgentRow,
   addressNames,
@@ -37,6 +29,7 @@ import { roleHolders } from "../refs/role-holders";
 import { ownWords, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
 import { type ThreadMessage, threadMessageWrite } from "../threads/thread-message-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { MESSAGE_WORDS } from "./message-words";
 
 export interface MessageAddress {
   readonly inReplyTo?: string;
@@ -105,7 +98,7 @@ export function MessageBox({
     inline: true,
     kind: threadMessageWrite,
     label: (press) =>
-      press.input.in_reply_to === undefined ? THREADS_WORDS.new_thread : CONTROL_LABELS.reply,
+      press.input.in_reply_to === undefined ? MESSAGE_WORDS.new_thread : MESSAGE_WORDS.reply,
     method: "POST",
     mutationKey: sendKey,
     onSuccess: (message, press) => {
@@ -162,42 +155,51 @@ export function MessageBox({
           />
         </div>
         <div className={pageComposer.controls}>
-          <button
-            className={`${pageSend} refused:opacity-50`}
-            {...heldOrDisabled(held, empty || address === undefined)}
+          <Button
+            data-page-chrome=""
+            pending={held}
+            refused={
+              address === undefined
+                ? MESSAGE_WORDS.agent_first
+                : empty
+                  ? MESSAGE_WORDS.words_first
+                  : undefined
+            }
+            size="compact"
             type="submit"
-            {...pageChrome}
           >
-            {held ? ANSWER_LINES.sending : CONTROL_LABELS.send}
-          </button>
+            {held ? MESSAGE_WORDS.sending : MESSAGE_WORDS.send}
+          </Button>
         </div>
       </div>
       {takesNoMessage ? (
-        <p className={`text-sm ${pageFailedText}`} {...pageChrome}>
-          {ANSWER_LINES.threads_no_delivery}
+        <p className={`text-sm ${pageFailedText}`} data-page-chrome="">
+          {MESSAGE_WORDS.no_delivery}
         </p>
       ) : null}
       {write.isError && !sending ? (
         <p className={`flex flex-wrap items-center gap-2 text-sm ${pageFailedText}`} role="alert">
           {write.error instanceof ApiError ? (
-            <span {...authorText}>{write.error.message}</span>
+            <span data-author-text="">{write.error.message}</span>
           ) : (
-            <span {...pageChrome}>
+            <span data-page-chrome="">
               {address?.inReplyTo === undefined
-                ? ANSWER_LINES.threads_message_not_sent
-                : ANSWER_LINES.threads_reply_not_sent}
+                ? MESSAGE_WORDS.message_not_sent
+                : MESSAGE_WORDS.reply_not_sent}
             </span>
           )}
-          <button
-            className={`font-medium underline ${pageMutedText}`}
-            {...heldPress(held, () => {
-              if (!sendingNow()) write.retry();
-            })}
-            type="button"
-            {...pageChrome}
+          <Button
+            data-page-chrome=""
+            onClick={
+              heldPress(held, () => {
+                if (!sendingNow()) write.retry();
+              }).onClick
+            }
+            pending={held}
+            variant="link"
           >
-            {CONTROL_LABELS.retry}
-          </button>
+            {MESSAGE_WORDS.retry}
+          </Button>
         </p>
       ) : null}
     </form>

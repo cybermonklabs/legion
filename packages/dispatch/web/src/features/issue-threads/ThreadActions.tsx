@@ -32,7 +32,6 @@ import {
   isPinnedConversation,
   stateForIssue,
 } from "../issue/pins";
-import { THREADS_WORDS } from "../issue-page/page-words";
 import {
   type CommentAction,
   type CommentActionFailure,
@@ -41,6 +40,7 @@ import {
 } from "../margin/useCommentActionQueue";
 import { commentQuery } from "../refs/reference-target";
 import { DISCARD_LABEL } from "../writes/write-words";
+import { MESSAGE_WORDS } from "./message-words";
 import { NewMessageThread } from "./NewMessageThread";
 
 const ACTION_BUTTONS: Record<
@@ -270,6 +270,7 @@ export function NewThreadPane({
   const owner = useMemo(() => ({ issueKey, kind: "issue" as const }), [issueKey]);
   const mutationKey = useMemo(() => ["threads-new", issueKey], [issueKey]);
   const [kind, setKind] = useState<"comment" | "message">("comment");
+  const [messageOpened, setMessageOpened] = useState(false);
   const closeComment = useRef<() => void>(null);
   return (
     <PaneFrame label="New thread">
@@ -277,28 +278,34 @@ export function NewThreadPane({
         <div className="flex min-w-0 flex-col gap-3 p-4" data-issue-threads-new="">
           <ComposerHeader
             heading
-            onClose={() => (closeComment.current ?? onClose)()}
+            onClose={() => (kind === "comment" ? (closeComment.current ?? onClose) : onClose)()}
             title="New thread"
           />
           <SegmentedControl
             label="Kind of thread"
-            onChange={setKind}
+            onChange={(next) => {
+              setKind(next);
+              if (next === "message") setMessageOpened(true);
+            }}
             parts={[
-              { label: THREADS_WORDS.kinds.comment, value: "comment" },
-              { label: THREADS_WORDS.kinds.message, value: "message" },
+              { label: MESSAGE_WORDS.comment, value: "comment" },
+              { label: MESSAGE_WORDS.message, value: "message" },
             ]}
             size="compact"
             value={kind}
           />
-          {kind === "message" ? (
-            <NewMessageThread
-              issueKey={issueKey}
-              onSent={(message) => {
-                void queryClient.invalidateQueries({ queryKey: myRepliesKey });
-                onSent(message.id);
-              }}
-            />
-          ) : (
+          {messageOpened ? (
+            <div hidden={kind !== "message"}>
+              <NewMessageThread
+                issueKey={issueKey}
+                onSent={(message) => {
+                  void queryClient.invalidateQueries({ queryKey: myRepliesKey });
+                  onSent(message.id);
+                }}
+              />
+            </div>
+          ) : null}
+          <div hidden={kind !== "comment"}>
             <MentionComposer
               autoFocus
               box="conversation-composer"
@@ -315,7 +322,7 @@ export function NewThreadPane({
               replyTo={null}
               standing
             />
-          )}
+          </div>
         </div>
       </PaneCard>
     </PaneFrame>

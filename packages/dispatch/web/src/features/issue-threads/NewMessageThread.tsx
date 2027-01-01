@@ -7,14 +7,13 @@ import type { Message, MessageDeliveryMode } from "../../api/types";
 import { SearchBox } from "../../components/SearchBox";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { plainDelivery } from "../conversation/delivery";
-import { authorText, pageChrome } from "../issue-page/page-structure";
-import { THREADS_WORDS } from "../issue-page/page-words";
 import { useCachedAgentText } from "../refs/AgentName";
 import { useAgentRows } from "../refs/agent-registry";
 import { type MentionOption, mentionOptions, stoppedRoleOptions } from "../refs/party-options";
 import { DetailAndSeen } from "../refs/RefPickerList";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { MessageBox } from "./MessageBox";
+import { MESSAGE_WORDS } from "./message-words";
 
 interface Party {
   readonly option: MentionOption;
@@ -57,17 +56,17 @@ export function NewMessageThread({
         <span
           className={`text-sm font-medium ${pageInkText}`}
           id={`${listId}-name`}
-          {...pageChrome}
+          data-page-chrome=""
         >
-          {THREADS_WORDS.chooser}
+          {MESSAGE_WORDS.agent}
         </span>
         <SearchBox
           className="w-full"
           combobox={{ controls: listId, expanded: true }}
-          label={THREADS_WORDS.chooser_filter}
+          label={MESSAGE_WORDS.agent_filter}
           maxLength={null}
           onChange={setFilter}
-          placeholder={THREADS_WORDS.chooser_filter}
+          placeholder={MESSAGE_WORDS.agent_filter}
           size="compact"
           value={filter}
         />
@@ -94,10 +93,10 @@ export function NewMessageThread({
                   selected={option.target === chosen}
                 >
                   <span className="flex min-w-0 flex-col [overflow-wrap:anywhere]">
-                    <span className="font-medium" {...authorText}>
+                    <span className="font-medium" data-author-text="">
                       {option.title}
                     </span>
-                    <span className={`text-xs ${pageMutedText}`} {...authorText}>
+                    <span className={`text-xs ${pageMutedText}`} data-author-text="">
                       <DetailAndSeen detail={option.detail} seen={option.lastSeen} />
                     </span>
                   </span>
@@ -115,7 +114,7 @@ export function NewMessageThread({
           }
           autoFocus
           issueKey={issueKey}
-          label={THREADS_WORDS.message_box}
+          label={MESSAGE_WORDS.box}
           onSent={onSent}
           sendKey={["threads-new-thread", issueKey]}
         />

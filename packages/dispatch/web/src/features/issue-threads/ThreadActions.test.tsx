@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, expect, jest, spyOn } from "bun:test";
 import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: a paste of a file, which user-event's paste cannot carry
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -1082,5 +1083,50 @@ test("Close on New thread with a started comment asks first, as Escape in the co
   );
   await user.click(screen.getByRole("button", { name: "Close" }));
   await user.click(await screen.findByRole("button", { name: "Discard" }));
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+const commentField = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: /comment/i });
+
+test("a file pasted into Comment keeps its reference when the reader switches to Message while it uploads and comes back", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<never>();
+  const upload = spyOn(api, "uploadArtifact").mockReturnValue(answer.promise);
+  drawNewThread(() => undefined);
+  const file = new File(["# Notes"], "notes.md", { type: "text/markdown" });
+  fireEvent.paste(commentField(), { clipboardData: { files: [file] } });
+  await waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
+  await user.click(screen.getByRole("button", { name: "Message" }));
+  await act(async () => {
+    answer.resolve({ artifact: { slug: "notes-md" }, version: {} } as never);
+    await answer.promise;
+  });
+  await user.click(screen.getByRole("button", { name: "Comment" }));
+  await waitFor(() => expect(commentField().value).toContain("/artifact/notes-md"));
+});
+
+test("words typed into the agent filter of Message stay when the reader switches to Comment and back", async () => {
+  const user = userEvent.setup();
+  drawNewThread(() => undefined);
+  await user.click(screen.getByRole("button", { name: "Message" }));
+  await user.type(screen.getByPlaceholderText("Filter agents"), "release");
+  await user.click(screen.getByRole("button", { name: "Comment" }));
+  await user.click(screen.getByRole("button", { name: "Message" }));
+  expect(screen.getByPlaceholderText("Filter agents")).toHaveValue("release");
+});
+
+test("with Message chosen, the comment box kept behind it is hidden, Escape raises no question of its own, and Close shuts New thread", async () => {
+  const user = userEvent.setup();
+  const onClose = jest.fn();
+  drawNewThread(onClose);
+  await user.type(commentField(), "The mirror's clock needs a better name.");
+  const kept = commentField();
+  await user.click(screen.getByRole("button", { name: "Message" }));
+  expect(kept.closest("[hidden]")).not.toBeNull();
+  await user.click(screen.getByRole("textbox", { name: "Message" }));
+  await user.keyboard("{Escape}");
+  expect(screen.queryByText("Discard draft?")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  expect(screen.queryByText("Discard draft?")).toBeNull();
   expect(onClose).toHaveBeenCalledTimes(1);
 });
