@@ -307,6 +307,17 @@ else
   env --default-signal=TERM,INT,HUP "${command[@]}" || status=$?
 fi
 trap - TERM INT HUP
+for round in 1 2 3; do
+  echo "DIAG round $round"
+  for process in /proc/[0-9]*; do
+    if { tr '\0' '\n' < "$process/environ"; } 2>/dev/null | grep -F "$run_tmpdir" >/dev/null; then
+      echo "DIAG alive ${process##*/} ppid $(awk '/^PPid/{print $2}' "$process/status" 2>/dev/null) $(tr '\0' ' ' < "$process/cmdline" 2>/dev/null | cut -c1-300)"
+    fi
+  done
+  ls -la --time-style=full-iso "$run_tmpdir" | sed 's/^/DIAG entry /'
+  sleep 1
+done >&2
+status=9
 if [ "$junit" = true ]; then
   if [ "$status" -eq 0 ]; then
     # Bun applies its command, preload and file defaults while the case runs. The
