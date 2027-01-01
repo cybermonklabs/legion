@@ -3,6 +3,7 @@
 package access_test
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"net/http"
@@ -23,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const veiledTitle = "Bramblecote is not for everyone"
@@ -44,10 +47,51 @@ type lossTour struct {
 
 type lossToken func(testserver.TourRequest) (*testserver.BrokerCaller, ciphertoken.Introspection)
 
+// OpenFilled publishes this digest after the template's original setup has finished.
+var lossTourFixtureDigest string
+
 func newLossTour(t *testing.T) *lossTour {
 	t.Helper()
-	tour := testserver.NewRouteTour(t)
-	walk := &lossTour{RouteTour: tour, caller: testserver.NewBrokerCaller(t), deps: *api.ServerDepsForTest(tour.Served), tallies: map[string]*lossTally{}}
+	if apitest.InSideBySideRun() {
+		tour := testserver.NewRouteTour(t)
+		fillLossTour(t, tour)
+		return lossTourFrom(t, tour)
+	}
+	database := storetest.OpenFilled(t, storetest.Filled{
+		Key: "access cases' lost-project handler fixture",
+		Fill: func(ctx context.Context, database *store.Store) error {
+			testserver.FillRouteTourFixture(t, database, func(tour *testserver.RouteTour) {
+				fillLossTour(t, tour)
+				testserver.AwaitSettledDocuments(t, database)
+			})
+			if t.Failed() {
+				return fmt.Errorf("the lost-project fixture server did not stop cleanly")
+			}
+			var err error
+			lossTourFixtureDigest, err = gateFixtureDigest(ctx, database)
+			return err
+		},
+	})
+	tour := testserver.NewRouteTourOnFixture(t, database, func(serving *store.Store) {
+		got, err := gateFixtureDigest(t.Context(), serving)
+		if err != nil {
+			t.Fatalf("read the lost-project handler fixture copy: %v", err)
+		}
+		if got != lossTourFixtureDigest {
+			t.Fatalf("lost-project handler fixture copy digest %s differs from fill digest %s", got, lossTourFixtureDigest)
+		}
+		t.Logf("lost-project handler fixture copy matches fill digest %s", got)
+	})
+	return lossTourFrom(t, tour)
+}
+
+func lossTourFrom(t *testing.T, tour *testserver.RouteTour) *lossTour {
+	t.Helper()
+	return &lossTour{RouteTour: tour, caller: testserver.NewBrokerCaller(t), deps: *api.ServerDepsForTest(tour.Served), tallies: map[string]*lossTally{}}
+}
+
+func fillLossTour(t *testing.T, tour *testserver.RouteTour) {
+	t.Helper()
 	for _, filed := range []struct {
 		path string
 		body map[string]any
@@ -59,8 +103,7 @@ func newLossTour(t *testing.T) *lossTour {
 			t.Fatalf("POST %s: status=%d body=%s", filed.path, created.Code, created.Body.String())
 		}
 	}
-	seedLossMembers(t, tour.Database, walk.deps, "")
-	return walk
+	seedLossMembers(t, tour.Database, *api.ServerDepsForTest(tour.Served), "")
 }
 
 func (walk *lossTour) setUp(t *testing.T, step testserver.TourStep) testserver.TourRequest {
