@@ -960,7 +960,7 @@ const IssueTitleMax = ${ISSUE_TITLE_MAX}
 // ResultCarryReasonMax is the maximum number of Unicode characters in the reason for carrying a pass.
 const ResultCarryReasonMax = ${RESULT_CARRY_REASON_MAX}
 
-// PriorityIDMax is the longest priority id, in characters, that POST /api/v1/priorities writes:
+// PriorityIDMax is the longest priority id, in characters, that POST /api/v2/priorities writes:
 // the bound of an id the caller names and the length the id it derives from a title is cut to.
 // Generated from PRIORITY_ID_MAX in packages/contracts so the server's refusal and the server's
 // cut cannot drift apart.
@@ -1704,10 +1704,9 @@ func LegionWorkerSubject(token string) string {
 
 // MergeBotRunSubject is an event of a merge bot runner's run for the Legion deployment whose
 // project token is token: started, finished or unavailable, as
-// notifications.legion.<token>.mergebot.run.<event>. The runner publishes the family, and
-// the merge bot reads it on its durable of the notification stream; "*" in both places names the
-// whole family, as a grant writes it. Generated from mergeBotRunSubject in packages/contracts, so
-// the runner's publish and the bot's filter name one family.
+// notifications.legion.<token>.mergebot.run.<event>. The family is the runner's to publish, and
+// this build reads it nowhere; "*" in both places names the whole family, as a grant writes it.
+// Generated from mergeBotRunSubject in packages/contracts, so a publish and a filter name one family.
 func MergeBotRunSubject(token, event string) string {
 	return ${mergeBotRunSubjectText}
 }

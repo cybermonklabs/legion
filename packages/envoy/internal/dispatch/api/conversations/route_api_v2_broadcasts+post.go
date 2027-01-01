@@ -23,12 +23,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"broadcast the key made, the attempts of every recipient the caller may read as they stand and the first answer's exclusions. 400 " +
 			"BROADCAST_INPUT, INVALID_MESSAGE, CAP_EXCEEDED or DECISION_BLOCK_IN_BODY for a send it refuses, 503 " +
 			"ENVOY_UNAVAILABLE without a listener.",
-		Handler:  (&Server{Server: s}).createBroadcastV2,
+		Recovery: core.RecoverableWrite[core.BroadcastRecovery]{Write: (&Server{Server: s}).createBroadcastV2, Replay: (&Server{Server: s}).replayBroadcast}.On(s),
 		Resource: "broadcasts", Kind: routing.KindCollection, Key: "{id}",
-		Body:   routing.RequestBody{Kind: routing.BodyJSON, Type: createBroadcastV2Input{}},
-		Shape:  core.RouteShape{Status: http.StatusCreated, Response: broadcastCreated{}},
-		Scope:  routing.ScopeDeployment,
-		Replay: core.ReplayRecovered(s, (&Server{Server: s}).replayBroadcast),
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: createBroadcastV2Input{}},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: broadcastCreated{}},
+		Scope: routing.ScopeDeployment,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, conversationkit.MessageInvalidRefusal, core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal,
 			core.EnvoyUnreachableRefusal, RecoveryUnreadableRefusal,

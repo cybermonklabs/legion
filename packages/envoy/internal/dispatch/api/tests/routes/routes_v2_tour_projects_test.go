@@ -238,7 +238,7 @@ func TestExperimentProjectPathRefusalsFollowVisibility(t *testing.T) {
 				continue
 			}
 			if code != "" {
-				refusal := apitest.DecodeBody[apitest.ApiErrorBody](t, response)
+				refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 				if refusal.Code != code {
 					t.Errorf("GET %s = %d %s, want %d %s", target, response.Code, response.Body.String(), status, code)
 				}

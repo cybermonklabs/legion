@@ -271,7 +271,7 @@ func TestTheV2DecoderKeepsExactTimePrecision(t *testing.T) {
 			if response.Code != http.StatusBadRequest {
 				t.Fatalf("from=%s answered %d %s, want 400", test.value, response.Code, response.Body.String())
 			}
-			refusal := apitest.DecodeBody[apitest.ApiErrorBody](t, response)
+			refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 			if refusal.Code != "INVALID_QUERY" || !strings.HasPrefix(refusal.Error, "from must be an RFC3339 time") {
 				t.Errorf("from=%s answered %s, want INVALID_QUERY naming the field and the required timestamp format", test.value, response.Body.String())
 			}
@@ -313,7 +313,7 @@ func TestTheV2DecoderKeepsExactTimePrecision(t *testing.T) {
 	} {
 		response := httptest.NewRecorder()
 		readQuery(response, httptest.NewRequest(http.MethodGet, "/api/v2/widgets?from="+url.QueryEscape(value), nil))
-		refusal := apitest.DecodeBody[apitest.ApiErrorBody](t, response)
+		refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 		if response.Code != http.StatusBadRequest || refusal.Code != "INVALID_QUERY" ||
 			refusal.Error != "leap seconds are not supported" {
 			t.Errorf("from=%s answered %d %s, want 400 INVALID_QUERY for an unsupported leap second",
