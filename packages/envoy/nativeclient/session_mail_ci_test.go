@@ -401,9 +401,11 @@ func TestSessionMail_CI2_TheOwnCopiesOfHiddenEventsComeWithoutAWait(t *testing.T
 		})
 		r.start()
 		after(5 * time.Minute)
-		if n := len(r.host.texts()); n != events {
-			t.Fatalf("the host has %d events, want %d", n, events)
+		var want []string
+		for n := range events {
+			want = append(want, fmt.Sprint("event ", n+1))
 		}
+		r.host.got(want...)
 		if d := r.host.nth(events).At.Sub(r.host.nth(1).At); d > events*5*lag {
 			t.Errorf("the events come within %s, want them one after the other without a wait", d)
 		}

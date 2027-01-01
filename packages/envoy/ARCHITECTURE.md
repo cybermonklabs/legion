@@ -4502,8 +4502,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A message can lie in a replaced session's mailbox and in the own one, so a handled one stays known and passes on until the own mailbox is read to its end and an answered receipt covers the message there.
 
 - The answer to its token's request alone says on which path a session of `nativeclient` is, and in Go the host's own `Dial` makes that request.
-  So `ErrOldPath` from it ends the session's connections, and each other error is a path that is not known, which the session asks for again.
-  A connection that stands goes on in both cases, since the service serves it until it ends.
+  So `ErrOldPath` from it ends the session's connections.
+  `ErrPathUnknown` stands for an answer that names no path and says why: the session asks again after 5, 10, 20 and from then on 30 seconds, each up to a quarter longer.
+  After any other error it asks again with the shorter pauses of a lost connection.
+  A connection that stands goes on in each of these cases, since the service serves it until it ends.
   A session that has left the path is not used again: what its agent changes on the old side would stand beside the changes that this session still holds, and the next start gives only what still waits.
 
 - A list of a session of `nativeclient` that others always overtake goes again at once after the first `changed` and then with growing pauses.
@@ -4528,13 +4530,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A list that already has the program's own rights leaves none to state, so a waiting change goes on it at once.
   The service alone counts the bytes of a call, so ends that are too long together go out again as half as many until it takes them, and a follow is dropped only if it was refused with nothing beside it.
 
-- The confirmations of removals (`saved`) of a session of `nativeclient` have a count of their own: a list that goes only for them waits longer after each such call that did not settle them, until a `stored` names no removal and adds no topic.
+- The confirmations of removals (`saved`) of a session of `nativeclient` have a count of their own: a list that goes only for them waits longer after each such call that did not settle them, until a `stored` under the log that the session is on names no removal and adds no topic.
   They go beside each change of the agent and hold none back, also where a list that was too long is split.
   That count belongs to those calls and to no topic or answer, since a service that is wrong can name another topic each time, or name it in the answer to another list in between.
   A follow that is too long by itself while a confirmation waits is not refused: the removed topic still takes up room at the service, so the follow goes again after the confirmation.
   The parts of too many confirmations count as one: a right service answers each of them with the removals that are still open, and only a removal that a part had confirmed, or a new one, counts.
-  A `stored` that names no removal ends the row, so a wrong service that sends one in turn with a `changed` is still asked as fast as it answers in two cases: the `changed` names two removals at once, or it names another one each time and the `stored` is that of a sign-in under a new log.
-  In a third case the calls double: a `stored` puts off a topic nobody follows, another one each time, in turn with a `changed` that names a removal, and each topic waits the time that the service names and brings two more.
+  A `stored` that ends the count leaves no pause behind, so a wrong service that sends one in turn with a `changed` that names two removals at once is still asked as fast as it answers.
+  In another case the calls double: a `stored` puts off a topic nobody follows, another one each time, in turn with a `changed` that names a removal, and each topic waits the time that the service names and brings two more.
 
 - That the list of a session of `nativeclient` was lost is a mark of the library alone: it has the host save the mark before it asks for the topics or sends them, and ends it with a word of its own once the session's own mailbox has been read to its end, or together with the gap that the list's answer names.
   No other save ends it, since a crash after such a save would leave the agent without the topics that collected nothing.

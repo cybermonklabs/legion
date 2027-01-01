@@ -471,7 +471,7 @@ func (m *ownMail) looksUp(r native.SessionReadOneRequest) {
 func (m *ownMail) decodeLookup(raw []byte) (native.SessionCallAnswer[native.SessionReadOneResult], error) {
 	a, err := native.DecodeSessionReadOneAnswer(raw)
 	if err != nil && a.RequestID != "" {
-		m.log().Warn("the answer with the text of a CI event cannot be read, so the event goes without it", "error", err)
+		m.log().Warn("the answer with the text of a CI event cannot be read", "error", err)
 		a.Result, err = &native.SessionReadOneResult{Status: native.SessionReadOneStatusEnded}, nil
 	}
 	return a, err
