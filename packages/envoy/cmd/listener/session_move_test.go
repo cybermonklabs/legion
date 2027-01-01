@@ -937,6 +937,10 @@ func TestAnotherListenerServesOnWhileTheSideIsNotKnown(t *testing.T) {
 		serves.noneThroughMarker(t, standIn, session)
 
 		serves.relays.clearOwned(nil)
+		stopped, _ := relayHandOverLines(relayCancelTermEnded)
+		waitFor(t, "the relay of the listener that served to stop", func() bool {
+			return len(linesIn(serves.harness.logs.String(), stopped, map[string]any{"session_id": session, "reason": relayCancelTermEnded.String()})) > 0
+		})
 		starts.relays.setOwned(endlessTerm())
 		starts.noneThroughMarker(t, standIn, session)
 		starts.requireSameConsumer(t, session, created)
