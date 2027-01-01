@@ -370,7 +370,7 @@ func (r *StoreWriterRig) GoingRunGone() apitest.StoreWriter {
 				t.Fatalf("append the frame of run %s: %v", run.ID, err)
 			}
 			facts.Exec(t, r.Database.Pool, `
-				update going_requests set created_at = now() - interval '61 minutes', ends_at = now() - interval '60 minutes'
+				update going_requests set created_at = now() - interval '61 minutes', lease_ends_at = now() - interval '60 minutes'
 				where id = $1::uuid
 			`, run.ID)
 			return apitest.StoreWriterRun{

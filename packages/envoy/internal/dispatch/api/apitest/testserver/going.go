@@ -54,7 +54,7 @@ func (rig GoingRig) Age(t *testing.T, requestID string, created, ends time.Durat
 	t.Helper()
 	facts.Exec(t, rig.Database.Pool, `
 		update going_requests
-		set created_at = now() - make_interval(secs => $2), ends_at = now() - make_interval(secs => $3)
+		set created_at = now() - make_interval(secs => $2), lease_ends_at = now() - make_interval(secs => $3)
 		where id = $1::uuid
 	`, requestID, created.Seconds(), ends.Seconds())
 }
@@ -62,7 +62,7 @@ func (rig GoingRig) Age(t *testing.T, requestID string, created, ends time.Durat
 func (rig GoingRig) Stage(t *testing.T, requestID string, created, ends time.Time) {
 	t.Helper()
 	facts.Exec(t, rig.Database.Pool, `
-		update going_requests set created_at = $2, ends_at = $3 where id = $1::uuid
+		update going_requests set created_at = $2, lease_ends_at = $3 where id = $1::uuid
 	`, requestID, created, ends)
 }
 
