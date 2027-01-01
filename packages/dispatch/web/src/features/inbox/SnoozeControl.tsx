@@ -1,3 +1,4 @@
+import { COMPACT_SECONDARY } from "@legion/design/ui";
 import { createContext, type ReactNode, useContext, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -13,7 +14,6 @@ import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { RefusalHost } from "../../components/refusal-host";
 import { useTooltips } from "../../components/tooltips";
 import { badgeLow, pageHairBorder, pagePaperBg, textMutedOnCanvas } from "../../theme/classes";
-import { secondaryButtonCompact } from "../../theme/shell-classes";
 import { badgeSelectBadge, badgeSelectTrigger, badgeSelectWrapper } from "../issue/badge-select";
 import { KeptNoteNotice, KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { RowsLeftContext } from "./rows-left";
@@ -208,7 +208,7 @@ export function SnoozeControl({
           className={
             look === "design"
               ? `${dsGhostControl} ask-tight:min-w-7 ask-tight:justify-center ask-tight:px-1`
-              : `${secondaryButtonCompact} xl:any-pointer-coarse:min-h-11`
+              : `${COMPACT_SECONDARY} xl:any-pointer-coarse:min-h-11`
           }
           data-inbox-unsnooze=""
           {...heldPress(held, () => write.submit(null))}
