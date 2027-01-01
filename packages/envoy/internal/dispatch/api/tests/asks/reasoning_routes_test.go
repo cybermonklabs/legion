@@ -166,6 +166,8 @@ func theReasoningRoutesRefuseAndStoreNothingOn(t *testing.T, routes apitest.Node
 		http.StatusBadRequest, "LENS_KIND_REQUIRED", "kind")
 	apitest.RequireRefusedNaming(t, "a lens of a kind nobody holds", rig.Post("/lenses", map[string]any{"on": rig.Spec, "kind": "astrology"}, "alice"),
 		http.StatusBadRequest, "INVALID_POINTER", "astrology")
+	apitest.RequireRefusedNaming(t, "a lens triggered by a spec", rig.Post("/lenses", map[string]any{"on": rig.Spec, "kind": "trade-off", "triggered_by": rig.Spec}, "alice"),
+		http.StatusBadRequest, "INVALID_POINTER", "triggered_by")
 	apitest.RequireRefusedNaming(t, "a lens with a blank finding", rig.Post("/lenses", map[string]any{"on": rig.Spec, "kind": "trade-off", "findings": []any{"A finding.", "   "}}, "alice"),
 		http.StatusBadRequest, "LENS_INPUT", "finding 2")
 	apitest.RequireRefusedNaming(t, "author on the shared bearer", apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/lenses",

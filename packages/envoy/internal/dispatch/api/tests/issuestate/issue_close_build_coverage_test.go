@@ -3,6 +3,7 @@
 package issuestate_test
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -278,7 +280,66 @@ func TestAnIssueWithManyMergesAsksGitHubOnlyAboutItsTasksMerge(t *testing.T) {
 		t.Errorf("the close state's blockers are %+v, want k1 failed at the task's merge", state.Blockers)
 	}
 	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseCheckFailed, "k1")
-	if about, others := aboutMerges.Load(), aboutOthers.Load(); others != 0 || about > 8 {
-		t.Errorf("the close state and a close asked GitHub %d times about the task's merge and %d times about the others, want at most 8 and 0", about, others)
+	if about, others := aboutMerges.Load(), aboutOthers.Load(); about > 4 || others != 0 {
+		t.Errorf("the close state and a close asked GitHub %d times about the task's merge and %d times about the others, want at most 4 and 0", about, others)
+	}
+}
+
+// TestAVerifiedCloseReadsAgainForAMergeItsReadDidNotCover registers the plan whose task merges on its own between a
+// close's read of the checks and its verdict. The check failed at a build that holds the merge, after it passed at
+// the merge itself.
+func TestAVerifiedCloseReadsAgainForAMergeItsReadDidNotCover(t *testing.T) {
+	t.Parallel()
+	later := strings.Repeat("e2", 20)
+	rig := testserver.NewCloseRigWithComparison(t, "VCLCN", func(base, head string) (int, string) {
+		if base == "main" || base == later && head == apitest.MergeCommit {
+			return http.StatusOK, "behind"
+		}
+		return http.StatusOK, "diverged"
+	})
+	rig.ApproveVerification(t, ":::check{#k1 when=\"after_merge\"}\nExercise the delivered work.\n:::\n")
+	plan := func(fields map[string]any) {
+		t.Helper()
+		apitest.WantStatus(t, "register the plan", rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{apitest.CloseTask("work", fields)}}), http.StatusOK)
+	}
+	plan(map[string]any{"merges": false})
+	rig.SeedAttempt(t, "work", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":70}`, apitest.CloseRepo))
+	rig.ProtectedMerge(t, 70)
+	rig.Record(t, "k1", "pass", apitest.MergeCommit)
+	recorded := apitest.DecodeBody[struct{ Result struct{ ID string } }](t,
+		apitest.WantStatus(t, "record the later failure", testserver.RecordResult(t, rig.Handler, rig.Issue,
+			apitest.ResultBody("k1", "fail", later, nil)), http.StatusCreated))
+
+	closes := issuekit.Of(rig.Served.Server)
+	read, err := closes.ReadVerifiedCloseChecks(t.Context(), rig.Issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outstanding, err := closes.ReadCloseChecksWithVerification(t.Context(), rig.Issue, recorded.Result.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan(map[string]any{"merges": true})
+	for _, verification := range []*issuekit.IssueCloseVerification{nil, {Selection: recorded.Result.ID}} {
+		held := read
+		if verification != nil {
+			held = outstanding
+		}
+		err = rig.Database.Pool.InSnapshot(t.Context(), func(tx pgx.Tx) error {
+			_, err := closes.VerifiedCloseBlockers(t.Context(), tx, model.Issue{Key: rig.Issue, Project: rig.Project}, held,
+				func(string) bool { return true }, nil, verification)
+			return err
+		})
+		if !errors.Is(err, core.ErrStaleCloseChecks) {
+			t.Errorf("the verdict of a read from before the plan named a separate merge, with verification %+v: %v, want %v",
+				verification, err, core.ErrStaleCloseChecks)
+		}
+	}
+	delivered := []issuekit.IssueCloseCheckDelivery{{
+		Check: "k1", Repository: apitest.CloseRepo, PullRequest: 70, MergeCommit: apitest.MergeCommit, ResultID: recorded.Result.ID,
+	}}
+	state := rig.CloseState(t, rig.Daemon)
+	if len(state.Blockers) == 0 || state.Blockers[0].Rule != apicode.CloseCheckFailed.Name() || !slices.Equal(state.Blockers[0].Checks, delivered) {
+		t.Errorf("the next read's blockers are %+v, want k1 failed at the task's merge", state.Blockers)
 	}
 }

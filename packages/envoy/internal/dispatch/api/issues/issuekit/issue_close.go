@@ -245,7 +245,10 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 			return nil, err
 		}
 	}
-	failed, pending := closeCheckVerdicts(read, merges)
+	failed, pending, err := closeCheckVerdicts(read, merges)
+	if err != nil {
+		return nil, err
+	}
 	if len(failed.keys) > 0 {
 		blocks = append(blocks, closeBlock{code: apicode.CloseCheckFailed, keys: failed.keys, checks: failed.deliveries,
 			reason: fmt.Sprintf("%s stays open: its checks %s stand failed.", before.Key, strings.Join(failed.named, ", "))})
@@ -449,6 +452,7 @@ type verifiedCloseCheckRead struct {
 	exactCommits map[[3]string]delivery.BranchAnswer
 	confirmed    map[[3]string]bool
 	checks       []displaymodel.CheckBlock
+	merges       []closeCheckMerge
 	coverage     map[[3]string]core.HoldRead
 }
 
@@ -540,15 +544,12 @@ func (s *Server) compareChecksAsClose(ctx context.Context, issueKey string, atDe
 		}
 	}
 	if atDeliveries && slices.ContainsFunc(checks, judgedAtDelivery) {
-		merges, err := s.readCloseCheckMerges(ctx, issueKey, selection)
+		read.merges, err = s.readCloseCheckMerges(ctx, issueKey, selection)
 		if err != nil {
 			return nil, err
 		}
 		for _, check := range checks {
-			if !judgedAtDelivery(check) {
-				continue
-			}
-			for _, merge := range merges {
+			for _, merge := range mergesJudging(check, read.merges) {
 				reader.ReadCloseDeliveryCoverage(ctx, check, merge.repository, merge.commit)
 			}
 		}
@@ -722,8 +723,28 @@ type closeCheckMerge struct {
 	pull                       int
 }
 
+func (merge closeCheckMerge) key() [2]string {
+	return [2]string{strings.ToLower(merge.repository), merge.commit}
+}
+
 func judgedAtDelivery(check displaymodel.CheckBlock) bool {
 	return check.When == checkkit.CheckWhenAfterMerge || check.When == checkkit.CheckWhenDefaultBranch
+}
+
+func mergesJudging(check displaymodel.CheckBlock, merges []closeCheckMerge) []closeCheckMerge {
+	if !judgedAtDelivery(check) {
+		return nil
+	}
+	scope := checkkit.CiRepoScope(check)
+	if scope == "" && checkkit.ReadsTheLiveDeploy(check) {
+		scope = check.Repo
+	}
+	if scope == "" {
+		return merges
+	}
+	return slices.DeleteFunc(slices.Clone(merges), func(merge closeCheckMerge) bool {
+		return !strings.EqualFold(scope, merge.repository)
+	})
 }
 
 func (s *Server) readCloseCheckMerges(ctx context.Context, issueKey, selection string) ([]closeCheckMerge, error) {
@@ -733,12 +754,7 @@ func (s *Server) readCloseCheckMerges(ctx context.Context, issueKey, selection s
 		if err != nil {
 			return err
 		}
-		merges = selectedCloseCheckMerges(workflow, func(slot *workflowstore.TaskSlot) string {
-			if pull := workflow.DeliveryPull(workflow.TaskResultAttempt(slot)); pull != nil {
-				return workflow.DeliveryMerge(pull)
-			}
-			return workflow.TaskCloseMerge(slot)
-		})
+		merges = selectedCloseCheckMerges(workflow, workflow.ExpectedTaskCloseMerge)
 		if selection != "" {
 			merges = verificationCloseMerges(workflow, merges, selection)
 		}
@@ -777,8 +793,7 @@ func selectedCloseCheckMerges(workflow *workflowstore.TaskWorkflow, mergeOf func
 		if pull != nil {
 			merge.repository, merge.branch, merge.pull = pull.Repository, pull.Base, pull.Number
 		}
-		key := [2]string{strings.ToLower(merge.repository), commit}
-		if !seen[key] {
+		if key := merge.key(); !seen[key] {
 			seen[key] = true
 			merges = append(merges, merge)
 		}
@@ -786,7 +801,7 @@ func selectedCloseCheckMerges(workflow *workflowstore.TaskWorkflow, mergeOf func
 	return merges
 }
 
-func closeCheckVerdicts(read *verifiedCloseCheckRead, merges []closeCheckMerge) (failed, pending closeCheckList) {
+func closeCheckVerdicts(read *verifiedCloseCheckRead, merges []closeCheckMerge) (failed, pending closeCheckList, err error) {
 	add := func(check displaymodel.CheckBlock, stands displaymodel.CheckPassStands, delivery *IssueCloseCheckDelivery) {
 		switch {
 		case stands.Answer == model.PassStandsYes:
@@ -799,12 +814,11 @@ func closeCheckVerdicts(read *verifiedCloseCheckRead, merges []closeCheckMerge) 
 		}
 	}
 	for _, check := range read.checks {
-		compared := false
-		for _, merge := range merges {
-			if !checkAppliesAtDelivery(check, merge) {
-				continue
+		judging := mergesJudging(check, merges)
+		for _, merge := range judging {
+			if !read.covers(merge) {
+				return closeCheckList{}, closeCheckList{}, core.ErrStaleCloseChecks
 			}
-			compared = true
 			subject := &IssueCloseCheckDelivery{
 				Check: check.BlockID, Repository: merge.repository, PullRequest: merge.pull, MergeCommit: merge.commit,
 			}
@@ -812,23 +826,19 @@ func closeCheckVerdicts(read *verifiedCloseCheckRead, merges []closeCheckMerge) 
 			subject.ResultID = newestOutstandingResult(check, stands)
 			add(check, stands, subject)
 		}
-		if compared {
-			continue
+		if len(judging) == 0 {
+			add(check, check.PassStands, nil)
 		}
-		add(check, check.PassStands, nil)
 	}
-	return failed, pending
+	return failed, pending, nil
+}
+
+func (read *verifiedCloseCheckRead) covers(merge closeCheckMerge) bool {
+	return slices.ContainsFunc(read.merges, func(covered closeCheckMerge) bool { return covered.key() == merge.key() })
 }
 
 func checkAppliesAtDelivery(check displaymodel.CheckBlock, merge closeCheckMerge) bool {
-	if !judgedAtDelivery(check) {
-		return false
-	}
-	scope := checkkit.CiRepoScopeOf(check.CIRepo)
-	if scope == "" && checkkit.ReadsTheLiveDeploy(check) {
-		scope = check.Repo
-	}
-	return scope == "" || strings.EqualFold(scope, merge.repository)
+	return len(mergesJudging(check, []closeCheckMerge{merge})) != 0
 }
 
 func newestOutstandingResult(check displaymodel.CheckBlock, stands displaymodel.CheckPassStands) string {
@@ -864,6 +874,9 @@ func verificationDeliveries(read *verifiedCloseCheckRead, workflow *workflowstor
 	}
 	deliveries := []IssueCloseVerificationDelivery{}
 	for _, merge := range merges {
+		if !read.covers(merge) && slices.ContainsFunc(read.checks, func(check displaymodel.CheckBlock) bool { return checkAppliesAtDelivery(check, merge) }) {
+			return nil, core.ErrStaleCloseChecks
+		}
 		selected := selection == "all"
 		if !selected {
 			for _, check := range read.checks {
