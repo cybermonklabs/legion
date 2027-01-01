@@ -1,8 +1,12 @@
 package roleservice
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestWhichProjectsATextNames(t *testing.T) {
@@ -10,6 +14,13 @@ func TestWhichProjectsATextNames(t *testing.T) {
 	const session = "envoy.roles.v1.send.session.ses_a.c0"
 	event := func(fields string) string {
 		return `{"source":"dispatch",` + lane + `,"payload":"{\"id\":1,\"type\":\"comment.created\",` + fields + `\"actor\":{\"kind\":\"user\",\"id\":\"alice\"},\"payload\":{}}"}`
+	}
+	protectedBy := func(list string) string {
+		return event(`\"issue_key\":\"ACME-1\",\"protected_projects\":` + list + `,`)
+	}
+	many := make([]string, native.RoleSendProjectsMax+6)
+	for i := range many {
+		many[i] = fmt.Sprintf("P%02d", i)
 	}
 	for _, row := range []struct {
 		what, origin, text string
@@ -23,6 +34,9 @@ func TestWhichProjectsATextNames(t *testing.T) {
 		{"no JSON", session, `not JSON`, nil, false},
 		{"an event of another project", session, event(`\"issue_key\":\"PRIV-1\",\"project\":\"PRIV\",`), []string{"ACME", "PRIV"}, true},
 		{"an event of no project", session, event(``), nil, false},
+		{"an event that two projects protect", session, protectedBy(`[\"HIDE\",\"PRIV\"]`), []string{"ACME", "HIDE", "PRIV"}, true},
+		{"an event that more projects protect than a send can state", session, protectedBy(`[\"` + strings.Join(many, `\",\"`) + `\"]`), append([]string{"ACME"}, many...), true},
+		{"an event whose list of protecting projects nobody can read", session, protectedBy(`\"PRIV\"`), nil, false},
 		{"another project in the subject of its publish alone", "notifications.dispatch.issue.PRIV.PRIV-1.comment", `{` + lane + `}`, []string{"ACME", "PRIV"}, true},
 		{"such a subject, and a text that nobody can read", "notifications.dispatch.issue.PRIV.PRIV-1.comment", `not JSON`, []string{"PRIV"}, false},
 	} {
