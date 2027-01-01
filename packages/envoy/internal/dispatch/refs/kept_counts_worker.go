@@ -5,17 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // KeptCounts is one process's worker of the ask's kept count. Each unit of its work is one
@@ -27,7 +27,7 @@ import (
 // stay for the next unit. After each unit it waits as long as the unit took, so it holds at most
 // half of one connection, as the comment lists' warm-up does. It stores nothing while the storage
 // identity is empty or the triggers are not this build's, says so once, and then runs a unit only
-// at a wake or after keptCountRetry. Every transaction it opens begins with keptCountBegin, so none
+// at a wake or after keptCountRetry. Every transaction it opens starts with keptCountSettings, so none
 // holds a migration's concurrent index build, which waits for every older snapshot, for long: a
 // unit its bounds end rolls back, the pending rows and marks it read stay for a later unit, and a
 // batch of asks to fill, taken off the list before its unit began, waits for the next read of that
@@ -38,10 +38,7 @@ type KeptCounts struct {
 	Pool *store.Pool
 	// Clock is the clock its waits run on; nil is clock.Real().
 	Clock clock.Clock
-	// BeforeCommit, when set, runs inside a unit that counted asks, after it wrote their counts
-	// and deleted their marks and before it commits. Production leaves it nil: a test holds a
-	// count there to write or read beside it.
-	BeforeCommit func(asks []string)
+	keptCountHooks
 
 	// manifest is the manifest the worker trusts the triggers under; empty is this build's
 	// (keptCountManifest), and only a test sets another.
@@ -85,16 +82,14 @@ const (
 	keptCountTransactionBound = 4500 * time.Millisecond
 )
 
-// keptCountBegin is the begin of each of the worker's transactions: REPEATABLE READ, ended at
-// keptCountTransactionBound whatever holds it, a statement or its client stalled between two, each
-// statement ended at keptCountStatementBound, and marked as the worker's. Every statement after
-// BEGIN is a SET, which takes no snapshot, so the transaction's snapshot, taken by its first
-// statement that reads, stands only once every bound is armed: a SELECT of set_config would take
-// it at its own parse, before its calls run. It is one message with no arguments, which pgx sends
-// as one simple query. transaction_timeout is set to 0 first: PostgreSQL leaves running the timer
-// a session default armed at the begin when a positive value replaces it, and arms one anew only
-// from 0.
-var keptCountBegin = `begin isolation level repeatable read; set local transaction_timeout = 0; ` +
+// keptCountSettings goes with the begin of each of the worker's transactions: it ends the transaction
+// at keptCountTransactionBound whatever holds it, a statement or its client stalled between two, ends
+// each statement at keptCountStatementBound, and marks the transaction as the worker's. Each part is a
+// SET, which takes no snapshot, so the transaction's snapshot, taken by its first statement that reads,
+// stands only once every bound is armed: a SELECT of set_config would take it at its own parse, before
+// its calls run. transaction_timeout is set to 0 first: PostgreSQL leaves running the timer a session
+// default armed at the begin when a positive value replaces it, and arms one anew only from 0.
+var keptCountSettings = `set local transaction_timeout = 0; ` +
 	`set local transaction_timeout = ` + strconv.FormatInt(keptCountTransactionBound.Milliseconds(), 10) + `; ` +
 	`set local statement_timeout = ` + strconv.FormatInt(keptCountStatementBound.Milliseconds(), 10) + `; ` +
 	`set local dispatch.backlink_counts_worker = on`
@@ -182,8 +177,7 @@ func (w *KeptCounts) Pass(ctx context.Context) (worked bool, err error) {
 	for _, unit := range []func(context.Context) (bool, error){w.expand, w.recount, w.fillNext} {
 		worked, err := unit(ctx)
 		if err != nil {
-			var pgErr *pgconn.PgError
-			if errors.As(err, &pgErr) && slices.Contains([]string{"40001", "40P01", "23505"}, pgErr.Code) {
+			if store.ReadSQLState(err).Is(pgerrcode.SerializationFailure, pgerrcode.DeadlockDetected, pgerrcode.UniqueViolation) {
 				return true, nil
 			}
 			if errors.Is(err, errUnstored) {
@@ -211,10 +205,10 @@ func (w *KeptCounts) clock() clock.Clock {
 	return w.Clock
 }
 
-// begin opens one of the worker's transactions (keptCountBegin), as the worker that may change the
-// count's own tables.
+// begin opens one of the worker's transactions, REPEATABLE READ under keptCountSettings, as the worker
+// that may change the count's own tables.
 func (w *KeptCounts) begin(ctx context.Context) (pgx.Tx, error) {
-	return w.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: keptCountBegin})
+	return w.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, keptCountSettings)
 }
 
 // expand turns up to keptCountFillList pending rows into marks of the asks each reaches in the
@@ -226,8 +220,8 @@ func (w *KeptCounts) expand(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var mine bool
-	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext('backlink_counts'), 0)`).Scan(&mine); err != nil {
+	mine, err := advisorystore.TryBacklinkCountsExpansion().Try(ctx, tx)
+	if err != nil {
 		return false, fmt.Errorf("take the expansion of the pending backlink marks: %w", err)
 	}
 	if !mine {
@@ -282,11 +276,13 @@ func (w *KeptCounts) recount(ctx context.Context) (bool, error) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	batch := w.countBatchSize()
-	rows, err := tx.Query(ctx, `
+	lock := advisorystore.TryBacklinkCountsMarkedAsks()
+	try, _ := lock.Fragment()
+	rows, err := lock.Embed(`
 		select m.target_id from (
 			select distinct target_id from backlink_marks
 			where target_kind = 'ask' and target_id > $2 order by target_id limit $1
-		) m where pg_try_advisory_xact_lock(hashtext('backlink_counts'), hashtext(m.target_id))`, batch, w.recountAfter)
+		) m where `+try, batch, w.recountAfter).Query(ctx, tx)
 	if err != nil {
 		return false, fmt.Errorf("read the marked asks: %w", err)
 	}
@@ -332,17 +328,26 @@ func (w *KeptCounts) fillNext(ctx context.Context) (bool, error) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	// Another process can have filled an ask of the batch since the list was read.
-	rows, err := tx.Query(ctx, `
-		select a from unnest($1::text[]) a
-		where not exists (
+	lock := advisorystore.TryBacklinkCountsAsksToFill()
+	try, _ := lock.Fragment()
+	rows, err := lock.Embed(`
+		select a, not exists (
 			select 1 from backlink_counts c
 			where c.target_kind = 'ask' and c.target_id = a and c.storage = `+keptCountStorage+`
 				and (c.definition = $2 or c.counted_at > now() - $3::interval))
-		and pg_try_advisory_xact_lock(hashtext('backlink_counts'), hashtext(a))`, batch, keptAskCountDefinition(), keptCountRoll.String())
+		from (select a from unnest($1::text[]) a offset 0) f where `+try, batch, keptAskCountDefinition(), keptCountRoll.String()).Query(ctx, tx)
 	if err != nil {
 		return false, fmt.Errorf("take the asks to fill: %w", err)
 	}
-	asks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	var asks []string
+	var ask string
+	var unfilled bool
+	_, err = pgx.ForEachRow(rows, []any{&ask, &unfilled}, func() error {
+		if unfilled {
+			asks = append(asks, ask)
+		}
+		return nil
+	})
 	if err != nil {
 		return false, fmt.Errorf("take the asks to fill: %w", err)
 	}
@@ -373,13 +378,13 @@ func (w *KeptCounts) finishCount(ctx context.Context, tx pgx.Tx, asks []string) 
 	return err
 }
 
-// keptCountTimedOut says whether err is the end of a unit at one of keptCountBegin's bounds: its
+// keptCountTimedOut says whether err is the end of a unit at one of keptCountSettings' bounds: its
 // transaction_timeout (25P04) or its statement_timeout (57014, which a cancel by request also
 // raises, so its message tells the two apart).
 func keptCountTimedOut(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && (pgErr.Code == "25P04" ||
-		pgErr.Code == "57014" && strings.Contains(pgErr.Message, "statement timeout"))
+	state := store.ReadSQLState(err)
+	return state.Is(store.TransactionTimeout) ||
+		state.Is(pgerrcode.QueryCanceled) && strings.Contains(state.PgError().Message, "statement timeout")
 }
 
 // readFill reads, in one transaction of the worker's, up to keptCountFillList asks that have no
@@ -427,26 +432,19 @@ func (w *KeptCounts) count(ctx context.Context, tx pgx.Tx, asks []string) error 
 		if err != nil {
 			return err
 		}
-		var restricted bool
-		if err := tx.QueryRow(ctx, keptSourceRestrictedSQL, ask).Scan(&restricted); err != nil {
-			return fmt.Errorf("read source restrictions of ask %s: %w", ask, err)
-		}
 		if _, err := tx.Exec(ctx, `
-			insert into backlink_counts (target_kind, target_id, definition, storage, count, keys, deltas, counted_at, source_restricted)
-			values ('ask', $1, $2, $3, $4, $5, $6, now(), $7)
+			insert into backlink_counts (target_kind, target_id, definition, storage, count, keys, deltas, counted_at)
+			values ('ask', $1, $2, $3, $4, $5, $6, now())
 			on conflict (target_kind, target_id) do update set definition = excluded.definition, storage = excluded.storage,
-				count = excluded.count, keys = excluded.keys, deltas = excluded.deltas, counted_at = excluded.counted_at,
-				source_restricted = excluded.source_restricted`,
-			ask, definition, storage, count, keys, deltas, restricted); err != nil {
+				count = excluded.count, keys = excluded.keys, deltas = excluded.deltas, counted_at = excluded.counted_at`,
+			ask, definition, storage, count, keys, deltas); err != nil {
 			return fmt.Errorf("store the kept backlink count of ask %s: %w", ask, err)
 		}
 	}
 	if _, err := tx.Exec(ctx, `delete from backlink_marks where target_kind = 'ask' and target_id = any($1)`, asks); err != nil {
 		return fmt.Errorf("delete the backlink marks of the counted asks: %w", err)
 	}
-	if w.BeforeCommit != nil {
-		w.BeforeCommit(asks)
-	}
+	w.runBeforeCommit(asks)
 	return nil
 }
 
@@ -503,9 +501,25 @@ func keptAskCountAs(ctx context.Context, q store.Queryer, statement, ask string,
 	return count, nil
 }
 
+// keptCountKeysSQL is the reader keys whose count of ask $1 can differ from the first part, the
+// kinds whose predicate compares the whole credential bound as $2: the key (graphstore.AuthorKeySQL,
+// or graphstore.CredentialKeySQL for those kinds) of each node reserved for its author that a row
+// of an arm names as its source, at the ask or at a part of it, whatever else the arm asks of the
+// row. Each arm gates a row on its one source's visibility, so the count of a reader is the first
+// part plus what that reader's author key adds and what its credential key adds.
+//
+// Every arm reads its table by an index on the target, and each source is looked up in graph_nodes
+// by its key, so one ask's read costs its links, not the tables' size, and stays within the unit's
+// bounds. The graph_tuples arm says to_kind <> 'value', always true of a target, since that proves
+// the predicate of graph_tuples_as_of_in, the one index on the target whose predicate the arm can
+// prove: the planner proves no partial index's predicate from the targets' kinds, and without it
+// scans the whole table. Its test of from_kind is in byte order, written on the literal, so that no
+// index keys it, as currentRelationsFrom's is: under statistics that read block tuples as rare a
+// plan could otherwise key graph_tuples_as_of_out on the kind and read every block tuple. The
+// lateral lookup's offset 0 keeps the sources the outer side: a planner that estimates few nodes
+// reserved for their author would otherwise read the sources once for each such node.
 var keptCountKeysSQL = func() string {
 	sources := []string{
-		`select t.to_kind, t.to_id from targets t`,
 		`select case r.from_kind when 'lens_block' then 'block' else r.from_kind end,
 			case r.from_kind when 'artifact' then (select a.ref_key from artifacts a where a.id::text = r.from_id) else r.from_id end
 			from targets t join refs r on r.to_kind = t.to_kind and r.to_id = t.to_id`,
@@ -568,8 +582,6 @@ func keptPendingReach(taken string) string {
 		block := kind.BlockKind()
 		linked = append(linked,
 			`select r.to_kind, r.to_id from pending_node n join `+tables.refs+` r on n.kind = '`+block+`' and r.from_node = n.id`,
-			`select r.to_kind, r.to_id from pending_node n join `+tables.refs+` r on n.kind = '`+string(kind)+`'
-				and r.`+tables.item+` = `+store.CastableUUID("n.id"),
 			`select r.to_kind, r.to_id from pending_item i join `+tables.refs+` r on i.kind = '`+block+`_row'
 				and r.`+tables.item+` = i.item::uuid and r.block_id = i.block`,
 		)

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -19,15 +20,43 @@ const moveDeliveryText = "the move test's delivery, which arrived during the rel
 
 const moveRoleMessageBody = "CI settled at head while the move test's release held this message for its role."
 
-func (m *projectMove) awaitHeldStart(t *testing.T, rd *moveRelease) {
+func (m *projectMove) awaitHeldTaskWork(t *testing.T, rd *moveRelease) {
 	t.Helper()
-	key := idleRigKey(m.silent.key, string(m.silent.role))
-	moveEventually(t, "the outbox holding the start the claim behind its entry is owed", func() bool {
-		starts, _ := rd.starts.seen()
-		rows := m.rig.outboxRowsOf(m.silent.key, record.OutboxKindSupervise)
-		return len(starts[key]) > 0 && len(rows) == 1 && rows[0].attempts == 0 &&
-			strings.Contains(rows[0].lastError, api.ProjectReleaseHeldSentence)
+	r := m.rig
+	token := r.token(m.silent)
+	moveEventually(t, "the task worker behind its raised entry answered no task under the release", func() bool {
+		return r.logged("api: answered a claim's ask for its task", map[string]string{"claim": string(token), "rule": "D6"}) > 0
 	})
+	moveEventually(t, "the release's daemon reading the work Dispatch gave the task worker", func() bool {
+		return r.tasks.foldsOf(m.silent.key, rd.arrived) > 0
+	})
+}
+
+func (m *projectMove) publishTaskChange(issue idleRigIssue) uint64 {
+	r := m.rig
+	r.t.Helper()
+	_, stored, eventID := r.board.storeNextOf(issue.key, func(seq int64) map[string]any {
+		return idleRigTaskChanged(r.cfg.Project, issue.key, seq, string(issue.role))
+	})
+	return r.publish("notifications.dispatch.issue."+issue.key+"."+report.TaskChangedEvent, "dispatch", eventID, string(stored))
+}
+
+func (m *projectMove) checkHeldTaskWork(t *testing.T, rd *moveRelease) {
+	t.Helper()
+	r := m.rig
+	key := idleRigKey(m.silent.key, string(m.silent.role))
+	starts, err := rd.starts.seen()
+	if err != nil {
+		t.Fatalf("read the outbox's start rows: %v", err)
+	}
+	launches, err := rd.starts.launched()
+	if err != nil {
+		t.Fatalf("read the task launches: %v", err)
+	}
+	if rows := r.superviseRows(m.silent.key); len(starts[key]) != 0 || len(rows) != 0 || len(launches[key]) != 0 {
+		t.Fatalf("the release wrote the starts %+v and the task launches %+v, and holds the rows %+v, for %s, whose task Dispatch gave the attempt %s while the release was open, as the daemon stopped: want none, since the launch waits for the boot",
+			starts[key], launches[key], rows, key, rd.arrived)
+	}
 }
 
 func (m *projectMove) awaitHeldMessage(t *testing.T) {
@@ -94,6 +123,7 @@ func (m *projectMove) releaseRoleMessage(t *testing.T) {
 	})
 	r.agents.setPlan(m.clean.key, string(m.clean.role), idleRigPlan{TakeTurn: true})
 	m.awaitMovedRole(t, r.token(m.clean))
+	m.deliveryHeld.Store(nil)
 }
 
 func (m *projectMove) awaitMovedRole(t *testing.T, token claim.Token) {
@@ -102,8 +132,8 @@ func (m *projectMove) awaitMovedRole(t *testing.T, token claim.Token) {
 	session := r.api.claim(token).Session
 	listener := notify.New(r.listener.url, "")
 	moveEventually(t, "the clean pod's restarted session to take its role", func() bool {
-		holder, state, err := listener.RoleHolder(t.Context(), string(token))
-		return err == nil && holder != "" && holder == session && state == notify.StateLive
+		holder, err := listener.RoleHolder(t.Context(), string(token))
+		return err == nil && holder.Session != "" && holder.Session == session && holder.State == notify.StateLive
 	})
 }
 

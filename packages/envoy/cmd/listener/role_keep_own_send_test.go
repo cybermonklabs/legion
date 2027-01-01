@@ -44,7 +44,7 @@ func TestAKeepWhoseOwnSendWentUnansweredSaysMaybeStoredHoweverItEnds(t *testing.
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+"own-send", "own-send-00")
 			ended := make(chan error, 1)
 			go func() {
-				_, err := storeKeptRoleCopy(ctx, cfg, "own-send", item, publish, bus.Keep{})
+				_, err := storeKeptRoleCopy(ctx, cfg, "own-send", item, keptRoleIdentity("own-send", item), publish, bus.Keep{})
 				ended <- err
 			}()
 			type keepStep struct {
@@ -79,7 +79,7 @@ func TestAKeepWhoseOwnSendWentUnansweredSaysMaybeStoredHoweverItEnds(t *testing.
 				t.Fatal("the keep stored the copy; want it to fail")
 			}
 			recorder := httptest.NewRecorder()
-			status := writeBusUnavailable(recorder, fmt.Errorf("the kept lane of role own-send did not store the message: %w", err))
+			status := writeBusUnavailable(recorder, fmt.Errorf("keep the message for role own-send's next holder: %w", err))
 			var body listenerwire.APIError
 			if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
 				t.Fatalf("decode the answer %q: %v", recorder.Body.String(), err)

@@ -27,6 +27,13 @@ func (d *unreadableRunListing) EventRuns(ctx context.Context, repo, sha, event s
 	return d.StagingReads.EventRuns(ctx, repo, sha, event)
 }
 
+func (d *unreadableRunListing) EventRun(ctx context.Context, repo, sha, event string, run int64) ([]mergebot.StagingRun, error) {
+	if d.listingErr != nil {
+		return nil, d.listingErr
+	}
+	return d.StagingReads.EventRun(ctx, repo, sha, event, run)
+}
+
 func TestStagingMissingRecordedRunUsesStartCancelBoundAndCooldown(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -72,6 +79,7 @@ func TestStagingMissingRecordedRunUsesStartCancelBoundAndCooldown(t *testing.T) 
 			t.Fatalf("deleted-run cause lost its selected identity: %+v", row)
 		}
 	}
+	requireDeparturesName(t, r, map[int][]int{1: {}, 2: {}, 3: {}, 4: {}})
 	for range 3 {
 		r.step(t)
 	}

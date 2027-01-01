@@ -92,6 +92,28 @@ test("a trigger opens only at a word boundary", () => {
   expect(readTrigger("note[[")).toBeUndefined();
 });
 
+test("a trigger whose door is shut opens nothing, and an earlier open door reads past it", () => {
+  const notIssues = ["all", "parties"] as const;
+  expect(readTrigger("#requirement", undefined, "markdown", notIssues)).toBeUndefined();
+  expect(readTrigger("(#CO", undefined, "markdown", notIssues)).toBeUndefined();
+  expect(readTrigger("#check see [[CO", undefined, "markdown", notIssues)).toEqual({
+    chars: "[[",
+    door: "all",
+    inAddress: false,
+    query: "CO",
+    start: "#check see ".length,
+  });
+  expect(readTrigger("[[CO #pl", undefined, "markdown", notIssues)).toEqual({
+    chars: "[[",
+    door: "all",
+    inAddress: false,
+    query: "CO #pl",
+    start: 0,
+  });
+  expect(readTrigger("ask @pl", undefined, "markdown", notIssues)?.door).toBe("parties");
+  expect(readTrigger("[[CO #pl")?.door).toBe("issues");
+});
+
 test("a space immediately after a trigger leaves a heading a heading", () => {
   expect(readTrigger("# ")).toBeUndefined();
   expect(readTrigger("# Heading")).toBeUndefined();

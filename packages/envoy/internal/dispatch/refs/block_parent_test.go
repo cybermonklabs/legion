@@ -13,7 +13,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -22,7 +24,7 @@ import (
 
 type blockDoc struct {
 	markdown string
-	blocks   []model.ArtifactBlock
+	blocks   []pmdoc.BlockOffset
 }
 
 func parentProject(name string) string { return "BLK" + name }
@@ -173,15 +175,16 @@ func (d parentDocument) tuplesAfter(t *testing.T, q store.Queryer, seq int64) []
 	var stated []graphstore.Tuple
 	for rows.Next() {
 		var tuple graphstore.Tuple
+		var name string
 		var who []byte
-		if err := rows.Scan(&tuple.FromKind, &tuple.FromID, &tuple.Kind, &tuple.ToKind, &tuple.ToID,
+		if err := rows.Scan(&tuple.FromKind, &tuple.FromID, &name, &tuple.ToKind, &tuple.ToID,
 			&tuple.At, &who, &tuple.SourceEvent, &tuple.Asserted); err != nil {
 			t.Fatalf("scan a stated tuple: %v", err)
 		}
 		if err := json.Unmarshal(who, &tuple.Who); err != nil {
 			t.Fatalf("decode the writer of a stated tuple: %v", err)
 		}
-		stated = append(stated, tuple)
+		stated = append(stated, graphseedtest.Named(name, tuple))
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the tuples a transaction stated: %v", err)
@@ -206,7 +209,7 @@ func (d parentDocument) currentParent(t *testing.T, blockID string) graphstore.T
 
 func (d parentDocument) memberships(t *testing.T, blockID string) []graphstore.Tuple {
 	t.Helper()
-	held, err := graphstore.History(context.Background(), d.database.Pool, BlockNodeKind, d.address(blockID), TupleInDocument)
+	held, err := graphstore.History(context.Background(), d.database.Pool, BlockNodeKind, d.address(blockID), graphstore.TupleInDocument)
 	if err != nil {
 		t.Fatalf("read the memberships of %s: %v", blockID, err)
 	}
@@ -216,7 +219,7 @@ func (d parentDocument) memberships(t *testing.T, blockID string) []graphstore.T
 func (d parentDocument) currentMembership(t *testing.T, blockID string) graphstore.Tuple {
 	t.Helper()
 	held, err := graphstore.CurrentOut(context.Background(), d.database.Pool,
-		BlockNodeKind, d.address(blockID), []string{TupleInDocument})
+		BlockNodeKind, d.address(blockID), []string{graphstore.TupleInDocument})
 	if err != nil {
 		t.Fatalf("read the membership of %s: %v", blockID, err)
 	}
@@ -323,7 +326,7 @@ func (d parentDocument) changes(t *testing.T) map[string]blockChange {
 
 func nestedDocument(tail string) blockDoc {
 	const head = "AAAABBC\n"
-	return blockDoc{markdown: head + tail, blocks: []model.ArtifactBlock{
+	return blockDoc{markdown: head + tail, blocks: []pmdoc.BlockOffset{
 		{ID: "top1", Type: "paragraph", From: 0, To: len(head)},
 		{ID: "mid", Type: "paragraph", From: 4, To: len(head)},
 		{ID: "leaf", Type: "paragraph", From: 6, To: len(head)},
@@ -334,7 +337,7 @@ func nestedDocument(tail string) blockDoc {
 const moverMarkdown = "xy\nxy\n"
 
 func moverUnderLeft() blockDoc {
-	return blockDoc{markdown: moverMarkdown, blocks: []model.ArtifactBlock{
+	return blockDoc{markdown: moverMarkdown, blocks: []pmdoc.BlockOffset{
 		{ID: "left", Type: "paragraph", From: 0, To: 3},
 		{ID: "mover", Type: "paragraph", From: 0, To: 2},
 		{ID: "right", Type: "paragraph", From: 3, To: 6},
@@ -342,7 +345,7 @@ func moverUnderLeft() blockDoc {
 }
 
 func moverUnderRight() blockDoc {
-	return blockDoc{markdown: moverMarkdown, blocks: []model.ArtifactBlock{
+	return blockDoc{markdown: moverMarkdown, blocks: []pmdoc.BlockOffset{
 		{ID: "left", Type: "paragraph", From: 0, To: 3},
 		{ID: "right", Type: "paragraph", From: 3, To: 6},
 		{ID: "mover", Type: "paragraph", From: 3, To: 5},
@@ -386,14 +389,14 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 	var orderedPlacements []string
 	if err := database.Pool.QueryRow(ctx, `
 		select array(
-			select block_id || ':' || coalesce(parent_block_id, '<null>') || ':' || coalesce(position::text, '<null>')
+			select block_id || ':' || coalesce(parent_block_id, '<null>')
 			from document_blocks where artifact_id = $1 order by position, block_id
 		)
 	`, nested.artifact).Scan(&orderedPlacements); err != nil {
 		t.Fatalf("read the ordered block placements: %v", err)
 	}
-	if want := []string{"top1:<null>:0", "mid:top1:1", "leaf:mid:2", "top2:<null>:3"}; !slices.Equal(orderedPlacements, want) {
-		t.Errorf("document_blocks holds ordered block:parent:position values %v, want %v", orderedPlacements, want)
+	if want := []string{"top1:<null>", "mid:top1", "leaf:mid", "top2:<null>"}; !slices.Equal(orderedPlacements, want) {
+		t.Errorf("document_blocks holds the ordered block:parent values %v, want %v", orderedPlacements, want)
 	}
 	wantParents := map[string]string{"top1": "", "mid": "top1", "leaf": "mid", "top2": ""}
 	for block, parent := range wantParents {
@@ -447,7 +450,7 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 	}
 
 	added := nestedDocument("tail one\n")
-	added.blocks = append(added.blocks, model.ArtifactBlock{
+	added.blocks = append(added.blocks, pmdoc.BlockOffset{
 		ID: "extra", Type: "paragraph", From: len(added.markdown), To: len(added.markdown),
 	})
 	added.markdown += "extra\n"
@@ -478,7 +481,7 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 		}
 		inside := nested.tuplesAfter(t, tx, before)
 		if !statesParent(inside, nested.address("extra"), true) || !slices.ContainsFunc(inside, func(tuple graphstore.Tuple) bool {
-			return tuple.Kind == TupleInDocument && tuple.FromID == nested.address("extra")
+			return tuple.Name() == graphstore.TupleInDocument && tuple.FromID == nested.address("extra")
 		}) {
 			t.Errorf("before its rollback the pass appended %+v, want the new block's parent and membership among them", inside)
 		}
@@ -522,7 +525,7 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 	restorer := model.Actor{Kind: "user", ID: "bob"}
 	firstMembership := nested.currentMembership(t, "leaf")
 	withoutLeaf := nestedDocument("tail two\n")
-	withoutLeaf.blocks = slices.DeleteFunc(withoutLeaf.blocks, func(block model.ArtifactBlock) bool { return block.ID == "leaf" })
+	withoutLeaf.blocks = slices.DeleteFunc(withoutLeaf.blocks, func(block pmdoc.BlockOffset) bool { return block.ID == "leaf" })
 	dropping := nested.writeVersion(t, 4, withoutLeaf.markdown, restorer)
 	if won, _ := nested.indexVersion(t, 4, withoutLeaf, dropping); !won {
 		t.Fatalf("the version that drops leaf did not become the version the document's blocks stand at")
@@ -542,7 +545,7 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 	nested.requireParentsProjected(t, "the version that restores leaf")
 	var joinedAgain []graphstore.Tuple
 	for _, tuple := range stated {
-		if tuple.Kind == TupleInDocument {
+		if tuple.Name() == graphstore.TupleInDocument {
 			joinedAgain = append(joinedAgain, tuple)
 		}
 	}
@@ -633,8 +636,8 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 		t.Errorf("the move stated %d tuples, want the retraction and the assertion alone: %v", len(stated), stated)
 	}
 	for _, tuple := range stated {
-		if tuple.Kind != graphstore.TuplePartOf {
-			t.Errorf("the move stated a %s tuple, want nothing but part_of: %+v", tuple.Kind, tuple)
+		if tuple.Name() != graphstore.TuplePartOf {
+			t.Errorf("the move stated a %s tuple, want nothing but part_of: %+v", tuple.Name(), tuple)
 		}
 	}
 }
@@ -646,7 +649,7 @@ func retractParents(t *testing.T, database *store.Store, document parentDocument
 	for _, block := range blocks {
 		held := document.currentParent(t, block)
 		retractions = append(retractions, graphstore.Tuple{
-			FromKind: BlockNodeKind, FromID: document.address(block), Kind: graphstore.TuplePartOf,
+			FromKind: BlockNodeKind, FromID: document.address(block), Kind: graphstore.LinkPartOf,
 			ToKind: held.ToKind, ToID: held.ToID,
 			At: record.at, Who: record.writer, SourceEvent: graphstore.NoEvent, Asserted: false,
 		})
@@ -672,7 +675,7 @@ func retractParents(t *testing.T, database *store.Store, document parentDocument
 
 func statesParent(stated []graphstore.Tuple, address string, asserted bool) bool {
 	return slices.ContainsFunc(stated, func(tuple graphstore.Tuple) bool {
-		return tuple.Kind == graphstore.TuplePartOf && tuple.FromID == address && tuple.Asserted == asserted
+		return tuple.Name() == graphstore.TuplePartOf && tuple.FromID == address && tuple.Asserted == asserted
 	})
 }
 
@@ -782,7 +785,7 @@ func TestAPreStoreDocumentTakesItsNodesAtItsNextVersion(t *testing.T) {
 	}
 	for _, block := range []string{"top1", "mid", "leaf", "top2"} {
 		if !slices.ContainsFunc(stated, func(tuple graphstore.Tuple) bool {
-			return tuple.Kind == TupleInDocument && tuple.FromID == document.address(block)
+			return tuple.Name() == graphstore.TupleInDocument && tuple.FromID == document.address(block)
 		}) {
 			t.Errorf("the version stated %+v, want block %s's membership among them", stated, block)
 		}
@@ -791,7 +794,7 @@ func TestAPreStoreDocumentTakesItsNodesAtItsNextVersion(t *testing.T) {
 	third := document.writeVersion(t, 3, nestedDocument("tail three\n").markdown, indexer)
 	_, again := document.indexVersion(t, 3, nestedDocument("tail three\n"), third)
 	for _, tuple := range again {
-		if tuple.Kind == TupleInDocument {
+		if tuple.Name() == graphstore.TupleInDocument {
 			t.Errorf("the version after it stated the membership %+v, want none: every row of the document names its node already", tuple)
 		}
 	}
@@ -846,7 +849,7 @@ func TestAPassTheFenceRefusesCommitsNothing(t *testing.T) {
 	}
 	const extra = "extra\n"
 	added := nestedDocument("tail two\n")
-	added.blocks = append(added.blocks, model.ArtifactBlock{
+	added.blocks = append(added.blocks, pmdoc.BlockOffset{
 		ID: "extra", Type: "paragraph", From: len(added.markdown), To: len(added.markdown) + len(extra),
 	})
 	added.markdown += extra

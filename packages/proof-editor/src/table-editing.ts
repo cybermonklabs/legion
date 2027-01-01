@@ -14,6 +14,8 @@ import {
   __fixTable,
   __normalizeSelection,
   CellSelection,
+  cellAround,
+  inSameTable,
   TableMap,
   tableEditing,
 } from "@milkdown/prose/tables";
@@ -250,25 +252,97 @@ const missingSlotArrows = keydownHandler({
 
 const ALLOW_TABLE_NODE_SELECTION = true;
 
-export const proofTableEditingPlugin = $prose(() => {
-  const tables = tableEditing({ allowTableNodeSelection: ALLOW_TABLE_NODE_SELECTION });
-  const keyDown = tables.spec.props?.handleKeyDown;
-  return new Plugin({
-    ...tables.spec,
-    props: {
-      ...tables.spec.props,
-      handleKeyDown(view, event) {
-        if (missingSlotArrows(view, event)) return true;
-        return keyDown?.call(this, view, event);
+function cellAtPointer(view: EditorView, event: MouseEvent): ResolvedPos | null {
+  const hit = view.posAtCoords({ left: event.clientX, top: event.clientY });
+  if (hit === null) return null;
+  const doc = view.state.doc;
+  return (
+    (hit.inside >= 0 ? cellAround(doc.resolve(hit.inside)) : null) ??
+    cellAround(doc.resolve(hit.pos))
+  );
+}
+
+function pointerOnCellText(event: MouseEvent): boolean {
+  const target = event.target;
+  if (!(target instanceof Element) || target.closest("td, th") === null) return false;
+  const doc = target.ownerDocument;
+  const text = doc.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+  const range = doc.createRange();
+  for (let node = text.nextNode(); node !== null; node = text.nextNode()) {
+    range.selectNodeContents(node);
+    for (const rect of range.getClientRects()) {
+      if (
+        rect.width > 0 &&
+        event.clientX >= rect.left &&
+        event.clientX <= rect.right &&
+        event.clientY >= rect.top &&
+        event.clientY <= rect.bottom
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export const proofTableEditingPlugin = (selectsWords?: (view: EditorView) => boolean) =>
+  $prose(() => {
+    const tables = tableEditing({ allowTableNodeSelection: ALLOW_TABLE_NODE_SELECTION });
+    const keyDown = tables.spec.props?.handleKeyDown;
+    const tableEvents = tables.spec.props?.handleDOMEvents;
+    let textStart: ResolvedPos | null = null;
+    return new Plugin({
+      ...tables.spec,
+      props: {
+        ...tables.spec.props,
+        handleDOMEvents: selectsWords
+          ? {
+              ...tableEvents,
+              mousedown(view, event) {
+                textStart = null;
+                if (
+                  selectsWords(view) &&
+                  event.button === 0 &&
+                  !event.shiftKey &&
+                  !event.ctrlKey &&
+                  !event.metaKey &&
+                  !event.altKey &&
+                  pointerOnCellText(event)
+                ) {
+                  textStart = cellAtPointer(view, event);
+                  if (textStart !== null) return false;
+                }
+                return tableEvents?.mousedown?.call(this, view, event);
+              },
+              dragstart() {
+                textStart = null;
+                return false;
+              },
+              mouseup(view, event) {
+                const start = textStart;
+                textStart = null;
+                if (start === null || start.doc !== view.state.doc || pointerOnCellText(event)) {
+                  return false;
+                }
+                const end = cellAtPointer(view, event);
+                if (end === null || start.pos === end.pos || !inSameTable(start, end)) return false;
+                view.dispatch(view.state.tr.setSelection(new CellSelection(start, end)));
+                return true;
+              },
+            }
+          : tableEvents,
+        handleKeyDown(view, event) {
+          if (missingSlotArrows(view, event)) return true;
+          return keyDown?.call(this, view, event);
+        },
       },
-    },
-    appendTransaction(transactions, oldState, newState) {
-      if (waitsForAnEdit(transactions, oldState.doc, newState.doc)) return null;
-      return __normalizeSelection(
-        newState,
-        repairChangedTables(transactions, oldState.doc, newState),
-        ALLOW_TABLE_NODE_SELECTION
-      );
-    },
+      appendTransaction(transactions, oldState, newState) {
+        if (waitsForAnEdit(transactions, oldState.doc, newState.doc)) return null;
+        return __normalizeSelection(
+          newState,
+          repairChangedTables(transactions, oldState.doc, newState),
+          ALLOW_TABLE_NODE_SELECTION
+        );
+      },
+    });
   });
-});

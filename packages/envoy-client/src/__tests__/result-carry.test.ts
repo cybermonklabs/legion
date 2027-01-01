@@ -3,6 +3,7 @@ import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { keyedLayer } from "../../test/keyed-layer";
+import { moveNoRouteWaits, withRetryWaits } from "../../test/retry-waits";
 import { runDispatchCli } from "../dispatch-cli";
 
 const makeDirectory = temporaryDirectories("result-carry");
@@ -11,8 +12,8 @@ const commit = "1111111111111111111111111111111111111111";
 const source = "2222222222222222222222222222222222222222";
 const reason = "Only an unrelated guide changed.";
 const line = `carried from ${source}: ${reason}`;
-const freshRoute = "/api/v1/issues/DSP-1/results";
-const route = "/api/v1/issues/DSP-1/result-carries";
+const freshRoute = "/api/v2/issues/DSP-1/results";
+const route = "/api/v2/issues/DSP-1/result-carries";
 const carry = ["result", "--issue", "DSP-1", "--check", "k1", "--commit", commit];
 const argv = [...carry, "--carried-from", source, "--reason", reason];
 const requests: { method: string; path: string; body: unknown }[] = [];
@@ -59,7 +60,7 @@ const server = Bun.serve({
       }
       if (refusal === "not offered") {
         return Response.json(
-          { code: "NOT_FOUND", error: `${NO_ROUTE_MESSAGE_PREFIX}POST ${pathname}` },
+          { code: "NO_ROUTE", error: `${NO_ROUTE_MESSAGE_PREFIX}POST ${pathname}` },
           { status: 404 }
         );
       }
@@ -97,7 +98,7 @@ beforeEach(() => {
   acknowledgedSource = source;
 });
 
-async function run(args: readonly string[]) {
+async function run(args: readonly string[], fetchImpl?: typeof fetch) {
   const stateDir = makeDirectory();
   let stdout = "";
   let stderr = "";
@@ -122,6 +123,7 @@ async function run(args: readonly string[]) {
       readText: () => {
         throw new Error("This command does not take file input.");
       },
+      fetchImpl,
     }
   );
   return { code, stdout, stderr };
@@ -173,6 +175,7 @@ for (const [flag, value] of [
   ["--failed", "0"],
   ["--skipped", "0"],
   ["--excluded", "0"],
+  ["--request-id", "step/run-1"],
 ] as const) {
   test(`dispatch result refuses ${flag} with --carried-from before sending anything`, async () => {
     const { code, stdout } = await run([...argv, flag, value]);
@@ -210,7 +213,11 @@ for (const dryRun of [false, true]) {
 for (const dryRun of [false, true]) {
   test(`dispatch result never falls back to a fresh result if Dispatch does not offer carry${dryRun ? " preview" : ""}`, async () => {
     refusal = "not offered";
-    const { code, stdout, stderr } = await run(dryRun ? [...argv, "--dry-run"] : argv);
+    const { code, stdout, stderr } = await withRetryWaits(
+      fetch,
+      (fetchImpl) => run(dryRun ? [...argv, "--dry-run"] : argv, fetchImpl),
+      (waits) => moveNoRouteWaits(waits, () => requests.length)
+    );
     expect(code, stdout + stderr).toBe(1);
     expect(stdout + stderr).toContain("does not offer");
     expect(stdout).not.toContain("Result line:");

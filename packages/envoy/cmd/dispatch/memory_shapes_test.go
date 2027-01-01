@@ -1,4 +1,4 @@
-//go:build memory
+//go:build memory && testhooks
 
 package main
 
@@ -130,6 +130,7 @@ func heaviestAdmittedBuilds() []admittedBuild {
 		{"HTML spans", 13105, repeated("<b>a</b>")},
 		{"autolinks", 21843, repeated("<https://a.example> ")},
 		{"images", 21842, repeated("![](u)")},
+		{"linked images", 16382, repeated("[![](u)](v)")},
 		{"footnote references", 32760, func(units int) string { return strings.Repeat("[^a]", units) + "\n\n[^a]: note" }},
 		{"empty list items", 10921, repeated("-\n")},
 		{"empty quotes", 10921, repeated(">\n\n")},
@@ -227,6 +228,18 @@ func admittedShapesOf(t *testing.T, builds []admittedBuild) []admittedShape {
 		shapes = append(shapes, admittedShape{name: build.name, markdown: heaviestAdmittedNamed(t, build.name)})
 	}
 	return shapes
+}
+
+func requireAdmittedShape(t *testing.T, build admittedBuild) admittedShape {
+	t.Helper()
+	markdown, units, err := heaviestAdmitted(build)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if units != build.units {
+		t.Logf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", build.name, build.units, units)
+	}
+	return admittedShape{name: build.name, markdown: markdown}
 }
 
 func heaviestAdmittedShapes(t *testing.T) []admittedShape {

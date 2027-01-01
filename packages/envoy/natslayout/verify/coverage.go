@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/natslayout/reviewed"
 )
 
-// governed are the notification stream's envoy subjects and every subject the intake receiver's
-// two stores capture (intakeCaptures): a capture there passes only as its rows cover it.
-// The table's rows outside them, the legion wake and input lanes, keep their closed lists instead.
 var governed = governedSpaces()
 
 func governedSpaces() []string {
@@ -22,8 +19,6 @@ func governedSpaces() []string {
 	return spaces
 }
 
-// governedPart is subject's part in a governed space, and false where it meets none. The spaces
-// are disjoint, so a capture meets one at most.
 func governedPart(subject string) (string, bool) {
 	for _, space := range governed {
 		if part, ok := natsgrant.SubjectsMeet(subject, space); ok {
@@ -67,8 +62,6 @@ func covered(rows []reviewed.Family, subject string) (reviewed.Family, bool) {
 	return rows[best], true
 }
 
-// exceptionsCovered reports whether every subject of subject that one of row's exceptions holds
-// lies under another row, and subject is not wholly an exception's.
 func exceptionsCovered(rows []reviewed.Family, row reviewed.Family, subject string) bool {
 	for _, except := range row.Except {
 		meet, ok := natsgrant.SubjectsMeet(subject, except)

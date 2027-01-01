@@ -2,9 +2,7 @@ package store
 
 import (
 	"context"
-	"errors"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -21,38 +19,6 @@ const (
 	fillStartEdge    = "p.id = t.source_id"
 	giveSourceItsKey = `update fill_start_source set project_key = 'ALPHA' where id = 1`
 )
-
-func openFillStartStore(t *testing.T, lockedFirst bool) (*Store, RowSecurityList) {
-	t.Helper()
-	database := openTestStore(t)
-	changeRow(t, database, `create table fill_start_source (id int primary key, project_key text);
-		create table fill_start_child (id int primary key, source_id int, project_key text);
-		create table fill_start_earlier (id int primary key, source_id int, project_key text);
-		insert into fill_start_source values (1, null);
-		insert into fill_start_child values (1, 1, null)`)
-	classes := RowSecurityList{
-		fillStartSource:  {Class: RowSecurityProject, KeyOrder: []string{"id"}, LockOrder: 100},
-		fillStartEarlier: {Class: RowSecurityProject, Parents: from{rowOf(fillStartSource, fillStartEdge)}, KeyOrder: []string{"id"}, LockOrder: 200},
-		fillStartChild:   {Class: RowSecurityProject, Parents: from{rowOf(fillStartSource, fillStartEdge)}, KeyOrder: []string{"id"}, LockOrder: 300},
-	}
-	statements, err := rowSecuritySQL(classes, []string{fillStartSource, fillStartChild, fillStartEarlier})
-	if err != nil {
-		t.Fatal(err)
-	}
-	changeRow(t, database, statements.Stamps)
-	if !lockedFirst {
-		propagation, err := classes.propagateSQL(fillStartSource, []string{fillStartChild, fillStartEarlier})
-		if err != nil {
-			t.Fatal(err)
-		}
-		unlocked := strings.Replace(propagation, "perform 1 from public."+fillStartSource+" held where held.ctid = new.ctid for update;", "", 1)
-		if unlocked == propagation {
-			t.Fatal("the propagation of the source takes no lock on its own row to remove")
-		}
-		changeRow(t, database, unlocked)
-	}
-	return database, classes
-}
 
 func openRequestThatSawNoMark(t *testing.T, ctx context.Context, database *Store) (pgx.Tx, uint32) {
 	t.Helper()
@@ -77,8 +43,10 @@ type runningKeyFill struct {
 func startKeyFill(t *testing.T, ctx context.Context, database *Store, classes RowSecurityList, tables ...string) *runningKeyFill {
 	t.Helper()
 	one, pid := singleConnection(t, database)
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	one.locking.Clock = fake
 	fillCtx, stop := context.WithCancel(ctx)
-	run := &runningKeyFill{pid: pid, clock: FakeClockForTest(one), done: make(chan error, 1), stop: stop}
+	run := &runningKeyFill{pid: pid, clock: fake, done: make(chan error, 1), stop: stop}
 	fills := make([]keyFill, len(tables))
 	for index, table := range tables {
 		fills[index] = keyFill{table: table}
@@ -103,7 +71,7 @@ func (run *runningKeyFill) waits(t *testing.T) bool {
 		}
 		var polls bool
 		run.clock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-			polls = slices.ContainsFunc(armed, now.Add(cursorFillXidPoll).Equal)
+			polls = slices.ContainsFunc(armed, now.Add(keyFillXidPoll).Equal)
 			return now, false
 		})
 		return polls, polls
@@ -155,163 +123,44 @@ func requireFillStartKey(t *testing.T, database *Store, id int, want string) {
 	}
 }
 
-func TestAKeyFillWaitsForARequestThatSawNoMark(t *testing.T) {
+// TestEveryStepMarksItsBeginning: a trigger that asks whether a fill has begun leaves rows without keys, or passes none on,
+// until the mark is there. A step with a name of its own marks its table's row and its own, and triggers ask for both.
+func TestEveryStepMarksItsBeginning(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name   string
-		tables []string
-	}{
-		{"the first table", []string{fillStartChild}},
-		{"a later table", []string{fillStartEarlier, fillStartChild}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			ctx := testwait.Context(t)
-			database, classes := openFillStartStore(t, true)
-			changeRow(t, database, `create function hold_fill_mark() returns trigger language plpgsql as $$
-				begin
-					perform pg_advisory_xact_lock(95);
-					return null;
-				end $$;
-				create trigger hold_fill_mark after insert or update of started_at on key_fills
-					for each row when (new.table_name = 'fill_start_child') execute function hold_fill_mark()`)
-			gate, _ := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-			if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock(95)`); err != nil {
-				t.Fatal(err)
-			}
-			run := startKeyFill(t, ctx, database, classes, row.tables...)
-			testwait.Until(t, "the transaction that marks the child table to stop before its commit", func() (bool, bool) {
-				if len(run.done) != 0 {
-					t.Fatalf("the fill ended before it recorded the child table: %v", <-run.done)
-				}
-				run.step()
-				held := pidQueuedBehind(t, gate, int32(run.pid))
-				return held, held
-			})
-
-			older, _ := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-			if _, err := older.Exec(ctx, `select pg_current_xact_id()`); err != nil {
-				t.Fatal(err)
-			}
-			request, _ := openRequestThatSawNoMark(t, ctx, database)
-			if err := gate.Rollback(ctx); err != nil {
-				t.Fatal(err)
-			}
-			waiting := run.waits(t)
-			if waiting {
-				requireAKeyFillThatOnlyMarked(t, database, run)
-			} else {
-				t.Error("the fill ended while a request that saw no mark was open")
-			}
-			if err := older.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if waiting {
-				run.step()
-				if !run.waits(t) {
-					t.Error("the fill went on when an older transaction ended, while the request that saw no mark was open")
-				}
-			}
-			if err := request.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-			run.finish(t)
-			requireFillStartKey(t, database, 1, "ALPHA")
-		})
+	database := openTestStore(t)
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestAKeyFillThatFindsItsMarkWaitsAgain(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name string
-		mark func(*testing.T, context.Context, *Store, RowSecurityList)
-	}{
-		{"after a stop while it waited", func(t *testing.T, ctx context.Context, database *Store, classes RowSecurityList) {
-			stopped := startKeyFill(t, ctx, database, classes, fillStartChild)
-			if !stopped.waits(t) {
-				t.Fatal("the fill ended while a request that saw no mark was open")
-			}
-			requireAKeyFillThatOnlyMarked(t, database, stopped)
-			stopped.stop()
-			if err := testwait.Receive(t, "the stopped fill to end", stopped.done); !errors.Is(err, context.Canceled) {
-				t.Fatalf("the stopped fill answers %v, want its context's end", err)
-			}
-		}},
-		{"after a stop before it waited", func(t *testing.T, _ context.Context, database *Store, _ RowSecurityList) {
-			changeRow(t, database, `insert into key_fills (table_name, started_at) values ('fill_start_child', now())`)
-		}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			ctx := testwait.Context(t)
-			database, classes := openFillStartStore(t, true)
-			request, _ := openRequestThatSawNoMark(t, ctx, database)
-			row.mark(t, ctx, database, classes)
-			run := startKeyFill(t, ctx, database, classes, fillStartChild)
-			if run.waits(t) {
-				requireAKeyFillThatOnlyMarked(t, database, run)
-			} else {
-				t.Error("the fill that found its mark ended while a request that saw no mark was open")
-			}
-			if err := request.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-			run.finish(t)
-			requireFillStartKey(t, database, 1, "ALPHA")
-		})
+	var asked, unmarked []string
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(distinct named[1]), '{}') from pg_proc, lateral regexp_matches(prosrc, $1, 'g') named
+		where pronamespace = 'public'::regnamespace`, `table_name = '(\w+)' and \w+\.started_at is not null`).Scan(&asked); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestASourcesFirstKeyReachesATableWhoseFillIsDone(t *testing.T) {
-	t.Parallel()
-	for _, progress := range []string{"", "fill_start_alias"} {
-		t.Run("progress "+progress, func(t *testing.T) {
-			database, classes := openFillStartStore(t, true)
-			if err := database.fillKeys(testwait.Context(t), discardLog, classes, []keyFill{{table: fillStartChild, progress: progress}}); err != nil {
-				t.Fatal(err)
-			}
-			requireFillStartKey(t, database, 1, "no key")
-			changeRow(t, database, giveSourceItsKey)
-			requireFillStartKey(t, database, 1, "ALPHA")
-		})
+	for _, table := range []string{"messages", "events", "session_titles", "search_records", "message_deliveries"} {
+		if !slices.Contains(asked, table) {
+			t.Errorf("no trigger asks whether the fill of %s has begun, so this test reads too few: %v", table, asked)
+		}
 	}
-}
-
-func TestAPassedOverChildInsertStillWaitsForItsSource(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name        string
-		lockedFirst bool
-		want        string
-	}{
-		{"the source locks its row, then reads the mark", true, "ALPHA"},
-		{"control: the source passes over the child without its lock", false, "no key"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			ctx := testwait.Context(t)
-			database, classes := openFillStartStore(t, row.lockedFirst)
-			request, requestPID := openRequestThatSawNoMark(t, ctx, database)
-			run := startKeyFill(t, ctx, database, classes, fillStartChild)
-			t.Logf("the fill waits for the open request: %t", run.waits(t))
-			child, childPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-			inserted := startRowSecurityStatement(t, ctx, child, `insert into fill_start_child (id, source_id) values (2, 1)`)
-			err, early := awaitBlockedBy(t, database, requestPID, childPID, inserted)
-			if early == row.lockedFirst {
-				t.Errorf("the child's insert answered beside the open request: %t (%v), want %t", early, err, !row.lockedFirst)
-			}
-			if err := request.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if !early {
-				err = testwait.Receive(t, "the child's insert after the request commits", inserted)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			run.finish(t)
-			if err := child.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-			requireFillStartKey(t, database, 2, row.want)
-		})
+	if err := database.Pool.QueryRow(t.Context(), `select array(select distinct step from unnest($1::text[]) step
+		where not exists (select from key_fills where table_name = step and started_at is not null) order by step)`, slices.Concat(asked, keyFillSteps())).Scan(&unmarked); err != nil {
+		t.Fatal(err)
+	}
+	if len(unmarked) != 0 {
+		t.Errorf("after a whole fill these have no started_at: %v", unmarked)
+	}
+	for _, fill := range rowSecurityKeyFills() {
+		if fill.progress == "" {
+			continue
+		}
+		changeRow(t, database, `delete from key_fills`)
+		if fill.waitsFor != nil {
+			endStepsBeforeDirectPosts(t, database)
+		}
+		if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, []keyFill{fill}); err != nil {
+			t.Fatal(err)
+		}
+		if marked := countRowSecurityRows(t, database, "key_fills", "t.started_at is not null and t.table_name in ("+QuoteLiteral(fill.table)+", "+QuoteLiteral(fill.progress)+")"); marked != 2 {
+			t.Errorf("the step %s alone marks %d of its row and the row of %s", fill.progress, marked, fill.table)
+		}
 	}
 }

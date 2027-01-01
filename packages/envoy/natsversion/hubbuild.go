@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -16,9 +17,30 @@ type HubBuild struct {
 	GitCommit string
 }
 
+// A HubBuildMark names the fixes, its members, that one patched build carries beyond the
+// LoadLastSeq fix, such as fix-closed-client-teardown. Images are the digests of the container images
+// that hold this build, each as sha256:<64 lowercase hex digits>: a deploy names an image, and knows
+// no build before a server of that image runs.
+type HubBuildMark struct {
+	Build   HubBuild
+	Members []string
+	Images  []string
+}
+
+// MemberGlobalAccount marks a build that starts with a file whose accounts block names $G. NATS's own
+// releases refuse such a file.
+const MemberGlobalAccount = "global-account-in-accounts"
+
+// FirstTagWithGlobalAccount is the first tag of our own images whose build carries MemberGlobalAccount.
+// Such a tag is <version>-legion.<n> or <version>-legion.<n>.<m>, and one without <m> counts as <m> 0.
+// Each later one carries the member too, so a repaired image needs no entry in a list here before a hub
+// can run it.
+const FirstTagWithGlobalAccount = "2.15.4-legion.5"
+
 // A HubRule is which hub builds carry the fix of nats-server's LoadLastSeq fault, which answers
 // "not found" for a block it cannot read, so a write that expects an empty subject can be stored
-// over a live one (https://github.com/nats-io/nats-server/issues/9072).
+// over a live one (https://github.com/nats-io/nats-server/issues/9072), and, through its Marks,
+// which other fixes each patched build carries.
 type HubRule struct {
 	// Minimum is the first NATS release that carries the fix, "" for none: a build of that
 	// version or a later one by semver passes, a prerelease counting as before its release.
@@ -28,6 +50,7 @@ type HubRule struct {
 	// every service the rule checks, and the list alone has the rule check no service: General or
 	// Hold says which it checks before Minimum is set.
 	Patched []HubBuild
+	Marks   []HubBuildMark
 	// Refused are the versions of NATS releases whose fault cases show harm, refused whatever
 	// Minimum says. They set no rule of their own.
 	Refused []string
@@ -56,10 +79,28 @@ func (s Service) Known() bool {
 	return s == ServiceCatchUp || s == ServiceFanOut || s == ServiceRoleService
 }
 
+var (
+	notificationLogServersBuild     = HubBuild{Version: "2.15.4", GitCommit: "7018043"}
+	nextNotificationLogServersBuild = HubBuild{Version: "2.15.4", GitCommit: "ef3146f"}
+	mailboxServersBuild             = HubBuild{Version: "2.15.4", GitCommit: "4eafb22"}
+)
+
 // hubRule is the hub's rule, set from the first patched build or Minimum on. While it does not
 // check a service (SetFor), HubRefusal passes every hub of that service and reads nothing. A test
 // of this package holds it to Invalid.
-var hubRule = HubRule{}
+var hubRule = HubRule{
+	Patched: []HubBuild{notificationLogServersBuild, nextNotificationLogServersBuild, mailboxServersBuild},
+	Marks: []HubBuildMark{
+		{Build: notificationLogServersBuild, Members: []string{"fix-numbered-old-block-get"}},
+		{Build: nextNotificationLogServersBuild, Members: []string{"fix-numbered-old-block-get"}},
+		{Build: mailboxServersBuild, Members: []string{"fix-numbered-old-block-get"}},
+	},
+}
+
+var (
+	imageDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	legionTag   = regexp.MustCompile(`:([0-9]+)\.([0-9]+)\.([0-9]+)-legion\.([0-9]+)(?:\.([0-9]+))?$`)
+)
 
 // ErrHubNotFixed is what HubRefusal answers, wrapped, for a build the rule does not pass, and
 // ErrHubUnread for a build it could not read: no INFO of the connection's server, or no server
@@ -81,7 +122,20 @@ func HubRefusal(ctx context.Context, service Service, read func(context.Context)
 // a row a service writes unless the rule holds that service on a listed patched build, and one
 // against a minimum record unless its Minimum passes that release.
 func CurrentHubRule() HubRule {
-	return HubRule{Minimum: hubRule.Minimum, Patched: slices.Clone(hubRule.Patched), Refused: slices.Clone(hubRule.Refused), General: hubRule.General, Hold: slices.Clone(hubRule.Hold)}
+	return hubRule.clone()
+}
+
+func (r HubRule) clone() HubRule {
+	copy := r
+	copy.Patched = slices.Clone(r.Patched)
+	copy.Marks = slices.Clone(r.Marks)
+	for i := range copy.Marks {
+		copy.Marks[i].Members = slices.Clone(r.Marks[i].Members)
+		copy.Marks[i].Images = slices.Clone(r.Marks[i].Images)
+	}
+	copy.Refused = slices.Clone(r.Refused)
+	copy.Hold = slices.Clone(r.Hold)
+	return copy
 }
 
 // Refusal answers nil while r does not check service (SetFor), without calling read, and
@@ -133,6 +187,55 @@ func (r HubRule) Passes(build HubBuild) bool {
 	return !prerelease
 }
 
+// Carries is whether build is a patched build r lists whose mark names member.
+func (r HubRule) Carries(build HubBuild, member string) bool {
+	if build.GitCommit == "" || member == "" || !slices.Contains(r.Patched, build) {
+		return false
+	}
+	for _, mark := range r.Marks {
+		if mark.Build == build && slices.Contains(mark.Members, member) {
+			return true
+		}
+	}
+	return false
+}
+
+// ImageCarries is whether something vouches that the build in image, an image reference, carries member:
+// for MemberGlobalAccount a tag of our own from FirstTagWithGlobalAccount on, and for each member the
+// digest, where a mark lists it for a build that carries member. The name does not count, since a mirror
+// serves the same image.
+func (r HubRule) ImageCarries(image, member string) bool {
+	name, digest, _ := strings.Cut(image, "@")
+	if member == MemberGlobalAccount && tagFrom(name, ":"+FirstTagWithGlobalAccount) {
+		return true
+	}
+	return slices.ContainsFunc(r.Marks, func(mark HubBuildMark) bool {
+		return slices.Contains(mark.Images, digest) && r.Carries(mark.Build, member)
+	})
+}
+
+func tagFrom(name, first string) bool {
+	tag, ok := legionTagOf(name)
+	since, sinceOK := legionTagOf(first)
+	return ok && sinceOK && slices.Compare(tag[:], since[:]) >= 0
+}
+
+func legionTagOf(name string) (tag [5]int, ok bool) {
+	parts := legionTag.FindStringSubmatch(name)
+	if parts == nil {
+		return tag, false
+	}
+	if parts[len(tag)] == "" {
+		parts[len(tag)] = "0"
+	}
+	for i := range tag {
+		if tag[i], ok = component(parts[i+1]); !ok {
+			return tag, false
+		}
+	}
+	return tag, true
+}
+
 // SetFor is whether r checks the hub of service: once it names a Minimum, or lists a patched build
 // that General or Hold applies to service. Refused or Patched alone sets nothing, and neither does
 // a hold of other services.
@@ -140,11 +243,47 @@ func (r HubRule) SetFor(service Service) bool {
 	return r.Minimum != "" || len(r.Patched) > 0 && (r.General || slices.Contains(r.Hold, service))
 }
 
-// Invalid is why no release may carry r, or nil: a general value or a hold that rests on no
-// patched build, which would refuse every hub to the services it applies to; a hold of a service
-// that is none of the hub's; or a hold that names one of catch-up and fan-out without the other,
-// since the two release together.
+// Invalid is why no release may carry r, or nil: a minimum that is no NATS release, which would
+// refuse every hub but a listed patched build (Passes); a mark of a build Patched does not list, a
+// second mark of one build, a mark with an empty or repeated member, or an image that is no digest or
+// is listed twice; a general value or a hold that rests on no patched build, which would refuse every
+// hub to the services it applies to; a hold of a service that is none of the hub's; or a hold that
+// names one of catch-up and fan-out without the other, since the two release together.
 func (r HubRule) Invalid() error {
+	if r.Minimum != "" {
+		major, minor, patch, _, ok := Parse(r.Minimum)
+		if !ok || strings.TrimPrefix(r.Minimum, "v") != fmt.Sprintf("%d.%d.%d", major, minor, patch) {
+			return fmt.Errorf("the minimum %q is no NATS release, a major, minor and patch version such as 2.15.5", r.Minimum)
+		}
+	}
+	for i, mark := range r.Marks {
+		if !slices.Contains(r.Patched, mark.Build) {
+			return fmt.Errorf("mark names an unlisted patched build %+v", mark.Build)
+		}
+		for _, previous := range r.Marks[:i] {
+			if previous.Build == mark.Build {
+				return fmt.Errorf("duplicate mark of patched build %+v", mark.Build)
+			}
+		}
+		for j, member := range mark.Members {
+			if member == "" {
+				return errors.New("a patched build mark names an empty member")
+			}
+			if slices.Contains(mark.Members[:j], member) {
+				return fmt.Errorf("a patched build mark names duplicate member %q", member)
+			}
+		}
+		for j, image := range mark.Images {
+			if !imageDigest.MatchString(image) {
+				return fmt.Errorf("a patched build mark names the image %q, which is no digest of the form sha256:<64 lowercase hex digits>", image)
+			}
+			if slices.Contains(mark.Images[:j], image) || slices.ContainsFunc(r.Marks[:i], func(previous HubBuildMark) bool {
+				return slices.Contains(previous.Images, image)
+			}) {
+				return fmt.Errorf("the patched build marks name the image %s twice", image)
+			}
+		}
+	}
 	if r.General && len(r.Patched) == 0 {
 		return errors.New("the general value rests on no patched build")
 	}

@@ -1,0 +1,167 @@
+{
+  "get": {
+    "description": "The open unsubscribe requests of the session the path names, the oldest first by requested_at, then by event id: event_id, the id the request's message has on Envoy (dispatch-\u003cnumber\u003e), topics, the topics whose follow the session's own program is asked to end, and requested_at. A request stays open until the program reports it with PUT .../{event_id}/report, which takes it out of the list and moves the later ones up, so a program reads every page before its first report. A credential that proves the session reads its requests of every project, those the credential does not name and private ones it cannot see included, so topics can name such a project. To a credential that proves no session, a session that Dispatch's records place in a private project the caller may not read answers an empty page, as a session with no request does, and the list leaves out a request about an issue or a document of such a project, unless that session now acts for the caller's own person. To a limited member every project that they may not read counts as such a private project, unless the session also works in one that they may read. A personal token is refused every Legion daemon's session, known or not, with 403 ACTOR_SESSION_MISMATCH. Under a bearer credential, for the session itself alone: a credential that proves another session and a person's cookie are 403 SESSION_SCOPE. A credential that proves no session reads as the session the path names, and is 403 SESSION_SCOPE where session= names another. Where the credential proves the session, a session= that names another is 403 ACTOR_SESSION_MISMATCH. limit 1 to 200 (default 50) and offset. A session_id that is no session id is 400 INVALID_SESSION_ID.",
+    "operationId": "getApiV2AgentsBySessionIdUnsubscribeRequests",
+    "parameters": [
+      {
+        "name": "session_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "limit",
+        "in": "query",
+        "schema": {
+          "default": 50,
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "offset",
+        "in": "query",
+        "schema": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/PageOfUnsubscribeRequest"
+            }
+          }
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body.",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "bearer",
+    "x-cli": {
+      "no_command": "program-only:unsubscribe-requests"
+    },
+    "x-list": {
+      "default_limit": 50,
+      "max_limit": 200,
+      "min_limit": 1
+    },
+    "x-refusal-codes": {
+      "ACTOR_SESSION_MISMATCH": 403,
+      "APPROVE_ONLY_TOKEN": 403,
+      "AS_OF_TOKEN_NOT_SERVED": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "DEPLOYS_ONLY_TOKEN": 403,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_LIMIT": 400,
+      "INVALID_OFFSET": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_SESSION_ID": 400,
+      "INVALID_UTF8": 400,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_TIMEOUT": 503,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SESSION_SCOPE": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
+      "UNAUTHORIZED": 401
+    },
+    "x-time-fields": [
+      "requested_at"
+    ]
+  }
+}

@@ -2,6 +2,7 @@ package asof
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -15,8 +16,8 @@ var issueClaimTypes = []string{"issue.claimed", "issue.released"}
 func IssueClaimTypes() []string { return slices.Clone(issueClaimTypes) }
 
 var (
-	issueStateList = sqlList(issueStateTypes)
-	issueClaimList = sqlList(issueClaimTypes)
+	issueStateList = sqlList(IssueStateTypes())
+	issueClaimList = sqlList(IssueClaimTypes())
 )
 
 func IssueStateList() string { return issueStateList }
@@ -98,8 +99,70 @@ func deliveryRankIssueRevisionsShadow(cut string) string {
 	where (s.payload->>'rank_revision')::bigint > 0`
 }
 
+// IssueUnchangedAfter is a condition on the row issue of public.issues: that no write has touched the
+// issue since the cut, so that a read at the cut may take a column from the row as it stands and
+// build nothing. That holds for a column when each write of it raises updated_at to at least the
+// time of the event that records it, and an issue is inserted with its issue.created event. It holds
+// for title, for created_by and for the columns of IssueRowsAtCut, but for closed_at. Read closed_at,
+// which can stand some seconds from the time in its event, and repo, which differs from its events on
+// old issues, from the issues view. The task counts have no past value: a write of them raises no
+// updated_at (docs.RecordTaskProgress), and the view gives today's.
 func IssueUnchangedAfter(issue, cut string) string {
 	return `(` + issue + `.updated_at <= ` + cut + `)`
+}
+
+// IssueThen joins, under the name issue, the columns of one issue as it stood at the cut to a from
+// list that holds its row of public.issues under the name row. An issue that nobody touched since the
+// cut (IssueUnchangedAfter) gives them from the row, and the issues view is not read for it.
+func IssueThen(row, cut, issue string, columns ...string) string {
+	now, then := make([]string, len(columns)), make([]string, len(columns))
+	for index, column := range columns {
+		now[index], then[index] = row+"."+column, "x."+column
+	}
+	return `
+		cross join lateral (select ` + IssueUnchangedAfter(row, cut) + ` as unchanged offset 0) ` + issue + `_unchanged
+		cross join lateral (
+			select ` + strings.Join(now, ", ") + ` where ` + issue + `_unchanged.unchanged
+			union all
+			select ` + strings.Join(then, ", ") + ` from issues x where x.key = ` + row + `.key and not ` + issue + `_unchanged.unchanged
+		) ` + issue
+}
+
+// IssueRowsAtCut selects every issue that existed at the cut, with the columns that a list filters
+// and orders its issues by. An issue that nobody touched since the cut (IssueUnchangedAfter) gives
+// them from its row as it stands, and only the others are built from their events, so a list
+// builds the issues that changed and not its whole project.
+//
+// The others come from changed, a term of the statement that builds them (IssuesChangedAfter), under
+// the names of the columns here. A list that reads its rows twice names one materialized term in
+// both, and so builds each of them once.
+//
+// The row does not hold the time an issue closed as its event does, so closed_at reads the event of
+// each closed issue, and open, which costs no such read, says only whether the issue was open.
+//
+// The statement around it goes through Bind, which gives issues and events as they stood at the
+// cut.
+func IssueRowsAtCut(cut, changed string) string {
+	return `(
+			select r.key, r.project_key, r.status, (r.rank collate "C") as rank, r.labels, r.priority, r.parent_key,
+				r.created_at, r.updated_at, r.closed_at is null as open,
+				case when r.closed_at is not null then (
+					select (e.payload->>'closed_at')::timestamptz from events e
+					where e.issue_key = r.key and e.type in ` + issueStateList + `
+					order by e.seq desc limit 1) end as closed_at
+			from public.issues r
+			where ` + IssueUnchangedAfter("r", cut) + `
+			union all
+			select i.key, i.project_key, i.status, i.rank, i.labels, i.priority, i.parent_key,
+				i.created_at, i.updated_at, i.open, i.closed_at
+			from ` + changed + ` i
+		)`
+}
+
+// IssuesChangedAfter is a condition on the row issue of the issues view at the cut: that a write has
+// touched the issue since (IssueUnchangedAfter), so that a read at the cut builds it from its events.
+func IssuesChangedAfter(issue, cut string) string {
+	return issue + `.key in (select r.key from public.issues r where not ` + IssueUnchangedAfter("r", cut) + `)`
 }
 
 func IssueAtCut(key, cut string) string {
@@ -122,17 +185,14 @@ func issueLinksShadow(cut string) string {
 	return `select i.key as issue_key,
 		'blocked_by'::text as kind,
 		b.target_key as target_key,
-		coalesce(l.created_at, s.created_at) as created_at,
-		current_keys.project_key, current_keys.target_project_key,
-		current_keys.target_owner_required, current_keys.target_parties,
-		current_keys.copied_project_keys, current_keys.copied_owner_required, current_keys.copied_parties
+		case when l.created_at <= ` + cut + ` then l.created_at else s.created_at end as created_at,
+		l.project_key, l.target_project_key, l.target_owner_required, l.target_parties,
+		l.copied_project_keys, l.copied_owner_required, l.copied_parties
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
 	cross join lateral jsonb_array_elements_text(` + jsonArray(`s.payload->'blocked_by'`) + `) as b(target_key)
 	left join public.issue_links l on l.issue_key = i.key and l.kind = 'blocked_by'
-		and l.target_key = b.target_key and l.created_at <= ` + cut + `
-	left join public.issue_links current_keys on current_keys.issue_key = i.key
-		and current_keys.kind = 'blocked_by' and current_keys.target_key = b.target_key`
+		and l.target_key = b.target_key`
 }
 
 func issueExternalLinksShadow(cut string) string {
@@ -152,13 +212,12 @@ func issueComponentsShadow(cut string) string {
 	return `select i.key as issue_key,
 		s.payload->'components'->>'mode' as mode,
 		s.payload->'components'->>'reason' as reason,
-		coalesce(c.created_at, s.created_at) as created_at,
-		coalesce(c.updated_at, s.created_at) as updated_at,
-		current_keys.project_key
+		case when c.updated_at <= ` + cut + ` then c.created_at else s.created_at end as created_at,
+		case when c.updated_at <= ` + cut + ` then c.updated_at else s.created_at end as updated_at,
+		c.project_key
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
-	left join public.issue_components c on c.issue_key = i.key and c.updated_at <= ` + cut + `
-	left join public.issue_components current_keys on current_keys.issue_key = i.key
+	left join public.issue_components c on c.issue_key = i.key
 	where jsonb_typeof(s.payload->'components') = 'object'
 		and s.payload->'components'->>'mode' in ('explicit', 'none')
 		and s.payload->'components'->>'inherited_from' is null`

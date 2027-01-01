@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,10 +16,13 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type readerRig struct {
@@ -42,7 +47,7 @@ func newReaderRig(t *testing.T) *readerRig {
 
 func (r *readerRig) reader(opts ...cistore.ReaderOption) *cistore.Reader {
 	r.t.Helper()
-	reader, err := cistore.OpenReader(r.conn, writerJS(r.t, r.conn), append([]cistore.ReaderOption{cistore.WithReaderClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real()))}, opts...)...)
+	reader, err := cistore.OpenReader(r.t.Context(), r.conn, writerJS(r.t, r.conn), append([]cistore.ReaderOption{cistore.WithReaderClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real()))}, opts...)...)
 	if err != nil {
 		r.t.Fatalf("open the reader: %v", err)
 	}
@@ -69,7 +74,7 @@ func (h readerHead) run(name string, id uint64, status, conclusion, observedAt s
 
 func (r *readerRig) webhook(run contracts.CIObservation) {
 	r.t.Helper()
-	if err := r.store.Record(testnats.Context(r.t), run); err != nil {
+	if _, err := r.store.Record(testnats.Context(r.t), run); err != nil {
 		r.t.Fatalf("record %s/%s#%s's run %s as a webhook: %v", run.Owner, run.Repo, run.Number, run.CheckName, err)
 	}
 }
@@ -83,8 +88,11 @@ func (r *readerRig) read(runs ...contracts.CIObservation) {
 
 func (r *readerRig) status(h readerHead) {
 	r.t.Helper()
-	if _, err := r.writer.RecordStatus(testnats.Context(r.t), contracts.StatusObservation{Owner: h.owner, Repo: h.repo, Number: h.number,
-		SHA: h.sha(), Context: "ci/preview", State: "success", CreatedAt: "2026-12-01T09:00:00Z"}); err != nil {
+	head := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha()}
+	if _, err := r.writer.RecordHeadEvidence(testnats.Context(r.t), head, nil, []contracts.StatusObservation{{
+		Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA,
+		Context: "ci/preview", State: "success", CreatedAt: "2026-12-01T09:00:00Z",
+	}}); err != nil {
 		r.t.Fatalf("record a commit status of %s/%s#%s: %v", h.owner, h.repo, h.number, err)
 	}
 }
@@ -92,7 +100,7 @@ func (r *readerRig) status(h readerHead) {
 func (r *readerRig) overflow(h readerHead) {
 	r.t.Helper()
 	for i := range 200 {
-		err := r.store.Record(testnats.Context(r.t), h.run(fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), uint64(1000+i), "completed", "success", "2026-12-01T09:00:00Z"))
+		_, err := r.store.Record(testnats.Context(r.t), h.run(fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), uint64(1000+i), "completed", "success", "2026-12-01T09:00:00Z"))
 		if errors.Is(err, bus.ErrTooLarge) {
 			return
 		}
@@ -152,8 +160,147 @@ func runOf(st cistore.State, name string) string {
 
 var spellings = [][2]string{{"acme", "widgets"}, {"Acme", "Widgets"}}
 
+func missingBucketErrors(logs *logtest.Recorder) []string {
+	named := []string{}
+	for _, record := range logs.Records() {
+		record.Attrs(func(attr slog.Attr) bool {
+			if attr.Key == "error" && strings.HasPrefix(record.Message, "cistore: ") {
+				named = append(named, attr.Value.String())
+			}
+			return true
+		})
+	}
+	return named
+}
+
+func wantMissingBucketLines(t *testing.T, logs *logtest.Recorder, when string, want int) {
+	t.Helper()
+	const words = "KV_envoy_ci_state: bucket is missing; only `envoy-infra buckets create` creates it"
+	named := missingBucketErrors(logs)
+	if len(named) != want {
+		t.Fatalf("%s: the reader wrote %d lines, want %d: %q", when, len(named), want, named)
+	}
+	for _, line := range named {
+		if !strings.HasPrefix(line, words) {
+			t.Fatalf("%s: a line says %q, want it to begin %q", when, line, words)
+		}
+	}
+}
+
+// TestAClientReaderNamesTheMissingBucketAtMostOnceAMinute: concurrent callers share one spacing of
+// the line, a bind that times out neither writes it nor restarts the spacing, a bind that succeeds
+// restarts it, and each caller gets the server's own answer.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault).
+func TestAClientReaderNamesTheMissingBucketAtMostOnceAMinute(t *testing.T) {
+	logs := &logtest.Recorder{}
+	logtest.SetDefault(t, logs)
+	url := testnats.URL(t)
+	js := writerJS(t, testnats.Connect(t, url))
+	proxy := testnats.StartProxy(t, url)
+	client := bustest.Client(t, proxy.URL(), bus.WithRequestWait(time.Second), bus.WithEnvironment(testnats.SeedOnly("")))
+	fake := clocktest.New(time.Now())
+	reader := cistore.NewClientReader(client, cistore.WithReaderClock(fake))
+	h := readerHead{"acme", "widgets", "7"}
+	read := func() error {
+		_, _, err := reader.Head(testnats.Context(t), h.owner, h.repo, h.number, h.sha())
+		return err
+	}
+	readMissing := func() {
+		t.Helper()
+		err := testwait.Until(t, "a read that the server answers with no bucket", func() (error, bool) {
+			err := read()
+			return err, bus.BucketMissing(err)
+		})
+		if err.Error() != natsgo.ErrBucketNotFound.Error() {
+			t.Fatalf("a read with the bucket missing = %q, want the server's answer %q", err, natsgo.ErrBucketNotFound)
+		}
+	}
+
+	var callers sync.WaitGroup
+	for range 8 {
+		callers.Go(func() { _ = read() })
+	}
+	callers.Wait()
+	readMissing()
+	wantMissingBucketLines(t, logs, "nine reads at one moment", 1)
+	fake.Advance(time.Minute)
+	readMissing()
+	wantMissingBucketLines(t, logs, "a minute after the first line", 1)
+	fake.Advance(time.Nanosecond)
+	readMissing()
+	wantMissingBucketLines(t, logs, "past a minute after the first line", 2)
+
+	held := proxy.Withhold("$JS.API.STREAM.INFO.KV_"+bus.CIStateBucket, "")
+	t.Cleanup(held.Release)
+	if err := read(); err == nil || bus.BucketMissing(err) {
+		t.Fatalf("a read whose open the server never sees = %v, want its timeout", err)
+	}
+	held.Release()
+	readMissing()
+	wantMissingBucketLines(t, logs, "after a read that timed out", 2)
+
+	if _, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.CIStateBucket}); err != nil {
+		t.Fatalf("make the bucket: %v", err)
+	}
+	testwait.Until(t, "a read of the bucket once it is made", func() (error, bool) {
+		err := read()
+		return err, err == nil
+	})
+	if err := js.DeleteKeyValue(bus.CIStateBucket); err != nil {
+		t.Fatalf("delete the bucket: %v", err)
+	}
+	bound := client.Connection()
+	bound.Close()
+	testwait.Until(t, "the client to serve on another connection", func() (string, bool) {
+		conn := client.ConnectedConn()
+		return fmt.Sprintf("%p, was %p", conn, bound), conn != nil && conn != bound
+	})
+	readMissing()
+	wantMissingBucketLines(t, logs, "missing again after a bind that succeeded", 3)
+}
+
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault).
+func TestAClientReaderNamesNoOtherFailureAsTheMissingBucket(t *testing.T) {
+	logs := &logtest.Recorder{}
+	logtest.SetDefault(t, logs)
+	lines := 0
+	for _, row := range []struct {
+		name    string
+		client  func() *bus.Client
+		missing bool
+	}{
+		{"no bucket, asked by a process that makes no store", func() *bus.Client {
+			return bustest.Client(t, testnats.URL(t), bus.WithEnvironment(func(name string) (string, bool) {
+				return "1", name == bus.StreamsOperatorMadeEnvVar
+			}))
+		}, true},
+		{"a grant that refuses the open", func() *bus.Client {
+			seed, public := testnats.User(t)
+			url := testnats.StartNkeyDenied(t, public, "$JS.API.STREAM.INFO.KV_"+bus.CIStateBucket)
+			return bustest.Client(t, url, bus.WithEnvironment(testnats.SeedOnly(seed)))
+		}, false},
+		{"no connection", func() *bus.Client {
+			client := bustest.Client(t, testnats.URL(t), bus.WithEnvironment(testnats.SeedOnly("")))
+			client.Close()
+			return client
+		}, false},
+	} {
+		h := readerHead{"acme", "widgets", "7"}
+		_, _, err := cistore.NewClientReader(row.client()).Head(testnats.Context(t), h.owner, h.repo, h.number, h.sha())
+		if err == nil || bus.BucketMissing(err) != row.missing {
+			t.Fatalf("%s: a read = %v, want a failure that reads as a missing bucket: %t", row.name, err, row.missing)
+		}
+		if row.missing {
+			lines++
+		}
+		wantMissingBucketLines(t, logs, row.name, lines)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAReaderFindsARecordUnderGitHubsCaseWithoutCallingGitHub(t *testing.T) {
+	t.Parallel()
 	r := newReaderRig(t)
 	settler, window := r.reader(cistore.WithSettlerLookup()), r.reader()
 	upper := func(number string) readerHead { return readerHead{"Acme", "Widgets", number} }
@@ -234,6 +381,7 @@ func TestAReaderFindsARecordUnderGitHubsCaseWithoutCallingGitHub(t *testing.T) {
 }
 
 func TestAReaderTellsAnOverflowedRecordFromOneOfAnotherHead(t *testing.T) {
+	t.Parallel()
 	r := newReaderRig(t)
 	settler := r.reader(cistore.WithSettlerLookup())
 	upper := func(number string) readerHead { return readerHead{"Acme", "Widgets", number} }
@@ -287,6 +435,7 @@ func TestAReaderTellsAnOverflowedRecordFromOneOfAnotherHead(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestCarriesHeadAndSettlerUseLatestCreatedAcrossSpellings(t *testing.T) {
+	t.Parallel()
 	r := newReaderRig(t)
 	settler := r.reader(cistore.WithSettlerLookup())
 	upper := func(number string) readerHead { return readerHead{"Acme", "Widgets", number} }
@@ -358,6 +507,7 @@ func TestCarriesHeadAndSettlerUseLatestCreatedAcrossSpellings(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestCarriesHeadLeavesAHeadUncarriedWhileItsFoldedRunRunsInARecordNoListenerReads(t *testing.T) {
+	t.Parallel()
 	r := newReaderRig(t)
 	settler := r.reader(cistore.WithSettlerLookup())
 	upper := func(number string) readerHead { return readerHead{"Acme", "Widgets", number} }
@@ -404,6 +554,7 @@ func TestCarriesHeadLeavesAHeadUncarriedWhileItsFoldedRunRunsInARecordNoListener
 }
 
 func TestTheFoldKeepsTheAppIDOfTwoCopiesOfARunInEitherOrder(t *testing.T) {
+	t.Parallel()
 	sha := strings.Repeat("a", 40)
 	unnamed := cistore.Check{Name: "unit", CheckRunID: 9001, URL: "https://github.com/acme/widgets/runs/9001",
 		Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"}
@@ -427,6 +578,7 @@ func TestTheFoldKeepsTheAppIDOfTwoCopiesOfARunInEitherOrder(t *testing.T) {
 // The fold of two records of one head keeps the newest 100 attempts of a suite that their attempts
 // together outnumber.
 func TestTheFoldKeepsTheNewestHundredAttemptsOfTwoRecords(t *testing.T) {
+	t.Parallel()
 	sha := strings.Repeat("a", 40)
 	attempts := func(from, to int) []cistore.Attempt {
 		var out []cistore.Attempt
@@ -447,6 +599,7 @@ func TestTheFoldKeepsTheNewestHundredAttemptsOfTwoRecords(t *testing.T) {
 }
 
 func TestTheFoldKeepsEachRunAndEachSuitesFactsAndIsWholeOnlyWhereEachRecordIs(t *testing.T) {
+	t.Parallel()
 	sha := strings.Repeat("a", 40)
 	r10 := cistore.Check{Name: "unit", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"}
 	r20, r30 := r10, r10

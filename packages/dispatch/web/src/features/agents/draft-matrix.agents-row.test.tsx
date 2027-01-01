@@ -381,8 +381,10 @@ for (const held of HELD) {
 }
 
 async function leaveTheAgentsPageAndComeBack(user: UserEvent): Promise<void> {
+  const leaving = row();
   await user.click(screen.getByRole("link", { name: "Inbox" }));
-  await waitFor(() => expect(screen.queryByRole("region", { name: "Agents" })).toBe(null));
+  await waitFor(() => expect(leaving.isConnected).toBe(false));
+  await screen.findByRole("region", { name: "Inbox" });
   await user.click(screen.getByRole("button", { name: "Open navigation" }));
   await user.click(await screen.findByRole("link", { name: /^Agents/ }));
 }

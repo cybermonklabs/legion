@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -12,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -38,6 +41,8 @@ var keyFillOwnRoots = map[string]string{
 	"write_suggestions":       "WriteSuggestions",
 }
 
+// TestEveryKeyFillIsTimedByOneRoot: the tests that it lists allow a transaction a tenth more than its limit, because
+// their clock also holds the commit and its answer.
 func TestEveryKeyFillIsTimedByOneRoot(t *testing.T) {
 	t.Parallel()
 	var roots []string
@@ -72,6 +77,7 @@ func TestEveryKeyFillIsTimedByOneRoot(t *testing.T) {
 		TestKeyFillsFinishBlocksAndDearestRowsProject5,
 		TestKeyFillsFinishBlocksAndDearestRowsProject6,
 		TestKeyFillsFinishBlocksAndDearestRowsProject7,
+		TestKeyFillsFinishBlocksAndDearestRowsProject8,
 		TestKeyFillsFinishBlocksAndDearestRowsServer1,
 		TestKeyFillsFinishBlocksAndDearestRowsWriteSuggestions,
 	} {
@@ -191,6 +197,9 @@ func TestKeyFillsFinishBlocksAndDearestRowsProject6(t *testing.T) { proveKeyFill
 func TestKeyFillsFinishBlocksAndDearestRowsProject7(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsProject8(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsServer1(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
@@ -206,12 +215,12 @@ func TestAKeyFillNamesTheTableWhoseDearestRowCannotFit(t *testing.T) {
 	changeRow(t, proof.database, fmt.Sprintf(`create function dear_key_fill_row() returns trigger language plpgsql as $$
 		begin
 			perform pg_sleep(%f);
-			return new;
+			return null;
 		end $$;
-		create trigger dear_key_fill_row before update on handoffs for each row execute function dear_key_fill_row()`, proof.limit.Seconds()*1.2))
+		create trigger dear_key_fill_row after update on handoffs for each row execute function dear_key_fill_row()`, proof.limit.Seconds()*1.2))
 	settled := unsettledKeyFillRows(t, proof.database, fills[0])
 	run, err := proof.run(t, fills[0], keyFillDearest, keyFillDearest)
-	if err == nil || !ReadSQLState(err).Is("25P04") || !strings.Contains(err.Error(), "fill the keys of handoffs: one row of handoffs") {
+	if err == nil || !ReadSQLState(err).Is(pgerrcode.QueryCanceled) || !strings.Contains(err.Error(), "fill the keys of handoffs: one row of handoffs") {
 		t.Fatalf("a row dearer than %s made the fill answer %v, want an error that names handoffs", proof.limit, err)
 	}
 	for _, batch := range run.batches {
@@ -221,6 +230,24 @@ func TestAKeyFillNamesTheTableWhoseDearestRowCannotFit(t *testing.T) {
 	}
 	if left := unsettledKeyFillRows(t, proof.database, fills[0]) - settled; run.changed != 1 || left != 1 {
 		t.Errorf("the fill left %d of %d rows without their keys, want its one row", left, run.changed)
+	}
+}
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestAKeyFillWithALongerLimitForOneRowWritesNoOtherTable(t *testing.T) {
+	fills := slices.DeleteFunc(scheduledKeyFills(t), func(fill keyFill) bool { return fill.rowLimit == 0 })
+	if len(fills) == 0 {
+		t.Fatal("no key fill has a longer limit for one row")
+	}
+	proof := openKeyFillProof(t, fills)
+	for _, fill := range fills {
+		if fed := RowSecurityClasses.fedBy(fill.table); len(fed) != 1 {
+			t.Errorf("the fill %s passes keys on to %v, want it to write its own table alone: a lock that it asks for after a long computation can have a save that waits for its row cancelled",
+				fill.progress, slices.Sorted(maps.Keys(fed)))
+		}
+		if _, err := proof.run(t, fill, keyFillDearest, keyFillDearest); err != nil {
+			t.Errorf("fill one row of %s, where a write of another table stops the fill: %v", fill.over, err)
+		}
 	}
 }
 
@@ -371,7 +398,7 @@ type keyFillMeter struct {
 func (m *keyFillMeter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if data.SQL == keyFillTransactionSetting {
+	if data.SQL == keyFillTransactionSetting || data.SQL == keyFillRowTransactionSetting {
 		m.began, m.open, m.saved = time.Now(), true, m.filled
 		m.tries++
 	}
@@ -497,6 +524,9 @@ func (p keyFillProof) run(t *testing.T, fill keyFill, first, last int) (keyFillR
 	}
 	changeRow(t, p.database, `insert into key_fills (table_name, next_block) values ($1, $2)
 		on conflict (table_name) do update set next_block = excluded.next_block, stale = 0, filled = 0, done_at = null`, fill.progress, run.number)
+	if fill.waitsFor != nil {
+		endStepsBeforeDirectPosts(t, p.database)
+	}
 	p.meter.take()
 	err := p.database.fillKeys(ctx, discardLog, RowSecurityClasses, []keyFill{fill})
 	run.tries, run.batches = p.meter.take()
@@ -512,7 +542,7 @@ func (p keyFillProof) run(t *testing.T, fill keyFill, first, last int) (keyFillR
 	var committed int64
 	for _, batch := range run.batches {
 		committed += batch.rows
-		if batch.took >= p.limit {
+		if batch.took >= p.limit+p.limit/10 {
 			t.Errorf("a transaction of the fill %s on %s committed %d rows after %s, past its limit of %s", fill.progress, fill.over, batch.rows, batch.took, p.limit)
 		}
 	}
@@ -538,9 +568,9 @@ func (p keyFillProof) plant(t *testing.T, fill keyFill, first, last int) (run ke
 		maps.Copy(row, fixture.dearest)
 		clones = slices.Concat(clones, fixture.named)
 	}
-	repairs = fill.over != fill.table
+	repairs = fill.over != fill.table || fixture.keyed
 	var emptied []string
-	if fill.over == fill.table {
+	if !repairs {
 		_, stripped := rowSecurityStoredProtection(t, p.database, fill.table)
 		for _, column := range stripped {
 			row[column] = `null`
@@ -593,11 +623,6 @@ func (p keyFillProof) plant(t *testing.T, fill keyFill, first, last int) (run ke
 				return err
 			}
 		}
-		if fixture.after != "" {
-			if _, err := tx.Exec(ctx, fixture.after); err != nil {
-				return err
-			}
-		}
 		return nil
 	})
 	if err != nil {
@@ -617,17 +642,26 @@ func (p keyFillProof) sourcesOf(t *testing.T, fill keyFill, place string) (named
 	switch fill.progress {
 	case "agent_sessions":
 		places = []string{`select t.actor ->> 'id' as place`, `select t.actor -> 'act' ->> 'session'`}
+	case "agent_sessions_projects":
+		source("events", `p.actor ->> 'kind' = 'session' and p.actor ->> 'id' = t.id`)
 	case "session_titles_writer":
 		source("events", `p.actor ->> 'kind' = 'session' and p.actor ->> 'id' = t.session_id and p.created_at = t.titled_at`)
+	case "comment_deliveries_error_author", "message_deliveries_error_author":
+		source("events", errorReceipts[fill.table].of("t", "p"))
+	case "comment_deliveries_error_receipts", "message_deliveries_error_receipts":
+		source("events", errorReceipts[fill.over].of("t", "p"))
+	case directPostBroadcastsStep, directPostRequestKeysStep:
+		source("broadcasts", `p.id = t.broadcast_id`)
+	case replyPreviewsStep:
+		source("events", `p.type like 'message.%' and p.payload ->> 'id' = t.id::text and p.payload ? 'reply_body'`)
+	case directPostsStep:
+		source("events", `p.type = 'comment.created' and p.payload ->> 'id' = t.id::text`)
+	case "definitions_answer_author":
+		source("agent_sessions", `p.id = t.writer and p.placed_by_broker`)
 	case "search_records":
 		source("agent_sessions", `t.caller_kind = 'session' and p.id = t.caller_id`)
 	case "search_opened_hits":
 		source("search_records", `p.id = t.search_id`)
-	case "search_term_queue":
-		source("search_term_queue_sources", `p.id = t.id`)
-	case "messages_undelivered_identities":
-		source("outbox_role_undelivered_notes", `p.message_id = t.id`)
-		fallthrough
 	default:
 		for _, held := range RowSecurityClasses.stampSources(fill.over) {
 			source(held.Table, held.On)
@@ -654,15 +688,35 @@ func unsettledKeyFillRows(t *testing.T, database *Store, fill keyFill) int64 {
 			cross join lateral (values (case when t.actor ->> 'kind' = 'session' then t.actor ->> 'id' end), (t.actor -> 'act' ->> 'session')) writer(session)
 			where writer.session <> '' and not exists (select from public.agent_sessions held
 				where held.id = writer.session and (held.project_key is not null or held.owner = 'session:' || writer.session))`
+	case "agent_sessions_projects":
+		statement = `select count(*) from public.agent_sessions t where t.project_key is null and exists (select from public.events e
+			join public.projects known on known.key = e.actor ->> 'project' where e.actor ->> 'kind' = 'session' and e.actor ->> 'id' = t.id)`
 	case "session_titles_writer":
 		statement = `select count(*) from public.session_titles t where exists (select from public.events e
 			where e.actor ->> 'kind' = 'session' and e.actor ->> 'id' = t.session_id and e.created_at = t.titled_at
 				and e.actor -> 'origin' ->> 'session_title' = t.title and t.writer_actor is distinct from e.actor)`
-	case "comment_list_mark_sources":
-		statement = `select count(*) from public.comments t where not exists (select from public.comment_list_mark_sources s
-			where s.comment_id = t.id and s.issue_key is not distinct from t.issue_key and s.artifact_id is not distinct from t.artifact_id
-				and (s.project_key, s.owner, s.parties, s.target_project_keys, s.target_owner_required, s.target_parties, s.reader_person)
-					is not distinct from (t.project_key, t.owner, t.parties, t.target_project_keys, t.target_owner_required, t.target_parties, t.reader_person))`
+	case "comment_deliveries_error_author", "message_deliveries_error_author":
+		statement = `select count(*) from public.` + fill.table + ` t where exists (select from public.events e
+			where ` + errorReceipts[fill.table].of("t", "e") + ` and t.error_author is distinct from e.actor)`
+	case "comment_deliveries_error_receipts", "message_deliveries_error_receipts":
+		statement = `select count(*) from public.` + fill.over + ` t join public.events e on ` + errorReceipts[fill.over].of("t", "e") + `
+			where not t.target_project_keys <@ e.target_project_keys`
+	case directPostBroadcastsStep:
+		statement = `select count(*) from public.broadcasts t where exists (select from public.comments c
+			where c.broadcast_id = t.id and not t.target_project_keys @> array[c.project_key])`
+	case directPostRequestKeysStep:
+		statement = `select count(*) from public.request_keys t join public.broadcasts b on b.id::text = t.recovery ->> 'broadcast_id'
+			where exists (select from public.comments c where c.broadcast_id = b.id) and not b.target_project_keys <@ t.target_project_keys`
+	case replyPreviewsStep:
+		statement = `select count(*) from public.messages t join public.messages p on p.id = t.in_reply_to
+			join public.events e on e.type like 'message.%' and e.payload ->> 'id' = t.id::text and e.payload ? 'reply_body'
+			where not p.project_key = any(e.target_project_keys || e.subject_project)`
+	case directPostsStep:
+		statement = `select count(*) from public.events t join public.comments c on c.id::text = t.payload ->> 'id' and c.direct_session_id is not null
+			where t.type = 'comment.created' and t.subject_project is distinct from c.project_key`
+	case "definitions_answer_author":
+		statement = `select count(*) from public.definitions t join public.agent_sessions p on p.id = t.writer and p.placed_by_broker
+			where t.agent_answer is not null and p.project_key is not null and not t.copied_project_keys @> array[p.project_key]`
 	default:
 		metadata := rowSecurityMetadataOf(t, fill.table)
 		stored, expected := make([]string, len(metadata.Columns)), make([]string, len(metadata.Columns))

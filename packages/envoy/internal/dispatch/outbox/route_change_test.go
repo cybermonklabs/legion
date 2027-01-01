@@ -2,7 +2,6 @@ package outbox
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"testing"
 
@@ -11,150 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-func TestARouteChangeKeepsAMentionCopyBehindAnEarlierEvent(t *testing.T) {
-	t.Parallel()
-	const (
-		route = `update issues set route = 'session:s1' where key = 'T-1'`
-		claim = `update issues set claimed_by = '{"kind": "session", "id": "s1"}', claimed_at = now() where key = 'T-1'`
-	)
-	routed := map[string]any{"changed_fields": []string{"route"}}
-	claimed := map[string]any{"claimed_by": map[string]any{"kind": "session", "id": "s1"}}
-	for _, tc := range []struct {
-		name         string
-		write        string
-		event        string
-		payload      map[string]any
-		afterComment bool
-		passes       bool
-	}{
-		{name: "the route moved as the API moves it, with issue.updated, before the comment", write: route, event: "issue.updated", payload: routed},
-		{name: "the route moved as the API moves it, with issue.updated, after the comment", write: route, event: "issue.updated", payload: routed, afterComment: true},
-		{name: "s1 took the claim, with issue.claimed, after the comment", write: claim, event: "issue.claimed", payload: claimed, afterComment: true},
-		{name: "control: the route moved by direct SQL, with no event, after a batch read the comment", write: route, afterComment: true, passes: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := context.Background()
-			database := storetest.Open(t)
-			broker := events.NewBroker()
-			route := "session:s2"
-			seedIssue(t, database, "T-1", &route)
-			alice := model.Actor{Kind: "user", ID: "alice"}
-			earlier := appendEvent(t, database, broker, model.Event{
-				IssueKey: new("T-1"), Type: "message.created", Actor: alice,
-				Payload: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0303", IssueKey: new("T-1"), Body: "earlier"},
-			})
-			s1, s2 := contracts.LegacyAgentSubject("s1"), contracts.LegacyAgentSubject("s2")
-			publisher := &recordingPublisher{failTopic: s2}
-			deps := Deps{Store: database, Publisher: publisher, Broker: broker}
-			holder := holding(t, deps)
-			holder.scan(ctx, unfenced{})
-			if owed, next, _, _ := eventRecord(t, database, earlier.ID); !slices.Equal(owed, []string{s2}) || next == nil {
-				t.Fatalf("the earlier event owes %v, next attempt %v, want s2's subject alone, backed off", owed, next)
-			}
-
-			write := func() {
-				tx, err := database.Pool.Begin(ctx)
-				if err != nil {
-					t.Fatalf("begin the write: %v", err)
-				}
-				defer func() { _ = tx.Rollback(ctx) }()
-				if _, err := tx.Exec(ctx, tc.write); err != nil {
-					t.Fatalf("write %q: %v", tc.write, err)
-				}
-				if tc.event != "" {
-					if _, err := broker.Append(ctx, tx, model.Event{
-						IssueKey: new("T-1"), Type: tc.event, Actor: alice, Payload: tc.payload,
-					}); err != nil {
-						t.Fatalf("append %s: %v", tc.event, err)
-					}
-				}
-				if err := tx.Commit(ctx); err != nil {
-					t.Fatalf("commit the write: %v", err)
-				}
-			}
-			if !tc.afterComment {
-				write()
-			}
-			const body = "@session:s1 look"
-			commentID := seedComment(t, database, "T-1", alice, body, nil)
-			comment := appendEvent(t, database, broker, model.Event{
-				IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
-				Payload: model.CommentEventPayload{Comment: model.Comment{
-					ID: commentID, IssueKey: new("T-1"), Body: body,
-					Mentions: []model.Mention{{Target: "session:s1", Delivery: "steer"}},
-				}},
-			})
-			seedDelivery(t, database, commentID, "session:s1", "s1", "failed")
-			if _, err := database.Pool.Exec(ctx, `
-				insert into comment_fallback_copies (comment_id, destination, event_id, session_id) values ($1, $2, $3, 's1')
-			`, commentID, s1, comment.ID); err != nil {
-				t.Fatalf("hold s1's copy as a fallback row: %v", err)
-			}
-			switch {
-			case tc.afterComment:
-				if tc.event == "" {
-					holder.scan(ctx, unfenced{})
-				}
-				write()
-			case tc.event != "":
-				holder.scan(ctx, unfenced{})
-			}
-			holder.publishFallbackCopies(ctx, unfenced{})
-			dueNow(t, database, earlier.ID)
-			done := func() bool {
-				var waiting int
-				if err := database.Pool.QueryRow(ctx, `
-					select count(*) from events where issue_key = 'T-1' and published_at is null
-				`).Scan(&waiting); err != nil {
-					t.Fatalf("count T-1's unpublished events: %v", err)
-				}
-				return waiting == 0 && slices.ContainsFunc(publisher.all(), func(item contracts.Envelope) bool {
-					return item.Topic == s1 && item.SourceEventID == fmt.Sprint(comment.ID)
-				})
-			}
-			for round := 0; round < 5 && !done(); round++ {
-				if _, err := database.Pool.Exec(ctx, `
-					update events set next_attempt_at = now() - interval '1 second' where issue_key = 'T-1' and published_at is null
-				`); err != nil {
-					t.Fatalf("make T-1's events due: %v", err)
-				}
-				holder.scan(ctx, unfenced{})
-				if _, err := database.Pool.Exec(ctx, `update comment_fallback_copies set next_attempt_at = now() - interval '1 second' where comment_id = $1`, commentID); err != nil {
-					t.Fatalf("make the row due: %v", err)
-				}
-				holder.publishFallbackCopies(ctx, unfenced{})
-			}
-			var unpublished []string
-			if err := database.Pool.QueryRow(ctx, `
-				select coalesce(array_agg(type || ' ' || coalesce(publish_error, '') order by id), '{}') from events where issue_key = 'T-1' and published_at is null
-			`).Scan(&unpublished); err != nil {
-				t.Fatalf("read T-1's unpublished events: %v", err)
-			}
-			t.Logf("unpublished events of T-1 after the rounds: %v", unpublished)
-
-			var got []string
-			for _, item := range publisher.all() {
-				if item.Topic == s1 && !slices.Contains(got, item.SourceEventID) &&
-					(item.SourceEventID == fmt.Sprint(earlier.ID) || item.SourceEventID == fmt.Sprint(comment.ID)) {
-					got = append(got, item.SourceEventID)
-				}
-			}
-			inOrder := []string{fmt.Sprint(earlier.ID), fmt.Sprint(comment.ID)}
-			t.Logf("s1 took events %v (earlier %d, comment %d)", got, earlier.ID, comment.ID)
-			switch {
-			case !tc.passes && !slices.Equal(got, inOrder):
-				t.Fatalf("s1 took %v, want the earlier event and then the comment %v", got, inOrder)
-			case tc.passes && !slices.Equal(got, []string{inOrder[1], inOrder[0]}):
-				t.Fatalf("control: s1 took %v, want the comment first, as a route moved with no event lets it", got)
-			}
-		})
-	}
-}
 
 func TestARecordThatWritesNoOwedKeysLeavesAMentionCopyWaiting(t *testing.T) {
 	t.Parallel()
@@ -164,7 +23,7 @@ func TestARecordThatWritesNoOwedKeysLeavesAMentionCopyWaiting(t *testing.T) {
 			ctx := context.Background()
 			moved := recordAfterARouteMove(t, tc.record)
 			owed, _, _, _ := eventRecord(t, moved.database, moved.earlier)
-			by, err := copyHolder(ctx, moved.deps, moved.comment, moved.s1, "s1")
+			by, err := copyrule.Holder(ctx, moved.database.Pool, moved.comment, moved.s1, nil)
 			if err != nil {
 				t.Fatalf("read the rule: %v", err)
 			}
@@ -172,10 +31,10 @@ func TestARecordThatWritesNoOwedKeysLeavesAMentionCopyWaiting(t *testing.T) {
 			if by == nil || by.EventID != moved.earlier {
 				t.Fatalf("s1's copy waits behind %s, want the earlier event %d: it owes s1 a send since the route moved", describeHolder(by), moved.earlier)
 			}
-			if _, err := moved.database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, moved.earlier); err != nil {
+			if _, err := moved.database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = $1`, moved.earlier); err != nil {
 				t.Fatalf("publish the earlier event: %v", err)
 			}
-			if by, err := copyHolder(ctx, moved.deps, moved.comment, moved.s1, "s1"); err != nil || by != nil {
+			if by, err := copyrule.Holder(ctx, moved.database.Pool, moved.comment, moved.s1, nil); err != nil || by != nil {
 				t.Fatalf("control: with the earlier event published, s1's copy waits behind %s (%v), want nothing", describeHolder(by), err)
 			}
 		})
@@ -191,7 +50,7 @@ func TestARecordWithoutTheHoldWritesNoOwedColumnsOfAnEventItPublishes(t *testing
 			var neither, both bool
 			if err := moved.database.Pool.QueryRow(context.Background(), `
 				select owed_keys is null and owed_seq is null, coalesce(owed_keys = '{}' and owed_seq = $2, false)
-				from events where id = $1
+				from event_delivery where id = $1
 			`, moved.updated, moved.lastSeq).Scan(&neither, &both); err != nil {
 				t.Fatalf("read issue.updated's owed columns: %v", err)
 			}
@@ -217,7 +76,6 @@ var recordsAfterARouteMove = []struct {
 
 type routeMoveRecord struct {
 	database                  *store.Store
-	deps                      Deps
 	earlier, comment, updated int64
 	lastSeq                   int
 	s1                        string
@@ -233,7 +91,7 @@ func recordAfterARouteMove(t *testing.T, record string) routeMoveRecord {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	earlier := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: alice,
-		Payload: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0404", IssueKey: new("T-1"), Body: "earlier"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0404", IssueKey: new("T-1"), Body: "earlier"}},
 	})
 	s1, s2 := contracts.LegacyAgentSubject("s1"), contracts.LegacyAgentSubject("s2")
 	deps := Deps{Store: database, Publisher: &recordingPublisher{failTopic: s2}, Broker: broker}
@@ -260,7 +118,7 @@ func recordAfterARouteMove(t *testing.T, record string) routeMoveRecord {
 	}
 	updated, err := broker.Append(ctx, tx, model.Event{
 		IssueKey: new("T-1"), Type: "issue.updated", Actor: alice,
-		Payload: map[string]any{"changed_fields": []string{"route"}},
+		Payload: model.IssueEventPayload{Changed: []string{"route"}},
 	})
 	if err != nil {
 		t.Fatalf("append issue.updated: %v", err)
@@ -282,25 +140,25 @@ func recordAfterARouteMove(t *testing.T, record string) routeMoveRecord {
 	}
 	switch record {
 	case "lost":
-		if holds, err := recordBatch(ctx, deps, outcomes, uuid.New(), graphWrite{}); err != nil || holds {
+		if holds, _, err := recordBatch(ctx, deps, outcomes, uuid.New(), graphWrite{}); err != nil || holds {
 			t.Fatalf("record without the hold: holds %v, %v; want the hold another's", holds, err)
 		}
 	case "previous":
 		if _, err := database.Pool.Exec(ctx, `
-			update events set published_destinations = published_destinations || $2::text[], published_at = now(),
+			update event_delivery_state set published_destinations = published_destinations || $2::text[], published_at = now(),
 				publish_error = null, next_attempt_at = null
 			where id = $1 and published_at is null
 		`, updated.ID, []string{item.Topic}); err != nil {
 			t.Fatalf("record issue.updated as the previous release does: %v", err)
 		}
 	case "held":
-		if holds, err := recordBatch(ctx, deps, outcomes, holder.instance, graphWrite{}); err != nil || !holds {
+		if holds, _, err := recordBatch(ctx, deps, outcomes, holder.instance, graphWrite{}); err != nil || !holds {
 			t.Fatalf("record with the hold: holds %v, %v; want the hold this process's", holds, err)
 		}
 	}
 	var published bool
-	if err := database.Pool.QueryRow(ctx, `select published_at is not null from events where id = $1`, updated.ID).Scan(&published); err != nil || !published {
+	if err := database.Pool.QueryRow(ctx, `select published_at is not null from event_delivery where id = $1`, updated.ID).Scan(&published); err != nil || !published {
 		t.Fatalf("issue.updated published %v (%v), want published by the record", published, err)
 	}
-	return routeMoveRecord{database: database, deps: deps, earlier: earlier.ID, comment: comment.ID, updated: updated.ID, lastSeq: lastSeq, s1: s1}
+	return routeMoveRecord{database: database, earlier: earlier.ID, comment: comment.ID, updated: updated.ID, lastSeq: lastSeq, s1: s1}
 }

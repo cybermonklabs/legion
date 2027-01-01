@@ -22,7 +22,7 @@ LEGION_E2E_REVIEW_APP_KEY_COMMAND='<command that prints the review App PEM priva
   bash scripts/e2e/claude-backend-tmux.sh     # the same through an Anthropic-compatible model gateway: no Anthropic key
 LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 file> \
   bash scripts/e2e/claude-backend-tmux.sh     # the same on the proxy route: no review App key command, both roles the implement App
-LEGION_E2E_PROOF_HUMAN_SECRET=GITHUB_APP_SJAWHAR_AGENT \
+LEGION_E2E_PROOF_HUMAN_SECRET="${LEGION_E2E_PROOF_HUMAN_SECRET:?set the deployment proof App profile}" \
 LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 file holding the gateway key> LEGION_E2E_MODEL_BASE_URL=<the in-cluster model gateway's base URL> \
   bash scripts/e2e/claude-backend-tmux.sh     # the same from a Legion issue pod, on the proxy route, whose gh is not the proof human
 ```
@@ -34,7 +34,7 @@ The key is written 0600, never printed and never in an argv, and the subshell's 
 
 ```sh
 (
-  key=$(mktemp)   # 0600 already
+  key=$(mktemp -p /dev/shm)   # 0600 already, and in memory alone
   trap 'rm -f "$key"' EXIT
   <runner> <GATEWAY_KEY_NAME> -- sh -c 'umask 077; printf %s "$<GATEWAY_KEY_NAME>" >"$1"' sh "$key" &&
     LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_MODEL_BASE_URL=<gateway base URL> \
@@ -50,7 +50,10 @@ This script keeps its key file and gateway.
 **CI does not run this script.**
 It runs in two places.
 On a devbox it runs from the operator's own Oh My Pi session, on either route to GitHub below, and that session's `gh` is the proof human.
-In a Legion issue pod it runs on the proxy route, with `LEGION_E2E_MODEL_ROUTE=key-file`, the model gateway's key file as `LEGION_E2E_ANTHROPIC_KEY_FILE`, `LEGION_E2E_MODEL_BASE_URL` the in-cluster model gateway, `LEGION_E2E_PROOF_HUMAN_SECRET=GITHUB_APP_SJAWHAR_AGENT` and no `LEGION_E2E_REVIEW_APP_KEY_COMMAND`.
+In a Legion issue pod it runs on the proxy route, with `LEGION_E2E_MODEL_ROUTE=key-file` and the model gateway's key file as `LEGION_E2E_ANTHROPIC_KEY_FILE`.
+Set `LEGION_E2E_MODEL_BASE_URL` to the in-cluster model gateway and `LEGION_E2E_PROOF_HUMAN_SECRET` to the deployment's broker profile for the proof App.
+That App's bot login must be the one `lib/workflow.sh` holds fixed in `proof_human_login`, which [`require_proof_human`](./lib/workflow.md#libworkflowsh) compares with: a proof App of another login, or one GitHub renamed, fails the run before its first write until that line names its login.
+Leave `LEGION_E2E_REVIEW_APP_KEY_COMMAND` unset.
 It proves `worker_backends` on the tmux runtime: a real Go daemon whose `legion.yaml` puts the implementer on Claude Code (`worker_backends:
 {implementer: claude}`) drives one scratch Dispatch issue, a real Oh My Pi architect and planner take it to implementing, the implementer runs as `legion claude-bridge -- claude -p …` in its pane, and its completion moves the issue to testing, where the daemon starts an Oh My Pi tester.
 That tester's verdict `fail` sends the issue back from testing once, for a second step of the same Claude Code implementer, live in its relaunched pane, which is the step the run's reading of its own step records judges.
@@ -138,18 +141,19 @@ an Oh My Pi pane calls its own profile's `baseUrl`, which outranks it), and unde
 With `LEGION_E2E_MODEL_BASE_URL` named it holds that endpoint to more ([`lib/model-endpoint.sh`](./lib/model-endpoint.md#libmodel-endpointsh)):
 `GET /v1/models` with no key must not answer 200, or the endpoint checks no key;
 the alias its `GET /key/info` names for the key is noted (or that it names none); and the agents' key file, when it is another file, is held to the same.
-The run copies the pane's key once into its work directory, 0600, and writes the implementer's claim directory (`<state>/claude/<claim token>`, which the daemon creates only when missing) before the claim exists:
+The run copies the pane's key once into a private directory it makes in `/dev/shm`, 0600, and writes the implementer's claim directory (`<state>/claude/<claim token>`, which the daemon creates only when missing) before the claim exists:
 a `settings.json` whose `apiKeyHelper` is a command that prints that copy, and whose `model` is `claude-sonnet-5`.
 So no pane's environment carries `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_OAUTH_TOKEN`, `ANTHROPIC_FOUNDRY_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, which the watcher checks for every agent process, and the key is in no argv and no transcript.
 `CLAUDE_E2E_EVIDENCE_DIR` names the evidence directory; by default it is a fresh one under `/tmp`.
 `LEGION_E2E_PROOF_HUMAN_SECRET` (optional, no default) gives the run its proof human where the caller's `gh` is not it, as in a Legion issue pod (the proof human, below).
 
-The rig is scratch Postgres, NATS, Envoy listener and native Dispatch from [`lib/rig.sh`](./lib/rig.md#librigsh), the workflow's vocabulary from [`lib/workflow.sh`](./lib/workflow.md#libworkflowsh), the transcript checks from [`lib/claude-transcript.sh`](./lib/claude-transcript.md#libclaude-transcriptsh) over the transcript's file on the devbox, `admission_cap: 1`, and the design gate off, so the architect's gate registration starts planning with no approval.
+The rig is scratch Postgres, NATS, Envoy listener and native Dispatch from [`lib/rig.sh`](./lib/rig.md#librigsh), the workflow's vocabulary from [`lib/workflow.sh`](./lib/workflow.md#libworkflowsh), the transcript checks from [`lib/claude-transcript.sh`](./lib/claude-transcript.md#libclaude-transcriptsh) over the transcript's file on the devbox, `admission_cap: 1`, and the design gate off, so planning starts with no approval.
 The deployment's Postgres and NATS, the proof human's `gh`, the two GitHub routes, the listener, Dispatch and the pane watcher are provided by [`lib/tmux-deployment.sh`](./lib/tmux-deployment.md#libtmux-deploymentsh), which [`multi-task-release.sh`](./multi-task-release.md#multi-task-releasesh) also uses.
 The Dispatch start and daemon configuration helpers come from [`lib/rig-services.sh`](./lib/rig-services.md#librig-servicessh), which [`single-node-acceptance.sh`](./single-node-acceptance.md) also uses.
 Postgres is a private cluster of the checkout's `packages/daemon/docker/legion-testpg` (with `psql`, which creates its `dispatch` database and reads the daemon's database there), its data directory in the run's work directory (`LEGION_TESTPG_DIR`) and its log the evidence's `logs/postgres.log`, on a socket in that directory alone for user `legion_e2ecc` with no password;
 and NATS is the nats-server at the version `go list -m` reads from `packages/envoy/go.mod`, built in that module from its go.mod and go.sum into the run's work directory (`lib/nats-server.sh`'s `build_nats_server`) and then started with `-p -1`, so the kernel chooses its port, which the run reads from the server's log.
 Neither is a container: a test must not publish a host port that Docker chooses.
+`prerequisites` still asks once whether a Docker daemon answers ([`choose_rig_backend`](./lib/rig-services.md#librig-servicessh)), only so that [`refuse_leftovers`](./lib/leftovers.md) lists the containers an earlier run may have left.
 `prerequisites` refuses, by name, a host where `legion-testpg check` finds no PostgreSQL server, no `en_US.UTF-8` locale, no pgvector or no pg_textsearch.
 Without `PGBIN`, `legion-testpg` looks under `/usr/lib/postgresql`, where a Legion pod has PostgreSQL.
 Elsewhere, set `PGBIN` to a PostgreSQL 18 bin directory with pgvector and pg_textsearch, such as the directory of the Bazel-fetched `//bazel/postgres:bin_postgres`.
@@ -162,13 +166,13 @@ that binary outranks the invocation, so the run installs nothing, both plugin in
 That build refuses any Bun but the release the repository's `.bun-version` pins, so the `bun` first on the run's `PATH` must be that release:
 `prerequisites` asks that bun once for its release and the binary it runs ([`pinned_bun`](./lib/rig.md#librigsh)) and refuses another release by name, and a bun that cannot run with its own words.
 On a devbox whose version manager defaults to another release, put the pinned release's own `bin` directory first on `PATH` for the run.
-With no `claude` on `PATH` (and `npm` there instead), `prerequisites`, once the proof human and the smoke repository have passed it, installs the Claude Code `/opt/legion/claude-code` pins as an issue pod's own Claude launch does (`claudeCodeBlock`, `packages/daemon/internal/runtime/sandbox/plugins.go`):
+With no `claude` on `PATH` (and `npm` there instead), `prerequisites`, once the proof human and the smoke repository have passed it, installs the Claude Code `/opt/legion/claude-code` pins as an issue pod's own Claude launch does (`claudeCodeBlock`, `packages/daemon/internal/runtime/rolestart/argv.go`):
 it copies that directory's `package.json` and `package-lock.json` into `$work/claude-code`, runs `npm ci --ignore-scripts --omit=dev` there with a cache in the work directory, which it deletes once `npm ci` has succeeded, and its output in the evidence's `logs/claude-code-install.log`, refuses a binary whose `--version` does not name the release `package.json` pins, naming both, and runs the platform package's own `claude` (`linux-x64` on x86_64, `linux-arm64` on aarch64), which `LEGION_CLAUDE_PATH` then names.
 Legion's role Apps reach GitHub by one of two routes (`read_role_apps`, `write_role_apps`).
 On the key route, where `LEGION_E2E_REVIEW_APP_KEY_COMMAND` is given:
 the daemon runs the implement App's `token_command`, `agent-secrets <implement App secret> … -- …` (`agent-secrets`, which `prerequisites` requires on `PATH`;
 the secret name `LEGION_E2E_IMPLEMENT_APP_SECRET` gives), so that App's installation tokens come from the secrets broker's github-app secret, while the review App's key is resolved before the daemon starts:
-`prerequisites` runs `LEGION_E2E_REVIEW_APP_KEY_COMMAND` once, here on the driver, in the operator's own environment, into `$work/app-key/review/key.pem` (0600, in a directory of mode 0700 that cleanup removes on every exit), and the daemon reads it through that App's `private_key_command`, a `cat` of that file, and mints and renews that App's tokens from the key itself.
+`prerequisites` runs `LEGION_E2E_REVIEW_APP_KEY_COMMAND` once, here on the driver, in the operator's own environment, into `app-key/review/key.pem` of the run's private directory in `/dev/shm` (0600, in a directory of mode 0700 that cleanup removes on every exit), and the daemon reads it through that App's `private_key_command`, a `cat` of that file, and mints and renews that App's tokens from the key itself.
 The proxy route, where no key command is given, is a Legion issue pod's, whose secrets broker serves no review App:
 both roles act as the implement App `legion-implementer`, and `legion.yaml`'s `github_apps` names that App alone with `one_app_for_both_roles: true`, the daemon's setting that gives the review role that App.
 Every GitHub call the run makes with a role's credential goes through the secrets broker's airlock proxy, so no process of the run holds a GitHub token or an App key, only placeholders that the proxy alone replaces.
@@ -180,11 +184,11 @@ The listener and Dispatch run outside any proxy run.
 The daemon is on `dispatch_token_broker`, as a daemon that configures `dispatch_url` must be: it trades a placeholder machine identity at this checkout's `packages/dispatch/e2e/fake-broker.ts` ([`lib/dispatch-broker.sh`](./lib/dispatch-broker.md#libdispatch-brokersh)) for a token of `legion-daemon:<project>`, which the run's Dispatch reads back there, and `dispatch_token_file` is the panes' bearer alone.
 That trade environment is set with `env` right before `legion start`, inside the proxy run, and each role's `token_command` first gives its `agent-secrets` this shell's own broker and identity back (`github_apps_client_preamble`).
 On either route `prerequisites` proves each App from a token of its own ([`read_app_logins`](./lib/workflow.md#libworkflowsh)) before the run's first write, and the run's notes name in one line each role's App, by its login and id, and its broker profile, and the proof human's App and profile (`note_github_route`).
-The proof human is the devbox's ordinary `gh` acting as `sjawhar-agent[bot]` ([`require_proof_human`](./lib/workflow.md#libworkflowsh)), so the run starts from the operator's own Oh My Pi session.
+The proof human is the devbox's ordinary `gh` acting as the proof App’s bot account ([`require_proof_human`](./lib/workflow.md#libworkflowsh)), so the run starts from the operator's own Oh My Pi session.
 A Legion issue pod has no such session, and its `gh` acts as the pod's own role App, so there `LEGION_E2E_PROOF_HUMAN_SECRET` names a broker proxy profile of the proof human's App, in the form `agent-secrets <NAME> --target <owner>/<repo> -- <command>` takes:
 `agent-secrets` puts a placeholder, never a token, in the variable `<NAME>` and points its command's `HTTPS_PROXY` and CA variables at the broker's proxy, which puts the App's token in place of the placeholder on the smoke repository's calls alone.
 The run writes a `gh` of its own into a 0700 directory of its work directory, which runs the real `gh` (the first on `PATH` that is the program itself, past the pod's `/opt/legion/bin/gh`, a wrapper that refuses `GH_TOKEN`) under `agent-secrets <NAME> --target sjawhar/legion-smoke --ttl 2h`, with `GH_TOKEN` the placeholder and a 0700 `GH_CONFIG_DIR` of its own, and puts that directory first on the driver's `PATH`:
-every `gh` call of the driver and its libraries, under `timeout` too, then acts as the proof human, which `require_proof_human` holds to `sjawhar-agent[bot]` as on a devbox.
+every `gh` call of the driver and its libraries, under `timeout` too, then acts as the proof human, which `require_proof_human` checks against the proof App’s bot account as on a devbox.
 The run's notes name the profile and the real `gh`.
 The daemon, the listener and Dispatch are given the `PATH` from before, so none of them, and no pane, finds that `gh`: each keeps its own credentials.
 A value that is not letters, digits and underscores, at most 64 and not beginning with a digit, is refused without being printed.

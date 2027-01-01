@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"strings"
 
@@ -92,14 +93,15 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 	var err error
 	if claim.IsController(c.Role, c.Issue, c.Tree) {
 		err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-			c.TreeEpoch = 0
+			c.OperatorTree = false
 			var err error
 			c.Over, err = s.putClaim(ctx, tx, c)
 			return err
 		})
 	} else {
-		err = TransactScoped(ctx, s.pool, "admit claim", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-			if c.State == supervise.StateFailed || (c.State == supervise.StateQueued && c.Launched()) {
+		checkMovedTree := supervise.IsGone(c.State) || (c.State == supervise.StateQueued && c.Launched())
+		bind := func(ctx context.Context, tx pgx.Tx) error {
+			if checkMovedTree {
 				var tree string
 				err := tx.QueryRow(ctx, `select tree from issues where key = $1 and lower(project) = $2`, c.Issue, c.Project).Scan(&tree)
 				switch {
@@ -108,21 +110,36 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 					if err != nil {
 						return err
 					}
-					if previous.Epoch != c.TreeEpoch || !previous.HeldByOperator() {
+					left, err := claimLeftItsTree(ctx, tx, c.Token)
+					if err != nil {
+						return err
+					}
+					if left || !c.OperatorTree || !previous.HeldByOperator() {
 						c.Tree = tree
 					}
 				case err != nil && !errors.Is(err, pgx.ErrNoRows):
 					return fmt.Errorf("read the current tree of %s: %w", c.Issue, err)
 				}
 			}
-			epoch, err := treelifecycle.BindWork(ctx, tx, c.Project, c.Tree)
+			lifecycle, err := treelifecycle.BindWork(ctx, tx, c.Project, c.Tree)
 			if err != nil {
 				return err
 			}
-			c.TreeEpoch = epoch
-			c.Over, err = s.putClaim(ctx, tx, c)
-			return err
-		})
+			c.OperatorTree = lifecycle.Authority == treelifecycle.AuthorityOperator
+			if c.Over, err = s.putClaim(ctx, tx, c); err != nil {
+				return err
+			}
+			// No decision of this release reads tree_epoch; a daemon of the release before reads it after a rollback.
+			if _, err := tx.Exec(ctx, `update claims set tree_epoch = $2, tree_left = false where token = $1`, string(c.Token), int64(lifecycle.Epoch)); err != nil {
+				return fmt.Errorf("record the epoch claim %s joined for the release before: %w", c.Token, err)
+			}
+			return nil
+		}
+		if c.Role == claim.RoleArchitect && claim.IsTreeRoot(c.Issue, c.Tree) && !checkMovedTree {
+			err = Transact(ctx, s.pool, bind)
+		} else {
+			err = TransactScoped(ctx, s.pool, "admit claim", treelock.Exclusive(), bind)
+		}
 	}
 	if err != nil {
 		return supervise.Claim{}, fmt.Errorf("admit claim %s: %w", c.Token, err)
@@ -130,16 +147,44 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 	return c, nil
 }
 
+func claimLeftItsTree(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error) {
+	var left bool
+	err := tx.QueryRow(ctx, `select coalesce(tree_left, false) from claims where token = $1`, string(token)).Scan(&left)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, fmt.Errorf("read whether claim %s left its tree: %w", token, err)
+	}
+	return left, nil
+}
+
 func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 	if claim.IsController(c.Role, c.Issue, c.Tree) {
 		return nil
 	}
-	return TransactScoped(ctx, s.pool, "check launch", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelifecycle.CheckWork(ctx, tx, c.Project, c.Tree, c.TreeEpoch); err != nil {
+	check := func(ctx context.Context, tx pgx.Tx) error {
+		left, err := claimLeftItsTree(ctx, tx, c.Token)
+		if err != nil {
+			return err
+		}
+		if left {
+			return fmt.Errorf("launch claim %s: tree %s was opened again since the claim joined it: %w", c.Token, c.Tree, treelifecycle.ErrLifecycleClosed)
+		}
+		if err := treelifecycle.CheckWork(ctx, tx, c.Project, c.Tree, c.OperatorTree); err != nil {
 			return fmt.Errorf("launch claim %s: %w", c.Token, err)
 		}
+		stop, err := ClaimStartStop(ctx, tx, c.Token, c.LastStartRow)
+		if err != nil {
+			return err
+		}
+		if stop != 0 {
+			return fmt.Errorf("launch claim %s: start row %d at or before stop row %d: %w",
+				c.Token, c.LastStartRow, stop, supervise.ErrStartStopped)
+		}
 		return nil
-	})
+	}
+	if c.Role == claim.RoleArchitect && claim.IsTreeRoot(c.Issue, c.Tree) {
+		return Transact(ctx, s.pool, check)
+	}
+	return TransactScoped(ctx, s.pool, "check launch", treelock.Exclusive(), check)
 }
 
 func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree string, rootGeneration uint64) (treelifecycle.Lifecycle, bool, error) {
@@ -170,7 +215,7 @@ func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree st
 		var generation int64
 		var lingering, retroOpen bool
 		if err := tx.QueryRow(ctx, `select generation, linger_until is not null,
-			exists (select 1 from run_retros where tree = $1 and opened_at is not null and ended_at is null)
+			exists (select 1 from retro_lifecycles where tree = $1 and opened_at is not null and ended_at is null)
 			from issues where key = $1 for update`, tree).Scan(&generation, &lingering, &retroOpen); err != nil {
 			return fmt.Errorf("read workflow tree %s: %w", tree, err)
 		}
@@ -298,7 +343,7 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 	what := fmt.Sprintf("read the agents of the plan of %s", issue)
 	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) (map[claim.Agent]claim.Role, error) {
 		rows, err := tx.Query(ctx, (`with role_steps as materialized (
-			select s.issue, s.generation, s.role, s.agent, s.agent_key from plan_steps s
+			select s.issue, s.generation, s.role, s.agent, s.agent_key from retained_roles s
 			join issues i on i.key = s.issue and i.generation = s.generation
 			where i.key = $2 and lower(i.project) = $1), `+
 			pods.AgentRolesCTE("role_steps"))+
@@ -307,7 +352,11 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 			select s.role, s.role from role_steps s
 			join plan_roles r on r.issue = s.issue and r.generation = s.generation and r.role = s.role `+
 				pods.AgentRoleJoinSQL("s")+
-				` where s.agent_key <> 'owner' and (s.agent = '' or `+pods.OfAnotherRoleSQL("s")+`)`),
+				` where s.agent_key <> 'owner' and (s.agent = '' or `+pods.OfAnotherRoleSQL("s")+`)
+			union
+			select c.role, substr(c.token, length('legion-' || c.project || '-' || lower(c.issue) || '-') + 1)
+			from claims c where c.project = $1 and c.issue = $2 and not c.over
+			and exists (select 1 from task_agent_launches l where l.claim_token = c.token and l.ended_at is null)`),
 			project, issue)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)
@@ -328,8 +377,27 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 		if err := rows.Err(); err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)
 		}
+		if planned, ok := s.plannedAgents.Load(issue); ok {
+			for name, role := range planned.(map[claim.Agent]claim.Role) {
+				if _, held := agents[name]; !held && !pods.ClaimNameReserved(name, role) {
+					agents[name] = role
+				}
+			}
+		}
 		return agents, nil
 	})
+}
+
+// ExpectPlanAgents records the slots that the issue's own team runs the open tasks of its selected plan in, as
+// the issue's Dispatch snapshot names them. PlanAgents adds them, so the issue's next pod carries the slot of
+// every planned task, and a task of the plan does not need a pod replacement of its own when it starts. They are
+// kept in memory only: each read of the issue's snapshot records them again, also after a restart.
+func (s *Store) ExpectPlanAgents(issue string, agents map[claim.Agent]claim.Role) {
+	if len(agents) == 0 {
+		s.plannedAgents.Delete(issue)
+		return
+	}
+	s.plannedAgents.Store(issue, maps.Clone(agents))
 }
 
 func (s *Store) RunningTaskBranches(ctx context.Context, project, issue string) ([]string, error) {

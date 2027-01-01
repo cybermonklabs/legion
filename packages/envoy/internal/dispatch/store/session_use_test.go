@@ -19,8 +19,7 @@ func readSessionRow(t *testing.T, database *Store, session string) string {
 	var row string
 	if err := database.Pool.QueryRow(context.Background(), `
 		select coalesce((select coalesce(project_key, '-') || ' ' || case placed_by_broker when true then 'broker' when false then 'personal' else '-' end || ' ' || coalesce(person, '-') || ' ' || target_project_keys::text
-				|| case when to_jsonb(held) ->> 'placed_by_edge' = 'true' then ' edge' else '' end
-			from agent_sessions held where id = $1), 'no row')`, session).Scan(&row); err != nil {
+			from agent_sessions where id = $1), 'no row')`, session).Scan(&row); err != nil {
 		t.Fatalf("read the row of the session %s: %v", session, err)
 	}
 	return row
@@ -35,16 +34,13 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 	}
 	plant(t, database, "people", map[string]any{"email": "carol", "member_kind": "restricted"})
 	plant(t, database, "people", map[string]any{"email": "dave", "member_kind": "full"})
-	for _, reported := range []string{"", " an edge's report"} {
-		plant(t, database, "events", map[string]any{"type": "issue.updated", "actor": map[string]any{"kind": "session", "id": "wrote-before" + reported}})
-		plant(t, database, "events", map[string]any{"type": "issue.updated", "actor": map[string]any{"kind": "user", "id": "carol", "act": map[string]any{"session": "acted-before" + reported}}})
-		plant(t, database, "session_owners", map[string]any{"session_id": "tied-before" + reported, "login": "carol"})
-	}
+	plant(t, database, "events", map[string]any{"type": "issue.updated", "actor": map[string]any{"kind": "session", "id": "wrote-before"}})
+	plant(t, database, "events", map[string]any{"type": "issue.updated", "actor": map[string]any{"kind": "user", "id": "carol", "act": map[string]any{"session": "acted-before"}}})
+	plant(t, database, "session_owners", map[string]any{"session_id": "tied-before", "login": "carol"})
 
 	carol := SessionUse{Person: "carol", Projects: []string{"ALPHA"}}
 	dave := SessionUse{Person: "dave", Projects: []string{"BETA"}}
 	broker := func(use SessionUse) SessionUse { use.Broker = true; return use }
-	edge := func(use SessionUse) SessionUse { use.AtEdge = true; return use }
 	worker := func(project string) SessionUse {
 		return SessionUse{Broker: true, Project: project, Projects: []string{project}}
 	}
@@ -66,32 +62,14 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 		{"a colleague after a limited member", []SessionUse{carol, dave, carol}, []bool{true, true, true}, "ALPHA personal - {ALPHA,BETA}"},
 		{"a limited member after a credential of no person", []SessionUse{{}, carol}, []bool{true, true}, "- - - {ALPHA}"},
 		{"a credential of no person after a limited member", []SessionUse{carol, {}, carol}, []bool{true, true, true}, "ALPHA personal - {ALPHA}"},
+		{"a colleague whose token lost its whole list, after a limited member", []SessionUse{carol, {Person: "dave", Lost: []string{"BETA"}, Broker: true}}, []bool{true, true}, "ALPHA personal - {ALPHA,BETA}"},
+		{"a limited member's token that lost its only project", []SessionUse{{Person: "carol", Lost: []string{"ALPHA"}, Broker: true}}, []bool{true}, "- - carol {ALPHA}"},
+		{"a limited member's token that lost one of two projects", []SessionUse{{Person: "carol", Projects: []string{"BETA"}, Lost: []string{"ALPHA"}, Broker: true}}, []bool{true}, "BETA broker carol {ALPHA,BETA}"},
+		{"a full member's token whose lost project the row lacks", []SessionUse{dave, {Person: "dave", Projects: []string{"BETA"}, Lost: []string{"ALPHA"}}}, []bool{false, false}, "- - dave {ALPHA,BETA}"},
 		{"a limited member after a worker", []SessionUse{worker("BETA"), carol}, []bool{true, true}, "BETA broker - {ALPHA,BETA}"},
 		{"wrote-before", []SessionUse{carol}, []bool{true}, "- - - {ALPHA}"},
 		{"acted-before", []SessionUse{carol}, []bool{true}, "- - - {ALPHA}"},
 		{"tied-before", []SessionUse{carol}, []bool{true}, "- - - {ALPHA}"},
-		{"an edge's report", []SessionUse{edge(worker("ALPHA"))}, []bool{false}, "ALPHA - - {ALPHA} edge"},
-		{"an edge's report of a limited member's token", []SessionUse{edge(carol)}, []bool{false}, "ALPHA - - {ALPHA} edge"},
-		{"an edge's report of a full member's token", []SessionUse{edge(dave)}, []bool{false}, "- - - {BETA} edge"},
-		{"an edge's second report", []SessionUse{edge(worker("ALPHA")), edge(worker("BETA"))}, []bool{false, false}, "ALPHA - - {ALPHA,BETA} edge"},
-		{"an edge's second report after one of no project", []SessionUse{edge(SessionUse{}), edge(worker("BETA"))}, []bool{true, false}, "- - - {BETA} edge"},
-		{"a worker after an edge", []SessionUse{edge(worker("ALPHA")), worker("BETA")}, []bool{false, true}, "BETA broker - {ALPHA,BETA}"},
-		{"a limited member's broker token after an edge", []SessionUse{edge(worker("BETA")), broker(carol)}, []bool{false, true}, "ALPHA broker carol {ALPHA,BETA}"},
-		{"a full member's broker token after an edge", []SessionUse{edge(worker("ALPHA")), broker(dave)}, []bool{false, false}, "- - dave {ALPHA,BETA}"},
-		{"the same credential after an edge", []SessionUse{edge(broker(carol)), broker(carol)}, []bool{false, true}, "ALPHA broker carol {ALPHA}"},
-		{"a limited member's personal token after an edge", []SessionUse{edge(worker("BETA")), carol}, []bool{false, false}, "BETA - - {ALPHA,BETA} edge"},
-		{"a full member's personal token after an edge", []SessionUse{edge(worker("ALPHA")), dave}, []bool{false, false}, "ALPHA - - {ALPHA,BETA} edge"},
-		{"a credential of no person after an edge", []SessionUse{edge(worker("ALPHA")), {}}, []bool{false, true}, "ALPHA - - {ALPHA} edge"},
-		{"a broker token after an edge and another person", []SessionUse{edge(worker("BETA")), {Person: "dave"}, broker(carol)}, []bool{false, true, true}, "ALPHA broker - {ALPHA,BETA}"},
-		{"a broker token after an edge and a credential of no person", []SessionUse{edge(worker("BETA")), {}, broker(carol)}, []bool{false, true, true}, "ALPHA broker - {ALPHA,BETA}"},
-		{"a broker token after two reports of an edge", []SessionUse{edge(worker("BETA")), edge(broker(dave)), broker(carol)}, []bool{false, false, true}, "ALPHA broker carol {ALPHA,BETA}"},
-		{"an edge after a worker", []SessionUse{worker("BETA"), edge(worker("ALPHA"))}, []bool{true, true}, "BETA broker - {ALPHA,BETA}"},
-		{"an edge after a session of no project", []SessionUse{{}, edge(worker("ALPHA"))}, []bool{true, false}, "- - - {ALPHA}"},
-		{"another person at an edge", []SessionUse{{Person: "carol"}, edge(broker(SessionUse{Person: "dave"}))}, []bool{true, true}, "- - - {}"},
-		{"the only person at an edge", []SessionUse{carol, edge(carol)}, []bool{true, true}, "ALPHA personal carol {ALPHA}"},
-		{"wrote-before an edge's report", []SessionUse{edge(worker("ALPHA"))}, []bool{false}, "- - - {ALPHA} edge"},
-		{"acted-before an edge's report", []SessionUse{edge(worker("ALPHA"))}, []bool{false}, "- - - {ALPHA} edge"},
-		{"tied-before an edge's report", []SessionUse{edge(carol), broker(carol)}, []bool{false, true}, "ALPHA broker - {ALPHA}"},
 	} {
 		for i, use := range row.uses {
 			use.Session = row.session
@@ -108,12 +86,12 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 		use := dave
 		use.Session = "a member who becomes limited"
 		for _, row := range []struct {
-			kind    string
-			settled bool
-			want    string
+			name, kind string
+			settled    bool
+			want       string
 		}{
-			{"full", false, "- - dave {BETA}"},
-			{"restricted", true, "BETA personal dave {BETA}"},
+			{"a full member", "full", false, "- - dave {BETA}"},
+			{"a limited member", "restricted", true, "BETA personal dave {BETA}"},
 		} {
 			if _, err := database.Pool.Exec(ctx, `update people set member_kind = $1 where email = 'dave'`, row.kind); err != nil {
 				t.Fatalf("make dave a %s member: %v", row.kind, err)
@@ -121,7 +99,7 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 			var firstRevision string
 			for repeat := range 2 {
 				if settled, err := RecordSessionUse(ctx, database.Pool, use); err != nil || settled != row.settled {
-					t.Fatalf("%s member: settled=%t, %v, want settled=%t", row.kind, settled, err, row.settled)
+					t.Fatalf("%s: settled=%t, %v, want settled=%t", row.name, settled, err, row.settled)
 				}
 				var revision string
 				if err := database.Pool.QueryRow(ctx, `select xmin::text from agent_sessions where id = $1`, use.Session).Scan(&revision); err != nil {
@@ -130,11 +108,11 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 				if repeat == 0 {
 					firstRevision = revision
 				} else if revision != firstRevision {
-					t.Errorf("%s member: a repeated use rewrote the row from revision %s to %s", row.kind, firstRevision, revision)
+					t.Errorf("%s: a repeated use rewrote the row from revision %s to %s", row.name, firstRevision, revision)
 				}
 			}
 			if held := readSessionRow(t, database, use.Session); held != row.want {
-				t.Errorf("%s member: the row holds %q, want %q", row.kind, held, row.want)
+				t.Errorf("%s: the row holds %q, want %q", row.name, held, row.want)
 			}
 		}
 	})
@@ -143,12 +121,17 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 		name          string
 		first, second SessionUse
 		want          string
+		listed        bool
 	}{
-		{"two people", carol, dave, "ALPHA personal - {ALPHA,BETA}"},
-		{"no person first", SessionUse{}, carol, "- - - {ALPHA}"},
-		{"no person second", carol, SessionUse{}, "ALPHA personal - {ALPHA}"},
+		{"two people", carol, dave, "ALPHA personal - {ALPHA,BETA}", false},
+		{"no person first", SessionUse{}, carol, "- - - {ALPHA}", false},
+		{"no person second", carol, SessionUse{}, "ALPHA personal - {ALPHA}", false},
+		{"no person first, of a listed session", SessionUse{}, carol, "- - - {ALPHA}", true},
 	} {
 		t.Run("concurrent first uses by "+row.name, func(t *testing.T) {
+			if row.listed {
+				changeRow(t, database, `insert into agent_sessions (id, seen_before) values ($1, true)`, row.name)
+			}
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			t.Cleanup(cancel)
 			first, err := database.Pool.Begin(ctx)
@@ -177,7 +160,7 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 			})
 			testwait.Eventually(t, "the second credential's use to wait for the first", func() bool {
 				var waiting bool
-				if err := database.Pool.QueryRow(ctx, `select $1::int = any(select pid from pg_locks where not granted)`, second.Conn().PgConn().PID()).Scan(&waiting); err != nil {
+				if err := database.Pool.QueryRow(ctx, `select $1::int = any(select pid from pg_locks where not granted)`, BackendPID(second)).Scan(&waiting); err != nil {
 					t.Fatal(err)
 				}
 				return waiting
@@ -210,20 +193,6 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 		t.Errorf("the session of a project that came later holds %q", held)
 	}
 
-	unplaced := edge(worker("LATER"))
-	unplaced.Session = "an edge's project that comes later"
-	for _, there := range []bool{false, true} {
-		if there {
-			plant(t, database, "projects", map[string]any{"key": "LATER"})
-		}
-		if _, err := RecordSessionUse(ctx, database.Pool, unplaced); err != nil {
-			t.Fatalf("an edge's report with its project there %t: %v", there, err)
-		}
-		if held := readSessionRow(t, database, unplaced.Session); held != "- - - {LATER} edge" {
-			t.Errorf("an edge's report with its project there %t left the row %q, want no project", there, held)
-		}
-	}
-
 	long := carol
 	long.Session = strings.Repeat("s", MaxSessionIDBytes+1)
 	if settled, err := RecordSessionUse(ctx, database.Pool, long); err != nil || !settled {
@@ -234,13 +203,61 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 	}
 }
 
+// TestALimitedMembersTokenPlacesNoSessionThatWasUsedBeforeItsRow gives a session that names one person to each kind of
+// credential. Only a limited member's personal token rests on that person, so an earlier use decides its answer alone.
+func TestALimitedMembersTokenPlacesNoSessionThatWasUsedBeforeItsRow(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
+	plant(t, database, "people", map[string]any{"email": "carol", "member_kind": "restricted"})
+	plant(t, database, "people", map[string]any{"email": "dave", "member_kind": "full"})
+	for _, history := range []struct {
+		name       string
+		seenBefore bool
+	}{
+		{name: "a use came before the row", seenBefore: true},
+		{name: "no use came before the row"},
+	} {
+		t.Run(history.name, func(t *testing.T) {
+			limited := "- - carol {ALPHA}"
+			if !history.seenBefore {
+				limited = "ALPHA personal carol {ALPHA}"
+			}
+			for _, credential := range []struct {
+				name, person string
+				use          SessionUse
+				settled      bool
+				want         string
+			}{
+				{"a limited member's personal token", "carol", SessionUse{Person: "carol"}, !history.seenBefore, limited},
+				{"a limited member's broker token", "carol", SessionUse{Person: "carol", Broker: true}, true, "ALPHA broker carol {ALPHA}"},
+				{"a full member's personal token", "dave", SessionUse{Person: "dave"}, false, "- - dave {ALPHA}"},
+				{"a full member's broker token", "dave", SessionUse{Person: "dave", Broker: true}, false, "- - dave {ALPHA}"},
+				{"a full member's broker token of one project", "dave", SessionUse{Person: "dave", Project: "ALPHA", Broker: true}, true, "ALPHA broker dave {ALPHA}"},
+				{"a worker's broker token", "carol", SessionUse{Project: "ALPHA", Broker: true}, true, "ALPHA broker - {ALPHA}"},
+			} {
+				use := credential.use
+				use.Session, use.Projects = history.name+", "+credential.name, []string{"ALPHA"}
+				changeRow(t, database, `insert into agent_sessions (id, person, seen_before) values ($1, $2, $3)`, use.Session, credential.person, history.seenBefore)
+				settled, err := RecordSessionUse(t.Context(), database.Pool, use)
+				if err != nil || settled != credential.settled {
+					t.Errorf("%s: settled=%t (%v), want %t", credential.name, settled, err, credential.settled)
+				}
+				if held := readSessionRow(t, database, use.Session); held != credential.want {
+					t.Errorf("%s: the row holds %q, want %q", credential.name, held, credential.want)
+				}
+			}
+		})
+	}
+}
+
 func TestAFirstUseHeldOpenIsEndedByItsTransactionLimit(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	for _, row := range []struct{ name, begin, want string }{
-		{"no limits", `begin`, "5s 4s"},
-		{"longer limits", `begin; set local transaction_timeout = '1min'; set local lock_timeout = '1min'`, "5s 4s"},
-		{"stricter limits", `begin; set local transaction_timeout = '3s'; set local lock_timeout = '200ms'`, "3s 200ms"},
+	for _, row := range []struct{ name, limits, want string }{
+		{"no limits", ``, "5s 4s"},
+		{"longer limits", `set local transaction_timeout = '1min'; set local lock_timeout = '1min'`, "5s 4s"},
+		{"stricter limits", `set local transaction_timeout = '3s'; set local lock_timeout = '200ms'`, "3s 200ms"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -253,12 +270,8 @@ func TestAFirstUseHeldOpenIsEndedByItsTransactionLimit(t *testing.T) {
 			}
 			t.Cleanup(opened.Close)
 			pool := NewPool(opened)
-			held, err := pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: row.begin})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = held.Rollback(context.Background()) })
-			conn := held.Conn()
+			held := beginUnderLimits(t, ctx, pool, row.limits)
+			conn := pgxConnOf(held)
 			ended := conn.PgConn().PID()
 			use := SessionUse{Session: row.name, Person: "carol"}
 			if _, err := RecordSessionUse(ctx, held, use); err != nil {
@@ -271,7 +284,7 @@ func TestAFirstUseHeldOpenIsEndedByItsTransactionLimit(t *testing.T) {
 			if limits != row.want {
 				t.Errorf("the transaction of the use runs under the limits %q, want %q", limits, row.want)
 			}
-			if _, err := held.Exec(ctx, `select pg_sleep(10)`); !ReadSQLState(err).Is("25P04") || ctx.Err() != nil || !conn.IsClosed() {
+			if _, err := held.Exec(ctx, `select pg_sleep(10)`); !ReadSQLState(err).Is(TransactionTimeout) || ctx.Err() != nil || !conn.IsClosed() {
 				t.Fatalf("the held transaction ended with %v (caller's context: %v, connection closed: %t), want its transaction_timeout (25P04) under a live context to close it", err, ctx.Err(), conn.IsClosed())
 			}
 			_ = held.Rollback(ctx)
@@ -291,12 +304,27 @@ func TestAFirstUseHeldOpenIsEndedByItsTransactionLimit(t *testing.T) {
 	}
 }
 
+func beginUnderLimits(t *testing.T, ctx context.Context, pool *Pool, limits string) pgx.Tx {
+	t.Helper()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	if limits != "" {
+		if _, err := tx.Exec(ctx, limits); err != nil {
+			t.Fatalf("%s: %v", limits, err)
+		}
+	}
+	return tx
+}
+
 func TestAWaitForAFirstUseEndsBeforeItsTransactionAndKeepsTheConnection(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	for _, row := range []struct{ name, begin string }{
-		{"no limits", `begin`},
-		{"a stricter transaction limit", `begin; set local transaction_timeout = '3s'`},
+	for _, row := range []struct{ name, limits string }{
+		{"no limits", ``},
+		{"a stricter transaction limit", `set local transaction_timeout = '3s'`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -309,12 +337,8 @@ func TestAWaitForAFirstUseEndsBeforeItsTransactionAndKeepsTheConnection(t *testi
 			if _, err := names.Exec(ctx, `insert into session_owners (session_id, login) values ($1, 'carol')`, row.name); err != nil {
 				t.Fatal(err)
 			}
-			waiter, err := database.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: row.begin})
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = waiter.Rollback(context.Background()) })
-			conn := waiter.Conn()
+			waiter := beginUnderLimits(t, ctx, database.Pool, row.limits)
+			conn := pgxConnOf(waiter)
 			use := SessionUse{Session: row.name, Person: "carol"}
 			if _, err := RecordSessionUse(ctx, waiter, use); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 				t.Fatalf("a first use that waits for what names its session answered %v, want its lock_timeout (%s)", err, pgerrcode.LockNotAvailable)
@@ -393,5 +417,59 @@ func TestCanonicalSessionMutationAnnouncesOnlyAfterCommit(t *testing.T) {
 	}
 	if got := next(); got != "" {
 		t.Fatalf("old writer metadata change announced %q, want empty payload", got)
+	}
+}
+
+// TestASessionOfAPersonOfAnUnknownKindIsHeldToItsOneProject, as a limited person's is. The control is a full member.
+func TestASessionOfAPersonOfAnUnknownKindIsHeldToItsOneProject(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
+	changeRow(t, database, `alter table people drop constraint people_member_kind_check`)
+	for kind, want := range map[string]string{"guest": "ALPHA", "restricted": "ALPHA", "full": ""} {
+		changeRow(t, database, `insert into people (email, member_kind) values ($1, $2)`, kind+"@example.com", kind)
+		if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: "of-" + kind, Person: kind + "@example.com", Projects: []string{"ALPHA"}}); err != nil {
+			t.Fatal(err)
+		}
+		var project string
+		if err := database.Pool.QueryRow(t.Context(), `select coalesce(project_key, '') from agent_sessions where id = $1`, "of-"+kind).Scan(&project); err != nil || project != want {
+			t.Errorf("the session of a member of the kind %s is held to %q (%v), want %q", kind, project, err, want)
+		}
+	}
+}
+
+// TestTheRowKeepsWhoUsedTheSessionWithoutAList: each person stays, and a use by no person is kept as an empty text. A use
+// with a list adds nobody, and leaves a row for which no use is recorded as it is. So does a use whose list lost every
+// project.
+func TestTheRowKeepsWhoUsedTheSessionWithoutAList(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	changeRow(t, database, `insert into agent_sessions (id) values ('from-before')`)
+	listed := []string{"SEEDA", "SEEDB"}
+	for _, step := range []struct {
+		session, person string
+		projects, lost  []string
+		broker          bool
+		want            string
+	}{
+		{"new", "dave", listed, nil, true, "{}"},
+		{"new", "dave", nil, nil, true, "{dave}"},
+		{"new", "erin", listed, nil, false, "{dave}"},
+		{"new", "erin", nil, listed, true, "{dave}"},
+		{"new", "erin", nil, nil, false, "{dave,erin}"},
+		{"new", "", nil, nil, false, `{"",dave,erin}`},
+		{"new", "dave", nil, nil, false, `{"",dave,erin}`},
+		{"new-by-nobody", "", nil, nil, false, `{""}`},
+		{"new-by-a-lost-list", "dave", nil, listed, true, "{}"},
+		{"new-by-a-lost-list", "erin", nil, listed, true, "{}"},
+		{"from-before", "dave", listed, nil, false, "nothing recorded"},
+		{"from-before", "dave", nil, listed, true, "nothing recorded"},
+		{"from-before", "dave", nil, nil, false, "{dave}"},
+	} {
+		if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: step.session, Person: step.person, Projects: step.projects, Lost: step.lost, Broker: step.broker}); err != nil {
+			t.Fatal(err)
+		}
+		contentWant(t, database, `select coalesce(used_without_list_by::text, 'nothing recorded') from agent_sessions where id = '`+step.session+`'`, step.want)
 	}
 }

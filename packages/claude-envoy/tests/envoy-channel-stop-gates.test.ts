@@ -2,12 +2,20 @@ import { afterEach, expect, jest, spyOn, test } from "bun:test"
 import * as fsPromises from "node:fs/promises"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
-import { agentStreamControlSubject } from "@legion/contracts"
+import { agentStreamControlSubject, legacyAgentSubject } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
-import { createEnvoyClient, EnvoyApiError } from "@legion/envoy-client/transport"
+import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
+import {
+  createEnvoyClient,
+  EnvoyApiError,
+  EnvoyUnreachedError,
+} from "@legion/envoy-client/transport"
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { settled as waitSettled } from "@legion/test-fixtures/wait"
 import pkg from "../package.json" with { type: "json" }
 import { LIVE_VIEW_READ_FAILED } from "../src/agent-stream-runner"
@@ -19,6 +27,7 @@ import {
 } from "../src/envoy-channel-server"
 import { inboundOffChannelSession } from "../src/envoy-off"
 import { startLegionClaim } from "../src/legion-claim"
+import { readRecordedTakes } from "../src/recorded-takes"
 import {
   readPersistedRole,
   roleStateFile,
@@ -33,12 +42,14 @@ import {
   FakeNats,
   noInterest,
   openDelivery,
+  optionsWithoutRecords,
+  optionsWithRecords,
   recordingClient,
-  sessionOptions,
   settled,
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
+import { personSendFrame } from "./dispatch-frames"
 import { startFakeMod } from "./fake-mod"
 import { sessionModSocket } from "./mod-socket-scratch"
 import { isolatePaneEnvironment } from "./pane-environment"
@@ -60,7 +71,7 @@ function held(): { readonly promise: Promise<void>; readonly resolve: () => void
 
 const BOUND_MS = 300
 
-async function boundClaim() {
+async function boundClaim(unreachable: () => boolean = () => false) {
   const session = "0b9c2f4e-2d3a-4c55-9a1e-6f7d8e9a0b1c"
   const stateDirectory = scratchState()
   const configDir = scratchState()
@@ -79,14 +90,24 @@ async function boundClaim() {
   const booting = new AbortController()
   const deleting = held()
   const calls: string[] = []
+  const lines: string[] = []
+  let stops = 0
   const client = recordingClient(calls, {
+    subscribe: async ({ sessionID }) => {
+      if (unreachable()) {
+        throw new EnvoyUnreachedError("POST http://envoy.test got no answer: ECONNREFUSED")
+      }
+      calls.push(`subscribe ${sessionID}`)
+      return noInterest(sessionID)
+    },
+    getRole: async (role) => ({ role, holder: session, last_seen: 1, state: "live" }),
     unregisterSession: async ({ sessionID }) => {
       calls.push(`unregister ${sessionID}`)
       await deleting.promise
     },
   })
   const channel = await startChannelSession(
-    sessionOptions(new SessionIdentity(session, "/tmp"), stateDirectory, {
+    optionsWithRecords(new SessionIdentity(session, "/tmp"), stateDirectory, {
       client,
       startSignal: booting.signal,
     }),
@@ -102,8 +123,10 @@ async function boundClaim() {
     client,
     session: channel,
     signal: booting.signal,
-    log: () => undefined,
-    stop: () => undefined,
+    log: (line) => lines.push(line),
+    stop: () => {
+      stops += 1
+    },
     onFirstTurn: () => undefined,
     env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: String(BOUND_MS) },
     pollMs: 5,
@@ -114,11 +137,61 @@ async function boundClaim() {
     booting,
     deleting,
     calls,
+    lines,
+    stops: () => stops,
     channel,
     claim,
     claimToken: String(registered["claimToken"]),
   }
 }
+
+test("a Legion claim made while the listener is unreachable registers the session before it claims, and claims once", async () => {
+  jest.useFakeTimers()
+  let down = true
+  const run = await boundClaim(() => down)
+  const written = () => run.calls.filter((call) => call !== "getInterest")
+  try {
+    await run.claim.booted
+    let ended = false
+    const claimed = run.claim.claimed.then(() => {
+      ended = true
+    })
+    const step = { each: () => jest.advanceTimersByTime(BOUND_MS) }
+    await turnsUntil(
+      "two failed tries, or the claim's end",
+      () => run.lines.length >= 2 || ended,
+      step,
+    )
+    expect(ended).toBe(false)
+    expect(written()).toEqual([])
+    for (const line of run.lines) expect(line).toContain("ECONNREFUSED")
+
+    down = false
+    await turnsUntil("the claim to land", () => ended, step)
+    await claimed
+    expect(run.stops()).toBe(0)
+    expect(written()[0]).toBe(`subscribe ${run.session}`)
+    expect(written().filter((call) => call.startsWith("setRole "))).toHaveLength(1)
+  } finally {
+    run.booting.abort()
+    run.deleting.resolve()
+    await run.channel.shutdown()
+  }
+})
+
+test("a channel session the listener registered is not registered again for a claim", async () => {
+  const run = await boundClaim()
+  try {
+    await waitSettled("the session's registration", run.channel.ensureRegistered())
+    const registered = run.calls.length
+    await run.channel.ensureRegistered()
+    expect(run.calls).toHaveLength(registered)
+  } finally {
+    run.booting.abort()
+    run.deleting.resolve()
+    await run.channel.shutdown()
+  }
+})
 
 test("the Legion claim's bound firing during shutdown() sends no claim and writes no role record", async () => {
   jest.useFakeTimers()
@@ -175,13 +248,13 @@ async function followingSession(session: string, topic: string) {
     },
   })
   const channel = await startChannelSession(
-    sessionOptions(new SessionIdentity(session, "/tmp"), scratchState(), { client }),
+    optionsWithRecords(new SessionIdentity(session, "/tmp"), scratchState(), { client }),
   )
   expect(await channel.follow([topic])).not.toEqual([])
   return { deleting, calls, channel }
 }
 
-test("unfollow once the stop has begun drops nothing and sends no removal", async () => {
+test("unfollow once the stop has begun is refused and sends no removal", async () => {
   const session = "ses_unfollow_while_stopping"
   const topic = "notifications.dispatch.issue.DSP-7.>"
   const { deleting, calls, channel } = await followingSession(session, topic)
@@ -191,10 +264,11 @@ test("unfollow once the stop has begun drops nothing and sends no removal", asyn
     await waitFor(async () => calls.includes(`unregister ${session}`), "the stop's DELETE")
     const before = calls.length
 
-    const result = await channel.unfollow([topic])
+    await expect(channel.unfollow([topic])).rejects.toThrow(
+      "this session is stopping, so it unsubscribes nothing",
+    )
     await settled()
 
-    expect(result).toEqual({ removed: [] })
     expect(calls.slice(before)).toEqual([])
   } finally {
     deleting.resolve()
@@ -224,7 +298,7 @@ test("control: unfollow with no stop begun drops the topic and sends its removal
 async function roleRestore(stopAtRemoval: boolean) {
   const stateDirectory = scratchState()
   const booting = new AbortController()
-  const options = sessionOptions(new SessionIdentity("ses_old", "/tmp"), stateDirectory, {
+  const options = optionsWithRecords(new SessionIdentity("ses_old", "/tmp"), stateDirectory, {
     client: recordingClient([], {
       getRole: async (role) => ({ role, holder: "ses_new", last_seen: 1, state: "live" }),
       subscribe: async (input) => noInterest(input.sessionID),
@@ -307,7 +381,7 @@ async function startWithForeignRecord(session: string, stopAtTitle: boolean) {
   await writePersistedRole(record, written)
   const booting = new AbortController()
   const calls: string[] = []
-  const options = sessionOptions(new SessionIdentity(session, "/tmp"), stateDirectory, {
+  const options = optionsWithRecords(new SessionIdentity(session, "/tmp"), stateDirectory, {
     client: recordingClient(calls),
     startSignal: booting.signal,
     title: () => {
@@ -369,7 +443,7 @@ async function failingDelivery() {
     },
   }
   const channel = await startChannelSession(
-    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
+    optionsWithoutRecords(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
       notifier,
       startSignal: booting.signal,
     }),
@@ -427,6 +501,53 @@ test("control: a delivery that fails with no stop begun says so on stderr", asyn
   }
 })
 
+test.each([
+  ["with no stop begun", 1],
+  ["once the stop has begun", 0],
+] as const)(
+  "with records, a relayed message whose write fails %s is named on stderr %i times",
+  async (when, times) => {
+    const booting = new AbortController()
+    const writing = held()
+    const failing = held()
+    const nats = new FakeNats()
+    const channel = await startChannelSession(
+      optionsWithRecords(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
+        connection: nats,
+        notifier: {
+          notification: async () => {
+            writing.resolve()
+            await failing.promise
+            throw new Error("the bridge did not take the message")
+          },
+        },
+        startSignal: booting.signal,
+      }),
+    )
+    const stderr = stderrWrites()
+    try {
+      nats.emitRelay("ses_claude", {
+        subject: directSubject,
+        seq: 1,
+        raw: deliveryRaw,
+        reply: "_INBOX.1",
+      })
+      await waitSettled("the message reaching the failing notifier", writing.promise)
+      if (when === "once the stop has begun") booting.abort()
+      failing.resolve()
+      expect(await nats.settled("_INBOX.1")).toBe("nak")
+
+      const named = stderr.written.filter((line) =>
+        line.includes("the bridge did not take the message"),
+      )
+      expect(named).toHaveLength(times)
+    } finally {
+      stderr.restore()
+      await channel.shutdown()
+    }
+  },
+)
+
 async function heldFrameSession() {
   const booting = new AbortController()
   const writing = held()
@@ -456,7 +577,7 @@ async function heldFrameSession() {
     },
   })
   const channel = await startChannelSession(
-    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
+    optionsWithoutRecords(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
       notifier,
       client,
       startSignal: booting.signal,
@@ -480,7 +601,7 @@ async function heldFrameSession() {
   }
 }
 
-test("a notice queued before the stop behind a frame still being written is shown to nobody once the stop has begun", async () => {
+test("a refused registration behind a frame still being written with the stop begun produces the frame and no notice", async () => {
   const session = await heldFrameSession()
   const stderr = stderrWrites()
   try {
@@ -498,7 +619,7 @@ test("a notice queued before the stop behind a frame still being written is show
   }
 })
 
-test("control: a notice queued behind a frame still being written with no stop begun is shown after it", async () => {
+test("control: a refused registration behind a frame still being written produces the frame and stderr but no model-visible notice", async () => {
   const session = await heldFrameSession()
   const stderr = stderrWrites()
   try {
@@ -507,7 +628,8 @@ test("control: a notice queued behind a frame still being written with no stop b
     expect(await delivered).toBe(true)
     await settled()
 
-    expect(session.written.map((write) => write.eventId ?? "notice")).toEqual(["evt-42", "notice"])
+    expect(session.written.map((write) => write.eventId ?? "notice")).toEqual(["evt-42"])
+    expect(stderr.written.some((line) => line.includes("this session receives nothing"))).toBe(true)
   } finally {
     stderr.restore()
     session.release()
@@ -529,7 +651,7 @@ class UnclosableNats extends FakeNats {
 test("a shutdown whose DELETE, drain and close fail writes those three lines on stderr, and no other line", async () => {
   const connection = new UnclosableNats()
   const channel = await startChannelSession(
-    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
+    optionsWithRecords(new SessionIdentity("ses_claude", "/tmp"), scratchState(), {
       connection,
       client: recordingClient([], {
         unregisterSession: async () => {
@@ -576,6 +698,7 @@ function inboundOffClaim(stopsOnClaim: boolean) {
     },
   })
   return {
+    identity,
     session,
     record: roleStateFile(stateDirectory, identity.id),
     claim: () =>
@@ -603,6 +726,24 @@ test("control: inbound-off: an envoy_role_set claim the listener answers with no
   await claim()
   await session.rememberRole("reviewer")
   expect(await readPersistedRole(record)).toMatchObject({ role: "reviewer" })
+})
+
+test("inbound-off: an unsubscribe names the role as kept only in the session that took it", async () => {
+  const { identity, session } = inboundOffClaim(false)
+  const [first, next] = [identity.id, "ses_next_thread"]
+  const role = "notifications.role.reviewer"
+  await session.rememberRole("reviewer")
+  expect(await session.unfollow(undefined)).toEqual({
+    removed: [],
+    kept: [legacyAgentSubject(first), role],
+  })
+
+  identity.set(next)
+  expect(await session.unfollow(undefined)).toEqual({
+    removed: [],
+    kept: [legacyAgentSubject(next)],
+  })
+  expect(await session.unfollow([role])).toEqual({ removed: [], kept: [] })
 })
 
 test("the live view's reads the stop's close of the mod link ends say nothing on stderr", async () => {
@@ -675,3 +816,87 @@ test("control: a live view read that fails with no stop begun says so on stderr"
 
   expect(run.stderr()).toContain(`envoy-channel: ${LIVE_VIEW_READ_FAILED}model — `)
 }, 600_000)
+
+test("a stop closes the mod link before it ends the session, so the error of a command that still runs is posted and its message recorded", async () => {
+  useRowGuard(ROW_TIMEOUT_MS)
+  const sessionId = "33333333-3333-4333-8333-333333333333"
+  const messageId = "44444444-4444-4444-8444-444444444444"
+  const replies: string[] = []
+  const errorPosted = Promise.withResolvers<void>()
+  const dispatch = Bun.serve({
+    port: 0,
+    hostname: loopbackHost(),
+    fetch: keyedLayer(
+      async (request: Request) => {
+        const read = await readStandinBody(request)
+        if (read.refusal !== undefined) return read.refusal
+        const { pathname: path } = new URL(request.url)
+        if (path === `/api/v1/messages/${messageId}/deliveries/1/accept`) {
+          return Response.json({ message_id: messageId, body: "/compact", delivery: "steer" })
+        }
+        if (path !== `/api/v1/messages/${messageId}/reply`) {
+          return new Response(`unexpected request: ${request.method} ${path}`, { status: 404 })
+        }
+        replies.push(JSON.stringify(read.body))
+        errorPosted.resolve()
+        return Response.json({})
+      },
+      { judged: (response) => response.ok },
+    ),
+  })
+  releases.push(async () => {
+    dispatch.stop(true)
+  })
+  const run = await startReopenServer({
+    sessionId,
+    env: (stateDirectory) => ({
+      CLAUDE_CODE_SESSION_ID: sessionId,
+      CLAUDE_CONFIG_DIR: stateDirectory,
+      CLAUDE_PLUGIN_DATA: stateDirectory,
+      DISPATCH_URL: dispatch.url.origin,
+      DISPATCH_TOKEN: fixtureSecret("dsp"),
+    }),
+    onRequest: async (method) => {
+      if (method === "DELETE") await errorPosted.promise
+    },
+    releases,
+  })
+  const socketPath = sessionModSocket(sessionId, { XDG_RUNTIME_DIR: run.stateDirectory })
+  const never = new Promise<never>(() => undefined)
+  const mod = await startFakeMod(socketPath, {
+    sessionId,
+    answers: { "command.run": () => never },
+  })
+  releases.push(mod.stop)
+  await waitFor(
+    async () => run.broker.subscribed.includes(agentStreamControlSubject(sessionId)),
+    "the session to serve its mod",
+    run.state,
+  )
+  run.broker.deliverRelay(sessionId, {
+    subject: legacyAgentSubject(sessionId),
+    seq: 1,
+    payload: personSendFrame({
+      session: sessionId,
+      eventId: "evt-command-at-stop",
+      messageId,
+      body: "/compact",
+      issuedAt: Date.now(),
+    }),
+    reply: "_INBOX.1",
+  })
+  await waitFor(
+    async () => mod.madeOf("command.run").length > 0,
+    "the command on the wire",
+    () => `${run.state()}\nmod calls: ${mod.calls.map(({ call }) => call).join(", ")}`,
+  )
+  expect(replies).toEqual([])
+
+  run.server.kill("SIGTERM")
+  await run.server.exited
+  await run.stderrEnded
+
+  expect(run.stderr()).not.toContain("session deregistration failed")
+  expect(replies).toEqual([expect.stringContaining("mod link closed")])
+  expect(await readRecordedTakes(run.stateDirectory, sessionId)).toEqual(new Set([messageId]))
+})

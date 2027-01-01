@@ -14,12 +14,10 @@
  */
 import { expect } from "@playwright/test";
 
-import { CONTROL } from "../web/src/components/control-names";
-
 import { setLiveSessions } from "./agents";
 import { createAsk, createComment, createIssue, createProject, deleteComment } from "./api";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
-import { control } from "./filters";
+import { openFilterPanel } from "./filters";
 import {
   agentRowId,
   asSession,
@@ -82,11 +80,7 @@ repliesList(
     await expect(page).toHaveURL(
       (url) => url.pathname === "/" && url.searchParams.get("type") === "reply"
     );
-    await expect(
-      control(page, CONTROL.chip).and(
-        page.getByRole("button", { name: "Remove Type: Threads filter" })
-      )
-    ).toHaveCount(1);
+    await expect(page.getByRole("button", { exact: true, name: "Filter · 1" })).toBeVisible();
     const rows = page.locator("[data-inbox-row]");
     await expect(rows).toHaveCount(3);
     await expect(page.locator(`[data-inbox-row="${replyRowId(scene.comment)}"]`)).toBeVisible();
@@ -99,7 +93,7 @@ repliesList(
 
     await page.setViewportSize({ height: 900, width: 1024 });
     await page.goto("/agents");
-    await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
+    await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
     await expect(compactInboxLink(page)).toHaveCount(1);
     await expect(compactInboxLink(page)).toHaveText(`Inbox ${scene.counted}`);
   }
@@ -111,6 +105,7 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   page,
   scene,
 }) => {
+  await holdReadMarks(page);
   await page.goto("/");
   const rows = page.locator("[data-inbox-row]");
   await expect(rows).toHaveCount(scene.listed);
@@ -135,15 +130,6 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   expect((await counted("Question")) + (await counted("Decision"))).toBe(4);
   expect(await counted("Approval")).toBe(2);
   expect(await counted("Threads")).toBe(7);
-
-  const search = page.getByRole("combobox", { name: "Search type" });
-  await search.fill("thre");
-  await expect(options.getByRole("option")).toHaveCount(1);
-  await expect(options.getByRole("option").first()).toHaveAttribute(
-    "aria-label",
-    "Threads, 7 rows"
-  );
-  await search.fill("");
 
   for (const [name, count, kinds] of [
     ["Approval", 2, [["approval", 2]]],
@@ -172,8 +158,10 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   await expect(page).toHaveURL(/type=approval%2Creply/);
   await page.reload();
   await expect(rows).toHaveCount(9);
-  await expect(page.getByRole("button", { name: "Remove Type: Approval filter" })).toHaveCount(1);
-  await expect(page.getByRole("button", { name: "Remove Type: Threads filter" })).toHaveCount(1);
+  const panel = await openFilterPanel(page);
+  await expect(panel.getByRole("button", { exact: true, name: "Filter by type" })).toHaveText(
+    "TypeApproval, Threads"
+  );
 });
 
 const LONG_LOGIN = "maximiliana-featherstonehaugh-cholmondeley-worthington-smythe";

@@ -156,7 +156,10 @@ func TestMeaningVectorOwnerMetadataDoesNotOverwriteConcurrentEmbedding(t *testin
 	}
 }
 
-func TestAKeyMoveWaitsForTheEmbeddingWriterAndThenMovesItsWindow(t *testing.T) {
+// TestAKeyMoveWaitsForTheEmbeddingWriterAndThenMovesItsWindowsKey repeats the repair until its queue is empty. One pass can
+// leave the entry for a later one: a claim takes no entry seen after the start of the oldest open transaction, and
+// PostgreSQL lets an idle connection catch up in one that shows the start of its last statement.
+func TestAKeyMoveWaitsForTheEmbeddingWriterAndThenMovesItsWindowsKey(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	db := openLabelTestStore(t)
@@ -187,20 +190,25 @@ func TestAKeyMoveWaitsForTheEmbeddingWriterAndThenMovesItsWindow(t *testing.T) {
 	if err := mover.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
-		t.Fatal(err)
+	if queued := repairCount(t, db, `select count(*) from meaning_vectors_owner_repairs where kind = 'document_block' and owner_id = $1`, id); queued != 1 {
+		t.Fatalf("the key move queued %d repairs of its document, want 1", queued)
 	}
+	finishRepairs(t, ctx, db)
 
-	if project, _ := projectKeyOf(t, db, "document_block", id+"#b1"); project != "MVTO" {
-		t.Errorf("the window is in project %q, want MVTO", project)
-	}
-	var copies, current int
-	if err := db.Pool.QueryRow(ctx, `select count(*), count(*) filter (where project_key = 'MVTO' and model = 'second' and author_kind = 'agent'
-			and embedding = ('[' || array_to_string(array_fill(0.02::real, array[1536]), ',') || ']')::halfvec(1536))
-		from meaning_vectors where kind = 'document_block' and owner_id = $1`, id).Scan(&copies, &current); err != nil {
+	var held, label string
+	if err := db.Pool.QueryRow(ctx, `select subject_project, project_key from embeddings where kind = 'document_block' and id = $1`, id+"#b1").Scan(&held, &label); err != nil {
 		t.Fatal(err)
 	}
-	if copies != 1 || current != 1 {
-		t.Errorf("%d of %d vector copies hold the writer's vector under the moved document, want 1 of 1", current, copies)
+	if held != "MVTO" || label != "LABL" {
+		t.Errorf("the window's key names the project %q and its label %q, want MVTO and LABL: no move writes the label", held, label)
+	}
+	var copies string
+	if err := db.Pool.QueryRow(ctx, `select coalesce(string_agg(concat_ws(' ', project_key, model, author_kind,
+			case when embedding = ('[' || array_to_string(array_fill(0.02::real, array[1536]), ',') || ']')::halfvec(1536) then 'new' else 'other' end, 'vector'), ', ' order by project_key), 'none')
+		from meaning_vectors where kind = 'document_block' and owner_id = $1`, id).Scan(&copies); err != nil {
+		t.Fatal(err)
+	}
+	if want := "MVTO second agent new vector"; copies != want {
+		t.Errorf("the vector copies under the moved document are %q, want %q", copies, want)
 	}
 }

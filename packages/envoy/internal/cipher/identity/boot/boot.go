@@ -40,9 +40,14 @@ type entry struct {
 	parsePodPrincipal   func(setting, text, principal string) (string, error)
 	parseServiceAccount func(setting, text, account string) (string, error)
 	accountForm         string
+	holdReader          bool
 	bindingSettings     []string
 	parseBindings       func(getenv func(string) string) (Bindings, error)
 	loadWithBindings    func(getenv func(string) string, bindings Bindings) (identity.ProviderConfig, error)
+	// parseRegisteredAccount reads the pod side of a BROKER_POD_REGISTRARS pair that names an
+	// account of this provider's own form, claimed false for one it does not
+	// (Settings.ParseRegisteredPodAccount).
+	parseRegisteredAccount func(cfg identity.ProviderConfig, setting, text, account string) (string, bool, error)
 }
 
 var entries []entry
@@ -314,6 +319,15 @@ func IsPodKind(kind identity.Kind) bool {
 	return false
 }
 
+func IsHoldReaderKind(kind identity.Kind) bool {
+	for _, e := range entries {
+		if e.kind == kind {
+			return e.holdReader
+		}
+	}
+	return false
+}
+
 func accountForms() string {
 	var forms []string
 	for _, e := range entries {
@@ -368,6 +382,23 @@ func ParsePodPrincipal(setting, text, principal string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("%s names a pod's account, and this build of cipherd holds no identity provider that reads one", setting)
+}
+
+// ParseRegisteredPodAccount reads account, the pod side of a BROKER_POD_REGISTRARS pair, where a
+// provider whose workloads are instances an issuer names claims its form
+// (entry.parseRegisteredAccount, read against that provider's configuration), in that provider's
+// words. claimed is false for an account no such provider claims, which the caller reads as a
+// pod's account.
+func (s Settings) ParseRegisteredPodAccount(setting, text, account string) (parsed string, claimed bool, err error) {
+	for _, e := range entries {
+		if e.parseRegisteredAccount == nil {
+			continue
+		}
+		if parsed, claimed, err := e.parseRegisteredAccount(s.configOf(e.kind), setting, text, account); claimed {
+			return parsed, true, err
+		}
+	}
+	return "", false, nil
 }
 
 func Open(ctx context.Context, s Settings, keysFor KeysFunc) (Boot, error) {

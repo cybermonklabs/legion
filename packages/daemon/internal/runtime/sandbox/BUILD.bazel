@@ -1,25 +1,32 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 
 # gazelle:build_tags e2e
+# gazelle:build_tags sandbox_retained_role_init
+# gazelle:build_tags sandbox_runtime_suite
 
 go_library(
     name = "sandbox",
     srcs = [
         "addresses.go",
         "busy.go",
+        "callers.go",
         "claude_plugins.go",
         "cleanup.go",
         "clients.go",
         "codex.go",
         "drift.go",
         "end_reading.go",
+        "evict.go",
+        "frozen.go",
         "gateway_class.go",
         "ghcredential.go",
         "gitcache.go",
         "gitorigin.go",
         "install.go",
         "issue_suspend.go",
+        "issueworkdisk.go",
+        "keptlimit.go",
         "launcher.go",
         "launcher_auth.go",
         "leak_check.go",
@@ -31,6 +38,7 @@ go_library(
         "origin_held.go",
         "plugins.go",
         "podcontract.go",
+        "podfailure.go",
         "podimage.go",
         "podkind.go",
         "probe.go",
@@ -42,6 +50,7 @@ go_library(
         "retire_rules.go",
         "sandbox.go",
         "types.go",
+        "unsent_reports.go",
         "warmpool.go",
         "watch.go",
     ],
@@ -58,15 +67,17 @@ go_library(
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/launcher",
+        "//packages/daemon/internal/launcherconn",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/ompsessions",
-        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/promptrefs",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/repocache",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/omprules",
+        "//packages/daemon/internal/runtime/rolestart",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store/storetext",
@@ -74,11 +85,14 @@ go_library(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/clock",
+        "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "//packages/envoy/natsurl",
         "@com_github_google_uuid//:uuid",
         "@in_gopkg_evanphx_json_patch_v4//:json-patch_v4",
+        "@io_k8s_api//authorization/v1:authorization",
         "@io_k8s_api//core/v1:core",
+        "@io_k8s_api//policy/v1:policy",
         "@io_k8s_apimachinery//pkg/api/equality",
         "@io_k8s_apimachinery//pkg/api/errors",
         "@io_k8s_apimachinery//pkg/api/meta",
@@ -115,21 +129,30 @@ POSTGRES_TESTS = [
     "TestTheProductionPlanInventoryBuildsAndDriftsTheOtherRoleOfASharedKey",
 ]
 
+KEPT_VOLUME_TESTS = [
+    "TestAKeptVolumeCarriesAGVisorCanarysWorkspaceToItsNextPod",
+    "TestAKeptVolumeCarriesAMicroVMIssuesWorkspaceToItsNextPod",
+    "TestAMicroVMProjectThatKeepsNoVolumeGivesTheIssuesNextPodAFreshDisk",
+]
+
 go_test(
     name = "sandbox_test",
     size = "small",  # keep
     srcs = [
         "account_drift_test.go",
         "act_read_test.go",
+        "actor_start_parity_test.go",
         "addresses_test.go",
         "agent_argv_omp_test.go",
         "agent_dirs_test.go",
         "boundary_test.go",
         "busy_test.go",
+        "callers_test.go",
         "claims_reads_test.go",
         "claude_plugins_test.go",
         "cleanup_test.go",
         "client_rate_test.go",
+        "codex_retention_test.go",
         "codex_test.go",
         "comparison_rows_test.go",
         "controller_owner_upgrade_test.go",
@@ -142,8 +165,10 @@ go_test(
         "drift_launch_env_test.go",
         "drift_launch_test.go",
         "drift_test.go",
+        "evict_test.go",
         "exchange_identity_test.go",
         "experiments_test.go",
+        "frozen_test.go",
         "gateway_class_launch_test.go",
         "gateway_class_template_test.go",
         "gateway_class_write_test.go",
@@ -155,6 +180,8 @@ go_test(
         "init_failure_test.go",
         "install_test.go",
         "issue_suspend_test.go",
+        "issueworkdisk_test.go",
+        "keeper_start_test.go",
         "kept_launch_test.go",
         "kept_lost_container_test.go",
         "kept_overlays_paths_test.go",
@@ -162,15 +189,22 @@ go_test(
         "kept_pod_record_test.go",
         "kept_reset_interrupted_test.go",
         "kept_round_volume_test.go",
+        "keptlimit_cases_test.go",
+        "keptlimit_test.go",
         "launch_adapter_fixtures_test.go",
         "launch_baseline_test.go",
         "launch_bound_test.go",
         "launch_credential_test.go",
         "launch_failing_cache_test.go",
+        "launch_replacement_reads_nothing_test.go",
         "launch_session_test.go",
         "launch_took_test.go",
+        "launcher_agent_order_test.go",
+        "launcher_agents_test.go",
+        "launcher_optional_agent_test.go",
         "launcher_rebind_test.go",
         "launcher_reconnect_test.go",
+        "launcher_start_golden_test.go",
         "launcher_state_test.go",
         "launcher_test.go",
         "launcher_wait_test.go",
@@ -204,10 +238,13 @@ go_test(
         "memory_guard_test.go",
         "memory_kill_queue_test.go",
         "memory_test.go",
+        "merged_head_retry_test.go",
         "merged_heads_pod_test.go",
         "model_omp_test.go",
         "names_test.go",
+        "no_process_started_test.go",
         "observe_test.go",
+        "omp_rules_test.go",
         "omp_session_test.go",
         "one_container_test.go",
         "operatorpod_test.go",
@@ -223,12 +260,13 @@ go_test(
         "pod_end_reading_test.go",
         "pod_end_test.go",
         "pod_wait_test.go",
-        "podat_test.go",
         "podcontract_test.go",
         "podimage_test.go",
+        "probe_result_test.go",
         "probe_test.go",
         "probe_virtual_test.go",
         "prober_test.go",
+        "production_workspace_replacement_test.go",
         "project_release_test.go",
         "reap_guard_test.go",
         "refresh_overtaken_test.go",
@@ -236,14 +274,17 @@ go_test(
         "relaunch_test.go",
         "release_settle_test.go",
         "released_kept_fixture_test.go",
+        "repocache_notice_test.go",
         "repocache_test.go",
         "restage_test.go",
         "resume_by_id_test.go",
         "resume_directory_test.go",
+        "retained_role_init_test.go",
         "retire_rules_test.go",
         "reviewer_launch_test.go",
         "rig_test.go",
         "roleconfig_test.go",
+        "rolesession_omp_test.go",
         "schema_test.go",
         "session_fault_test.go",
         "session_store_test.go",
@@ -253,9 +294,13 @@ go_test(
         "slot_owner_drift_test.go",
         "slot_test.go",
         "spendattrs_test.go",
+        "start_script_output_test.go",
+        "suite_test.go",
         "suspend_unconnected_test.go",
+        "task_launch_recovery_test.go",
         "testpg_disk_test.go",
         "trimmer_lists_test.go",
+        "unsent_reports_test.go",
         "uv_link_mode_uv_test.go",
         "virtual_test.go",
         "volume_report_test.go",
@@ -267,13 +312,14 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(POSTGRES_TESTS),
+        anchored(POSTGRES_TESTS + KEPT_VOLUME_TESTS),
     ],  # keep
     check = ":memory_guard_kill_retry_check",  # keep
     data = glob(["testdata/**"]) + [
         "//:deploy/kubernetes/operator-route/pod.yml",  # keep
         "//packages/contracts:fixtures/dispatch-public-url.json",  # keep
-        "//packages/daemon:files_docker_claude_code_all",  # keep
+        "//packages/daemon:docker/bazel.bazelrc",  # keep
+        "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon/cmd/legion",  # keep
         "//packages/daemon/internal/daemon:launch_adapter_frames",  # keep
     ],
@@ -312,6 +358,7 @@ go_test(
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/launcher",
+        "//packages/daemon/internal/launcherconn",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/modelfake",
         "//packages/daemon/internal/ompsessions",
@@ -324,7 +371,11 @@ go_test(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/repocache",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/actors/actorstart",
         "//packages/daemon/internal/runtime/fake",
+        "//packages/daemon/internal/runtime/omprules",
+        "//packages/daemon/internal/runtime/rolestart",
+        "//packages/daemon/internal/runtime/runtimetest",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
@@ -334,6 +385,7 @@ go_test(
         "//packages/daemon/internal/supervise/supervisetest",
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testbuild",
+        "//packages/daemon/internal/testcapture",
         "//packages/daemon/internal/testlaunch",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg",
@@ -357,6 +409,7 @@ go_test(
         "@io_k8s_api//authentication/v1:authentication",
         "@io_k8s_api//authorization/v1:authorization",
         "@io_k8s_api//core/v1:core",
+        "@io_k8s_api//policy/v1:policy",
         "@io_k8s_apimachinery//pkg/api/equality",
         "@io_k8s_apimachinery//pkg/api/errors",
         "@io_k8s_apimachinery//pkg/api/meta",
@@ -375,6 +428,7 @@ go_test(
         "@io_k8s_client_go//kubernetes/typed/core/v1:core",
         "@io_k8s_client_go//rest",
         "@io_k8s_client_go//testing",
+        "@io_k8s_client_go//tools/cache",
         "@io_k8s_client_go//tools/clientcmd",
         "@io_k8s_client_go//util/flowcontrol",
     ],
@@ -391,6 +445,90 @@ go_test_part(
     deadline = 60,
     services = ["postgres"],
     shared = True,
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "sandbox_kept_volume_canary_test",
+    of = "sandbox_test",
+    args = [
+        "-test.run",
+        anchored(["TestAKeptVolumeCarriesAGVisorCanarysWorkspaceToItsNextPod"]),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "sandbox_kept_volume_microvm_test",
+    of = "sandbox_test",
+    args = [
+        "-test.run",
+        anchored(["TestAKeptVolumeCarriesAMicroVMIssuesWorkspaceToItsNextPod"]),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "sandbox_unkept_volume_test",
+    of = "sandbox_test",
+    args = [
+        "-test.run",
+        anchored(["TestAMicroVMProjectThatKeepsNoVolumeGivesTheIssuesNextPodAFreshDisk"]),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "sandbox_retained_role_init_test",
+    size = "small",
+    timeout = "short",
+    of = "sandbox_test",
+    deadline = 60,
+    services = [],
+    tag = "sandbox_retained_role_init",
+    tags = [
+        "requires-userns",
+        "x86_64",
+    ],
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "sandbox_runtime_suite_test",
+    size = "small",
+    timeout = "short",
+    of = "sandbox_test",
+    deadline = 60,
+    services = [],
+    shards = 6,
+    tag = "sandbox_runtime_suite",
+    tags = ["x86_64"],
     tools = [
         "git",
         "jj",

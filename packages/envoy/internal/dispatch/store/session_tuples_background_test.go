@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -14,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestSessionTuplesProof10WorkerRunsAfterFillsAndWhilePausedPrivate(t *testing.T) {
+func TestSessionTuplesProof10WorkerRunsAfterFillsAndWhilePausedBesideALimitedMember(t *testing.T) {
 	database, classes := openSessionTuplesStore(t)
 	if err := database.FillKeys(t.Context(), discardLog); err != nil {
 		t.Fatal(err)
@@ -24,8 +26,8 @@ func TestSessionTuplesProof10WorkerRunsAfterFillsAndWhilePausedPrivate(t *testin
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
-		database.RunSessionTuplesInBackground(ctx, discardLog, clock, func(time.Duration, int64) time.Duration {
-			t.Error("private worker used the public pace")
+		database.RunSessionTuplesInBackground(ctx, discardLog, clock, func(float64, int64, time.Duration, int64) time.Duration {
+			t.Error("the worker kept the pace beside a limited member")
 			return 0
 		})
 	}()
@@ -37,7 +39,8 @@ func TestSessionTuplesProof10WorkerRunsAfterFillsAndWhilePausedPrivate(t *testin
 		armed := len(clock.Armed()) > 0
 		return armed, armed
 	})
-	changeRow(t, database, `update key_fill_control set paused=true; update projects set visibility='private' where key='ALPHA'`)
+	changeRow(t, database, `update key_fill_control set paused=true; update projects set visibility='private' where key='ALPHA';
+		insert into people (email, member_kind) values ('limited@example.com', 'restricted')`)
 	sessionTupleSeed(t, database, "orphaned-request", 201, 0, 0)
 	sessionTupleUse(t, database, "orphaned-request", "ALPHA")
 	if _, err := database.StepSessionTuples(WithSessionStepRowsForTest(t.Context(), 13), "orphaned-request"); err != nil {
@@ -86,43 +89,51 @@ func sessionTuplePlanReads(t *testing.T, node sessionTuplePlan, index string) fl
 	return reads
 }
 
-func TestSessionTuplesProof14EachStepReadsOnlyItsOwnIndexRange(t *testing.T) {
+//nolint:paralleltest // it seeds up to 14,000 tuples and runs beside no other test so that it keeps its 60 s in a busy run.
+func TestSessionTuplesProof14EachStepReadsOnlyItsOwnIndexRangeTo(t *testing.T) {
+	eachSessionTuplesStepReadsOnlyItsOwnIndexRange(t, "to")
+}
+
+//nolint:paralleltest // it seeds up to 14,000 tuples and runs beside no other test so that it keeps its 60 s in a busy run.
+func TestSessionTuplesProof14EachStepReadsOnlyItsOwnIndexRangeFrom(t *testing.T) {
+	eachSessionTuplesStepReadsOnlyItsOwnIndexRange(t, "from")
+}
+
+func eachSessionTuplesStepReadsOnlyItsOwnIndexRange(t *testing.T, list string) {
 	for _, size := range []int{1000, 14000} {
-		for _, list := range []string{"to", "from"} {
-			t.Run(fmt.Sprintf("%d/%s", size, list), func(t *testing.T) {
-				database, _ := openSessionTuplesStore(t)
-				incoming, outgoing := size, 0
-				if list == "from" {
-					incoming, outgoing = 0, size
-				}
-				sessionTupleSeed(t, database, "cost", incoming, outgoing, 0)
-				changeRow(t, database, `analyze graph_tuples`)
-				var kind string
-				var at time.Time
-				var seq int64
-				column, index := "to", "graph_tuples_as_of_in"
-				if list == "from" {
-					column, index = "from", "graph_tuples_as_of_out"
-				}
-				query := `select kind,at,seq from graph_tuples where ` + column + `_kind='session' and ` + column + `_id='cost' and to_kind<>'value' order by kind,at desc,seq desc offset $1 limit 1`
-				if err := database.Pool.QueryRow(t.Context(), query, size/2).Scan(&kind, &at, &seq); err != nil {
-					t.Fatal(err)
-				}
-				var encoded []byte
-				if err := database.Pool.QueryRow(t.Context(), "explain (analyze,format json) "+sessionTupleBatchSQL(list, true), "cost", 7, kind, at, seq).Scan(&encoded); err != nil {
-					t.Fatal(err)
-				}
-				var plans []struct {
-					Plan sessionTuplePlan `json:"Plan"`
-				}
-				if err := json.Unmarshal(encoded, &plans); err != nil || len(plans) != 1 {
-					t.Fatalf("plan=%s error=%v", encoded, err)
-				}
-				if reads := sessionTuplePlanReads(t, plans[0].Plan, index); reads > 14 {
-					t.Fatalf("step of 7 read %.0f rows among %d tuples", reads, size)
-				}
-			})
-		}
+		t.Run(fmt.Sprintf("%d/%s", size, list), func(t *testing.T) {
+			database, _ := openSessionTuplesStore(t)
+			incoming, outgoing := size, 0
+			if list == "from" {
+				incoming, outgoing = 0, size
+			}
+			sessionTupleSeed(t, database, "cost", incoming, outgoing, 0)
+			changeRow(t, database, `analyze graph_tuples`)
+			var kind string
+			var at time.Time
+			var seq int64
+			column, index := "to", "graph_tuples_as_of_in"
+			if list == "from" {
+				column, index = "from", "graph_tuples_as_of_out"
+			}
+			query := `select kind,at,seq from graph_tuples where ` + column + `_kind='session' and ` + column + `_id='cost' and to_kind<>'value' order by kind,at desc,seq desc offset $1 limit 1`
+			if err := database.Pool.QueryRow(t.Context(), query, size/2).Scan(&kind, &at, &seq); err != nil {
+				t.Fatal(err)
+			}
+			var encoded []byte
+			if err := database.Pool.QueryRow(t.Context(), "explain (analyze,format json) "+sessionTupleBatchSQL(list, true), "cost", 7, kind, at, seq).Scan(&encoded); err != nil {
+				t.Fatal(err)
+			}
+			var plans []struct {
+				Plan sessionTuplePlan `json:"Plan"`
+			}
+			if err := json.Unmarshal(encoded, &plans); err != nil || len(plans) != 1 {
+				t.Fatalf("plan=%s error=%v", encoded, err)
+			}
+			if reads := sessionTuplePlanReads(t, plans[0].Plan, index); reads > 14 {
+				t.Fatalf("step of 7 read %.0f rows among %d tuples", reads, size)
+			}
+		})
 	}
 }
 

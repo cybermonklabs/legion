@@ -352,7 +352,7 @@ type pendingRestore struct {
 
 var createdIndex = regexp.MustCompile(`(?im)^create index concurrently if not exists ([a-z_][a-z_0-9]*)\s`)
 
-const pendingRestoreName = "20261120004317_events_created_at.up.sql"
+const pendingRestoreName = "20261223213700_issues_project_status.up.sql"
 
 func pendingRestoreMigration(t *testing.T) pendingRestore {
 	t.Helper()
@@ -467,7 +467,7 @@ func TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeo
 		if code := process.Cmd.ProcessState.ExitCode(); code != 1 {
 			t.Fatalf("Dispatch exited %d after SIGTERM with its restore held, want 1 from migration startup", code)
 		}
-		if !strings.Contains(output, `msg="dispatch: migrate database"`) || !strings.Contains(output, "restore") ||
+		if !process.loggedLine(logLine("dispatch: migrate database")) || !strings.Contains(output, "restore") ||
 			!strings.Contains(output, "context canceled") || strings.Contains(output, "context deadline exceeded") {
 			t.Fatal("Dispatch's output does not fail migration startup on the restore's cancellation by SIGTERM, or names a deadline")
 		}

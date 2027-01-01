@@ -2,222 +2,16 @@ package store_test
 
 import (
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire/events"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/prclose"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/testcheckout"
 )
-
-type ownerlessEventRule struct {
-	payloadType        string
-	eventTypes         []string
-	placement          string
-	conditionSubstring string
-	fullMemberReason   string
-}
-
-// ownerlessEventInventory accounts for every ownerless payload case accepted by eventOwnerKey and
-// agentEventSessionID in internal/dispatch/events/broker.go.
-var ownerlessEventInventory = []ownerlessEventRule{
-	{
-		payloadType:      "model.PriorityEventPayload",
-		eventTypes:       []string{"priority.updated"},
-		fullMemberReason: "priorities belong to no project and the payload carries only priority id and change verb; every full member may read it",
-	},
-	{
-		payloadType:      "model.AccessGroupEventPayload",
-		eventTypes:       []string{"access_group.changed"},
-		fullMemberReason: "access groups are deployment-wide names carrying only group name and change verb; every full member may read it",
-	},
-	{
-		payloadType:        "model.ReferencesPublishedEventPayload",
-		eventTypes:         []string{"references.published"},
-		placement:          "artifact_versions",
-		conditionSubstring: "t.type = 'references.published'",
-	},
-	{
-		payloadType:      "model.GitHubRepositoryInvalidatedEventPayload",
-		eventTypes:       []string{"github_repository.invalidated"},
-		fullMemberReason: "carries only GitHub numeric repository_ids and every_repository flag and copies no row; every full member may read it",
-	},
-	{
-		payloadType:        "model.StepRecordedEventPayload",
-		eventTypes:         []string{"step.recorded"},
-		placement:          "issues",
-		conditionSubstring: "t.type in ('step.recorded', 'plan.recorded') and p.key = t.payload ->> 'issue'",
-	},
-	{
-		payloadType:        "model.PlanRecordedEventPayload",
-		eventTypes:         []string{"plan.recorded"},
-		placement:          "issues",
-		conditionSubstring: "t.type in ('step.recorded', 'plan.recorded') and p.key = t.payload ->> 'issue'",
-	},
-	{
-		payloadType:        "model.Message",
-		eventTypes:         []string{"message.created", "message.answered", "message.edited", "message.deleted"},
-		placement:          "messages",
-		conditionSubstring: "t.type like 'message.%'",
-	},
-	{
-		payloadType:        "model.MessageEventPayload",
-		eventTypes:         []string{"message.created", "message.answered", "message.edited", "message.deleted"},
-		placement:          "messages",
-		conditionSubstring: "t.type like 'message.%'",
-	},
-	{
-		payloadType:        "model.MessageDeliveryEventPayload",
-		eventTypes:         []string{"message.delivery"},
-		placement:          "messages",
-		conditionSubstring: "t.type like 'message.%'",
-	},
-	{
-		payloadType:        "model.MessageAcceptedEventPayload",
-		eventTypes:         []string{"message.accepted"},
-		placement:          "messages",
-		conditionSubstring: "t.type like 'message.%'",
-	},
-	{
-		payloadType:        "model.MessageWithdrawnEventPayload",
-		eventTypes:         []string{"message.withdrawn"},
-		placement:          "messages",
-		conditionSubstring: "t.type like 'message.%'",
-	},
-	{
-		payloadType:        "model.UserAgentStateEventPayload",
-		eventTypes:         []string{"user_agent_state.updated"},
-		placement:          "agent_sessions",
-		conditionSubstring: "t.type = 'user_agent_state.updated' and p.id = (t.payload ->> 'session_id')",
-	},
-}
-
-func brokerOwnerlessPayloadTypes(t *testing.T, brokerPath string) []string {
-	t.Helper()
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, brokerPath, nil, 0)
-	if err != nil {
-		t.Fatalf("parse %s: %v", brokerPath, err)
-	}
-	var types []string
-	var formatExpr func(ast.Expr) string
-	formatExpr = func(expr ast.Expr) string {
-		switch node := expr.(type) {
-		case *ast.Ident:
-			return node.Name
-		case *ast.SelectorExpr:
-			return formatExpr(node.X) + "." + node.Sel.Name
-		case *ast.StarExpr:
-			return "*" + formatExpr(node.X)
-		default:
-			return fmt.Sprintf("%T", expr)
-		}
-	}
-	for _, decl := range file.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || (fn.Name.Name != "eventOwnerKey" && fn.Name.Name != "agentEventSessionID") {
-			continue
-		}
-		ast.Inspect(fn.Body, func(node ast.Node) bool {
-			ts, ok := node.(*ast.TypeSwitchStmt)
-			if !ok {
-				return true
-			}
-			for _, stmt := range ts.Body.List {
-				clause, ok := stmt.(*ast.CaseClause)
-				if !ok {
-					continue
-				}
-				for _, expr := range clause.List {
-					types = append(types, formatExpr(expr))
-				}
-			}
-			return true
-		})
-	}
-	slices.Sort(types)
-	return slices.Compact(types)
-}
-
-func validateOwnerlessInventory(brokerTypes []string, rules []ownerlessEventRule, eventsClass store.RowSecurityTable) []string {
-	var problems []string
-	byPayload := make(map[string]ownerlessEventRule, len(rules))
-	for _, rule := range rules {
-		if _, dup := byPayload[rule.payloadType]; dup {
-			problems = append(problems, "duplicate ownerless rule for "+rule.payloadType)
-			continue
-		}
-		byPayload[rule.payloadType] = rule
-		if len(rule.eventTypes) == 0 {
-			problems = append(problems, rule.payloadType+" names no event types")
-		}
-		for _, kind := range rule.eventTypes {
-			if !slices.Contains(contracts.DispatchEventTypes, kind) {
-				problems = append(problems, rule.payloadType+" names unknown event type "+kind)
-			}
-		}
-		hasPlacement := rule.placement != ""
-		hasReason := rule.fullMemberReason != ""
-		if hasPlacement == hasReason {
-			problems = append(problems, rule.payloadType+" must state either placement or fullMemberReason")
-		}
-		if hasPlacement {
-			edges := slices.Concat(eventsClass.Parents, eventsClass.Targets)
-			matched := slices.ContainsFunc(edges, func(edge store.RowSecurityParent) bool {
-				return edge.Table == rule.placement && strings.Contains(edge.On, rule.conditionSubstring)
-			})
-			if !matched {
-				problems = append(problems, fmt.Sprintf("%s claims placement via %s (%q) absent from RowSecurityClasses[events]", rule.payloadType, rule.placement, rule.conditionSubstring))
-			}
-		}
-	}
-	for _, payloadType := range brokerTypes {
-		if _, ok := byPayload[payloadType]; !ok {
-			problems = append(problems, "ownerless payload type "+payloadType+" in events/broker.go has no entry in ownerlessEventInventory")
-		}
-	}
-	for payloadType := range byPayload {
-		if !slices.Contains(brokerTypes, payloadType) {
-			problems = append(problems, "ownerlessEventInventory lists "+payloadType+" which is not in events/broker.go")
-		}
-	}
-	slices.Sort(problems)
-	return problems
-}
-
-func TestEveryOwnerlessEventTypeDeclaresItsRowSecurityPlacement(t *testing.T) {
-	t.Parallel()
-	brokerPath := testcheckout.In(t, "../events/broker.go")
-	brokerTypes := brokerOwnerlessPayloadTypes(t, brokerPath)
-	if len(brokerTypes) == 0 {
-		t.Fatalf("found no ownerless payload types in %s", brokerPath)
-	}
-	eventsClass := store.RowSecurityClasses["events"]
-	if problems := validateOwnerlessInventory(brokerTypes, ownerlessEventInventory, eventsClass); len(problems) != 0 {
-		t.Fatalf("ownerless event inventory violations:\n%s", strings.Join(problems, "\n"))
-	}
-
-	withExtra := append(slices.Clone(brokerTypes), "model.UndeclaredOwnerlessEventPayload")
-	if problems := validateOwnerlessInventory(withExtra, ownerlessEventInventory, eventsClass); len(problems) == 0 {
-		t.Fatal("control failed: undeclared ownerless broker payload type was accepted")
-	}
-
-	withoutRecordParent := eventsClass
-	withoutRecordParent.Parents = slices.DeleteFunc(slices.Clone(eventsClass.Parents), func(edge store.RowSecurityParent) bool {
-		return strings.Contains(edge.On, "step.recorded")
-	})
-	if problems := validateOwnerlessInventory(brokerTypes, ownerlessEventInventory, withoutRecordParent); len(problems) == 0 {
-		t.Fatal("control failed: removing step.recorded/plan.recorded parent from events was not caught")
-	}
-}
 
 type eventRepoInventoryRule struct {
 	kind           string
@@ -309,6 +103,8 @@ var dispatchEventInventory = []eventRepoInventoryRule{
 	{kind: "block.invalid", sample: model.BlockInvalidEventPayload{}},
 	{kind: "block.repaired", sample: model.BlockRepairedEventPayload{}},
 	{kind: "check.state_changed", sample: model.CheckStateChangedEventPayload{}, repoHandling: "owned by its issue (issue_key); the repository branch blanks hidden pull request numbers in pull_requests"},
+	{kind: "check_in.changed", sample: model.CheckInChangedPayload{}},
+	{kind: "check_in.reminded", sample: model.CheckInRemindedPayload{}},
 	{kind: "child.added", explicitFields: []string{"child_key"}},
 	{kind: "child.removed", explicitFields: []string{"child_key"}},
 	{kind: "child.status", explicitFields: []string{"child_key", "from", "to"}},
@@ -322,19 +118,22 @@ var dispatchEventInventory = []eventRepoInventoryRule{
 	{kind: "comment.resolved", sample: model.CommentEventPayload{}},
 	{kind: "controller.feed", sample: model.ControllerFeedEventPayload{}},
 	{kind: "decision.kept", explicitFields: []string{"artifact_id", "block_id", "text_sha256", "changed_version", "kept_by", "kept_at"}},
-	{kind: "deploy.recorded", explicitFields: []string{"repo", "program", "commit", "deployed_at", "source"}, repoHandling: "repository row-security branch owns this event until merged: follows its issue and the deploys row"},
-	{kind: "deploy.written", explicitFields: []string{"id", "repo", "program", "commit", "deployed_at", "source", "run_id", "run_attempt", "url", "recorded_at", "recorded_by", "generation"}, repoHandling: "repository row-security branch owns this event until merged: follows the deploys row"},
+	{kind: "deploy.recorded", sample: model.DeployRecordedEventPayload{}, repoHandling: "repository row-security branch owns this event until merged: follows its issue and the deploys row"},
+	{kind: model.DeployWrittenEventType, sample: model.Deploy{}, repoHandling: "repository row-security branch owns this event until merged: follows the deploys row"},
 	{kind: "document.retired", sample: model.DocumentRetiredEventPayload{}},
-	{kind: "github_repository.invalidated", sample: model.GitHubRepositoryInvalidatedEventPayload{}, repoHandling: "does not follow a repository row; holds only GitHub numeric repository_ids and every_repository flag and copies no row"},
+	{kind: "github_repository.invalidated", sample: events.GitHubRepositoryInvalidatedEventPayload{}, repoHandling: "does not follow a repository row; holds only GitHub numeric repository_ids and every_repository flag and copies no row"},
 	{kind: "handoff.recorded", sample: model.HandoffRecordedEventPayload{}},
 	{kind: "issue.claimed", sample: model.IssueClaimEventPayload{}, repoHandling: "owned by its issue (issue_key); repo and resolved_repo are the issue's own configured repository name strings, not copied repository rows"},
 	{kind: "issue.closed", sample: model.IssueEventPayload{}, repoHandling: "owned by its issue (issue_key); repo and resolved_repo are the issue's own configured repository name strings, not copied repository rows"},
 	{kind: "issue.created", sample: model.IssueEventPayload{}, repoHandling: "owned by its issue (issue_key); repo and resolved_repo are the issue's own configured repository name strings, not copied repository rows"},
-	{kind: "issue.deployed", sample: delivery.IssueDeployedEventPayload{}, repoHandling: "repository row-security branch owns this event until merged: follows its issue and the pull request"},
-	{kind: "issue.pull_request_attribution_changed", sample: delivery.IssuePullRequestAttributionEventPayload{}, repoHandling: "repository row-security branch owns this event until merged: follows its issue and the pull request"},
-	{kind: "issue.pull_request_closed", sample: prclose.IssuePullRequestClosedEventPayload{}, repoHandling: "repository row-security branch owns this event until merged: follows its issue and the pull request"},
+	{kind: "issue.deployed", sample: model.IssueDeployedEventPayload{}, repoHandling: "repository row-security branch owns this event until merged: follows its issue and the pull request"},
+	{kind: "issue.eligibility_changed", sample: model.IssueEligibilityChangedEventPayload{}},
+	{kind: "issue.pull_request_attribution_changed", sample: model.IssuePullRequestAttributionEventPayload{}, repoHandling: "repository row-security branch owns this event until merged: follows its issue and the pull request"},
+	{kind: "issue.pull_request_closed", sample: model.IssuePullRequestClosedEventPayload{}, repoHandling: "repository row-security branch owns this event until merged: follows its issue and the pull request"},
 	{kind: "issue.released", sample: model.IssueClaimEventPayload{}, repoHandling: "owned by its issue (issue_key); repo and resolved_repo are the issue's own configured repository name strings, not copied repository rows"},
+	{kind: "issue.role_failed", sample: model.IssueRoleFailedEventPayload{}},
 	{kind: "issue.role_holders_changed", explicitFields: []string{"key", "holders", "previous_holders"}},
+	{kind: contracts.DispatchIssueStopped, explicitFields: []string{contracts.DispatchStopByField, contracts.DispatchStopBySeqField, contracts.DispatchStopCauseField}},
 	{kind: "issue.updated", sample: model.IssueEventPayload{}, repoHandling: "owned by its issue (issue_key); repo and resolved_repo are the issue's own configured repository name strings, not copied repository rows"},
 	{kind: "merge_bot.group_recorded", explicitFields: []string{"repo", "group", "judgement", "pass_at", "mode", "members", "waits"}, repoHandling: "repository row-security branch owns this event until merged: follows the merge_bot_groups row and its pull requests"},
 	{kind: "merge_window.stack_lending_changed", explicitFields: []string{"repo", "pass", "pass_at", "lending"}, repoHandling: "repository row-security branch owns this event until merged: follows its repository and the named pull requests in lending"},
@@ -345,15 +144,18 @@ var dispatchEventInventory = []eventRepoInventoryRule{
 	{kind: "message.delivery", sample: model.MessageDeliveryEventPayload{}},
 	{kind: "message.edited", sample: model.MessageEventPayload{}},
 	{kind: "message.withdrawn", sample: model.MessageWithdrawnEventPayload{}},
-	{kind: "plan.recorded", sample: model.PlanRecordedEventPayload{}},
+	{kind: "node.changed", sample: model.NodeChangedEventPayload{}},
+	{kind: "plan.recorded", sample: model.PlanRecordedEventPayload{}, repoHandling: "owned by its issue (issue_key); a task's repository and pull_request are those of the issue's own work, and event_visibility.go leaves out each need, child and input of a hidden issue"},
 	{kind: "priority.updated", sample: model.PriorityEventPayload{}},
 	{kind: "project.access_changed", sample: model.ProjectAccessEventPayload{}},
 	{kind: "project.controller_changed", explicitFields: []string{"previous_session", "session", "written_at"}},
 	{kind: "project.created", sample: model.ProjectCreatedPayload{}, repoHandling: "owned by its project (project_key); default_repo is the project's own setting string, not a copied repository row"},
 	{kind: "project.updated", sample: model.Project{}, repoHandling: "owned by its project (project_key); default_repo is the project's own setting string, not a copied repository row"},
+	{kind: "pull_request.finalized", sample: model.PullRequestFinalizedEventPayload{}, repoHandling: "owned by its issue (issue_key); records the end of the pull request that carries that issue's work"},
 	{kind: "references.published", sample: model.ReferencesPublishedEventPayload{}},
 	{kind: "result.recorded", sample: model.CheckResultEventPayload{}, repoHandling: "owned by the check's issue (issue_key); commit_sha is the attested commit hash on the check result, not a copied repository row"},
 	{kind: "result.retracted", sample: model.CheckResultRetractedEventPayload{}, repoHandling: "owned by the check's issue (issue_key); commit_sha is the retracted check result's commit hash, not a copied repository row"},
+	{kind: "result.superseded", explicitFields: []string{"result_id", "supersedes", "check_block_id", "commit_sha"}, repoHandling: "follows its issue and both results via RowSecurityClasses[events]; commit_sha is the later result's commit hash, not a copied repository row"},
 	{kind: "role.undelivered", sample: model.RoleUndeliveredEventPayload{}},
 	{kind: "settings.architecture_source.updated", sample: model.ArchitectureSource{}, explicitFields: []string{"source", "deleted"}, repoHandling: "owned by its project (project_key); records that project's own architecture source configuration"},
 	{kind: "settings.project_default_assignee.updated", explicitFields: []string{"project", "assignee", "thread_logins"}},
@@ -369,6 +171,11 @@ var dispatchEventInventory = []eventRepoInventoryRule{
 	{kind: "user_agent_state.updated", sample: model.UserAgentStateEventPayload{}},
 	{kind: "user_state.updated", explicitFields: []string{"login", "state", "changed"}},
 	{kind: "user_thread_state.updated", sample: model.UserThreadStateEventPayload{}},
+	{kind: "workflow.report.accepted", sample: report.Wake{}},
+	{kind: report.TaskChangedEvent, sample: report.TaskChanged{}},
+	{kind: report.TaskGitHubReadinessChangedEvent, sample: report.TaskGitHubReadinessWake{}, repoHandling: "owned by its issue (issue_key); names the pull request that the issue's own task watches"},
+	{kind: "workflow.wait.acknowledged", explicitFields: []string{"wait_id", "disposition", "answer_event_id", "deadline_event_id"}},
+	{kind: "workflow.wait.declared", explicitFields: []string{"wait_id", "ask_id", "ask_revision", "deadline"}},
 }
 
 func validateEventRepoInventory(eventTypes []string, entries []eventRepoInventoryRule) []string {

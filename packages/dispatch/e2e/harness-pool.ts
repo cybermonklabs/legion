@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -25,7 +25,14 @@ import {
   servesThisTree,
   webDistOf,
 } from "./harness-processes";
-import { directoryKey, reaperStarted, reapIfAbandoned, stopReaping } from "./harness-reaper";
+import {
+  directoryKey,
+  keptWithin,
+  reaperStarted,
+  reapIfAbandoned,
+  replaceReaping,
+  stopReaping,
+} from "./harness-reaper";
 import { harnessSignIn } from "./harness-signin";
 import { type Harness, type HarnessProcessControl, startHarness } from "./harness-start";
 import { Interrupted } from "./local-instance-support";
@@ -34,13 +41,16 @@ import {
   processLogVariable,
   type StartProcessOptions,
 } from "./process-control";
+import { sqlAt } from "./psql";
 import { armsStopListener } from "./signal-ignores";
+import { joinErrors, messageOf } from "./teardown-errors";
 
 const named = "e2e/harness-pool.ts";
 const execFileAsync = promisify(execFile);
 const dispatchPackage = fileURLToPath(new URL("..", import.meta.url));
 const envoyDirectory = fileURLToPath(new URL("../../envoy", import.meta.url));
 const migrateDatabase = fileURLToPath(new URL("./migrate-database.sh", import.meta.url));
+const dropOlderUpkeep = join(envoyDirectory, "internal/dispatch/store/kepttriggers/drop.sql");
 
 function templateMigration(env: NodeJS.ProcessEnv): ((url: string) => Promise<void>) | undefined {
   const server = (env.DISPATCH_E2E_SERVER_BIN ?? "").trim();
@@ -58,6 +68,7 @@ function templateMigration(env: NodeJS.ProcessEnv): ((url: string) => Promise<vo
         [migrateDatabase, resolve(dispatchPackage, server), url, webDistOf("a"), ...exports],
         { cwd: envoyDirectory, env: settings, maxBuffer: 64 * 1024 * 1024 }
       );
+      await sqlAt(url, [readFileSync(dropOlderUpkeep, "utf8")]);
     } catch (error) {
       throw new Error(
         "The Dispatch e2e harness cannot start: the stacks' Postgres template did not take this " +
@@ -78,6 +89,9 @@ export interface StackPoolOptions {
   readonly listeners?: readonly HarnessListener[];
   readonly databaseTemplate?: string;
   readonly signal?: AbortSignal;
+  // The stack serves one case, which may end it with restoreAfterTerminalCase. Only
+  // e2e/cross-build-driver.ts sets it, and it then fails a run of more than one case.
+  readonly terminalCase?: boolean;
 }
 
 interface ControlServer {
@@ -119,13 +133,18 @@ async function terminate(signal: TerminatingSignal): Promise<void> {
       : await Promise.race([starting, sleep(terminateGraceMs).then(() => undefined)]);
   if (failure !== undefined) {
     try {
-      writeSync(
-        2,
-        `${named}: the start ended: ${failure instanceof Error ? failure.message : String(failure)}\n`
-      );
+      writeSync(2, `${named}: the start ended: ${messageOf(failure)}\n`);
     } catch {}
   }
-  await stopStacks(true, false);
+  try {
+    await stopStacks(true, false);
+  } catch (error) {
+    // The process ends by `signal` next, whatever the stop did, so stderr is the failure's one
+    // reader; a failed write to it has no other place to go.
+    try {
+      writeSync(2, `${named}: the stop after ${signal} failed: ${messageOf(error)}\n`);
+    } catch {}
+  }
   process.kill(process.pid, signal);
 }
 
@@ -210,6 +229,11 @@ function parseStartBody(
       refusal: `POST ${pathname} field binary must be an absolute path, not ${JSON.stringify(binary)}.`,
     };
   }
+  if (binary !== undefined && harnessProcessCount === 1) {
+    return {
+      refusal: `POST ${pathname} field binary requires DISPATCH_E2E_PROCESSES=2; a one-server restart keeps its original binary.`,
+    };
+  }
   if (
     settleDelayMs !== undefined &&
     (typeof settleDelayMs !== "number" ||
@@ -238,6 +262,25 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
         return;
       }
       await control.restore();
+      sendControl(res, 204);
+      return;
+    }
+    const terminal = /^\/restore-terminal\/(.*)$/.exec(pathname);
+    if (terminal !== null) {
+      const target = terminal[1] ?? "";
+      if (!isDispatchProcess(target)) {
+        sendControl(
+          res,
+          400,
+          `Unknown Dispatch process ${JSON.stringify(target)} in ${pathname}; expected "a" or "b".`
+        );
+        return;
+      }
+      if (body.trim() !== "") {
+        sendControl(res, 400, `POST ${pathname} takes no request body.`);
+        return;
+      }
+      await control.restoreAfterTerminalCase(target);
       sendControl(res, 204);
       return;
     }
@@ -273,7 +316,7 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
     sendControl(
       res,
       400,
-      `Unknown control path ${JSON.stringify(pathname)}; expected /stop/{a|b}, /kill/{a|b}, /start/{a|b} or /restore.`
+      `Unknown control path ${JSON.stringify(pathname)}; expected /stop/{a|b}, /kill/{a|b}, /start/{a|b}, /restore or /restore-terminal/{a|b}.`
     );
   };
 
@@ -287,14 +330,17 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
     const operation = handle(req, res)
       .catch((error: unknown) => {
         if (!res.headersSent) {
-          sendControl(res, 500, error instanceof Error ? error.message : String(error));
+          sendControl(res, 500, messageOf(error));
         } else {
+          // The client already has its answer, so the failure can only go to stderr.
+          console.error(`${named}: a control request failed after its answer: ${messageOf(error)}`);
           res.end();
         }
       })
       .finally(() => inFlight.delete(operation));
     inFlight.add(operation);
   });
+  server.keepAliveTimeout = 0;
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const { port } = server.address() as AddressInfo;
@@ -302,9 +348,11 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
     close: async () => {
       closing = true;
       const closed = Promise.withResolvers<void>();
-      server.close(() => closed.resolve());
+      server.close((error) => (error === undefined ? closed.resolve() : closed.reject(error)));
       server.closeAllConnections?.();
-      await Promise.allSettled([closed.promise, ...inFlight]);
+      // Each request answers its own failure above, so only the close itself can reject.
+      const [close] = await Promise.allSettled([closed.promise, ...inFlight]);
+      if (close?.status === "rejected") throw close.reason;
     },
     port,
   };
@@ -353,26 +401,111 @@ function clearRunDir(keepLogs: boolean): void {
   if (runDir === "") return;
   const root = runDir;
   runDir = "";
-  const keep =
+  clearRunDirectory(
+    root,
     keepLogs &&
-    (process.env.DISPATCH_E2E_KEEP_LOGS === "1" ||
-      stacks.some((stack) => stack.logDir !== undefined));
-  const entries = keep ? entriesOf(root) : [];
-  const removed = keep
-    ? (entries ?? []).flatMap((entry) => [
-        join(root, entry, "pgdata"),
-        join(root, entry, "nats-store"),
-      ])
-    : [root];
-  for (const path of removed) {
+      (process.env.DISPATCH_E2E_KEEP_LOGS === "1" ||
+        stacks.some((stack) => stack.logDir !== undefined))
+  );
+}
+
+// A stop's clear of the run directory `root`: all of it, or, when its logs stay, each stack's
+// data and bus store in it, and then it says where the logs are. `remove` removes one path.
+export function clearRunDirectory(
+  root: string,
+  keepLogs: boolean,
+  remove?: (path: string) => void
+): void {
+  const entries = keepLogs ? entriesOf(root) : [];
+  if (keepLogs && entries !== undefined) console.error(`${named}: the stacks' logs are in ${root}`);
+  clearDirectory(
+    root,
+    keepLogs
+      ? (entries ?? []).flatMap((entry) => [
+          join(root, entry, "pgdata"),
+          join(root, entry, "nats-store"),
+        ])
+      : [root],
+    remove
+  );
+}
+
+// Removes each of `paths`, also after another removal failed. A path that a held reaper entry's
+// commands still read (keptWithin), such as the data of a Postgres whose stop failed, stays with
+// the directories that lead to it, and the rest around it goes. Then `watch` gets each path that
+// did not go; its default sets the reaper's entry for `root` to remove those (watchWhatIsLeft).
+// Throws each failure and each path that stayed, in the order of `paths`, and then the failure of
+// `watch`, so a reaper list that could not be written hides none of them.
+export function clearDirectory(
+  root: string,
+  paths: readonly string[],
+  remove: (path: string) => void = (path) => rmSync(path, { force: true, recursive: true }),
+  watch: (root: string, left: readonly string[]) => void = watchWhatIsLeft
+): void {
+  const results = paths.map((path) => ({ failures: removeAround(path, remove), path }));
+  const failures: unknown[] = results.flatMap((result) => result.failures);
+  try {
+    watch(
+      root,
+      results.filter((result) => result.failures.length > 0).map(({ path }) => path)
+    );
+  } catch (error) {
+    failures.push(
+      new Error(`the reaper's list was not written for ${root}: ${messageOf(error)}`, {
+        cause: error,
+      })
+    );
+  }
+  const [first, ...rest] = failures;
+  if (failures.length > 0) throw joinErrors(first, rest, `${root} was not cleared`);
+}
+
+// The reaper's entry for `root` after a clear of it: none when every path went, else one that
+// removes only `left`, the paths the clear was asked to remove and did not, so never more than the
+// clear itself removes in its mode. A list this cannot write keeps the entry reapRunDir set, which
+// is no wider than any clear either. The entry keeps its place in the reaper's list, before the
+// entry of each server in `root`, so the reaper stops those servers first.
+function watchWhatIsLeft(root: string, left: readonly string[]): void {
+  const key = directoryKey(root);
+  if (left.length === 0) stopReaping(key);
+  else replaceReaping(key, { commands: [["rm", "-rf", "--", ...left]] });
+}
+
+// Removes `path`, or, when a held reaper entry still reads a path at or below it, everything in
+// it except that path and the directories that lead to it. Returns each failure and each path
+// that stayed.
+function removeAround(path: string, remove: (path: string) => void): Error[] {
+  const held = keptWithin(path);
+  if (held.length === 0) {
     try {
-      rmSync(path, { force: true, recursive: true });
+      remove(path);
+      return [];
     } catch (error) {
-      console.error(`${named}: ${path} is left behind: ${(error as Error).message}`);
+      return [
+        new Error(`the removal of ${path} failed, so the reaper keeps it: ${messageOf(error)}`, {
+          cause: error,
+        }),
+      ];
     }
   }
-  stopReaping(directoryKey(root));
-  if (keep && entries !== undefined) console.error(`${named}: the stacks' logs are in ${root}`);
+  const here = held.filter((entry) => resolve(entry.path) === resolve(path));
+  if (here.length > 0) {
+    return here.map(
+      ({ key }) => new Error(`${path} stays on disk: the reaper still needs it for "${key}"`)
+    );
+  }
+  let entries: string[];
+  try {
+    entries = readdirSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    return [
+      new Error(`${path} could not be listed, so the reaper keeps it: ${messageOf(error)}`, {
+        cause: error,
+      }),
+    ];
+  }
+  return entries.flatMap((entry) => removeAround(join(path, entry), remove));
 }
 
 function entriesOf(root: string): string[] | undefined {
@@ -384,31 +517,38 @@ function entriesOf(root: string): string[] | undefined {
   }
 }
 
-function reapRunDir(root: string, count: number): void {
-  const command =
-    count === 1
-      ? ["rm", "-rf", "--", root]
-      : [
-          "find",
-          root,
-          "-mindepth",
-          "2",
-          "-maxdepth",
-          "2",
-          "(",
-          "-name",
-          "pgdata",
-          "-o",
-          "-name",
-          "nats-store",
-          ")",
-          "-exec",
-          "rm",
-          "-rf",
-          "--",
-          "{}",
-          "+",
-        ];
+// The reaper's entry for the run directory `root`, set before any stack writes in it, so that the
+// plan on disk never removes more than the stop's clear (clearRunDirectory) does in the mode the
+// run ends in, also when the run is killed before its clear or the clear cannot write the list:
+// all of `root` only for one stack with no DISPATCH_E2E_KEEP_LOGS=1, whose clear removes all of
+// it also after a failed run (clearRunDir keeps logs there only for a stack with a logDir, which
+// only a run of more stacks gives); else only each stack's data and bus store, which every clear
+// removes.
+export function reapRunDir(root: string, count: number): void {
+  const logsMayStay = count > 1 || process.env.DISPATCH_E2E_KEEP_LOGS === "1";
+  const command = logsMayStay
+    ? [
+        "find",
+        root,
+        "-mindepth",
+        "2",
+        "-maxdepth",
+        "2",
+        "(",
+        "-name",
+        "pgdata",
+        "-o",
+        "-name",
+        "nats-store",
+        ")",
+        "-exec",
+        "rm",
+        "-rf",
+        "--",
+        "{}",
+        "+",
+      ]
+    : ["rm", "-rf", "--", root];
   reapIfAbandoned(directoryKey(root), { commands: [command] });
 }
 
@@ -464,7 +604,7 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
     }
     const givenBus = (env.DISPATCH_E2E_NATS_URLS ?? "").trim();
     const bus =
-      options.bus === true && !(count === 1 && givenBus !== "")
+      (options.bus === true || harnessProcessCount === 2) && !(count === 1 && givenBus !== "")
         ? stackBus({ dir: runDir, env })
         : undefined;
     const startStack = async (index: number): Promise<void> => {
@@ -500,6 +640,7 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
           logDir,
           processLogDir,
           signal: stopping.signal,
+          terminalCase: options.terminalCase === true,
         });
         if (harness.processControl !== undefined) {
           control = await startControlServer(harness.processControl);
@@ -516,20 +657,24 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
           logDir,
         });
       } catch (error) {
-        const closed = Promise.allSettled([control?.close()]);
-        await harness?.stop();
-        await closed;
-        await stackOwnBus?.stop();
-        await database?.stop(true);
-        throw error;
+        const failures = await stopStackParts(
+          [{ bus: stackOwnBus, control, database, harness, index }],
+          true
+        );
+        throw joinErrors(error, failures, `stack ${index} did not start`);
       }
     };
     const started = await Promise.allSettled(
       Array.from({ length: count }, (_, index) => startStack(index))
     );
     stacks.sort((first, second) => first.index - second.index);
-    const failed = started.find((stack) => stack.status === "rejected");
-    if (failed !== undefined) throw (failed as PromiseRejectedResult).reason;
+    const failures = started.flatMap((stack) =>
+      stack.status === "rejected" ? [stack.reason] : []
+    );
+    const [first, ...rest] = failures;
+    if (failures.length > 0) {
+      throw joinErrors(first, rest, `${failures.length} of ${count} stacks did not start`);
+    }
     if (stopping.signal.aborted) throw new Interrupted();
 
     if (postgres !== undefined)
@@ -551,6 +696,8 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
     }
     console.error(`${named}: ${stacks.length} stacks for ${count} workers`);
 
+    // A process that exits while its stack serves is reported here. While the stacks stop
+    // (stopped), each exit is the stop's own doing, and the stop throws what fails in it.
     for (const stack of stacks) {
       stack.harness.firstExit().catch((error: Error) => {
         if (!stopped) console.error(`${named}: stack ${stack.index}: ${error.message}`);
@@ -559,8 +706,11 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
     unwatchInterrupt();
     return stacks;
   } catch (error) {
-    await stopStacks(true);
-    throw error;
+    const failures = await stopStacks(true).then(
+      () => [],
+      (failure: unknown) => [failure]
+    );
+    throw joinErrors(error, failures, "the Dispatch test stacks did not start");
   }
 }
 
@@ -578,13 +728,71 @@ export function stopStacks(
 
 async function stopEveryStack(keepLogs: boolean, printContainerLogs: boolean): Promise<void> {
   stopped = true;
-  const closed = Promise.allSettled(stacks.map((stack) => stack.control?.close()));
-  await Promise.allSettled(stacks.map((stack) => stack.harness.stop()));
-  await closed;
-  await Promise.allSettled(stacks.map((stack) => stack.bus?.stop()));
-  await Promise.allSettled(stacks.map((stack) => stack.database?.stop(printContainerLogs)));
-  clearRunDir(keepLogs);
-  stacks.length = 0;
-  stopped = false;
-  unwatchSignals();
+  try {
+    await stopRunningStacks(stacks, printContainerLogs, () => clearRunDir(keepLogs));
+  } finally {
+    stacks.length = 0;
+    stopped = false;
+    unwatchSignals();
+  }
+}
+
+// What a stack holds that a stop must end; a stack that failed to start may lack any of them.
+export interface StackParts {
+  readonly index: number;
+  readonly control?: { close(): Promise<void> } | undefined;
+  readonly harness?: { stop(): Promise<void> } | undefined;
+  readonly bus?: { stop(): Promise<void> } | undefined;
+  readonly database?: { stop(printContainerLogs: boolean): Promise<void> } | undefined;
+}
+
+// Stops the control servers beside the harnesses, then the buses, then the databases. Every stop
+// runs, also after another fails, and each failure comes back, named by its stack and part.
+export async function stopStackParts(
+  running: readonly StackParts[],
+  printContainerLogs: boolean
+): Promise<Error[]> {
+  const settled = (stop: (stack: StackParts) => Promise<void> | undefined) =>
+    Promise.allSettled(running.map(async (stack) => await stop(stack)));
+  const closing = settled((stack) => stack.control?.close());
+  const harnesses = await settled((stack) => stack.harness?.stop());
+  const controls = await closing;
+  const buses = await settled((stack) => stack.bus?.stop());
+  const databases = await settled((stack) => stack.database?.stop(printContainerLogs));
+  const parts = [
+    ["control server", controls],
+    ["harness", harnesses],
+    ["message bus", buses],
+    ["database", databases],
+  ] as const;
+  return parts.flatMap(([part, results]) =>
+    results.flatMap((result, at) =>
+      result.status === "fulfilled"
+        ? []
+        : [
+            new Error(
+              `stack ${running[at]?.index}: the stop of its ${part} failed: ${messageOf(result.reason)}`,
+              { cause: result.reason }
+            ),
+          ]
+    )
+  );
+}
+
+// stopStacks's work on the stacks it holds: every stop and then `clear` run, and it throws each
+// failure among them.
+export async function stopRunningStacks(
+  running: readonly StackParts[],
+  printContainerLogs: boolean,
+  clear: () => void
+): Promise<void> {
+  const failures: unknown[] = await stopStackParts(running, printContainerLogs);
+  try {
+    clear();
+  } catch (error) {
+    failures.push(error);
+  }
+  const [first, ...rest] = failures;
+  if (failures.length > 0)
+    throw joinErrors(first, rest, "the Dispatch test stacks did not stop cleanly");
 }

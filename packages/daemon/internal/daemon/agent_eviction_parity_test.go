@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -29,12 +30,16 @@ import (
 )
 
 type agentEvictionResult struct {
-	status  int
-	body    string
-	log     string
-	state   supervise.ClaimState
-	session string
-	failure string
+	status         int
+	body           string
+	log            string
+	ended          []string
+	state          supervise.ClaimState
+	session        string
+	failure        string
+	settledState   supervise.ClaimState
+	settledSession string
+	settledFailure string
 }
 
 func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionResult {
@@ -49,7 +54,7 @@ func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionRe
 	records := record.NewStore()
 	const issue = "LEGION-209"
 	putOutboxIssue(t, pool, records, runningRoot(issue, phase.Testing))
-	life, err := st.OpenTreeLifecycle(ctx, "legion", issue, treelifecycle.AuthorityWorkflow)
+	_, err = st.OpenTreeLifecycle(ctx, "legion", issue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,13 +62,17 @@ func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionRe
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, issue, claim.RoleTester)
 	putOverClaim(t, st, pool, supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleTester,
-		TreeEpoch: life.Epoch, Generation: 1, Session: "ses-fixed", SessionFile: "/sessions/fixed.jsonl",
+		Generation: 1, Session: "ses-fixed", SessionFile: "/sessions/fixed.jsonl",
 		Failure: "fixed failure", FailureCause: supervise.CauseDied})
 	loadOverMachine(t, sup, token)
 	requireOverMachines(t, sup, keep)
 	gate := make(chan struct{})
 	var gateOnce sync.Once
 	rt.HoldResume(func() { <-gate })
+	rt.OnSpawn = func(context.Context) error {
+		<-gate
+		return nil
+	}
 	defer gateOnce.Do(func() { close(gate) })
 	grants := credential.New(nil)
 	grant, err := grants.MintOperatorController(0)
@@ -77,8 +86,9 @@ func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionRe
 		}
 		return a
 	}}))
+	decisions := api.NewRouteDecisions()
 	server := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: sup, Project: "legion", DispatchProject: "LEGION",
-		Grants: grants, Pool: pool, Record: records, Trees: st, Releaser: rt, Log: log})
+		Grants: grants, Pool: pool, Record: records, Trees: st, Releaser: rt, Log: log, Decisions: decisions})
 	body, err := json.Marshal(api.ClaimRequest{GrantID: grant.ID, Issue: issue, Role: string(claim.RoleTester)})
 	if err != nil {
 		t.Fatal(err)
@@ -86,6 +96,7 @@ func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionRe
 	request := httptest.NewRequest(http.MethodPost, route, strings.NewReader(string(body)))
 	response := httptest.NewRecorder()
 	server.Handler.ServeHTTP(response, request)
+	answeredUnderWay := decisions.Holds(token)
 	if response.Code == http.StatusNotFound || response.Code >= http.StatusInternalServerError {
 		t.Fatalf("keep=%t: %s did not reach the claim: %d %s", keep, route, response.Code, response.Body.String())
 	}
@@ -93,13 +104,32 @@ func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionRe
 	if err != nil || !found {
 		t.Fatalf("read claim after %s: found=%t err=%v", route, found, err)
 	}
-	result := agentEvictionResult{response.Code, response.Body.String(), logs.String(), stored.State, stored.Session, stored.Failure}
+	requestLog := logs.String()
 	gateOnce.Do(func() { close(gate) })
+	if answeredUnderWay {
+		testwait.Eventually(t, "the line of the end of the start "+route+" answered under way", func() bool {
+			return len(textLines(logs.String(), startEndedLine)) > 0
+		})
+	}
+	result := agentEvictionResult{status: response.Code, body: response.Body.String(), log: requestLog,
+		ended: textLines(logs.String(), startEndedLine), state: stored.State, session: stored.Session, failure: stored.Failure}
 	if machine, ok := sup.Machine(token); ok {
 		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	}
+	settled, found, err := st.ClaimOfProject(ctx, "legion", token)
+	if err != nil || !found {
+		t.Fatalf("read claim after %s settled: found=%t err=%v", route, found, err)
+	}
+	if route == "/legion/v1/claims/fresh-session" &&
+		(settled.State != stored.State || settled.Session != stored.Session || settled.Failure != stored.Failure) {
+		t.Fatalf("keep=%t: %s changed the claim after its spawn: read under the held spawn %s %q %q, settled %s %q %q",
+			keep, route, stored.State, stored.Session, stored.Failure, settled.State, settled.Session, settled.Failure)
+	}
+	result.settledState, result.settledSession, result.settledFailure = settled.State, settled.Session, settled.Failure
 	return result
 }
+
+const startEndedLine = "api: a start answered while it ran ended"
 
 func TestControllerAgentActionsMatchBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
@@ -128,7 +158,7 @@ func operatorListEvictionOutcome(t *testing.T, keep bool, query string) agentEvi
 	records := record.NewStore()
 	const issue = "LEGION-209"
 	putOutboxIssue(t, pool, records, runningRoot(issue, phase.Testing))
-	life, err := st.OpenTreeLifecycle(ctx, "legion", issue, treelifecycle.AuthorityWorkflow)
+	_, err = st.OpenTreeLifecycle(ctx, "legion", issue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +166,7 @@ func operatorListEvictionOutcome(t *testing.T, keep bool, query string) agentEvi
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, issue, claim.RoleTester)
 	c := putOverClaim(t, st, pool, supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleTester,
-		TreeEpoch: life.Epoch, Generation: 1, Session: "ses-fixed", SessionFile: "/sessions/fixed.jsonl",
+		Generation: 1, Session: "ses-fixed", SessionFile: "/sessions/fixed.jsonl",
 		Failure: "fixed failure", FailureCause: supervise.CauseDied})
 	if err := st.PutDelivery(ctx, token, supervise.Delivery{ID: "delivery-fixed", Task: "kept task", Phase: phase.Testing, QueuedAt: time.Unix(100, 0).UTC()}); err != nil {
 		t.Fatal(err)
@@ -154,6 +184,7 @@ func operatorListEvictionOutcome(t *testing.T, keep bool, query string) agentEvi
 		OperatorToken: "operator", Pool: pool, Record: records, Trees: st, Log: log})
 	request := httptest.NewRequest(http.MethodGet, "/legion/v1/operator/claims"+query, nil)
 	request.Header.Set("Authorization", "Bearer operator")
+	request.Header.Set("Legion-Plugin-Contract", strconv.Itoa(api.DaemonAPIVersion()))
 	response := httptest.NewRecorder()
 	server.Handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {

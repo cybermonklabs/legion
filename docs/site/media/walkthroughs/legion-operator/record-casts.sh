@@ -137,7 +137,7 @@ chmod +x "$work/bin/omp"
 (cd "$root/packages/daemon" && nice -n 19 go build -o "$work/bin/legion" ./cmd/legion)
 (cd "$root/packages/daemon" && nice -n 19 go build -o "$work/bin/legiond" ./cmd/legiond)
 (cd "$root/packages/envoy" && nice -n 19 go build -o "$work/envoy-listener" ./cmd/listener &&
-  nice -n 19 go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
+  nice -n 19 go build $(scripts/nats-server-stamp.sh) -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
 
 
 
@@ -271,7 +271,7 @@ check=architect
 legion claims spawn --config legion.yaml --operator-token-file operator-token \
   --tree SHOP-2 --issue SHOP-2 --role architect >/dev/null
 until_true 240 "the SHOP-2 architect to be ready" sh -c \
-  "cd '$operator' && '$work/bin/legion' claims list --json --config legion.yaml --operator-token-file operator-token | jq -e '.claims[] | select(.issue == \"SHOP-2\" and .state == \"ready\")'"
+  "cd '$operator' && '$work/bin/legion' claims list --json --config legion.yaml --operator-token-file operator-token | jq -e '.claims[] | select(.issue == \"SHOP-2\" and .state == \"running\")'"
 
 cast_tmux() { tmux -L cast -f /dev/null "$@"; }
 type_keys() {

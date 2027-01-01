@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -27,18 +28,14 @@ type backlinkFixture struct {
 	manyArms     string
 	heldOnce     string
 	heldTwice    string
-	removedBlock string
 	askPart      string
 	commentBlock string
-	specID       string
-	specRef      string
-	notesID      string
-	notesRef     string
 }
 
 func newBacklinkFixture(t *testing.T) backlinkFixture {
 	t.Helper()
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -54,7 +51,6 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		{key: "CORE-1"},
 		{key: "CORE-2", parent: new("CORE-1")},
 		{key: "CORE-3"},
-		{key: "CORE-4"},
 	} {
 		execFixture(t, tx, "create "+issue.key, `
 			insert into issues (key, project_key, number, title, parent_key, created_by, rank)
@@ -129,9 +125,9 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		graphstore.AskPlaces{Anchor: notesRef, Owner: notesRef})
 	nodes = append(nodes, graphstore.SessionNode("session-stored", alice, stated, graphstore.NoEvent))
 	tuples = append(tuples,
-		graphstore.Tuple{FromKind: graphstore.KindAsk, FromID: storedAsk, Kind: graphstore.TupleFollowedBy,
+		graphstore.Tuple{FromKind: graphstore.KindAsk, FromID: storedAsk, Kind: graphstore.LinkFollowedBy,
 			ToKind: graphstore.KindSession, ToID: "session-stored", At: stated, Who: alice, Asserted: true},
-		graphstore.Tuple{FromKind: graphstore.KindAsk, FromID: storedAsk, Kind: "shaped",
+		graphstore.Tuple{FromKind: graphstore.KindAsk, FromID: storedAsk, Kind: graphstore.LinkShaped,
 			ToKind: BlockNodeKind, ToID: notesRef + "#b1", At: stated, Who: alice, Asserted: true})
 	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
 		t.Fatalf("state the ask the store holds: %v", err)
@@ -205,14 +201,13 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		{block: "b1", issue: "CORE-2"},
 		{block: "b1", issue: "CORE-3"},
 		{block: "b2", issue: "CORE-3"},
-		{block: "b3", issue: "CORE-4"},
 	} {
 		execFixture(t, tx, "cite "+reference.issue+" from comment block "+reference.block, `
 			insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
 			values ($1::uuid, $2, 'comment/' || $1 || '#' || $2, 'issue', $3, 'mentions')
 		`, blockComment, reference.block, reference.issue)
 	}
-	for _, issue := range []string{"CORE-2", "CORE-3", "CORE-4"} {
+	for _, issue := range []string{"CORE-2", "CORE-3"} {
 		insertReference(t, tx, "comment", blockComment, "issue", issue)
 	}
 
@@ -229,12 +224,10 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 			        now(), now(), case when $3::int is null then now() end)
 		`, rootMessage, block.id, block.position)
 	}
-	for _, block := range []string{"b1", "b2"} {
-		execFixture(t, tx, "cite the notes document from message block "+block, `
-			insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind)
-			values ($1::uuid, $2, 'message/' || $1 || '#' || $2, 'artifact', $3, 'mentions')
-		`, rootMessage, block, notesRef)
-	}
+	execFixture(t, tx, "cite the notes document from the current message block", `
+		insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind)
+		values ($1::uuid, 'b1', 'message/' || $1 || '#b1', 'artifact', $2, 'mentions')
+	`, rootMessage, notesRef)
 
 	commentBlock := "comment/" + blockComment + "#b1"
 	removedCommentBlock := "comment/" + blockComment + "#b3"
@@ -267,12 +260,10 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 			        now(), 1, now(), case when $3::int is null then now() end)
 		`, partedAsk, part.id, part.position)
 	}
-	for _, part := range []string{"b1", "b3"} {
-		execFixture(t, tx, "cite CORE-1 from ask part "+part, `
-			insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind)
-			values ($1::uuid, $2, 'ask/' || $1 || '#' || $2, 'issue', 'CORE-1', 'mentions')
-		`, partedAsk, part)
-	}
+	execFixture(t, tx, "cite CORE-1 from a current ask part", `
+		insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind)
+		values ($1::uuid, 'b1', 'ask/' || $1 || '#b1', 'issue', 'CORE-1', 'mentions')
+	`, partedAsk)
 	insertReference(t, tx, "ask", partedAsk, "issue", "CORE-1")
 	for _, part := range []string{askPart, removedAskPart} {
 		execFixture(t, tx, "reply to ask part "+part, `
@@ -281,7 +272,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		`, partedAsk, part)
 	}
 
-	for _, block := range []string{"b2", "b3"} {
+	for block, state := range map[string]string{"b2": graphstore.StateLive, "b3": graphstore.StateLive, "b4": graphstore.StateGone} {
 		node := specRef + "#" + block
 		execFixture(t, tx, "index spec block "+block, `
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
@@ -289,8 +280,8 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		`, specID, block, node)
 		execFixture(t, tx, "store spec block "+block+"'s node", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ('block', $1, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)
-		`, node)
+			values ('block', $1, 'paragraph', 'project', $2, now(), '{"kind":"user","id":"alice"}', 0)
+		`, node, state)
 	}
 	for _, link := range []struct {
 		block, toKind, toID string
@@ -313,15 +304,15 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 			values ($1::uuid, $2, $3, $4, $5, 'mentions', 1, 'block', $3)
 		`, specID, link.block, node, link.toKind, link.toID)
 	}
-	execFixture(t, tx, "name spec block b2's node on its row", `
+	execFixture(t, tx, "name the nodes of spec blocks b2 and b4 on their rows", `
 		update document_blocks set node_kind = 'block', node_address = node_id
-		where artifact_id = $1::uuid and block_id = 'b2'
+		where artifact_id = $1::uuid and block_id in ('b2', 'b4')
 	`, specID)
 	for _, asserted := range []bool{true, true} {
 		execFixture(t, tx, "state spec block b2's membership of the spec", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			values ('block', $1, $2, 'artifact', $3, now(), '{"kind":"user","id":"alice"}', 0, $4)
-		`, specRef+"#b2", TupleInDocument, specRef, asserted)
+		`, specRef+"#b2", graphstore.TupleInDocument, specRef, asserted)
 	}
 
 	storedComment := scanFixture(t, tx, "create the comment the store holds", `
@@ -408,18 +399,16 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit fixture: %v", err)
 	}
+	if _, err := database.Pool.Exec(ctx, `analyze graph_nodes`); err != nil {
+		t.Fatalf("analyze graph_nodes: %v", err)
+	}
 	return backlinkFixture{
 		database:     database,
 		manyArms:     "CORE-1",
 		heldOnce:     "CORE-2",
 		heldTwice:    "CORE-3",
-		removedBlock: "CORE-4",
 		askPart:      askPart,
 		commentBlock: commentBlock,
-		specID:       specID,
-		specRef:      specRef,
-		notesID:      notesID,
-		notesRef:     notesRef,
 	}
 }
 
@@ -499,8 +488,6 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 			t.Parallel()
 			ids := viewBacklinkTargets(t, pool, toKind)
 			switch toKind {
-			case "issue":
-				ids = append(ids, fixture.removedBlock)
 			case "comment_block":
 				ids = append(ids, fixture.askPart)
 			case "ask_block":
@@ -515,21 +502,38 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 				if !maps.Equal(counts, want) {
 					t.Errorf("%s backlink counts excluding %v = %v; the view says %v", toKind, exclusions, counts, want)
 				}
-				if _, ok := counts[fixture.removedBlock]; ok {
-					t.Errorf("%s backlink counts excluding %v count %s, whose only citation is held by a removed block: %v",
-						toKind, exclusions, fixture.removedBlock, counts)
-				}
 			}
 		})
 	}
 
-	counts, err := BacklinkCounts(ctx, pool, model.Actor{}, "issue", []string{fixture.heldOnce, fixture.heldTwice, fixture.removedBlock}, nil)
+	counts, err := BacklinkCounts(ctx, pool, model.Actor{}, "issue", []string{fixture.heldOnce, fixture.heldTwice}, nil)
 	if err != nil {
 		t.Fatalf("count the block-held issues' backlinks: %v", err)
 	}
 	want := map[string]int{fixture.heldOnce: 1, fixture.heldTwice: 2}
 	if !maps.Equal(counts, want) {
-		t.Errorf("block-held issue backlink counts = %v; want %v: each link counted once where a current block holds it, and none for the removed block", counts, want)
+		t.Errorf("block-held issue backlink counts = %v; want %v: each link counted once where a block holds it", counts, want)
+	}
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the count without memberships: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	documents := viewBacklinkTargets(t, tx, "artifact")
+	stated, err := BacklinkCounts(ctx, tx, model.Actor{}, "artifact", documents, nil)
+	if err != nil {
+		t.Fatalf("count the documents' backlinks: %v", err)
+	}
+	if tag, err := tx.Exec(ctx, `delete from graph_tuples where kind = $1`, graphstore.TupleInDocument); err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("take the in_document tuples away: %d rows, %v", tag.RowsAffected(), err)
+	}
+	unstated, err := BacklinkCounts(ctx, tx, model.Actor{}, "artifact", documents, nil)
+	if err != nil {
+		t.Fatalf("count the documents' backlinks without the in_document tuples: %v", err)
+	}
+	if !maps.Equal(stated, unstated) {
+		t.Errorf("document backlink counts = %v without the in_document tuples; want %v, as with them", unstated, stated)
 	}
 }
 
@@ -671,36 +675,48 @@ func textArrayLiteral(values []string) string {
 	return `'` + strings.ReplaceAll(`{`+strings.Join(elements, ",")+`}`, `'`, `''`) + `'::text[]`
 }
 
-var graphViewArms = []refstest.GraphViewArm{
-	{Table: "refs"},
-	{Table: "issues", FromKind: "issue", Kind: "child_of", ToKind: "issue"},
-	{Table: "issue_links", FromKind: "issue", Kind: "blocked_by", ToKind: "issue"},
-	{Table: "artifacts", FromKind: "artifact", Kind: "attached_to", ToKind: "issue"},
-	{Table: "asks", FromKind: "ask", Kind: "anchored_to", ToKind: "artifact"},
-	{Table: "comments", FromKind: "comment", Kind: "anchored_to", ToKind: "artifact"},
-	{Table: "asks", FromKind: "ask", Kind: "owned_by", ToKind: "artifact"},
-	{Table: "comments", FromKind: "comment", Kind: "owned_by", ToKind: "artifact"},
-	{Table: "comments", FromKind: "comment", Kind: "replies_to", ToKind: "comment"},
-	{Table: "comments", FromKind: "comment", Kind: "answers", ToKind: "comment"},
-	{Table: "comments", FromKind: "comment", Kind: "replies_to", ToKind: "ask"},
-	{Table: "messages", FromKind: "message", Kind: "replies_to", ToKind: "message"},
-	{Table: "ask_followers", FromKind: "ask", Kind: "followed_by", ToKind: "session"},
-	{Table: "components", FromKind: "component", Kind: "part_of", ToKind: "component"},
-	{Table: "component_depends", FromKind: "component", Kind: "depends_on", ToKind: "component"},
-	{Table: "issue_component_members", FromKind: "issue", Kind: "affects", ToKind: "component"},
-	{Table: "block_refs", FromKind: "block"},
-	{Table: "graph_tuples"},
-	{Table: "graph_tuples", FromKind: "lens_block"},
-	{Table: "document_blocks", FromKind: "block", Kind: "part_of", ToKind: "artifact"},
-	{Table: "comment_blocks", FromKind: "comment_block", Kind: "part_of", ToKind: "comment"},
-	{Table: "message_blocks", FromKind: "message_block", Kind: "part_of", ToKind: "message"},
-	{Table: "ask_blocks", FromKind: "ask_block", Kind: "part_of", ToKind: "ask"},
-	{Table: "comment_block_refs", FromKind: "comment_block"},
-	{Table: "message_block_refs", FromKind: "message_block"},
-	{Table: "ask_block_refs", FromKind: "ask_block"},
-	{Table: "comments", FromKind: "comment", Kind: "replies_to", ToKind: "comment_block"},
-	{Table: "comments", FromKind: "comment", Kind: "replies_to", ToKind: "ask_block"},
-	{Table: "messages", FromKind: "message", Kind: "replies_to", ToKind: "message_block"},
+type graphViewArm struct {
+	table    string
+	fromKind string
+	kind     string
+	toKind   string
+}
+
+func (a graphViewArm) String() string {
+	return fmt.Sprintf("from %s: from_kind=%q kind=%q to_kind=%q", a.table, a.fromKind, a.kind, a.toKind)
+}
+
+var graphViewArms = []graphViewArm{
+	{table: "refs"},
+	{table: "issues", fromKind: "issue", kind: "child_of", toKind: "issue"},
+	{table: "issue_links", fromKind: "issue", kind: "blocked_by", toKind: "issue"},
+	{table: "artifacts", fromKind: "artifact", kind: "attached_to", toKind: "issue"},
+	{table: "asks", fromKind: "ask", kind: "anchored_to", toKind: "artifact"},
+	{table: "comments", fromKind: "comment", kind: "anchored_to", toKind: "artifact"},
+	{table: "asks", fromKind: "ask", kind: "owned_by", toKind: "artifact"},
+	{table: "comments", fromKind: "comment", kind: "owned_by", toKind: "artifact"},
+	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "comment"},
+	{table: "comments", fromKind: "comment", kind: "answers", toKind: "comment"},
+	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "ask"},
+	{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message"},
+	{table: "ask_followers", fromKind: "ask", kind: "followed_by", toKind: "session"},
+	{table: "components", fromKind: "component", kind: "part_of", toKind: "component"},
+	{table: "component_depends", fromKind: "component", kind: "depends_on", toKind: "component"},
+	{table: "issue_component_members", fromKind: "issue", kind: "affects", toKind: "component"},
+	{table: "block_refs", fromKind: "block"},
+	{table: "graph_tuples"},
+	{table: "graph_tuples", fromKind: "lens_block"},
+	{table: "document_blocks", fromKind: "block", kind: "part_of", toKind: "artifact"},
+	{table: "document_blocks", fromKind: "block", kind: "part_of", toKind: "artifact"},
+	{table: "comment_blocks", fromKind: "comment_block", kind: "part_of", toKind: "comment"},
+	{table: "message_blocks", fromKind: "message_block", kind: "part_of", toKind: "message"},
+	{table: "ask_blocks", fromKind: "ask_block", kind: "part_of", toKind: "ask"},
+	{table: "comment_block_refs", fromKind: "comment_block"},
+	{table: "message_block_refs", fromKind: "message_block"},
+	{table: "ask_block_refs", fromKind: "ask_block"},
+	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "comment_block"},
+	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "ask_block"},
+	{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message_block"},
 }
 
 func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
@@ -712,7 +728,7 @@ func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 		t.Fatalf("read the graph_edges definition: %v", err)
 	}
 
-	got := refstest.ParseGraphViewArms(t, definition)
+	got := parseGraphViewArms(t, definition)
 	gotText, wantText := armTexts(got), armTexts(graphViewArms)
 	if !slices.Equal(gotText, wantText) {
 		t.Fatalf("graph_edges' arms are not the arms this test knows.\nthe view:\n  %s\nthis test:\n  %s\n"+
@@ -728,6 +744,9 @@ func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 				continue
 			}
 			declared = append(declared, kind+"/"+arm.kind)
+			if arm.named != "" {
+				declared = append(declared, kind+"/"+arm.kind)
+			}
 		}
 	}
 	mentionTables := map[string]bool{}
@@ -739,17 +758,17 @@ func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 		mentionTables[match[1]] = false
 	}
 	for _, arm := range got {
-		if arm.ToKind != "" {
-			viewed = append(viewed, arm.ToKind+"/"+arm.Kind)
-		} else if _, ok := mentionTables[arm.Table]; !ok {
-			t.Errorf("the view's arm over %s selects its to_kind as a column, but mentionBacklinkArms does not read %s", arm.Table, arm.Table)
+		if arm.toKind != "" {
+			viewed = append(viewed, arm.toKind+"/"+arm.kind)
+		} else if _, ok := mentionTables[arm.table]; !ok {
+			t.Errorf("the view's arm over %s selects its to_kind as a column, but mentionBacklinkArms does not read %s", arm.table, arm.table)
 		} else {
-			mentionTables[arm.Table] = true
+			mentionTables[arm.table] = true
 		}
-		if arm.FromKind != "" && !slices.Contains(nodeKinds, arm.FromKind) {
+		if arm.fromKind != "" && !slices.Contains(nodeKinds, arm.fromKind) {
 			t.Errorf("the view's arm over %s writes from_kind %q, which nodeRegistry does not resolve: "+
 				"BacklinkCounts filters the source kind on the refs arm alone, which is exact only while every other arm's source kind is one this build reads",
-				arm.Table, arm.FromKind)
+				arm.table, arm.fromKind)
 		}
 	}
 	for table, seen := range mentionTables {
@@ -764,11 +783,103 @@ func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 	}
 }
 
-func armTexts(arms []refstest.GraphViewArm) []string {
+func armTexts(arms []graphViewArm) []string {
 	texts := make([]string, 0, len(arms))
 	for _, arm := range arms {
-		texts = append(texts, fmt.Sprintf("from %s: from_kind=%q kind=%q to_kind=%q", arm.Table, arm.FromKind, arm.Kind, arm.ToKind))
+		texts = append(texts, arm.String())
 	}
 	slices.Sort(texts)
 	return texts
+}
+
+var (
+	armLiteralItem = regexp.MustCompile(`^'([^']*)'::text AS (\w+)$`)
+	armColumnItem  = regexp.MustCompile(`^[a-z_][a-z0-9_]*\.(\w+)$`)
+)
+
+func parseGraphViewArms(t *testing.T, definition string) []graphViewArm {
+	t.Helper()
+	body := strings.TrimSuffix(strings.TrimRight(definition, "\n"), ";")
+	var arms []graphViewArm
+	for index, text := range strings.Split(body, "\nUNION ALL\n") {
+		where := fmt.Sprintf("arm %d of graph_edges", index+1)
+		lines := strings.Split(text, "\n")
+		if !strings.HasPrefix(lines[0], " SELECT ") {
+			t.Fatalf("%s does not open with a SELECT: %q", where, lines[0])
+		}
+		items := []string{strings.TrimPrefix(lines[0], " SELECT ")}
+		table := ""
+		for _, line := range lines[1:] {
+			if rest, found := strings.CutPrefix(line, "   FROM "); found {
+				fields := strings.Fields(rest)
+				if len(fields) == 0 {
+					t.Fatalf("%s names no relation after its FROM: %q", where, line)
+				}
+				table = fields[0]
+				if table == "(" {
+					table = subSelectRelation(t, where, lines)
+				}
+				break
+			}
+			if !strings.HasPrefix(line, "    ") {
+				t.Fatalf("%s holds a line that is neither a select item nor its FROM: %q", where, line)
+			}
+			items = append(items, strings.TrimPrefix(line, "    "))
+		}
+		if table == "" {
+			t.Fatalf("%s has no FROM line:\n%s", where, text)
+		}
+		if len(items) != 8 {
+			t.Fatalf("%s selects %d items; want the view's 8, one per column:\n%s", where, len(items), text)
+		}
+		for position, item := range items {
+			last := position == len(items)-1
+			if strings.HasSuffix(item, ",") == last {
+				t.Fatalf("%s: select item %q is not one item on one line", where, item)
+			}
+			items[position] = strings.TrimSuffix(item, ",")
+		}
+		arms = append(arms, graphViewArm{
+			table:    table,
+			fromKind: armLiteral(t, where, items[0], "from_kind"),
+			kind:     armLiteral(t, where, items[2], "kind"),
+			toKind:   armLiteral(t, where, items[3], "to_kind"),
+		})
+	}
+	return arms
+}
+
+func subSelectRelation(t *testing.T, where string, lines []string) string {
+	t.Helper()
+	for _, line := range lines {
+		trimmed := strings.TrimLeft(line, " ")
+		if len(line)-len(trimmed) <= len("   ") {
+			continue
+		}
+		if rest, found := strings.CutPrefix(trimmed, "FROM "); found {
+			if fields := strings.Fields(rest); len(fields) > 0 && fields[0] != "(" {
+				return fields[0]
+			}
+		}
+	}
+	t.Fatalf("%s opens a sub-select that names no relation:\n%s", where, strings.Join(lines, "\n"))
+	return ""
+}
+
+func armLiteral(t *testing.T, where, item, column string) string {
+	t.Helper()
+	if match := armLiteralItem.FindStringSubmatch(item); match != nil {
+		if match[2] != column {
+			t.Fatalf("%s: select item %q fills %s, not %s", where, item, match[2], column)
+		}
+		return match[1]
+	}
+	if match := armColumnItem.FindStringSubmatch(item); match != nil {
+		if match[1] != column {
+			t.Fatalf("%s: select item %q fills %s, not %s", where, item, match[1], column)
+		}
+		return ""
+	}
+	t.Fatalf("%s: select item %q for %s is neither a '<value>'::text AS <name> literal nor a column reference", where, item, column)
+	return ""
 }

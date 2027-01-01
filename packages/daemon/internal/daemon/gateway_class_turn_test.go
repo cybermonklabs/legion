@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const idleRigMidTurn = "mid-turn"
@@ -21,10 +22,15 @@ func (a *issueSandboxAPI) podUIDOf(name string) string {
 
 func (r *idleWakeRig) priorityChange(issue idleRigIssue, seq, level int) {
 	r.t.Helper()
-	r.board.sequence(issue.key, "U", int64(seq))
-	payload, at := priorityPayload(r.board, issue.key, seq, &liveDispatchPriority{own: new(level), resolved: new(level)},
-		"priority", "resolved_priority")
-	r.publishDispatch("notifications.dispatch.issue."+issue.key+".issue.updated", issueUpdatedEvent(r.cfg.Project, issue.key, seq, payload, at))
+	priority := &liveDispatchPriority{own: new(level), resolved: new(level)}
+	got, stored, eventID := r.board.storeIssueUpdateNext(issue.key, int64(seq), priority, func(seq int64, body map[string]any) map[string]any {
+		at := time.Now().UTC().Format(time.RFC3339Nano)
+		return issueUpdatedEvent(r.cfg.Project, issue.key, int(seq), priorityBody(body, int(seq), at, "priority", "resolved_priority"), at)
+	})
+	if got != int64(seq) {
+		r.t.Fatalf("the priority change of %s is at sequence %d, want %d: the board already holds a later event", issue.key, got, seq)
+	}
+	r.publish("notifications.dispatch.issue."+issue.key+".issue.updated", "dispatch", eventID, string(stored))
 }
 
 func TestAMarkWrittenMidTurnEndsNoTurn(t *testing.T) {
@@ -106,11 +112,16 @@ func TestAMarkWrittenMidTurnEndsNoTurn(t *testing.T) {
 		return now.LastTurnEnd.After(turn.LastTurnStart) && now.State != supervise.StateWorking
 	})
 	ended := stored()
-	time.Sleep(liveSettle)
-	if now := stored(); !now.LastTurnEnd.Equal(ended.LastTurnEnd) || !now.LastTurnStart.Equal(turn.LastTurnStart) {
+	var now supervise.Claim
+	var uid string
+	testwait.Holds(liveSettle, testwait.Poll, func() bool {
+		now, uid = stored(), rig.kube.podUIDOf(issue.pod)
+		return !now.LastTurnEnd.Equal(ended.LastTurnEnd) || !now.LastTurnStart.Equal(turn.LastTurnStart) || uid != pod
+	})
+	if !now.LastTurnEnd.Equal(ended.LastTurnEnd) || !now.LastTurnStart.Equal(turn.LastTurnStart) {
 		t.Fatalf("the turn's end moved from %s to %s (start %s), want the one end of the one turn", ended.LastTurnEnd, now.LastTurnEnd, now.LastTurnStart)
 	}
-	if rig.kube.podUIDOf(issue.pod) != pod {
-		t.Fatalf("the pod is %q after the turn, want %s", rig.kube.podUIDOf(issue.pod), pod)
+	if uid != pod {
+		t.Fatalf("the pod is %q after the turn, want %s", uid, pod)
 	}
 }

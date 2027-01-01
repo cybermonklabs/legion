@@ -4,27 +4,25 @@ import (
 	"cmp"
 	"context"
 	"log/slog"
-	"os"
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -33,17 +31,17 @@ func (startup *startupState) startGitHubLoops() func() {
 	ctx, database, appCfg := startup.ctx, startup.database, startup.appCfg
 	boot, natsClient, gitHubCalls := startup.boot, startup.natsClient, startup.gitHubCalls
 	appCtx, mergeWindow, attributor, broker := startup.appCtx, startup.mergeWindow, startup.attributor, startup.broker
-	approvalCheck := startup.approvalCheck
-	leases, wakes := startup.leases, startup.wakes
+	leases, wakes, runner := startup.leases, startup.wakes, &startup.runner
 	gitHubReadsWake, windowRefreshWake := wakes.gitHubReads, wakes.windowRefresh
 	mergeWindowWakes, mergeGroupCancelWake := wakes.mergeWindow, wakes.mergeGroupCancel
-	redeliverLeases := leases.redeliver
-	windowReconcileLeases, mergeWindowLeases := leases.windowReconcile, leases.mergeWindow
-	architectureImportLeases := leases.architectureImport
-	mergeGroupCancel, err := boot.mergeGroupCancelClient(ratelimit.New(database.Pool), gitHubCalls, startup.gitHubConditional)
-	if err != nil {
-		slog.Error("dispatch: build the merge-group cancel App client", "error", err)
-		startup.exitBoot()
+	var mergeGroupCancel *githubapp.CancelClient
+	if runner.allows(jobMergeGroupCancel) {
+		client, err := boot.mergeGroupCancelClient(ratelimit.New(database.Pool), gitHubCalls, startup.gitHubConditional)
+		if err != nil {
+			slog.Error("dispatch: build the merge-group cancel App client", "error", err)
+			startup.exitBoot()
+		}
+		mergeGroupCancel = client
 	}
 	shownCancels := make([]string, len(boot.MergeGroupCancels))
 	for i, entry := range boot.MergeGroupCancels {
@@ -65,37 +63,38 @@ func (startup *startupState) startGitHubLoops() func() {
 		recordGitHubRead githubreads.Recorder
 		gitHubReadCopy   *githubreads.Copy
 	)
-	if appCfg != nil {
-		attempts := store.NewGitHubReadAttempts(database.Pool)
+	if appCfg != nil && runner.allows(jobGitHubReadsCopy) {
+		attempts := githubreads.NewAttempts(database.Pool)
 		recordGitHubRead = attempts.Record
 		gitHubReadCopy = &githubreads.Copy{}
-		go gitHubReadCopy.Run(ctx, attempts.All, gitHubReadsWake, slog.Default())
+		runner.startJob(jobGitHubReadsCopy, func() { gitHubReadCopy.Run(ctx, attempts.All, gitHubReadsWake, slog.Default()) })
 	}
 
-	sweeper, err := webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas, boot.RedeliveryHook, 0, gitHubCalls, startup.gitHubConditional)
-	if err != nil {
-		slog.Error("dispatch: open webhook redelivery", "error", err)
-		startup.exitBoot()
-	}
-	redeliveryInterval := redeliver.Interval
-	if boot.RedeliveryInterval > 0 {
-		redeliveryInterval = boot.RedeliveryInterval
-	}
-	if sweeper != nil {
-		sweeper.GitHubReads = recordGitHubRead
-		slog.Info("dispatch: redelivering the GitHub App webhook's failed deliveries", "client_id", appCfg.ClientID, "interval", redeliveryInterval, "hook", sweeper.Hook)
-		go sweeper.Run(ctx, redeliveryInterval, redeliverLeases)
-	} else {
-		slog.Info("dispatch: webhook redelivery off: it needs NATS and the GitHub App private key")
+	var sweeper *redeliver.Sweeper
+	var err error
+	if runner.allows(jobWebhookRedelivery) {
+		sweeper, err = webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas, boot.RedeliveryHook, serverSweepAppID, gitHubCalls, startup.gitHubConditional)
+		if err != nil {
+			slog.Error("dispatch: open webhook redelivery", "error", err)
+			startup.exitBoot()
+		}
+		redeliveryInterval := cmp.Or(boot.RedeliveryInterval, redeliver.Interval)
+		if sweeper != nil {
+			sweeper.GitHubReads = recordGitHubRead
+			slog.Info("dispatch: redelivering the GitHub App webhook's failed deliveries", "client_id", appCfg.ClientID, "interval", redeliveryInterval, "hook", sweeper.Hook)
+			runner.startJob(jobWebhookRedelivery, func() { sweeper.Run(ctx, redeliveryInterval, leases.jobs[jobWebhookRedelivery]) })
+		} else {
+			slog.Info("dispatch: webhook redelivery off: it needs NATS and the GitHub App private key")
+		}
 	}
 
-	if startup.ciPollingAvailable {
+	if startup.ciPollingAvailable && recordCIPollingJobs(runner) {
 		pollCtx, cancel := context.WithCancel(ctx)
 		stopped := make(chan struct{})
 		var endWatch func(time.Time)
 		go func() {
 			defer close(stopped)
-			endWatch = startup.runLegacyCIPolling(pollCtx, recordGitHubRead)
+			endWatch = startup.runCIPolling(pollCtx, recordGitHubRead)
 		}()
 		stopCIPolling = func() {
 			cancel()
@@ -105,41 +104,70 @@ func (startup *startupState) startGitHubLoops() func() {
 			}
 		}
 	}
-	mergeReads, err := mergeStateLoop(natsClient, database, appCfg, boot.GitHubAPIBase, gitHubCalls, startup.gitHubConditional)
-	if err != nil {
-		slog.Error("dispatch: open the merge-state reader", "error", err)
-		startup.exitBoot()
-	}
-	if mergeReads != nil {
-		slog.Info("dispatch: reading the merge state of pull requests with a subscribed session", "client_id", appCfg.ClientID, "interval", mergeReads.MinGap)
-		go duty.RunWoken(ctx, *mergeReads)
-	} else {
-		slog.Info("dispatch: merge-state reads off: they need NATS and the GitHub App private key")
+	var mergeReadsStopped <-chan struct{}
+	if runner.allows(jobMergeStateReads) {
+		mergeReads, err := mergeStateLoop(natsClient, database, appCfg, boot.GitHubAPIBase, gitHubCalls, startup.gitHubConditional)
+		if err != nil {
+			slog.Error("dispatch: open the merge-state reader", "error", err)
+			startup.exitBoot()
+		}
+		if mergeReads != nil {
+			slog.Info("dispatch: reading the merge state of pull requests with a subscribed session", "client_id", appCfg.ClientID)
+			mergeReadsStopped = runner.startTrackedJob(jobMergeStateReads, func() { mergeReads.Run(ctx) })
+		} else {
+			slog.Info("dispatch: merge-state reads off: they need NATS and the GitHub App private key")
+		}
 	}
 	if err := mergeBotNeedsAppKey(boot, appCfg); err != nil {
 		slog.Error("dispatch: start the merge bot", "error", err)
 		startup.exitBoot()
 	}
-	switch {
-	case len(mergeWindow) > 0:
+	readGitHub := startup.deliveryGitHubReader()
+	// One reader of the default branch's rules serves the window's reads, its judgment and the merge
+	// bot, so they share its validators. readGitHub is the App's client where there is one.
+	var branchRules *delivery.BranchRulesReader
+	var judgeRules mergewindow.BranchRulesReader
+	if readGitHub != nil {
+		branchRules = delivery.NewBranchRulesReader(readGitHub, nil)
+		judgeRules = branchRules
+	}
+	if readGitHub != nil && runner.allows(jobMergeWindowReconcile) {
 		botRepos := mergeBotRepositories(boot.MergeBotModes, mergeWindow)
-		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), cievents.StoreReader{Queryer: database.Pool}, mergeWindow, slog.Default()).
+		window := delivery.NewWindowReconcile(database.Pool, readGitHub, cievents.StoreReader{Queryer: database.Pool}, mergeWindow, slog.Default()).
 			WithLegacyCI(startup.windowReconcileRecords).WithVerdictApp(boot.VerdictAppID).
-			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
-			WithEveryPullRequest(botRepos).WithGitHubReadiness(botRepos)
-		if natsClient != nil {
+			WithHeads(attributor, broker).WithBranchRules(branchRules).
+			WithEveryPullRequest(botRepos).WithGitHubReadiness(mergeWindow).WithRepositoryBranchRefresh(boot.ResultsGitHubRepository)
+		if natsClient != nil && len(mergeWindow) > 0 {
 			window = window.WithEventFeed(delivery.NewWindowEventFeed(natsClient))
 		}
-		go window.Run(ctx, windowReconcileLeases, leases.windowReadinessRepair, leases.windowReadinessSweep, windowRefreshWake)
+		runner.startJob(jobMergeWindowReconcile, func() {
+			windowLeases := leases.jobs[jobMergeWindowReconcile]
+			window.Run(ctx, windowLeases, windowLeases, windowLeases, windowRefreshWake, boot.LeaseInterval)
+		})
+	}
+	startup.waitMergeBot = func() {}
+	switch {
+	case !runner.allows(jobMergeWindowReconcile):
+	case readGitHub != nil && appCtx.GitHub() == nil && len(mergeWindow) > 0:
+		evaluator := mergeWindowEvaluator(boot, database.Pool, readGitHub, primaryApp, mergeWindow, nil, attributor, appCtx.ConflictWorker(), judgeRules)
+		evaluator.ReadOnly = true
+		evaluator.ContentsTokens = boot.MergeWindowContentsTokens
+		evaluator.Events = appCtx.APIDeps().Events
+		slog.Info("dispatch: merge window on with broker-backed reads", "repository", boot.ResultsGitHubRepository,
+			"worker", redact.URL(boot.MergeWindowWorkerURL))
+		runner.startJob(jobMergeWindow, func() {
+			mergewindow.Run(ctx, evaluator, leases.jobs[jobMergeWindow], mergeWindowWakes...)
+		})
+	case len(mergeWindow) > 0:
 		worker := appCtx.ConflictWorker()
 		broker, err := openBroker(boot, slog.Default())
 		if err != nil {
 			slog.Error("dispatch: open the session at the secrets broker", "error", err)
-			os.Exit(1)
+			startup.exitBoot()
 		}
 		writeOptions := []githubapp.Option{githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRateCounter(gitHubCalls),
 			githubapp.WithConditionalReads(startup.gitHubConditional)}
-		writer, err := openMergeBotWriter(ctx, boot, appCfg, mergeWindow, broker, slog.Default(), writeOptions...)
+		writer, err := openMergeBotWriter(ctx, clock.Real(), boot, appCfg, mergeWindow, broker, slog.Default(), writeOptions...)
 		if err != nil {
 			slog.Error("dispatch: open the merge bot's writer", "error", err)
 			startup.exitBoot()
@@ -147,10 +175,10 @@ func (startup *startupState) startGitHubLoops() func() {
 		labels, err := newMergeWindowLabels(ctx, broker, appCfg, boot.GitHubAPIBase, boot.MergeWindowCIGate, writeOptions...)
 		if err != nil {
 			slog.Error("dispatch: open the merge window's label writer", "error", err)
-			os.Exit(1)
+			startup.exitBoot()
 		}
-		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker, writer)
-		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot, attributor, worker)
+		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker, writer, judgeRules)
+		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), primaryApp, mergeWindow, bot, attributor, worker, judgeRules)
 		view := mergebot.View{Bot: bot, Store: mergebotstore.New(database.Pool), Takes: new(mergebot.TakeCache)}
 		if startup.natsClient != nil {
 			view.Records = startCIRecordRevisions(ctx, startup.natsClient)
@@ -159,64 +187,74 @@ func (startup *startupState) startGitHubLoops() func() {
 		evaluator.Labels = labels
 		evaluator.Events = appCtx.APIDeps().Events
 		bot.WindowLease = func(ctx context.Context, pass func(context.Context) error) (bool, error) {
-			return evaluator.LeasedPass(ctx, mergeWindowLeases, pass)
+			return evaluator.LeasedPass(ctx, leases.jobs[jobMergeWindow], pass)
 		}
 		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "queue_caps", boot.MergeWindowQueueCaps,
-			"merge_bot_modes", boot.MergeBotModes, "merge_bot_group_sizes", boot.MergeBotGroupSizes, "approval_check", approvalCheck.Name, "approval_app_id", approvalCheck.AppID,
+			"running_holder_limits", boot.MergeWindowRunningHolderLimits,
+			"merge_bot_modes", boot.MergeBotModes, "merge_bot_group_sizes", boot.MergeBotGroupSizes,
 			"ci_gate", boot.MergeWindowCIGate, "worker", redact.URL(boot.MergeWindowWorkerURL))
-		startMergeBotLoop(bot, mergeWindow, func() { go bot.Run(ctx) })
-		go mergewindow.Run(ctx, evaluator, mergeWindowLeases, mergeWindowWakes...)
+		if bot.BuildTester != nil && natsClient != nil {
+			publisher := &lanerepair.Publisher{Bus: natsClient}
+			bot.BuildTester.PublishTargetReports = publisher.PublishBuildTargetReports
+		}
+		startup.startMergeBot(ctx, bot, mergeWindow)
+		runner.startJob(jobMergeWindow, func() {
+			mergewindow.Run(ctx, evaluator, leases.jobs[jobMergeWindow], mergeWindowWakes...)
+		})
 	case len(boot.MergeWindowRepos) > 0:
 		slog.Info("dispatch: merge window off: its reconcile and its evaluator need the GitHub App private key", "repositories", boot.MergeWindowRepos)
 	}
 
-	cancelStopped := make(chan struct{})
+	var cancelStopped <-chan struct{}
 	switch {
 	case mergeGroupCancel != nil && appCtx.GitHub() == nil:
 		slog.Info("dispatch: merge group cancel off: the delivery intake that records its events needs the GitHub App private key", "entries", shownCancels)
-		close(cancelStopped)
 	case mergeGroupCancel != nil:
 		slog.Info("dispatch: merge group cancel on", "entries", shownCancels, "app_id", boot.CancelApp.ID,
 			"commit", buildCommit, "build", buildversion.String())
-		go func() {
-			defer close(cancelStopped)
+		cancelStopped = runner.startTrackedJob(jobMergeGroupCancel, func() {
 			(&mergecancel.Worker{DB: database.Pool, GitHub: mergeGroupCancel, Entries: boot.MergeGroupCancels, Wake: mergeGroupCancelWake}).Run(ctx)
-		}()
-	default:
-		close(cancelStopped)
+		})
 	}
-	startup.waitCancel = func() { <-cancelStopped }
+	startup.waitCancel = func() { waitForJob(cancelStopped) }
+	startup.waitMergeReads = func() { waitForJob(mergeReadsStopped) }
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
-	appCtx.Architecture().ScheduledLog = slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	appCtx.Architecture().PushIntakeHold = delivery.PushIntakeHold()
-	go architecture.Run(ctx, appCtx.Architecture(), architectureImportLeases, boot.ArchitectureImportAtStart)
+	runner.startJob(jobArchitectureImport, func() {
+		boot.beforeArchitectureImport(ctx, appCtx.Architecture(), leases.jobs[jobArchitectureImport], boot.LeaseInterval)
+		architecture.Run(ctx, appCtx.Architecture(), leases.jobs[jobArchitectureImport], boot.LeaseInterval)
+	})
 
-	if gitHub := appCtx.GitHub(); gitHub != nil {
-		slog.Info("dispatch: reading the GitHub rate counters of each installation of the App", "client_id", appCfg.ClientID, "interval", githubrate.Interval)
-		go runRateReading(ctx, gitHub, slog.New(slog.NewJSONHandler(os.Stderr, nil)),
-			cmp.Or(boot.RateReadingBeforeReset, githubrate.BeforeReset), rateScopes)
-	} else {
-		slog.Info("dispatch: GitHub rate reading off: it needs the GitHub App private key")
+	if runner.allows(jobGitHubRateReading) {
+		if gitHub := appCtx.GitHub(); gitHub != nil {
+			slog.Info("dispatch: reading the GitHub rate counters of each installation of the App", "client_id", appCfg.ClientID, "interval", githubrate.Interval)
+			runner.startJob(jobGitHubRateReading, func() {
+				runRateReading(ctx, gitHub, slog.Default(),
+					cmp.Or(boot.RateReadingBeforeReset, githubrate.BeforeReset), rateScopes)
+			})
+		} else {
+			slog.Info("dispatch: GitHub rate reading off: it needs the GitHub App private key")
+		}
 	}
-	gitHubRateStopped := make(chan struct{})
+	var gitHubRateStopped <-chan struct{}
 	rates, stopRates := context.WithCancel(context.WithoutCancel(ctx))
 	if natsClient != nil {
 		identity := githubrateevents.NewIdentity(githubrateevents.ProgramDispatch, "", processStarted)
 		period := cmp.Or(boot.GitHubRatePublishPeriod, githubrateevents.Interval)
 		slog.Info("dispatch: publishing the process's GitHub API use every minute", "process", identity.Process, "deployment", identity.Deployment)
-		go func() {
-			defer close(gitHubRateStopped)
-			githubRatePass(busGitHubRate(natsClient), busGitHubRateReady(natsClient), gitHubCalls, rateScopes, identity,
-				startup.githubRatePublications, nil, func() time.Time { return startup.exitDeadline }, slog.Default()).RunEvery(rates, period)
-		}()
+		gitHubRateStopped = runner.startTrackedJob(jobGitHubRatePublisher, func() {
+			pass := githubrateevents.NewPass(githubRateConfig(busGitHubRate(natsClient), busGitHubRateReady(natsClient), gitHubCalls, rateScopes, identity,
+				startup.githubRatePublications, func() time.Time { return startup.exitDeadline }, slog.Default()))
+			startup.holds.beforeRateRun(rates, pass)
+			pass.RunEvery(rates, period)
+		})
 	} else {
 		gitHubCalls.SetAccumulator(nil, false)
-		close(gitHubRateStopped)
 	}
 	startup.stopGitHubRate = func() {
 		stopRates()
-		<-gitHubRateStopped
+		waitForJob(gitHubRateStopped)
 	}
 	startup.recordGitHubRead = recordGitHubRead
 	startup.gitHubReadCopy = gitHubReadCopy
@@ -233,4 +271,9 @@ func (boot *bootConfig) mergeGroupCancelClient(limits githubapp.Limits, counted 
 
 func mergeBotRepositories(modes mergebot.Modes, window []string) []string {
 	return slices.DeleteFunc(slices.Clone(window), func(repo string) bool { return modes.Of(repo) == mergebot.ModeOff })
+}
+
+func (startup *startupState) startMergeBot(ctx context.Context, bot *mergebot.Bot, repos []string) {
+	stopped := startMergeBotLoop(ctx, &startup.runner, bot, repos)
+	startup.waitMergeBot = func() { waitForJob(stopped) }
 }

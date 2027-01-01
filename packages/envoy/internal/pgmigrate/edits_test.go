@@ -1,7 +1,6 @@
 package pgmigrate
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -21,9 +20,9 @@ func loadSet(t *testing.T, files map[string]string) []Migration {
 	return migrations
 }
 
-func checkEdits(t *testing.T, rule EditRule, base, head map[string]string, unchanged, declared int, refused ...string) string {
+func checkEdits(t *testing.T, base, head map[string]string, unchanged, declared int, refused ...string) {
 	t.Helper()
-	check := CheckEdits("dispatch", rule, loadSet(t, base), loadSet(t, head))
+	check := CheckEdits("dispatch", loadSet(t, base), loadSet(t, head))
 	var report strings.Builder
 	check.Write(&report)
 	t.Logf("report:\n%s", report.String())
@@ -40,7 +39,6 @@ func checkEdits(t *testing.T, rule EditRule, base, head map[string]string, uncha
 			t.Errorf("report = %q, want it to say %q", report.String(), want)
 		}
 	}
-	return report.String()
 }
 
 func TestCheckEditsRefusesAnEditOfAFileTheBaseHoldsThatDeclaresNothing(t *testing.T) {
@@ -50,7 +48,6 @@ func TestCheckEditsRefusesAnEditOfAFileTheBaseHoldsThatDeclaresNothing(t *testin
 	baseSecond := Identity{Name: "0002_second.up.sql", Checksum: sha256Hex(second)}
 	declares := "\n-- replaces: " + baseSecond.String() + "\n"
 	for name, tc := range map[string]struct {
-		rule      EditRule
 		head      map[string]string
 		refused   []string
 		unchanged int
@@ -65,15 +62,13 @@ func TestCheckEditsRefusesAnEditOfAFileTheBaseHoldsThatDeclaresNothing(t *testin
 			refused: []string{"the base holds " + baseSecond.String() + " and this head has no migration of version 2"}},
 		"an edit that declares the base":  {head: map[string]string{"0001_first.up.sql": first, "0002_second.up.sql": second + "\n-- a comment" + declares}, unchanged: 1, declared: 1},
 		"a rename that declares the base": {head: map[string]string{"0001_first.up.sql": first, "0002_renamed.up.sql": second + declares}, unchanged: 1, declared: 1},
-		"a comment-only edit under the statement rule": {rule: StatementRule, head: map[string]string{"0001_first.up.sql": first, "0002_second.up.sql": second + "\n-- a comment\n"}, unchanged: 1,
-			refused: []string{"records version 2 as " + baseSecond.String(), "make this line its first replaces line, before any other: -- replaces: " + baseSecond.String()}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			checkEdits(t, tc.rule, base, tc.head, tc.unchanged, tc.declared, tc.refused...)
+			checkEdits(t, base, tc.head, tc.unchanged, tc.declared, tc.refused...)
 		})
 	}
 	t.Run("a base that holds no migration compares nothing and says so", func(t *testing.T) {
-		check := CheckEdits("broker", ReplacesRule, nil, nil)
+		check := CheckEdits("broker", nil, nil)
 		var report strings.Builder
 		check.Write(&report)
 		if check.Compared != 0 || !strings.Contains(report.String(), "NOTHING COMPARED") {
@@ -82,10 +77,46 @@ func TestCheckEditsRefusesAnEditOfAFileTheBaseHoldsThatDeclaresNothing(t *testin
 	})
 }
 
+func TestCheckEditsLetsAWithdrawnMigrationGoAndKeepsItsNumberTaken(t *testing.T) {
+	t.Parallel()
+	const first, second, third = "0001_first.up.sql", "0002_second.up.sql", "0003_third.up.sql"
+	gone := Withdrawn{Version: 3, Identity: Identity{Name: third, Checksum: sha256Hex("select 3")}}
+	before := map[string]string{first: "select 1", second: "select 2", third: "select 3"}
+	after := map[string]string{first: "select 1", second: "select 2"}
+	const isTaken = "is of version 3, which stays taken by "
+	for name, tc := range map[string]struct {
+		base, head map[string]string
+		withdrawn  int
+		refused    string
+	}{
+		"the named file missing":                {base: before, head: after, withdrawn: 1},
+		"another file missing beside it":        {base: before, head: map[string]string{first: "select 1"}, withdrawn: 1, refused: "this head has no migration of version 2"},
+		"another text under its number missing": {base: withFile(before, third, "select 4"), head: after, refused: "this head has no migration of version 3"},
+		"a new file under its number":           {base: after, head: withFile(after, "0003_new.up.sql", "select 5"), refused: "0003_new.up.sql " + isTaken + gone.Identity.String()},
+		"a new file in its place":               {base: before, head: withFile(after, "0003_new.up.sql", "select 5"), refused: "0003_new.up.sql " + isTaken + gone.Identity.String()},
+		"the named file kept":                   {base: before, head: before, refused: third + " " + isTaken + gone.Identity.String()},
+		"a new file under the next number":      {base: after, head: withFile(after, "0004_new.up.sql", "select 5")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			check := CheckEdits("broker", loadSet(t, tc.base), loadSet(t, tc.head), gone)
+			var report strings.Builder
+			check.Write(&report)
+			t.Logf("report:\n%s", report.String())
+			refusals := 0
+			if tc.refused != "" {
+				refusals = 1
+			}
+			if len(check.Withdrawn) != tc.withdrawn || len(check.Refusals) != refusals || !strings.Contains(report.String(), tc.refused) {
+				t.Errorf("withdrawn %v, refusals %v; want %d withdrawn and %d refusal(s) saying %q", check.Withdrawn, check.Refusals, tc.withdrawn, refusals, tc.refused)
+			}
+		})
+	}
+}
+
 func TestCheckEditsAcceptsAnAddedBaselineThatKeepsItsFiles(t *testing.T) {
 	t.Parallel()
 	covers := coveredRecords(loadSet(t, craftedOrdinary()), 1, 2, 3)
-	checkEdits(t, StatementRule, craftedOrdinary(), withFile(craftedOrdinary(), "0004_baseline.up.sql", baselineText(covers, "select 1;\n")), 3, 0)
+	checkEdits(t, craftedOrdinary(), withFile(craftedOrdinary(), "0004_baseline.up.sql", baselineText(covers, "select 1;\n")), 3, 0)
 }
 
 func TestCheckEditsRefusesTheRemovalOfACoveredFile(t *testing.T) {
@@ -94,14 +125,14 @@ func TestCheckEditsRefusesTheRemovalOfACoveredFile(t *testing.T) {
 	files := withFile(craftedOrdinary(), "0004_baseline.up.sql", baselineText(covers, "select 1;\n"))
 	base := loadSet(t, files)
 	head := slices.DeleteFunc(slices.Clone(base), func(m Migration) bool { return m.Version == 3 })
-	check := CheckEdits("dispatch", StatementRule, base, head)
+	check := CheckEdits("dispatch", base, head)
 	var report strings.Builder
 	check.Write(&report)
 	if want := "the base holds 0003_c.up.sql sha256:" + sha256Hex(craftedC) + " and this head has no migration of version 3"; len(check.Refusals) != 1 || !strings.Contains(report.String(), want) {
 		t.Errorf("report = %q; want one refusal saying %q", report.String(), want)
 	}
-	if _, err := Load(mapFS(withFile(files, "0003_c.up.sql", "")), "migrations"); err == nil || !strings.Contains(err.Error(), "the set holds no file of version 3") {
-		t.Errorf("Load of the head = %v, want the refusal of the baseline's missing covered file", err)
+	if _, err := Load(mapFS(withFile(files, "0003_c.up.sql", "")), "migrations"); err != nil {
+		t.Errorf("Load of the head = %v, want it to take the set: this check alone keeps a covered file", err)
 	}
 }
 
@@ -114,18 +145,16 @@ func TestCheckEditsHoldsTheFirstReplacesLineOfAChain(t *testing.T) {
 	secondEdit := firstEdit + "\n-- a second edit\n"
 	base := map[string]string{"0002_second.up.sql": baseText}
 	for name, tc := range map[string]struct {
-		rule     EditRule
 		head     string
 		declared int
 		refused  string
 	}{
-		"control: the base's own file":                      {head: baseText},
-		"the chain kept in order":                           {head: secondEdit + "-- replaces: " + originalIdentity.String() + "\n-- replaces: " + baseIdentity.String() + "\n", declared: 1},
-		"the base's first line dropped":                     {head: secondEdit + "-- replaces: " + baseIdentity.String() + "\n", refused: "make this line its first replaces line, before any other: -- replaces: " + originalIdentity.String()},
-		"the base's first line put after":                   {head: secondEdit + "-- replaces: " + baseIdentity.String() + "\n-- replaces: " + originalIdentity.String() + "\n", refused: "records version 2 as " + originalIdentity.String()},
-		"the base's own text not named":                     {head: secondEdit + "-- replaces: " + originalIdentity.String() + "\n", refused: "may have applied the base's text of version 2, " + baseIdentity.String() + ", which this head's file does not accept"},
-		"a revert to the original text":                     {head: original, refused: "add these two lines, in this order: -- replaces: " + originalIdentity.String() + " and -- replaces: " + baseIdentity.String()},
-		"the chain kept in order, under the statement rule": {rule: StatementRule, head: secondEdit + "-- replaces: " + originalIdentity.String() + "\n-- replaces: " + baseIdentity.String() + "\n", declared: 1},
+		"control: the base's own file":    {head: baseText},
+		"the chain kept in order":         {head: secondEdit + "-- replaces: " + originalIdentity.String() + "\n-- replaces: " + baseIdentity.String() + "\n", declared: 1},
+		"the base's first line dropped":   {head: secondEdit + "-- replaces: " + baseIdentity.String() + "\n", refused: "make this line its first replaces line, before any other: -- replaces: " + originalIdentity.String()},
+		"the base's first line put after": {head: secondEdit + "-- replaces: " + baseIdentity.String() + "\n-- replaces: " + originalIdentity.String() + "\n", refused: "records version 2 as " + originalIdentity.String()},
+		"the base's own text not named":   {head: secondEdit + "-- replaces: " + originalIdentity.String() + "\n", refused: "may have applied the base's text of version 2, " + baseIdentity.String() + ", which this head's file does not accept"},
+		"a revert to the original text":   {head: original, refused: "add these two lines, in this order: -- replaces: " + originalIdentity.String() + " and -- replaces: " + baseIdentity.String()},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var refused []string
@@ -136,7 +165,7 @@ func TestCheckEditsHoldsTheFirstReplacesLineOfAChain(t *testing.T) {
 			if tc.head == baseText {
 				unchanged = 1
 			}
-			checkEdits(t, tc.rule, base, map[string]string{"0002_second.up.sql": tc.head}, unchanged, tc.declared, refused...)
+			checkEdits(t, base, map[string]string{"0002_second.up.sql": tc.head}, unchanged, tc.declared, refused...)
 		})
 	}
 }
@@ -171,13 +200,11 @@ func TestCheckEditsHoldsEveryReplacesLineOfTheBase(t *testing.T) {
 	dropped := thirdEdit + declares(originalIdentity, baseIdentity)
 	elsewhere := thirdEdit + declares(originalIdentity, firstEditIdentity, Identity{Name: "0002_different.up.sql", Checksum: baseIdentity.Checksum})
 	for rowName, tc := range map[string]struct {
-		rule    EditRule
 		head    string
 		row     Recorded
 		refused []string
 	}{
 		"the first edit's line dropped":                                     {head: dropped, row: firstEditRow, refused: []string{isHead(dropped), "drops the base's replaces line -- replaces: " + firstEditIdentity.String(), keep}},
-		"the first edit's line dropped, under the statement rule":           {rule: StatementRule, head: dropped, row: firstEditRow, refused: []string{isHead(dropped), "drops the base's replaces line -- replaces: " + firstEditIdentity.String(), keep}},
 		"every line of the base kept, in its order":                         {head: kept, row: firstEditRow},
 		"the base's own text named under another file name":                 {head: elsewhere, row: baseRow, refused: []string{isHead(elsewhere), "names the text of the base's own identity -- replaces: " + baseIdentity.String() + " only under another file name", keep}},
 		"every line of the base kept, against a row of the base's identity": {head: kept, row: baseRow},
@@ -187,7 +214,7 @@ func TestCheckEditsHoldsEveryReplacesLineOfTheBase(t *testing.T) {
 			if len(tc.refused) > 0 {
 				declared = 0
 			}
-			checkEdits(t, tc.rule, base, map[string]string{name: tc.head}, 0, declared, tc.refused...)
+			checkEdits(t, base, map[string]string{name: tc.head}, 0, declared, tc.refused...)
 			if _, err := Reconcile(loadSet(t, map[string]string{name: tc.head}), []Recorded{tc.row}); (err != nil) != (len(tc.refused) > 0) {
 				t.Errorf("the head's Reconcile of %+v = %v; want refused %t, as CheckEdits judges the head", tc.row, err, len(tc.refused) > 0)
 			}
@@ -204,118 +231,7 @@ func TestCheckEditsHoldsEveryReplacesLineOfTheBase(t *testing.T) {
 		"another line put before the base's own identity": {head: thirdEdit + declares(originalIdentity, firstEditIdentity, Identity{Name: name, Checksum: sha256Hex("another text")}, baseIdentity), refused: outOfPlace("the base's own identity", baseIdentity)},
 	} {
 		t.Run(rowName, func(t *testing.T) {
-			checkEdits(t, ReplacesRule, base, map[string]string{name: tc.head}, 0, 0, tc.refused, keep)
-		})
-	}
-}
-
-func requireNoReplacesLine(t *testing.T, report string) {
-	t.Helper()
-	if strings.Contains(report, "-- replaces:") {
-		t.Errorf("report = %q; want no -- replaces: line in it, since no replaces line mends a changed statement", report)
-	}
-}
-
-func TestAChangedStatementOfALandedMigrationIsRefused(t *testing.T) {
-	t.Parallel()
-	const name = "0002_second.up.sql"
-	const baseText = "create table \"Second\" (id integer, note text);\ninsert into \"Second\" (id, note) values (1, 'one');\n"
-	declares := "-- replaces: " + Identity{Name: name, Checksum: sha256Hex(baseText)}.String() + "\n"
-	base := map[string]string{name: baseText}
-	changedWord := `its line 1 has the token "bigint" where the base's line 1 has "integer"`
-	for rowName, tc := range map[string]struct{ head, difference string }{
-		"control: the base's own file":              {head: baseText},
-		"a changed word with the base's chain kept": {head: strings.Replace(baseText, "integer", "bigint", 1) + declares, difference: changedWord},
-		"a changed word with no replaces line":      {head: strings.Replace(baseText, "integer", "bigint", 1), difference: changedWord},
-		"a keyword in capitals":                     {head: strings.Replace(baseText, "create table", "CREATE TABLE", 1) + declares, difference: `its line 1 has the token "CREATE" where the base's line 1 has "create"`},
-		"a changed string literal":                  {head: strings.Replace(baseText, "'one'", "'One'", 1) + declares, difference: `its line 2 has the token "'One'" where the base's line 2 has "'one'"`},
-		"a changed quoted identifier":               {head: strings.Replace(baseText, `into "Second"`, `into "SECOND"`, 1) + declares, difference: `its line 2 has the token "\"SECOND\"" where the base's line 2 has "\"Second\""`},
-		"an added statement":                        {head: baseText + "insert into \"Second\" (id, note) values (2, 'two');\n" + declares, difference: `its line 3 has the token "insert", after the base's last token`},
-		"a removed statement":                       {head: "create table \"Second\" (id integer, note text);\n" + declares, difference: `it lacks the token "insert" of the base's line 2`},
-	} {
-		t.Run(rowName, func(t *testing.T) {
-			if tc.difference == "" {
-				checkEdits(t, StatementRule, base, map[string]string{name: tc.head}, 1, 0)
-				return
-			}
-			report := checkEdits(t, StatementRule, base, map[string]string{name: tc.head}, 0, 0,
-				name+" changes a statement of a landed migration: "+tc.difference,
-				"a database that applied the base's text keeps what that text made, while a fresh database applies this head's",
-				"leave the file as the base has it, and write the change as a new migration")
-			requireNoReplacesLine(t, report)
-		})
-	}
-}
-
-func TestAProseOnlyEditWithItsReplacesLinePasses(t *testing.T) {
-	t.Parallel()
-	const name = "0002_second.up.sql"
-	const baseText = "-- The second table.\ncreate table \"Second\" (id integer, note text);\ninsert into \"Second\" (id, note) values (1, 'one');\n"
-	baseIdentity := Identity{Name: name, Checksum: sha256Hex(baseText)}
-	base := map[string]string{name: baseText}
-	for rowName, head := range map[string]string{
-		"a changed comment":            strings.Replace(baseText, "-- The second table.", "-- The second table, which holds a note of each row.", 1),
-		"an added comment line":        strings.Replace(baseText, "\ninsert", "\n-- One row to start with.\ninsert", 1),
-		"changed space between tokens": strings.Replace(baseText, "(id integer, note text);", "(\n\tid  integer,\n\tnote text\n);", 1),
-	} {
-		t.Run(rowName+" with its replaces line", func(t *testing.T) {
-			checkEdits(t, StatementRule, base, map[string]string{name: head + "-- replaces: " + baseIdentity.String() + "\n"}, 0, 1)
-		})
-		t.Run(rowName+" with no replaces line", func(t *testing.T) {
-			checkEdits(t, StatementRule, base, map[string]string{name: head}, 0, 0,
-				"records version 2 as "+baseIdentity.String(),
-				"make this line its first replaces line, before any other: -- replaces: "+baseIdentity.String())
-		})
-	}
-}
-
-func TestARemovedDirectiveOfALandedMigrationIsRefused(t *testing.T) {
-	t.Parallel()
-	const name = "0001_index.up.sql"
-	const rest = "create index concurrently if not exists things_kind on things (kind);\n"
-	const baseText = nonTransactionalMarker + "\n" + rest
-	declares := "-- replaces: " + Identity{Name: name, Checksum: sha256Hex(baseText)}.String() + "\n"
-	base := map[string]string{name: baseText}
-	for rowName, tc := range map[string]struct{ head, difference string }{
-		"control: the base's own file":        {head: baseText},
-		"the directive line removed":          {head: rest + declares, difference: `it lacks the directive line "-- pgmigrate:non-transactional" of the base's line 1`},
-		"the directive's text changed":        {head: "-- pgmigrate:transactional\n" + rest + declares, difference: `its line 1 has the directive line "-- pgmigrate:transactional" where the base's line 1 has "-- pgmigrate:non-transactional"`},
-		"the directive's line ending changed": {head: nonTransactionalMarker + "\r\n" + rest + declares, difference: `its line 1 has the directive line "-- pgmigrate:non-transactional\r" where the base's line 1 has "-- pgmigrate:non-transactional"`},
-	} {
-		t.Run(rowName, func(t *testing.T) {
-			if tc.difference == "" {
-				checkEdits(t, StatementRule, base, map[string]string{name: tc.head}, 1, 0)
-				return
-			}
-			report := checkEdits(t, StatementRule, base, map[string]string{name: tc.head}, 0, 0,
-				name+" changes a directive line of a landed migration: "+tc.difference,
-				"leave the file as the base has it, and write the change as a new migration")
-			requireNoReplacesLine(t, report)
-		})
-	}
-}
-
-func TestAChangeInsideAFunctionBodyIsRefused(t *testing.T) {
-	t.Parallel()
-	const name = "0003_second_note.up.sql"
-	const body = "$$\nbegin\n  -- The note of a row.\n  return (select note from second where second.id = $1);\nend\n$$"
-	baseText := "create function second_note(id integer) returns text language plpgsql as " + body + ";\n"
-	declares := "-- replaces: " + Identity{Name: name, Checksum: sha256Hex(baseText)}.String() + "\n"
-	base := map[string]string{name: baseText}
-	for rowName, changed := range map[string]string{
-		"control: the base's own file":        body,
-		"a changed statement inside the body": strings.Replace(body, "select note", "select upper(note)", 1),
-		"a changed comment inside the body":   strings.Replace(body, "-- The note of a row.", "-- The note of the row.", 1),
-	} {
-		t.Run(rowName, func(t *testing.T) {
-			if changed == body {
-				checkEdits(t, StatementRule, base, map[string]string{name: baseText}, 1, 0)
-				return
-			}
-			report := checkEdits(t, StatementRule, base, map[string]string{name: strings.Replace(baseText, body, changed, 1) + declares}, 0, 0,
-				fmt.Sprintf("%s changes a statement of a landed migration: its line 1 has the token %q where the base's line 1 has %q", name, changed, body),
-				"leave the file as the base has it, and write the change as a new migration")
-			requireNoReplacesLine(t, report)
+			checkEdits(t, base, map[string]string{name: tc.head}, 0, 0, tc.refused, keep)
 		})
 	}
 }

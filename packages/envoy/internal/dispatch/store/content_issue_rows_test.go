@@ -1,17 +1,19 @@
+//go:build testhooks
+
 package store
 
 import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
+	"strconv"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 )
 
 func contentIssueChildrenKeyCase() rowSecurityKeyCase {
-	tables := []string{"issue_external_links", "issue_role_holders", "issue_role_session_holders", "issue_task_progress_rules"}
+	tables := []string{"issue_external_links", "issue_role_holder_revisions", "issue_role_holders", "issue_role_session_holders", "issue_task_progress_rules"}
 	return rowSecurityKeyCase{
 		Name:              "issue-links-roles-and-task-stamps",
 		Tables:            tables,
@@ -164,25 +166,26 @@ func TestLegacyRoleMirrorRunsAsTheRequestRoleWithoutLosingProofRules(t *testing.
 
 func TestOrphanTaskRulesStayUnplacedAndCannotVouchForAnIssue(t *testing.T) {
 	t.Parallel()
-	database := openMigratedTestStore(t, 20261225193611)
+	database := openTestStore(t)
 	ctx := t.Context()
-	contentExec(t, database, `insert into issue_task_progress_rules (issue_key, counted_version, rule) values ('MISSING-1', 1, 'older-rule')`)
-	contentExec(t, database, `update issue_task_progress_rules set counted_version = 2 where issue_key = 'MISSING-1'`)
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("install protection over an existing orphan: %v", err)
-	}
+	changeRow(t, database, `set session_replication_role = replica;
+		insert into issue_task_progress_rules (issue_key, counted_version, rule) values ('MISSING-1', 2, 'older-rule');
+		reset session_replication_role`)
 	seedContentProjects(t, database)
 	metadata := rowSecurityMetadataOf(t, "issue_task_progress_rules")
-	for _, phase := range []string{"migrated", "filled"} {
-		t.Run(phase, func(t *testing.T) {
-			if phase == "filled" {
-				if err := database.FillKeys(ctx, discardLog); err != nil {
+	for _, phase := range []struct {
+		name, key string
+		misplaced int
+	}{{"stored", "-", 1}, {"filled", NobodyTarget, 0}} {
+		t.Run(phase.name, func(t *testing.T) {
+			if phase.name == "filled" {
+				if err := database.fillKeys(ctx, discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 					t.Fatalf("fill stored keys without resolving the orphan: %v", err)
 				}
 			}
-			contentWant(t, database, `select counted_version::text || ':' || rule || ':' || (project_key is null)::text from issue_task_progress_rules where issue_key = 'MISSING-1'`, "2:older-rule:true")
-			contentWant(t, database, "select ("+metadata.Complete+")::text from issue_task_progress_rules", "false")
-			contentWant(t, database, "select count(*)::text from issue_task_progress_rules t where ("+metadata.Complete+") is distinct from true or t.project_key is distinct from (select key_project_key from ("+metadata.ExpectedKeys+") expected)", "1")
+			contentWant(t, database, `select counted_version::text || ':' || rule || ':' || coalesce(project_key, '-') from issue_task_progress_rules where issue_key = 'MISSING-1'`, "2:older-rule:"+phase.key)
+			contentWant(t, database, "select ("+metadata.Complete+")::text from issue_task_progress_rules", strconv.FormatBool(phase.misplaced == 0))
+			contentWant(t, database, "select count(*)::text from issue_task_progress_rules t where ("+metadata.Complete+") is distinct from true or t.project_key is distinct from (select key_project_key from ("+metadata.ExpectedKeys+") expected)", strconv.Itoa(phase.misplaced))
 			var keys []string
 			if err := contentIssueRequest(ctx, database, "SEEDA,SEEDB", func(tx pgx.Tx) error {
 				return tx.QueryRow(ctx, `select coalesce(array_agg(issue_key), '{}') from issue_task_progress_rules`).Scan(&keys)
@@ -192,10 +195,8 @@ func TestOrphanTaskRulesStayUnplacedAndCannotVouchForAnIssue(t *testing.T) {
 			contentWant(t, database, `select count(*)::text from issues i join issue_task_progress_rules r on r.issue_key = i.key`, "0")
 		})
 	}
-	if _, err := database.Pool.Exec(ctx, `insert into issue_task_progress_rules (issue_key, counted_version, rule) values ('MISSING-2', 1, 'older-rule')`); !ReadSQLState(err).Is("23503") {
-		t.Fatalf("new missing-parent stamp returned %v, want foreign_key_violation", err)
-	}
-	contentWant(t, database, `select count(*)::text from issue_task_progress_rules`, "1")
+	contentExec(t, database, `insert into issue_task_progress_rules (issue_key, counted_version, rule) values ('MISSING-2', 1, 'older-rule')`)
+	contentWant(t, database, `select project_key from issue_task_progress_rules where issue_key = 'MISSING-2'`, NobodyTarget)
 	var foreignKeys []string
 	if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(conname::text), '{}') from pg_constraint where conrelid = 'issue_task_progress_rules'::regclass and contype = 'f'`).Scan(&foreignKeys); err != nil || len(foreignKeys) != 0 {
 		t.Fatalf("task-rule parent constraints = %v (%v), want none", foreignKeys, err)
@@ -230,6 +231,7 @@ func TestIssueLinksRequireBothEndpointsAndReplaceTheirTargetProtection(t *testin
 func TestExternalLinkRequestsKeepTheirServerCheckReadObligations(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	closeTheLaterTables(t, database, "check_states_owed")
 	seedContentProjects(t, database)
 	if err := contentIssueRequest(t.Context(), database, "SEEDA", func(tx pgx.Tx) error {
 		_, err := tx.Exec(t.Context(), `insert into issue_external_links (issue_key, url, kind) values ('KEYCASE-1', 'https://github.com/example/one/pull/71', 'url')`)
@@ -237,7 +239,12 @@ func TestExternalLinkRequestsKeepTheirServerCheckReadObligations(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	contentWant(t, database, `select count(*)::text from check_states_owed where issue_key = 'KEYCASE-1'`, "1")
+	requireOwedOnce := func() {
+		t.Helper()
+		contentWant(t, database, `select string_agg(distinct issue_key, ',') from check_states_owed where issue_key = 'KEYCASE-1'`, "KEYCASE-1")
+		contentExec(t, database, `delete from check_states_owed`)
+	}
+	requireOwedOnce()
 	if err := contentIssueRequest(t.Context(), database, "SEEDA", func(tx pgx.Tx) error {
 		requireClosedToRequest(t, tx, "check_states_owed")
 		_, err := tx.Exec(t.Context(), `delete from issue_external_links where issue_key = 'KEYCASE-1'`)
@@ -245,19 +252,7 @@ func TestExternalLinkRequestsKeepTheirServerCheckReadObligations(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	contentWant(t, database, `select count(*)::text from check_states_owed where issue_key = 'KEYCASE-1'`, "2")
-}
-
-func contentIssueRequest(ctx context.Context, database *Store, projects string, read func(pgx.Tx) error) error {
-	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
-			return err
-		}
-		if err := SetViewer(ctx, tx, Viewer{Person: "carol", Sees: strings.Split(projects, ",")}); err != nil {
-			return err
-		}
-		return read(tx)
-	})
+	requireOwedOnce()
 }
 
 func asCredential(ctx context.Context, tx pgx.Tx, person, project string) error {

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -39,10 +41,9 @@ func TestTheStatusCommentFunctionGivesTheRowsItsPolicyAdmits(t *testing.T) {
 		viewer Viewer
 		want   []string
 	}{
-		{"a full member of the private project", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true}, []string{"copied", "hidden", "open", "owned", "unfilled"}},
-		{"a full member outside it", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, []string{"open", "owned", "unfilled"}},
+		{"a full member of the private project", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true}, []string{"hidden", "open", "unfilled"}},
+		{"a full member outside it", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, []string{"open", "unfilled"}},
 		{"a limited member", Viewer{Sees: []string{"SEEDA"}, Person: "dave"}, []string{"open"}},
-		{"the reader of a reserved item", Viewer{Sees: []string{"SEEDA"}, Person: "carol"}, []string{"open", "owned", "reserved"}},
 		{"a session of the private project", Viewer{Sees: []string{"SEEDB"}, Session: "status-comment-session"}, []string{"hidden"}},
 		{"no viewer", Viewer{}, nil},
 	} {
@@ -63,6 +64,7 @@ func TestTheStatusCommentFunctionGivesDispatchsOwnBodiesAsWritten(t *testing.T) 
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	const (
 		kept    = "a7200000-0000-4000-8000-000000000001"
 		deleted = "a7200000-0000-4000-8000-000000000002"
@@ -128,13 +130,13 @@ func TestOnlyARequestAndTheOwnerRunTheStatusCommentFunction(t *testing.T) {
 		coalesce(p.proconfig = array['search_path=pg_catalog, public, pg_temp'], false),
 		has_function_privilege('public'::name, p.oid, 'EXECUTE'), has_function_privilege($2::name, p.oid, 'EXECUTE'),
 		pg_get_function_result(p.oid),
-		array(select distinct granted.grantee::regrole::text from aclexplode(p.proacl) granted where granted.grantee <> p.proowner)
+		array(select distinct granted.grantee::regrole::text from aclexplode(p.proacl) granted where granted.grantee <> p.proowner order by 1)
 		from pg_catalog.pg_proc p where p.oid = $1::text::regprocedure`, statusCommentRows, LimitedReaderRole).
 		Scan(&definer, &stable, &parallel, &pinned, &public, &limited, &result, &grantees); err != nil {
 		t.Fatal(err)
 	}
-	if !definer || !stable || !parallel || !pinned || public || limited || !slices.Equal(grantees, []string{RequestRole}) {
-		t.Errorf("owner-run %t, stable %t, parallel safe %t, pinned %t, PUBLIC %t, read login %t, granted to %v; want true, true, true, true, false, false and the request role alone",
+	if !definer || !stable || !parallel || !pinned || public || limited || !slices.Equal(grantees, []string{RequestRole, OpenRole}) {
+		t.Errorf("owner-run %t, stable %t, parallel safe %t, pinned %t, PUBLIC %t, read login %t, granted to %v; want true, true, true, true, false, false and the two request roles alone",
 			definer, stable, parallel, pinned, public, limited, grantees)
 	}
 	if want := "TABLE(id uuid, body text)"; result != want {
@@ -143,10 +145,10 @@ func TestOnlyARequestAndTheOwnerRunTheStatusCommentFunction(t *testing.T) {
 }
 
 func TestStatusCommentMigrationMatchesItsGenerator(t *testing.T) {
-	up, err := RowSecurityStatusCommentsSQL(RowSecurityClasses)
+	up, err := RowSecurityStatusCommentsSQL(beforeDirectPosts(RowSecurityClasses))
 	if err != nil {
 		t.Fatal(err)
 	}
-	matchContentMigration(t, "migrations/20261227103000_status_comments.up.sql", up)
-	matchContentMigration(t, "migrations/20261227103000_status_comments.down.sql", RowSecurityStatusCommentsDownSQL())
+	matchContentMigration(t, "migrations/20261229080518_status_comments.up.sql", up)
+	matchContentMigration(t, "migrations/20261229080518_status_comments.down.sql", RowSecurityStatusCommentsDownSQL())
 }

@@ -47,8 +47,9 @@ func TestARootArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 	}{
 		{"close_root", func(by claim.Token, read record.Issue) intake.Fact {
 			return intake.CloseRoot{Issue: read.Key, Reason: "a person decided no change", By: by, Generation: read.Generation}
-		}, func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) bool {
-			return issueOf(t, pool, engine, key).Phase == phase.Done
+		}, func(t *testing.T, pool *pgxpool.Pool, _ *Engine, key string) bool {
+			writes := statusWrites(t, pool, key)
+			return len(writes) == 1 && writes[0].Kind == record.CloseStatusRow
 		}},
 		{"register_gate", func(by claim.Token, read record.Issue) intake.Fact {
 			return intake.GateRegistered{Issue: read.Key, ArtifactID: "spec-208", Version: 1, DispatchVersion: 1, By: by, Generation: read.Generation}

@@ -4,16 +4,13 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type callersStatement struct {
-	pgx.QueryTracer
-}
-
+type callersStatement struct{ pgx.QueryTracer }
 type tracedStatementKey struct{}
-
 type tracedStatement struct {
 	sql   string
 	ended bool
@@ -23,7 +20,9 @@ func tracesCallersStatement(tracer pgx.QueryTracer) pgx.QueryTracer {
 	if _, batches := tracer.(pgx.BatchTracer); batches || tracer == nil {
 		return tracer
 	}
-	return callersStatement{QueryTracer: tracer}
+	statements, traced := callersStatement{QueryTracer: tracer}, multitracer.New(tracer)
+	traced.QueryTracers, traced.BatchTracers = []pgx.QueryTracer{statements}, []pgx.BatchTracer{statements}
+	return traced
 }
 
 func (c callersStatement) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {

@@ -7,7 +7,7 @@ set +x
 usage() {
   cat >&2 <<'USAGE'
 Usage: DATABASE_URL=postgres://user@127.0.0.1:5433/lens_schema?sslmode=disable \
-         [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/envoy-dispatch] [DEV_SIGNIN_LOGIN=alice] lens-schema.sh
+         [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/dispatchd-test] [DEV_SIGNIN_LOGIN=alice] lens-schema.sh
        (DATABASE_URL names an empty database on this machine, which the server migrates)
 USAGE
 }
@@ -40,7 +40,6 @@ readonly lens_census="select (select count(*) from graph_nodes where kind = 'len
   || (select count(*) from graph_tuples where from_kind = 'lens' or (from_kind = 'block' and from_id like 'lens/%'))"
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 cleanup() {
   local code=$?
@@ -71,7 +70,10 @@ boot_server setup "the server" "$server_bin"
 
 
 seeded_catalogue
-boot_version="$(jq -r '.version' "$work/catalogue.json")"
+send GET /api/v2/block-schema
+want_status 200 boot "read the block schema the server installed"
+cp "$work/body" "$work/block-schema.json"
+boot_version="$(jq -r '.version' "$work/block-schema.json")"
 readonly boot_version
 
 
@@ -86,26 +88,22 @@ query boot "read the block schema version the server installed" \
 readonly boot_schema_version="$answer"
 [[ "$boot_schema_version" == "$boot_version" ]] ||
   fail boot "the server's row names the block schema version it installed" \
-    "the row reads $boot_schema_version and GET /api/v1/schema/blocks reads $boot_version"
+    "the row reads $boot_schema_version and GET /api/v2/block-schema reads $boot_version"
 pass boot "the server installed block schema version $boot_version, which its row names"
-cp "$work/catalogue.json" "$work/body"
-expect boot "the server reads lens among the store's types" true \
-  '[.store_types[].name] | index("lens") != null'
 want_value boot "the store holds lens, risk, constraint, interaction and lens_kind as supertag rows" 5 \
   "select count(*) from graph_nodes where kind = 'supertag' and state <> 'gone'
      and id in ('lens', 'risk', 'constraint', 'interaction', 'lens_kind')"
-expect boot "the server lists the five among the store's types, and none among the block types it installed" \
-  '{"block_types":[],"store_types":["constraint","interaction","lens","lens_kind","risk"]}' \
+cp "$work/block-schema.json" "$work/body"
+expect boot "the server installed none of the five as a block type" '[]' \
   '["constraint", "interaction", "lens", "lens_kind", "risk"] as $five
-   | {store_types: [.store_types[].name | select(. as $n | $five | index($n))] | sort,
-      block_types: [.types[].name | select(. as $n | $five | index($n))]}'
+   | [.types[].name | select(. as $n | $five | index($n))]'
 
 
 sign_in setup "$login" ", the project's default assignee"
 send POST /api/v1/projects "$(jq -cn --arg k "$project" --arg l "$login" --argjson a "$(actor)" \
   '{key: $k, name: "Lens schema check", default_assignee: $l, actor: $a}')"
 want_status 201 setup "create the project $project"
-send POST /api/v1/issues "$(jq -cn --arg p "$project" --argjson a "$(actor)" \
+send POST /api/v2/issues "$(jq -cn --arg p "$project" --argjson a "$(actor)" \
   '{project: $p, title: "Lens schema check", force: true, actor: $a, spec: "The spec a lens is written under."}')"
 want_status 201 setup "create the issue"
 key="$(jq -er '.key' "$work/body")" || fail setup "create the issue" "no key: $(body)"
@@ -138,12 +136,8 @@ with_vars S1 "read the deleted rows" \
 [[ "$answer" == 0 ]] ||
   fail S1 "the lens supertag row and its attribute rows are gone from the store" "$answer of them are still there"
 pass S1 "the lens supertag row and its attribute rows are gone from the store"
-send GET /api/v1/schema/blocks
-want_status 200 S1 "read the store's types after the delete"
-expect S1 "the store's types, which listed lens, list it no more" false \
-  '[.store_types[].name] | index("lens") != null'
 
-send POST "/api/v1/issues/$key/lenses" "$lens_write"
+send POST "/api/v2/issues/$key/lenses" "$lens_write"
 cp "$work/body" "$work/refusal.json"
 refused_status="$status"
 send GET "/api/v1/lenses?on=$(q "$spec")"
@@ -151,7 +145,7 @@ want_status 200 S1 "read the spec's lenses after the write"
 stored="$(jq -c '[.lenses[].address]' "$work/body")"
 [[ "$stored" == "[]" ]] ||
   fail S1 "the write of a lens, whose type the store no longer holds, is refused" \
-    "the write POST /api/v1/issues/$key/lenses $lens_write was taken: HTTP $refused_status $(<"$work/refusal.json"); the spec holds the lens $stored"
+    "the write POST /api/v2/issues/$key/lenses $lens_write was taken: HTTP $refused_status $(<"$work/refusal.json"); the spec holds the lens $stored"
 pass S1 "the spec holds no lens after the write"
 query S1 "count what the store holds of lenses after the write" "$lens_census"
 [[ "$answer" == "$census_before" ]] ||
@@ -177,11 +171,8 @@ query S2 "read the rows written back" \
 [[ "$(jq -cS '.' <<<"$answer")" == "$(jq -cS '.' "$work/lens-type-rows.json")" ]] ||
   fail S2 "the rows are back as they were" "before: $(<"$work/lens-type-rows.json"); now: $answer"
 pass S2 "the rows are back as they were, column for column"
-send GET /api/v1/schema/blocks
-want_status 200 S2 "read the store's types after the rows came back"
-expect S2 "the store's types list lens again" true '[.store_types[].name] | index("lens") != null'
 
-send POST "/api/v1/issues/$key/lenses" "$lens_write"
+send POST "/api/v2/issues/$key/lenses" "$lens_write"
 [[ "$status" == 201 ]] ||
   fail S2 "the same lens write is taken by the same server" "the write $lens_write answered HTTP $status: $(body)"
 lens="$(jq -er '.address' "$work/body")" || fail S2 "the same lens write is taken" "no address: $(body)"
@@ -210,10 +201,10 @@ jq -e 'length > 0' "$work/migrations-before.json" >/dev/null ||
   fail S3 "schema_migrations holds the migrations the server ran at boot" "it holds $(<"$work/migrations-before.json")"
 DATABASE_URL="$database_url" "$server_bin" lens-kind-add --id "$added_kind" --words "the data-ink check" \
   --source "$kind_source" --reference "$kind_reference" >"$work/kind.out" 2>&1 ||
-  fail S3 "envoy-dispatch lens-kind-add --id $added_kind adds the kind" "it exited $?: $(<"$work/kind.out")"
+  fail S3 "lens-kind-add --id $added_kind adds the kind" "it exited $?: $(<"$work/kind.out")"
 grep -q "^lens-kind-add: added dispatch://lens_kind/$added_kind, held to its source dispatch://constraint/" "$work/kind.out" ||
-  fail S3 "envoy-dispatch lens-kind-add --id $added_kind adds the kind" "it printed: $(<"$work/kind.out")"
-pass S3 "envoy-dispatch lens-kind-add added $added_kind: $(<"$work/kind.out")"
+  fail S3 "lens-kind-add --id $added_kind adds the kind" "it printed: $(<"$work/kind.out")"
+pass S3 "lens-kind-add added $added_kind: $(<"$work/kind.out")"
 query S3 "read the rows of schema_migrations after the add" "$migrations_sql"
 printf '%s' "$answer" >"$work/migrations-after.json"
 changed="$(jq -cn --slurpfile b "$work/migrations-before.json" --slurpfile a "$work/migrations-after.json" \
@@ -225,12 +216,14 @@ changed="$(jq -cn --slurpfile b "$work/migrations-before.json" --slurpfile a "$w
 held="$(jq -r '"\(length) rows, to version \(.[-1].version)"' "$work/migrations-after.json")"
 pass S3 "the rows of schema_migrations are the same before and after the add, $held: no migration ran"
 
-send GET /api/v1/schema/blocks
+send GET /api/v2/lens-kinds
 want_status 200 S3 "read the catalogue after the add"
 expect S3 "the catalogue holds the kind added, with its words and its one source" \
   "$(jq -cnS --arg id "$added_kind" --arg s "$kind_source" --arg r "$kind_reference" \
     '[{id: $id, ref: "dispatch://lens_kind/\($id)", words: "the data-ink check", sources: [{standard: $s, reference: $r}]}]')" \
-  --arg id "$added_kind" '[.lens_kinds[] | select(.id == $id) | {id, ref, words, sources: [.sources[] | {standard, reference}]}]'
+  --arg id "$added_kind" '[.items[] | select(.id == $id) | {id, ref, words, sources: [.sources[] | {standard, reference}]}]'
+send GET /api/v2/block-schema
+want_status 200 S3 "read the block schema after the add"
 expect S3 "the installed block schema version is the one the server installed at boot, $boot_version" \
   "$boot_version" '.version'
 want_value S3 "the server's row still names block schema version $boot_schema_version" "$boot_schema_version" \

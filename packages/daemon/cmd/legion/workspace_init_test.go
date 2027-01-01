@@ -59,10 +59,23 @@ if [ -n "$WINIT_FAIL_FSMONITOR" ] && [ "$1 $2 $3 $4" = "config set --repo fsmoni
 	printf '%s\n' "$WINIT_FAIL_FSMONITOR" >&2
 	exit 1
 fi
+if [ "$1 $2 $3 $4 $5" = "workspace add --working-copy vws --vws-base" ] && [ "$7" = "--vws-record" ]; then
+	# The virtual fixture provides a directory in place of a FUSE mount.
+	shift 8
+	set -- workspace add --sparse-patterns empty "$@"
+fi
 PATH="${PATH#*:}" WINIT_GIT_STARTER=jj exec "$WINIT_REAL_JJ" ${pin:+"$pin"} "$@"
 `
 
 const fakeGit = `#!/bin/sh
+if [ -n "$WINIT_FAIL_MAINTENANCE_MARKER" ]; then
+	case " $* " in
+		*" legion.agentMaintenanceMigration complete "*|*" legion.agentMaintenanceMigration preserved "*)
+			printf '%s\n' 'fixture refused the maintenance migration marker' >&2
+			exit 128
+			;;
+	esac
+fi
 if [ -n "$WINIT_GIT_CONFIG_LOG" ]; then
 	tab=$(printf '\t')
 	line="${WINIT_GIT_STARTER:-workspace-init}$tab${GIT_CONFIG_COUNT-unset}"
@@ -93,13 +106,17 @@ if [ "$2" = fetch ] && [ -n "$github" ]; then
 			exit "$(cat "$WINIT_FETCH_FAILURES/status")"
 		fi
 	fi
-	first="$1"
-	shift 2
-	while [ "$1" = "--no-tags" ] || [ "$1" = "--prune" ] || [ "$1" = "--quiet" ]; do
+	remaining=$#
+	while [ "$remaining" -gt 0 ]; do
+		arg=$1
 		shift
+		if [ "$arg" = "https://github.com/acme/widgets" ]; then
+			arg="file://$WINIT_REMOTE"
+		fi
+		set -- "$@" "$arg"
+		remaining=$((remaining - 1))
 	done
-	shift
-	GIT_ALLOW_PROTOCOL="$GIT_ALLOW_PROTOCOL:file" exec "$WINIT_REAL_GIT" "$first" fetch --no-tags --prune --quiet "$WINIT_REMOTE" "$@"
+	GIT_ALLOW_PROTOCOL="$GIT_ALLOW_PROTOCOL:file" exec "$WINIT_REAL_GIT" "$@"
 fi
 if [ "$2 $3 $4 $5" = "ls-remote --symref https://github.com/acme/widgets HEAD" ]; then
 	printf '%s %s\n' "$LEGION_PROVISIONING_TOKEN_FILE" "$(cat "$LEGION_PROVISIONING_TOKEN_FILE")" >> "$WINIT_CREDENTIAL_LOG"
@@ -112,6 +129,7 @@ exec "$WINIT_REAL_GIT" "$@"
 
 const fakeCodegraph = `#!/bin/sh
 printf '%s\n' "$*" >> "${0%/bin/codegraph}/codegraph.log"
+[ ! -e .codegraph/legion-warm.build ] || cp .codegraph/legion-warm.build "${0%/bin/codegraph}/codegraph.record"
 `
 
 type issueVolume struct {
@@ -1299,21 +1317,123 @@ func (w *tokenWalk) visit(path string, entry os.DirEntry, err error) error {
 	return err
 }
 
-func TestWorkspaceInitWritesCloneMaintenanceConfiguration(t *testing.T) {
+func TestWorkspaceInitLeavesAgentGitMaintenanceAtItsDefaults(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
 	v.provisionEnv()
-
-	code, _, stderr := v.run(v.args("LEGION-42"))
-	if code != 0 {
-		t.Fatalf("exit %d, stderr %q", code, stderr)
-	}
-	gitDir := "--git-dir=" + filepath.Join(v.clone(), ".git")
-	for key, want := range map[string]string{"gc.auto": "0", "maintenance.auto": "false"} {
-		if got := v.git(t, gitDir, "config", "--get", key); got != want {
-			t.Errorf("clone %s = %q, want %q", key, got, want)
+	const issue = "LEGION-42"
+	read := func(key, want string) {
+		t.Helper()
+		command := exec.Command(v.env["WINIT_REAL_GIT"], "config", "--local", "--get-all", key)
+		command.Dir = v.workspace(issue)
+		command.Env = v.runner(t).Env
+		output, err := command.Output()
+		if want == "" {
+			var status *exec.ExitError
+			if string(output) != "" || !errors.As(err, &status) || status.ExitCode() != 1 {
+				t.Errorf("%s = %q, %v, want no repository-local setting", key, output, err)
+			}
+		} else if err != nil || string(output) != want {
+			t.Errorf("%s = %q, %v, want %q", key, output, err, want)
 		}
 	}
+	set := func(args ...string) {
+		t.Helper()
+		v.git(t, append([]string{"-C", v.clone(), "config", "--local"}, args...)...)
+	}
+	checkFetch := func(wantMaintenance bool) {
+		t.Helper()
+		trace := filepath.Join(t.TempDir(), "git-trace.log")
+		command := exec.Command(v.env["WINIT_REAL_GIT"], "fetch", "--no-tags", v.env["WINIT_REMOTE"], "main:refs/remotes/agent/main")
+		command.Dir = v.workspace(issue)
+		command.Env = append(v.runner(t).Env, "GIT_TRACE="+trace)
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("ordinary Git fetch: %v\n%s", err, output)
+		}
+		body, err := os.ReadFile(trace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(body, []byte("built-in: git fetch")) {
+			t.Fatalf("Git trace did not observe the fetch:\n%s", body)
+		}
+		if got := bytes.Contains(body, []byte("git maintenance run --auto")); got != wantMaintenance {
+			t.Errorf("ordinary Git fetch started automatic maintenance = %t, want %t:\n%s", got, wantMaintenance, body)
+		}
+	}
+
+	v.provisioned(t, issue)
+	read("gc.auto", "")
+	read("maintenance.auto", "")
+	checkFetch(true)
+
+	if t.Failed() {
+		return
+	}
+	set("--unset", "legion.agentMaintenanceMigration")
+	set("gc.auto", "0")
+	set("maintenance.auto", "false")
+	checkFetch(false)
+	v.provisioned(t, issue)
+	read("gc.auto", "")
+	read("maintenance.auto", "")
+	checkFetch(true)
+
+	set("gc.auto", "0")
+	set("maintenance.auto", "false")
+	v.provisioned(t, issue)
+	read("gc.auto", "0\n")
+	read("maintenance.auto", "false\n")
+	checkFetch(false)
+}
+
+func TestWorkspaceInitKeepsAnUnclassifiedCloneOnMigrationMarkerFailure(t *testing.T) {
+	t.Parallel()
+	v := newIssueVolume(t).withRemote(t, "main")
+	v.provisionEnv()
+	const issue = "LEGION-42"
+	v.provisioned(t, issue)
+	set := func(args ...string) string {
+		t.Helper()
+		return v.git(t, append([]string{"-C", v.clone(), "config", "--local"}, args...)...)
+	}
+	const broad = "+refs/heads/*:refs/remotes/origin/*"
+	set("--replace-all", "remote.origin.fetch", broad)
+	set("--unset", "legion.agentMaintenanceMigration")
+	set("gc.auto", "0")
+	set("maintenance.auto", "false")
+
+	v.env["WINIT_FAIL_MAINTENANCE_MARKER"] = "1"
+	code, _, stderr := v.run(v.args(issue))
+	if code != workspace.InitExitOutsideVolume || !strings.Contains(stderr, "fixture refused the maintenance migration marker") {
+		t.Errorf("provision with the marker write blocked exited %d, stderr %q, want the volume-preserving result", code, stderr)
+	}
+	if got := set("--get-all", "remote.origin.fetch"); got != broad {
+		t.Errorf("blocked provisioning rewrote existing issue provenance to %q", got)
+	}
+	delete(v.env, "WINIT_FAIL_MAINTENANCE_MARKER")
+	v.provisioned(t, issue)
+	v.provisioned(t, issue)
+	if gc, auto := set("--get", "gc.auto"), set("--get", "maintenance.auto"); gc != "0" || auto != "false" {
+		t.Errorf("retries left maintenance at %q, %q, want the user's exact disabled pair", gc, auto)
+	}
+}
+
+func TestWorkspaceInitKeepsAFreshClonePrivateUntilTheMigrationDecision(t *testing.T) {
+	t.Parallel()
+	v := newIssueVolume(t).withRemote(t, "main")
+	v.provisionEnv()
+	const issue = "LEGION-42"
+	v.env["WINIT_FAIL_MAINTENANCE_MARKER"] = "1"
+	code, _, stderr := v.run(v.args(issue))
+	if code != workspace.InitExitOutsideVolume || !strings.Contains(stderr, "fixture refused the maintenance migration marker") {
+		t.Fatalf("provision with the marker write blocked exited %d, stderr %q, want the volume-preserving result", code, stderr)
+	}
+	if _, err := os.Lstat(v.clone()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("fresh clone visible before its maintenance decision was written: %v", err)
+	}
+	delete(v.env, "WINIT_FAIL_MAINTENANCE_MARKER")
+	v.provisioned(t, issue)
 }
 
 func TestWorkspaceInitProvisionKeepsOnlyTheIssueRefs(t *testing.T) {
@@ -1322,13 +1442,14 @@ func TestWorkspaceInitProvisionKeepsOnlyTheIssueRefs(t *testing.T) {
 	remote := v.env["WINIT_REMOTE"]
 	main := "refs/heads/main"
 	for _, branch := range []string{
-		"legion/LEGION-42", "legion/LEGION-42.task", "legion/LEGION-420",
-		"legion/LEGION-421", "legion/OTHER-1", "cold/x",
+		"legion/LEGION-42", "legion/LEGION-42.task", "legion/LEGION-42-kept-20261229",
+		"legion/LEGION-420", "legion/LEGION-421", "legion/OTHER-1", "cold/x",
 	} {
 		v.commitAddingAFile(t, remote, main, "refs/heads/"+branch, strings.ReplaceAll(branch, "/", "-")+".txt", branch+"\n")
 	}
 	v.git(t, "--git-dir="+remote, "tag", "-a", "v1", "-m", "version", "refs/heads/cold/x")
 	cold := v.git(t, "--git-dir="+remote, "rev-parse", "refs/heads/cold/x")
+	kept := v.git(t, "--git-dir="+remote, "rev-parse", "refs/heads/legion/LEGION-42-kept-20261229")
 	tag := v.git(t, "--git-dir="+remote, "rev-parse", "v1^{tag}")
 	v.provisionEnv()
 
@@ -1359,6 +1480,7 @@ func TestWorkspaceInitProvisionKeepsOnlyTheIssueRefs(t *testing.T) {
 		"^refs/heads/legion/LEGION-424*", "^refs/heads/legion/LEGION-425*",
 		"^refs/heads/legion/LEGION-426*", "^refs/heads/legion/LEGION-427*",
 		"^refs/heads/legion/LEGION-428*", "^refs/heads/legion/LEGION-429*",
+		"^refs/heads/legion/LEGION-42-kept-*",
 	}
 	if got, want := strings.Split(v.git(t, gitDir, "config", "--get-all", "remote.origin.fetch"), "\n"), wantFetch; !slices.Equal(got, want) {
 		t.Fatalf("remote.origin.fetch = %q, want %q", got, want)
@@ -1379,7 +1501,7 @@ func TestWorkspaceInitProvisionKeepsOnlyTheIssueRefs(t *testing.T) {
 	if got := strings.TrimSpace(string(output)); got != "~*" {
 		t.Fatalf("remotes.origin.fetch-tags = %q, want ~*", got)
 	}
-	for _, object := range []string{cold, tag} {
+	for _, object := range []string{cold, kept, tag} {
 		cmd := exec.Command(v.env["WINIT_REAL_GIT"], "--git-dir="+filepath.Join(v.clone(), ".git"), "cat-file", "-e", object)
 		cmd.Env = v.runner(t).Env
 		if err := cmd.Run(); err == nil {

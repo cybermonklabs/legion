@@ -2,15 +2,19 @@ package daemon
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -75,57 +79,109 @@ func (r *addressingRig) addressing(issue string, role claim.Role) string {
 	return spec.Prompt.Addressing
 }
 
-func (r *addressingRig) told(issue string, role claim.Role, want string) {
+func roleAddressingTopics(text string) []string {
+	var topics []string
+	for i, part := range strings.Split(text, "`") {
+		if i%2 == 1 && strings.HasPrefix(part, notify.RoleTopicPrefix) {
+			topics = append(topics, part)
+		}
+	}
+	return topics
+}
+
+func (r *addressingRig) told(issue string, role claim.Role, architect string) {
 	r.t.Helper()
-	got := r.addressing(issue, role)
-	if !strings.Contains(got, want) {
-		r.t.Errorf("%s's %s is told %q; want it to say %q", issue, role, got, want)
+	want := []string{
+		notify.RoleTopicPrefix + string(mustClaimToken(r.t, issue, role)),
+		architectTopic(r.t, architect),
+		notify.RoleTopicPrefix + string(claim.ControllerToken("legion")),
 	}
-	if role != claim.RoleArchitect && strings.Contains(got, "the architect above you") {
-		r.t.Errorf("%s's %s is told %q; only an architect on a child is told the architect above it", issue, role, got)
+	if got := roleAddressingTopics(r.addressing(issue, role)); !slices.Equal(got, want) {
+		r.t.Errorf("%s's %s is given role topics %q, want %q", issue, role, got, want)
 	}
-}
-
-func ownsAddressing(t *testing.T, issue string) string {
-	t.Helper()
-	return "; the architect that owns your issue is `" + architectTopic(t, issue) + "`; "
-}
-
-func aboveAddressing(t *testing.T, issue string) string {
-	t.Helper()
-	return "; the architect above you is `" + architectTopic(t, issue) + "`; "
 }
 
 func TestTheAddressingNamesTheIssuesOwnArchitect(t *testing.T) {
 	t.Parallel()
 	r := newAddressingRig(t)
 	const root, child, grandchild = addressingRoot, addressingChild, addressingGrandchild
-	owns := func(issue string) string { return ownsAddressing(t, issue) }
-	above := func(issue string) string { return aboveAddressing(t, issue) }
-
 	r.architect(root, supervise.StateWorking, "")
 	r.architect(child, supervise.StateWorking, "")
 	r.architect(grandchild, supervise.StateWorking, "")
-	want := "Legion addressing: your role topic is `" + notify.RoleTopicPrefix + string(mustClaimToken(t, child, claim.RolePlanner)) + "`" + owns(child) +
-		"the project's controller is `" + notify.RoleTopicPrefix + string(claim.ControllerToken("legion")) + "`; " +
-		"a sibling role on your issue is your topic with the trailing `-<role>` replaced."
-	if got := r.addressing(child, claim.RolePlanner); got != want {
-		t.Errorf("the child's planner, while the child's architect works, is told %q; want %q", got, want)
-	}
-	r.told(child, claim.RoleImplementer, owns(child))
-	r.told(child, claim.RoleArchitect, above(root))
-	r.told(grandchild, claim.RoleArchitect, above(child))
-	r.told(root, claim.RolePlanner, owns(root))
-	r.told(root, claim.RoleArchitect, owns(root))
+	r.told(child, claim.RolePlanner, child)
+	r.told(child, claim.RoleImplementer, child)
+	r.told(child, claim.RoleArchitect, root)
+	r.told(grandchild, claim.RoleArchitect, child)
+	r.told(root, claim.RolePlanner, root)
+	r.told(root, claim.RoleArchitect, root)
 
 	r.architect(grandchild, supervise.StateFailed, "")
-	r.told(grandchild, claim.RoleTester, owns(child))
+	r.told(grandchild, claim.RoleTester, child)
 
 	r.architect(child, supervise.StateFailed, "")
-	r.told(child, claim.RolePlanner, owns(root))
-	r.told(grandchild, claim.RoleTester, owns(root))
-	r.told(child, claim.RoleArchitect, above(root))
-	r.told(root, claim.RolePlanner, owns(root))
+	r.told(child, claim.RolePlanner, root)
+	r.told(grandchild, claim.RoleTester, root)
+	r.told(child, claim.RoleArchitect, root)
+}
+
+func TestNativeTaskBriefsAddressTheRightArchitect(t *testing.T) {
+	t.Parallel()
+	r := newAddressingRig(t)
+	r.architect(addressingRoot, supervise.StateWorking, "")
+	r.architect(addressingChild, supervise.StateWorking, "")
+	commandComposer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, commands := range []bool{false, true} {
+		s := r.s
+		s.backendFor = func(claim.Role) runtime.Backend { return runtime.BackendClaude }
+		s.commandPrompts = commandComposer
+		if commands {
+			s.agentRole = claim.ByCommand
+		}
+		for _, tc := range []struct {
+			role      claim.Role
+			task      string
+			architect string
+		}{
+			{role: claim.RoleRetro, task: "generated/retro/1/b-change", architect: addressingRoot},
+			{role: claim.RoleMerger, task: "generated/merger/1/b-change", architect: addressingChild},
+			{role: claim.RoleTester, task: "check", architect: addressingChild},
+			{role: claim.RoleReviewer, task: "review", architect: addressingChild},
+		} {
+			worker := supervise.Claim{Token: mustClaimToken(t, addressingChild, tc.role),
+				Project: "legion", Tree: addressingRoot, Issue: addressingChild, Role: tc.role}
+			ctx := withTaskLaunch(r.ctx, taskLaunchSpec{
+				Definition: dispatch.WorkflowTask{ID: tc.task, BlockID: tc.task, Role: string(tc.role)},
+			})
+			spec, err := s.SpawnSpec(ctx, worker)
+			if err != nil {
+				t.Fatalf("%s with task commands enabled=%t: %v", tc.role, commands, err)
+			}
+			wantProgram := ""
+			if commands && tc.role != claim.RoleRetro {
+				wantProgram = shimwire.AgentProgramClaudeCode
+			}
+			if spec.AgentProgram != wantProgram {
+				t.Errorf("%s with task commands enabled=%t uses program %q, want %q", tc.role, commands, spec.AgentProgram, wantProgram)
+			}
+			brief, err := runtime.ComposePrompt(spec.Prompt)
+			if err != nil {
+				t.Fatalf("compose the %s brief: %v", tc.role, err)
+			}
+			want := []string{notify.RoleTopicPrefix + string(worker.Token),
+				architectTopic(t, tc.architect), notify.RoleTopicPrefix + string(claim.ControllerToken("legion"))}
+			_, addressing, _ := strings.Cut(brief, "Legion addressing:")
+			if got := roleAddressingTopics(addressing); !slices.Equal(got, want) {
+				t.Errorf("%s with task commands enabled=%t was given topics %q, want %q", tc.role, commands, got, want)
+			}
+			if tc.role == claim.RoleRetro &&
+				(!strings.Contains(brief, "skill://legion-retro") || !strings.Contains(brief, "the root architect of your tree is")) {
+				t.Errorf("retro with task commands enabled=%t was given the wrong role or recipient description: %q", commands, spec.Prompt.Addressing)
+			}
+		}
+	}
 }
 
 func TestTheAddressingPassesOverAChildArchitectWhoseSessionEnded(t *testing.T) {
@@ -150,9 +206,9 @@ func TestTheAddressingPassesOverAChildArchitectWhoseSessionEnded(t *testing.T) {
 				enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect,
 					Generation: issue.GenerationOf("start", claim.RoleArchitect), Task: "plan the child"}, time.Now().Add(time.Hour)))
 			}
-			r.told(addressingChild, claim.RolePlanner, ownsAddressing(t, tc.owner))
-			r.told(addressingGrandchild, claim.RoleTester, ownsAddressing(t, tc.owner))
-			r.told(addressingChild, claim.RoleArchitect, aboveAddressing(t, addressingRoot))
+			r.told(addressingChild, claim.RolePlanner, tc.owner)
+			r.told(addressingGrandchild, claim.RoleTester, tc.owner)
+			r.told(addressingChild, claim.RoleArchitect, addressingRoot)
 		})
 	}
 }

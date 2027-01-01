@@ -14,10 +14,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -60,7 +62,7 @@ func newAssetRouter(t *testing.T, pool *store.Pool, distDir string, assets route
 	if err != nil {
 		t.Fatalf("build app context for %s: %v", distDir, err)
 	}
-	handler, background := routes.New(ctx)
+	handler, background := routes.New(ctx, api.Register, roles.All)
 	t.Cleanup(background.Wait)
 	return handler
 }
@@ -175,13 +177,6 @@ func TestEveryAssetOfBothBuildsAnswersFromEitherProcess(t *testing.T) {
 	}
 }
 
-// Each build's source map answers 200 with its own bytes from either process, whichever build that
-// process serves, to a signed-in caller: GET /api/v2/source-maps/{file} reads it from the store both
-// builds published into (Publish, NewStore), through the router's adapter of that store (apiAssets
-// in routes.BuildAppContext), and never from the process's own dist, which holds its own build's
-// map alone. A well-formed name no build stored is 404 SOURCE_MAP_NOT_FOUND, the store's miss
-// (routes.ErrAssetNotFound) as that adapter answers it to the API, and a request with no credential
-// is 401 NO_IDENTITY.
 func TestEverySourceMapOfBothBuildsAnswersFromEitherProcess(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	ctx := context.Background()
@@ -206,7 +201,6 @@ func TestEverySourceMapOfBothBuildsAnswersFromEitherProcess(t *testing.T) {
 	}
 
 	assets := NewStore(pool)
-	// serve is a process serving the build at dist, behind a server the test closes as it ends.
 	serve := func(dist string) *httptest.Server {
 		server := httptest.NewServer(newAssetRouter(t, pool, dist, assets))
 		t.Cleanup(server.Close)
@@ -219,11 +213,9 @@ func TestEverySourceMapOfBothBuildsAnswersFromEitherProcess(t *testing.T) {
 		{name: "the process serving the first build", server: serve(firstDist)},
 		{name: "the process serving the second build", server: serve(secondDist)},
 	}
-	// get reads GET /api/v2/source-maps/<file> from server, signed in as a person where signedIn
-	// says so and with no credential otherwise.
 	get := func(t *testing.T, server *httptest.Server, file string, signedIn bool) (*http.Response, []byte) {
 		t.Helper()
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/v2/source-maps/"+file, nil)
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/assets/"+file, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -232,16 +224,15 @@ func TestEverySourceMapOfBothBuildsAnswersFromEitherProcess(t *testing.T) {
 		}
 		response, err := server.Client().Do(request)
 		if err != nil {
-			t.Fatalf("GET /api/v2/source-maps/%s: %v", file, err)
+			t.Fatalf("GET /assets/%s: %v", file, err)
 		}
 		defer response.Body.Close()
 		body, err := io.ReadAll(response.Body)
 		if err != nil {
-			t.Fatalf("read /api/v2/source-maps/%s: %v", file, err)
+			t.Fatalf("read /assets/%s: %v", file, err)
 		}
 		return response, body
 	}
-	// requireRefusal fails unless response is status with the refusal code.
 	requireRefusal := func(t *testing.T, what string, response *http.Response, body []byte, status int, code string) {
 		t.Helper()
 		var refusal struct {
@@ -256,11 +247,11 @@ func TestEverySourceMapOfBothBuildsAnswersFromEitherProcess(t *testing.T) {
 		for file, want := range maps {
 			response, got := get(t, process.server, file, true)
 			if response.StatusCode != http.StatusOK || !bytes.Equal(got, want) {
-				t.Errorf("%s, GET /api/v2/source-maps/%s: status %d, %d bytes; want 200 and the %d bytes its build stored",
+				t.Errorf("%s, GET /assets/%s: status %d, %d bytes; want 200 and the %d bytes its build stored",
 					process.name, file, response.StatusCode, len(got), len(want))
 			}
 			if contentType := response.Header.Get("Content-Type"); contentType != "application/json" {
-				t.Errorf("%s, GET /api/v2/source-maps/%s: Content-Type %q, want application/json", process.name, file, contentType)
+				t.Errorf("%s, GET /assets/%s: Content-Type %q, want application/json", process.name, file, contentType)
 			}
 		}
 		response, body := get(t, process.server, "index-ffffff.js.map", true)

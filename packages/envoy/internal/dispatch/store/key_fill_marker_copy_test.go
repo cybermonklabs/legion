@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -10,16 +12,16 @@ func openMarkerCopyStore(t *testing.T, each bool) (*Store, RowSecurityList) {
 	database := openTestStore(t)
 	classes := RowSecurityList{
 		"marker_copy_home":   {Class: RowSecurityProject, KeyOrder: []string{"id"}, LockOrder: 100},
-		"marker_copy_source": {Class: RowSecurityOwned, Reader: true, KeyOrder: []string{"id"}, LockOrder: 200},
-		"marker_copy_rows": {Class: RowSecurityLink, EachTarget: each, Reader: true, EveryProjectWhen: "t.every_project", KeyOrder: []string{"id"}, LockOrder: 300,
+		"marker_copy_source": {Class: RowSecurityOwned, KeyOrder: []string{"id"}, LockOrder: 200},
+		"marker_copy_rows": {Class: RowSecurityLink, EachTarget: each, EveryProjectWhen: "t.every_project", KeyOrder: []string{"id"}, LockOrder: 300,
 			Parents: from{rowOf("marker_copy_home", "p.id = t.home_id")},
 			Targets: copiedRowsOf(from{rowOf("marker_copy_source", "p.id = t.source_id"), rowOf("marker_copy_source", "p.id = t.owner_id")})},
-		"marker_copy_below": {Class: RowSecurityLink, EachTarget: each, Reader: true, KeyOrder: []string{"id"}, LockOrder: 400,
+		"marker_copy_below": {Class: RowSecurityLink, EachTarget: each, KeyOrder: []string{"id"}, LockOrder: 400,
 			Parents: from{rowOf("marker_copy_home", "p.id = t.home_id")},
 			Targets: from{secondProjectOf(rowOf("marker_copy_rows", "p.id = t.source_id"))}},
 	}
 	changeRow(t, database, `create table marker_copy_home(id int primary key, project_key text);
-		create table marker_copy_source(id int primary key, project_key text, owner text, parties text[], reader_person text);
+		create table marker_copy_source(id int primary key, project_key text, owner text, parties text[]);
 		create table marker_copy_rows(id int primary key, home_id int, source_id int, owner_id int, every_project bool, project_key text);
 		create table marker_copy_below(id int primary key, home_id int, source_id int, project_key text);
 		insert into marker_copy_home values(1, 'HOME');
@@ -33,8 +35,8 @@ func openMarkerCopyStore(t *testing.T, each bool) (*Store, RowSecurityList) {
 	}
 	changeRow(t, database, statements.Stamps)
 	changeRow(t, database, `insert into marker_copy_rows(id, home_id, source_id, owner_id, every_project,
-		copied_project_keys, copied_owner_required, copied_parties, copied_reader_people)
-		values(1, 1, 1, 2, true, '{HISTORY}', true, '{person:carol,person:dave}', '{carol}');
+		copied_project_keys, copied_owner_required, copied_parties)
+		values(1, 1, 1, 2, true, '{HISTORY}', true, '{person:carol,person:dave}');
 		insert into marker_copy_below(id, home_id, source_id) values(1, 1, 1)`)
 	return database, classes
 }
@@ -51,8 +53,8 @@ func markerCopyPass(t *testing.T, database *Store, statement string) int64 {
 func TestAKeyFillRecapturesAPendingCopyBesideTheEveryProjectKey(t *testing.T) {
 	t.Parallel()
 	for _, each := range []bool{true, false} {
-		for _, conflictingReader := range []bool{false, true} {
-			t.Run(fmt.Sprintf("list=%t/conflicting-reader=%t", each, conflictingReader), func(t *testing.T) {
+		for _, sharedParty := range []bool{true, false} {
+			t.Run(fmt.Sprintf("list=%t/shared-party=%t", each, sharedParty), func(t *testing.T) {
 				database, classes := openMarkerCopyStore(t, each)
 				statement, err := classes.fillStatement("marker_copy_rows")
 				if err != nil {
@@ -61,22 +63,22 @@ func TestAKeyFillRecapturesAPendingCopyBesideTheEveryProjectKey(t *testing.T) {
 				if changed := markerCopyPass(t, database, statement); changed != 0 {
 					t.Fatalf("a marker row with the same still-pending source was rewritten %d times, want zero", changed)
 				}
-				reader := "carol"
-				if conflictingReader {
-					reader = "dave"
+				party := "person:carol"
+				if !sharedParty {
+					party = "person:erin"
 				}
 				changeRow(t, database, `alter table marker_copy_source disable trigger user;
 					update marker_copy_source set project_key = 'LATER' where id = 1`)
-				changeRow(t, database, `update marker_copy_source set owner = 'person:carol', parties = '{person:carol}', reader_person = $1 where id = 2`, reader)
+				changeRow(t, database, `update marker_copy_source set owner = $1, parties = array[$1] where id = 2`, party)
 				if changed := markerCopyPass(t, database, statement); changed != 1 {
 					t.Errorf("the first pass recaptured %d rows, want one", changed)
 				}
 				if changed := markerCopyPass(t, database, statement); changed != 0 {
 					t.Fatalf("the second pass found %d stale rows, want none, or the fill never ends", changed)
 				}
-				want := `{"copied_project_keys":["HISTORY","LATER"],"copied_owner_required":true,"copied_parties":["person:carol"],"copied_reader_people":["carol"],"target_owner_required":true,"target_parties":["person:carol"],"reader_person":"carol"}`
-				if conflictingReader {
-					want = `{"copied_project_keys":["HISTORY","LATER"],"copied_owner_required":true,"copied_parties":[],"copied_reader_people":["carol","dave"],"target_owner_required":true,"target_parties":[],"reader_person":""}`
+				want := `{"copied_project_keys":["HISTORY","LATER"],"copied_owner_required":true,"copied_parties":["person:carol"],"target_owner_required":true,"target_parties":["person:carol"]}`
+				if !sharedParty {
+					want = `{"copied_project_keys":["HISTORY","LATER"],"copied_owner_required":true,"copied_parties":[],"target_owner_required":true,"target_parties":[]}`
 				}
 				requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from marker_copy_rows t`), want)
 				for _, table := range []string{"marker_copy_rows", "marker_copy_below"} {

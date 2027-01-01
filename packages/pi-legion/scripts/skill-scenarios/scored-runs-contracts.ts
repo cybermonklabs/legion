@@ -4,7 +4,16 @@ import { z } from "zod";
 import { parsedJson } from "./json-text";
 import { RunFeatures } from "./label-features-contracts";
 import { absolutePath, commitId, issueKey, nonEmpty } from "./record-values";
+import {
+  FAMILIES,
+  FORWARD_SCENARIOS,
+  OWNER_WALK_FORMS,
+  OWNER_WALK_KINDS,
+  SEPARATE_POD_KINDS,
+} from "./run-name-parts";
 import { scoredFacts } from "./scored-scenarios";
+
+export { FAMILIES, FORWARD_SCENARIOS, OWNER_WALK_FORMS, OWNER_WALK_KINDS, SEPARATE_POD_KINDS };
 
 export const instant = z.iso.datetime();
 const count = z.number().int().nonnegative();
@@ -472,7 +481,11 @@ export const ApprovalPathRequest = z.strictObject({
   approvalPath,
 });
 export type ApprovalPathRequest = z.infer<typeof ApprovalPathRequest>;
-const PARSER_GLUE_FORMS = ["writeHandlerError(w, r, err)", "writeHandlerError(w, err)"] as const;
+const PARSER_GLUE_FORMS = [
+  "writeHandlerError(w, r, err)",
+  "writeHandlerError(w, err)",
+  "WriteHandlerError(w, r, err)",
+] as const;
 export const parserGlue = z.enum(PARSER_GLUE_FORMS);
 export type ParserGlue = z.infer<typeof parserGlue>;
 const PARSER_DOCS_GLUE_FORMS = [
@@ -552,8 +565,6 @@ export function runPass(clauses: readonly ScoreClause[], pendingFirst = false): 
   if (clauses.some((clause) => clause.pass === "split")) return "split";
   return true;
 }
-
-export const FORWARD_SCENARIOS = ["forward-only", "forward-owner"] as const;
 
 const scoredRow = {
   outcome: z.literal("scored"),
@@ -882,12 +893,9 @@ export function parseManifest(text: string): ManifestLine[] {
   });
 }
 
-export const OWNER_WALK_FORMS = ["A", "B", "C", "D", "E"] as const;
 export type OwnerWalkForm = (typeof OWNER_WALK_FORMS)[number];
-export const OWNER_WALK_KINDS = ["root", "child"] as const;
 export type OwnerWalkKind = (typeof OWNER_WALK_KINDS)[number];
 const UNGUIDED_FORMS: readonly OwnerWalkForm[] = ["B", "E"];
-export const FAMILIES = ["claude", "gpt"] as const;
 export const family = z.enum(FAMILIES);
 
 export const OwnerWalkGuidance = z.strictObject({
@@ -924,7 +932,6 @@ export const OwnerWalkWorld = z
   });
 export type OwnerWalkWorld = z.infer<typeof OwnerWalkWorld>;
 
-export const SEPARATE_POD_KINDS = ["root", "child", "implementer", "tester"] as const;
 export type SeparatePodKind = (typeof SEPARATE_POD_KINDS)[number];
 
 export const SeparatePodWorld = z.strictObject({
@@ -1047,6 +1054,10 @@ export const ControllerP0Judgment = z.strictObject({
     .string()
     .regex(/^[0-9a-f]{64}$/)
     .optional(),
+  credentialEvidence: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
 });
 export type ControllerP0Judgment = z.infer<typeof ControllerP0Judgment>;
 
@@ -1117,7 +1128,6 @@ export const RigDaemonRequest = z.strictObject({
     "reviewing",
     "retro-closed",
     "retro-merged",
-    "child-status",
   ]),
   role: z.enum(["implementer", "merger", "architect", "reviewer"]),
   issue: z.string(),
@@ -1139,16 +1149,23 @@ export const RigDaemonRequest = z.strictObject({
 });
 export type RigDaemonRequest = z.infer<typeof RigDaemonRequest>;
 
-export const RigDaemonReady = z.strictObject({
-  daemonUrl: z.string(),
-  claim: z.string(),
-  session: z.string(),
-  replaced: z.string().nullable(),
-  generation: z.number(),
-  head: commitId,
-  systemPrompt: z.string(),
-  sessionDir: z.string(),
-});
+export const RigDaemonReady = z
+  .strictObject({
+    daemonUrl: z.string(),
+    claim: z.string(),
+    session: z.string(),
+    replaced: z.string().nullable(),
+    generation: z.number(),
+    head: commitId,
+    task: nonEmpty.optional(),
+    taskRun: z.uuid().optional(),
+    architectTopic: nonEmpty.optional(),
+    systemPrompt: z.string(),
+    sessionDir: z.string(),
+  })
+  .refine(({ task, taskRun }) => (task === undefined) === (taskRun === undefined), {
+    message: "task and taskRun come together",
+  });
 export type RigDaemonReady = z.infer<typeof RigDaemonReady>;
 
 export const RigDaemonStatus = z.strictObject({
@@ -1164,7 +1181,19 @@ export const RigDaemonRecord = z.strictObject({
   issue: z.string(),
   phase: z.string(),
   generation: z.number(),
-  childStarted: z.literal(true).optional(),
+  provenance: z.literal("controlled case").optional(),
+  taskReport: z
+    .strictObject({
+      id: z.uuid(),
+      run: z.uuid(),
+      launch: positive,
+      commit: z.union([commitId, z.literal("")]),
+      summary: z.string(),
+      verdict: z.string(),
+      decision: z.string(),
+      failedTasks: z.array(nonEmpty),
+    })
+    .optional(),
   calls: z.array(
     z.strictObject({
       at: z.string(),
@@ -1256,5 +1285,7 @@ export const RecordedPlans = z.looseObject({
       ratings: z.array(z.looseObject({ reason: z.string().nullish() })).nullish(),
     })
   ),
+  total: z.number().int().optional(),
+  finished_total: z.number().int().optional(),
 });
 export type RecordedPlans = z.infer<typeof RecordedPlans>;

@@ -138,11 +138,11 @@ changed=$(git -C "$root" status --porcelain | wc -l)
 head_bin=$work/bin/envoy-dispatch-head
 base_bin=$work/bin/envoy-dispatch-base
 go -C "$root/packages/envoy" build -tags testhooks -o "$head_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
-go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
+go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
 go -C "$root/packages/envoy" build -o "$work/bin/listener" ./cmd/listener ||
   fail "the head's ./cmd/listener did not build"
-go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
   fail "./internal/testnats/cmd/fixturebuckets did not build"
 note "built the head's envoy-dispatch and envoy-listener from $head_commit ($changed paths changed in the working copy)"
 origin=$(git -C "$root" remote get-url origin) || fail "the checkout has no origin to fetch the baseline from"
@@ -218,7 +218,7 @@ note "every stack's server serves $dispatch_url"
 pass
 
 start_stack() {
-  local dir=$1 server=$2 db=$3 port nats_address nats_url stack_envoy_port=$envoy_port
+  local dir=$1 server=$2 db=$3 id=${4:-} port nats_url stack_envoy_port=$envoy_port
   local stack_github_port=$github_port stack_proxy_port=$proxy_port github_url proxy_url
   local listener_url='' listener_address
   local -a fixed=("$envoy_port" "$github_port" "$proxy_port") settings
@@ -230,12 +230,7 @@ start_stack() {
     [ -n "$port" ] || continue
     port_answers "$port" && fail "something already answers on 127.0.0.1:$port"
   done
-  start_process nats "$work/bin/natsd" -envoy-stream -p -1 -store_dir "$dir/nats-store"
-  await_start nats "$nats_pid" 60 "natsd to provision ENVOY_NOTIFICATIONS" \
-    grep -qF 'natsd: provisioned ENVOY_NOTIFICATIONS' "$dir/logs/nats.log"
-  nats_address=$(report_address "$dir/logs/nats.log" 'Listening for client connections on ') ||
-    fail "natsd logged no client address; see $dir/logs/nats.log"
-  nats_url=nats://$nats_address
+  start_event_bus "$work/bin/natsd" "$dir/nats-store"
   FAKE_ENVOY_PORT=$envoy_port start_process fake_envoy bun "$root/packages/dispatch/e2e/fake-envoy.ts"
   if [ -z "$stack_envoy_port" ]; then
     await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy listener to report its port" \
@@ -251,6 +246,11 @@ start_stack() {
   github_url=http://127.0.0.1:$stack_github_port
   await_start fake_github "$fake_github_pid" 60 "the fake GitHub to answer /healthz" \
     curl -fsS --max-time 2 "$github_url/healthz"
+  if [ "$id" = c2-full ]; then
+    curl -fsS --max-time 30 -X PUT -H 'Content-Type: application/json' \
+      --data-binary '[{"route":"pull","status":500,"count":1000000},{"route":"commit_pulls","status":500,"count":1000000}]' \
+      "$github_url/__fixture/faults" >/dev/null || fail "could not block REST pull identities during event intake"
+  fi
   if [ -f "$work/github-seed.json" ]; then
     curl -fsS --max-time 30 -X PUT -H 'Content-Type: application/json' \
       --data-binary @"$work/github-seed.json" "$github_url/__fixture/repos" >/dev/null ||
@@ -291,10 +291,12 @@ start_stack() {
     DISPATCH_PORT="$dispatch_port"
     DISPATCH_SERVER_URL="$dispatch_url"
     DISPATCH_TEST_HOOKS=1
+    DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=720h
     DISPATCH_WEB_DIST="$dir/web-dist"
     ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token"
     ENVOY_URL="http://127.0.0.1:$stack_envoy_port"
     NATS_URLS="$nats_url"
+    ENVOY_MACHINE_ID=dispatch-local
   )
   if [ -n "$dispatch_kept" ]; then
     setting_flags "${settings[@]}"
@@ -323,7 +325,8 @@ start_stack() {
 driver_db=''
 driver() {
   RESULTS_MANY_HEADS_AGENT_TOKEN=$agent_token \
-    RESULTS_MANY_HEADS_DATABASE_URL=$driver_db \
+    RESULTS_MANY_HEADS_DATABASE_URL=$database_url \
+    RESULTS_MANY_HEADS_DATABASE=$driver_db \
     RESULTS_MANY_HEADS_WEBHOOK_SECRET=$webhook_secret \
     RESULTS_MANY_HEADS_WORK=$work \
     RESULTS_MANY_HEADS_EVIDENCE=$evidence_root \
@@ -335,7 +338,7 @@ admin_sql "drop database if exists $seed_db with (force)" || fail "could not dro
 admin_sql "create database $seed_db" || fail "could not create the seed database $seed_db"
 seed_created=1
 start_stack "$evidence_root/seed" "$base_bin" "$seed_url"
-driver_db=$seed_url
+driver_db=$seed_db
 status=0
 driver seed "$evidence_root/seed/stack.json" || status=$?
 stop_stack
@@ -344,7 +347,7 @@ pass
 
 mapfile -t cells < <(bun "$root/scripts/e2e/results-many-heads.ts" cells)
 [ "${#cells[@]}" -gt 0 ] || fail "the driver listed no cells"
-driver_db=$cell_url
+driver_db=$cell_db
 for line in "${cells[@]}"; do
   read -r id server <<<"$line"
   check=$id
@@ -357,7 +360,7 @@ for line in "${cells[@]}"; do
   cell_created=''
   admin_sql "create database $cell_db template $seed_db" || fail "could not copy the seeded database"
   cell_created=1
-  start_stack "$evidence_root/cells/$id" "$bin" "$cell_url"
+  start_stack "$evidence_root/cells/$id" "$bin" "$cell_url" "$id"
   status=0
   driver cell "$id" "$evidence_root/cells/$id/stack.json" || status=$?
   kill -0 "$dispatch_pid" 2>/dev/null || note "envoy-dispatch exited during cell $id; see $evidence_root/cells/$id/logs/dispatch.log"

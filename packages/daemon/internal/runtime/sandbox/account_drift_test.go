@@ -54,7 +54,7 @@ func TestALaunchKeepsAnAccountDriftedPodARoundCoversAndReplacesOneNoRoundCovers(
 			r2 := secondRuntime(t, g, func(o *Options) { o.Pod.ServiceAccount = tc.account })()
 			g.connectRunning(spec.Claim, loc.Sandbox.Generation)
 			g.eventually("the role's launcher to report its child to the restarted daemon", func() bool {
-				state, connected := r2.launchers.state(spec.Claim, loc.Sandbox.PodUID)
+				state, connected := r2.launchers.State(spec.Claim, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
 			spec.Generation, spec.BootToken, spec.ResumeSessionFile, spec.Plugins = 2, "boot-g2", tc.session, tc.plugins
@@ -116,11 +116,13 @@ func TestTheBootReconciliationWarnsOfEachPodRunningAnotherServiceAccount(t *test
 	if err := cacheSweeper(t, r2).SweepRepositoryCaches(g.ctx); err != nil {
 		t.Fatal(err)
 	}
-	for _, loc := range []runtime.Locator{issue, controller} {
-		want := "sandbox runtime: " + loc.Sandbox.Name + " runs as ServiceAccount " + defaultServiceAccount +
-			", the configured ServiceAccount is " + otherAccount + "; its agents hold that identity until the pod is replaced" +
-			" — by its update round where a round covers the pod, by the next launch of one of its roles where none does"
-		if !strings.Contains(logs.String(), want) || warnings(loc.Sandbox.Name) != 1 {
+	for _, tc := range []struct {
+		loc  runtime.Locator
+		held string
+	}{{issue, "until the pod ends"}, {controller, "until the next launch of its role replaces the pod"}} {
+		want := "sandbox runtime: " + tc.loc.Sandbox.Name + " runs as ServiceAccount " + defaultServiceAccount +
+			", the configured ServiceAccount is " + otherAccount + "; its agents hold that identity " + tc.held
+		if !strings.Contains(logs.String(), want) || warnings(tc.loc.Sandbox.Name) != 1 {
 			t.Errorf("the boot reconciliation logged %q, want one warning %q", logs.String(), want)
 		}
 	}
@@ -152,7 +154,7 @@ func TestALaunchHoldsTheControllersPodToTheControllersOwnServiceAccount(t *testi
 			r2 := secondRuntime(t, g, withControllerAccount)()
 			g.connectRunning(spec.Claim, loc.Sandbox.Generation)
 			g.eventually("the controller's launcher to report its child to the restarted daemon", func() bool {
-				state, connected := r2.launchers.state(spec.Claim, loc.Sandbox.PodUID)
+				state, connected := r2.launchers.State(spec.Claim, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
 			spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-g2", controllerSession
@@ -197,7 +199,7 @@ func TestTheBootReconciliationHoldsTheControllersPodToTheControllersOwnServiceAc
 				return strings.Count(logs.String(), "sandbox runtime: "+sandbox+" runs as ServiceAccount ")
 			}
 			want := "sandbox runtime: " + controller.Sandbox.Name + " runs as ServiceAccount " + otherAccount +
-				", the configured ServiceAccount is " + controllerAccount + "; its agents hold that identity until the pod is replaced"
+				", the configured ServiceAccount is " + controllerAccount + "; its agents hold that identity until the next launch of its role replaces the pod"
 			switch {
 			case tc.warned && (!strings.Contains(logs.String(), want) || warnings(controller.Sandbox.Name) != 1):
 				t.Errorf("the boot reconciliation logged %q, want one warning %q", logs.String(), want)
@@ -226,7 +228,7 @@ func TestTheBootReconciliationWarnsOfEachPodRunningAnotherLeakCheckManifest(t *t
 		t.Fatal(err)
 	}
 	want := "sandbox runtime: " + loc.Sandbox.Name + " runs leak check manifest " + testLeakCheck.ManifestSHA256 +
-		", the configured manifest is " + moved.ManifestSHA256 + "; its agents keep the held check, and the pod keeps it until it is next made, unless the floor rises above the pod's contract"
+		", the configured manifest is " + moved.ManifestSHA256 + "; its agents keep the held check, and the pod keeps it until it is next made"
 	if got := strings.Count(logs.String(), want); got != 1 {
 		t.Fatalf("the boot reconciliation logged %q matching leak-check warning(s), want one in %q", want, logs.String())
 	}

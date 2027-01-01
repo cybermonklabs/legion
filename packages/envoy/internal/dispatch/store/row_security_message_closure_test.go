@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -5,9 +7,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -29,9 +31,9 @@ func seedMessageClosure(t *testing.T, database *Store, reverse bool) {
 	changeRow(t, database, `insert into broadcasts (id, author, body, delivery)
 		values ($1, '{"kind":"user","id":"carol","project":"ALPHA"}', 'summary', 'btw')`, closureBroadcast)
 	changeRow(t, database, `insert into messages (id, author, target, body, created_at)
-		values ($1, '{"kind":"user","id":"carol","project":"ALPHA"}', 'person:dave', 'quoted source', '2026-01-01T00:00:00Z')`, closureSource)
-	changeRow(t, database, `insert into messages (id, issue_key, author, body, in_reply_to, replies_to_quote, broadcast_id, broadcast_position, created_at)
-		values ($1, 'ALPHA-1', '{"kind":"user","id":"carol"}', 'filled summary', $2, 'quoted source', $3, 1, '2026-01-02T00:00:00Z')`,
+		values ($1, '{"kind":"user","id":"carol","project":"ALPHA"}', 'session:closure', 'quoted source', '2026-01-01T00:00:00Z')`, closureSource)
+	changeRow(t, database, `insert into messages (id, target, author, body, in_reply_to, replies_to_quote, broadcast_id, broadcast_position, created_at)
+		values ($1, 'session:closure', '{"kind":"user","id":"carol","project":"ALPHA"}', 'filled summary', $2, 'quoted source', $3, 1, '2026-01-02T00:00:00Z')`,
 		closureMessage, closureSource, closureBroadcast)
 	replies := []string{closureFirst, closureSecond}
 	if reverse {
@@ -43,7 +45,7 @@ func seedMessageClosure(t *testing.T, database *Store, reverse bool) {
 			at = "2026-01-02T02:00:00Z"
 		}
 		changeRow(t, database, `insert into messages (id, author, target, body, in_reply_to, replies_to_quote, created_at)
-			values ($1, '{"kind":"user","id":"dave","project":"GAMMA"}', 'person:erin', 'captured reply', $2, 'filled summary', $3)`,
+			values ($1, '{"kind":"user","id":"dave","project":"GAMMA"}', 'session:closure', 'captured reply', $2, 'filled summary', $3)`,
 			reply, closureMessage, at)
 	}
 	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from messages t where id = $1`, closureMessage),
@@ -52,11 +54,11 @@ func seedMessageClosure(t *testing.T, database *Store, reverse bool) {
 
 func messageClosureRefreshSQL(t *testing.T, classes RowSecurityList) string {
 	t.Helper()
-	targets, err := classes.targetRows("messages", true)
+	targets, err := classes.targetRowsFrom("messages", true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	owners, err := classes.ownerGuardRows("messages", true)
+	owners, err := classes.ownerGuardRowsFrom("messages", true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,10 +71,6 @@ func messageClosureRefreshSQL(t *testing.T, classes RowSecurityList) string {
 		ownerIntersection(parties),
 	}
 	name := pgx.Identifier{"public", "messages"}.Sanitize()
-	if classes["messages"].Reader {
-		readers := "array(select distinct person from (select unnest(t.copied_reader_people) as person union all " + classes.readerRows("messages", true) + ") readers where person is not null order by person)"
-		return "update " + name + " t set copied_project_keys = " + copies[0] + ", copied_owner_required = " + copies[1] + ", copied_parties = " + copies[2] + ", copied_reader_people = " + readers + " where t.ctid = any($1::text[]::tid[])"
-	}
 	return "update " + name + " t set copied_project_keys = " + copies[0] + ", copied_owner_required = " + copies[1] + ", copied_parties = " + copies[2] + " where t.ctid = any($1::text[]::tid[])"
 }
 
@@ -88,11 +86,13 @@ func messageClosurePlace(t *testing.T, database *Store) []string {
 func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *testing.T) {
 	t.Parallel()
 	database, classes := openTestStore(t), graphPropagationClasses()
+	facts.LoadHandWrittenRows(t, database.Pool)
 	names := []string{
 		"ask_block_refs", "block_refs", "broadcasts", "comment_block_refs", "delivery_intents", "embedding_window_states", "embeddings",
 		"events", "going_events", "going_request_posts", "going_request_sources", "graph_nodes", "graph_tuples", "item_person_mentions",
 		"kept_delivery_expiries", "message_block_refs", "message_block_state", "message_blocks", "message_deliveries", "message_send_request_keys",
-		"messages", "post_body_history", "refs", "request_keys", "search_items", "user_agent_thread_dismissed", "user_threads", "workflow_tuples", "write_suggestions",
+		"messages", "post_body_history", "refs", "request_keys", "search_items", "search_text_versions", "user_agent_thread_dismissed", "user_threads",
+		"workflow_tuples", "write_suggestions",
 	}
 	var canonical []string
 	for name, table := range RowSecurityClasses {
@@ -110,7 +110,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 	installed = slices.Compact(installed)
 	installPropagation(t, database, classes, installed...)
 	seedMessageClosure(t, database, false)
-	changeRow(t, database, `insert into going_requests (id, author, project, words, ends_at)
+	facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, ends_at)
 		values ($1, '{"kind":"user","id":"carol"}', 'ALPHA', 'retained answer', now() + interval '1 hour')`, closureRequest)
 	changeRow(t, database, `insert into workflow_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 		values ('task', 'message-closure', 'task', 'project', 'live', now(), '{"kind":"user","id":"carol","project":"ALPHA"}', 0)`)
@@ -118,10 +118,10 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		values ('attribute', 'message-closure', 'attribute', 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0)`)
 
 	const (
-		alpha       = `{"project_key":"ALPHA","target_project_keys":["ALPHA"]}`
-		widened     = `{"project_key":"ALPHA","target_project_keys":["ALPHA","BETA"]}`
-		alphaScalar = `{"project_key":"ALPHA","target_project_key":"ALPHA"}`
-		targetAlpha = `{"target_project_keys":["ALPHA"]}`
+		alpha         = `{"project_key":"ALPHA","target_project_keys":["ALPHA"]}`
+		widened       = `{"project_key":"ALPHA","target_project_keys":["ALPHA","BETA"]}`
+		targetAlpha   = `{"target_project_keys":["ALPHA"]}`
+		targetWidened = `{"target_project_keys":["ALPHA","BETA"]}`
 	)
 	type child struct {
 		table, label, insert, query, before, after string
@@ -143,15 +143,18 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		{"embedding_window_states", "window state", `insert into embedding_window_states (kind, owner_key, block_state) values ('message_block', 'message/' || $1, 'closure')`,
 			`where kind = 'message_block' and owner_key = 'message/` + closureMessage + `'`, alpha, widened, []any{closureMessage}},
 		{"embeddings", "current window", `insert into embeddings (kind, id, text_snapshot, content_hash) values ('message_block', $1, 'current block', 'closure')`,
-			`where kind = 'message_block' and id = '` + blockID + `'`, alpha, widened, []any{blockID}},
+			`where kind = 'message_block' and id = '` + blockID + `'`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA"]}`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA","BETA"]}`, []any{blockID}},
 		{"search_items", "current search", `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
 			values ('message', $1, now(), 'message', $1, 'filled summary', ''::tsvector)`,
+			`where kind = 'message' and id = '` + closureMessage + `'`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA"]}`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA","BETA"]}`, []any{closureMessage}},
+		{"search_text_versions", "text version", `insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
+			values ('message', $1, 'ALPHA', 1, 1, now(), 'filled summary', 'row', ''::tsvector)`,
 			`where kind = 'message' and id = '` + closureMessage + `'`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA"]}`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA","BETA"]}`, []any{closureMessage}},
 		{"user_agent_thread_dismissed", "dismissal", `insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ('erin', $1::uuid, now())`,
 			`where message_id = '` + closureMessage + `' and login = 'erin'`, alpha, widened, []any{closureMessage}},
 		{"user_threads", "thread", `insert into user_threads (login, thread_id, kind, project_key, read_through)
 			values ('erin', $1::uuid, 'message', 'ALPHA', now()) on conflict (login, thread_id) do update set read_through = excluded.read_through`,
-			`where thread_id = '` + closureMessage + `' and login = 'erin'`, `{"subject_project":"ALPHA"}`, `{"subject_project":"ALPHA"}`, []any{closureMessage}},
+			`where thread_id = '` + closureMessage + `' and login = 'erin'`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA"]}`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA","BETA"]}`, []any{closureMessage}},
 		{"message_deliveries", "captured delivery", `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1::uuid, 1, 'btw', 'recipient', 'sent')`,
 			`where message_id = '` + closureMessage + `' and attempt = 1`, alpha, alpha, []any{closureMessage}},
 		{"delivery_intents", "captured intent", `insert into delivery_intents (post_kind, post_id, target, attempt, addressee, dedupe_id, reason, delivery)
@@ -183,18 +186,18 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 				values ($1, $2, $1, 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0)`,
 				`where kind = '` + kind + `' and id = '` + id + `'`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA"]}`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA","BETA"]}`, []any{kind, id}},
 			child{"refs", kind + " source reference", `insert into refs (from_kind, from_id, to_kind, to_id) values ($1, $2, 'issue', 'ALPHA-2')`,
-				`where from_kind = '` + kind + `' and from_id = '` + id + `'`, alpha, alpha, []any{kind, id}},
+				`where from_kind = '` + kind + `' and from_id = '` + id + `'`, alpha, widened, []any{kind, id}},
 			child{"refs", kind + " target reference", `insert into refs (from_kind, from_id, to_kind, to_id) values ('issue', 'ALPHA-2', $1, $2)`,
-				`where from_kind = 'issue' and to_kind = '` + kind + `' and to_id = '` + id + `'`, alpha, alpha, []any{kind, id}},
+				`where from_kind = 'issue' and to_kind = '` + kind + `' and to_id = '` + id + `'`, alpha, widened, []any{kind, id}},
 			child{"graph_tuples", kind + " target tuple", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 				values ('attribute', 'message-closure', 'mentions', $1, $2, now(), '{"kind":"user","id":"carol"}', 0)`,
-				`where from_kind = 'attribute' and from_id = 'message-closure' and to_kind = '` + kind + `' and to_id = '` + id + `'`, targetAlpha, targetAlpha, []any{kind, id}},
+				`where from_kind = 'attribute' and from_id = 'message-closure' and to_kind = '` + kind + `' and to_id = '` + id + `'`, targetAlpha, targetWidened, []any{kind, id}},
 			child{"workflow_tuples", kind + " workflow target", `insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 				values ('task', 'message-closure', 'mentions', $1, $2, now(), '{"kind":"user","id":"carol"}', 0)`,
-				`where from_id = 'message-closure' and to_kind = '` + kind + `' and to_id = '` + id + `'`, targetAlpha, targetAlpha, []any{kind, id}},
+				`where from_id = 'message-closure' and to_kind = '` + kind + `' and to_id = '` + id + `'`, targetAlpha, targetWidened, []any{kind, id}},
 			child{"write_suggestions", kind + " suggestion", `insert into write_suggestions (source_kind, source_issue_key, actor_kind, actor_id, role, rank, suggested_kind, suggested_id)
 				values ('issue', 'ALPHA-2', 'user', 'carol', 'related', $1, $2, $3)`,
-				`where suggested_kind = '` + kind + `' and suggested_id = '` + id + `'`, alpha, alpha, []any{index + 1, kind, id}},
+				`where suggested_kind = '` + kind + `' and suggested_id = '` + id + `'`, alpha, widened, []any{index + 1, kind, id}},
 		)
 		for _, ref := range []struct{ table, column, owner string }{
 			{"ask_block_refs", "ask_id", racedAsk}, {"block_refs", "artifact_id", racedFile},
@@ -206,13 +209,13 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 			}
 			children = append(children, child{ref.table, kind + " block reference",
 				"insert into " + ref.table + " (" + ref.column + ", block_id, from_node, to_kind, to_id" + columns + ") values ($1::uuid, $2, 'message-closure/' || $2, $2, $3" + values + ")",
-				`where to_kind = '` + kind + `' and to_id = '` + id + `'`, alphaScalar, alphaScalar, []any{ref.owner, kind, id}})
+				`where to_kind = '` + kind + `' and to_id = '` + id + `'`, alpha, widened, []any{ref.owner, kind, id}})
 		}
 	}
 	children = append(children,
 		child{"graph_tuples", "live source tuple", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 			values ('message', $1, 'mentions', 'issue', 'ALPHA-2', now(), '{"kind":"user","id":"carol"}', 0)`,
-			`where from_kind = 'message' and from_id = '` + closureMessage + `' and to_kind = 'issue'`, alpha, alpha, []any{closureMessage}},
+			`where from_kind = 'message' and from_id = '` + closureMessage + `' and to_kind = 'issue'`, alpha, widened, []any{closureMessage}},
 		child{"graph_tuples", "captured value tuple", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 			values ('message', $1, 'state', 'value', 'live', now(), '{"kind":"user","id":"carol"}', 0)`,
 			`where from_kind = 'message' and from_id = '` + closureMessage + `' and to_kind = 'value'`, alpha, alpha, []any{closureMessage}},
@@ -278,7 +281,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		t.Errorf("late maintenance restamped %v, want %v", updated, wantUpdated)
 	}
 	changeRow(t, database, `insert into messages (id, author, target, body, in_reply_to, replies_to_quote, created_at)
-		values ($1, '{"kind":"user","id":"dave","project":"GAMMA"}', 'person:erin', 'later reply', $2, 'filled summary', '2026-01-02T03:00:00Z')`,
+		values ($1, '{"kind":"user","id":"dave","project":"GAMMA"}', 'session:closure', 'later reply', $2, 'filled summary', '2026-01-02T03:00:00Z')`,
 		closureLateReply, closureMessage)
 	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from messages t where id = $1`, closureLateReply),
 		`{"project_key":"GAMMA","target_project_keys":["ALPHA","BETA"],"copied_project_keys":["ALPHA","BETA"]}`)
@@ -289,7 +292,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		`{"project_key":"ALPHA","target_project_keys":["ALPHA","BETA"],"copied_project_keys":["ALPHA","BETA"]}`)
 }
 
-func TestRequiredMessageStampsWaitForLateProtectionAndRejectMissingSources(t *testing.T) {
+func TestRequiredMessageStampsWaitForLateProtectionAndCloseRowsOfMissingSources(t *testing.T) {
 	t.Parallel()
 	for _, child := range []struct {
 		table, insert, query string
@@ -303,6 +306,7 @@ func TestRequiredMessageStampsWaitForLateProtectionAndRejectMissingSources(t *te
 			t.Parallel()
 			ctx := testwait.Context(t)
 			database, classes := openTestStore(t), contentSQLRegistry()
+			facts.LoadHandWrittenRows(t, database.Pool)
 			installPropagation(t, database, classes, "messages", "broadcasts", child.table)
 			seedMessageClosure(t, database, false)
 			changeRow(t, database, `update messages set copied_project_keys = array_append(copied_project_keys, 'BETA') where id = $1`, closureSource)
@@ -334,10 +338,9 @@ func TestRequiredMessageStampsWaitForLateProtectionAndRejectMissingSources(t *te
 			if !child.required {
 				return
 			}
-			_, err := database.Pool.Exec(ctx, child.insert, closureAbsent)
-			if !ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
-				t.Errorf("a required stamp accepted an absent message or returned the wrong error: %v", err)
-			}
+			changeRow(t, database, child.insert, closureAbsent)
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, "select to_jsonb(t) from "+child.table+" t where message_id = $1::uuid", closureAbsent),
+				`{"project_key":"`+NobodyTarget+`","target_project_keys":["`+NobodyTarget+`"]}`)
 		})
 	}
 }
@@ -353,8 +356,11 @@ func TestLateMessageProtectionTakesRepliesInCreationOrder(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			database, classes := openTestStore(t), contentSQLRegistry()
+			facts.LoadHandWrittenRows(t, database.Pool)
 			installPropagation(t, database, classes, "messages", "broadcasts")
 			seedMessageClosure(t, database, reverse)
+			beginKeyFills(t, database)
+			changeRow(t, database, `update messages set author = '{"kind":"user","id":"dave"}' where in_reply_to = $1`, closureMessage)
 			changeRow(t, database, `update messages set copied_project_keys = array_append(copied_project_keys, 'BETA') where id = $1`, closureSource)
 			places := messageClosurePlace(t, database)
 

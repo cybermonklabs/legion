@@ -1,28 +1,106 @@
 #!/usr/bin/env bash
 # run-step.sh: the one command for a named load step (README.md).
 #
+#   run-step.sh -h | --help
+#     print this help; it reads and writes nothing of LOADTEST_ROOT.
 #   run-step.sh <name> --events <per s> --sessions <n> --requests <per s>
 #     [--duration 180s] [--warmup 30s] [--group-warmup 0s] [--grace 20s] [--event-mix <preset or kind=w,...>]
 #     [--route-mix <file>] [--human 0.1] [--live <n>] [--rng-seed <n>] [--xact-interval 10ms]
+#     [--readers <file>] [--preflight <command>] [--before-generators <command>]
 #     [--heap-samples] [--schedule <factor>x:<duration>,...] [--recovery-ref-p99 <ms>]
 #     [--out <dir>] [--live-resume 0|1] [--live-stale <n>] [--restart-at <duration>]
 #     [--mention-frac <0..1>] [--mentions <n>] [--envoy-rtt <duration>]
 #     [--editors 0] [--editor-rate 2] [--editor-docs 10] [--before-window <script>] [--probe]
 #
+# The step name comes first; it holds at most 184 letters, digits, '.', '_' and '-'. The flags of the
+# generated load (each goes to `loadgen run` as -<flag> unless said otherwise):
+#
+#   --events N           writes per second; required. 0 sends none. With --schedule, the 1x rate.
+#   --sessions N         simulated sessions, 1 or more; required. A schedule does not change it.
+#   --requests N         GET requests per second; required. 0 sends none. With --schedule, the 1x rate.
+#   --duration D         the measured window (default 180s). With --schedule, the schedule's total.
+#   --warmup D           load before the window, counted nowhere (default 30s); 1x under a schedule.
+#   --group-warmup D     with a --route-mix whose rows run in groups, each group's warm-up, at most
+#                        --warmup (default 0s).
+#   --grace D            the wait for late receipts after the generators stop (default 20s).
+#   --event-mix M        the writes' mix: a preset name or kind=weight,... (default
+#                        production-2026-10-26).
+#   --route-mix FILE     the GETs' route-mix file (default routes-2026-10-26-1719Z.txt); it must be a file.
+#   --readers FILE       the logins that the mix's person lines draw from, one a line (default person-0
+#                        to person-6).
+#   --human F            the share of writes that a person makes, 0 to 1 (default 0.1).
+#   --live N             dashboard streams on the event feed (default max(1, round(requests x f / 30)),
+#                        f the highest factor of --schedule, 1 without one).
+#   --rng-seed N         the seed of the event, request and editor schedules (default 1).
+#   --xact-interval D    the interval of the transaction-id hold sampler (default 10ms); 0 turns it off.
+#   --heap-samples       read Dispatch's heap profile every 15 s of the step (below); no value.
+#   --out DIR            the step directory (default $LOADTEST_ROOT/runs/<name>), where loadgen run
+#                        writes; it must not exist, or be empty.
+#   --schedule S         the load over the window, <factor>x:<duration>,... (below).
+#   --recovery-ref-p99 MS  with a --schedule that drops, the reference request p99 of the recovery
+#                        criterion, in ms (default: the last three recovery windows).
+#   --live-resume 0|1    1: each live socket reconnects as the dashboard does, with a resume point,
+#                        and its reconnects are measured (default 0); loadgen run gets -live-resume.
+#   --live-stale N       of the --live sockets, how many reconnect once at the restart 12,600 events
+#                        behind the newest (default 0). Needs --live-resume 1, --restart-at and an
+#                        event log of at least 12,601 rows (`stack.sh seed --min-events 13000`).
+#   --restart-at D       a duration into the window, less than --duration, at which `stack.sh
+#                        restart-dispatch` runs (default none).
+#   --mention-frac F     the share of comment writes that mention --mentions live sessions, 0 to 1
+#                        (default 0).
+#   --mentions N         the sessions each such comment mentions: 1 to 10, fewer than --sessions
+#                        (default 3).
+#   --envoy-rtt D        Dispatch's ENVOY_URL goes through a latency proxy of that round trip, such as
+#                        200ms, in front of the listener (below); loadgen reaches the listener directly.
+#   --editors N          browser editors on document websockets (default 0); --schedule does not
+#                        scale them.
+#   --editor-rate R      updates per second per editor, more than 0 (default 2).
+#   --editor-docs N      the documents the editors share: the first N seeded specs in key order
+#                        (default 10).
+#   --preflight COMMAND  a Bash command, run after the reset with the step directory as its last
+#                        argument, before --before-window (below).
+#   --before-generators COMMAND
+#                        a Bash command that loadgen runs after the listener setup, before the
+#                        generators start (below).
+#   --before-window FILE an executable, run with the step directory once the reset has started
+#                        Dispatch, before --probe's probe and loadgen run; a non-zero exit refuses
+#                        the step before its window (polls-check.sh, job/v2-tenfold-start-state.sh).
+#   --probe              `loadgen probe` after the reset (below); no value, and no replay flag.
+#
 # --probe runs `loadgen probe` after the step's reset and before its `loadgen run`, on the clone the
 # step measures: one write of each kind of the step's --event-mix, each with a marker, and one read
 # with each identity (a person's header, the shared token, a personal token from tokens.json, which
 # `stack.sh seed --corpus dispatch-seed` mints). A write or a read not answered 2xx, or a marked
-# write with no row in public.loadtest_event_commits, refuses the step before its window opens
-# (README.md, "The probe").
+# write with no row in public.loadtest_event_commits, refuses the step before its window opens.
 #
 # --schedule varies the load over the window: each factor multiplies --events and --requests for its
 # duration, and the window is the schedule's total (a --duration given must equal it). Both flags go
-# to `loadgen run` as -schedule and -recovery-ref-p99 (README.md, "Load schedule and recovery").
+# to `loadgen run` as -schedule and -recovery-ref-p99 (README.md, Run a step).
 #
 #   run-step.sh <name> --replay [--rate F] [--reads RHO] [--read-mix M] [--uploads U]
 #     [--rng-seed N] [--from D --to D] [--roster N] [--keys-file FILE] [--warmup D]
 #     [--gomaxprocs N] [--dispatch-commit REV] [--manifest FILE] [--heap-samples] [--out <dir>]
+#     [--preflight <command>] [--before-window <script>] [--before-generators <command>]
+#
+# The flags of a replay step (loadgen run's defaults in parentheses):
+#
+#   --replay             replay the LINUX bundle instead of the generated load (below); no value.
+#   --rate F             probability of selecting each whole issue: 0 < F <= 1 (0.05).
+#   --reads RHO          read actions before each write; a fraction is a Bernoulli draw (1).
+#   --read-mix M         the read actions' mix, kind=weight,...
+#   --uploads U          probability of sending each named version event with a diff as a
+#                        whole-document upload (0.25).
+#   --from D, --to D     the sub-window, as offsets from the bundle's instant (0 and 39m).
+#   --roster N           sessions registered with the listener, the bundle's roster first (762).
+#   --keys-file FILE     further restrict selection to listed issues; --rate still samples them.
+#   --gomaxprocs N       Dispatch's GOMAXPROCS (sets LOADTEST_GOMAXPROCS).
+#   --dispatch-commit REV  build envoy-dispatch from that commit of this checkout.
+#   --manifest FILE      the replay's manifest (default replay-2026-10-26.json; below).
+#   --rng-seed, --warmup, --heap-samples, --out, --preflight, --before-window and
+#   --before-generators as for the generated load.
+#
+# F and U are configured probabilities; the observed shares can differ. With --keys-file, the
+# Replay table's CPU divided by F extrapolates only the restricted workload.
 #
 # From a fresh checkout it sets up, starts and seeds the stack (stack.sh). Then, every step that is
 # not part of a series: it rebuilds the binaries from this checkout (stack.sh setup, incremental) and
@@ -34,20 +112,27 @@
 # renders `loadgen tables` in the step directory, $LOADTEST_ROOT/runs/<name>/ unless --out names
 # another (it must not exist or be empty). Dispatch's log is the step's dispatch.log. --envoy-rtt
 # starts Dispatch with ENVOY_URL through a latency proxy of that round trip in front of the
-# listener (stack.sh LOADTEST_ENVOY_RTT); every other flag goes to `loadgen run`.
+# listener (stack.sh LOADTEST_ENVOY_RTT).
+# --preflight runs a Bash command after reset with the step directory appended as an argument, and
+# --before-window an executable script after reset with the step directory as its argument; one
+# that exits non-zero stops Dispatch and refuses the step. --before-generators runs a Bash command
+# in loadgen after listener setup, before the generators start. A non-zero exit from any of them
+# stops the step before the window opens.
 #
-# Every flag takes a value but --replay and --heap-samples, which take none. --heap-samples passes
-# -heap-samples to `loadgen run`: the sampler then reads Dispatch's heap profile every 15 s inside
-# the window. It is off by default, since Dispatch writes that profile itself, so the read is
-# charged to the CPU the step measures (README.md, "Why the harness reads no heap profile in the
-# window"); without it the heap columns of the tables show -.
+# Every flag takes a value but --replay, --heap-samples and --probe, which take none. --heap-samples
+# passes -heap-samples to `loadgen run`: the sampler then reads Dispatch's heap profile every 15 s
+# from the warm-up to the end of the grace, and the tables count the reads inside the window. It is
+# off by default, since Dispatch writes that profile itself, so the read is charged to the CPU the
+# step measures; without it the heap columns of the tables show -.
 #
-# A --replay step replays the LINUX bundle (README.md, The replay) instead: stack.sh setup
+# A --replay step replays the LINUX bundle (README.md, Replay) instead: stack.sh setup
 # (incremental; with --dispatch-commit, envoy-dispatch from that commit, a rev that names no commit
-# refused before anything starts), start, replay-get (the manifest's parts, default
-# replay-2026-10-26.json; nothing to do once done; LOADTEST_REPLAY_ISSUE names the issue they are
-# file artifacts of and is required, refused here before anything starts), replay-prepare (this
-# build's template, once per build) and reset --replay, then `loadgen run -source replay` with the
+# refused before anything starts), start, replay-get (the manifest's parts; for a current build
+# --manifest must name the manifest of a dump finished as README.md, Replay, says, since the
+# default, replay-2026-10-26.json, is refused before transfer; compatibility
+# and hashes are checked even for cached parts; LOADTEST_REPLAY_ISSUE names the issue the parts are
+# file artifacts of and is required), replay-prepare (this build's template, once per build) and
+# reset --replay, then `loadgen run -source replay` with the
 # -replay-* flags: --rate, --reads, --read-mix, --uploads, --from, --to, --roster and --keys-file
 # are -replay-rate, -replay-reads, -replay-read-mix, -replay-uploads, -replay-from, -replay-to,
 # -replay-roster and -replay-keys-file. --events, --sessions, --requests and the other flags of
@@ -66,17 +151,17 @@
 # non-zero naming why, and so does this script; it still renders TABLES.md, where the row carries
 # the mark.
 #
-# A step that never opens its window leaves a record of that (README.md, "Run one step"): every
+# A step that never opens its window leaves a record of that: every
 # exit of this script before the window, whatever refuses it (a flag, the lock another run holds, a
 # step directory that already holds a step, the CPU checks, the build, the migration check, the
 # quiet-box gate, the reset, the GOMAXPROCS refusal, `loadgen run` ending before the window, a
 # signal), writes <step dir>.not-run.json beside the step directory (common.sh not_run_record): the
 # step's name and directory, the exit status, the refusal's own message and the last 40 lines the
 # step wrote. An attempt removes the record an earlier one left as it starts, and one that opens
-# its window leaves none. Only a call with no step name, or with a name that is not one, writes no
-# record.
+# its window leaves none. Only a help request, a call with no step name, or with a name that is not
+# one, writes no record.
 #
-# The quiet-box gate (common.sh wait_for_quiet_box; README.md, "A quiet box before each step"):
+# The quiet-box gate (common.sh wait_for_quiet_box):
 # after the lock and the stack, while Dispatch is stopped, the step reads how busy the box is with
 # `loadgen box-busy`, the measure of meta.json's box_busy_before. Above LOADTEST_MAX_BUSY_BEFORE
 # (default 0.10) it waits for the box to go quiet, reading it every 30 s until its pauses add up to
@@ -88,8 +173,8 @@
 # (box_busy_gate_max) and the wait (box_busy_gate_wait_s).
 #
 # A step whose generator sent more than a tenth over its schedule in a second of the window, or
-# recorded nothing scheduled of a kind it was to send, is set aside (README.md, "The set-aside
-# rule"): neither a pass nor a failure. This script says so first in its closing lines, and
+# recorded nothing scheduled of a kind it was to send, is set aside: neither a pass nor a failure.
+# This script says so first in its closing lines, and
 # TABLES.md says so before its first table; it exits 0 for it, as for a step that ran, so a series
 # goes on to its next step.
 #
@@ -106,7 +191,7 @@
 #
 # LOADTEST_STATS_SNAPSHOT=1 snapshots the dispatch database's write counters around the load. It
 # is for dispatch://INFRA-7548's check c-heap-only, and job/issue-list-run.sh's heap-only mode sets
-# it (README.md, "The issue list's checks in a Job"); no other caller does. After the reset and the
+# it (job/issue-list-run.sh --help); no other caller does. After the reset and the
 # probe, the step runs `vacuum (analyze)` on the database and writes stats-before.json; after
 # `loadgen run`, once Dispatch has stopped, so that every backend has reported its counters, it
 # writes stats-after.json; both in the step directory (stats_snapshot, below). Where the stack's
@@ -122,6 +207,9 @@ stack=$here/stack.sh
 not_run_stack=$stack
 # shellcheck source=packages/envoy/loadtest/common.sh
 source "$here/common.sh"
+case ${1:-} in
+  -h | --help) help_text ;;
+esac
 resolve_paths
 export LOADTEST_ENVOY_RTT=
 
@@ -129,10 +217,10 @@ export LOADTEST_ENVOY_RTT=
 name=$1
 shift
 case $name in
-  -h | --help) usage ;;
   -* | "") die "the step name comes first, before the flags, not '$name'" ;;
 esac
 [[ $name =~ ^[A-Za-z0-9._-]+$ ]] || die "step name '$name' may hold only letters, digits, '.', '_' and '-'"
+((${#name} <= 184)) || die "step name must hold at most 184 ASCII characters so its sequence and full user-agent tag fit Dispatch's 256-byte access-log field"
 
 replay=false
 for flag in "$@"; do
@@ -204,7 +292,7 @@ trap finish EXIT
 args=()
 have_events=false have_sessions=false have_requests=false
 manifest="" gomaxprocs="" dispatch_rev="" probe=false event_mix=""
-before_window=""
+preflight="" before_window=""
 while [ $# -gt 0 ]; do
   flag=$1
   if [ "$flag" = --replay ]; then
@@ -229,6 +317,10 @@ while [ $# -gt 0 ]; do
     [ -n "$value" ] || die "--out needs a directory, not ''"
     continue
   fi
+  if [ "$flag" = --preflight ]; then
+    preflight=$value
+    continue
+  fi
   if [ "$flag" = --before-window ]; then
     before_window=$(abs_file --before-window "$value")
     [ -x "$before_window" ] || die "--before-window names $before_window, which is not executable"
@@ -236,7 +328,7 @@ while [ $# -gt 0 ]; do
   fi
   if $replay; then
     case $flag in
-      --events | --sessions | --requests | --duration | --grace | --event-mix | --route-mix | --human | --live | --editors | --editor-rate | --editor-docs)
+      --events | --sessions | --requests | --duration | --grace | --event-mix | --route-mix | --readers | --human | --live | --editors | --editor-rate | --editor-docs)
         die "$flag is not a replay flag: a --replay step sends the bundle's logged writes"
         ;;
       --rate | --reads | --read-mix | --uploads | --from | --to | --roster) flag=--replay-${flag#--} ;;
@@ -244,7 +336,7 @@ while [ $# -gt 0 ]; do
         flag=--replay-keys-file
         value=$(abs_file --keys-file "$value")
         ;;
-      --warmup | --rng-seed) ;;
+      --warmup | --rng-seed | --before-generators) ;;
       --gomaxprocs)
         [[ $value =~ ^[1-9][0-9]*$ ]] || die "--gomaxprocs '$value' is not a positive integer"
         gomaxprocs=$value
@@ -267,7 +359,7 @@ while [ $# -gt 0 ]; do
       --requests) have_requests=true ;;
       --duration | --warmup | --group-warmup | --grace | --human | --live | --rng-seed | --xact-interval | --schedule | --recovery-ref-p99 | --live-stale | --restart-at | --mention-frac | --mentions) ;;
       --event-mix) event_mix=$value ;;
-      --editors | --editor-rate | --editor-docs) ;;
+      --editors | --editor-rate | --editor-docs | --before-generators) ;;
       --live-resume)
         case $value in
           1) args+=(-live-resume) ;;
@@ -282,6 +374,7 @@ while [ $# -gt 0 ]; do
         continue
         ;;
       --route-mix) value=$(abs_file --route-mix "$value") ;;
+      --readers) value=$(abs_file --readers "$value") ;;
       *) die "unknown flag '$flag'" ;;
     esac
   fi
@@ -400,6 +493,9 @@ if $replay; then
   args=(-source replay -events 0 -requests 0 -replay-inputs "$ROOT/replay/bundle" "${args[@]}")
 else
   "$stack" reset "$out/dispatch.log"
+fi
+if [ -n "$preflight" ]; then
+  bash -c "$preflight \"\$1\"" -- "$out" || die "--preflight command exited $?"
 fi
 if [ -n "$before_window" ]; then
   bw_rc=0

@@ -31,7 +31,6 @@ readonly session="lens-invocation-$stamp"
 readonly unheld_kind="unheld-kind-$stamp"
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 key=""
 child_key=""
@@ -83,12 +82,12 @@ pointer() {
 
 seeded_catalogue
 
-words() { jq -r --arg k "$1" '.lens_kinds[] | select(.id == $k) | .words' "$work/catalogue.json"; }
+words() { jq -r --arg k "$1" '.items[] | select(.id == $k) | .words' "$work/catalogue.json"; }
 
 
 sign_in setup "$login"
 
-send POST /api/v1/issues "$(jq -cn --arg p "$project" --arg s "$session" \
+send POST /api/v2/issues "$(jq -cn --arg p "$project" --arg s "$session" \
   '{project: $p, title: "Lens invocation check", force: true, actor: {kind: "session", id: $s},
     spec: "The spec three lenses are invoked on.\n\nIt holds one more paragraph."}')"
 want_status 201 setup "create the issue"
@@ -296,12 +295,12 @@ pass R1 "the BOTEC's tuples are as they were"
 cp "$work/catalogue.json" "$work/body"
 expect R2 "the catalogue that holds the ten kinds holds no lens_kind $unheld_kind" \
   '{"seeded":10,"unheld":0}' --argjson ten "$seeded_kinds" --arg w "$unheld_kind" \
-  '{seeded: ([.lens_kinds[].id] as $ids | [$ten[] | select(. as $id | $ids | index($id))] | length),
-    unheld: ([.lens_kinds[] | select(.id == $w)] | length)}'
+  '{seeded: ([.items[].id] as $ids | [$ten[] | select(. as $id | $ids | index($id))] | length),
+    unheld: ([.items[] | select(.id == $w)] | length)}'
 
 lenses_on R2 "read the lenses on the spec before the write" "$spec"
 jq -c '[.lenses[].address]' "$work/body" >"$work/spec-before.json"
-person_send POST "/api/v1/issues/$key/lenses" "$(jq -cn --arg on "$spec" --arg k "$unheld_kind" '{on: $on, kind: $k}')"
+person_send POST "/api/v2/issues/$key/lenses" "$(jq -cn --arg on "$spec" --arg k "$unheld_kind" '{on: $on, kind: $k}')"
 cp "$work/body" "$work/refusal.json"
 refused_status="$status"
 lenses_on R2 "read the lenses on the spec after the write" "$spec"
@@ -336,7 +335,7 @@ pass R2 "the BOTEC's tuples are as they were"
 
 lenses_on R3 "read the lenses on the spec before the write" "$spec"
 jq -c '[.lenses[].address]' "$work/body" >"$work/spec-before.json"
-person_send POST "/api/v1/issues/$key/lenses" "$(jq -cn --arg on "$spec" '{on: $on, findings: ["A finding of no kind."]}')"
+person_send POST "/api/v2/issues/$key/lenses" "$(jq -cn --arg on "$spec" '{on: $on, findings: ["A finding of no kind."]}')"
 cp "$work/body" "$work/refusal.json"
 refused_status="$status"
 lenses_on R3 "read the lenses on the spec after the write" "$spec"
@@ -384,10 +383,10 @@ expect A "the lens on the comment is $login's" \
 status="$(curl -sS -o "$work/body" -w '%{http_code}' "$base/api/v2/lens-kinds")" ||
   fail V2 "GET /api/v2/lens-kinds" "curl failed"
 want_status 200 V2 "GET /api/v2/lens-kinds"
-expect V2 "GET /api/v2/lens-kinds matches /api/v1/schema/blocks lens_kinds" \
-  "$(jq -cS '.lens_kinds' "$work/catalogue.json")" '.items'
+expect V2 "GET /api/v2/lens-kinds answers a caller with no credential the catalogue the bearer read" \
+  "$(jq -cS '.items' "$work/catalogue.json")" '.items'
 
-send POST /api/v1/issues "$(jq -cn --arg p "$project" --arg parent "$key" --arg s "$session" \
+send POST /api/v2/issues "$(jq -cn --arg p "$project" --arg parent "$key" --arg s "$session" \
   '{project: $p, title: "Lens v2 child", parent: $parent, force: true, actor: {kind: "session", id: $s}}')"
 want_status 201 V2 "create a child issue for v2 lens checks"
 child_key="$(jq -er '.key' "$work/body")" || fail V2 "create a child issue for v2 lens checks" "no key: $(body)"
@@ -458,7 +457,7 @@ cmp -s "$work/v1-refused.json" "$work/v2-refused.json" ||
     "v1: $(<"$work/v1-refused.json"); v2: $(<"$work/v2-refused.json")"
 pass V2 "GET /api/v2/lenses refusal matches v1 on person kind"
 
-send POST /api/v1/issues "$(jq -cn --arg p "$project" --arg s "$session" \
+send POST /api/v2/issues "$(jq -cn --arg p "$project" --arg s "$session" \
   '{project: $p, title: "Lens v2 sixty-lens chain", force: true, actor: {kind: "session", id: $s},
     spec: "Spec holding a sixty-lens triggered chain."}')"
 want_status 201 V2 "create chain issue"

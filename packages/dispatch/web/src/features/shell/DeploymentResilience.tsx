@@ -1,32 +1,28 @@
-import {
-  DASHBOARD_ENTRY_CHUNK_PATTERN,
-  DISPATCH_WEB_BUILD_HEADER,
-} from "@legion/contracts/dispatch-api-limits";
+import { DASHBOARD_ENTRY_CHUNK_PATTERN } from "@legion/contracts/dispatch-api-limits";
+import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
+import { Button, innermostModal, NOTICE_LAYER } from "@legion/design/ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { runningBuild } from "../../api/build";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
-import { subscribeReload } from "../../api/event-compatibility";
+import { subscribeEndedRoute, subscribeReload } from "../../api/event-compatibility";
+import { backgroundRead, waitForStart } from "../../api/read-purpose";
+import { webRequestHeaders } from "../../api/request-context";
+import { focusOwnStop } from "../../components/focus-place";
 import { useFootInset } from "../../hooks/useFootInset";
 import { beginRead, endRead } from "../../lib/read-observation";
-import {
-  borderStrong,
-  dismissButtonText,
-  focusVisibleRing,
-  primaryButtonBg,
-  primaryButtonHoverBg,
-  surfaceBg,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { borderStrong, surfaceBg, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { writeStorage } from "../writes/write-storage";
+import { focusOnDocument } from "./roving";
 import { reloadAfterSave, UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
 
 const CHUNK_RELOADS_STORAGE_KEY = "dispatch.chunk-reloads";
 const CHUNK_RELOAD_BUDGET = 3;
 const CHUNK_RELOAD_WINDOW_MS = 5 * 60_000;
 const VERSION_CHECK_INTERVAL_MS = 60_000;
-const DASHBOARD_BUILDS_PATH = "/api/v1/dashboard/builds";
+const CHECKS_WHILE_ROLLING = 10;
+const DASHBOARD_BUILDS_PATH = "/api/v2/dashboard-builds";
 
 interface NavigateEvent extends Event {
   readonly destination: { readonly sameDocument: boolean; readonly url: string };
@@ -38,37 +34,48 @@ interface Navigation {
   removeEventListener(type: "navigate", listener: (event: NavigateEvent) => void): void;
 }
 
-declare global {
-  interface Window {
-    readonly navigation?: Navigation;
-  }
+type Deployment = "changed" | "rolling" | "same" | "unknown";
+
+let deploymentWaits: Promise<Deployment> | undefined;
+
+export function readDeployment(): Promise<Deployment> {
+  if (deploymentWaits !== undefined) return deploymentWaits;
+  const start = waitForStart(backgroundRead());
+  if (start === undefined) return askDeployment();
+  deploymentWaits = start
+    .finally(() => {
+      deploymentWaits = undefined;
+    })
+    .then(askDeployment);
+  return deploymentWaits;
 }
 
-async function deploymentChanged(): Promise<boolean> {
+async function askDeployment(): Promise<Deployment> {
   const running = runningBuild();
   const read = beginRead(DASHBOARD_BUILDS_PATH);
   let body = "";
   try {
     const response = await fetch(DASHBOARD_BUILDS_PATH, {
       cache: "no-store",
-      ...(running === "" ? {} : { headers: { [DISPATCH_WEB_BUILD_HEADER]: running } }),
+      headers: webRequestHeaders("background"),
       signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
     });
     if (response.status !== 200) {
-      return false;
+      return "unknown";
     }
     body = await response.text();
   } finally {
     endRead(read, utf8Bytes(body));
   }
-  const { live } = JSON.parse(body) as { live?: unknown };
-  if (!Array.isArray(live) || live.length !== 1) {
-    return false;
+  const { items, total } = JSON.parse(body) as Partial<PageOfDashboardBuildV2>;
+  if (typeof total === "number" && total > 1) {
+    return "rolling";
   }
-  const [newest] = live;
-  return (
-    typeof newest === "string" && DASHBOARD_ENTRY_CHUNK_PATTERN.test(running) && newest !== running
-  );
+  const newest = total === 1 ? items?.[0]?.entry : undefined;
+  if (typeof newest !== "string") {
+    return "unknown";
+  }
+  return DASHBOARD_ENTRY_CHUNK_PATTERN.test(running) && newest !== running ? "changed" : "same";
 }
 
 let leavingPage = false;
@@ -158,8 +165,6 @@ function spendAskedChunkReload(): void {
   spendChunkReload(askedAt);
 }
 
-/**
- */
 function chunkReloadRecordable(now: number): boolean {
   try {
     const before = window.sessionStorage.getItem(CHUNK_RELOADS_STORAGE_KEY);
@@ -209,7 +214,7 @@ declare global {
 }
 
 export function installChunkFailureRecovery(): () => void {
-  const navigation = window.navigation;
+  const { navigation }: Window & { readonly navigation?: Navigation } = window;
   window.addEventListener("beforeunload", markPageLeaving);
   navigation?.addEventListener("navigate", markPageLeavingForAnotherDocument);
   window.addEventListener("pagehide", spendAskedChunkReload);
@@ -288,15 +293,18 @@ function holdsUnkeptInput(): boolean {
   return false;
 }
 
-/**
- */
 export function DeploymentResilience(): ReactNode {
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const reload = usePersonReload();
   const dismissed = useRef(false);
+  const noticed = useRef(false);
   const lastVersionCheckAt = useRef(0);
   const bannerRef = useRef<HTMLElement>(null);
   useFootInset(bannerRef, updateAvailable, "banner");
+
+  useEffect(() => {
+    if (updateAvailable) noticed.current = true;
+  }, [updateAvailable]);
 
   useEffect(
     () =>
@@ -318,61 +326,93 @@ export function DeploymentResilience(): ReactNode {
   );
 
   useEffect(() => {
+    let row: { checksLeft: number } | undefined;
+    let nextCheck: ReturnType<typeof setTimeout> | undefined;
+    const untilNextCheck = () => {
+      const sinceLast = Date.now() - lastVersionCheckAt.current;
+      return sinceLast < 0 ? 0 : VERSION_CHECK_INTERVAL_MS - sinceLast;
+    };
     const checkForUpdate = () => {
-      const now = Date.now();
-      if (now - lastVersionCheckAt.current < VERSION_CHECK_INTERVAL_MS) {
+      if (untilNextCheck() > 0) {
         return;
       }
-      lastVersionCheckAt.current = now;
-      void deploymentChanged()
-        .then((changed) => {
-          if (changed && !dismissed.current) {
+      clearTimeout(nextCheck);
+      lastVersionCheckAt.current = Date.now();
+      const checkedFor = row;
+      void readDeployment()
+        .catch(() => "unknown" as const)
+        .then((deployment) => {
+          if (deployment === "changed" && !dismissed.current) {
             setUpdateAvailable(true);
           }
-        })
-        .catch(() => undefined);
+          if (checkedFor === undefined || checkedFor !== row) return;
+          const told = deployment === "changed" || deployment === "same";
+          if (told || checkedFor.checksLeft === 0) {
+            row = undefined;
+            return;
+          }
+          checkedFor.checksLeft -= 1;
+          checkInTurn();
+        });
     };
+    const checkInTurn = () => {
+      clearTimeout(nextCheck);
+      if (noticed.current) return;
+      const wait = untilNextCheck();
+      if (wait > 0) nextCheck = setTimeout(checkInTurn, wait);
+      else checkForUpdate();
+    };
+    const unsubscribe = subscribeEndedRoute(() => {
+      if (row !== undefined) return;
+      row = { checksLeft: CHECKS_WHILE_ROLLING };
+      checkInTurn();
+    });
 
     window.addEventListener("focus", checkForUpdate);
-    return () => window.removeEventListener("focus", checkForUpdate);
+    return () => {
+      window.removeEventListener("focus", checkForUpdate);
+      unsubscribe();
+      clearTimeout(nextCheck);
+      row = undefined;
+    };
   }, []);
 
-  if (!updateAvailable) {
-    return null;
-  }
-
   return (
-    <section
-      aria-label="A new version is available"
-      className={`fixed right-4 bottom-[calc(var(--foot-layer-inset,0px)_+_1rem)] left-4 z-50 mx-auto flex max-w-md items-center justify-between gap-3 rounded-xl border p-3 shadow-lg ${surfaceBg} ${borderStrong}`}
-      ref={bannerRef}
-      role="status"
-    >
-      <p className={`text-sm ${textSecondaryOnSurface}`}>
-        {reload.held
-          ? UNSAVED_HOLD_WORDS
-          : "A new version is available - Reload to receive all updates"}
-      </p>
-      <div className="flex shrink-0 items-center gap-2">
-        <button
-          className={`rounded-lg px-3 py-1.5 text-sm font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
-          onClick={reload.press}
-          type="button"
+    <div aria-live="off" className="contents">
+      {updateAvailable ? (
+        <section
+          aria-label="A new version is available"
+          className={`fixed right-4 bottom-[calc(var(--foot-layer-inset,0px)_+_1rem)] left-4 ${NOTICE_LAYER} mx-auto flex max-w-md items-center justify-between gap-3 rounded-lg border p-3 shadow-lg ${surfaceBg} ${borderStrong}`}
+          ref={bannerRef}
+          role="status"
         >
-          Reload
-        </button>
-        <button
-          aria-label="Dismiss update notice"
-          className={`rounded-lg p-1.5 text-sm ${dismissButtonText} focus-visible:ring-2 ${focusVisibleRing}`}
-          onClick={() => {
-            dismissed.current = true;
-            setUpdateAvailable(false);
-          }}
-          type="button"
-        >
-          Dismiss
-        </button>
-      </div>
-    </section>
+          <p className={`text-sm ${textSecondaryOnSurface}`}>
+            {reload.held
+              ? UNSAVED_HOLD_WORDS
+              : "A new version is available - Reload to receive all updates"}
+          </p>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button onClick={reload.press} type="button" variant="primary">
+              Reload
+            </Button>
+            <Button
+              aria-label="Dismiss update notice"
+              onClick={() => {
+                const modal = innermostModal();
+                const focusHere =
+                  focusOnDocument() || bannerRef.current?.contains(document.activeElement);
+                if (modal !== null && focusHere) focusOwnStop(modal);
+                dismissed.current = true;
+                setUpdateAvailable(false);
+              }}
+              type="button"
+              variant="ghost"
+            >
+              Dismiss
+            </Button>
+          </div>
+        </section>
+      ) : null}
+    </div>
   );
 }

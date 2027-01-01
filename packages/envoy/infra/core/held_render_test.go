@@ -87,7 +87,9 @@ func renderedGrants(t *testing.T, a core.Authorization) map[string]natsgrant.Per
 // and renders without Held. Row clickhouse: a hub with a keyed clickHouse user renders with Held,
 // and the user keeps the event store's reader's grant, the one Cipher answers the reader's callout
 // kind with in every phase. Row clickhouse-input: the same reader marked by the clickHouse input
-// alone (core.User.ClickHouse), with no rules and no kind of its own, keeps the same grant.
+// alone (core.User.ClickHouse), with no rules and no kind of its own, keeps the same grant. Row
+// protected-consumers: each user's held grant keeps every deny that its release grant holds, those of
+// a hub's protected consumers among them.
 func TestTheHeldRenderReplacesOnlyWritersWithNoStopPath(t *testing.T) {
 	t.Parallel()
 	a := heldRenderInput(t)
@@ -126,6 +128,25 @@ func TestTheHeldRenderReplacesOnlyWritersWithNoStopPath(t *testing.T) {
 			require.Equal(t, row.want(given), held[row.user], "%s's grant in the held render", row.user)
 		})
 	}
+	t.Run("protected-consumers", func(t *testing.T) {
+		t.Parallel()
+		inventory, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{"gke"})
+		require.NoError(t, err)
+		a := heldRenderInput(t)
+		for i, u := range a.Users {
+			grant := core.WithProtectedConsumerDenies(core.Permissions{Publish: *u.Publish, Subscribe: *u.Subscribe}, inventory, natsgrant.ConsumerOwner{})
+			grant.Subscribe.Deny = append(grant.Subscribe.Deny, "fixture.denied."+u.Name)
+			a.Users[i].Publish, a.Users[i].Subscribe = &grant.Publish, &grant.Subscribe
+		}
+		release := renderedGrants(t, a)
+		require.Greater(t, len(release["example-daemon"].PublishDeny), len(natsgrant.Daemon().PublishDeny), "the inventory adds the daemon no deny")
+		a.Held = true
+		held := renderedGrants(t, a)
+		for name, grant := range release {
+			require.Subset(t, held[name].PublishDeny, grant.PublishDeny, "%s's publish denies in the held render", name)
+			require.Subset(t, held[name].SubscribeDeny, grant.SubscribeDeny, "%s's subscribe denies in the held render", name)
+		}
+	})
 	t.Run("unknown-kind", func(t *testing.T) {
 		t.Parallel()
 		a := heldRenderInput(t)
@@ -186,8 +207,8 @@ func TestWithoutHeldTheRenderIsUnchanged(t *testing.T) {
 			t.Parallel()
 			plain, kinded := defaultRenderInput(t), kindedRenderInput(t)
 			if step != natslayout.StepNone {
-				plain.Layout, plain.EdgeMachines = step, []string{stepEdgeMachine}
-				kinded.Layout, kinded.EdgeMachines = step, []string{stepEdgeMachine}
+				plain.Layout, plain.EdgeMachines, plain.StaticPublishDeny = step, []string{stepEdgeMachine}, fanoutDenies
+				kinded.Layout, kinded.EdgeMachines, kinded.StaticPublishDeny = step, []string{stepEdgeMachine}, fanoutDenies
 			}
 			require.False(t, kinded.Held)
 			text, err := kinded.Render(hubHeader)
@@ -230,7 +251,7 @@ func TestTheHeldRenderRollsThePods(t *testing.T) {
 	rows := map[string]row{"default": {heldRenderInput(t), true}, "marker-alone": {markerAlone(t), false}, "ack-writer": {ackWriter, true}}
 	for _, step := range layoutSteps {
 		a := markerAlone(t)
-		a.Layout, a.EdgeMachines = step, []string{stepEdgeMachine}
+		a.Layout, a.EdgeMachines, a.StaticPublishDeny = step, []string{stepEdgeMachine}, fanoutDenies
 		rows[string(step)] = row{a, false}
 	}
 	denies := func(t *testing.T, text string) map[string][2][]string {
@@ -294,7 +315,7 @@ func TestStaticPublishDenyReachesEveryUserOfEachRender(t *testing.T) {
 					a.Layout, a.EdgeMachines = step, []string{stepEdgeMachine}
 				}
 				a.Held = held
-				a.StaticPublishDeny = []string{deny}
+				a.StaticPublishDeny = append([]string{deny}, fanoutDenies...)
 				text, err := a.Render(hubHeader)
 				require.NoError(t, err)
 				users, err := core.ConfUsers([]byte(text))

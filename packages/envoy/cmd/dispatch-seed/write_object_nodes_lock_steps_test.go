@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -81,7 +79,7 @@ func TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder(t *testing.T) {
 			lower:     nodes[1],
 			firstRow:  "insert into asks (",
 			rowLabel:  "the asks row of " + first.ID,
-			holdRow:   `insert into asks (id, issue_key, author, question, options, multiple, urgency, state, created_at, kind) values ($1::uuid, $2, $3::jsonb, 'held', '[]'::jsonb, false, 'med', 'open', $4, 'question')`,
+			holdRow:   `insert into asks (id, issue_key, author, question, options, multiple, urgency, state, created_at, kind, node_kind) values ($1::uuid, $2, $3::jsonb, 'held', '[]'::jsonb, false, 'med', 'open', $4, 'question', null)`,
 			rowArgs:   []any{first.ID, seedLockIssue, seedActor, first.CreatedAt},
 			write:     f.run.writeAsks,
 			keyColumn: "id",
@@ -139,14 +137,6 @@ type objectBatch struct {
 	keyColumn    string
 }
 
-// holdRowAlone keeps the rows that holder writes from taking a lock on any other row or table, as their triggers would.
-func holdRowAlone(t *testing.T, holder pgx.Tx) {
-	t.Helper()
-	if _, err := holder.Exec(context.Background(), `set local session_replication_role = replica`); err != nil {
-		t.Fatalf("turn the holder's triggers off: %v", err)
-	}
-}
-
 func (f *seedLockFixture) followObjectBatch(t *testing.T, batch objectBatch) {
 	t.Helper()
 	ctx := context.Background()
@@ -158,9 +148,9 @@ func (f *seedLockFixture) followObjectBatch(t *testing.T, batch objectBatch) {
 	owner := lockstep.HoldOwner(t, f.database, ownerHold, batch.owner.owner)
 	node := func(held graphstore.Node) *lockstep.Hold {
 		hold := &lockstep.Hold{
-			Name: "the node row of " + held.Kind + "/" + held.ID, Step: lockstep.StepNode, Taken: true,
-			Kind: held.Kind, ID: held.ID, Statement: seedNodeWrite,
-			Unlocked: []string{"graph_tuples"}, Unwritten: []string{batch.table},
+			Name: "the node row of " + held.Type.Kind() + "/" + held.ID, Step: lockstep.StepNode, Taken: true,
+			Kind: held.Type.Kind(), ID: held.ID, Statement: seedNodeWrite,
+			Unlocked: []string{"graph_tuples", batch.table},
 		}
 		lockstep.Begin(t, f.database, hold)
 		holdNewSeedLockNode(t, hold.Tx, held)
@@ -169,7 +159,7 @@ func (f *seedLockFixture) followObjectBatch(t *testing.T, batch objectBatch) {
 	lower, upper := node(batch.lower), node(batch.upper)
 	tuples := &lockstep.Hold{
 		Name: "the tuple append", Step: lockstep.StepTuple, Taken: true,
-		Statement: seedTupleAppend, Unwritten: []string{batch.table},
+		Statement: seedTupleAppend, Unlocked: []string{batch.table},
 	}
 	lockstep.Begin(t, f.database, tuples)
 	if _, err := tuples.Tx.Exec(ctx, `lock table graph_tuples in share mode`); err != nil {
@@ -180,7 +170,6 @@ func (f *seedLockFixture) followObjectBatch(t *testing.T, batch objectBatch) {
 		Statement: batch.firstRow,
 	}
 	lockstep.Begin(t, f.database, row)
-	holdRowAlone(t, row.Tx)
 	if _, err := row.Tx.Exec(ctx, batch.holdRow, batch.rowArgs...); err != nil {
 		t.Fatalf("hold %s: %v", batch.rowLabel, err)
 	}
@@ -207,7 +196,7 @@ func (f *seedLockFixture) followObjectBatch(t *testing.T, batch objectBatch) {
 			select 1 from graph_tuples t
 			where t.from_kind = $2 and t.from_id = r.%[2]s::text
 			  and t.kind = $4 and t.to_kind = $5 and t.to_id = $3)
-	`, batch.table, batch.keyColumn), ids, batch.upper.Kind, seedLockProject,
+	`, batch.table, batch.keyColumn), ids, batch.upper.Type.Kind(), seedLockProject,
 		graphstore.AttributeProject, graphstore.KindValue).Scan(&written); err != nil {
 		t.Fatalf("read back what %s wrote: %v", batch.run, err)
 	}

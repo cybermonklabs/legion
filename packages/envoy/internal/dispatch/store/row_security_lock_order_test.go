@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -6,14 +8,34 @@ import (
 	"math"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+var propagationTrigger = regexp.MustCompile(`create or replace trigger zz_row_security_propagate after ([a-z ]+) on public\.`)
+
+func propagationEvents(t *testing.T, classes RowSecurityList, name string, installed []string) string {
+	t.Helper()
+	propagation, err := classes.propagateSQL(name, installed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if propagation == "" {
+		return ""
+	}
+	fired := propagationTrigger.FindStringSubmatch(propagation)
+	if fired == nil {
+		t.Fatalf("the propagation of %s names no trigger:\n%s", name, propagation)
+	}
+	return fired[1]
+}
+
+// TestEveryFixedKeyTableHasNoMutableProtectionSource: fixed keys can pass on once, at the row's own insert, to the rows
+// that named it before it stood. The control takes the reason away, and an update then passes them on too.
 func TestEveryFixedKeyTableHasNoMutableProtectionSource(t *testing.T) {
 	t.Parallel()
 	classes := graphPropagationClasses()
@@ -51,12 +73,15 @@ func TestEveryFixedKeyTableHasNoMutableProtectionSource(t *testing.T) {
 			if len(mutable) != 0 {
 				t.Errorf("%s declares FixedKeys (%q) alongside mutable sources %v", name, table.FixedKeys, mutable)
 			}
-			propagation, err := classes.propagateSQL(name, active)
-			if err != nil {
-				t.Fatal(err)
+			if events := propagationEvents(t, classes, name, active); events != "" && events != "insert" {
+				t.Errorf("%s passes its keys on after %s, want after its own insert alone", name, events)
 			}
-			if propagation != "" {
-				t.Errorf("%s still passes its keys on", name)
+			moving := maps.Clone(classes)
+			table := moving[name]
+			table.FixedKeys = ""
+			moving[name] = table
+			if events := propagationEvents(t, moving, name, active); events != "insert or update" {
+				t.Errorf("control: %s without its reason passes its keys on after %q, want after an update too", name, events)
 			}
 		})
 	}
@@ -128,60 +153,40 @@ func TestFixedKeysEndsPropagationAndTheStampLockThatOrdersIt(t *testing.T) {
 	}
 }
 
-func TestAStampStillWaitsForARequiredIssueThatIsBeingDeleted(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	database := openTestStore(t)
-	installPropagation(t, database, contentSQLRegistry(), "handoffs")
-	seedRacedChildren(t, database)
-	plant(t, database, "issues", map[string]any{"key": "ALPHA-3", "project_key": "ALPHA", "number": 3})
-	// A foreign key locks the parent that it names, which would hide a stamp that does not.
-	changeRow(t, database, `do $$
-declare held record;
-begin
-  for held in select conname from pg_constraint where conrelid = 'public.handoffs'::regclass and contype = 'f' loop
-    execute format('alter table public.handoffs drop constraint %I', held.conname);
-  end loop;
-end $$`)
-	deleter, deleterPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-	if _, err := deleter.Exec(ctx, `delete from issues where key = 'ALPHA-3'`); err != nil {
-		t.Fatal(err)
-	}
-	writer, writerPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-	written := startRowSecurityStatement(t, ctx, writer, `insert into handoffs (id, issue_key, phase, version, body, author)
-		values ('96000000-0000-4000-8000-000000000003', 'ALPHA-3', 'plan', 1, 'late', '{"kind":"user","id":"carol"}')`)
-	if err, early := awaitBlockedBy(t, database, deleterPID, writerPID, written); early {
-		t.Fatalf("the handoff did not wait for the deletion of the issue it names: %v", err)
-	}
-	if err := deleter.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := testwait.Receive(t, "the handoff after its issue is deleted", written); !ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
-		t.Errorf("a handoff of a deleted issue answers %v, want a foreign key violation", err)
-	}
-}
-
 var laterRankExceptions = map[[2]string]string{
 	{"artifacts", "artifact_versions"}: "only a project document passes keys to its versions, and its project never changes",
 }
 
 var stampedSourceLock = regexp.MustCompile(`(?s)\bfrom public\.([a-z_]+) p\b[^;]*?\bfor key share\b`)
 
-func installedSourceLocks(t *testing.T, database *Store, classes RowSecurityList) map[string][]string {
+type sourceLocks struct{ short, full []string }
+
+func installedSourceLocks(t *testing.T, database *Store, classes RowSecurityList) map[string]sourceLocks {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `select replace(proname::text, '_row_security_stamp', ''), prosrc from pg_proc
 		where pronamespace = 'public'::regnamespace and proname like '%\_row\_security\_stamp'`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	locks := map[string][]string{}
+	locks := map[string]sourceLocks{}
 	var name, body string
 	if _, err := pgx.ForEachRow(rows, []any{&name, &body}, func() error {
-		if !classes[name].installed() || classes[name].RetainedComment || name == "search_term_queue" {
+		if !classes[strings.TrimSuffix(name, "_"+directStamp)].installed() {
 			return nil
 		}
-		for _, found := range stampedSourceLock.FindAllStringSubmatch(body, -1) {
-			locks[name] = append(locks[name], found[1])
+		taken := func(way string) []string {
+			var sources []string
+			for _, found := range stampedSourceLock.FindAllStringSubmatch(way, -1) {
+				sources = append(sources, found[1])
+			}
+			return sources
+		}
+		short, full, found := strings.Cut(body, "end plain;\n")
+		if !found {
+			short, full = "", body
+		}
+		if held := (sourceLocks{taken(short), taken(full)}); len(held.full) != 0 {
+			locks[name] = held
 		}
 		return nil
 	}); err != nil {
@@ -199,8 +204,7 @@ func openLockOrderStore(t *testing.T) (*Store, RowSecurityList) {
 	installPropagation(t, database, classes, graphRowSecurityTables...)
 	for _, name := range contentSQLTables() {
 		table := classes[name]
-		if !table.installed() || table.RetainedComment || name == "search_term_queue" ||
-			len(table.Parents) == 0 && table.Owner == "" && !table.Writer && !table.Reader && !table.HasTargets() {
+		if !table.installed() || len(table.Parents) == 0 && table.Owner == "" && !table.Writer && !table.HasTargets() {
 			continue
 		}
 		stamp, err := classes.stampSQL(name)
@@ -217,7 +221,7 @@ func TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey(t *testing.T) {
 	database, classes := openLockOrderStore(t)
 	locked, keyed, passes := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, sources := range installedSourceLocks(t, database, classes) {
-		for _, source := range sources {
+		for _, source := range sources.full {
 			locked[source], keyed[source] = true, true
 		}
 	}
@@ -357,14 +361,28 @@ func TestEveryStampLocksItsSourcesInTheLockOrder(t *testing.T) {
 	t.Parallel()
 	database, classes := openLockOrderStore(t)
 	locks := installedSourceLocks(t, database, classes)
+	shortened := 0
 	for _, name := range slices.Sorted(maps.Keys(locks)) {
-		for index, source := range locks[name] {
+		full, rest := locks[name].full, locks[name].full
+		for index, source := range full {
 			if classes[source].LockOrder == 0 {
 				t.Errorf("the stamp of %s locks %s, which has no place in the lock order", name, source)
 			}
-			if index > 0 && classes[locks[name][index-1]].LockOrder > classes[source].LockOrder {
-				t.Errorf("the stamp of %s locks %s before %s", name, locks[name][index-1], source)
+			if index > 0 && classes[full[index-1]].LockOrder > classes[source].LockOrder {
+				t.Errorf("the stamp of %s locks %s before %s", name, full[index-1], source)
 			}
 		}
+		for _, source := range locks[name].short {
+			shortened++
+			at := slices.Index(rest, source)
+			if at < 0 {
+				t.Errorf("the short way of the stamp of %s locks %v, which is not the order of its full way: %v", name, locks[name].short, full)
+				break
+			}
+			rest = rest[at+1:]
+		}
+	}
+	if shortened == 0 {
+		t.Error("control: no short way of a stamp locks a source, so none was compared")
 	}
 }

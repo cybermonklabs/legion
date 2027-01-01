@@ -1,26 +1,27 @@
-//go:build e2e
-
 package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/hosttool"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -87,20 +88,11 @@ func TestDeploysByGeneration(t *testing.T) {
 		}
 	})
 
-	cli, err := filepath.Abs("../../../envoy-client/bin/dispatch.ts")
-	if err != nil {
-		t.Fatal(err)
-	}
-	bun, err := hosttool.Path("bun")
-	if err != nil {
-		t.Fatalf("bun runs the dispatch command: %v", err)
-	}
+	bun, cli := e2eDispatchCLI(t)
 	current := func(t *testing.T) listedDeploy {
 		t.Helper()
 		home := t.TempDir()
-		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, bun, cli, "deploys", "--repo", "acme/widgets", "--json")
+		cmd := exec.CommandContext(testwait.Context(t), bun, cli, "deploys", "--repo", "acme/widgets", "--json")
 		cmd.Dir = home
 		cmd.Env = []string{
 			"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + home, "TMPDIR=" + home,
@@ -210,4 +202,81 @@ func TestDeploysByGeneration(t *testing.T) {
 			read[s.name] = got
 		})
 	}
+}
+
+const deployReceiptsMigration = "20270101022739_deploys_current_and_receipts"
+
+func TestDeployPointerRefusesADatabaseWithAMigrationStillToApplyAndAppliesNone(t *testing.T) {
+	t.Parallel()
+	down, err := fs.ReadFile(store.Migrations(), "migrations/"+deployReceiptsMigration+".down.sql")
+	if err != nil {
+		t.Fatalf("read %s.down.sql: %v", deployReceiptsMigration, err)
+	}
+	t.Run("check on a migrated database", func(t *testing.T) {
+		t.Parallel()
+		var out, errOut bytes.Buffer
+		code := deployPointerCommand(testwait.Context(t), []string{"check"}, databaseURLOf(t, storetest.Open(t)), &out, &errOut)
+		if code != 0 || !strings.Contains(out.String(), "pairs agree with their latest deploy") {
+			t.Errorf("deploy-pointer check on a migrated database exited %d and wrote\n%s%s\nwant 0 and the count of pairs that agree", code, &out, &errOut)
+		}
+	})
+	pending := []string{deployReceiptsMigration + ".up.sql"}
+	for _, args := range [][]string{{"check"}, {"check", "--reconcile"}, {"switch", "--reconcile"}} {
+		mode := strings.Join(args, " ")
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			database := storetest.Open(t)
+			if err := storetest.RunScript(ctx, database.Pool, string(down)); err != nil {
+				t.Fatalf("run %s.down.sql: %v", deployReceiptsMigration, err)
+			}
+			databaseURL := databaseURLOf(t, database)
+			if owed := migrationsStillToApply(t, databaseURL); !slices.Equal(owed, pending) {
+				t.Fatalf("after %s.down.sql the database has %v still to apply, want %v", deployReceiptsMigration, owed, pending)
+			}
+			before := schemaMigrationRows(t, database)
+			var out, errOut bytes.Buffer
+			code := deployPointerCommand(ctx, args, databaseURL, &out, &errOut)
+			if code != 1 || out.Len() != 0 || !strings.Contains(errOut.String(), pending[0]+" still to apply") {
+				t.Errorf("deploy-pointer %s exited %d and wrote\n%s%s\nwant 1 and a refusal naming %s, still to apply", mode, code, &out, &errOut, pending[0])
+			}
+			if after := schemaMigrationRows(t, database); !slices.Equal(after, before) {
+				t.Errorf("after deploy-pointer %s schema_migrations holds\n%s\nwant it as before\n%s", mode, strings.Join(after, "\n"), strings.Join(before, "\n"))
+			}
+			if owed := migrationsStillToApply(t, databaseURL); !slices.Equal(owed, pending) {
+				t.Errorf("after deploy-pointer %s the database has %v still to apply, want %v", mode, owed, pending)
+			}
+			var columns int
+			if err := database.Pool.QueryRow(ctx, `select count(*) from information_schema.columns
+				where table_schema = 'public' and table_name = 'deploys' and column_name = 'current'`).Scan(&columns); err != nil {
+				t.Fatalf("look up deploys.current: %v", err)
+			}
+			if columns != 0 {
+				t.Errorf("after deploy-pointer %s the column deploys.current stands, which only %s adds", mode, pending[0])
+			}
+		})
+	}
+}
+
+func migrationsStillToApply(t *testing.T, databaseURL string) []string {
+	t.Helper()
+	check, err := store.CheckVersions(testwait.Context(t), databaseURL)
+	if err != nil {
+		t.Fatalf("read the migrations the database has still to apply: %v", err)
+	}
+	return check.Pending
+}
+
+func schemaMigrationRows(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(testwait.Context(t), `select format('%s %s %s %s', version, name, checksum, applied_checksum)
+		from schema_migrations order by version`)
+	if err != nil {
+		t.Fatalf("read schema_migrations: %v", err)
+	}
+	recorded, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read schema_migrations: %v", err)
+	}
+	return recorded
 }

@@ -1,10 +1,16 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { roleTopic } from "./legion-roles";
 import {
   agentSubject,
+  dispatchDocumentSubject,
   dispatchIssueSubject,
+  dispatchProjectSubject,
   dispatchRecordSubject,
+  githubCIRepairSubject,
+  githubFilter,
+  keptRoleSubject,
   legacyAgentSubject,
   legacyDispatchIssueSubject,
   legionControllerNoticeSubject,
@@ -28,11 +34,18 @@ interface BuilderCase {
 const builders: Record<string, (...args: string[]) => string> = {
   dispatchIssueSubject: (project = "", key = "", type = "") =>
     dispatchIssueSubject(project, key, type),
+  dispatchDocumentSubject: (project = "", slug = "", type = "") =>
+    dispatchDocumentSubject(project, slug, type),
+  dispatchProjectSubject: (project = "", type = "") => dispatchProjectSubject(project, type),
+  keptRoleSubject: (role = "") => keptRoleSubject(role),
+  githubCIRepairSubject: (owner = "", repo = "") => githubCIRepairSubject(owner, repo),
+  githubFilter: (pattern = "") => githubFilter(pattern),
   dispatchRecordSubject: (project = "", key = "", type = "") =>
     dispatchRecordSubject(project, key, type),
   agentSubject: (project = "", session = "") => agentSubject(project, session),
   legacyAgentSubject: (session = "") => legacyAgentSubject(session),
   roleSubject: (project = "", role = "") => roleSubject(project, role),
+  roleTopic: (token = "") => roleTopic(token),
   legionWakeSubject: (token = "") => legionWakeSubject(token),
   legionStateSubject: (token = "") => legionStateSubject(token),
   legionWorkerSubject: (token = "") => legionWorkerSubject(token),

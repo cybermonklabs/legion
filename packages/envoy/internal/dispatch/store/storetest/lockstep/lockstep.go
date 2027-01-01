@@ -37,10 +37,7 @@ type Hold struct {
 	Names      *Hold
 	Statement  string
 	Unlocked   []string
-	// Unwritten names the tables of a later step that the stamp of a row written by now reads that row's keys from. The
-	// stamp locks what it reads for key share, so only a lock that a write takes shows that the later step ran.
-	Unwritten []string
-	Tx        pgx.Tx
+	Tx         pgx.Tx
 
 	released bool
 }
@@ -103,16 +100,6 @@ func RequireStoppedAt(t testing.TB, ctx context.Context, database *store.Store, 
 		if slices.Contains(locked, table) {
 			t.Errorf("%s already holds a lock on %s while it waits behind %s (%s): it ran a statement on %s, a table of a later step or of a step it does not take, before it took %s (it holds locks on %v)",
 				run, table, hold.Name, hold.Step, table, hold.Step, locked)
-		}
-	}
-	if len(hold.Unwritten) == 0 {
-		return
-	}
-	written := TablesWrittenBy(t, ctx, database, pid)
-	for _, table := range hold.Unwritten {
-		if slices.Contains(written, table) {
-			t.Errorf("%s has already written %s while it waits behind %s (%s): it ran a statement on %s, a table of a later step or of a step it does not take, before it took %s (it holds the locks of a write on %v)",
-				run, table, hold.Name, hold.Step, table, hold.Step, written)
 		}
 	}
 }
@@ -191,21 +178,11 @@ func HoldNames(holds []*Hold) string {
 
 func TablesLockedBy(t testing.TB, ctx context.Context, database *store.Store, pid uint32) []string {
 	t.Helper()
-	return tablesHeldBy(t, ctx, database, pid, []string{})
-}
-
-func TablesWrittenBy(t testing.TB, ctx context.Context, database *store.Store, pid uint32) []string {
-	t.Helper()
-	return tablesHeldBy(t, ctx, database, pid, []string{"AccessShareLock", "RowShareLock"})
-}
-
-func tablesHeldBy(t testing.TB, ctx context.Context, database *store.Store, pid uint32, besides []string) []string {
-	t.Helper()
 	rows, err := database.Pool.Query(ctx, `
 		select distinct c.relname::text from pg_locks l
 		join pg_class c on c.oid = l.relation
-		where l.pid = $1 and c.relkind in ('r', 'p') and l.mode <> all($2::text[])
-		order by 1`, pid, besides)
+		where l.pid = $1 and c.relkind in ('r', 'p')
+		order by 1`, pid)
 	if err != nil {
 		t.Fatalf("read the tables backend %d has locked: %v", pid, err)
 	}

@@ -2,205 +2,97 @@ package workflow
 
 import (
 	"cmp"
-	"strings"
+	"context"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestALateResultThatCameWhileParkedOpensItsLookOnceTheIssueResumes(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		verdict string
-		reads   []dispatch.CheckBlock
-	}{
-		{name: "a failing result", verdict: "fail", reads: []dispatch.CheckBlock{failing("c-after", waitChildMerge)}},
-		{name: "a passing result", verdict: "pass", reads: []dispatch.CheckBlock{passing("c-after", waitChildMerge)}},
-		{name: "a passing result beside a check with no result", verdict: "pass",
-			reads: []dispatch.CheckBlock{passing("c-after", waitChildMerge), noResult("c-live", waitChildMerge)}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := parkedCheckRig(t)
-			rig.lastLook(waitChild)
-			rig.report(waitChild, 2, "pending", "the check is due after the bound", nil)
-			if check := rig.check(waitChild); check.Open() || check.Outcome != record.CheckNotRun {
-				t.Fatalf("the check of %s after its last look's pending = %+v, want it closed as not run", waitChild, check)
-			}
-			rig.controllerMoves("backlog", 2)
-			rig.stands(waitChild, phase.Verifying, "backlog")
-			rig.fact(intake.DispatchResultChanged{Key: waitChild, Seq: 50, ResultID: "result-late", Check: "c-after", Verdict: tc.verdict})
-			looks := len(rig.lookStarts(waitChild))
-
-			rig.controllerMoves("todo", 3)
-			rig.stands(waitChild, phase.Verifying, "testing")
-			if check := rig.check(waitChild); !check.Open() || !check.LookOpen || check.Looks != 3 || !check.Last || check.RelookSeq != 50 || check.LastWakeKind != wakeResult {
-				t.Fatalf("the check of %s at its resume = %+v, want its last look 3 open, woken by the result at seq 50", waitChild, check)
-			}
-			rig.runQueuedRead(waitChild, answerOf(waitChild, nil, tc.reads...))
-			if got := len(rig.lookStarts(waitChild)); got != looks+1 {
-				t.Fatalf("look starts of %s after its resume and the resume's read = %d, want %d: the result that came while it was parked is owed one look, and the read opens no second",
-					waitChild, got, looks+1)
-			}
-		})
+// The old controller path left verifying parks with no stop. Seed that stored
+// state because a controller's park now always records one.
+func (r *waitRig) legacyPark(key, status string, seq int64) {
+	r.t.Helper()
+	onStored(r.t, r.pool, r.engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		if err := r.engine.store.DropStatusWrites(ctx, tx, key); err != nil {
+			return err
+		}
+		if err := r.engine.store.EndFlowRun(ctx, tx, issue, r.now, status); err != nil {
+			return err
+		}
+		issue.Status, issue.DispatchStatus, issue.LastDispatchSeq = status, status, seq
+		return r.engine.WriteIssue(ctx, tx, issue)
+	})
+	if got := r.issue(key); !record.VerificationParked(got) || got.Status != status || got.StoppedBy != "" {
+		r.t.Fatalf("%s: want legacy verifying/%s with no stop, got %s/%s stopped by %q", key, status, got.Phase, got.Status, got.StoppedBy)
 	}
 }
 
-func TestALateResultWhileParkedBeforeTheChecksBoundOpensItsLookAtTheResume(t *testing.T) {
-	t.Parallel()
-	rig := parkedCheckRig(t)
-	rig.controllerMoves("backlog", 2)
-	rig.stands(waitChild, phase.Verifying, "backlog")
-	closed, wake := rig.now, rig.now.Add(3*time.Hour)
-	check := rig.check(waitChild)
-	check.LookOpen, check.Last, check.ClosedAt, check.Outcome, check.WakeAt = false, true, &closed, record.CheckNotRun, &wake
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error { return record.NewStore().PutProductionCheck(t.Context(), tx, check) })
-	rig.fact(intake.DispatchResultChanged{Key: waitChild, Seq: 50, ResultID: "result-late", Check: "c-after", Verdict: "fail"})
-	if got := rig.check(waitChild); !got.Open() || got.LookOpen || got.RelookSeq != 50 || !rig.now.Before(got.BoundAt) || got.WakeAt == nil || !got.WakeAt.After(rig.now) {
-		t.Fatalf("the check of %s after a result while parked = %+v, want it open with no look before its bound, its wake ahead, owed by seq 50", waitChild, got)
-	}
-	looks := len(rig.lookStarts(waitChild))
-	rig.controllerMoves("todo", 3)
-	rig.stands(waitChild, phase.Verifying, "testing")
-	if got := rig.check(waitChild); !got.LookOpen || got.Looks != check.Looks+1 || !got.Last || got.LastWakeKind != wakeResult {
-		t.Fatalf("the check of %s at its resume before its bound = %+v, want its last look %d open, woken by the result", waitChild, got, check.Looks+1)
-	}
-	if got := len(rig.lookStarts(waitChild)); got != looks+1 {
-		t.Fatalf("look starts of %s at its resume before its bound = %d, want %d", waitChild, got, looks+1)
-	}
-}
+// resumeWakeReason is the reason of the wake a release before SAMI-1 named at a resume for a look
+// its park dropped. The daemon names no such wake now.
+const resumeWakeReason = "the issue resumed after a park that dropped this wake"
 
-func TestALastLookThatEndsWhileItsIssueIsParkedStartsAgainAtTheResume(t *testing.T) {
-	t.Parallel()
-	lookBound := func(rig *waitRig, check record.ProductionCheck) {
-		rig.fact(intake.CheckLookEnded{Issue: waitChild, Look: check.Looks, Cause: "look bound", OpenedAt: check.OpenedAt})
-	}
-	lateResult := func(rig *waitRig) {
-		rig.fact(intake.DispatchResultChanged{Key: waitChild, Seq: 50, ResultID: "result-late", Check: "c-after", Verdict: "fail"})
-	}
-	for _, tc := range []struct {
-		name        string
-		result      bool
-		ends        func(rig *waitRig, check record.ProductionCheck)
-		resultAfter bool
-		told        func(rig *waitRig) string
-	}{
-		{name: "its look bound ends it", ends: lookBound},
-		{name: "a result comes while it is open, then its look bound ends it", result: true, ends: lookBound},
-		{name: "its look bound ends it, then a result comes", ends: lookBound, resultAfter: true},
-		{name: "its checker reports pending", ends: func(rig *waitRig, check record.ProductionCheck) {
-			rig.report(waitChild, check.Looks, "pending", "the requirement is still unobserved", nil)
-		}},
-		{name: "its checker's claim fails", ends: checkerClaimFails, told: (*waitRig).workerDied},
-		{name: "its checker's start is held", ends: checkerStartHeld, told: (*waitRig).heldNotices},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := parkedCheckRig(t)
-			rig.lastLook(waitChild)
-			rig.controllerMoves("backlog", 2)
-			rig.stands(waitChild, phase.Verifying, "backlog")
-			if tc.result {
-				lateResult(rig)
-			}
-			check := rig.check(waitChild)
-			tc.ends(rig, check)
-			if got := rig.check(waitChild); !got.Open() || got.LookOpen || got.Looks != check.Looks {
-				t.Fatalf("the check of %s after its last look %d ended while parked = %+v, want it open with no look: the resume starts what is left", waitChild, check.Looks, got)
-			}
-			bound := check.BoundAt.UTC().Format(time.RFC3339)
-			if tc.told != nil {
-				if told := tc.told(rig); !strings.Contains(told, "resume") || strings.Contains(told, "not run") || strings.Contains(told, "not_run") || strings.Contains(told, bound) {
-					t.Fatalf("the notice of %s's last look that ended while parked = %q, want it to say the look starts again at the resume, not that the check closes as not run or retries at its past bound %s",
-						waitChild, told, bound)
-				}
-			}
-			looks := len(rig.lookStarts(waitChild))
-			if tc.resultAfter {
-				lateResult(rig)
-			}
-			rig.controllerMoves("todo", 3)
-			rig.stands(waitChild, phase.Verifying, "testing")
-			wake, says := check.LastWakeKind, "woken by the bound: "
-			if tc.resultAfter {
-				wake, says = wakeResult, "woken by a result of check c-after"
-			}
-			if got := rig.check(waitChild); !got.LookOpen || got.Looks != check.Looks+1 || !got.Last || got.LastWakeKind != wake {
-				t.Fatalf("the check of %s at its resume = %+v, want its last look %d open, woken by %s", waitChild, got, check.Looks+1, wake)
-			}
-			starts := rig.lookStarts(waitChild)
-			if len(starts) != looks+1 {
-				t.Fatalf("look starts of %s at its resume = %d, want %d", waitChild, len(starts), looks+1)
-			}
-			if task := starts[len(starts)-1].Task; !strings.Contains(task, says) || strings.Contains(task, "closed as not run") {
-				t.Fatalf("the task of the look %s's resume started = %q, want it %s, and no word of a close as not run", waitChild, task, says)
-			}
-		})
-	}
-}
-
-func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testing.T) {
-	t.Parallel()
-	lastLookEndedIn := func(parkedIn string) func(rig *waitRig) {
-		return func(rig *waitRig) {
-			rig.lastLook(waitChild)
-			rig.controllerMoves(parkedIn, 2)
-			rig.stands(waitChild, phase.Verifying, parkedIn)
-			check := rig.check(waitChild)
-			rig.fact(intake.CheckLookEnded{Issue: waitChild, Look: check.Looks, Cause: "look bound", OpenedAt: check.OpenedAt})
+func resumeWakes(t *testing.T, pool *pgxpool.Pool, issue string) []outboxRow {
+	t.Helper()
+	var named []outboxRow
+	for _, row := range checkWakeRows(t, pool, issue) {
+		if decodeWake(t, row).Reason == resumeWakeReason {
+			named = append(named, row)
 		}
 	}
-	lastLookEnded := lastLookEndedIn("backlog")
-	reopenedByAResult := func(rig *waitRig) {
-		rig.lastLook(waitChild)
-		rig.report(waitChild, 2, "pending", "the check is due after the bound", nil)
-		rig.controllerMoves("backlog", 2)
-		rig.stands(waitChild, phase.Verifying, "backlog")
-		rig.fact(intake.DispatchResultChanged{Key: waitChild, Seq: 50, ResultID: "result-late", Check: "c-after", Verdict: "fail"})
+	return named
+}
+
+// An issue that leaves its park by a person's or a session's move closes its open check as not run
+// and starts no look; a move that leaves it parked keeps the check.
+func TestAParkedChecksIssueThatLeavesItsParkClosesTheCheck(t *testing.T) {
+	t.Parallel()
+	pendingParkedIn := func(parkedIn string) func(rig *waitRig) {
+		return func(rig *waitRig) {
+			rig.waitAsAnEarlierRelease(waitChild, rig.now.Add(3*time.Hour))
+			rig.legacyPark(waitChild, parkedIn, 2)
+			if check := rig.check(waitChild); check.WakeAt == nil {
+				rig.t.Fatalf("the legacy park lost %s's pending check wake", waitChild)
+			}
+		}
 	}
-	wakeAndBoundCameDue := func(rig *waitRig) {
-		check := rig.parkedWithAWake()
-		rig.now = *check.WakeAt
-		rig.fact(intake.CheckWakeDue{Issue: waitChild, Look: 1, OpenedAt: check.OpenedAt, WakeAt: *check.WakeAt, Reason: parkedPending})
-		rig.now = check.BoundAt.Add(time.Second)
-		rig.fact(intake.CheckBound{Issue: waitChild, OpenedAt: check.OpenedAt})
-	}
+	pendingParked := pendingParkedIn("backlog")
 	for _, tc := range []struct {
-		name, kind, status   string
-		session, standsAfter string
-		claimed, reasserts   bool
-		parks                func(rig *waitRig)
+		name, kind, status                   string
+		session, standsAfter                 string
+		claimed, daemon, unattributed, stops bool
+		parks                                func(rig *waitRig)
 	}{
-		{name: "its last look ended, then a person's done", kind: "issue.closed", status: "done", parks: lastLookEnded},
-		{name: "its last look ended, then a person's triage", kind: "issue.updated", status: "triage", parks: lastLookEnded},
-		{name: "its last look ended, then a person's icebox", kind: "issue.updated", status: "icebox", parks: lastLookEnded},
-		{name: "its last look ended parked in icebox, then a person's backlog", kind: "issue.updated", status: "backlog", parks: lastLookEndedIn("icebox")},
-		{name: "a result opened it after a not-run close, then a person's done", kind: "issue.closed", status: "done", parks: reopenedByAResult},
-		{name: "look 1's wake and its bound came due, then a person's done", kind: "issue.closed", status: "done", parks: wakeAndBoundCameDue},
-		{name: "its last look ended, then a person's in_progress", kind: "issue.updated", status: "in_progress", parks: lastLookEnded},
-		{name: "its last look ended, then a person's testing", kind: "issue.updated", status: "testing", parks: lastLookEnded},
-		{name: "its last look ended, then a person's needs_review", kind: "issue.updated", status: "needs_review", parks: lastLookEnded},
-		{name: "its last look ended, then a person's retro", kind: "issue.updated", status: "retro", parks: lastLookEnded},
-		{name: "its last look ended, then a person's todo", kind: "issue.updated", status: "todo", standsAfter: PhaseStatus(phase.Verifying), reasserts: true,
-			parks: lastLookEnded},
-		{name: "a result opened it after a not-run close, then a person's in_progress", kind: "issue.updated", status: "in_progress", parks: reopenedByAResult},
-		{name: "look 1's wake and its bound came due, then a person's in_progress", kind: "issue.updated", status: "in_progress", parks: wakeAndBoundCameDue},
-		{name: "its last look ended, then an in_progress of a session that claims no tree", kind: "issue.updated", status: "in_progress", session: "ses-outside",
-			parks: lastLookEnded},
-		{name: "its last look ended, then a retro of a session that claims no tree", kind: "issue.updated", status: "retro", session: "ses-outside",
-			parks: lastLookEnded},
-		{name: "its last look ended, then a todo of a session that claims no tree", kind: "issue.updated", status: "todo", session: "ses-outside",
-			standsAfter: PhaseStatus(phase.Verifying), reasserts: true, parks: lastLookEnded},
-		{name: "control: its last look ended, then an in_progress of a session that claims the tree", kind: "issue.updated", status: "in_progress",
-			session: "ses-claimed", claimed: true, parks: lastLookEnded},
+		{name: "look 1 pending, then a person's done", kind: "issue.closed", status: "done", parks: pendingParked},
+		{name: "look 1 pending, then Dispatch confirmed the daemon's close", kind: "issue.closed", status: "done", daemon: true,
+			parks: pendingParked},
+		{name: "look 1 pending, then a person's triage", kind: "issue.updated", status: "triage", parks: pendingParked, stops: true},
+		{name: "look 1 pending, then a person's icebox", kind: "issue.updated", status: "icebox", parks: pendingParked, stops: true},
+		{name: "look 1 pending parked in icebox, then a person's backlog", kind: "issue.updated", status: "backlog", parks: pendingParkedIn("icebox"), stops: true},
+		{name: "look 1 pending, then an unattributed done", kind: "issue.closed", status: "done", parks: pendingParked, unattributed: true},
+		{name: "look 1 pending, then an unattributed triage", kind: "issue.updated", status: "triage", parks: pendingParked, unattributed: true},
+		{name: "look 1 pending, then an unattributed icebox", kind: "issue.updated", status: "icebox", parks: pendingParked, unattributed: true},
+		{name: "look 1 pending parked in icebox, then an unattributed backlog", kind: "issue.updated", status: "backlog", parks: pendingParkedIn("icebox"), unattributed: true},
+		{name: "look 1 pending, then a person's in_progress", kind: "issue.updated", status: "in_progress", parks: pendingParked},
+		{name: "look 1 pending, then a person's testing", kind: "issue.updated", status: "testing", parks: pendingParked},
+		{name: "look 1 pending, then a person's needs_review", kind: "issue.updated", status: "needs_review", parks: pendingParked},
+		{name: "look 1 pending, then a person's retro", kind: "issue.updated", status: "retro", parks: pendingParked},
+		{name: "look 1 pending, then a person's todo, which stands in Dispatch", kind: "issue.updated", status: "todo", standsAfter: PhaseStatus(phase.Verifying),
+			parks: pendingParked},
+		{name: "look 1 pending, then an in_progress of a session that claims no tree", kind: "issue.updated", status: "in_progress", session: "ses-outside",
+			parks: pendingParked},
+		{name: "look 1 pending, then a retro of a session that claims no tree", kind: "issue.updated", status: "retro", session: "ses-outside",
+			parks: pendingParked},
+		{name: "look 1 pending, then a todo of a session that claims no tree, which stands in Dispatch", kind: "issue.updated", status: "todo", session: "ses-outside",
+			standsAfter: PhaseStatus(phase.Verifying), parks: pendingParked},
+		{name: "control: look 1 pending, then an in_progress of a session that claims the tree", kind: "issue.updated", status: "in_progress",
+			session: "ses-claimed", claimed: true, parks: pendingParked},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -217,14 +109,32 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 			if got := rig.check(waitChild); !got.Open() || got.LookOpen {
 				t.Fatalf("the parked check of %s = %+v, want it open with no look", waitChild, got)
 			}
-			looks, reasserted := len(rig.lookStarts(waitChild)), rig.statusWrites(waitChild, PhaseStatus(phase.Verifying))
-			rig.observe(intake.DispatchIssue{Key: waitChild, Seq: 3, Type: tc.kind, Status: tc.status, Title: waitChild, Parent: waitRoot, Rank: "V",
-				ActorSession: tc.session})
+			looks, statusRows := len(rig.lookStarts(waitChild)), rig.rows(waitChild, "dispatch_status")
+			change := intake.DispatchIssue{Key: waitChild, Seq: 3, Type: tc.kind, Status: tc.status, Title: waitChild, Parent: waitRoot, Rank: "V",
+				ActorSession: tc.session, DaemonActor: tc.daemon, StatusChanged: true}
+			if !tc.daemon && !tc.unattributed && tc.session == "" {
+				change.PersonActor = "a-person"
+			}
+			if tc.daemon {
+				rig.fact(change)
+			} else {
+				rig.observe(change)
+			}
 			left := rig.issue(waitChild)
+			if got := rig.statusWrites(waitChild, PhaseStatus(phase.Verifying)); got != 0 {
+				t.Fatalf("status writes for %s after %s = %d, want no reassertion", waitChild, tc.name, got)
+			}
+			if got := len(rig.lookStarts(waitChild)); got != looks || len(resumeWakes(t, rig.pool, waitChild)) != 0 {
+				t.Fatalf("after %s, %s has %d look starts (want %d) and %d resume wakes (want none): the daemon starts no production look",
+					tc.name, waitChild, got, looks, len(resumeWakes(t, rig.pool, waitChild)))
+			}
 			if tc.claimed {
-				if !record.VerificationParked(left) || left.Status != parked.Status || len(rig.lookStarts(waitChild)) != looks {
-					t.Fatalf("%s after %s stands at %s with status %s and %d look starts, want it still parked in %s with %d: the daemon sets that write back",
-						waitChild, tc.name, left.Phase, left.Status, len(rig.lookStarts(waitChild)), parked.Status, looks)
+				if !record.VerificationParked(left) || left.Status != parked.Status || !rig.check(waitChild).Open() {
+					t.Fatalf("%s after %s stands at %s with status %s and check %+v, want it still parked in %s with its check open",
+						waitChild, tc.name, left.Phase, left.Status, rig.check(waitChild), parked.Status)
+				}
+				if got := rig.rows(waitChild, "dispatch_status"); got != statusRows {
+					t.Fatalf("%s status rows after %s = %d, want %d", waitChild, tc.name, got, statusRows)
 				}
 				return
 			}
@@ -232,44 +142,128 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 			if left.Status != stands || record.VerificationParked(left) {
 				t.Fatalf("%s after %s stands at %s with status %s, want status %s, out of its park", waitChild, tc.name, left.Phase, left.Status, stands)
 			}
-			if got := len(rig.lookStarts(waitChild)); got != looks+1 {
-				t.Fatalf("look starts of %s once it left its park without a resume = %d, want %d: the checker starts again; the check is %+v",
-					waitChild, got, looks+1, rig.check(waitChild))
+			if tc.stops {
+				if left.StoppedBy != waitChild {
+					t.Fatalf("after %s, %s is stopped by %q; want its own stop", tc.name, waitChild, left.StoppedBy)
+				}
+				return
 			}
-			if tc.reasserts {
-				reasserted++
+			if tc.status != record.DoneStatus {
+				if got := rig.rows(waitChild, "dispatch_status"); got != statusRows {
+					t.Fatalf("%s status rows after %s = %d, want %d: the daemon writes no status over the person's or session's write",
+						waitChild, tc.name, got, statusRows)
+				}
 			}
-			if got := rig.statusWrites(waitChild, PhaseStatus(phase.Verifying)); got != reasserted {
-				t.Fatalf("%s writes of %s after %s = %d, want %d", PhaseStatus(phase.Verifying), waitChild, tc.name, got, reasserted)
+			if got := rig.check(waitChild); got.Open() || got.Outcome != record.CheckNotRun {
+				t.Fatalf("the check of %s after %s = %+v, want it closed as not run: an issue out of its park holds no production check",
+					waitChild, tc.name, got)
 			}
 		})
 	}
 }
 
-func TestAParkedRootsCheckStartsAgainWhenASessionThatClaimsNoTreeMovesItIntoTheWorkflow(t *testing.T) {
+func TestARecordedParkedRootResumesOnlyOnItsOwnPersonTodo(t *testing.T) {
 	t.Parallel()
-	rig := newWaitRig(t, claim.RoleTester)
-	mergedRoot(t, rig)
-	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-	rig.lastLook(waitRoot)
-	rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U",
-		DaemonActor: true, Requester: claim.RoleController, StatusMoveSeq: 2})
-	rig.stands(waitRoot, phase.Verifying, "backlog")
-	check := rig.check(waitRoot)
-	rig.fact(intake.CheckLookEnded{Issue: waitRoot, Look: check.Looks, Cause: "look bound", OpenedAt: check.OpenedAt})
-	looks := len(rig.lookStarts(waitRoot))
-	rig.observe(intake.DispatchIssue{Key: waitRoot, Seq: 3, Type: "issue.updated", Status: "in_progress", Title: "root", Rank: "U", ActorSession: "ses-outside"})
-	if left := rig.issue(waitRoot); left.Status != "in_progress" || record.VerificationParked(left) {
-		t.Fatalf("%s after an in_progress of a session that claims no tree stands at %s with status %s, want in_progress, out of its park",
-			waitRoot, left.Phase, left.Status)
-	}
-	if got := len(rig.lookStarts(waitRoot)); got != looks+1 {
-		t.Fatalf("look starts of %s once a session that claims no tree moved it out of its park = %d, want %d; the check is %+v",
-			waitRoot, got, looks+1, rig.check(waitRoot))
+	for _, tc := range []struct {
+		name, status, session, person string
+		requester                     claim.Role
+		changed, resumes, skipBacklog bool
+	}{
+		{name: "session in progress", status: "in_progress", session: "ses-outside", changed: true},
+		{name: "session todo", status: "todo", session: "ses-outside", changed: true},
+		{name: "controller todo", status: "todo", requester: claim.RoleController, changed: true},
+		{name: "person testing", status: "testing", person: "a-person", changed: true},
+		{name: "person edits the title while a session's unseen todo stands", status: "todo", person: "a-person"},
+		{name: "controller todo after an unobserved backlog", status: "todo", requester: claim.RoleController, changed: true, skipBacklog: true},
+		{name: "person todo", status: "todo", person: "a-person", changed: true, resumes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newWaitRig(t, claim.RoleTester)
+			rig.seedRoot(phase.Merging, "retro")
+			takeMergeAndOpenCheck(t, rig, waitRoot, waitRootNumber, waitRootMerge, headOne)
+			if _, err := rig.pool.Exec(t.Context(), `insert into flow_runs (project, issue, began_at, began_by)
+				values ('LEGION', $1, $2, 'admission')`, waitRoot, rig.now.Add(-time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U",
+				DaemonActor: true, Requester: claim.RoleController, StatusMoveSeq: 2, StatusChanged: true})
+			rig.stands(waitRoot, phase.Verifying, "backlog")
+			looks := len(rig.lookStarts(waitRoot))
+			if looks == 0 || !rig.check(waitRoot).Open() {
+				t.Fatal("the parked root did not retain an open production check")
+			}
+			assertObserved := func(seq int64, local, remote string, resumed int) {
+				t.Helper()
+				got := rig.issue(waitRoot)
+				if got.Phase != phase.Verifying || got.Status != local || got.DispatchStatus != remote || got.LastDispatchSeq != seq {
+					t.Errorf("sequence %d has phase %s, local status %q, Dispatch status %q, saved sequence %d; want verifying, %q, %q, %d",
+						seq, got.Phase, got.Status, got.DispatchStatus, got.LastDispatchSeq, local, remote, seq)
+				}
+				var open, resumes int
+				if err := rig.pool.QueryRow(t.Context(), `select count(*), count(*) filter (where began_by = 'resume')
+					from flow_runs where project = 'LEGION' and issue = $1 and ended_at is null`, waitRoot).Scan(&open, &resumes); err != nil {
+					t.Fatal(err)
+				}
+				if open != resumed || resumes != resumed {
+					t.Errorf("sequence %d has %d open flow runs (%d resumed), want %d of each", seq, open, resumes, resumed)
+				}
+				if named := len(resumeWakes(t, rig.pool, waitRoot)); named != 0 || len(rig.lookStarts(waitRoot)) != looks {
+					t.Errorf("sequence %d named %d resume wakes and has %d look starts, want none and %d: the daemon starts no production look",
+						seq, named, len(rig.lookStarts(waitRoot)), looks)
+				}
+				if check := rig.check(waitRoot); resumed != 0 && (check.Open() || check.Outcome != record.CheckNotRun) {
+					t.Errorf("sequence %d resumed %s with its check %+v, want it closed as not run", seq, waitRoot, check)
+				}
+			}
+			apply := func(seq int64, status, session, person string, requester claim.Role, changed bool) {
+				t.Helper()
+				mustTake(t, "the Dispatch status observation", rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: seq,
+					Type: "issue.updated", Status: status, Title: "root", Rank: "U", ActorSession: session, PersonActor: person,
+					Requester: requester, DaemonActor: requester == claim.RoleController, StatusChanged: changed}))
+			}
+			apply(3, tc.status, tc.session, tc.person, tc.requester, tc.changed)
+			if tc.resumes {
+				assertObserved(3, "in_progress", "todo", 1) // R47: only the architect uses testing/needs_review
+			} else {
+				assertObserved(3, "backlog", tc.status, 0)
+				if !rig.check(waitRoot).Open() {
+					t.Errorf("the check of %s after %s = %+v, want it still open: that move is no resume", waitRoot, tc.name, rig.check(waitRoot))
+				}
+				restarted := newWaitRigOn(t, rig.pool, claim.RoleTester)
+				restarted.now, restarted.facts = rig.now, rig.facts
+				rig = restarted
+				rig.fact(intake.DaemonBooted{Boot: 2})
+				assertObserved(3, "backlog", tc.status, 0)
+				if !tc.skipBacklog {
+					apply(4, "backlog", "", "a-person", "", true)
+					assertObserved(4, "backlog", "backlog", 0)
+				}
+				apply(5, "todo", "", "a-person", "", true)
+				assertObserved(5, "in_progress", "todo", 1) // R47: only the architect uses testing/needs_review
+			}
+		})
 	}
 }
 
-func TestAStatusAPersonGaveAVerifyingIssueOutOfItsParkStandsThroughTheStatusRepair(t *testing.T) {
+func TestALegacyParkedRootsCheckClosesWhenAnOutsideSessionMovesIt(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, claim.RoleTester)
+	rig.seedRoot(phase.Merging, "retro")
+	takeMergeAndOpenCheck(t, rig, waitRoot, waitRootNumber, waitRootMerge, headOne)
+	rig.legacyPark(waitRoot, "backlog", 2)
+	looks := len(rig.lookStarts(waitRoot))
+	if !rig.check(waitRoot).Open() {
+		t.Fatalf("premise: the parked check of %s = %+v, want it open", waitRoot, rig.check(waitRoot))
+	}
+	rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 3, Type: "issue.updated", Status: "in_progress", Title: "root", Rank: "U",
+		ActorSession: "ses-outside", StatusChanged: true})
+	rig.stands(waitRoot, phase.Verifying, "in_progress")
+	if got := rig.check(waitRoot); got.Open() || got.Outcome != record.CheckNotRun || len(rig.lookStarts(waitRoot)) != looks {
+		t.Fatalf("the check of %s after the move = %+v with %d look starts, want it closed as not run and %d look starts", waitRoot, got, len(rig.lookStarts(waitRoot)), looks)
+	}
+}
+
+func TestAStatusAPersonGaveAVerifyingIssueOutOfItsParkStands(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
@@ -281,20 +275,32 @@ func TestAStatusAPersonGaveAVerifyingIssueOutOfItsParkStandsThroughTheStatusRepa
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := parkedCheckRig(t)
-			rig.controllerMoves("backlog", 2)
-			rig.stands(waitChild, phase.Verifying, "backlog")
+			rig.legacyPark(waitChild, "backlog", 2)
 			seq := int64(3)
+			move := func(status string) {
+				rig.observe(intake.DispatchIssue{Key: waitChild, Seq: seq, Type: "issue.updated", Status: status, Title: waitChild,
+					Parent: waitRoot, Rank: "V", PersonActor: "a-person", StatusChanged: true})
+			}
 			if tc.todoFirst {
-				rig.observe(intake.DispatchIssue{Key: waitChild, Seq: seq, Type: "issue.updated", Status: "todo", Title: waitChild, Parent: waitRoot, Rank: "V"})
+				move("todo")
 				rig.stands(waitChild, phase.Verifying, PhaseStatus(phase.Verifying))
 				seq++
 			}
-			rig.observe(intake.DispatchIssue{Key: waitChild, Seq: seq, Type: "issue.updated", Status: "needs_review", Title: waitChild, Parent: waitRoot, Rank: "V"})
+			move("needs_review")
 			rig.stands(waitChild, phase.Verifying, "needs_review")
+			if got := rig.statusWrites(waitChild, PhaseStatus(phase.Verifying)); got != 0 {
+				t.Fatalf("status writes for %s after %s = %d, want no reassertion", waitChild, tc.name, got)
+			}
 			rig.ranOut(waitChild, "dispatch_status")
 			rig.fact(intake.ControllerTick{})
 			if got := rig.statusWrites(waitChild, PhaseStatus(phase.Verifying)); got != 0 || rig.issue(waitChild).Status != "needs_review" {
-				t.Fatalf("after the status repair %s stands with status %s and %d writes of %s, want the person's needs_review standing and none",
+				t.Fatalf("after the controller tick %s stands with status %s and %d writes of %s, want the person's needs_review standing and none",
+					waitChild, rig.issue(waitChild).Status, got, PhaseStatus(phase.Verifying))
+			}
+			rig.fact(intake.DaemonBooted{Boot: 2})
+			rig.fact(intake.DispatchIssue{Key: waitChild, Seq: seq + 1, Status: "needs_review", Title: waitChild, Parent: waitRoot, Rank: "V", Observed: true})
+			if got := rig.statusWrites(waitChild, PhaseStatus(phase.Verifying)); got != 0 || rig.issue(waitChild).Status != "needs_review" {
+				t.Fatalf("after a restart and the issue reconcile's read %s stands with status %s and %d writes of %s, want the person's needs_review standing and none",
 					waitChild, rig.issue(waitChild).Status, got, PhaseStatus(phase.Verifying))
 			}
 		})
@@ -306,7 +312,7 @@ func checkerClaimFails(rig *waitRig, _ record.ProductionCheck) {
 }
 
 func checkerStartHeld(rig *waitRig, check record.ProductionCheck) {
-	rig.fact(intake.CheckLookEnded{Issue: waitChild, Look: check.Looks, Cause: "the pod cannot start.", OpenedAt: check.OpenedAt, StartHeld: true})
+	rig.fact(intake.CheckLookEnded{Issue: waitChild, Look: check.Looks, Cause: "the pod cannot start.", OpenedAt: check.OpenedAt})
 }
 
 func (r *waitRig) workerDied() string {
@@ -316,10 +322,4 @@ func (r *waitRig) workerDied() string {
 		return ""
 	}
 	return notices[len(notices)-1].Reason
-}
-
-func (r *waitRig) heldNotices() string {
-	r.t.Helper()
-	return strings.Join(outboxStrings(r.t, r.pool, `select payload->>'reason' from outbox where kind = 'controller_notice' and issue = $1
-		and payload->>'kind' = '`+string(record.ProductionCheckHeldNotice)+`' order by id`, waitChild), "\n")
 }

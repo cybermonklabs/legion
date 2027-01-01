@@ -1,7 +1,7 @@
 -- Commit-time trigger for loadgen's delivery-from-commit latency (loadtest/delivery.go).
 --
--- events rows are updated by the outbox after insert (published_at), so an events row's xmin is
--- not the transaction that inserted it. This trigger copies each new event that carries a load
+-- During the compatibility phase the outbox still mirrors delivery state into events, so an
+-- event row's xmin can change after insert. This trigger copies each new event that carries a load
 -- marker (the first lgm[0-9]+x in its payload) into public.loadtest_event_commits inside the
 -- inserting transaction, so pg_xact_commit_timestamp(xmin) of that row is the event's commit time
 -- (track_commit_timestamp = on). It runs inside the transaction, and the commit-order lock, that

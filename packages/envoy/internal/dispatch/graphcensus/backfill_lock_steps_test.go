@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
@@ -65,7 +66,7 @@ func requireTheBlockRefBatchLockOrder(t *testing.T) {
 		Name: "the reference's mentions tuple", Step: lockstep.StepTuple, Taken: true,
 		Statement: "insert into graph_tuples (",
 	}, nil, []graphstore.Tuple{{
-		FromKind: refs.BlockNodeKind, FromID: block, Kind: "mentions", ToKind: "issue", ToID: "CORE-1",
+		FromKind: refs.BlockNodeKind, FromID: block, Kind: graphstore.LinkMentions, ToKind: "issue", ToID: "CORE-1",
 		At: time.Now(), Who: backfillActor, SourceEvent: sourceSeq, Asserted: true,
 	}})
 	node := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "the block's node row", Step: lockstep.StepNode},
@@ -99,6 +100,7 @@ func requireTheCommentBatchLockOrder(t *testing.T) {
 	ctx := context.Background()
 	writes := newAddressingWrites(t)
 	database := writes.database
+	facts.LetRowsDiffer(t, database.Pool)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	writes.createIssue(t, "CENS-1", 1, "U", alice)
 
@@ -138,7 +140,7 @@ func requireTheCommentBatchLockOrder(t *testing.T) {
 	now := time.Now()
 	commentNode := func(id string) graphstore.Node {
 		return graphstore.Node{
-			Kind: graphstore.KindComment, ID: id, Supertag: graphstore.KindComment,
+			Type: graphstore.TypeComment, ID: id,
 			Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
 			MadeAt: now, MadeBy: backfillActor, SourceEvent: graphstore.NoEvent,
 		}
@@ -169,14 +171,14 @@ func requireTheCommentBatchLockOrder(t *testing.T) {
 		Name: "comment c1's state tuple", Step: lockstep.StepTuple, Taken: true,
 		Statement: "with written as (",
 	}, nil, []graphstore.Tuple{{
-		FromKind: graphstore.KindComment, FromID: c1.id, Kind: graphstore.AttributeState, ToKind: graphstore.KindValue, ToID: graphstore.StateLive,
+		FromKind: graphstore.KindComment, FromID: c1.id, Attribute: graphstore.AttributeState, ToKind: graphstore.KindValue, ToID: graphstore.StateLive,
 		At: now, Who: c1.by, SourceEvent: c1.event, Asserted: true,
 	}})
 	amyAuthored := holdWrite(t, database, &lockstep.Hold{
 		Name: "comment c3's authored_by tuple", Step: lockstep.StepTuple, Taken: true,
 		Statement: "with written as (",
 	}, nil, []graphstore.Tuple{{
-		FromKind: graphstore.KindComment, FromID: c3.id, Kind: graphstore.TupleAuthoredBy, ToKind: graphstore.KindPerson, ToID: "amy",
+		FromKind: graphstore.KindComment, FromID: c3.id, Kind: graphstore.LinkAuthoredBy, ToKind: graphstore.KindPerson, ToID: "amy",
 		At: now, Who: c3.by, SourceEvent: c3.event, Asserted: true,
 	}})
 	row := lockstep.HoldRow(t, database, &lockstep.Hold{
@@ -241,7 +243,7 @@ func requireTheRoleBatchLockOrder(t *testing.T) {
 		Name: "the page's part_of tuple", Step: lockstep.StepTuple, Taken: true,
 		Statement: "with graph_nodes_written as (",
 	}, nil, []graphstore.Tuple{{
-		FromKind: graphstore.KindPage, FromID: page, Kind: graphstore.TuplePartOf, ToKind: graphstore.KindRole, ToID: role,
+		FromKind: graphstore.KindPage, FromID: page, Kind: graphstore.LinkPartOf, ToKind: graphstore.KindRole, ToID: role,
 		At: now, Who: backfillActor, SourceEvent: routed.ID, Asserted: true,
 	}})
 
@@ -297,109 +299,6 @@ func TestTheBlockBatchTakesEveryOwnerRowBeforeAnyFenceRow(t *testing.T) {
 	}
 	if done := reportedKind(t, report, refs.BlockNodeKind); done.Rows != 2 {
 		t.Errorf("the backfill reports %#v for blocks, want 2 rows", done)
-	}
-}
-
-const (
-	coreAskID = "00000000-0000-4000-8000-0000000000a1"
-	acmeAskID = "00000000-0000-4000-8000-0000000000a2"
-)
-
-const askBatchSession = "session-ask-batch-follower"
-
-func TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows(t *testing.T) {
-	ownerHolds := func(t *testing.T, database *store.Store, unlocked ...string) []*lockstep.Hold {
-		var holds []*lockstep.Hold
-		for _, issue := range []string{"ACME-1", "CORE-1"} {
-			holds = append(holds, lockstep.HoldOwner(t, database, &lockstep.Hold{
-				Name: "issue " + issue + "'s owner lock", Step: lockstep.StepOwner, Taken: true, Kind: "issue", ID: issue,
-				Statement: lockstep.OwnerLockStatement,
-				Unlocked:  unlocked,
-			}, store.IssueOwner(issue)))
-		}
-		return holds
-	}
-	t.Run("writeAskBatch takes both owner locks ascending, then its asks rows", func(t *testing.T) {
-		database := storetest.Open(t)
-		seedAskBatchAsks(t, database)
-		holds := ownerHolds(t, database, "asks", "graph_tuples")
-		for _, ask := range []string{coreAskID, acmeAskID} {
-			holds = append(holds, lockstep.HoldRow(t, database, &lockstep.Hold{
-				Name: "ask " + ask + "'s row", Step: lockstep.StepHeld, Taken: true,
-				Statement: "select k.id from asks k",
-				Unlocked:  []string{"graph_tuples"},
-			}, `select 1 from asks where id = $1::uuid for no key update`, ask))
-		}
-
-		report := followTheBackfill(t, database, "writeAskBatch", holds)
-
-		requireNamedNodes(t, database, `select count(*) from asks where id = any($1::uuid[]) and node_kind = 'ask' and node_address = id::text`, "asks")
-		if done := reportedKind(t, report, "asks"); done.Rows != 2 {
-			t.Errorf("the backfill reports %#v for asks, want 2 rows", done)
-		}
-	})
-	t.Run("writeAskFollowerBatch takes both owner locks ascending, then its ask_followers rows", func(t *testing.T) {
-		database := storetest.Open(t)
-		seedAskBatchAsks(t, database)
-		if _, err := Backfill(context.Background(), database, io.Discard); err != nil {
-			t.Fatalf("state the two asks before their followers exist: %v", err)
-		}
-		for _, ask := range []string{coreAskID, acmeAskID} {
-			if _, err := database.Pool.Exec(context.Background(), `
-				insert into ask_followers (ask_id, session_id) values ($1::uuid, $2)
-			`, ask, askBatchSession); err != nil {
-				t.Fatalf("follow ask %s as the release before follows it: %v", ask, err)
-			}
-		}
-		holds := ownerHolds(t, database, "ask_followers", "graph_tuples")
-		for _, ask := range []string{coreAskID, acmeAskID} {
-			holds = append(holds, lockstep.HoldRow(t, database, &lockstep.Hold{
-				Name: "ask " + ask + "'s follower row", Step: lockstep.StepHeld, Taken: true,
-				Statement: "select f.ask_id::text, f.session_id, f.since",
-				Unlocked:  []string{"graph_tuples"},
-			}, `select 1 from ask_followers where ask_id = $1::uuid and session_id = $2 for update`, ask, askBatchSession))
-		}
-
-		report := followTheBackfill(t, database, "writeAskFollowerBatch", holds)
-
-		requireNamedNodes(t, database, `select count(*) from ask_followers where ask_id = any($1::uuid[]) and node_kind = 'ask' and node_address = ask_id::text`, "ask_followers")
-		if done := reportedKind(t, report, "ask_followers"); done.Rows != 2 {
-			t.Errorf("the backfill reports %#v for ask followers, want 2 rows", done)
-		}
-	})
-}
-
-func seedAskBatchAsks(t *testing.T, database *store.Store) {
-	t.Helper()
-	ctx := context.Background()
-	for project, ask := range map[string]string{"CORE": coreAskID, "ACME": acmeAskID} {
-		if _, err := database.Pool.Exec(ctx, `
-			insert into projects (key, name, default_assignee) values ($1, $1, 'alice')
-		`, project); err != nil {
-			t.Fatalf("seed project %s: %v", project, err)
-		}
-		if _, err := database.Pool.Exec(ctx, `
-			insert into issues (key, project_key, number, title, created_by, rank)
-			values ($1 || '-1', $1, 1, 'One', '{"kind":"user","id":"alice"}', 'U')
-		`, project); err != nil {
-			t.Fatalf("seed issue %s-1: %v", project, err)
-		}
-		if _, err := database.Pool.Exec(ctx, `
-			insert into asks (id, issue_key, author, question) values ($1::uuid, $2 || '-1', '{"kind":"user","id":"alice"}', 'Ship it?')
-		`, ask, project); err != nil {
-			t.Fatalf("seed the ask of %s-1: %v", project, err)
-		}
-	}
-}
-
-func requireNamedNodes(t *testing.T, database *store.Store, count, table string) {
-	t.Helper()
-	var named int64
-	if err := database.Pool.QueryRow(context.Background(), count, []string{coreAskID, acmeAskID}).Scan(&named); err != nil {
-		t.Fatalf("read the two %s rows back: %v", table, err)
-	}
-	if named != 2 {
-		t.Errorf("%d of the two %s rows name their node, want both: the run the test followed is not one that committed", named, table)
 	}
 }
 

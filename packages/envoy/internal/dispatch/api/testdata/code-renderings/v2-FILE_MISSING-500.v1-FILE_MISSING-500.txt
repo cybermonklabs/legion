@@ -1,0 +1,3 @@
+v1 v2 FILE_MISSING 500, v1 FILE_MISSING 500	500	application/json	{}	{"code":"FILE_MISSING","error":"m"}
+v2 problem v2 FILE_MISSING 500, v1 FILE_MISSING 500	500	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#file_missing","title":"Internal Server Error","status":500,"detail":"m","code":"FILE_MISSING","error":"m"}
+v2 v2 FILE_MISSING 500, v1 FILE_MISSING 500	500	application/json	{}	{"code":"FILE_MISSING","error":"m"}

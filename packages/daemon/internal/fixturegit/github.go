@@ -30,8 +30,9 @@ import (
 type PackFailure int
 
 const (
-	CutShort    PackFailure = -1
-	ResetStream PackFailure = -2
+	CutShort      PackFailure = -1
+	ResetStream   PackFailure = -2
+	EndBeforePack PackFailure = -3
 )
 
 type GitHubStandIn struct {
@@ -42,6 +43,7 @@ type GitHubStandIn struct {
 	tokens    []string
 	failures  []PackFailure
 	attempts  int
+	requests  int
 	passwords []string
 }
 
@@ -63,6 +65,7 @@ func NewGitHubStandIn(tb testing.TB, remote string, http2 bool, token string, fa
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, password, ok := r.BasicAuth()
 		s.mu.Lock()
+		s.requests++
 		if ok {
 			s.passwords = append(s.passwords, password)
 			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/info/refs") {
@@ -132,6 +135,16 @@ func failPack(tb testing.TB, w http.ResponseWriter, r *http.Request, backend htt
 	w.Header().Del("Content-Length")
 	w.WriteHeader(answer.Code)
 	body := answer.Body.Bytes()
+	if failure == EndBeforePack {
+		section := []byte("000dpackfile\n")
+		end := bytes.Index(body, section)
+		if end < 0 {
+			tb.Errorf("the answer to the pack request holds no packfile section to end before: %q", body)
+			return
+		}
+		_, _ = w.Write(slices.Concat(body[:end+len(section)], []byte("0000")))
+		return
+	}
 	_, _ = w.Write(body[:len(body)/2])
 	w.(http.Flusher).Flush()
 	if failure == ResetStream {
@@ -224,6 +237,13 @@ func (s *GitHubStandIn) AttemptCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.attempts
+}
+
+// Requests is the number of requests the stand-in received, with a credential or without.
+func (s *GitHubStandIn) Requests() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.requests
 }
 
 func (s *GitHubStandIn) Accept(token string) {

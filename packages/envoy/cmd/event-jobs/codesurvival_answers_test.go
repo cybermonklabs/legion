@@ -31,8 +31,8 @@ func TestCodeSurvivalAsksGitHubAboutNoDirectPushBeforeTheTrustedPoint(t *testing
 	store := &fakeCodeStore{t: t, listed: []listedRepository{listedAt(survivalT0)}}
 	github := newFakeGitHub(t, "", pages, 1, nil)
 	runJob(t, survivalJobAt(t, store, r, github, at(40)))
-	if len(github.commitReads) != 0 || github.listPasses != 2 {
-		t.Fatalf("read GitHub's list %d times and asked GitHub about %d commits, want two reads and none", github.listPasses, len(github.commitReads))
+	if got := github.reads(); len(got.commitReads) != 0 || got.listPasses != 2 {
+		t.Fatalf("read GitHub's list %d times and asked GitHub about %d commits, want two reads and none", got.listPasses, len(got.commitReads))
 	}
 	answers, _ := store.commitPulls(t.Context(), survivalRepo)
 	got := map[string]uint64{}
@@ -58,11 +58,11 @@ func TestCodeSurvivalRetriesUnansweredCommits(t *testing.T) {
 	}
 	refuse := func(day float64, commit string) {
 		t.Helper()
-		asked, written := len(github.commitReads), len(store.inserts)
+		asked, written := len(github.reads().commitReads), len(store.inserts)
 		github.refuse(commit)
 		err := jobAt(day).run(t.Context())
 		github.refuse("")
-		if got := github.commitReads[asked:]; err == nil || !slices.Equal(got, []string{commit}) {
+		if got := github.reads().commitReads[asked:]; err == nil || !slices.Equal(got, []string{commit}) {
 			t.Fatalf("GitHub refused %s: run = %v, new commit reads = %v; want a failed run and just that read", commit, err, got)
 		}
 		if extra := store.inserts[written:]; len(extra) != 0 {
@@ -72,26 +72,26 @@ func TestCodeSurvivalRetriesUnansweredCommits(t *testing.T) {
 
 	refuse(79, h.m2)
 	runJob(t, jobAt(80))
-	if got := github.commitReads; github.listReads != 0 || !slices.Equal(got, []string{h.m2, h.m2, h.d, h.e}) {
-		t.Fatalf("GitHub list reads = %d, commit reads = %v; want only #2 twice and both direct commits once", github.listReads, got)
+	if got := github.reads(); got.listReads != 0 || !slices.Equal(got.commitReads, []string{h.m2, h.m2, h.d, h.e}) {
+		t.Fatalf("GitHub list reads = %d, commit reads = %v; want only #2 twice and both direct commits once", got.listReads, got.commitReads)
 	}
 
 	merge := h.remote.merge(at(100), h.m1, h.m4)
 	h.remote.push(merge)
 	refuse(140, merge)
-	asked, written := len(github.commitReads), len(store.answers)
+	asked, written := len(github.reads().commitReads), len(store.answers)
 	runJob(t, jobAt(141))
-	if got := github.commitReads[asked:]; github.listReads != 0 || !slices.Equal(got, []string{merge}) {
-		t.Fatalf("GitHub list reads = %d, new commit reads = %v; want just the retry of %s", github.listReads, got, merge)
+	if got := github.reads(); got.listReads != 0 || !slices.Equal(got.commitReads[asked:], []string{merge}) {
+		t.Fatalf("GitHub list reads = %d, new commit reads = %v; want just the retry of %s", got.listReads, got.commitReads[asked:], merge)
 	}
 	if got := store.answers[written:]; len(got) != 1 || got[0].Commit != merge || got[0].PullRequest != 0 {
 		t.Fatalf("new answers = %+v; want one zero answer for %s", got, merge)
 	}
 
-	requests, inserts := github.requests, len(store.inserts)
+	requests, inserts := github.reads().requests, len(store.inserts)
 	runJob(t, jobAt(142))
-	if github.requests != requests || len(store.inserts) != inserts {
-		t.Fatalf("repeat sent %d GitHub requests and wrote %d inserts, want neither", github.requests-requests, len(store.inserts)-inserts)
+	if extra := github.reads().requests - requests; extra != 0 || len(store.inserts) != inserts {
+		t.Fatalf("repeat sent %d GitHub requests and wrote %d inserts, want neither", extra, len(store.inserts)-inserts)
 	}
 }
 
@@ -144,7 +144,9 @@ func TestCodeSurvivalKeepsGitHubsAnswersInBatchesWhenItsRunIsCutOff(t *testing.T
 	t.Parallel()
 	a := newAnswerRun(t, 600)
 	ctx, cancel := context.WithCancel(t.Context())
+	a.mu.Lock()
 	a.cancel, a.stopAt = cancel, 502
+	a.mu.Unlock()
 	if _, err := a.read(ctx); err == nil {
 		t.Fatal("a run whose context ended read every commit, want an error")
 	}
@@ -163,6 +165,8 @@ func TestCodeSurvivalKeepsGitHubsAnswersInBatchesWhenItsRunIsCutOff(t *testing.T
 	for _, commit := range a.chain[answerBatch:] {
 		want = append(want, commit.SHA)
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if !slices.Equal(a.served, want) || asked != len(want) {
 		t.Fatalf("the next run asked GitHub about %d commits (%d served), want the %d with no stored answer", asked, len(a.served), len(want))
 	}
@@ -180,6 +184,8 @@ func TestCodeSurvivalStopsAskingGitHubAtAnAnswerInsertTheStoreRefuses(t *testing
 	if !errors.As(err, &unconfirmed) {
 		t.Fatalf("read = %v, want an unconfirmed insert", err)
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if len(a.served) != answerBatch || !slices.Equal(a.store.sent, []string{"code_commit_pulls"}) {
 		t.Fatalf("asked GitHub about %d commits and sent the inserts %v, want %d and the one refused insert", len(a.served), a.store.sent, answerBatch)
 	}

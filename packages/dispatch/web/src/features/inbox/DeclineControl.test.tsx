@@ -1,25 +1,28 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { Ask, AskRead, DispatchEvent, InboxRow } from "@legion/contracts";
 import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: one row needs a write that passes maxLength.
-import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
-import { realClock, settle } from "../../__tests__/fake-clock";
+import { pressArms } from "../../__tests__/armed-press";
+import { backdropOf } from "../../__tests__/dialog-backdrop";
+import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { heldNotDisabled, pressHeld, tabComesBackTo } from "../../__tests__/held-press";
 import { answerAskDeclines } from "../../__tests__/send-answers";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type DeclineAskInput, NetworkError } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
-import type { Ask, AskRead, DispatchEvent, InboxRow } from "../../api/types";
+import { ASK_DECLINE_WORDS } from "../ask-body/ask-body-words";
+import { DeclineControl } from "../ask-body/DeclineControl";
+import { NoTooltips } from "../issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { stoppedWriteNote } from "../writes/keyed-write";
+import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { AskCard } from "./AskCard";
 import { issueAsk } from "./inbox-fixture";
 
@@ -152,12 +155,6 @@ function renderCard(
   return { queryClient, view };
 }
 
-function backdrop(container: HTMLElement): Element {
-  const found = container.querySelector('[aria-hidden="true"].fixed.inset-0');
-  if (found === null) throw new Error("the decline dialog drew no backdrop");
-  return found;
-}
-
 async function chooseDecline(user: UserEvent, container: HTMLElement): Promise<void> {
   await user.click(await within(container).findByRole("button", { name: "More actions" }));
   await user.click(
@@ -258,7 +255,7 @@ test("a decline sends the person's note and closes the question", async () => {
   const card = within(view.container);
   try {
     await chooseDecline(user, view.container);
-    const dialog = card.getByRole("dialog", { name: "Decline to answer" });
+    const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
     await user.click(within(dialog).getByLabelText("Note (optional)"));
     await user.paste(note);
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
@@ -267,7 +264,7 @@ test("a decline sends the person's note and closes the question", async () => {
     const record = await card.findByTestId("ask-ask-1");
     expect(within(record).getByTestId("ask-resolution-badge").textContent).toBe("Declined");
     await waitFor(() => expect(record.textContent).toContain(note));
-    expect(card.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   } finally {
     view.unmount();
   }
@@ -295,10 +292,9 @@ test.each([
   const { view, queryClient } = renderCard(
     <AskCard ask={open} getAskThread={async () => thread(declined)} initialThread={thread(open)} />
   );
-  const card = within(view.container);
   try {
     await chooseDecline(user, view.container);
-    const dialog = within(card.getByRole("dialog", { name: "Decline to answer" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Decline to answer" }));
     await user.click(dialog.getByRole("textbox", { name: "Note (optional)" }));
     await user.paste(note);
     await pressHeld(user, dialog.getByRole(role, { name }), {
@@ -326,16 +322,15 @@ test("a decline sends its note trimmed, even one that opens with indented code",
   const { view } = renderCard(
     <AskCard ask={open} getAskThread={async () => thread(declined)} initialThread={thread(open)} />
   );
-  const card = within(view.container);
   try {
     await chooseDecline(user, view.container);
-    const dialog = card.getByRole("dialog", { name: "Decline to answer" });
+    const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
     await user.click(within(dialog).getByLabelText("Note (optional)"));
     await user.paste("\n    code\n1) b  \n");
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
 
     await waitFor(() => expect(sent).toEqual([{ note: "code\n1) b" }]));
-    await waitFor(() => expect(card.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   } finally {
     view.unmount();
   }
@@ -356,7 +351,7 @@ test("the decline dialog counts what is left to write, and sends no note when em
   const card = within(view.container);
   try {
     await chooseDecline(user, view.container);
-    const dialog = card.getByRole("dialog", { name: "Decline to answer" });
+    const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
     const field = within(dialog).getByLabelText("Note (optional)");
     expect(field).toHaveAttribute("maxlength", String(DISPATCH_EVENT_BODY_MAX));
     expect(within(dialog).getByText(`${DISPATCH_EVENT_BODY_MAX} characters left`)).toBeTruthy();
@@ -392,18 +387,23 @@ test("a note past the bound sends by neither the button nor Ctrl+Enter", async (
       initialThread={thread(open)}
     />
   );
-  const card = within(view.container);
   try {
     await chooseDecline(user, view.container);
-    const dialog = card.getByRole("dialog", { name: "Decline to answer" });
+    const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
     const field = within(dialog).getByLabelText("Note (optional)") as HTMLTextAreaElement;
     // user-event honours as a browser does, so there is no user-event form for this one.
     fireEvent.change(field, { target: { value: "x".repeat(DISPATCH_EVENT_BODY_MAX + 5) } });
     expect(within(dialog).getByText("-5 characters left")).toBeTruthy();
 
     const decline = within(dialog).getByRole("button", { name: "Decline to answer" });
-    expect(decline).toBeDisabled();
+    const reason = "The note is too long. It can hold at most 32,000 characters.";
+    expect(decline).toBeEnabled();
+    expect(decline).toHaveAttribute("aria-disabled", "true");
+    expect(decline).toHaveAttribute("title", reason);
+    expect(decline).toHaveAccessibleDescription(reason);
     await user.click(decline);
+    expect(decline).toHaveFocus();
+    expect(await tabComesBackTo(user, decline)).toBe(false);
     await user.click(field);
     await user.keyboard("{Control>}{Enter}{/Control}");
     await user.keyboard("{Meta>}{Enter}{/Meta}");
@@ -411,6 +411,7 @@ test("a note past the bound sends by neither the button nor Ctrl+Enter", async (
     // `sent` before it.
     fireEvent.change(field, { target: { value: "short" } });
     expect(within(dialog).getByText(`${DISPATCH_EVENT_BODY_MAX - 5} characters left`)).toBeTruthy();
+    expect(await tabComesBackTo(user, decline)).toBe(true);
     await user.click(field);
     await user.keyboard("{Control>}{Enter}{/Control}");
 
@@ -428,17 +429,16 @@ test("a decline out keeps its dialog through Escape and the backdrop, and shows 
   const { view } = renderCard(
     <AskCard ask={open} getAskThread={async () => thread(open)} initialThread={thread(open)} />
   );
-  const card = within(view.container);
   try {
     await chooseDecline(user, view.container);
-    const dialog = card.getByRole("dialog", { name: "Decline to answer" });
+    const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
     await waitFor(() => expect(within(dialog).getByRole("button", { name: "Declining…" })));
 
     await user.keyboard("{Escape}");
-    expect(card.getByRole("dialog", { name: "Decline to answer" })).toBeTruthy();
-    await user.click(backdrop(view.container));
-    expect(card.getByRole("dialog", { name: "Decline to answer" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Decline to answer" })).toBeTruthy();
+    await user.click(backdropOf(dialog));
+    expect(screen.getByRole("dialog", { name: "Decline to answer" })).toBeTruthy();
 
     out.reject(
       new ApiError(409, { code: "ASK_NOT_DECLINABLE", error: "This question is already closed." })
@@ -446,7 +446,7 @@ test("a decline out keeps its dialog through Escape and the backdrop, and shows 
     expect((await within(dialog).findByRole("alert")).textContent).toBe(
       "This question is already closed."
     );
-    expect(card.getByRole("dialog", { name: "Decline to answer" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Decline to answer" })).toBeTruthy();
   } finally {
     view.unmount();
   }
@@ -464,19 +464,23 @@ test("Decline to answer keeps the focus inside its dialog while the decline is o
   const { view } = renderCard(
     <AskCard ask={open} getAskThread={async () => thread(open)} initialThread={thread(open)} />
   );
-  const card = within(view.container);
   try {
     await chooseDecline(user, view.container);
-    const dialog = card.getByRole("dialog", { name: "Decline to answer" });
+    const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
     const note = within(dialog).getByLabelText("Note (optional)") as HTMLTextAreaElement;
     await user.click(note);
     await user.paste("Not ours to decide.");
     const decline = within(dialog).getByRole("button", {
       name: "Decline to answer",
     }) as HTMLButtonElement;
-    await pressHeld(user, decline, { name: "Decline to answer", sent: () => sent.length });
+    const armed = await pressArms(() =>
+      pressHeld(user, decline, { name: "Decline to answer", sent: () => sent.length })
+    );
+    expect(armed).toBe(true);
     expect(sent).toEqual([{ note: "Not ours to decide." }]);
+    expect(decline).toHaveAttribute("aria-busy", "true");
     const cancel = within(dialog).getByRole("button", { name: "Cancel" }) as HTMLButtonElement;
+    expect(cancel).toHaveAttribute("aria-busy", "true");
     expect(heldNotDisabled(note, "the note")).toBe(true);
     expect(heldNotDisabled(cancel, "Cancel")).toBe(true);
 
@@ -493,7 +497,53 @@ test("Decline to answer keeps the focus inside its dialog while the decline is o
     expect(where()).toBe("Decline to answer");
     await user.tab({ shift: true });
     expect(where()).toBe("Cancel");
-    expect(card.getByRole("dialog", { name: "Decline to answer" })).toBe(dialog);
+    expect(screen.getByRole("dialog", { name: "Decline to answer" })).toBe(dialog);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("on the new issue page Decline says why it is refused past the bound to a screen reader alone, and holds with Cancel while the decline is out", async () => {
+  const user = userEvent.setup();
+  const out = Promise.withResolvers<Ask>();
+  const sent: DeclineAskInput[] = [];
+  answerAskDeclines().mockImplementation((_id, input) => {
+    sent.push(input);
+    return out.promise;
+  });
+  const closed: boolean[] = [];
+  const { view } = renderCard(
+    <NoTooltips>
+      <DeclineControl
+        ask={openAsk()}
+        onOpenChange={(open) => closed.push(open)}
+        open
+        palette="page"
+      />
+    </NoTooltips>
+  );
+  try {
+    const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
+    const field = within(dialog).getByLabelText("Note (optional)") as HTMLTextAreaElement;
+    const decline = within(dialog).getByRole("button", {
+      name: "Decline to answer",
+    }) as HTMLButtonElement;
+    const cancel = within(dialog).getByRole("button", { name: "Cancel" }) as HTMLButtonElement;
+    fireEvent.change(field, { target: { value: "x".repeat(DISPATCH_EVENT_BODY_MAX + 1) } });
+    expect(dialog).toHaveAttribute("data-palette", "page");
+    expect(decline).toBeEnabled();
+    expect(decline).toHaveAttribute("aria-disabled", "true");
+    expect(decline).toHaveAccessibleDescription(
+      "The note is too long. It can hold at most 32,000 characters."
+    );
+    expect(decline).not.toHaveAttribute("title");
+
+    fireEvent.change(field, { target: { value: "short" } });
+    await pressHeld(user, decline, { name: "Decline to answer", sent: () => sent.length });
+    expect(sent).toEqual([{ note: "short" }]);
+    expect(heldNotDisabled(cancel, "Cancel")).toBe(true);
+    await user.click(cancel);
+    expect(closed).toEqual([]);
   } finally {
     view.unmount();
   }
@@ -527,7 +577,7 @@ test("a read of the thread asked before a decline answered does not put back the
     expect(reads).toHaveLength(1);
 
     await chooseDecline(user, view.container);
-    const dialog = card.getByRole("dialog", { name: "Decline to answer" });
+    const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
     await waitFor(() => expect(badge()).toBe("Declined"));
 
@@ -589,7 +639,7 @@ test("an Inbox read asked while a decline is out waits for its answer, and bring
     await waitFor(() => expect(listed()).toBe("ask-1 ask-2"));
     expect(getInbox).toHaveBeenCalledTimes(1);
     await chooseDecline(user, view.container);
-    const dialog = card.getByRole("dialog", { name: "Decline to answer" });
+    const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
     await waitFor(() => expect(listed()).toBe("ask-2"));
 
@@ -658,7 +708,7 @@ test("an Inbox read held behind a decline goes on the decline's own event, and s
   try {
     await waitFor(() => expect(listed()).toBe("ask-1 ask-2"));
     await chooseDecline(user, view.container);
-    const dialog = card.getByRole("dialog", { name: "Decline to answer" });
+    const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
     await waitFor(() => expect(listed()).toBe("ask-2"));
 
@@ -685,12 +735,12 @@ test("an Inbox read held behind a decline goes on the decline's own event, and s
     });
     expect(getInbox.mock.calls.length).toBeGreaterThan(1);
     await waitFor(() => expect(listed()).toBe("ask-2 ask-3"));
-    expect(card.getByRole("dialog", { name: "Decline to answer" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Decline to answer" })).toBeInTheDocument();
 
     await act(async () => {
       out.resolve(declined);
     });
-    await waitFor(() => expect(card.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(listed()).toBe("ask-2 ask-3");
   } finally {
@@ -699,7 +749,7 @@ test("an Inbox read held behind a decline goes on the decline's own event, and s
   }
 });
 
-test("a decline the reader stopped says it may have been made, not that it failed", async () => {
+test("a decline on its way past its deadline offers Stop trying in its dialog, and once stopped says it may have been made and lets the reader out", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const open = openAsk();
@@ -709,18 +759,28 @@ test("a decline the reader stopped says it may have been made, not that it faile
   const { queryClient, view } = renderCard(
     <AskCard ask={open} getAskThread={async () => thread(open)} initialThread={thread(open)} />
   );
-  const card = within(view.container);
   try {
     await waitFor(() => expect(queryClient.getQueryState(["whoami"])?.status).toBe("success"));
     await chooseDecline(user, view.container);
-    const dialog = card.getByRole("dialog", { name: "Decline to answer" });
+    const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
-    await stopTheLateWrite(queryClient);
-    expect(within(dialog).getByRole("alert").textContent).toBe(
+    expect(within(dialog).queryByRole("button", { name: "Stop trying" })).toBeNull();
+    await tick(SEND_DEADLINE_MS + 1_000);
+    expect(within(dialog).getByRole("status").textContent).toBe(ASK_DECLINE_WORDS.stopped.late);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("dialog", { name: "Decline to answer" })).toBe(dialog);
+    await user.click(within(dialog).getByRole("button", { name: "Stop trying" }));
+    await tick(60_000);
+    expect(within(dialog).queryByRole("status")).toBeNull();
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(within(dialog).getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("your decline", "made", {
-        anew: "Pressing Decline to answer again sends a new decline.",
+        method: "POST",
+        stopped: new SendStoppedError(),
       })
     );
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
   } finally {
     realClock();
     view.unmount();

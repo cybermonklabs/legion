@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -124,8 +123,18 @@ func (f *completionRecords) RunOfEntry(_ context.Context, _ pgx.Tx, _ string, _ 
 	return f.run, true, f.reading("entry run")
 }
 
-func (f *completionRecords) NewestRetroAfterClose(_ context.Context, _ pgx.Tx, _ string) (*record.RunRetro, error) {
-	return f.retro, f.reading("retro")
+func (f *completionRecords) RetroOfAgent(_ context.Context, _ pgx.Tx, issue string, generation uint64, agent claim.Token) (*record.RunRetro, error) {
+	if r := f.retro; r != nil && r.Issue == issue && r.Generation == generation && r.Agent == agent {
+		return r, f.reading("retro")
+	}
+	return nil, f.reading("retro")
+}
+
+func (f *completionRecords) RetroOfTask(_ context.Context, _ pgx.Tx, key record.TaskRetroKey) (*record.RunRetro, error) {
+	if r := f.retro; r != nil && r.Key() == key {
+		return r, f.reading("retro")
+	}
+	return nil, f.reading("retro")
 }
 
 func completionShapeRecords(state State, claims []supervise.Claim) (record.Store, []supervise.Claim) {
@@ -215,16 +224,16 @@ type completionRecordSource struct {
 	key    string
 }
 
-func (s completionRecordSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (State, []supervise.Claim, error) {
+func (s completionRecordSource) Record(ctx context.Context, tx pgx.Tx, _ string) (State, error) {
 	issue, err := record.NewStore().Issue(ctx, tx, s.key)
 	if err != nil {
-		return State{}, nil, err
+		return State{}, err
 	}
 	state := State{Issues: map[string]Issue{}}
 	if issue != nil {
 		state.Issues[s.key] = Issue{Key: issue.Key, Tree: issue.Tree, Generation: issue.Generation, Phase: issue.Phase}
 	}
-	return state, nil, nil
+	return state, nil
 }
 
 func (s completionRecordSource) Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {

@@ -8,10 +8,12 @@ import {
   getIssue,
   patchIssue,
   putIssueState,
+  putProjectAccessPerson,
   putProjectDefaultRepository,
 } from "./api";
 import { filterPicker, listOf, openFilterPanel, pickFilterOption, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
+import { watchLiveGap } from "./inbox-pane-scroll";
 import { pendingWrites } from "./keyed-writes";
 import {
   detailRead,
@@ -30,7 +32,7 @@ import {
   watchShown,
 } from "./pick-writes";
 import { navigateInApp } from "./sends";
-import { expect, test } from "./test";
+import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
 const session = { actor: { id: "e2e-project", kind: "session" as const }, as: "agent" as const };
@@ -475,6 +477,198 @@ test("a pick that is late and still being tried stays on screen over a read, and
     expect(shown.values.slice(fromPick), "every value the badge showed from the pick on").toEqual([
       "P1",
     ]);
+  } finally {
+    await context.close();
+  }
+});
+
+const LONG_ADDRESS =
+  "maximiliana.featherstonehaugh-cholmondeley.infrastructure-and-reliability@research-partners.example.com";
+
+// SLOW(>=2s): three people sign in first, and one is added through the page.
+test("on a phone the list of people shows a long address in whole, and stays in place while a name lands above it @phone @phone-only", async ({
+  browser,
+  page,
+}) => {
+  for (const person of ["bea@example.com", "xia@example.com", "yan@example.com"]) {
+    await (await asUser(browser, person)).close();
+  }
+  await createProject({ key: "CORE", name: "Core" });
+  await putProjectAccessPerson("CORE", LONG_ADDRESS);
+  await page.goto("/projects/CORE/access");
+  const button = page.getByRole("button", { exact: true, name: "Add people" });
+  await button.click();
+  const list = listOf(button);
+  const words = list
+    .getByRole("option", { exact: true, name: LONG_ADDRESS })
+    .getByText(LONG_ADDRESS);
+  await expect(words).toBeInViewport({ ratio: 1 });
+  expect(
+    await words.evaluate((node) => {
+      const drawn = document.createRange();
+      drawn.selectNodeContents(node);
+      const { left, right } = drawn.getBoundingClientRect();
+      const panel = node.closest("[data-anchored-panel]")?.getBoundingClientRect();
+      return panel !== undefined && left >= panel.left && right <= panel.right;
+    })
+  ).toBe(true);
+  const search = await list.evaluate((node) => {
+    const panel = node.closest("[data-anchored-panel]");
+    const field = panel?.querySelector("label");
+    if (panel === null || field === null || field === undefined) return null;
+    panel.scrollTop = 72;
+    const edge = panel.getBoundingClientRect().top + panel.clientTop;
+    return {
+      above: Math.round(field.getBoundingClientRect().top - edge),
+      scrolled: panel.scrollTop,
+    };
+  });
+  expect(search?.scrolled, "the list has a scrolled row").toBeGreaterThan(0);
+  expect(search?.above, "the search field leaves no gap above it for a scrolled row").toBe(0);
+
+  const at = async (what: Locator) => (await what.boundingBox())?.y;
+  const [buttonAt, listAt] = [await at(button), await at(list)];
+  await list.getByRole("option", { exact: true, name: "bea@example.com" }).click();
+  await expect(
+    page.getByRole("button", { exact: true, name: "Remove bea@example.com" })
+  ).toHaveCount(1);
+  await nextFrames(page);
+  expect(await at(button), "the name moved nothing below it").toBeGreaterThan(buttonAt ?? 0);
+  expect(await at(list)).toBe(listAt);
+});
+
+// SLOW(>=2s): a person signs in first, and the issue page draws a question.
+test("on a phone an issue and its question that wait on a long address keep to the screen's width @phone @phone-only", async ({
+  browser,
+  page,
+}) => {
+  await (await asUser(browser, LONG_ADDRESS)).close();
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Brass sextant" }, session);
+  await patchIssue(issue.key, { assignee: LONG_ADDRESS }, session);
+  await createAsk(issue.key, { question: "Which flag?" }, session);
+  await page.goto(`/issues/${issue.key}/conversation`);
+  const main = page.getByTestId("main-content");
+  const waiting = main.getByText(`Waiting on ${LONG_ADDRESS}`);
+  await expect(waiting).toBeVisible();
+  await expect(main.getByText(LONG_ADDRESS, { exact: true })).toBeVisible();
+  const {
+    drawn,
+    page: whole,
+    screen,
+  } = await waiting.evaluate((node) => ({
+    drawn: node.scrollWidth,
+    page: document.documentElement.scrollWidth,
+    screen: document.documentElement.clientWidth,
+  }));
+  expect(whole, "nothing makes the page scroll sideways").toBe(screen);
+  expect(drawn, "the turn line keeps inside the screen").toBeLessThan(screen);
+});
+
+// SLOW(>=2s): one project's view Done at three layouts, each over two gaps with the list of projects held.
+test("after a gap the view Done names its project by the key in its address until the list of projects answers, with the sidebar shown, with it hidden and on a phone", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  await createProject({ key: "NAMED", name: "Named project" });
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.clock.install();
+    const gap = await watchLiveGap(page);
+    let held: Promise<void> | undefined;
+    let withProject = true;
+    await page.route(
+      (url) => url.pathname === "/api/v1/projects",
+      async (route) => {
+        if (route.request().method() !== "GET") {
+          await route.fallback();
+          return;
+        }
+        await held;
+        const response = await route.fetch();
+        const projects = (await response.json()) as readonly { readonly key: string }[];
+        await route.fulfill({
+          json: withProject ? projects : projects.filter(({ key }) => key !== "NAMED"),
+          response,
+        });
+      }
+    );
+    const hold = () => {
+      let release = () => {};
+      held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return () => {
+        held = undefined;
+        release();
+      };
+    };
+    const heading = page.getByRole("heading", { level: 1, name: /^(NAMED|Named project)$/u });
+    const doneTab = page.getByRole("tab", { name: /^Done/u });
+    const place = () =>
+      heading.evaluate((one) => {
+        const { height, top } = one.getBoundingClientRect();
+        return { height, top };
+      });
+    const asTimePasses = (shown: (timeout: number) => Promise<void>, otherwise: string) =>
+      expect(async () => {
+        await page.clock.fastForward(5_000);
+        await shown(2_000);
+      }, otherwise).toPass({ timeout: 15_000 });
+    for (const [where, size, hidden] of [
+      ["with the sidebar shown", { height: 800, width: 1280 }, false],
+      ["with the sidebar hidden", { height: 800, width: 1280 }, true],
+      ["on a phone", { height: 844, width: 390 }, false],
+    ] as const) {
+      withProject = true;
+      await page.setViewportSize(size);
+      await page.goto("/projects/NAMED/issues?view=done");
+      await expect(page.getByText("This project has no done issues.")).toBeVisible();
+      if (hidden) await page.getByRole("button", { name: "Hide sidebar" }).click();
+      await asTimePasses(
+        (timeout) => expect(heading).toHaveText("Named project", { timeout }),
+        `${where} the heading does not name the project`
+      );
+      await expect(page).toHaveTitle("NAMED · Named project · Dispatch");
+      await doneTab.focus();
+      const before = await place();
+      for (const answer of ["with", "without"] as const) {
+        const release = hold();
+        await page.clock.fastForward(5_000);
+        const starts = gap.starts().length;
+        await gap.open();
+        await expect(
+          heading,
+          `${where} the heading does not show the key while the list of projects is read again`
+        ).toHaveText("NAMED");
+        await expect(page).toHaveTitle("NAMED · Dispatch");
+        await expect(doneTab, `${where} the tab Done lost the focus`).toBeFocused();
+        expect(await place(), `${where} the heading moved or changed its height`).toEqual(before);
+        await expect
+          .poll(() => gap.starts().length, `${where} the page does not connect again`)
+          .toBeGreaterThan(starts);
+        withProject = answer === "with";
+        release();
+        if (answer === "with") {
+          await asTimePasses(
+            (timeout) => expect(heading).toHaveText("Named project", { timeout }),
+            `${where} the name does not come back when the list answers with the project`
+          );
+          await expect(page).toHaveTitle("NAMED · Named project · Dispatch");
+          await expect(doneTab).toBeFocused();
+          expect(await place()).toEqual(before);
+        } else {
+          await asTimePasses(
+            (timeout) =>
+              expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible({
+                timeout,
+              }),
+            `${where} the page is not found when the list answers without the project`
+          );
+        }
+      }
+    }
   } finally {
     await context.close();
   }

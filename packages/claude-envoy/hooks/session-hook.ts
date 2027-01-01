@@ -1,5 +1,6 @@
 import { appendFileSync, mkdirSync, readFileSync, rmSync } from "node:fs"
-import { join } from "node:path"
+import { homedir } from "node:os"
+import { dirname, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { scrubProcessStreams } from "@legion/contracts/held-secrets"
 import type { ActiveDispatchConfig } from "@legion/envoy-client/dispatch-config"
@@ -8,7 +9,11 @@ import {
   dispatchFirstSkillFile,
   readDispatchFirstContext,
 } from "@legion/envoy-client/dispatch-first"
-import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
+import {
+  registeredCodexSession,
+  sessionDirectory,
+  writeAtomically,
+} from "@legion/envoy-client/dispatch-session-directory"
 import { offWithError } from "@legion/envoy-client/envoy-config"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import {
@@ -26,6 +31,8 @@ import {
   sessionAnswersSettled,
 } from "@legion/envoy-client/session-answers"
 import {
+  handedConfigFile,
+  type SessionConfigFile,
   sessionConfigFile,
   sessionDispatchSettings,
   sessionDispatchUrl,
@@ -44,10 +51,25 @@ import {
 import { z } from "zod"
 import { version as packageVersion } from "../package.json" with { type: "json" }
 import { claudeProjectDirectory, configuredValue, pluginDataDirectory } from "../src/claude-session"
-import { procStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
-import { recordChosenTitle } from "../src/session-state"
+import { claudeSources } from "../src/claude-transcript-sources"
+import { commandLine } from "../src/codex/codex-session-record"
+import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
+import { readRecordedTakes, readRecordedTakesFile } from "../src/recorded-takes"
+import {
+  procStarted,
+  type ServedBefore,
+  sessionHandoffFile,
+  takeSessionHandoff,
+} from "../src/session-identity"
+import { recordChosenTitle, touchStateFile } from "../src/session-state"
 import { shorterInterval } from "../src/shorter-interval"
 import { readTakenMessages } from "../src/taken-messages"
+import {
+  keepTranscriptSources,
+  pruneKeptSources,
+  reportUnkeptSources,
+  SOURCES_READ_MS,
+} from "../src/transcript-sources"
 import { updateAnsweredMarked } from "../src/update-answered-marker"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
@@ -80,6 +102,8 @@ const OpenAsksInput = z.object({
   session_id: z.string().min(1),
   cwd: z.string().optional(),
   session_title: z.string().optional(),
+  source: z.string().optional(),
+  transcript_path: z.string().optional(),
 })
 const DispatchFirstInput = z.object({
   hook_event_name: z.enum(["SessionStart", "SubagentStart"]),
@@ -92,6 +116,7 @@ const ANSWERS_BY_MS = SESSION_ANSWERS_DEADLINE_MS
 const ANSWERS_LEAST_WAIT_MS = 150
 const ANSWERS_SETTLE_MS = 50
 const { host: HOST, mode, modeArguments } = parseHookArguments(process.argv.slice(2))
+const podSession = HOST === "codex" ? registeredCodexSession(process.env) : undefined
 
 const REFRESH_READ_MS = 12_000
 const ANSWERS_TIMING_FILE = "ENVOY_ANSWERS_TIMING_FILE"
@@ -130,7 +155,15 @@ function nameRefresher(pid: number): void {
   writeAnswersTiming({})
 }
 
-const DISPATCH_HOST_LINE = "export DISPATCH_HOST=claude"
+function agentShellVariables(chosen: SessionConfigFile): {
+  readonly DISPATCH_HOST: "claude"
+  readonly ENVOY_CONFIG_FILE?: string
+} {
+  return chosen.path === null
+    ? { DISPATCH_HOST: "claude" }
+    : { DISPATCH_HOST: "claude", ENVOY_CONFIG_FILE: chosen.path }
+}
+
 const JJ_CONFIG_EXPORT = "export JJ_CONFIG="
 
 function singleQuoted(value: string): string {
@@ -170,14 +203,58 @@ function replaceOnce(envFile: string, prefix: string, line: string): void {
   writeAtomically(envFile, lines.join("\n"))
 }
 
+async function keepSources(
+  input: z.infer<typeof OpenAsksInput>,
+  previous: ServedBefore,
+): Promise<void> {
+  const { source, transcript_path: transcript } = input
+  if (transcript === undefined) return
+  await reportUnkeptSources(async () => {
+    await keepTranscriptSources({
+      session: configuredValue(process.env["ENVOY_SESSION_ID"]) ?? input.session_id,
+      sources: (kept) =>
+        claudeSources({
+          claudeSession: input.session_id,
+          configDir: dirname(dirname(dirname(transcript))),
+          kept,
+          inPane: process.env["LEGION_CLAUDE_BRIDGE_SESSION"] === input.session_id,
+          launch: () => commandLine(process.ppid),
+          previous,
+          readUntil: performance.now() + SOURCES_READ_MS,
+          source,
+          transcript,
+        }),
+      transcript,
+    })
+    await pruneKeptSources(dirname(transcript))
+  })
+}
+
+async function recordSession(input: z.infer<typeof OpenAsksInput>): Promise<void> {
+  const pluginData = configuredValue(process.env["CLAUDE_PLUGIN_DATA"])
+  if (pluginData === undefined) return keepSources(input, { kind: "unknown" })
+  const handoff = sessionHandoffFile(pluginData, process.ppid)
+  let previous: ServedBefore = { kind: "unknown" }
+  try {
+    const isFork = input.source === "fork"
+    previous = await takeSessionHandoff(handoff, process.ppid, input.session_id, isFork)
+  } catch (error) {
+    process.stderr.write(`envoy: could not record the session id — ${messageFor(error)}\n`)
+  }
+  await keepSources(input, previous)
+  if (input.transcript_path !== undefined) await touchStateFile(handoff).catch(() => undefined)
+}
+
 async function openAsks(raw: unknown): Promise<void> {
   const input = OpenAsksInput.parse(raw)
+  await recordSession(input)
   const envFile = process.env["CLAUDE_ENV_FILE"]
   const chosen = sessionConfigFile(HOST, process.env)
   if (envFile) {
-    appendOnce(envFile, DISPATCH_HOST_LINE)
-    if (chosen.path !== null) {
-      appendOnce(envFile, `export ENVOY_CONFIG_FILE=${singleQuoted(chosen.path)}`)
+    const shell = agentShellVariables(chosen)
+    appendOnce(envFile, `export DISPATCH_HOST=${shell.DISPATCH_HOST}`)
+    if (shell.ENVOY_CONFIG_FILE !== undefined) {
+      appendOnce(envFile, `export ENVOY_CONFIG_FILE=${singleQuoted(shell.ENVOY_CONFIG_FILE)}`)
     }
     const stateDir = process.env["LEGION_STATE_DIR"]
     if (stateDir) {
@@ -202,14 +279,6 @@ async function openAsks(raw: unknown): Promise<void> {
       }
     }
   }
-  const pluginData = process.env["CLAUDE_PLUGIN_DATA"]
-  if (pluginData !== undefined && pluginData.trim().length > 0) {
-    try {
-      await writeSessionHandoff(sessionHandoffFile(pluginData, process.ppid), input.session_id)
-    } catch (error) {
-      process.stderr.write(`envoy: could not record the session id — ${messageFor(error)}\n`)
-    }
-  }
   try {
     await recordChosenTitle(input.session_id, input.session_title)
   } catch (error) {
@@ -220,13 +289,14 @@ async function openAsks(raw: unknown): Promise<void> {
     { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },
     input.cwd ?? process.cwd(),
   )
+  const session = podSession ?? input.session_id
   const { dispatch, warnings, missing } = await sessionDispatchSettings(chosen, process.env, {
     cwd: directory,
-    session: input.session_id,
+    session,
   })
   for (const warning of warnings) process.stdout.write(`envoy: ${warning}\n`)
   if (dispatch.enabled) {
-    const read = await openAsksRead(dispatch, input.session_id, directory)
+    const read = await openAsksRead(dispatch, session, directory)
     process.stdout.write(
       "snapshot" in read
         ? `Dispatch authored-ask summary:\n${formatOpenAsksSummary(read.snapshot, linkBaseOf(dispatch.publicUrl ?? dispatch.url), { asOf: read.asOf })}\n`
@@ -272,6 +342,35 @@ async function dispatchFirst(raw: unknown): Promise<void> {
   )
 }
 
+const NoNativeAskInput = z.object({
+  tool_name: z.string(),
+  session_id: z.string().optional(),
+  cwd: z.string().optional(),
+})
+
+async function noNativeAsk(raw: unknown): Promise<void> {
+  const input = NoNativeAskInput.parse(raw)
+  if (input.tool_name !== "AskUserQuestion") return
+  const shell = { ...process.env, ...agentShellVariables(sessionConfigFile(HOST, process.env)) }
+  const file = handedConfigFile(shell) ?? sessionConfigFile(HOST, shell)
+  const { dispatch } = await sessionDispatchSettings(file, shell, {
+    cwd: input.cwd ?? process.cwd(),
+    session: input.session_id,
+    tokenFiles: true,
+  })
+  if (!dispatch.enabled) return
+  process.stdout.write(
+    JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason:
+          "AskUserQuestion is off because Dispatch is on in this directory: ask the person with `dispatch ask` instead. If `dispatch ask` says Dispatch is off, ask the person in your reply.",
+      },
+    }),
+  )
+}
+
 function warnOnStderr(text: string): void {
   process.stderr.write(`envoy: ${text}\n`)
 }
@@ -288,7 +387,8 @@ async function stopOpenAsks(text: string): Promise<void> {
     if (input.stop_hook_active === true) return
     const thresholdSeconds = staleAskThresholdSeconds(process.env)
     if (thresholdSeconds === 0) return
-    const stateDirectory = sessionDirectory(process.env, input.session_id)
+    const session = podSession ?? input.session_id
+    const stateDirectory = sessionDirectory(process.env, session)
     if (updateAnsweredMarked(stateDirectory)) return
     const directory = claudeProjectDirectory(
       { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },
@@ -297,7 +397,7 @@ async function stopOpenAsks(text: string): Promise<void> {
     const { dispatch } = await sessionDispatchSettings(
       sessionConfigFile(HOST, process.env),
       process.env,
-      { cwd: directory, session: input.session_id },
+      { cwd: directory, session },
     )
     if (!dispatch.enabled) {
       if (dispatch.error !== null) {
@@ -307,7 +407,7 @@ async function stopOpenAsks(text: string): Promise<void> {
       }
       return
     }
-    const read = await openAsksRead(dispatch, input.session_id, directory)
+    const read = await openAsksRead(dispatch, session, directory)
     if ("reason" in read) {
       process.stderr.write(
         `envoy: the turn-end stale-ask check sent no reminder — ${read.reason}\n`,
@@ -430,12 +530,17 @@ async function answersAfterTakes<Read extends SessionAnswersFilterable>(
   try {
     const directory = pluginDataDirectory(process.env, HOST)
     if (directory === undefined) throw new Error("the plugin's state directory is unset")
-    const [markers, legacy] = await Promise.all([
+    const [markers, legacy, recorded] = await Promise.all([
       readTakenMessages(directory, session, candidates),
       readUserTurnState(userTurnStateFile(directory, session)),
+      HOST === "claude"
+        ? readRecordedTakes(
+            configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude"),
+            session,
+          )
+        : readRecordedTakesFile(codexHostRecordsFile(directory, session), session),
     ])
-    taken = markers
-    for (const row of legacy.rows) taken.add(row.message_id)
+    taken = new Set([...markers, ...recorded, ...legacy.rows.map((row) => row.message_id)])
   } catch (error) {
     process.stderr.write(
       `envoy: could not read message takes; targeted messages without a final command outcome left out — ${messageFor(error)}\n`,
@@ -491,16 +596,12 @@ async function answers(text: string): Promise<never> {
   let printed: number | null = null
   try {
     const input = AnswersInput.parse(JSON.parse(text))
+    const session = podSession ?? input.session_id
     const directory = claudeProjectDirectory(
       { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },
       input.cwd ?? process.cwd(),
     )
-    const { text: message, notice } = await answersMessage(
-      input.session_id,
-      directory,
-      startedAt,
-      by,
-    )
+    const { text: message, notice } = await answersMessage(session, directory, startedAt, by)
     if (notice !== undefined) process.stderr.write(`envoy: ${notice}\n`)
     if (message !== undefined) {
       await Bun.write(
@@ -515,7 +616,7 @@ async function answers(text: string): Promise<never> {
     }
     printed = performance.now()
     await Promise.race([
-      sessionAnswersSettled(input.session_id),
+      sessionAnswersSettled(session),
       Bun.sleep(armedWait("settle", by + ANSWERS_SETTLE_MS)),
     ])
   } catch (error) {
@@ -596,17 +697,20 @@ if (mode === "answers-refresh") {
   if (
     mode !== "open-asks" &&
     mode !== "dispatch-first" &&
+    mode !== "no-native-ask" &&
     mode !== "answers" &&
     mode !== "stop-open-asks"
   ) {
     throw new Error(
-      `session-hook: unknown mode ${JSON.stringify(mode)}; hooks.json names open-asks, dispatch-first or answers at a session's start, and stop-open-asks at a turn's end`,
+      `session-hook: unknown mode ${JSON.stringify(mode)}; hooks.json names open-asks, dispatch-first or answers at a session's start, no-native-ask before an AskUserQuestion call, and stop-open-asks at a turn's end`,
     )
   }
   const text = await Bun.stdin.text()
   if (mode === "answers") await answers(text)
   if (mode === "dispatch-first") {
     await dispatchFirst(JSON.parse(text))
+  } else if (mode === "no-native-ask") {
+    await noNativeAsk(JSON.parse(text))
   } else {
     if (mode === "stop-open-asks") await stopOpenAsks(text)
     else await openAsks(JSON.parse(text))

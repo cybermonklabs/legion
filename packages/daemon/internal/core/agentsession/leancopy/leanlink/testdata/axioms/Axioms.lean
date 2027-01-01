@@ -1,3 +1,6 @@
+prelude
+import Init.Classical
+
 theorem proved : 1 + 1 = 2 := rfl
 
 theorem classical (p : Prop) : p ∨ ¬p := Classical.em p

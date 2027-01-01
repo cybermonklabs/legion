@@ -277,6 +277,48 @@ func TestATaskWithNoStepsRunsTheDefaultSteps(t *testing.T) {
 	}
 }
 
+func TestACheckWithoutARoleGoesToAReviewer(t *testing.T) {
+	t.Parallel()
+	work := Block{ID: "work", Type: "plan_task", Attributes: map[string]string{"role": "implementer"}, Text: "Build it."}
+	for _, tc := range []struct {
+		name       string
+		attributes map[string]string
+		role       string
+		refusal    string
+	}{
+		{name: "no role", attributes: map[string]string{"attests": "work", "agent": "ada", "merges": "false"}, role: "reviewer"},
+		{name: "a tester", attributes: map[string]string{"attests": "work", "role": "tester"}, role: "tester"},
+		{name: "an implementer", attributes: map[string]string{"attests": "work", "role": "implementer"}, role: "implementer"},
+		{name: "a role of the repository", attributes: map[string]string{"attests": "work", "role": "auditor"}, role: "auditor"},
+		{name: "a check that names steps", attributes: map[string]string{"attests": "work", "steps": "tester"}, refusal: "task check needs one role in a task-form plan"},
+		{name: "a check that names an owner", attributes: map[string]string{"attests": "work", "owner": "architect"}, refusal: "task check needs one role in a task-form plan"},
+		{name: "no role and no check", attributes: nil, refusal: "task check needs one role in a task-form plan"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p, err := FromBlocks("plan-md", planDocument, 1, []Block{work, {ID: "check", Type: "plan_task", Attributes: tc.attributes, Text: "Check it."}})
+			if tc.refusal != "" {
+				if err == nil || err.Error() != tc.refusal {
+					t.Fatalf("FromBlocks = %+v, %v; want the refusal %q", p.Tasks, err, tc.refusal)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			check := p.Tasks[1].Authored
+			if check == nil || check.Role != tc.role || !slices.Equal(check.Attests, []string{"work"}) ||
+				check.Agent != tc.attributes["agent"] || (check.Merge != nil) != (tc.attributes["merges"] != "") {
+				t.Fatalf("the check reads as %+v, want the role %s with its own agent, merge mark and checked task", check, tc.role)
+			}
+		})
+	}
+	p, err := FromBlocks("plan-md", planDocument, 1, []Block{{ID: "check", Type: "plan_task", Attributes: map[string]string{"attests": "work"}, Text: "Check it."}})
+	if err != nil || p.TaskForm() {
+		t.Fatalf("a plan that names no role reads as %+v, %v; want it without a runnable task, as before", p.Tasks, err)
+	}
+}
+
 func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 	t.Parallel()
 	p, err := FromBlocks("plan-md", planDocument, 3, []Block{
@@ -399,25 +441,43 @@ func TestTheBlockReadsMergesByItsValue(t *testing.T) {
 	}
 }
 
-func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
-	never := []string{
-		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",
-		"planning-merging", "implementing-merging", "testing-merging", "reviewing-merging", "accepting-merging",
-		"retro-merging", "implementing-testing", "implementing-reviewing", "implementing-accepting",
-		"step-retro", "step-merging",
-	}
-	for _, pair := range phase.MovePairs() {
-		from, to, _ := phase.ParsePair(pair)
-		fires := !slices.Contains(never, pair)
-		if can := CanMoveBack(from, to); can != fires {
-			t.Errorf("CanMoveBack(%s, %s) = %t, want %t", from, to, can, fires)
+func TestCanMoveBackDistinguishesEarlierPlacesFromRepeatedRoles(t *testing.T) {
+	t.Parallel()
+	for _, move := range []struct {
+		from, to phase.Phase
+		want     bool
+	}{
+		{phase.Testing, phase.Implementing, true},
+		{phase.Merging, phase.Retro, true},
+		{phase.Step, phase.Step, true},
+		{phase.Testing, phase.Testing, true},
+		{phase.Reviewing, phase.Reviewing, true},
+		{phase.Accepting, phase.Accepting, false},
+		{phase.Testing, phase.Merging, false},
+	} {
+		if got := CanMoveBack(move.from, move.to); got != move.want {
+			t.Errorf("CanMoveBack(%s, %s) = %t, want %t", move.from, move.to, got, move.want)
 		}
 	}
-	for _, move := range [][2]phase.Phase{{phase.Testing, phase.Reviewing}, {phase.Planning, phase.Implementing}, {phase.Merging, phase.Retro},
-		{phase.Step, phase.Implementing}, {phase.Implementing, phase.Step}, {phase.Step, phase.Step},
-		{phase.Testing, phase.Testing}, {phase.Reviewing, phase.Reviewing}, {phase.Implementing, phase.Implementing}} {
-		if !CanMoveBack(move[0], move[1]) {
-			t.Errorf("CanMoveBack(%s, %s) = false, want a move back", move[0], move[1])
+}
+
+func TestBackwardHookPhasePairsMatchTheHistoricalLines(t *testing.T) {
+	t.Parallel()
+	expected := map[phase.Phase][]phase.Phase{
+		phase.Planning:     {phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Step},
+		phase.Implementing: {phase.Planning, phase.Implementing, phase.Step},
+		phase.Testing:      {phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Step},
+		phase.Reviewing:    {phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Step},
+		phase.Accepting:    {phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Step},
+		phase.Step:         {phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Step},
+		phase.Retro:        {phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Step},
+		phase.Merging:      {phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Step, phase.Retro},
+	}
+	for _, from := range phase.All {
+		for _, to := range phase.All {
+			if got, want := CanMoveBack(from, to), slices.Contains(expected[from], to); got != want {
+				t.Errorf("CanMoveBack(%s, %s) = %t, want %t", from, to, got, want)
+			}
 		}
 	}
 }

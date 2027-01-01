@@ -16,9 +16,11 @@ import (
 )
 
 // RequestStatements holds the statements that request pools sent as store.RequestRole: each text once, with the
-// function that first sent it. A text first sent from a _test.go file or storetest stays marked as test-only until a
-// production file sends it, when the production sender's text and place replace it. Texts that differ only in their cut
-// count as one.
+// function that first sent it and the routes that sent it. A text first sent from a _test.go file or storetest stays
+// marked as test-only until a production file sends it, when the production sender's text, place and arguments replace
+// it. Texts that differ only in their cut count as one. It keeps the arguments of a statement only where the text names
+// a function that runs as its owner. They stay in memory: no fault or log holds them, and a file only where
+// TEST_INDEX_EVIDENCE_DIR asks for the check's evidence.
 type RequestStatements struct {
 	mu   sync.Mutex
 	sent map[string]requestStatement
@@ -26,6 +28,9 @@ type RequestStatements struct {
 
 type requestStatement struct {
 	sql, place string
+	routes     []string
+	args       []any
+	kept       bool
 	testOnly   bool
 }
 
@@ -47,13 +52,12 @@ var mountedRoutes = struct {
 }{sent: map[string]bool{}}
 
 func observeRequests() {
-	store.ObserveMountedRoutesForTest(func(route string) { noteRoute(route, false) })
-	store.ObserveRequestStatementsForTest(func(ctx context.Context, sql string, _ []any) {
+	observeStore(func(route string) { noteRoute(route, false) }, func(ctx context.Context, sql string, args []any) {
 		if own, _ := ctx.Value(ownRequestStatementsKey{}).(*RequestStatements); own != nil {
-			own.add(ctx, sql)
+			own.add(ctx, sql, args)
 			return
 		}
-		if processStatements.add(ctx, sql) {
+		if processStatements.add(ctx, sql, args) {
 			if route := store.RouteOf(ctx); route != "" {
 				noteRoute(route, true)
 			}
@@ -80,7 +84,7 @@ func silentRoutes() []string {
 	return silent
 }
 
-func (s *RequestStatements) add(ctx context.Context, sql string) bool {
+func (s *RequestStatements) add(ctx context.Context, sql string, args []any) bool {
 	text := sql
 	if cut, ok := asof.CutFrom(ctx); ok {
 		text = strings.ReplaceAll(sql, cut.Literal(), "cut")
@@ -88,11 +92,28 @@ func (s *RequestStatements) add(ctx context.Context, sql string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	statement, held := s.sent[text]
-	if held && !statement.testOnly {
-		return true
-	}
-	if sender := sendingPlace(); !held || !sender.testOnly {
+	changed := !held
+	if !held {
+		sender := sendingPlace()
 		statement = requestStatement{sql: sql, place: sender.format(), testOnly: sender.testOnly}
+		if mayCallOwnerRunFunction(sql) {
+			statement.args, statement.kept = slices.Clone(args), true
+		}
+	} else if statement.testOnly {
+		sender := sendingPlace()
+		if !sender.testOnly {
+			statement = requestStatement{sql: sql, place: sender.format()}
+			if mayCallOwnerRunFunction(sql) {
+				statement.args, statement.kept = slices.Clone(args), true
+			}
+			changed = true
+		}
+	}
+	if route := store.RouteOf(ctx); route != "" && !slices.Contains(statement.routes, route) {
+		statement.routes = append(statement.routes, route)
+		changed = true
+	}
+	if changed {
 		if s.sent == nil {
 			s.sent = map[string]requestStatement{}
 		}
@@ -137,13 +158,16 @@ func (s *RequestStatements) serverStatements() (server []requestStatement, tests
 }
 
 const (
-	modulePrefix     = "github.com/sjawhar/envoy/"
-	storePackage     = modulePrefix + "internal/dispatch/store"
-	storetestPackage = storePackage + "/storetest"
+	modulePrefix       = "github.com/sjawhar/envoy/"
+	storePackage       = modulePrefix + "internal/dispatch/store"
+	storetestPackage   = storePackage + "/storetest"
+	explaintestPackage = modulePrefix + "internal/explaintest"
+	asofPackage        = modulePrefix + "internal/dispatch/asof"
 )
 
 var sendingFiles = []string{
-	"owner_rules.go", "pool.go", "pool_cut.go", "request_pool.go", "request_statements.go", "viewer.go", "writebatch.go",
+	"decorator.go", "owner_rules.go", "pool.go", "pool_one_trip.go", "read_snapshot.go", "request_pool.go", "request_statements.go", "request_statements_testhooks.go", "tx.go", "viewer.go",
+	"writebatch.go",
 }
 
 var forwardingMethods = []string{"Exec", "Query", "QueryRow", "SendBatch"}
@@ -164,7 +188,8 @@ func (p senderPlace) format() string {
 func isTestSender(function, file string) bool {
 	return strings.HasSuffix(file, "_test.go") ||
 		strings.HasPrefix(function, storetestPackage+".") ||
-		strings.HasPrefix(function, storetestPackage+"/")
+		strings.HasPrefix(function, storetestPackage+"/") ||
+		strings.HasPrefix(function, explaintestPackage+".")
 }
 
 func sendingPlace() senderPlace {
@@ -173,8 +198,9 @@ func sendingPlace() senderPlace {
 	for {
 		frame, more := frames.Next()
 		file := path.Base(frame.File)
-		inStore := strings.HasPrefix(frame.Function, storePackage+".") || strings.HasPrefix(frame.Function, storetestPackage+".")
-		if !strings.HasPrefix(frame.Function, "github.com/jackc/") && !(inStore && slices.Contains(sendingFiles, file)) {
+		sends := strings.HasPrefix(frame.Function, storePackage+".") || strings.HasPrefix(frame.Function, storetestPackage+".") ||
+			strings.HasPrefix(frame.Function, asofPackage+".")
+		if !strings.HasPrefix(frame.Function, "github.com/jackc/") && !(sends && slices.Contains(sendingFiles, file)) {
 			testOnly := isTestSender(frame.Function, file)
 			method := frame.Function[strings.LastIndexByte(frame.Function, '.')+1:]
 			if !testOnly || !slices.Contains(forwardingMethods, method) {

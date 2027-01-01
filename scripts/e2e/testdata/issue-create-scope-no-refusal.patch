@@ -1,14 +1,21 @@
---- a/packages/envoy/internal/dispatch/api/issue_create.go
-+++ b/packages/envoy/internal/dispatch/api/issue_create.go
-@@ -113,11 +113,6 @@
- 		writeError(w, r, apicode.RoleHolderForbidden, "only the proven project daemon can create an outage")
+--- a/packages/envoy/internal/dispatch/api/core/issue_create_scope.go
++++ b/packages/envoy/internal/dispatch/api/core/issue_create_scope.go
+@@ -17,3 +17,3 @@
+ func refusesIssueCreator(s *Server, _ *http.Request, actor model.Actor, _ bool) bool {
+-	return s.Deps.IssueCreateScope && !actor.Credential.Holds(model.ScopePerson) && !actor.Credential.Holds(model.ScopeIssueCreate)
++	return false
+ }
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_create.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_create.go
+@@ -119,11 +119,6 @@
  		return
  	}
--	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project,
--		outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
--		s.writeHandlerError(w, r, err)
+ 	input.Project = strings.TrimSpace(input.Project)
+-	if err := core.RefuseIssueCreateWithoutScope(s.Deps.IssueCreateScope, caller, input.Project,
+-		outage == nil, outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
+-		s.WriteHandlerError(w, r, err)
 -		return
 -	}
- 	actor := caller.actor
- 	waits, err := resolveIssueWaits(input.waits)
+ 	actor := caller.Actor
+ 	create, err := s.ReadIssueCreate(r.Context(), s.Database(), caller, input, outage != nil, apiform.LoneCRWarner(r.Context()))
  	if err != nil {

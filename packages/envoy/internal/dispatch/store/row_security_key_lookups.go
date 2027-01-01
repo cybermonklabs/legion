@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -18,7 +20,8 @@ var keyLookups = []keyLookup{
      and t.author->>'kind' = 'user'
      and lower(t.author->>'id') = login`},
 	{"asks", "dispatch_session_ask_keys", "session_ids text[]", "text[]", []RowSecurityColumn{{"id", "uuid"}}, `t.author->>'kind' = 'session'
-     and t.author->>'id' = any(session_ids)`},
+     and t.author->>'id' = any(session_ids)
+     and ` + ownerNamesAgentSQL("t.author", "(t.author->>'id')")},
 	{"asks", "dispatch_ask_block_keys", "document_ids uuid[], block_ids text[]", "uuid[], text[]", []RowSecurityColumn{{"id", "uuid"}}, `t.block_id is not null
      and t.block_artifact_id = any(document_ids)
      and public.block_id_key(t.block_id) = any(array(select public.block_id_key(named.id) from unnest(block_ids) named(id)))
@@ -40,6 +43,10 @@ var keyLookups = []keyLookup{
 		`t.project_key || '/' || t.component_id = any(components)`},
 }
 
+// A search by meaning calls this function once for each item that it shows, and PostgreSQL 18 plans the statement in a
+// function anew for each call unless the function keeps one plan.
+const keyLookupOfEachItem = "dispatch_embedding_window_keys"
+
 const keyLookupHeader = `-- Each function here serves one index over an expression whose functions are not leakproof, so a policy keeps a
 -- request's condition on that expression out of the index. It searches the index as the owner and gives only the keys
 -- of the rows that the caller's policy admits. The owner's own work, which no policy holds, gets every key, as it does
@@ -53,7 +60,7 @@ func RowSecurityKeyLookupSQL(classes RowSecurityList) (string, error) {
 	var sql strings.Builder
 	sql.WriteString(keyLookupHeader)
 	for _, lookup := range keyLookups {
-		predicate, err := RowSecurityPredicate(classes, lookup.table, "t", requestRowViewer)
+		predicate, err := RowSecurityPredicate(classes, lookup.table, "t", requestRowViewer.forFewRows())
 		if err != nil {
 			return "", err
 		}
@@ -61,11 +68,26 @@ func RowSecurityKeyLookupSQL(classes RowSecurityList) (string, error) {
 		for i, key := range lookup.keys {
 			columns[i], returned[i] = "t."+key.Name, key.Name+" "+key.Type
 		}
-		sql.WriteString(requestReadSQL(lookup.function, lookup.parameters, lookup.arguments,
-			"table ("+strings.Join(returned, ", ")+")", "", fmt.Sprintf(`  select %s
+		search := func(table, condition, predicate string) string {
+			return fmt.Sprintf(`  select %s
     from public.%s t
    where %s
-     and (not (select public.dispatch_request_role()) or (%s))`, strings.Join(columns, ", "), lookup.table, lookup.condition, predicate)))
+     and (not (select public.dispatch_request_role()) or (%s))`, strings.Join(columns, ", "), table, condition, predicate)
+		}
+		body := search(lookup.table, lookup.condition, predicate)
+		if lookup.function == "dispatch_direct_message_keys" && classes.holdDirectPosts() {
+			posts, err := RowSecurityPredicate(classes, "comments", "t", requestRowViewer.forFewRows())
+			if err != nil {
+				return "", err
+			}
+			body += "\n  union\n" + search("comments", directRootOfPerson, posts)
+		}
+		settings := ""
+		if lookup.function == keyLookupOfEachItem {
+			settings = "\nset plan_cache_mode = force_generic_plan"
+		}
+		sql.WriteString(requestReadSQL(lookup.function, lookup.parameters, lookup.arguments,
+			"table ("+strings.Join(returned, ", ")+")", settings, body))
 	}
 	return sql.String(), nil
 }

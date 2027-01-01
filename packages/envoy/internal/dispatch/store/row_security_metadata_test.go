@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -9,75 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 )
-
-func TestCanonicalForeignKeysRetainTheirOriginalCatalogIdentity(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	ctx := context.Background()
-	for _, original := range rowSecurityOriginalForeignKeys {
-		var columns, parentColumns []string
-		var parent, update, delete, match string
-		var deferrable, deferred, validated bool
-		err := database.Pool.QueryRow(ctx, `select
-			array(select a.attname::text from unnest(c.conkey) with ordinality k(attnum, ordinal)
-				join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum order by k.ordinal),
-			p.relname::text,
-			array(select a.attname::text from unnest(c.confkey) with ordinality k(attnum, ordinal)
-				join pg_attribute a on a.attrelid = c.confrelid and a.attnum = k.attnum order by k.ordinal),
-			c.confupdtype::text, c.confdeltype::text, c.confmatchtype::text,
-			c.condeferrable, c.condeferred, c.convalidated
-			from pg_constraint c join pg_class p on p.oid = c.confrelid
-			where c.conrelid = ('public.' || $1)::regclass and c.conname = $2 and c.contype = 'f'`, original.Table, original.Name).
-			Scan(&columns, &parent, &parentColumns, &update, &delete, &match, &deferrable, &deferred, &validated)
-		if err != nil {
-			t.Errorf("original %s.%s: %v", original.Table, original.Name, err)
-			continue
-		}
-		if !slices.Equal(columns, original.Columns) || parent != original.Parent || !slices.Equal(parentColumns, original.ParentColumns) || update != original.OnUpdate || delete != original.OnDelete || match != original.Match || deferrable != original.Deferrable || deferred != original.InitiallyDeferred || validated != original.Validated {
-			t.Errorf("%s.%s catalog identity/actions differ from canonical original", original.Table, original.Name)
-		}
-	}
-	if _, err := RowSecurityForeignKeys(RowSecurityClasses, "absent_relation"); err == nil {
-		t.Fatal("unknown relation returned foreign key metadata")
-	}
-	for name := range RowSecurityClasses {
-		keys, err := RowSecurityForeignKeys(RowSecurityClasses, name)
-		if err != nil {
-			t.Errorf("%s: %v", name, err)
-			continue
-		}
-		for _, key := range keys {
-			if !key.Eligible && key.Reason == "" {
-				t.Errorf("%s has no protection binding or exclusion", key.Name)
-			}
-		}
-	}
-}
-
-func TestCanonicalForeignKeyBindingsDoNotDependOnLiveConstraints(t *testing.T) {
-	t.Parallel()
-	keys, err := RowSecurityForeignKeys(RowSecurityClasses, "messages")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var home, quote bool
-	for _, key := range keys {
-		if key.Name == "messages_issue_key_fkey" {
-			home = key.Eligible && slices.Equal(key.ProtectionColumns, []string{"project_key"}) && slices.Equal(key.ParentProtectionColumns, []string{"project_key"}) && key.OnDelete == "a"
-		}
-		if key.Name == "messages_in_reply_to_fkey" {
-			quote = !key.Eligible && key.Reason != ""
-		}
-	}
-	if !home || !quote {
-		t.Fatalf("home binding=%t quoted-source exclusion=%t; metadata=%+v", home, quote, keys)
-	}
-	keys[0].Columns[0] = "changed_by_caller"
-	fresh, err := RowSecurityForeignKeys(RowSecurityClasses, "messages")
-	if err != nil || fresh[0].Columns[0] == "changed_by_caller" {
-		t.Fatalf("caller changed canonical identity: %+v (%v)", fresh, err)
-	}
-}
 
 func TestWriterPlacementDistinguishesCredentialRecipientAndUnknownProject(t *testing.T) {
 	t.Parallel()
@@ -133,6 +66,106 @@ func TestWriterPlacementDistinguishesCredentialRecipientAndUnknownProject(t *tes
 	}
 }
 
+// TestARowOfAPersonsOwnTokenIsThatPersons: such a token writes as a session that has no id and names the person as its
+// owner. A row without a project is then the person's, by the rule of a table and by the keys of a writer alike, and a
+// restricted member reads their own. The control gives the row to the session without an id, and its writer reads nothing.
+func TestARowOfAPersonsOwnTokenIsThatPersons(t *testing.T) {
+	t.Parallel()
+	const token = `{"kind":"session","id":"","owner":"carol"}`
+	database, classes := openLateLinkStore(t)
+	predicate, err := RowSecurityPredicate(classes, "graph_nodes", "t", RowSecurityViewer{Projects: "'{}'::text[]", Open: "false", Parties: "'{person:carol}'::text[]"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes := 0
+	nodeOf := func(actor string) (owner string, carolReads bool) {
+		t.Helper()
+		nodes++
+		id := fmt.Sprintf("6e000000-0000-4000-8000-0000000003%02d", nodes)
+		changeRow(t, database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			values ('comment', $1, 'comment', 'project', 'live', now(), $2, 0)`, id, actor)
+		if err := database.Pool.QueryRow(t.Context(), `select coalesce(owner, ''), coalesce((`+predicate+`), false) from graph_nodes t where kind = 'comment' and id = $1`, id).
+			Scan(&owner, &carolReads); err != nil {
+			t.Fatalf("read the node of %s: %v", actor, err)
+		}
+		return owner, carolReads
+	}
+	for _, row := range []struct {
+		actor, owner, writer string
+		person, carolReads   bool
+	}{
+		{actor: `{"kind":"user","id":"carol"}`, owner: "person:carol", writer: "person:carol", person: true, carolReads: true},
+		{actor: token, owner: "person:carol", writer: "person:carol", person: true, carolReads: true},
+		{actor: `{"kind":"session","owner":"carol"}`, owner: "person:carol", writer: "person:carol", person: true, carolReads: true},
+		{actor: `{"kind":"user","id":"Carol"}`, owner: "person:Carol", writer: "person:Carol", person: true},
+		{actor: `{"kind":"session","id":"","owner":"Carol"}`, owner: "person:Carol", writer: "person:Carol", person: true},
+		{actor: `{"kind":"session","id":"a-session","owner":"carol"}`, owner: "session:a-session", writer: "session:a-session"},
+		{actor: `{"kind":"session","id":"","owner":""}`, owner: "session:", writer: "session:talk"},
+		{actor: `{"kind":"session","id":""}`, owner: "session:", writer: "session:talk"},
+		{actor: `{"kind":"session"}`, owner: "", writer: "session:talk"},
+	} {
+		if owner, reads := nodeOf(row.actor); owner != row.owner || reads != row.carolReads {
+			t.Errorf("the node of %s is held by %q and read by carol: %t, want %q and %t", row.actor, owner, reads, row.owner, row.carolReads)
+		}
+		parties := []string{}
+		if row.person {
+			parties = []string{row.writer}
+		}
+		var writer string
+		var held []string
+		if err := database.Pool.QueryRow(t.Context(), `select owner, parties from public.dispatch_writer_keys($1::jsonb, null, null, false, 'session:talk', null)`, row.actor).
+			Scan(&writer, &held); err != nil {
+			t.Fatalf("the keys of the writer %s: %v", row.actor, err)
+		}
+		if writer != row.writer || !slices.Equal(held, parties) {
+			t.Errorf("a file that %s writes in a conversation is held by %q with the parties %q, want %q and %q", row.actor, writer, held, row.writer, parties)
+		}
+	}
+
+	entry := classes["graph_nodes"]
+	entry.Owner = `'session:' || (t.made_by ->> 'id')`
+	classes["graph_nodes"] = entry
+	stamp, err := classes.stampSQL("graph_nodes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	changeRow(t, database, stamp)
+	if owner, reads := nodeOf(token); owner != "session:" || reads {
+		t.Errorf("control: the node of a token is held by %q and read by carol: %t, want the session without an id and false", owner, reads)
+	}
+}
+
+func TestATupleWithoutAWriterBelongsToTheActorOfItsEvent(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	changeRow(t, database, `alter table graph_tuples alter column who drop not null`)
+	var event int64
+	if err := database.Pool.QueryRow(t.Context(), `insert into events (seq, type, actor, payload, notify)
+		values (0, 'test.tuple', '{"kind":"user","id":"carol"}', '{}', false) returning id`).Scan(&event); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		id    string
+		who   any
+		event int64
+		owner string
+	}{
+		{"by-event", nil, event, "person:carol"},
+		{"by-writer", `{"kind":"user","id":"dave"}`, event, "person:dave"},
+		{"by-nobody", nil, 0, "deployment"},
+	} {
+		changeRow(t, database, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ('comment', $1, 'mentions', 'issue', 'OPEN-1', now(), $2::jsonb, $3)`, row.id, row.who, row.event)
+		var owner string
+		if err := database.Pool.QueryRow(t.Context(), `select `+RowSecurityClasses["graph_tuples"].Owner+` from graph_tuples t where t.from_id = $1`, row.id).Scan(&owner); err != nil {
+			t.Fatalf("read the owner of the tuple %s: %v", row.id, err)
+		}
+		if owner != row.owner {
+			t.Errorf("the tuple %s belongs to %s, want %s", row.id, owner, row.owner)
+		}
+	}
+}
+
 func TestCanonicalPlacementReadsParentAndKnownAbsentProject(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -161,27 +194,12 @@ func TestCanonicalPlacementReadsParentAndKnownAbsentProject(t *testing.T) {
 	}
 }
 
-func TestLaterSurfaceActivationDoesNotRewriteTheContentMigration(t *testing.T) {
-	t.Parallel()
-	classes := maps.Clone(RowSecurityClasses)
-	entry := classes["refs"]
-	entry.Surface, entry.Unkeyed = "fixture-later-surface", true
-	classes["refs"] = entry
-	RegisterRowSecuritySurface(classes, "fixture-later-surface")
-	if classes["refs"].Unkeyed {
-		t.Fatal("surface registration did not activate its canonical relation")
-	}
-	if classes["messages"].Unkeyed != RowSecurityClasses["messages"].Unkeyed {
-		t.Fatal("registering another surface changed content activation")
-	}
-}
-
 func TestInactiveBaselineParentPropagatesOnlyToInstalledChildren(t *testing.T) {
 	t.Parallel()
 	classes := contentSQLRegistry()
 	database := openTestStore(t)
 	ctx := context.Background()
-	for _, parent := range []string{"issues", "graph_nodes", "comments"} {
+	for _, parent := range []string{"issues", "graph_nodes", "artifacts"} {
 		statement, err := classes.propagateSQL(parent, contentSQLTables())
 		if err != nil {
 			t.Fatal(err)
@@ -193,14 +211,11 @@ func TestInactiveBaselineParentPropagatesOnlyToInstalledChildren(t *testing.T) {
 		}
 	}
 	seedRowSecurityFile(t, database)
-	changeRow(t, database, `insert into comments (id, artifact_id, author, body)
-		values ($1, $2, '{"kind":"user","id":"carol","project":"ALPHA"}', 'names a session')`, rowSecuritySource, rowSecurityFile)
-	changeRow(t, database, `insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
-		values ($1, 'session:recipient', 'btw', 'recipient')`, rowSecuritySource)
-	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comment_mentions t`), `{"project_key":"ALPHA"}`)
-	contentCredentialWrite(t, database, "carol", "BETA", rowSecurityEditSource, rowSecuritySource)
-	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comments t`), `{"project_key":"BETA"}`)
-	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comment_mentions t`), `{"project_key":"BETA"}`)
+	changeRow(t, database, rowSecurityInsertRetirement, rowSecurityFile)
+	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, rowSecurityReadRetirement), rowSecurityAlphaRetirement)
+	contentCredentialWrite(t, database, "carol", "BETA", rowSecurityNewVersion, rowSecurityFile)
+	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from artifacts t`), rowSecurityMovedFile)
+	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, rowSecurityReadRetirement), rowSecurityBetaRetirement)
 }
 
 func TestCanonicalFillScheduleContainsEachTableOnce(t *testing.T) {
@@ -218,9 +233,93 @@ func TestCanonicalFillScheduleContainsEachTableOnce(t *testing.T) {
 		if index == 0 && (fill.table != "agent_sessions" || fill.over != "events" || fill.statement != sessionsOfEvents) {
 			t.Errorf("first fill = %+v, want historical sessions", fill)
 		}
+		if index == 1 && progress != "agent_sessions_projects" {
+			t.Errorf("second fill = %+v, want the projects of the historical sessions before each table that takes them", fill)
+		}
 	}
 	if !seen["search_records"] || !seen["search_opened_hits"] || !seen["messages"] || !seen["agent_sessions_keys"] {
 		t.Fatalf("active content fills missing: %v", seen)
+	}
+}
+
+func TestTheGraphsTuplesAreFilledAfterEveryOtherTable(t *testing.T) {
+	t.Parallel()
+	joined := maps.Clone(RowSecurityClasses)
+	for name, table := range joined {
+		if table.Surface != "" {
+			table.Unkeyed, table.Activated = false, true
+			joined[name] = table
+		}
+	}
+	for name, table := range map[string]RowSecurityTable{"graph_nodes": joined["graph_nodes"], "graph_tuples": joined["graph_tuples"]} {
+		if !table.installed() {
+			t.Fatalf("%s is not installed in the joined list, so the test proves nothing", name)
+		}
+	}
+	fills := joined.keyFills()
+	if last := fills[len(fills)-1].table; last != "graph_tuples" {
+		t.Errorf("the last fill is %s, want graph_tuples", last)
+	}
+	if at := slices.IndexFunc(fills, func(fill keyFill) bool { return fill.table == "graph_tuples" }); at != len(fills)-1 {
+		t.Errorf("graph_tuples is filled at place %d of %d: a table that is filled earlier takes its keys from it", at, len(fills))
+	}
+}
+
+func copiesFilledTooEarly(classes RowSecurityList) []string {
+	place := map[string]int{}
+	for index, fill := range classes.keyFills() {
+		place[fill.table] = index
+	}
+	var early []string
+	for _, name := range slices.Sorted(maps.Keys(classes)) {
+		at, filled := place[name]
+		if !filled {
+			continue
+		}
+		for _, source := range classes[name].edges() {
+			from, sourceFilled := place[source.Table]
+			if source.Copy && sourceFilled && source.Table != name && from > at && !classes.changeStamps(source.Table, name) {
+				early = append(early, name+" before "+source.Table)
+			}
+		}
+	}
+	return slices.Compact(early)
+}
+
+// TestEachCopiedTableIsFilledBeforeItsCopy: a copy whose source is filled after it and does not stamp it again would
+// keep no keys for good, because its own fill has ended by then. The control is a loop of tables.
+func TestEachCopiedTableIsFilledBeforeItsCopy(t *testing.T) {
+	t.Parallel()
+	if early := copiesFilledTooEarly(RowSecurityClasses); len(early) != 0 {
+		t.Errorf("filled before the table that they copy from: %v", early)
+	}
+	copies := func(from string) RowSecurityTable {
+		return RowSecurityTable{Class: RowSecurityLink, Parents: []RowSecurityParent{{Table: from, On: "p.id = t.id", Copy: true}}}
+	}
+	loop := RowSecurityList{"first": copies("second"), "second": copies("third"), "third": copies("first")}
+	if early := copiesFilledTooEarly(loop); !slices.Equal(early, []string{"third before first"}) {
+		t.Errorf("a loop of three copies gives %v, want its one edge that stands the wrong way round", early)
+	}
+}
+
+func TestOwnerInferenceEndsAtACycleAndFindsAnOwnerBeyondIt(t *testing.T) {
+	t.Parallel()
+	for _, owned := range []bool{false, true} {
+		t.Run(fmt.Sprintf("owned=%t", owned), func(t *testing.T) {
+			classes := RowSecurityList{
+				"first":  {Class: RowSecurityLink, Parents: from{rowOf("second", "p.id = t.id")}},
+				"second": {Class: RowSecurityLink, Parents: from{rowOf("first", "p.id = t.id"), rowOf("source", "p.id = t.id")}},
+				"source": {Class: RowSecurityProject},
+			}
+			if owned {
+				classes["source"] = RowSecurityTable{Class: RowSecurityOwned}
+			}
+			for _, name := range []string{"first", "second"} {
+				if got := classes.HoldsOwner(name); got != owned {
+					t.Errorf("%s holds an owner: %t, want %t", name, got, owned)
+				}
+			}
+		})
 	}
 }
 

@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,12 +15,15 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	corev1 "k8s.io/api/core/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -54,7 +56,7 @@ func pluginTestLocator(token claim.Token) *runtime.Locator {
 	return &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "4242:1", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
 }
 
-func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing(t *testing.T) {
+func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootOnlyForWorkItOwesChargingNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	cfg := testConfig(t)
@@ -84,7 +86,7 @@ func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing(t *test
 			PluginContract: contracts[architect], Locator: pluginTestLocator(architect)},
 		supervise.Claim{Token: implementer, Project: project, Tree: root, Issue: root, Role: claim.RoleImplementer,
 			Generation: 1, State: supervise.StateReady, Session: "ses_implementer", SessionFile: sessionFiles[implementer],
-			PluginContract: contracts[implementer], Locator: pluginTestLocator(implementer)},
+			PluginContract: contracts[implementer], Locator: pluginTestLocator(implementer), Pending: owedTask(implementer)},
 	)
 	rt := fake.NewRuntime()
 	rt.RefuseRunningPrevious = true
@@ -93,40 +95,35 @@ func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing(t *test
 
 	d := startDaemonLogging(t, cfg, o, jsonLogger(logs))
 
-	for _, token := range []claim.Token{architect, implementer} {
-		stale := *pluginTestLocator(token)
-		testwait.Eventually(t, "the stale-plugin relaunch of "+string(token), func() bool {
-			loc := d.claim(token).Locator
-			return loc != nil && loc.Incarnation != stale.Incarnation
-		})
-		resumes := resumesOf(rt, token)
-		if len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != sessionFiles[token] || resumes[0].Spec.Generation != 2 {
-			t.Fatalf("resumed %+v, want one resume of %s's recorded session at generation 2", resumes, token)
-		}
-		if c := d.claim(token); c.Generation != 2 || c.Budgets.LaunchFailures != 0 || c.Budgets.Deaths != 0 {
-			t.Fatalf("%s after the stale-plugin relaunch is at generation %d with budgets %+v, want generation 2 and zero budgets",
-				token, c.Generation, c.Budgets)
-		}
-		wantStoppedBeforeResumed(t, rt, stale)
+	stale := *pluginTestLocator(implementer)
+	testwait.Eventually(t, "the stale-plugin relaunch of "+string(implementer), func() bool {
+		loc := d.claim(implementer).Locator
+		return loc != nil && loc.Incarnation != stale.Incarnation
+	})
+	resumes := resumesOf(rt, implementer)
+	if len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != sessionFiles[implementer] || resumes[0].Spec.Generation != 2 {
+		t.Fatalf("resumed %+v, want one resume of %s's recorded session at generation 2", resumes, implementer)
+	}
+	if c := d.claim(implementer); c.Generation != 2 || c.Budgets.LaunchFailures != 0 || c.Budgets.Deaths != 0 {
+		t.Fatalf("%s after the stale-plugin relaunch is at generation %d with budgets %+v, want generation 2 and zero budgets",
+			implementer, c.Generation, c.Budgets)
+	}
+	wantStoppedBeforeResumed(t, rt, stale)
+
+	if c := d.claim(architect); c.Generation != 1 || c.Locator == nil || c.Locator.Incarnation != pluginTestLocator(architect).Incarnation {
+		t.Fatalf("the idle %s owing no work = generation %d on %+v, want its process kept at generation 1", architect, c.Generation, c.Locator)
+	}
+	if resumes := resumesOf(rt, architect); len(resumes) != 0 {
+		t.Fatalf("resumed %+v, want no relaunch of %s: an older plugin alone restarts no agent", resumes, architect)
 	}
 	lines := loggedLines(t, logs.String(), "supervise: the process speaks another plugin contract; relaunching it onto the current plugin")
-	if len(lines) != 2 {
-		t.Fatalf("relaunch log lines = %d, want one per claim (log: %s)", len(lines), logs.String())
-	}
-	seen := map[claim.Token]bool{}
-	for _, line := range lines {
-		token := claim.Token(line["claim"].(string))
-		if line["pluginContract"] != float64(contracts[token]) || line["daemonApiVersion"] != float64(api.DaemonAPIVersion()) || line["trigger"] != "boot" {
-			t.Fatalf("relaunch log line of %s = %+v, want pluginContract %d, daemonApiVersion %d, trigger boot",
-				token, line, contracts[token], api.DaemonAPIVersion())
-		}
-		seen[token] = true
-	}
-	if !seen[architect] || !seen[implementer] {
-		t.Fatalf("relaunch log lines = %+v, want one naming each claim", lines)
+	if len(lines) != 1 || lines[0]["claim"] != string(implementer) || lines[0]["pluginContract"] != float64(contracts[implementer]) ||
+		lines[0]["daemonApiVersion"] != float64(api.DaemonAPIVersion()) || lines[0]["trigger"] != "boot" {
+		t.Fatalf("relaunch log lines = %+v, want one naming %s, pluginContract %d, daemonApiVersion %d, trigger boot",
+			lines, implementer, contracts[implementer], api.DaemonAPIVersion())
 	}
 	if calls := rt.CallsOf("Spawn"); len(calls) != 0 {
-		t.Fatalf("spawned %v, want every relaunch to resume the recorded session instead", calls)
+		t.Fatalf("spawned %v, want the relaunch to resume the recorded session instead", calls)
 	}
 }
 
@@ -242,7 +239,7 @@ func TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot(t *testing.T) {
 			PluginContract: api.DaemonAPIVersion(), Locator: pluginTestLocator(current)},
 		supervise.Claim{Token: stale, Project: project, Tree: root, Issue: root, Role: claim.RoleImplementer,
 			Generation: 1, State: supervise.StateReady, Session: "ses_implementer", SessionFile: filepath.Join(cfg.StateDir, "implementer.jsonl"),
-			PluginContract: 0, Locator: pluginTestLocator(stale)},
+			PluginContract: 0, Locator: pluginTestLocator(stale), Pending: owedTask(stale)},
 	)
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})
@@ -271,6 +268,169 @@ func TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot(t *testing.T) {
 		if line["claim"] == string(current) {
 			t.Fatalf("relaunch log line named the current-contract claim: %+v", line)
 		}
+	}
+}
+
+func TestStaleKubernetesPluginRefreshFollowsTheLaunchBackend(t *testing.T) {
+	t.Parallel()
+	const issue, pod = "LEGION-451", "7d2b5e90-1c4a-4e36-b8f7-03a9c6d1e5b8"
+	for _, tc := range []struct {
+		name        string
+		role        claim.Role
+		standing    phase.Phase
+		recorded    runtime.Backend
+		launch      runtime.Backend
+		selected    bool
+		admitScoped bool
+	}{
+		{name: "unlisted Claude reviewer", role: claim.RoleReviewer, standing: phase.Reviewing,
+			recorded: runtime.BackendClaude, launch: runtime.BackendOmp},
+		{name: "unlisted former global Codex implementer", role: claim.RoleImplementer, standing: phase.Implementing,
+			recorded: runtime.BackendCodex, launch: runtime.BackendOmp},
+		{name: "listed former global Codex implementer", role: claim.RoleImplementer, standing: phase.Implementing,
+			recorded: runtime.BackendCodex, selected: true},
+		{name: "selected Codex implementer", role: claim.RoleImplementer, standing: phase.Implementing,
+			recorded: runtime.BackendCodex, launch: runtime.BackendCodex, selected: true, admitScoped: true},
+		{name: "removed scoped Codex implementer", role: claim.RoleImplementer, standing: phase.Implementing,
+			recorded: runtime.BackendCodex, admitScoped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st := openClaimsStore(t, isolatedOutboxPool(t))
+			cfg := config.Config{
+				Project: "LEGION", StateDir: t.TempDir(), CodexIssues: []string{},
+				WorkerBackends:      map[claim.Role]runtime.Backend{claim.RoleReviewer: runtime.BackendOmp, claim.RoleImplementer: runtime.BackendOmp},
+				DispatchTokenBroker: true,
+				Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
+					AgentSecrets: &config.AgentSecretsConfig{ExchangeAudience: "agent-secrets"},
+					Sandbox: config.SandboxConfig{Type: config.SandboxMicroVM,
+						MicroVM: &config.MicroVMConfig{ComputeClass: "example-microvm"}},
+					Pod: config.PodConfig{
+						Env: map[string]string{runtime.CodexURLVariable: "https://models.example/v1",
+							runtime.CodexModelVariable: "openai/gpt-example:xhigh"},
+						Volumes: []corev1.Volume{{Name: "gateway", VolumeSource: corev1.VolumeSource{
+							Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{
+								ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Audience: "models.example", Path: filepath.Base(runtime.CodexPodTokenFile)},
+							}}},
+						}}},
+						VolumeMounts: []corev1.VolumeMount{{Name: "gateway", MountPath: filepath.Dir(runtime.CodexPodTokenFile)}},
+					},
+				}},
+			}
+			if tc.selected {
+				cfg.CodexIssues = []string{issue}
+			}
+			if err := cfg.CheckCodex(); err != nil {
+				t.Fatalf("the fixture's Codex configuration: %v", err)
+			}
+			readPolicy := func() *codexIssuePolicy {
+				policy, err := readCodexIssuePolicy(ctx, cfg, st.Pool())
+				if err != nil {
+					t.Fatal(err)
+				}
+				return policy
+			}
+			var policy *codexIssuePolicy
+			if tc.selected && tc.admitScoped {
+				policy = readPolicy()
+			}
+			admissionConfig := cfg
+			admissionConfig.CodexIssues = nil
+			if tc.admitScoped {
+				admissionConfig.CodexIssues = []string{issue}
+			}
+			records := codexAdmissionRecords{Store: record.NewStore(), cfg: admissionConfig}
+			if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				_, err := seedIssueAt(ctx, tx, records, runningRoot(issue, phase.Admitted), phase.Admitted)
+				return err
+			}); err != nil {
+				t.Fatalf("admit %s through the production admission recorder: %v", issue, err)
+			}
+			c := previousClaim(t, cfg, issue, issue, tc.role, supervise.StateReady)
+			c.PluginContract, c.Pending = api.DaemonAPIVersion()-1, owedTask(c.Token)
+			c.SessionRun.Backend = tc.recorded
+			if tc.recorded == runtime.BackendCodex {
+				c.Session = "1fb92f99-dfff-49ec-ac68-fec98eb307eb"
+			}
+			locator := func(generation uint64) runtime.Locator {
+				return runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: c.Token, Incarnation: runtime.SandboxIncarnation(pod, generation),
+					Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-451", PodUID: pod, Container: runtime.IssuePodContainer, Generation: generation}}
+			}
+			c.Locator = new(locator(c.Generation))
+			seedWorkflowTreeIn(t, st, c.Project, runningRoot(issue, tc.standing), c)
+			stored, err := st.LiveClaims(ctx, c.Project)
+			if err != nil || len(stored) != 1 || stored[0].Token != c.Token || stored[0].RecordedSessionBackend() != tc.recorded {
+				t.Fatalf("restore %s with recorded backend %s: claims %v, error %v", c.Token, tc.recorded, stored, err)
+			}
+			if policy == nil {
+				policy = readPolicy()
+			}
+			promptBundle, err := prompts.New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			builder := specs{
+				stateDir: cfg.StateDir, project: c.Project, runtimeName: cfg.Runtime.Name, prompts: promptBundle, log: quietLogger(),
+				backendFor: cfg.BackendFor, codexIssues: policy, plugins: &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1"},
+			}
+			spec, err := builder.SpawnSpec(ctx, stored[0])
+			if tc.launch == "" {
+				var mismatch *codexAdmissionMismatch
+				if !errors.As(err, &mismatch) {
+					t.Fatalf("building the launch of %s: %v, want an admission mismatch", c.Token, err)
+				}
+			} else if err != nil || spec.Backend != tc.launch || spec.KeepIssueVolume != (tc.launch == runtime.BackendCodex) {
+				t.Fatalf("building the launch of %s: backend %q, keep volume %t, error %v; want %q, keep volume %t",
+					c.Token, spec.Backend, spec.KeepIssueVolume, err, tc.launch, tc.launch == runtime.BackendCodex)
+			}
+
+			sup, rt := newPluginSupervisor(t, api.DaemonAPIVersion(), true)
+			onTheClaimsStore(sup, st, false)
+			gated := gateLaunch(st, &projectRelease{}, nil)
+			gated.codexIssues = policy
+			sup.deps.Store = gated
+			sup.deps.Specs, sup.deps.NoPluginInstall = builder, noPluginInstallWithAdmission(cfg, policy)
+			sup.deps.Worker = func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) }
+			rt.ScriptSpawn(fake.SpawnResult{Locator: locator(c.Generation + 1)})
+			if _, err := sup.restore(ctx, stored); err != nil {
+				t.Fatalf("restore the claim from the store: %v", err)
+			}
+			queuedForRefresh := false
+			s := &supervision{cfg: cfg, log: quietLogger(), supervisor: sup, plan: plan{pluginRelaunchable: true, codexIssues: policy},
+				refreshGate: sup.deps.RefreshGate,
+				afterRefreshAdmit: func(token claim.Token, _ *supervise.RefreshCredit) {
+					queuedForRefresh = token == c.Token
+				}}
+
+			s.refreshStalePlugins(ctx, stored, "boot")
+			if want := tc.launch == runtime.BackendOmp || tc.selected && !tc.admitScoped; queuedForRefresh != want {
+				t.Errorf("refresh queued %s = %t, want %t before the launch gate", c.Token, queuedForRefresh, want)
+			}
+			done := make(chan struct{})
+			sup.drained(c.Token, done)
+			testwait.ReceiveWithin(t, 10*time.Second, "the stale-plugin refresh", "the claim's inbox must drain", done)
+			after, found, err := st.ReadClaim(ctx, c.Token)
+			if err != nil || !found {
+				t.Fatalf("read %s after refresh: found %t, error %v", c.Token, found, err)
+			}
+			stops, launches, resumes := rt.CallsOf("Stop"), rt.CallsOf("Spawn"), rt.CallsOf("Resume")
+			if tc.launch != runtime.BackendOmp {
+				if len(stops)+len(launches)+len(resumes) != 0 || after.Generation != c.Generation || after.Session != c.Session {
+					t.Fatalf("refresh touched protected Codex claim %s: runtime methods %v, generation %d, session %q",
+						c.Token, rt.Methods(), after.Generation, after.Session)
+				}
+				return
+			}
+			if len(stops) != 1 || stops[0].Locator.Incarnation != c.Locator.Incarnation || len(launches) != 1 || len(resumes) != 0 {
+				t.Fatalf("refresh of stale %s using configured %s made runtime calls %v; want Stop of the old process and one fresh Spawn",
+					tc.recorded, tc.launch, rt.Methods())
+			}
+			if launch := launches[0].Spec; launch.Claim != c.Token || launch.Backend != runtime.BackendOmp || launch.Generation != c.Generation+1 ||
+				after.Generation != launch.Generation || after.Abandoned.Session != c.Session || after.PluginRelaunchFor != api.DaemonAPIVersion() {
+				t.Errorf("refresh launched %s on %s at generation %d; stored generation %d, abandoned %q, refresh contract %d",
+					launch.Claim, launch.Backend, launch.Generation, after.Generation, after.Abandoned.Session, after.PluginRelaunchFor)
+			}
+		})
 	}
 }
 
@@ -452,7 +612,7 @@ func TestAKubernetesDaemonWithNoPluginSourceRelaunchesNothing(t *testing.T) {
 	putClaim(t, cfg, supervise.Claim{
 		Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleImplementer,
 		Generation: 1, State: supervise.StateReady, Session: "ses_impl", SessionFile: "/sessions/impl.jsonl",
-		PluginContract: 1, Locator: pluginTestLocator(token),
+		PluginContract: 1, Locator: pluginTestLocator(token), Pending: owedTask(token),
 	})
 
 	d := startDaemonLogging(t, cfg, o, jsonLogger(logs))
@@ -593,6 +753,7 @@ func TestAStaleControllerRegistrationIsRelaunchedAtOnce(t *testing.T) {
 
 func TestARelaunchedProcessStillStaleIsChargedUntilWorkerDied(t *testing.T) {
 	t.Parallel()
+	var logs syncBuffer
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
@@ -608,7 +769,7 @@ func TestARelaunchedProcessStillStaleIsChargedUntilWorkerDied(t *testing.T) {
 	sup.deps.PluginRelaunchable = true
 	sup.deps.Limits.LaunchFailures = 2
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, jsonLogger(&logs), workflowtest.Core)
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger(), limits: sup.deps.Limits}).claimDurableState)
 	planner, err := claim.NewToken("legion", issue.Key, claim.RolePlanner)
 	if err != nil {
@@ -648,42 +809,14 @@ func TestARelaunchedProcessStillStaleIsChargedUntilWorkerDied(t *testing.T) {
 	}
 	wantStale(register())
 	failed := machine.Claim()
-	if failed.State != supervise.StateFailed {
-		t.Fatalf("after its relaunches ran out the planner is %s, want failed", failed.State)
+	if failed.State != supervise.StateExhausted {
+		t.Fatalf("after its relaunches ran out the planner is %s, want exhausted", failed.State)
 	}
 	if calls := rt.CallsOf("Resume"); len(calls) != 2 {
-		t.Fatalf("Resume calls = %d, want 2: the first stale registration's uncharged relaunch and the second's charged one; the third's charge ends the claim in failed instead", len(calls))
+		t.Fatalf("Resume calls = %d, want 2: the first stale registration's uncharged relaunch and the second's charged one; the third's charge ends the claim in exhausted instead", len(calls))
 	}
 
-	died := record.Notice{Kind: "worker-died", Role: claim.RolePlanner, Phase: phase.Implementing,
-		Reason: "the planner does not work LEGION-208's phase implementing; nothing is held",
-		Failure: &record.NoticeFailure{Cause: string(supervise.CauseStalePlugin), Detail: failed.Failure,
-			LaunchFailures: record.FailureBudget{Count: 2, Limit: 2}, Deaths: record.FailureBudget{Limit: 2},
-			PromptFailures: record.FailureBudget{Limit: 2}, PromptRetires: record.FailureBudget{Limit: 2}}}
-	var notices []record.OutboxPayload
-	testwait.Eventually(t, "the architect to be told of the finished planner's failure", func() bool {
-		notices = nil
-		rows, err := pool.Query(ctx, "select id, kind, issue, payload from outbox where kind in ('notice', 'controller_notice') order by id")
-		if err != nil {
-			t.Fatalf("read the notice rows: %v", err)
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var row record.OutboxRow
-			if err := rows.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
-				t.Fatalf("scan a notice row: %v", err)
-			}
-			payload, err := record.DecodeOutboxPayload(row)
-			if err != nil {
-				t.Fatalf("decode notice row %d: %v", row.ID, err)
-			}
-			notices = append(notices, payload)
-		}
-		return len(notices) > 0
-	})
-	if len(notices) != 1 || !reflect.DeepEqual(notices[0], record.OutboxPayload(died)) {
-		t.Fatalf("notices = %+v, want the one worker-died %+v", notices, died)
-	}
+	wantFailureOnlyLogged(t, pool, &logs, claim.RolePlanner, supervise.CauseStalePlugin)
 }
 
 func TestPrepareResolvesThePluginPairFromTheConfiguration(t *testing.T) {

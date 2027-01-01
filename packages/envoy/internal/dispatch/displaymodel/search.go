@@ -7,7 +7,7 @@ import (
 )
 
 type SearchAsk struct {
-	State      string                 `json:"state" enum:"open,answered,resolved"`
+	State      string                 `json:"state" closedset:"ask_state,v1"`
 	Answer     *AskAnswerWithTree     `json:"answer,omitempty"`
 	Resolution *AskResolutionWithTree `json:"resolution,omitempty"`
 }
@@ -40,11 +40,11 @@ type SearchResult struct {
 	DeletedBy               *model.Actor          `json:"deleted_by,omitempty"`
 	Ask                     *SearchAsk            `json:"ask,omitempty"`
 	Author                  *model.Actor          `json:"author,omitempty"`
-	Protection              SearchProtection      `json:"-"`
 	model.NamedDocument
 }
 
-// SearchProtection is the stored source protection captured with a search hit's words.
+// SearchProtection is what protects the words of a stored row. Table and ID name that row. Unfilled says that it has no
+// keys yet, so what protects its words is not known.
 type SearchProtection struct {
 	Project             *string
 	Owner               *string
@@ -52,18 +52,22 @@ type SearchProtection struct {
 	TargetProjectKeys   []string
 	TargetOwnerRequired bool
 	TargetParties       []string
+
+	Table, ID string
+	Unfilled  bool
 }
 
 type SearchResponse struct {
-	Results     []SearchResult           `json:"results"`
-	Total       int                      `json:"total"`
-	Reachable   int                      `json:"reachable"`
-	TotalCapped bool                     `json:"total_capped,omitempty"`
-	Limit       int                      `json:"limit"`
-	Offset      int                      `json:"offset"`
-	TookMS      int64                    `json:"took_ms"`
-	Degraded    string                   `json:"degraded,omitempty"`
-	Query       model.SearchQueryReading `json:"query"`
-	Filters     model.SearchFilters      `json:"filters"`
-	SearchID    string                   `json:"search_id,omitempty"`
+	Results        []SearchResult           `json:"results"`
+	Total          int                      `json:"total"`
+	Reachable      int                      `json:"reachable"`
+	TotalCapped    bool                     `json:"total_capped,omitempty"`
+	Limit          int                      `json:"limit"`
+	Offset         int                      `json:"offset"`
+	TookMS         int64                    `json:"took_ms"`
+	Degraded       string                   `json:"degraded,omitempty"`
+	RerankFallback string                   `json:"rerank_fallback,omitempty" enum:"timed_out,failed"`
+	Query          model.SearchQueryReading `json:"query"`
+	Filters        model.SearchFilters      `json:"filters"`
+	SearchID       string                   `json:"search_id,omitempty"`
 }

@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Opening an issue-message conversation in the Inbox reads only that conversation
+  (`GET /api/v1/issues/{key}/messages/{id}`), not every message of its issue, and a reply sent
+  from it refreshes that read. The Dispatch server logs a timing ID for an opted-in read of one
+  issue-message conversation, so an Inbox open joins its read to the request log, and expert-path
+  timing reports move to format 7, which holds that read's server row.
+time: 2026-12-25T04:26:03Z
+custom:
+  Issue: LINUX-3826

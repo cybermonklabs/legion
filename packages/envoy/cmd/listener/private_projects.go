@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -14,20 +15,46 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/refusal"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/visible"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 // dropRefusedStored holds sessionID's stored interests and role claims to hold's private rule for
 // a registration refused for the topics it requested, as a registration that is stored holds them
 // (edgeTopicHold.releaseRefusedRoles, holdPlan): every claim of a role of a private project the
-// token does not name is released, and every stored topic the rule refuses is removed from the
-// session's interest row (store.Registry.Remove), its known-session record and its consumer's
-// filter, as the unsubscribe route removes one. So a client that drops the refused topics and
-// never registers again holds none of them.
+// token does not name is released (releaseJudgedRoles), and every stored topic the rule refuses is
+// removed from the session's interest row (store.Registry.RemoveTopics), its known-session record and
+// its consumer's filter. So a client that drops the refused topics and never registers again holds
+// none of them.
+//
+// The row's revision cannot fence the removal against a registration that lands meanwhile, since
+// that one leaves the row unwritten where it holds the topics already. So the topics that the removal
+// took out of the row, and no others, are stored again where the entry, read after the removal, is a
+// newer registration's (keepNewerTopics), also where another writer has changed the row since. A topic
+// that an unsubscribe through this listener has named since stays out (store.TopicRemoval). And a
+// registration reads the row again after it wrote its entry (listenerDeps.rowKeeps). Each side writes
+// before it reads what the other wrote, so one of them sees the other. Where other writers change the
+// row under every attempt to restore, the topic stays out until a registration or a subscribe names it.
+//
+// A role claim's revision can: a newer registration renews the claims of the session after it wrote
+// its entry, and a newer role claim writes the role's. So only a claim that still stands as it did
+// when this registration was judged is released (readRecorded, store.Registry.
+// ReleaseUnrenewedRoleClaims), and none that a newer registration may hold by the entry as it stands
+// before the release. One released between a newer registration's entry and its renewal is given back
+// by a read of the entry after the release. That step alone decides about a claim: the removal of the
+// topics writes none, since a claim it marked as handed back would not be renewed, and the newer
+// registration would lose the role to the reaper. A role claim writes the role's claim before the row
+// and its entry last, so the lane of a role that the session holds after the removal is stored again,
+// whatever the entry says.
 //
 // What to remove is decided on the row as the interest bucket's stream leader holds it
 // (store.Registry.FromLeader), never on this listener's copy, which can lag a write that added a
@@ -36,15 +63,14 @@ import (
 // and then failed to reach either, and this one repairs them. The filter is repaired strictly
 // (sessionDelivery.refollowStrict): a lock that was not free and an update the server refused or
 // denied are failures here, where the unsubscribe route's repair leaves them to the session's next
-// heartbeat. It answers the narrowing it made (refusedNarrowing) and nil once done, and otherwise
-// the answer of the step that failed, which the route writes in place of the 403, counted under
-// its cause (registrationRefusals), and which the client retries: the retryable 503 of a release
-// that failed (writeEdgeReleaseRefusal, edge_release_failed or edge_bus_unavailable),
-// private_projects_unknown where the rule could not judge the stored topics for want of a list
-// it may act on (refusedTopics' one error), and, for a read, a removal, a filter repair, a
-// known-session record write or a narrowing that failed, whatever its cause - a consumer update
-// the listener's grant denied included, which the store's answer would make a 403 the client
-// never retries - registration_repair_failed, 503 with Retry-After: 1
+// heartbeat. It answers nil once done, and otherwise the answer of the step that failed, which the
+// route writes in place of the 403, counted under its cause (registrationRefusals), and which the
+// client retries: the retryable 503 of a release that failed (writeEdgeReleaseRefusal,
+// edge_release_failed or edge_bus_unavailable), private_projects_unknown where the rule could not
+// judge the session's role claims or its stored topics for want of a list it may act on, and, for a
+// read, a removal, a filter repair or a known-session record write that failed, whatever its cause
+// - a consumer update the listener's grant denied included, which the store's answer would make a
+// 403 the client never retries - registration_repair_failed, 503 with Retry-After: 1
 // (registrationRepairRefusal), the cause logged apart.
 //
 // A row missing while the session is not gone is no failure of the refusal, whatever the session's
@@ -56,36 +82,63 @@ import (
 // its topics go through the same private rule and repairs as a row the first read found.
 //
 // A filter repair that confirms a hold (errFilterHeld) also skips the record write: a stale
-// direct get must not overwrite the record or overrule that judgement. Either hold, or a record
-// write whose leader read confirms the row missing, narrows the projects the session's entry
-// records to those the refused token names (session.SessionRegistry.NarrowCredentialWithin).
-// The record write returns that judgement's delivery and cause: a hold first found there must
-// record its consumer consequences here, not decide them from another read of the session.
-// Only an admitted registration stores the row again, so answering 503 for a hold would answer
-// every retry alike. Each listener's relay reads that entry through its session cache
-// (privateWithholds), so the refused project's frames are withheld once the cache holds the write,
-// although the held filter still matches them. A service entry names no projects to narrow and
-// keeps receiving every frame. A stored row instead has its refused topics removed from the
-// filter; its entry's projects wait for the session's next admitted registration.
+// direct get must not overwrite the record or overrule that judgement. The record write returns
+// its judgement's delivery and cause: a hold first found there must record its consumer
+// consequences here, not decide them from another read of the session. Only an admitted
+// registration stores the row again, so answering 503 for a hold would answer every retry alike.
+// What the row or the held filter still matches of the refused project is no leak: the route
+// narrowed the session's recorded projects first (narrowRecorded), and each listener's relay
+// withholds by those.
 //
-// The narrowing ends before the answer, so a registration the session sends after that answer
-// writes its own scope after it. Its credential fence protects a registration admitted meanwhile
-// and a role claim that recorded different projects; a claim naming the same projects is narrowed
-// with them. No field used by the hold's state judgement or the relay's ownership read changes.
-func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, sessionID string, logger *logging.Logger) (refusedNarrowing, func(http.ResponseWriter, *http.Request, *registrationRefusals)) {
-	unavailable := func(what string, err error) (refusedNarrowing, func(http.ResponseWriter, *http.Request, *registrationRefusals)) {
+// topic_not_in_project (edgeTopicHold.refusal): an edge listener gets a topic of no project the
+// token lists, answered 403. So does any caller except Dispatch on a listener that is not an edge
+// for an explicit topic of a private project its own broker token does not name
+// (privateHold.refusedTopics). Where no known-session record holds a session's key and entryRule
+// refuses a caller with a broker token, the answer is 503 known_record_unreadable with
+// Retry-After: 1, whatever the topic.
+// Registration continuity is checked before dropRefusedStored holds the session's stored
+// interests and role claims to that rule. Where the listener found a newer registration, or has
+// no known-session store open, a registration with a broker token is refused without that.
+// With no store open, one without a broker token is answered known_record_unreadable, or 403
+// where the session's entry names a key. Wildcard interests stay accepted and their messages are
+// judged at delivery.
+//
+// registration_repair_failed (narrowRecorded, dropRefusedStored): a listener could not narrow the
+// session's recorded projects to those the token of its registration names
+// (session.SessionRegistry.NarrowTokenProjectsWithin), or a listener that is not an edge refused a
+// caller other than Dispatch for a topic of a private project its own broker token does not name and
+// could not hold the session's stored interests to that rule. Its narrowing, its read of the interest
+// row from the bucket's leader, its judgement of a row missing there, its removal of the refused
+// topics, its storing again of the topics of a newer registration (keepNewerTopics), its strict
+// repair of the consumer's filter (sessionDelivery.refollowStrict) or its write of the known-session
+// record failed, answered 503 with Retry-After: 1.
+func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess, sessionID string, logger *logging.Logger) func(http.ResponseWriter, *http.Request, *registrationRefusals) {
+	unavailable := func(what string, err error) func(http.ResponseWriter, *http.Request, *registrationRefusals) {
 		logger.Warn("listener could not hold the stored interests of a session whose registration it refused for a private project's topic; the registration is answered 503 registration_repair_failed",
 			slog.String("session_id", sessionID), slog.String("step", what), slog.String("error", err.Error()))
-		return refusedNarrowing{}, func(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals) {
-			registrationRepairRefusal().writeRegistration(w, r, refusals, refusedRegistrationRepairFailed)
+		return func(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals) {
+			registrationRepairRefusal().writeRegistration(w, r, refusals, refusal.RegistrationRepairFailed)
 		}
 	}
-	if _, err := hold.releaseRefusedRoles(ctx, d.registry); err != nil {
+	if err := releaseJudgedRoles(ctx, d, hold, held); err != nil {
 		logger.Warn("listener could not release a role claim of a private project the session's token does not name from a registration it refused; the registration is answered 503",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
-		return refusedNarrowing{}, func(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals) {
+		return func(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals) {
 			writeEdgeReleaseRefusal(ctx, w, r, refusals, err)
 		}
+	}
+	var failedStep string
+	var originalFailure error
+	var completionErr error
+	var rowChanged bool
+	var restored []string
+	reconcileAfterFailure := func(sent bus.Sent) error {
+		err := reconcileFollowedTopics(ctx, d, sessionID, sent, true, restored...)
+		if err != nil {
+			logger.Warn("known-session record not written after an interest change",
+				slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		}
+		return err
 	}
 	filterHeld := false
 	stored, _, err := d.registry.FromLeader(ctx, sessionID)
@@ -97,7 +150,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 		}
 		switch read {
 		case rebuildSessionGone:
-			return refusedNarrowing{}, nil
+			return nil
 		case rebuildHeld:
 			if delivery == session.DeliveryConsumer {
 				d.consumers.recordInterestRowHold(sessionID, filterAfterUnsubscribe, cause)
@@ -112,58 +165,272 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 	if !filterHeld {
 		refused, _, err := hold.private.refusedTopics(sessionID, stored.Topics)
 		if err != nil {
-			return refusedNarrowing{}, func(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals) {
-				privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusedPrivateProjectsUnknown)
+			return func(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals) {
+				privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusal.PrivateProjectsUnknown)
 			}
 		}
 		if len(refused) > 0 {
-			removal, err := d.registry.Remove(ctx, sessionID, refused, store.RoleReleaseAuthority{}, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
-			if err != nil {
-				return unavailable("remove the stored topics of a private project", err)
+			mutation := &interestMutation{sent: sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused")}
+			removal, err := d.registry.RemoveTopics(ctx, sessionID, refused, mutation)
+			failedStep = "remove the stored topics of a private project"
+			removed := err == nil
+			if removed {
+				if len(removal.Taken) > 0 {
+					logger.Warn("listener removed the stored topics of a private project the session's token does not name from a session whose registration it refused",
+						slog.String("session_id", sessionID), slog.Any("topics", removal.Taken))
+				}
+				restored, err = keepNewerTopics(ctx, d, hold, held, removal, mutation)
+				rowChanged = removalStands(removal, restored)
+				failedStep = "keep the topics of a newer registration"
 			}
-			logger.Warn("listener removed the stored topics of a private project the session's token does not name from a session whose registration it refused",
-				slog.String("session_id", sessionID), slog.Any("topics", removal.Removed))
+			if err != nil {
+				if removed || mutation.mayHaveWritten.Load() && !storeAnswer(err) {
+					completionErr = reconcileAfterFailure(mutation.sent)
+				}
+				originalFailure = err
+			}
 		}
-		err = d.consumers.refollowStrict(ctx, d, sessionID)
-		filterHeld = errors.Is(err, errFilterHeld)
-		if err != nil && !filterHeld {
-			return unavailable("set the consumer filter", err)
+		if originalFailure == nil {
+			err = d.consumers.refollowStrict(ctx, d, sessionID)
+			filterHeld = errors.Is(err, errFilterHeld)
+			if err != nil && !filterHeld {
+				if rowChanged || len(restored) > 0 {
+					completionErr = reconcileAfterFailure(sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
+				}
+				failedStep, originalFailure = "set the consumer filter", err
+			}
 		}
 	}
 	if !filterHeld {
-		err = writeFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"), true)
-		if err == nil {
-			return refusedNarrowing{}, nil
+		if originalFailure == nil {
+			completionErr = reconcileFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"), rowChanged, restored...)
 		}
-		if !errors.Is(err, errInterestRowMissing) {
-			return unavailable("write the known-session record's topics", err)
+		if !errors.Is(completionErr, errInterestRowMissing) {
+			if originalFailure != nil {
+				return unavailable(failedStep, originalFailure)
+			}
+			if completionErr != nil {
+				return unavailable("write the known-session record's topics", completionErr)
+			}
+			return nil
 		}
 		var held *interestRowHeldError
-		if errors.As(err, &held) && held.delivery == session.DeliveryConsumer {
+		if errors.As(completionErr, &held) && held.delivery == session.DeliveryConsumer {
 			d.consumers.recordInterestRowHold(sessionID, filterAfterUnsubscribe, held.cause)
 		}
 	}
-	projects, made, err := d.sessions.NarrowCredentialWithin(ctx, sessionID, hold.private.named)
-	if err != nil {
-		return unavailable("narrow the session's recorded projects", err)
+	if originalFailure != nil {
+		return unavailable(failedStep, originalFailure)
 	}
-	return refusedNarrowing{made: made, projects: projects}, nil
+	return nil
 }
 
-type refusedNarrowing struct {
-	made     bool
-	projects []string
+func releaseJudgedRoles(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess) error {
+	leaving, err := rolesNoNewerHolds(ctx, d, hold, held)
+	if err != nil {
+		return errors.Join(held.rolesErr, err)
+	}
+	released, err := d.registry.ReleaseUnrenewedRoleClaims(ctx, leaving)
+	err = errors.Join(held.rolesErr, err)
+	for len(released) > 0 {
+		hold.logReleased(released)
+		entry, newer, readErr := newerEntry(ctx, d, hold, held)
+		if !newer {
+			return err
+		}
+		err = errors.Join(err, readErr)
+		restored := map[string]store.RoleClaim{}
+		for _, role := range released {
+			if readErr == nil && leavesRoleOut(entry, role) {
+				continue
+			}
+			claim, restoreErr := d.registry.RestoreRoleClaim(ctx, role, held.roles[role])
+			if claim.Revision != 0 {
+				restored[role] = claim
+				hold.logger.Info("listener gave a session's role claim back, which it released as a newer registration of the session was stored",
+					slog.String("session_id", hold.sessionID), slog.String("role", role))
+			}
+			err = errors.Join(err, restoreErr)
+		}
+		if len(restored) == 0 {
+			return err
+		}
+		entry, found, readErr := d.sessions.StoredByWriter(ctx, hold.sessionID)
+		err = errors.Join(err, readErr)
+		maps.DeleteFunc(restored, func(role string, _ store.RoleClaim) bool {
+			return !found || readErr != nil || !leavesRoleOut(entry, role)
+		})
+		var releaseErr error
+		released, releaseErr = d.registry.ReleaseUnrenewedRoleClaims(ctx, restored)
+		err = errors.Join(err, releaseErr)
+	}
+	return err
 }
 
-const registrationRepairFailed = "registration_repair_failed"
+func rolesNoNewerHolds(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess) (map[string]store.RoleClaim, error) {
+	if len(held.roles) == 0 {
+		return nil, nil
+	}
+	entry, newer, err := newerEntry(ctx, d, hold, held)
+	if err != nil {
+		return nil, fmt.Errorf("read the entry of %s before its roles are released: %w", hold.sessionID, err)
+	}
+	leaving := maps.Clone(held.roles)
+	maps.DeleteFunc(leaving, func(role string, _ store.RoleClaim) bool { return newer && !leavesRoleOut(entry, role) })
+	return leaving, nil
+}
+
+func leavesRoleOut(entry session.SessionEntry, role string) bool {
+	return entry.BrokerToken && !roleOfProjects(role, entry.TokenProjects().Received())
+}
+
+func newerEntry(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess) (entry session.SessionEntry, newer bool, err error) {
+	entry, found, err := d.sessions.ReadEntry(ctx, hold.sessionID)
+	return entry, err != nil || found && !(held.entry.SameRegistration(entry) && !leavesOut(entry.TokenProjects().Received(), hold.projects)), err
+}
+
+func removalStands(removal *store.TopicRemoval, restored []string) bool {
+	return len(removal.Taken) == 0 || len(restored) < len(removal.Taken)
+}
+
+func keepNewerTopics(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess, removal *store.TopicRemoval, sent *interestMutation) (restored []string, err error) {
+	defer func() { removal.End() }()
+	for len(removal.Taken) > 0 {
+		kept, err := newerTopics(ctx, d, hold, held, removal.Taken)
+		if len(kept) == 0 {
+			return restored, err
+		}
+		stored, restoreErr := removal.Restore(ctx, kept, sent)
+		restored = append(restored, stored...)
+		if err != nil || restoreErr != nil || len(stored) == 0 {
+			return restored, errors.Join(err, restoreErr)
+		}
+		still, err := newerTopics(ctx, d, hold, held, stored)
+		leaving := topicsBeside(stored, still)
+		if err != nil || len(leaving) == 0 {
+			return restored, err
+		}
+		again, err := d.registry.RemoveTopics(ctx, hold.sessionID, leaving, sent)
+		if err != nil {
+			return restored, err
+		}
+		removal.End()
+		removal, restored = again, topicsBeside(restored, leaving)
+	}
+	return restored, nil
+}
+
+func topicsBeside(topics, without []string) []string {
+	return slices.DeleteFunc(slices.Clone(topics), func(topic string) bool { return slices.Contains(without, topic) })
+}
+
+func newerTopics(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess, topics []string) ([]string, error) {
+	entry, newer, err := newerEntry(ctx, d, hold, held)
+	if err != nil || newer && !entry.BrokerToken {
+		return topics, err
+	}
+	refused := topics
+	if newer {
+		if refused, _, err = (&privateHold{allowed: entry.TokenProjects().Received(), issued: entry.Projects, source: hold.private.source}).refusedTopics(hold.sessionID, topics); err != nil {
+			return topics, err
+		}
+	}
+	lanes, err := d.registry.HeldLanes(ctx, hold.sessionID, refused)
+	return append(topicsBeside(topics, refused), lanes...), err
+}
+
+type recordedAccess struct {
+	entry     session.EntryCredential
+	admission uint64
+	err       error
+	roles     map[string]store.RoleClaim
+	rolesErr  error
+}
+
+func readRecorded(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, sessionID string) (held recordedAccess) {
+	if d.consumers != nil {
+		held.admission = d.consumers.admissions.held(sessionID)
+	}
+	held.entry, held.err = d.sessions.ReadCredential(ctx, sessionID)
+	held.roles, held.rolesErr = hold.refusedRoles(ctx, d.registry)
+	return held
+}
+
+func (d *listenerDeps) registrationLasts() time.Duration {
+	return d.registrationBudgetOr() + knownRecordWriteBound()
+}
+
+func (d *listenerDeps) storedUnderWay(entry session.EntryCredential, unnamed session.UnnamedRecord) bool {
+	return unnamed.Precedes(entry) && d.clk().Now().Before(unnamed.Since.Add(d.registrationLasts()))
+}
+
+func (d *listenerDeps) entryOf(sessionID string, logger *logging.Logger) session.StandingEntry {
+	return func(ctx context.Context) session.EntryCredential {
+		entry, err := d.sessions.ReadCredential(ctx, sessionID)
+		if err != nil {
+			logger.Warn("listener could not read the entry that a registration of another principal replaces, so until that registration has ended, a registration refused under the session's earlier key may leave the session a project",
+				slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		}
+		return entry
+	}
+}
+
+func narrowRecorded(ctx context.Context, d *listenerDeps, sessionID string, held recordedAccess, token session.TokenProjects) (kept []string, mark int64, superseded bool, err error) {
+	marks := false
+	if d.consumers != nil {
+		if !d.consumers.admissions.stands(sessionID, held.admission) {
+			return nil, 0, true, nil
+		}
+		admitted, _ := d.consumers.admissions.of(sessionID)
+		marks = leavesOut(admitted, token.Received())
+	}
+	var narrowed session.Narrowed
+	if err = held.err; err == nil {
+		narrowed, err = d.sessions.NarrowTokenProjectsWithin(ctx, sessionID, held.entry, token, d.registrationLasts(), marks)
+	}
+	if errors.Is(err, session.ErrCredentialReplaced) {
+		return nil, 0, true, nil
+	}
+	if d.consumers != nil {
+		superseded = !d.consumers.admissions.narrow(sessionID, held.admission, token.Received(), narrowed.Revision)
+	}
+	return narrowed.Projects, narrowed.Mark, superseded, err
+}
+
+func leavesOut(recorded, named []string) bool {
+	return len(session.KeptProjects(recorded, named)) < len(recorded)
+}
+
+func recordsBeyond(ctx context.Context, d *listenerDeps, sessionID string, named []string) bool {
+	entry, err := d.sessions.Get(sessionID)
+	if err != nil {
+		entry, _, err = d.sessions.StoredByWriter(ctx, sessionID)
+	}
+	if err != nil || leavesOut(entry.Projects, named) {
+		return true
+	}
+	if d.consumers == nil {
+		return false
+	}
+	admitted, _ := d.consumers.admissions.of(sessionID)
+	return leavesOut(admitted, named)
+}
+
+func sameProjects(a, b []string) bool {
+	return slices.Equal(a, b) || slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
+}
+
+func entryNames(sessions *session.SessionRegistry, entry session.SessionEntry, projects []string) (names, narrowing bool) {
+	return len(projects) > 0 && sameProjects(projects, entry.TokenProjects().Received()), sessions.Narrowing(entry)
+}
 
 // registrationRepairRefusal is that 503, with Retry-After: 1: the client's next registration
 // repairs what this one could not. It names no cause, which the listener logs.
 func registrationRepairRefusal() *edgeRefusal {
-	refusal := refuseEdge(http.StatusServiceUnavailable, registrationRepairFailed,
-		"this listener could not hold the session's stored topics and its consumer to the private projects the access token names; register again")
-	refusal.retryAfter = 1
-	return refusal
+	answer := refuseEdge(http.StatusServiceUnavailable, refusal.RegistrationRepairFailed.String(),
+		"this listener could not hold the session to the projects the access token names; register again")
+	answer.retryAfter = 1
+	return answer
 }
 
 const privateProjectsRefresh = 2 * time.Second
@@ -172,19 +439,15 @@ const privateProjectsStale = 30 * time.Second
 
 const privateProjectsRefusalBackoff = bus.PrivateProjectsNoGrantBackoff
 
-const privateProjectsUnknown = "private_projects_unknown"
-
 const privateProjectsUnknownLogEvery = 30 * time.Second
 
 const privateProjectsUnknownLine = "listener holds no list of private projects it may act on"
 
-const privateProjectsAbsentLine = "listener finds no synced list of private projects: it reads no project as private until Dispatch writes one"
+const privateProjectsAbsentLine = "listener finds no synced list of private projects: until Dispatch writes one, it reads no project as private and holds Slack messages"
 
 const privateProjectsFoundLine = "listener found the bucket of private projects: it holds each broker token to the private projects it names"
 
 var errPrivateProjectsUnknown = errors.New("the listener cannot read which projects are private")
-
-var errProjectUnplaced = fmt.Errorf("%w: no current privacy answer says that the list holds every one", errPrivateProjectsUnknown)
 
 type privateProjectsView struct {
 	projects []string
@@ -194,24 +457,26 @@ type privateProjectsView struct {
 }
 
 type privateProjects struct {
-	conn    func() *nats.Conn
-	logger  *logging.Logger
-	now     func() time.Time
-	stale   time.Duration
-	static  bool
-	view    atomic.Pointer[privateProjectsView]
-	privacy *privacyAnswer
+	conn            func() *nats.Conn
+	logger          *logging.Logger
+	now             func() time.Time
+	stale           time.Duration
+	static          bool
+	missingIsUnread bool
+	view            atomic.Pointer[privateProjectsView]
 
 	mu            sync.Mutex
 	kv            bus.KeyValue
 	kvConn        *nats.Conn
 	listed        bus.StreamState
-	haveListed    bool
+	fullAt        time.Time
+	copies        bus.CopyNote
 	seenSynced    bool
 	leftAbsent    bool
 	refusedOn     *nats.Conn
 	refusedUntil  time.Time
 	failing       bool
+	failedLogged  time.Time
 	none          string
 	lastErr       error
 	unknownLogged time.Time
@@ -221,9 +486,49 @@ func newPrivateProjects(conn func() *nats.Conn, logger *logging.Logger) *private
 	return &privateProjects{conn: conn, logger: logger, now: time.Now, stale: privateProjectsStale}
 }
 
+func privateProjectsFor(cfg config.Service, endpointsOn bool, client *bus.Client, logger *logging.Logger, lookup func(string) (string, bool)) *privateProjects {
+	if len(cfg.EdgeProjects) != 0 {
+		return nil
+	}
+	static := bus.ConnectsAsStaticUser(lookup)
+	if static && cfg.NoSessionConsumerGrant {
+		return nil
+	}
+	private := newPrivateProjects(client.Connection, logger)
+	private.static = static
+	private.missingIsUnread = client.StreamsOperatorMade() || endpointsOn
+	return private
+}
+
+func walkedPrivateProjects(cfg config.Service, private *privateProjects) func() (projects []string, readable bool) {
+	switch {
+	case private != nil:
+		return private.current
+	case cfg.NoSessionConsumerGrant:
+		return func() ([]string, bool) { return nil, false }
+	}
+	return nil
+}
+
+func validateNoSessionConsumerGrant(cfg config.Service, broker listenerBrokerConfig) error {
+	if cfg.NoSessionConsumerGrant && broker.configured() {
+		return fmt.Errorf("%s=true with %s set: the listener holds no broker token to the private projects, so it may take none",
+			bus.NoSessionConsumerGrantEnvVar, EnvBrokerURL)
+	}
+	return nil
+}
+
+func (p *privateProjects) age(at time.Time) time.Duration {
+	if at.IsZero() {
+		return time.Duration(1<<63 - 1)
+	}
+	now := p.now()
+	return max(now.Sub(at), now.Round(0).Sub(at.Round(0)))
+}
+
 func (p *privateProjects) fresh() *privateProjectsView {
 	view := p.view.Load()
-	if view == nil || !view.known || p.now().Sub(view.readAt) > p.stale {
+	if view == nil || !view.known || p.age(view.readAt) >= p.stale {
 		return nil
 	}
 	return view
@@ -237,19 +542,32 @@ func (p *privateProjects) current() ([]string, bool) {
 	return view.projects, true
 }
 
-func (p *privateProjects) placed() ([]string, bool) {
-	if p.privacy != nil && p.privacy.current() == "" {
-		return nil, false
+func (p *privateProjects) public(project string) rolelease.Answer {
+	if p == nil {
+		return rolelease.Yes
 	}
-	return p.current()
+	private, known := p.current()
+	switch {
+	case !known:
+		return rolelease.Unknown
+	case slices.Contains(private, project):
+		return rolelease.No
+	}
+	return rolelease.Yes
 }
 
-func (p *privateProjects) public() bool {
-	if p.privacy != nil {
-		return p.privacy.current() == bus.PrivacyAnswerOpen
+func (p *privateProjects) visibilityList() visible.PrivateList {
+	if p == nil {
+		return visible.PrivateList{State: visible.ListWhole}
 	}
-	projects, readable := p.current()
-	return readable && len(projects) == 0
+	view := p.fresh()
+	switch {
+	case view == nil:
+		return visible.PrivateList{State: visible.ListUnread}
+	case view.absent:
+		return visible.PrivateList{State: visible.ListAbsent}
+	}
+	return visible.PrivateList{State: visible.ListWhole, Projects: view.projects}
 }
 
 func (p *privateProjects) unknown() int64 {
@@ -281,8 +599,9 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	defer p.reportUnknown()
+	asked := p.now()
 	if p.static {
-		p.recordRead(nil, "the listener connects as a static NATS user, whose grant does not read the bucket")
+		p.recordRead(nil, "the listener connects as a static NATS user, whose grant does not read the bucket", asked)
 		return
 	}
 	conn := p.conn()
@@ -291,29 +610,30 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer cancel()
-	projects, err := p.read(ctx, conn)
+	projects, held, err := p.read(ctx, conn, asked)
 	switch {
 	case err == nil:
 		p.seenSynced = true
-		p.recordRead(projects, "")
-	case !p.seenSynced && (bus.BucketMissing(err) || errors.Is(err, errPrivateProjectsUnsynced)):
-		if bus.BucketMissing(err) {
-			p.kv, p.kvConn, p.haveListed = bus.KeyValue{}, nil, false
+		if held != nil {
+			p.recordRead(projects, "", asked)
+			p.copies.Listed(p.logger.Slog(), bus.PrivateProjectsBucket, *held)
 		}
-		p.recordAbsent(err)
+	case !p.seenSynced && !p.missingIsUnread && (bus.BucketMissing(err) || errors.Is(err, errPrivateProjectsUnsynced)):
+		if bus.BucketMissing(err) {
+			p.kv, p.kvConn, p.listed = bus.KeyValue{}, nil, bus.StreamState{}
+		}
+		p.recordAbsent(err, asked)
 	case bus.BucketMissing(err):
-		p.kv, p.kvConn, p.haveListed = bus.KeyValue{}, nil, false
-		p.view.Store(nil)
-		p.failed(fmt.Errorf("the bucket is missing after a synced listing: %w", err))
-	case errors.Is(err, errPrivateProjectsUnsynced):
+		p.kv, p.kvConn, p.listed = bus.KeyValue{}, nil, bus.StreamState{}
 		p.view.Store(nil)
 		p.failed(err)
+	case errors.Is(err, errPrivateProjectsUnsynced), errors.Is(err, errPrivateProjectsMarker):
+		p.dropView()
+		p.failed(err)
 	case errors.Is(err, bus.ErrPublishDenied):
-		p.kv, p.kvConn, p.haveListed = bus.KeyValue{}, nil, false
+		p.kv, p.kvConn, p.listed = bus.KeyValue{}, nil, bus.StreamState{}
 		p.refusedOn, p.refusedUntil = conn, p.now().Add(privateProjectsRefusalBackoff)
-		if view := p.view.Swap(nil); view != nil && view.absent {
-			p.leftAbsent = true
-		}
+		p.dropView()
 		p.failed(fmt.Errorf("the listener's NATS grant does not read the bucket: %w", err))
 	case ctx.Err() != nil && errors.Is(err, context.Canceled):
 	default:
@@ -321,27 +641,33 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	}
 }
 
+func (p *privateProjects) dropView() {
+	if view := p.view.Swap(nil); view != nil && view.absent {
+		p.leftAbsent = true
+	}
+}
+
 func (p *privateProjects) failed(err error) {
 	p.lastErr = err
 	if view := p.view.Load(); view != nil && view.absent {
-		p.view.Store(nil)
-		p.leftAbsent = true
+		p.dropView()
 	}
-	if !p.failing {
+	if !p.failing || p.now().Sub(p.failedLogged) >= privateProjectsUnknownLogEvery {
+		p.failedLogged = p.now()
 		p.logger.Warn("listener could not read the private projects",
 			slog.String("bucket", bus.PrivateProjectsBucket), slog.Duration("stale_after", p.stale), slog.String("error", err.Error()))
 	}
 	p.failing = true
 }
 
-func (p *privateProjects) recordAbsent(err error) {
+func (p *privateProjects) recordAbsent(err error, asked time.Time) {
 	last := p.view.Load()
-	p.view.Store(&privateProjectsView{readAt: p.now(), known: true, absent: true})
+	p.view.Store(&privateProjectsView{readAt: asked, known: true, absent: true})
 	p.lastErr, p.failing = err, false
 	if last == nil || !last.absent {
 		p.logger.Warn(privateProjectsAbsentLine,
 			slog.String("bucket", bus.PrivateProjectsBucket),
-			slog.String("effect", "no project is private on this listener until Dispatch writes a synced list; envoy_private_projects_absent reads 1"),
+			slog.String("effect", "until Dispatch writes a synced list, no project is private on this listener and Slack messages wait for every session; the stream drops one that still waits after 72 hours, and its session is not told; envoy_private_projects_absent reads 1"),
 			slog.String("error", err.Error()))
 	}
 }
@@ -366,9 +692,9 @@ func (p *privateProjects) reportUnknown() {
 		slog.String("error", cause))
 }
 
-func (p *privateProjects) recordRead(projects []string, none string) {
+func (p *privateProjects) recordRead(projects []string, none string, asked time.Time) {
 	last := p.view.Load()
-	p.view.Store(&privateProjectsView{projects: projects, readAt: p.now(), known: true})
+	p.view.Store(&privateProjectsView{projects: projects, readAt: asked, known: true})
 	if (p.leftAbsent || (last != nil && last.absent)) && none == "" {
 		p.logger.Warn(privateProjectsFoundLine, slog.String("bucket", bus.PrivateProjectsBucket), slog.Int("private", len(projects)))
 	}
@@ -385,56 +711,62 @@ func (p *privateProjects) recordRead(projects []string, none string) {
 	p.none = none
 }
 
-func (p *privateProjects) read(ctx context.Context, conn *nats.Conn) ([]string, error) {
+func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, asked time.Time) ([]string, *bus.Held, error) {
 	if conn == nil {
-		return nil, errors.New("the listener has no NATS connection")
+		return nil, nil, errors.New("the listener has no NATS connection")
 	}
 	if !p.kv.Opened() || p.kvConn != conn {
 		js, err := bus.JetStreamOn(conn, nats.MaxWait(bus.RequestTimeout))
 		if err != nil {
-			return nil, fmt.Errorf("open the private projects' JetStream: %w", err)
+			return nil, nil, fmt.Errorf("open the private projects' JetStream: %w", err)
 		}
 		kv, err := bus.OpenKeyValue(ctx, conn, js, bus.PrivateProjectsBucket)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		p.kv, p.kvConn, p.haveListed = kv, conn, false
+		p.kv, p.kvConn, p.fullAt = kv, conn, time.Time{}
 	}
-	state, err := p.kv.ReadStreamState(ctx)
+	state, err := p.kv.ReadLeadersState(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if view := p.view.Load(); p.haveListed && view != nil && state.Unchanged(p.listed) {
-		return view.projects, nil
-	}
-	listed, entries, err := p.kv.HeldEntries(ctx, ">")
-	if err != nil {
-		return nil, err
-	}
-	projects := make([]string, 0, len(entries))
-	synced := false
-	for _, entry := range entries {
-		if entry.Key() == bus.PrivateProjectsSyncedKey {
-			synced = true
-			continue
+	if view := p.view.Load(); view != nil && !view.absent && state.Unchanged(p.listed) {
+		p.view.Store(&privateProjectsView{projects: view.projects, readAt: asked, known: true})
+		if p.age(p.fullAt) < bus.PrivateProjectsListedFor {
+			return view.projects, nil, nil
 		}
-		projects = append(projects, entry.Key())
 	}
-	if !synced {
-		p.haveListed = false
-		return nil, errPrivateProjectsUnsynced
+	p.fullAt = time.Time{}
+	held, err := p.kv.HeldEntriesFrom(ctx, ">", state)
+	if err != nil {
+		return nil, nil, err
+	}
+	switch found, counts := bus.PrivateProjectsMarker(held); {
+	case !found:
+		return nil, nil, errPrivateProjectsUnsynced
+	case !counts:
+		return nil, nil, errPrivateProjectsMarker
+	}
+	projects := make([]string, 0, len(held.Entries))
+	for _, entry := range held.Entries {
+		if entry.Key() != bus.PrivateProjectsSyncedKey {
+			projects = append(projects, entry.Key())
+		}
 	}
 	slices.Sort(projects)
-	p.listed, p.haveListed = listed, true
-	return slices.Compact(projects), nil
+	p.listed, p.fullAt = state, asked
+	return slices.Compact(projects), &held, nil
 }
 
 var errPrivateProjectsUnsynced = fmt.Errorf("the bucket holds no %q completion marker", bus.PrivateProjectsSyncedKey)
 
+var errPrivateProjectsMarker = fmt.Errorf("the bucket's %q entry is no completion marker that Dispatch wrote", bus.PrivateProjectsSyncedKey)
+
 type privateHold struct {
-	named  []string
-	source *privateProjects
-	acts   bool
+	allowed []string
+	issued  []string
+	session string
+	source  *privateProjects
 }
 
 func (p *privateProjects) holdOf(r *http.Request) *privateHold {
@@ -444,36 +776,43 @@ func (p *privateProjects) holdOf(r *http.Request) *privateHold {
 	if _, edge := heldProjects(r); edge {
 		return nil
 	}
-	caller, ok := brokerCaller(r)
-	if !ok {
+	if dispatchPrivateRequest(r) {
 		return nil
 	}
-	return &privateHold{named: caller.Projects, source: p, acts: r.Method != http.MethodGet}
+	caller, _ := brokerCaller(r)
+	return &privateHold{allowed: caller.Projects, issued: caller.NamedProjects(), session: caller.Session, source: p}
 }
 
-func (h *privateHold) unplaced() error {
-	if h == nil || !h.acts && len(h.named) > 0 || h.source.privacy == nil || h.source.privacy.current() != "" {
+func (h *privateHold) asIssued() *privateHold {
+	if h == nil {
 		return nil
 	}
-	return errProjectUnplaced
+	return &privateHold{allowed: h.issued, issued: h.issued, session: h.session, source: h.source}
 }
 
-func (h *privateHold) identifiersOnly(err error) bool {
-	return h != nil && !h.acts && errors.Is(err, errProjectUnplaced)
+func (h *privateHold) over(sessionID string) *privateHold {
+	if h == nil || sessionID == "" || h.session != sessionID {
+		return h
+	}
+	return h.asIssued()
+}
+
+func (p *privateProjects) holdNaming(projects []string) *privateHold {
+	if p == nil {
+		return nil
+	}
+	return &privateHold{allowed: projects, issued: projects, source: p}
 }
 
 func (h *privateHold) refuses(project string) (bool, error) {
-	if h == nil || project == "" || project == contracts.NoProject || slices.Contains(h.named, project) {
+	if h == nil || project == "" || project == contracts.NoProject || slices.Contains(h.allowed, project) {
 		return false, nil
 	}
 	private, readable := h.source.current()
 	if !readable {
 		return false, errPrivateProjectsUnknown
 	}
-	if slices.Contains(private, project) {
-		return true, nil
-	}
-	return false, h.unplaced()
+	return slices.Contains(private, project), nil
 }
 
 func (h *privateHold) unnamed() ([]string, error) {
@@ -481,87 +820,52 @@ func (h *privateHold) unnamed() ([]string, error) {
 	if !readable {
 		return nil, errPrivateProjectsUnknown
 	}
-	unnamed := slices.DeleteFunc(slices.Clone(private), func(project string) bool { return slices.Contains(h.named, project) })
-	if len(unnamed) > 0 {
-		return unnamed, nil
-	}
-	return nil, h.unplaced()
+	return slices.DeleteFunc(slices.Clone(private), func(project string) bool { return slices.Contains(h.allowed, project) }), nil
 }
 
-var errHiddenAgent = errors.New("the Legion agent works for a private project the access token does not name")
-
-// agentProject is the project that agent works for, and empty where its entry places none.
-func agentProject(agent legionagents.Entry) string {
-	if project, ok := contracts.IssueProject(agent.Issue); ok {
-		return project
-	}
-	if claim, _ := contracts.RoleClaimOf(agent.RoleToken); claim.Project != contracts.NoProject {
-		return claim.Project
-	}
-	return ""
-}
+var errHidden = errors.New("the session or Legion agent belongs to a private project the access token does not name")
 
 func (h *privateHold) agentRefusal(agent legionagents.Entry) error {
+	project, ok := contracts.IssueProject(agent.Issue)
+	if !ok {
+		claim, _ := contracts.RoleClaimOf(agent.RoleToken)
+		project = claim.Project
+	}
 	var scope sessionScope
-	if project := agentProject(agent); project != "" {
+	if project != "" && project != contracts.NoProject {
 		scope = sessionScope{projects: []string{project}, known: true}
 	}
-	hidden, err := h.hidesScope(scope)
-	switch {
-	case err != nil:
-		return err
-	case hidden:
-		return errHiddenAgent
-	}
-	return nil
+	return h.unseen("", scope)
 }
 
-func (h *privateHold) shownAgents(agents []legionagents.Agent) ([]legionagents.Agent, []string, error) {
-	if h == nil {
-		return agents, nil, nil
+func (h *privateHold) unseen(sessionID string, scope sessionScope) error {
+	hidden, err := h.hidesSessionScope(sessionID, scope)
+	if err == nil && hidden {
+		return errHidden
 	}
-	shown := agents[:0]
-	var unplaced []string
-	for _, agent := range agents {
-		err := h.agentRefusal(agent.LegionAgentEntry)
-		switch {
-		case errors.Is(err, errHiddenAgent):
-		case h.identifiersOnly(err):
-			unplaced = append(unplaced, agent.SessionID)
-		case err != nil:
-			return nil, nil, err
-		default:
-			shown = append(shown, agent)
-		}
-	}
-	return shown, unplaced, nil
+	return err
 }
 
-func (h *privateHold) holdsRole(key string) bool {
+func (h *privateHold) holds(key string) (bool, error) {
 	project, _ := contracts.ParseRoleClaimKey(key)
 	refused, err := h.refuses(project)
-	return err != nil || !refused
+	return !refused, err
 }
 
-func (h *privateHold) judgeRole(role string) (refusal *edgeRefusal, identifiersOnly bool) {
+func (h *privateHold) roleRefusal(role string) *edgeRefusal {
 	if h == nil {
-		return nil, false
+		return nil
 	}
 	claim, _ := contracts.RoleClaimOf(role)
 	refused, err := h.refuses(claim.Project)
 	if err != nil {
-		return privateProjectsUnknownRefusal(), h.identifiersOnly(err)
+		return privateProjectsUnknownRefusal()
 	}
 	if !refused {
-		return nil, false
+		return nil
 	}
 	return refuseEdge(http.StatusForbidden, edgeRoleNotInProject,
-		fmt.Sprintf("role %s is not claimed or read here: it works for project %s, which is private, and the access token does not name it", role, claim.Project), "role"), false
-}
-
-func (h *privateHold) roleRefusal(role string) *edgeRefusal {
-	refusal, _ := h.judgeRole(role)
-	return refusal
+		fmt.Sprintf("role %s is not claimed or read here: it works for project %s, which is private, and the access token does not name it", role, claim.Project), "role")
 }
 
 func (h *privateHold) publishRefusal(topic string) *edgeRefusal {
@@ -575,7 +879,7 @@ func (h *privateHold) publishRefusal(topic string) *edgeRefusal {
 	if !refused {
 		return nil
 	}
-	return refuseEdge(http.StatusForbidden, edgeTopicNotInProject,
+	return refuseEdge(http.StatusForbidden, refusal.TopicNotInProject.String(),
 		fmt.Sprintf("%s is not published here: it is a subject of a private project the access token does not name", topic), "topic")
 }
 
@@ -583,30 +887,14 @@ func (h *privateHold) topicRefused(sessionID, topic string) (bool, error) {
 	if strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
 		return false, nil
 	}
-	if named := topicNamedProjects(topic); len(named) > 0 {
-		var unplaced error
+	if named := contracts.SubjectProjects(topic); len(named) > 0 {
 		for _, project := range named {
-			refused, err := h.refuses(project)
-			if refused {
-				return true, nil
-			}
-			if err != nil {
-				unplaced = err
+			if refused, err := h.refuses(project); err != nil || refused {
+				return refused, err
 			}
 		}
-		return false, unplaced
 	}
-	if !hasWildcardToken(topic) || !reachesProject(topic, "*") {
-		return false, nil
-	}
-	unnamed, err := h.unnamed()
-	if err != nil {
-		return false, err
-	}
-	if slices.ContainsFunc(unnamed, func(project string) bool { return reachesProject(topic, project) }) {
-		return true, nil
-	}
-	return false, h.unplaced()
+	return false, nil
 }
 
 func (h *privateHold) refusedTopics(sessionID string, topics []string) ([]string, string, error) {
@@ -617,90 +905,88 @@ func (h *privateHold) refusedTopics(sessionID string, topics []string) ([]string
 		}
 		out, err := h.topicRefused(sessionID, topic)
 		if err != nil {
-			return nil, "", err
+			return nil, "", fmt.Errorf("judge topic %s: %w", store.DiagnosticName(topic), err)
 		}
 		if out {
 			refused = append(refused, topic)
 		}
 	}
-	return refused, edgeTopicNotInProject, nil
-}
-
-func topicNamedProjects(topic string) []string {
-	var named []string
-	add := func(project string) {
-		if project != "" && project != contracts.NoProject && !slices.Contains(named, project) {
-			named = append(named, project)
-		}
-	}
-	if project, _, ok := contracts.SubjectProject(topic); ok {
-		add(project)
-	}
-	if rest, isIssue := strings.CutPrefix(topic, contracts.DispatchIssueTopicPrefix); isIssue {
-		if first, after, found := strings.Cut(rest, "."); found && first == "*" {
-			key, _, _ := strings.Cut(after, ".")
-			if project, isKey := contracts.IssueProject(key); isKey {
-				add(project)
-			}
-		}
-	}
-	if lane, isRole := strings.CutPrefix(topic, contracts.RoleTopicPrefix); isRole && !strings.ContainsAny(lane, "*>") {
-		claim, _ := contracts.RoleClaimOf(lane)
-		add(claim.Project)
-	}
-	return named
-}
-
-func reachesProject(topic, project string) bool {
-	legion := strings.ToLower(project)
-	subjects := []string{
-		contracts.DispatchIssueTopicPrefix + project + ".>",
-		"notifications.dispatch.document." + project + ".>",
-		"notifications.dispatch.project." + project + ".>",
-		contracts.RoleTopicPrefix + project + ".>",
-		contracts.RoleTopicPrefix + "*",
-		contracts.LegionNoticeTopicPrefix + legion + ".>",
-	}
-	return slices.ContainsFunc(subjects, func(subject string) bool {
-		return bus.SubjectsOverlap(topic, subject) || bus.SubjectsOverlap(topic, bus.ExceptionTopicPrefix+subject)
-	})
+	return refused, refusal.TopicNotInProject.String(), nil
 }
 
 func (h *privateHold) hides(projects []string) (bool, error) {
-	if h == nil || len(projects) == 0 || slices.ContainsFunc(projects, func(project string) bool { return slices.Contains(h.named, project) }) {
+	if h == nil || len(projects) == 0 || slices.ContainsFunc(projects, func(project string) bool { return slices.Contains(h.allowed, project) }) {
 		return false, nil
 	}
 	private, readable := h.source.current()
 	if !readable {
 		return false, errPrivateProjectsUnknown
 	}
-	if !slices.ContainsFunc(projects, func(project string) bool { return !slices.Contains(private, project) }) {
-		return true, nil
-	}
-	return false, h.unplaced()
+	return !slices.ContainsFunc(projects, func(project string) bool { return !slices.Contains(private, project) }), nil
 }
 
 type sessionScope struct {
 	projects []string
+	refused  []string
 	known    bool
+	noToken  bool
+}
+
+type mailAccess struct {
+	receives []string
+	named    []string
+	known    bool
+	stale    bool
+	noToken  bool
+}
+
+func (s sessionScope) mail() mailAccess {
+	receives := session.TokenProjects{Named: s.projects, Refused: s.refused}.Received()
+	return mailAccess{receives: receives, named: s.projects, known: s.known}
 }
 
 func entryScope(entry session.SessionEntry) sessionScope {
-	return sessionScope{projects: entry.Projects, known: len(entry.Projects) > 0 || entry.CredentialRecorded()}
+	return sessionScope{
+		projects: entry.Projects, refused: entry.RefusedProjects,
+		known: entry.ScopeRecorded(), noToken: !entry.BrokerToken,
+	}
 }
 
 func recordScope(record session.KnownSession) sessionScope {
-	return sessionScope{projects: record.ScopeProjects(), known: record.ScopeRecorded()}
+	brokerToken, marked := record.ScopeCredential()
+	if !marked {
+		brokerToken = !ciphertoken.TokenlessPrincipal(record.Principal)
+	}
+	return sessionScope{
+		projects: record.ScopeProjects(), refused: record.ScopeRefusedProjects(),
+		known: record.ScopeRecorded(), noToken: record.ScopeRecorded() && !brokerToken,
+	}
 }
 
 func (s sessionScope) same(other sessionScope) bool {
-	return s.known == other.known && (!s.known || slices.Equal(s.projects, other.projects))
+	return s.known == other.known && s.noToken == other.noToken && (!s.known || slices.Equal(s.projects, other.projects) && slices.Equal(s.refused, other.refused))
 }
 
-func stoppedScopes(known *session.KnownSessions, sessionID string, entry session.SessionEntry, record session.KnownSession, recorded bool) (scopes []sessionScope, held bool, err error) {
-	hasEntry := entry.MachineID != ""
-	if !recorded && !known.Opened() && !known.BucketMissing() {
-		return nil, false, fmt.Errorf("read the known-session record of session %s: %w", sessionID, session.ErrKnownSessionsUnavailable)
+func answersFromEntry(entry session.SessionEntry) bool {
+	return entry.UpdatedAt != 0
+}
+
+func weighsEntry(entry session.SessionEntry) bool {
+	return entry.MachineID != "" || answersFromEntry(entry)
+}
+
+var errSessionUnjudged = fmt.Errorf("read a session's known-session record, which says whose session it is: %w", session.ErrKnownSessionsUnavailable)
+
+func (h *privateHold) unjudged(sessionID string) error {
+	h.source.logger.Warn("listener could not judge whether a broker token's caller may see a session; the answer does not name it",
+		slog.String("session_id", sessionID), slog.String("error", errSessionUnjudged.Error()))
+	return errSessionUnjudged
+}
+
+func stoppedScopes(records session.KnownLook, entry session.SessionEntry, record session.KnownSession, recorded bool) (scopes []sessionScope, held bool, err error) {
+	hasEntry := weighsEntry(entry)
+	if !recorded && records.Err() != nil {
+		return nil, false, errSessionUnjudged
 	}
 	switch {
 	case hasEntry && recorded:
@@ -717,6 +1003,14 @@ func stoppedScopes(known *session.KnownSessions, sessionID string, entry session
 	return nil, false, nil
 }
 
+func (h *privateHold) blind() bool {
+	if h == nil {
+		return false
+	}
+	_, readable := h.source.current()
+	return !readable
+}
+
 func (h *privateHold) mayHide() bool {
 	if h == nil {
 		return false
@@ -729,7 +1023,6 @@ func (h *privateHold) hidesScope(scopes ...sessionScope) (bool, error) {
 	if h == nil {
 		return false, nil
 	}
-	var unplaced error
 	for _, scope := range scopes {
 		hidden, err := h.hides(scope.projects)
 		if !scope.known {
@@ -737,31 +1030,41 @@ func (h *privateHold) hidesScope(scopes ...sessionScope) (bool, error) {
 			unnamed, err = h.unnamed()
 			hidden = len(unnamed) > 0
 		}
-		if hidden {
-			return true, nil
-		}
-		if err != nil {
-			unplaced = err
+		if err != nil || hidden {
+			return hidden, err
 		}
 	}
-	return false, unplaced
+	return false, nil
 }
 
-func (h *privateHold) hidesStopped(known *session.KnownSessions, sessionID string, entry session.SessionEntry, unheld bool) (bool, error) {
+func (h *privateHold) hidesSessionScope(sessionID string, scopes ...sessionScope) (bool, error) {
+	return h.over(sessionID).hidesScope(scopes...)
+}
+
+func (h *privateHold) hidesRecorded(records session.KnownLook, sessionID string, entry session.SessionEntry, record session.KnownSession, recorded, unheld bool) (bool, error) {
 	if !h.mayHide() {
 		return false, nil
 	}
-	record, recorded := known.Get(sessionID)
-	scopes, held, err := stoppedScopes(known, sessionID, entry, record, recorded)
+	scopes, held, err := stoppedScopes(records, entry, record, recorded)
 	switch {
 	case err != nil:
-		return false, err
+		return false, h.unjudged(sessionID)
 	case !held && !unheld:
 		return false, nil
 	case !held:
 		scopes = []sessionScope{{}}
 	}
-	return h.hidesScope(scopes...)
+	return h.hidesSessionScope(sessionID, scopes...)
+}
+
+func (h *privateHold) shownRecord(records session.KnownLook, sessionID string, entry session.SessionEntry, record session.KnownSession, recorded bool) (held session.KnownSession, shown, hidden bool, err error) {
+	if hidden, err = h.hidesRecorded(records, sessionID, entry, record, recorded, false); err != nil || hidden || !recorded {
+		return session.KnownSession{}, false, hidden, err
+	}
+	if recordHidden, err := h.hidesSessionScope(sessionID, recordScope(record)); err != nil || recordHidden {
+		return session.KnownSession{}, false, false, err
+	}
+	return record, true, false, nil
 }
 
 func (h *privateHold) hidesSession(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string) (bool, error) {
@@ -772,17 +1075,66 @@ func (h *privateHold) hidesSession(sessions *session.SessionRegistry, known *ses
 	if err != nil {
 		entry = session.SessionEntry{}
 	}
-	return h.hidesHolder(sessions, known, sessionID, entry)
+	return h.hidesEntry(sessions, known, sessionID, entry)
 }
 
-func (h *privateHold) hidesHolder(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string, entry session.SessionEntry) (bool, error) {
+func (h *privateHold) hidesNamed(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string) (bool, error) {
+	hidden, err := h.hidesSession(sessions, known, sessionID)
+	if (hidden || errors.Is(err, errPrivateProjectsUnknown)) && known.Look().Err() != nil {
+		return false, h.unjudged(sessionID)
+	}
+	return hidden, err
+}
+
+func (h *privateHold) hidesHolder(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string, read session.SessionEntry) (bool, error) {
 	if !h.mayHide() {
 		return false, nil
 	}
-	if entry.MachineID != "" && notGone(sessions.EntryState(entry)) {
-		return h.hidesScope(entryScope(entry))
+	hidden, err := h.hidesEntry(sessions, known, sessionID, read)
+	if hidden || err != nil {
+		return hidden, err
 	}
-	return h.hidesStopped(known, sessionID, entry, true)
+	if kept, revision, readErr := sessions.GetRevision(sessionID); readErr == nil || revision != 0 {
+		return h.hidesEntry(sessions, known, sessionID, kept)
+	}
+	return false, nil
+}
+
+func (h *privateHold) shownHolder(sessions *session.SessionRegistry, known *session.KnownSessions, result roles.Resolution) (roles.Resolution, error) {
+	if result.State == roles.Unclaimed {
+		return result, nil
+	}
+	hidden, err := h.hidesHolder(sessions, known, result.Holder, result.Entry)
+	if err != nil || hidden {
+		return roles.Resolution{State: roles.Unclaimed}, err
+	}
+	if h.over(result.Holder).mayHide() {
+		result.LastSeen = h.shownHeartbeat(result.Holder, result.LastSeenEntry)
+	}
+	return result, nil
+}
+
+func (h *privateHold) shownHeartbeat(sessionID string, registration session.SessionEntry) int64 {
+	if hidden, err := h.hidesSessionScope(sessionID, entryScope(registration)); hidden || err != nil {
+		return 0
+	}
+	return registration.UpdatedAt
+}
+
+func (h *privateHold) shownRow(item store.Interest) store.Interest {
+	if h.over(item.SessionID).mayHide() {
+		item.UpdatedAt = 0
+	}
+	return item
+}
+
+func (h *privateHold) hidesEntry(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string, entry session.SessionEntry) (bool, error) {
+	if entry.MachineID != "" && notGone(sessions.EntryState(entry)) {
+		return h.hidesSessionScope(sessionID, entryScope(entry))
+	}
+	records := known.Look()
+	record, recorded, _ := records.Lookup(sessionID)
+	return h.hidesRecorded(records, sessionID, entry, record, recorded, true)
 }
 
 func (h *privateHold) shownSessions(sessions *session.SessionRegistry, known *session.KnownSessions, ids []string) ([]string, error) {
@@ -811,9 +1163,6 @@ func (h *privateHold) roles(roles []string) ([]string, error) {
 		project, _ := contracts.ParseRoleClaimKey(role)
 		refused, err := h.refuses(project)
 		if err != nil {
-			if h.identifiersOnly(err) {
-				continue
-			}
 			return nil, err
 		}
 		if !refused {
@@ -831,9 +1180,6 @@ func (h *privateHold) topics(sessionID string, topics []string) ([]string, error
 	for _, topic := range topics {
 		refused, err := h.topicRefused(sessionID, topic)
 		if err != nil {
-			if h.identifiersOnly(err) {
-				continue
-			}
 			return nil, err
 		}
 		if !refused {
@@ -844,8 +1190,8 @@ func (h *privateHold) topics(sessionID string, topics []string) ([]string, error
 }
 
 func privateProjectsUnknownRefusal() *edgeRefusal {
-	refusal := refuseEdge(http.StatusServiceUnavailable, privateProjectsUnknown,
-		"this listener cannot read the current project privacy or member restrictions. It cannot act for an unplaced project or person. Try again shortly")
-	refusal.retryAfter = 1
-	return refusal
+	answer := refuseEdge(http.StatusServiceUnavailable, refusal.PrivateProjectsUnknown.String(),
+		"this listener holds no list of private projects it may act on, so it acts for no project the access token does not name; try again shortly")
+	answer.retryAfter = 1
+	return answer
 }

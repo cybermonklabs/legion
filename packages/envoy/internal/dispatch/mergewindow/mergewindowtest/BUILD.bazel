@@ -1,12 +1,16 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "mergewindowtest",
     srcs = [
+        "github_facts.go",
         "harness.go",
         "origin.go",
         "stalling.go",
         "template.go",
+        "window_testhooks.go",
     ],
     data = ["//packages/envoy/internal/dispatch/mergewindow:testdata/origin.sh"],  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest",
@@ -14,6 +18,7 @@ go_library(
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
+        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/commitid",
         "//packages/envoy/internal/contracts",
@@ -26,15 +31,16 @@ go_library(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/githubtest",
-        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
 
 go_test(
     name = "mergewindowtest_test",
+    timeout = "short",
     srcs = ["origin_test.go"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/mergewindowtest/mergewindowtest_test.tsv",
     tools = ["git"],

@@ -4,11 +4,10 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"strconv"
 	"time"
 )
 
-func (c *apiClient) goalRuns(ctx context.Context, repo string, from, end time.Time) ([]workflowRun, error) {
+func (c *apiClient) goalRuns(ctx context.Context, repo, workflow string, from, end time.Time) ([]workflowRun, error) {
 	var runs []workflowRun
 	seen := map[int64]bool{}
 	for start := from; start.Before(end); {
@@ -17,19 +16,19 @@ func (c *apiClient) goalRuns(ctx context.Context, repo string, from, end time.Ti
 			until = end
 		}
 		for _, event := range []string{"push", "merge_group"} {
-			rows, err := c.goalRunSlice(ctx, repo, event, start, until)
+			rows, err := c.goalRunSlice(ctx, repo, workflow, event, start, until)
 			if err != nil {
 				return nil, err
 			}
 			for _, run := range rows {
 				if run.Event != event {
-					return nil, fmt.Errorf("ci.yaml %s slice returned another event", event)
+					return nil, fmt.Errorf("%s %s slice returned another event", workflow, event)
 				}
 				if event == "push" && !stagingRef.MatchString(run.HeadBranch) {
 					continue
 				}
 				if seen[run.ID] {
-					return nil, fmt.Errorf("ci.yaml run %d appears in multiple time slices", run.ID)
+					return nil, fmt.Errorf("%s run %d appears in multiple time slices", workflow, run.ID)
 				}
 				seen[run.ID] = true
 				runs = append(runs, run)
@@ -40,48 +39,26 @@ func (c *apiClient) goalRuns(ctx context.Context, repo string, from, end time.Ti
 	return runs, nil
 }
 
-func (c *apiClient) goalRunSlice(ctx context.Context, repo, event string, start, end time.Time) ([]workflowRun, error) {
-	query := url.Values{"created": {start.UTC().Format(time.RFC3339) + ".." + end.Add(-time.Second).UTC().Format(time.RFC3339)}, "event": {event}, "per_page": {"100"}}
-	var runs []workflowRun
-	seen := map[int64]bool{}
-	total := -1
-	for page := 1; ; page++ {
-		query.Set("page", strconv.Itoa(page))
-		var response struct {
-			Total *int          `json:"total_count"`
-			Runs  []workflowRun `json:"workflow_runs"`
+func (c *apiClient) goalRunSlice(ctx context.Context, repo, workflow, event string, start, end time.Time) ([]workflowRun, error) {
+	query := url.Values{"created": {start.UTC().Format(time.RFC3339) + ".." + end.Add(-time.Second).UTC().Format(time.RFC3339)}, "event": {event}}
+	source := fmt.Sprintf("%s %s run slice %s", workflow, event, start.UTC().Format(time.RFC3339))
+	runs, err := pageListOf[workflowRun](ctx, c, listRead{source: source, key: "workflow_runs", limit: githubResultLimit},
+		"/repos/"+repo+"/actions/workflows/"+url.PathEscape(workflow)+"/runs?"+query.Encode())
+	if err != nil {
+		return nil, err
+	}
+	if _, repeated := uniqueBy("workflow_runs", runs, func(run workflowRun) int64 { return run.ID }); len(repeated) > 0 {
+		return nil, fmt.Errorf("%s has a duplicate run id %s", source, repeated[0].scope)
+	}
+	for _, run := range runs {
+		if run.ID <= 0 {
+			return nil, fmt.Errorf("%s has an unreadable run id", source)
 		}
-		if err := c.get(ctx, "/repos/"+repo+"/actions/workflows/ci.yaml/runs?"+query.Encode(), &response); err != nil {
-			return nil, err
-		}
-		if response.Total == nil || *response.Total < 0 {
-			return nil, fmt.Errorf("ci.yaml %s run slice has no readable total_count", event)
-		}
-		if *response.Total >= 1000 {
-			return nil, fmt.Errorf("ci.yaml %s run slice %s has %d runs, at GitHub's 1000-result limit", event, start.UTC().Format(time.RFC3339), *response.Total)
-		}
-		if total < 0 {
-			total = *response.Total
-		} else if total != *response.Total {
-			return nil, fmt.Errorf("ci.yaml %s run slice total changed while reading", event)
-		}
-		for _, run := range response.Runs {
-			if run.ID <= 0 || seen[run.ID] {
-				return nil, fmt.Errorf("ci.yaml %s run slice has an unreadable or duplicate run id", event)
-			}
-			seen[run.ID] = true
-			runs = append(runs, run)
-		}
-		if len(runs) > total {
-			return nil, fmt.Errorf("ci.yaml %s run slice exceeds its total_count", event)
-		}
-		if len(runs) == total {
-			return runs, nil
-		}
-		if len(response.Runs) == 0 {
-			return nil, fmt.Errorf("ci.yaml %s run slice enumerated %d of %d runs", event, len(runs), total)
+		if run.Path != workflowPath(workflow) {
+			return nil, fmt.Errorf("%s returned run %d with workflow path %q", source, run.ID, run.Path)
 		}
 	}
+	return runs, nil
 }
 
 func (c *apiClient) mergedPullRequests(ctx context.Context, repo string, from, end time.Time) ([]int, error) {

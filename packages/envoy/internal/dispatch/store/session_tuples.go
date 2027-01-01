@@ -19,28 +19,6 @@ type SessionTuplesState struct {
 	Updated int
 }
 
-type sessionStepRowsKey struct{}
-type sessionStepObserverKey struct{}
-
-// WithSessionStepRowsForTest sets the positive number of tuples in one step.
-func WithSessionStepRowsForTest(ctx context.Context, rows int) context.Context {
-	if rows < 1 {
-		panic("a session tuple step needs a positive row count")
-	}
-	return context.WithValue(ctx, sessionStepRowsKey{}, rows)
-}
-
-// WithSessionStepObserverForTest calls observer after each committed step, returning its error.
-func WithSessionStepObserverForTest(ctx context.Context, observer func(SessionTuplesState) error) context.Context {
-	return context.WithValue(ctx, sessionStepObserverKey{}, observer)
-}
-
-// SessionTuplesMarkedSQL is a boolean expression that looks up sessionExpr in the mark's primary key.
-// Only the owner may read it; sessionExpr must be trusted SQL, not a session identifier's value.
-func SessionTuplesMarkedSQL(sessionExpr string) string {
-	return "exists (select from public.session_tuple_marks session_tuple_mark where session_tuple_mark.session_id = (" + sessionExpr + ")::text)"
-}
-
 type sessionTuplePlace struct {
 	list string
 	kind *string
@@ -75,10 +53,36 @@ func sessionTupleBatchSQL(list string, after bool) string {
 		selectRows + " and kind > $3" + ordered + ")" + ordered
 }
 
-// StepSessionTuples gives the next tuples of a marked session their present keys in one owner transaction.
-// It waits for an active step or session change, within the key fill's lock and transaction bounds.
-func (s *Store) StepSessionTuples(ctx context.Context, session string) (SessionTuplesState, error) {
+// stepSessionTuples gives the next tuples of a marked session their present keys in one owner transaction, within the
+// key fill's bounds. Another step or a session change that holds what it needs for longer ends it with that lock's error.
+// It locks the mark and advances a committed cursor over graph_tuples_as_of_in, then graph_tuples_as_of_out excluding
+// values. Both lists order by kind, at desc, seq desc after their fixed session address. The step updates by seq, waits
+// for concurrent tuple versions, and sets the fill's lock and transaction timeouts so it gives way before a deadlock
+// check. A step whose tuples take longer than that tries half as many after one second, in a new transaction that may
+// take another connection of the pool, down to one tuple, which it tries eight times.
+func (s *Store) stepSessionTuples(ctx context.Context, session, turn string) (SessionTuplesState, error) {
 	ctx = poolguard.WithTransactionTracking(WithSystemWork(ctx))
+	limit := sessionStepRows(ctx, sessionTupleStepRows)
+	var tries rowTries
+	for {
+		state, err := s.tryStepSessionTuples(ctx, session, turn, limit)
+		switch {
+		case err == nil:
+			return state, afterSessionStep(ctx, state)
+		case !ranOutOfTime(ctx, err):
+			return SessionTuplesState{}, err
+		case limit > 1:
+			limit /= 2
+		case !tries.again(err):
+			return SessionTuplesState{}, err
+		}
+		if err := s.clk().Sleep(ctx, keyFillPause); err != nil {
+			return SessionTuplesState{}, err
+		}
+	}
+}
+
+func (s *Store) tryStepSessionTuples(ctx context.Context, session, turn string, limit int) (SessionTuplesState, error) {
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return SessionTuplesState{}, err
@@ -90,8 +94,19 @@ func (s *Store) StepSessionTuples(ctx context.Context, session string) (SessionT
 	if _, err := tx.Exec(ctx, `set local transaction_timeout = 0`); err != nil {
 		return SessionTuplesState{}, err
 	}
+	if _, err := tx.Exec(ctx, keyFillLockSetting); err != nil {
+		return SessionTuplesState{}, err
+	}
 	if _, err := tx.Exec(ctx, keyFillTransactionSetting); err != nil {
 		return SessionTuplesState{}, err
+	}
+	if err := boundStatement(ctx, tx); err != nil {
+		return SessionTuplesState{}, err
+	}
+	if turn != "" {
+		if err := takeBatchTurn(ctx, tx, turn); err != nil {
+			return SessionTuplesState{}, err
+		}
 	}
 	var place sessionTuplePlace
 	err = tx.QueryRow(ctx, `select place, after_kind, after_at, after_seq, done
@@ -102,25 +117,23 @@ func (s *Store) StepSessionTuples(ctx context.Context, session string) (SessionT
 	}
 	state := SessionTuplesState{}
 	if err == nil {
-		state, err = stepSessionTuplesIn(ctx, tx, session, place)
+		state, err = stepSessionTuplesIn(ctx, tx, session, place, limit)
 		if err != nil {
+			return SessionTuplesState{}, err
+		}
+	}
+	if turn != "" {
+		if err := endBatchTurn(ctx, tx, turn, walkedBlocks{}); err != nil {
 			return SessionTuplesState{}, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return SessionTuplesState{}, err
 	}
-	if observer, _ := ctx.Value(sessionStepObserverKey{}).(func(SessionTuplesState) error); observer != nil {
-		return state, observer(state)
-	}
 	return state, nil
 }
 
-func stepSessionTuplesIn(ctx context.Context, tx pgx.Tx, session string, place sessionTuplePlace) (SessionTuplesState, error) {
-	limit := sessionTupleStepRows
-	if rows, ok := ctx.Value(sessionStepRowsKey{}).(int); ok {
-		limit = rows
-	}
+func stepSessionTuplesIn(ctx context.Context, tx pgx.Tx, session string, place sessionTuplePlace, limit int) (SessionTuplesState, error) {
 	var selected []sessionTuplePosition
 	for {
 		args := []any{session, limit}
@@ -154,7 +167,11 @@ func stepSessionTuplesIn(ctx context.Context, tx pgx.Tx, session string, place s
 	for index, row := range selected {
 		seqs[index] = row.seq
 	}
-	changed, err := tx.Exec(ctx, `update public.graph_tuples set project_key = project_key where seq = any($1::bigint[])`, seqs)
+	const giveKeys = `update public.graph_tuples set project_key = project_key where seq = any($1::bigint[])`
+	if err := prepareBounded(ctx, tx, giveKeys); err != nil {
+		return SessionTuplesState{}, err
+	}
+	changed, err := tx.Exec(ctx, giveKeys, seqs)
 	if err != nil {
 		return SessionTuplesState{}, err
 	}

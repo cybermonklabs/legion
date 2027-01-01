@@ -17,8 +17,6 @@ const SessionLockNamespace int32 = 0x53455353
 
 const firstUseLock = `select pg_advisory_xact_lock($1, hashtext($2::text))`
 
-const sessionRowLock = `select from public.agent_sessions where id = $1 for update`
-
 const limitSessionUse = `
 	select set_config('transaction_timeout', '0', true) where current_setting('transaction_timeout')::interval > interval '5 s';
 	select set_config('transaction_timeout', '5s', true) where current_setting('transaction_timeout') = '0';
@@ -38,49 +36,49 @@ func tryLockFirstUses(ctx context.Context, tx pgx.Tx, sessions []string) (bool, 
 	return held, nil
 }
 
-// SessionUse is one use of an agent session: a credential proved the session, or named it as the
-// writer of a request.
+// SessionUse is one use of an agent session: a credential proved the session, or named it as the writer of a request.
+// Person is the canonical login of the person whom the credential acts for, and empty for a credential of no person.
+// Project is the one project that the credential itself is held to, whoever it acts for. Projects are the projects that
+// its list names and it still reaches, and Lost those that its list names and it may not reach any more. It has no list
+// where both are empty. Broker says that the secrets broker issued it, and not Dispatch.
 type SessionUse struct {
-	Session string
-	// Person is the canonical login of the person whom the credential acts for, and empty for a
-	// credential of no person.
-	Person string
-	// Project is the one project that the credential itself is held to, whoever it acts for.
-	Project string
-	// Projects are the projects that the credential's list names.
+	Session  string
+	Person   string
+	Project  string
 	Projects []string
-	// Broker says that the secrets broker issued the credential, and not Dispatch.
-	Broker bool
-	// AtEdge says that an edge listener reports the use. It stands at a public address, and whoever breaks into it
-	// can name any session and any credential.
-	AtEdge bool
+	Lost     []string
+	Broker   bool
 }
-
-func (use SessionUse) proves() bool { return use.Broker && !use.AtEdge }
 
 // RecordSessionUse records use in the session's row of agent_sessions, and makes the row at the
 // session's first use. The first credential that is held to one project gives the session that
 // project for good: a broker token of one project, or a token of a limited member whose list names
-// one. A limited member's personal token gives it only while that member is the session's only user.
+// one. A limited member's personal token gives it only while that member is the session's only user,
+// and after the first use only where dispatch_session_reader_person says so: a session that was used
+// before its row was made can have had another one.
+// The row lists each project that a credential's list named (target_project_keys), a lost one too: whoever may not see
+// one of them does not find the agent. A lost project never becomes the session's own: of a limited member's list, only
+// the projects that it still reaches count.
+// The row also keeps each person whose credential without a list used the session, and an empty text for a credential of
+// no person (used_without_list_by). Such a use sees the public projects, and a limited member's only those that the member
+// sees. A row that the key fill or an older build made keeps null, for no recorded use, until such a use. A credential
+// that lost its whole list is a use by its person and never one without a list.
+// Each use leaves a person, a project or a list in the row. That is how dispatch_session_recorded tells it from the row that
+// a migration made for a session of the listener's list. Such a row takes the person of the first use after it, as a row that the use makes does.
 // The row names the only person whose credentials used the session, and nobody once another person's
 // credential, or one of no person, has, or where Dispatch held writes or an owner of the session
 // before the row.
 //
-// The report of an edge listener only hides a session. It adds its projects to those that a reader of
-// the transcript must see, and ends another only person. Where the session has no row, it makes one
-// with its project, so that the session is hidden from the start, and marks it (placed_by_edge). A
-// marked row gives nobody the transcript, a message or a person's rights. The first use by a broker's
-// credential that no edge reports proves the session: it decides the row as a first use does, without
-// a person if another use came before it, and takes the mark away.
-//
 // It answers false while a later identical use can still place the session: its project may not
-// exist yet, or its only project is not held until the person becomes a limited member.
+// exist yet, its only project is not held until the person becomes a limited member. So does a
+// limited member's personal token that cannot place a session from before its row.
 //
 // Every write that names a session with no row waits for that session's first use, and a process that hangs ends
 // nothing itself. So Postgres ends the transaction of a use after at most 5 seconds and closes its connection, and
 // ends a wait for a lock sooner, which keeps the connection. A longer limit goes to 0 first, since Postgres arms the
 // limit of a running transaction anew only from 0, and a stricter one stays. A caller does no other work in a
-// transaction that it passes.
+// transaction that it passes. The first use takes its lock in a statement of its own, because a statement does not see
+// what committed while it waited.
 func RecordSessionUse(ctx context.Context, q Queryer, use SessionUse) (bool, error) {
 	if len(use.Session) > MaxSessionIDBytes {
 		return true, nil
@@ -109,102 +107,107 @@ func recordSessionUseIn(ctx context.Context, tx pgx.Tx, use SessionUse) (bool, e
 		return false, fmt.Errorf("limit the transaction that records a use of the session %s: %w", use.Session, err)
 	}
 	var known bool
-	if err := tx.QueryRow(ctx, `select exists (select from public.agent_sessions where id = $1 and not (placed_by_edge and $2))`,
-		use.Session, use.proves()).Scan(&known); err != nil {
+	if err := tx.QueryRow(ctx, sessionKnown, use.Session).Scan(&known); err != nil {
 		return false, fmt.Errorf("read whether the session %s was used before: %w", use.Session, err)
 	}
-	// The statement that decides the first use must start after the locks: it cannot see what committed during its own
-	// wait. A writer that names a session with a row holds the row, and not the first-use lock.
 	if !known {
 		if err := lockFirstUse(ctx, tx, use.Session); err != nil {
 			return false, fmt.Errorf("wait for what names the session %s: %w", use.Session, err)
 		}
-		if err := ExecLockWait(ctx, tx, sessionRowLock, use.Session); err != nil {
-			return false, fmt.Errorf("wait for what names the reported session %s: %w", use.Session, err)
-		}
 	}
-	projects := use.Projects
-	if projects == nil {
-		projects = []string{}
-	}
+	projects, lost := append([]string{}, use.Projects...), append([]string{}, use.Lost...)
 	var settled bool
-	if err := tx.QueryRow(ctx, recordSessionUse, use.Session, use.Person, use.Project, projects, use.Broker, use.AtEdge, use.proves()).Scan(&settled); err != nil {
+	if err := tx.QueryRow(ctx, recordSessionUse, use.Session, use.Person, use.Project, projects, use.Broker, lost).Scan(&settled); err != nil {
 		return false, fmt.Errorf("record a use of the session %s: %w", use.Session, err)
 	}
 	return settled, nil
 }
 
+const sessionKnown = `select exists (select from public.agent_sessions where id = $1)`
+
+const laterUsePlaces = `c.project is not null and (c.broker or held.person = c.person
+	and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null)`
+
+const listedAlone = `held.person is null and held.project_key is null and held.target_project_keys = '{}' and held.used_without_list_by is null
+				and not public.dispatch_session_recorded(held.id)`
+
 const recordSessionUse = `
 	with credential as (
-		select nullif($2::text, '') as person, $5::boolean as broker, $4::text[] as projects, held.project as named,
+		select nullif($2::text, '') as person, $5::boolean as broker, $4::text[] as projects, $4::text[] || $6::text[] as listing,
+			cardinality($4::text[] || $6::text[]) = 0 as without_list, held.project as named,
 			(select p.key from public.projects p where p.key = held.project) as project
 		from (select case when $3::text <> '' then $3::text
 			when cardinality($4::text[]) = 1 and exists (
-				select from public.people member where member.email = $2::text and member.member_kind = 'restricted')
+				select from public.people member where member.email = $2::text and member.member_kind is distinct from 'full')
 				then ($4::text[])[1] end as project) held
 	), first_use as (
-		select case when exists (select from public.agent_sessions s where s.id = $1::text and (not s.placed_by_edge or s.seen_before)) then false
+		select case when exists (select from public.agent_sessions s where s.id = $1::text) then false
 			else not exists (select from public.events e where e.actor ->> 'kind' = 'session' and e.actor ->> 'id' = $1::text)
 				and not exists (select from public.session_owners o where o.session_id = $1::text)
 				and not exists (select from public.events e where e.actor -> 'act' ->> 'session' = $1::text)
 			end as is_first
 	), written as (
-		insert into public.agent_sessions as held (id, person, project_key, placed_by_broker, placed_by_edge, target_project_keys)
-		select $1::text, case when first_use.is_first and not $6::boolean then c.person end, placed.project,
-			case when placed.project is not null and not $6::boolean then c.broker end, $6::boolean,
-			array(select distinct listed from unnest(c.projects) listed order by listed)
+		insert into public.agent_sessions as held (id, person, project_key, placed_by_broker, target_project_keys, used_without_list_by)
+		select $1::text, case when first_use.is_first then c.person end, placed.project, case when placed.project is not null then c.broker end,
+			array(select distinct listed from unnest(c.listing) listed order by listed),
+			case when c.without_list then array[coalesce(c.person, '')] else '{}' end
 		from credential c left join first_use on true
-		cross join lateral (select case when $7::boolean or (first_use.is_first and (c.broker or c.person is not null)) then c.project end as project) placed
+		cross join lateral (select case when c.broker or (first_use.is_first and c.person is not null) then c.project end as project) placed
 		on conflict (id) do update set
-			person = case when held.placed_by_edge and $7::boolean then excluded.person when held.person = $2::text then held.person end,
-			project_key = case when held.placed_by_edge and $7::boolean then excluded.project_key when held.placed_by_edge or $6::boolean then held.project_key
-				else coalesce(held.project_key, (select c.project from credential c where c.broker or held.person = c.person)) end,
-			placed_by_broker = case when held.placed_by_edge and $7::boolean then excluded.placed_by_broker when held.placed_by_edge or $6::boolean then held.placed_by_broker
-				else coalesce(held.placed_by_broker, (select c.broker from credential c where c.project is not null and (c.broker or held.person = c.person))) end,
-			placed_by_edge = held.placed_by_edge and not $7::boolean,
-			seen_before = held.seen_before or (held.placed_by_edge and not $5::boolean and not $6::boolean),
-			target_project_keys = array(select distinct listed from unnest(held.target_project_keys || $4::text[]) listed order by listed)
+			person = case when held.person = $2::text then held.person
+				when ` + listedAlone + ` then nullif($2::text, '') end,
+			project_key = coalesce(held.project_key, (select c.project from credential c where ` + laterUsePlaces + `)),
+			placed_by_broker = coalesce(held.placed_by_broker, (select c.broker from credential c where ` + laterUsePlaces + `)),
+			target_project_keys = array(select distinct listed from unnest(held.target_project_keys || excluded.target_project_keys) listed order by listed),
+			used_without_list_by = case when excluded.used_without_list_by <> '{}'
+				then array(select distinct used from unnest(held.used_without_list_by || excluded.used_without_list_by) used order by used)
+				else held.used_without_list_by end
 		where held.person <> $2::text
-			or not held.target_project_keys @> $4::text[]
-			or held.placed_by_edge and ($7::boolean or not ($5::boolean or $6::boolean or held.seen_before))
-			or not (held.placed_by_edge or $6::boolean) and held.project_key is null
-				and exists (select from credential c where c.project is not null and (c.broker or held.person = c.person))
-		returning project_key, person, placed_by_edge
+			or $2::text <> '' and ` + listedAlone + `
+			or not held.target_project_keys @> excluded.target_project_keys
+			or excluded.used_without_list_by <> '{}' and not coalesce(held.used_without_list_by @> excluded.used_without_list_by, false)
+			or held.project_key is null and exists (select from credential c where ` + laterUsePlaces + `)
+		returning project_key, person
 	)
 	select coalesce(
-		(select not s.placed_by_edge and (s.project_key is not null or (not c.broker and s.person is distinct from c.person)) from written s),
-		(select not s.placed_by_edge and (s.project_key is not null or (not c.broker and s.person is distinct from c.person))
+		(select s.project_key is not null or (not c.broker and s.person is distinct from c.person) from written s),
+		(select s.project_key is not null or (not c.broker and s.person is distinct from c.person)
 			from public.agent_sessions s where s.id = $1::text), false)
 		or (c.named is null and (c.person is null or cardinality(c.projects) <> 1))
 	from credential c`
 
+// sessionEvents reads who wrote the entries of a block. An entry that is not older than its session's row counts only for
+// a project that the row lacks: a migration can name a session before a server that records no use stores its first entry.
 const sessionEvents = `
 	with named as (
-		select distinct writer.session, writer.project
+		select distinct writer.session, writer.project, (known.first_at <= e.created_at) is not true as earlier
 		from public.events e
 		cross join lateral (values
 			(case when e.actor ->> 'kind' = 'session' then e.actor ->> 'id' end, e.actor ->> 'project'),
 			(e.actor -> 'act' ->> 'session', null)
 		) writer (session, project)
+		left join public.agent_sessions known on known.id = writer.session
 		where e.ctid >= $1::tid and e.ctid < $2::tid
-			and e.created_at < (select migration.applied_at from public.schema_migrations migration where migration.name like '%\_agent\_sessions.up.sql')
 			and writer.session <> '' and octet_length(writer.session) <= 1024
+			and ((known.first_at <= e.created_at) is not true or writer.project <> '' and not known.target_project_keys @> array[writer.project])
 	)`
 
-// newSessionsOfEvents names the sessions that sessionsOfEvents makes a row for in the same blocks.
 const newSessionsOfEvents = sessionEvents + `
 	select coalesce(array_agg(distinct named.session order by named.session), '{}') from named
 	where not exists (select from public.agent_sessions held where held.id = named.session)`
 
 const sessionsOfEvents = sessionEvents + `, stored as (
-		select session, coalesce(array_agg(project order by project) filter (where project <> ''), '{}') as projects from named group by session
+		select session, coalesce(array_agg(distinct project order by project) filter (where project <> ''), '{}') as projects, bool_or(earlier) as earlier
+		from named group by session
 	), stale as materialized (
 		select stored.* from stored left join public.agent_sessions held on held.id = stored.session
-		where held.id is null or held.person is not null or not held.target_project_keys @> stored.projects
+		where held.id is null or stored.earlier and held.person is not null or not held.target_project_keys @> stored.projects
 	), written as (
 		insert into public.agent_sessions as held (id, target_project_keys)
 		select session, projects from stale
-		on conflict (id) do update set person = null,
+		on conflict (id) do update set
+			person = case when not exists (select from stale where stale.session = held.id and stale.earlier) then held.person end,
 			target_project_keys = array(select distinct listed from unnest(held.target_project_keys || excluded.target_project_keys) listed order by listed)
+		returning 1
 	)
-	select count(*) from stale`
+	select (select count(*) from stale), (select count(*) from written), 0`

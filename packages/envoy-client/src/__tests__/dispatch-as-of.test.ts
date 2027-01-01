@@ -125,6 +125,7 @@ const RESULTS_FIELDS = [
   "why a check is compared with nothing",
   "whether a pass stands now",
   "the CI result of each check",
+  "whether the CI of each check could be read",
   "where the commit of each result stands now",
   "the GitHub currency of each result",
   "the document version of each check",
@@ -139,8 +140,9 @@ describe("each read command with and without --as-of", () => {
       noHistory: [
         "GET /api/v1/agents",
         "GET /api/v1/issues/{key}/coverage",
-        "GET /api/v1/issues/{key}/references",
         "GET /api/v1/references",
+        "GET /api/v2/issues/{key}/reference-summary",
+        "GET /api/v2/references",
       ],
       parts: [LEFT_OUT.graph, LEFT_OUT.issueReferences, LEFT_OUT.coverage, LEFT_OUT.liveness],
       fields: ISSUE_FIELDS,
@@ -396,7 +398,7 @@ describe("each read command with and without --as-of", () => {
 
   test("inbox at a cut lists each ask under whose turn it is, prints a left-out question, and leaves out Later, threads and credential requests", async () => {
     const { present, past } = await readBothWays(READ_FORMS.inbox, {
-      noHistory: ["GET /api/v1/credential-requests"],
+      noHistory: ["GET /api/v2/credential-requests"],
       parts: [LEFT_OUT.unreadThreads, LEFT_OUT.credentialRequests, LEFT_OUT.snoozes],
       fields: [
         "snoozes",
@@ -621,8 +623,13 @@ const ABSENT_FIELDS = join(
 
 const READER_FIRST_WORDS = ["kind", "role", "approval", "versions/*/token"];
 
+/** The keys of `ABSENT_FIELD_WORDS` this reader still words after `AbsentFields` stopped naming
+ *  them: the server of the release before still leaves them out at a cut while both serve, so the
+ *  clients deployed then keep reading its answers. Remove a key once no serving release names it. */
+const OLDER_SERVER_WORDS = ["/items"];
+
 describe("the words of the Left out at line", () => {
-  test("name each field absent.go's AbsentFields can name, and no field it does not", () => {
+  test("name each field a route's declaration can name absent, and no field it does not", () => {
     const byRoute: Record<string, readonly string[]> = JSON.parse(
       readFileSync(ABSENT_FIELDS, "utf8")
     );
@@ -641,10 +648,20 @@ describe("the words of the Left out at line", () => {
       ].filter((pointer) => !pointers.includes(pointer)),
       withoutWords: pointers.filter((pointer) => absentFieldWords(pointer) === pointer),
       wordsOfNoField: Object.keys(ABSENT_FIELD_WORDS).filter(
-        (end) => !READER_FIRST_WORDS.includes(end) && !namesAField(end)
+        (end) =>
+          !READER_FIRST_WORDS.includes(end) &&
+          !OLDER_SERVER_WORDS.includes(end) &&
+          !namesAField(end)
       ),
+      olderServerNamed: OLDER_SERVER_WORDS.filter(namesAField),
       readerFirstNamed: READER_FIRST_WORDS.filter(namesAField),
-    }).toEqual({ notRead: [], withoutWords: [], wordsOfNoField: [], readerFirstNamed: [] });
+    }).toEqual({
+      notRead: [],
+      withoutWords: [],
+      wordsOfNoField: [],
+      readerFirstNamed: [],
+      olderServerNamed: [],
+    });
   });
 
   test("word a version token and an option id by their own field, keep a whole pointer and a block token, and name a pointer of no field as itself", () => {
@@ -681,6 +698,19 @@ describe("the words of the Left out at line", () => {
     ]);
     expect(cut.line()).toBe(
       `Left out at ${CUT}: the version tokens of each document whose kind no record gives, the ids of ask options`
+    );
+  });
+
+  test("the Left out at line names an issue's plan needs, its children's and the tasks that need it", () => {
+    const cut = new ReadCut(CUT);
+    cut.absent([
+      "/plan_needs",
+      "/plan_needed_by",
+      "/children/0/plan_needs",
+      "/children/1/plan_needs",
+    ]);
+    expect(cut.line()).toBe(
+      `Left out at ${CUT}: what the issue's plan needs of other issues, the tasks of other issues that need the issue, what each child's plan needs of other issues`
     );
   });
 });

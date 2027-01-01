@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -26,20 +28,15 @@ func TestParentProtectionUpdateAndChildInsertFinishWithCurrentProtection(t *test
 			t.Cleanup(cancel)
 			seedContentProjects(t, database)
 			const file = "81910021-0000-4000-8000-000000000002"
-			const askID = "81910021-0000-4000-8000-000000000001"
-			const follower = "parent-insert-crossing-follower"
 			changeRow(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by)
 				values ($1, 'writer', 'file', 'File', 'file', '{"kind":"user","id":"carol","project":"SEEDA"}')`, file)
-			changeRow(t, database, `insert into asks (id, artifact_id, author, question)
-				values ($1, $2, '{"kind":"user","id":"carol","project":"SEEDA"}', 'Which project asks?')`, askID, file)
 			var fixtureReady bool
 			if err := database.Pool.QueryRow(ctx, `select
 					not exists (select from projects where visibility <> 'public')
-					and a.issue_key is null and a.project_key = 'SEEDA'
-					and a.owner is null and a.parties is null and a.reader_person is null
-					and not exists (select from ask_followers where ask_id = a.id)
-				from asks a where a.id = $1`, askID).Scan(&fixtureReady); err != nil || !fixtureReady {
-				t.Fatalf("fixture must have a SEEDA ask, no followers, and only public projects: ready=%t error=%v", fixtureReady, err)
+					and a.subject_project = 'SEEDA' and a.owner is null and a.parties is null
+					and not exists (select from artifact_retirements where artifact_id = a.id)
+				from artifacts a where a.id = $1`, file).Scan(&fixtureReady); err != nil || !fixtureReady {
+				t.Fatalf("fixture must have a SEEDA file, no child of it, and only public projects: ready=%t error=%v", fixtureReady, err)
 			}
 
 			begin := func() pgx.Tx {
@@ -60,9 +57,9 @@ func TestParentProtectionUpdateAndChildInsertFinishWithCurrentProtection(t *test
 				return tx
 			}
 			first, second := begin(), begin()
-			firstPID, secondPID := first.Conn().PgConn().PID(), second.Conn().PgConn().PID()
-			const parentSQL = `update asks set question = 'Which project asks now?', edited_at = now() where id = $1`
-			const insertSQL = `insert into ask_followers (ask_id, session_id) values ($1, 'parent-insert-crossing-follower')`
+			firstPID, secondPID := BackendPID(first), BackendPID(second)
+			const parentSQL = `insert into artifact_versions (artifact_id, number, authors) values ($1, 1, '[{"kind":"user","id":"carol"}]')`
+			const insertSQL = `insert into artifact_retirements (artifact_id) values ($1)`
 			firstName, firstSQL := "parent update", parentSQL
 			secondName, secondSQL := "child INSERT", insertSQL
 			parent := first
@@ -75,7 +72,7 @@ func TestParentProtectionUpdateAndChildInsertFinishWithCurrentProtection(t *test
 				t.Fatalf("take the parent writer's credential: %v", err)
 			}
 			t.Logf("first backend=%d operation=%s SQL=%s args=[%s]; second backend=%d operation=%s SQL=%s args=[%s]; COMMIT order=[%d %d]",
-				firstPID, firstName, firstSQL, askID, secondPID, secondName, secondSQL, askID, firstPID, secondPID)
+				firstPID, firstName, firstSQL, file, secondPID, secondName, secondSQL, file, firstPID, secondPID)
 			logResult := func(operation string, pid uint32, rows int64, err error) {
 				t.Helper()
 				var server *pgconn.PgError
@@ -103,7 +100,7 @@ func TestParentProtectionUpdateAndChildInsertFinishWithCurrentProtection(t *test
 			var secondErr error
 			countRows := func(tx pgx.Tx) (int64, error) {
 				t.Helper()
-				tag, err := tx.Exec(ctx, firstSQL, askID)
+				tag, err := tx.Exec(ctx, firstSQL, file)
 				return tag.RowsAffected(), err
 			}
 			t.Cleanup(func() {
@@ -121,16 +118,16 @@ func TestParentProtectionUpdateAndChildInsertFinishWithCurrentProtection(t *test
 			if firstErr != nil || firstRows != 1 {
 				t.Fatalf("first writer must change one row: rows=%d error=%v", firstRows, firstErr)
 			}
-			const probeSQL = `select exists (select from asks where id = $1 for update skip locked)`
+			const probeSQL = `select exists (select from artifacts where id = $1 for update skip locked)`
 			var available bool
-			if err := database.Pool.QueryRow(ctx, probeSQL, askID).Scan(&available); err != nil || available {
-				t.Fatalf("first writer must hold the ask before the second starts: available=%t error=%v; probe SQL=%s args=[%s]", available, err, probeSQL, askID)
+			if err := database.Pool.QueryRow(ctx, probeSQL, file).Scan(&available); err != nil || available {
+				t.Fatalf("first writer must hold the file before the second starts: available=%t error=%v; probe SQL=%s args=[%s]", available, err, probeSQL, file)
 			}
-			logLocks("first writer holds the ask before the second statement starts")
+			logLocks("first writer holds the file before the second statement starts")
 			completed = make(chan struct{})
 			go func() {
 				defer close(completed)
-				secondTag, secondErr = second.Exec(ctx, secondSQL, askID)
+				secondTag, secondErr = second.Exec(ctx, secondSQL, file)
 			}()
 			_, answered := awaitBlockedBy(t, database, firstPID, secondPID, completed)
 			t.Logf("second statement completed before first COMMIT=%t; otherwise backend %d is queued behind backend %d", answered, secondPID, firstPID)
@@ -152,19 +149,14 @@ func TestParentProtectionUpdateAndChildInsertFinishWithCurrentProtection(t *test
 			var current bool
 			var protection string
 			if err := database.Pool.QueryRow(ctx, `select
-					a.issue_key is null and a.project_key = 'SEEDB'
-					and a.owner is null and a.parties is null and a.reader_person is null
-					and f.project_key = 'SEEDB'
-					and f.project_key is not distinct from a.project_key
-					and f.owner is not distinct from a.owner
-					and f.parties is not distinct from a.parties
-					and f.reader_person is not distinct from a.reader_person,
-					jsonb_build_object('ask', jsonb_build_object('issue_key', a.issue_key,
-						'project_key', a.project_key, 'owner', a.owner, 'parties', a.parties, 'reader_person', a.reader_person),
-						'follower', jsonb_build_object('session_id', f.session_id, 'project_key', f.project_key,
-							'owner', f.owner, 'parties', f.parties, 'reader_person', f.reader_person))::text
-				from asks a join ask_followers f on f.ask_id = a.id
-				where a.id = $1 and f.session_id = $2`, askID, follower).Scan(&current, &protection); err != nil {
+					a.subject_project = 'SEEDB' and a.owner is null and a.parties is null
+					and c.project_key is not distinct from a.subject_project
+					and c.owner is not distinct from a.owner
+					and c.parties is not distinct from a.parties,
+					jsonb_build_object('file', jsonb_build_object('project', a.subject_project, 'owner', a.owner, 'parties', a.parties),
+						'child', jsonb_build_object('project', c.project_key, 'owner', c.owner, 'parties', c.parties))::text
+				from artifacts a join artifact_retirements c on c.artifact_id = a.id
+				where a.id = $1`, file).Scan(&current, &protection); err != nil {
 				t.Fatalf("read the committed parent and child protection: %v", err)
 			}
 			t.Logf("committed protection: %s", protection)

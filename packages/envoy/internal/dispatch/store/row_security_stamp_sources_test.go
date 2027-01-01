@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -6,7 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	pg_query "github.com/pganalyze/pg_query_go/v6"
 	pgquery "github.com/wasilibs/go-pgquery"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 const stampGuardCandidateRows = `select row_number() over () as fixture_id, kinds.kind, ids.id, numbers.n, flags.flag, row_values.row, source_states.source_present
@@ -61,6 +65,30 @@ func TestStampSourceGuardsKeepTheirPredicate(t *testing.T) {
 	for _, on := range []string{`p."id" = t.id`, "p.id = t.id -- tail", "p.id = $tag$x$tag$", "p.id = t.id /* tail */", "p.id = t.id; select 1", "p.id = (t.id", "p.id = 'unterminated"} {
 		if _, _, err := splitStampSource(on); err == nil {
 			t.Errorf("unsupported condition %q was accepted", on)
+		}
+	}
+}
+
+func TestAStampReadsASourceOnlyWhereItsRowNamesOne(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ on, when string }{
+		{"p.id = t.ask_id", "(t.ask_id) is not null"},
+		{"p.id = t.artifact_id and p.session_id is null", "(t.artifact_id) is not null"},
+		{"t.kind = 'comment' and p.id::text = t.item_id", "(t.kind = 'comment') and (t.item_id) is not null"},
+		{"p.key = t.recovery -> 'answer' ->> 'project'", "(t.recovery -> 'answer' ->> 'project') is not null"},
+		{"p.id = (t.payload ->> 'session_id')", "((t.payload ->> 'session_id')) is not null"},
+		{"p.id::text = coalesce(t.payload ->> 'ask_id', t.payload ->> 'id')", "(coalesce(t.payload ->> 'ask_id', t.payload ->> 'id')) is not null"},
+		{"p.repo = t.repo and p.run_id = t.run_id", "(t.repo) is not null and (t.run_id) is not null"},
+		{"p.ref_key = t.item_id or p.id::text = t.item_id", "true"},
+		{"p.key = any(t.issues)", "true"},
+		{"p.number = (select max(newest.number) from artifact_versions newest where newest.artifact_id = t.id)", "true"},
+	} {
+		when, join, err := splitStampSource(test.on)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := namesSource(when, join); got != test.when {
+			t.Errorf("a source on %q is read where %s, want %s", test.on, got, test.when)
 		}
 	}
 }
@@ -198,4 +226,21 @@ func TestNamedSessionKeepsTextPayloadAndFallbackConditions(t *testing.T) {
 			t.Errorf("unsupported session identity %q was accepted", on)
 		}
 	}
+}
+
+func addRelations(m protoreflect.Message, into map[string]bool) {
+	if relation, ok := m.Interface().(*pg_query.RangeVar); ok {
+		into[relation.GetRelname()] = true
+	}
+	m.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
+		switch {
+		case field.IsList() && field.Message() != nil:
+			for i := range value.List().Len() {
+				addRelations(value.List().Get(i).Message(), into)
+			}
+		case field.Message() != nil && !field.IsMap():
+			addRelations(value.Message(), into)
+		}
+		return true
+	})
 }

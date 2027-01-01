@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -86,13 +87,19 @@ func (e *endedFlights) record(key string, flight *syncFlight) {
 	}
 }
 
+func refusedAtCommit(err error) bool {
+	var refused *store.BeforeCommitError
+	return errors.As(err, &refused)
+}
+
 func (i *Importer) flight(ctx context.Context, project, repo string) (*syncFlight, error) {
 	flight := &syncFlight{startedAt: time.Now()}
 	if !i.running.Begin(1) {
 		return flight, i.owner.Err()
 	}
 	defer i.running.Done()
-	detached := context.WithoutCancel(ctx)
+	store.AttemptFrom(ctx).RecordDurable("an architecture sync started")
+	detached := store.WithoutBeforeWrite(context.WithoutCancel(ctx))
 	marked, err := poolguard.ForConcurrentRead(detached)
 	if err != nil {
 		return flight, err
@@ -127,7 +134,10 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}
-	owner, name, token, importErr := i.resolve(ctx, &source)
+	owner, name, token, importErr, err := i.resolve(ctx, &source)
+	if err != nil {
+		return model.ArchitectureSource{}, err
+	}
 	if importErr != nil {
 		githubreads.NoteFailure(ctx, importErr)
 		return i.failed(ctx, parent, source, importErr, flight, nil)
@@ -220,9 +230,9 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	if current && source.LastTreeSha != nil && *source.LastTreeSha == archTreeSHA {
 		return i.touch(ctx, source, commit, mapWrite)
 	}
-	key := syncKey(project, repo)
-	if known := i.knownTreeFailure(key, source, archTreeSHA); known != nil {
-		return i.failed(ctx, parent, source, known, flight, mapWrite)
+	if source.LastError != nil && source.failedTree != nil && *source.failedTree == archTreeSHA {
+		recorded := &contentFailure{kind: source.failedKind, tree: archTreeSHA, err: errors.New(*source.LastError)}
+		return i.failed(ctx, parent, source, recorded, flight, mapWrite)
 	}
 	files := map[string][]byte{}
 	if archEntry != nil {
@@ -233,28 +243,32 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		}
 		files, importErr = i.github.DirFiles(ctx, token, owner, name, listing)
 		if importErr != nil {
-			if errors.Is(importErr, notes.ErrFileTooLarge) || errors.Is(importErr, notes.ErrSetTooLarge) {
-				i.failedTrees.Store(key, treeFailure{treeSHA: archTreeSHA, err: importErr})
-			} else {
-				githubreads.NoteFailure(ctx, importErr)
+			switch {
+			case errors.Is(importErr, notes.ErrFileTooLarge):
+				importErr = &contentFailure{kind: failedFileSize, tree: archTreeSHA, err: importErr}
+			case errors.Is(importErr, notes.ErrSetTooLarge):
+				importErr = &contentFailure{kind: failedSetSize, tree: archTreeSHA, err: importErr}
+			default:
+				githubreads.NoteFailure(ctx, loggedFailure(importErr))
 			}
 			return i.failed(ctx, parent, source, importErr, flight, mapWrite)
 		}
 	}
 	parsed, importErr := notes.Parse(files)
 	if importErr != nil {
-		i.failedTrees.Store(key, treeFailure{treeSHA: archTreeSHA, err: importErr})
-		return i.failed(ctx, parent, source, importErr, flight, mapWrite)
+		return i.failed(ctx, parent, source, &contentFailure{kind: failedParse, tree: archTreeSHA, err: importErr}, flight, mapWrite)
 	}
 	updated, importErr := i.project(ctx, source, commit, archTreeSHA, files, parsed, flight, mapWrite)
-	if importErr == nil {
-		i.failedTrees.Delete(key)
-	}
-	if importErr != nil && !errors.Is(importErr, errSourceMoved) && !errors.Is(importErr, ErrNoSource) &&
-		!errors.Is(importErr, errSuperseded) {
+	if refusesNotes(importErr) {
 		return i.failed(ctx, parent, source, importErr, flight, mapWrite)
 	}
 	return updated, importErr
+}
+
+func refusesNotes(err error) bool {
+	_, held := errors.AsType[heldComponentsError](err)
+	state := store.ReadSQLState(err)
+	return held || state.DataException() || state.IntegrityConstraintViolation()
 }
 
 func (i *Importer) failed(ctx, parent context.Context, source loadedSource, importErr error, flight *syncFlight, mapWrite *ciChecksMapWrite) (model.ArchitectureSource, error) {
@@ -269,19 +283,35 @@ func (i *Importer) failed(ctx, parent context.Context, source loadedSource, impo
 	return updated, importErr
 }
 
-type treeFailure struct {
-	treeSHA string
-	err     error
+const (
+	failedParse    = "parse"
+	failedFileSize = "file_too_large"
+	failedSetSize  = "set_too_large"
+)
+
+type contentFailure struct {
+	kind string
+	tree string
+	err  error
 }
 
-func (i *Importer) knownTreeFailure(key string, source loadedSource, treeSHA string) error {
-	known, ok := i.failedTrees.Load(key)
-	if !ok || source.LastError == nil {
-		return nil
+func (f *contentFailure) Error() string { return f.err.Error() }
+
+func (f *contentFailure) Unwrap() error { return f.err }
+
+func loggedFailure(err error) error {
+	if refused, held := errors.AsType[*contentFailure](err); held {
+		return errors.New("the component notes of tree " + refused.tree + " are refused: " + refused.kind)
 	}
-	failure := known.(treeFailure)
-	if failure.treeSHA != treeSHA || *source.LastError != capFailureMessage(failure.err) {
-		return nil
+	if refusesNotes(err) {
+		cause := "component_of_another_source"
+		if refused := store.ReadSQLState(err).PgError(); refused != nil {
+			cause = refused.Code
+		}
+		return errors.New("the component notes are refused: " + cause)
 	}
-	return failure.err
+	if file, unread := errors.AsType[*githubapp.FileError](err); unread {
+		return file.Unnamed()
+	}
+	return err
 }

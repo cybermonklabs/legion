@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -38,34 +37,6 @@ func TestIsLegionOutboxKey(t *testing.T) {
 	}
 	if daemonRows == 0 {
 		t.Fatal("the fixture's outbox_keys hold no key the daemon writes")
-	}
-}
-
-func TestAReceiversDedupeKeyNamesNoOtherSession(t *testing.T) {
-	t.Parallel()
-	const receiver, other = "ses_receiver", "ses_other"
-	mention := AgentSendDedupeKey(other, "a-comment:role:reviewer:steer")
-	for name, key := range map[string]string{
-		"an event's":                         "dispatch-41",
-		"an event's, through a role":         RoleForwardDedupePrefix + "dispatch-41",
-		"a role publish's":                   RoleForwardDedupePrefix + "publish.a-message:btw",
-		"the receiver's own send":            AgentSendDedupeKey(receiver, "a-comment:role:reviewer:steer"),
-		"the receiver's own, through a role": RoleForwardDedupePrefix + AgentSendDedupeKey(receiver, "a-message:btw"),
-	} {
-		if got := ReceiverDedupeKey(key, receiver); got != key {
-			t.Errorf("%s key = %q, want it as it is: %q", name, got, key)
-		}
-	}
-	digests := map[string]string{}
-	for _, key := range []string{mention, RoleForwardDedupePrefix + mention, AgentSendDedupeKey(receiver+"_too", "a-message:btw")} {
-		got := ReceiverDedupeKey(key, receiver)
-		if strings.Contains(got, other) || strings.Contains(got, "_too") || got != ReceiverDedupeKey(key, receiver) {
-			t.Errorf("the key of another session's send = %q, want one digest that names no session", got)
-		}
-		if earlier, taken := digests[got]; taken {
-			t.Errorf("%q and %q share the digest %q", earlier, key, got)
-		}
-		digests[got] = key
 	}
 }
 

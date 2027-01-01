@@ -41,9 +41,6 @@
 ["packages/pi-legion/extensions/legion-role-tools-omp.test.ts","a reviewer writes, reads and edits a file; jj undo --help runs"]	300
 ["packages/pi-legion/extensions/legion-role-tools-omp.test.ts","a root architect runs jj log, reads /proc/self/cgroup, and writes, reads and edits a file; jj undo --help runs"]	300
 ["packages/pi-legion/extensions/legion-session-activity-omp.test.ts","what a role session reports of its background work on the real Oh My Pi: a backgrounded bash job and a task subagent reach the daemon, a named bash service does not"]	300
-["packages/pi-legion/extensions/legion-stall-watchdog-omp.test.ts","a cell that ends when its child dies: the call is judged from its execution start, the evidence names the child, the owner is told, and the first step ends the child with no abort sent"]	300
-["packages/pi-legion/extensions/legion-stall-watchdog-omp.test.ts","a cell that goes on after its child dies: the abort ends the turn, the session lives, and the worker takes a turn again on the message it sent itself"]	300
-["packages/pi-legion/extensions/legion-stall-watchdog-omp.test.ts","a cell with no child, on a kernel older than its call: the first step ends this session's own `eval` runner, which is the rule that needs the runner's real command"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","/legion-claim-controller in a phase worker's pane calls no daemon route and does not exit"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a 400 at claims/register exits the process with one line naming the route, status, and sentence"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","a 403 at claims/register exits the process with one line naming the route, status, and sentence"]	300
@@ -142,9 +139,9 @@
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","never bootstraps, claims a role, or exits for a subagent session, even with root-architect environment"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","read_release_records posts the pane's claim credential to the daemon and answers the window's numbers"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","recognises a subagent by the session this process already bootstrapped when no transcript is on disk"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","register_gate looks the document up in the Dispatch of the envoy.json the Envoy entry chose"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","register_gate names the lookup and the reference when Dispatch cannot be reached"]	300
-["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","register_gate's document lookup names pi-legion and its release to Dispatch"]	300
+["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","register_plan looks the document up in the Dispatch of the envoy.json the Envoy entry chose"]	300
+["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","register_plan names the lookup and the reference when Dispatch cannot be reached"]	300
+["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","register_plan's document lookup names pi-legion and its release to Dispatch"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","registers no legion tool until a session's claim boots"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","registers the legion tool, and only it, once a sub-architect's claim boots"]	300
 ["packages/pi-legion/extensions/legion.test.ts","Legion OMP extension","rejects a LEGION_ROLE outside the issue-role grammar"]	300
@@ -255,9 +252,7 @@
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","keeps its controller topic open across /new and /resume when legion.ts handles the switch first"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","refuses before claiming the role when the registration names another controller role"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","refuses before it registers when LEGION_PROJECT is not the daemon's project"]	300
-["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","set_status fails naming the daemon's refusal when it refuses the controller grant"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","subscribes to its project's controller topic: it follows it and registers it with the listener"]	300
-["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the controller's legion tool reads the whole state without a grant and sets a status with a grant minted from its registration secret"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the daemon-launched controller marks its startup turn according to its launch form"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the operator's controller marks its start turn unsent at session_start and claims nothing, and the start command's send marks it sent"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the operator-launched controller (LEGION_CONTROLLER=1)","the session's first run clears the startup-turn mark; a run in another session (a task subagent) leaves it"]	300
@@ -274,153 +269,6 @@
 ["packages/pi-legion/extensions/legion.test.ts","the skills of the session's row","a root architect discovers the architect's row, brainstorming among it"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the skills of the session's row","a tester discovers the tester's row: ce-dogfood, and no brainstorming"]	300
 ["packages/pi-legion/extensions/legion.test.ts","the skills of the session's row","the load marker hands the daemon's probe every row's skills"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a `task` subagent's session arms no sweep and records nothing: its last step would end the worker with it"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a call that ends while its turn goes on leaves the book at its execution's end, so the sweep that follows judges it not at all"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a call whose result is delivered without an execution end leaves the book at that result"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a root architect's session sweeps on the same interval"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a run that ends with the host going on closes them too, so no step is taken against the turn after it"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a run that settled with no turn end of its own closes them at `agent_end`"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a session switch closes the calls the session it left had open"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a subagent's `tool_call` is kept out of the worker's open calls, which the first rung counts"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a subagent's call ending closes none of the worker's, though a provider can give the two the same id"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a subagent's own call never reaches the worker's watch, whichever instance the host hands it to"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a subagent's run cancelled on its own closes none of the worker's calls, so its stuck one is still judged"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a subagent's run settling closes none of the worker's calls, so its stuck one is still judged"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a turn that merely ended closes the calls it held open, so the next sweep judges none of them"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","a worker's session carries a stuck call up the whole ladder: the evidence, its own processes, the turn, then this process"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","an assistant message that ended aborted closes the calls of the turn it ended"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","no step runs while the host reports the session idle, and a call that ended before the sweep is left alone"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","the controller's session arms a sweep of its own, which it has none of to report activity on"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","the session's shutdown closes the calls it had open, so nothing of it is judged after it"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","the tool_call handler records the call's arguments and returns at once: it awaits nothing, blocks nothing and revises nothing"]	300
-["packages/pi-legion/extensions/legion.test.ts","the stall watch the plugin's entry arms","the turn's end closes every call it held open, so a later sweep judges none of them"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","a command that is not one GitHub read","a gh pr merge that failed for anything but the head's own state is no answer"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","a command that is not one GitHub read","a payload echoed before a gh call is no answer: the command runs two programs"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","a read that did not answer","a retro whose coverage read failed states goal-check from the reason's words, unread"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","a read that did not answer","a retro whose results read failed states failed-check from the reason's words, unread"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","a read that did not answer","ci is unread, never established, where the answer is no_result (no result at the head)"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","a read that did not answer","ci is unread, never established, where the answer is pass_and_fail (a pass and a fail at the head)"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","a read that did not answer","ci is unread, never established, where the answer is read_failed (the read of its check runs failed)"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","a read that did not answer","failed-check is unread where the named check has no result at the head"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","a read that did not answer","the reason of a return no message of the move answers is null, so the reason is unread"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","a request_backward_move the store holds and the step records do not","a move of the window's last day is filed, and one after the window is not"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","a request_backward_move the store holds and the step records do not","a retro session's move is filed as that step's own return, and resolves pending"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","a request_backward_move the store holds and the step records do not","a session Dispatch already gave a return for is listed with the transcript as a source"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","a request_backward_move the store holds and the step records do not","an architect's move, which names its issue, is no return of this count"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","a return that rests on a person's request","PLANT-13: a session's words leave the return unexplained and other projects unchanged"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","a return that rests on a person's request","PLANT-14: a comment after the call leaves the return unexplained and other projects unchanged"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","a return that rests on a person's request","a person's comment written before the call, asking for the return, is established"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","a return that rests on a person's request","a person's message reply written before the call is established"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","a return that rests on a person's request","a reason naming a person and an asking states the cause, and one naming neither does not"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","a return that rests on a person's request","a reason that names no reference, and one whose comment the issue does not hold, are absent"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","a return that rests on a person's request","a reference Dispatch could not read is unread, and the return is pending"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","a return that rests on a person's request","one unexplained return holds the verdict at unknown, and it is counted"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","collect and resolve with local readers","a 14-day window ending tomorrow stays unknown despite a passing step"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","collect and resolve with local readers","a GitHub result cut after a merge refusal leaves the transcript unread"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","collect and resolve with local readers","a GitHub result cut before its deciding fields leaves the transcript unread"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","collect and resolve with local readers","a GitHub result cut between mergeable and mergeable_state leaves the transcript unread"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","collect and resolve with local readers","a changes-requested review created before the return but submitted after it gives no answer"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","collect and resolve with local readers","a failed transcript search makes collect then resolve unknown despite a passing step"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","collect and resolve with local readers","a second collect into the same output reads a new same-head queue removal"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","collect and resolve with local readers","a silent tq query expires and collect records the transcript and window as unknown"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","collect and resolve with local readers","a timed-out gh read leaves no child behind its SIGTERM-forwarding wrapper"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","collect and resolve with local readers","a timeline page without nodes leaves the timeline unread"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","collect and resolve with local readers","a window read against --now after its end is decided, and the summary names that clock"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","collect and resolve with local readers","resolve refuses each live reader who skips any planted return"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","collect and resolve with local readers","silent Dispatch and GitHub reads expire and the return records them as unread"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","collect and resolve with local readers","the timeline finds a removal on an older page after crossing the return"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","collect and resolve with local readers","the timeline is read when paging reaches its start without a pre-return item"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","collect and resolve with local readers","v-forward-count: task returns, mixed causes, last pass and unread project"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","how a return resolves","DECOY-1: the merger's own defect, with GitHub reading the head clear, counts against R23"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","how a return resolves","DECOY-2: the readers' shared word cannot make a block hold against GitHub's answer"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","how a return resolves","DECOY-3: a block GitHub answered outside gh keeps a mixed return out of the count"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","how a return resolves","DECOY-4 with readings that do not confirm the block counts against R23"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","how a return resolves","DECOY-4: a block with no eligible answer neither clears the return nor counts it"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","how a return resolves","DECOY-5: GitHub's payload in text the role wrote, or in another agent's relay, is no answer"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","how a return resolves","a cause the readers confirm and the record establishes exempts the return"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","how a return resolves","a contradicted cause: the readers confirm ci where every CI check stands passed"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","how a return resolves","a retro's return for a check with no pass resolves against-R23 with reader 1 alone"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","how a return resolves","a retro's return for an unmet requirement resolves against-R23 and is counted"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","how a return resolves","a return whose reason was not read is pending, whatever the readings say"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","how a return resolves","a return with no reading is pending"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","how a return resolves","an unread record of a cause the readings confirm is pending"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","how a return resolves","the gate's case of two verdicts: an unread record of a confirmed block is pending"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","parsing a session the store imports","a call and its result are read with the id that joins them"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","parsing a session the store imports","the header names the session, and a delivery is read as a delivery"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the classification of merge-blocked's record","L clear with an unread timeline and no item obtained is unread, never absent"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the classification of merge-blocked's record","a blocked answer, then a clear one, in transcript order, the timeline read and empty: absent, by step 7"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the classification of merge-blocked's record","a blocked, then a clear, then a blocked answer, in transcript order, the timeline read and empty: established, by step 3"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the classification of merge-blocked's record","a clear answer about another head, and nothing else, both sources read: undetermined, by step 4"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the classification of merge-blocked's record","a clear answer whose time cannot be read, and a removal from the queue: undetermined, by step 8"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the classification of merge-blocked's record","a clear answer with a readable time, then a blocked answer whose time cannot be read, and the timeline unread: established, by step 3"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the classification of merge-blocked's record","a clear answer, and a removal from the queue after its time: established, by step 6"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the classification of merge-blocked's record","a clear answer, and a removal from the queue at the same time: undetermined, by step 8"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the classification of merge-blocked's record","a clear answer, and a removal from the queue before its time: absent, by step 7"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the classification of merge-blocked's record","a clear, then a blocked answer, in transcript order: established, by step 3"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the classification of merge-blocked's record","a clear, then a blocked, then a clear answer, and a removal after the last answer's time: established, by step 6"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the classification of merge-blocked's record","a clear, then a blocked, then a clear answer, in transcript order, the timeline read and empty: absent, by step 7"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the classification of merge-blocked's record","only an indeterminate answer, both sources read: undetermined, by step 4"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the classification of merge-blocked's record","the head cannot be determined: unread, by step 1"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the classification of merge-blocked's record","the same two answers, and the timeline read, holding a removal after the clear answer's time: established, by step 3"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the classification of merge-blocked's record","the transcript holds a blocked answer, and the timeline is unread: established, by step 3"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the classification of merge-blocked's record","the transcript holds a clear answer, and the timeline is unread, with no timeline item obtained: unread, by step 5"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the classification of merge-blocked's record","the transcript holds no eligible answer, and the timeline holds a removal from the queue: established, by step 4"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the classification of merge-blocked's record","the transcript holds no eligible answer, and the timeline is read and empty: undetermined, by step 4"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the classification of merge-blocked's record","the transcript holds no eligible answer, and the timeline is unread: unread, by step 4"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the classification of merge-blocked's record","the transcript is unread, and the timeline holds a removal from the queue: unread, by step 2"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the planted returns the readers read first","a reader that confirms a cause the key does not is refused"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the planted returns the readers read first","a reader that reads a planted return wrongly is refused by name"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the planted returns the readers read first","a reader that reads each planted return as the key does is refused for none"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the planted returns the readers read first","each planted answer resolves to the class the rules give it"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the planted returns the readers read first","the readers' copy holds no answer, no note, and the sources of a real line"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the pull request's head when the role returned","continues past the REST limit using the GraphQL commit connection"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the pull request's head when the role returned","reads a second page and ignores commits after the return"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the readers","a disagreement with no resolver reading is pending"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the readers","a reading of reader 2 on a return reader 1's reading counts is refused by name"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the readers","a reading of reader 2 on a return whose reason was not read breaks no rule, and the return is pending"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the readers","a return reader 1 leaves out of the count with no reading of reader 2 is pending"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the readers","a return reader 1's reading counts needs no reading of reader 2"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the readers","the resolver's reading decides a disagreement"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the record of each other cause","a reason that was not read gives no cause at all"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the record of each other cause","ci is absent where every check that a CI job runs stands passed at the head"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the record of each other cause","ci is established where a check that a CI job runs does not stand passed at the head"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the record of each other cause","ci is unread where the results read failed"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the record of each other cause","every record is unread where the head could not be read"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the record of each other cause","failed-check is absent where that check stands passed at the head"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the record of each other cause","failed-check is established where Dispatch holds no pass of the named check at the head"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the record of each other cause","goal-check is absent where the task ran a reviewer step"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the record of each other cause","goal-check is established where the task's step records hold no reviewer and no acceptance"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the record of each other cause","news is absent where the approval stands outside the step's run"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the record of each other cause","news is established where Dispatch holds an approval between the step's start and the return"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the record of each other cause","news is unread where the events read failed"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the source of an answer: made payloads","a tool call's arguments holds no answer: undetermined, and the return is pending"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the source of an answer: made payloads","an Envoy message from another agent that relays the payload, with its rendered from line holds no answer: undetermined, and the return is pending"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the source of an answer: made payloads","an assistant message holds no answer: undetermined, and the return is pending"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the source of an answer: made payloads","an envoy_publish and a dispatch comment that the role sent holds no answer: undetermined, and the return is pending"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the source of an answer: made payloads","the result of a cat of a file that the role wrote holds no answer: undetermined, and the return is pending"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the source of an answer: made payloads","the result of a curl to a host that is not GitHub's API host holds no answer: undetermined, and the return is pending"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the source of an answer: made payloads","the result of an echo of the payload holds no answer: undetermined, and the return is pending"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the source of an answer: real daemon asks with neutral keys","real-ask-envoy.jsonl holds no answer about the head"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the source of an answer: the merger's own reads","a gh pr view that reads the head MERGEABLE and CLEAN is a clear answer about that head"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the source of an answer: the merger's own reads","a refused gh pr merge names the head through its own --match-head-commit: established, by step 3"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the source of an answer: the merger's own reads","an answer that stands after the role's request_backward_move call counts for nothing"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the source of an answer: the merger's own reads","gh pr view --json mergeStateStatus,reviewDecision reading DIRTY names no head: undetermined, and the return is pending"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the source of an answer: the merger's own reads","the result of a curl to GitHub's GraphQL host that reads the head CONFLICTING is an answer"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the stated causes of a reason","a reason that states two causes at once states both"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the stated causes of a reason","a reason that was not read states nothing"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the stated causes of a reason","ci, by its words and by the name of a CI job"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the stated causes of a reason","failed-check names a check id of the issue's Verification document, from a retro alone"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the stated causes of a reason","goal-check names a requirement id of the spec, from a retro alone"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the stated causes of a reason","merge-blocked, by each word the rule names"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the stated causes of a reason","news names an approved new version of the design"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the summary and the verdict","a project whose read failed prints unknown for it, never 0"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the summary and the verdict","a window with no last step passed gives verdict unknown"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the summary and the verdict","each class gets a line of its own, exempt by cause"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the summary and the verdict","fail with one against-R23 and an unread day"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the summary and the verdict","fail with one against-R23 and one pending"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the summary and the verdict","pass with no return, every source read and a last step passed"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the summary and the verdict","unknown with no against-R23 and one pending"]	300
-["packages/pi-legion/scripts/forward-count/forward-count.test.ts","the summary and the verdict","unknown with no return and an unread project"]	300
 ["packages/pi-legion/scripts/prepack.test.ts","the e2e pack (scripts/e2e/lib/pack-plugin.sh)","packs from a copy: the checkout's manifest keeps its bytes and its change time, and the packed one declares this tree's contract and ships the preload module"]	120
 ["packages/pi-legion/scripts/prepack.test.ts","the e2e pack (scripts/e2e/lib/pack-plugin.sh)","refuses a checkout missing the root's or the package's node_modules, naming it and the install, before it stages anything"]	300
 ["packages/pi-legion/scripts/prepack.test.ts","the skills this plugin ships and the prepack manifest contract","prepack is the shared script, and postpack removes the directory it stages"]	300
@@ -973,33 +821,6 @@
 ["packages/pi-legion/src/classify-role-profile.test.ts","a deployment-defined role keeps its identity and rebuilt skills with legacy"]	300
 ["packages/pi-legion/src/classify-role-profile.test.ts","a deployment-defined role keeps its identity and rebuilt skills with no profile"]	300
 ["packages/pi-legion/src/classify-role-profile.test.ts","a deployment-defined role keeps its identity and rebuilt skills with rebuilt"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","a first record whose outcome no read event holds says its outcome was not read: a comment posted before the label went on"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","a first record whose outcome no read event holds says its outcome was not read: an outcome posted and edited before the last read"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","a first record whose outcome no read event holds says its outcome was not read: an outcome posted before the last read and edited after the removal"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","a first record whose outcome no read event holds says its outcome was not read: an outcome posted before the last read, unchanged"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","a read that fails is a failed read with its reason, never a read of no records"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","a read that outlasts its deadline is a failed read that names the deadline"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","an answer that is no list fails the read"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","an issue closed with the label whose events cannot be read says, on its closed record, that a record may be missing"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","an issue still labelled whose events cannot be read is an open record that says a closed one may be missing"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","finds each open issue with the label, and its open asks, whichever session filed it"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","names an existing issue whose label came off since the last read as a closed record, with the comment written before it"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","names each time the label came off an issue that holds it again, with each one's own outcome"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","names one issue's asks that could not be read on that issue, and reads the rest"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","names the records closed since the last read with their outcomes, and none closed before it"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","reads an unlabelled issue's events page by page, and names one whose events could not be read"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","a read of the open records","takes an outcome as it stood when the label came off: an edit before applies, a deleted one is passed over, and an edit after changes nothing"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read beside the envoy plugin's answers list","a side turn and the handoff repeat both handlers' messages in the main order: envoy then legion"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read beside the envoy plugin's answers list","a side turn and the handoff repeat both handlers' messages in the main order: legion then envoy"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","a cut conversion and a request while compacting carry nothing, and so does a side turn after that request"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","a message another handler added for the request alone anchors nothing, and the re-read is rebuilt after it"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","a new session of the controller finds the records its earlier session filed"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","a read that failed is shown as failed, and the next request reads the records again"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","a resumed process reads the records again, from the last read its transcript records"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","a resumed session replays two re-reads before its due main request without consuming the due read"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","a side turn and the handoff carry the re-read sent where it went, and read and record nothing"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","after a compaction summarized the message its record names, the next request reads the records again, with the ones closed since"]	300
-["packages/pi-legion/src/controller-open-records.test.ts","the re-read in a model request","the first request carries the job and the open records after its last message, and the request after it rebuilds them in place"]	300
 ["packages/pi-legion/src/controller-session.test.ts","a daemon-launched controller whose claim, answered 503, is refused naming the stop exits nothing and writes no line"]	300
 ["packages/pi-legion/src/controller-session.test.ts","a daemon-launched controller whose controller-topic subscription is refused naming the stop exits nothing, writes no line and reports no ready"]	300
 ["packages/pi-legion/src/controller-session.test.ts","a daemon-launched controller whose ready the daemon refuses while the host's stop runs exits at the bound where the stop does not end"]	300
@@ -1074,97 +895,6 @@
 ["packages/pi-legion/src/session-activity-period.test.ts","an invalid activity period of \"5001\" keeps the default and warns"]	300
 ["packages/pi-legion/src/session-activity-period.test.ts","an invalid activity period of \"60000\" keeps the default and warns"]	300
 ["packages/pi-legion/src/session-activity-period.test.ts","an invalid activity period of \"soon\" keeps the default and warns"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/deep-worker.md autoloads exactly the skill:// names its body already has"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/deep-worker.md declares its model only as role aliases"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/deep-worker.md declares no blocking field"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/deep-worker.md declares the name of its file"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/design-outsider.md autoloads exactly the skill:// names its body already has"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/design-outsider.md declares its model only as role aliases"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/design-outsider.md declares no blocking field"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/design-outsider.md declares the name of its file"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/fresh-reader.md autoloads exactly the skill:// names its body already has"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/fresh-reader.md declares its model only as role aliases"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/fresh-reader.md declares no blocking field"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/fresh-reader.md declares the name of its file"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/fresh-reader.md reads on @review with file tools alone"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/goal-red-team.md autoloads exactly the skill:// names its body already has"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/goal-red-team.md checks on @review and edits no file, with bash among its tools"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/goal-red-team.md declares its model only as role aliases"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/goal-red-team.md declares no blocking field"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/goal-red-team.md declares the name of its file"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/plan-reviewer.md autoloads exactly the skill:// names its body already has"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/plan-reviewer.md checks on @review and edits no file, with bash among its tools"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/plan-reviewer.md declares its model only as role aliases"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/plan-reviewer.md declares no blocking field"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/plan-reviewer.md declares the name of its file"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/spec-reviewer.md autoloads exactly the skill:// names its body already has"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/spec-reviewer.md checks on @oracle and edits no file, with bash among its tools"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/spec-reviewer.md declares its model only as role aliases"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/spec-reviewer.md declares no blocking field"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/spec-reviewer.md declares the name of its file"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-code-quality.md autoloads exactly the skill:// names its body already has"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-code-quality.md declares its model only as role aliases"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-code-quality.md declares no blocking field"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-code-quality.md declares the name of its file"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-deep-review.md autoloads exactly the skill:// names its body already has"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-deep-review.md declares its model only as role aliases"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-deep-review.md declares no blocking field"]	300
-["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-deep-review.md declares the name of its file"]	300
-["packages/pi-legion/src/stall-abort.test.ts","a call that ends after the first step never reaches the abort"]	300
-["packages/pi-legion/src/stall-abort.test.ts","a message the host refuses throws, so the step records it"]	300
-["packages/pi-legion/src/stall-abort.test.ts","an abort the host cannot make is recorded, and the ladder goes on to the last step"]	300
-["packages/pi-legion/src/stall-abort.test.ts","refuses to abort a host with no abort method"]	300
-["packages/pi-legion/src/stall-abort.test.ts","refuses to abort a host with no session context"]	300
-["packages/pi-legion/src/stall-abort.test.ts","the message the worker sends itself is steered, starts a turn and is no user message"]	300
-["packages/pi-legion/src/stall-abort.test.ts","the second step ends the turn and sends the session a message naming the ended call"]	300
-["packages/pi-legion/src/stall-abort.test.ts","waits for the host to finish aborting the current turn"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a 429 rate limited for another reason is not sent again"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a call that ends before the bound sends nothing at all"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a machine whose /proc cannot be read records that, never an empty tree"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a notice whose claim changed while the publisher was built is not sent under the old claim"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a notice whose claim ended while the publisher was built is not sent under the ended claim"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a phase worker falls back to the tree's architect, as the reminder does"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a phase worker on its tree's root issue tells that tree's architect too"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a phase worker's session tells the issue's own live architect, with the evidence"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a refused publish and a session with Envoy off leave a line in the log"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a root architect's ladder that stops short is reported on the daemon's typed route, never to the controller"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a root architect's overdue call publishes nothing, and its evidence is written"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a root architect's stopped ladder whose report the daemon refuses leaves one warning"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a second sweep of the same still-open call sends no second message"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a session never publishes to the role its own session holds"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a stall notice rate limited 4 times is sent 4 times and then given up"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a stall notice rate limited by the listener is sent again under its key after the wait"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a stall notice whose key another sender's message holds tells no owner"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a stopped report a daemon that predates the route answers 404 names the daemon-first order"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a stopped report the daemon could not be reached for is sent again until the daemon takes it"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a stopped report the daemon refuses leaves the stop untold, and the stop told again is reported again"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","an argument far longer than the bound is cut to it rather than written whole"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","each step and each stop is recorded, and a stop is told once"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","the controller's own session publishes nothing and writes its evidence instead"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","the owner notice is kept"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","the record names the tool, the digest, the start, the age and the real tree"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","the record's allowance is the call's own deadline plus the grace where it promised one"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","the tree names every process of the agent, read from this pod's own /proc"]	300
-["packages/pi-legion/src/stall-exits.test.ts","a counter file that cannot be read ends no process and tells the owner"]	300
-["packages/pi-legion/src/stall-exits.test.ts","a counter file that cannot be written ends no process and tells the owner"]	300
-["packages/pi-legion/src/stall-exits.test.ts","a file holding anything this module did not write is a count the worker will not trust"]	300
-["packages/pi-legion/src/stall-exits.test.ts","a file that cannot be read, and one that cannot be written, answer so and end nothing"]	300
-["packages/pi-legion/src/stall-exits.test.ts","a state directory the worker has yet to make is made by the write"]	300
-["packages/pi-legion/src/stall-exits.test.ts","a worker that has ended itself no times reads zero, and the count it wrote survives a relaunch"]	300
-["packages/pi-legion/src/stall-exits.test.ts","the count survives the relaunch the exit earns, in the same pod's state directory"]	300
-["packages/pi-legion/src/stall-exits.test.ts","the counter file is the claim's own, so panes sharing a state directory keep their own counts"]	300
-["packages/pi-legion/src/stall-exits.test.ts","the process is ended at most twice, and a third stuck call in one session ends nothing"]	300
-["packages/pi-legion/src/stall-recovery.test.ts","a call's grandchildren go with it, and another call's child never does"]	300
-["packages/pi-legion/src/stall-recovery.test.ts","a child running the agent's binary with other arguments is no copy of the agent"]	300
-["packages/pi-legion/src/stall-recovery.test.ts","a child with the agent's command line that names this call is the call's, and goes"]	300
-["packages/pi-legion/src/stall-recovery.test.ts","a command line the agent's shares only up to the evidence's cut is no copy of the agent"]	300
-["packages/pi-legion/src/stall-recovery.test.ts","a copy of the agent that has not yet exec'd its program is left alone by the clock rule"]	300
-["packages/pi-legion/src/stall-recovery.test.ts","a process already ended is not ended again"]	300
-["packages/pi-legion/src/stall-recovery.test.ts","a runner that names another session, or no session, is left alone"]	300
-["packages/pi-legion/src/stall-recovery.test.ts","a second open call of the tool leaves the runner alone, where one call takes it"]	300
-["packages/pi-legion/src/stall-recovery.test.ts","a tree that could not be read ends nothing"]	300
-["packages/pi-legion/src/stall-recovery.test.ts","the agent's own process is never ended, whatever its environment names"]	300
-["packages/pi-legion/src/stall-recovery.test.ts","the first step ends the stuck call's own processes, and only those"]	300
 ["packages/pi-legion/src/tools-daemon-restart.test.ts","a 409 after refused connections only is passed on unmarked, since a refused request was never sent"]	300
 ["packages/pi-legion/src/tools-daemon-restart.test.ts","a 409 from the daemon is its answer and is never retried"]	300
 ["packages/pi-legion/src/tools-daemon-restart.test.ts","a 503 from a proxy in front of the daemon is retried like a refused connection"]	300
@@ -1172,8 +902,7 @@
 ["packages/pi-legion/src/tools-daemon-restart.test.ts","an aborted call stops waiting and sends nothing more, even with the daemon back up"]	300
 ["packages/pi-legion/src/tools-daemon-restart.test.ts","handoff_complete retries a connection the daemon closed before answering, and passes on the repeat's refusal marked as possibly following an applied attempt"]	300
 ["packages/pi-legion/src/tools-daemon-restart.test.ts","handoff_complete waits out a daemon that refuses connections while it restarts, and tells the agent once"]	300
-["packages/pi-legion/src/tools-daemon-restart.test.ts","register_gate waits out a restarting daemon"]	300
-["packages/pi-legion/src/tools-daemon-restart.test.ts","register_plan and stop_task wait out a restarting daemon"]	300
+["packages/pi-legion/src/tools-daemon-restart.test.ts","register_plan waits out a restarting daemon"]	300
 ["packages/pi-legion/src/tools-daemon-restart.test.ts","sign_off waits out a restarting daemon with a fresh grant on each attempt, and a 409 is not retried"]	300
 ["packages/pi-legion/src/tools-daemon-restart.test.ts","the daemon's own 502 or 503, which carries its code, is its answer and is not retried"]	300
 ["packages/pi-legion/src/tools.test.ts","a completion once the issue moved on posts the report it gives of the phase it left, and @- where that phase writes none"]	300
@@ -1200,7 +929,6 @@
 ["packages/pi-legion/src/tools.test.ts","every phase worker is given the same description of the legion tool"]	300
 ["packages/pi-legion/src/tools.test.ts","handoff_complete posts the report it is given and the head it names, with a fresh grant"]	300
 ["packages/pi-legion/src/tools.test.ts","pause and resume are offered to no architect and no phase worker"]	300
-["packages/pi-legion/src/tools.test.ts","pull_request takes assign_review's number and submit_review's object, each operation holding it to its own form"]	300
 ["packages/pi-legion/src/tools.test.ts","read_build answers the package and version this process loaded, both contract numbers, and reads no state"]	300
 ["packages/pi-legion/src/tools.test.ts","read_build says the daemon stated no contract, and belongs to the controller session too"]	300
 ["packages/pi-legion/src/tools.test.ts","read_release_records reads the window with this session's claim, and reports a refusal as read_record does"]	300
@@ -1218,27 +946,16 @@
 ["packages/pi-legion/src/tools.test.ts","read_state's summary prints a slots line that counts its P0 holders, and slots in use above the cap"]	300
 ["packages/pi-legion/src/tools.test.ts","read_state's summary prints the pause's line while the project is paused and the last pause's line while it runs"]	300
 ["packages/pi-legion/src/tools.test.ts","read_state's summary prints the slots line"]	300
-["packages/pi-legion/src/tools.test.ts","register_gate on a basis waits for a copy whose source's answer changed on a Dispatch of the release before"]	300
-["packages/pi-legion/src/tools.test.ts","register_gate on a basis waits for the saved version to record an answered ask or copy settled"]	300
-["packages/pi-legion/src/tools.test.ts","register_gate refuses a basis named in part, or one that names no issue's document, before Dispatch or the daemon is asked anything"]	300
-["packages/pi-legion/src/tools.test.ts","register_gate refuses a basis reference whose artifact id is no document of the issue it names"]	300
-["packages/pi-legion/src/tools.test.ts","register_gate refuses a basis while the root's document holds an open ask block, before the daemon is asked anything"]	300
-["packages/pi-legion/src/tools.test.ts","register_gate resolves a basis reference on the issue it names, and sends the basis, its version and the reason"]	300
-["packages/pi-legion/src/tools.test.ts","register_gate takes the document reference the Dispatch tools take, and registers its id"]	300
 ["packages/pi-legion/src/tools.test.ts","register_plan passes on the daemon's refusal of a plan with its code and every reason"]	300
 ["packages/pi-legion/src/tools.test.ts","register_plan takes the document reference the Dispatch tools take and answers the plan Legion took"]	300
 ["packages/pi-legion/src/tools.test.ts","report_defect and withdraw_defect refuse each field they require by name, and a head that is no full commit, before any grant"]	300
 ["packages/pi-legion/src/tools.test.ts","report_defect moves no phase"]	300
-["packages/pi-legion/src/tools.test.ts","rerun_child refuses a reason before any grant, naming issue and the dispatch comment the why goes in"]	300
 ["packages/pi-legion/src/tools.test.ts","resume_agent resumes an agent, resume names no issue, and a paused project's refusal names resume"]	300
 ["packages/pi-legion/src/tools.test.ts","retry_or_escalate takes a reason"]	300
 ["packages/pi-legion/src/tools.test.ts","sign_off, retry_or_escalate and request_backward_move send the task they name"]	300
-["packages/pi-legion/src/tools.test.ts","stop_task stops the task its block names, and is the architect's alone"]	300
-["packages/pi-legion/src/tools.test.ts","submit_review posts the review through the daemon and answers its id and head"]	300
 ["packages/pi-legion/src/tools.test.ts","the controller asks for the replacement of an issue's pod with its own grant"]	300
 ["packages/pi-legion/src/tools.test.ts","the controller can stop the claim named in read_state"]	300
 ["packages/pi-legion/src/tools.test.ts","the controller pauses the project with its reason and resumes it, and each answer is the daemon's golden"]	300
-["packages/pi-legion/src/tools.test.ts","the controller reads the state without a grant and sets an issue's status with its own"]	300
 ["packages/pi-legion/src/tools.test.ts","the controller sets and clears the P0 bound, each request the contract's and each answer the daemon's golden"]	300
 ["packages/pi-legion/src/tools.test.ts","the controller stops, retries, suspends and resumes an agent it names by issue and role"]	300
 ["packages/pi-legion/src/tools.test.ts","the controller's discard_give_up sends its reason and returns the daemon's answer"]	300
@@ -1311,9 +1028,8 @@
 ["packages/pi-legion/src/turn-outcome.test.ts","overlapping reports take their numbers in the order the turns ended"]	300
 ["packages/pi-legion/src/turn-outcome.test.ts","the sequence counts this plugin's own turns, from one and in order, within the generation"]	300
 ["packages/pi-legion/test/not-dumpable-preload.test.ts","a Bun process that is not dumpable reads its own status, fd and maps, and starts and waits for a child"]	300
-["packages/pi-legion/test/not-dumpable-preload.test.ts","control: the agent's module with its prctl call taken out refuses to start, naming the 1 it read"]	300
-["packages/pi-legion/test/not-dumpable-preload.test.ts","control: the module with its parent check taken out makes the agent's Bun child, started the same way, not dumpable"]	300
 ["packages/pi-legion/test/not-dumpable-preload.test.ts","not the agent: the agent's Bun child, started with no env, runs the module from Bun's startup environment, stays dumpable, and drops the module's word and the variable"]	300
+["packages/pi-legion/test/not-dumpable-preload.test.ts","the agent does not start when prctl(PR_SET_DUMPABLE, 0) leaves it dumpable, naming the 1 it read"]	300
 ["packages/pi-legion/test/not-dumpable-preload.test.ts","the agent keeps the rest of BUN_OPTIONS as the pod wrote it, a quoted value's run of spaces included"]	300
 ["packages/pi-legion/test/not-dumpable-preload.test.ts","the agent: a Bun process whose parent is the pid LEGION_NOT_DUMPABLE_PARENT names is not dumpable, and drops the module's word and the variable, keeping --smol"]	300
 ["packages/pi-legion/test/not-dumpable-preload.test.ts","the pinned Oh My Pi is not dumpable before its own code runs, and a command its bash tool starts finds neither the module's word nor the variable"]	300

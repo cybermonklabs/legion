@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The report of an edge listener gives a session no project that its readers can use. An edge listener stands at a public address, and until now Dispatch believed whatever session and credential it named, so a broken-in edge could show another project's session to its own members. Its report now only hides: it adds its projects to those that a reader of the session's transcript must see, ends another sole person, and hides a session that Dispatch does not know in the project it names. The first use by a broker's credential that no edge reports decides that session's project anew. Until then nobody reads its transcript while a project is private. While a project is private or a person is a limited member, a message, a mention or a broadcast to it answers a person who sees it `503 ENVOY_UNAVAILABLE`, stores nothing and names the session in the log. The guide "Giving a project to another owner" says how an operator ends that for a session that never gets a broker's credential. Migration `20261227220000_agent_sessions_placed_by_edge` adds the column `agent_sessions.placed_by_edge`.
-time: 2026-12-27T23:00:00Z
-custom:
-  Issue: INFRA-10021

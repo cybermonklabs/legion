@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +27,9 @@ import (
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
+	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -519,7 +525,7 @@ func TestADaemonPassesTheBootRunLinesOfAnImageBuiltBeforeTheBootSignal(t *testin
 	}
 	pod := &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodSucceeded, ContainerStatuses: []corev1.ContainerStatus{terminated(probeContainer, 0, "Completed")}}}
 
-	outcome := r.judge("legion-probe", "sha256:00", pod, string(fixture), nil, 256, false)
+	outcome := r.judge("legion-probe", "sha256:00", pod, probeTranscript{evidence: string(fixture)}, nil, ImageProbe{Contract: 256, image: testImage})
 
 	if !outcome.Passed {
 		t.Fatalf("judge = %+v, want a pass", outcome)
@@ -585,6 +591,7 @@ func TestProbeImagePassesAnOhMyPiThatTakesSessionIDOrNoExchangeAudience(t *testi
 	}{
 		{"--session-id taken under an exchange audience", exchangeKeyed(), ompLine("omp/18.18.6", bootprobe.OmpFlagTaken), "omp/18.18.6", bootprobe.OmpFlagTaken},
 		{"no --session-id and no agent secrets", withOptions(func(*Options) {}), ompLine("omp/18.18.6", bootprobe.OmpFlagAbsent), "omp/18.18.6", bootprobe.OmpFlagAbsent},
+		{"unread --session-id and no exchange audience", withOptions(func(*Options) {}), ompLine("omp/18.18.6", bootprobe.OmpFlagUnread), "omp/18.18.6", bootprobe.OmpFlagUnread},
 		{"no --session-id under an enrollment with no exchange audience", withOptions(func(o *Options) {
 			o.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour}
 		}), ompLine("omp/18.18.6", bootprobe.OmpFlagAbsent), "omp/18.18.6", bootprobe.OmpFlagAbsent},
@@ -654,6 +661,7 @@ func TestProbeImageRequiresResumeInCWDForAnOhMyPiDeployment(t *testing.T) {
 	}{
 		{"--resume-in-cwd taken under the requirement", ompLine("omp/18.18.6", bootprobe.OmpFlagTaken), bootprobe.OmpFlagTaken, true},
 		{"no --resume-in-cwd and no requirement", resumeLine("omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagAbsent), bootprobe.OmpFlagAbsent, false},
+		{"unread --resume-in-cwd and no requirement", resumeLine("omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagUnread), bootprobe.OmpFlagUnread, false},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			logged := &lockedLog{}
@@ -1978,6 +1986,22 @@ func TestTheProbeIsToldTheOperatorsVariablesAsWritten(t *testing.T) {
 	}
 }
 
+func TestTheProbeNamesNoSettingsFileWhereTheOperatorNamesNone(t *testing.T) {
+	t.Parallel()
+	for name, operator := range map[string]map[string]string{"no list": nil, "an empty list": {"PI_CONFIG_FILES": ""}} {
+		opts := goldenOptions()
+		opts.Pod.Env = operator
+		r, err := configure(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env := envOf(r.probeManifest(probeSandboxName, ImageProbe{Contract: 3}, time.Now()).Spec.PodTemplate.Spec.Containers[0])
+		if got := env["PI_CONFIG_FILES"]; got != ":" {
+			t.Errorf("%s: the probe is told PI_CONFIG_FILES = %q, want %q: Oh My Pi fills an empty list from an .env file, and no role does", name, got, ":")
+		}
+	}
+}
+
 func TestTheProbeIsToldItIsTheDaemonsBootRun(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
@@ -2208,6 +2232,119 @@ func TestProbeImagePassesOnALongLogWithTheOKLineLast(t *testing.T) {
 
 	if _, err := g.r.ProbeImage(g.ctx, probeOptions(t)); err != nil {
 		t.Fatalf("ProbeImage = %v, want a pass: the OK line was there to read", err)
+	}
+}
+
+type probeLogKube struct {
+	kubernetes.Interface
+	logs corev1client.CoreV1Interface
+}
+
+func (k probeLogKube) CoreV1() corev1client.CoreV1Interface {
+	return probeLogCore{k.Interface.CoreV1(), k.logs}
+}
+
+type probeLogCore struct {
+	corev1client.CoreV1Interface
+	logs corev1client.CoreV1Interface
+}
+
+func (k probeLogCore) Pods(namespace string) corev1client.PodInterface {
+	return probeLogPods{k.CoreV1Interface.Pods(namespace), k.logs.Pods(namespace)}
+}
+
+type probeLogPods struct {
+	corev1client.PodInterface
+	logs corev1client.PodInterface
+}
+
+func (k probeLogPods) GetLogs(name string, options *corev1.PodLogOptions) *rest.Request {
+	return k.logs.GetLogs(name, options)
+}
+
+func TestProbeImageUsesTheReturnedLogStreamForItsVerdict(t *testing.T) {
+	t.Parallel()
+	const limit = 1 << 20
+	line := okLine(3) + "\n"
+	oldTail := strings.Repeat("noise "+strings.Repeat("x", 700)+"\n", 105)
+	sized := func(size int) string {
+		return strings.Repeat("x", size-len(line)-1) + "\n" + line
+	}
+	const discarded = "discarded-secret-sentinel"
+	const password = "fixture-password-sentinel"
+	const versionURL = "https://me:" + password + "@example.com/version"
+	privateVersion := strings.Replace(line, "omp-version=omp/18.18.6", "omp-version="+versionURL, 1)
+	for _, tc := range []struct {
+		name, body, want string
+		interrupted      bool
+		attempts         int
+	}{
+		{name: "sole result before the line limit", body: line + strings.Repeat("noise\n", 100), attempts: 1},
+		{name: "sole result before the byte limit", body: line + strings.Repeat("x", 65<<10) + "\n", attempts: 1},
+		{name: "duplicate before the old tail", body: line + oldTail + line, want: "multiple", attempts: 1},
+		{name: "cap minus one", body: sized(limit - 1), attempts: 1},
+		{name: "exact cap", body: sized(limit), attempts: 1},
+		{name: "cap plus one with a valid prefix", body: sized(limit) + "x", want: "no verdict", attempts: 2},
+		{name: "interruption after a valid prefix", body: line, interrupted: true, want: "no verdict", attempts: 2},
+		{name: "bounded redacted diagnostics", body: discarded + "\n" + oldTail + "https://me:" + password + "@example.com/path\n" + line, attempts: 1},
+		{name: "redacts fields from the earlier record", body: privateVersion + oldTail, attempts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logged := &lockedLog{}
+			var reads atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v1/namespaces/"+testNamespace+"/pods/"+probeSandboxName+"/log" || r.URL.Query().Get("container") != probeContainer {
+					http.Error(w, "wrong log endpoint", http.StatusNotFound)
+					return
+				}
+				reads.Add(1)
+				body, query := tc.body, r.URL.Query()
+				if count, err := strconv.Atoi(query.Get("tailLines")); err == nil {
+					lines := strings.SplitAfter(strings.TrimSuffix(body, "\n"), "\n")
+					body = strings.Join(lines[max(0, len(lines)-count):], "") + "\n"
+				}
+				if limit, err := strconv.Atoi(query.Get("limitBytes")); err == nil {
+					body = body[max(0, len(body)-limit):]
+				}
+				length := len(body)
+				if tc.interrupted {
+					length++
+				}
+				w.Header().Set("Content-Length", strconv.Itoa(length))
+				_, _ = io.WriteString(w, body)
+			}))
+			t.Cleanup(server.Close)
+			client, err := corev1client.NewForConfig(&rest.Config{Host: server.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			g := newProbeRig(t, nil, func(g *rig, o *Options) {
+				g.podLogs, o.Log = client, slogTo(logged)
+			}).succeeds("")
+			report, err := g.r.ProbeImage(g.ctx, probeOptions(t))
+			if tc.want == "" {
+				if err != nil || report.ModelFallback != "off" {
+					t.Fatalf("ProbeImage = %+v, %v, want a pass reporting fallback off", report, err)
+				}
+			} else {
+				wantContains(t, err, tc.want)
+				if err != nil && tc.attempts > 1 && strings.Contains(err.Error(), "failed its probe") {
+					t.Fatalf("incomplete evidence produced an image refusal: %v", err)
+				}
+				if report != (bootprobe.ImageReport{}) {
+					t.Errorf("a failed attempt returned a report: %+v", report)
+				}
+			}
+			if got := reads.Load(); int(got) != tc.attempts {
+				t.Errorf("read %d terminal logs, want %d", got, tc.attempts)
+			}
+			if got := logged.String(); strings.Contains(got, discarded) || strings.Contains(got, password) {
+				t.Error("probe diagnostics contain discarded or unredacted log text")
+			}
+			if tc.name == "redacts fields from the earlier record" && !strings.Contains(logged.String(), `omp-version="https://[a URL with credentials]/version"`) {
+				t.Error("the pass log did not report the redacted version from the early record")
+			}
+		})
 	}
 }
 

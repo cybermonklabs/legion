@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -193,10 +195,17 @@ func TestStoredTextReadReadsTheRoomForAVersionOfAnotherRendererVersion(t *testin
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			seedSettledDocument(t, service, artifactID, looseList)
-			respellLatestVersion(t, service.store, artifactID, respelledLooseList, pmdoc.RendererVersion)
-			if markdown, _, err := service.TextWithToken(context.Background(), artifactID); err != nil || markdown != respelledLooseList {
-				t.Fatalf("with this build's renderer version the read answered %q (%v), want the stored %q",
-					markdown, err, respelledLooseList)
+			if markdown, _, err := service.TextWithToken(context.Background(), artifactID); err != nil || markdown != looseList {
+				t.Fatalf("with this build's renderer version the read answered %q (%v), want %q", markdown, err, looseList)
+			}
+			for _, stored := range []struct {
+				renderer int
+				served   bool
+			}{{pmdoc.RendererVersion, true}, {version.renderer, false}} {
+				respellLatestVersion(t, service.store, artifactID, looseList, stored.renderer)
+				if _, _, served, err := service.storedText(context.Background(), artifactID); err != nil || served != stored.served {
+					t.Fatalf("the text that renderer version %d stored is served %t (%v), want %t", stored.renderer, served, err, stored.served)
+				}
 			}
 			respellLatestVersion(t, service.store, artifactID, respelledLooseList, version.renderer)
 
@@ -215,6 +224,54 @@ func TestStoredTextReadReadsTheRoomForAVersionOfAnotherRendererVersion(t *testin
 			}
 			if counted != storedTextReadRendersUnserved {
 				t.Fatalf("the read rendered the document %d times, want %d", counted, storedTextReadRendersUnserved)
+			}
+		})
+	}
+}
+
+// A version of a newer schema, and a room that holds an element this build cannot read, have no
+// rendering of this build to be compared with.
+func TestStoredTextReadKeepsAVersionThisBuildCannotRender(t *testing.T) {
+	t.Parallel()
+	const written, newer = "The quick brown fox.\n", "The quick brown fox jumps.\n"
+	for _, row := range []struct {
+		name     string
+		declares int
+		unread   bool
+		served   bool
+	}{
+		{name: "a version of this build's schema that the room disproves", declares: pmdoc.SchemaVersion()},
+		{name: "a version that declares a newer schema", declares: pmdoc.SchemaVersion() + 1, served: true},
+		{name: "a room that holds a newer build's element", declares: pmdoc.SchemaVersion(), unread: true, served: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedSettledDocument(t, service, artifactID, written)
+			if row.unread {
+				if err := service.InjectUnknownElementForTest(t.Context(), artifactID); err != nil {
+					t.Fatalf("write a newer build's element: %v", err)
+				}
+				waitForLandedAppends(t, service, artifactID)
+			}
+			respellLatestVersion(t, service.store, artifactID, newer, pmdoc.RendererVersion)
+			if _, err := service.store.Pool.Exec(t.Context(), `
+				with latest as (
+					select id, artifact_id from artifact_versions where artifact_id = $1 order by number desc limit 1
+				), head as (
+					update artifact_versions stored set head_version = head.version, doc_update_row = head.xmin::text
+					from latest, (select version, xmin from doc_updates where artifact_id = $1 order by version desc limit 1) head
+					where stored.id = latest.id
+				)
+				insert into artifact_version_forms (version_id, schema_version) select id, $2 from latest
+				on conflict (version_id) do update set schema_version = excluded.schema_version`,
+				artifactID, row.declares); err != nil {
+				t.Fatalf("store the version's declaration: %v", err)
+			}
+			stored, _, served, err := service.storedText(t.Context(), artifactID)
+			if err != nil || served != row.served || served && stored.Text != newer {
+				t.Fatalf("the stored text is served %t as %q (%v), want %t", served, stored.Text, err, row.served)
 			}
 		})
 	}

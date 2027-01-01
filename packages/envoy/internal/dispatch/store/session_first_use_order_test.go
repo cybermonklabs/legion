@@ -237,106 +237,52 @@ func TestAFirstUseAndATieFinishAfterTheOtherRollsBack(t *testing.T) {
 	requireOtherSessionsUnchanged(t, ctx, database)
 }
 
+// TestARowThatWaitedForAFirstUseHoldsBackTheSessionsPlacement: a placement looks for rows that name the session before
+// its wait and after it, and only the second look can find this one.
 func TestARowThatWaitedForAFirstUseHoldsBackTheSessionsPlacement(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openFirstUseStore(t)
-	const session = "a session placed later"
-	use := beginSessionWriter(t, ctx, database, "the first use, of no project", useSession(SessionUse{Session: session, Person: "erin"}))
-	suggestion := beginSessionWriter(t, ctx, database, "the suggestion", suggestItem("session", session, nil))
-	placement := beginSessionWriter(t, ctx, database, "the use that places the session", useSession(brokerUseOf(session)))
-	use.writeNow(t, ctx)
-	finish := suggestion.writeBehind(t, ctx, database, use)
-	use.commit(t, ctx)
-	finish()
-	if _, held := rowsNamingSession(t, ctx, suggestion.tx, session); held != suggestionOfErinSession {
-		t.Errorf("the suggestion that waited holds %q, want %q", held, suggestionOfErinSession)
-	}
-
-	// The look before the wait found no row to lock, so only the look after it can hold the placement back.
-	placed := placement.writeBehind(t, ctx, database, suggestion)
-	suggestion.commit(t, ctx)
-	placed()
-	placement.commit(t, ctx)
-	requireSession(t, ctx, database, session, sessionRecord{row: "ALPHA broker - {ALPHA}", ties: "none", suggestions: suggestionOfAlpha})
-	requireOtherSessionsUnchanged(t, ctx, database)
-}
-
-func TestAProvenUseBesideAnEdgesReportDecidesTheSessionInEveryOrder(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	database := openFirstUseStore(t)
-	for _, order := range []struct {
-		name                           string
-		edgeFirst, secondCommitsAtOnce bool
-	}{
-		{name: "the report writes and commits first", edgeFirst: true},
-		{name: "the report writes first and the use tries to commit first", edgeFirst: true, secondCommitsAtOnce: true},
-		{name: "the use writes and commits first"},
-		{name: "the use writes first and the report tries to commit first", secondCommitsAtOnce: true},
-	} {
-		t.Run(order.name, func(t *testing.T) {
-			writeSession(t, ctx, database, suggestItem("session", order.name, nil))
-			report := beginSessionWriter(t, ctx, database, "the edge's report", useSession(edgeReportOf(order.name)))
-			use := beginSessionWriter(t, ctx, database, "the first use", useSession(brokerUseOf(order.name)))
-			first, second := use, report
-			if order.edgeFirst {
-				first, second = report, use
-			}
-			if order.secondCommitsAtOnce {
-				second.write = committing(second.write)
-			}
-			first.writeNow(t, ctx)
-			finish := second.writeBehind(t, ctx, database, first)
-			first.commit(t, ctx)
-			finish()
-			if !order.secondCommitsAtOnce {
-				second.commit(t, ctx)
-			}
-			requireSession(t, ctx, database, order.name, sessionRecord{row: "ALPHA broker carol {ALPHA,BETA}", ties: "none", suggestions: suggestionOfAlpha})
-		})
-	}
-	requireOtherSessionsUnchanged(t, ctx, database)
-}
-
-func TestAProvenUseAfterAnEdgesReportWaitsForTheRowsThatNameItsSession(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	database := openFirstUseStore(t)
 	for _, row := range []struct {
-		name  string
-		write func(string) sessionWrite
-		want  sessionRecord
+		name      string
+		write     func(string) sessionWrite
+		rowBefore sessionRecord
+		rowAfter  sessionRecord
 	}{
-		{"a tie after the report", func(session string) sessionWrite { return tieSessionTo(session, "dave") },
-			sessionRecord{row: "ALPHA broker - {ALPHA,BETA}", ties: "dave ALPHA - -", suggestions: "none"}},
-		{"a suggestion after the report", func(session string) sessionWrite { return suggestItem("session", session, nil) },
-			sessionRecord{row: "ALPHA broker carol {ALPHA,BETA}", ties: "none", suggestions: suggestionOfAlpha}},
+		{
+			name:      "tie",
+			write:     func(session string) sessionWrite { return tieSessionTo(session, "carol") },
+			rowBefore: sessionRecord{ties: "carol - session:tie placed later {person:erin}", suggestions: "none"},
+			rowAfter:  sessionRecord{row: "ALPHA broker - {ALPHA}", ties: "carol ALPHA - -", suggestions: "none"},
+		},
+		{
+			name:      "suggestion",
+			write:     func(session string) sessionWrite { return suggestItem("session", session, nil) },
+			rowBefore: sessionRecord{ties: "none", suggestions: suggestionOfErinSession},
+			rowAfter:  sessionRecord{row: "ALPHA broker - {ALPHA}", ties: "none", suggestions: suggestionOfAlpha},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			writeSession(t, ctx, database, useSession(edgeReportOf(row.name)))
-			named := beginSessionWriter(t, ctx, database, row.name, row.write(row.name))
-			use := beginSessionWriter(t, ctx, database, "the first use", useSession(brokerUseOf(row.name)))
-			named.writeNow(t, ctx)
-			finish := use.writeBehind(t, ctx, database, named)
-			named.commit(t, ctx)
-			finish()
+			session := row.name + " placed later"
+			use := beginSessionWriter(t, ctx, database, "the first use, of no project", useSession(SessionUse{Session: session, Person: "erin"}))
+			child := beginSessionWriter(t, ctx, database, "the "+row.name, row.write(session))
+			placement := beginSessionWriter(t, ctx, database, "the use that places the session", useSession(brokerUseOf(session)))
+			use.writeNow(t, ctx)
+			finish := child.writeBehind(t, ctx, database, use)
 			use.commit(t, ctx)
-			requireSession(t, ctx, database, row.name, row.want)
+			finish()
+			ties, suggestions := rowsNamingSession(t, ctx, child.tx, session)
+			if held := (sessionRecord{ties: ties, suggestions: suggestions}); held != row.rowBefore {
+				t.Errorf("the %s that waited holds %+v, want %+v", row.name, held, row.rowBefore)
+			}
+
+			placed := placement.writeBehind(t, ctx, database, child)
+			child.commit(t, ctx)
+			placed()
+			placement.commit(t, ctx)
+			requireSession(t, ctx, database, session, row.rowAfter)
 		})
 	}
-	requireOtherSessionsUnchanged(t, ctx, database)
-}
-
-func TestAMessageToASessionThatOnlyAnEdgeReportedStaysItsWriters(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	database := openFirstUseStore(t)
-	const session = "a session that an edge reported"
-	writeSession(t, ctx, database, useSession(edgeReportOf(session)))
-	requireMessageTo(t, ctx, database, session, messageOfFrankAlone)
-	writeSession(t, ctx, database, useSession(brokerUseOf(session)))
-	requireMessageTo(t, ctx, database, session, messageInAlpha)
 	requireOtherSessionsUnchanged(t, ctx, database)
 }
 
@@ -363,9 +309,6 @@ func TestOnlyARowThatNamesASessionWithNoRowTakesTheFirstUsesLock(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openFirstUseStore(t)
-	for _, session := range []string{"reported twice", "reported first"} {
-		writeSession(t, ctx, database, useSession(edgeReportOf(session)))
-	}
 	for _, row := range []struct {
 		name  string
 		id    string
@@ -386,10 +329,6 @@ func TestOnlyARowThatNamesASessionWithNoRowTakesTheFirstUsesLock(t *testing.T) {
 		{name: "a tie of a session with no row", id: "tied first", write: tieSessionTo("tied first", "carol"), locks: "ShareLock"},
 		{name: "a suggestion of a session with no row", id: "suggested first", write: suggestItem("session", "suggested first", nil), locks: "ShareLock"},
 		{name: "a first use", id: "used first", write: useSession(brokerUseOf("used first")), locks: "ExclusiveLock"},
-		{name: "an edge's report of a session with a row", id: "elsewhere", write: useSession(edgeReportOf("elsewhere"))},
-		{name: "an edge's second report", id: "reported twice", write: useSession(edgeReportOf("reported twice"))},
-		{name: "a personal token's use after an edge's report", id: "reported twice", write: useSession(personalUseOf("reported twice"))},
-		{name: "a first proven use after an edge's report", id: "reported first", write: useSession(brokerUseOf("reported first")), locks: "ExclusiveLock"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			holder := beginSessionWriter(t, ctx, database, "the holder of the lock on "+row.id, func(ctx context.Context, tx pgx.Tx) error {
@@ -447,8 +386,8 @@ func TestAFirstSessionUseWaitsPastTheRolesDefault(t *testing.T) {
 	if before := lockWaitTimeoutIn(t, waiter); before != lockWaitRoleDefault {
 		t.Fatalf("the first use starts at statement_timeout %s, want the role's default %s, or this test reads nothing", before, lockWaitRoleDefault)
 	}
-	tie := sessionWriter{name: "the tie", tx: holder, pid: holder.Conn().PgConn().PID()}
-	use := sessionWriter{name: "the first use", tx: waiter, pid: waiter.Conn().PgConn().PID(), write: write}
+	tie := sessionWriter{name: "the tie", tx: holder, pid: BackendPID(holder)}
+	use := sessionWriter{name: "the first use", tx: waiter, pid: BackendPID(waiter), write: write}
 	finish := use.writeBehind(t, ctx, database, tie)
 	testwait.Span(t, lockWaitPastTheDefault, lockWaitSpanWhy)
 	tie.commit(t, ctx)
@@ -463,7 +402,7 @@ func TestAFirstSessionUseWaitsPastTheRolesDefault(t *testing.T) {
 func openFirstUseStore(t *testing.T) *Store {
 	t.Helper()
 	database := openTestStore(t)
-	setSessionHistory(t, database, "-infinity")
+	beginKeyFills(t, database)
 	for _, project := range []string{"ALPHA", "BETA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 	}
@@ -512,11 +451,6 @@ func requireMessageTo(t *testing.T, ctx context.Context, database *Store, sessio
 
 func brokerUseOf(session string) SessionUse {
 	return SessionUse{Session: session, Person: "carol", Project: "ALPHA", Projects: []string{"ALPHA"}, Broker: true}
-}
-
-// edgeReportOf is an edge's report of session with the project BETA, where brokerUseOf is its use in ALPHA.
-func edgeReportOf(session string) SessionUse {
-	return SessionUse{Session: session, Person: "carol", Project: "BETA", Projects: []string{"BETA"}, Broker: true, AtEdge: true}
 }
 
 func personalUseOf(session string) SessionUse {

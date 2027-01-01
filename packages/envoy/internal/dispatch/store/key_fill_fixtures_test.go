@@ -40,9 +40,9 @@ type keyFillFixture struct {
 	repairs int
 	clear   string
 	guard   string
-	after   string
 	cleanup string
 	inPlace bool
+	keyed   bool
 	scaled  bool
 }
 
@@ -50,35 +50,9 @@ func keyFillID(name, place string) string {
 	return `md5('key-fill-` + name + `-' || ` + place + `)::uuid`
 }
 
+func keyFillCommit(place string) string { return "lpad(to_hex((" + place + ")::bigint), 40, '0')" }
+
 func keyFillSource(relation, place string) string { return keyFillID("source-"+relation, place) }
-
-// keyFillReached names a message that undelivered notes reach: their summary or, for every fourth n, a reply that quotes
-// a summary.
-func keyFillReached() string {
-	return `(case when n % 4 = 0 then ` + keyFillSource("replies", "n") + ` else ` + keyFillSource("summaries", "n") + ` end)`
-}
-
-func keyFillSummary(role, events string) map[string]string {
-	return map[string]string{
-		"author":                `jsonb_build_object('kind', 'system', 'id', 'dispatch-outbox')`,
-		"undelivered_role":      role,
-		"undelivered_event_ids": events,
-	}
-}
-
-func keyFillNotes(role, summary string) map[string]string {
-	return keyFillCopied(map[string]string{"event_id": `3000000 + n`, "role": role, "message_id": summary, "posted_at": `'2020-01-01'::timestamptz`})
-}
-
-// keyFillCopied gives a source row a project and a reader that no planted row names itself, so only a copy can hold them.
-func keyFillCopied(row map[string]string) map[string]string {
-	projects, parties := `jsonb_build_array('SEEDA', 'SEEDB')`, `jsonb_build_array('person:carol')`
-	maps.Copy(row, map[string]string{
-		"copied_project_keys": projects, "copied_owner_required": `true`, "copied_parties": parties, "copied_reader_people": `jsonb_build_array('carol')`,
-		"target_project_keys": projects, "target_owner_required": `true`, "target_parties": parties, "reader_person": `'carol'`,
-	})
-	return row
-}
 
 func keyFillSourceRows() []keyFillClone {
 	sources := []keyFillClone{
@@ -86,25 +60,17 @@ func keyFillSourceRows() []keyFillClone {
 		{relation: "projects", row: map[string]string{"key": keyFillProject}},
 		{relation: "artifacts", row: map[string]string{"id": keyFillSource("artifacts", "n"), "slug": `'source-' || n`, "ref_key": `'KEYCASE-1/source-' || n`, "is_primary": `false`, "role": `null`}},
 		{relation: "artifact_versions", row: map[string]string{"id": keyFillSource("artifact_versions", "n"), "artifact_id": keyFillSource("artifacts", "n"), "number": `1`}},
-		{relation: "events", rows: keyFillLargeScale, row: keyFillCopied(map[string]string{"id": `3000000 + n`, "seq": `3000000 + n`})},
+		{relation: "events", row: map[string]string{"id": `3000000 + n`, "seq": `3000000 + n`}},
 		{relation: "going_plan_rows", row: map[string]string{"row": `2000000 + n`}},
 		{relation: "search_text_versions", row: map[string]string{"kind": `'issue'`, "id": `'KEYCASE-1'`, "issue_key": `'KEYCASE-1'`, "project_key": `'SEEDA'`, "event_seq": `2000000 + n`}},
 	}
 	for _, relation := range []string{"asks", "comments", "messages", "check_results", "definitions", "going_requests"} {
-		sources = append(sources, keyFillClone{relation: relation, row: map[string]string{"id": keyFillSource(relation, "n")}})
+		row := map[string]string{"id": keyFillSource(relation, "n")}
+		if relation == "check_results" {
+			row["commit_sha"], row["verdict"] = keyFillCommit("n"), `'pass'`
+		}
+		sources = append(sources, keyFillClone{relation: relation, row: row})
 	}
-	summary := keyFillSummary(`'fill-summary'`, `jsonb_build_array(3000000 + n)`)
-	summary["id"] = keyFillSource("summaries", "n")
-	sources = append(sources,
-		keyFillClone{relation: "outbox_role_undelivered_notes", row: keyFillNotes(`'fill-summary'`, keyFillSource("summaries", "n"))},
-		keyFillClone{relation: "messages", row: keyFillCopied(summary)},
-		keyFillClone{relation: "messages", row: keyFillCopied(map[string]string{
-			"id": keyFillSource("replies", "n"), "in_reply_to": keyFillSource("summaries", "n"), "replies_to_quote": `'quoted words'`,
-		})},
-		keyFillClone{relation: "events", row: keyFillCopied(map[string]string{
-			"id": `5000000 + n`, "seq": `5000000 + n`, "type": `'message.created'`, "payload": `jsonb_build_object('id', ` + keyFillReached() + `)`,
-		})},
-	)
 	return sources
 }
 
@@ -114,11 +80,6 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		scale = keyFillLargeScale
 	}
 	fixture := keyFillFixture{sources: min(1, len(RowSecurityClasses[fill.over].edges()))}
-	own, copiesSummary := strings.CutSuffix(fill.progress, "_undelivered_copies")
-	posts, post := "messages", keyFillSource("messages", "n")
-	if copiesSummary {
-		posts, post = "replies", keyFillReached()
-	}
 	event := map[string]string{
 		"id":          `nextval('events_id_seq')`,
 		"seq":         `(select coalesce(max(held.seq), 0) from public.events held) + n`,
@@ -128,20 +89,26 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		"type":        `'message.created'`,
 		"actor":       `jsonb_build_object('kind', 'session', 'id', 'fill-timing-' || n)`,
 		"created_at":  `'2020-01-01'::timestamptz`,
-		"payload":     `jsonb_build_object('id', ` + post + `, 'title', 'Key fill measurement', 'body', ` + keyFillWords + `)`,
+		"payload":     `jsonb_build_object('id', ` + keyFillSource("messages", "n") + `, 'title', 'Key fill measurement', 'body', ` + keyFillWords + `)`,
 	}
-	reply := map[string]string{
-		"answers":          keyFillSource("comments", "1"),
-		"reply_to":         keyFillSource("comments", "2"),
-		"ask_id":           keyFillSource("asks", "1"),
-		"replies_to_quote": `'quoted words'`,
-	}
-	switch own {
+	switch fill.progress {
 	case "agent_sessions":
 		fixture.row = event
 		fixture.dearest = map[string]string{"actor": `jsonb_build_object('kind', 'session', 'id', 'fill-timing-' || n, 'act', jsonb_build_object('session', 'fill-timing-act-' || n))`}
 		fixture.sources = 2
 		fixture.repairs = 2
+	case "agent_sessions_projects":
+		const silent = 1000
+		placed := fmt.Sprintf(`'fill-placed-%d'`, place)
+		fixture.row = map[string]string{"id": `'fill-placed-' || n`, "project_key": `null`, "placed_by_broker": `null`, "person": `null`, "target_project_keys": `'{SEEDA}'::text[]`}
+		noted := maps.Clone(event)
+		noted["actor"] = `jsonb_build_object('kind', 'session', 'id', 'fill-placed-' || n, 'project', 'SEEDA')`
+		quiet := maps.Clone(event)
+		quiet["created_at"] = `'2019-01-01'::timestamptz + n * interval '1 second'`
+		quiet["actor"] = `jsonb_build_object('kind', 'session', 'id', ` + placed + `)`
+		fixture.beside = []keyFillClone{{relation: "events", row: noted}}
+		fixture.named = []keyFillClone{{relation: "events", rows: silent, row: quiet}}
+		fixture.sources = silent + 1
 	case "agent_sessions_keys":
 		fixture.row = map[string]string{"project_key": `null`, "placed_by_broker": `null`, "person": `'carol'`}
 	case "session_titles_writer":
@@ -157,7 +124,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 	case "session_titles":
 		fixture.row = map[string]string{"writer_actor": `jsonb_build_object('kind', 'user', 'id', 'carol', 'project', 'SEEDA')`}
 
-	case "artifact_deletions", "artifact_retirements", "artifact_version_counts", "file_text", "doc_checkpoints", "doc_closed_edit_sources",
+	case "artifact_deletions", "artifact_retirements", "artifact_version_counts", "file_text", "doc_checkpoints", "doc_closed_edit_sources", "doc_room_state",
 		"document_block_versions", "document_edit_notices", "document_search", "reference_excerpt_freshness", "reference_excerpt_owed":
 		fixture.row = map[string]string{"artifact_id": keyFillSource("artifacts", "n")}
 	case "document_indexed_versions":
@@ -175,12 +142,17 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		}}}
 		fixture.sources = 1
 
-	case "check_state_serials", "issue_components", "issue_task_progress_rules":
+	case "check_ins", "check_state_serials", "issue_components", "issue_role_holder_revisions", "issue_task_progress_rules":
 		fixture.row = map[string]string{"issue_key": keyFillIssue}
 	case "design_gate_publications", "design_gates":
 		fixture.row = map[string]string{"issue": keyFillIssue}
 	case "embedding_issue_sources", "search_coverage_issues":
 		fixture.row = map[string]string{"key": keyFillIssue}
+	case "issues_never_appended":
+		fixture.row = map[string]string{"key": keyFillIssue}
+		fixture.clear = fmt.Sprintf(`delete from public.issues_never_appended held using generate_series(1, %d) n where held.key = %s`, keyFillDearest, keyFillIssue)
+	case "workflow_run_reports":
+		fixture.row = map[string]string{"run_id": keyFillID("workflow_run_reports-run", "n")}
 	case "comment_watermarks":
 		fixture.row = map[string]string{"issue_key": keyFillIssue, "artifact_id": `null`}
 		fixture.guard = "comment_watermarks_guard"
@@ -199,7 +171,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 
 	case "legion_event_cursors", "legion_settings":
 		fixture.row = map[string]string{"project": keyFillProject}
-	case "project_controllers", "project_rank_orders", "project_role_holder_marks", "search_term_totals":
+	case "legion_fences", "project_controllers", "project_rank_orders", "project_role_holder_marks":
 		fixture.row = map[string]string{"project_key": keyFillProject}
 	case "projects":
 		fixture.row = map[string]string{"key": `'G' || n`}
@@ -207,8 +179,6 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.row = map[string]string{"event_id": `3000000 + n`}
 	case "core_outage_items":
 		fixture.row = map[string]string{"ended": `true`}
-	case "meaning_vectors":
-		fixture.row = map[string]string{"id": `'fill-' || n`}
 
 	case "ask_block_state", "ask_rewrites":
 		fixture.row = map[string]string{"ask_id": keyFillSource("asks", "n")}
@@ -224,54 +194,113 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.clear = fmt.Sprintf(`delete from public.comment_list_marks held using generate_series(1, %d) n where held.comment_id = %s`, keyFillDearest, keyFillSource("comments", "n"))
 	case "comments":
 		fixture.row = map[string]string{"body": keyFillWords}
-		fixture.dearest = reply
-		fixture.sources = 4
-	case "comment_list_mark_sources":
-		fixture.row = map[string]string{"body": keyFillWords}
-		fixture.dearest = reply
-		fixture.sources = 4
-		fixture.after = `set constraints all immediate; delete from public.comment_list_mark_sources held using public.comments planted
-			where held.comment_id = planted.id and planted.xmin = pg_current_xact_id()::xid`
 	case "message_block_state", "message_send_request_keys":
-		fixture.row = map[string]string{"message_id": post}
+		fixture.row = map[string]string{"message_id": keyFillSource("messages", "n")}
 	case "message_deliveries":
 		fixture.row = map[string]string{"accepted_at": `null`, "accepted_as": `null`, "command_outcome": `null`, "command_outcome_at": `null`}
+	case "comment_deliveries_error_author", "message_deliveries_error_author":
+		const silent = 1000
+		written := errorReceipts[fill.table]
+		posts := strings.TrimSuffix(written.post, "_id") + "s"
+		words := `'Words of the agent ' || n`
+		fixture.row = map[string]string{written.post: keyFillSource(posts, "n"), "attempt": `1`, "state": `'failed'`, "error": words, "error_author": `null`}
+		if written.post == "comment_id" {
+			fixture.row["target"] = `'role:tester'`
+		}
+		receipt := maps.Clone(event)
+		receipt["type"] = QuoteLiteral(written.events[0])
+		receipt["payload"] = `jsonb_build_object('` + written.post + `', ` + keyFillSource(posts, "n") + `, 'target', 'role:tester', 'attempt', 1, 'error', ` + words + `)`
+		later := maps.Clone(receipt)
+		later["payload"] = `jsonb_build_object('` + written.post + `', ` + keyFillSource(posts, fmt.Sprint(place)) + `, 'target', 'role:tester', 'attempt', 1)`
+		fixture.beside = []keyFillClone{{relation: "events", row: receipt}}
+		fixture.named = []keyFillClone{{relation: "events", rows: silent, row: later}}
+		fixture.sources = 1
+	case replyPreviewsStep:
+		const silent = 1000
+		reply := keyFillID(fill.progress, "n")
+		fixture.row = map[string]string{"id": reply, "in_reply_to": keyFillSource("messages", "n"), "body": keyFillWords}
+		shows := maps.Clone(event)
+		shows["type"] = `'message.answered'`
+		shows["payload"] = `jsonb_build_object('id', ` + reply + `, 'in_reply_to', ` + keyFillSource("messages", "n") + `, 'reply_body', ` + keyFillWords + `)`
+		shows["subject_project"], shows["copied_project_keys"], shows["target_project_keys"] = `'SEEDB'`, `'{}'::text[]`, `'{}'::text[]`
+		edited := maps.Clone(shows)
+		edited["type"] = `'message.edited'`
+		edited["payload"] = `jsonb_build_object('id', ` + keyFillID(fill.progress, fmt.Sprint(place)) + `, 'body', ` + keyFillWords + `)`
+		fixture.beside = []keyFillClone{{relation: "events", row: shows}}
+		fixture.named = []keyFillClone{{relation: "events", rows: silent, row: edited}}
+		fixture.sources = 1
+	case directPostBroadcastsStep, directPostRequestKeysStep, directPostsStep:
+		const nothing = `'{}'::text[]`
+		sent := keyFillID(fill.progress+"-broadcast", "n")
+		fixture.row = map[string]string{"id": keyFillID(fill.progress, "n"), "issue_key": `null`, "artifact_id": `null`, "direct_session_id": `'fill-direct'`,
+			"broadcast_id": sent, "broadcast_position": `0`, "project_key": `'SEEDA'`, "owner": `null`, "parties": `null`}
+		keys := func(projects string) map[string]string {
+			return map[string]string{"copied_project_keys": projects, "target_project_keys": projects, "copied_owner_required": `false`, "target_owner_required": `false`,
+				"copied_parties": nothing, "target_parties": nothing}
+		}
+		broadcast := keys(nothing)
+		broadcast["id"] = sent
+		switch fill.progress {
+		case directPostBroadcastsStep:
+			fixture.beside = []keyFillClone{{relation: "broadcasts", row: broadcast}}
+		case directPostRequestKeysStep:
+			maps.Copy(broadcast, keys(`'{SEEDA}'::text[]`))
+			kept := keys(nothing)
+			kept["idempotency_key"], kept["recovery"] = `'fill-direct-' || n`, `jsonb_build_object('broadcast_id', `+sent+`)`
+			fixture.beside = []keyFillClone{{relation: "broadcasts", row: broadcast}, {relation: "request_keys", row: kept}}
+		case directPostsStep:
+			fixture.row["broadcast_id"], fixture.row["broadcast_position"] = `null`, `null`
+			told := maps.Clone(event)
+			maps.Copy(told, keys(nothing))
+			told["type"], told["issue_key"], told["actor"] = `'comment.created'`, `null`, `'{"kind":"user","id":"carol"}'::jsonb`
+			told["payload"] = `jsonb_build_object('id', ` + fixture.row["id"] + `)`
+			told["subject_project"], told["target_project_keys"] = `null`, `'{*}'::text[]`
+			fixture.beside = []keyFillClone{{relation: "events", row: told}}
+		}
+		fixture.sources = 1
+	case "definitions_answer_author":
+		agent := `'fill-answers-' || n`
+		fixture.row = map[string]string{"writer": agent, "agent_question": `'What is it?'`, "agent_answer": keyFillWords,
+			"copied_project_keys": `'{SEEDB}'::text[]`}
+		fixture.beside = []keyFillClone{{relation: "agent_sessions", row: map[string]string{"id": agent, "project_key": `'SEEDA'`, "placed_by_broker": `true`}}}
+		fixture.keyed = true
+		fixture.sources = 1
+	case "comment_deliveries_error_receipts", "message_deliveries_error_receipts":
+		const silent = 1000
+		written := errorReceipts[fill.over]
+		posts := strings.TrimSuffix(written.post, "_id") + "s"
+		words := `'Words of the agent ' || n`
+		fixture.row = map[string]string{written.post: keyFillSource(posts, "n"), "attempt": `2`, "state": `'failed'`, "error": words,
+			"copied_project_keys": `'{SEEDB}'::text[]`, "target_project_keys": `'{SEEDB}'::text[]`}
+		if written.post == "comment_id" {
+			fixture.row["target"] = `'role:tester'`
+		} else {
+			maps.Copy(fixture.row, map[string]string{"accepted_at": `null`, "accepted_as": `null`, "command_outcome": `null`, "command_outcome_at": `null`})
+		}
+		receipt := maps.Clone(event)
+		receipt["type"] = QuoteLiteral(written.events[0])
+		receipt["payload"] = `jsonb_build_object('` + written.post + `', ` + keyFillSource(posts, "n") + `, 'target', 'role:tester', 'attempt', 2, 'error', ` + words + `)`
+		receipt["copied_project_keys"], receipt["target_project_keys"] = `'{}'::text[]`, `'{}'::text[]`
+		later := maps.Clone(receipt)
+		later["payload"] = `jsonb_build_object('` + written.post + `', ` + keyFillSource(posts, fmt.Sprint(place)) + `, 'target', 'role:tester', 'attempt', 2)`
+		fixture.beside = []keyFillClone{{relation: "events", row: receipt}}
+		fixture.named = []keyFillClone{{relation: "events", rows: silent, row: later}}
+		fixture.sources = 1
 	case "messages":
 		fixture.row = map[string]string{"body": keyFillWords}
-		fixture.dearest = map[string]string{"in_reply_to": keyFillSource(posts, "1"), "replies_to_quote": `'quoted words'`, "target": `'session:catalog-session'`}
-		fixture.sources = 2
-		if copiesSummary {
-			role := fmt.Sprintf(`'fill-summary-%d'`, place)
-			fixture.row["in_reply_to"], fixture.row["replies_to_quote"] = post, `'quoted words'`
-			maps.Copy(fixture.dearest, keyFillSummary(role, fmt.Sprintf(`(select jsonb_agg(3000000 + place order by place) from generate_series(1, %d) place)`, scale)))
-			fixture.named = []keyFillClone{{relation: "outbox_role_undelivered_notes", rows: scale, row: keyFillNotes(role, keyFillID(fill.progress, fmt.Sprint(place)))}}
-			fixture.sources += scale
-			fixture.scaled = true
-		}
-	case "messages_undelivered_identities":
-		fixture.row = keyFillSummary(`null`, `null`)
-		fixture.row["body"] = keyFillWords
-		notes := keyFillClone{relation: "outbox_role_undelivered_notes", row: keyFillNotes(`'fill-identity'`, keyFillID(fill.progress, "n"))}
-		if place > keyFillPlanted {
-			notes.rows, notes.row = scale, keyFillNotes(fmt.Sprintf(`'fill-identity-%d'`, place), keyFillID(fill.progress, fmt.Sprint(place)))
-		}
-		fixture.beside = []keyFillClone{notes}
-		fixture.sources = 1 + scale
-		fixture.scaled = true
-	case "outbox_role_undelivered_notes_copies":
-		fixture.row = map[string]string{"event_id": `3000000 + n`, "message_id": keyFillSource("summaries", "n"), "posted_at": `'2020-01-01'::timestamptz`}
+		fixture.dearest = map[string]string{"in_reply_to": keyFillSource("messages", "1"), "replies_to_quote": `'quoted words'`, "target": `'session:catalog-session'`}
 		fixture.sources = 2
 	case "item_person_mentions", "session_owners":
 		fixture.row = map[string]string{"login": `'fill-' || n`}
 	case "delivery_intents":
-		fixture.row = map[string]string{"post_kind": `'message'`, "post_id": post}
+		fixture.row = map[string]string{"post_kind": `'message'`, "post_id": keyFillSource("messages", "n")}
 	case "user_threads":
 		fixture.sources = 2
 	case "broadcasts":
-		fixture.row = map[string]string{"id": keyFillID(fill.progress, "n"), "body": keyFillWords}
+		fixture.row = map[string]string{"id": keyFillID("broadcasts", "n"), "body": keyFillWords}
 		fixture.named = []keyFillClone{{relation: "messages", rows: contracts.MaxBroadcastRecipients, row: map[string]string{
-			"id":           keyFillID("messages-of-"+fill.progress, "n"),
-			"broadcast_id": keyFillID(fill.progress, fmt.Sprint(place)),
+			"id":           keyFillID("broadcast-messages", "n"),
+			"broadcast_id": keyFillID("broadcasts", fmt.Sprint(place)),
 		}}}
 		fixture.sources = contracts.MaxBroadcastRecipients
 	case "events":
@@ -287,10 +316,19 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 	case "check_states", "check_state_sets":
 		fixture.sources = 2
 	case "check_results":
-		fixture.dearest = map[string]string{"check_issue_key": `'FILL-1'`}
-		fixture.sources = 3
+		fixture.row = map[string]string{"id": keyFillID(fill.progress, "n")}
+		fixture.dearest = map[string]string{
+			"check_issue_key": `'FILL-1'`,
+			"carried_from":    keyFillCommit("1"),
+			"created_at":      `now() + interval '1 day'`,
+			"event_seq":       `null`,
+		}
+		fixture.sources = 4
 	case "check_result_retractions":
 		fixture.row = map[string]string{"result_id": keyFillSource("check_results", "n")}
+	case "check_result_supersessions":
+		fixture.row = map[string]string{"later_result_id": keyFillSource("check_results", "n"), "earlier_result_id": keyFillSource("check_results", "case n when 1 then 2 else 1 end")}
+		fixture.sources = 2
 	case "write_suggestions":
 		fixture.dearest = map[string]string{
 			"source_kind":           `'ask'`,
@@ -304,46 +342,33 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 	case "word_questions":
 		fixture.row = map[string]string{"text_key": `'define:' || ` + keyFillSource("definitions", "n"), "project": `null`}
 	case "embeddings":
-		fixture.row = map[string]string{"kind": `'message_block'`, "id": `'message/' || ` + post + ` || '#b1'`, "text_snapshot": keyFillWords}
+		fixture.row = map[string]string{"kind": `'message_block'`, "id": `'message/' || ` + keyFillSource("messages", "n") + ` || '#b1'`, "text_snapshot": keyFillWords}
 	case "embedding_window_states":
-		fixture.row = map[string]string{"kind": `'message_block'`, "owner_key": `'message/' || ` + post + ` || '#b1'`}
+		fixture.row = map[string]string{"kind": `'message_block'`, "owner_key": `'message/' || ` + keyFillSource("messages", "n") + ` || '#b1'`}
 	case "search_items":
-		fixture.row = map[string]string{"kind": `'message'`, "id": post, "node_kind": `'message'`, "node_id": post, "text": keyFillWords}
+		fixture.row = map[string]string{"kind": `'message'`, "id": keyFillSource("messages", "n"), "node_kind": `'message'`, "node_id": keyFillSource("messages", "n"), "text": keyFillWords}
+	case "search_text_versions":
+		fixture.dearest = map[string]string{"kind": `'message'`, "id": keyFillSource("messages", "1")}
+		fixture.sources = 2
 	case "search_records":
 		fixture.row = map[string]string{"caller_kind": `'user'`, "caller_id": `'carol'`, "filters": `jsonb_build_object('projects', jsonb_build_array('ALPHA', 'BETA'), 'number_project', 'ALPHA', 'project_count', 3)`}
 		fixture.dearest = map[string]string{"caller_kind": `'session'`, "caller_id": `'catalog-session'`}
 		fixture.sources = 1
 	case "search_opened_hits":
 		fixture.sources = 1
-	case "search_term_queue":
-		queued := map[string]string{
-			"id":          `1000000 + n`,
-			"xid":         `'5'`,
-			"kind":        `'message'`,
-			"issue_key":   `'KEYCASE-1'`,
-			"artifact_id": `null`,
-			"item_id":     keyFillSource("messages", "n"),
-			"old_search":  `null`,
-		}
-		captured := maps.Clone(queued)
-		captured["source_before"] = `null`
-		captured["source_after"] = `(select public.dispatch_search_term_source_keys(to_jsonb(held)) from public.messages held where held.id = ` + keyFillSource("messages", "n") + `)`
-		fixture.row = queued
-		fixture.beside = []keyFillClone{{relation: "search_term_queue_sources", row: captured}}
-		fixture.sources = 1
 	case "route_roster":
 		fixture.inPlace = true
 
 	case "request_keys":
-		fixture.row = map[string]string{"idempotency_key": QuoteLiteral(fill.progress+"-") + ` || n`, "path": `'/api/v2/messages/' || ` + keyFillWords, "recovery": `jsonb_build_object('message_id', ` + post + `)`}
+		fixture.row = map[string]string{"idempotency_key": `'fill-timing-' || n`, "path": `'/api/v2/messages/' || ` + keyFillWords, "recovery": `jsonb_build_object('message_id', ` + keyFillSource("messages", "n") + `)`}
 		fixture.dearest = map[string]string{
-			"recovery":        `jsonb_build_object('message_id', ` + keyFillSource(posts, "1") + `, 'comment_id', ` + keyFillSource("comments", "1") + `, 'broadcast_id', (select held.id from public.broadcasts held limit 1), 'artifact_id', ` + keyFillSource("artifacts", "1") + `, 'version', 1, 'definition_id', ` + keyFillSource("definitions", "1") + `, 'issue', jsonb_build_object('key', 'FILL-1'), 'answer', jsonb_build_object('issue', 'FILL-2', 'project', 'SEEDB'))`,
+			"recovery":        `jsonb_build_object('message_id', ` + keyFillSource("messages", "1") + `, 'comment_id', ` + keyFillSource("comments", "1") + `, 'broadcast_id', (select held.id from public.broadcasts held limit 1), 'artifact_id', ` + keyFillSource("artifacts", "1") + `, 'version', 1, 'definition_id', ` + keyFillSource("definitions", "1") + `, 'issue', jsonb_build_object('key', 'FILL-1'), 'answer', jsonb_build_object('issue', 'FILL-2', 'project', 'SEEDB'))`,
 			"source_relation": `'check_results'`,
 			"source_id":       keyFillSource("check_results", "1"),
 		}
 		fixture.named = []keyFillClone{{relation: "request_key_steps", rows: scale, row: map[string]string{
 			"id":                    `2000000 + n`,
-			"idempotency_key":       QuoteLiteral(fmt.Sprintf("%s-%d", fill.progress, place)),
+			"idempotency_key":       fmt.Sprintf(`'fill-timing-%d'`, place),
 			"entry":                 `jsonb_build_object('key', 'KEYCASE-1', 'step', n)`,
 			"project_key":           `'SEEDA'`,
 			"owner":                 `null`,
@@ -366,20 +391,20 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.cleanup = `delete from public.request_keys where idempotency_key like 'fill-step-%'`
 
 	case "going_events":
-		fixture.row = map[string]string{"request_id": keyFillSource("going_requests", "n"), "name": `'item'`, "data": `jsonb_build_object('kind', 'message', 'id', ` + post + `, 'text', ` + keyFillWords + `)`}
+		fixture.row = map[string]string{"request_id": keyFillSource("going_requests", "n"), "name": `'item'`, "data": `jsonb_build_object('kind', 'message', 'id', ` + keyFillSource("messages", "n") + `, 'text', ` + keyFillWords + `)`}
 		fixture.sources = 2
 	case "going_request_sources":
-		fixture.row = map[string]string{"request_id": keyFillSource("going_requests", "n"), "kind": `'message'`, "item_id": post}
+		fixture.row = map[string]string{"request_id": keyFillSource("going_requests", "n"), "kind": `'message'`, "item_id": keyFillSource("messages", "n")}
 		fixture.sources = 2
 	case "going_request_posts":
-		fixture.row = map[string]string{"request_id": keyFillSource("going_requests", "n"), "comment_id": `null`, "message_id": post}
+		fixture.row = map[string]string{"request_id": keyFillSource("going_requests", "n"), "comment_id": `null`, "message_id": keyFillSource("messages", "n")}
 		fixture.sources = 2
 	case "going_requests":
-		fixture.row = map[string]string{"id": keyFillID(fill.progress, "n"), "words": keyFillWords}
+		fixture.row = map[string]string{"id": keyFillID("going_requests", "n"), "words": keyFillWords}
 		fixture.named = []keyFillClone{{relation: "going_request_posts", rows: keyFillPosts, row: map[string]string{
-			"request_id": keyFillID(fill.progress, fmt.Sprint(place)),
+			"request_id": keyFillID("going_requests", fmt.Sprint(place)),
 			"comment_id": `null`,
-			"message_id": post,
+			"message_id": keyFillSource("messages", "n"),
 		}}}
 		fixture.sources = 1 + keyFillPosts
 	case "going_plan_landings":
@@ -396,56 +421,6 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.dearest = map[string]string{"name": `'plan'`, "data": `(select jsonb_build_object('plan', held.plan) from public.going_plans held where held.run_id = (original.value ->> 'run_id')::uuid limit 1)`}
 		fixture.sources = 2
 	}
-	if copiesSummary {
-		return keyFillOfSummary(fill, fixture, post)
-	}
-	return fixture
-}
-
-// keyFillOfSummary makes the rows of a table's own fixture copy from post, a message that undelivered notes reach, where
-// the fixture names no message.
-func keyFillOfSummary(fill keyFill, fixture keyFillFixture, post string) keyFillFixture {
-	row := map[string]string{}
-	switch fill.table {
-	case "message_block_refs", "message_blocks", "message_deliveries", "user_agent_thread_dismissed":
-		row["message_id"] = post
-	case "item_person_mentions", "post_body_history":
-		row["message_id"], row["comment_id"] = post, `null`
-	case "kept_delivery_expiries":
-		row["post_kind"], row["post_id"] = `'message'`, post
-	case "outbox_role_copy_expiries":
-		row["event_id"] = `5000000 + n`
-	case "graph_nodes":
-		row["kind"], row["id"] = `'message_block'`, `'message/' || `+post+` || '#b1'`
-	case "refs", "workflow_tuples":
-		row["to_kind"], row["to_id"] = `'message'`, post
-	case "graph_tuples":
-		// The stored tuples start at nodes that wait for the fill of graph_nodes, and so would their copies.
-		row["from_kind"], row["from_id"], row["to_kind"], row["to_id"] = `'session'`, `'catalog-session'`, `'message'`, post
-		fixture.sources = 2
-	case "ask_block_refs", "block_refs", "comment_block_refs":
-		row["to_kind"], row["to_id"] = `'message'`, post
-		fixture.sources = 2
-	case "write_suggestions":
-		row["suggested_kind"], row["suggested_id"] = `'message'`, post
-		maps.Copy(fixture.dearest, row)
-	case "events":
-		quoting := keyFillSource("replies", "1")
-		fixture.dearest = map[string]string{"type": `'message.delivery'`, "payload": `jsonb_build_object('message_id', ` + quoting + `, 'attempt', 1000001)`}
-		fixture.named = []keyFillClone{{relation: "message_deliveries", rows: 1, row: map[string]string{"message_id": quoting, "attempt": `1000001`}}}
-	case "broadcasts":
-		sent := keyFillCopied(map[string]string{"in_reply_to": post, "replies_to_quote": `'quoted words'`})
-		sent["id"], sent["broadcast_id"] = keyFillID("reply-of-"+fill.progress, "n"), keyFillID(fill.progress, "n")
-		fixture.beside = []keyFillClone{{relation: "messages", row: sent}}
-		fixture.sources++
-	case "going_requests":
-		fixture.beside = []keyFillClone{{relation: "going_request_posts", row: keyFillCopied(map[string]string{
-			"request_id": keyFillID(fill.progress, "n"), "comment_id": `null`, "message_id": post,
-		})}}
-		fixture.sources++
-	}
-	maps.Copy(row, fixture.row)
-	fixture.row = row
 	return fixture
 }
 
@@ -476,17 +451,12 @@ func keyFillIdentity(t *testing.T, database *Store, fill keyFill, given map[stri
 	if err != nil {
 		t.Fatalf("read the unique indexes of %s: %v", fill.over, err)
 	}
-	// One database can hold the planted rows of both fills of a table.
-	first, name := `1000000 + n`, `'fill-' || n`
-	if fill.progress != fill.table {
-		first, name = `6000000 + n`, `'second-fill-' || n`
-	}
 	values := []struct{ kind, value string }{
-		{"bigint", first},
-		{"integer", first},
+		{"bigint", `1000000 + n`},
+		{"integer", `1000000 + n`},
 		{"uuid", keyFillID(fill.progress, "n")},
 		{"timestamp with time zone", `'2020-01-01'::timestamptz + n * interval '1 second'`},
-		{"text", name},
+		{"text", `'fill-' || n`},
 	}
 	row := map[string]string{}
 	maps.Copy(row, given)
@@ -537,4 +507,11 @@ func cloneKeyFillRows(ctx context.Context, tx pgx.Tx, clone keyFillClone, first,
 		return fmt.Errorf("copying a stored row of %s made %d rows, want %d", clone.relation, tag.RowsAffected(), want)
 	}
 	return nil
+}
+
+// endStepsBeforeDirectPosts lets the last step of the direct posts run by itself.
+func endStepsBeforeDirectPosts(t *testing.T, database *Store) {
+	t.Helper()
+	changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select unnest($1::text[]), now(), now()
+		on conflict (table_name) do update set started_at = coalesce(key_fills.started_at, now()), done_at = now()`, append(RowSecurityClasses.stepsBeforeDirectPosts(), MovedPostWritersStep))
 }

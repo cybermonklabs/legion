@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import {
   closeSync,
   constants,
+  existsSync,
   mkdtempSync,
   openSync,
   readFileSync,
@@ -34,7 +35,6 @@ import {
   LegionSignOffRequest,
   LegionStateResponse,
   LegionTaskStopRequest,
-  LegionWaveReleaseRequest,
 } from "@legion/contracts/legion-api";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { type ZodSafeParseResult, z } from "zod";
@@ -203,6 +203,22 @@ function labelContract(checkout: string): number {
 }
 
 const LABEL = options.label;
+const taskStopRetired =
+  LABEL === undefined ||
+  existsSync(
+    path.join(
+      LABEL,
+      "packages/contracts/fixtures/daemon-api/contracts/20261230062630_retired-task-stop.json"
+    )
+  );
+const gateRegistrationRetired =
+  LABEL === undefined ||
+  existsSync(
+    path.join(
+      LABEL,
+      "packages/contracts/fixtures/daemon-api/contracts/20261231084340_gate-registration-removed.json"
+    )
+  );
 const ROLES_DIR = options.roles;
 if (ROLES_DIR !== undefined && !path.isAbsolute(ROLES_DIR))
   refuse(
@@ -450,7 +466,7 @@ type DispatchIssue = z.infer<typeof DispatchIssue>;
 async function issueOf(dispatch: StandinDispatch, key: string): Promise<DispatchIssue | Response> {
   const read = await dispatchRead(
     dispatch,
-    `/api/v1/issues/${encodeURIComponent(key)}`,
+    `/api/v2/issues/${encodeURIComponent(key)}`,
     DispatchIssue
   );
   if (!("refusal" in read)) return read.data;
@@ -530,7 +546,7 @@ async function planCheck(request: {
     );
   }
   const artifactId = request.artifactId.toLowerCase();
-  const documentRoute = `/api/v1/artifacts/${encodeURIComponent(artifactId)}`;
+  const documentRoute = `/api/v2/artifacts/${encodeURIComponent(artifactId)}`;
   const document = await dispatchRead(DISPATCH, documentRoute, DispatchDocument);
   const notOnIssue = failure(
     404,
@@ -542,7 +558,7 @@ async function planCheck(request: {
   const latestVersion = document.data.approval.latest_version;
   let blocks: PlanRequest["blocks"] = [];
   if (request.version <= latestVersion) {
-    const route = `${documentRoute}/versions/${request.version}?blocks=true`;
+    const route = `${documentRoute}/versions/${request.version}?include=blocks`;
     const version = await dispatchRead(DISPATCH, route, DispatchVersion);
     if ("refusal" in version && version.storedFile) {
       return failure(
@@ -639,8 +655,6 @@ function ownerBody(
       return parseBody("LegionPhaseBackwardRequest", LegionPhaseBackwardRequest.safeParse(body));
     case "/legion/v1/tasks/stop":
       return parseBody("LegionTaskStopRequest", LegionTaskStopRequest.safeParse(body));
-    case "/legion/v1/waves/release":
-      return parseBody("LegionWaveReleaseRequest", LegionWaveReleaseRequest.safeParse(body));
     case "/legion/v1/gates/register":
       return parseBody("LegionGateRegisterRequest", LegionGateRegisterRequest.safeParse(body));
     default:
@@ -718,13 +732,14 @@ function noPostRoute(route: string): Answer {
 
 const OUTBOX_NUMBER_MOST = 9_223_372_036_854_775_807n;
 
-function outboxKeyRow(key: string): { id: bigint; timed: boolean } | undefined {
-  const parts = /^legion-outbox:([1-9][0-9]*)(?::([1-9][0-9]*))?$/.exec(key);
+function outboxKeyRow(key: string): { id: bigint; row: string | undefined } | undefined {
+  const parts = /^legion-outbox:([1-9][0-9]*)(?::([1-9][0-9]*)(?::r([1-9][0-9]*))?)?$/.exec(key);
   if (parts?.[1] === undefined) return undefined;
   const id = BigInt(parts[1]);
-  if (id > OUTBOX_NUMBER_MOST) return undefined;
-  if (parts[2] !== undefined && BigInt(parts[2]) > OUTBOX_NUMBER_MOST) return undefined;
-  return { id, timed: parts[2] !== undefined };
+  if (parts.slice(1).some((part) => part !== undefined && BigInt(part) > OUTBOX_NUMBER_MOST)) {
+    return undefined;
+  }
+  return { id, row: parts[2] === undefined ? undefined : `legion-outbox:${parts[1]}:${parts[2]}` };
 }
 
 async function controllerNotice(body: unknown): Promise<Response> {
@@ -757,7 +772,9 @@ async function controllerNotice(body: unknown): Promise<Response> {
     }
   }
   const kept = published.find((each) =>
-    asked.timed ? each.key === key : outboxKeyRow(each.key)?.id === asked.id
+    asked.row === undefined
+      ? outboxKeyRow(each.key)?.id === asked.id
+      : outboxKeyRow(each.key)?.row === asked.row
   );
   if (kept?.issue === undefined || kept.notice === undefined) {
     return failure(
@@ -907,20 +924,41 @@ const server = Bun.serve({
   async fetch(request) {
     const url = new URL(request.url);
     const route = url.pathname;
+    const retiredStop =
+      request.method === "POST" && route === "/legion/v1/tasks/stop" && taskStopRetired;
+    const retiredGate =
+      request.method === "POST" && route === "/legion/v1/gates/register" && gateRegistrationRetired;
     let body: unknown;
-    if (request.method === "POST") {
+    if (request.method === "POST" && !retiredStop && !retiredGate) {
       try {
         body = await request.json();
       } catch {
         body = undefined;
       }
     }
-    const { response, mintedGrantId, logged } = await answer(
-      request.method,
-      route,
-      body,
-      url.searchParams.get("claim")
-    );
+    const result: Answer = retiredStop
+      ? {
+          response: failure(
+            410,
+            "ROUTE_REMOVED",
+            "The stop_task operation is removed. " +
+              "To cancel a task in a task-form plan, remove it from the next plan version while keeping at least one authored task in that version. " +
+              "Call register_plan with the new version and the removed task's ID and reason in cancellations. " +
+              "A plan with ordered steps takes no cancellations. " +
+              "To stop work in a plan with ordered steps, or all work by the issue's local team, ask an authorized person to move the issue to Backlog in Dispatch. The tasks stay in the plan."
+          ),
+        }
+      : retiredGate
+        ? {
+            response: failure(
+              410,
+              "ROUTE_REMOVED",
+              "This route is removed: Dispatch reads the approval; there is nothing to register. " +
+                "Request approval of the issue's documents in Dispatch. Legion starts the work that needs the approval when a person approves."
+            ),
+          }
+        : await answer(request.method, route, body, url.searchParams.get("claim"));
+    const { response, mintedGrantId, logged } = result;
     const grantId = stringField(body, "grantId");
     const sessionId = stringField(body, "sessionId");
     const report = stringField(body, "report");

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -51,13 +53,13 @@ func TestAPausedKeyFillStartsNothing(t *testing.T) {
 		testwait.Returns(t, "the connections of the traced pool to come back, so the pool closes", pool.Close)
 	})
 	traced := &Store{Pool: NewPool(pool)}
-	fills := []keyFill{{table: fillStartChild, around: traced.pausedAndPaced(clock.Real(), func(time.Duration, int64) time.Duration { return 0 })}}
+	fills := []keyFill{{table: fillStartChild, around: traced.pausedAndPaced(clock.Real(), func(float64, int64, time.Duration, int64) time.Duration { return 0 })}}
 
 	changeRow(t, database, `update key_fill_control set paused = true`)
 	if err := traced.fillKeys(ctx, discardLog, classes, fills); !errors.Is(err, ErrKeyFillPaused) {
 		t.Fatalf("the paused fill answers %v, want %v", err, ErrKeyFillPaused)
 	}
-	if rows := countRowSecurityRows(t, database, "key_fills", "true"); rows != 0 || sent.takesATransactionID() {
+	if rows := countRowSecurityRows(t, database, "key_fills", "t.started_at is not null and t.done_at is null"); rows != 0 || sent.takesATransactionID() {
 		t.Errorf("the paused fill recorded %d tables and took a transaction id: %t, want neither", rows, sent.takesATransactionID())
 	}
 
@@ -74,10 +76,11 @@ func TestAKeyFillPausedWhileItWaitsStopsAndWaitsAgain(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database, classes := openFillStartStore(t, true)
+	begun := countRowSecurityRows(t, database, "key_fills", "t.started_at is not null")
 	request, _ := openRequestThatSawNoMark(t, ctx, database)
 	fill := func(afterAttempt func(attempt int)) error {
 		attempt := 0
-		around := database.pausedAndPaced(clock.Real(), func(time.Duration, int64) time.Duration {
+		around := database.pausedAndPaced(clock.Real(), func(float64, int64, time.Duration, int64) time.Duration {
 			attempt++
 			afterAttempt(attempt)
 			return 0
@@ -86,7 +89,7 @@ func TestAKeyFillPausedWhileItWaitsStopsAndWaitsAgain(t *testing.T) {
 	}
 	requireOnlyMarked := func(when string) {
 		t.Helper()
-		if record := readKeyFill(t, database, fillStartChild); record != (keyFillRecord{}) || countRowSecurityRows(t, database, "key_fills", "t.started_at is not null") != 1 {
+		if record := readKeyFill(t, database, fillStartChild); record != (keyFillRecord{}) || countRowSecurityRows(t, database, "key_fills", "t.started_at is not null") != begun+1 {
 			t.Errorf("%s the fill reads %+v, want its mark and no block", when, record)
 		}
 		requireFillStartKey(t, database, 1, "no key")

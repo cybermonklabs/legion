@@ -5,17 +5,13 @@ import {
   serviceSubjectLabel,
   signInScopes,
 } from "@legion/contracts";
-import type { MeInbox } from "@legion/contracts/dispatch-api-v2";
+import type { CredentialPendingRow, MeInbox } from "@legion/contracts/dispatch-api-v2";
 import { actorText, deletedMark, editedMark } from "../actor-text";
 import { textHead } from "../ask-answer";
-import { type CredentialPendingRow, DispatchServiceError } from "../dispatch-http";
+import { answeredByOlderBuild, type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { dispatchChildRef, dispatchDocumentRef, dispatchIssueRef } from "../dispatch-owner";
 import { messageFor } from "../errors";
-import {
-  isNoAnswersRoute,
-  renderSessionAnswersList,
-  sessionAnswersWereLeftOut,
-} from "../session-answers";
+import { renderSessionAnswersList, sessionAnswersWereLeftOut } from "../session-answers";
 import { LEFT_OUT, leftOutAt, leftOutWords, type ReadTime, readTime } from "./as-of";
 import type { DispatchToolResult, ReadingContext, SessionContext } from "./context";
 import { dispatchAnswered, refusalWithCode } from "./failures";
@@ -30,7 +26,7 @@ export async function answersCommand(
   const response = await dispatchClient()
     .sessionAnswers(sessionId, { commandOutcomes: true }, cut)
     .catch((error: unknown) => {
-      if (isNoAnswersRoute(error)) {
+      if (answeredByOlderBuild(error)) {
         throw new Error(
           `This Dispatch (${configUrl}) has no answers route yet: its build is older than the answers route.`
         );
@@ -63,6 +59,7 @@ export async function whoamiCommand(context: SessionContext): Promise<DispatchTo
   const proved = identity.kind === "agent" ? (identity.session ?? null) : null;
   const project = identity.kind === "agent" ? (identity.project ?? null) : null;
   const projectScope = identity.kind === "agent" ? (identity.project_scope ?? null) : null;
+  const projectLost = identity.kind === "agent" && identity.project_lost === true;
   const readOnly = identity.scopes?.includes("read") === true;
   const cut = identity.kind === "agent" ? (identity.cut ?? null) : null;
   const scopes = identity.scopes ?? null;
@@ -100,13 +97,15 @@ export async function whoamiCommand(context: SessionContext): Promise<DispatchTo
   } else {
     acting = `Session ${session} runs under the shared token: ${unowned}`;
   }
-  const projectSentence = readOnly
-    ? ""
-    : project !== null
-      ? ` Its token names project ${project}.`
-      : writesAsService
-        ? " It names no one project, so it may write wherever a token that names no project may."
-        : "";
+  const projectSentence = projectLost
+    ? ` Its token lost the project that it named${readOnly ? "" : ", so Dispatch refuses it every write that belongs to the whole deployment and every write in a private project"}.`
+    : readOnly
+      ? ""
+      : project !== null
+        ? ` Its token names project ${project}.`
+        : writesAsService
+          ? " It names no one project, so it may write wherever a token that names no project may."
+          : "";
   const holds =
     scopes === null
       ? ""
@@ -115,7 +114,15 @@ export async function whoamiCommand(context: SessionContext): Promise<DispatchTo
         : ` Its credential holds the ${scopes.length === 1 ? "scope" : "scopes"} ${scopes.join(", ")}.`;
   return {
     text: acting + elsewhere + projectSentence + holds,
-    details: { session, owner, service, project, project_scope: projectScope, scopes },
+    details: {
+      session,
+      owner,
+      service,
+      project,
+      project_scope: projectScope,
+      ...(projectLost ? { project_lost: true } : {}),
+      scopes,
+    },
   };
 }
 
@@ -306,6 +313,15 @@ function formatInboxSummary(
   ].join("\n");
 }
 
+async function credentialRequests(client: DispatchClient): Promise<CredentialPendingRow[]> {
+  try {
+    return await client.credentialPending();
+  } catch (error) {
+    if (dispatchAnswered(error, 404) && error.code === "FEATURE_OFF") return [];
+    throw error;
+  }
+}
+
 export async function inboxCommand(
   context: ReadingContext<SessionContext>
 ): Promise<DispatchToolResult> {
@@ -313,7 +329,7 @@ export async function inboxCommand(
     reading: { identity, cut },
   } = context;
   const client = context.newClient();
-  const pending = cut === undefined ? settleSideRead(client.credentialPending()) : undefined;
+  const pending = cut === undefined ? settleSideRead(credentialRequests(client)) : undefined;
   if (cut !== undefined) {
     cut.leave(LEFT_OUT.unreadThreads);
     cut.leave(LEFT_OUT.credentialRequests);
@@ -333,7 +349,7 @@ export async function inboxCommand(
   const requests: readonly CredentialPendingRow[] | undefined =
     pending === undefined
       ? undefined
-      : (sideRead(await pending, "credential requests", warnings)?.pending ?? []);
+      : (sideRead(await pending, "credential requests", warnings) ?? []);
   const threads: readonly MyReplyRow[] | undefined =
     cut !== undefined
       ? undefined

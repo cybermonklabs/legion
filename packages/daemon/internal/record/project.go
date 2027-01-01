@@ -42,17 +42,15 @@ func LeftWorkflowForGood(status string) bool {
 	return status == DoneStatus || status == "triage" || status == "icebox"
 }
 
-const EndChildRule = "End a child with your own status write in Dispatch. " +
-	"Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
-	"dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
-	"For a fold, name the carrier in the reason: the issue that carries the work. " +
-	"Before the done of a fold, move each issue that is blocked_by the child onto the carrier: " +
+const EndChildRule = "The child's managing architect records a fold in Dispatch. " +
+	"From the current parent's proven session, run dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>'. " +
+	"The carrier is the issue that takes over the work. The fold leaves the child's check results and open defects as recorded. " +
+	"Before the fold, move each issue that is blocked_by the child onto the carrier: " +
 	"dispatch issue blocker add --issue <dependent> --blocked-by <carrier> first, then dispatch issue blocker remove --issue <dependent> --blocked-by <child>. " +
 	"Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
 	"Before done on a running child, have its worker push the work that the carrier needs. " +
-	"Done stops workers the close does not keep. " +
+	"A fold ends the child's remaining work. An ordinary close can keep workers. " +
 	"It keeps the agent and session of a retro it starts or finds open. " +
-	"A merged child's production-check worker is also kept. " +
 	"The pod stays while an agent it keeps still needs it. " +
 	"A move out of the workflow keeps the running turn of any agent it keeps. " +
 	"The daemon tells a kept phase turn that its phase work stops. " +
@@ -60,14 +58,13 @@ const EndChildRule = "End a child with your own status write in Dispatch. " +
 	"Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
 	"When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
 	"Do this before done, or at once after a done that you wrote first. " +
-	"Write backlog or icebox only when a person asked for that move, or as the first step of a restart. " +
-	"A restart is backlog, then rerun_child. " +
+	"Use your managing architect session to move an active child to backlog. " +
+	"To resume a child you parked, move it to todo in Dispatch when it can run. " +
 	"Say why in a dispatch comment. " +
-	"Write no status on a child that is already done, because a move out of done ends an open production check. " +
-	"After each move, read the child back (dispatch read --issue <KEY>). " +
-	"When the daemon set the move back, write it again."
+	"Write no status on a child that is already done. " +
+	"After each move, read the child back (dispatch read --issue <KEY>)."
 
-const StatusNotTakenYet = "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it."
+const StatusNotTakenYet = "Check read_record before you rely on Legion having applied that status."
 
 func InWorkflow(issue Issue) bool {
 	return issue.Standing().InWorkflow(OutOfWorkflow)
@@ -75,6 +72,10 @@ func InWorkflow(issue Issue) bool {
 
 func VerificationParked(issue Issue) bool {
 	return issue.Phase == phase.Verifying && (issue.Status == "backlog" || issue.Status == "icebox")
+}
+
+func CheckerStartsIn(issue Issue) bool {
+	return issue.StoppedBy == "" && !VerificationParked(issue)
 }
 
 func RunsAgain(issue Issue) bool {
@@ -129,7 +130,7 @@ func BasisAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor strin
 	if err != nil {
 		return "", nil, err
 	}
-	return recordAcceptance(ancestor, recorded, true), recorded, nil
+	return recordAcceptance(ancestor, recorded, true, true), recorded, nil
 }
 
 func CopyAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string) (string, bool, error) {
@@ -148,65 +149,20 @@ func CopyAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string
 	return "", false, nil
 }
 
-func SeedAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string, reasserted map[string]bool) (string, error) {
+func SeedAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor string) (string, error) {
 	shown, held, err := CopyAcceptance(ctx, store, tx, ancestor)
 	if err != nil {
 		return "", err
 	}
-	if shown != "" && !reasserted[shown] {
+	if shown != "" {
 		return shownAccepted(ancestor, shown), nil
 	}
 	recorded, err := recordByKey(ctx, store, tx, ancestor)
 	if err != nil {
 		return "", err
 	}
-	dispatchStatus := !held && recorded != nil && !reasserted[recorded.DispatchStatus]
-	return recordAcceptance(ancestor, recorded, dispatchStatus), nil
-}
-
-func ReassertedStatuses(ctx context.Context, store Store, tx pgx.Tx, key string) (map[string]bool, error) {
-	over := map[string]bool{}
-	if err := eachSetBack(ctx, store, tx, key, func(_ int64, write StatusWrite) {
-		if write.ObservedStatus != "" {
-			over[write.ObservedStatus] = true
-		}
-	}); err != nil {
-		return nil, err
-	}
-	return over, nil
-}
-
-func SupersededSetBacks(ctx context.Context, store Store, tx pgx.Tx, key string, seq int64) ([]int64, error) {
-	var superseded []int64
-	if err := eachSetBack(ctx, store, tx, key, func(id int64, write StatusWrite) {
-		if write.ObservedSeq > 0 && write.ObservedSeq < seq {
-			superseded = append(superseded, id)
-		}
-	}); err != nil {
-		return nil, err
-	}
-	return superseded, nil
-}
-
-func eachSetBack(ctx context.Context, store Store, tx pgx.Tx, key string, each func(id int64, write StatusWrite)) error {
-	project := claim.ProjectOfKey(key)
-	rows, err := store.PendingStatusWrites(ctx, tx, project)
-	if err != nil {
-		return fmt.Errorf("read the pending status writes of %s: %w", project, err)
-	}
-	for _, row := range rows {
-		if row.Issue != key {
-			continue
-		}
-		payload, err := DecodeOutboxPayload(row)
-		if err != nil {
-			return err
-		}
-		if write, ok := payload.(StatusWrite); ok && write.Kind == ReassertStatusRow {
-			each(row.ID, write)
-		}
-	}
-	return nil
+	dispatchStatus := !held && recorded != nil
+	return recordAcceptance(ancestor, recorded, dispatchStatus, false), nil
 }
 
 func shownAccepted(ancestor, status string) string {
@@ -230,13 +186,13 @@ func recordByKey(ctx context.Context, store Store, tx pgx.Tx, ancestor string) (
 	return recorded, nil
 }
 
-func recordAcceptance(ancestor string, recorded *Issue, dispatchStatus bool) string {
+func recordAcceptance(ancestor string, recorded *Issue, dispatchStatus, recordedDone bool) string {
 	switch {
 	case recorded == nil:
 		return ""
 	case dispatchStatus && AcceptedStatus(recorded.DispatchStatus):
 		return shownAccepted(ancestor, recorded.DispatchStatus)
-	case recorded.Status == DoneStatus:
+	case recordedDone && recorded.Status == DoneStatus:
 		return fmt.Sprintf("The daemon records %s %s", ancestor, recorded.Status)
 	case Accepted(*recorded):
 		return fmt.Sprintf("The daemon records %s in %s", ancestor, StandsAt(*recorded))
@@ -274,13 +230,6 @@ func Ancestors(issue Issue, byKey map[string]Issue) []Issue {
 		above = append(above, root)
 	}
 	return above
-}
-
-func OwnsUnder(members []Issue, tree, architectIssue string, target Issue) bool {
-	if claim.IsTreeRoot(architectIssue, tree) {
-		return true
-	}
-	return target.Key != architectIssue && descends(target, architectIssue, byKey(members))
 }
 
 func chainOf(byKey, above map[string]Issue) map[string]Issue {
@@ -371,37 +320,48 @@ func (p LinePart) String() string {
 }
 
 type LineEntry struct {
-	Issue     Issue
-	Kind      LineKind
-	Band      string
-	Priority  Priority
-	Part      LinePart
-	PartPlace int
-	Since     time.Time
-	Holds     bool
-	Waits     []string
-	WaitingOn string
+	Issue         Issue
+	Kind          LineKind
+	Band          string
+	Priority      Priority
+	Part          LinePart
+	PartPlace     int
+	Since         time.Time
+	Holds         bool
+	Waits         []string
+	WaitingOn     string
+	ReadyTaskWork bool
 }
 
 type LineFacts struct {
-	Lifecycles          map[string]treelifecycle.Lifecycle
-	Gates               map[string]TreeGate
-	Owed                map[string]OwedStart
-	OwedRows            []OwedStart
-	Parents             map[string]Issue
-	Roots               map[string]Issue
-	Now                 time.Time
-	RankState           RankState
-	RankCurrent         bool
-	RankRanked          int
-	RankRefresh         bool
-	RankReason          string
-	RankFallback        bool
-	Held                map[string][]string
-	ChildWaits          map[string]ChildWait
-	Waits               map[string]StartedWait
+	Lifecycles   map[string]treelifecycle.Lifecycle
+	Gates        map[string]TreeGate
+	Owed         map[string]OwedStart
+	OwedRows     []OwedStart
+	Parents      map[string]Issue
+	Roots        map[string]Issue
+	Now          time.Time
+	RankState    RankState
+	RankCurrent  bool
+	RankRanked   int
+	RankRefresh  bool
+	RankReason   string
+	RankFallback bool
+	Held         map[string][]string
+	ChildWaits   map[string]ChildWait
+	Waits        map[string]StartedWait
+	// An empty entry supplies no reason to release a slot. An absent entry uses legacy issue links.
+	TaskIssueWaits      map[string][]string
+	ReadyTaskWork       map[string]bool
+	StoppedIssues       map[string]bool
+	NativeTaskIssues    map[string]bool
+	TaskTrees           map[string]bool
+	ApprovedTrees       map[string]bool
+	DesignGateOff       bool
 	DeclaredWaits       map[string]RunWait
 	DeclaredWaitReturns map[string]struct{}
+	BlockerWaiters      []string
+	VisibleBlockers     map[string]VisibleBlockers
 	Rule                SlotRule
 	StartedParentWaits  map[string]ChildWait
 	childrenFirst       map[string]ChildWait
@@ -409,11 +369,33 @@ type LineFacts struct {
 }
 
 func (f LineFacts) KeepsSlot(issue Issue) bool {
-	return f.Rule.KeepsSlot(issue)
+	return f.Rule.KeepsSlot(issue) || f.NativeTaskIssues[issue.Key] && InWorkflow(issue)
 }
 
 func (f LineFacts) NeedsSlot(issue, root Issue, live bool) bool {
-	return f.Rule.NeedsSlot(issue, root, live)
+	return !f.StoppedIssues[issue.Key] && live && !root.Lingers() && f.KeepsSlot(issue)
+}
+
+// MembersEnter reports whether the members of a tree may take their first phase: at once when Dispatch
+// shows the root's work running as tasks (TaskTrees), and otherwise once the root's design gate lets
+// the tree through.
+func (f LineFacts) MembersEnter(tree string) bool {
+	return f.TaskTrees[tree] || f.designGateLets(tree)
+}
+
+// DesignGateHolds reports whether the design gate holds the issue's first phase. A root's own first
+// phase waits on its gate even when its members run as tasks.
+func (f LineFacts) DesignGateHolds(issue Issue) bool {
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return !f.designGateLets(issue.Tree)
+	}
+	return !f.MembersEnter(issue.Tree)
+}
+
+// designGateLets: a switched-off gate holds nothing, also with no row; a gated tree goes through once
+// its row opens or Dispatch shows a person's approval of the root's documents (ApprovedTrees).
+func (f LineFacts) designGateLets(tree string) bool {
+	return f.DesignGateOff || f.ApprovedTrees[tree] || f.Gates[tree].Open()
 }
 
 func (f LineFacts) InSlotlessPhase(issue Issue) bool {
@@ -567,8 +549,9 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 			owed[row.Issue] = row
 		}
 	}
-	facts := LineFacts{Lifecycles: lifecycles, Gates: gates, Parents: parents, Roots: roots, Owed: owed, OwedRows: rows}
-	if facts.DeclaredWaits, facts.DeclaredWaitReturns, err = readDeclaredWaits(ctx, tx, store, project, issues); err != nil {
+	facts := LineFacts{Lifecycles: lifecycles, Gates: gates, Parents: parents, Roots: roots, Owed: owed, OwedRows: rows,
+		DesignGateOff: steps != nil && len(steps) == 0}
+	if err := facts.readDeclaredWaits(ctx, tx, store, project, issues); err != nil {
 		return LineFacts{}, err
 	}
 	pass := &passChain{issues: issues, above: facts.Parents}
@@ -656,6 +639,17 @@ func (g TreeGate) Open() bool {
 
 func (g TreeGate) ToldOpen() bool {
 	return g.openBy(ToldStanding)
+}
+
+// PublishedOpen is the readiness the pull request check reads: a later draft does not close it while
+// the approval of an earlier version stands, so a draft removes no queued pull request. A verdict, a
+// basis or a carried copy decides as GateOpen does, as Dispatch or the ancestor answers for those.
+func (g TreeGate) PublishedOpen() bool {
+	return g.openBy(func(gate DesignGate) bool {
+		underDraft := gate.Verdict == nil && gate.Basis == nil && !gate.Carried && gate.EverOpened &&
+			gate.ApprovedVersion != nil && *gate.ApprovedVersion < gate.LatestVersion
+		return GateOpen(gate) || underDraft
+	})
 }
 
 func (g TreeGate) openBy(open func(DesignGate) bool) bool {
@@ -768,7 +762,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		id    int64
 	}
 	var returned []timed
-	releasedForWait := make(map[string]struct{})
+	returnsBeforeFirstWork := make(map[string]struct{})
 	for _, issue := range issues {
 		if issue.Answered() {
 			_, holds := slotted[issue.Key]
@@ -797,9 +791,15 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 			if marked {
 				at, id = *issue.ReleasedForWaitAt, 0
 			}
-			releasedForWait[issue.Key] = struct{}{}
+			returnsBeforeFirstWork[issue.Key] = struct{}{}
 			returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineWaitingOnIssue,
 				Waits: wait.Issues, WaitingOn: wait.WaitingOn}, at: at, id: id})
+			continue
+		}
+		if !owes && facts.ReadyTaskWork[issue.Key] && !root.AwaitingPerson() &&
+			(issue.Key == issue.Tree || facts.MembersEnter(issue.Tree)) {
+			returnsBeforeFirstWork[issue.Key] = struct{}{}
+			returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineReturning, ReadyTaskWork: true}, at: issue.MovedAt})
 			continue
 		}
 		if !owes {
@@ -827,7 +827,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		starting = append(starting, LineEntry{Issue: issue, Kind: LineQueuedRoot, Holds: holds})
 	}
 	for _, issue := range issues {
-		if _, waits := releasedForWait[issue.Key]; waits {
+		if _, returns := returnsBeforeFirstWork[issue.Key]; returns {
 			continue
 		}
 		_, waitingAsRoot := queuedKeys[issue.Key]
@@ -892,7 +892,7 @@ func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{},
 	if _, awaits := unopened[issue.Tree]; awaits || (issue.MembersOwed && !issue.HandedOver) {
 		return false
 	}
-	if root.AwaitingPerson() || !line.Facts.Gates[issue.Tree].Open() {
+	if root.AwaitingPerson() || line.Facts.DesignGateHolds(issue) {
 		return false
 	}
 	if _, blocked := line.Facts.Held[issue.Key]; blocked {
@@ -920,11 +920,19 @@ func queuedRoots(issues []Issue, facts LineFacts) []Issue {
 	return queued
 }
 
+// QueuedRoot reports roots eligible for their first slot. A stopped root keeps its Dispatch
+// status but cannot take a slot until it resumes.
 func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	if !issue.HandedOver || !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.MergeReadWaits || ran(issue, lifecycle, gate) {
-		return false
-	}
-	return !issue.AwaitingPerson() && issue.Status == "todo"
+	return issue.StoppedBy == "" && hasQueuedRootPlace(issue, lifecycle, gate)
+}
+
+func StoppedQueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
+	return issue.StoppedBy != "" && hasQueuedRootPlace(issue, lifecycle, gate)
+}
+
+func hasQueuedRootPlace(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
+	return issue.HandedOver && claim.IsTreeRoot(issue.Key, issue.Tree) &&
+		!ran(issue, lifecycle, gate) && !issue.AwaitingPerson() && issue.Status == "todo"
 }
 
 func ran(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {

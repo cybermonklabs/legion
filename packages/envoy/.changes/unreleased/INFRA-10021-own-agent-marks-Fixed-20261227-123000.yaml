@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A person who marks an agent session gets that mark's `user_agent_state.updated` event whether the session is visible, hidden from them or missing, so a missing event no longer tells them that a hidden session exists. A credential without the `person` scope gets the event only for a session it may see. This holds in the event log, live events, replays and the frames sent again after an access change.
-time: 2026-12-27T12:30:00Z
-custom:
-  Issue: INFRA-10021

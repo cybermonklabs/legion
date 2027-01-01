@@ -22,10 +22,9 @@ import (
 // session whose mention was sent gets the mention alone (dispatch://INFRA-7343, D4; plan v9, W1
 // and W4's mention rule for an event that has intents). s-d4 is owed a copy of the comment five
 // ways, a row each - the five D4 names: as the follower of the ask the comment answers (it opened
-// the ask, as dispatch-claimant-delivery.sh's mention-failed-follower case has it), as the
-// session that holds the issue (its mention-failed-claimant case), as the session the issue is
-// routed to, as a session the thread's document credits on an issue another session claims, and
-// as a session that wrote in the thread and left it. The comment mentions s-d4. Where the
+// the ask), as the session that holds the issue, as the session the issue is routed to, as a
+// session the thread's document credits on an issue another session claims, and as a session that
+// wrote in the thread and left it. The comment mentions s-d4. Where the
 // stand-in refuses the mention as the listener refuses a mode the session does not advertise
 // (403), the copy reaches s-d4's subject once, after the intent settled failed - the intent's
 // state as the copy was published is written beside it (lanePublisher.note) - under the failed
@@ -39,20 +38,17 @@ import (
 // drops a session that left it (addAuthorRoutes.considerCredit, threadLeave.keeps). Each keeps
 // such a session where a mention of the comment decides its copy, which for an event that has
 // delivery intents is what that event's session: intent targets say
-// (destinations.mentionDecidesCopy): the build reads no mention attempts for such an event, so a
-// rule that asked mentionDeliveries alone would drop the session before D4's rule is ever asked,
-// and the comment its mention failed to reach it with would reach it by no road at all.
+// (destinations.mentionDecidesCopy). A rule that dropped the session before that was asked would
+// leave the comment its mention failed to reach it with no road at all.
 //
 // Each row reads what the event recorded beside what the session's subject holds: the copy the
 // mention's intent delivered is skipped, and a skipped copy is sent to nobody, so the event's
 // published_destinations must not name the session's own subject. That record is what says the
-// session was sent the comment - the session answers read lists the event for it
-// (sessionanswers.destinationPredicate), the delivery audit reports it addressed
-// (deliveryaudit/README.md) and the batch states a delivered_to tuple of it (deliveredGraph) - so
-// a skipped copy recorded there is the comment reaching that session twice, once by the mention
-// and once by the record, which is what the api package's
-// TestACommentDuringAListenerTakeOverReaches{TheClaimant,ThePrimaryDocumentAuthor}Once and
-// TestSessionAnswersLeavesAFollowersReplyToTheDeliveredMentionAndListsItOnce read as well.
+// session was sent the comment, so recording a skipped copy would count the same delivery twice.
+// Session answers instead list committed recipients and intents, once per comment.
+//
+// An event with a mark that this build does not decode, for its payload or for its type, follows the
+// same rule: its mentions are read from its intents.
 func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 	t.Parallel()
 	const session = "s-d4"
@@ -137,96 +133,122 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 		{name: "a thread leaver whose mention fails", seed: threadLeaver, refused: true},
 		{name: "a thread leaver whose mention is sent", seed: threadLeaver},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			answer := answersStored
-			if row.refused {
-				answer = answersModeRefused
-			}
-			listener := newStandInListener(t, map[string]string{session: answer}, nil)
-			rig := newRelayRig(t, listener)
-			comment := rig.mention(t, "s-d4, keep the current order.", row.seed(t, rig), "session:"+session)
-			intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
-			created := eventOfPost(t, rig.database, "comment.created", comment)
-			rig.published.setNote(func(to string, item contracts.Envelope) string {
-				if to != session || item.EventID != envelopeKey(created) {
-					return ""
+		for reading, stored := range map[string]struct {
+			marked bool
+			later  string
+		}{
+			"with a mark":  {marked: true},
+			"with no mark": {},
+			"with a mark and a payload that does not decode": {marked: true, later: `payload = payload || '{"body":7}'`},
+			"with a mark and a type that is not declared":    {marked: true, later: `type = 'future.event'`},
+		} {
+			t.Run(row.name+", "+reading, func(t *testing.T) {
+				t.Parallel()
+				answer := answersStored
+				if row.refused {
+					answer = answersModeRefused
 				}
-				intents, err := readDeliveryIntents(context.Background(), rig.database, `post_id = $1`, comment)
-				if err != nil {
-					return "unread: " + err.Error()
+				listener := newStandInListener(t, map[string]string{session: answer}, nil)
+				rig := newRelayRig(t, listener)
+				if stored.marked {
+					rig.broker.RecordRecipients()
 				}
-				var states []string
-				for _, intent := range intents {
-					states = append(states, intent.State)
+				comment := rig.mention(t, "s-d4, keep the current order.", row.seed(t, rig), "session:"+session)
+				intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
+				created := eventOfPost(t, rig.database, "comment.created", comment)
+				var hasMark bool
+				if err := rig.database.Pool.QueryRow(context.Background(),
+					`select exists (select from event_recipients_written where event_id = $1)`, created).Scan(&hasMark); err != nil {
+					t.Fatalf("read the mark of event %d: %v", created, err)
 				}
-				return strings.Join(states, ",")
-			})
+				if hasMark != stored.marked {
+					t.Fatalf("event %d has a mark=%t before the relay runs, want %t", created, hasMark, stored.marked)
+				}
+				if stored.later != "" {
+					if _, err := rig.database.Pool.Exec(context.Background(), `update events set `+stored.later+` where id = $1`, created); err != nil {
+						t.Fatalf("make event %d one that a later build wrote: %v", created, err)
+					}
+				}
+				rig.published.setNote(func(to string, item contracts.Envelope) string {
+					if to != session || item.EventID != envelopeKey(created) {
+						return ""
+					}
+					intents, err := readDeliveryIntents(context.Background(), rig.database, `post_id = $1`, comment)
+					if err != nil {
+						return "unread: " + err.Error()
+					}
+					var states []string
+					for _, intent := range intents {
+						states = append(states, intent.State)
+					}
+					return strings.Join(states, ",")
+				})
 
-			rig.runRelay(t, nil)
-			settled := awaitIntentSettled(t, rig.database, intent.ID)
-			waitFor(t, fmt.Sprintf("the comment's event %d published", created), func() bool {
-				return publishedAt(t, rig.database, created) != nil
-			})
+				rig.runRelay(t, nil)
+				settled := awaitIntentSettled(t, rig.database, intent.ID)
+				waitFor(t, fmt.Sprintf("the comment's event %d published", created), func() bool {
+					return publishedAt(t, rig.database, created) != nil
+				})
 
-			key := model.CommentMentionIdempotencyKey(comment, "session:"+session, "steer")
-			lane := listener.lanes.of(session)
-			// subject is where every copy of the comment bound for the session lands, the mention's
-			// own among them; recorded is what the event's own publish says it reached
-			// (events.published_destinations), which names no subject the batch sent nothing to.
-			subject := contracts.LegacyAgentSubject(session)
-			recorded, _ := publishedDestinations(t, rig.database, created)
-			if !row.refused {
-				if settled.State != model.IntentSent {
-					t.Fatalf("the mention's intent settled as %+v, want sent", settled)
+				key := model.CommentMentionIdempotencyKey(comment, "session:"+session, "steer", 1)
+				lane := listener.lanes.of(session)
+				// subject is where every copy of the comment bound for the session lands, the mention's
+				// own among them; recorded is what the event's own publish says it reached
+				// (its published_destinations), which names no subject the batch sent nothing to.
+				subject := contracts.LegacyAgentSubject(session)
+				recorded, _ := publishedDestinations(t, rig.database, created)
+				if !row.refused {
+					if settled.State != model.IntentSent {
+						t.Fatalf("the mention's intent settled as %+v, want sent", settled)
+					}
+					if countOfCopies(lane, sendOf(key)) != 1 || countOfCopies(lane, envelopeKey(created)) != 0 {
+						t.Fatalf("%s's subject holds %+v, want the mention once and no copy of the comment's event %d beside it", session, lane, created)
+					}
+					if slices.Contains(recorded, subject) {
+						t.Fatalf("the comment's event %d recorded %v, want no copy of it to %s: the copy the mention's "+
+							"intent delivered is skipped, and a skipped copy is sent to nobody, so the event's record "+
+							"must not say the session was sent the comment", created, recorded, subject)
+					}
+					return
 				}
-				if countOfCopies(lane, sendOf(key)) != 1 || countOfCopies(lane, envelopeKey(created)) != 0 {
-					t.Fatalf("%s's subject holds %+v, want the mention once and no copy of the comment's event %d beside it", session, lane, created)
+				if settled.State != model.IntentFailed {
+					t.Fatalf("the mention's intent settled as %+v, want failed on the stand-in's refusal", settled)
 				}
-				if slices.Contains(recorded, subject) {
-					t.Fatalf("the comment's event %d recorded %v, want no copy of it to %s: the copy the mention's "+
-						"intent delivered is skipped, and a skipped copy is sent to nobody, so the event's record "+
-						"must not say the session was sent the comment", created, recorded, subject)
+				if copies := countOfCopies(lane, envelopeKey(created)); copies != 1 {
+					t.Fatalf("%s's subject holds %d copies of the comment's event %d (%+v), want one: the copy it is owed, once its mention failed",
+						session, copies, created, lane)
 				}
-				return
-			}
-			if settled.State != model.IntentFailed {
-				t.Fatalf("the mention's intent settled as %+v, want failed on the stand-in's refusal", settled)
-			}
-			if copies := countOfCopies(lane, envelopeKey(created)); copies != 1 {
-				t.Fatalf("%s's subject holds %d copies of the comment's event %d (%+v), want one: the copy it is owed, once its mention failed",
-					session, copies, created, lane)
-			}
-			taken := lane[indexOf(lane, envelopeKey(created))]
-			if want := contracts.AgentSendDedupeKey(session, key); taken.key != want {
-				t.Fatalf("the copy of the comment reached %s under %q, want the failed mention's key %q", session, taken.key, want)
-			}
-			if taken.note != model.IntentFailed {
-				t.Fatalf("the copy of the comment reached %s while the mention's intent read %q, want it after the intent settled %s",
-					session, taken.note, model.IntentFailed)
-			}
-			if !slices.Contains(recorded, subject) {
-				t.Fatalf("the comment's event %d recorded %v, want the copy to %s it published once the mention failed",
-					created, recorded, subject)
-			}
-			var held int
-			if err := rig.database.Pool.QueryRow(context.Background(),
-				`select count(*) from comment_fallback_copies where comment_id = $1`, comment).Scan(&held); err != nil {
-				t.Fatalf("count the comment's fallback copies: %v", err)
-			}
-			if held != 0 {
-				t.Fatalf("the outbox wrote %d comment_fallback_copies rows for a comment whose mention has an intent, want none", held)
-			}
-		})
+				taken := lane[indexOf(lane, envelopeKey(created))]
+				if want := contracts.AgentSendDedupeKey(session, key); taken.key != want {
+					t.Fatalf("the copy of the comment reached %s under %q, want the failed mention's key %q", session, taken.key, want)
+				}
+				if taken.note != model.IntentFailed {
+					t.Fatalf("the copy of the comment reached %s while the mention's intent read %q, want it after the intent settled %s",
+						session, taken.note, model.IntentFailed)
+				}
+				if !slices.Contains(recorded, subject) {
+					t.Fatalf("the comment's event %d recorded %v, want the copy to %s it published once the mention failed",
+						created, recorded, subject)
+				}
+				var held int
+				if err := rig.database.Pool.QueryRow(context.Background(),
+					`select count(*) from comment_fallback_copies where comment_id = $1`, comment).Scan(&held); err != nil {
+					t.Fatalf("count the comment's fallback copies: %v", err)
+				}
+				if held != 0 {
+					t.Fatalf("the outbox wrote %d comment_fallback_copies rows for a comment whose mention has an intent, want none", held)
+				}
+			})
+		}
 	}
 }
 
 // A copy of a comment whose mention's intent is still pending waits for that mention's outcome,
-// and that wait is a hold and not a failure: the event settles blocked, as it does for a mention
-// the base is still sending (settleEvent, batchEvent.mentionPending), so no attempt is counted
-// toward the dead-letter threshold the scan logs at (retry.DeadLetterAttempts, backOffAttempt),
-// no publish failure is counted on the metric an operator alerts on, and no ERROR line is
-// written for a copy nothing of the bus ever refused (dispatch://INFRA-7343, D4).
+// and that wait is a hold and not a failure: the event settles blocked (settleEvent, sendState
+// waiting), so no attempt is counted toward the dead-letter threshold the scan logs at
+// (retry.DeadLetterAttempts, backOffAttempt), no publish failure is counted on the metric an
+// operator alerts on, and no ERROR line is written for a copy nothing of the bus ever refused
+// (dispatch://INFRA-7343, D4).
 //
 // The wait is reached through a Retry: it opens attempt 2, so attempt 1's intent waits under D2's
 // newest rule and attempt 2's is the intent pass's, and the comment's event carries no intent

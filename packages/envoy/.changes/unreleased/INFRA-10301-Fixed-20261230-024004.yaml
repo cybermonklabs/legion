@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A `Not judged` title of the `merge-window` check now starts with the pull request the check covers, then names the fact it waits for, a fact of its own before a fact of another pull request: `Not judged: #15268 waits for its required checks`, or `Not judged: #15268 waits for whether #6887 holds it; the checks of #6887 at 534ef73`. It named only the first fact in the order the facts sort in before, such as `Not judged: the checks of #6887 at 534ef73`, which read as the check of #6887. The prefix `Not judged: ` stays. A title change alone makes no new run: the posted run gets the new title by a patch.
+time: 2026-12-30T02:40:04Z
+custom:
+  Issue: INFRA-10301

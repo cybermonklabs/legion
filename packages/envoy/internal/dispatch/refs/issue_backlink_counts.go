@@ -3,29 +3,19 @@ package refs
 func issueCommentBlockArm(target backlinkTarget, exclude string) string {
 	return `select r.to_id from (
 		with links as materialized (
-			select r.to_id, r.comment_id, r.block_id, r.from_node from comment_block_refs r
+			select r.to_id, r.from_node from comment_block_refs r
 			where r.to_kind = 'issue' and r.to_id` + target.addressed() + exclude + `
-		), current_blocks as materialized (
-			select b.comment_id, b.block_id from comment_blocks b
-			where b.position is not null and b.comment_id = any(array(select comment_id from links))
-			and b.block_id = any(array(select distinct block_id from links))
-			and ((b.comment_id, b.block_id) in (select comment_id, block_id from links)) is true
 		)
-		select r.to_id from links r join current_blocks b
-			on b.comment_id = r.comment_id and b.block_id = r.block_id
+		select r.to_id from links r
 		where ` + issueCommentBlockVisibility() + `
 	) r`
 }
 
 func issueCommentBlockVisibility() string {
-	return `(case when current_user = 'dispatch_app' then
-		r.from_node in (select source.from_node from links source
-			where ` + VisibleKind("comment_block", "source.from_node", backlinkSeen) + `)
-		else r.from_node not in (select hidden.id from graph_nodes hidden
-			where hidden.kind = 'comment_block' and ` + MayBeRefusedRow("comment_block", "hidden") + `
-			and not (` + VisibleKindRow("comment_block", "hidden", backlinkSeen) + `)
-			and hidden.id = any(array(select from_node from links)))
-		end)`
+	return `r.from_node not in (select hidden.id from graph_nodes hidden
+		where hidden.kind = 'comment_block' and ` + MayBeRefusedRow("comment_block", "hidden") + `
+		and not (` + VisibleKindRow("comment_block", "hidden", backlinkSeen) + `)
+		and hidden.id = any(array(select from_node from links)))`
 }
 
 func heldIssueMentionsArm(target backlinkTarget, exclude string) string {

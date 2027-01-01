@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The daemon writes its comments and its answers to a person under `/api/v2`, in place of `/api/v1`:
+  `POST /api/v2/issues/{key}/comments`, `POST /api/v2/comments/{id}/replies` and
+  `POST /api/v2/messages/{id}/replies`. It needs a Dispatch that serves these routes.
+time: 2026-12-31T10:00:00Z
+custom:
+  Issue: INFRA-10463

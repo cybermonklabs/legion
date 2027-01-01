@@ -33,23 +33,24 @@ func TestMeaningVectorRemovalOfAHiddenOrMovedOwnersWindowsTakesTheirCopies(t *te
 	const document = "11111111-1111-4111-8111-111111111111"
 	const vector = `('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector`
 	for _, removal := range []struct {
-		name, kind, owner      string
-		windows, controlLeaves int
-		statements             []string
+		name, kind, owner string
+		windows           int
+		statements        []string
+		hide              string
+		repairs           int
 	}{
-		{"post deleted, then its window deleted", "comment_block", "comment/" + comment, 1, 1, []string{
+		{"post deleted, then its window deleted", "comment_block", "comment/" + comment, 1, []string{
 			`update comments set deleted_at = now() where id = '` + comment + `'`,
 			`delete from embeddings where kind = 'comment_block' and id like 'comment/` + comment + `#%'`,
-		}},
-		{"post deleted, then its window's vector cleared", "comment_block", "comment/" + comment, 1, 1, []string{
+		}, "meaning_vectors_comment_hidden", 0},
+		{"post deleted, then its window's vector cleared", "comment_block", "comment/" + comment, 1, []string{
 			`update comments set deleted_at = now() where id = '` + comment + `'`,
 			`update embeddings set embedding = null, model = null where kind = 'comment_block' and id like 'comment/` + comment + `#%'`,
-		}},
-		// A move labels the document's windows again, and their copies move with the label, so none is left behind.
-		{"document moved, then its windows deleted", "document_block", document, 3, 0, []string{
+		}, "meaning_vectors_comment_hidden", 0},
+		{"document moved, then its windows deleted", "document_block", document, 3, []string{
 			`update artifacts set project_key = 'MVTO' where id = '` + document + `'`,
 			`delete from embeddings where kind = 'document_block' and id like '` + document + `#%'`,
-		}},
+		}, "", 1},
 	} {
 		for _, control := range []bool{false, true} {
 			name := removal.name
@@ -96,6 +97,9 @@ func TestMeaningVectorRemovalOfAHiddenOrMovedOwnersWindowsTakesTheirCopies(t *te
 				exec(`delete from meaning_vectors_owner_repairs`)
 				if control {
 					dropLabelDelete(t, db)
+					if removal.hide != "" {
+						exec(`alter table comments disable trigger ` + removal.hide)
+					}
 				}
 				tx, err := db.Pool.Begin(ctx)
 				if err != nil {
@@ -111,15 +115,19 @@ func TestMeaningVectorRemovalOfAHiddenOrMovedOwnersWindowsTakesTheirCopies(t *te
 					t.Fatal(err)
 				}
 				atCommit, repairs := copies(), count(`select count(*) from meaning_vectors_owner_repairs`)
-				want := map[bool]int{false: 0, true: removal.controlLeaves}[control]
-				if atCommit != want || repairs != 1 {
-					t.Fatalf("at commit %d copies and %d queued repairs, want %d and 1", atCommit, repairs, want)
+				want := map[bool]int{false: 0, true: removal.windows}[control]
+				if atCommit != want || repairs != removal.repairs {
+					t.Fatalf("at commit %d copies and %d queued repairs, want %d and %d", atCommit, repairs, want, removal.repairs)
 				}
 				if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
 					t.Fatal(err)
 				}
-				if n := copies(); n != 0 {
-					t.Fatalf("after the owner repair %d copies, want none", n)
+				after := 0
+				if control && removal.repairs == 0 {
+					after = removal.windows
+				}
+				if n := copies(); n != after {
+					t.Fatalf("after the owner repair %d copies, want %d", n, after)
 				}
 				t.Logf("at commit %d copies and %d queued repair; none after the repair", atCommit, repairs)
 			})

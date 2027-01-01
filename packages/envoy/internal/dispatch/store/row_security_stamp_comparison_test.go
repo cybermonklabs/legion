@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -5,8 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -18,32 +18,32 @@ const (
 	stampCompareList       = "stamp_compare_list"
 	stampCompareCopy       = "stamp_compare_copy"
 	stampCompareCopiedHome = "stamp_compare_copied_home"
-	stampCompareReaders    = "stamp_compare_readers"
 	stampCompareWriter     = "stamp_compare_writer"
+	stampCompareDirect     = "stamp_compare_direct"
 )
 
 func openStampComparisonStore(t *testing.T) (*Store, RowSecurityList, []string) {
 	t.Helper()
 	classes := RowSecurityList{
 		stampCompareProject: {Class: RowSecurityProject, KeyOrder: []string{"id"}, LockOrder: 100},
-		stampCompareOwned:   {Class: RowSecurityOwned, Reader: true, KeyOrder: []string{"id"}, LockOrder: 200},
-		stampCompareLink:    {Class: RowSecurityLink, Owner: "'deployment'", EachTarget: true, Reader: true, EveryProjectWhen: "t.every_project", KeyOrder: []string{"id"}, LockOrder: 300},
-		stampCompareIndex:   {Class: RowSecurityServer, Source: true, Owner: "'deployment'", EachTarget: true, Reader: true, KeyOrder: []string{"id"}, LockOrder: 400},
+		stampCompareOwned:   {Class: RowSecurityOwned, KeyOrder: []string{"id"}, LockOrder: 200},
+		stampCompareLink:    {Class: RowSecurityLink, Owner: "'deployment'", EachTarget: true, EveryProjectWhen: "t.every_project", KeyOrder: []string{"id"}, LockOrder: 300},
+		stampCompareIndex:   {Class: RowSecurityServer, Source: true, Owner: "'deployment'", EachTarget: true, KeyOrder: []string{"id"}, LockOrder: 400},
 		stampCompareScalar: {Class: RowSecurityLink, KeyOrder: []string{"id"}, LockOrder: 900,
 			Parents: from{rowOf(stampCompareProject, "p.id = t.source_id")},
 			Targets: from{secondProjectOf(rowOf(stampCompareLink, "p.id = t.target_id")), rowOf(stampCompareProject, "p.id = t.second_target_id")}},
 		stampCompareList: {Class: RowSecurityLink, EachTarget: true, EveryProjectWhen: "t.every_project", KeyOrder: []string{"id"}, LockOrder: 1000,
 			Parents: from{rowOf(stampCompareProject, "p.id = t.source_id")},
 			Targets: from{rowOf(stampCompareOwned, "p.id = t.target_id"), rowOf(stampCompareOwned, "p.id = t.second_target_id")}},
-		stampCompareCopy: {Class: RowSecurityLink, EachTarget: true, Reader: true, CopyChanges: []string{"copied_id"}, KeyOrder: []string{"id"}, LockOrder: 1100,
+		stampCompareCopy: {Class: RowSecurityLink, EachTarget: true, CopyChanges: []string{"copied_id"}, KeyOrder: []string{"id"}, LockOrder: 1100,
 			Parents: from{rowOf(stampCompareProject, "p.id = t.source_id")},
 			Targets: from{copiedRowOf(rowOf(stampCompareOwned, "p.id = t.copied_id"))}},
 		stampCompareCopiedHome: {Class: RowSecurityOwned, KeyOrder: []string{"id"}, LockOrder: 1200,
 			Parents: from{copiedRowOf(rowOf(stampCompareOwned, "p.id = t.source_id"))}},
-		stampCompareReaders: {Class: RowSecurityOwned, Reader: true, KeyOrder: []string{"id"}, LockOrder: 1300,
-			Parents: from{rowOf(stampCompareOwned, "p.id = t.source_id"), rowOf(stampCompareOwned, "p.id = t.fallback_id")}},
 		stampCompareWriter: {Class: RowSecurityOwned, Writer: true, Owner: actorOwner("author"), KeyOrder: []string{"id"}, LockOrder: 1400,
 			Parents: from{rowOf(stampCompareOwned, "p.id = t.source_id")}},
+		stampCompareDirect: {Class: RowSecurityProject, KeyOrder: []string{"id"}, LockOrder: 1500,
+			Parents: from{requiredRowOf(stampCompareProject, "p.id = t.source_id", "t.source_id is not null")}},
 	}
 	var subjects []string
 	for _, source := range []struct {
@@ -60,11 +60,16 @@ func openStampComparisonStore(t *testing.T) (*Store, RowSecurityList, []string) 
 	} {
 		name := source.name + "_home"
 		classes[name] = RowSecurityTable{Class: source.class, Source: source.index, Owner: source.owner,
-			EachTarget: source.index, Reader: source.name != stampCompareProject, KeyOrder: []string{"id"}, LockOrder: source.lockOrder,
+			EachTarget: source.index, KeyOrder: []string{"id"}, LockOrder: source.lockOrder,
 			Parents: from{rowOf(source.name, "p.id = t.source_id"), rowOf(source.name, "p.id = t.fallback_id")}}
 		subjects = append(subjects, name)
 	}
-	subjects = append(subjects, stampCompareScalar, stampCompareList, stampCompareCopy, stampCompareCopiedHome, stampCompareReaders, stampCompareWriter)
+	subjects = append(subjects, stampCompareScalar, stampCompareList, stampCompareCopy, stampCompareCopiedHome, stampCompareWriter, stampCompareDirect)
+	for _, name := range subjects {
+		table := classes[name]
+		table.primaryKeyRead = true
+		classes[name] = table
+	}
 	database := openTestStore(t)
 	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility)
 		values ('STAMPPUB', 'stamp public', 'carol', 'public'), ('STAMPPRIV', 'stamp private', 'carol', 'private')`)
@@ -78,7 +83,7 @@ func openStampComparisonStore(t *testing.T) (*Store, RowSecurityList, []string) 
 			id integer primary key, source_id integer, fallback_id integer, target_id integer,
 			second_target_id integer, copied_id integer, every_project boolean default false,
 			author jsonb default '{"kind":"user","id":"carol"}', body text,
-			project_key text, owner text, parties text[], reader_person text)`)
+			project_key text, owner text, parties text[])`)
 	}
 	statements, err := rowSecuritySQL(classes, names)
 	if err != nil {
@@ -104,12 +109,11 @@ func openStampComparisonStore(t *testing.T) (*Store, RowSecurityList, []string) 
 		}
 	}
 	for _, source := range []string{stampCompareProject, stampCompareOwned, stampCompareLink, stampCompareIndex} {
-		changeRow(t, database, "insert into public."+source+` (id, project_key, owner, parties, reader_person) values
-			(1, 'STAMPPUB', null, null, null), (2, 'STAMPPRIV', null, null, null),
-			(3, null, 'person:carol', '{person:carol,person:shared}', null),
-			(4, null, null, null, null), (5, null, 'person:dave', '{person:dave,person:shared}', null),
-			(6, 'STAMPPUB', null, null, 'carol'), (7, 'STAMPPUB', null, null, 'dave'),
-			(8, null, 'person:erin', '{}', null)`)
+		changeRow(t, database, "insert into public."+source+` (id, project_key, owner, parties) values
+			(1, 'STAMPPUB', null, null), (2, 'STAMPPRIV', null, null),
+			(3, null, 'person:carol', '{person:carol,person:shared}'),
+			(4, null, null, null), (5, null, 'person:dave', '{person:dave,person:shared}'),
+			(6, 'STAMPPUB', null, null), (8, null, 'person:erin', '{}')`)
 		if classes[source].HasTargets() {
 			changeRow(t, database, "update public."+source+` set
 				target_project_keys = case when id = 4 then null else '{}'::text[] end,
@@ -117,11 +121,37 @@ func openStampComparisonStore(t *testing.T) (*Store, RowSecurityList, []string) 
 				target_parties = case when id = 4 then null else '{}'::text[] end,
 				copied_project_keys = case when id = 4 then null else '{}'::text[] end,
 				copied_owner_required = case when id = 4 then null else false end,
-				copied_parties = case when id = 4 then null else '{}'::text[] end,
-				copied_reader_people = '{}'::text[]`)
+				copied_parties = case when id = 4 then null else '{}'::text[] end`)
 		}
 	}
 	return database, classes, subjects
+}
+
+func TestInstalledStampAndPredecessorAgreeWithQuery(t *testing.T) {
+	t.Parallel()
+	for _, stage := range []string{"installed", "predecessor"} {
+		t.Run(stage, func(t *testing.T) {
+			database := openTestStore(t)
+			seedRacedChildren(t, database)
+			classes := RowSecurityClasses
+			if stage == "predecessor" {
+				classes = beforeDirectPosts(classes)
+				down, err := RowSecurityPrimaryKeyReadDownSQL()
+				if err != nil {
+					t.Fatal(err)
+				}
+				changeRow(t, database, down)
+			}
+			for _, child := range []struct{ table, insert string }{
+				{"comment_blocks", insertRacedBlock},
+				{"comment_block_texts", insertRacedText},
+			} {
+				changeRow(t, database, child.insert, racedComment)
+				requireStampComparison(t, database, classes, child.table, "true", 1, 0)
+				requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), "select to_jsonb(t) from public."+child.table+" t where comment_id = $1", racedComment), `{"project_key":"ALPHA"}`)
+			}
+		})
+	}
 }
 
 func requireStampComparison(t *testing.T, database *Store, classes RowSecurityList, table, where string, rows, incomplete int) {
@@ -202,6 +232,39 @@ func TestStampAndQueryAgreeOnSourceExistence(t *testing.T) {
 	}
 }
 
+func TestStampAndQueryAgreeOnTheDirectKey(t *testing.T) {
+	database, classes, _ := openStampComparisonStore(t)
+	stamp, err := classes.stampSQL(stampCompareDirect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if assignment := "new.project_key := case when "; !strings.Contains(stamp, assignment) {
+		t.Fatalf("the stamp of %s does not set its key directly with %q:\n%s", stampCompareDirect, assignment, stamp)
+	}
+	for caseIndex, state := range []struct {
+		name    string
+		source  string
+		want    string
+		pending int
+	}{
+		{"public", "1", `{"project_key":"STAMPPUB"}`, 0},
+		{"private", "2", `{"project_key":"STAMPPRIV"}`, 0},
+		{"no-project", "3", `{"project_key":null}`, 1},
+		{"absent", "99", `{"project_key":"!"}`, 0},
+		{"present-without-keys", "4", `{"project_key":null}`, 1},
+		{"unnamed", "null", `{"project_key":null}`, 1},
+	} {
+		for operationIndex, operation := range []string{"insert", "changed-source", "old-row-first-keys"} {
+			t.Run(state.name+"/"+operation, func(t *testing.T) {
+				id := caseIndex*10 + operationIndex + 1
+				writeStampComparisonRow(t, database, stampCompareDirect, operation, id, "source_id", state.source)
+				requireStampComparison(t, database, classes, stampCompareDirect, fmt.Sprintf("id = %d", id), 1, state.pending)
+				requireStampComparisonFields(t, database, stampCompareDirect, id, state.want)
+			})
+		}
+	}
+}
+
 func TestStampAndQueryAgreeOnTargetsAndCopies(t *testing.T) {
 	database, classes, _ := openStampComparisonStore(t)
 	for caseIndex, state := range []struct {
@@ -225,11 +288,6 @@ func TestStampAndQueryAgreeOnTargetsAndCopies(t *testing.T) {
 		{"absent-copy", stampCompareCopy, "source_id, copied_id", "1, 99", `{"target_project_keys":[],"copied_project_keys":[]}`, 0},
 		{"pending-copy", stampCompareCopy, "source_id, copied_id", "1, 4", `{"target_project_keys":null,"copied_project_keys":[null]}`, 1},
 		{"copied-owner", stampCompareCopy, "source_id, copied_id", "1, 3", `{"target_project_keys":[],"target_owner_required":true,"target_parties":["person:carol","person:shared"],"copied_owner_required":true}`, 0},
-		{"copied-reader", stampCompareCopy, "source_id, copied_id", "1, 6", `{"reader_person":"carol","copied_reader_people":["carol"],"target_parties":["person:carol"]}`, 0},
-		{"one-reader", stampCompareReaders, "source_id", "6", `{"reader_person":"carol"}`, 0},
-		{"conflicting-readers", stampCompareReaders, "source_id, fallback_id", "6, 7", `{"reader_person":""}`, 0},
-		{"same-reader", stampCompareReaders, "source_id, fallback_id", "6, 6", `{"reader_person":"carol"}`, 0},
-		{"no-reader", stampCompareReaders, "source_id, fallback_id", "1, 99", `{"reader_person":null}`, 0},
 	} {
 		for operationIndex, operation := range []string{"insert", "changed-source", "old-row-first-keys"} {
 			t.Run(state.name+"/"+operation, func(t *testing.T) {
@@ -262,13 +320,13 @@ func TestStampAndQueryKeepRetainedSourceProtection(t *testing.T) {
 	for _, table := range []string{stampCompareCopy, stampCompareCopiedHome} {
 		requireStampComparison(t, database, classes, table, "id = 1", 1, 0)
 	}
-	changeRow(t, database, "update public."+stampCompareOwned+` set project_key = 'STAMPPRIV', reader_person = 'dave' where id = 6`)
+	changeRow(t, database, "update public."+stampCompareOwned+` set project_key = 'STAMPPRIV' where id = 6`)
 	changeRow(t, database, "update public."+stampCompareOwned+` set owner = 'person:erin', parties = '{person:erin}' where id = 3`)
 	changeRow(t, database, "update public."+stampCompareCopy+" set target_project_keys = null where id = 1")
 	changeRow(t, database, "update public."+stampCompareCopiedHome+" set source_id = source_id where id = 1")
 	requireStampComparison(t, database, classes, stampCompareCopy, "id = 1", 1, 0)
 	requireStampComparison(t, database, classes, stampCompareCopiedHome, "id = 1", 1, 0)
-	requireStampComparisonFields(t, database, stampCompareCopy, 1, `{"target_project_keys":["STAMPPUB"],"reader_person":"carol","copied_project_keys":["STAMPPUB"],"copied_reader_people":["carol"],"target_parties":["person:carol"]}`)
+	requireStampComparisonFields(t, database, stampCompareCopy, 1, `{"target_project_keys":["STAMPPUB"],"copied_project_keys":["STAMPPUB"]}`)
 	requireStampComparisonFields(t, database, stampCompareCopiedHome, 1, `{"project_key":null,"owner":"person:carol","parties":["person:carol","person:shared"]}`)
 }
 
@@ -306,39 +364,4 @@ func TestStampAndQueryKeepWriterPlacement(t *testing.T) {
 			requireStampComparisonFields(t, database, stampCompareWriter, index+1, state.want)
 		})
 	}
-}
-
-func TestStampAndQueryFollowConversationCommentWriter(t *testing.T) {
-	database := openTestStore(t)
-	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility)
-		values ('STAMPPUB', 'stamp public', 'carol', 'public'), ('STAMPPRIV', 'stamp private', 'carol', 'private')`)
-	if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: "stamp-comparison", Person: "carol"}); err != nil {
-		t.Fatal(err)
-	}
-	const artifact = "94000000-0000-4000-8000-000000000001"
-	const comment = "94000000-0000-4000-8000-000000000002"
-	changeRow(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by)
-		values ($1, 'stamp-comparison', 'notes', 'Notes', 'doc', '{"kind":"user","id":"carol"}')`, artifact)
-	changeRow(t, database, `insert into comments (id, artifact_id, author, body)
-		values ($1, $2, '{"kind":"user","id":"carol","project":"STAMPPUB"}', 'first comment')`, comment, artifact)
-	changeRow(t, database, `insert into comment_block_state (comment_id) values ($1) on conflict do nothing`, comment)
-	tables := []string{"comments", "comment_block_state"}
-	requireRowSecurityExpectedKeys(t, database, tables)
-	contentWant(t, database, `select project_key from comments where id = '`+comment+`'`, "STAMPPUB")
-	err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(t.Context(), `select set_config('dispatch.viewer_open', 'true', true),
-			set_config('dispatch.viewer_project', 'STAMPPRIV', true), set_config('dispatch.viewer_person', 'dave', true),
-			set_config('dispatch.viewer_sees', 'STAMPPUB,STAMPPRIV', true)`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(t.Context(), `update comments set body = 'replacement comment' where id = $1`, comment)
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	requireRowSecurityExpectedKeys(t, database, tables)
-	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from comments t where id = $1`, comment),
-		`{"project_key":"STAMPPRIV","writer_project":"STAMPPRIV","writer_person":"dave","writer_recorded":true,"writer_decides":true,"writer_origin":"credential"}`)
-	contentWant(t, database, `select project_key from comment_block_state where comment_id = '`+comment+`'`, "STAMPPRIV")
 }

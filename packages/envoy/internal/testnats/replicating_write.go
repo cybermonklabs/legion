@@ -19,38 +19,14 @@ import (
 
 var wrongLastSequenceReplicated = &natsgo.APIError{Code: 400, ErrorCode: natsgo.JSErrCodeStreamWrongLastSequenceConstant}
 
-func (c *Cluster) MoveStreamLeader(t testing.TB, stream string, i int) {
-	t.Helper()
-	conn := Connect(t, c.URL())
-	defer conn.Close()
-	js, err := conn.JetStream(MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	want := c.Name(i)
-	request := stepDownRequest(t, want)
-	awaitInfo(t, fmt.Sprintf("stream %s to be led by %s with every copy current", stream, want),
-		func() (*natsgo.StreamInfo, error) {
-			info, err := js.StreamInfo(stream, natsgo.MaxWait(readWait))
-			if err != nil || info.Cluster == nil || info.Cluster.Leader == want || info.Cluster.Leader == "" {
-				return info, err
-			}
-			return info, askStepDown(conn, stream, info.Cluster.Leader, request, readWait)
-		},
-		func(info *natsgo.StreamInfo) bool {
-			return info.Cluster != nil && info.Cluster.Leader == want && settled(info.Cluster, info.Config.Replicas)
-		},
-		describeStream)
-}
-
-// MoveAgreedStreamLeader moves the leader of the global account's stream to member i, and waits
+// MoveStreamLeader moves the leader of the global account's stream to member i, and waits
 // until the running members agree that member i leads it with every copy current and member i
 // serves it (AwaitAgreedStreamLeader), so it needs a replicated stream with every member running.
 // It reads each member's own state rather than STREAM.INFO, which draws no answer while the stream
 // elects a leader. A step-down request reaches whichever member leads when it lands, so it is sent
 // only to a leader the members agree on, and again only once another member leads or two seconds
 // passed with no change.
-func (c *Cluster) MoveAgreedStreamLeader(t testing.TB, stream string, i int) {
+func (c *Cluster) MoveStreamLeader(t testing.TB, stream string, i int) {
 	t.Helper()
 	conn := Connect(t, c.URL())
 	defer conn.Close()
@@ -83,6 +59,52 @@ func (c *Cluster) MoveAgreedStreamLeader(t testing.TB, stream string, i int) {
 			}
 			return lead, false
 		})
+}
+
+// AwaitLeaderInterest waits until member i holds the subscription of the global account's stream's
+// leader to each subject of that stream, so a message that enters member i reaches the leader.
+// MoveStreamLeader does not wait for this: a new leader subscribes only after it leads, and the
+// other members hear of it over their routes. AwaitInterest does not tell either, since the
+// subscription it finds can be the former leader's.
+func (c *Cluster) AwaitLeaderInterest(t testing.TB, stream string, i int) {
+	t.Helper()
+	untilErr(t, boundOf(t), fmt.Sprintf("member %s to hold the leader's subscription to each subject of stream %s", c.Name(i), stream), func() (error, bool) {
+		err := c.leaderInterest(stream, i)
+		return err, err == nil
+	})
+}
+
+func (c *Cluster) leaderInterest(stream string, i int) error {
+	lead := c.agreedLead(stream)
+	if lead.err != nil {
+		return lead.err
+	}
+	const account = natsserver.DEFAULT_GLOBAL_ACCOUNT
+	leader, srv := c.Name(lead.member), c.Servers[i].natsServer()
+	detail, held, err := ownStream(c.Servers[lead.member].natsServer(), account, stream)
+	if err != nil {
+		return fmt.Errorf("the leader %s unread: %w", leader, err)
+	}
+	if !held {
+		return fmt.Errorf("the leader %s holds no stream %s", leader, stream)
+	}
+	holds := func(subject string) (bool, error) {
+		if lead.member == i {
+			return ownSubscription(srv, account, subject)
+		}
+		peers, err := routedFrom(srv, account, subject)
+		return peers[leader], err
+	}
+	for _, subject := range detail.Config.Subjects {
+		held, err := holds(subject)
+		if err != nil {
+			return fmt.Errorf("the subscriptions of %s unread: %w", c.Name(i), err)
+		}
+		if !held {
+			return fmt.Errorf("%s lacks the subscription of the leader %s to %s", c.Name(i), leader, subject)
+		}
+	}
+	return nil
 }
 
 const (

@@ -8,34 +8,19 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
 
 func TestTheEdgeProjectsIssueRelationshipsForItsReader(t *testing.T) {
 	t.Parallel()
 	const hidden, visible = "PRIV-2", "ALPHA-2"
-	priority := 1
-	original := issueEvent("ALPHA", "issue.updated", model.IssueEventPayload{
-		Issue: model.Issue{
-			Key: "ALPHA-1", Title: "The reader's issue", Status: "todo",
-			Parent: new(hidden), BlockedBy: []string{hidden, visible}, Needs: []string{hidden, visible},
-			PriorityFrom: new(hidden), ResolvedPriority: &priority,
-		},
-		Ancestors: []string{hidden, visible},
-		ReferenceChangesPayload: model.ReferenceChangesPayload{ReferencesChanged: []model.ChangedReference{
-			{Kind: "issue", ID: hidden}, {Kind: "issue", ID: visible},
-		}},
-		Forced: &model.ForcedCreate{Past: []string{hidden, visible}},
-		Cause:  &model.IssueEventCause{Kind: model.IssueEventCauseRank, Issue: hidden},
-	})
-	subject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", original.Type)
-	data := routed(t, original, subject, "")
-	withAccess := edgeFrameVerdict(nil, payloadSession, []string{"ALPHA", "PRIV"}, subject, data)
+	const priority = 1
+	subject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", "issue.updated")
+	data := dispatchFrame(t, "issue.updated on ALPHA-1, naming PRIV-2 and ALPHA-2 in its relationships")
+	withAccess := edgeFrameVerdict(nil, []string{"ALPHA", "PRIV"}, storedScope(payloadSession, subject, data))
 	if withAccess.action != framePass || !bytes.Equal(withAccess.data(data), data) || !bytes.Contains(data, []byte(hidden)) {
 		t.Fatal("the event for the token listing both projects must retain the original bytes and their private references")
 	}
-	withoutAccess := edgeFrameVerdict(nil, payloadSession, []string{"ALPHA"}, subject, data)
+	withoutAccess := edgeFrameVerdict(nil, []string{"ALPHA"}, storedScope(payloadSession, subject, data))
 	if withoutAccess.action != framePass {
 		t.Fatalf("the token listing only the event's project should receive the visible event: %+v", withoutAccess)
 	}
@@ -46,7 +31,28 @@ func TestTheEdgeProjectsIssueRelationshipsForItsReader(t *testing.T) {
 	if err := json.Unmarshal(withoutAccess.data(data), &envelope); err != nil {
 		t.Fatal(err)
 	}
-	var event struct{ Payload model.IssueEventPayload }
+	var event struct {
+		Payload struct {
+			Key              string  `json:"key"`
+			Title            string  `json:"title"`
+			Status           string  `json:"status"`
+			Parent           *string `json:"parent"`
+			PriorityFrom     *string `json:"priority_from"`
+			ResolvedPriority *int    `json:"resolved_priority"`
+			Cause            *struct {
+				Kind string `json:"kind"`
+			} `json:"cause"`
+			Forced *struct {
+				Past []string `json:"past"`
+			} `json:"forced"`
+			Ancestors         []string `json:"ancestors"`
+			BlockedBy         []string `json:"blocked_by"`
+			Needs             []string `json:"needs"`
+			ReferencesChanged []struct {
+				ID string `json:"id"`
+			} `json:"references_changed"`
+		} `json:"payload"`
+	}
 	if err := json.Unmarshal([]byte(envelope.Payload), &event); err != nil {
 		t.Fatal(err)
 	}
@@ -58,47 +64,78 @@ func TestTheEdgeProjectsIssueRelationshipsForItsReader(t *testing.T) {
 		len(p.ReferencesChanged) != 1 || p.ReferencesChanged[0].ID != visible {
 		t.Errorf("the event's own fields or public relationships changed: %s", envelope.Payload)
 	}
+	if untouched := dispatchFrame(t, "issue.updated on ALPHA-1, naming ALPHA-2 alone in its relationships"); !bytes.Equal(withoutAccess.data(data), untouched) {
+		t.Errorf("the redacted frame differs from the frame of an event with nothing hidden:\n%s\n%s", withoutAccess.data(data), untouched)
+	}
+}
+
+func TestTheEdgeKeepsAReasonFromAReaderWhoMayNotSeeItsIssue(t *testing.T) {
+	t.Parallel()
+	const reason = "The words of this reason belong to one issue."
+	for _, typ := range []string{"issue.updated", "issue.closed"} {
+		for _, named := range []string{"PRIV-2", "ALPHA-2"} {
+			t.Run(typ+" caused by "+named, func(t *testing.T) {
+				subject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", typ)
+				data := dispatchFrame(t, typ+" on ALPHA-1 for a reason, caused by "+named)
+				verdict := edgeFrameVerdict(nil, []string{"ALPHA"}, storedScope(payloadSession, subject, data))
+				if verdict.action != framePass {
+					t.Fatalf("the reader of ALPHA did not receive the event: %+v", verdict)
+				}
+				relayed := verdict.data(data)
+				if named == "ALPHA-2" {
+					if !bytes.Equal(relayed, data) || !bytes.Contains(data, []byte(reason)) {
+						t.Fatalf("a reason given on a visible issue changed: %s", relayed)
+					}
+				} else if bytes.Contains(relayed, []byte(reason)) || bytes.Contains(relayed, []byte(named)) || !bytes.Contains(relayed, []byte("The reader's issue")) {
+					t.Fatalf("the event must lose the reason and its private issue, and nothing else: %s", relayed)
+				}
+			})
+		}
+	}
+}
+
+type shownComment struct {
+	Body              string `json:"body"`
+	ReferencesChanged []struct {
+		ID string `json:"id"`
+	} `json:"references_changed"`
+}
+
+func commentPayload(t *testing.T, frame []byte) shownComment {
+	t.Helper()
+	var event struct {
+		Payload shownComment `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(payloadOf(t, frame)), &event); err != nil {
+		t.Fatal(err)
+	}
+	return event.Payload
 }
 
 func TestTheEdgeProjectsStoredGeneratedStatusComments(t *testing.T) {
 	t.Parallel()
 	const hidden = "PRIV-2"
-	body := "Dispatch changed the issues below.\n\n- " + hidden + " moved from `triage` to `done` (`include_children`)\n- ALPHA-2 moved from `todo` to `done` (`include_children`)"
-	system := model.Actor{Kind: "system", ID: contracts.DispatchStatusCommentActor}
 	subject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", "comment.created")
-	for _, author := range []model.Actor{system, payloadPerson} {
-		t.Run(author.Kind, func(t *testing.T) {
-			event := issueEvent("ALPHA", "comment.created", model.CommentEventPayload{
-				Comment: model.Comment{ID: commentID, Author: author, Body: body},
-				ReferenceChangesPayload: model.ReferenceChangesPayload{ReferencesChanged: []model.ChangedReference{
-					{Kind: "issue", ID: hidden}, {Kind: "issue", ID: "ALPHA-2"},
-				}},
-			})
-			event.Actor = author
-			original := routed(t, event, subject, "")
-			full := edgeFrameVerdict(nil, payloadSession, []string{"ALPHA", "PRIV"}, subject, original)
+	for _, author := range []string{"system", "user"} {
+		t.Run(author, func(t *testing.T) {
+			original := dispatchFrame(t, "a comment on ALPHA-1 listing PRIV-2's move, by "+author)
+			stored := commentPayload(t, original)
+			full := edgeFrameVerdict(nil, []string{"ALPHA", "PRIV"}, storedScope(payloadSession, subject, original))
 			if full.action != framePass || !bytes.Equal(full.data(original), original) || !bytes.Contains(original, []byte(hidden)) {
 				t.Fatal("a token listing both projects did not receive the original")
 			}
-			limited := edgeFrameVerdict(nil, payloadSession, []string{"ALPHA"}, subject, original)
+			limited := edgeFrameVerdict(nil, []string{"ALPHA"}, storedScope(payloadSession, subject, original))
 			if limited.action != framePass {
 				t.Fatalf("the parent-only token did not receive the comment: %+v", limited)
 			}
 			data := limited.data(original)
-			var envelope contracts.Envelope
-			if err := json.Unmarshal(data, &envelope); err != nil {
-				t.Fatal(err)
+			got := commentPayload(t, data)
+			if len(got.ReferencesChanged) != 1 || got.ReferencesChanged[0].ID != "ALPHA-2" {
+				t.Fatalf("references_changed must keep the visible issue only: %+v", got.ReferencesChanged)
 			}
-			var got struct{ Payload model.CommentEventPayload }
-			if err := json.Unmarshal([]byte(envelope.Payload), &got); err != nil {
-				t.Fatal(err)
-			}
-			if len(got.Payload.ReferencesChanged) != 1 || got.Payload.ReferencesChanged[0].ID != "ALPHA-2" {
-				t.Fatalf("references_changed must keep the visible issue only: %+v", got.Payload.ReferencesChanged)
-			}
-			if author.Kind != "system" {
-				if got.Payload.Body != body {
-					t.Fatalf("the person's identical comment body changed: got %q, want %q", got.Payload.Body, body)
+			if author != "system" {
+				if got.Body != stored.Body || !strings.Contains(got.Body, hidden) {
+					t.Fatalf("the person's identical comment body changed: got %q, want %q", got.Body, stored.Body)
 				}
 			} else if bytes.Contains(data, []byte(hidden)) || bytes.Contains(data, []byte("triage")) ||
 				!bytes.Contains(data, []byte("ALPHA-2 moved from")) {
@@ -110,21 +147,14 @@ func TestTheEdgeProjectsStoredGeneratedStatusComments(t *testing.T) {
 
 func TestEdgeProjectsReplyBlockFromItsSourceProjects(t *testing.T) {
 	t.Parallel()
-	const privateText = "PRIV-2 moved from triage to done"
 	const replyBody = "This reply stays visible."
 	subject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", "comment.created")
-	event := issueEvent("ALPHA", "comment.created", map[string]any{
-		"id": commentID, "author": payloadPerson, "body": replyBody,
-		"reply_block_projects": []string{"PRIV"},
-		"reply_block": model.ReplyBlock{Node: "comment/00000000-0000-4000-8000-000000000001#b2", BlockID: "b2",
-			Text: privateText, Quote: new("triage")},
-	})
-	data := routed(t, event, subject, "")
-	authorized := edgeFrameVerdict(nil, payloadSession, []string{"ALPHA", "PRIV"}, subject, data)
+	data := dispatchFrame(t, "a reply on ALPHA-1 quoting a block of PRIV, naming its source project")
+	authorized := edgeFrameVerdict(nil, []string{"ALPHA", "PRIV"}, storedScope(payloadSession, subject, data))
 	if authorized.action != framePass || !bytes.Equal(authorized.data(data), data) {
 		t.Fatalf("the authorized reader must receive the unchanged copy: %+v", authorized)
 	}
-	limited := edgeFrameVerdict(nil, payloadSession, []string{"ALPHA"}, subject, data)
+	limited := edgeFrameVerdict(nil, []string{"ALPHA"}, storedScope(payloadSession, subject, data))
 	if limited.action != framePass || !bytes.Contains(limited.data(data), []byte(replyBody)) ||
 		bytes.Contains(limited.data(data), []byte("triage")) || bytes.Contains(limited.data(data), []byte("PRIV")) {
 		t.Errorf("the limited reader must receive the reply, not its private quotation or source projects: %s", limited.data(data))
@@ -134,27 +164,20 @@ func TestEdgeProjectsReplyBlockFromItsSourceProjects(t *testing.T) {
 func TestEdgeProjectsStatusSummaryFromOutbox(t *testing.T) {
 	t.Parallel()
 	const hidden = "PRIV-2"
-	body := "Dispatch reopened this issue because " + hidden + " is open."
-	author := model.Actor{Kind: "system", ID: contracts.DispatchStatusCommentActor}
-	event := issueEvent("ALPHA", "comment.created", map[string]any{
-		"id": commentID, "author": author, "body": body,
-	})
-	event.Actor = author
-	item, _, err := outbox.Envelope(event, "")
-	if err != nil {
+	raw := dispatchFrame(t, "the outbox's copy of a status comment on ALPHA-1 naming PRIV-2 in its summary")
+	var item contracts.Envelope
+	if err := json.Unmarshal(raw, &item); err != nil {
 		t.Fatal(err)
 	}
-	subject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", event.Type)
-	item.Topic = subject
-	raw := marshalListenerEnvelope(t, item)
+	subject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", "comment.created")
 	if !strings.Contains(item.PayloadSummary, hidden) {
-		t.Fatalf("outbox did not include the issue in the old summary: %q", item.PayloadSummary)
+		t.Fatalf("%s's frame names no %s in its summary: %q", dispatchOutboxFramesFile, hidden, item.PayloadSummary)
 	}
-	allowed := edgeFrameVerdict(nil, payloadSession, []string{"ALPHA", "PRIV"}, subject, raw)
+	allowed := edgeFrameVerdict(nil, []string{"ALPHA", "PRIV"}, storedScope(payloadSession, subject, raw))
 	if allowed.action != framePass || !bytes.Equal(allowed.data(raw), raw) {
 		t.Fatal("authorized reader's summary changed")
 	}
-	limited := edgeFrameVerdict(nil, payloadSession, []string{"ALPHA"}, subject, raw)
+	limited := edgeFrameVerdict(nil, []string{"ALPHA"}, storedScope(payloadSession, subject, raw))
 	if limited.action != framePass {
 		t.Fatalf("limited reader must keep the event: %+v", limited)
 	}

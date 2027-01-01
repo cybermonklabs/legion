@@ -1,33 +1,44 @@
--- 20261225163001_viewer_functions.up.sql: the functions through which a row-security policy or a
--- trigger reads the viewer of the request whose transaction it runs in.
---
--- The request pool sets one setting for each of them at the start of every transaction it runs as
--- dispatch_app (store.WithViewer), local to that transaction. Each function fails closed: where its
--- setting is unset or empty, as on a connection whose earlier transaction set it, it answers no
--- project, false or null, and never raises.
---
--- - dispatch_viewer_projects: the projects the viewer sees.
--- - dispatch_viewer_open: whether the viewer is a full member, who reads a row of no project.
--- - dispatch_viewer_person and dispatch_viewer_session: the person and the session of its credential.
--- - dispatch_viewer_project: the one project its credential is held to, which a row that no parent
---   places takes.
--- - dispatch_viewer_parties: the parties of a row that the viewer is, which are persons alone. A
---   session's name makes nobody a party.
--- - dispatch_request_role: whether the statement runs as the request role, which every role's
---   permissive policy has to leave out. A SECURITY DEFINER function runs as its owner while the
---   role setting still names the request role that called it, so both count.
---
--- A policy calls each as (select dispatch_viewer_projects()), so Postgres runs it once for a
--- statement and not once for a row. They run as their caller, and PUBLIC keeps EXECUTE, since
--- Postgres checks a policy's functions against the role that queries.
---
--- This makes functions alone, which nothing calls yet: it locks no table and reads no row. The
--- release before this one does not name them, and an image rollback needs no change here.
-create function public.dispatch_viewer_projects() returns text[]
-language sql stable parallel safe
+-- A project counts as private from the start of its preparation, so no request that skips its hidden-row
+-- checks starts after that. A project's newest preparation alone decides: a cancelled one ends its older ones.
+-- It runs as its owner: a policy on projects would hide from dispatch_app the private project it looks for.
+create function public.dispatch_privacy_active() returns boolean
+language sql stable parallel safe security definer
+set search_path = pg_catalog, public, pg_temp
 as $$
-  select coalesce(string_to_array(nullif(current_setting('dispatch.viewer_sees', true), ''), ','), '{}'::text[])
+  select exists (select from public.projects where visibility = 'private')
+    or exists (
+      select from (
+        select distinct on (project_key) state
+        from public.project_privacy_preparations
+        order by project_key, revision desc
+      ) newest
+      where newest.state in ('preparing', 'committed'))
 $$;
+
+revoke execute on function public.dispatch_privacy_active() from public;
+grant execute on function public.dispatch_privacy_active() to dispatch_app;
+
+-- Missing transaction-local viewer settings admit no project or unscoped row.
+-- The server skips its hidden-row checks for an open viewer while privacy is not active, so that viewer's
+-- projects are then every project of the statement's snapshot, one made after its grants were read included.
+-- The anti-join reads each of the two lists once, where <> all compares each project with each installed key.
+create function public.dispatch_viewer_projects() returns text[]
+language sql stable parallel safe security definer
+set search_path = pg_catalog, public, pg_temp
+as $$
+  select case
+    when current_setting('dispatch.viewer_open', true) = 'true'
+      and not public.dispatch_privacy_active()
+      then installed.keys || array(
+        select p.key from public.projects p
+        where not exists (select from unnest(installed.keys) installed_key where installed_key = p.key))
+    else installed.keys
+  end
+  from (select coalesce(string_to_array(nullif(current_setting('dispatch.viewer_sees', true), ''), ','), '{}'::text[]) as keys) installed
+$$;
+
+revoke execute on function public.dispatch_viewer_projects() from public;
+grant execute on function public.dispatch_viewer_projects() to dispatch_app;
 
 create function public.dispatch_viewer_open() returns boolean
 language sql stable parallel safe
@@ -39,15 +50,11 @@ as $$ select nullif(current_setting('dispatch.viewer_person', true), '') $$;
 
 create function public.dispatch_viewer_session() returns text
 language sql stable parallel safe
-as $$
-  select nullif(current_setting('dispatch.viewer_session', true), '')
-$$;
+as $$ select nullif(current_setting('dispatch.viewer_session', true), '') $$;
 
 create function public.dispatch_viewer_project() returns text
 language sql stable parallel safe
-as $$
-  select nullif(current_setting('dispatch.viewer_project', true), '')
-$$;
+as $$ select nullif(current_setting('dispatch.viewer_project', true), '') $$;
 
 create function public.dispatch_viewer_parties() returns text[]
 language sql stable parallel safe
@@ -55,6 +62,4 @@ as $$ select array_remove(array['person:' || public.dispatch_viewer_person()], n
 
 create function public.dispatch_request_role() returns boolean
 language sql stable parallel safe
-as $$
-  select current_user = 'dispatch_app' or coalesce(current_setting('role', true) = 'dispatch_app', false)
-$$;
+as $$ select 'dispatch_app' in (current_user, session_user, current_setting('role', true)) $$;

@@ -5,7 +5,7 @@
 # must fail: TestAUserInGHasJetStreamOnlyUnderTheDefaultRender/containment/clients
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
-@@ -84,7 +84,7 @@
+@@ -116,7 +116,7 @@
  		if account.JetStream != nil {
  			b.WriteString("    jetstream: enabled\n")
  		}
@@ -14,14 +14,12 @@
  			b.WriteString("    users: [\n")
  			a.writeUsers(&b, "      ")
  			b.WriteString("    ]\n")
-@@ -125,7 +125,9 @@
- 		b.WriteString("  }\n")
+@@ -161,7 +161,7 @@
  	}
- 	block, tail := a.calloutParts()
--	b.WriteString("}\nauthorization {\n" + block + "}\n")
-+	b.WriteString("}\nauthorization {\n  users: [\n")
-+	a.writeUsers(&b, "    ")
-+	b.WriteString("  ]\n" + block + "}\n")
- 	a.writeFallback(&b)
- 	b.WriteString(tail)
- 	return b.String()
+ 	block, tail, timeout := a.calloutParts()
+ 	b.WriteString("}\nauthorization {\n")
+-	if l.CalloutAccount == natslayout.GlobalAccount {
++	if l.CalloutAccount != "" {
+ 		b.WriteString("  users: [\n")
+ 		a.writeUsers(&b, "    ")
+ 		b.WriteString("  ]\n")

@@ -5,7 +5,8 @@ import {
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   isAgentStreamTurnFrame,
 } from "@legion/contracts";
-import type { BrowserType, Page, Request, Route } from "@playwright/test";
+import type { BrowserType, Locator, Page, Request, Route } from "@playwright/test";
+import { type DeliveryMode, pickDeliveryMode } from "./delivery-mode";
 import { historyProbesOwed, noteWatchedRows, type RowWatch } from "./live-conversation-check";
 import {
   type Budget,
@@ -27,7 +28,12 @@ const probeHeader = DISPATCH_AGENT_HISTORY_PROBE_HEADER.toLowerCase();
 export type Wire = { frame: Fields; mode: "frame" | "replay" | "page" };
 export type HistoryRead = { status: number; frames: number; earlier: boolean };
 export type HistoryProbeResponse = { url: string; status: number; probeHeader: boolean };
-export type SendMode = "steer" | "aside";
+type ModelList = {
+  readonly current: string | null;
+  readonly leave: () => Promise<void>;
+  readonly offered: readonly string[];
+  readonly pick: (model: string) => Promise<unknown>;
+};
 export type HeldAnswer = {
   readonly stored: Promise<{ status: number; request: Fields; answer: Fields }>;
   readonly stop: () => Promise<void>;
@@ -328,10 +334,10 @@ export class ConversationPage {
   async send(
     message: string,
     reader: ReaderTarget = "history",
-    { mode = "steer", held }: { mode?: SendMode; held?: HeldAnswer } = {}
+    { mode = "steer", held }: { mode?: DeliveryMode; held?: HeldAnswer } = {}
   ): Promise<StoredSend> {
     const composer = this.page.getByTestId("agent-composer");
-    await this.page.getByRole("combobox", { name: "Delivery mode" }).selectOption(mode);
+    await pickDeliveryMode(this.page, mode);
     await composer.locator("textarea").fill(message);
     const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/messages`;
     await this.page.getByTestId("agent-thread").evaluate(
@@ -857,6 +863,29 @@ export class ConversationPage {
     await this.page.getByText("The turn stopped.", { exact: true }).waitFor({ timeout: 15000 });
   }
 
+  async #selectModels(picker: Locator): Promise<ModelList> {
+    return {
+      current: await picker.inputValue(),
+      leave: () => Promise.resolve(),
+      offered: await picker
+        .locator("option:not(:disabled)")
+        .evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value)),
+      pick: (model) => picker.selectOption(model),
+    };
+  }
+
+  async #openModels(picker: Locator): Promise<ModelList> {
+    await picker.click({ timeout: 15000 });
+    const list = this.page.getByRole("listbox", { exact: true, name: "Model" });
+    await list.waitFor({ timeout: 15000 });
+    return {
+      current: await picker.getByTestId("agent-session-model").textContent(),
+      leave: () => list.press("Escape"),
+      offered: await list.getByRole("option").allTextContents(),
+      pick: (model) => list.getByRole("option", { exact: true, name: model }).click(),
+    };
+  }
+
   async pickModel(): Promise<boolean> {
     const picker = this.page.getByRole("combobox", { exact: true, name: "Model" });
     const shown = await picker.waitFor({ timeout: 15000 }).then(
@@ -865,18 +894,14 @@ export class ConversationPage {
     );
     this.signal.throwIfAborted();
     if (!shown) return false;
-    const { current, offered } = await picker.evaluate((node) => {
-      const select = node as HTMLSelectElement;
-      return {
-        current: select.value,
-        offered: Array.from(select.options).flatMap((option) =>
-          option.disabled ? [] : [option.value]
-        ),
-      };
-    });
-    const others = offered.filter((model) => model !== current);
+    const isSelect = await picker.evaluate((node) => node instanceof HTMLSelectElement);
+    const list = isSelect ? await this.#selectModels(picker) : await this.#openModels(picker);
+    const others = list.offered.filter((model) => model !== list.current);
     const model = others.find((value) => value.includes("haiku")) ?? others[0];
-    if (model === undefined) return false;
+    if (model === undefined) {
+      await list.leave();
+      return false;
+    }
     const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/messages`;
     const body = `/model ${model}`;
     const [stored] = await Promise.all([
@@ -887,7 +912,7 @@ export class ConversationPage {
           fields(response.request().postDataJSON()).body === body,
         { timeout: 60000 }
       ),
-      picker.selectOption(model),
+      list.pick(model),
     ]);
     if (stored.status() !== 201) {
       throw new Error(`The model picker's switch: HTTP ${stored.status()}`);

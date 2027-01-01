@@ -13,75 +13,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-type undeliveredEvent struct {
-	issueKey        *string
-	postID          string
-	documentID      *string
-	documentIssue   *string
-	documentProject string
-	documentSession *string
-	documentSlug    string
-	documentKind    string
-	documentPrimary bool
-}
-
 const undeliveredNoteWindow = time.Hour
-
-func noteUndelivered(ctx context.Context, tx pgx.Tx, record model.RoleUndeliveredEventPayload, about undeliveredEvent) error {
-	var issueKey string
-	switch {
-	case about.issueKey != nil:
-		issueKey = *about.issueKey
-	case about.documentIssue != nil:
-		issueKey = *about.documentIssue
-	case about.documentID != nil:
-		slog.Info("dispatch outbox: an event recorded undelivered to a role is of a project document, where no message is posted; the role.undelivered record in the document's history is the only notice",
-			"event_id", record.EventID, "role", record.Role, "document_id", *about.documentID)
-		return nil
-	default:
-		slog.Error("dispatch outbox: an event recorded undelivered to a role is of neither an issue nor an issue's document, so no message is posted about it",
-			"event_id", record.EventID, "role", record.Role)
-		return nil
-	}
-	var ref string
-	var document *string
-	switch kind := dispatchPostKind(record.EventType); {
-	case about.issueKey != nil && kind != "" && about.postID != "":
-		ref = "dispatch://" + issueKey + "/" + kind + "/" + about.postID
-	case about.documentID != nil && about.documentSlug != "":
-		ref = refs.ArtifactRef(about.documentIssue, about.documentProject, about.documentSession, about.documentSlug,
-			about.documentKind, about.documentPrimary)
-		document = about.documentID
-	}
-	if _, err := tx.Exec(ctx, `
-		insert into outbox_role_undelivered_notes
-			(event_id, role, issue_key, artifact_id, event_type, keeps, reason, item_ref, window_opened_at)
-		values ($1, $2, $3, $4::uuid, $5, $6, $7, nullif($8, ''), coalesce(
-			(select max(window_opened_at) from outbox_role_undelivered_notes
-			 where issue_key = $3 and role = $2 and window_opened_at > now() - $9::interval and posted_at is null),
-			now()))
-		on conflict (event_id, role) do nothing
-	`, record.EventID, record.Role, issueKey, document, record.EventType, record.Keeps, record.Reason, ref,
-		undeliveredNoteWindow); err != nil {
-		return fmt.Errorf("note event %d undelivered to role %s: %w", record.EventID, record.Role, err)
-	}
-	return nil
-}
-
-func dispatchPostKind(eventType string) string {
-	switch prefix, _, _ := strings.Cut(eventType, "."); prefix {
-	case "comment", "suggestion":
-		return "comment"
-	case "message":
-		return "message"
-	}
-	return ""
-}
 
 type undeliveredWindow struct {
 	issueKey string
@@ -150,7 +86,6 @@ func (o *Outbox) postUndeliveredNotes(ctx context.Context, hold fence) (full, fa
 		}
 		messageID, err := deps.PostIssueMessage(ctx, graphWriter, model.SystemMessage{
 			ID: window.messageID(), IssueKey: window.issueKey, Body: undeliveredMessage(window),
-			UndeliveredRole: window.role, UndeliveredEventIDs: window.eventIDs(),
 		})
 		if err != nil {
 			if lostToContextEnd(ctx, err) {

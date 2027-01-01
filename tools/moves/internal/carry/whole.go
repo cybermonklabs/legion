@@ -36,7 +36,7 @@ func mergeWhole(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, side
 			outcome := "clean"
 			if w.conflict {
 				outcome = "conflict"
-				unsplit = append(unsplit, vcs.SplitRecovery{ID: m.ID, KindOnly: len(m.Patches) > 0, FormatPending: len(m.Patches) > 0 && m.BazelFormat})
+				unsplit = append(unsplit, vcs.SplitRecovery{ID: m.ID, KindOnly: len(m.Patches) > 0, FormatPending: len(m.Patches) > 0 && (m.BazelFormat || m.BiomeFormat)})
 			}
 			at := fmt.Sprintf("base lines %d-%d", w.lo, w.hi)
 			if w.hi < w.lo {
@@ -140,31 +140,53 @@ func mergeMapWhole(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, later 
 	branch := wholeFile{Joined: branchJoined, content: blobs[branchJoined.OID]}
 
 	lo, hi, decided, err := boundaryRun(ctx, r, base, target, branch)
-	if err != nil || !decided {
+	if err != nil {
 		return nil, "", err
 	}
-	if reason, err := splitsBack(ctx, r, m, target, upstream[skeleton], files); err != nil || reason != "" {
-		return nil, reason, err
+	apart, err := mergedPartsApart(ctx, r, m, merged)
+	if err != nil || !decided && apart == "" {
+		return nil, "", err
 	}
-	result, conflict, reason, err := mergeShared(ctx, r, m, [3]wholeFile{base, target, branch}, sides, merged)
-	if err != nil || reason != "" {
-		return nil, reason, err
+	if !decided {
+		lo, hi = 1, transform.LineCount(base.content)
 	}
-	return &wholeMerge{result: result, lo: lo, hi: hi, conflict: conflict}, "", nil
+	reason, err := splitsBack(ctx, r, m, target, upstream[skeleton], files)
+	if err != nil {
+		return nil, "", err
+	}
+	w := &wholeMerge{lo: lo, hi: hi}
+	if reason == "" {
+		if w.result, w.conflict, reason, err = mergeShared(ctx, r, m, [3]wholeFile{base, target, branch}, sides, merged); err != nil {
+			return nil, "", err
+		}
+	}
+	switch {
+	case reason != "" && apart != "":
+		return nil, "", &refuse.Refusal{Kind: "parts-apart", Subject: shared,
+			Reason: fmt.Sprintf("the merge part by part leaves files that do not join: %s\n  and the whole file cannot be merged in their place: %s", apart, reason),
+			Next: fmt.Sprintf("take the change that keeps them from joining off the branch, commit, %s, then make that change by hand in %s and in each file that the destinations of map %s select",
+				refuse.Retry(ctx), shared, m.ID)}
+	case reason != "":
+		return nil, reason, nil
+	}
+	return w, "", nil
+}
+
+func mergedPartsApart(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, merged gitx.MergeResult) (string, error) {
+	conflicted, err := manifest.Select(ctx, r, m.Destinations, merged.Conflicted)
+	if err != nil || len(conflicted) > 0 || slices.Contains(merged.Conflicted, m.Sources[0]) {
+		return "", err
+	}
+	_, err = transform.Rejoin(ctx, r, merged.Tree, m.Manifest)
+	var refusal *refuse.Refusal
+	if errors.As(err, &refusal) {
+		return oneLine(refusal.Reason), nil
+	}
+	return "", err
 }
 
 func writesInto(ctx context.Context, r *gitx.Repo, later manifest.Loaded, destinations, paths []string) (bool, error) {
-	var globs []string
-	for _, d := range destinations {
-		if manifest.IsGlob(d) {
-			globs = append(globs, d)
-			continue
-		}
-		if slices.ContainsFunc(later.Writes, func(w string) bool { return manifest.Under(w, d) }) {
-			return true, nil
-		}
-	}
-	selected, err := manifest.Select(ctx, r, globs, later.Writes)
+	selected, err := manifest.Select(ctx, r, destinations, later.Writes)
 	if err != nil || len(selected) > 0 {
 		return len(selected) > 0, err
 	}

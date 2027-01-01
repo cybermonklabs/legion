@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A repeat of a refused keyed write no longer gives back text that quotes an item its caller can no longer read. Dispatch stores the quoted items with the refusal. Where the caller cannot read one of them now, the repeat keeps the status, the headers and the `code`, says in `error` that the saved refusal cannot be shown, and does not run the write again. While no project is private, a repeat answers as before. `403 NOT_AUTHOR` and `409 EDIT_LOST_TO_CONCURRENT_CHANGE` also no longer name a session of a project the reader cannot see: their text names the same system actor as the rest of the answer.
-time: 2026-12-27T08:49:00Z
-custom:
-  Issue: INFRA-10019

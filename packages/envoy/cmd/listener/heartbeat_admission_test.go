@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -132,14 +134,19 @@ func (k *knownLeaderReads) wrap(kv bus.KeyValue) bus.KeyValue {
 
 func (k *knownLeaderReads) open(t *testing.T, url string) *natsgo.Conn {
 	t.Helper()
+	return k.openBucket(t, url, bus.KnownSessionBucket)
+}
+
+func (k *knownLeaderReads) openBucket(t *testing.T, url, bucket string) *natsgo.Conn {
+	t.Helper()
 	conn := testnats.Connect(t, url)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}
-	leader, err := bus.OpenKeyValue(testwait.Context(t), conn, js, bus.KnownSessionBucket)
+	leader, err := bus.OpenKeyValue(testwait.Context(t), conn, js, bucket)
 	if err != nil {
-		t.Fatalf("open the known-session bucket's leader handle: %v", err)
+		t.Fatalf("open the leader handle of %s: %v", bucket, err)
 	}
 	k.mu.Lock()
 	k.leader = leader
@@ -391,7 +398,7 @@ func admissionRowLastReadsHeld(t *testing.T) {
 	what := "the heartbeat whose last leader reads of its known-session record are each held past their own bound"
 	started, recordBound := a.bounds.Now(), knownRecordWriteBound()
 	window := started.Add(listenerSendRequestBudget).Add(recordBound)
-	ends := []time.Time{started.Add(recordBound), started.Add(2 * recordBound), window.Add(-knownRecordLeaderRead), window}
+	ends := []time.Time{started.Add(recordBound), started.Add(2 * recordBound), started.Add(3 * recordBound), window.Add(-knownRecordLeaderRead), window}
 	ended := 0
 	run := a.heartbeat(t, what, causeWant{path: causeFull, status: http.StatusServiceUnavailable}, func(call *routeCall) {
 		for {
@@ -423,8 +430,8 @@ func admissionRowLastReadsHeld(t *testing.T) {
 		}
 	})
 	a.reads.disarm()
-	if got := held.Load(); got != 4 {
-		t.Errorf("%s made %d last leader reads of its known-session record, want 4: the unchanged path's fence, the answer step of the full path it fell back to, and the one retry of that step's write the record's window still holds, its read before the write and its read after the failed write", what, got)
+	if got := held.Load(); got != 5 {
+		t.Errorf("%s made %d last leader reads of its known-session record, want 5: the unchanged path's fence, the full path's fence after its row write, the answer step of the full path it fell back to, and the one retry of that step's write the record's window still holds, its read before the write and its read after the failed write", what, got)
 	}
 	requireRefused(t, what, run)
 	requireBothPaths(t, what, run)

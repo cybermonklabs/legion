@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -82,6 +82,7 @@ const backfillDeployment = `{
             {"name": "NATS_URLS", "value": "nats://example-hub.example-tailnet.ts.net:4222"},
             {"name": "ENVOY_ALLOW_REMOTE_NATS", "value": "1"},
             {"name": "NATS_SERVICE_TOKEN_FILE", "value": "/var/run/secrets/envoy/nats-token"},
+            {"name": "ENVOY_MESSAGE_ID_KEY_FILE", "value": "/var/run/secrets/envoy-message-id/key"},
             {"name": "ENVOY_NATS_SOCKS5_PROXY", "value": "example-dispatch-tailnet.dispatch.svc.cluster.local:1055"},
             {"name": "ENVOY_ACCOUNT_TOKEN_FILE", "value": "/var/run/secrets/envoy-listener/token"},
             {"name": "ENVOY_TOKEN", "valueFrom": {"secretKeyRef": {"key": "ENVOY_API_TOKEN", "name": "example-dispatch-listener"}}},
@@ -91,6 +92,7 @@ const backfillDeployment = `{
           ],
           "volumeMounts": [
             {"mountPath": "/var/run/secrets/envoy", "name": "nats-token", "readOnly": true},
+            {"mountPath": "/var/run/secrets/envoy-message-id", "name": "message-id-key", "readOnly": true},
             {"mountPath": "/var/run/secrets/envoy-listener", "name": "envoy-listener-account-token", "readOnly": true},
             {"mountPath": "/tmp", "name": "tmp"}
           ]
@@ -99,6 +101,7 @@ const backfillDeployment = `{
           {"name": "nats-token", "projected": {"sources": [
             {"serviceAccountToken": {"audience": "example-nats-audience", "expirationSeconds": 3600, "path": "nats-token"}}
           ]}},
+          {"name": "message-id-key", "secret": {"secretName": "example-message-id-key"}},
           {"name": "envoy-listener-account-token", "projected": {"sources": [
             {"serviceAccountToken": {"audience": "http://example-dispatch-listener.dispatch.svc.cluster.local:9020", "expirationSeconds": 3600, "path": "token"}}
           ]}},
@@ -111,7 +114,7 @@ const backfillDeployment = `{
 
 var backfillJobSettings = []string{
 	"HOME", "DATABASE_URL", "DISPATCH_SERVER_URL", "NATS_URLS", "ENVOY_ALLOW_REMOTE_NATS", "NATS_SERVICE_TOKEN_FILE",
-	"ENVOY_NATS_SOCKS5_PROXY", "DISPATCH_APP_CLIENT_ID", "DISPATCH_APP_ID", "DISPATCH_APP_PEM_B64",
+	"ENVOY_MESSAGE_ID_KEY_FILE", "ENVOY_NATS_SOCKS5_PROXY", "DISPATCH_APP_CLIENT_ID", "DISPATCH_APP_ID", "DISPATCH_APP_PEM_B64",
 }
 
 func renderBackfillJob(t *testing.T, deployment string, args ...string) map[string]any {
@@ -191,10 +194,8 @@ func onlyKeys(t *testing.T, what string, object any, keys ...string) {
 	}
 }
 
-// The backfill's Job never runs it a second time: backoffLimit is 0, set and not left to
-// Kubernetes' default of 6, and the pod's restartPolicy is Never.
 func TestTheBackfillJobNeverRestarts(t *testing.T) {
-	job := renderBackfillJob(t, backfillDeployment, "--steady-hour", "acme=5400")
+	job := renderBackfillJob(t, backfillDeployment)
 	if kind := jsonAt(job, "kind"); kind != "Job" {
 		t.Errorf("kind %v, want Job", kind)
 	}
@@ -213,15 +214,8 @@ func TestTheBackfillJobNeverRestarts(t *testing.T) {
 	}
 }
 
-// The Job reaches the database, NATS and GitHub as the deployed app does, and takes nothing else
-// of it: from the app's Deployment it takes the service account, the pod's security context, the
-// Cloud SQL Auth Proxy sidecar as deployed and not seed-stat, the app container's image and
-// security context, the entries of the settings the backfill reads as the app declares them (a
-// value from a Secret stays a reference to it), and the NATS credential's mount and volume; the
-// run's arguments are the filter's. Control: the Job manifest this filter replaced, which took
-// every setting from one Secret by envFrom, fails each of these.
 func TestTheBackfillJobTakesTheAppsSettingsProxyAndNATSCredentialAlone(t *testing.T) {
-	args := []string{"--steady-hour", "acme=5400", "--steady-hour", "beta=120", "--hours", "00-06"}
+	args := []string{"--hours", "00-06", "--statuses-only"}
 	job := renderBackfillJob(t, backfillDeployment, args...)
 	var deployment any
 	if err := json.Unmarshal([]byte(backfillDeployment), &deployment); err != nil {
@@ -255,17 +249,16 @@ func TestTheBackfillJobTakesTheAppsSettingsProxyAndNATSCredentialAlone(t *testin
 		wantEnv = append(wantEnv, jsonNamed(jsonAt(appContainer, "env"), name))
 	}
 	sameJSON(t, "the settings", jsonAt(container, "env"), wantEnv)
-	sameJSON(t, "the mounts", jsonAt(container, "volumeMounts"), []any{jsonNamed(jsonAt(appContainer, "volumeMounts"), "nats-token")})
-	sameJSON(t, "the volumes", jsonAt(pod, "volumes"), []any{jsonNamed(jsonAt(app, "volumes"), "nats-token")})
+	sameJSON(t, "the mounts", jsonAt(container, "volumeMounts"), []any{
+		jsonNamed(jsonAt(appContainer, "volumeMounts"), "nats-token"),
+		jsonNamed(jsonAt(appContainer, "volumeMounts"), "message-id-key"),
+	})
+	sameJSON(t, "the volumes", jsonAt(pod, "volumes"), []any{
+		jsonNamed(jsonAt(app, "volumes"), "nats-token"),
+		jsonNamed(jsonAt(app, "volumes"), "message-id-key"),
+	})
 }
 
-// The Job carries every setting the backfill reads: from a Deployment whose app container sets
-// each variable of the settings table, the filter takes a set of them, and a run whose settings
-// hold that set alone ends with exit 0 on the backfill's rig. A read of any other setting is a
-// lookup of a name the run's settings do not hold, which panics (settingValues.lookup), so a
-// setting the command reads and the filter drops fails the test by name. The run's arguments are
-// the test's own: TestTheBackfillJobTakesTheAppsSettingsProxyAndNATSCredentialAlone holds the
-// Job's.
 func TestTheBackfillJobCarriesEverySettingTheCommandReads(t *testing.T) {
 	var env []any
 	for _, row := range settings() {
@@ -293,11 +286,12 @@ func TestTheBackfillJobCarriesEverySettingTheCommandReads(t *testing.T) {
 			select exists (select from ci_event_positions p
 				join ci_lane_controls c on c.stream_epoch = p.stream_epoch
 				where p.durable = $1 and p.worker = 0 and c.generation = 1)`,
-			bus.DispatchCINotificationsDurable).Scan(&matches)
+			cievidence.NotificationsDurable).Scan(&matches)
 		return fmt.Sprintf("matches=%t, err=%v", matches, err), err == nil && matches
 	})
 	rig.github.installation("acme", 7, 15000)
 	rig.openPR(1, backfillSHA(1))
+	rig.env["ENVOY_MESSAGE_ID_KEY_FILE"] = writeFile(t, "public-message-id-key", strings.Repeat("a", 64))
 	carried := settingValues{}
 	entries, _ := jsonAt(job, "spec", "template", "spec", "containers", 0, "env").([]any)
 	for _, entry := range entries {
@@ -305,12 +299,33 @@ func TestTheBackfillJobCarriesEverySettingTheCommandReads(t *testing.T) {
 		value, set := rig.env[name]
 		carried[name] = settingValue{value: value, set: set}
 	}
-	code, out, unread := runBackfillWithSettings(t, rig, carried, []string{"--steady-hour", "acme=0"})
+	code, out, unread := runBackfillWithSettings(t, rig, carried, nil)
 	if unread != nil {
 		t.Fatalf("the backfill read a setting the Job does not carry (the Job carries %v): %v\n%s", slices.Sorted(maps.Keys(carried)), unread, out)
 	}
 	if code != 0 {
 		t.Fatalf("the backfill with the Job's settings alone exited %d:\n%s", code, out)
+	}
+	if _, compared, unread := runBackfillWithSettings(t, rig, carried, []string{"--compare"}); unread != nil || !strings.Contains(compared, "1 heads read") {
+		t.Fatalf("the comparison with the Job's settings alone: panic %v, output %q; want the one open head read", unread, compared)
+	}
+	for _, forbidden := range []string{rig.env["ENVOY_MESSAGE_ID_KEY_FILE"], strings.Repeat("a", 64)} {
+		if strings.Contains(out, forbidden) {
+			t.Error("the backfill printed the key path or contents")
+		}
+	}
+	carried["ENVOY_MESSAGE_ID_KEY_FILE"] = settingValue{
+		value: writeFile(t, "invalid-message-id-key", strings.Repeat("!", 64)),
+		set:   true,
+	}
+	code, out, unread = runBackfillWithSettings(t, rig, carried, nil)
+	if unread != nil || code != 1 || !strings.Contains(out, "ENVOY_MESSAGE_ID_KEY_FILE") {
+		t.Fatalf("the backfill with an invalid key: exit %d, panic %v, output %q; want a refusal naming the setting", code, unread, out)
+	}
+	for _, forbidden := range []string{carried["ENVOY_MESSAGE_ID_KEY_FILE"].value, strings.Repeat("!", 64)} {
+		if strings.Contains(out, forbidden) {
+			t.Error("the backfill refusal printed the key path or contents")
+		}
 	}
 }
 
@@ -322,6 +337,6 @@ func runBackfillWithSettings(t *testing.T, rig *backfillRig, values settingValue
 			code, out, panicked = -1, buffer.String(), recovered
 		}
 	}()
-	code = runCIBackfill(t.Context(), args, values, &buffer, &buffer, rig.clock, rig.network)
+	code = runCIBackfill(t.Context(), args, values, &buffer, &buffer, rig.clock, rig.network, rig.natsLog)
 	return code, buffer.String(), nil
 }

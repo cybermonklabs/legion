@@ -1,27 +1,47 @@
---- a/packages/envoy/internal/dispatch/api/issue_create.go
-+++ b/packages/envoy/internal/dispatch/api/issue_create.go
-@@ -84,6 +84,15 @@
- 		s.writeHandlerError(w, r, err)
+--- a/packages/envoy/internal/dispatch/api/issues/issue_create.go
++++ b/packages/envoy/internal/dispatch/api/issues/issue_create.go
+@@ -13,5 +13,5 @@
+ 		s.WriteHandlerError(w, r, err)
  		return
  	}
-+	caller, err := s.requestWriter(r, input.Actor)
-+	if err != nil {
-+		s.writeAuthenticationError(w, r, err)
-+		return
-+	}
-+	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, strings.TrimSpace(input.Project), false, false); err != nil {
-+		s.writeHandlerError(w, r, err)
-+		return
-+	}
- 	s.createIssueFrom(w, r, input, nil)
+-	issuekit.Of(s.Server).CreateIssueFrom(w, r, input, nil)
++	issuekit.Of(s.Server).CreateIssueFromV1(w, r, input)
  }
- 
-@@ -113,7 +122,7 @@
- 		writeError(w, r, apicode.RoleHolderForbidden, "only the proven project daemon can create an outage")
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_create.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_create.go
+@@ -106,3 +106,16 @@
++func (s *Server) CreateIssueFromV1(w http.ResponseWriter, r *http.Request, input CreateIssueInput) {
++	caller, err := s.RequestWriter(r, input.Actor)
++	if err != nil {
++		s.WriteAuthenticationError(w, r, err)
++		return
++	}
++	if err := core.RefuseIssueCreateWithoutScope(s.Deps.IssueCreateScope, caller, strings.TrimSpace(input.Project), false, false, false); err != nil {
++		s.WriteHandlerError(w, r, err)
++		return
++	}
++	s.CreateIssueFrom(w, r, input, nil)
++}
++
+ // createIssueFrom is the create both versions of POST issues make of the body each has read, with
+ // outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
+ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input CreateIssueInput, outage *OutageCreate) {
+@@ -119,7 +132,7 @@
  		return
  	}
--	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project,
-+	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope && outage != nil, caller, input.Project,
- 		outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
- 		s.writeHandlerError(w, r, err)
+ 	input.Project = strings.TrimSpace(input.Project)
+-	if err := core.RefuseIssueCreateWithoutScope(s.Deps.IssueCreateScope, caller, input.Project,
++	if err := core.RefuseIssueCreateWithoutScope(s.Deps.IssueCreateScope && outage != nil, caller, input.Project,
+ 		outage == nil, outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
+ 		s.WriteHandlerError(w, r, err)
  		return
+--- a/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues+post.go
++++ b/packages/envoy/internal/dispatch/api/issues/route_api_v2_issues+post.go
+@@ -16,6 +16,6 @@
+ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+ 	return core.RouteRow{
+-		Method: http.MethodPost, Pattern: "/issues", Caller: routing.Caller{Kind: routing.CallerIssueCreator}, Versions: routing.OnlyV2,
++		Method: http.MethodPost, Pattern: "/issues", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+ 		Sight: routing.SightOpenOnly,
+ 		Description: fmt.Sprintf("Create an issue, a bearer naming its session in actor: a "+
+ 			"native issue in project, or one imported from a GitHub owner/repo#n named in external into project. Every "+

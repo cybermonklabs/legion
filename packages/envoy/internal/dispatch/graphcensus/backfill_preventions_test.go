@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -63,7 +64,7 @@ func seedEndedPreventions(t *testing.T, database *store.Store) endedPreventions 
 	at := time.Date(2026, 11, 18, 9, 46, 0, 0, time.UTC)
 	node := func(kind, id string) graphstore.Node {
 		return graphstore.Node{
-			Kind: kind, ID: id, Supertag: kind, Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
+			Type: graphseedtest.Type(kind, kind), ID: id, Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
 			Project: project, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent,
 		}
 	}
@@ -188,7 +189,7 @@ func requireTheEndedPreventionsLockOrder(t *testing.T) {
 		{graphstore.KindRisk, goneCheckRisk}, {graphstore.KindRisk, retiredCheckRisk},
 	} {
 		holds = append(holds, lockstep.HoldRow(t, database, &lockstep.Hold{Name: "the node row of " + held.kind + " " + held.id, Step: lockstep.StepNode},
-			`select 1 from graph_nodes where kind = $1 and id = $2 for no key update`, held.kind, held.id))
+			`select 1 from graph_nodes where kind = $1 and id = $2 for update`, held.kind, held.id))
 	}
 	holds = append(holds, lockstep.HoldRow(t, database, &lockstep.Hold{Name: "project PREV's row", Step: lockstep.StepEvent},
 		`select 1 from projects where key = $1 for update`, "PREV"))

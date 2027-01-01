@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A connection of Dispatch's outbox no longer returns to a NATS server before 2.14 while a fast batch
+  can still write on it. Such a server stored the batch's next message as a plain one, past the
+  messages that the lost connection took with it. A hub that sends TLS before its first line, or
+  that Dispatch reaches by WebSocket, shows no version there, so it can cost one more attempt to
+  connect. A stream whose leader is older than the server that Dispatch is connected to is not covered.
+time: 2026-12-31T09:01:00Z
+custom:
+    Issue: INFRA-9586

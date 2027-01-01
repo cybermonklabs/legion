@@ -1,24 +1,31 @@
+import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
 import { generateKeyPairSync } from "node:crypto"
-import { chmod, mkdir, readFile, stat, writeFile } from "node:fs/promises"
+import { once } from "node:events"
+import { chmod, mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { ROLE_KEY_FILE } from "@legion/cipher-client/environment"
-import { SUBJECT_TOKEN_TYPE_KUBERNETES, TOKEN_PATH } from "@legion/cipher-client/wire"
+import {
+  SUBJECT_TOKEN_TYPE_KUBERNETES,
+  SUBJECT_TOKEN_TYPE_PANE,
+  TOKEN_PATH,
+} from "@legion/cipher-client/wire"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import { LegionWaitNewsRequest, LegionWaitRequest } from "@legion/contracts/legion-api"
+import { RUN_REPORT_PULL_IDENTITY_UNAVAILABLE } from "@legion/envoy-client/dispatch-http"
+import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
+import { NoRelaySubjectError } from "@legion/envoy-client/relay-registration"
 import { createEnvoyClient, type SetRoleInput } from "@legion/envoy-client/transport"
 import { stateAtPhase } from "@legion/pi-shared/test/daemon-state"
-import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { settled, until } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
-import type { z } from "zod"
+import { z } from "zod"
 import hookContextWire from "../../contracts/fixtures/codex-phase/hook-context.json"
 import relayConsumptionWire from "../../contracts/fixtures/codex-phase/relay-consumption.json"
 import observedConsumptionWire from "../../contracts/fixtures/codex-phase/relay-consumption-zero.json"
-import stalePluginRefusals from "../../contracts/fixtures/daemon-api/stale-plugin-refusals.json"
 import pkg from "../package.json" with { type: "json" }
 import { readRecoverableCodexRelayDeliveries } from "../src/codex/codex-cli"
 import { codexInboxDirectory, putInbox, takeInbox } from "../src/codex/codex-inbox"
@@ -27,27 +34,50 @@ import {
   codexPhaseNewsDirectory,
   completeCodexHookOutput,
   hasConfirmedCodexHookTake,
+  isCodexReminder,
   prepareCodexHookNews,
   writeCodexObservedWait,
 } from "../src/legion/codex-phase-news"
-import { attachCodexEnvoyRole } from "../src/legion/codex-role-binding"
+import { attachCodexEnvoyRole, codexRoleAttachment } from "../src/legion/codex-role-binding"
+import { ROLE_CLAIM_RETRY_MS } from "../src/legion-role-claim"
 import {
   bootToken,
   childId,
   codexRoleFixture,
   dispatchMessageId,
   entry,
+  neverEnds,
   registration,
   startPhaseFixture,
   threadId,
   waitNewsControls,
 } from "./codex-role-fixture"
 import { recordedTakes } from "./recorded-takes"
-import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const { scratch, socketScratch, checkNativePhaseWait } = codexRoleFixture()
 const head = "a".repeat(40)
+
+async function codexMcpEnvironment(): Promise<ReadonlySet<string>> {
+  const source = await readFile(
+    new URL("../../daemon/internal/runtime/codex.go", import.meta.url),
+    "utf8",
+  )
+  const openArray = /^\[mcp_servers\.legion\]\n[^`]*?^env_vars = (\[[^`]*)`/mu.exec(source)?.[1]
+  if (openArray === undefined) {
+    throw new Error("The daemon's Codex MCP environment template was not found")
+  }
+  const configWithoutGitPairs = Bun.TOML.parse(`env_vars = ${openArray}]`) as { env_vars?: unknown }
+  const { env_vars: vars } = configWithoutGitPairs
+  if (
+    !Array.isArray(vars) ||
+    vars.length === 0 ||
+    vars.some((name: unknown) => typeof name !== "string")
+  ) {
+    throw new Error("The daemon's Codex MCP environment template did not list variable names")
+  }
+  return new Set(vars)
+}
 
 test("the Codex parent alone can register and complete through the daemon", async () => {
   const root = scratch()
@@ -362,6 +392,432 @@ esac
   }
 })
 
+test.each([
+  ["replays a report", "pod", "configured"],
+  ["replays a report", "pane", "configured"],
+  ["replays a report", "pod", "ENVOY_URL"],
+  ["replays a report", "pod", "LEGION_PROJECT"],
+  ["replays a report", "pod", "disabled"],
+  ["publishes a live report wait notice", "pod", "configured"],
+] as const)(
+  "Codex submits as the native parent and %s (%s, Envoy %s)",
+  async (action, kind, wiring) => {
+    const inherited = await codexMcpEnvironment()
+    const root = scratch()
+    const live = action === "publishes a live report wait notice"
+    const preload = join(root, "report-clock.ts")
+    const advanceClock = join(root, "advance-report-clock")
+    if (live) {
+      await writeFile(
+        preload,
+        `import { existsSync } from "node:fs"
+const now = Date.now
+Date.now = () => now() + (existsSync(${JSON.stringify(advanceClock)}) ? 11 * 60_000 : 0)
+`,
+      )
+    }
+    const launch = 3
+    const marker = join(root, `thread-${launch}.json`)
+    const tokenFile = join(root, "boot-token")
+    const projectedFile = join(root, "projected-token")
+    const paneReceipt = join(root, "pane-receipt.json")
+    const configFile = join(root, "envoy.json")
+    const legion = join(root, "legion")
+    const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" })
+    const subject = kind === "pod" ? fixtureSecret("proj") : "fixture-pane-registrar"
+    const subjectType = kind === "pod" ? SUBJECT_TOKEN_TYPE_KUBERNETES : SUBJECT_TOKEN_TYPE_PANE
+    const brokerToken = fixtureSecret("dsp")
+    await writeFile(
+      join(root, ROLE_KEY_FILE),
+      privateKey.export({ type: "pkcs8", format: "pem" }),
+      {
+        mode: 0o600,
+      },
+    )
+    await writeFile(tokenFile, `${bootToken}\n`, { mode: 0o600 })
+    await writeFile(
+      marker,
+      JSON.stringify({ threadId, transcriptPath: join(root, "sessions", `${threadId}.jsonl`) }),
+      { mode: 0o600 },
+    )
+    await writeFile(legion, `#!/bin/sh\nprintf '%s\\n' '${head}'\n`, { mode: 0o700 })
+    if (kind === "pod") {
+      await writeFile(projectedFile, `${subject}\n`, { mode: 0o600 })
+    } else {
+      await writeFile(
+        paneReceipt,
+        JSON.stringify({ session: threadId, generation: launch, registrar: subject }),
+        { mode: 0o600 },
+      )
+    }
+
+    const run = "00000000-0000-4000-8000-000000000101"
+    const binding = "00000000-0000-4000-8000-000000000102"
+    const afterReceipt = "00000000-0000-4000-8000-000000000103"
+    const details = { head, note: "The change is ready for testing." }
+    const body = JSON.stringify(details)
+    const receipt = {
+      id: "00000000-0000-4000-8000-000000000104",
+      issue: "LEGION-208",
+      run,
+      launch,
+      session: threadId,
+      summary: "Implemented and pushed the change",
+      commit: head,
+      body,
+      status: "accepted",
+    }
+    const reportPath = `/api/v2/issues/LEGION-208/runs/${run}/reports`
+    const calls: string[] = []
+    let submitted: unknown
+    let loseReply = false
+    let unavailable = 0
+    let reopenedNotice = 0
+    const reportKeys: (string | null)[] = []
+    const published: unknown[] = []
+    const stateEnv = { DISPATCH_STATE_DIR: join(root, "dispatch-state") }
+    const reportFile = join(sessionDirectory(stateEnv, threadId), "legion-task-reports.sqlite")
+    const withReports = <T>(read: (db: Database) => T): T => {
+      using db = new Database(reportFile, { create: false })
+      db.run("PRAGMA busy_timeout = 5000")
+      return read(db)
+    }
+    const pullRequest = { repository: "acme/widgets", number: 16 }
+    const expectedNotice = (requestKey: string) => ({
+      source: "agent",
+      source_session: threadId,
+      topic: "notifications.role.legion-fixture-legion-208-architect",
+      idempotency_key: `pull-wait/${requestKey}`,
+      message: expect.stringContaining("acme/widgets#16"),
+    })
+    const server = Bun.serve({
+      port: 0,
+      hostname: loopbackHost(),
+      async fetch(request) {
+        const call = `${request.method} ${new URL(request.url).pathname}`
+        calls.push(call)
+        switch (call) {
+          case "POST /legion/v1/claims/register":
+            return Response.json(registration)
+          case "POST /legion/v1/claims/ready":
+            return new Response(null, { status: 204 })
+          case "POST /legion/v1/claims/owed":
+            return Response.json({ owes: true, work: "task build of LEGION-208" })
+          case `POST ${TOKEN_PATH}`: {
+            const trade = new URLSearchParams(await request.text())
+            if (
+              trade.get("session") !== threadId ||
+              trade.get("subject_token") !== subject ||
+              trade.get("subject_token_type") !== subjectType ||
+              trade.has("actor_token")
+            ) {
+              return Response.json({ error: "invalid_grant" }, { status: 400 })
+            }
+            return Response.json({
+              access_token: brokerToken,
+              issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+              token_type: "DPoP",
+              expires_in: 600,
+              credential_id: "fixture-broker-credential",
+            })
+          }
+          case `PUT ${reportPath}`:
+            if (
+              request.headers.get("Authorization") !== `DPoP ${brokerToken}` ||
+              !request.headers.has("DPoP")
+            ) {
+              return new Response(null, { status: 403 })
+            }
+            submitted = await request.json()
+            if (loseReply) return new Response(null, { status: 502 })
+            if (unavailable > 0 || reportKeys.length > 0) {
+              reportKeys.push(request.headers.get("Idempotency-Key"))
+            }
+            if (unavailable > 0) {
+              unavailable -= 1
+              if (live) await writeFile(advanceClock, "")
+              if (wiring !== "configured" && unavailable === 0) {
+                reopenedNotice = withReports(
+                  (db) =>
+                    db.run("UPDATE report_wait_notices SET last_attempt = 0 WHERE told = 0")
+                      .changes,
+                )
+              }
+              return Response.json(
+                {
+                  code: RUN_REPORT_PULL_IDENTITY_UNAVAILABLE,
+                  error: "Waiting for pull request identity",
+                },
+                { status: 503 },
+              )
+            }
+            return Response.json(receipt)
+          case "POST /v1/messages/publish": {
+            if (
+              request.headers.get("Authorization") !== `DPoP ${brokerToken}` ||
+              !request.headers.has("DPoP")
+            ) {
+              return new Response(null, { status: 403 })
+            }
+            const notice = z
+              .looseObject({
+                topic: z.string(),
+                idempotency_key: z.string(),
+                message: z.string(),
+              })
+              .parse(await request.json())
+            published.push(notice)
+            return Response.json({
+              event_id: "report-wait",
+              source: "agent",
+              source_event_id: "report-wait",
+              source_session: threadId,
+              topic: notice.topic,
+              dedupe_key: notice.idempotency_key,
+              payload_summary: notice.message,
+              issued_at: Date.now(),
+              trace_id: "report-wait",
+            })
+          }
+          default:
+            return new Response(null, { status: 404 })
+        }
+      },
+    })
+    const env = {
+      ...NO_TRANSPILER_CACHE,
+      HOME: root,
+      CODEX_HOME: root,
+      LEGION_CODEX_THREAD_FILE: marker,
+      LEGION_CODEX_CLAIM_FILE: join(root, "claim.json"),
+      LEGION_BOOT_TOKEN_FILE: tokenFile,
+      LEGION_DAEMON_URL: server.url.origin,
+      LEGION_GENERATION: String(launch),
+      LEGION_ISSUE: registration.issue,
+      LEGION_ROLE: registration.role,
+      LEGION_WORKSPACE: root,
+      LEGION_CODEX_LEGION_BINARY: legion,
+      ...stateEnv,
+      ENVOY_URL: server.url.origin,
+      LEGION_PROJECT: "fixture",
+      ENVOY_CONFIG_FILE: configFile,
+      DISPATCH_TOKEN_BROKER: "1",
+      DISPATCH_TOKEN: fixtureSecret("unused"),
+      AGENT_SECRETS_URL: server.url.origin,
+      AGENT_SECRETS_KEY_DIR: root,
+      AGENT_SECRETS_SESSION: childId,
+      ...(kind === "pod"
+        ? {
+            DISPATCH_URL: server.url.origin,
+            AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+            AGENT_SECRETS_MACHINE_TOKEN_FILE: projectedFile,
+          }
+        : {
+            AGENT_SECRETS_MACHINE_IDENTITY: "pane",
+            LEGION_CODEX_PANE_RECEIPT: paneReceipt,
+          }),
+    }
+    const roleEnv = {
+      ...NO_TRANSPILER_CACHE,
+      HOME: root,
+      ...Object.fromEntries(
+        Object.entries(env).filter(([name]) => inherited.has(name) && name !== wiring),
+      ),
+    }
+    const commandArgs = ["--no-env-file", "--config=/dev/null", entry]
+    let roleStderr = ""
+    const transport = () => {
+      const stdio = new StdioClientTransport({
+        command: process.execPath,
+        args: live ? ["--preload", preload, ...commandArgs] : commandArgs,
+        cwd: root,
+        env: roleEnv,
+        stderr: "pipe",
+      })
+      stdio.stderr?.on("data", (chunk: Buffer) => {
+        roleStderr += chunk.toString()
+      })
+      return stdio
+    }
+    const client = new Client({ name: "codex-app-server-fixture", version: "0" })
+    const restarted = new Client({ name: "codex-app-server-fixture", version: "0" })
+    try {
+      await writeFile(
+        configFile,
+        JSON.stringify({
+          dispatch: { serverUrl: server.url.origin },
+          ...(wiring === "disabled" ? { envoy: { enabled: false } } : {}),
+        }),
+      )
+      const register = Bun.spawn([process.execPath, ...commandArgs, "register"], {
+        cwd: root,
+        env,
+        stderr: "pipe",
+      })
+      const [code, stderr] = await Promise.all([
+        register.exited,
+        new Response(register.stderr).text(),
+      ])
+      expect({ code, stderr }).toEqual({ code: 0, stderr: "" })
+      expect(calls).toEqual(["POST /legion/v1/claims/register", "POST /legion/v1/claims/ready"])
+      calls.length = 0
+      await client.connect(transport())
+      const args = {
+        op: "handoff_complete",
+        summary: receipt.summary,
+        report: body,
+        task_report: {
+          run,
+          launch,
+          binding_id: binding,
+          report_write_route: "reports",
+          after_receipt: afterReceipt,
+          phase: "implementing",
+        },
+      }
+      if (live) {
+        expect(await Bun.file(reportFile).exists()).toBe(false)
+        unavailable = 1
+        const answer = await client.callTool({
+          name: "legion",
+          arguments: { ...args, report: JSON.stringify({ ...details, pull_request: pullRequest }) },
+          _meta: { threadId },
+        })
+        expect(answer.content).toEqual([
+          { type: "text", text: expect.stringContaining('"status":"pending"') },
+        ])
+        await until("the live Codex tool sender to settle its report", () =>
+          withReports((db) => db.query("SELECT 1 FROM pending_reports").get() === null),
+        )
+        const [requestKey] = reportKeys
+        if (typeof requestKey !== "string") throw new Error("The tool report has no request key")
+        expect(reportKeys).toEqual([requestKey, requestKey])
+        expect(
+          withReports((db) => db.query("SELECT request_key FROM report_wait_notices").all()),
+        ).toEqual([{ request_key: requestKey }])
+        await until(
+          "the live Codex tool sender to publish its report wait notice",
+          () => published.length,
+        )
+        expect(published).toEqual([expectedNotice(requestKey)])
+        return
+      }
+      await expect(
+        client.callTool({
+          name: "legion",
+          arguments: { ...args, threadId },
+          _meta: { threadId: childId },
+        }),
+      ).rejects.toThrow("native parent thread")
+      expect(calls).toEqual([])
+      await expect(
+        client.callTool({
+          name: "legion",
+          arguments: { ...args, report: JSON.stringify({ head: "b".repeat(40) }) },
+          _meta: { threadId },
+        }),
+      ).rejects.toThrow(`workspace stands on, ${head}`)
+      expect(calls).toEqual([])
+      const listed = await client.listTools()
+      expect(listed.tools.find((tool) => tool.name === "legion")?.description).toContain(
+        "Open or reuse a pull request only when the assignment calls for one",
+      )
+      const answer = await client.callTool({
+        name: "legion",
+        arguments: args,
+        _meta: { threadId },
+      })
+      const content = answer.content
+      expect(content).toEqual([{ type: "text", text: expect.any(String) }])
+      const reply = Array.isArray(content) ? content[0] : undefined
+      if (typeof reply?.text !== "string") throw new Error("Expected a task report receipt")
+      expect(JSON.parse(reply.text)).toEqual(receipt)
+      expect(calls).toEqual([`POST ${TOKEN_PATH}`, `PUT ${reportPath}`])
+      expect(submitted).toEqual({
+        launch,
+        binding_id: binding,
+        after_receipt: afterReceipt,
+        summary: receipt.summary,
+        commit: head,
+        body,
+      })
+
+      const laterReceipt = "00000000-0000-4000-8000-000000000105"
+      loseReply = true
+      await expect(
+        client.callTool({
+          name: "legion",
+          arguments: {
+            ...args,
+            report: JSON.stringify({ ...details, pull_request: pullRequest }),
+            task_report: { ...args.task_report, after_receipt: laterReceipt },
+          },
+          _meta: { threadId },
+        }),
+      ).rejects.toThrow("Dispatch did not confirm the task report.")
+      await client.close()
+      expect(roleStderr).not.toContain("Task report wait notice could not be sent")
+      expect(published).toEqual([])
+      const requestKey = withReports((db) => {
+        expect(
+          db.run("UPDATE pending_reports SET submission = json_set(submission, '$.saved_at', ?)", [
+            Date.now() - 11 * 60_000,
+          ]).changes,
+        ).toBe(1)
+        const row = db
+          .query<{ key: string }, []>(
+            "SELECT json_extract(submission, '$.request_key') AS key FROM pending_reports",
+          )
+          .get()
+        if (!row?.key) throw new Error("The role did not save the report's request key")
+        return row.key
+      })
+      loseReply = false
+      unavailable = wiring === "configured" ? 1 : 2
+      submitted = undefined
+      const heldClaim = join(root, "claim.held.json")
+      await rename(env.LEGION_CODEX_CLAIM_FILE, heldClaim)
+      await restarted.connect(transport())
+      await restarted.listTools()
+      expect(submitted).toBeUndefined()
+      await rename(heldClaim, env.LEGION_CODEX_CLAIM_FILE)
+      await until("the restarted server to settle the saved report", () =>
+        withReports((db) => db.query("SELECT 1 FROM pending_reports").get() === null),
+      )
+      expect(submitted).toMatchObject({
+        after_receipt: laterReceipt,
+        commit: head,
+        pull_request: pullRequest,
+      })
+      const logged = roleStderr.match(/Task report wait notice could not be sent/gu) ?? []
+      const storedNotice = withReports((db) =>
+        db.query("SELECT last_attempt, request_key, told FROM report_wait_notices").all(),
+      )
+      if (wiring === "configured") {
+        expect(reportKeys).toEqual([requestKey, requestKey])
+        expect(published).toEqual([expectedNotice(requestKey)])
+        expect(storedNotice).toEqual([
+          { last_attempt: expect.any(Number), request_key: requestKey, told: 1 },
+        ])
+        expect(logged).toEqual([])
+      } else {
+        expect(reportKeys).toEqual([requestKey, requestKey, requestKey])
+        expect(reopenedNotice).toBe(1)
+        expect(published).toEqual([])
+        expect(storedNotice).toEqual([
+          { last_attempt: expect.any(Number), request_key: requestKey, told: 0 },
+        ])
+        expect(storedNotice[0]).not.toMatchObject({ last_attempt: 0 })
+        expect(logged).toHaveLength(1)
+      }
+    } finally {
+      await restarted.close()
+      await client.close()
+      await server.stop(true)
+    }
+  },
+)
+
 test("the marked parent attaches its Envoy role when the bridge publishes the receipt late", async () => {
   const home = scratch()
   const marker = join(home, "thread.json")
@@ -375,6 +831,7 @@ test("the marked parent attaches its Envoy role when the bridge publishes the re
   const deps: Parameters<typeof attachCodexEnvoyRole>[0] = {
     marker,
     sessionID: () => sessionID,
+    ended: () => false,
     client: {
       async setRole(input) {
         requests.push(input)
@@ -387,9 +844,11 @@ test("the marked parent attaches its Envoy role when the bridge publishes the re
     },
     clientInstanceID: "active-envoy-instance",
     session: {
+      ensureRegistered: async () => undefined,
       async rememberRole(role) {
         held.push(role)
       },
+      whileClaiming: (_role, claim) => claim(),
       stopping: () => false,
     },
     signal: new AbortController().signal,
@@ -436,7 +895,7 @@ test("the marked parent attaches its Envoy role when the bridge publishes the re
   expect(held).toEqual([claimToken])
 })
 
-test("the Codex attachment deadline cancels an outstanding Envoy role request", async () => {
+async function publishedRole(): Promise<string> {
   const home = scratch()
   const marker = join(home, "thread.json")
   const transcriptPath = join(home, "sessions", `rollout-example-${threadId}.jsonl`)
@@ -446,7 +905,14 @@ test("the Codex attachment deadline cancels an outstanding Envoy role request", 
     JSON.stringify({ threadId, claimToken: registration.claimToken }),
     { mode: 0o600 },
   )
+  return marker
+}
+
+test("the Codex server's stop cancels an outstanding Envoy role request", async () => {
+  const marker = await publishedRole()
   const requests: string[] = []
+  const asked = Promise.withResolvers<void>()
+  const stopping = new AbortController()
   let aborted = false
   const client = createEnvoyClient({
     baseUrl: "http://envoy.fixture",
@@ -458,359 +924,186 @@ test("the Codex attachment deadline cancels an outstanding Envoy role request", 
       signal.addEventListener(
         "abort",
         () => {
-          aborted = true
+          aborted = stopping.signal.aborted
           reject(signal.reason)
         },
         { once: true },
       )
+      asked.resolve()
       return promise
     },
   })
   const held: string[] = []
-  await expect(
-    attachCodexEnvoyRole({
-      marker,
-      sessionID: () => threadId,
-      client,
-      clientInstanceID: "active-envoy-instance",
-      session: {
-        async rememberRole(role) {
-          held.push(role)
-        },
-        stopping: () => false,
+  const attaching = attachCodexEnvoyRole({
+    marker,
+    sessionID: () => threadId,
+    ended: () => false,
+    client,
+    clientInstanceID: "active-envoy-instance",
+    session: {
+      ensureRegistered: async () => undefined,
+      async rememberRole(role) {
+        held.push(role)
       },
-      signal: new AbortController().signal,
-      timeoutMs: 500,
-      log: () => undefined,
-    }),
-  ).rejects.toThrow("Timed out attaching the Codex Envoy role")
-  expect(requests).toEqual(["http://envoy.fixture/v1/roles/set"])
+      whileClaiming: (_role, claim) => claim(),
+      stopping: () => false,
+    },
+    signal: stopping.signal,
+    log: () => undefined,
+  })
+  await settled("the role request to reach the listener", asked.promise)
+  stopping.abort()
   expect(aborted).toBe(true)
+  await settled("the attachment to end", attaching)
+  expect(requests).toEqual(["http://envoy.fixture/v1/roles/set"])
   expect(held).toEqual([])
 })
 
-type OutcomeRefusal = {
-  readonly status: number
-  readonly body: object
-  readonly keepsLifecycle?: true
-}
-
-async function checkQueuedOutcome(
-  response: "accepted" | "retry" | "permanent" | OutcomeRefusal,
-): Promise<void> {
-  useRowGuard(10_000)
-  const home = scratch()
-  const marker = join(home, "thread.json")
-  const transcriptPath = join(home, "sessions", `rollout-example-${threadId}.jsonl`)
-  await writeFile(marker, JSON.stringify({ threadId, transcriptPath }), { mode: 0o600 })
-  const tokenFile = join(home, "boot-token")
-  await writeFile(tokenFile, `${bootToken}\n`, { mode: 0o600 })
-  const privateDir = join(home, "launch-private")
-  await mkdir(privateDir, { mode: 0o700 })
-  const codex = join(home, "codex")
-  const queued = join(home, "queued")
-  await writeFile(
-    codex,
-    `#!/bin/sh
-[ -z "$LEGION_BOOT_TOKEN_FILE" ] && [ -z "$LEGION_CODEX_CLAIM_FILE" ] || exit 2
-[ "$1" = queue ] && [ "$2" = --remote ] && [ "$3" = "unix://$CODEX_HOME/queue.sock" ] || exit 2
-[ "$4" = --thread ] && [ "$5" = '${threadId}' ] || exit 2
-printf '%s' "$6" > "$CODEX_HOME/queued"
-`,
-    { mode: 0o700 },
-  )
-  let wakeAt: string | undefined
-  const owed = { owes: true, work: "the implementation of LEGION-208" }
-  const tasks: unknown[] = []
-  const outcomes: unknown[] = []
-  const replyToRetry = Promise.withResolvers<void>()
-  let readWait = false
-  let prematureTask = false
-  const daemon = Bun.serve({
-    port: 0,
-    hostname: loopbackHost(),
-    async fetch(request) {
-      switch (new URL(request.url).pathname) {
-        case "/legion/v1/claims/register":
-          return Response.json(registration)
-        case "/legion/v1/claims/ready":
-          return new Response(null, { status: 204 })
-        case "/legion/v1/claims/owed":
-          wakeAt ??= new Date(Date.now() + 750).toISOString()
-          if (Date.now() >= Date.parse(wakeAt)) return Response.json(owed)
-          readWait = true
-          return Response.json({ ...owed, wait: { id: "wait-1", waitingOn: "CI", wakeAt } })
-        case "/legion/v1/claims/task":
-          if (wakeAt === undefined || Date.now() < Date.parse(wakeAt)) prematureTask = true
-          tasks.push(await request.json())
-          return Response.json({ task: "Check the implementation run.", deliveryId: "outbox:42" })
-        case "/legion/v1/claims/turn-outcome":
-          outcomes.push(await request.json())
-          if (typeof response === "object" && outcomes.length === 1) {
-            return Response.json(response.body, { status: response.status })
-          }
-          if (response === "permanent" || (response === "retry" && outcomes.length === 1)) {
-            return Response.json(
-              { code: "UNAVAILABLE", error: "fixture refused the report" },
-              { status: 500 },
-            )
-          }
-          if (response === "retry" && outcomes.length === 2) await replyToRetry.promise
-          return Response.json({ refusedRun: 0, failed: false })
-        default:
-          return new Response(null, { status: 404 })
-      }
+test("a Codex thread whose session cannot register until after the attachment deadline registers first, then claims its role once", async () => {
+  const marker = await publishedRole()
+  const deadlineMs = 500
+  const steps: string[] = []
+  const lines: string[] = []
+  await attachCodexEnvoyRole({
+    marker,
+    sessionID: () => threadId,
+    ended: () => false,
+    client: {
+      async setRole() {
+        steps.push("claim")
+        return {
+          claimed: true,
+          interest: { session_id: threadId, machine_id: "fixture", dir: "/work", topics: [] },
+          warnings: [],
+        }
+      },
     },
+    clientInstanceID: "active-envoy-instance",
+    session: {
+      async ensureRegistered() {
+        steps.push("register")
+        if (steps.length > 1) return
+        await once(AbortSignal.timeout(deadlineMs), "abort")
+        throw new NoRelaySubjectError("this session has no relay subject")
+      },
+      async rememberRole() {
+        steps.push("remember")
+      },
+      whileClaiming: (_role, claim) => claim(),
+      stopping: () => false,
+    },
+    signal: new AbortController().signal,
+    timeoutMs: deadlineMs,
+    log: (line) => lines.push(line),
   })
-  const env = {
-    ...NO_TRANSPILER_CACHE,
-    HOME: home,
-    CODEX_HOME: home,
-    LEGION_CODEX_THREAD_FILE: marker,
-    LEGION_CODEX_CLAIM_FILE: join(privateDir, "claim.json"),
-    LEGION_CODEX_QUEUE_REMOTE: `unix://${join(home, "queue.sock")}`,
-    LEGION_BOOT_TOKEN_FILE: tokenFile,
-    LEGION_DAEMON_URL: daemon.url.origin,
-    LEGION_ISSUE: registration.issue,
-    LEGION_ROLE: registration.role,
-    LEGION_GENERATION: "3",
-    LEGION_STALL_RESUME_MS: "60000",
-    LEGION_STALL_REMINDER_MS: "50",
-  }
-  const child = {
-    cwd: home,
-    env,
-    stdout: "pipe",
-    stderr: "pipe",
-  } as const
-  try {
-    const register = Bun.spawn([process.execPath, entry, "register"], child)
-    expect(await register.exited).toBe(0)
-    const lifecycle = Bun.spawn([process.execPath, entry, "lifecycle", codex], {
-      ...child,
-      stdin: "pipe",
-    })
-    const progress = collected(lifecycle.stdout)
-    const errors = new Response(lifecycle.stderr).text()
-    try {
-      lifecycle.stdin.write(
-        `${JSON.stringify({ event: "turn-started", text: "Work on LEGION-208" })}\n` +
-          `${JSON.stringify({ event: "turn-ended", lastAssistantText: "Waiting for CI." })}\n`,
-      )
-      await lifecycle.stdin.flush()
-      await until("the lifecycle to read the declared wait", () => readWait)
-      const sent = await until("the native queue to take the owed task", async () =>
-        (await Bun.file(queued).exists()) ? Bun.file(queued).text() : "",
-      )
-      expect(sent).toContain("Check the implementation run.")
-      expect(prematureTask).toBe(false)
-      lifecycle.stdin.write(
-        `${JSON.stringify({ event: "turn-started" })}\n` +
-          `${JSON.stringify({ event: "turn-input", text: sent.slice("--message=".length) })}\n`,
-      )
-      await lifecycle.stdin.flush()
-      await until("the daemon to receive the carried delivery", () =>
-        tasks.some((task) => typeof task === "object" && task !== null && "carried" in task),
-      )
-      expect(tasks).toContainEqual({
-        claimToken: registration.claimToken,
-        secret: registration.secret,
-        sessionId: threadId,
-        carried: "outbox:42",
-      })
-      const failed = {
-        event: "turn-ended",
-        refused: true,
-        outcome: {
-          sequence: 2,
-          providerError: { message: "Codex reported a provider error (HTTP 429)", httpStatus: 429 },
-        },
-      }
-      const capability = {
-        claimToken: registration.claimToken,
-        secret: registration.secret,
-        sessionId: threadId,
-        generation: 3,
-      }
-      const refusal = {
-        ...capability,
-        sequence: 2,
-        outcome: "refused",
-        message: "Codex reported a provider error (HTTP 429)",
-        httpStatus: 429,
-        unprompted: true,
-        carried: "outbox:42",
-      }
-      if (response !== "accepted") {
-        const priorEvents = `ready\n${"handled\n".repeat(4)}`
-        await until(
-          "the lifecycle to acknowledge inputs before the outcome",
-          () => progress.text() === priorEvents || lifecycle.exitCode !== null,
-        )
-        expect(progress.text()).toBe(priorEvents)
-        lifecycle.stdin.write(`${JSON.stringify(failed)}\n`)
-        await lifecycle.stdin.flush()
-        if (typeof response === "object") {
-          if (response.keepsLifecycle === true) {
-            const handled = `${priorEvents}handled\n`
-            await until(
-              "the lifecycle to acknowledge the turn after the daemon refuses its outcome",
-              () => lifecycle.exitCode !== null || progress.text() === handled,
-            )
-            expect(progress.text()).toBe(handled)
-            expect(outcomes).toEqual([refusal])
-            lifecycle.stdin.write(
-              `${JSON.stringify({ event: "turn-started" })}\n` +
-                `${JSON.stringify({ event: "turn-ended", outcome: { sequence: 3 } })}\n`,
-            )
-            await lifecycle.stdin.flush()
-            await lifecycle.stdin.end()
-            expect(
-              await settled(
-                "the lifecycle to exit after reporting a later event",
-                lifecycle.exited,
-              ),
-            ).toBe(0)
-            expect(await progress.ended).toBe(`${handled}handled\nhandled\n`)
-            expect(outcomes).toEqual([
-              refusal,
-              { ...capability, sequence: 3, outcome: "clean", unprompted: true },
-            ])
-          } else {
-            await until(
-              "the lifecycle to exit or acknowledge the unrelated refusal",
-              () => lifecycle.exitCode !== null || progress.text() !== priorEvents,
-            )
-            expect(progress.text()).toBe(priorEvents)
-            expect(
-              await settled("the lifecycle to exit after an unrelated refusal", lifecycle.exited),
-            ).not.toBe(0)
-            expect(await progress.ended).toBe(priorEvents)
-            expect(outcomes).toEqual([refusal])
-          }
-          return
+  expect(steps).toEqual(["register", "register", "claim", "remember"])
+  expect(lines).toEqual([expect.stringContaining("this session has no relay subject")])
+})
+
+test("a Codex thread whose role an earlier process of it holds says that it waits, asks again and gives up at its deadline", async () => {
+  const marker = await publishedRole()
+  const began = performance.now()
+  const lines: string[] = []
+  let asked = 0
+  const attaching = attachCodexEnvoyRole({
+    marker,
+    sessionID: () => threadId,
+    ended: () => false,
+    client: {
+      async setRole() {
+        asked += 1
+        return { claimed: false, holder: threadId }
+      },
+    },
+    clientInstanceID: "active-envoy-instance",
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
+      stopping: () => false,
+    },
+    signal: new AbortController().signal,
+    timeoutMs: 500,
+    log: (line) => lines.push(line),
+  })
+  await expect(settled("the attachment to give up", attaching)).rejects.toThrow(
+    registration.claimToken,
+  )
+  expect(performance.now() - began).toBeLessThan(ROLE_CLAIM_RETRY_MS)
+  expect(asked).toBeGreaterThan(1)
+  expect(lines).toHaveLength(1)
+})
+
+async function claimThatWaits(whileItWaits: (thread: { id: string; ended: boolean }) => void) {
+  const thread: { id: string; ended: boolean } = { id: threadId, ended: false }
+  const steps: string[] = []
+  const attach = codexRoleAttachment({
+    marker: await publishedRole(),
+    sessionID: () => thread.id,
+    ended: () => thread.ended,
+    client: {
+      async setRole() {
+        steps.push("claim")
+        return {
+          claimed: true,
+          interest: { session_id: threadId, machine_id: "fixture", dir: "/work", topics: [] },
+          warnings: [],
         }
-        if (response === "permanent") {
-          await until(
-            "the lifecycle to exit or acknowledge the rejected outcome",
-            () => lifecycle.exitCode !== null || progress.text() !== priorEvents,
-          )
-          expect(outcomes).toEqual([refusal, refusal, refusal])
-          expect(progress.text()).toBe(priorEvents)
-          expect(
-            await settled("the lifecycle to exit after retry exhaustion", lifecycle.exited),
-          ).not.toBe(0)
-          expect(await progress.ended).toBe(priorEvents)
-          return
-        }
-        await until(
-          "the lifecycle to retry the carried outcome or finish handling it",
-          () =>
-            outcomes.length >= 2 || progress.text() !== priorEvents || lifecycle.exitCode !== null,
-        )
-        expect(outcomes).toEqual([refusal, refusal])
-        expect(progress.text()).toBe(priorEvents)
-        replyToRetry.resolve()
-        await lifecycle.stdin.end()
-        expect(
-          await settled("the lifecycle to exit after the accepted retry", lifecycle.exited),
-        ).toBe(0)
-        expect(await progress.ended).toBe(`${priorEvents}handled\n`)
-        expect(outcomes).toEqual([refusal, refusal])
-        return
-      }
-      const events = [
-        { event: "probe" },
-        failed,
-        failed,
-        { event: "turn-started" },
-        { event: "turn-ended", refused: true },
-        { event: "turn-started" },
-        {
-          event: "turn-ended",
-          refused: true,
-          outcome: { sequence: 4, providerError: { message: "Invalid status", httpStatus: 700 } },
-        },
-        { event: "turn-started", text: "Direct daemon prompt" },
-        { event: "turn-ended", lastAssistantText: "The prompt succeeded." },
-        { event: "turn-started" },
-        { event: "turn-ended", outcome: { sequence: 6 } },
-        { event: "probe" },
-      ]
-      lifecycle.stdin.write(events.map((event) => `${JSON.stringify(event)}\n`).join(""))
-      await lifecycle.stdin.flush()
-      await until(
-        "the lifecycle to report the queued outcomes",
-        () => outcomes.length >= 2 || lifecycle.exitCode !== null,
-      )
-      expect(outcomes).toEqual([
-        refusal,
-        { ...capability, sequence: 6, outcome: "clean", unprompted: true },
-      ])
-      await lifecycle.stdin.end()
-      expect(await lifecycle.exited).toBe(0)
-      expect(await progress.ended).toBe(`ready\n${"handled\n".repeat(4 + events.length)}`)
-      expect(await errors).toContain("the Codex bridge sent an invalid turn outcome")
-    } finally {
-      replyToRetry.resolve()
-      if (lifecycle.exitCode === null) lifecycle.kill()
-      await lifecycle.exited
-    }
-  } finally {
-    await daemon.stop(true)
-  }
+      },
+    },
+    clientInstanceID: "active-envoy-instance",
+    session: {
+      async ensureRegistered() {
+        steps.push("register")
+        if (steps.length === 1) throw new NoRelaySubjectError("this session has no relay subject")
+      },
+      async rememberRole() {
+        steps.push("remember")
+      },
+      whileClaiming: (_role, claim) => claim(),
+      stopping: () => false,
+    },
+    signal: new AbortController().signal,
+    log: () => whileItWaits(thread),
+  })
+  return { attach, steps, thread }
 }
 
-test("the native lifecycle reports a failed queued task with its carried delivery", () =>
-  checkQueuedOutcome("accepted"))
+test("a Codex thread that is left while its claim waits registers no more and claims nothing", async () => {
+  const { attach, steps } = await claimThatWaits((thread) => {
+    thread.id = childId
+  })
+  await attach()
+  expect(steps).toEqual(["register"])
+})
 
-test("Codex queued outcome retries the same carried refusal before acknowledging the event", () =>
-  checkQueuedOutcome("retry"))
+test("a Codex thread that ends while its claim waits registers no more and claims nothing until it is resumed, then claims once", async () => {
+  const { attach, steps, thread } = await claimThatWaits((waiting) => {
+    waiting.ended = true
+  })
+  await attach()
+  expect(steps).toEqual(["register"])
 
-test("Codex queued outcome exits without acknowledging a carried refusal after three rejected attempts", () =>
-  checkQueuedOutcome("permanent"))
+  thread.ended = false
+  await attach()
+  await attach()
+  expect(steps).toEqual(["register", "register", "claim", "remember"])
+})
 
-const stalePluginText = stalePluginRefusals.stale.error
-for (const { name, ...refusal } of [
-  {
-    name: "a stale plugin",
-    status: 409,
-    body: stalePluginRefusals.stale,
-    keepsLifecycle: true,
-  },
-  {
-    name: "a missing plugin contract",
-    status: 409,
-    body: stalePluginRefusals.unrecorded,
-    keepsLifecycle: true,
-  },
-  { name: "a wrong secret", status: 403, body: { error: "Invalid session secret" } },
-  { name: "an absent route", status: 404, body: { error: "not found" } },
-  { name: "a stale generation", status: 409, body: { error: "Stale generation" } },
-  { name: "a malformed refusal", status: 409, body: { message: stalePluginText } },
-  {
-    name: "another conflict",
-    status: 409,
-    body: { error: `another conflict: ${stalePluginText}` },
-  },
-  { name: "stale plugin text with HTTP 403", status: 403, body: stalePluginRefusals.stale },
-  {
-    name: "stale plugin text with a refusal code",
-    status: 409,
-    body: { ...stalePluginRefusals.stale, code: "STALE_PLUGIN_CONTRACT" },
-  },
-  {
-    name: "stale plugin text with a trailing newline",
-    status: 409,
-    body: { error: `${stalePluginText}\n` },
-  },
-] as const) {
-  const action = "keepsLifecycle" in refusal ? "continues" : "stops"
-  test(`Codex queued outcome ${action} on ${name}`, () => checkQueuedOutcome(refusal))
-}
+test("a Codex thread that ends and is resumed while its claim waits goes on with that claim", async () => {
+  const ended = Promise.withResolvers<void>()
+  const { attach, steps, thread } = await claimThatWaits((waiting) => {
+    waiting.ended = true
+    ended.resolve()
+  })
+  const claiming = attach()
+  await settled("the thread to end while its claim waits", ended.promise)
+  thread.ended = false
+  await Promise.all([claiming, attach()])
+  expect(steps).toEqual(["register", "register", "claim", "remember"])
+})
 
 async function checkPhaseNotice(activity: "probe" | "tool-call"): Promise<void> {
-  useRowGuard(7_000)
   const home = scratch()
   const configFile = join(home, "envoy.json")
   const tokenFile = join(home, "projected-token")
@@ -897,6 +1190,7 @@ async function checkPhaseNotice(activity: "probe" | "tool-call"): Promise<void> 
       home,
       daemon: daemon.url.origin,
       generation: registration.generation,
+      ...(activity === "tool-call" && { holdQueue: "answer" }),
       env: {
         AGENT_SECRETS_KEY_DIR: home,
         AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
@@ -914,23 +1208,22 @@ async function checkPhaseNotice(activity: "probe" | "tool-call"): Promise<void> 
         { event: "turn-started", text: "Implement the change." },
         { event: "turn-ended", lastAssistantText: "The implementation still needs work." },
       )
-      const reminder = await until("the phase reminder to reach the native queue", async () => {
-        const queued = Bun.file(role.queuedReminder)
-        return (await queued.exists()) && queued.text()
-      })
-      expect(reminder).toContain("the implementation still owed")
+      const reminder = await until(
+        "the phase reminder to reach the native queue",
+        () => role.queued[0],
+      )
+      expect(reminder.text).toContain("the implementation still owed")
       if (activity === "tool-call") {
-        await role.send(
-          { event: "turn-started" },
-          { event: "turn-input", text: reminder.slice("--message=".length) },
-        )
+        await role.send({ event: "turn-started" }, { event: "turn-input", ...reminder })
         await role.handled()
         const phase = Bun.file(join(home, `phase-${threadId}.json`))
         expect(await phase.json()).toMatchObject({ count: 1 })
+        role.releaseQueue()
         await role.send({ event: "tool-call" })
         const exit = await role.finish()
         expect(await phase.json()).toMatchObject({ count: 0 })
         expect(exit).toEqual({ code: 0, stderr: "" })
+        expect(taskReads).toBe(1)
         expect(published).toEqual([])
         expect(trades).toEqual([])
         return
@@ -970,8 +1263,275 @@ test("Codex phase notices use the configured listener and the parent thread's br
 test("Codex joint phase ordering resets the unanswered reminder count on a matched tool call", () =>
   checkPhaseNotice("tool-call"))
 
+function owingDaemon(beforeTask?: () => Promise<void>, claim = () => registration) {
+  return Bun.serve({
+    port: 0,
+    hostname: loopbackHost(),
+    async fetch(request) {
+      switch (new URL(request.url).pathname) {
+        case "/legion/v1/claims/register":
+          return Response.json(claim())
+        case "/legion/v1/claims/ready":
+          return new Response(null, { status: 204 })
+        case "/legion/v1/claims/owed":
+          return Response.json({ owes: true, work: "the implementation" })
+        case "/legion/v1/claims/task":
+          await beforeTask?.()
+          return Response.json({ task: "" })
+        default:
+          return new Response(null, { status: 404 })
+      }
+    },
+  })
+}
+
+test.each([
+  {
+    fault: "is gone",
+    recorded: false,
+    cause: (root: string) => rename(root, `${root}.aside`),
+  },
+  {
+    fault: "takes no file",
+    recorded: false,
+    async cause(root: string) {
+      await rename(join(root, threadId), join(root, "aside"))
+      await writeFile(join(root, threadId), "")
+    },
+  },
+  {
+    fault: "is open to others",
+    recorded: true,
+    cause: (root: string) => chmod(root, 0o755),
+  },
+])(
+  "a phase reminder reaches Codex when the directory of its record $fault",
+  async ({ cause, recorded }) => {
+    const home = scratch()
+    let caused: Promise<void> | undefined
+    const daemon = owingDaemon(() => {
+      caused ??= cause(join(home, ".legion-phase-news"))
+      return caused
+    })
+    try {
+      const role = await startPhaseFixture({
+        home,
+        daemon: daemon.url.origin,
+        generation: registration.generation,
+        env: { LEGION_STALL_REMINDER_MS: "25" },
+      })
+      try {
+        await role.send(
+          { event: "turn-started", text: "Implement the change." },
+          { event: "turn-ended", lastAssistantText: "The implementation still needs work." },
+        )
+        const reminder = await until("the phase reminder to reach the native queue", () => {
+          expect(role.stderr()).not.toContain("did not reach this worker")
+          return role.queued[0]
+        })
+        expect(reminder.text).toContain("the implementation still owed")
+        expect(isCodexReminder(home, threadId, reminder.clientId)).toBe(recorded)
+        if (!recorded) {
+          await until("the warning that the reminder has no record", () =>
+            role.stderr().includes("legion: a Codex phase reminder is sent with no record: "),
+          )
+        }
+      } finally {
+        await role.kill()
+      }
+    } finally {
+      await daemon.stop(true)
+    }
+  },
+)
+
+test("a phase reminder that Codex took without an answer still says that it has no record", async () => {
+  const home = scratch()
+  let caused: Promise<void> | undefined
+  const daemon = owingDaemon(() => {
+    caused ??= rename(join(home, ".legion-phase-news"), join(home, "aside"))
+    return caused
+  })
+  try {
+    const role = await startPhaseFixture({
+      home,
+      daemon: daemon.url.origin,
+      generation: registration.generation,
+      queueLeaves: true,
+      env: { LEGION_STALL_REMINDER_MS: "25" },
+    })
+    try {
+      await role.send(
+        { event: "turn-started", text: "Implement the change." },
+        { event: "turn-ended", lastAssistantText: "The implementation still needs work." },
+      )
+      await until("the failed send to be reported", () =>
+        role.stderr().includes("did not reach this worker"),
+      )
+      expect(role.queued[0]?.text).toContain("the implementation still owed")
+      expect(role.stderr()).toContain("legion: a Codex phase reminder is sent with no record: ")
+      expect(role.stderr()).toContain("legion: The private Codex queue closed before replying")
+    } finally {
+      await role.kill()
+    }
+  } finally {
+    await daemon.stop(true)
+  }
+})
+
+test("a phase reminder that a stop finds on its way to Codex still arrives", async () => {
+  const home = scratch()
+  const ended = "the lifecycle input ended"
+  const preload = join(home, "tell-input-end.ts")
+  await writeFile(
+    preload,
+    `process.stdin.once("end", () => process.stderr.write(${JSON.stringify(`${ended}\n`)}))
+`,
+  )
+  const daemon = owingDaemon()
+  try {
+    const role = await startPhaseFixture({
+      home,
+      daemon: daemon.url.origin,
+      generation: registration.generation,
+      holdQueue: "greeting",
+      lifecyclePreload: preload,
+      env: { LEGION_STALL_REMINDER_MS: "25" },
+    })
+    try {
+      await role.send(
+        { event: "turn-started", text: "Implement the change." },
+        { event: "turn-ended", lastAssistantText: "The implementation still needs work." },
+      )
+      await role.handled()
+      await until("the reminder to dial the native queue", () =>
+        role.queueMethods.includes("initialize"),
+      )
+      const finished = role.finish()
+      await until("the lifecycle to see its input end", () => role.stderr().includes(ended))
+      role.releaseQueue()
+      expect(await finished).toEqual({
+        code: 0,
+        stderr: `${ended}
+`,
+      })
+      expect(role.queued.map(({ text }) => text)).toEqual([
+        expect.stringContaining("the implementation still owed"),
+      ])
+    } finally {
+      await role.kill()
+    }
+  } finally {
+    await daemon.stop(true)
+  }
+})
+
+async function childOf(parent: number) {
+  for (const pid of await readdir("/proc")) {
+    const status = await readFile(`/proc/${pid}/status`, "utf8").catch(() => "")
+    if (!status.includes(`\nPPid:\t${parent}\n`)) continue
+    const parts = async (file: string) =>
+      (await readFile(`/proc/${pid}/${file}`, "utf8")).split("\0")
+    const variables = (await parts("environ")).map((entry) => entry.split("=")[0])
+    return { command: await parts("cmdline"), variables }
+  }
+  return undefined
+}
+
+test.each([
+  { records: "arrives once under its own id", recorded: true },
+  { records: "arrives once also when it cannot be recorded", recorded: false },
+])(
+  "a phase reminder on its way to Codex outlives a killed lifecycle while the queue lives, and $records",
+  async ({ recorded }) => {
+    const home = scratch()
+    const daemon = owingDaemon()
+    try {
+      const role = await startPhaseFixture({
+        home,
+        daemon: daemon.url.origin,
+        generation: registration.generation,
+        holdQueue: "greeting",
+        env: { LEGION_STALL_REMINDER_MS: "25" },
+      })
+      try {
+        await role.send(
+          { event: "turn-started", text: "Implement the change." },
+          { event: "turn-ended", lastAssistantText: "The implementation still needs work." },
+        )
+        await role.handled()
+        await until("the reminder to dial the native queue", () =>
+          role.queueMethods.includes("initialize"),
+        )
+        const sender = await childOf(role.pid)
+        expect(sender?.command.slice(1, 3)).toEqual(["--no-env-file", "--config=/dev/null"])
+        expect(sender?.variables).toContain("LEGION_CODEX_QUEUE_REMOTE")
+        expect(sender?.variables).not.toContain("LEGION_BOOT_TOKEN_FILE")
+        expect(sender?.variables).not.toContain("LEGION_CODEX_CLAIM_FILE")
+        await role.killAlone()
+        if (!recorded) await rename(join(home, ".legion-phase-news"), join(home, "aside"))
+        role.releaseQueue()
+        const reminder = await until(
+          "the reminder to reach the native queue without its lifecycle",
+          () => role.queued[0],
+        )
+        expect(reminder.text).toContain("the implementation still owed")
+        expect(isCodexReminder(home, threadId, reminder.clientId)).toBe(recorded)
+        expect(role.queued).toHaveLength(1)
+      } finally {
+        await role.kill()
+      }
+    } finally {
+      await daemon.stop(true)
+    }
+  },
+)
+
+test("a phase reminder that a killed lifecycle had not sent reaches Codex after the next start", async () => {
+  const home = scratch()
+  let active = registration
+  const daemon = owingDaemon(undefined, () => active)
+  const launch = (holdQueue?: "greeting") =>
+    startPhaseFixture({
+      home,
+      daemon: daemon.url.origin,
+      generation: active.generation,
+      ...(holdQueue !== undefined && { holdQueue }),
+      env: { LEGION_STALL_REMINDER_MS: "25", LEGION_STALL_RESUME_MS: "25" },
+    })
+  try {
+    const first = await launch("greeting")
+    try {
+      await first.send(
+        { event: "turn-started", text: "Implement the change." },
+        { event: "turn-ended", lastAssistantText: "The implementation still needs work." },
+      )
+      await first.handled()
+      await until("the reminder to dial the native queue", () =>
+        first.queueMethods.includes("initialize"),
+      )
+    } finally {
+      await first.kill("SIGKILL")
+    }
+    expect(first.queued).toEqual([])
+    active = { ...registration, generation: registration.generation + 1 }
+    const next = await launch()
+    try {
+      const reminder = await until(
+        "the reminder to reach the native queue after the start",
+        () => next.queued[0],
+      )
+      expect(reminder.text).toContain("the implementation still owed")
+      expect(isCodexReminder(home, threadId, reminder.clientId)).toBe(true)
+    } finally {
+      await next.kill()
+    }
+  } finally {
+    await daemon.stop(true)
+  }
+})
+
 test("an unsent wait report follows the same Codex thread across launch markers", async () => {
-  useRowGuard(7_000)
   const home = scratch()
   const reports: Record<string, unknown>[] = []
   const wait = { id: "wait-before-relaunch", waitingOn: "CI" }
@@ -1106,7 +1666,13 @@ test("the shared zero-fence receipt preserves the host's exact observed wait", a
   const sharedObservation = await readFile(
     new URL("../../contracts/fixtures/codex-phase/observed-wait-7", import.meta.url),
   )
-  const source = { home, sessionID: threadId, claimToken: registration.claimToken, generation: 7 }
+  const source = {
+    home,
+    sessionID: threadId,
+    claimToken: registration.claimToken,
+    generation: 7,
+    retryLockedUntil: neverEnds,
+  }
   const previous = { ...source, generation: 6 }
   writeCodexObservedWait(previous, "previous-generation-wait")
   writeCodexObservedWait(source, observedWaitId)
@@ -1132,7 +1698,6 @@ test("the shared zero-fence receipt preserves the host's exact observed wait", a
 })
 
 test("Codex lifecycle confirms only the matching shared host-hook event", async () => {
-  useRowGuard(7_000)
   const home = socketScratch()
   const waitId = "wait-before-hook"
   const state: {
@@ -1190,6 +1755,7 @@ test("Codex lifecycle confirms only the matching shared host-hook event", async 
         sessionID: threadId,
         claimToken: registration.claimToken,
         generation: registration.generation,
+        retryLockedUntil: neverEnds,
       }
       const item = {
         content: "Example delivery",
@@ -1217,7 +1783,7 @@ test("Codex lifecycle confirms only the matching shared host-hook event", async 
       for (const excluded of [{ ...matching.event, turnId: childId }, conflicting.event]) {
         await role.send(excluded)
         await role.handled()
-        expect(await hasConfirmedCodexHookTake(home, threadId, inbox, inboxEntry)).toBe(false)
+        expect(await hasConfirmedCodexHookTake(source, inbox, inboxEntry)).toBe(false)
         expect(await recordedTakes(home, threadId)).toEqual(new Set())
         expect(reports).toEqual([])
         expect(state.wait?.id).toBe(waitId)
@@ -1225,7 +1791,7 @@ test("Codex lifecycle confirms only the matching shared host-hook event", async 
 
       await role.send(matching.event)
       await role.handled()
-      expect(await hasConfirmedCodexHookTake(home, threadId, inbox, inboxEntry)).toBe(true)
+      expect(await hasConfirmedCodexHookTake(source, inbox, inboxEntry)).toBe(true)
       expect(await recordedTakes(home, threadId)).toEqual(new Set([dispatchMessageId]))
       expect(reports).toEqual([
         {

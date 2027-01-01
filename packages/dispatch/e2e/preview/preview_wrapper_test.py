@@ -143,6 +143,10 @@ print(json.dumps(obj))
         self.stand_in("tailscale", """#!/usr/bin/env bash
 printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
 """)
+        self.stand_in("sleep", """#!/usr/bin/env bash
+if [[ $# == 1 && $1 == 2 ]]; then set -- 0.05; fi
+command -p sleep "$@"
+""")
 
     def stand_in(self, name, source):
         path = self.work / name
@@ -198,6 +202,7 @@ printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
         self.assertEqual(result.returncode, 0, result.stderr)
         manifest = (self.work / "created.yaml").read_text()
         self.assertEqual((self.work / "dry-run.yaml").read_text(), manifest)
+        self.assertNotRegex(manifest, r"@[A-Za-z0-9_.-]+@")
         job = yaml.safe_load(manifest)
         meta = job["metadata"]
         labels = {"owner": "example-owner", "project": "example-project", "metadata.example/session": "example-session"}
@@ -265,6 +270,8 @@ printf '%s\\n' "$@" >> "$STATE/tailscale.calls"
         stdout, container_env = self.check_job("serve", "dispatch-preview")
         self.assertIn("PREVIEW-READY job=example-preview-serve-abcde https://example-preview.example/", stdout)
         env = {entry["name"]: entry["value"] for entry in container_env}
+        archive = {"COMMIT": COMMIT, "ARCHIVE_OBJECT": ARCHIVE["object"], "ARCHIVE_GENERATION": ARCHIVE["generation"], "ARCHIVE_SHA256": ARCHIVE["sha256"]}
+        self.assertEqual({name: env[name] for name in archive}, archive)
         result = self.run_join(env)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertIn("--advertise-tags=tag:example-preview", self.calls("tailscale"))

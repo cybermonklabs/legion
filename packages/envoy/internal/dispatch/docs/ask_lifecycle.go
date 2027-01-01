@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
+	"maps"
 	"slices"
 	"time"
 
@@ -13,30 +13,74 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-type BlockRef struct {
-	ArtifactID string
-	BlockID    string
-}
-
-// kept for one release: roll-window-attributes
-func logUnindexedAskBlocks(logger *slog.Logger, issueKey string, blocks []BlockRef) {
-	for _, block := range blocks {
-		logTo(logger).Warn("dispatch: mark resolved an ask block no settlement indexed before its issue closed",
-			"issue", issueKey, "artifact", block.ArtifactID, "block", block.BlockID)
-	}
-}
-
 var errSettleJoined = errors.New("docs: an issue's documents settle outside every transaction")
 
-const issueDocumentIDs = `select a.id::text from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) order by a.id`
+var errStillOwesSettlement = errors.New("the document still owes a settlement")
 
-const issueDocumentRooms = `select a.id::text from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) order by a.id`
+const (
+	liveIssueDocuments = `from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)`
+	notRetired         = ` and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
+	owesSettlement     = `exists (select from doc_settlements_pending p where p.artifact_id = a.id)`
+	namedOrOwing       = ` and (a.id = any($2::uuid[]) or ` + owesSettlement + `)`
+
+	issueDocumentIDs    = `select a.id::text ` + liveIssueDocuments + notRetired + ` order by a.id`
+	issueDocumentRooms  = `select a.id::text ` + liveIssueDocuments + ` order by a.id`
+	owingIssueDocuments = `select a.id::text ` + liveIssueDocuments + notRetired + namedOrOwing + ` order by a.id`
+	owingIssueRooms     = `select a.id::text ` + liveIssueDocuments + namedOrOwing + ` order by a.id`
+)
+
+var issueDocumentsToShow = `select a.id::text ` + liveIssueDocuments + notRetired + `
+		and (a.id = any($2::uuid[])
+			or (select 1 from doc_settlements_pending p where p.artifact_id = a.id) is not null
+			or (select 1 from document_blocks b
+				where b.artifact_id = a.id and (b.block_id in (select unnest($3::text[]))) is true limit 1) is not null
+			or ` + refs.BlockIndexOwedSQL("a", newestDocumentVersion("v.number")) + `
+			or (select 1 from document_blocks b where b.artifact_id = a.id limit 1) is null
+				and coalesce(` + newestDocumentVersion(versions.DocumentSizeOf("v")) + `, 1) > 0)
+		order by a.id`
+
+func newestDocumentVersion(column string) string {
+	return `(select ` + column + ` from artifact_versions v
+		where v.artifact_id = a.id and ` + versions.IsDocument("v") + ` order by v.number desc limit 1)`
+}
+
+// ClaimIssueDocuments claims each document that WriteIssueAskStates can change, in the opening of the
+// write (store.ClaimDocument).
+func ClaimIssueDocuments(ctx context.Context, tx pgx.Tx, issueKey string) error {
+	documents, err := listDocuments(ctx, tx, issueDocumentIDs, issueKey)
+	if err != nil {
+		return err
+	}
+	return store.ClaimDocument(tx, store.IssueOwner(issueKey), documents...)
+}
+
+func listDocuments(ctx context.Context, q store.Queryer, sql string, args ...any) ([]string, error) {
+	rows, err := q.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list the issue's documents: %w", err)
+	}
+	documents, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("list the issue's documents: %w", err)
+	}
+	return documents, nil
+}
+
+// IssueDocumentLive reports whether artifact is a document of issue that is neither retired nor deleted.
+func IssueDocumentLive(ctx context.Context, q store.Queryer, issue, artifact string) (live bool, err error) {
+	err = q.QueryRow(ctx, `select exists (select `+liveIssueDocuments+notRetired+` and a.id::text = $2)`, issue, artifact).Scan(&live)
+	return live, err
+}
 
 type lifecycleWriteContextKey struct{}
 
@@ -49,54 +93,105 @@ func isLifecycleWrite(ctx context.Context) bool {
 	return lifecycle
 }
 
-func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, markUnindexed bool) ([]BlockRef, error) {
-	tx, joined := txFromContext(ctx)
-	if !joined {
-		return nil, errUnjoined
+// LateStates is what a repair of a closed issue also writes into the documents that it opens anyway:
+// the questions that ended before it, and the blocks that have no question, which lose their stored
+// state.
+type LateStates struct{ Ended []asks.Ask }
+
+// CopyWrite says when a document that only copies an issue's questions gets the states of a write.
+type CopyWrite int
+
+const (
+	// CopiesNow writes the states into every document that can show one of the questions.
+	CopiesNow CopyWrite = iota
+	// CopiesAtSettlement writes them into the documents that ask the questions, and into those that
+	// the same transaction changed or settled. Each other document owes its settlement instead.
+	CopiesAtSettlement
+)
+
+func documentsToShow(ctx context.Context, tx pgx.Tx, issueKey string, shown []asks.Ask) ([]string, error) {
+	var blocks []string
+	for _, ask := range shown {
+		if ask.BlockID == nil {
+			continue
+		}
+		if len(*ask.BlockID) > text.MaxBlockIDBytes {
+			return listDocuments(ctx, tx, issueDocumentIDs, issueKey)
+		}
+		blocks = append(blocks, *ask.BlockID)
 	}
-	if len(asks) == 0 && !markUnindexed {
-		return nil, nil
+	return listDocuments(ctx, tx, issueDocumentsToShow, issueKey, queueFor(ctx, tx).changedDocuments(), blocks)
+}
+
+func oweCopiesTheirSettlement(ctx context.Context, tx pgx.Tx, documents []string, shown []asks.Ask) (opened []string, err error) {
+	ledger := ledgerFrom(ctx)
+	asking := make(map[string]struct{}, len(shown))
+	for _, ask := range shown {
+		if ask.BlockID != nil && ask.BlockArtifactID != nil {
+			asking[*ask.BlockArtifactID] = struct{}{}
+		}
 	}
-	// kept for one release: roll-window-attributes
-	// kept for one release: stored-ask-state
-	twoBuilds, err := anotherBuildServes(ctx, tx)
-	if err != nil {
+	var owing []string
+	for _, document := range documents {
+		_, asks := asking[document]
+		if _, changed := ledger.live[document]; asks || changed {
+			opened = append(opened, document)
+		} else {
+			owing = append(owing, document)
+		}
+	}
+	if len(owing) == 0 {
+		return opened, nil
+	}
+	if err := markSettlementPending(ctx, tx, owing, nil, false, true, nil, false); err != nil {
 		return nil, err
 	}
-	given := asksByID(asks)
-	rows, err := tx.Query(ctx, issueDocumentIDs, issueKey)
-	if err != nil {
-		return nil, fmt.Errorf("list the issue's documents: %w", err)
+	ledger.owedSettlements = append(ledger.owedSettlements, owing...)
+	return opened, nil
+}
+
+func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, shown []asks.Ask, actor model.Actor, late *LateStates, copies CopyWrite) error {
+	tx, joined := txFromContext(ctx)
+	if !joined {
+		return errUnjoined
 	}
-	documents, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if late == nil && !slices.ContainsFunc(shown, func(ask asks.Ask) bool { return ask.BlockID != nil }) {
+		return nil
+	}
+	documents, err := documentsToShow(ctx, tx, issueKey, shown)
 	if err != nil {
-		return nil, fmt.Errorf("list the issue's documents: %w", err)
+		return err
+	}
+	if copies == CopiesAtSettlement {
+		if documents, err = oweCopiesTheirSettlement(ctx, tx, documents, shown); err != nil {
+			return err
+		}
+	}
+	// kept for one release: stored-ask-state
+	given := asksByID(shown)
+	if late != nil {
+		maps.Copy(given, asksByID(late.Ended))
 	}
 	ctx = withLifecycleWrite(withOwnerVerified(ctx))
 	owner := artifactOwner{IssueKey: &issueKey}
-	var unindexed []BlockRef
 	for _, document := range documents {
 		retired, err := retiredUnderOwnerLock(ctx, tx, document)
 		if err != nil {
-			return nil, fmt.Errorf("read whether document %s is retired: %w", document, err)
+			return fmt.Errorf("read whether document %s is retired: %w", document, err)
 		}
 		if retired {
 			continue
 		}
-		marked, err := s.writeDocumentAskStates(ctx, tx, document, owner, given, actor, markUnindexed, twoBuilds)
-		if err != nil {
-			return nil, fmt.Errorf("write the ask states of document %s: %w", document, err)
+		if err := s.writeDocumentAskStates(ctx, tx, document, owner, given, actor, late != nil); err != nil {
+			return fmt.Errorf("write the ask states of document %s: %w", document, err)
 		}
-		unindexed = append(unindexed, marked...)
 	}
-	// kept for one release: roll-window-attributes
-	logUnindexedAskBlocks(s.logger, issueKey, unindexed)
-	return unindexed, nil
+	return nil
 }
 
-func asksByID(asks []model.Ask) map[string]model.Ask {
-	given := make(map[string]model.Ask, len(asks))
-	for _, ask := range asks {
+func asksByID(listed []asks.Ask) map[string]asks.Ask {
+	given := make(map[string]asks.Ask, len(listed))
+	for _, ask := range listed {
 		given[ask.ID] = ask
 	}
 	return given
@@ -107,66 +202,63 @@ func (s *Service) writeDocumentAskStates(
 	tx pgx.Tx,
 	artifactID string,
 	owner artifactOwner,
-	asks map[string]model.Ask,
+	moved map[string]asks.Ask,
 	actor model.Actor,
-	markUnindexed, twoBuilds bool,
-) ([]BlockRef, error) {
-	given := func(row model.Ask) (model.Ask, bool) {
-		ask, wanted := asks[row.ID]
+	stripUnindexed bool,
+) error {
+	given := func(row asks.Ask) (asks.Ask, bool) {
+		ask, wanted := moved[row.ID]
 		return ask, wanted
 	}
-	var writes *issueAskStateWrites
 	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
 		if current.Node() == nil {
 			s.log().Warn("dispatch: leave the ask blocks of a document outside Proof schema as they are", "artifact", artifactID)
 			return nil
 		}
-		var err error
-		writes, err = readIssueAskStateWrites(ctx, tx, artifactID, owner, current.Node(), given, markUnindexed, twoBuilds)
-		if err != nil || writes.empty() {
+		writes, err := readIssueAskStateWrites(ctx, tx, artifactID, owner, current.Node(), given, stripUnindexed)
+		if err != nil || !writes.changedTree() {
 			return err
 		}
-		_, err = rewriteLive(doc, nil, writes.apply)
+		_, err = rewriteLive(doc, writes.repairLive)
 		return err
 	})
 	switch {
 	case err == nil, errors.Is(err, websocket.ErrNoChanges):
+		return nil
 	case errors.Is(err, ErrDocumentUnloadable) && !errors.Is(err, ErrServiceUnavailable):
 		logged := []any{"project", owner.Project, "artifact", artifactID, "error", LoggedError(err)}
 		if owner.IssueKey != nil {
 			logged = []any{"issue", *owner.IssueKey, "artifact", artifactID, "error", LoggedError(err)}
 		}
 		s.log().Warn("dispatch: leave the ask blocks of a document whose history cannot load as they are", logged...)
-		return nil, nil
+		return nil
+	case errors.Is(err, ErrDocumentTooLarge):
+		s.log().Warn("dispatch: leave the ask blocks of a document at its size limit as they are", "artifact", artifactID, "error", LoggedError(err))
+		return nil
 	default:
-		return nil, err
+		return err
 	}
-	if writes == nil {
-		return nil, nil
-	}
-	// kept for one release: roll-window-attributes
-	return writes.marked, nil
 }
 
-const reopenOwedAskDocuments = `
+var reopenOwedAskDocuments = `
 	select a.id::text from artifacts a
 	where a.issue_key = $1 and a.kind = 'doc'
 		and not exists (select from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
 		and (exists (select from doc_ask_block_authors b where b.artifact_id = a.id)
 			or a.id = any($6::uuid[])
 			or exists (
-				select from asks k
+				select from ` + askrows.Unchecked(askrows.ID, askrows.BlockArtifactID, askrows.BlockID, askrows.RowOpen) + ` k
 				where k.block_artifact_id = a.id and k.block_id is not null
-					and (k.state = 'open' or k.id = any($5::uuid[])))
+					and (k.row_open or k.id = any($5::uuid[])))
 			or exists (
-				select from asks k
-				where k.block_artifact_id = a.id and k.block_id is not null and k.state = 'resolved'
-					and k.resolution->>'kind' = 'retracted'
-					and ((k.resolution->'actor'->>'kind' = $2 and k.resolution->'actor'->>'id' = $3)
-						or starts_with(k.resolution->>'reason', $4))))
+				select from ` + askrows.Unchecked(askrows.BlockArtifactID, askrows.BlockID, askrows.RowState, askrows.RowResolution) + ` k
+				where k.block_artifact_id = a.id and k.block_id is not null and k.row_state = 'resolved'
+					and k.row_resolution->>'kind' = 'retracted'
+					and ((k.row_resolution->'actor'->>'kind' = $2 and k.row_resolution->'actor'->>'id' = $3)
+						or starts_with(k.row_resolution->>'reason', $4))))
 	order by a.id`
 
-func (s *Service) MarkReopenOwedAskDocuments(ctx context.Context, issueKey string) error {
+func (s *Service) MarkReopenOwedAskDocuments(ctx context.Context, issueKey string, reopened []string) error {
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return errUnjoined
@@ -179,8 +271,8 @@ func (s *Service) MarkReopenOwedAskDocuments(ctx context.Context, issueKey strin
 			}
 		}
 	}
-	rows, err := tx.Query(ctx, reopenOwedAskDocuments, issueKey, SettlementActor.Kind, SettlementActor.ID, SettlementRetractionReason,
-		restoredAsksOf(ctx, tx), authored)
+	rows, err := tx.Query(ctx, reopenOwedAskDocuments, issueKey, SettlementActor.Kind, SettlementActor.ID, asks.SettlementRetractionReason,
+		reopened, authored)
 	if err != nil {
 		return fmt.Errorf("list the issue's documents whose ask blocks wait for its reopen: %w", err)
 	}
@@ -213,12 +305,19 @@ func FollowedDocuments(documents []model.AskApprovalDocument, versions []ClosedI
 	return followed
 }
 
-func (s *Service) ClosedIssueVersions(ctx context.Context, issueKey string) ([]ClosedIssueVersion, error) {
+// ClosedIssueVersions returns the latest version of each document of issueKey that a reopen can move
+// an approval or an approval request to. The caller passes in restored the documents that the
+// requests it opens again name, since the store does not hold those requests as open yet.
+func (s *Service) ClosedIssueVersions(ctx context.Context, issueKey string, restored []model.AskApprovalDocument) ([]ClosedIssueVersion, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return nil, errUnjoined
 	}
-	rows, err := tx.Query(ctx, issueDocumentEditSources, issueKey)
+	named := queueFor(ctx, tx).versionedDocuments()
+	for _, document := range restored {
+		named = append(named, document.ArtifactID)
+	}
+	rows, err := tx.Query(ctx, versionsAReopenFollows, issueKey, named)
 	if err != nil {
 		return nil, fmt.Errorf("list the issue's documents: %w", err)
 	}
@@ -249,9 +348,16 @@ func (s *Service) ClosedIssueVersions(ctx context.Context, issueKey string) ([]C
 		if err != nil {
 			return nil, fmt.Errorf("read the latest version of document %s: %w", document.artifactID, err)
 		}
-		owed, err := contentChangedSinceVersion(ctx, tx, document.artifactID, latest.docUpdateVersion)
+		changed, err := contentChangedSinceVersion(ctx, tx, document.artifactID, latest.docUpdateVersion)
 		if err != nil {
 			return nil, fmt.Errorf("read the updates of document %s after its latest version: %w", document.artifactID, err)
+		}
+		pending := pendingRoomOf(ctx, tx, document.artifactID)
+		owed := pending != nil && pending.changed
+		if changed && !owed {
+			if owed, err = settlementPending(ctx, tx, document.artifactID); err != nil {
+				return nil, fmt.Errorf("read whether document %s owes a settlement: %w", document.artifactID, err)
+			}
 		}
 		if !owed {
 			versions = append(versions, ClosedIssueVersion{artifactID: document.artifactID, version: latest.Version, stored: latest.stored(), mover: mover})
@@ -270,23 +376,37 @@ func (s *Service) FollowClosedIssueVersions(ctx context.Context, issueKey string
 			return fmt.Errorf("follow the latest version of document %s: %w", version.artifactID, err)
 		}
 	}
-	return (writeStatement{
-		sql: dropSettledClosedEditSources, args: []any{issueKey},
-		what: "delete the closed edit sources of the issue's settled documents", ownerRule: store.OwnerMaintainsDocumentWork,
-	}).write(ctx, tx)
+	return writeExec(ctx, tx, "delete the closed edit sources of the issue's settled documents", dropSettledClosedEditSources, issueKey)
 }
+
+const followedDocuments = `
+		select a.id, latest.number, case when review.state = 'approved' then review.version end as approved
+		from artifacts a
+		cross join lateral (select max(v.number) as number from artifact_versions v where v.artifact_id = a.id) latest
+		left join lateral (
+			select state, version from artifact_reviews
+			where artifact_id = a.id and ` + CurrentReviewAuthoritySQL + `
+			order by ` + ReviewOrder + `
+			limit 1
+		) review on true
+		where a.issue_key = $1 and a.kind = 'doc'
+			and not exists (select from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
+			and (review.state = 'approved' and review.version < latest.number or a.id::text = any($2::text[]))`
+
+var versionsAReopenFollows = `
+	with moved as (
+		select id from (` + followedDocuments + `) followed
+		union
+		select a.id ` + liveIssueDocuments + ` and a.id::text in (` + asks.DocumentsOfOpenRequests + `)
+	)
+	select moved.id::text, kept.last_actor
+	from moved left join doc_closed_edit_sources kept on kept.artifact_id = moved.id
+	order by moved.id`
 
 type closedEditSource struct {
 	artifactID string
 	lastActor  []byte
 }
-
-const issueDocumentEditSources = `
-	select a.id::text, kept.last_actor
-	from artifacts a left join doc_closed_edit_sources kept on kept.artifact_id = a.id
-	where a.issue_key = $1 and a.kind = 'doc'
-		and not exists (select from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
-	order by a.id`
 
 const dropSettledClosedEditSources = `
 	delete from doc_closed_edit_sources kept
@@ -295,7 +415,7 @@ const dropSettledClosedEditSources = `
 		and not exists (select from doc_settlements_pending p where p.artifact_id = kept.artifact_id)`
 
 func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIssueVersion) error {
-	if err := moveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, latest.stored, nil, latest.mover, nil, true, s.origins); err != nil {
+	if err := moveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, latest.stored, nil, latest.mover, nil, true); err != nil {
 		return err
 	}
 	if err := refuseSecondCarry(ctx, tx, latest.artifactID); err != nil {
@@ -305,20 +425,10 @@ func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIss
 	if err != nil || newest == nil || newest.State != "approved" || newest.Version >= latest.version.Number {
 		return err
 	}
-	tree, err := latest.stored.Tree()
-	if err != nil {
+	if err := latest.stored.Admit(); err != nil {
 		return skipUnreadableVersion(s.logger, latest.artifactID, latest.version.Number, err)
 	}
-	return s.carryStandingApproval(ctx, tx, latest.artifactID, latest.version.Number, renderedTree{tree: tree, markdown: latest.stored.Text}, *newest, decisionStepCases{}, eventSink(ctx))
-}
-
-type issueAskStateWrites struct {
-	artifactID string
-	writes     settlementReconciliation
-	// kept for one release: roll-window-attributes
-	repeats []repeatedAskBlock
-	// kept for one release: roll-window-attributes
-	marked []BlockRef
+	return s.carryStandingApproval(ctx, tx, latest.artifactID, latest.version, renderedTree{markdown: latest.stored.Text}, *newest, eventSink(ctx))
 }
 
 func readIssueAskStateWrites(
@@ -327,30 +437,26 @@ func readIssueAskStateWrites(
 	artifactID string,
 	owner artifactOwner,
 	tree *pmdoc.Node,
-	wanted func(row model.Ask) (model.Ask, bool),
-	markUnindexed, twoBuilds bool,
-) (*issueAskStateWrites, error) {
-	found := &issueAskStateWrites{artifactID: artifactID}
-	blocks, repeats := readableAskBlocks(tree)
-	// kept for one release: roll-window-attributes
-	if markUnindexed && twoBuilds {
-		found.repeats = repeats
-	}
+	wanted func(row asks.Ask) (asks.Ask, bool),
+	stripUnindexed bool,
+) (settlementReconciliation, error) {
+	var writes settlementReconciliation
+	blocks := readableAskBlocks(tree)
 	if len(blocks) == 0 {
-		return found, nil
+		return writes, nil
 	}
 	read, err := readBlockAsks(ctx, tx, artifactID, &owner, blocks, readCopiedAskSources)
 	if err != nil {
-		return nil, err
+		return settlementReconciliation{}, err
 	}
 	rows, sources := read.rows, read.sources
 	// kept for one release: stored-ask-state
-	kept, err := shownAsks(ctx, tx, twoBuilds, read)
+	kept, err := shownAsks(ctx, tx, read)
 	if err != nil {
-		return nil, err
+		return settlementReconciliation{}, err
 	}
 	// kept for one release: stored-ask-state
-	shown := func(ask, row model.Ask) model.Ask {
+	shown := func(ask, row asks.Ask) asks.Ask {
 		if ask.State != row.State {
 			return ask
 		}
@@ -359,109 +465,36 @@ func readIssueAskStateWrites(
 	for _, block := range blocks {
 		if row, indexed := rows[block.id]; indexed {
 			if ask, write := wanted(row); write && ask.State != "answered" {
-				found.writes.repairs = append(found.writes.repairs, askRepair(block.id, askReadableWrite(twoBuilds, shown(ask, row), "")))
+				writes.repairs = append(writes.repairs, askRepair(block.id, askReadableWrite(shown(ask, row), "")))
 			}
 			continue
 		}
 		if source, copied := sources[block.id]; copied {
 			if ask, write := wanted(source.ask); write {
-				copyWrite := askReadableWrite(twoBuilds, shown(ask, source.ask), source.document)
-				// kept for one release: roll-window-attributes
-				if twoBuilds && ask.State == "answered" {
-					copyWrite = answeredCopyWrite(ask, source.document)
-				}
-				found.writes.repairs = append(found.writes.repairs, askRepair(block.id, copyWrite))
+				writes.repairs = append(writes.repairs, askRepair(block.id, askReadableWrite(shown(ask, source.ask), source.document)))
 			}
 			continue
 		}
-		if markUnindexed {
-			ref := BlockRef{ArtifactID: artifactID, BlockID: block.id}
-			resolve := unindexedAskResolution(twoBuilds)
-			found.writes.repairs = append(found.writes.repairs, askRepair(block.id, func(node *pmdoc.Node) bool {
-				if !resolve(node) {
-					return false
-				}
-				// kept for one release: roll-window-attributes
-				if twoBuilds {
-					found.marked = append(found.marked, ref)
-				}
-				return true
-			}))
+		if stripUnindexed {
+			writes.repairs = append(writes.repairs, askRepair(block.id, withoutStoredAskAttributes))
 		}
 	}
-	return found, nil
+	return writes, nil
 }
 
-func (w *issueAskStateWrites) empty() bool {
-	// kept for one release: roll-window-attributes
-	if len(w.repeats) > 0 {
-		return false
-	}
-	return len(w.writes.repairs) == 0
-}
-
-func (w *issueAskStateWrites) apply(live *pmdoc.Node) bool {
-	repaired := w.writes.repairLive(live)
-	// kept for one release: roll-window-attributes
-	repeated := markRepeatedAskBlocks(live, w.artifactID, w.repeats)
-	// kept for one release: roll-window-attributes
-	w.marked = append(w.marked, repeated...)
-	return repaired || len(repeated) > 0
-}
-
-func closedIssueAskState(row model.Ask) (model.Ask, bool) {
+func closedIssueAskState(row asks.Ask) (asks.Ask, bool) {
 	return row, row.State == "resolved" || row.State == "answered"
 }
 
-// kept for one release: roll-window-attributes
-func answeredCopyWrite(ask model.Ask, copied string) func(*pmdoc.Node) bool {
-	whole := askReadableWith(rollWindowAskAttributes(true, ask, copied))
-	withheld := askReadableWriteWithheld(ask, copied)
-	return func(node *pmdoc.Node) bool {
-		if !whole(attributesOf(node)) {
-			return false
-		}
-		return withheld(node)
-	}
-}
-
-// kept for one release: roll-window-attributes
-func resolveUnindexedAskBlock(node *pmdoc.Node) bool {
-	view := pmdoc.AskOf(node)
-	if state, _ := view.State(); state == pmdoc.AskStateResolved {
-		return false
-	}
-	view.SetState(pmdoc.AskStateResolved)
-	return true
-}
-
-func unindexedAskResolution(twoBuilds bool) func(*pmdoc.Node) bool {
-	// kept for one release: roll-window-attributes
-	if twoBuilds {
-		return resolveUnindexedAskBlock
-	}
-	return withoutStoredAskAttributes
-}
-
-func readableAskBlocks(tree *pmdoc.Node) ([]askBlock, []repeatedAskBlock) {
+func readableAskBlocks(tree *pmdoc.Node) []askBlock {
 	var blocks []askBlock
-	// kept for one release: roll-window-attributes
-	var repeats []repeatedAskBlock
 	seen := map[string]struct{}{}
-	index := -1
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
-		index++
 		id := node.ID()
 		if _, repeated := seen[id]; repeated {
-			// kept for one release: roll-window-attributes
-			if state, _ := pmdoc.AskOf(node).State(); id != "" && state != pmdoc.AskStateResolved {
-				if _, err := parseAskBlock(node); err == nil {
-					repeats = append(repeats, repeatedAskBlock{index: index, id: id})
-				}
-			}
 			return true
 		}
 		seen[id] = struct{}{}
@@ -470,38 +503,7 @@ func readableAskBlocks(tree *pmdoc.Node) ([]askBlock, []repeatedAskBlock) {
 		}
 		return true
 	})
-	return blocks, repeats
-}
-
-// kept for one release: roll-window-attributes
-type repeatedAskBlock struct {
-	index int
-	id    string
-}
-
-// kept for one release: roll-window-attributes
-func markRepeatedAskBlocks(live *pmdoc.Node, artifactID string, repeats []repeatedAskBlock) []BlockRef {
-	if len(repeats) == 0 {
-		return nil
-	}
-	var marked []BlockRef
-	next, index := 0, -1
-	pmdoc.Walk(live, func(node *pmdoc.Node) bool {
-		if !pmdoc.TypeWaitsOnPerson(node.Type) {
-			return true
-		}
-		index++
-		if index < repeats[next].index {
-			return true
-		}
-		repeat := repeats[next]
-		next++
-		if id := node.ID(); id == repeat.id && resolveUnindexedAskBlock(node) {
-			marked = append(marked, BlockRef{ArtifactID: artifactID, BlockID: repeat.id})
-		}
-		return next < len(repeats)
-	})
-	return marked
+	return blocks
 }
 
 const (
@@ -510,23 +512,26 @@ const (
 	issueSettleRetryPause = 20 * time.Millisecond
 )
 
+// SettleIssueDocuments settles each document of the issue that owes a settlement, trying one that
+// stopped short again. The Legion fence's refusal ends it: the fence only rises, so the caller's next
+// settlement would be refused too, and each one reloads a room.
 func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) error {
 	if ledgerFrom(ctx).inTransaction() {
 		return errSettleJoined
 	}
-	rooms, err := s.documentRooms(ctx, "the issue's documents", issueDocumentRooms, issueKey)
+	rooms, err := listDocuments(ctx, s.store.Pool, issueDocumentRooms, issueKey)
 	if err != nil {
 		return err
 	}
-	deadline := s.clock.Now().Add(issueSettleBudget)
+	deadline := s.clock.Now().Add(s.issueSettleBudget)
 	var failures []error
-	for _, room := range rooms {
+	for room := s.nextOwingRoom(ctx, issueKey, rooms, ""); room != ""; room = s.nextOwingRoom(ctx, issueKey, rooms, room) {
 		var err error
 		for attempt := 1; attempt <= issueSettleAttempts && (attempt == 1 || s.clock.Now().Before(deadline)); attempt++ {
 			if attempt > 1 && (ctx.Err() != nil || s.stopping.Load()) {
 				break
 			}
-			if err = s.settleOwedNow(ctx, room, deadline); err == nil || attempt == issueSettleAttempts {
+			if err = s.settleOwedNow(ctx, room, deadline); err == nil || attempt == issueSettleAttempts || errors.Is(err, store.ErrFenceRefused) {
 				break
 			}
 			_ = s.clock.Sleep(ctx, min(issueSettleRetryPause, deadline.Sub(s.clock.Now())))
@@ -535,8 +540,45 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 			s.log().Warn("dispatch: settle a document of an issue", "issue", issueKey, "room", room, "error", LoggedError(err))
 			failures = append(failures, fmt.Errorf("settle document %s: %w", room, err))
 		}
+		if errors.Is(err, store.ErrFenceRefused) {
+			break
+		}
 	}
 	return errors.Join(failures...)
+}
+
+// SettleDocument runs the settlement that the document owes now, one time, before a write takes
+// text out of it. What it still owes afterwards, because of a failure or an edit made meanwhile,
+// waits for the document's timer. Only a failure is an error.
+func (s *Service) SettleDocument(ctx context.Context, artifactID string) error {
+	if ledgerFrom(ctx).inTransaction() {
+		return errSettleJoined
+	}
+	err := s.settleOwedNow(ctx, artifactID, s.clock.Now().Add(s.issueSettleBudget))
+	if err == nil {
+		return nil
+	}
+	s.scheduleSettle(artifactID)
+	if errors.Is(err, errStillOwesSettlement) {
+		return nil
+	}
+	return err
+}
+
+func (s *Service) nextOwingRoom(ctx context.Context, issueKey string, rooms []string, last string) string {
+	owing, err := listDocuments(ctx, s.store.Pool, owingIssueRooms, issueKey, s.appendingRooms(rooms))
+	if err != nil {
+		s.log().Warn("dispatch: find the next document of an issue that owes work", "issue", issueKey, "after", last, "error", LoggedError(err))
+		owing = rooms
+	}
+	if next := slices.IndexFunc(owing, func(room string) bool { return room > last && slices.Contains(rooms, room) }); next >= 0 {
+		return owing[next]
+	}
+	return ""
+}
+
+func (s *Service) appendingRooms(rooms []string) []string {
+	return slices.DeleteFunc(slices.Clone(rooms), func(room string) bool { return !s.hasDurableAppend(room) })
 }
 
 func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.Time) error {
@@ -564,6 +606,9 @@ func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.
 	s.unlockState(room, state)
 	s.retireSettlementRoom(room)
 	s.settles.Done()
+	if outcome.next == settleEnded && errors.Is(outcome.err, ErrDocumentTooLarge) {
+		return nil
+	}
 	if outcome.err != nil {
 		return outcome.err
 	}
@@ -571,7 +616,7 @@ func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.
 		return err
 	}
 	if owes {
-		return errors.New("the document still owes a settlement")
+		return errStillOwesSettlement
 	}
 	return nil
 }

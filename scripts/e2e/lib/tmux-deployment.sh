@@ -1,7 +1,11 @@
 # shellcheck shell=bash disable=SC2154,SC2034 # the variables named below are the caller's to set or read
 
+case ${BASH_SOURCE[0]} in */*) tmux_deployment_dir=${BASH_SOURCE[0]%/*} ;; *) tmux_deployment_dir=. ;; esac
 # shellcheck source-path=SCRIPTDIR source=rig-services.sh
-. "$(dirname "${BASH_SOURCE[0]}")/rig-services.sh"
+. "$tmux_deployment_dir/rig-services.sh"
+# shellcheck source-path=SCRIPTDIR source=airlock.sh
+. "$tmux_deployment_dir/airlock.sh"
+unset tmux_deployment_dir
 
 drop_role_environment() {
   local name role=${LEGION_ROLE+set}
@@ -118,7 +122,7 @@ read_role_apps() {
 
 write_role_apps() {
   case $github_route in
-    key) write_github_apps --key-dir "$work/app-key" implement review ;;
+    key) write_github_apps --key-dir "$secrets/app-key" implement review ;;
     proxy) write_github_apps --proxy "$repo" implement review ;;
     *) fail "write_role_apps: read_role_apps has chosen no GitHub route" ;;
   esac
@@ -135,13 +139,19 @@ note_github_route() {
   note "GitHub, on the $github_route route: $roles; the proof human $proof_human acts $human"
 }
 
+make_state_dir() {
+  (umask 077 && mkdir -p "$state" "$secrets/daemon")
+  chmod 0700 "$state"
+  ln -s "$secrets/daemon" "$state/secrets"
+}
+
 start_listener() {
   local token
   token=$(cat "$work/envoy-token")
   ENVOY_API_TOKEN="$token" ENVOY_LISTEN_HOST=127.0.0.1 \
     ENVOY_MACHINE_ID="$deployment_tag-$$" NATS_URLS="nats://$nats_host:$port_nats" \
     start_held listener port_listener ENVOY_LISTEN_FD --env 'PORT={port}' -- \
-    env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
+    env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT -u SAMI_GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
     PATH="$rig_path" "${dispatch_identity_listener_env[@]}" "$work/envoy-listener"
   await_start listener "$listener_pid" 60 "the Envoy listener to answer /v1/sessions" \
     curl -fsS -H "@$work/envoy-auth-header" "http://127.0.0.1:$port_listener/v1/sessions"
@@ -156,31 +166,17 @@ start_daemon() {
   keep_port daemon_keeper port_daemon
   write_legion_config
   if [ "$github_route" = proxy ]; then
-    # shellcheck disable=SC2016 # the expansions are the sh's own, inside the proxy run
-    daemon=(agent-secrets "$app_proxy_write_profile" --target "$repo" --ttl "$((21599 - $(date +%s) / 3600 % 8))s"
-      --reason "${role_issue:+$role_issue: }$deployment_label runs its Legion daemon as the implement App on $repo through the airlock proxy" --
-      sh -c '[ -n "${GIT_SSL_CAINFO-}" ] || { echo "the airlock run gave the daemon no GIT_SSL_CAINFO to copy to $1" >&2; exit 1; }
-grant=${GIT_SSL_CAINFO%/*} && grant=${grant##*/} && printf "%s\n" "${grant%.*}" >"$2" &&
-cp -- "$GIT_SSL_CAINFO" "$1" && shift 2 && exec "$@"' sh "$airlock_bundle" "$work/airlock-grant" "${daemon[@]}")
+    airlock_daemon_run "${role_issue:+$role_issue: }$deployment_label runs its Legion daemon as the implement App on $repo through the airlock proxy"
+    daemon=("${airlock_run[@]}" "${daemon[@]}")
   fi
   start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
-    -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" -u ANTHROPIC_API_KEY \
+    -u GH_PUBLIC_REPO_PAT -u SAMI_GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" -u ANTHROPIC_API_KEY \
     HOME="$omp_home" OMP_PROFILE="$profile" PATH="$(legion_path "$state" "$realbin:$rig_path")" \
     LEGION_BUN_PATH="$realbin/bun" "$@" \
     "${daemon[@]}"
   await_start daemon "$daemon_pid" 180 "the Go daemon to answer /healthz" \
     curl -fsS --max-time 5 "http://127.0.0.1:$port_daemon/healthz"
-}
-
-airlock_grant_end() {
-  local grant ends
-  grant=$(<"$work/airlock-grant") || { echo "the daemon's airlock run wrote no grant to $work/airlock-grant"; return 1; }
-  [[ $grant =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] ||
-    { echo "the daemon's airlock run's bundle directory names no grant id ($grant)"; return 1; }
-  ends=$(agent-secrets self --json | jq -er --arg grant "$grant" '.grants[] | select(.grant_id == $grant) | .expires_at') ||
-    { echo "the daemon's airlock grant $grant is not among this session's live grants (agent-secrets self)"; return 1; }
-  date -d "$ends" +%s || { echo "the daemon's airlock grant $grant ends at $ends, which date cannot read"; return 1; }
 }
 
 claim_session_file() {
@@ -248,10 +244,9 @@ endpoint_mismatch() {
   local agent=$1 name want
   local -A env=()
   read_environ "$agent" env || return 2
-  for name in DISPATCH_URL DISPATCH_TOKEN_FILE ENVOY_URL ENVOY_NATS_URL; do
+  for name in DISPATCH_URL ENVOY_URL ENVOY_NATS_URL; do
     case "$name" in
       DISPATCH_URL) want="http://127.0.0.1:$port_dispatch" ;;
-      DISPATCH_TOKEN_FILE) want="$state/secrets/dispatch-token" ;;
       ENVOY_URL) want="http://127.0.0.1:$port_listener" ;;
       ENVOY_NATS_URL) want="nats://$nats_host:$port_nats" ;;
     esac
@@ -260,7 +255,41 @@ endpoint_mismatch() {
       return 0
     fi
   done
-  for name in ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_OAUTH_TOKEN ANTHROPIC_FOUNDRY_API_KEY CLAUDE_CODE_OAUTH_TOKEN; do
+  want="$state/secrets/dispatch-token"
+  if [ -n "${env[DISPATCH_TOKEN_FILE]+set}" ] && [ "${env[DISPATCH_TOKEN_FILE]}" != "$want" ]; then
+    printf 'DISPATCH_TOKEN_FILE=%s, want %s\n' "${env[DISPATCH_TOKEN_FILE]}" "$want"
+    return 0
+  fi
+  case "${env[DISPATCH_TOKEN_BROKER]-}" in
+    1)
+      if [ -z "${dispatch_broker_url-}" ] || [ "${env[AGENT_SECRETS_URL]-<unset>}" != "$dispatch_broker_url" ]; then
+        printf 'DISPATCH_TOKEN_BROKER=1 with AGENT_SECRETS_URL=%s, want the run'\''s secrets broker %s\n' \
+          "${env[AGENT_SECRETS_URL]-<unset>}" "${dispatch_broker_url:-<none started>}"
+        return 0
+      fi
+      if [ "${env[AGENT_SECRETS_MACHINE_IDENTITY]-<unset>}" != pane ]; then
+        printf 'DISPATCH_TOKEN_BROKER=1 with AGENT_SECRETS_MACHINE_IDENTITY=%s, want pane\n' \
+          "${env[AGENT_SECRETS_MACHINE_IDENTITY]-<unset>}"
+        return 0
+      fi
+      ;;
+    '')
+      if [ -z "${env[DISPATCH_TOKEN_FILE]+set}" ]; then
+        printf 'DISPATCH_TOKEN_FILE=<unset> and DISPATCH_TOKEN_BROKER=<unset>, want %s or the run'\''s secrets broker\n' "$want"
+        return 0
+      fi
+      if [ "${env[AGENT_SECRETS_MACHINE_IDENTITY]-}" = token-file ]; then
+        printf 'AGENT_SECRETS_MACHINE_IDENTITY=token-file, want the bearer in %s\n' "$want"
+        return 0
+      fi
+      ;;
+    *)
+      printf 'DISPATCH_TOKEN_BROKER=%s, want 1 or unset\n' "${env[DISPATCH_TOKEN_BROKER]}"
+      return 0
+      ;;
+  esac
+  for name in DISPATCH_TOKEN DISPATCH_TOKEN_BROKER_READ DISPATCH_BROKER_TOKEN_FILE DISPATCH_BROKER_DPOP_KEY_FILE \
+    ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_OAUTH_TOKEN ANTHROPIC_FOUNDRY_API_KEY CLAUDE_CODE_OAUTH_TOKEN; do
     if [ -n "${env[$name]+set}" ]; then
       printf '%s set, want unset\n' "$name"
       return 0

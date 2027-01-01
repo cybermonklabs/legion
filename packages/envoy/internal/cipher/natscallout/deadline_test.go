@@ -35,7 +35,7 @@ func TestTheServiceRefusesAVerifierThatUsesTheDecisionBudget(t *testing.T) {
 			url := testnats.StartWithCallout(t, keys)
 			registry := metrics.New()
 			entered := make(chan struct{})
-			startService(t, url, keys, Deps{
+			service := startService(t, url, keys, Deps{
 				Clock:   fake,
 				Metrics: NewMetrics(registry),
 				ServiceToken: func(ctx context.Context, _ string) (identity.Caller, error) {
@@ -64,7 +64,7 @@ func TestTheServiceRefusesAVerifierThatUsesTheDecisionBudget(t *testing.T) {
 			testwait.Receive(t, "slow verifier to enter", entered)
 			fake.Advance(decideBudget)
 			require.ErrorIs(t, testwait.Receive(t, "the authorization refusal", result), nats.ErrAuthorization)
-			testwait.Eventually(t, "a decision to be counted", func() bool { return decisionCounts(t, registry) != "" })
+			service.Close()
 			require.Equal(t, 1, refusedFor(t, registry, labelBudget))
 		})
 	}

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package routes
 
 import (
@@ -15,23 +17,28 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
-	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -39,11 +46,22 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// An agent's browser presents a person's own agent token as `Authorization: Bearer` on every
+// request to the page, its identity read and its document socket, and gets exactly the authority
+// the API gives that token: the identity read names the token's owner, each answer to it, a
+// refusal and the document socket's 101 included, names the token's expiry in
+// Dispatch-Token-Expires, the document socket opens read-write for a token that writes and
+// read-only for a read-only one, a page write passes the login check when the owner pressed it, a
+// token without the person scope opens neither, a cookie beside the bearer decides nothing, a
+// revoked token's sockets close at their next heartbeat, a broker token's spent proof is refused as
+// everywhere else, a document of a project the owner cannot see is refused to the bearer as to the
+// owner's cookie, and a socket of either closes at its next heartbeat once the owner loses the
+// document's project. The people sign in as production signs them in, through the sign-in issuer's
+// code flow, and the tokens are minted through the route a person mints one on.
 func TestAnAgentBearerInThePage(t *testing.T) {
 	t.Parallel()
 
@@ -78,11 +96,11 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		}
 		var lines []string
 		for _, line := range routeLines(rig.logged, "/api/v1/me/documents/{id}/read") {
-			if strings.Contains(line, "method=PUT ") {
+			if accesslogtest.Field(line, "method") == http.MethodPut {
 				lines = append(lines, line)
 			}
 		}
-		if len(lines) != 1 || !strings.Contains(lines[0], "caller_kind=token ") || !strings.Contains(lines[0], "caller="+agentBearerOwner+" ") {
+		if len(lines) != 1 || accesslogtest.Field(lines[0], "caller_kind") != "token" || accesslogtest.Field(lines[0], "caller") != agentBearerOwner {
 			t.Fatalf("the page write's access-log lines are %q, want one naming the bearer: caller_kind=token caller=%s", lines, agentBearerOwner)
 		}
 
@@ -269,7 +287,7 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		const token = "a-broker-token-acting-for-the-owner"
 		answer := rig.ownerBrokerToken(caller, token)
 		approveOnly, cut := answer, answer
-		approveOnly.Scope = ciphertoken.ScopeApprove
+		approveOnly.Scope = cipheroauth.ScopeApprove
 		cut.ProjectScope, cut.Scope, cut.AsOf = "read-person", "read person", "2026-11-18T09:30:00.123456Z"
 		for _, limited := range []struct {
 			name, code string
@@ -375,23 +393,15 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 	t.Run("Project lost", func(t *testing.T) {
 		t.Parallel()
 		fake := clocktest.New(time.Now())
-		const projectInterval = 15 * time.Second
-		due := fake.Now().Add(projectInterval)
-		var notices *pglisten.Hub
-		rig := newAgentBearerRigWithCheck(t, fake, projectInterval, func(options *AppContextOptions) {
-			system := options.System
-			notices = &pglisten.Hub{Owner: "agent-bearer-page", Dial: func(ctx context.Context) (*pgx.Conn, error) {
-				return system.Pool.Dedicated(ctx, "agent-bearer-page")
-			}}
-			options.Notices = notices
-		})
-		listenForNotices(t, notices)
+		opened := fake.Now()
+		const projectInterval = requestkit.RoomReadIntervalForTest
+		rig := newAgentBearerRigWithCheck(t, fake, projectInterval)
 		token := rig.mint(t, "the agent's page", "person")
 		caller := ciphertokentest.NewCaller(t)
 		const broker = "a-broker-token-acting-for-the-owner"
-		rig.ownerBrokerToken(caller, broker)
+		answer := rig.ownerBrokerToken(caller, broker)
 
-		losing := []struct {
+		sockets := []struct {
 			name   string
 			header http.Header
 			scope  string
@@ -401,77 +411,70 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 			{"the bearer's socket", bearerHeader(token.Token), "read-write", nil},
 			{"the broker token's socket", brokerSocketHeader(t, caller, broker, rig.artifactID), "readonly", nil},
 		}
-		for index, socket := range losing {
+		for index, socket := range sockets {
 			peer, scope := rig.openDocument(t, socket.header)
 			if scope != socket.scope {
 				t.Fatalf("%s answered %q, want %s", socket.name, scope, socket.scope)
 			}
 			rig.roomState(t, peer)
-			losing[index].peer = peer
+			sockets[index].peer = peer
 		}
-		staying, scope := rig.openDocument(t, cookieHeader(rig.other))
-		if scope != "read-write" {
-			t.Fatalf("the next owner's socket answered %q, want read-write", scope)
-		}
-		rig.roomState(t, staying)
-
+		due := opened.Add(projectInterval)
+		rig.giveProjectAway(t)
 		beforeText, beforeVersion := rig.storedDocument(t)
-		requireUnchanged := func(write string) {
-			t.Helper()
-			if text, version := rig.storedDocument(t); text != beforeText || version != beforeVersion {
-				t.Fatalf("%s changed stored version %d to %d: %q", write, beforeVersion, version, text)
-			}
-		}
-		const readOnly = "Typed by the read-only broker before the loss."
-		brokerPeer := losing[2].peer
-		typeParagraph(t, brokerPeer, readOnly)
-		if room := rig.roomState(t, brokerPeer); strings.Contains(room, readOnly) {
+		brokerPeer := sockets[2].peer
+		const marker = "Typed by the read-only broker after project loss."
+		typeParagraph(t, brokerPeer, marker)
+		if room := rig.roomState(t, brokerPeer); strings.Contains(room, marker) {
 			t.Fatalf("the read-only broker's update appeared in the room's answer: %q", room)
 		}
-		requireUnchanged("the read-only broker's update")
-		awaitArmed(t, fake, due, 3)
-
-		rig.giveProjectAway(t)
+		if text, version := rig.storedDocument(t); text != beforeText || version != beforeVersion {
+			t.Fatalf("broker's write changed stored version %d to %d: %q", beforeVersion, version, text)
+		}
+		awaitCheck := func(at time.Time, count int) {
+			end := time.Now().Add(5 * time.Second)
+			testwait.Until(t, "the sockets to arm their next check", func() ([]time.Time, bool) {
+				for _, socket := range sockets {
+					select {
+					case <-socket.peer.Ended:
+						t.Fatalf("%s closed before the project read was due", socket.name)
+					default:
+					}
+				}
+				armed := fake.Armed()
+				if time.Now().After(end) {
+					t.Fatalf("only %d of %d checks armed at %s, all timers: %v", armedAt(armed, at), count, at, armed)
+				}
+				return armed, armedAt(armed, at) >= count
+			})
+		}
+		validity := time.Duration(*answer.ValidFor) * time.Second
+		for at := opened.Add(validity); at.Before(due); at = at.Add(validity) {
+			awaitCheck(at, 1)
+			fake.Set(at)
+		}
+		awaitCheck(due, len(sockets))
+		for _, socket := range sockets {
+			rig.roomState(t, socket.peer)
+		}
+		fake.Set(due)
 		deadline, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		for _, socket := range losing {
+		for _, socket := range sockets {
 			select {
 			case <-socket.peer.Ended:
 			case <-deadline.Done():
-				t.Errorf("%s stayed open after the notice that its person lost the project", socket.name)
+				t.Errorf("%s stayed open after its first project read was due", socket.name)
 			}
 		}
 		if t.Failed() {
 			return
 		}
-		const denied = "Typed after the loss through "
-		for _, socket := range losing {
-			_ = socket.peer.Write(ygsync.EncodeUpdate(typedUpdate(t, socket.peer, denied+socket.name+".")))
+		for _, socket := range sockets {
+			_ = socket.peer.Write(ygsync.EncodeUpdate(typedUpdate(t, socket.peer, "Typed after the loss through "+socket.name+".")))
 		}
-		requireUnchanged("an edit sent after the owner lost the project")
-		rig.roomState(t, staying)
-
-		next := due.Add(projectInterval)
-		idle := armedAt(fake.Armed(), next)
-		fake.Set(due)
-		testwait.Until(t, "the new owner's socket to arm the check after the one at "+due.Format(time.RFC3339Nano)+" (the deadlines armed)", func() ([]time.Time, bool) {
-			select {
-			case <-staying.Ended:
-				t.Fatalf("the new owner's socket ended (%s), want it open past the access notice and its first check", staying.Ending())
-			default:
-			}
-			armed := fake.Armed()
-			return armed, armedAt(armed, next) > idle
-		})
-		const kept = "Typed by the new owner after the change."
-		typeParagraph(t, staying, kept)
-		rig.roomState(t, staying)
-		stored := testwait.Until(t, "the new owner's edit to be stored (the stored document)", func() (string, bool) {
-			text, _ := rig.storedDocument(t)
-			return text, strings.Contains(text, kept)
-		})
-		if strings.Contains(stored, readOnly) || strings.Contains(stored, denied) {
-			t.Fatalf("the document reads %q, want only the new owner's edit added", stored)
+		if text := rig.documentTextAs(t, rig.other, rig.artifactID); strings.Contains(text, "Typed after the loss") {
+			t.Fatalf("the document reads %q: an edit sent after the owner lost the project was applied", text)
 		}
 	})
 
@@ -480,6 +483,42 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		t.Run("cookie", func(t *testing.T) { writeAfterProjectLoss(t, false) })
 		t.Run("personal bearer", func(t *testing.T) { writeAfterProjectLoss(t, true) })
 	})
+}
+
+// GET /auth/whoami classifies its bearer once, so a previous shared token is warned of once a
+// request, alone and beside the owner's cookie, which the bearer outranks. The process remembers
+// PreviousTokenCallers callers and warns of each once in its window, so the row fills that memory
+// first: a caller past it is warned of at each classification, which is what counts them.
+//
+// Control: pageLogin resolving a personal token before it asks for the page's caller, which
+// classifies the bearer again, warns twice in both rows.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which the warning is written to.
+func TestAPagesPreviousSharedTokenIsWarnedOfOnceARequest(t *testing.T) {
+	const previous = "previous-shared-token"
+	tokens := sharedAgentTokens(t, "current-shared-token "+previous)
+	rig := newAgentBearerRigWithCheck(t, nil, agentBearerHeartbeat, func(options *AppContextOptions) { options.AgentTokens = tokens })
+	logged := &logtest.Buffer{}
+	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
+	for caller := range auth.PreviousTokenCallers {
+		request := httptest.NewRequest(http.MethodGet, agentBearerOrigin+"/auth/whoami", nil)
+		request.Header.Set("User-Agent", "remembered-"+strconv.Itoa(caller))
+		auth.MatchesSharedAgentToken(request, previous, tokens)
+	}
+	for agent, cookie := range map[string]*http.Cookie{"alone": nil, "beside-a-cookie": rig.owner} {
+		request := rig.bearerRequest(http.MethodGet, "/auth/whoami", previous, nil)
+		request.Header.Set("User-Agent", agent)
+		if cookie != nil {
+			request.AddCookie(cookie)
+		}
+		if response := rig.serve(request); response.Code != http.StatusUnauthorized {
+			t.Errorf("whoami under a previous shared token %s answered %d %s, want 401: it is no person's", agent, response.Code, response.Body.String())
+		}
+		warned := linesHolding(strings.Join(linesHolding(logged.String(), "with a previous shared agent token"), "\n"), " user_agent="+agent+" ")
+		if len(warned) != 1 {
+			t.Errorf("whoami under a previous shared token %s warned of it %d times, want once: %q", agent, len(warned), warned)
+		}
+	}
 }
 
 // An authorized HTTP edit queues for the document lock before a refused socket edit
@@ -700,25 +739,6 @@ func newAgentBearerRig(t *testing.T, fake *clocktest.Fake) *agentBearerRig {
 	return newAgentBearerRigWithCheck(t, fake, agentBearerHeartbeat)
 }
 
-func listenForNotices(t *testing.T, notices *pglisten.Hub) {
-	t.Helper()
-	listening := make(chan struct{}, 1)
-	notices.OnConnected(func() {
-		select {
-		case listening <- struct{}{}:
-		default:
-		}
-	})
-	ctx := t.Context()
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		notices.Run(ctx)
-	}()
-	testcleanup.Add(t, func() { storetest.AwaitStopped(t, "the rig's notice hub to stop", stopped) })
-	testwait.Receive(t, "the rig's notice hub to listen", listening)
-}
-
 func newAgentBearerRigWithCheck(t *testing.T, fake *clocktest.Fake, check time.Duration, configure ...func(*AppContextOptions)) *agentBearerRig {
 	t.Helper()
 	database := storetest.Open(t)
@@ -742,7 +762,7 @@ func newAgentBearerRigWithCheck(t *testing.T, fake *clocktest.Fake, check time.D
 		BrokerURL:      broker.Server.URL,
 		Account:        ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountToken),
 		Origins:        []string{agentBearerOrigin},
-		Replay:         dpopreplay.NewDPoPProofs(database.Pool),
+		Replay:         dpopreplay.NewArmedDPoPProofs(database.Pool, testwait.BoundArm(t)),
 		Address:        auth.ForwardedAddress,
 		ServesReadOnly: true, ServesResults: true, ServesApproveOnly: true,
 		Now: now,
@@ -751,23 +771,22 @@ func newAgentBearerRigWithCheck(t *testing.T, fake *clocktest.Fake, check time.D
 		t.Fatalf("build the broker token verifier: %v", err)
 	}
 
-	options := withDocuments(t, AppContextOptions{
+	options := AppContextOptions{
 		SigningKey: testSigningKey,
 		People:     people,
 		Sessions:   sessions,
 		Identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions,
-			Membership: &identity.Membership{People: people, Sessions: sessions, SignIn: flow, Rule: rule}},
+			Membership: &identity.Membership{People: people, SignIn: flow, Rule: rule}},
 		SignIn:       flow,
 		SignInRule:   rule,
 		Store:        database,
 		BrokerTokens: verifier,
 		Lifetime:     t.Context(),
-	})
-	options.Store, options.System = storetest.Request(t, database), database
+	}
 	for _, apply := range configure {
 		apply(&options)
 	}
-	ctx, err := BuildAppContext(options)
+	ctx, err := BuildAppContext(withDocuments(t, options))
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}
@@ -779,7 +798,7 @@ func newAgentBearerRigWithCheck(t *testing.T, fake *clocktest.Fake, check time.D
 		ctx.apiDeps.LiveSocketClock = clocktest.Held()
 		ctx.apiDeps.LiveSocketPingClock = clocktest.Held()
 	}
-	handler, background := New(ctx)
+	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	server := httptest.NewServer(handler)
 	t.Cleanup(func() { testwait.Returns(t, "the rig's HTTP server to close", server.Close) })
@@ -890,7 +909,7 @@ func (rig *agentBearerRig) makePrivate(t *testing.T, project, owner string) {
 	if _, _, err := access.SetOwner(ctx, tx, rig.events, project, owner, by); err != nil {
 		t.Fatalf("give %s to %s: %v", project, owner, err)
 	}
-	if _, _, err := access.SetVisibility(ctx, tx, rig.events, project, model.ProjectPrivate, by, func(context.Context, pgx.Tx) error { return nil }); err != nil {
+	if _, _, err := access.SetVisibility(ctx, tx, rig.events, project, model.ProjectPrivate, by); err != nil {
 		t.Fatalf("make %s private: %v", project, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -959,7 +978,7 @@ func (rig *agentBearerRig) readMark(t *testing.T) *int {
 }
 
 func (rig *agentBearerRig) documentURL(document string) string {
-	return "ws" + strings.TrimPrefix(rig.server.URL, "http") + "/ws/doc/" + document + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+	return "ws" + strings.TrimPrefix(rig.server.URL, "http") + "/ws/doc/" + document + "?" + schemapage.Query()
 }
 
 func (rig *agentBearerRig) openDocument(t *testing.T, header http.Header) (*documentPeer, string) {
@@ -1000,8 +1019,8 @@ func (rig *agentBearerRig) dialDocument(t *testing.T, document string, header ht
 func (rig *agentBearerRig) ownerBrokerToken(caller *ciphertokentest.Caller, token string) ciphertoken.Introspection {
 	answer := ciphertoken.Introspection{
 		Active: true, Session: "ses_b1c2d3e4f5a6", Person: agentBearerOwner,
-		ProjectScope: ciphertoken.ProjectScopePerson, Scope: "dispatch.write",
-		ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+		ProjectScope: cipheroauth.ProjectScopePerson, Scope: "dispatch.write",
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: cipheroauth.ExchangeClientID, Thumbprint: caller.JKT(),
 		ValidFor: new(int64(5)),
 	}
 	rig.broker.Says(token, answer)

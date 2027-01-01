@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -13,7 +15,7 @@ func TestSessionTuplesAbsentTargetsAgreeInCachedAndPlainGuards(t *testing.T) {
 			name := fmt.Sprintf("session_guard_probe_%d", index)
 			probe := cloneRowSecurityClasses(classes)
 			targets := slices.DeleteFunc(slices.Clone(classes[source].Targets), func(edge RowSecurityParent) bool {
-				return edge.Table != "agent_sessions" || edge.Second || edge.Copy || edge.Column != ""
+				return edge.Table != "agent_sessions" || edge.Second || edge.Copy
 			})
 			if len(targets) == 0 {
 				t.Fatalf("%s has no live non-second session target", source)

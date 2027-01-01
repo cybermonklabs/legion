@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -22,7 +24,7 @@ func RowSecurityBlockAnchorSQL(classes RowSecurityList) (string, error) {
 	var sql strings.Builder
 	sql.WriteString(blockAnchorHeader)
 	for _, anchored := range blockAnchorFunctions {
-		predicate, err := RowSecurityPredicate(classes, anchored.table, "t", requestRowViewer)
+		predicate, err := RowSecurityPredicate(classes, anchored.table, "t", requestRowViewer.forFewRows())
 		if err != nil {
 			return "", err
 		}

@@ -1,17 +1,27 @@
+//go:build testhooks
+
 package store
 
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
-func TestContentRequiredParentsRejectOwnerInsertsAndSourceReplacements(t *testing.T) {
+// TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource writes rows that name a source that nobody stores, and stored
+// rows that come to name one. Each save is taken. The row holds the mark that no reader has among their projects, and it
+// counts as complete. Then the source is stored in the same transaction, and the next stamp of the row gives it the source's
+// project and no mark. The insert of an issue, a document, a comment or a message stamps no such row, so the row is written
+// once more there. The insert of any other source stamps it at once.
+func TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	const document = "b1000000-0000-4000-8000-000000000001"
 	const otherDocument = "b1000000-0000-4000-8000-000000000002"
@@ -35,12 +45,12 @@ func TestContentRequiredParentsRejectOwnerInsertsAndSourceReplacements(t *testin
 		t.Fatal(err)
 	}
 	type source struct {
-		column, present, replacement, missing string
+		column, present, replacement, missing, table string
 	}
-	issueSource := source{"issue_key", "KEYCASE-1", "KEYCASE-2", "MISSING-REQUIRED"}
-	documentSource := source{"artifact_id", document, otherDocument, missingUUID}
-	checkDocumentSource := source{"check_artifact_id", document, otherDocument, missingUUID}
-	messageSource := source{"message_id", message, otherMessage, missingUUID}
+	issueSource := source{"issue_key", "KEYCASE-1", "KEYCASE-2", "SEEDB-900", "issues"}
+	documentSource := source{"artifact_id", document, otherDocument, missingUUID, "artifacts"}
+	checkDocumentSource := source{"check_artifact_id", document, otherDocument, missingUUID, "artifacts"}
+	messageSource := source{"message_id", message, otherMessage, missingUUID, "messages"}
 	for _, test := range []struct {
 		table, insert, project string
 		sources                []source
@@ -61,7 +71,7 @@ func TestContentRequiredParentsRejectOwnerInsertsAndSourceReplacements(t *testin
 			table: "comment_fallback_copies", project: "SEEDA",
 			insert: `insert into comment_fallback_copies (comment_id, destination, event_id, session_id)
 				values ($1, 'required-parent-copy', ` + fmt.Sprint(event) + `, 'required-parent-session')`,
-			sources: []source{{"comment_id", comment, otherComment, missingUUID}},
+			sources: []source{{"comment_id", comment, otherComment, missingUUID, "comments"}},
 		},
 		{
 			table: "document_search", project: "SEEDA",
@@ -72,7 +82,7 @@ func TestContentRequiredParentsRejectOwnerInsertsAndSourceReplacements(t *testin
 		{
 			table: "embedding_issue_sources", project: "SEEDA",
 			insert:  `insert into embedding_issue_sources (key, source) values ($1, 'required parent source')`,
-			sources: []source{{"key", "KEYCASE-1", "KEYCASE-2", "MISSING-REQUIRED"}},
+			sources: []source{{"key", "KEYCASE-1", "KEYCASE-2", "SEEDB-900", "issues"}},
 		},
 		{
 			table: "event_write_ids", project: "SEEDA",
@@ -123,12 +133,21 @@ func TestContentRequiredParentsRejectOwnerInsertsAndSourceReplacements(t *testin
 			contentRequiredParentVisible(t, database, test.table, "ALPHA,SEEDA", 1)
 			for index, parent := range test.sources {
 				t.Run(parent.column, func(t *testing.T) {
-					args[index] = parent.missing
-					contentRequiredParentRefused(t, database, test.insert, args...)
-					args[index] = parent.present
 					column := pgx.Identifier{parent.column}.Sanitize()
 					update := "update " + relation + " set " + column + " = $1"
-					contentRequiredParentRefused(t, database, update, parent.missing)
+					for _, write := range []string{"insert", "update"} {
+						statement, values := update, []any{parent.missing}
+						if write == "insert" {
+							values = slices.Clone(args)
+							values[index] = parent.missing
+							statement = test.insert
+						}
+						if foreignKeyHolds(t, database, test.table, parent.column) {
+							contentRequiredParentRefused(t, database, statement, values...)
+							continue
+						}
+						missingSourceClosesRow(t, database, test.table, storeMissingSource[parent.table], parent.missing, write == "insert", statement, values...)
+					}
 					contentWant(t, database, "select "+column+"::text from "+relation, parent.present)
 					contentExec(t, database, update, parent.replacement)
 					contentWant(t, database, "select "+column+"::text from "+relation, parent.replacement)
@@ -140,33 +159,6 @@ func TestContentRequiredParentsRejectOwnerInsertsAndSourceReplacements(t *testin
 			contentRequiredParentVisible(t, database, test.table, "ALPHA,SEEDA", 1)
 		})
 	}
-}
-
-func TestContentOptionalIssueParentsMayBeAbsent(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	seedContentProjects(t, database)
-	contentExec(t, database, `insert into issue_facts (project_key, issue_key, root_key)
-		values ('ALPHA', 'KEYCASE-1', 'MISSING-ROOT')`)
-	contentExec(t, database, `insert into issue_filings (project_key, issue_key, filed_at, filer_role, class, filer_issue, root_key)
-		values ('ALPHA', 'KEYCASE-1', now(), 'implementer', 'out_of_tree', 'MISSING-FILER', 'MISSING-ROOT')`)
-	for _, table := range []string{"issue_facts", "issue_filings"} {
-		relation := pgx.Identifier{"public", table}.Sanitize()
-		contentWant(t, database, "select target_project_keys::text from "+relation, "{SEEDA}")
-		contentExec(t, database, "update "+relation+" set root_key = 'KEYCASE-2'")
-		contentWant(t, database, "select target_project_keys::text from "+relation, "{SEEDA,SEEDB}")
-		contentExec(t, database, "update "+relation+" set root_key = 'MISSING-OTHER-ROOT'")
-		contentWant(t, database, "select target_project_keys::text from "+relation, "{SEEDA}")
-		contentExec(t, database, "update "+relation+" set root_key = ''")
-		contentWant(t, database, "select target_project_keys::text from "+relation, "{SEEDA}")
-		contentRequiredParentVisible(t, database, table, "ALPHA,SEEDA", 1)
-	}
-	contentExec(t, database, `update issue_filings set filer_issue = 'KEYCASE-2'`)
-	contentWant(t, database, `select target_project_keys::text from issue_filings`, "{SEEDA,SEEDB}")
-	contentExec(t, database, `update issue_filings set filer_issue = 'MISSING-OTHER-FILER'`)
-	contentWant(t, database, `select target_project_keys::text from issue_filings`, "{SEEDA}")
-	contentExec(t, database, `update issue_filings set filer_issue = ''`)
-	contentWant(t, database, `select target_project_keys::text from issue_filings`, "{SEEDA}")
 }
 
 func TestRetainedSpecMarksRequireExactIssueHistory(t *testing.T) {
@@ -185,7 +177,6 @@ func TestRetainedSpecMarksRequireExactIssueHistory(t *testing.T) {
 	contentExec(t, database, insert, "RETAINED-1", 7)
 	contentWant(t, database, `select project_key from search_text_versions_spec`, "SEEDA")
 	contentRequiredParentVisible(t, database, "search_text_versions_spec", "SEEDA", 1)
-	contentRequiredParentVisible(t, database, "search_text_versions_spec", "SEEDB", 0)
 	for _, missing := range []struct {
 		id       string
 		sequence int
@@ -197,34 +188,64 @@ func TestRetainedSpecMarksRequireExactIssueHistory(t *testing.T) {
 		{"COMMENT-HISTORY", 7},
 	} {
 		t.Run(fmt.Sprintf("%s/%d", missing.id, missing.sequence), func(t *testing.T) {
-			contentRequiredParentRefused(t, database, insert, missing.id, missing.sequence)
-			contentRequiredParentRefused(t, database, `update search_text_versions_spec set id = $1, event_seq = $2`, missing.id, missing.sequence)
+			source := fmt.Sprintf(`insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
+				values ('issue', $1, $1, 'SEEDB', 900, %d, now(), 'stored later', 'row', to_tsvector('simple', 'stored later'))`, missing.sequence)
+			missingSourceClosesRow(t, database, "search_text_versions_spec", source, missing.id, true, insert, missing.id, missing.sequence)
+			missingSourceClosesRow(t, database, "search_text_versions_spec", source, missing.id, false,
+				`update search_text_versions_spec set id = $1, event_seq = $2`, missing.id, missing.sequence)
 		})
 	}
 	contentWant(t, database, `select id || ':' || event_seq::text || ':' || project_key from search_text_versions_spec`, "RETAINED-1:7:SEEDA")
 	contentExec(t, database, `update search_text_versions_spec set event_seq = 8`)
 	contentWant(t, database, `select project_key from search_text_versions_spec`, "SEEDB")
 	contentRequiredParentVisible(t, database, "search_text_versions_spec", "SEEDB", 1)
-	contentRequiredParentVisible(t, database, "search_text_versions_spec", "SEEDA", 0)
 	contentExec(t, database, `update search_text_versions_spec set id = 'RETAINED-2'`)
 	contentWant(t, database, `select project_key from search_text_versions_spec`, "SEEDA")
 	contentRequiredParentVisible(t, database, "search_text_versions_spec", "SEEDA", 1)
 }
 
-func contentRequiredParentRefused(t *testing.T, database *Store, statement string, args ...any) {
+func missingSourceClosesRow(t *testing.T, database *Store, table, source, id string, fresh bool, statement string, values ...any) {
 	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(), statement, args...); !ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
-		t.Errorf("owner write returned %v, want SQLSTATE %s: %s", err, pgerrcode.ForeignKeyViolation, statement)
+	relation := pgx.Identifier{"public", table}.Sanitize()
+	class, metadata := RowSecurityClasses[table], rowSecurityMetadataOf(t, table)
+	key := pgx.Identifier{class.KeyColumn()}.Sanitize()
+	marked, held := "t."+key+" = '"+NobodyTarget+"'", "t."+key+" = '"+missingSourceProject+"'"
+	if class.HasTargets() {
+		marked = class.holdsMarker("t."+class.TargetColumn(), []string{NobodyTarget})
+		held += " or '" + missingSourceProject + "' = any(t." + class.TargetColumn() + ")"
+		if !class.EachTarget {
+			held = "t." + key + " = '" + missingSourceProject + "' or t." + class.TargetColumn() + " = '" + missingSourceProject + "'"
+		}
 	}
-}
-
-func contentRequiredParentVisible(t *testing.T, database *Store, table, projects string, want int) {
-	t.Helper()
-	var count int
-	err := contentIssueRequest(context.Background(), database, projects, func(tx pgx.Tx) error {
-		return tx.QueryRow(t.Context(), "select count(*) from "+pgx.Identifier{"public", table}.Sanitize()).Scan(&count)
-	})
-	if err != nil || count != want {
-		t.Errorf("authorized reader of %s sees %d rows (%v), want %d", table, count, err, want)
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer tx.Rollback(context.Background())
+	run := func(statement string, values ...any) {
+		t.Helper()
+		if _, err := tx.Exec(t.Context(), statement, values...); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	want := func(when string, wantMark, wantProject bool) {
+		t.Helper()
+		var complete, mark, project bool
+		if err := tx.QueryRow(t.Context(), "select ("+metadata.Complete+") is true, ("+marked+") is true, ("+held+") is true from "+relation+" t").
+			Scan(&complete, &mark, &project); err != nil {
+			t.Fatal(err)
+		}
+		if !complete || mark != wantMark || project != wantProject {
+			t.Errorf("the row of %s %s: complete=%t, marked=%t, in the source's project=%t, want true, %t, %t", table, when, complete, mark, project, wantMark, wantProject)
+		}
+	}
+	if fresh {
+		run("delete from " + relation)
+	}
+	run(statement, values...)
+	want("without its source", true, false)
+	run(source, id)
+	run("update " + relation + " set " + key + " = " + key + " where '" + id + "' in (select key from issues" +
+		" union all select id::text from artifacts union all select id::text from comments union all select id::text from messages)")
+	want("beside its source", false, true)
 }

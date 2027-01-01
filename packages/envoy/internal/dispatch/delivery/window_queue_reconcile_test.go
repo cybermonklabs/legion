@@ -2,25 +2,374 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func windowQueueBasis(t *testing.T, r *WindowReconcile, n int) string {
 	t.Helper()
 	facts := windowFactsOf(t, r, n).Facts
-	ready := mergewindow.Ready(mergewindow.PullRequest{Number: n, Head: fmt.Sprintf("head-%d", n), FactsHead: facts.HeadSHA, Queued: facts.Queued, Unread: facts.Unread}, []string{"ci-ok"}, mergewindow.ApprovalCheck{})
+	ready := mergewindow.WindowReadiness(mergewindow.PullRequest{Number: n, Head: fmt.Sprintf("head-%d", n), FactsHead: facts.HeadSHA, Queued: facts.Queued, Unread: facts.Unread}, "base", mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission)
 	return fmt.Sprintf("queued=%t unread=%t basis=%q", facts.Queued, slices.Contains(facts.Unread, mergewindow.UnreadQueue), ready.Basis)
+}
+
+type windowFormerHolder struct {
+	done    chan struct{}
+	release func()
+	ran     bool
+	err     error
+	cause   error
+}
+
+func loseWindowLease(t *testing.T, r *WindowReconcile, lease duty.Leases, entered <-chan struct{}, release func(), read func(context.Context) error) *windowFormerHolder {
+	t.Helper()
+	former := &windowFormerHolder{done: make(chan struct{}), release: release}
+	go func() {
+		defer close(former.done)
+		former.ran = duty.ExclusiveFenced(context.Background(), r.logger, lease, windowReconcileLease, time.Time{}, 0, func(ctx context.Context) {
+			former.err = read(ctx)
+			former.cause = context.Cause(ctx)
+		})
+	}()
+	t.Cleanup(func() {
+		release()
+		<-former.done
+	})
+	testwait.Receive(t, "the former holder's read", entered)
+	dutytest.LoseLease(t, r.pool, windowReconcileLease)
+	return former
+}
+
+func (former *windowFormerHolder) refused(t *testing.T) {
+	t.Helper()
+	former.release()
+	testwait.Receive(t, "the former holder's pass", former.done)
+	if former.ran || !errors.Is(former.cause, duty.ErrFenced) {
+		t.Fatalf("the former holder's pass ran %t, ended by %v and answered %v; want it ended by its refused write (%v)",
+			former.ran, former.cause, former.err, duty.ErrFenced)
+	}
+}
+
+func windowSuccessor(t *testing.T, r *WindowReconcile, lease duty.Leases, read func(context.Context) error) error {
+	t.Helper()
+	var err error
+	if !duty.ExclusiveFenced(t.Context(), r.logger, lease, windowReconcileLease, time.Time{}, 0, func(ctx context.Context) { err = read(ctx) }) {
+		t.Fatal("the successor did not take the lease its former holder lost")
+	}
+	return err
+}
+
+func windowLeases(t *testing.T, r *WindowReconcile) (former, successor duty.Leases) {
+	t.Helper()
+	return storetest.Leases(t, r.pool), storetest.Leases(t, r.pool)
+}
+
+func TestAMergeWindowQueueReadOfAHolderThatLostItsLeaseIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, failed := range []bool{false, true} {
+		name := "late answer"
+		if failed {
+			name = "late failure"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcileWithoutRateLedger(t, &windowTestCI{present: true})
+			ctx := t.Context()
+			const repo = "acme/widgets"
+			seedWindowHead(t, ctx, r.pool, repo, 8, "main")
+			entry := func(n int) []any {
+				return []any{map[string]any{
+					"headCommit":  map[string]any{"oid": fmt.Sprintf("group-%d", n)},
+					"pullRequest": map[string]any{"number": n, "headRefOid": fmt.Sprintf("head-%d", n)},
+				}}
+			}
+			fake.mu.Lock()
+			fake.queue = entry(7)
+			fake.direct[8] = windowTestPull(8, "main")
+			fake.mu.Unlock()
+			if err := r.Pass(ctx); err != nil {
+				t.Fatalf("record the initial queue: %v", err)
+			}
+			formerLease, successorLease := windowLeases(t, r)
+			entered, release := make(chan struct{}), make(chan struct{})
+			var held atomic.Bool
+			fake.mu.Lock()
+			fake.beforeQueue = func() {
+				if held.CompareAndSwap(false, true) {
+					close(entered)
+					<-release
+				}
+			}
+			fake.mu.Unlock()
+			former := loseWindowLease(t, r, formerLease, entered, sync.OnceFunc(func() { close(release) }), r.Pass)
+
+			fake.mu.Lock()
+			fake.queue = entry(8)
+			fake.mu.Unlock()
+			successor := NewWindowReconcile(r.pool, r.github, r.ci, r.repos, r.logger)
+			successor.clock = clocktest.New(windowTestStart)
+			if err := windowSuccessor(t, successor, successorLease, successor.Pass); err != nil {
+				t.Fatalf("the successor's pass: %v", err)
+			}
+			latest, err := ReadWindow(ctx, r.pool, repo)
+			if err != nil || latest.Repository == nil || latest.Repository.BaseSHA != "base" {
+				t.Fatalf("the successor's repository = %+v, %v; want its read of main at base", latest.Repository, err)
+			}
+
+			fake.mu.Lock()
+			fake.queue, fake.queueRefused = entry(7), failed
+			fake.mu.Unlock()
+			former.refused(t)
+			wantQueue := []mergewindow.QueueEntry{{Number: 8, Head: "head-8", Group: "group-8"}}
+			if s, err := r.attributor.LoadWindowSnapshot(ctx, r.pool, repo, windowSnapshotNow(t, ctx, r.pool)); err != nil || !slices.Equal(s.Queue, wantQueue) {
+				t.Fatalf("the queue record after the former holder's pass = %+v, %v; want the successor's alone, %+v", s.Queue, err, wantQueue)
+			}
+			if got, want := windowQueueBasis(t, r, 7), `queued=false unread=false basis=""`; got != want {
+				t.Errorf("the PR that left the queue = %s, want %s", got, want)
+			}
+			if got, want := windowQueueBasis(t, r, 8), `queued=true unread=false basis="queued"`; got != want {
+				t.Errorf("the PR that joined the queue = %s, want %s", got, want)
+			}
+			after, err := ReadWindow(ctx, r.pool, repo)
+			if err != nil || after.Repository == nil {
+				t.Fatalf("read the repository after the former holder's pass: %+v, %v", after.Repository, err)
+			}
+			got, want := after.Repository, latest.Repository
+			if got.DefaultBranch != want.DefaultBranch || got.BaseSHA != want.BaseSHA ||
+				!got.ReadAt.Equal(want.ReadAt) || !slices.Equal(got.RequiredChecks, want.RequiredChecks) {
+				t.Fatalf("the former holder's pass changed the repository to %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestARunOfAHolderThatLostItsLeaseKeepsItsSuccessorsQueue(t *testing.T) {
+	t.Parallel()
+	for _, refreshes := range []bool{false, true} {
+		name := "its pass"
+		if refreshes {
+			name = "its refresh"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcileWithoutRateLedger(t, &windowTestCI{present: true})
+			ctx := t.Context()
+			const repo = "acme/widgets"
+			seedWindowHead(t, ctx, r.pool, repo, 8, "main")
+			queued := func(n int) {
+				fake.mu.Lock()
+				defer fake.mu.Unlock()
+				fake.queue = []any{map[string]any{
+					"headCommit":  map[string]any{"oid": fmt.Sprintf("group-%d", n)},
+					"pullRequest": map[string]any{"number": n, "headRefOid": fmt.Sprintf("head-%d", n)},
+				}}
+			}
+			queued(7)
+			entered, release := make(chan struct{}), make(chan struct{})
+			t.Cleanup(sync.OnceFunc(func() { close(release) }))
+			var held atomic.Bool
+			hold := func() {
+				fake.mu.Lock()
+				defer fake.mu.Unlock()
+				fake.direct[8] = windowTestPull(8, "main")
+				fake.beforeQueue = func() {
+					if held.CompareAndSwap(false, true) {
+						close(entered)
+						<-release
+					}
+				}
+			}
+			wake := make(chan struct{}, 1)
+			if !refreshes {
+				hold()
+			}
+			run := startWindowRun(t, r, wake)
+			if refreshes {
+				run.next(t, "the loop's wait after its boot pass")
+				hold()
+				if _, err := RecordWindowEnvelope(ctx, r.pool, []string{repo}, `{"kind":"pr","repo":"acme/widgets","number":"8","action":"enqueued","head_sha":"head-8"}`); err != nil {
+					t.Fatal(err)
+				}
+				wake <- struct{}{}
+				run.clock.Set(run.nextGap(t, "the loop's gap before the refresh the queue move wakes"))
+			}
+			testwait.Receive(t, "the former holder's queue read", entered)
+			dutytest.LoseLease(t, r.pool, windowReconcileLease)
+
+			queued(8)
+			successor := NewWindowReconcile(r.pool, r.github, r.ci, r.repos, r.logger)
+			successor.clock = clocktest.New(windowTestStart)
+			if err := windowSuccessor(t, successor, storetest.Leases(t, r.pool), successor.Pass); err != nil {
+				t.Fatalf("the successor's pass: %v", err)
+			}
+			queued(7)
+			release <- struct{}{}
+			run.next(t, "the loop's wait after the pass or refresh that lost its lease")
+			want := []mergewindow.QueueEntry{{Number: 8, Head: "head-8", Group: "group-8"}}
+			if s, err := r.attributor.LoadWindowSnapshot(ctx, r.pool, repo, windowSnapshotNow(t, ctx, r.pool)); err != nil || !slices.Equal(s.Queue, want) {
+				t.Fatalf("the queue record after the former holder's late read = %+v, %v; want the successor's alone, %+v", s.Queue, err, want)
+			}
+		})
+	}
+}
+
+func TestALateHeadRowReadOfAHolderThatLostItsLeaseKeepsItsSuccessorsStateMark(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newWindowTestReconcileWithoutRateLedger(t, &windowTestCI{present: true})
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("the first pass: %v", err)
+	}
+	formerLease, successorLease := windowLeases(t, r)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var held atomic.Bool
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{windowTestPullAt(7, "main", "head-7b")}
+	fake.rest[7] = windowRESTPullAt(7, "an approved change", "main", "head-7b")
+	fake.beforeREST = func() {
+		if held.CompareAndSwap(false, true) {
+			close(entered)
+			<-release
+		}
+	}
+	fake.mu.Unlock()
+	former := loseWindowLease(t, r, formerLease, entered, sync.OnceFunc(func() { close(release) }), r.Pass)
+
+	approved := mergewindow.GitHubReadiness{Head: "head-7", BaseRef: "main", Base: "base", Review: "APPROVED",
+		Conflict: mergewindow.MergeableYes, ReadAt: windowTestStart}
+	if tag, err := r.pool.Exec(ctx, `update pull_request_window_facts set github_readiness = $1
+		where repo = 'acme/widgets' and number = 7`, approved); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("seed #7's approved readiness: %d rows, %v", tag.RowsAffected(), err)
+	}
+	fake.mu.Lock()
+	fake.pulls = nil
+	fake.mu.Unlock()
+	successor := NewWindowReconcile(r.pool, r.github, r.ci, r.repos, r.logger)
+	successor.clock = clocktest.New(windowTestStart)
+	_ = windowSuccessor(t, successor, successorLease, successor.Pass)
+	marked := func() bool {
+		t.Helper()
+		return slices.Contains(windowFactsOf(t, r, 7).Facts.Unread, mergewindow.UnreadState)
+	}
+	if !marked() {
+		t.Fatal("control: the successor's pass, whose list and direct read of #7 GitHub answered with no pull request, left #7's state read")
+	}
+
+	former.refused(t)
+	if !marked() {
+		t.Fatal("the former holder's late head row read cleared the state mark its successor's later read left")
+	}
+}
+
+// Each write of a pull request's head row that the reconcile's head reads make writes nothing for a
+// holder whose lease a successor took, and lands for the successor.
+func TestAHeadRowWriteOfAHolderThatLostItsLeaseWritesNothing(t *testing.T) {
+	t.Parallel()
+	const repo, number = "acme/widgets", 7
+	later := windowTestStart.Add(time.Hour)
+	for name, write := range map[string]func(context.Context, *WindowReconcile) error{
+		"the head": func(ctx context.Context, r *WindowReconcile) error {
+			return UpsertPullRequestHead(ctx, r.pool, r.broker, PullRequestHead{
+				Repo: repo, Number: number, HeadSHA: "head-7b", HeadRef: "topic-7", BaseRef: "main", State: "open", EventAt: &later,
+			})
+		},
+		"the checked stamp": func(ctx context.Context, r *WindowReconcile) error {
+			return MarkPullRequestHeadChecked(ctx, r.pool, repo, number, 0, later)
+		},
+		"the refused read's stamp": func(ctx context.Context, r *WindowReconcile) error {
+			return stampRefusedWindowHead(ctx, r.pool, repo, number, 0, later)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, _ := newWindowTestReconcileWithoutRateLedger(t, &windowTestCI{present: true})
+			if _, err := r.pool.Exec(t.Context(), `update pull_request_heads set checked_at = $1`, windowTestStart); err != nil {
+				t.Fatal(err)
+			}
+			holder := func() context.Context {
+				t.Helper()
+				fence, err := duty.AdvanceGeneration(t.Context(), r.pool, windowReconcileLease)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx, end := duty.WithFence(t.Context(), fence)
+				t.Cleanup(end)
+				return ctx
+			}
+			rows := func() string {
+				t.Helper()
+				var held string
+				if err := r.pool.QueryRow(t.Context(), `
+					select jsonb_build_object(
+						'heads', (select jsonb_agg(to_jsonb(h) order by h.repo, h.number) from pull_request_heads h),
+						'reads', (select jsonb_agg(to_jsonb(l) order by l.repo, l.number) from pull_request_link_reads l))::text`).Scan(&held); err != nil {
+					t.Fatal(err)
+				}
+				return held
+			}
+			former, successor := holder(), holder()
+			before := rows()
+			if err := write(former, r); !errors.Is(err, duty.ErrFenced) {
+				t.Errorf("the former holder's write answered %v, want %v", err, duty.ErrFenced)
+			}
+			if after := rows(); after != before {
+				t.Errorf("the former holder's write left\n%s\nwant\n%s", after, before)
+			}
+			if err := write(successor, r); err != nil {
+				t.Fatalf("the successor's write: %v", err)
+			}
+			if rows() == before {
+				t.Error("control: the successor's write changed no row")
+			}
+		})
+	}
+}
+
+// A refused queue read that a pull request event without a queue move landed during still marks
+// the queued head's place unread: the event's write of the facts row says nothing of the queue.
+func TestARefusedQueueReadAcrossALabelEventLeavesTheQueuedHeadUnread(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	fake.mu.Lock()
+	fake.queue = []any{queueEntryOf(7, "group-7")}
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the first pass: %v", err)
+	}
+	if facts := windowFactsOf(t, r, 7).Facts; !facts.Queued || slices.Contains(facts.Unread, mergewindow.UnreadQueue) {
+		t.Fatalf("control: #7 after the first pass is queued %t, unread %q; want it queued and its place read", facts.Queued, facts.Unread)
+	}
+	fake.mu.Lock()
+	fake.queueRefused = true
+	fake.beforeQueue = sync.OnceFunc(func() {
+		if _, err := RecordWindowEnvelope(context.Background(), r.pool, []string{"acme/widgets"},
+			`{"kind":"pr","action":"labeled","repo":"acme/widgets","number":"7","head_sha":"head-7","base_ref":"main"}`); err != nil {
+			t.Error(err)
+		}
+	})
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err == nil {
+		t.Fatal("the pass whose queue read GitHub refused answered no failure")
+	}
+	if facts := windowFactsOf(t, r, 7).Facts; !slices.Contains(facts.Unread, mergewindow.UnreadQueue) {
+		t.Fatalf("#7 after the refused queue read is queued %t, unread %q; want its queue place unread", facts.Queued, facts.Unread)
+	}
 }
 
 func TestAReconcileWriteDoesNotUndoANewerEvent(t *testing.T) {
@@ -71,7 +420,7 @@ func TestAReconciledRetargetInvalidatesTheLastQueuePlace(t *testing.T) {
 				}
 				wrote, err := r.writePull(t.Context(), repo, windowGitHubPull{
 					Number: 7, Head: "head-7", BaseRef: base, StackUnread: stackUnread,
-				}, true, started, nil, false)
+				}, true, started)
 				if err != nil || !wrote {
 					t.Fatalf("record the pull at base %q: wrote=%t, %v", base, wrote, err)
 				}
@@ -111,7 +460,7 @@ func TestAQueueEntryWithNoPullRequestMarksTheQueuedRowsUnread(t *testing.T) {
 		t.Fatalf("after a partial queue: repository %+v, groups %v, %v; want the read recorded and group-9", read.Repository, read.MergeGroups, err)
 	}
 	facts := windowFactsOf(t, r, 8).Facts
-	ready := mergewindow.Ready(mergewindow.PullRequest{Number: 8, Head: "head-8", FactsHead: facts.HeadSHA, Queued: facts.Queued, Unread: facts.Unread}, []string{"ci-ok"}, mergewindow.ApprovalCheck{})
+	ready := mergewindow.WindowReadiness(mergewindow.PullRequest{Number: 8, Head: "head-8", FactsHead: facts.HeadSHA, Queued: facts.Queued, Unread: facts.Unread}, "base", mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission)
 	if !facts.Queued || !slices.Contains(facts.Unread, mergewindow.UnreadQueue) || ready.Ready || ready.Unread == "" {
 		t.Fatalf("#8 after a partial queue read = %+v, Ready %+v; want prior membership unread and not ready", facts, ready)
 	}
@@ -248,12 +597,7 @@ func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 		ctx := t.Context()
 		fake.mu.Lock()
 		fake.pulls = nil
-		pull := windowTestPull(7, "main")
-		pull["latestOpinionatedReviews"] = map[string]any{
-			"pageInfo": map[string]any{"hasNextPage": false},
-			"nodes":    []any{},
-		}
-		fake.direct[7] = pull
+		fake.direct[7] = windowUnapproved(7)
 		fake.queue = []any{map[string]any{"pullRequest": map[string]any{"number": 7, "headRefOid": "head-7"}, "headCommit": map[string]any{"oid": "group-7"}}}
 		fake.mu.Unlock()
 		record(t, r, move("enqueued"))
@@ -314,8 +658,8 @@ func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(window.PullRequests) != 0 {
-			t.Fatalf("the departure should leave no verdict candidates, got %+v", window.PullRequests)
+		if got := windowQueueBasis(t, r, 7); got != `queued=false unread=false basis=""` || len(window.Queue) != 0 {
+			t.Fatalf("the departure should clear the queue place, got %s and queue %+v", got, window.Queue)
 		}
 	})
 }
@@ -356,11 +700,11 @@ func TestAQueueRefreshFoldsItsMovesIntoOneRead(t *testing.T) {
 		t.Fatalf("%d rows still wait for a queue read (%v), want none", waiting, err)
 	}
 	fake.mu.Lock()
-	reads, direct, reviews := fake.queueReads, fake.directReads, fake.reviewPages
+	reads, direct := fake.queueReads, fake.directReads
 	fake.mu.Unlock()
-	if reads != 1 || direct != 0 || reviews != 0 || queries != 1 || spent != took {
-		t.Fatalf("two refreshes after three moves read the queue %d times, %d direct pages and %d review pages, in %d queries taking %s; want one read of the queue, no other pages, and its one query's %s",
-			reads, direct, reviews, queries, spent, took)
+	if reads != 1 || direct != 0 || queries != 1 || spent != took {
+		t.Fatalf("two refreshes after three moves read the queue %d times and %d direct pages, in %d queries taking %s; want one queue read and its one query's %s",
+			reads, direct, queries, spent, took)
 	}
 }
 
@@ -388,7 +732,7 @@ func TestAnUnchangedQueueReadWakesNoEvaluator(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+// an empty queue is read as empty. These reads do not replace the GitHub readiness observation.
 func TestAQueueReadRecordsTheQueueInOrder(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -408,17 +752,23 @@ func TestAQueueReadRecordsTheQueueInOrder(t *testing.T) {
 	if s := snapshot("before any read"); s.QueueUnread != "the merge queue of acme/widgets" || len(s.Queue) != 0 {
 		t.Fatalf("before any read the queue is %+v, unread %q; want it not read", s.Queue, s.QueueUnread)
 	}
-	posted := func(head, conclusion string) {
+	observed := mergewindow.GitHubReadiness{Head: "head-7", BaseRef: "main", Base: "base", Review: "APPROVED",
+		Conflict: mergewindow.MergeableYes, ReadAt: windowSnapshotNow(t, t.Context(), r.pool)}
+	if tag, err := r.pool.Exec(t.Context(), `update pull_request_window_facts set github_readiness = $1
+		where repo = 'acme/widgets' and number = 7 and head_sha = 'head-7'`, observed); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("seed #7's readiness: %d rows, %v", tag.RowsAffected(), err)
+	}
+	posted := func(head, conclusion, title string) {
 		t.Helper()
 		if _, err := r.pool.Exec(t.Context(), `
 			insert into merge_window_verdicts (repo, head_sha, check_run_id, conclusion, title, summary_sha256, posted_at)
-			values ('acme/widgets', $1, 1, $2, '', '', now())
-			on conflict (repo, head_sha) do update set conclusion = excluded.conclusion`, head, conclusion); err != nil {
+			values ('acme/widgets', $1, 1, $2, $3, '', now())
+			on conflict (repo, head_sha) do update set conclusion = excluded.conclusion, title = excluded.title`, head, conclusion, title); err != nil {
 			t.Fatal(err)
 		}
 	}
-	posted("head-7", "success")
-	posted("head-8", "failure")
+	posted("head-7", "success", "No ready pull request of higher delivery rank conflicts with #7")
+	posted("head-8", "failure", "Held by #7")
 	read := func(step string, entries ...any) []mergewindow.QueueEntry {
 		t.Helper()
 		fake.mu.Lock()
@@ -450,22 +800,40 @@ func TestAQueueReadRecordsTheQueueInOrder(t *testing.T) {
 	if !slices.Equal(first, want) {
 		t.Fatalf("the first read recorded %+v, want %+v", first, want)
 	}
-	posted("head-8", "success")
+	posted("head-8", "success", "In the merge queue: #8 lands")
 	if again := read("a read after the window posts #8's queued success",
 		entry(map[string]any{"oid": "group-7"}, 7, "head-7", "AWAITING_CHECKS", 1), entry(map[string]any{"oid": "group-8"}, 8, "head-8", "AWAITING_CHECKS", 2)); !slices.Equal(again,
 		[]mergewindow.QueueEntry{{Number: 7, Position: 1, Head: "head-7", Group: "group-7", State: "AWAITING_CHECKS"}, {Number: 8, Position: 2, Head: "head-8", Group: "group-8", State: "AWAITING_CHECKS", AgainstHeld: true}}) {
 		t.Fatalf("a later read recorded %+v; want #8 still put in against a held verdict, its group built", again)
 	}
-	if moved := read("a read of #8 at another head", entry(nil, 8, "head-9", "QUEUED", 1)); !slices.Equal(moved, []mergewindow.QueueEntry{{Number: 8, Position: 1, Head: "head-9", State: "QUEUED"}}) {
-		t.Fatalf("#8 at a head whose check was no failure recorded %+v, want it put in against no held verdict", moved)
+	for _, row := range []struct {
+		head, conclusion, title string
+		againstHeld             bool
+	}{
+		{"head-9", "action_required", "Not judged: the checks of #8", false},
+		{"head-10", "failure", "Not judged: the code owners of #8", false},
+		{"head-11", "failure", "Could not judge: the merge queue", false},
+		{"head-12", "success", "Could not judge, holds nothing: GitHub is unread", false},
+		{"head-13", "failure", "Waiting for the queue cap: #8 waits for a place in a queue capped at 1", true},
+	} {
+		posted(row.head, row.conclusion, row.title)
+		got := read("a read of #8 at a new head", entry(nil, 8, row.head, "QUEUED", 1))
+		want := []mergewindow.QueueEntry{{Number: 8, Position: 1, Head: row.head, State: "QUEUED", AgainstHeld: row.againstHeld}}
+		if !slices.Equal(got, want) {
+			t.Errorf("#8 entered at %s with %s %q: recorded %+v, want %+v", row.head, row.conclusion, row.title, got, want)
+		}
 	}
 	if empty := read("a read of an empty queue"); len(empty) != 0 {
 		t.Fatalf("an empty queue recorded %+v", empty)
 	}
-	s := snapshot("the approval")
-	if k := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 7 }); k < 0 ||
-		len(s.PullRequests[k].Approvals) != 1 || !s.PullRequests[k].Approvals[0].At.Equal(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)) {
-		t.Fatalf("#7's approvals in the snapshot = %+v, want alice's dated 2026-01-01", s.PullRequests)
+	s := snapshot("after the queue reads")
+	k := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 7 })
+	if k < 0 {
+		t.Fatal("the queue reads lost #7")
+	}
+	if got := s.PullRequests[k].GitHubReadiness; got == nil || got.Head != observed.Head || got.Base != observed.Base ||
+		got.Review != observed.Review || got.Conflict != observed.Conflict || !got.ReadAt.Equal(observed.ReadAt) {
+		t.Fatalf("#7's readiness after the queue reads = %+v; want %+v", got, observed)
 	}
 }
 
@@ -514,7 +882,7 @@ type tornRead struct {
 }
 
 func (r *tornRead) before(sql string) {
-	if strings.Contains(sql, "from merge_window_queues") {
+	if strings.Contains(sql, "from merge_bot_queue_reads") {
 		r.once.Do(r.torn)
 	}
 }
@@ -529,8 +897,8 @@ func (r *tornRead) QueryRow(ctx context.Context, sql string, args ...any) pgx.Ro
 	return r.Pool.QueryRow(ctx, sql, args...)
 }
 
-func (r *tornRead) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	tx, err := r.Pool.BeginTx(ctx, options)
+func (r *tornRead) Snapshot(ctx context.Context) (pgx.Tx, error) {
+	tx, err := r.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -597,4 +965,9 @@ func TestLoadWindowSnapshotReadsTheFactsAndTheQueueAsOneSnapshot(t *testing.T) {
 	if s, err = windowAttributor().LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", windowSnapshotNow(t, t.Context(), r.pool)); err != nil || s.QueueUnread != "" || queued(s) || len(s.Queue) != 0 {
 		t.Fatalf("the next snapshot = QueueUnread %q, #7 queued %t, queue %+v, %v; want the queue as that read left it", s.QueueUnread, queued(s), s.Queue, err)
 	}
+}
+
+func windowReviewNode(reviewer string, number, id int) map[string]any {
+	return map[string]any{"databaseId": id, "state": "APPROVED", "submittedAt": fmt.Sprintf("2026-01-01T00:%02d:00Z", id%60),
+		"author": map[string]any{"login": reviewer}, "commit": map[string]any{"oid": fmt.Sprintf("head-%d", number)}}
 }

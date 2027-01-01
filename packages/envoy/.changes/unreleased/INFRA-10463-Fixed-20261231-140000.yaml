@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The broker's judge takes a `404` from Dispatch as "no such issue" or "no such ask" only with the code
+  `ISSUE_NOT_FOUND` or `ASK_NOT_FOUND`. Any other `404`, such as that of a route the Dispatch it asks does
+  not have, is a failed read, and the request goes to a person.
+time: 2026-12-31T14:00:00Z
+custom:
+  Issue: INFRA-10463

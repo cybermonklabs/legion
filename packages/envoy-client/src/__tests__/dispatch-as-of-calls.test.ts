@@ -320,6 +320,7 @@ const TABLE: readonly TableRow[] = [
       "read: an issue named owner/repo#n",
       "read: an issue's log, with bodies its events cut",
     ],
+    calledAtACutBy: ["doc-read: --version"],
   },
   { routes: ["GET /api/v1/artifacts/{id}/events"], kind: "answers" },
   { routes: ["GET /api/v1/events/log"], kind: "answers" },
@@ -427,7 +428,16 @@ const TABLE: readonly TableRow[] = [
   {
     routes: ["GET /api/v1/projects/{key}/artifacts"],
     kind: "answers",
-    calledBy: [
+    calledAtACutBy: [
+      "read: --project",
+      "read: a project document's summary",
+      "doc-read: a project document",
+    ],
+  },
+  {
+    routes: ["GET /api/v2/projects/{key}/artifacts"],
+    kind: "no history",
+    calledAtThePresentBy: [
       "read: --project",
       "read: a project document's summary",
       "doc-read: a project document",
@@ -508,12 +518,22 @@ const TABLE: readonly TableRow[] = [
   },
   { routes: ["GET /api/v2/me/inbox"], kind: "answers", calledBy: ["inbox: the person's Inbox"] },
   { routes: ["GET /api/v1/whoami"], kind: "caller now" },
-  { routes: ["GET /api/v1/references"], kind: "no history" },
+  { routes: ["GET /api/v1/references", "GET /api/v2/references"], kind: "no history" },
+  {
+    routes: ["GET /api/v2/artifacts/{id}/reviews"],
+    kind: "no history",
+    calledAtThePresentBy: ["doc-read: --version"],
+  },
   { routes: ["GET /api/v1/issues/{key}/references"], kind: "no history" },
+  { routes: ["GET /api/v2/issues/{key}/reference-summary"], kind: "no history" },
   { routes: ["GET /api/v1/issues/{key}/coverage"], kind: "no history" },
   { routes: ["GET /api/v1/agents"], kind: "no history" },
-  { routes: ["GET /api/v1/credential-requests"], kind: "no history" },
-  { routes: ["GET /api/v1/search/coverage", "GET /api/v1/me/inbox"], kind: "no history" },
+  {
+    routes: ["GET /api/v2/credential-requests"],
+    kind: "no history",
+    calledAtThePresentBy: ["inbox: the person's Inbox"],
+  },
+  { routes: ["GET /api/v1/me/inbox"], kind: "no history" },
 ];
 
 interface Row {
@@ -730,14 +750,14 @@ function answerFor(
   query: URLSearchParams,
   atACut: boolean
 ): Response {
-  const id = params.id ?? "";
+  const id = params["id"] ?? "";
   switch (route) {
     case "GET /api/v1/whoami":
       return Response.json(WHOAMI_NO_CUT);
     case "GET /api/v1/issues/resolve":
       return answer(query.get("ref") === EXTERNAL ? { key: ISSUE } : undefined);
     case "GET /api/v1/issues/{key}":
-      return answer(params.key === ISSUE ? issueRead() : undefined);
+      return answer(params["key"] === ISSUE ? issueRead() : undefined);
     case "GET /api/v1/issues/{key}/events": {
       const after = Number(query.get("after") ?? 0);
       const limit = Number(query.get("limit") ?? 200);
@@ -769,17 +789,40 @@ function answerFor(
       return answer(found === undefined ? undefined : { ...askReadBody(), ask: found });
     }
     case "GET /api/v1/issues/{key}/artifacts/{slug}":
-      return answer(ISSUE_ARTIFACTS.find((candidate) => candidate.slug === params.slug));
+      return answer(ISSUE_ARTIFACTS.find((candidate) => candidate.slug === params["slug"]));
     case "GET /api/v1/projects/{key}/artifacts":
       return Response.json(PROJECT_ARTIFACTS);
+    case "GET /api/v2/projects/{key}/artifacts": {
+      const reference = query.get("reference");
+      const matching = PROJECT_ARTIFACTS.filter(
+        (artifact) =>
+          reference === null ||
+          artifact.id === reference ||
+          artifact.slug === reference ||
+          artifact.name === reference
+      );
+      return Response.json({
+        items: matching.map(({ versions, ...artifact }) => ({
+          ...artifact,
+          latest_version: 1,
+          latest_version_at: AT,
+          latest_version_size: null,
+          version_count: versions.length,
+          unsettled: null,
+        })),
+        limit: 200,
+        offset: 0,
+        total: matching.length,
+      });
+    }
     case "GET /api/v1/projects/{key}/artifacts/{slug}":
       return answer(
-        PROJECT_ARTIFACTS.find((candidate) => candidate.slug === params.slug) ??
-          PROJECT_ARTIFACTS.find((candidate) => candidate.name === params.slug)
+        PROJECT_ARTIFACTS.find((candidate) => candidate.slug === params["slug"]) ??
+          PROJECT_ARTIFACTS.find((candidate) => candidate.name === params["slug"])
       );
     case "GET /api/v1/agents/{session_id}/artifacts/{slug}":
       return answer(
-        params.session_id === AGENT_SESSION && params.slug === AGENT_UPLOAD.slug
+        params["session_id"] === AGENT_SESSION && params["slug"] === AGENT_UPLOAD.slug
           ? AGENT_UPLOAD
           : undefined
       );
@@ -795,7 +838,7 @@ function answerFor(
       return answered;
     }
     case "GET /api/v1/artifacts/{id}/versions/{number}": {
-      if (params.number !== "1") return NOT_FOUND();
+      if (params["number"] !== "1") return NOT_FOUND();
       const document = DOCUMENTS.get(id);
       if (document !== undefined) {
         return Response.json({ ...versionBody(), markdown: document.markdown });
@@ -808,6 +851,10 @@ function answerFor(
       }
       return NOT_FOUND();
     }
+    case "GET /api/v2/artifacts/{id}/reviews":
+      return DOCUMENTS.has(id)
+        ? Response.json({ items: [], limit: 200, offset: 0, total: 0 })
+        : NOT_FOUND();
     case "GET /api/v1/issues/{key}/artifacts/{slug}/blocks":
       return Response.json([SPEC_BLOCK]);
     case "GET /api/v1/projects/{key}/artifacts/{slug}/blocks":
@@ -818,7 +865,7 @@ function answerFor(
     case "GET /api/v1/search/results":
       return Response.json(fakeSearchResponse([]));
     case "GET /api/v1/agents/{session_id}/answers":
-      return Response.json({ session_id: params.session_id, since: AT, total: 0, items: [] });
+      return Response.json({ session_id: params["session_id"], since: AT, total: 0, items: [] });
     case "GET /api/v1/asks/open":
       return Response.json(OPEN_ASKS);
     case "GET /api/v2/me/inbox":
@@ -838,8 +885,8 @@ function answerFor(
       return Response.json(coverageBody());
     case "GET /api/v1/agents":
       return Response.json([HOLDER_AGENT]);
-    case "GET /api/v1/credential-requests":
-      return Response.json({ pending: [] });
+    case "GET /api/v2/credential-requests":
+      return Response.json({ items: [], total: 0, limit: 200, offset: 0 });
   }
   return Response.json({ error: `the stand-in serves no answer on ${route}` }, { status: 500 });
 }
@@ -973,6 +1020,9 @@ function callProblem(call: Call): string | undefined {
   if (more.length > 0) return `${call.text}: as_of was sent ${call.asOf.length} times`;
   if (instant(sent) !== instant(CUT)) {
     return `${call.text}: as_of=${sent} is not the cut ${CUT}`;
+  }
+  if (call.text.includes("versions=latest")) {
+    return `${call.text}: a read of the past left versions out`;
   }
   return undefined;
 }

@@ -66,10 +66,11 @@ func proveControls(ctx context.Context, tx pgx.Tx, catalog checkCatalog) (proved
 	if reading == 0 {
 		return nil, nil, errors.New("no control that reads a table is applicable here, so the check proves nothing: " + strings.Join(notApplicable, "; "))
 	}
-	report, err := judgeStatements(ctx, tx, statements, catalog)
+	answers, err := askStatements(ctx, tx, statements, catalog, false)
 	if err != nil {
 		return nil, nil, fmt.Errorf("judge the check's controls: %w", err)
 	}
+	report := judgeAnswers(statements, answers, catalog, false, nil)
 	var wrong []string
 	for _, fault := range report.faults {
 		if fault.Refused != nil || fault.Check {

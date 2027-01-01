@@ -200,7 +200,7 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 		}
 		written = commented.Comments()
 	}
-	if err := ledger.runQueue(ctx, nil); err != nil {
+	if err := ledger.writes.Send(ctx); err != nil {
 		return false, objectPassDebt{}, fmt.Errorf("write what the events after the cursor name: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -326,7 +326,7 @@ func (s *Service) blockIndexHorizon() *events.Horizon {
 	s.horizonOnce.Do(func() {
 		pool, err := s.store.Pool.Horizon()
 		if err != nil && !errors.Is(err, store.ErrPoolClosed) {
-			s.log().Error("dispatch: could not open the event horizon's pool; the block-index tick observes the event log through the shared request pool until the process restarts",
+			s.log().Error("dispatch: could not open the event horizon's pool; the block-index tick observes the event log through the system pool until the process restarts",
 				"error", err)
 		}
 		if err == nil {

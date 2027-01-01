@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -41,8 +43,12 @@ func openTargetOnlyStore(t *testing.T) (*Store, RowSecurityList) {
 	}
 	changeRow(t, database, statements.Stamps)
 	for _, name := range names[1:] {
-		if statements.Policies[name] != "" {
-			t.Errorf("target-only %s takes the policy %q", name, statements.Policies[name])
+		policy, err := rowSecurityPolicySQL(classes, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if policy != "" {
+			t.Errorf("target-only %s takes the policy %q", name, policy)
 		}
 	}
 	changeRow(t, database, `insert into target_only_source values (1, 'ALPHA'), (2, 'OTHER');
@@ -52,7 +58,6 @@ func openTargetOnlyStore(t *testing.T) (*Store, RowSecurityList) {
 	return database, classes
 }
 
-// targetOnlySource answers each row without the columns that a target-only table keeps.
 func targetOnlySource(t *testing.T, q Queryer, classes RowSecurityList, name string) string {
 	t.Helper()
 	var kept []string
@@ -66,7 +71,6 @@ func targetOnlySource(t *testing.T, q Queryer, classes RowSecurityList, name str
 	return held
 }
 
-// targetOnlyProblems compares the stored targets with the expected ones, and every other column with what before holds.
 func targetOnlyProblems(t *testing.T, q Queryer, classes RowSecurityList, before map[string]string, project string) []string {
 	t.Helper()
 	var problems []string
@@ -129,7 +133,7 @@ func TestTargetOnlyKeysMoveThroughThreeTablesWithoutChangingSource(t *testing.T)
 	require("after the move commits", database.Pool, "BETA")
 
 	changeRow(t, database, `alter table target_only_source disable trigger user; update target_only_source set project_key = 'GAMMA' where id = 1`)
-	if err := classes.copyKeys(t.Context(), database.Pool, targetSource, map[string]any{"id": 1}); err != nil {
+	if err := classes.copyKeys(t.Context(), database.Pool, targetSource, map[string]string{"id": "1"}); err != nil {
 		t.Fatal(err)
 	}
 	require("after CopyKeys", database.Pool, "GAMMA")
@@ -209,7 +213,7 @@ func TestTargetOnlyProofDetectsAMissingMiddleAndSourceWrites(t *testing.T) {
 			}
 			if strings.HasPrefix(control.name, "copy") {
 				changeRow(t, database, `alter table target_only_source disable trigger user; update target_only_source set project_key = 'BETA' where id = 1`)
-				if err := classes.copyKeys(t.Context(), database.Pool, targetSource, map[string]any{"id": 1}); err != nil {
+				if err := classes.copyKeys(t.Context(), database.Pool, targetSource, map[string]string{"id": "1"}); err != nil {
 					t.Fatal(err)
 				}
 			} else {

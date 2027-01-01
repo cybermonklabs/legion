@@ -185,14 +185,15 @@ const json = (value: unknown): string => {
 const same = (a: Binding | undefined, b: Binding | undefined): boolean =>
   a === b || json(a ?? null) === json(b ?? null);
 
-/** What `read` answers for a syntax node, kept with the node, whose tree never changes. */
-function once<T>(read: (node: Node) => T): (node: Node) => T {
-  const known = new WeakMap<Node, { answer: T }>();
-  return (node) => {
-    let kept = known.get(node);
+/** What `read` answers for a syntax node, or for a unit that holds a tree, kept with it: no reader
+ *  changes a tree, and each asks for the same readings many times. */
+export function once<T, K extends object = Node>(read: (of: K) => T): (of: K) => T {
+  const known = new WeakMap<K, { answer: T }>();
+  return (of) => {
+    let kept = known.get(of);
     if (kept === undefined) {
-      kept = { answer: read(node) };
-      known.set(node, kept);
+      kept = { answer: read(of) };
+      known.set(of, kept);
     }
     return kept.answer;
   };
@@ -390,12 +391,16 @@ function parseTexts(texts: readonly string[]): void {
     encoding: "utf8",
     maxBuffer: 1 << 30,
   });
-  const lines = run.stdout?.split("\n") ?? [];
-  const answers = lines.at(-1) === "" ? lines.slice(0, -1) : lines;
-  if (run.status !== 0 || answers.length !== unread.length)
+  const answers = run.stdout?.split("\n") ?? [];
+  const unfinished = answers.pop();
+  if (run.status !== 0 || unfinished || answers.length !== unread.length) {
+    const cut = unfinished ? ", and its output ends inside another answer" : "";
+    const failed = run.signal ?? (run.status ? `exit ${run.status}` : "");
+    const said = (run.stderr || (run.error ? String(run.error) : "")).trim();
     throw new Error(
-      `the source scan cannot parse shell: shelltree answered ${answers.length} of ${unread.length} texts: ${(run.stderr || String(run.error)).trim()}`
+      `the source scan cannot parse shell: shelltree answered ${answers.length} of ${unread.length} texts${cut}${failed && `, and ended with ${failed}`}${said && `: ${said}`}`
     );
+  }
   unread.forEach((text, at) => {
     const answer = JSON.parse(answers[at] as string) as { tree: Node } | { error: string };
     parsedTexts.set(
@@ -880,14 +885,30 @@ function sameShell(a: Shell, b: Shell): boolean {
 function runIf(walk: Walk, file: string, text: string, cmd: Node, shell: Shell): void {
   run(walk, file, text, list(cmd, "Cond"), shell);
   const then = copy(shell);
-  run(walk, file, text, list(cmd, "Then"), then);
+  const thenCommands = list(cmd, "Then");
+  run(walk, file, text, thenCommands, then);
   const otherwise = copy(shell);
   const rest = get(cmd, "Else");
   if (rest !== undefined) {
     if (list(rest, "Cond").length > 0) runIf(walk, file, text, rest, otherwise);
     else run(walk, file, text, list(rest, "Then"), otherwise);
   }
-  merge(shell, [then, otherwise]);
+  merge(shell, endsWithExit(thenCommands, then) ? [otherwise] : [then, otherwise]);
+}
+
+function endsWithExit(commands: readonly Node[], shell: Shell): boolean {
+  const last = commands.at(-1);
+  const command = get(last, "Cmd");
+  if (
+    last?.Background === true ||
+    last?.Coprocess === true ||
+    command?.Type !== "CallExpr" ||
+    list(last, "Redirs").length !== 0 ||
+    (shell.functions.get("exit") ?? []).some((fn) => fn !== null)
+  )
+    return false;
+  const args = list(command, "Args");
+  return args.length === 2 && literal(args[0]) === "exit" && literal(args[1]) === "0";
 }
 
 /** The one-line `case` on `${BASH_SOURCE[0]}` that sets NAME to the part before its last `/`,
@@ -1596,7 +1617,6 @@ function runTrap(
   }
 }
 
-/** Where trap's action stands among its arguments, given the first of them. */
 function trapActionAt(first: string | undefined): number {
   return first === "--" ? 1 : 0;
 }
@@ -2117,10 +2137,11 @@ function evaluateSubstitution(
   return unknown("a command substitution this scan does not run");
 }
 
-/** Walks each script of `scripts`, read in the checkout `tree`. A script that is executable
+/** Walks each script of `scripts`, read in the checkout `tree`. A script whose text begins with `#!`
  *  runs: its `$0` and `${BASH_SOURCE[0]}` are itself, and nothing outside it is known but what
- *  `assumptions` says. A script that is not executable and that no source of the walk reaches is
- *  a library with a caller the scan cannot see, so nothing is known in it, its `$0` and working
+ *  `assumptions` says. Its mode is not read, since a remote build gives every file the executable
+ *  bit. A script without `#!` that no source of the walk reaches is a library with a caller the
+ *  scan cannot see, so nothing is known in it, its `$0` and working
  *  directory included. At the end of each script, each trap it set runs (`Trap`). A function is
  *  walked only where something calls it: by name, through a value the scan knows, or from a
  *  trap's text. */
@@ -2183,9 +2204,12 @@ export function scanSources(
       run(walk, trap.key, trap.text, list(trap.tree, "Stmts"), when);
     }
   };
-  const executable = (path: string): boolean => ((fileAt(walk, path)?.mode ?? 0) & 0o111) !== 0;
-  for (const path of scripts) if (executable(path)) start(path, true);
-  for (const path of scripts) if (!executable(path) && !walk.read.has(path)) start(path, false);
+  const runs = (path: string): boolean => {
+    const script = parse(path);
+    return "tree" in script && script.text.startsWith("#!");
+  };
+  for (const path of scripts) if (runs(path)) start(path, true);
+  for (const path of scripts) if (!walk.read.has(path)) start(path, false);
   return {
     read: [...walk.read],
     refused: [...walk.refused].map(([at, why]) => `${at}: ${why}`),

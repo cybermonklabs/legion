@@ -18,13 +18,17 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-const goldenMetadataDenialLabel = "example.com/metadata"
+const (
+	goldenMetadataDenialLabel = "example.com/metadata"
+	testVirtualGitCache       = "https://git-cache.example.test"
+)
 
 func testVirtual() *Virtual {
-	return &Virtual{Issues: []string{testTree}, DiskSize: resource.MustParse("64Gi"), GitCache: DefaultGitCache, MetadataDenialLabel: goldenMetadataDenialLabel}
+	return &Virtual{Issues: []string{testTree}, DiskSize: resource.MustParse("64Gi"), GitCache: testVirtualGitCache, MetadataDenialLabel: goldenMetadataDenialLabel}
 }
 
 func virtualSandbox(v *Virtual) SandboxConfig {
@@ -100,7 +104,7 @@ func TestVirtualPodShape(t *testing.T) {
 	}
 	vws := pod.InitContainers[0]
 	wantCommand := []string{"/opt/lattice/bin/vwsd", "pod", "--device", "/dev/vws-disk", "--run", "/vws/run", "--owner", "1000:1000",
-		"--git-cache", "https://git-cache-serving.git-cache.svc.cluster.local", "--git-cache-ca-file", "/etc/git-cache/ca.crt",
+		"--git-cache", "https://git-cache.example.test", "--git-cache-ca-file", "/etc/git-cache/ca.crt",
 		"--git-token-file", ProvisionDir + "/LEGION_PROVISION_TOKEN", "--repo", "sjawhar/legion-smoke"}
 	if !slices.Equal(vws.Command, wantCommand) {
 		t.Errorf("vws runs %q, want %q", vws.Command, wantCommand)
@@ -135,7 +139,7 @@ func TestVirtualPodShape(t *testing.T) {
 	for _, e := range init.Env {
 		initEnv[e.Name] = e.Value
 	}
-	if got := initEnv[workspace.GitCacheURLVariable]; got != "https://git-cache-serving.git-cache.svc.cluster.local/sjawhar/legion-smoke" {
+	if got := initEnv[workspace.GitCacheURLVariable]; got != "https://git-cache.example.test/sjawhar/legion-smoke" {
 		t.Errorf("workspace-init is told %s %q, want the repository's address on the git cache", workspace.GitCacheURLVariable, got)
 	}
 	if got := initEnv[workspace.GitCacheCAFileVariable]; got != ProvisionDir+"/LEGION_GIT_CACHE_CA" {
@@ -203,13 +207,13 @@ func TestVirtualPodShape(t *testing.T) {
 
 func TestTheVwsSidecarIsToldTheGitCacheByFourFlags(t *testing.T) {
 	t.Parallel()
-	for _, base := range []string{DefaultGitCache, "https://git-cache.example:8443/mirror"} {
+	for _, base := range []string{testVirtualGitCache, "https://git-cache.example:8443/mirror"} {
 		v := testVirtual()
 		v.GitCache = base
 		pod := podOf(t, sandboxRuntime(t, virtualSandbox(v)), rootSpec(t))
 		argv := pod.InitContainers[0].Command
-		if len(argv) < 2 || argv[0] != vwsdBinary || argv[1] != "pod" || len(argv)%2 != 0 {
-			t.Fatalf("vws runs %q, want %s pod and flag-value pairs", argv, vwsdBinary)
+		if len(argv) < 2 || argv[0] != VWSDBinary || argv[1] != "pod" || len(argv)%2 != 0 {
+			t.Fatalf("vws runs %q, want %s pod and flag-value pairs", argv, VWSDBinary)
 		}
 		flags := map[string]string{}
 		for i := 2; i < len(argv); i += 2 {
@@ -236,7 +240,7 @@ func TestPrepareGivesAVirtualPodTheGitCacheAlone(t *testing.T) {
 	t.Parallel()
 	r := sandboxRuntime(t, virtualSandbox(testVirtual()))
 	virtual := launchOf(t, r, rootSpec(t))
-	if virtual.gitCacheURL != DefaultGitCache+"/sjawhar/legion-smoke" || virtual.cacheURL != "" {
+	if virtual.gitCacheURL != testVirtualGitCache+"/sjawhar/legion-smoke" || virtual.cacheURL != "" {
 		t.Errorf("a virtual pod's launch reads the git cache %q and the repository cache %q, want the git cache alone", virtual.gitCacheURL, virtual.cacheURL)
 	}
 	checkout := launchOf(t, sandboxRuntime(t, virtualSandbox(nil)), rootSpec(t))
@@ -397,7 +401,7 @@ func TestVirtualPodUsesDeploymentMetadataDenialLabel(t *testing.T) {
 
 func TestAKeptPodKeepsTheWorkspaceItWasBuiltWith(t *testing.T) {
 	t.Parallel()
-	checkout, err := WorkspaceDir(rootSpec(t).Repository, testTree)
+	checkout, err := rolestart.WorkspaceDir(rootSpec(t).Repository, testTree)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -406,11 +410,14 @@ func TestAKeptPodKeepsTheWorkspaceItWasBuiltWith(t *testing.T) {
 		keep          bool
 		kept, next    string
 		nextKept      bool
+		limit         int
 	}{
-		"a checkout pod kept after the issue became virtual":   {nil, testVirtual(), false, checkout, virtualWorkspace, false},
-		"a virtual pod kept after the issue left the block":    {testVirtual(), nil, false, virtualWorkspace, checkout, false},
-		"a checkout survives while its issue is selected":      {nil, testVirtual(), true, checkout, checkout, true},
-		"a virtual pod needs no kept volume until replacement": {testVirtual(), nil, true, virtualWorkspace, checkout, true},
+		"a checkout pod kept after the issue became virtual":                        {nil, testVirtual(), false, checkout, virtualWorkspace, false, 0},
+		"a virtual pod kept after the issue left the block":                         {testVirtual(), nil, false, virtualWorkspace, checkout, false, 0},
+		"a checkout survives while its issue is selected":                           {nil, testVirtual(), true, checkout, checkout, true, 0},
+		"a virtual pod needs no kept volume until replacement":                      {testVirtual(), nil, true, virtualWorkspace, checkout, true, 0},
+		"a checkout survives while its issue is selected, under a limit of 10":      {nil, testVirtual(), true, checkout, checkout, true, 10},
+		"a virtual pod needs no kept volume until replacement, under a limit of 10": {testVirtual(), nil, true, virtualWorkspace, checkout, true, 10},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -418,6 +425,9 @@ func TestAKeptPodKeepsTheWorkspaceItWasBuiltWith(t *testing.T) {
 				return func(o *Options) {
 					o.Sandbox = SandboxConfig{CanaryIssues: []string{testTree}, MicroVM: testMicroVM(), Virtual: v}
 					o.Sandbox.MicroVM.KeepVolume = tc.keep
+					if tc.limit > 0 {
+						o.Sandbox.MicroVM.KeepVolumeLimit = new(tc.limit)
+					}
 				}
 			}
 			ca := gitCacheClient(map[string]string{gitCacheCAKey: string(newGitCacheCA(t))})

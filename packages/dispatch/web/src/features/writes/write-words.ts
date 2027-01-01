@@ -10,6 +10,23 @@ export function expiredRetryNote(made: string): string {
   return `The first try is ${KEY_HOURS} hours old or more, so a Retry is a new write. It can be ${made} a second time if the first try was.`;
 }
 
+export function secondTimeNote(made: string): string {
+  return `With a Retry, it can be ${made} twice.`;
+}
+
+export function sentAgainNote(made: string, effect: "expired" | "once" | "twice"): string {
+  return effect === "once"
+    ? `Sent again within ${KEY_HOURS} hours of the first try, it is ${made} only once. After ${KEY_HOURS} hours, it can be ${made} twice.`
+    : `Sent again, it can be ${made} twice.`;
+}
+
+export const SAME_KEY_CHANGE_NOTE = `Retry sends it again. If you retry within ${KEY_HOURS} hours of the first try, Dispatch makes this change only once. After ${KEY_HOURS} hours, a Retry is a new write, so check first that nobody has made a newer change.`;
+
+export const EXPIRED_CHANGE_NOTE = `The first try is ${KEY_HOURS} hours old or more, so a Retry is a new write. Check first that nobody has made a newer change.`;
+
+export const SECOND_CHANGE_NOTE =
+  "A Retry can make this change a second time, so check first that nobody has made a newer change.";
+
 export const UNKEYED_RETRY_NOTE =
   "A Retry sends the same change again, which is the same however often it is made.";
 
@@ -27,10 +44,18 @@ export function notConfirmedText(what: string, made: string): string {
   return `Dispatch has not confirmed ${what}: it may have been ${made}.`;
 }
 
+export function lastAnswerText(answer: string): string {
+  return answer.trim() === ""
+    ? "Dispatch refused the last try and gave no reason."
+    : `Dispatch's last answer: "${answer}".`;
+}
+
 export const SEND_KIND_WORDS = {
   comment: { label: "Comment", made: "posted", noun: "comment", what: "your comment" },
   message: { label: "Message", made: "delivered", noun: "message", what: "your message" },
 } as const;
+
+export const REPLY_SEND_WORDS = { made: "posted", what: "your reply" } as const;
 
 export const STOPPED_SEND_WORDS = {
   made: SEND_KIND_WORDS.message.made,
@@ -66,8 +91,8 @@ export function notSentRowText(label: string): string {
 export const KEYED_SEND_LATE_TEXT = stillSendingText("message", STOPPED_SEND_WORDS.made);
 
 export const SAME_ADDRESS_SEND_WORDS = {
-  expired: (noun: string) =>
-    `Its key has already expired (${KEY_HOURS} hours old or more). Sending this text again makes a new ${noun}.`,
+  anew: (noun: string) => `Sending this text again makes a new ${noun}.`,
+  expired: `Its key has already expired (${KEY_HOURS} hours old or more).`,
   lead: "Dispatch has not confirmed this earlier send:",
   recovery: {
     before: "If you close this dialog without discarding, find this send in ",

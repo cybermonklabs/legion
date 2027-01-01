@@ -1,4 +1,6 @@
 import { spyOn } from "bun:test";
+import type { Actor, CommentWithTrees, IssueAskRow } from "@legion/contracts";
+import { Button } from "@legion/design/ui";
 import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -6,6 +8,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
+import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
 import {
   architectureTree,
@@ -14,7 +17,6 @@ import {
   searchResponse,
 } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
-import type { Actor, CommentWithTrees, IssueAskRow } from "../../api/types";
 import { MarginProvider } from "../margin/margin-context";
 import { namesValues } from "../refs/agent-registry";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -234,12 +236,8 @@ function ViewRows(): ReactNode {
   return (
     <div aria-label="Spec" role="tree">
       <div aria-selected="true" role="treeitem" tabIndex={0}>
-        <button onClick={() => writer?.replyTo(BOBS_COMMENT)} type="button">
-          Reply
-        </button>
-        <button onClick={() => writer?.answerNode(askNode("ask-1", "open"))} type="button">
-          Answer
-        </button>
+        <Button onClick={() => writer?.replyTo(BOBS_COMMENT)}>Reply</Button>
+        <Button onClick={() => writer?.answerNode(askNode("ask-1", "open"))}>Answer</Button>
       </div>
     </div>
   );
@@ -362,7 +360,7 @@ export function answerBoxReads(reads: BoxReads) {
     spyOn(api, "getIssueCollaborators").mockResolvedValue(issueCollaborators()),
     spyOn(api, "listUsers").mockResolvedValue([]),
     spyOn(api, "getArchitecture").mockResolvedValue(architectureTree()),
-    spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] }),
+    stubKnownSessions(),
     spyOn(api, "getCommentBody").mockImplementation(async (id) => {
       const comment = reads.comments.find((row) => row.id === id);
       if (comment === undefined) throw new Error(`no comment ${id} in the reads`);
@@ -418,7 +416,7 @@ export function goneDrafts(): { draft: string; lead: string; presses: string[] }
   return within(composerBox())
     .queryAllByRole("button", { name: "Discard my draft" })
     .map((discard) => {
-      const offer = discard.parentElement?.parentElement;
+      const offer = discard.parentElement?.parentElement?.parentElement;
       return {
         draft: offer?.querySelector("blockquote")?.textContent ?? "",
         lead: offer?.querySelector("p")?.textContent ?? "",

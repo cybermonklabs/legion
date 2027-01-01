@@ -1,7 +1,13 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type {
+  IssueDetails,
+  Message,
+  MessageRead,
+  MyReplyRow,
+  MyReplyThreadRow,
+} from "@legion/contracts";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import {
   BODY,
   drawInboxColumn,
@@ -17,13 +23,6 @@ import {
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
-import type {
-  IssueDetails,
-  Message,
-  MessageRead,
-  MyReplyRow,
-  MyReplyThreadRow,
-} from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { installInboxApiMocks } from "./inbox-fixture";
 import { threadSendKey } from "./ThreadBody";
@@ -109,9 +108,11 @@ async function openColumn(row: MyReplyRow, stopped: boolean): Promise<Column> {
   const client = signedInAsReader(newQueryClient());
   const reads = [
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
-    spyOn(api, "listIssueMessages").mockImplementation(
-      async (issueKey) => conversations[issueKey] ?? []
-    ),
+    spyOn(api, "getMessage").mockImplementation(async (issueKey, id) => {
+      const read = conversations[issueKey]?.find((row) => row.message.id === id);
+      if (read === undefined) throw new Error(`no message ${id} seeded`);
+      return read;
+    }),
     spyOn(api, "listAgents").mockResolvedValue([]),
   ];
   const createComment = spyOn(api, "createComment");

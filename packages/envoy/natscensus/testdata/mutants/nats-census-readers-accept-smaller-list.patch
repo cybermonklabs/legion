@@ -1,0 +1,14 @@
+# nats-census-readers-accept-smaller-list: a cluster with more JetStream servers than the caller declares passes, so nobody asks the others.
+# package: ./natscensus/
+# must fail: TestAClusterLargerThanTheDeclaredServersIsRefused
+--- a/packages/envoy/natscensus/readers.go
++++ b/packages/envoy/natscensus/readers.go
+@@ -77,7 +77,7 @@
+ // more JetStream servers than servers names, or an answer without a part that JSZ asks for.
+ // ErrServerSilent stands beside it where missing servers are the only problem.
+ func FindStoredReaders(servers []string, answers []JSZ, declared []Store) (StoredReaders, error) {
+-	return findStoredReaders(servers, answers, declared, len(servers))
++	return findStoredReaders(servers, answers, declared, math.MaxInt)
+ }
+ 
+ // FindStoredReadersOnRunning is FindStoredReaders for a caller that has seen that no other server than

@@ -18,7 +18,7 @@ func readinessBuild(boot bootConfig) (readiness.Build, error) {
 }
 
 func readinessBuildForDist(boot bootConfig, dist string) (readiness.Build, string, error) {
-	build := readiness.Build{ParentStatusRepair: len(boot.ParentStatusRuleProjects) > 0, HoldDecisionsStep: boot.HoldDecisionsStep}
+	build := readiness.Build{ParentStatusRepair: len(boot.ParentStatusRuleProjects) > 0}
 	var err error
 	build.ReleaseBuild, err = releaseBuild()
 	if err != nil {

@@ -6,9 +6,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -19,8 +23,6 @@ import (
 )
 
 const migrateUsage = "Usage: envoy-dispatch migrate [--help] | migrate wait [--timeout <duration>]"
-
-const migrateTestRetryBudgetSetting = "DISPATCH_TEST_MIGRATE_RETRY_BUDGET"
 
 func migrateCommand(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 	wait := len(args) > 0 && args[0] == "wait"
@@ -47,6 +49,13 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 		return migrateWait(ctx, env, timeout, stderr)
 	}
 	boot, cfg, problems := collectConfig(env, processEnvironNames())
+	problems = slices.DeleteFunc(problems, func(problem settingProblem) bool {
+		if problem.Class != "unknown" {
+			return false
+		}
+		slog.Warn("dispatch: migrate goes on past a setting this build does not know", "setting", problem.Name)
+		return true
+	})
 	if !printConfigCheck(problems, stdout, stderr) {
 		return 1
 	}
@@ -62,16 +71,17 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 }
 
 func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdout io.Writer) error {
-	database, err := store.Open(ctx, boot.DatabaseURL)
+	database, err := openConfiguredStore(ctx, boot, storeOpenOptions(boot)...)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
 	defer database.Pool.Close()
-	if boot.MigrateTestRetryBudget != 0 {
-		database.SetLockingRetryBudgetForTest(boot.MigrateTestRetryBudget)
-	}
+	applyMigrateRetryBudget(database, boot)
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate database: %w", explainMigrateError(err))
+	}
+	if err := events.RaiseIDs(ctx, database.Pool); err != nil {
+		return fmt.Errorf("raise event ids: %w", err)
 	}
 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
 		return err
@@ -79,6 +89,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	if err := ensureTextTreePartitionAtBoot(ctx, database.Pool, pmdoc.DisplayTreeVersionNow(), textTreePartitionBootWindow); err != nil {
 		slog.Error(textTreePartitionBootFailedLine, "error", err, "version", pmdoc.DisplayTreeVersionNow())
 	}
+	pmdoc.CreateHeldPlanFields(boot.CreateHeldPlanFields)
 	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		return fmt.Errorf("install the block schema from the store: %w", err)
 	}
@@ -86,30 +97,31 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	if err != nil {
 		return err
 	}
+	broker := newBroker(boot)
 	env := releasePassEnv{
 		Database: database, Build: build,
-		HoldDecisionsStep: boot.HoldDecisionsStep, DecisionStep: docs.NewDecisionStep(database, buildCommit, nil),
 		ProjectOwnerFallback: boot.ProjectOwnerFallback,
+		Events:               broker,
 		DashboardTimeout:     dashboardPublishTimeout, FailOnPruneError: true,
 	}
-	rule, err := api.NewParentStatusRule(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ParentStatusRuleProjects)
+	rule, err := issues.NewParentStatusRule(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ParentStatusRuleProjects)
 	if err != nil {
 		return fmt.Errorf("%s: %w", readiness.PassParentStatusRepair, err)
 	}
 	if rule.On() {
-		broker := events.NewBroker()
 		documents, origins := newDocumentService(boot, serverURL, docs.Deps{
 			Store: database, Events: broker, BuildCommit: buildCommit,
 		})
 		defer func() { _ = documents.Shutdown(context.Background()) }()
-		form, err := api.NewSpecForm(boot.SpecRoots, origins, documents)
+		form, err := apidocuments.NewSpecForm(boot.SpecRoots, origins, documents)
 		if err != nil {
 			return fmt.Errorf("%s: read the roots of The Spec: %w", readiness.PassParentStatusRepair, err)
 		}
-		env.ParentStatusDeps = api.Deps{
+		env.ParentStatusDeps = core.Deps{
 			Store: database, Docs: documents, Events: broker, ParentStatusRule: rule,
-			Origins: origins, SpecForm: form, TestHooksEnabled: boot.TestHooksEnabled,
+			Origins: origins, SpecForm: form,
 		}
+		repairTestHooks(&env.ParentStatusDeps)
 	}
 	for _, pass := range releasePasses {
 		if pass.Name == readiness.PassDashboardAssets {
@@ -129,8 +141,8 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 			return fmt.Errorf("%s: %w", pass.Name, err)
 		}
 	}
-	buildSearchIndexesWhereSmall(ctx, database, boot.SearchIndexBackground, searchIndexLines{
-		built: searchIndexesMigrateBuiltLine, background: searchIndexesMigrateBackgroundLine,
+	buildSearchIndexesWhereSmall(ctx, database, boot, searchIndexLines{
+		built: searchIndexesMigrateBuiltLine, background: searchIndexesMigrateBackgroundLine, deferred: searchIndexesMigrateDeferredLine,
 		readFailed: searchIndexesMigrateReadFailedLine,
 		sizeFailed: searchIndexesMigrateSizeFailedLine, buildFailed: searchIndexesMigrateBuildFailedLine,
 	})
@@ -151,28 +163,19 @@ func migrateWait(ctx context.Context, env settingValues, timeout time.Duration, 
 		printCommandOutput(stderr, "migrate wait: %v\n", err)
 		return 1
 	}
-	if !boot.MigrateWaitOnce {
-		waitCtx, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-		ctx = waitCtx
-	}
+	ctx, cancel := context.WithTimeout(ctx, boot.migrateWaitLimit(timeout))
+	defer cancel()
 	var database *store.Store
 	defer func() {
 		if database != nil {
 			database.Pool.Close()
 		}
 	}()
-	var retry <-chan time.Time
-	if !boot.MigrateWaitOnce {
-		ticker := time.NewTicker(2 * time.Second)
-		defer ticker.Stop()
-		retry = ticker.C
-	}
 	databaseMissing := []string{"database"}
 	missing := databaseMissing
 	for ctx.Err() == nil {
 		if database == nil {
-			database, err = store.Open(ctx, boot.DatabaseURL)
+			database, err = openConfiguredStore(ctx, boot)
 		}
 		var report readiness.Report
 		if database != nil {
@@ -186,13 +189,8 @@ func migrateWait(ctx context.Context, env settingValues, timeout time.Duration, 
 		} else if ctx.Err() == nil {
 			missing = databaseMissing
 		}
-		if retry == nil {
-			break
-		}
-		select {
-		case <-ctx.Done():
-		case <-retry:
-		}
+		boot.afterMigrateWaitPass(cancel)
+		_ = clock.Real().Sleep(ctx, 2*time.Second)
 	}
 	for _, name := range missing {
 		if !printCommandOutput(stderr, "migrate wait: missing %s\n", name) {

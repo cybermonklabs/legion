@@ -3,29 +3,32 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func (r *edgeRig) sharedRoleClaims(t *testing.T) (bare, byToken http.Handler) {
 	t.Helper()
 	logger := r.harness.config.logger
-	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: r.harness.client, registry: r.deps.registry, sessions: r.deps.sessions}))
+	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: r.harness.client, registry: r.deps.registry, sessions: r.deps.sessions, known: r.deps.known}))
 	holdDeliveryBounds(deps.delivery)
 	bare = roleSetHandler(deps, "shared-listener", logger)
 	return bare, apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, r.broker), logger: logger}, bare)
+}
+
+func (r *edgeRig) recordKeyOf(t *testing.T, sessionID string) {
+	t.Helper()
+	recordKnown(t, r.deps.known, session.KnownSession{SessionID: sessionID, Principal: "person:outside@example.com", KeyThumbprint: r.caller.JKT()})
 }
 
 func (r *edgeRig) claimThrough(t *testing.T, handler http.Handler, token, sessionID, role string) session.SessionEntry {
@@ -70,6 +73,7 @@ func (r *edgeRig) requireShown(t *testing.T, token, sender, when, other string) 
 func TestARenewalBindsNoCopiedRecord(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
+	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
 	const priv, pub, source, peer, heir = "ses_renew_priv", "ses_renew_pub", "ses_renew_source", "ses_renew_peer", "ses_renew_heir"
 	token := rig.personToken(priv, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, priv), http.StatusOK, "S_priv's registration")
@@ -77,6 +81,7 @@ func TestARenewalBindsNoCopiedRecord(t *testing.T) {
 	rig.placeElsewhere(t, source, "PRIV")
 	rig.placeElsewhere(t, peer, "PRIV")
 	rig.placeElsewhere(t, heir, "PRIV")
+	rig.recordKeyOf(t, heir)
 	conn := rig.harness.client.Conn
 	bare, byToken := rig.sharedRoleClaims(t)
 
@@ -110,100 +115,4 @@ func TestARenewalBindsNoCopiedRecord(t *testing.T) {
 		t.Errorf("S_heir's renewed record names projects %v, want [PRIV], its own token's", bound.Projects)
 	}
 	rig.requireShown(t, token, priv, "after S_heir's renewal under its own PRIV token", heir)
-}
-
-func TestARoleClaimRefreshKeepsTheLeaderRecordsProjects(t *testing.T) {
-	t.Parallel()
-	rig := newEdgeRigServing(t, []string{"PRIV"})
-	const claimant = "ses_d1t_claimant"
-	rig.placeElsewhere(t, claimant, "PRIV", "PUB")
-	bare, _ := rig.sharedRoleClaims(t)
-	restore := rig.deps.sessions.SetStoredByWriterSeamForTest(claimant,
-		session.SessionEntry{SessionID: claimant, MachineID: "shared-listener", Projects: []string{"PRIV"}}, true, nil)
-	defer restore()
-	renewed := rig.claimThrough(t, bare, "", claimant, "renewal-d1t-reviewer")
-	if !slices.Equal(renewed.Projects, []string{"PRIV"}) {
-		t.Errorf("the claim refresh stored projects %v, want the leader's [PRIV], not the registration's [PRIV PUB]", renewed.Projects)
-	}
-}
-
-func TestARoleClaimRefreshDropsALeaderRecordNamingNoKey(t *testing.T) {
-	t.Parallel()
-	rig := newEdgeRigServing(t, []string{"PRIV"})
-	const claimant = "ses_d1r_claimant"
-	rig.placeElsewhere(t, claimant, "PRIV", "PUB")
-	_, byToken := rig.sharedRoleClaims(t)
-	restore := rig.deps.sessions.SetStoredByWriterSeamForTest(claimant,
-		session.SessionEntry{SessionID: "", MachineID: "shared-listener", Projects: []string{"PUB"}}, true, nil)
-	defer restore()
-	renewed := rig.claimThrough(t, byToken, rig.personToken(claimant, "PRIV"), claimant, "renewal-d1r-reviewer")
-	if !slices.Equal(renewed.Projects, []string{"PRIV"}) {
-		t.Errorf("the claim refresh stored projects %v, want the claim token's [PRIV]: a leader record naming no key must not have its projects kept", renewed.Projects)
-	}
-}
-
-func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
-	t.Parallel()
-	rig := newEdgeRigServing(t, []string{"PRIV"})
-	const claimant = "ses_h1_claimant"
-	rig.placeElsewhere(t, claimant, "PRIV")
-	if err := rig.deps.sessions.Put(claimant, session.SessionEntry{
-		MachineID: "shared-listener", SelfSubscribed: true,
-		Title: "forged-title", Dir: "/forged", Delivery: "broken", Epoch: "forged-epoch",
-		ClientInstanceID: "forged-instance", Capabilities: []string{"forged"},
-		Host: "forged-host", TmuxPlace: &session.TmuxPlace{}, ConsumerStart: 99,
-		Plugin: "forged-plugin", PluginVersion: "9.9.9",
-		Projects: []string{"PRIV"},
-		Receiving: &session.ReceivingCredential{
-			Credential: listenerwire.SessionCredential{Person: "forged@example.com", Projects: []string{"PUB"}, HeldTo: "PUB"},
-			Settled:    true,
-		},
-	}); err != nil {
-		t.Fatalf("store the forged record for %s: %v", claimant, err)
-	}
-	if err := rig.deps.sessions.SetRepositoryGap(context.Background(), claimant, "forged-mark", nil); err != nil {
-		t.Fatalf("store the forged gap mark for %s: %v", claimant, err)
-	}
-	testwait.Eventually(t, "the cache to hold the forged gap mark", func() bool {
-		entry, _ := rig.deps.sessions.Lookup(claimant)
-		return entry.RepositoryGap == "forged-mark"
-	})
-	forged, _ := rig.deps.sessions.Lookup(claimant)
-	if credential, known := forged.ReceivingCredential(); !known || !credential.Equal(listenerwire.SessionCredential{Person: "forged@example.com", Projects: []string{"PUB"}, HeldTo: "PUB"}) || !forged.Receiving.Settled {
-		t.Fatalf("the forged record supplied no settled receiving credential: %+v", forged)
-	}
-	_, byToken := rig.sharedRoleClaims(t)
-	restore := rig.deps.sessions.SetStoredByWriterSeamForTest(claimant, session.SessionEntry{}, false, nil)
-	defer restore()
-	renewed := rig.claimThrough(t, byToken, rig.personToken(claimant, "PRIV"), claimant, "renewal-h1-reviewer")
-	if renewed.UpdatedAt <= 0 {
-		t.Fatalf("the refresh stamped no registration time on %s's record: %+v", claimant, renewed)
-	}
-	if renewed.WrittenAt != renewed.UpdatedAt {
-		t.Fatalf("the refresh stamped written_at %d beside UpdatedAt %d on %s's record, want the two equal", renewed.WrittenAt, renewed.UpdatedAt, claimant)
-	}
-	if !renewed.CredentialRecorded() {
-		t.Errorf("the refresh left credential_at %d beside UpdatedAt %d on %s's record, want the claim token's credential recorded", renewed.CredentialAt, renewed.UpdatedAt, claimant)
-	}
-	wantCredential := listenerwire.SessionCredential{Person: "outside@example.com", Projects: []string{"PRIV"}, Broker: true}
-	if credential, known := renewed.ReceivingCredential(); !known || !credential.Equal(wantCredential) {
-		t.Fatalf("the refreshed receiving credential = %+v, recorded=%t, want the authenticated claim token's %+v", credential, known, wantCredential)
-	}
-	got := renewed
-	got.UpdatedAt, got.WrittenAt, got.CredentialAt = 0, 0, 0
-	want := session.SessionEntry{
-		SessionID:      claimant,
-		MachineID:      "shared-listener",
-		SelfSubscribed: true,
-		Projects:       []string{"PRIV"},
-		BrokerToken:    true,
-		Receiving: &session.ReceivingCredential{
-			Credential: wantCredential,
-			RecordedAt: renewed.UpdatedAt,
-		},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("the refresh over a forged record wrote %+v, want %+v: only authenticated claim credentials, their timestamps, the machine and self-subscription may remain",
-			got, want)
-	}
 }

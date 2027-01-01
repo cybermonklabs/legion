@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -65,7 +66,7 @@ func TestASweptResolutionMadeWhileTheConnectionIsDownIsMadeAgainOnceItIsBack(t *
 	if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
 		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
 	}
-	resolving := &heldResolutionClock{Clock: clock.Real(), armed: make(chan struct{}), resume: make(chan struct{})}
+	resolving := &heldResolutionClock{Clock: heldBoundsToTheGiveUp(t), armed: make(chan struct{}), resume: make(chan struct{})}
 	cfg := harness.config
 	cfg.clock = resolving
 	ctx := testwait.Context(t)
@@ -108,7 +109,7 @@ func (c *heldResolutionClock) WithTimeout(ctx context.Context, d time.Duration) 
 func TestAReleaseTheBusRefusedUnsentIsSentAgainOnceTheConnectionIsBack(t *testing.T) {
 	t.Parallel()
 	rig := newUnsentWriteRig(t, "unsent-release", func(client *bus.Client, clk *clocktest.Fake) roleForwardStart {
-		return startRoleForward(client, clk)
+		return startRoleForward(client, clk, servesEachRole)
 	})
 	held := rig.hold.Hold(contracts.LegacyAgentSubject(rig.holder))
 	ended := startDrain(testwait.Context(t), rig.cfg, rig.role, time.Now)
@@ -132,7 +133,7 @@ func TestAReleaseTheBusRefusedUnsentIsSentAgainOnceTheConnectionIsBack(t *testin
 	if forwarded := rig.forwardsMade(); forwarded != 2 {
 		t.Fatalf("the walks made %d forwards, want the lost one and the one after the pause", forwarded)
 	}
-	if cursor := rig.cursor(t); cursor != (bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
+	if cursor := rig.cursor(t); !reflect.DeepEqual(cursor, bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
 		t.Fatalf("role %s's cursor after the handover is %+v, want it kept at the copy at %d with nothing claimed", rig.role, cursor, rig.kept.sequence)
 	}
 }
@@ -149,7 +150,7 @@ func TestAConfirmTheBusRefusedUnsentIsSentAgainOnceTheConnectionIsBack(t *testin
 	rig.hold.Restore()
 
 	awaitHandoverPause(t, rig.clk, roleKeepDrainRetryPause)
-	if cursor := rig.cursor(t); cursor != (bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
+	if cursor := rig.cursor(t); !reflect.DeepEqual(cursor, bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
 		t.Fatalf("role %s's cursor once the connection was back is %+v, want it kept at the copy at %d with nothing claimed: the confirm the bus refused unsent was not sent again",
 			rig.role, cursor, rig.kept.sequence)
 	}
@@ -170,7 +171,7 @@ func TestAnUnsentCursorWriteIsSentAgainBeforeTheGuardIsTakenAgain(t *testing.T) 
 	t.Run("sweep_release", func(t *testing.T) {
 		t.Parallel()
 		rig := newUnsentWriteRig(t, "unsent-release-swept", func(client *bus.Client, clk *clocktest.Fake) roleForwardStart {
-			return startRoleForward(client, clk)
+			return startRoleForward(client, clk, servesEachRole)
 		})
 		held := rig.hold.Hold(contracts.LegacyAgentSubject(rig.holder))
 		ended := rig.startSweptHandover(t)
@@ -197,7 +198,7 @@ func TestAnUnsentCursorWriteIsSentAgainBeforeTheGuardIsTakenAgain(t *testing.T) 
 		defer other()
 		rig.hold.Restore()
 		testwait.Receive(t, "the sweep's handover to end, the role's guard held by another caller", ended)
-		if cursor := rig.cursor(t); cursor != (bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
+		if cursor := rig.cursor(t); !reflect.DeepEqual(cursor, bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
 			t.Fatalf("role %s's cursor once the sweep's handover ended is %+v, want it kept at the copy at %d with nothing claimed: the confirm the bus refused unsent was not sent before the handover lost the guard",
 				rig.role, cursor, rig.kept.sequence)
 		}
@@ -218,7 +219,7 @@ func TestAnUnsentCursorWriteIsSentAgainBeforeTheGuardIsTakenAgain(t *testing.T) 
 		want := bus.KeptRoleCursor{Kept: rig.kept.sequence}
 		testwait.Until(t, "the confirm the bus refused unsent to land while another caller holds the role's guard (the last read is the cursor)", func() (bus.KeptRoleCursor, bool) {
 			cursor := rig.cursor(t)
-			return cursor, cursor == want
+			return cursor, reflect.DeepEqual(cursor, want)
 		})
 		other()
 		awaitHandoverPause(t, rig.clk, roleKeepDrainRetryPause)
@@ -235,7 +236,7 @@ func TestAnUnsentCursorWriteIsSentAgainBeforeTheGuardIsTakenAgain(t *testing.T) 
 func TestADeadLetterTheBusRefusedUnsentGivesItsClaimUp(t *testing.T) {
 	t.Parallel()
 	rig := newUnsentWriteRig(t, "unsent-dead-letter", func(client *bus.Client, clk *clocktest.Fake) roleForwardStart {
-		return startRoleForward(client, clk)
+		return startRoleForward(client, clk, servesEachRole)
 	})
 	paused := newPausedForward(t)
 	var letters atomic.Int32
@@ -263,7 +264,7 @@ func TestADeadLetterTheBusRefusedUnsentGivesItsClaimUp(t *testing.T) {
 	if err := testwait.Receive(t, "the handover to end once it sent the dead letter again", ended); err != nil {
 		t.Fatalf("the handover that sent the dead letter again reported %v, want nothing:\n%s", err, rig.harness.logs.String())
 	}
-	if cursor := rig.cursor(t); cursor != (bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
+	if cursor := rig.cursor(t); !reflect.DeepEqual(cursor, bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
 		t.Fatalf("role %s's cursor after the handover is %+v, want it kept at the copy at %d with nothing claimed", rig.role, cursor, rig.kept.sequence)
 	}
 	if stored := linesIn(rig.harness.logs.String(), roleDeadLetterStoredLine, map[string]any{"role": rig.role}); len(stored) != 1 {
@@ -278,7 +279,7 @@ func TestAKeptForwardMadeWhileTheConnectionIsDownLetsTheGuardGo(t *testing.T) {
 	t.Parallel()
 	paused := newPausedForward(t)
 	rig := newUnsentWriteRig(t, "forward-guard-down", func(client *bus.Client, clk *clocktest.Fake) roleForwardStart {
-		return forwardOncePaused(paused, startRoleForward(client, clk))
+		return forwardOncePaused(paused, startRoleForward(client, clk, servesEachRole))
 	})
 	ended := startDrain(testwait.Context(t), rig.cfg, rig.role, time.Now)
 	testwait.Receive(t, "the walk's forward of the copy, its claim of the copy written", paused.made)
@@ -302,7 +303,7 @@ func TestAKeptForwardMadeWhileTheConnectionIsDownLetsTheGuardGo(t *testing.T) {
 	if forwarded := rig.forwardsMade(); forwarded != 2 {
 		t.Fatalf("the walks made %d forwards, want the one made while the connection was down and the one after the pause", forwarded)
 	}
-	if cursor := rig.cursor(t); cursor != (bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
+	if cursor := rig.cursor(t); !reflect.DeepEqual(cursor, bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
 		t.Fatalf("role %s's cursor after the handover is %+v, want it kept at the copy at %d with nothing claimed", rig.role, cursor, rig.kept.sequence)
 	}
 }
@@ -311,7 +312,7 @@ func TestAKeptForwardWhoseConnectionStaysDownEndsTheWalkWithTheLoss(t *testing.T
 	t.Parallel()
 	paused := newPausedForward(t)
 	rig := newUnsentWriteRig(t, "forward-down-for-good", func(client *bus.Client, clk *clocktest.Fake) roleForwardStart {
-		return forwardOncePaused(paused, startRoleForward(client, clk))
+		return forwardOncePaused(paused, startRoleForward(client, clk, servesEachRole))
 	})
 	ctx := testwait.Context(t)
 	lane := keptLane{role: rig.role}
@@ -344,7 +345,7 @@ func TestAKeptForwardWhoseConnectionStaysDownEndsTheWalkWithTheLoss(t *testing.T
 	if !errors.Is(got.err, bus.ErrRequestLostWithConnection) || !bus.RequestUnsent(walkFailure(got.err)) || !errors.As(got.err, &unsent) {
 		t.Fatalf("the walk ended with %v, want the forward's loss, unsent, and its release refused unsent", got.err)
 	}
-	if unsent.cursor != (bus.KeptRoleCursor{Kept: head.cursor.Kept}) || got.result.end != roleKeepDrainFailed || got.result.unconfirmed {
+	if !reflect.DeepEqual(unsent.cursor, bus.KeptRoleCursor{Kept: head.cursor.Kept}) || got.result.end != roleKeepDrainFailed || got.result.unconfirmed {
 		t.Fatalf("the walk ended as %+v with its release writing %+v; want a failed walk whose release gives the claim up at %d naming no forward unconfirmed",
 			got.result, unsent.cursor, head.cursor.Kept)
 	}

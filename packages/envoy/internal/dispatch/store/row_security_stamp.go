@@ -1,55 +1,124 @@
+//go:build testhooks
+
 package store
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 )
 
+// stampForm tells the stamps of one table apart. A row belongs to the one whose condition on the new row it meets. fixed
+// are the assignments of the keys that no source gives such a row.
+type stampForm struct{ name, when, fixed string }
+
+func (form stampForm) suffix() string {
+	if form.name == "" {
+		return ""
+	}
+	return "_" + form.name
+}
+
+func (form stampForm) rows(condition string) string {
+	switch {
+	case condition == "":
+		condition = form.when
+	case form.when != "":
+		condition = "(" + form.when + ") and " + condition
+	}
+	if condition == "" {
+		return "for each row"
+	}
+	return "for each row when (" + condition + ")"
+}
+
+func (form stampForm) triggerSQL(name string, columns []string) string {
+	return fmt.Sprintf("create or replace trigger zz_row_security_stamp%[1]s before insert or update of %[2]s on public.%[3]s %[4]s execute function public.%[3]s%[1]s_row_security_stamp();\n",
+		form.suffix(), quotedColumns(columns), name, form.rows(""))
+}
+
 func (l RowSecurityList) stampSQL(name string) (string, error) {
+	switch table := l[name]; {
+	case table.KeysOfParent:
+		return l.parentKeysStampSQL(name)
+	case table.WriterWhen != "":
+		return l.stampsByWriterSQL(name)
+	default:
+		return l.oneStampSQL(name, stampForm{})
+	}
+}
+
+func (l RowSecurityList) oneStampSQL(name string, form stampForm) (string, error) {
 	table := l[name]
-	if table.RetainedComment {
-		if sql, found, err := RowSecurityRetainedCommentStampSQL(name); found || err != nil {
-			return sql, err
-		}
-	}
-	if name == "search_term_queue" && table.Class == RowSecurityLink && table.EachTarget && table.Reader {
-		return searchTermQueueStampSQL(), nil
-	}
 	cache, err := newStampSourceCache(l, name)
 	if err != nil {
 		return "", err
 	}
-	keys, err := l.keysOfRowFrom(name, true, true, cache)
+	keys, err := l.keysOfRowFrom(name, true, true, true, false, cache)
 	if err != nil {
 		return "", err
 	}
-	freshKeys, err := l.keysOfRowFrom(name, false, false, cache)
+	freshKeys, err := l.keysOfRowFrom(name, false, true, false, false, cache)
 	if err != nil {
 		return "", err
+	}
+	fresh := "select * into k from (" + freshKeys + ") expected;\n"
+	if table.HasTargets() && slices.ContainsFunc(table.edges(), func(parent RowSecurityParent) bool { return parent.Copy && l.gives(parent) }) {
+		openKeys, err := l.keysOfRowFrom(name, false, false, false, false, cache)
+		if err != nil {
+			return "", err
+		}
+		fresh = "if array_position(t.copied_project_keys, null) is null then\n" + fresh + "else\nselect * into k from (" + openKeys + ") expected;\nend if;\n"
 	}
 	var body strings.Builder
-	planCache := ""
-	if table.GenericPlanStamp {
-		planCache = " set plan_cache_mode = force_generic_plan"
-	}
-	unfilled := l.unfilledRow(name, "old")
-	replaced, err := l.replacedColumns(name)
+	replaced, err := l.replacedColumns(name, form)
 	if err != nil {
 		return "", err
 	}
-	fmt.Fprintf(&body, "if tg_op = 'UPDATE' then replacing := %s; copy_replacing := %s; was_unfilled := %s; end if;\n", changedColumns(replaced), changedColumns(table.CopyChanges), unfilled)
+	wasUnfilled := l.unfilledRow(name, "old")
+	if table.Owner == deploymentOwned && slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool { return parent.Copy }) {
+		wasUnfilled += " or old." + table.OwnerColumn() + " is not distinct from " + deploymentOwned
+	}
+	if l.missingSource(edgesThatCopy(table.Parents, true), nil) != "" {
+		wasUnfilled += " or old." + table.KeyColumn() + " = '" + NobodyTarget + "'"
+	}
+	stored, err := l.storedKeysSQL(name)
+	if err != nil {
+		return "", err
+	}
+	body.WriteString(stored)
+	fmt.Fprintf(&body, "if tg_op = 'UPDATE' then replacing := %s; copy_replacing := %s; was_unfilled := %s; end if;\n", changedColumns(replaced), changedColumns(table.CopyChanges), wasUnfilled)
+	twin, err := l.factsOfTwinSQL(name)
+	if err != nil {
+		return "", err
+	}
+	body.WriteString(twin)
+	left := l.leftToFill(name)
+	if left != "" && !table.TargetOnly {
+		body.WriteString("if tg_name = 'zz_row_security_stamp_unfilled' and not (" + l.unfilledKeys(name, "old") + ") and " + left + " then\n  return new;\nend if;\n")
+	}
+	if left != "" && table.TargetOnly {
+		body.WriteString("if " + left + " then\n")
+		for _, column := range l.KeyColumns(name) {
+			fmt.Fprintf(&body, "  new.%[1]s := old.%[1]s;\n", column)
+		}
+		body.WriteString("  return new;\nend if;\n")
+	}
 	if name == "going_request_sources" || name == "going_request_posts" || name == "going_events" {
-		body.WriteString("if tg_op = 'UPDATE' and copy_replacing then\n  new.copied_project_keys := null;\n  new.copied_owner_required := null;\n  new.copied_parties := null;\n  new.copied_reader_people := null;\nend if;\n")
+		body.WriteString("if tg_op = 'UPDATE' and copy_replacing then\n  new.copied_project_keys := null;\n  new.copied_owner_required := null;\n  new.copied_parties := null;\nend if;\n")
 	}
 	sessions, err := l.stampSessionSteps(name)
 	if err != nil {
 		return "", err
 	}
-	if sessions != "" {
-		body.WriteString("t := new;\n" + sessions)
+	values, err := l.stampValueSteps(name)
+	if err != nil {
+		return "", err
 	}
+	if locks := sessions + values; locks != "" {
+		body.WriteString("t := new;\n" + locks)
+	}
+	body.WriteString(l.markerSteps(name))
 	owner := ""
 	if table.Writer && !table.TargetOnly && table.Owner != "" {
 		owner = cache.ownerValue(table.Owner)
@@ -64,33 +133,22 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 		if owner != "" {
 			writer = strings.ReplaceAll(writer, "("+table.Owner+")::text", "("+owner+")::text")
 		}
-		decision, recipient := "", "  new.recipient_project := recorded_writer.recipient_project;\n"
+		decision, addressed, recipient := "", "", "  new.recipient_project := recorded_writer.recipient_project;\n"
 		if table.Recipient != "" {
-			recipient = ""
+			recipient, addressed = "", " or recorded_writer.project_key is null and recipient_awaited"
 			if decision, err = table.recipientDecisionSQL(); err != nil {
 				return "", err
 			}
 		}
-		fmt.Fprintf(&body, "t := new;\nif tg_op = 'INSERT' or replacing then\n  new.writer_origin := null;\n  if nullif(current_setting('dispatch.viewer_open', true), '') is not null then\n    new.writer_project := public.dispatch_viewer_project();\n    new.writer_person := public.dispatch_viewer_person();\n    new.writer_recorded := true;\n  else\n    new.writer_project := (%s)->>'project';\n    new.writer_person := case when (%s)->>'kind' = 'user' then (%s)->>'id' end;\n    new.writer_recorded := false;\n  end if;\nelse\n  new.writer_origin := old.writer_origin;\nend if;\n%st := new;\nselect * into recorded_writer from %s;\nif tg_op = 'INSERT' or replacing or new.writer_project_known is null then\n  new.writer_project := recorded_writer.writer_project;\n  new.writer_project_known := recorded_writer.writer_project_known;\n%send if;\n", actor, actor, actor, decision, writer, recipient)
-	}
-	if name == "asks" || name == "comments" || name == "messages" {
-		fmt.Fprintf(&body, "if replacing then new.previous_project_key := old.%s; new.previous_parties := old.parties; end if;\n", table.KeyColumn())
+		fmt.Fprintf(&body, "t := new;\nif tg_op = 'INSERT' or replacing then\n  new.writer_origin := null;\n  if nullif(current_setting('dispatch.viewer_open', true), '') is not null then\n    new.writer_project := public.dispatch_viewer_project();\n    new.writer_person := public.dispatch_viewer_person();\n    new.writer_recorded := true;\n  else\n    new.writer_project := (%s)->>'project';\n    new.writer_person := case when (%s)->>'kind' = 'user' then (%s)->>'id' end;\n    new.writer_recorded := false;\n  end if;\nelse\n  new.writer_origin := old.writer_origin;\nend if;\n%st := new;\nif tg_op = 'INSERT' or replacing or was_unfilled or new.writer_project_known is null then\n  select * into recorded_writer from %s;\n  awaited := recorded_writer.awaited%s;\nend if;\nif tg_op = 'INSERT' or replacing or new.writer_project_known is null then\n  new.writer_project := recorded_writer.writer_project;\n  new.writer_project_known := recorded_writer.writer_project_known;\n%send if;\n", actor, actor, actor, decision, writer, addressed, recipient)
 	}
 	body.WriteString("t := new;\n")
 	guardParent := l.stampGuardsParent(name)
 	readAt := body.Len()
-	// The guard locks one of the stamp's sources, so it follows the reads that take every source in the lock order.
-	body.WriteString(liveRowSecuritySourceGuard(name, table))
 	capture := ""
-	if pending := l.everyProjectCopyPending(name, "new"); pending != "" {
+	if pending := l.markedCopyPending(name, "new"); pending != "" {
 		body.WriteString("copy_pending := " + pending + ";\n")
 		capture = " or copy_pending"
-	}
-	if table.Reader {
-		fmt.Fprintf(&body, "if tg_op = 'INSERT' or new.copied_reader_people is null or was_unfilled or copy_replacing%s then\n  new.copied_reader_people := array(select distinct person from (select unnest(new.copied_reader_people) as person union all %s) readers where person is not null order by person);\nend if;\nt := new;\n", capture, l.readerRowsFrom(name, true, cache))
-		if name == "request_keys" {
-			fmt.Fprintf(&body, "if replacing then new.copied_reader_people := array(select distinct person from (select unnest(new.copied_reader_people) as person union all %s) readers where person is not null order by person); end if;\nt := new;\n", l.readerRowsFrom(name, true, cache))
-		}
 	}
 	if table.HasTargets() {
 		copied, err := l.targetRowsFrom(name, true, cache)
@@ -107,18 +165,22 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 		} else if name == "request_keys" {
 			replacement = "replacing"
 		}
-		fmt.Fprintf(&body, "if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (%s)%s then\n  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all %s) copied where project is not null and project <> '' order by project);\n  if not (%s) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;\nend if;\n", replacement, capture, copied, l.copiedSourcesReadyFrom(name, cache))
+		fmt.Fprintf(&body, "if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (%s)%s then\n  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select project from (%s) source where project <> '"+NobodyTarget+"') copied where project is not null and project <> '' order by project);\n  if not (%s) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;\nend if;\n", replacement, capture, copied, l.copiedSourcesReadyFrom(name, cache))
 		ownerRows := owners + " union all select new.copied_parties as parties where new.copied_owner_required"
-		fmt.Fprintf(&body, "if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (%s)%s then\n  new.copied_parties := %s;\n  new.copied_owner_required := exists (select from (%s) copied);\nend if;\nt := new;\n", replacement, capture, ownerIntersection(ownerRows), ownerRows)
+		fmt.Fprintf(&body, "if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (%s)%s then\n  if exists (select from (%s) copied) then\n    new.copied_parties := %s;\n    new.copied_owner_required := true;\n  else\n    new.copied_parties := '{}'::text[];\n    new.copied_owner_required := false;\n  end if;\nend if;\nt := new;\n", replacement, capture, ownerRows, ownerIntersection(ownerRows))
 	}
-	if name == "message_deliveries" || name == "comment_deliveries" {
-		body.WriteString("if new.error is not null then\n  if tg_op = 'INSERT' or new.error is distinct from old.error or new.error_author is distinct from old.error_author then\n    new.copied_project_keys := coalesce((select array_agg(distinct project order by project) from unnest(new.copied_project_keys || array[coalesce((select p.key from public.projects p where p.key = coalesce(public.dispatch_viewer_project(), new.error_author->>'project')), (select held.project_key from public.agent_sessions held where new.error_author->>'kind' = 'session' and held.id = new.error_author->>'id' and held.placed_by_broker), '')]) project where project is distinct from ''), '{}');\n    t := new;\n  end if;\nend if;\n")
+	switch name {
+	case "message_deliveries", "comment_deliveries":
+		body.WriteString(table.errorAuthorOfTwinSQL())
+		body.WriteString(errorAuthorStep)
+	case "definitions":
+		body.WriteString(answerAuthorStep)
 	}
 	var retained strings.Builder
 	if !table.TargetOnly && (table.Writer || slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool { return parent.Copy })) {
 		fields := []string{table.KeyColumn()}
 		if l.HoldsOwner(name) {
-			fields = append(fields, "owner", table.PartiesColumn())
+			fields = append(fields, table.OwnerColumn(), table.PartiesColumn())
 		}
 		if table.Writer {
 			fields = append(fields, "writer_decides", "writer_origin")
@@ -127,22 +189,77 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 			fmt.Fprintf(&retained, "t.%s := old.%[1]s;\n", field)
 		}
 	}
-	fmt.Fprintf(&body, "if tg_op = 'INSERT' or was_unfilled or replacing then\nselect * into k from (%s) expected;\nelse\n%sselect * into k from (%s) expected;\nend if;\n", freshKeys, retained.String(), keys)
-	for _, column := range l.KeyColumns(name) {
-		fmt.Fprintf(&body, "new.%s := k.key_%s;\n", column, column)
+	if table.SourceRuleFor != "" {
+		for _, field := range []string{table.TargetColumn(), "target_owner_required", "target_parties", "source_rule_required", "words_unread"} {
+			fmt.Fprintf(&retained, "t.%s := old.%[1]s;\n", field)
+		}
+	}
+	kept := "select * into k from (" + keys + ") expected;\n"
+	plainKeys := fresh == kept && retained.Len() == 0
+	assignment := ""
+	if table.primaryKeyRead && plainKeys {
+		assignment = cache.projectAssignment(guardParent)
+	}
+	switch {
+	case assignment != "":
+		body.WriteString(assignment)
+	case plainKeys:
+		body.WriteString(fresh)
+	default:
+		fmt.Fprintf(&body, "if tg_op = 'INSERT' or was_unfilled or replacing then\n%selse\n%s%send if;\n", fresh, retained.String(), kept)
+	}
+	if assignment == "" {
+		for _, column := range l.KeyColumns(name) {
+			fmt.Fprintf(&body, "new.%s := k.key_%s;\n", column, column)
+		}
 	}
 	if table.Writer && !table.TargetOnly {
-		body.WriteString("new.writer_decides := k.key_writer_decides;\nnew.writer_origin := k.key_writer_origin;\n")
+		body.WriteString("new.writer_decides := k.key_writer_decides;\nnew.writer_origin := k.key_writer_origin;\n" + l.awaitedSessionStep(name, owner))
 	}
-	body.WriteString("return new;\n")
+	if left != "" && !table.TargetOnly {
+		body.WriteString("if " + left + " then\n  new.source_rule_required := null;\n  new.words_unread := null;\nend if;\n")
+	}
+	switch name {
+	case "message_deliveries", "comment_deliveries":
+		body.WriteString(l.awaitedTextAuthorStep(name, "awaited"))
+	case "definitions":
+		body.WriteString(l.awaitedTextAuthorStep(name, "answer_awaited"))
+	case "going_request_sources":
+		if !table.ClosedUnplaced {
+			body.WriteString(unnamedHolderStep)
+		}
+	}
+	body.WriteString(form.fixed + "return new;\n")
 	reads, err := cache.readSQL(guardParent)
 	if err != nil {
 		return "", err
 	}
+	plain, err := cache.plainStampSQL()
+	if err != nil {
+		return "", err
+	}
+	opened, closed := "", ""
+	if plain != "" {
+		opened, closed = "begin\n"+plain+"declare\n", ";\nend"
+	}
 	var renderedBody strings.Builder
-	fmt.Fprintf(&renderedBody, "create or replace function public.%s_row_security_stamp() returns trigger\nlanguage plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$\ndeclare\n  t public.%s%%rowtype;\n  k record;\n  recorded_writer record;\n  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;\n", name, planCache, name)
+	fmt.Fprintf(&renderedBody, "create or replace function public.%s_row_security_stamp() returns trigger\nlanguage plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$\ndeclare\n  t public.%s%%rowtype;\n%s  k record;\n  recorded_writer record;\n  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;\n", name+form.suffix(), table.planSettings(), name, opened)
+	if twin != "" || table.ErrorAuthorFrom != "" {
+		renderedBody.WriteString("  twin record;\n")
+	}
+	switch {
+	case name == "message_deliveries" || name == "comment_deliveries":
+		renderedBody.WriteString("  awaited boolean := false; error_project text;\n")
+	case name == "definitions":
+		renderedBody.WriteString("  awaited boolean := false; answer_awaited boolean := false; answer_project text;\n")
+	case table.Writer && !table.TargetOnly && table.Recipient != "":
+		renderedBody.WriteString("  awaited boolean := false; recipient_awaited boolean := false;\n")
+	case table.Writer && !table.TargetOnly:
+		renderedBody.WriteString("  awaited boolean := false;\n")
+	}
 	renderedBody.WriteString(cache.declarations())
 	renderedBody.WriteString("\nbegin\n")
+	fullWay := renderedBody.Len()
 	written := body.String()
 	renderedBody.WriteString(written[:scalarAt])
 	renderedBody.WriteString("t := new;\n")
@@ -153,21 +270,28 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	rendered := renderedBody.String()
 	body.Reset()
 	body.WriteString(rendered)
-	columns, err := columnsRead(rendered[strings.Index(rendered, "\nbegin\n"):], "t", "new", "old")
+	columns, err := columnsRead(plain+rendered[fullWay:], "t", "new", "old")
 	if err != nil {
 		return "", fmt.Errorf("stamp %s: %w", name, err)
 	}
-	body.WriteString("end\n$$;\n")
-	fmt.Fprintf(&body, "revoke all on function public.%s_row_security_stamp() from public;\n", name)
+	if form.when != "" {
+		judged, err := columnsRead(form.when, "new")
+		if err != nil {
+			return "", fmt.Errorf("the condition on a row that %s stamps: %w", name+form.suffix(), err)
+		}
+		columns = slices.Compact(slices.Sorted(slices.Values(slices.Concat(columns, judged))))
+	}
+	body.WriteString("end" + closed + "\n$$;\n")
+	fmt.Fprintf(&body, "revoke all on function public.%s_row_security_stamp() from public;\n", name+form.suffix())
 	if table.TargetOnly {
-		for _, source := range []string{table.KeyColumn(), "owner", table.PartiesColumn()} {
+		for _, source := range []string{table.KeyColumn(), table.OwnerColumn(), table.PartiesColumn()} {
 			if slices.Contains(columns, source) {
 				return "", fmt.Errorf("row security: the stamp of the target-only %s uses its source column %s", name, source)
 			}
 		}
 	}
-	fmt.Fprintf(&body, "create or replace trigger zz_row_security_stamp before insert or update of %s on public.%s for each row execute function public.%s_row_security_stamp();\n", quotedColumns(columns), name, name)
-	fmt.Fprintf(&body, "create or replace trigger zz_row_security_stamp_unfilled before update on public.%s for each row when ((%s) and (%s)) execute function public.%s_row_security_stamp();\n", name, unfilled, l.unfilledRow(name, "new"), name)
+	body.WriteString(form.triggerSQL(name, columns))
+	body.WriteString(l.unfilledTriggerIn(name, form))
 	if name == "agent_sessions" {
 		fmt.Fprintf(&body, `create or replace function public.agent_sessions_first_use() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -185,30 +309,35 @@ create or replace trigger agent_sessions_first_use before insert on public.agent
 	return body.String(), nil
 }
 
-func (l RowSecurityList) unfilledRow(name, row string) string {
+func (l RowSecurityList) storedKeysSQL(name string) (string, error) {
 	table := l[name]
-	if table.TargetOnly {
-		return row + "." + table.TargetColumn() + " is null"
+	if len(table.Upserted) == 0 {
+		return "", nil
 	}
-	unfilled := row + "." + table.KeyColumn() + " is null"
-	if l.HoldsOwner(name) {
-		unfilled += " and " + row + ".owner is null"
+	if !table.TargetOnly {
+		return "", fmt.Errorf("row security: %s is Upserted and keeps more than its targets, which the stored row alone does not decide", name)
 	}
-	if table.HasTargets() {
-		unfilled = "(" + unfilled + ") or " + row + "." + table.TargetColumn() + " is null"
+	same := make([]string, len(table.Upserted))
+	for index, column := range table.Upserted {
+		same[index] = "held." + column + " = new." + column
 	}
-	return unfilled
+	row := "public." + name + " held where " + strings.Join(same, " and ")
+	var from, into []string
+	for _, column := range rowSecurityStoredColumns(l, name) {
+		from, into = append(from, "held."+column.Name), append(into, "new."+column.Name)
+	}
+	return "if tg_op = 'INSERT' and current_setting('transaction_isolation') = 'read committed' then\n  perform 1 from " + row +
+		" for key share;\n  if found then\n    select " + strings.Join(from, ", ") + " into " + strings.Join(into, ", ") + " from " + row +
+		" and not (" + l.unfilledRow(name, "held") + ")\n      and array_position(held." + table.TargetColumn() +
+		", null) is null and array_position(held.copied_project_keys, null) is null;\n    if found then return new; end if;\n  end if;\nend if;\n", nil
 }
 
-// stampSource is one parent row that a stamp of a table reads, under every edge that names it by the same condition.
 type stampSource struct {
 	RowSecurityParent
 	When, Join string
 	copied     bool
-	// live says that the row's keys follow the source's.
-	live bool
-	// reversed says that the source's own Changes stamp the row again.
-	reversed bool
+	live       bool
+	reversed   bool
 }
 
 func (l RowSecurityList) stampSources(name string) []stampSource {
@@ -231,12 +360,8 @@ func (l RowSecurityList) stampSources(name string) []stampSource {
 			add(stampSource{RowSecurityParent: parent, live: !parent.Copy, copied: parent.Copy, reversed: parent.Copy && recopiesEveryStamp(name)})
 		}
 	}
-	switch name {
-	case "messages":
-		add(stampSource{RowSecurityParent: rowOf("messages", "p.id = t.in_reply_to"), reversed: true})
-	case "comments":
-		add(stampSource{RowSecurityParent: rowOf("comments", "p.id = t.reply_to"), reversed: true})
-		add(stampSource{RowSecurityParent: rowOf("asks", "p.id = t.ask_id"), reversed: true})
+	if answered := l[name].Answered; answered.Table != "" {
+		add(stampSource{RowSecurityParent: answered, reversed: true})
 	}
 	return sources
 }
@@ -245,24 +370,28 @@ func recopiesEveryStamp(name string) bool {
 	return name == "broadcasts" || name == "going_requests"
 }
 
-var namedParentID = regexp.MustCompile(`\bp\.id = (\(t\.[a-z_]+ ->> '(?:[^']|'')+'\)|t\.[a-z_]+)(?:$|[[:space:]]+and\b|[[:space:]]+or\b)`)
-
-// namedSession returns the edge's session condition and its child-only text expression for the session id.
-func namedSession(edge RowSecurityParent) (named, session string, err error) {
-	match := namedParentID.FindStringSubmatchIndex(edge.On)
-	if match == nil {
-		return "", "", fmt.Errorf("row security: the edge to %s on %q does not say which session it names", edge.Table, edge.On)
+func (l RowSecurityList) markerSteps(name string) string {
+	table := l[name]
+	markers := table.ownMarkers()
+	if len(markers) == 0 {
+		return ""
 	}
-	session = edge.On[match[2]:match[3]]
-	named = edge.On[:match[0]] + session + " is not null" + edge.On[match[3]:]
-	named = strings.ReplaceAll(named, "p.kind = ", "'session' = ")
-	if left, err := columnsRead(named, "p"); err != nil || len(left) != 0 {
-		return "", "", fmt.Errorf("row security: the edge to %s on %q names a session through %v (%v)", edge.Table, edge.On, left, err)
+	var sql strings.Builder
+	sql.WriteString("t := new;\n")
+	outdated := make([]string, len(markers))
+	for index, marker := range markers {
+		fmt.Fprintf(&sql, "%s := coalesce((%s), false);\n", markerVariables[marker], table.markerWhen(marker))
+		outdated[index] = "(" + table.holdsMarker("old."+table.TargetColumn(), []string{marker}) + ") and not " + markerVariables[marker]
 	}
-	return named, session, nil
+	if slices.ContainsFunc(table.edges(), func(parent RowSecurityParent) bool { return parent.Copy }) {
+		fmt.Fprintf(&sql, "if tg_op = 'UPDATE' and not was_unfilled then was_unfilled := %s; end if;\n", strings.Join(outdated, " or "))
+	}
+	if table.NobodyWhen == unnamedHolder {
+		sql.WriteString(judgedAsStored)
+	}
+	return sql.String()
 }
 
-// stampSessionSteps orders an absent session reference before its first use; the source read is the fresh second look.
 func (l RowSecurityList) stampSessionSteps(name string) (string, error) {
 	sessions, err := l.stampSessionPlan(name)
 	if err != nil {
@@ -307,11 +436,8 @@ func changedColumns(columns []string) string {
 	return "(" + strings.Join(changes, " or ") + ")"
 }
 
-// replacedColumns are the columns whose change makes a write a replacement, which records its credential. Beside the
-// row's content, they hold what a writer's placement is read from, or the row would keep its former writer's keys. The
-// recipient's decided keys are no part of them: the stamp puts back a write of those, so it replaces nothing.
-func (l RowSecurityList) replacedColumns(name string) ([]string, error) {
-	table, replaced := l[name], slices.Clone(replacedContent[name])
+func (l RowSecurityList) replacedColumns(name string, form stampForm) ([]string, error) {
+	table, replaced := l[name], slices.Clone(replacedContent[name+form.suffix()])
 	if !table.Writer || table.TargetOnly {
 		return replaced, nil
 	}
@@ -333,10 +459,11 @@ func (l RowSecurityList) replacedColumns(name string) ([]string, error) {
 
 var replacedContent = map[string][]string{
 	"messages":                    {"author", "body", "issue_key", "target", "in_reply_to", "replies_to_quote", "replies_to_block"},
-	"comments":                    {"author", "body", "issue_key", "artifact_id", "answers", "reply_to", "ask_id", "replies_to_quote", "replies_to_block"},
-	"asks":                        {"author", "question", "options", "issue_key", "artifact_id"},
+	"comments":                    {"issue_key", "artifact_id"},
+	"comments_" + directStamp:     {"author", "body", "direct_session_id", "answers", "reply_to", "replies_to_quote", "replies_to_block"},
+	"asks":                        {"issue_key", "artifact_id"},
 	"events":                      {"actor", "payload", "type", "issue_key", "artifact_id", "project_key"},
-	"artifact_versions":           {"authors", "markdown", "sha256", "artifact_id", "number"},
+	"artifact_versions":           {"authors", "artifact_id", "number"},
 	"artifacts":                   {"created_by", "name", "session_id", "project_key", "issue_key"},
 	"session_titles":              {"title", "titled_at", "writer_actor"},
 	"broadcasts":                  {"author", "body"},

@@ -18,6 +18,43 @@ func AskEventsAtCut(ids, cut string) string {
 		where ev.created_at <= ` + cut + `) e`
 }
 
+// OpenAskCandidates selects, by the rows as they are now, the id of each ask of scope that can be
+// open at the cut. A read at the cut joins it to build those asks and no other, and tests what it
+// built, since the select can hold an ask too many and never one too few: the write that closes an
+// open ask stamps the row's answer or resolution with the current time, so no ask was open later
+// than its closed row's stamp. The margin is for a time from a server whose clock runs behind the
+// database's, which dates the events. A closed row with no stamp is a candidate at every cut after
+// its creation. scope is a condition on the ask a, its issue i and its document ar that names of
+// the last two only i.project_key, ar.project_key and ar.session_id, and of the ask its keys and
+// its author, each of which the shadows take from the row, so it answers of the row what it answers
+// at the cut. The issue and the document are looked up by key for each ask (offset 0 keeps the
+// planner from joining the tables): a hash of a whole table grows with every document and issue,
+// asked about or not, and past the memory a hash may take it is written to disk.
+func OpenAskCandidates(cut, scope string) string {
+	return askCandidates(cut, scope) + `
+			and (a.state = 'open'
+				or coalesce(greatest((a.answer->>'at')::timestamptz, (a.resolution->>'at')::timestamptz), 'infinity') >= ` + cut + ` - ` + rowClockMargin + `)`
+}
+
+// AskCandidatesSince selects the id of each ask of scope (OpenAskCandidates) whose row is dated from
+// since to an hour after the cut (rowClockMargin), and none where since is null. It is for a read
+// that asks if there is one: the first that existed at the cut answers it, so such a read builds one
+// ask and not each of them.
+func AskCandidatesSince(cut, since, scope string) string {
+	return askCandidates(cut, scope) + `
+			and a.created_at >= ` + since
+}
+
+const rowClockMargin = `interval '1 hour'`
+
+func askCandidates(cut, scope string) string {
+	return `select a.id from public.asks a
+		left join lateral (select one.project_key from public.issues one where one.key = a.issue_key offset 0) i on true
+		left join lateral (select one.project_key, one.session_id from public.artifacts one where one.id = a.artifact_id offset 0) ar on true
+		where ` + scope + `
+			and a.created_at <= ` + cut + ` + ` + rowClockMargin
+}
+
 func ApprovalAsksNamingDocuments(ids string) string {
 	return `select e.payload->>'id' as candidate_id from events e
 		where e.type in ` + askStateList + `
@@ -136,11 +173,8 @@ func asksShadow(cut string) string {
 		(s.payload->>'asked_of_at')::timestamptz as asked_of_at,
 		null::text as node_kind,
 		null::text as node_address,
-		a.project_key, a.owner, a.parties, a.reader_person,
-		a.writer_project, a.writer_person, a.writer_recorded, a.writer_decides,
-		a.writer_project_known, a.writer_origin, a.recipient_project,
-		a.copied_reader_people,
-		a.previous_project_key, a.previous_parties
+		a.project_key,
+		a.turn as turn
 	from public.asks a
 	cross join lateral (
 		select ev.payload from (` + askEvents("a.id") + `) ev
@@ -152,8 +186,7 @@ func asksShadow(cut string) string {
 func askFollowersShadow(cut string) string {
 	return `select a.id as ask_id, f.session_id as session_id, f.since as since,
 		null::text as node_kind, null::text as node_address,
-		current_keys.project_key, current_keys.owner, current_keys.parties,
-		current_keys.reader_person, current_keys.copied_reader_people
+		current_keys.project_key
 	from public.asks a
 	cross join lateral (
 		select v.session_id, min(v.created_at) filter (where v.follows and v.id > v.left_at) as since
@@ -165,11 +198,6 @@ func askFollowersShadow(cut string) string {
 				from (` + askEvents("a.id") + `) ev
 				where ev.type = 'ask.opened' and ev.created_at <= ` + cut + `
 					and ev.payload->'author'->>'kind' = 'session'
-				union all
-				select ev.actor->>'id', true, ev.id, ev.created_at
-				from (` + askEvents("a.id") + `) ev
-				where ev.type = 'ask.handed_back' and ev.created_at <= ` + cut + `
-					and ev.actor->>'kind' = 'session'
 				union all
 				select e.payload->'author'->>'id', true, e.id, e.created_at
 				from public.comments c
@@ -190,8 +218,6 @@ func askFollowersShadow(cut string) string {
 
 var askFollowerTypes = []string{"ask.follower_added", "ask.follower_removed"}
 
-func AskFollowerTypes() []string { return slices.Clone(askFollowerTypes) }
-
 func commentCreatedEvent(comment, cut string) string {
 	bound := ""
 	if cut != "" {
@@ -200,67 +226,4 @@ func commentCreatedEvent(comment, cut string) string {
 	}
 	return `select ce.id, ce.created_at, ce.payload from (` + postEvents(comment+".id", commentCreatedList) + `) ce` + bound + `
 					order by ce.id limit 1`
-}
-
-// FollowerActorSQL reads the actor that began the follower's active membership interval.
-func FollowerActorSQL(follower string) string {
-	return FollowerActorAtSQL(follower, "9223372036854775807")
-}
-
-// FollowerActorAtSQL bounds membership provenance to the event whose copy is being read.
-func FollowerActorAtSQL(follower, through string) string {
-	return `coalesce((select (
-		select joined.actor
-		from (
-			select e.id, e.actor, e.payload->'author'->>'id' as session_id
-			from events e
-			where e.type = 'ask.opened' and e.payload->>'id' = ` + follower + `.ask_id::text
-			  and e.payload->'author'->>'kind' = 'session' and e.id <= ` + through + `
-			union all
-			select e.id, e.actor, e.actor->>'id'
-			from events e
-			where e.type = 'ask.handed_back' and e.payload->>'id' = ` + follower + `.ask_id::text
-			  and e.actor->>'kind' = 'session' and e.id <= ` + through + `
-			  and e.actor->>'id' = ` + follower + `.session_id
-			union all
-			select e.id, e.actor, e.payload->>'session_id'
-			from events e
-			where e.type = 'ask.follower_added' and e.payload->>'ask_id' = ` + follower + `.ask_id::text
-			  and e.id <= ` + through + `
-			union all
-			select e.id, e.actor, e.payload->'author'->>'id'
-			from comments c
-			cross join lateral (
-				select e.id, e.actor, e.payload from events e
-				where e.payload->>'id' = c.id::text and e.type in ('comment.created', 'comment.answered')
-				  and e.id <= ` + through + `
-				order by e.id limit 1
-			) e
-			where c.ask_id = ` + follower + `.ask_id and e.payload->'author'->>'kind' = 'session'
-		) joined
-		where joined.session_id = ` + follower + `.session_id
-		  and joined.id > coalesce((
-			select max(e.id) from events e
-			where e.type = 'ask.follower_removed'
-			  and e.payload->>'ask_id' = ` + follower + `.ask_id::text
-			  and e.payload->>'session_id' = ` + follower + `.session_id
-			  and e.id <= ` + through + `
-		  ), 0)
-		order by joined.id limit 1
-	) where exists (select 1 from asks a where a.id = ` + follower + `.ask_id and a.kind = 'approval')), '{}'::jsonb)`
-}
-
-// ApprovalFollowerActorsSQL reads the original requester and event-bounded follower actors of copied recipients.
-func ApprovalFollowerActorsSQL(event string) string {
-	return `coalesce((
-		select jsonb_object_agg(f.session_id,
-			case when a.author->>'kind' = 'session' and a.author->>'id' = f.session_id then a.author
-			     else ` + FollowerActorAtSQL("f", "f.event_id") + ` end)
-		from asks a
-		cross join lateral (
-			select a.id as ask_id, recipient.session_id, ` + event + `.id as event_id
-			from jsonb_array_elements_text(` + event + `.payload->'ask_sessions') recipient(session_id)
-		) f
-		where a.id::text = ` + event + `.payload->>'ask_id' and a.kind = 'approval'
-	), '{}'::jsonb)`
 }

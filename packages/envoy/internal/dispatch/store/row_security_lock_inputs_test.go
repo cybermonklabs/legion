@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -91,6 +93,8 @@ func TestRowSecurityLockBodyRefusesIncompleteSpecifications(t *testing.T) {
 	}
 }
 
+// TestRowSecurityLockBodyMergesHiddenSourcesBeforeTakingTheirNativeOrder: a comment's native order is the time when it
+// was written, and then its id. The older comment has the higher id here, and it is taken first.
 func TestRowSecurityLockBodyMergesHiddenSourcesBeforeTakingTheirNativeOrder(t *testing.T) {
 	for _, reversed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reversed_inputs_%t", reversed), func(t *testing.T) {
@@ -115,7 +119,7 @@ func TestRowSecurityLockBodyMergesHiddenSourcesBeforeTakingTheirNativeOrder(t *t
 			}
 			before := lockBodyViewer(t, ctx, request)
 			answered := startRowSecurityStatement(t, ctx, request, lockBodyCall,
-				[]string{lockBodyLater, lockBodyLater}, []string{lockBodyOlder, lockBodyOlder}, []string{lockBodyAsk}, []string{})
+				[]string{lockBodyOlder, lockBodyOlder}, []string{lockBodyLater, lockBodyLater}, []string{lockBodyAsk}, []string{})
 			if err, early := awaitBlockedBy(t, database, holderPID, requestPID, answered); early {
 				t.Fatalf("lock body did not reach the held later comment: %v", err)
 			}
@@ -143,7 +147,7 @@ func TestRowSecurityLockBodyMergesHiddenSourcesBeforeTakingTheirNativeOrder(t *t
 			if err := request.Rollback(ctx); err != nil {
 				t.Fatal(err)
 			}
-			requireLockBodyRowLock(t, ctx, database, `select from public.comments where id = $1 for update nowait`, false, lockBodyOlder)
+			requireLockBodyRowLock(t, ctx, database, `select from public.comments where id = $1 for update nowait`, false, lockBodyLater)
 		})
 	}
 }
@@ -342,8 +346,7 @@ func lockBodyStore(t *testing.T) *Store {
 	for index, id := range []string{lockBodyOlder, lockBodyLater, lockBodyUnused} {
 		plant(t, database, "comments", map[string]any{
 			"id": id, "issue_key": "LOCKPRIVATE-1", "body": "hidden source", "author": map[string]any{"kind": "user", "id": "source-writer"},
-			"project_key": "LOCKPRIVATE", "target_project_keys": []string{}, "target_owner_required": false,
-			"target_parties": []string{}, "created_at": fmt.Sprintf("2026-01-0%dT00:00:00Z", index+1),
+			"project_key": "LOCKPRIVATE", "created_at": fmt.Sprintf("2026-01-0%dT00:00:00Z", index+1),
 		})
 	}
 	plant(t, database, "asks", map[string]any{

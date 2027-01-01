@@ -82,17 +82,18 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		byOperator = "runtime.kubernetes.pod.env sets"
 		byClaude   = "Legion's runtime sets for a role it launches on Claude Code (worker_backends)"
 		byBroker   = "Legion's runtime sets in every pod that carries an exchange identity under dispatch_token_broker"
-		byResume   = "Legion's runtime sets on every launch that resumes a recorded Oh My Pi session, to hold it to that session"
 		byProbe    = "Legion's runtime sets in the image probe's pod, to tell legion probe-image it is the daemon's boot run"
 		byLauncher = "Legion's pod launcher sets on every role it starts, to name the bytecode of the shared leak check its install built"
 	)
 	fixture := operatorRouteFixture(t)
 	for _, tc := range []struct {
-		name     string
-		pod      Pod
-		keys     map[string]string
-		exchange PodExchange
-		want     string
+		name        string
+		pod         Pod
+		keys        map[string]string
+		exchange    PodExchange
+		want        string
+		wantDetails []string
+		prefix      bool
 	}{
 		{name: "a variable the runtime sets", pod: env("LEGION_TREE", "LEGSMOKE-1"), want: envSets("LEGION_TREE", byRuntime)},
 		{name: "the pod's PATH", pod: env("PATH", "/usr/bin"), want: envSets("PATH", byRuntime)},
@@ -102,10 +103,10 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 			want: envSets("CLAUDE_CODE_DISABLE_CRON", byClaude)},
 		{name: "Claude Code's background tasks", pod: env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "0")},
 		{name: "an operator's Claude Code setting", pod: env("CLAUDE_CODE_USE_FOUNDRY", "1")},
-		{name: "what holds a resumed Oh My Pi to its session", pod: env("OMP_SESSION_EXCLUSIVE", "0"),
-			want: envSets("OMP_SESSION_EXCLUSIVE", byResume)},
-		{name: "a provider key for what holds a resumed Oh My Pi to its session", keys: map[string]string{"OMP_SESSION_EXCLUSIVE": "exclusive"},
-			want: keyNames("OMP_SESSION_EXCLUSIVE", byResume)},
+		{name: "the Oh My Pi exclusive session setting", pod: env("OMP_SESSION_EXCLUSIVE", "0"),
+			want: envSets("OMP_SESSION_EXCLUSIVE", ""), wantDetails: []string{"ID", "fresh", "resum"}},
+		{name: "a provider key for the Oh My Pi exclusive session setting", keys: map[string]string{"OMP_SESSION_EXCLUSIVE": "exclusive"},
+			want: "provider_keys names OMP_SESSION_EXCLUSIVE, which ", wantDetails: []string{"ID", "fresh", "resum"}},
 		{name: "the image's HOME", pod: env("HOME", "/tmp/elsewhere"), want: envSets("HOME", byImage)},
 		{name: "the AWS CLI CA bundle", pod: env("AWS_CA_BUNDLE", "/tmp/roots.pem"), want: envSets("AWS_CA_BUNDLE", byImage)},
 		{name: "the image's profile", pod: env("OMP_PROFILE", "other"), want: envSets("OMP_PROFILE", byImage)},
@@ -127,9 +128,9 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		{name: "a provider key for the launch's role catalog", keys: map[string]string{runtime.RoleProfileVariable: "profile"},
 			want: keyNames(runtime.RoleProfileVariable, "every launch sets (the role catalog the agent runs)")},
 		{name: "the type of a role's step", pod: env(runtime.RoleTypeVariable, "testing"),
-			want: envSets(runtime.RoleTypeVariable, "the launch of a custom plan role sets (the type of its step, which picks its skills)")},
+			want: "runtime.kubernetes.pod.env sets LEGION_ROLE_TYPE, which ", prefix: true},
 		{name: "a provider key for the type of a role's step", keys: map[string]string{runtime.RoleTypeVariable: "type"},
-			want: keyNames(runtime.RoleTypeVariable, "the launch of a custom plan role sets (the type of its step, which picks its skills)")},
+			want: "provider_keys names LEGION_ROLE_TYPE, which ", prefix: true},
 		{name: "a variable pointing at a launch secret", pod: env("ENVOY_TOKEN_FILE", "/etc/envoy"), want: envSets("ENVOY_TOKEN_FILE", byEnvoy)},
 		{name: "the image probe's run", pod: env("LEGION_IMAGE_PROBE_RUN", "build"), want: envSets("LEGION_IMAGE_PROBE_RUN", byProbe)},
 		{name: "a provider key for the image probe's run", keys: map[string]string{"LEGION_IMAGE_PROBE_RUN": "run"},
@@ -178,7 +179,7 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		{name: "an operator's claim naming testpg short of its end", pod: Pod{Volumes: []corev1.Volume{
 			{Name: "share", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "legion-shared-testpg-data"}}},
 		}}},
-		{name: "a mount at a path Legion mounts", pod: mountAt("/var/run/legion/launcher"), want: overlaps("/var/run/legion/launcher", "/var/run/legion/launcher", false)},
+		{name: "a mount at a path Legion mounts", pod: mountAt("/var/run/legion/state"), want: overlaps("/var/run/legion/state", "/var/run/legion/state", false)},
 		{name: "a mount at the test server log's path", pod: mountAt("/var/run/legion/testpg.log"),
 			want: overlaps("/var/run/legion/testpg.log", "/var/run/legion/testpg.log", false)},
 		{name: "a mount under a path Legion mounts", pod: mountAt("/legion/operator"), want: overlaps("/legion/operator", "/legion", false)},
@@ -244,8 +245,22 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 			want: `runtime.kubernetes.pod.env sets DISPATCH_PUBLIC_URL to "ftp://dispatch.example.org", which is not an http or https URL with no userinfo, a host that is a DNS name of ASCII letters, digits and hyphens, a dotted-quad IPv4 address or a bracketed IPv6 address, and any port from 1 to 65535: boot accepts only a dashboard address every agent's dispatch command reads`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := CheckPod(tc.pod, claim.Roles, tc.keys, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, tc.exchange)
+			err := CheckPod(tc.pod, claim.Roles, tc.keys, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, tc.exchange, false)
 			switch {
+			case len(tc.wantDetails) != 0:
+				if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
+					t.Fatalf("CheckPod = %v, want refusal starting with %q", err, tc.want)
+				}
+				reason := strings.TrimPrefix(err.Error(), tc.want)
+				for _, detail := range tc.wantDetails {
+					if !strings.Contains(reason, detail) {
+						t.Errorf("CheckPod refusal reason %q does not explain %q", reason, detail)
+					}
+				}
+			case tc.prefix:
+				if err == nil || !strings.HasPrefix(err.Error(), tc.want) {
+					t.Fatalf("CheckPod = %v, want a refusal starting with %q", err, tc.want)
+				}
 			case tc.want == "" && err != nil:
 				t.Fatalf("CheckPod = %v, want no refusal", err)
 			case tc.want != "" && (err == nil || err.Error() != tc.want):
@@ -286,7 +301,7 @@ func TestCheckPodNamesATokenShapedProviderVariableByNoText(t *testing.T) {
 				}
 				want := strings.NewReplacer("{variable}", run.shown, "{pointer}", run.pointer).Replace(tc.want)
 				err := CheckPod(pod, claim.Roles, map[string]string{run.variable: tc.key}, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"},
-					[]string{"NATS_NKEY_SEED"}, postgresStore, NoExchange)
+					[]string{"NATS_NKEY_SEED"}, postgresStore, NoExchange, false)
 				if err == nil || err.Error() != want {
 					t.Fatalf("CheckPod = %v, want %q", err, want)
 				}
@@ -300,7 +315,7 @@ func TestCheckPodRefusesPICodingAgentDir(t *testing.T) {
 	const who = "moves the agent directory Oh My Pi keeps a file session under (Legion's runtime sets none, and keeps every pod's sessions in the database runtime.kubernetes.session_store names)"
 	check := func(pod Pod, keys map[string]string) error {
 		return CheckPod(pod, claim.Roles, keys, testOptions().Tools, []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"},
-			[]string{"NATS_NKEY_SEED"}, postgresStore, NoExchange)
+			[]string{"NATS_NKEY_SEED"}, postgresStore, NoExchange, false)
 	}
 	want := "runtime.kubernetes.pod.env sets PI_CODING_AGENT_DIR, which " + who
 	if err := check(Pod{Env: map[string]string{"PI_CODING_AGENT_DIR": "/srv/agent"}}, nil); err == nil || err.Error() != want {
@@ -324,7 +339,7 @@ func TestCheckPodHoldsDispatchPublicURLToTheAgentsRule(t *testing.T) {
 	}
 	check := func(value string) error {
 		return CheckPod(Pod{Env: map[string]string{"DISPATCH_PUBLIC_URL": value}}, claim.Roles, nil, testOptions().Tools,
-			[]string{"ENVOY_TOKEN", "NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, NoExchange)
+			[]string{"NATS_NKEY_SEED"}, []string{"NATS_NKEY_SEED"}, postgresStore, NoExchange, false)
 	}
 	for _, value := range fixture.Valid {
 		if err := check(value); err != nil {

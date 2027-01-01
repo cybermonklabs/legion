@@ -239,6 +239,22 @@ describe("envoy_send resend", () => {
     );
   });
 
+  test("a resend whose stored recipient the listener withholds names no session", () => {
+    const sent = {
+      envelope: { event_id: "event-2" },
+      recipient: "",
+      recipientState: "live",
+      confirmed: true,
+      state: "connected",
+    } as const;
+    expect(sendConfirmationText({ ...sent, duplicate: true })).toBe(
+      "sent once: an earlier attempt under the same idempotency_key was already stored, so this one stored no second copy"
+    );
+    expect(sendConfirmationText({ ...sent, state: "stopped", duplicate: true })).toBe(
+      "queued once: an earlier attempt under the same idempotency_key was already stored, so this one stored no second copy; the session is stopped; if it runs again within 72 hours, it gets the message"
+    );
+  });
+
   // If this test fails because it is brittle, delete it.
   test("a resend for a stopped target is queued once, and never says sent", () => {
     const text = sendConfirmationText({
@@ -351,6 +367,27 @@ describe("message metadata", () => {
       'unknown field "msg"; allowed: session_id, message, in_reply_to, supersedes, urgency, expects_reply, expires_at, idempotency_key',
     ]);
     expect(failure.message).toContain("envoy_send was not called: 3 problems");
+  });
+
+  test.each([
+    ["false", false],
+    ["none", false],
+    [true, "required"],
+    ["true", "required"],
+    [false, false],
+    ["optional", "optional"],
+    ["required", "required"],
+  ] as const)("reads the expects_reply an agent writes as %j as %j", (written, read) => {
+    const send = { session_id: "s1", message: "m" };
+    expect(parseEnvoyToolArguments("send", { ...send, expects_reply: written })).toEqual({
+      ...send,
+      expects_reply: read,
+    });
+    const publish = { topic: "t", message: "m" };
+    expect(parseEnvoyToolArguments("publish", { ...publish, expects_reply: written })).toEqual({
+      ...publish,
+      expects_reply: read,
+    });
   });
 
   test("returns the typed arguments of a valid Envoy tool call", () => {

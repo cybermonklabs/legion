@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -32,6 +34,9 @@ func (family eventKeyFamily) named() string {
 	return "public." + family.function + "(" + family.arguments + ")"
 }
 
+// searchOf tells the families apart: a function that searches two indexes has one for each.
+func (family eventKeyFamily) searchOf() string { return family.function + " " + family.index }
+
 func (family eventKeyFamily) of(keys string) string {
 	if strings.Contains(family.call, "k.key") {
 		return "unnest(" + keys + ") k(key) cross join lateral public." + family.function + "(" + family.call + ") found"
@@ -60,9 +65,18 @@ var eventKeyFamilies = []eventKeyFamily{
 	{"dispatch_comment_state_event_keys", "text[]", "events_comment_state",
 		"comment.answered", eventByPerson, eventOfItem, "KEYS", []string{"comment_ids"},
 		"t.payload->>'id' =", "(t.payload->>'id') || '' =", "'id'::text) ="},
+	{"dispatch_comment_receipt_event_keys", "text[]", "events_comment_receipts",
+		"comment.delivery", eventByPerson, `jsonb_build_object('comment_id', k.key)`, "KEYS", []string{"comment_ids"},
+		"t.payload->>'comment_id' =", "(t.payload->>'comment_id') || '' =", "'comment_id'::text) ="},
+	{"dispatch_comment_receipt_event_keys", "text[]", "events_comment_takes",
+		"comment.withdrawn", eventByPerson, `jsonb_build_object('comment_id', k.key)`, "KEYS", []string{"comment_ids"},
+		"t.payload->>'comment_id' =", "(t.payload->>'comment_id') || '' =", "'comment_id'::text) ="},
 	{"dispatch_message_state_event_keys", "text[]", "events_message_state",
 		"message.edited", eventByPerson, eventOfItem, "KEYS", []string{"message_ids"},
 		"t.payload->>'id' =", "(t.payload->>'id') || '' =", "'id'::text) ="},
+	{"dispatch_message_copy_event_keys", "text[]", "events_message_copy",
+		"message.delivery", eventByPerson, `jsonb_build_object('message_id', k.key)`, "KEYS", []string{"message_ids"},
+		"coalesce(t.payload->>'message_id', t.payload->>'id') =", "coalesce(t.payload->>'message_id', t.payload->>'id') || '' =", "'id'::text)) ="},
 	{"dispatch_artifact_version_event_keys", "text[], text[]", "events_artifact_version_number",
 		"artifact.version", eventByPerson, `jsonb_build_object('artifact_id', k.key, 'version', jsonb_build_object('number', 3))`,
 		"KEYS, array_fill('3'::text, array[cardinality(KEYS)])", []string{"artifact_ids", "version_numbers"},
@@ -87,14 +101,22 @@ var eventKeyFamilies = []eventKeyFamily{
 		"message.delivery", eventBySession, `'{"state":"failed"}'::jsonb`,
 		"k.key, '-infinity', 'infinity'", []string{"session_id", "since", "through"},
 		"t.actor->>'id' =", "(t.actor->>'id') || '' =", "'id'::text) ="},
-	{"dispatch_session_write_event_keys", "text, text, bigint, text[], integer", "events_issue_session_writes",
+	{"dispatch_session_failed_delivery_event_keys", "text, timestamptz, timestamptz", "events_session_failed_comment_deliveries",
+		"comment.delivery", eventBySession, `'{"state":"failed"}'::jsonb`,
+		"k.key, '-infinity', 'infinity'", []string{"session_id", "since", "through"},
+		"t.actor->>'id' =", "(t.actor->>'id') || '' =", "'id'::text) ="},
+	{"dispatch_session_write_event_keys", "text, text, bigint, integer", "events_issue_session_writes",
 		"ask.opened", eventBySession, `'{}'::jsonb`,
-		"'KEYCASE-1', k.key, 0, '{}', 100", []string{"written_on", "session_id", "after_id", "left_out_comments", "most"},
+		"'KEYCASE-1', k.key, 0, 100", []string{"written_on", "session_id", "after_id", "most"},
 		"t.actor->>'id' =", "(t.actor->>'id') || '' =", "'id'::text) ="},
 	{"dispatch_person_words_event_keys", "text, timestamptz, timestamptz", "events_person_words_destinations",
 		"message.answered", eventByPerson, `'{}'::jsonb`,
 		"k.key, '-infinity', 'infinity'", []string{"topic", "since", "through"},
 		"t.published_destinations @>", "(t.published_destinations || '{}'::text[]) @>", "published_destinations @>"},
+	{"dispatch_person_words_form_event_keys", "text[], timestamptz, timestamptz", "events_person_words_destinations",
+		"comment.created", eventByPerson, `'{}'::jsonb`,
+		"KEYS, '-infinity', 'infinity'", []string{"forms", "since", "through"},
+		"t.published_destinations &&", "(t.published_destinations || '{}'::text[]) &&", "published_destinations &&"},
 }
 
 func eventKeyFamilyOf(t *testing.T, function string) eventKeyFamily {
@@ -107,16 +129,16 @@ func eventKeyFamilyOf(t *testing.T, function string) eventKeyFamily {
 }
 
 const (
-	eventSeenByAll = "subject_project = 'SEEDA', target_project_keys = '{}', target_owner_required = false, target_parties = '{}'"
-	eventHidden    = "subject_project = 'SEEDB', target_project_keys = '{}', target_owner_required = false, target_parties = '{}'"
+	eventSeenByAll = "subject_project = 'SEEDA', target_project_keys = '{}', target_owner_required = false, target_parties = '{}', actor = actor || '{\"project\":\"SEEDA\"}'"
+	eventHidden    = "subject_project = 'SEEDB', target_project_keys = '{}', target_owner_required = false, target_parties = '{}', actor = actor || '{\"project\":\"SEEDB\"}'"
 )
 
+// eventProtections gives each event a writer whom every reader of the event sees, so that its policy alone decides.
 var eventProtections = []struct{ label, columns string }{
 	{"copied", "subject_project = 'SEEDA', target_project_keys = '{SEEDB}', target_owner_required = false, target_parties = '{}'"},
 	{"hidden", eventHidden},
 	{"open", eventSeenByAll},
-	{"owned", "owner = 'person:carol', parties = '{person:carol}', target_project_keys = '{}', target_owner_required = false, target_parties = '{}'"},
-	{"reserved", eventSeenByAll + ", reader_person = 'carol'"},
+	{"owned", "owner = 'person:carol', parties = '{person:carol}', target_project_keys = '{}', target_owner_required = false, target_parties = '{}', actor = actor || '{\"owner\":\"carol\"}'"},
 	{"unfilled", "subject_project = null"},
 }
 
@@ -165,6 +187,7 @@ func TestAnEventKeyFunctionGivesTheIDsItsPolicyAdmits(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	labels := make([]string, len(eventProtections))
 	for index, protection := range eventProtections {
 		labels[index] = protection.label
@@ -172,14 +195,14 @@ func TestAnEventKeyFunctionGivesTheIDsItsPolicyAdmits(t *testing.T) {
 	written := map[string]map[int64]string{}
 	familyKeys := map[string]string{}
 	for _, family := range eventKeyFamilies {
-		written[family.function] = map[int64]string{}
+		written[family.searchOf()] = map[int64]string{}
 		keys := make([]string, len(eventProtections))
 		for index, protection := range eventProtections {
-			key := family.function + ":" + protection.label
+			key := family.searchOf() + ":" + protection.label
 			keys[index] = key
-			written[family.function][family.write(t, database, []string{key}, protection.columns)[0]] = protection.label
+			written[family.searchOf()][family.write(t, database, []string{key}, protection.columns)[0]] = protection.label
 		}
-		familyKeys[family.function] = "array['" + strings.Join(keys, "', '") + "', 'nothing names this']::text[]"
+		familyKeys[family.searchOf()] = "array['" + strings.Join(keys, "', '") + "', 'nothing names this']::text[]"
 	}
 	outsider := Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}
 	for _, reader := range []struct {
@@ -191,14 +214,14 @@ func TestAnEventKeyFunctionGivesTheIDsItsPolicyAdmits(t *testing.T) {
 		{"a full member of the private project", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true}, false, []string{"copied", "hidden", "open", "owned", "unfilled"}},
 		{"a full member outside it", outsider, false, []string{"open", "owned", "unfilled"}},
 		{"a limited member", Viewer{Sees: []string{"SEEDA"}, Person: "dave"}, false, []string{"open"}},
-		{"the reader of a reserved item", Viewer{Sees: []string{"SEEDA"}, Person: "carol"}, false, []string{"open", "owned", "reserved"}},
+		{"a limited member who is a party of a row with no project", Viewer{Sees: []string{"SEEDA"}, Person: "carol"}, false, []string{"open", "owned"}},
 		{"a session of the private project", Viewer{Sees: []string{"SEEDB"}, Session: "event-key-session"}, false, []string{"hidden"}},
 		{"no viewer", Viewer{}, false, []string{}},
 		{"the owner's work inside a request with a viewer", outsider, true, labels},
 		{"the owner's work with no viewer", Viewer{}, true, labels},
 	} {
 		for _, family := range eventKeyFamilies {
-			t.Run(reader.name+"/"+family.function, func(t *testing.T) {
+			t.Run(reader.name+"/"+family.searchOf(), func(t *testing.T) {
 				readAsTextSearcher(t, database, reader.viewer, func(tx pgx.Tx) {
 					if reader.asOwner {
 						if _, err := tx.Exec(t.Context(), switchToOwnerSQL); err != nil {
@@ -206,8 +229,8 @@ func TestAnEventKeyFunctionGivesTheIDsItsPolicyAdmits(t *testing.T) {
 						}
 					}
 					got := []string{}
-					for _, id := range readEventIDs(t, tx, family.of(familyKeys[family.function])) {
-						if label, own := written[family.function][id]; own {
+					for _, id := range readEventIDs(t, tx, family.of(familyKeys[family.searchOf()])) {
+						if label, own := written[family.searchOf()][id]; own {
 							got = append(got, label)
 						}
 					}
@@ -228,21 +251,27 @@ func TestOnlyARequestAndTheOwnerRunTheEventKeyFunctions(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	for _, family := range eventKeyFamilies {
-		var definer, stable, parallel, pinned, public, limited, request bool
+		var definer, stable, parallel, public, limited, request bool
 		var result string
-		var grantees []string
-		if err := database.Pool.QueryRow(t.Context(), `select p.prosecdef, p.provolatile = 's', p.proparallel = 's',
-			coalesce(p.proconfig = array['search_path=pg_catalog, public, pg_temp'], false),
+		var grantees, settings []string
+		if err := database.Pool.QueryRow(t.Context(), `select p.prosecdef, p.provolatile = 's', p.proparallel = 's', p.proconfig,
 			has_function_privilege('public'::name, p.oid, 'EXECUTE'), has_function_privilege($2::name, p.oid, 'EXECUTE'),
 			has_function_privilege($3::name, p.oid, 'EXECUTE'), pg_get_function_result(p.oid),
-			array(select distinct granted.grantee::regrole::text from aclexplode(p.proacl) granted where granted.grantee <> p.proowner)
+			array(select distinct granted.grantee::regrole::text from aclexplode(p.proacl) granted where granted.grantee <> p.proowner order by 1)
 			from pg_catalog.pg_proc p where p.oid = ($1::text)::regprocedure`, family.named(), LimitedReaderRole, RequestRole).
-			Scan(&definer, &stable, &parallel, &pinned, &public, &limited, &request, &result, &grantees); err != nil {
+			Scan(&definer, &stable, &parallel, &settings, &public, &limited, &request, &result, &grantees); err != nil {
 			t.Fatalf("%s: %v", family.function, err)
 		}
-		if !definer || !stable || !parallel || !pinned || public || limited || !request || !slices.Equal(grantees, []string{RequestRole}) {
-			t.Errorf("%s: owner-run %t, stable %t, parallel safe %t, pinned %t, PUBLIC %t, read login %t, request %t, granted to %v; want true, true, true, true, false, false, true and the request role alone",
-				family.function, definer, stable, parallel, pinned, public, limited, request, grantees)
+		pinned := []string{"search_path=pg_catalog, public, pg_temp"}
+		if strings.HasPrefix(family.arguments, "text[]") {
+			pinned = append(pinned, "plan_cache_mode=force_generic_plan")
+		}
+		if !slices.Equal(settings, pinned) {
+			t.Errorf("%s runs with %v, want %v", family.function, settings, pinned)
+		}
+		if !definer || !stable || !parallel || public || limited || !request || !slices.Equal(grantees, []string{RequestRole, OpenRole}) {
+			t.Errorf("%s: owner-run %t, stable %t, parallel safe %t, PUBLIC %t, read login %t, request %t, granted to %v; want true, true, true, false, false, true and the two request roles alone",
+				family.function, definer, stable, parallel, public, limited, request, grantees)
 		}
 		if want := "TABLE(id bigint)"; result != want {
 			t.Errorf("%s returns %s, want %s", family.function, result, want)
@@ -280,7 +309,7 @@ func TestTheSessionWritesFunctionStopsAtItsCap(t *testing.T) {
 	defer connection.Release()
 	const most = 100
 	plan := explaintest.AnalyzedGenericPlan(t, t.Context(), connection, "session_writes", writes.prepared(writes.body(t, database.Pool)),
-		strings.Split(writes.arguments, ", "), []string{"'KEYCASE-1'", "'worker'", "0", "'{}'", strconv.Itoa(most)}, "set local enable_seqscan = off")
+		strings.Split(writes.arguments, ", "), []string{"'KEYCASE-1'", "'worker'", "0", strconv.Itoa(most)}, "set local enable_seqscan = off")
 	var rows float64
 	for _, read := range explaintest.ScanReads(t, plan) {
 		if read.Relation == "events" {
@@ -305,7 +334,7 @@ func TestEachEventKeyFunctionSearchesItsIndexUnderAGenericPlan(t *testing.T) {
 	}
 	changeRow(t, database, "analyze public.events")
 	for _, family := range eventKeyFamilies {
-		t.Run(family.function, func(t *testing.T) {
+		t.Run(family.searchOf(), func(t *testing.T) {
 			tx, err := database.Pool.Begin(t.Context())
 			if err != nil {
 				t.Fatal(err)
@@ -327,10 +356,11 @@ func TestEachEventKeyFunctionSearchesItsIndexUnderAGenericPlan(t *testing.T) {
 			}
 			exec("drop index " + strings.Join(rivals, ", "))
 			body := family.body(t, tx)
-			control := strings.Replace(body, family.searched, family.unserved, 1)
+			control := strings.ReplaceAll(body, family.searched, family.unserved)
 			if control == body {
 				t.Fatalf("%s does not compare %s, so the control changes nothing:\n%s", family.function, family.searched, body)
 			}
+			timeInIndex := slices.Contains(family.parameters, "since") && !strings.Contains(body, "found.created_at >= since")
 			searches := func(name, body string) (bool, []byte) {
 				t.Helper()
 				exec("prepare " + name + "(" + family.arguments + ") as " + family.prepared(body))
@@ -342,7 +372,7 @@ func TestEachEventKeyFunctionSearchesItsIndexUnderAGenericPlan(t *testing.T) {
 				exec("deallocate " + name)
 				return slices.ContainsFunc(explaintest.IndexScans(t, explaintest.OnePlan(t, raw)), func(scan explaintest.IndexScan) bool {
 					return scan.Index == family.index && strings.Contains(scan.Cond, family.condition) &&
-						(!slices.Contains(family.parameters, "since") || strings.Contains(scan.Cond, "created_at >=") && strings.Contains(scan.Cond, "created_at <="))
+						(!timeInIndex || strings.Contains(scan.Cond, "created_at >=") && strings.Contains(scan.Cond, "created_at <="))
 				}), raw
 			}
 			if searched, raw := searches("event_keys_body", body); !searched {
@@ -424,6 +454,7 @@ func TestTheLastEventOfASessionIsTheNewestTheReaderMaySee(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	sessions := eventKeyFamilyOf(t, "dispatch_session_last_event_keys")
 	oldest := sessions.write(t, database, []string{"worker", "idle"}, eventSeenByAll+", created_at = '2026-12-01T10:00:00Z'")
 	newest := sessions.write(t, database, []string{"worker"}, eventSeenByAll+", created_at = '2026-12-01T12:00:00Z'")
@@ -470,13 +501,14 @@ func TestTheSessionWritesAreCappedAfterThePolicyAndTheCommentsLeftOut(t *testing
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	comments := func(body string) eventKeyFamily {
 		family := eventKeyFamilyOf(t, "dispatch_session_write_event_keys")
 		family.kind, family.payload = "comment.created", `jsonb_build_object('body', '`+strings.ReplaceAll(body, "'", "''")+`')`
 		return family
 	}
 	kept := comments("A finding").write(t, database, []string{"worker", "worker", "worker"}, eventSeenByAll)
-	comments("Accepted: 1\nThe record's text").write(t, database, []string{"worker", "worker"}, eventSeenByAll)
+	comments("Accepted for the merge train: sjawhar/legion#12 at "+strings.Repeat("a1", 20)+"\nThe record's text").write(t, database, []string{"worker", "worker"}, eventSeenByAll)
 	comments("A secret").write(t, database, []string{"worker", "worker"}, eventHidden)
 	comments("Of another session").write(t, database, []string{"other"}, eventSeenByAll)
 	readAsTextSearcher(t, database, Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, func(tx pgx.Tx) {
@@ -490,7 +522,7 @@ func TestTheSessionWritesAreCappedAfterThePolicyAndTheCommentsLeftOut(t *testing
 			{kept[1], 100, kept[2:]},
 		} {
 			got := readEventIDs(t, tx, fmt.Sprintf(
-				"public.dispatch_session_write_event_keys('KEYCASE-1', 'worker', %d, array['^Accepted: [0-9]+$'], %d) found", read.after, read.most))
+				"public.dispatch_session_write_event_keys('KEYCASE-1', 'worker', %d, %d) found", read.after, read.most))
 			if !slices.Equal(got, read.want) {
 				t.Errorf("the newest %d writes after event %d are %v, want %v", read.most, read.after, got, read.want)
 			}
@@ -507,13 +539,15 @@ func TestTheFunctionsWithATimeBoundFindNothingAfterIt(t *testing.T) {
 		{"dispatch_issue_blocker_event_keys", "k.key, '2026-12-01T10:00:00Z'"},
 		{"dispatch_session_failed_delivery_event_keys", "k.key, '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z'"},
 		{"dispatch_person_words_event_keys", "k.key, '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z'"},
+		{"dispatch_person_words_form_event_keys", "KEYS, '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z'"},
 	} {
 		family := eventKeyFamilyOf(t, bounded.function)
 		family.call = bounded.call
-		at := family.write(t, database, []string{"named"}, eventSeenByAll+", created_at = '2026-12-01T10:00:00Z'")
-		family.write(t, database, []string{"named"}, eventSeenByAll+", created_at = '2026-12-01T10:00:00.000001Z'")
+		key := []string{family.function}
+		at := family.write(t, database, key, eventSeenByAll+", created_at = '2026-12-01T10:00:00Z'")
+		family.write(t, database, key, eventSeenByAll+", created_at = '2026-12-01T10:00:00.000001Z'")
 		readAsTextSearcher(t, database, Viewer{Sees: []string{"SEEDA"}, Person: "dave"}, func(tx pgx.Tx) {
-			if got := readEventIDs(t, tx, family.of("array['named']::text[]")); !slices.Equal(got, at) {
+			if got := readEventIDs(t, tx, family.of("array['"+family.function+"']::text[]")); !slices.Equal(got, at) {
 				t.Errorf("%s gives %v through the time of the event %v, want it alone", family.function, got, at)
 			}
 		})
@@ -521,10 +555,10 @@ func TestTheFunctionsWithATimeBoundFindNothingAfterIt(t *testing.T) {
 }
 
 func TestEventKeyMigrationMatchesItsGenerator(t *testing.T) {
-	up, err := RowSecurityEventKeySQL(RowSecurityClasses)
+	up, err := RowSecurityEventKeySQL(beforeDirectPosts(RowSecurityClasses))
 	if err != nil {
 		t.Fatal(err)
 	}
-	matchContentMigration(t, "migrations/20261227102204_event_keys.up.sql", up)
-	matchContentMigration(t, "migrations/20261227102204_event_keys.down.sql", RowSecurityEventKeyDownSQL())
+	matchContentMigration(t, "migrations/20261229080517_event_keys.up.sql", up)
+	matchContentMigration(t, "migrations/20261229080517_event_keys.down.sql", RowSecurityEventKeyDownSQL())
 }

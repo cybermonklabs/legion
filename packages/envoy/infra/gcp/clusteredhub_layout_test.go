@@ -16,6 +16,8 @@ func accountLayoutArgs() *gcp.ClusteredNatsHubArgs {
 	args := withoutTailnet(clusteredArgs())
 	args.Users = append(args.Users, authServiceUser())
 	args.AuthCallout = authCallout()
+	operator := args.Users[1].Permissions
+	operator.Publish.Deny = append(append(operator.Publish.Deny, "envoy.catchup.v1.>"), fanoutDenies()...)
 	return args
 }
 
@@ -31,6 +33,7 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 	require.NotContains(t, unset.AuthConf, "accounts {")
 	require.NotContains(t, unset.AuthConf, natslayout.StepTagPrefix)
 
+	require.NotContains(t, unset.PodAnnotations, natslayout.StepAnnotation)
 	args := accountLayoutArgs()
 	args.AccountLayout = string(natslayout.StepFirstHold)
 	step, err := gcp.ResolveClusteredNatsHub(args)
@@ -45,7 +48,8 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 	for _, u := range users {
 		require.Equal(t, natslayout.ClientsAccount, u.Account, "%s sits outside CLIENTS", u.Name)
 	}
-	require.NotEqual(t, unset.PodAnnotations[core.AuthCalloutAnnotation], step.PodAnnotations[core.AuthCalloutAnnotation], "a step change rolls no pod")
+	require.NotEqual(t, unset.PodAnnotations[core.AuthCalloutAnnotation], step.PodAnnotations[core.AuthCalloutAnnotation], "a step change must change the callout pod-roll digest, so the pods roll")
+	require.Equal(t, string(natslayout.StepFirstHold), step.PodAnnotations[natslayout.StepAnnotation])
 
 	for _, row := range []struct {
 		name, input, message string
@@ -70,6 +74,25 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 			require.True(t, strings.Contains(err.Error(), row.message), "%v", err)
 		})
 	}
+}
+
+func TestTheClusteredHubRendersTheLayoutOfNewServers(t *testing.T) {
+	t.Parallel()
+	args := accountLayoutArgs()
+	args.AccountLayout = string(natslayout.StepNative)
+	_, err := gcp.ResolveClusteredNatsHub(args)
+	requireInputError(t, err, "accountLayout")
+	require.ErrorContains(t, err, "is the only user")
+
+	args.Users, args.SessionUser = []gcp.NATSUserArgs{authServiceUser()}, nil
+	hub, err := gcp.ResolveClusteredNatsHub(args)
+	require.NoError(t, err)
+	require.Contains(t, hub.AuthConf, `server_tags: ["envoy-layout-native"]`+"\n")
+	users, err := core.ConfUsers([]byte(hub.AuthConf))
+	require.NoError(t, err)
+	require.Len(t, users, 1)
+	require.Empty(t, users[0].Account)
+	require.Equal(t, "native", hub.PodAnnotations[natslayout.StepAnnotation])
 }
 
 // staticPublishDeny reaches every static user the held render writes at each layout step, whatever

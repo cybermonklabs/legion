@@ -51,10 +51,21 @@ const (
 
 	seedChecks = `
 		select k.conname::text, c.relname::text, pg_get_expr(k.conbin, k.conrelid),
-			array(select a.attname::text from pg_attribute a where a.attrelid = k.conrelid and a.attnum = any(k.conkey) order by a.attnum)
+			array(select a.attname::text from pg_attribute a where a.attrelid = k.conrelid and a.attnum = any(k.conkey) order by a.attnum),
+			false
 		from pg_constraint k join pg_class c on c.oid = k.conrelid
 		where k.contype = 'c' and c.relnamespace = 'public'::regnamespace
-		order by c.relname, k.conname`
+		union all
+		select 'its partition bounds', c.relname::text, pg_get_partition_constraintdef(c.oid),
+			array(select a.attname::text from pg_attribute a where a.attrelid = c.oid and exists (
+				select from pg_partition_ancestors(c.oid) up join pg_partitioned_table p on p.partrelid = up.relid
+					join pg_attribute r on r.attrelid = p.partrelid and r.attnum = any(p.partattrs)
+				where r.attname = a.attname) order by a.attnum),
+			true
+		from pg_class c
+		where c.relispartition and c.relkind = 'r' and c.relnamespace = 'public'::regnamespace
+			and pg_get_partition_constraintdef(c.oid) is not null
+		order by 2, 1`
 
 	protectedRelations = `
 		select c.relname::text from pg_class c
@@ -111,6 +122,7 @@ type seedKey struct {
 type seedCheck struct {
 	Name, Table, Expression string
 	Columns                 []string
+	PartitionBounds         bool
 }
 
 type seedTable struct {
@@ -269,7 +281,16 @@ func seedRows(ctx context.Context, tx pgx.Tx, table *seedTable, rows int) error 
 	return err
 }
 
+var wholeNumber = regexp.MustCompile(`\b\d+\b`)
+
+var seedColumnValues = map[string]string{
+	"route_roster.sessions": "'[]'",
+}
+
 func (c seedColumn) choices(checks []seedCheck) []string {
+	if fixed, ok := seedColumnValues[c.Table+"."+c.Name]; ok {
+		return []string{"(" + fixed + ")::" + c.Type}
+	}
 	var values []string
 	switch c.Kind {
 	case "text", "varchar", "bpchar", "name":
@@ -281,6 +302,11 @@ func (c seedColumn) choices(checks []seedCheck) []string {
 		}
 	case "int2", "int4", "int8", "numeric", "float4", "float8":
 		values = []string{"seed.n", "0", "1"}
+		for _, check := range checks {
+			if check.PartitionBounds && slices.Contains(check.Columns, c.Name) {
+				values = append(values, wholeNumber.FindAllString(check.Expression, -1)...)
+			}
+		}
 	case "bool":
 		values = []string{"true", "false"}
 	case "uuid":

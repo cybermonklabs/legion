@@ -3,11 +3,16 @@ package transform_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/splittest"
@@ -104,6 +109,84 @@ func TestSplitTransform(t *testing.T) {
 		got, err := transform.Apply(ctx, r, tree, m)
 		if err != nil || got != tree {
 			t.Fatalf("Apply = %s, %v; want the tree %s as it was", got, err, tree)
+		}
+	})
+
+	t.Run("a program built once for its source", func(t *testing.T) {
+		goCommand, err := exec.LookPath("go")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bin, calls := t.TempDir(), filepath.Join(t.TempDir(), "calls")
+		script := fmt.Sprintf("#!/bin/sh\necho \"$1\" >>'%s'\nexec '%s' \"$@\"\n", calls, goCommand)
+		if err := os.WriteFile(filepath.Join(bin, "go"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		programs, remove, err := transform.WithGoPrograms(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := remove(); err != nil {
+				t.Error(err)
+			}
+		}()
+		otherLine := strings.ReplaceAll(splittest.Splitter, "@entry ", "@part ")
+		embeds := strings.Replace(splittest.Splitter, "import (\n", "import (\n\t_ \"embed\"\n", 1) + "\n//go:embed split.go\nvar _ string\n"
+		names := splittest.Splitter + "\nvar _ = \"//go:embed split.go\"\n"
+		for _, step := range []struct {
+			name, shared, source, skeleton, refusal string
+			ctx                                     context.Context
+			calls                                   []string
+		}{
+			{"each map runs go without the programs", "docs/guide.md", splittest.Splitter, splitSkel, "", ctx, []string{"run"}},
+			{"the first map builds the program", "docs/guide.md", splittest.Splitter, splitSkel, "", programs, []string{"run", "build"}},
+			{"a second map takes it", "docs/other.md", splittest.Splitter, splitSkel, "", programs, []string{"run", "build"}},
+			{"another source is another program", "docs/guide.md", otherLine, strings.ReplaceAll(splitSkel, "@entry ", "@part "), "", programs,
+				[]string{"run", "build", "build"}},
+			{"a program that embeds a file stays with go run", "docs/guide.md", embeds, splitSkel, "", programs,
+				[]string{"run", "build", "build", "run"}},
+			{"a program that names the directive in a string is built", "docs/guide.md", names, splitSkel, "", programs,
+				[]string{"run", "build", "build", "run", "build"}},
+			{"go run says why a program does not build", "docs/guide.md", "package main\n\nfunc main() { split }\n", "", "undefined: split", programs,
+				[]string{"run", "build", "build", "run", "build", "build", "run"}},
+			{"go run says that a test file is no program", "docs/guide.md", splittest.Splitter, "", "cannot run *_test.go files", programs,
+				[]string{"run", "build", "build", "run", "build", "build", "run", "run"}},
+		} {
+			r, _, tree := repo(t, map[string]string{step.shared: splitGuide})
+			tree, m := splittest.WithRegistry(t, r, tree, splittest.SourceMap("20261201120000-guide", step.shared, "docs/guide", "^entry "))
+			source, err := r.HashBlob(ctx, []byte(step.source))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(step.refusal, "_test.go") {
+				m.Splitter[2] = "split_test.go"
+			}
+			dir := manifest.RegistryDir + "/" + m.ID
+			if tree, err = r.EditTree(ctx, tree, []gitx.Edit{{Path: dir + "/" + m.Splitter[2], Mode: "100644", OID: source}}); err != nil {
+				t.Fatal(err)
+			}
+			if m.Registry, err = r.Line(ctx, "rev-parse", "--verify", tree+":"+dir); err != nil {
+				t.Fatal(err)
+			}
+			got, err := transform.Apply(step.ctx, r, tree, m)
+			if step.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), step.refusal) {
+					t.Fatalf("%s: Apply = %v, want a refusal that says %q", step.name, err, step.refusal)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("%s: %v", step.name, err)
+				}
+				if out, err := r.Run(ctx, nil, "cat-file", "blob", got+":"+step.shared); err != nil || string(out) != step.skeleton {
+					t.Fatalf("%s: the skeleton is %q (%v), want %q", step.name, out, err, step.skeleton)
+				}
+			}
+			ran, err := os.ReadFile(calls)
+			if err != nil || !slices.Equal(strings.Fields(string(ran)), step.calls) {
+				t.Fatalf("%s: go ran for %q (%v), want %q", step.name, strings.Fields(string(ran)), err, step.calls)
+			}
 		}
 	})
 
@@ -239,8 +322,6 @@ func TestSplitTransform(t *testing.T) {
 				func(m *manifest.Manifest) { m.Destinations = []string{"docs/[!e]*.md"} }},
 			{"a character-class destination that selects the shared file", "destination docs/[[:lower:]]uide.md selects the shared file docs/guide.md",
 				func(m *manifest.Manifest) { m.Destinations = []string{"docs/[[:lower:]]uide.md"} }},
-			{"a glob destination that is no pattern", "destination docs/entry-[ is no valid glob",
-				func(m *manifest.Manifest) { m.Destinations = []string{"docs/entry-["} }},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				m := good
@@ -253,6 +334,46 @@ func TestSplitTransform(t *testing.T) {
 				}
 			})
 		}
+	})
+
+	t.Run("a glob destination whose [ no ] closes", func(t *testing.T) {
+		t.Parallel()
+		bracket := splittest.Beside(splittest.JoinedMap("20261201120000-guide", "docs/guide.md", "docs", "^entry "), "docs/entry-[")
+		t.Run("beside a file of that name", func(t *testing.T) {
+			t.Parallel()
+			r, dir, tree := repo(t, map[string]string{"docs/guide.md": "# The guide.\n\n@entry docs/entry-[\n", "docs/entry-[": "entry bracket\n"})
+			tree, m := splittest.WithRegistry(t, r, tree, bracket)
+			got, err := transform.Rejoin(ctx, r, tree, m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var paths []string
+			for _, p := range testrepo.Paths(t, dir, got) {
+				if !strings.HasPrefix(p, manifest.RegistryDir+"/") {
+					paths = append(paths, p)
+				}
+			}
+			joined, err := r.Run(ctx, nil, "cat-file", "blob", got+":docs/guide.md")
+			if !slices.Equal(paths, []string{"docs/guide.md"}) || err != nil || string(joined) != "# The guide.\n\nentry bracket\n" {
+				t.Fatalf("Rejoin gives a tree holding %v outside the registry, docs/guide.md = %q (%v); want docs/guide.md alone, joined with docs/entry-[", paths, joined, err)
+			}
+		})
+		t.Run("with no file of that name", func(t *testing.T) {
+			t.Parallel()
+			r, _, tree := repo(t, map[string]string{"docs/guide.md": splitGuide})
+			tree, m := splittest.WithRegistry(t, r, tree, bracket)
+			if got, err := transform.Rejoin(ctx, r, tree, m); err != nil || got != tree {
+				t.Fatalf("Rejoin = %s, %v; want the tree %s as it was, since the destination selects no file", got, err, tree)
+			}
+			_, err := transform.Apply(ctx, r, tree, m)
+			const outside = "output the carry cannot place:\n" +
+				"  record 1 (docs/entry-alpha): an entry outside the map's destinations (docs/entry-[)\n" +
+				"  record 2 (docs/entry-beta): an entry outside the map's destinations (docs/entry-[)"
+			var refusal *refuse.Refusal
+			if !errors.As(err, &refusal) || refusal.Kind != "malformed-split" || !strings.HasSuffix(refusal.Reason, outside) || refusal.Next == "" {
+				t.Fatalf("Apply = %v, want a malformed-split refusal whose reason ends %q, with a Next line", err, outside)
+			}
+		})
 	})
 
 	t.Run("no registry tree", func(t *testing.T) {

@@ -1,6 +1,7 @@
 package oauthwire
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const tokenTypeURN = "urn:ietf:params:oauth:token-type:"
@@ -40,6 +42,7 @@ const (
 	ApproveRequestRefused          = "refused"
 	ApproveRequestExpired          = "expired"
 	ExtraDispatchScopes            = "dispatch_scopes"
+	ExtraAuthority                 = "authority"
 	ExchangeClientID               = "dispatch-token-exchange"
 	FormSession                    = "session"
 	FormLauncherCredential         = "launcher_credential"
@@ -59,12 +62,60 @@ const (
 	// token; the exchange admits its trade only under a live registration the daemon wrote, with
 	// that machine token, for that machine, session and key. Broker-defined for the reason
 	// SubjectTokenTypeKubernetes is.
-	SubjectTokenTypePaneSession  = "urn:envoy:params:oauth:token-type:pane-session"
-	ActorTokenTypeMachine        = "urn:envoy:params:oauth:token-type:machine-google-identity"
-	SubjectTokenTypeAccessToken  = tokenTypeURN + "access_token" //nolint:gosec // a token type's name, not a token
+	SubjectTokenTypePaneSession = "urn:envoy:params:oauth:token-type:pane-session"
+	ActorTokenTypeMachine       = "urn:envoy:params:oauth:token-type:machine-google-identity"
+	SubjectTokenTypeAccessToken = tokenTypeURN + "access_token" //nolint:gosec // a token type's name, not a token
+	// SubjectTokenTypeJWT is RFC 8693's type for a JWT, the subject_token_type of a token that a
+	// provider of kind oidc verifies against one of its configured issuers.
+	SubjectTokenTypeJWT          = tokenTypeURN + "jwt" //nolint:gosec // a token type's name, not a token
 	PodSessionNotRegistered      = "pod_session_not_registered"
 	SessionNameNotThisRegistrars = "session_name_not_this_registrars"
 	MembershipHeld               = "membership_held"
+	// ExtraProjectsRequired is true in the one answer whose token has already ended: that of a limited
+	// member who signs in themselves and names no project. No other answer has it.
+	ExtraProjectsRequired = "projects_required"
+)
+
+// The names of a session's mail path (internal/cipher/sessionpath) in a token request, its answer and
+// an introspection.
+const (
+	// FormPaths is what the session's program can run, its paths joined by one space. A token request
+	// without it is one of a program that can run legacy alone.
+	FormPaths = "envoy_paths"
+	// FormReplaces is the sessions that the request's session replaces, the newest first, joined by
+	// one space.
+	FormReplaces = "envoy_replaces"
+	// FormMember is "true" in the request of a program that knows the word member of its rights
+	// (native.TokenAnswer.Member). Without it the answer's rights have no such word.
+	FormMember = "envoy_member"
+	// ExtraPath is the path that the session's program is told. Only an actor's request and one with
+	// FormPaths are answered it and ExtraPathProblem.
+	ExtraPath = "envoy_path"
+	// ExtraPathPlace is how many times the session's path was changed until the path was read, 0 for a
+	// session that never moved. It is absent where that is not known: without a path, and beside
+	// not_moved, whose path is not the stored one. It is no claim of the token.
+	ExtraPathPlace = "envoy_path_place"
+	// ExtraPathProblem is why the session's program takes no mail with the token.
+	ExtraPathProblem = "envoy_path_problem"
+	// ExtraListDiffers is, beside the problem another_list alone, the parts in which the token's list
+	// of projects differs from the one that the session's connections hold: one or more of projects,
+	// access and identity, joined by one space. It names no project.
+	ExtraListDiffers = "envoy_list_differs"
+	// FormPath is the introspection's question for the stored path of the token's session, asked with
+	// the value FormPathStored.
+	FormPath       = "envoy_path"
+	FormPathStored = "stored"
+	// FormServes is, beside FormPath with FormPathStored, a listener's word that it is about to serve
+	// the token's session on the path that it names. FormServesLegacy is the one value: a session
+	// without a path then gets legacy where the hub would store that for the token, and a stored legacy
+	// does not lapse.
+	FormServes       = "envoy_serves"
+	FormServesLegacy = "legacy"
+
+	// FormMailProjects opts a listener into current project access instead of the issued list.
+	FormMailProjects = "envoy_projects"
+	// FormMailProjectsCurrent is the current-project answer form.
+	FormMailProjectsCurrent = "current"
 )
 
 const (
@@ -129,10 +180,6 @@ var ConsentableScopes = contracts.DispatchSignInScopes
 
 func Consentable(word string) bool {
 	return slices.Contains(ConsentableScopes, word)
-}
-
-func ConsentedPrincipal(person, signIn string) string {
-	return "consented:" + person + ":" + signIn
 }
 
 func DeviceScope(raw string) (string, bool) {
@@ -282,7 +329,7 @@ func ResultPrincipal(repository, workflow string) string {
 	return "workflow-results:" + repository + "/" + workflow
 }
 
-const TokenNotActiveCode = "BROKER_TOKEN_NOT_ACTIVE"
+const TokenNotActiveCode = listenerwire.CodeBrokerTokenNotActive
 
 const MaxProjects = 16
 
@@ -329,11 +376,24 @@ func JoinProjects(projects []string) string { return strings.Join(projects, " ")
 
 const NotHeldUntilPassed int64 = 1
 
-const MaxValidFor = 8 * time.Second
+// MaxValidFor bounds producer emission and reader reuse from the request's send.
+const MaxValidFor = 6 * time.Second
+
+// MaxAcceptedValidFor preserves the historical wire range across rollout and rollback.
+const MaxAcceptedValidFor = 8 * time.Second
 
 // ValidForSkew is how long before a token's expiry the broker stops counting an introspection
 // answer's validity (Introspection.ValidFor): an answer holds no later than exp less ValidForSkew.
 const ValidForSkew = time.Second
+
+// PriorRegistration identifies the stopped Envoy registration that a reviewed Sandbox may replace.
+type PriorRegistration struct {
+	// Principal is the stopped registration's Envoy principal, service:<subject> of the legacy
+	// account BROKER_LEGACY_SESSION_MOVE_ACCOUNT names.
+	Principal string `json:"principal"`
+	// KeyThumbprint is the thumbprint of the key the stopped registration holds.
+	KeyThumbprint string `json:"key_thumbprint"`
+}
 
 // Introspection is what the broker knows about one of its access tokens: the RFC 7662 answer the
 // broker's introspection route serialises and a resource server reads a presented token back
@@ -357,19 +417,29 @@ type Introspection struct {
 	Act *Actor `json:"act,omitempty"`
 	// Session is the session the token's writes are recorded as.
 	Session string `json:"session,omitempty"`
-	// ActorUID identifies the actor that holds the binding, absent for other credentials.
-	ActorUID string `json:"actor_uid,omitempty"`
-	// Owner is the configured name of the service that registered the actor's key.
+	// Owner is the owner the token's claims name (Claims.Owner), absent for other credentials.
 	Owner string `json:"owner,omitempty"`
-	// BindingGeneration identifies which key registration for the session minted the token.
+	// BindingGeneration is the generation the token's claims name beside Owner
+	// (Claims.BindingGeneration).
 	BindingGeneration int64 `json:"binding_generation,omitempty"`
 	// Person is the person the session acts for.
 	Person string `json:"person,omitempty"`
 	// PersonPod marks a token exchanged from a person's pod.
 	PersonPod bool `json:"person_pod,omitempty"`
+	// SessionHeldByAnother is whether the session name is held now by an identity that acts for
+	// another person than Person. It is absent where the token names no person or no session, where
+	// the name's holder acts for no person the broker knows, and where the holder is the token's own
+	// principal or the machine its person signed in on. An older broker's answer omits it.
+	SessionHeldByAnother bool `json:"session_held_by_another,omitempty"`
 	// SandboxUID is the attested controller Sandbox of the reviewed pod, set only on a pod token
 	// under the session the session watch recorded on that Sandbox.
 	SandboxUID string `json:"sandbox_uid,omitempty"`
+	// Instance is the instance a token of an issuer of BROKER_OIDC_ISSUERS named, set only on such
+	// a token: the session was registered for that instance, and a reader holds the session's
+	// current workload to it as it holds a person's pod to SandboxUID.
+	Instance string `json:"instance,omitempty"`
+	// PriorRegistration is scoped to Session and SandboxUID, not to the person or pod account.
+	PriorRegistration *PriorRegistration `json:"prior_registration,omitempty"`
 	// Service is the service a token that names no person was minted for: the fleet its machine
 	// belongs to, as BROKER_VM_SERVICES names it, the service a read entry names
 	// (BROKER_EXCHANGE_READ_ACCOUNTS), the account of a BROKER_EXCHANGE_ACCOUNTS entry naming no
@@ -451,8 +521,20 @@ type Introspection struct {
 	// names a service; for a ProjectScopePublic token, the 0 to MaxProjects private projects its
 	// job entry lists, the whole list whatever the trade named; for a ProjectScopeResults token,
 	// the one project whose results it may write; for a ProjectScopeDelegated token, the acting
-	// daemon's one project; for a ProjectScopeNone token, none. Sorted, each once; absent for none.
-	Projects []string `json:"projects,omitempty"`
+	// daemon's one project; for a ProjectScopeNone token, none. Sorted, each once; absent for none
+	// unless the listener requested the effective-project answer, which keeps an explicit empty list.
+	Projects []string `json:"projects,omitzero"`
+	// IssuedProjects is every project that the token's trade named, also one that the broker left
+	// out of Projects at the trade already, since the token's person or service may not reach it. It
+	// says who the token is and grants nothing: Projects alone does that, and stands beside it as an
+	// explicit empty list where no project is left. A project here that Projects leaves out is one
+	// that the token lost. The listener gets the member by asking for the effective projects. No
+	// answer to another reader has it yet: it is for one whose token's trade left a project out.
+	IssuedProjects []string `json:"issued_projects,omitzero"`
+	// ProjectsCheckedAt is the oldest original Dispatch check among all issued projects,
+	// including refused ones, in Unix milliseconds. Tokens without a person or issued project
+	// use this introspection's check time. Zero means no usable check time.
+	ProjectsCheckedAt int64 `json:"projects_checked_at,omitempty"`
 	// Scope is the OAuth scope the token was granted, space-separated as RFC 7662 spells it. An
 	// exchanged token holds ScopeRead when a read entry minted it or its trade asked for it, and
 	// then ScopePerson beside it ("read person") for a ProjectScopeReadPerson token that names
@@ -497,8 +579,9 @@ type Introspection struct {
 	// listener mount (internal/ciphertoken) and the NATS auth service (internal/cipher/natscallout),
 	// count it from their own send of the introspection on their monotonic clocks, admit nobody
 	// once it has passed, and admit nobody on an active answer that names none or names a count
-	// outside 0 to MaxValidFor, which each answers as a broker that could not be reached. A reader
-	// built before it reads exp and not_held_until as it always has.
+	// outside 0 to MaxAcceptedValidFor, which each answers as a broker that could not be reached.
+	// Readers clamp historical answers to MaxValidFor. A reader built before this member reads exp
+	// and not_held_until as it always has.
 	ValidFor *int64 `json:"valid_for,omitempty"`
 	// ClientID is the OAuth client the token was issued to.
 	ClientID string `json:"client_id,omitempty"`
@@ -506,6 +589,57 @@ type Introspection struct {
 	// It is what makes a stolen token useless: whoever reads this answer checks the caller's
 	// proof against it.
 	Thumbprint string `json:"jkt,omitempty"`
+	// Path is what the token names of its session's mail path, which the NATS auth service reads in
+	// the broker's own process. It is in no answer over HTTP.
+	Path SessionPath `json:"-"`
+	// Records are the records whose end ends the token's right, which the NATS auth service labels
+	// the session's connection with. They are in no answer over HTTP.
+	Records TokenRecords `json:"-"`
+	// StoredPath is the mail path of the token's session as it is stored now, not as the token was
+	// told: legacy, native, none for a session without one, or unknown where it cannot be read and
+	// while a restore of the sessions' paths is not finished. Only an introspection that asks for
+	// it (FormPath) is answered it, and StoredPathPlace, PathProblem, PathInstall and ListDiffers
+	// beside it.
+	StoredPath string `json:"envoy_stored_path,omitempty"`
+	// StoredPathPlace is how many times the session's path was changed until StoredPath was read, 0 for
+	// a session that never moved. Nil says that it is not known: with unknown, and from a broker built
+	// before the member.
+	StoredPathPlace *int64 `json:"envoy_stored_path_place,omitempty"`
+	// OnlyPath is legacy where no session of the stack can be on native, also while StoredPath is
+	// unknown. It is absent where one can be, and from a broker that does not say.
+	OnlyPath string `json:"envoy_only_path,omitempty"`
+	// PathProblem is why the hub gives the session's program no mail with this token now:
+	// program_too_old, not_moved, try_again or another_list, and absent where it names no reason.
+	PathProblem string `json:"envoy_path_problem,omitempty"`
+	// PathInstall is one line with the versions of the programs that can run native, as the stack's
+	// operator wrote it, beside the problem program_too_old alone.
+	PathInstall string `json:"envoy_path_install,omitempty"`
+	// ListDiffers is the parts in which the token's list of projects differs from the one that the
+	// session's connections hold now, beside the problem another_list alone: one or more of projects,
+	// access and identity, joined by one space.
+	ListDiffers string `json:"envoy_list_differs,omitempty"`
+	// Authority is the token's authority, with the values that the answer of the token's trade
+	// carried. The writer of the answer may escape a character of it, so a reader takes its values
+	// and not the one text of native.EncodeTokenAnswer. It is absent for a machine login's own token,
+	// which no exchange decided, and in every answer of a broker built before the member.
+	Authority json.RawMessage `json:"authority,omitempty"`
+}
+
+// SessionPath is what a token names of its session's mail path (internal/cipher/sessionpath): the
+// path and the problem that its request was told, both "" where it was told neither, and what the
+// session's program can run, nil where the token request did not say.
+type SessionPath struct {
+	Path, Problem string
+	Programs      []string
+}
+
+// TokenRecords are the ids of the records whose end ends a token's right, each "" where the token
+// rests on none. Request is the token's own. Credential is the machine login's, the Dispatch
+// sign-in's or the Google machine's. SignIn is a person's sign-in on a machine. Registration is a
+// session's registration for its pod, by the pod's uid and the session, or for its pane, by the
+// machine and the session.
+type TokenRecords struct {
+	Request, Credential, SignIn, Registration string
 }
 
 // MaxIntrospectionBatchTokens is the most tokens one batch introspection (POST

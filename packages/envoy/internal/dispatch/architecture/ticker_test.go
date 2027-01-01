@@ -136,7 +136,7 @@ func TestAnImportPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce(t 
 
 func pushImport(t *testing.T, importer *Importer) {
 	t.Helper()
-	if err := importer.Pushed(context.Background(), archRepo, "main"); err != nil {
+	if err := handPush(context.Background(), importer, archRepo, "main"); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	waitForPushWorkers(t, importer)
@@ -146,7 +146,8 @@ func ageSync(t *testing.T, database *store.Store, age string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		update architecture_sources
-		set last_sync_at = last_sync_at - $1::interval, succeeded_at = succeeded_at - $1::interval
+		set last_sync_at = last_sync_at - $1::interval, succeeded_at = succeeded_at - $1::interval,
+		    failed_tree_at = failed_tree_at - $1::interval
 	`, age); err != nil {
 		t.Fatalf("age the sources' syncs by %s: %v", age, err)
 	}
@@ -165,7 +166,7 @@ func holdPushIntake(t *testing.T, database *store.Store, lapsed bool) {
 	}
 }
 
-func TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync(t *testing.T) {
+func TestAnImportPassReadsASourceHourlyAfterASuccessAndNotAfterARefusalOfItsNotes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name    string
@@ -196,6 +197,13 @@ func TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync(t *testing.T) 
 			ageSync(t, database, "10 minutes")
 		},
 	}, {
+		name: "a source a push of its unchanged head found 10 minutes ago",
+		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, database *store.Store) {
+			syncAll(context.Background(), importer)
+			pushImport(t, importer)
+			ageSync(t, database, "10 minutes")
+		},
+	}, {
 		name: "a source the pass imported 61 minutes ago",
 		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, database *store.Store) {
 			syncAll(context.Background(), importer)
@@ -208,6 +216,58 @@ func TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync(t *testing.T) 
 			syncAll(context.Background(), importer)
 			fake.branchMissing = true
 			pushImport(t, importer)
+		},
+		read: true,
+	}, {
+		name: "a source whose first sync, at the pass before, refused its notes",
+		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, _ *store.Store) {
+			fake.files = unparsableFiles()
+			syncAll(context.Background(), importer)
+		},
+	}, {
+		name: "a source that synced, then refused its notes at a push",
+		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, _ *store.Store) {
+			syncAll(context.Background(), importer)
+			fake.commit, fake.files = commitBroken, unparsableFiles()
+			pushImport(t, importer)
+		},
+	}, {
+		name: "a source whose notes failed to parse 61 minutes ago",
+		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, database *store.Store) {
+			fake.files = unparsableFiles()
+			syncAll(context.Background(), importer)
+			ageSync(t, database, "61 minutes")
+		},
+	}, {
+		name: "a source whose notes a process of the build before refused",
+		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, _ *store.Store) {
+			fake.files = unparsableFiles()
+			importer.ServesBuild(commitOne)
+			syncAll(context.Background(), importer)
+			importer.ServesBuild(commitTwo)
+		},
+	}, {
+		name: "a source whose notes failed to parse, after a push an importer stopped before importing",
+		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, database *store.Store) {
+			fake.files = unparsableFiles()
+			syncAll(context.Background(), importer)
+			handOverToAStoppedImporter(t, database)
+		},
+		read: true,
+	}, {
+		name: "a source the pass imported 10 minutes ago, after a push an importer stopped before importing",
+		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, database *store.Store) {
+			syncAll(context.Background(), importer)
+			ageSync(t, database, "10 minutes")
+			handOverToAStoppedImporter(t, database)
+		},
+		read: true,
+	}, {
+		name:   "a source whose notes failed to parse at the pass before, with no delivery intake's hold ever taken",
+		intake: "none",
+		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, _ *store.Store) {
+			fake.files = unparsableFiles()
+			syncAll(context.Background(), importer)
 		},
 		read: true,
 	}, {
@@ -260,6 +320,49 @@ func TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync(t *testing.T) 
 					moreInstallations-installations, moreHeads-heads, want)
 			}
 		})
+	}
+}
+
+// While the delivery intake holds its durable, a push imports a source whose notes do not parse,
+// so the pass sends GitHub nothing for it however long ago that failure was recorded, in the
+// process that recorded it and in one of another build started after it.
+func TestAnImportPassSendsNothingForARecordedFailureOfTheNotes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	logged := &logtest.Buffer{}
+	fake := &fakeSource{t: t, files: unparsableFiles()}
+	importer, database := newImporterFixture(t, fake)
+	importer.ScheduledLog = slog.New(slog.NewJSONHandler(logged, nil))
+	holdPushIntake(t, database, false)
+
+	syncAll(ctx, importer)
+	if recorded := recordedImport(t, database); !strings.Contains(recorded, "duplicate component id") {
+		t.Fatalf("after the first pass the source records %s; want the parse failure", recorded)
+	}
+	for range 3 {
+		requirePassSendsNothing(t, fake, importer, "a later pass")
+	}
+	ageSync(t, database, "2 hours")
+	next := restartedImporter(t, importer).ServesBuild(commitTwo)
+	next.ScheduledLog = importer.ScheduledLog
+	requirePassSendsNothing(t, fake, next, "a pass of a process of another build, 2 hours after the failure")
+
+	var lines []map[string]any
+	for _, line := range logtest.JSONLines(t, logged.String()) {
+		if line["msg"] == "dispatch architecture: scheduled source" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) != 5 {
+		t.Fatalf("scheduled source lines = %v, want one for each of 5 passes", lines)
+	}
+	if lines[0]["due"] != true || lines[0]["github_requests"] == float64(0) {
+		t.Fatalf("the first pass's line = %v, want the never-synced source due and read", lines[0])
+	}
+	for _, line := range lines[1:] {
+		if line["due"] != false || line["github_requests"] != float64(0) {
+			t.Fatalf("a later pass's line = %v, want the source not due and no GitHub request", line)
+		}
 	}
 }
 
@@ -321,13 +424,13 @@ type readRecorder struct {
 type recordedRead struct {
 	read      githubreads.Read
 	succeeded bool
-	cause     string
+	failure   githubreads.Failure
 }
 
-func (r *readRecorder) record(_ context.Context, read githubreads.Read, succeeded bool, cause string) error {
+func (r *readRecorder) record(_ context.Context, read githubreads.Read, succeeded bool, failure githubreads.Failure) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.recorded = append(r.recorded, recordedRead{read: read, succeeded: succeeded, cause: cause})
+	r.recorded = append(r.recorded, recordedRead{read: read, succeeded: succeeded, failure: failure})
 	return nil
 }
 
@@ -346,7 +449,7 @@ func leasedImports(t *testing.T, importer *Importer, database *store.Store) (pas
 	importer.GitHubReads = reads.record
 	due := time.Now()
 	return func() {
-		syncAllLeased(context.Background(), importer, leases, due)
+		syncAllLeased(context.Background(), importer, leases, due, SyncInterval)
 		due = due.Add(SyncInterval)
 	}, reads
 }
@@ -362,13 +465,13 @@ func TestEachLeasedImportPassRecordsItsAttemptAtReadingGitHub(t *testing.T) {
 	installation := "/repos/" + archRepo + "/installation"
 	got := reads.take()
 	if len(got) != 1 || got[0].read != githubreads.ArchitectureImport || got[0].succeeded ||
-		!strings.Contains(got[0].cause, installation) || !strings.Contains(got[0].cause, "status 503") {
+		!strings.Contains(got[0].failure.Cause, installation) || !strings.Contains(got[0].failure.Cause, "status 503") {
 		t.Fatalf("the pass GitHub answered 503 recorded %+v, want one failed %s attempt whose cause is that 503", got, githubreads.ArchitectureImport)
 	}
 
 	fake.installationStatus = 0
 	pass()
-	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.ArchitectureImport || !got[0].succeeded || got[0].cause != "" {
+	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.ArchitectureImport || !got[0].succeeded || got[0].failure != (githubreads.Failure{}) {
 		t.Fatalf("the pass GitHub answered recorded %+v, want one succeeded %s attempt with no cause", got, githubreads.ArchitectureImport)
 	}
 	if rows := componentRows(t, database); len(rows) == 0 {
@@ -396,33 +499,42 @@ func TestALeasedImportPassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) {
 		arrange      func(fake *fakeSource)
 		succeeded    bool
 		causeHas     []string
+		kind         githubreads.Kind
 		lastError    bool
 		lastErrorHas string
 	}{{
 		name:      "a source whose repository the App is not installed on",
 		arrange:   func(fake *fakeSource) { fake.installationStatus = http.StatusNotFound },
 		causeHas:  []string{"not installed", archRepo},
+		kind:      githubreads.Refused,
 		lastError: true,
 	}, {
 		name:      "a source whose installation lacks Contents read",
 		arrange:   func(fake *fakeSource) { fake.contents = "none" },
 		causeHas:  []string{"lacks Contents: read", archRepo},
+		kind:      githubreads.Refused,
 		lastError: true,
 	}, {
 		name:      "a source whose branch GitHub does not have",
 		arrange:   func(fake *fakeSource) { fake.branchMissing = true },
 		causeHas:  []string{"branch does not exist", archRepo},
+		kind:      githubreads.NotFound,
 		lastError: true,
 	}, {
 		name:      "a source whose directory read GitHub answers 422",
 		arrange:   func(fake *fakeSource) { fake.treeStatus = http.StatusUnprocessableEntity },
 		causeHas:  []string{"/repos/" + archRepo + "/git/trees/", "status 422"},
+		kind:      githubreads.Refused,
 		lastError: true,
 	}, {
-		name:      "a source whose file read GitHub answers 422",
-		arrange:   func(fake *fakeSource) { fake.blobStatus = http.StatusUnprocessableEntity },
-		causeHas:  []string{"/repos/" + archRepo + "/git/blobs/", "status 422"},
-		lastError: true,
+		name: "a source whose file read GitHub answers 422",
+		arrange: func(fake *fakeSource) {
+			fake.blobStatus, fake.files = http.StatusUnprocessableEntity, map[string]string{"zebra-plan.md": "# Zebra\n"}
+		},
+		causeHas:     []string{"/repos/" + archRepo + "/git/blobs/", "status 422"},
+		kind:         githubreads.Refused,
+		lastError:    true,
+		lastErrorHas: "/zebra-plan.md)",
 	}, {
 		name:      "a source whose directory GitHub answers 404 for",
 		arrange:   func(fake *fakeSource) { fake.treeStatus = http.StatusNotFound },
@@ -474,7 +586,7 @@ func TestALeasedImportPassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) {
 				t.Fatalf("the pass recorded %+v, want one %s attempt", got, githubreads.ArchitectureImport)
 			}
 			if row.succeeded {
-				if !got[0].succeeded || got[0].cause != "" {
+				if !got[0].succeeded || got[0].failure != (githubreads.Failure{}) {
 					t.Fatalf("the pass recorded %+v, want succeeded with no cause", got[0])
 				}
 				return
@@ -482,10 +594,16 @@ func TestALeasedImportPassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) {
 			if got[0].succeeded {
 				t.Fatalf("the pass recorded succeeded, want failed (last_error %q)", lastError)
 			}
+			if got[0].failure.Kind != row.kind {
+				t.Errorf("the failure %q is recorded as %q, want %q", got[0].failure.Cause, got[0].failure.Kind, row.kind)
+			}
 			for _, text := range row.causeHas {
-				if !strings.Contains(got[0].cause, text) {
-					t.Fatalf("the recorded cause %q does not name %q", got[0].cause, text)
+				if !strings.Contains(got[0].failure.Cause, text) {
+					t.Fatalf("the recorded cause %q does not name %q", got[0].failure.Cause, text)
 				}
+			}
+			if cause := strings.ReplaceAll(got[0].failure.Cause, "blob-zebra-plan.md", "{sha}"); strings.Contains(cause, "zebra") {
+				t.Errorf("the recorded cause %q, which goes to the log, names the file", cause)
 			}
 		})
 	}

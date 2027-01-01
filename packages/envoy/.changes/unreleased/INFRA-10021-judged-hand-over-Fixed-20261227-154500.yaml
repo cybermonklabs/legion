@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  While a project or a person is restricted, the listener hands a Dispatch item to a stopped agent's Legion daemon only after Dispatch allows it: the agent's project may read the item, and the writer of a post may see the agent. So a post to the role of a private project's agent gets no answer from that agent for a writer outside the project. A refused item raises its wake alone, and its role counts as one that nobody holds. When Dispatch gives no verdict, a send or role publish answers a retryable `503`, and a stored message is given back and tried again. The daemon gets the payload and summary as the agent's project may read them, without an `in_reply_to` that names a hidden message. While every project and person is unrestricted, Dispatch is not asked and hand-overs are unchanged.
-time: 2026-12-27T15:45:00Z
-custom:
-  Issue: INFRA-10021

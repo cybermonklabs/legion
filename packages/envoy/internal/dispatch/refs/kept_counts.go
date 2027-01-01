@@ -47,13 +47,11 @@ var keptCountStorage = func() string {
 		relations[i] = `to_regclass('` + relation + `')`
 	}
 	counted := `array[` + strings.Join(relations, ", ") + `]`
-	tables := slices.Concat(keptCountedRelations, keptCountTables, keptSourceTables, keptUntrackedSourceTables)
-	slices.Sort(tables)
 	return store.StorageIdentity{
-		Tables:      slices.Compact(tables),
-		Triggers:    keptStorageTriggers(),
+		Tables:      append(slices.Clone(keptCountedRelations), keptCountTables...),
+		Triggers:    keptCountTriggers(),
 		Functions:   keptCountFunctions,
-		Definitions: append(slices.Clone(keptCountCalled), keptSourceCalled()...),
+		Definitions: keptCountCalled,
 		Parts: []string{
 			`select concat_ws(' ', 'epoch', epochs.epoch) from backlink_count_epochs epochs`,
 			`select concat_ws(' ', 'columns', string_agg(concat_ws(':', a.attrelid, a.attnum, a.attname, a.atttypid, a.xmin), ',' order by a.attrelid, a.attnum))
@@ -63,15 +61,15 @@ var keptCountStorage = func() string {
 	}.SQL()
 }()
 
-const keptCountManifest = "48895b98e475a9dffc3a3dc88b0e2120"
+const keptCountManifest = "b75680b6aee3ca1c4f266effe1ebbb6c"
 
 var keptCountManifestSQL = func() string {
 	var triggers []string
-	for _, trigger := range keptStorageTriggers() {
+	for _, trigger := range keptCountTriggers() {
 		triggers = append(triggers, trigger.Name)
 	}
 	var functions []string
-	for _, signature := range slices.Concat(keptCountFunctions, keptCountCalled, keptSourceCalled()) {
+	for _, signature := range append(slices.Clone(keptCountFunctions), keptCountCalled...) {
 		functions = append(functions, `to_regprocedure('`+signature+`')`)
 	}
 	named := `t.tgname = any(array[` + store.QuoteLiterals(triggers) + `])`
@@ -98,7 +96,7 @@ var keptAskCountDefinition = sync.OnceValue(func() string {
 	sum := sha256.New()
 	for _, part := range []string{
 		statement, strings.Join(AskBacklinkExclusions, ","), strings.Join(nodeKinds, ","),
-		strings.Join(credentialComparedKinds, ","), keptCountKeysSQL, keptSourceRestrictedSQL, "canonical-source-readers-v1",
+		strings.Join(credentialComparedKinds, ","), keptCountKeysSQL,
 	} {
 		sum.Write([]byte(part))
 		sum.Write([]byte{0})
@@ -115,10 +113,6 @@ func keptReaderCount(row string) string {
 		part(`'c' || (`+graphstore.BoundCredentialKeySQL(backlinkSeen)+`)::text`)
 }
 
-func keptAskCountStatement(ctx context.Context, who model.Actor, ids []string) (string, []any, error) {
-	return keptAskCountStatementFrom(ctx, who, ids, "public.dispatch_kept_ask_counts_v1")
-}
-
 const keptPendingReadLimit = keptCountFillList
 
 var keptPendingRead = `pending_rows as materialized (
@@ -126,15 +120,37 @@ var keptPendingRead = `pending_rows as materialized (
 	), ` + keptPendingReach(`select p.kind, p.key from pending_rows p
 			where (select count(*) from pending_rows) <= `+strconv.Itoa(keptPendingReadLimit))
 
-func keptAskCountStatementFrom(ctx context.Context, who model.Actor, ids []string, reader string) (string, []any, error) {
+const keptMarkCheck = `not exists (select 1 from backlink_marks m where m.target_kind = 'ask' and m.target_id = c.target_id)`
+
+var keptStorageCheck = `c.storage = ` + keptCountStorage
+
+var keptPendingCheck = `(select count(*) from pending_rows) <= ` + strconv.Itoa(keptPendingReadLimit) + `
+			and not exists (select 1 from pending_rows p where p.kind = 'everything')
+			and not exists (select 1 from pending_reached r where r.ask = c.target_id)`
+
+func keptDefinitionCheck() string { return `c.definition = '` + keptAskCountDefinition() + `'` }
+
+func keptAskCountStatement(ctx context.Context, who model.Actor, ids []string) (string, []any, error) {
 	live, args, err := backlinkCountStatement(ctx, who, "ask", ids, AskBacklinkExclusions)
 	if err != nil {
 		return "", nil, err
 	}
-	requested, missing, gate := `$1::text[]`, ``, `not exists (select 1 from stored)`
-	if len(ids) == 1 {
-		requested = `array[$1::text]`
-	} else {
+	return keptAskCountSQL(live, len(ids) == 1), args, nil
+}
+
+// AskBacklinkCountRead is the statement QueueAskBacklinkCounts sends for two or more asks, with
+// what it binds at $2 and $4: $1 is the asks' ids (text[]) and $3 the acting credential
+// (VisibilityArg). The Inbox's one read (package inbox) splices it in over the asks of its page,
+// which may be one ask or none, so it takes the array form whatever the count.
+func AskBacklinkCountRead() (statement string, kinds, excluded []string) {
+	live, _ := backlinkCountSQL("ask", AskBacklinkExclusions, false)
+	return keptAskCountSQL(live, false), nodeKinds, AskBacklinkExclusions
+}
+
+func keptAskCountSQL(live string, one bool) string {
+	keyed, missing, gate := `c.target_id = $1`, ``, `not exists (select 1 from stored)`
+	if !one {
+		keyed = `c.target_id = any($1)`
 		missing = `, missing as materialized (
 		select coalesce(array_agg(asked.id), '{}') as ids from unnest($1::text[]) asked (id)
 		where not exists (select 1 from stored s where s.id = asked.id)
@@ -143,15 +159,16 @@ func keptAskCountStatementFrom(ctx context.Context, who model.Actor, ids []strin
 		gate = `not exists (select 1 from stored s where s.id = live.to_id)
 			and cardinality((select missing.ids from missing)) > 0`
 	}
-	return `with stored as materialized (
-		select c.ask_id as id, c.kept_count as count
-		from ` + reader + `(` + requested + `, '` + keptAskCountDefinition() + `', $3::jsonb) c
-		where ` + VisibleKind("ask", "c.ask_id", backlinkSeen) + `
+	checks := []string{`c.target_kind = 'ask'`, keyed, keptDefinitionCheck(), keptStorageCheck, keptMarkCheck, keptPendingCheck}
+	return `with ` + keptPendingRead + `, stored as materialized (
+		select c.target_id as id, ` + keptReaderCount("c") + ` as count
+		from backlink_counts c
+		where ` + strings.Join(checks, "\n\t\t\tand ") + `
 	)` + missing + `
-	select s.id, s.count from stored s where s.count <> 0
+	select s.id, s.count::int from stored s where s.count <> 0
 	union all
 	select live.to_id, live.count from (` + live + `) live (to_id, count)
-	where ` + gate, args, nil
+	where ` + gate
 }
 
 func QueueAskBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, ids []string, counts map[string]int) error {

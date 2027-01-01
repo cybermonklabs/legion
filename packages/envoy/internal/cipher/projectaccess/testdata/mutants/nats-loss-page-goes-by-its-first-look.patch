@@ -1,0 +1,18 @@
+# nats-loss-page-goes-by-its-first-look: the page of a request does not look again before it is written, so it shows what its reader lost while it was read.
+# package: ./internal/cipher/approval/
+# must fail: TestAPageShowsNothingThatItsReaderLosesWhileItIsRead/a_further_request_that_she_never_saw
+# must fail: TestAPageShowsNothingThatItsReaderLosesWhileItIsRead/the_request_that_the_page_is_for
+# must fail: TestAPageShowsNothingThatItsReaderLosesWhileItIsRead/she_becomes_a_restricted_member
+# must fail: TestAPageShowsNothingThatItsReaderLosesWhileItIsRead/a_loss_each_time_that_the_page_is_read
+# must fail: TestFurtherRequestsCostThePageNoReadOfTheCountsOfLosses
+--- a/packages/envoy/internal/cipher/approval/page.go
++++ b/packages/envoy/internal/cipher/approval/page.go
+@@ -313,7 +313,7 @@
+ 		p.signInFrom(w, r, sess, id)
+ 		return
+ 	}
+-	shows, err := projectaccess.Settle(r.Context(), func(ctx context.Context) (shownPage, error) {
++	shows, err := projectaccess.Settle(projectaccess.AsOfNow(r.Context()), func(ctx context.Context) (shownPage, error) {
+ 		return p.gather(ctx, r.URL.Query(), id, sess.Login)
+ 	})
+ 	if err != nil {

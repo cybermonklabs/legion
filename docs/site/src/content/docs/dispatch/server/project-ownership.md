@@ -3,108 +3,60 @@ title: Giving a project to another owner
 ---
 ### Giving a project to another owner
 
-Every project has one owner, a full member recorded in `projects.owner`.
-Changing its owner does not change its public or private visibility.
 An operator gives any project to another full member with the database credential alone, with no server running if need be:
 
 ```sh
 envoy-dispatch project-owner <KEY> <email>
 ```
 
-It reads `DATABASE_URL`, as each subcommand that opens the database does (the setting's row in the [configuration reference](/legion/dispatch/reference/configuration/) names each one), and makes the change in one transaction that appends `project.access_changed` with change `owner`, written by the actor `{"kind": "system", "id": "envoy-dispatch project-owner"}` (`access.SetOwner`).
-Who owned the project before, and whether that person is still a member, makes no difference.
-It exits 0 once the change commits;
-2 for a key no project holds, for an email that is not a full member's (a restricted member, or a login nobody has signed in with), and for arguments that are not exactly a key and an email, writing nothing;
-and 1 when the database cannot be opened or written.
-No write clears an owner: an update that would is refused with `check_violation` (`23514`, the trigger `projects_owner_kept`), and so is an owner that is empty or not lowercase (the column's check).
-Giving a project to the person who owns it already writes nothing, and the command says so.
-
-Migration `20261116015736_project_access` gives each project its default assignee as owner where that person has signed in.
-An insert that names no owner, every project create included, takes its default assignee as owner (`projects_owner_from_default`).
-A project whose default assignee had never signed in when the migration ran keeps no owner.
-Before deployment, give each such project a default assignee who has signed in with `PUT /api/v1/projects/{key}/default-assignee`.
-This query lists them:
-
-```sql
-select key, default_assignee from projects p
-where not exists (select 1 from people where email = p.default_assignee);
-```
-
-Should a project still have no owner at boot, the boot refuses to serve while any project has none, naming each one by its key, and both repairs, and no person's email, since it writes the refusal to its log (`projectowners.EnsureProjectOwners`, run at boot, before the server serves):
-set `DISPATCH_PROJECT_OWNER_FALLBACK` to the lowercase email of a full member who has signed in, and the next boot makes that person the owner of every such project, each grant recorded as the command's is (`project.access_changed`, written by the actor `{"kind": "system", "id": "DISPATCH_PROJECT_OWNER_FALLBACK"}`);
-or give each one an owner with the command above.
+Keep the ownerless-project refusal free of people's emails because the release pass writes it to the log.
+To repair a project with no owner, use this command or set `DISPATCH_PROJECT_OWNER_FALLBACK` to a full member's lowercase email before running `envoy-dispatch migrate`.
 
 ### The person a session acts for
 
-The session content rule (`access.SessionContentClause`) reads the person a session acts for (`session_owners`).
-Each request under a broker-issued token attempts to tie its session to the token's person before the request does anything else (`api`'s `recordSessionToken`, `access.TieSession`), a read and a refused request as much as a write.
-A token that names a service and no person ties its session to nobody.
-Neither does a results token: its entry takes the runs of every ref its `RefPattern` matches, so the person the entry names is not the one whose code the run executes.
-A token of another entry that fixes one session for every token it mints, a Kubernetes account's, a GitHub workflow's or a Google machine's, acts for the person it names and ties its session to that person.
-Each process remembers, for the 4096 sessions it saw last, the person it tied each to, so a session's later requests with the same person send no write; another person, or a session the memory dropped, costs the next request the write again.
-A lock wait that reaches 200 milliseconds permits the request to continue without its tie only while authoritative status shows public projects and full members; the process remembers no tie, so a later request tries again.
-While access is restricted or unreadable, the tie retries under a five-second transaction bound and returns a retryable 503 if that bound ends it.
-Other tie failures answer the request 500.
+A results token ties its session to nobody: its entry can take the runs of every ref that its `RefPattern` matches, so the person that it names need not be the one whose code the run executes.
+Each request under a broker-issued token ties its session to the token's person (`recordSessionToken` in `api/core`, `access.TieSessionIn`), and a session acts for the person of its newest row.
+A tie any process writes is announced on `dispatch_session_access_changed`, and each process then forgets every session it remembers, as it does when its notice connection reconnects, so the next proof of each session ties it again.
+The broker can give a session's name to another person, so a session can be tied to two persons in turn, and a token can still name the first one.
+So before a request makes another person the newest, Dispatch asks the broker who holds the name now (`session_held_by_another`), and refuses the request when it gets no answer.
+A proof writes a row if its person is absent from the session's newest rows, or shares their time with another person: a new newest row, or, while another person holds the name of a session that has a row, one just before the newest, once for each person.
+Where the credential does not prove the session that a request names, the person rule (`refuseSessionOfAnotherPerson`) refuses everyone a Legion daemon's session.
+It refuses any other session to everyone while the newest time names different persons, and otherwise to every person but the one it names; the session content rule reads every row for a limited member.
+For a full member it does not ask who the person is: while a project is private, a member who may not see it finds each agent that Dispatch has a record of, unless a record names that project, such as the list of a credential that the agent used, also if that credential has lost the project.
+Migration `20261227200614_session_owners_from_graph` tied each session the graph had recorded as proved (its `alias_of` tuple to a person) to its person, dated at its newest such tuple; a newer graph proof by a previous owner makes that owner the session's newest row again.
 
-### A session that only an edge listener has reported
+### The agents of a private project
 
-An edge listener stands at a public address, and whoever breaks into it can report any session with any credential.
-So its report of a session that Dispatch does not know hides the session in the project it names, and marks the session's row in `agent_sessions` (`placed_by_edge`).
-The mark ends with the first use that a broker's credential proves and that no edge listener reports: the session's own request to Dispatch, or its registration at a listener in the cluster.
-Until then nobody reads the session's conversation while a project is private.
-While a project is private or a person is a limited member, a message, a mention or a broadcast to the session answers a person who sees it `503 ENVOY_UNAVAILABLE`.
-
-A session that never gets a broker's credential keeps the mark, and an operator can end it.
-Each refused write leaves a log line, `dispatch: could not read a receiving registration before a write`, whose `session` is the session's id and whose `error` is `only an edge listener has reported this session, and no broker credential has proven it yet`.
-
-First check that the session is real.
-`GET /v1/sessions` at a listener in the cluster lists each registered session with its `machine_id`, `host` and `dir`.
-Ask the person who runs the agent on that machine whether the session is theirs.
-Leave the mark on a session that the list lacks or that nobody knows, since the edge listener can have made it up.
-
-Then run this one statement as the login that owns the tables, with the session's id in place of `<session id>`:
-
-```sql
-update public.agent_sessions set project_key = null, placed_by_edge = false
-where id = '<session id>' and placed_by_edge;
-```
-
-`UPDATE 1` says that the mark and the project are gone.
-`UPDATE 0` says that the session has no mark, and nothing changed.
-The rows that copy the session's project follow in the same transaction, or within seconds for a session that more than 200 graph facts name.
-
-The session then belongs to no project, so every full member sees its name and can write to it.
-`target_project_keys` keeps the projects that the edge listener reported, so only a full member who sees each of them reads the title and the conversation.
-A limited member sees none of it.
-A broker's credential that is held to one project still gives the session that project later, and another report of an edge listener does not bring the mark back.
+Dispatch records each project that an agent worked in (`session_projects`).
+While a project is private, a member who may not see it finds no agent that worked there, also where the agent worked in other projects too.
+That member still finds the agents that worked only in projects that the member sees.
 
 ### The records of a project's issues, for a reader outside Dispatch
 
-A reader outside Dispatch that derives each issue's timeline itself takes every record that timeline is derived from in one bulk read, which an operator runs with the database credential alone:
+A reader outside Dispatch that derives each issue's timeline itself takes the project, event, hand-off and step records in one bulk read, which an operator runs with the database credential alone:
 
 ```sh
 envoy-dispatch issue-records [--project <KEY>]... [--since <RFC 3339 time>] > records.jsonl
 ```
 
-Each line is one JSON object whose `record` member names what it holds (`issuerecords.Write`):
+Carry each `project` record's visibility into derived rows so a private project's records remain private outside Dispatch; a project made private after an import shows as private only in a run that names it.
+Key imported events by issue and `seq`, hand-offs and runs by `id`, so a second import does not create duplicates, and replace the stored row at each import: a later edit or deletion changes an earlier event's line.
 
-- `project`: the project's `key` and its `visibility`, `public` or `private`, which the reader carries with each row it derives, so a private project's rows stay private there.
-
-- `event`: one event of an issue, with the members `GET /api/v1/issues/{key}/events` answers it with, its `actor` as the event log stores it, and its `payload` as stored but for the marks every read of the log puts on an event of an edited or deleted comment or issue message (`refs.MarkEventPayload`): a deleted post's own events carry none of its words, and an edited post's carry the time of its last edit as `edited_at`.
-  An event of an ask, of a type `asof.AskStateTypes` names, keeps its payload as the write stored it, so the fields the events route derives at read time from the ask as it stands (`attachAskEventFields`) may or may not be there, and an `ask.answered`'s `null` or absent `selected` in its `answer` or `previous_answer`, which that route answers as `[]`, is printed as stored.
-
-- `handoff`: one hand-off of an issue, with every column of its row (`issuerecords.Handoff`): its `id`, which the issue's `handoff.recorded` event names as `handoff_id`, its `check_states_serial` and `step_session` only where the row holds them, as every hand-off read of the API carries them (`step_session` is the session of the step that a hand-off the Legion daemon wrote as itself reports), and its `body` as stored, where the reader finds what the stage waits for.
-
-- `step`: one run of a Legion step of an issue, as `GET /api/v1/issues/{key}/steps` answers each run (`workflowstore.StepRead.Record`).
-
-The projects come first, by key, then each issue's events by `seq`, issue by issue in key order, then each issue's hand-offs by phase and version, then each issue's runs in the order they ran.
-Each `--project` names one project whose issues it reads; with none, it reads every public project, so a private project's issues are read only for an operator who names its key.
-`--since` keeps the issues updated at or after that time, and those given a hand-off, or a write of a run of a step (a start, an end, a rating, an experiment or commits), at or after it, whatever time the write states, since a run's write appends no event of the issue (its `step.recorded` is a row of `events` that no issue owns) and so moves no issue's `updated_at` (`workflowstore.StepWrittenSince`); each issue it keeps comes with all its events, hand-offs and runs.
-It reads the database `DATABASE_URL` names in one read-only transaction that sees one snapshot (`issuerecords.Write`), and writes nothing.
-The same records print the same bytes, so a reader that keys events by issue and `seq`, hand-offs by `id` and runs by `id` stores no record twice from a second run.
-
-It prints records, not rows derived from them: the reader derives what it shows, so one derivation, the reader's, holds what a stage of an issue is, and Dispatch holds none that could drift from it.
-It exits 0 once every line is written, with a count of each record on stderr;
-2 for a key no project holds and for a usage error, writing nothing;
-and 1 when `DATABASE_URL` is unset or the database cannot be opened or read (`issueRecords`, `cmd/dispatch/issue_records.go`).
-
+What Dispatch observed of Legion (`legion_observations`) is not among the records, so the reader's derivation can differ from Dispatch's own.
+Each event carries its stored payload, marked where its comment or message was edited, and marked and without its text where it was deleted, so an ask event can lack the `revision`, the part ids and the counts that the events route adds.
+The text leaves only the deleted post's own events: its words can still stand in the `reply_body` or `reply_block` of a reply to it, in the `renamed_version` of its `comment.deleted` event, and in the name and the `diff` of the version that accepted a suggestion (`artifact.version`), so look for them there before the file leaves the operators.
+An `ask.answered`'s `null` or absent `selected`, which that route answers as `[]`, is printed as stored.
+No event carries a member that Dispatch stores for its servers alone: `result_sources`, `event_projects`, `references_changed_truncated_projects` and the `project` of a `references_changed` entry.
+With `--project`, the command reads the named projects alone; without it, every public project.
+It takes out of each record what names a private project that it does not read, also where the record is of a private project that `--project` names.
+An event loses the issues and references of such a project (`contracts.DispatchEventProjection`), and the issue there that recorded a check result.
+While there is such a project, a reference that does not say its project goes too: an event that an older server wrote loses one to a question in a project's document even where the document is visible.
+A check's state then loses each result that was recorded there, and each role that only such results count for, but it keeps its answer.
+Where the event does not say in which project its results were recorded, it also loses each one that is deleted.
+A delivery then has an empty `title`, and its error reads `the delivery failed`, because each of the two can hold the key of a private project's issue.
+A child's events stay out whole, so an issue's `seq` can have a gap.
+An agent of such a project reads as `dispatch` where it is the actor of an event, the author or the step's session of a hand-off, or the session or the role of a step.
+Inside an event's payload it reads as `dispatch` too, but a list of authors loses it, and a `session` that repeats the id of the agent beside it becomes empty.
+The project of an agent is the one on the actor, each one in the name of a Legion daemon or role, or the one that `agent_sessions` stores for the session; an agent that none of them places keeps its name and its session's title.
+An event's payload can still give the bare id of a session of such a project or of a result recorded there, or the name of its Legion role, as in a message's target, a delivery, a follower or a role's holder.
+Text that a person wrote can still name such a project's issues and documents, so search the file for each private project's key before it leaves the operators.

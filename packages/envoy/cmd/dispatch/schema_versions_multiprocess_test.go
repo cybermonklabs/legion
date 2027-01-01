@@ -1,4 +1,4 @@
-//go:build multiprocess
+//go:build multiprocess && testhooks
 
 package main
 
@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
@@ -31,8 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-const taskPullRequestMigration = 20261222135642
 
 func planTaskSchemaAttribute(t *testing.T, schema pmdoc.BlockSchema, name string) pmdoc.BlockAttributeSchema {
 	t.Helper()
@@ -103,6 +100,32 @@ func rewindBlockSchema(t *testing.T, ctx context.Context, database *store.Store,
 		t.Fatal(err)
 	}
 }
+
+// rewindBlockSchemaBelow leaves the block schema one version below version, and keeps the type
+// nodes and tuples of version for raiseBlockSchema.
+func rewindBlockSchemaBelow(t *testing.T, ctx context.Context, database *store.Store, version int) {
+	t.Helper()
+	rewindBlockSchema(t, ctx, database, version)
+	if _, err := database.Pool.Exec(ctx, `
+		create table raised_schema_nodes as
+			select * from graph_nodes where kind in ('supertag', 'attribute');
+		create table raised_schema_tuples as
+			select * from graph_tuples where from_kind in ('supertag', 'attribute')`); err != nil {
+		t.Fatalf("keep the rows of block schema %d: %v", version, err)
+	}
+	rewindBlockSchema(t, ctx, database, version-1)
+}
+
+const raiseBlockSchema = `
+	insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+	select kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event from raised_schema_nodes
+	on conflict (kind, id) do update
+	set attributes = excluded.attributes, state = excluded.state, visibility = excluded.visibility;
+	insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
+	select from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted
+	from raised_schema_tuples raised
+	where not exists (select from graph_tuples standing where standing.seq = raised.seq)
+	order by seq;`
 
 func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 	t.Helper()
@@ -482,7 +505,7 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	metadata := planTaskSchemaAttribute(t, file, "skills")
 	older := schemaNumbers{version: metadata.Since - 1, creatable: 12}
 	current := schemaNumbers{version: metadata.Since, creatable: metadata.CreatableSince}
-	rewindBlockSchema(t, ctx, pair.database, older.version)
+	rewindBlockSchemaBelow(t, ctx, pair.database, current.version)
 	before, err := schemanodes.Read(ctx, pair.database.Pool)
 	if err != nil || before.Version != older.version {
 		t.Fatalf("schema before metadata=%d: %v, want %d", before.Version, err, older.version)
@@ -526,14 +549,8 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	for _, version := range []int{planTaskMetadataMigration, planTaskSizeCreatableMigration} {
-		migration, err := store.MigrationText(version)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(ctx, migration); err != nil {
-			t.Fatalf("apply schema migration %d: %v", version, err)
-		}
+	if _, err := tx.Exec(ctx, raiseBlockSchema); err != nil {
+		t.Fatalf("raise the block schema to version %d: %v", current.version, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -594,7 +611,6 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		if err := peer.Write(ygsync.EncodeUpdate(update)); err != nil {
 			t.Fatalf("%s: send legacy task %s: %v", stage, id, err)
 		}
-		observeUntil := time.Now().Add(3 * time.Second)
 		probe := checkedPageCopy(t, storedState, checkedPageControlClient)
 		outcome, err := crdt.ApplyUpdateV1Outcome(probe, update, nil)
 		if err != nil || outcome.Parked || len(outcome.Integrated) == 0 {
@@ -612,14 +628,9 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		if pending := got.PendingStats(); pending.Items != 0 || pending.DeleteRanges != 0 {
 			t.Errorf("%s: the room answered with parked content after the obsolete editor's edit: %+v", stage, pending)
 		}
-		testwait.Span(t, time.Until(observeUntil), "the ordered room answer only covers state already applied, "+
-			"and the server process runs outside synctest; a deferred write can reach the store after the answer")
-		head = storedHead(t, pair, document)
-		if head != before {
-			t.Errorf("%s: accepted incompatible task metadata from obsolete editor during the three-second observation (stored head %d before, %d after)", stage, before, head)
-		}
-		t.Logf("%s: editor=%s; fresh update=%s; stored head %d before dial, %d after observation", stage, scope, id, before, head)
+		t.Logf("%s: editor=%s; fresh update=%s; stored head %d before dial and after the room's answer", stage, scope, id, before)
 	}
+	beforeRefusals := storedHead(t, pair, document)
 	t.Run("notify held", func(t *testing.T) {
 		refused(t, "notify held", true)
 	})
@@ -633,6 +644,9 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	awaitSchemaFleet(t, pair.database, current.version, current.creatable)
 	pair.b.Terminate(t)
 	pair.b.WaitExit(t, "SIGTERM")
+	if head := storedHead(t, pair, document); head != beforeRefusals {
+		t.Errorf("the process that refused the obsolete editor stored its task metadata by its exit (stored head %d before the refusals, %d after the exit)", beforeRefusals, head)
+	}
 	pair.b = pair.startHeldSchemaProcess(t, hold)
 	pair.b.waitHealthy(t)
 	if schema := pair.b.servedSchema(t); schema.Version != current.version {
@@ -684,6 +698,11 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		text := pair.a.documentText(t, document)
 		return text, strings.Contains(text, "#legacycontrol") && strings.Contains(text, `size="45m"`)
 	})
+	pair.b.Terminate(t)
+	pair.b.WaitExit(t, "SIGTERM")
+	if text := storedText(t, pair, document); strings.Contains(text, ":::plan_task{#refused") {
+		t.Errorf("after the exit of the restarted process that refused the obsolete editor the stored document holds a refused task:\n%s", text)
+	}
 }
 
 func TestTwoProcessesKeepPlansWritableWhenOneLearnsTaskPullRequests(t *testing.T) {
@@ -693,7 +712,7 @@ func TestTwoProcessesKeepPlansWritableWhenOneLearnsTaskPullRequests(t *testing.T
 	pair := newPair(t)
 	readerVersion := planTaskSchemaAttribute(t, readBlockSchemaFile(t), "pull_request").Since
 	earlierVersion := readerVersion - 1
-	rewindBlockSchema(t, ctx, pair.database, earlierVersion)
+	rewindBlockSchemaBelow(t, ctx, pair.database, readerVersion)
 	requireTypeNodeValuesAreTheirTuples(t, ctx, pair.database.Pool)
 	hold := startSchemaNotifyHold(t, pair.database)
 	pair.b = pair.startHeldSchemaProcess(t, hold)
@@ -709,12 +728,8 @@ func TestTwoProcessesKeepPlansWritableWhenOneLearnsTaskPullRequests(t *testing.T
 
 	hold.hold()
 	defer hold.release()
-	migration, err := store.MigrationText(taskPullRequestMigration)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pair.database.Pool.Exec(ctx, migration); err != nil {
-		t.Fatalf("apply the pull request attribute migration: %v", err)
+	if _, err := pair.database.Pool.Exec(ctx, raiseBlockSchema); err != nil {
+		t.Fatalf("raise the block schema to version %d: %v", readerVersion, err)
 	}
 	pair.a = pair.startProcess(t, nil)
 	pair.a.waitHealthy(t)

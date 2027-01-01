@@ -77,8 +77,29 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		a.StreamMaxBytes = pulumi.IntRef(infra546StreamMaxBytes)
 		return a
 	}
+	gke := func(drop string) func(*A) {
+		return func(a *A) {
+			g := &gcp.ClusteredHubGkeClusterArgs{Endpoint: pulumi.String(exampleGkeEndpoint), ClusterCaCertificate: pulumi.String("example-ca"), Name: pulumi.String(exampleGkeName)}
+			switch drop {
+			case "endpoint":
+				g.Endpoint = nil
+			case "clusterCaCertificate":
+				g.ClusterCaCertificate = nil
+			case "name":
+				g.Name = nil
+			default:
+				a.GkeCluster = g
+				return
+			}
+			a.Kubeconfig, a.GkeCluster = nil, g
+		}
+	}
 	requireClusteredRefusals(t, []clusteredRefusal{
-		{"no kubeconfig", func(a *A) { a.Kubeconfig = nil }, "kubeconfig", []string{"kubeconfig is required"}},
+		{"no kubeconfig", func(a *A) { a.Kubeconfig = nil }, "kubeconfig", []string{"kubeconfig or gkeCluster is required"}},
+		{"kubeconfig and gkeCluster", gke(""), "gkeCluster", []string{"kubeconfig and gkeCluster are both set"}},
+		{"gkeCluster without an endpoint", gke("endpoint"), "gkeCluster.endpoint", []string{"gkeCluster.endpoint is required with gkeCluster"}},
+		{"gkeCluster without a CA certificate", gke("clusterCaCertificate"), "gkeCluster.clusterCaCertificate", []string{"gkeCluster.clusterCaCertificate is required with gkeCluster"}},
+		{"gkeCluster without a name", gke("name"), "gkeCluster.name", []string{"gkeCluster.name is required with gkeCluster"}},
 
 		{"no name", func(a *A) { a.Name = "" }, "name", []string{`name ""`, "DNS-1035 label of at most 43 bytes"}},
 		{"a 44-byte name", func(a *A) { a.Name = strings.Repeat("a", 44) }, "name", []string{"at most 43 bytes"}},
@@ -148,6 +169,21 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		{"too much memory per CPU", func(a *A) { a.NatsCpu, a.NatsMemory = str("500m"), str("8Gi") }, "natsCpu",
 			[]string{`natsCpu "500m" and natsMemory "8Gi"`, "between 1 and 6.5 GiB of memory per CPU"}},
 
+		{"48 GiB at 5 CPUs with no compute class", func(a *A) { a.NatsCpu, a.NatsMemory = str("5"), str("48Gi") }, "natsCpu",
+			[]string{`natsCpu "5" and natsMemory "48Gi"`, "between 1 and 6.5 GiB of memory per CPU"}},
+		{"too little memory per CPU on a compute class", func(a *A) {
+			a.NatsComputeClassName, a.NatsCpu, a.NatsMemory = str("example-class"), str("4"), str("2Gi")
+		}, "natsMemory", []string{`natsCpu "4" and natsMemory "2Gi"`, "at least 1 GiB of memory per CPU"}},
+		{"a natsMemory above Autopilot's ceiling on a compute class", func(a *A) {
+			a.NatsComputeClassName, a.NatsCpu, a.NatsMemory = str("example-class"), str("5"), str("110Gi")
+		}, "natsMemory", []string{`natsMemory "110Gi" must be at most 112448Mi`}},
+		{"an empty compute class", func(a *A) { a.NatsComputeClassName = str("") }, "natsComputeClassName", []string{`natsComputeClassName ""`}},
+		{"a compute class that GKE builds in", func(a *A) { a.NatsComputeClassName = str("Balanced") }, "natsComputeClassName",
+			[]string{`natsComputeClassName "Balanced" must be a DNS subdomain`}},
+		{"a compute class longer than a node label's value", func(a *A) {
+			a.NatsComputeClassName = str(strings.Repeat("a", 40) + "." + strings.Repeat("b", 40))
+		}, "natsComputeClassName", []string{"at most 63 characters"}},
+
 		{"an empty priority class", func(a *A) { a.PriorityClassName = str("") }, "priorityClassName", []string{"priorityClassName is empty"}},
 		{"a priority class with an uppercase letter", func(a *A) { a.PriorityClassName = str("Envoy") }, "priorityClassName", []string{"DNS subdomain"}},
 		{"a system priority class", func(a *A) { a.PriorityClassName = str("system-cluster-critical") }, "priorityClassName", []string{"system- prefix"}},
@@ -177,7 +213,7 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			a.RouteAuthorization.SecretKey = "a/b"
 		}, "routeAuthorization.secretKey", []string{`routeAuthorization.secretKey "a/b"`}},
 		{"no route stage", func(a *A) { a.RouteAuthorization = routeAuthorization("") }, "routeAuthorization.stage",
-			[]string{`routeAuthorization.stage "" must be one of env, routes, authorization, in that order, one apply each`}},
+			[]string{`routeAuthorization.stage "" must be one of env, routes, authorization: `, "a new hub with accounts starts with authorization"}},
 		{"a route stage of another case", func(a *A) { a.RouteAuthorization = routeAuthorization("Authorization") }, "routeAuthorization.stage",
 			[]string{`routeAuthorization.stage "Authorization"`}},
 
@@ -210,6 +246,13 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		}, "tailnetIdentity.googleServiceAccount", []string{"tailnetIdentity.googleServiceAccount"}},
 		{"natsReplicas without a listener", func(a *A) { withoutTailnet(a).NatsReplicas = pulumi.IntRef(3) }, "natsReplicas",
 			[]string{"natsReplicas is given without a session listener (listener or tailnet.listener)"}},
+		{"streamsOperatorMade without a listener or a callout", func(a *A) { withoutTailnet(a).StreamsOperatorMade = pulumi.BoolRef(true) }, "streamsOperatorMade",
+			[]string{"streamsOperatorMade is given without a session listener (listener or tailnet.listener) or authCallout"}},
+		{"streamsOperatorMade with an auth service that may update a stream", func(a *A) {
+			service := authServiceUser()
+			service.Permissions.Publish.Allow = append(service.Permissions.Publish.Allow, "$JS.API.STREAM.UPDATE.KV_example")
+			a.Users, a.AuthCallout, a.StreamsOperatorMade = append(a.Users, service), authCallout(), pulumi.BoolRef(true)
+		}, "streamsOperatorMade", []string{`callout.serviceUser "example-auth": publish.allow[1] "$JS.API.STREAM.UPDATE.KV_example"`}},
 		{"notificationsRetention without a listener", func(a *A) { withoutTailnet(a).NotificationsRetention = str("interest") }, "notificationsRetention",
 			[]string{"notificationsRetention is given without a session listener (listener or tailnet.listener)", "ENVOY_NOTIFICATIONS_RETENTION"}},
 		{"a tailnet service name with an uppercase letter", func(a *A) { a.Tailnet.ServiceName = "Envoy-hub" }, "tailnet.serviceName",
@@ -227,7 +270,10 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			[]string{"@sha256:"}},
 		{"an empty machine id", func(a *A) { listener(a).MachineID = str("") }, "tailnet.listener.machineId", []string{"tailnet.listener.machineId is empty"}},
 		{"a machine id holding the escape character", func(a *A) { listener(a).MachineID = str("envoy%2Ehub") }, "tailnet.listener.machineId", []string{"holds '%'"}},
-		{"a dotted machine id, which names the listener's NATS user", func(a *A) { listener(a).MachineID = str("envoy.hub") }, "tailnet.listener",
+		{"a dotted machine id, which names the listener's NATS user", func(a *A) {
+			listener(a).MachineID = str("envoy.hub")
+			a.ProtectedConsumers.ListenerMachineIDs = append(a.ProtectedConsumers.ListenerMachineIDs, "envoy.hub")
+		}, "tailnet.listener",
 			[]string{`listener "envoy.hub": name must match ^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`}},
 		{"a machine id taking a user's durable", func(a *A) { listener(a).MachineID = str("example host a") }, "users[0].machineId",
 			[]string{"users[0]: machineId gives the same durable name as the hub's own listener"}},
@@ -340,6 +386,12 @@ func clusteredSeedRows() []clusteredSeedRow {
 	str := pulumi.StringRef
 	digest := "@sha256:" + strings.Repeat("0", 64)
 	return []clusteredSeedRow{
+		{"protected projects", "protectedConsumers.projects[0]", "protectedConsumers.projects", func(a *A, s string) {
+			a.ProtectedConsumers = &gcp.ProtectedConsumersArgs{Projects: []string{s}, ListenerMachineIDs: []string{"envoy-hub"}}
+		}},
+		{"protected machine ids", "protectedConsumers.listenerMachineIds[0]", "protectedConsumers.listenerMachineIds", func(a *A, s string) {
+			a.ProtectedConsumers = &gcp.ProtectedConsumersArgs{Projects: []string{"INFRA"}, ListenerMachineIDs: []string{strings.ToLower(s)}}
+		}},
 		{"namespace", "namespace", "namespace", func(a *A, s string) { a.Namespace = s }},
 		{"name", "name", "name", func(a *A, s string) { a.Name = strings.ToLower(s) }},
 		{"serviceName", "serviceName", "serviceName", func(a *A, s string) { a.ServiceName = "nats-" + s }},
@@ -350,10 +402,12 @@ func clusteredSeedRows() []clusteredSeedRow {
 		{"natsCpu", "natsCpu", "natsCpu", func(a *A, s string) { a.NatsCpu = str(s) }},
 		{"natsMemory", "natsMemory", "natsMemory", func(a *A, s string) { a.NatsMemory = str(s + "Gi") }},
 		{"priorityClassName", "priorityClassName", "priorityClassName", func(a *A, s string) { a.PriorityClassName = str("envoy-" + strings.ToLower(s)) }},
+		{"natsComputeClassName", "natsComputeClassName", "natsComputeClassName", func(a *A, s string) { a.NatsComputeClassName = str(strings.ToLower(s)) }},
 		{"notificationsRetention", "notificationsRetention", "notificationsRetention", func(a *A, s string) { a.NotificationsRetention = str("interest-" + s) }},
 		{"clientNamespaces", "clientNamespaces[1]", "clientNamespaces", func(a *A, s string) { a.ClientNamespaces[1] = strings.ToLower(s) }},
 		{"monitorNamespaces", "monitorNamespaces[0]", "monitorNamespaces", func(a *A, s string) { a.MonitorNamespaces = []string{splitSeed(s, "-")} }},
 		{"metricsNamespaces", "metricsNamespaces[0]", "metricsNamespaces", func(a *A, s string) { a.MetricsNamespaces = []string{s} }},
+		{"privateProjectsDaemon", "privateProjectsDaemon", "privateProjectsDaemon", func(a *A, s string) { a.PrivateProjectsDaemon = s }},
 		{"accountLayout", "accountLayout", "accountLayout", func(a *A, s string) { a.AccountLayout = s }},
 		{"accountLayoutEdgeMachines", "accountLayoutEdgeMachines[0]", "accountLayoutEdgeMachines", func(a *A, s string) {
 			a.AccountLayoutEdgeMachines = []string{s}

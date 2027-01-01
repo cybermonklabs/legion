@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"runtime"
-	"slices"
 	"strconv"
 	"sync"
 	"unique"
@@ -33,10 +32,18 @@ type knownRowPrincipal struct {
 }
 
 type knownRowExtra struct {
-	scope         *KnownScope
-	layout        kvchunk.Layout
-	keyThumbprint string
-	proofHash     string
+	scope *KnownScope
+	// shared is the entry that sharedExtras holds weakly. A row whose extra is its own keeps it here,
+	// since the scope alone does not keep the entry from the garbage collector.
+	shared                 *knownRowExtra
+	layout                 kvchunk.Layout
+	keyThumbprint          string
+	keyPrincipal           string
+	keyPrincipalThumbprint string
+	proofHash              string
+	pendingMove            *pendingRegistrationMove
+	expiry                 *KnownExpiry
+	returned               *KnownReturn
 }
 
 func newKnownRow(record KnownSession, layout kvchunk.Layout) knownRow {
@@ -48,10 +55,12 @@ func newKnownRow(record KnownSession, layout kvchunk.Layout) knownRow {
 		row.principal = unique.Make(knownRowPrincipal{name: record.Principal, recorded: record.PrincipalRecorded})
 	}
 	switch {
-	case layout.Chunked() || record.KeyThumbprint != "" || record.ProofHash != "":
-		extra := knownRowExtra{layout: layout, keyThumbprint: record.KeyThumbprint, proofHash: record.ProofHash}
+	case layout.Chunked() || record.KeyThumbprint != "" || record.KeyPrincipal != "" || record.KeyPrincipalThumbprint != "" || record.ProofHash != "" || record.PendingMove != nil || record.Expiry != nil || record.Returned != nil:
+		extra := knownRowExtra{layout: layout, keyThumbprint: record.KeyThumbprint, keyPrincipal: record.KeyPrincipal,
+			keyPrincipalThumbprint: record.KeyPrincipalThumbprint, proofHash: record.ProofHash, pendingMove: record.PendingMove, expiry: record.Expiry, returned: record.Returned}
 		if record.Scope != nil {
-			extra.scope = sharedScopeExtra(record.Scope).scope
+			extra.shared = sharedScopeExtra(record.Scope)
+			extra.scope = extra.shared.scope
 		}
 		row.extra = &extra
 	case record.Scope != nil:
@@ -71,7 +80,9 @@ func (r knownRow) session() KnownSession {
 	}
 	if r.extra != nil {
 		record.Scope = r.extra.scope
-		record.KeyThumbprint, record.ProofHash = r.extra.keyThumbprint, r.extra.proofHash
+		record.KeyThumbprint, record.KeyPrincipal, record.KeyPrincipalThumbprint = r.extra.keyThumbprint, r.extra.keyPrincipal, r.extra.keyPrincipalThumbprint
+		record.ProofHash, record.Expiry = r.extra.proofHash, r.extra.expiry
+		record.PendingMove, record.Returned = r.extra.pendingMove, r.extra.returned
 	}
 	return record
 }
@@ -84,22 +95,21 @@ func (r knownRow) stored() kvchunk.Layout {
 }
 
 type knownScopeKey struct {
-	principal, projects string
-	person, heldTo      string
-	broker, credential  bool
-	listed              bool
+	principal, projects, refused string
+	listed                       bool
+	credential                   scopeCredential
 }
 
 func scopeKey(scope *KnownScope) knownScopeKey {
-	var projects []byte
-	for _, project := range scope.projects {
-		projects = strconv.AppendQuote(projects, project)
+	return knownScopeKey{principal: scope.principal, projects: quotedNames(scope.projects), refused: quotedNames(scope.refused), listed: scope.projects != nil, credential: scope.credential}
+}
+
+func quotedNames(names []string) string {
+	var quoted []byte
+	for _, name := range names {
+		quoted = strconv.AppendQuote(quoted, name)
 	}
-	key := knownScopeKey{principal: scope.principal, projects: string(projects), listed: scope.projects != nil}
-	if scope.credential != nil {
-		key.person, key.heldTo, key.broker, key.credential = scope.credential.Person, scope.credential.HeldTo, scope.credential.Broker, true
-	}
-	return key
+	return string(quoted)
 }
 
 var sharedExtras sync.Map
@@ -115,12 +125,8 @@ func sharedScopeExtra(scope *KnownScope) *knownRowExtra {
 	if principal != "" {
 		principal = unique.Make(principal).Value()
 	}
-	copied := &KnownScope{projects: slices.Clone(scope.projects), principal: principal}
-	if scope.credential != nil {
-		credential := scope.credential.Clone()
-		copied.credential = &credential
-	}
-	extra := &knownRowExtra{scope: copied}
+	extra := &knownRowExtra{scope: NewKnownScope(principal, scope.tokenProjects())}
+	extra.scope.credential = scope.credential
 	pointer := weak.Make(extra)
 	for {
 		held, loaded := sharedExtras.LoadOrStore(key, pointer)

@@ -1,7 +1,6 @@
+import type { Ask, Comment, MessageRead } from "@legion/contracts";
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { type DispatchHrefItem, itemFromSearch } from "@legion/contracts/dispatch-href";
-
-import type { Ask, Comment, MessageRead } from "../../api/types";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { historyIds } from "./agents-only";
 import type { TreeNode } from "./issue-tree";
@@ -24,6 +23,7 @@ export interface IssueAddress {
   readonly preset: Preset;
   readonly record: string | undefined;
   readonly target: AddressTarget | undefined;
+  readonly task?: string | undefined;
   readonly version: number | undefined;
 }
 
@@ -97,6 +97,7 @@ export function issueAddress(
   const outlineItem = documentItem === undefined && item !== null && item !== undefined;
   const namesSpecBlock = route.kind === "spec" && named?.kind === "block";
   const filter = query.get("q") ?? "";
+  const task = route.kind === "plan" ? query.get("task") || undefined : undefined;
   const target: AddressTarget | undefined =
     documentItem === undefined
       ? outlineItem
@@ -119,7 +120,8 @@ export function issueAddress(
     nodeMenu: route.kind === "artifacts",
     preset,
     record: route.kind === "threads" ? route.record : undefined,
-    target,
+    target: task === undefined ? target : undefined,
+    ...(task === undefined ? {} : { task }),
     version,
   };
 }
@@ -138,11 +140,13 @@ export function historyItem(
 
 function pathToNode(
   root: TreeNode,
-  wanted: (node: TreeNode) => boolean
+  wanted: (node: TreeNode) => boolean,
+  canonicalOnly = false
 ): readonly TreeNode[] | undefined {
+  if (canonicalOnly && root.transcluded) return undefined;
   if (wanted(root)) return [root];
   for (const child of root.children) {
-    const below = pathToNode(child, wanted);
+    const below = pathToNode(child, wanted, canonicalOnly);
     if (below !== undefined) return [root, ...below];
   }
   return undefined;
@@ -150,20 +154,23 @@ function pathToNode(
 
 export function pathToTarget(
   root: TreeNode,
-  target: AddressTarget | undefined
+  target: AddressTarget | undefined,
+  canonicalOnly = false
 ): readonly TreeNode[] | undefined {
   if (target === undefined) return undefined;
-  if (target.kind === "children") return pathToNode(root, (node) => node.type === "child_issue");
+  if (target.kind === "children") {
+    return pathToNode(root, (node) => node.type === "child_issue", canonicalOnly);
+  }
   if (target.kind === "block") {
     if (target.document !== undefined) {
       const id = blockNodeId(target.document, target.id);
-      return pathToNode(root, (node) => node.id === id);
+      return pathToNode(root, (node) => node.id === id, canonicalOnly);
     }
     const suffix = `#b-${target.id}`;
-    return pathToNode(root, (node) => node.id.endsWith(suffix));
+    return pathToNode(root, (node) => node.id.endsWith(suffix), canonicalOnly);
   }
-  const byId = pathToNode(root, (node) => node.id === target.id);
+  const byId = pathToNode(root, (node) => node.id === target.id, canonicalOnly);
   if (byId !== undefined) return byId;
   const address = `/${target.id}`;
-  return pathToNode(root, (node) => node.reference?.endsWith(address) === true);
+  return pathToNode(root, (node) => node.reference?.endsWith(address) === true, canonicalOnly);
 }

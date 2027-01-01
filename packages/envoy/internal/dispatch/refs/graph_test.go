@@ -506,7 +506,7 @@ var edgesReplyIndexes = []string{"comments_replies_to_block", "messages_replies_
 var (
 	condKeysToKind         = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?to_kind = `)
 	condKeysToID           = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?to_id = `)
-	condKeysSourceDocument = regexp.MustCompile(`\(\(?(?:[a-z_][a-z0-9_]*\.)?artifact_id(?:\)::text)? = `)
+	condKeysSourceDocument = regexp.MustCompile(`\(\((?:[a-z_][a-z0-9_]*\.)?artifact_id\)::text = `)
 	namesSourceDocument    = regexp.MustCompile(`\bartifact_id\b`)
 	condKeysRepliesToBlock = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?replies_to_block = `)
 	namesRepliesToBlock    = regexp.MustCompile(`\breplies_to_block\b`)
@@ -576,7 +576,7 @@ type edgesRead struct {
 func edgesStatement(t *testing.T, q store.Queryer, query Query) recordedStatement {
 	t.Helper()
 	recorder := &statementRecorder{Queryer: q}
-	if _, err := readEdgeRows(context.Background(), recorder, model.Actor{}, query); err != nil {
+	if _, err := readEdgeRows(context.Background(), recorder, model.ServerReader, query); err != nil {
 		t.Fatalf("read the edge rows of %+v: %v", query, err)
 	}
 	if len(recorder.statements) != 1 {
@@ -1402,8 +1402,8 @@ func (w *edgesFixtureWriter) shapedTie(document edgesDocument, blockID string, t
 	ask := w.uuid()
 	w.storeNode(graphstore.KindAsk, ask, graphstore.KindAsk, graphstore.StateLive)
 	at := w.at()
-	w.add("block_refs", document.id, blockID, document.refKey+"#"+blockID, to.Kind, to.ID, TupleShaped, nil, 1, at, graphstore.KindAsk, ask)
-	w.storeTuple(graphstore.KindAsk, ask, TupleShaped, to, at, true)
+	w.add("block_refs", document.id, blockID, document.refKey+"#"+blockID, to.Kind, to.ID, graphstore.TupleShaped, nil, 1, at, graphstore.KindAsk, ask)
+	w.storeTuple(graphstore.KindAsk, ask, graphstore.TupleShaped, to, at, true)
 	return ask, at
 }
 
@@ -1539,8 +1539,7 @@ func (s *edgesSubject) read(name string, query Query, main string, mainArgs ...a
 }
 
 // edgesCiter is a document, an ask, a comment or a message of CORE-2 that cites a subject, with
-// two current blocks, b1 and b2, and, for an item, a block b3 a later revision removed, which has
-// no position.
+// two current blocks, b1 and b2.
 type edgesCiter struct {
 	kind, id, blockKind string
 	document            edgesDocument
@@ -1557,7 +1556,6 @@ func (w *edgesFixtureWriter) citer(kind string) edgesCiter {
 	id, _ := w.item(item, edgesItem{issue: new("CORE-2")})
 	w.itemBlock(item, id, "b1", new(0))
 	w.itemBlock(item, id, "b2", new(1))
-	w.itemBlock(item, id, "b3", nil)
 	return edgesCiter{kind: kind, id: id, blockKind: item.BlockKind()}
 }
 
@@ -1575,8 +1573,7 @@ func (w *edgesFixtureWriter) blockLink(citer edgesCiter, blockID string, to Targ
 // them, which for an item is thrown away. The first citer mentions the node in its text alone;
 // the first current block in its text and from its block b1, so its own mention is hidden behind
 // the block's (heldByABlock); the second current block in its text alone; and the gone block in
-// its text and from its block b2, which no read lists. An item's removed block b3 mentions the
-// first current block too, which no read lists from b3: the item no longer holds it. The second
+// its text and from its block b2, which no read lists. The second
 // citer mentions the node in its text and from its block b1, so its own mention is hidden behind
 // the block's. A whole-document read lists each citer by its own mentions, held or not, and an
 // ask by the mentions of its current parts (asksCitingTheDocument), and no block.
@@ -1610,15 +1607,6 @@ func (w *edgesFixtureWriter) cite(subject, whole *edgesSubject) {
 		whole.hidden = append(whole.hidden, edgeAt("mentions", citer.blockKind, node, subject.gone, at))
 		if kind == "ask" {
 			whole.hidden = append(whole.hidden, edgeAt("mentions", "ask", citer.id, subject.gone, at))
-		}
-
-		if kind != "artifact" {
-			node, at = w.blockLink(citer, "b3", subject.block(0))
-			subject.hidden = append(subject.hidden, edgeAt("mentions", citer.blockKind, node, subject.blocks[0], at))
-			whole.hidden = append(whole.hidden, edgeAt("mentions", citer.blockKind, node, subject.blocks[0], at))
-			if kind == "ask" {
-				whole.hidden = append(whole.hidden, edgeAt("mentions", "ask", citer.id, subject.blocks[0], at))
-			}
 		}
 
 		other := w.citer(kind)
@@ -1711,8 +1699,8 @@ func (w *edgesFixtureWriter) subjectDocument() (edgesSubject, edgesSubject) {
 
 	decisions := w.document(new("CORE-2"), "CORE", w.slug("decisions"))
 	ask, at := w.shapedTie(decisions, "q1", subject.block(0))
-	subject.listed = append(subject.listed, edgeAt(TupleShaped, "ask", ask, subject.blocks[0], at))
-	whole.listed = append(whole.listed, edgeAt(TupleShaped, "ask", ask, subject.blocks[0], at))
+	subject.listed = append(subject.listed, edgeAt(graphstore.TupleShaped, "ask", ask, subject.blocks[0], at))
+	whole.listed = append(whole.listed, edgeAt(graphstore.TupleShaped, "ask", ask, subject.blocks[0], at))
 
 	anchor := new(`{"artifact_id":"` + document.id + `","version":1}`)
 	for _, item := range []struct {
@@ -1827,7 +1815,7 @@ func (w *edgesFixtureWriter) kindsComponent() Target {
 // mentions n in its own text and from its current block b1, and a document E that mentions n in
 // its text alone; for a document, an ask, a comment and a message, D and E also mention a current
 // block of n in the same two ways. Each read is the Query GET /api/v1/references?to=<n> sends with
-// no ?kind= (api.parseReferencesQuery), a session's, which no reference names, with no filter, and
+// no ?kind= (graph.parseReferencesQuery), a session's, which no reference names, with no filter, and
 // the whole-document read as refs.ReferencedBy sends it. Each is held to main's statement for that
 // Query: mainEdgesInIssue with n's kind bound as $1 for kinds with no arm over
 // blocks, and the held text of its read for a document, an ask, a comment, a message and the whole

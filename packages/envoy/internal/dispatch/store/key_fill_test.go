@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -124,19 +125,23 @@ func TestAKeyFillGoesOnFromTheBatchThatCommittedLast(t *testing.T) {
 			select 'ALPHA-1', repeat('s', 400) || n, now() from generate_series(1, $1::int) n`, rows)
 		return err
 	}); err != nil {
-		t.Fatalf("store earlier-build sessions of an issue: %v", err)
+		t.Fatalf("store the sessions of an issue: %v", err)
 	}
-	statement, err := classes.fillStatement("issue_sessions")
+	statement, err := classes.batchStatement("issue_sessions")
 	if err != nil {
 		t.Fatal(err)
 	}
-	stopping := strings.Replace(statement, "where t.row_place", "where 1 / (case when $1::tid >= '(128,0)'::tid then 0 else 1 end) = 1 and t.row_place", 1)
-	if err := database.fillKeys(ctx, discardLog, classes, []keyFill{{table: "issue_sessions", statement: stopping}}); err == nil {
-		t.Fatal("the fill ran to its end, want it to stop at its third batch")
+	const stopCrossing = "1 / (case when $2::tid > '(128,0)'::tid then 0 else 1 end) = 1"
+	stopping := strings.Replace(statement, "where t.row_place", "where "+stopCrossing+" and t.row_place", 1)
+	if _, err := database.Pool.Exec(ctx, "select $1::tid, $2::tid, "+stopCrossing, "(112,0)", "(176,0)"); !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
+		t.Fatalf("a batch crossing block 128 answered %v, want division by zero", err)
+	}
+	if err := database.fillKeys(ctx, discardLog, classes, []keyFill{{table: "issue_sessions", statement: stopping}}); !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
+		t.Fatalf("the fill answered %v, want division by zero before a batch crosses block 128", err)
 	}
 	first := readKeyFill(t, database, "issue_sessions")
 	if first.done || first.next == 0 || first.filled == 0 || first.filled >= rows {
-		t.Fatalf("after 2 batches key_fills holds %+v, want a place past the first block and part of the rows", first)
+		t.Fatalf("the interrupted fill leaves key_fills at %+v, want a place past the first block and part of the rows", first)
 	}
 	if err := database.fillKeys(ctx, discardLog, classes, []keyFill{{table: "issue_sessions"}}); err != nil {
 		t.Fatalf("go on with the fill: %v", err)
@@ -172,14 +177,14 @@ func TestAKeyFillIsDoneOnlyAfterAWalkThatFindsNothing(t *testing.T) {
 	wantBelongings(t, database, classes, map[string]string{"handoffs where phase = 'late'": "ALPHA"})
 }
 
-func TestAKeyFillLeavesARowThatNothingPlaces(t *testing.T) {
+func TestAKeyFillClosesARowWhoseIssueIsGone(t *testing.T) {
 	t.Parallel()
 	database, classes := openKeyedStore(t)
 	plant(t, database, "search_coverage_issues", map[string]any{"key": "GONE-1"})
 	keyRows(t, database, classes, "search_coverage_issues")
-	wantBelongings(t, database, classes, map[string]string{"search_coverage_issues where key = 'GONE-1'": "-"})
-	if record := readKeyFill(t, database, "search_coverage_issues"); !record.done || record.filled != 0 {
-		t.Errorf("the fill reads %+v, want done with no row", record)
+	wantBelongings(t, database, classes, map[string]string{"search_coverage_issues where key = 'GONE-1'": NobodyTarget})
+	if record := readKeyFill(t, database, "search_coverage_issues"); !record.done || record.filled != 1 {
+		t.Errorf("the fill reads %+v, want done with the one row", record)
 	}
 }
 
@@ -198,7 +203,7 @@ func TestAKeyFillTriesABatchThatRanOutOfTimeAgainAtHalfItsSize(t *testing.T) {
 			end if;
 			return 0;
 		end $$`)
-	if err := database.fillKeys(context.Background(), discardLog, classes, []keyFill{{table: "handoffs", statement: `select narrow_batch($1::tid, $2::tid)`}}); err != nil {
+	if err := database.fillKeys(context.Background(), discardLog, classes, []keyFill{{table: "handoffs", statement: `select filled, filled, 0 from narrow_batch($1::tid, $2::tid) filled`}}); err != nil {
 		t.Fatalf("fill in batches that only narrow ones finish in time: %v", err)
 	}
 	if record := readKeyFill(t, database, "handoffs"); !record.done {
@@ -223,9 +228,9 @@ func TestTheSessionFillStoresEachSessionThatWroteBeforeItsRow(t *testing.T) {
 	stored(session("returned", "ALPHA"))
 	plant(t, database, "events", map[string]any{"type": "issue.updated", "actor": session("later", "ALPHA")})
 	plant(t, database, "projects", map[string]any{"key": "BETA"})
-	changeRow(t, database, `insert into agent_sessions (id, person, target_project_keys) values ('later', 'carol', '{ALPHA}')`)
+	changeRow(t, database, `insert into agent_sessions (id, person, target_project_keys, first_at) values ('later', 'carol', '{ALPHA}', '2020-01-01')`)
 	changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys) values ('returned', 'BETA', true, 'carol', '{BETA}')`)
-	if err := database.FillKeys(ctx, discardLog); err != nil {
+	if err := database.fillKeys(ctx, discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatalf("fill the sessions: %v", err)
 	}
 	rows, err := database.Pool.Query(ctx, `select id || ' ' || coalesce(project_key, '-') || ' ' || coalesce(person, '-') || ' ' || target_project_keys::text from agent_sessions order by id collate "C"`)
@@ -236,7 +241,7 @@ func TestTheSessionFillStoresEachSessionThatWroteBeforeItsRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"helper - - {}", "later - carol {ALPHA}", "returned BETA - {ALPHA,BETA}", "worker - - {ALPHA,BETA}"}
+	want := []string{"helper - - {}", "later - carol {ALPHA}", "returned BETA - {ALPHA,BETA}", "worker BETA - {ALPHA,BETA}"}
 	if fmt.Sprint(held) != fmt.Sprint(want) {
 		t.Errorf("agent_sessions holds\n%s\nwant\n%s", strings.Join(held, "\n"), strings.Join(want, "\n"))
 	}

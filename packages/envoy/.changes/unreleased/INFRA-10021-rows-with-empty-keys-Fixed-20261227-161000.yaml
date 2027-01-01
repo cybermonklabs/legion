@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  While every project is public, a write that is repeated under its `Idempotency-Key` after its item was removed answers as before projects could be private: an upload and a removal by the document's full id answer their stored success, and not "not found". This also holds for a key that an earlier build stored. Such a repeat reads no visibility check, and its answer keeps the versions and items that it named. A rewrite of a question and a recovered definition take the project of the question's issue or document, so they also work on a question whose stored key is still empty.
-time: 2026-12-27T16:10:00Z
-custom:
-  Issue: INFRA-10021

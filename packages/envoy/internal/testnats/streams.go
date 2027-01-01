@@ -12,9 +12,11 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -79,6 +81,36 @@ func CreateStreamOn(t testing.TB, conn *natsgo.Conn, config natsgo.StreamConfig)
 	}
 	if err != nil {
 		t.Fatalf("create stream %s: %v", config.Name, err)
+	}
+}
+
+// CreateConsumerOn makes a named consumer of stream as config says, also one that no client library asks for,
+// such as a direct one.
+func CreateConsumerOn(t testing.TB, conn *natsgo.Conn, stream string, config natsserver.ConsumerConfig) {
+	t.Helper()
+	request, err := json.Marshal(natsserver.CreateConsumerRequest{Stream: stream, Config: config})
+	if err != nil {
+		t.Fatalf("encode the consumer %s: %v", config.Name, err)
+	}
+	what := "create consumer " + config.Name
+	err = AwaitReply(t, what, func(wait time.Duration) error {
+		reply, err := conn.Request("$JS.API.CONSUMER.CREATE."+stream+"."+config.Name, request, wait)
+		if err != nil {
+			return err
+		}
+		var answer struct {
+			Error *natsgo.APIError `json:"error"`
+		}
+		if err := json.Unmarshal(reply.Data, &answer); err != nil {
+			return err
+		}
+		if answer.Error != nil {
+			return answer.Error
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("%s: %v", what, err)
 	}
 }
 
@@ -185,8 +217,10 @@ func HoldStreamWithoutLeader(t testing.TB, cluster *Cluster, stream string, read
 			cluster.Servers[member].Stop(t)
 		}
 		js := cluster.MemberJetStream(t, kept)
-		answer := awaitInfo(t, fmt.Sprintf("a read of %s on member %d, the copy left running, to be answered", stream, kept),
-			func() (*natsgo.StreamInfo, error) { return js.StreamInfo(stream, natsgo.MaxWait(readWait)) },
+		answer := awaitInfoWithin(t, fmt.Sprintf("a read of %s on member %d, the copy left running, to be answered", stream, kept),
+			func(ctx context.Context) (*natsgo.StreamInfo, error) {
+				return js.StreamInfo(stream, natsgo.Context(ctx))
+			},
 			func(*natsgo.StreamInfo) bool { return true },
 			describeStream)
 		if answer.Cluster == nil {
@@ -461,16 +495,20 @@ func settled(cluster *natsgo.ClusterInfo, n int) bool {
 
 func AwaitSettledStream(t testing.TB, js natsgo.JetStreamContext, stream string) *natsgo.StreamInfo {
 	t.Helper()
-	return awaitInfo(t, fmt.Sprintf("stream %s to settle", stream),
-		func() (*natsgo.StreamInfo, error) { return js.StreamInfo(stream, natsgo.MaxWait(readWait)) },
+	return awaitInfoWithin(t, fmt.Sprintf("stream %s to settle", stream),
+		func(ctx context.Context) (*natsgo.StreamInfo, error) {
+			return js.StreamInfo(stream, natsgo.Context(ctx))
+		},
 		func(info *natsgo.StreamInfo) bool { return settled(info.Cluster, info.Config.Replicas) },
 		describeStream)
 }
 
 func AwaitStreamCopies(t testing.TB, js natsgo.JetStreamContext, stream string, n int) *natsgo.StreamInfo {
 	t.Helper()
-	return awaitInfo(t, fmt.Sprintf("stream %s to hold %d settled copies", stream, n),
-		func() (*natsgo.StreamInfo, error) { return js.StreamInfo(stream, natsgo.MaxWait(readWait)) },
+	return awaitInfoWithin(t, fmt.Sprintf("stream %s to hold %d settled copies", stream, n),
+		func(ctx context.Context) (*natsgo.StreamInfo, error) {
+			return js.StreamInfo(stream, natsgo.Context(ctx))
+		},
 		func(info *natsgo.StreamInfo) bool { return info.Config.Replicas == n && settled(info.Cluster, n) },
 		describeStream)
 }
@@ -482,9 +520,9 @@ func AwaitStreamCopiesWithin(t testing.TB, js natsgo.JetStreamContext, stream st
 
 func AwaitConsumerCopies(t testing.TB, js natsgo.JetStreamContext, stream, consumer string, n int) *natsgo.ConsumerInfo {
 	t.Helper()
-	return awaitInfo(t, fmt.Sprintf("consumer %s of %s to hold %d settled copies", consumer, stream, n),
-		func() (*natsgo.ConsumerInfo, error) {
-			return js.ConsumerInfo(stream, consumer, natsgo.MaxWait(readWait))
+	return awaitInfoWithin(t, fmt.Sprintf("consumer %s of %s to hold %d settled copies", consumer, stream, n),
+		func(ctx context.Context) (*natsgo.ConsumerInfo, error) {
+			return js.ConsumerInfo(stream, consumer, natsgo.Context(ctx))
 		},
 		func(info *natsgo.ConsumerInfo) bool { return settled(info.Cluster, n) },
 		describeConsumer)
@@ -492,8 +530,10 @@ func AwaitConsumerCopies(t testing.TB, js natsgo.JetStreamContext, stream, consu
 
 func AwaitStreamLeader(t testing.TB, js natsgo.JetStreamContext, stream, not string) *natsgo.StreamInfo {
 	t.Helper()
-	return awaitInfo(t, fmt.Sprintf("stream %s to have a leader other than %q that takes writes", stream, not),
-		func() (*natsgo.StreamInfo, error) { return js.StreamInfo(stream, natsgo.MaxWait(readWait)) },
+	return awaitInfoWithin(t, fmt.Sprintf("stream %s to have a leader other than %q that takes writes", stream, not),
+		func(ctx context.Context) (*natsgo.StreamInfo, error) {
+			return js.StreamInfo(stream, natsgo.Context(ctx))
+		},
 		func(info *natsgo.StreamInfo) bool {
 			return leaderServes(info.Cluster, info.Config.Replicas) && info.Cluster.Leader != not
 		},
@@ -555,11 +595,54 @@ func AwaitReply(t testing.TB, what string, send func(time.Duration) error) error
 	})
 }
 
-func awaitInfo[T any](t testing.TB, what string, read func() (*T, error), done func(*T) bool, describe func(*T) string) *T {
+const infoReadPace = 500 * time.Millisecond
+
+func awaitInfoWithin[T any](t testing.TB, what string, read func(context.Context) (*T, error), done func(*T) bool, describe func(*T) string) *T {
 	t.Helper()
+	ctx, end := context.WithCancel(context.Background())
+	var open sync.WaitGroup
+	defer func() {
+		end()
+		open.Wait()
+	}()
+	send := func(answers chan<- infoRead[T]) {
+		open.Go(func() {
+			bounded, release := context.WithTimeout(ctx, readWait)
+			defer release()
+			info, err := read(bounded)
+			select {
+			case answers <- infoRead[T]{info: info, err: err, describe: describe}:
+			case <-ctx.Done():
+			}
+		})
+	}
+	shows := func(answer infoRead[T]) bool { return answer.err == nil && done(answer.info) }
+	extra := make(chan infoRead[T])
+	var seen *T
 	return until(t, boundOf(t), what, func() (infoRead[T], bool) {
-		info, err := read()
-		return infoRead[T]{info: info, err: err, describe: describe}, err == nil && done(info)
+		turn := make(chan infoRead[T])
+		send(turn)
+		pace := time.NewTicker(infoReadPace)
+		defer pace.Stop()
+		for {
+			select {
+			case answer := <-turn:
+				if answer.err != nil {
+					answer.info = seen
+				}
+				seen = answer.info
+				return answer, shows(answer)
+			case answer := <-extra:
+				if shows(answer) {
+					return answer, true
+				}
+				if answer.err == nil {
+					seen = answer.info
+				}
+			case <-pace.C:
+				send(extra)
+			}
+		}
 	}).info
 }
 

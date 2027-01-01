@@ -2,20 +2,20 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
-	"maps"
+	"log/slog"
 	"slices"
-	"strings"
 	"sync"
 	"time"
-	"unicode"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
+	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
-	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/visible"
 )
 
 const withheldProjectNotHeld = "project_not_held"
@@ -26,11 +26,30 @@ const withheldPrototypeKey = "prototype_key"
 
 const withheldDispatchProjectUnread = "dispatch_project_unread"
 
-func frameKeyWithheld(err error) frameVerdict {
-	if errors.Is(err, errPrototypeFrameKey) {
-		return frameDrops(withheldPrototypeKey)
+const withheldAnotherSessionForm = "another_session_form"
+
+const withheldSessionList = "session_list"
+
+const withheldShownFormSubject = "shown_form_subject"
+
+func frameUnread(err error) frameVerdict {
+	if failure, failed := errors.AsType[*frameprojects.Failure](err); failed {
+		return frameVerdict{action: frameDrop, reason: withheldFrameUnread, failure: failure}
 	}
-	return frameDrops(withheldAmbiguousKey)
+	if refusal, refused := errors.AsType[visible.Refusal](err); refused {
+		return frameDrops(string(refusal))
+	}
+	switch {
+	case errors.Is(err, roleframe.ErrPrototypeKey):
+		return frameDrops(withheldPrototypeKey)
+	case errors.Is(err, roleframe.ErrAmbiguousKey):
+		return frameDrops(withheldAmbiguousKey)
+	case errors.Is(err, frameprojects.ErrDispatchProjectUnread):
+		return frameDrops(withheldDispatchProjectUnread)
+	case errors.Is(err, visible.ErrPrivateName):
+		return frameDrops(withheldProjectNotHeld)
+	}
+	return frameDrops(withheldFrameUnread)
 }
 
 const withheldNotAdmitted = "not_admitted"
@@ -43,13 +62,19 @@ const (
 	frameHold
 	frameAnswerUnknown
 	frameGiveBack
+	frameEnd
 )
 
 type frameVerdict struct {
-	action    frameAction
-	reason    string
-	answered  bool
-	projected *json.RawMessage
+	action        frameAction
+	reason        string
+	answered      bool
+	storedSubject string
+	projected     *json.RawMessage
+	judgedBy      string
+	failure       *frameprojects.Failure
+	source        *sourceJudgment
+	unnamedRole   bool
 }
 
 func (verdict frameVerdict) data(data []byte) []byte {
@@ -59,643 +84,282 @@ func (verdict frameVerdict) data(data []byte) []byte {
 	return data
 }
 
+func lastFrameStep(verdict frameVerdict, data []byte, toSession bool, sessionID string, logger *logging.Logger) frameVerdict {
+	if verdict.action == framePass && toSession {
+		passed := verdict.data(data)
+		shown, _, err := frameprojects.WithoutListenerFields(passed)
+		if err != nil {
+			verdict = frameUnread(err)
+		} else if !bytes.Equal(shown, passed) {
+			projected := json.RawMessage(shown)
+			verdict.projected = &projected
+		}
+	}
+	if failure := verdict.failure; failure != nil {
+		logger.Error("listener: the code that cuts a Dispatch event for its reader failed, so the session does not get the event",
+			slog.String("session_id", sessionID), slog.String("event_id", failure.EventID), slog.String("event_type", failure.Kind),
+			slog.Any("error", failure), slog.String("stack", string(failure.Stack)))
+	}
+	return verdict
+}
+
 func framePasses() frameVerdict             { return frameVerdict{action: framePass} }
 func frameDrops(reason string) frameVerdict { return frameVerdict{action: frameDrop, reason: reason} }
+func frameEnds(reason string) frameVerdict  { return frameVerdict{action: frameEnd, reason: reason} }
 func frameHolds() frameVerdict              { return frameVerdict{action: frameHold, reason: withheldNotAdmitted} }
 func frameAnswerUnknownVerdict() frameVerdict {
 	return frameVerdict{action: frameAnswerUnknown, reason: withheldAnswerUnknown}
 }
 func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} }
+func frameFailsSourceRule(judged sourceJudgment) frameVerdict {
+	return frameVerdict{action: frameDrop, reason: judged.reason, source: &judged}
+}
 
-func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects []string, subject string, data []byte) frameVerdict {
-	topic, named, err := exactFrameTopic(data)
-	if err != nil {
-		return frameKeyWithheld(err)
+func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope copyScope) frameVerdict {
+	if scope.refusal != "" {
+		return frameDrops(scope.refusal)
 	}
-	if bus.IsTaskSubagentAgentTopic(subject) || bus.IsTaskSubagentAgentTopic(topic) {
-		if topic != subject || !ownTaskSubagentTopic(sessionID, projects, subject) || !frameIsJSON(data) {
+	if name, _ := scope.copied.PrivateName(); name != nil {
+		switch {
+		case name.Err != nil:
+			return frameUnread(name.Err)
+		case !slices.Contains(projects, name.Project):
 			return frameDrops(withheldProjectNotHeld)
 		}
-		source, _, err := exactFrameField(data, "source")
-		if err != nil {
-			return frameKeyWithheld(err)
+		if verdict := edgeRulesVerdict(repositories, projects, edgeLoginRules(scope.copied.Login)); verdict.action != framePass {
+			return verdict
 		}
-		role, _, err := exactFrameField(data, "role")
-		if err != nil {
-			return frameKeyWithheld(err)
-		}
-		if source != "agent" || role != "" {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		return framePasses()
+		return cutForProjects(scope, projects)
 	}
-	dispatch, withheld := dispatchFrameWithheld(data, sessionID, projects, subject)
-	if withheld {
-		return dispatch
+	canonical := func(subject string) string { return subject }
+	if repositories != nil {
+		canonical = repositories.renames.CanonicalTopic
 	}
-	verdict := edgeSubjectVerdict(repositories, sessionID, projects, subject, topic, named, data)
-	if verdict.action == framePass {
-		verdict.projected = dispatch.projected
+	event, place := edgeFrameRules(scope, canonical)
+	if verdict := edgeRulesVerdict(repositories, projects, event); verdict.action != framePass {
+		return verdict
 	}
+	cut := cutForProjects(scope, projects)
+	if cut.action != framePass {
+		return cut
+	}
+	verdict := edgeRulesVerdict(repositories, projects, place)
+	verdict.projected = cut.projected
 	return verdict
 }
 
-func edgeSubjectVerdict(repositories *edgeRepositories, sessionID string, projects []string, subject, topic string, named bool, data []byte) frameVerdict {
-	if strings.HasPrefix(subject, contracts.GithubTopicPrefix) {
-		if named && !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		if contracts.IsGithubCIKindSubject(subject) && topic != subject {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		if repositories == nil {
-			return frameAnswerUnknownVerdict()
-		}
-		return repositories.relayVerdict(projects, subject, data)
+func cutForProjects(scope copyScope, projects []string) frameVerdict {
+	text := scope.copied.TextFor(visible.Reader{Session: scope.reader})
+	if text.Event == nil {
+		return framePasses()
 	}
-	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
-		if !ownFrameAgentSubject(sessionID, projects, subject) {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		if _, _, err := exactFrameField(data, "role"); err != nil {
-			return frameKeyWithheld(err)
-		}
-		if frame, err := roleframe.Read(data); err == nil && frame.Role != "" {
-			if verdict, judged := roleFrameVerdict(frame, projects); judged {
+	return cutFrame(text, frameprojects.Reader{Session: scope.reader, Sees: func(project string) bool {
+		return project != "" && slices.Contains(projects, project)
+	}})
+}
+
+func edgeRulesVerdict(repositories *edgeRepositories, projects []string, rules []session.ExpiryAccessRule) frameVerdict {
+	passed := framePasses()
+	for _, rule := range rules {
+		switch {
+		case rule.ReadRepository:
+			verdict := repositories.ruleVerdict(projects, rule)
+			if verdict.action != framePass {
 				return verdict
 			}
-		}
-		if !named || !frameIsJSON(data) {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		if ownFrameAgentSubject(sessionID, projects, topic) {
-			return framePasses()
-		}
-		if strings.HasPrefix(topic, contracts.GithubTopicPrefix) || strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		subject = topic
-	}
-	project, _, ok := contracts.SubjectProject(subject)
-	if !ok || !slices.Contains(projects, project) {
-		return frameDrops(withheldProjectNotHeld)
-	}
-	if named {
-		if topicProject, _, ok := contracts.SubjectProject(topic); !ok || topicProject != project {
-			return frameDrops(withheldProjectNotHeld)
+			passed = verdict
+		case rule.Login != "":
+			if !rule.Login.FulfilledBy(func(project string) bool { return slices.Contains(projects, project) }) {
+				return frameDrops(rule.Reason)
+			}
+		case rule.Project == "":
+			return frameDrops(rule.Reason)
+		case !slices.Contains(projects, rule.Project):
+			return frameDrops(cmp.Or(rule.Reason, withheldProjectNotHeld))
 		}
 	}
-	return framePasses()
+	return passed
 }
-
-func exactFrameTopic(data []byte) (string, bool, error) {
-	return exactFrameField(data, "topic")
-}
-
-func roleFrameVerdict(frame roleframe.Frame, projects []string) (frameVerdict, bool) {
-	topic, _ := roleframe.FieldText("topic", frame.Topic)
-	if mark, _ := roleframe.FieldText("role", frame.Mark); mark != "" {
-		if markRole := store.RoleClaimKeyOf(mark); markRole != "" && !roleOfProjects(markRole, projects) {
-			return frameDrops(withheldProjectNotHeld), true
-		}
-	}
-	if _, lane := roleframe.RoleOfTopic(topic); !lane && !roleMarkOnAgentSubject(projects, topic) {
-		return frameDrops(withheldProjectNotHeld), false
-	}
-	if roleOfProjects(frame.Role, projects) {
-		return framePasses(), true
-	}
-	return frameDrops(withheldProjectNotHeld), true
-}
-
-func roleMarkOnAgentSubject(projects []string, topic string) bool {
-	rest, ok := strings.CutPrefix(topic, contracts.AgentTopicPrefix)
-	if !ok {
-		return false
-	}
-	project, session, scoped := strings.Cut(rest, ".")
-	if !scoped {
-		return natsgrant.SessionToken(project)
-	}
-	return slices.Contains(projects, project) && natsgrant.SessionToken(session)
-}
-
-var errAmbiguousFrameKey = errors.New("a frame names the field under more than one key, or under a key that differs from its name in case")
-
-var errPrototypeFrameKey = errors.New(`a frame holds a "__proto__" key, whose fields the plugin reads as the envelope's own`)
 
 func frameIsJSON(data []byte) bool {
 	return json.Valid(roleframe.TrimBOM(data))
 }
 
-func exactFrameField(data []byte, key string) (string, bool, error) {
-	return exactJSONString(roleframe.TrimBOM(data), key)
-}
-
-func exactFramePayload(data []byte) (json.RawMessage, bool, error) {
-	payload, named, err := exactFrameField(data, "payload")
-	if err != nil || !named {
-		return nil, false, err
-	}
-	doc := json.RawMessage(payload)
-	if !json.Valid(doc) {
-		return nil, false, nil
-	}
-	return doc, true, nil
-}
-
-func dispatchFrameWithheld(data []byte, sessionID string, projects []string, subject string) (frameVerdict, bool) {
-	source, _, err := exactFrameField(data, "source")
-	if err != nil {
-		return frameKeyWithheld(err), true
-	}
-	if source != "dispatch" {
-		return frameDrops(withheldProjectNotHeld), false
-	}
-	event, delivery, err := dispatchFrameEvent(data)
-	if err != nil {
-		return frameKeyWithheld(err), true
-	}
-	if event == nil {
-		return frameDrops(withheldDispatchProjectUnread), true
-	}
-	project, child, named, err := dispatchEventProjects(event)
-	if err != nil {
-		return frameKeyWithheld(err), true
-	}
-	frame := dispatchProjectableFrame{event: event, delivery: delivery, session: sessionID}
-	held := func(project string) bool { return project != "" && slices.Contains(projects, project) }
-	switch {
-	case held(project) && (child == "" || held(child)):
-		projected := frame.project(data, held, nil)
-		return projected, projected.action != framePass
-	case project != "":
-		return frameDrops(withheldProjectNotHeld), true
-	case named || delivery == nil:
-		return frameDrops(withheldDispatchProjectUnread), true
-	}
-	direct, err := dispatchDirectMessage(event, delivery, sessionID)
+func cutFrame(text frameprojects.Text, reader frameprojects.Reader) frameVerdict {
+	projected, err := copyrules.Cut(text, reader)
 	switch {
 	case err != nil:
-		return frameKeyWithheld(err), true
-	case direct && ownFrameAgentSubject(sessionID, projects, subject):
-		projected := frame.project(data, held, nil)
-		return projected, projected.action != framePass
-	}
-	return frameDrops(withheldDispatchProjectUnread), true
-}
-
-const (
-	messageAccepted             = "message.accepted"
-	subscriptionRemoveRequested = "subscription.remove_requested"
-)
-
-var followerEventTypes = []string{
-	"ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed",
-	subscriptionRemoveRequested, "subscription.removed",
-}
-
-type dispatchProjectableFrame struct {
-	event    map[string]json.RawMessage
-	delivery json.RawMessage
-	session  string
-}
-
-func (frame dispatchProjectableFrame) project(data []byte, sees func(string) bool, seesUnplaced func() bool) frameVerdict {
-	if frame.event == nil {
+		return frameUnread(err)
+	case projected == nil:
 		return framePasses()
 	}
-	kind, source := jsonText(frame.event["type"]), jsonText(frame.event["project"])
-	actorHidden, err := frame.hideActor(source, sees)
-	if err != nil {
-		return frameKeyWithheld(err)
-	}
-	payload, err := exactJSONObject(frame.event["payload"])
-	if err != nil {
-		return frameKeyWithheld(err)
-	}
-	followerEvent := slices.Contains(followerEventTypes, kind)
-	var originalFollower json.RawMessage
-	if followerEvent {
-		originalFollower = payload["session_id"]
-	}
-	originalBody, originalSessions := payload["body"], payload["ask_sessions"]
-	projected, err := contracts.ProjectableDispatchEvent(kind).Apply(payload, source, sees, seesUnplaced, nil)
-	if err != nil {
-		return frameDrops(withheldDispatchProjectUnread)
-	}
-	followersChanged, err := frame.keepOwnFollower(payload, originalFollower, originalSessions, seesUnplaced)
-	if err != nil {
-		return frameDrops(withheldDispatchProjectUnread)
-	}
-	recipientsChanged, err := frame.keepOwnDelivery(kind, payload, seesUnplaced)
-	if err != nil {
-		return frameDrops(withheldDispatchProjectUnread)
-	}
-	// Who accepts a message is the session that got it, so its name leaves with session_id.
-	if recipientsChanged && kind == messageAccepted {
-		frame.event["actor"] = json.RawMessage(`{"kind":"system","id":"` + contracts.DispatchHiddenWorkflowActorID + `"}`)
-		actorHidden = true
-	}
-	if followersChanged || recipientsChanged {
-		projected, err = json.Marshal(payload)
-		if err != nil {
-			return frameDrops(withheldDispatchProjectUnread)
-		}
-	}
-	if projected != nil {
-		frame.event["payload"] = projected
-	}
-	redacted, payloadActorHidden, err := contracts.RedactDispatchActors(frame.event["payload"], source, sees)
-	if err != nil {
-		return frameDrops(withheldDispatchProjectUnread)
-	}
-	if !actorHidden && projected == nil && !payloadActorHidden {
-		return framePasses()
-	}
-	frame.event["payload"] = redacted
-	event, err := json.Marshal(frame.event)
-	if err == nil && frame.delivery != nil {
-		event, err = json.Marshal(map[string]json.RawMessage{"event": event, "delivery": frame.delivery})
-	}
-	if err != nil {
-		return frameDrops(withheldDispatchProjectUnread)
-	}
-	envelope, err := exactJSONObject(roleframe.TrimBOM(data))
-	if err != nil {
-		return frameKeyWithheld(err)
-	}
-	if envelope == nil {
-		return frameDrops(withheldDispatchProjectUnread)
-	}
-	envelope["payload"], _ = json.Marshal(string(event))
-	if actorHidden {
-		delete(envelope, "source_session")
-	}
-	if body := payload["body"]; followerEvent || !bytes.Equal(body, originalBody) {
-		owner := jsonText(frame.event["issue_key"])
-		if slug := jsonText(payload["artifact_slug"]); slug != "" {
-			owner = source + "/" + slug
-		}
-		detail := jsonText(body)
-		if followerEvent && kind != subscriptionRemoveRequested {
-			detail = jsonText(payload["session_id"])
-		}
-		rebuilt := contracts.DispatchPayloadSummary(owner, kind, detail)
-		envelope["payload_summary"], _ = json.Marshal(rebuilt)
-	}
-	encoded, err := json.Marshal(envelope)
-	if err != nil {
-		return frameDrops(withheldDispatchProjectUnread)
-	}
-	raw := json.RawMessage(encoded)
-	return frameVerdict{action: framePass, projected: &raw}
-}
-
-func (frame dispatchProjectableFrame) hideActor(source string, sees func(string) bool) (bool, error) {
-	fields, err := exactJSONObject(frame.event["actor"])
-	if err != nil {
-		return false, err
-	}
-	if _, err := exactJSONObject(fields["act"]); err != nil {
-		return false, err
-	}
-	actor, hidden, err := contracts.RedactDispatchActors(frame.event["actor"], source, sees)
-	if err != nil || !hidden {
-		return false, err
-	}
-	frame.event["actor"] = actor
-	return true, nil
-}
-
-func (frame dispatchProjectableFrame) keepOwnFollower(payload map[string]json.RawMessage, follower, sessions json.RawMessage, seesUnplaced func() bool) (bool, error) {
-	hidesUnplaced := func() bool { return seesUnplaced == nil || !seesUnplaced() }
-	changed := false
-	if follower != nil {
-		_, shown := payload["session_id"]
-		own := jsonText(follower) == frame.session
-		if own && !shown {
-			payload["session_id"] = follower
-			changed = true
-		} else if !own && shown && hidesUnplaced() {
-			delete(payload, "session_id")
-			changed = true
-		}
-	}
-	if sessions == nil {
-		return changed, nil
-	}
-	var followers []string
-	if err := json.Unmarshal(sessions, &followers); err != nil {
-		return false, err
-	}
-	own := slices.DeleteFunc(followers, func(id string) bool { return id != frame.session })
-	if len(own) != len(followers) {
-		if !hidesUnplaced() {
-			return changed, nil
-		}
-		sessions, _ = json.Marshal(own)
-	}
-	if bytes.Equal(payload["ask_sessions"], sessions) {
-		return changed, nil
-	}
-	payload["ask_sessions"] = sessions
-	return true, nil
-}
-
-const hiddenDeliveryErrorJSON = `"the delivery failed"`
-
-// keepOwnDelivery holds the sessions that a post was delivered to by the rule of keepOwnFollower. A hidden one
-// takes the shape that a delivery without a session has, and the state of the delivery stays.
-func (frame dispatchProjectableFrame) keepOwnDelivery(kind string, payload map[string]json.RawMessage, seesUnplaced func() bool) (bool, error) {
-	shown := maps.Clone(payload)
-	changed, err := frame.hideDeliveries(kind, payload)
-	if err != nil || !changed {
-		return false, err
-	}
-	if seesUnplaced != nil && seesUnplaced() {
-		maps.Copy(payload, shown)
-		return false, nil
-	}
-	return true, nil
-}
-
-func (frame dispatchProjectableFrame) hideDeliveries(kind string, payload map[string]json.RawMessage) (bool, error) {
-	switch {
-	case kind == "message.delivery" || kind == messageAccepted || kind == "message.withdrawn":
-		return frame.hideDelivery(payload, `""`), nil
-	case kind == "comment.delivery":
-		return frame.hideDelivery(payload, `null`), nil
-	case !strings.HasPrefix(kind, "comment.") && !strings.HasPrefix(kind, "suggestion.") && !strings.HasPrefix(kind, "message."):
-		return false, nil
-	}
-	changed := false
-	if session := jsonText(payload["suppressed_route_session_id"]); session != "" && session != frame.session {
-		delete(payload, "suppressed_route_session_id")
-		changed = true
-	}
-	none := `null`
-	if strings.HasPrefix(kind, "message.") {
-		none = `""`
-	}
-	deliveriesHidden, err := frame.hideEach(payload, "deliveries", none, func(map[string]json.RawMessage) bool { return true })
-	if err != nil {
-		return false, err
-	}
-	mentionsHidden, err := frame.hideEach(payload, "mentions", `null`, func(mention map[string]json.RawMessage) bool {
-		return strings.HasPrefix(jsonText(mention["target"]), "role:")
-	})
-	return changed || deliveriesHidden || mentionsHidden, err
-}
-
-func (frame dispatchProjectableFrame) hideEach(payload map[string]json.RawMessage, field, none string, holds func(map[string]json.RawMessage) bool) (bool, error) {
-	var entries []json.RawMessage
-	if raw := payload[field]; raw == nil || json.Unmarshal(raw, &entries) != nil {
-		return false, nil
-	}
-	changed := false
-	for index, raw := range entries {
-		entry, err := exactJSONObject(raw)
-		if err != nil {
-			return false, err
-		}
-		if !holds(entry) || !frame.hideDelivery(entry, none) {
-			continue
-		}
-		if entries[index], err = json.Marshal(entry); err != nil {
-			return false, err
-		}
-		changed = true
-	}
-	if changed {
-		payload[field], _ = json.Marshal(entries)
-	}
-	return changed, nil
-}
-
-func (frame dispatchProjectableFrame) hideDelivery(delivery map[string]json.RawMessage, none string) bool {
-	if session := jsonText(delivery["session_id"]); session != "" && session == frame.session {
-		return false
-	}
-	changed := false
-	hide := func(field, shape string) {
-		if raw, held := delivery[field]; held && string(raw) != shape {
-			delivery[field] = json.RawMessage(shape)
-			changed = true
-		}
-	}
-	hide("session_id", none)
-	hide("title", `""`)
-	hide("envelope_id", `null`)
-	for _, field := range [...]string{"error", "resolve_error"} {
-		if jsonText(delivery[field]) != "" {
-			hide(field, hiddenDeliveryErrorJSON)
-		}
-	}
-	return changed
-}
-
-func dispatchFrameEvent(data []byte) (event map[string]json.RawMessage, delivery json.RawMessage, err error) {
-	payload, named, err := exactFramePayload(data)
-	if err != nil || !named {
-		return nil, nil, err
-	}
-	frame, err := exactJSONObject(payload)
-	if err != nil || frame == nil {
-		return nil, nil, err
-	}
-	event = frame
-	if raw, targeted := frame["delivery"]; targeted {
-		if len(frame) != 2 || frame["event"] == nil {
-			return nil, nil, nil
-		}
-		if event, err = exactJSONObject(frame["event"]); err != nil || event == nil {
-			return nil, nil, err
-		}
-		delivery = raw
-	}
-	if !contracts.DispatchPayloadIsEvent(payload) {
-		return nil, nil, nil
-	}
-	return event, delivery, nil
-}
-
-func dispatchEventProjects(event map[string]json.RawMessage) (owner, child string, named bool, err error) {
-	owner, issueKey := jsonText(event["project"]), jsonText(event["issue_key"])
-	if issueKey != "" {
-		issueProject, ok := contracts.IssueProject(issueKey)
-		if !ok || (owner != "" && owner != issueProject) {
-			return "", "", true, nil
-		}
-		owner = issueProject
-	}
-	if contracts.IsDispatchChildEvent(jsonText(event["type"])) {
-		fields, err := exactJSONObject(event["payload"])
-		if err != nil {
-			return "", "", true, err
-		}
-		childProject, ok := contracts.IssueProject(jsonText(fields[contracts.DispatchChildKeyField]))
-		if !ok || issueKey == "" {
-			return "", "", true, nil
-		}
-		if childProject != owner {
-			child = childProject
-		}
-	}
-	return owner, child, owner != "", nil
-}
-
-var (
-	directMessageEventKeys = []string{"id", "issue_key", "artifact_id", "project", "seq", "type", "actor", "notify", "created_at", "payload"}
-	directMessageKeys      = []string{"id", "issue_key", "author", "body", "target", "in_reply_to", "broadcast_id",
-		"created_at", "edited_at", "deleted_at", "deleted_by", "deliveries", "reply_block", "body_truncated", "reply_body", "thread_target"}
-)
-
-func dispatchDirectMessage(event map[string]json.RawMessage, delivery json.RawMessage, sessionID string) (bool, error) {
-	target := "session:" + sessionID
-	if !jsonKeysAmong(event, directMessageEventKeys...) || jsonText(event["type"]) != "message.created" ||
-		jsonText(event["artifact_id"]) != "" {
-		return false, nil
-	}
-	steps, err := exactJSONObject(delivery)
-	if err != nil || steps == nil || !jsonKeysAmong(steps, "attempt", "mode") {
-		return false, err
-	}
-	message, err := exactJSONObject(event["payload"])
-	if err != nil || message == nil {
-		return false, err
-	}
-	thread := jsonText(message["thread_target"])
-	return jsonKeysAmong(message, directMessageKeys...) && jsonText(message["issue_key"]) == "" &&
-		jsonText(message["target"]) == target && (thread == "" || thread == target), nil
-}
-
-func exactJSONObject(doc []byte) (map[string]json.RawMessage, error) {
-	fields := map[string]json.RawMessage{}
-	folded := map[string]bool{}
-	ambiguous, prototype := false, false
-	_, err := roleframe.TopLevelJSONFields(doc, func(token, raw []byte) {
-		name := roleframe.JSONKey(token)
-		if name == "__proto__" {
-			prototype = true
-			return
-		}
-		fold := foldedKey(name)
-		if folded[fold] {
-			ambiguous = true
-			return
-		}
-		folded[fold], fields[name] = true, raw
-	})
-	switch {
-	case err != nil:
-		return nil, nil
-	case prototype:
-		return nil, errPrototypeFrameKey
-	case ambiguous:
-		return nil, errAmbiguousFrameKey
-	}
-	return fields, nil
-}
-
-func foldedKey(key string) string {
-	return strings.Map(func(r rune) rune {
-		least := r
-		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-			least = min(least, f)
-		}
-		return least
-	}, key)
-}
-
-func jsonText(raw json.RawMessage) string {
-	var text string
-	if raw == nil || json.Unmarshal(raw, &text) != nil {
-		return ""
-	}
-	return text
-}
-
-func jsonKeysAmong(fields map[string]json.RawMessage, keys ...string) bool {
-	for name := range fields {
-		if !slices.Contains(keys, name) {
-			return false
-		}
-	}
-	return true
-}
-
-func exactJSONString(doc []byte, key string) (string, bool, error) {
-	value, found, err := exactJSONField(doc, key)
-	if err != nil || !found {
-		return "", false, err
-	}
-	var text string
-	if err := json.Unmarshal(value, &text); err != nil || text == "" {
-		return "", false, nil
-	}
-	return text, true, nil
-}
-
-func exactJSONField(doc []byte, key string) (json.RawMessage, bool, error) {
-	var value json.RawMessage
-	found, ambiguous, prototype := false, false, false
-	_, err := roleframe.TopLevelJSONFields(doc, func(token, raw []byte) {
-		name := roleframe.JSONKey(token)
-		if name == "__proto__" {
-			prototype = true
-			return
-		}
-		if !strings.EqualFold(name, key) {
-			return
-		}
-		if name != key || found {
-			ambiguous = true
-			return
-		}
-		found, value = true, raw
-	})
-	switch {
-	case err != nil:
-		return nil, false, nil
-	case prototype:
-		return nil, false, errPrototypeFrameKey
-	case ambiguous:
-		return nil, false, errAmbiguousFrameKey
-	}
-	return value, found, nil
-}
-
-func ownFrameAgentSubject(sessionID string, projects []string, subject string) bool {
-	return ownAgentSubject(sessionID, projects, subject) && subject != contracts.AgentTopicPrefix+"*."+sessionID
+	return frameVerdict{action: framePass, projected: &projected}
 }
 
 type edgeAdmissions struct {
 	mu       sync.Mutex
-	admitted map[string]edgeAdmission
+	admitted map[string]*edgeAdmission
+	replaced map[string]*edgeAdmission
+	underWay map[string]int
+	claimed  map[string]claimDuringRegistration
+	turns    uint64
+}
+
+type claimDuringRegistration struct {
+	projects []string
+	landed   bool
 }
 
 type edgeAdmission struct {
 	projects []string
+	revision uint64
 	at       time.Time
+	turn     uint64
 }
 
 const edgeAdmissionGrace = relayPruneInterval
 
-func (a *edgeAdmissions) admit(sessionID string, projects []string) {
+func (a *edgeAdmissions) admitUnstored(sessionID string, projects []string) (ended func()) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.admitted == nil {
-		a.admitted = map[string]edgeAdmission{}
+	if a.underWay == nil {
+		a.underWay, a.replaced = map[string]int{}, map[string]*edgeAdmission{}
 	}
-	a.admitted[sessionID] = edgeAdmission{projects: slices.Clone(projects), at: time.Now()}
+	if a.underWay[sessionID] == 0 {
+		a.replaced[sessionID] = a.admitted[sessionID]
+	}
+	a.put(sessionID, projects, 0, a.nextTurn())
+	a.underWay[sessionID]++
+	return func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.underWay[sessionID]--; a.underWay[sessionID] == 0 {
+			delete(a.underWay, sessionID)
+			delete(a.replaced, sessionID)
+		}
+	}
+}
+
+func (a *edgeAdmissions) withdrawUnstored(sessionID string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	admission, admitted := a.admitted[sessionID]
+	if !admitted || admission.revision != 0 || a.underWay[sessionID] != 1 {
+		return
+	}
+	if replaced := a.replaced[sessionID]; replaced != nil {
+		a.admitted[sessionID] = replaced
+	} else {
+		delete(a.admitted, sessionID)
+	}
+}
+
+func (a *edgeAdmissions) admitAt(sessionID string, projects []string, revision uint64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.putAt(sessionID, projects, revision, a.nextTurn())
+}
+
+func (a *edgeAdmissions) admitClaim(sessionID string, projects []string, revision uint64, landed bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.underWay[sessionID] == 0 {
+		a.putClaim(sessionID, projects, revision, landed)
+		return
+	}
+	if a.claimed == nil {
+		a.claimed = map[string]claimDuringRegistration{}
+	}
+	a.claimed[sessionID] = claimDuringRegistration{projects: slices.Clone(projects), landed: landed || a.claimed[sessionID].landed}
+}
+
+func (a *edgeAdmissions) admitClaimedMeanwhile(sessionID string, named func(projects []string) (revision uint64, stored bool)) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	claim, claimed := a.claimed[sessionID]
+	if !claimed || a.underWay[sessionID] != 0 {
+		return false
+	}
+	delete(a.claimed, sessionID)
+	revision, stored := named(claim.projects)
+	if stored {
+		a.putClaim(sessionID, claim.projects, revision, claim.landed)
+	}
+	return stored
+}
+
+func (a *edgeAdmissions) putClaim(sessionID string, projects []string, revision uint64, landed bool) {
+	turn := a.turnOf(sessionID)
+	if landed {
+		turn = a.nextTurn()
+	}
+	a.putAt(sessionID, projects, revision, turn)
+}
+
+func (a *edgeAdmissions) putAt(sessionID string, projects []string, revision, turn uint64) {
+	if admission, admitted := a.admitted[sessionID]; !admitted || admission.revision <= revision {
+		a.put(sessionID, projects, revision, turn)
+	}
+}
+
+func (a *edgeAdmissions) put(sessionID string, projects []string, revision, turn uint64) {
+	if a.admitted == nil {
+		a.admitted = map[string]*edgeAdmission{}
+	}
+	a.admitted[sessionID] = &edgeAdmission{projects: slices.Clone(projects), revision: revision, at: time.Now(), turn: turn}
+}
+
+func (a *edgeAdmissions) nextTurn() uint64 {
+	a.turns++
+	return a.turns
+}
+
+func (a *edgeAdmissions) turnOf(sessionID string) uint64 {
+	if admission, admitted := a.admitted[sessionID]; admitted {
+		return admission.turn
+	}
+	return 0
+}
+
+func (a *edgeAdmissions) held(sessionID string) (turn uint64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.turnOf(sessionID)
+}
+
+func (a *edgeAdmissions) stands(sessionID string, held uint64) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.standsLocked(sessionID, held)
+}
+
+func (a *edgeAdmissions) standsLocked(sessionID string, held uint64) bool {
+	admission, admitted := a.admitted[sessionID]
+	return !admitted || admission.turn == held && a.underWay[sessionID] == 0
+}
+
+func (a *edgeAdmissions) narrow(sessionID string, held uint64, named []string, revision uint64) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	admission, admitted := a.admitted[sessionID]
+	ofAnOlderEntry := admitted && a.underWay[sessionID] == 0 && admission.revision < revision
+	if !ofAnOlderEntry && !a.standsLocked(sessionID, held) {
+		return false
+	}
+	if admitted {
+		admission.projects, admission.revision = session.KeptProjects(admission.projects, named), max(admission.revision, revision)
+	}
+	return true
 }
 
 func (a *edgeAdmissions) of(sessionID string) ([]string, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	admission, admitted := a.admitted[sessionID]
-	return admission.projects, admitted
+	if !admitted {
+		return nil, false
+	}
+	return admission.projects, true
 }
 
 func (a *edgeAdmissions) prune(cutoff time.Time, gone func(sessionID string) bool) {

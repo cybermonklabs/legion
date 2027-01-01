@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestAHookPromptPastItsHourOrToARoleNotComingIsNeverPublished(t *testing.T) {
+func TestAHookPromptEndsUnsentOnlyForARoleThatIsNotComing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
@@ -23,8 +23,8 @@ func TestAHookPromptPastItsHourOrToARoleNotComingIsNeverPublished(t *testing.T) 
 		delivered int
 		says      string
 	}{
-		{name: "control: a held role inside the hour", age: time.Minute, delivered: 1},
-		{name: "a held role past the hour", age: 2 * time.Hour, says: "the hour after the hook fired passed and no session of the implementer took it"},
+		{name: "a held role inside the hour", age: time.Minute, delivered: 1},
+		{name: "a held role past the hour", age: 2 * time.Hour, delivered: 1},
 		{name: "a held role whose claim failed", age: time.Minute, failed: true, says: "the implementer's claim failed to start, so no session of it will hold the role again"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -188,8 +188,8 @@ func TestAHookPromptWindowIsFoundByItsDataAndNotByItsWords(t *testing.T) {
 	if _, err := pool.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{body}', to_jsonb($2::text)) where id = $1`, window, otherWords); err != nil {
 		t.Fatalf("reword the window: %v", err)
 	}
-	const wordsAlone = "Legion hook prompts to the implementer of LEGION-208 were not delivered. Somebody quoted it.\n\n" +
-		"No session of the implementer received these words, and the daemon will not send them again."
+	const wordsAlone = "Legion hook prompts to the implementer of LEGION-208 ended without word of a delivery. Somebody quoted it.\n\n" +
+		"The daemon will not send these words again."
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.MessagePost{Body: wordsAlone}, time.Now().Add(time.Hour)))
 
 	if err := runner.finishRefused(ctx, leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", loopHook, time.Now())), cause); err != nil {

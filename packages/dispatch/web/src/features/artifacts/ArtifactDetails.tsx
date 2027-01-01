@@ -1,61 +1,22 @@
-import { useQuery } from "@tanstack/react-query";
+import { Button } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
-import { comparedTexts } from "../../api/artifact-version";
-import { api } from "../../api/client";
+import { versionsNewestFirst } from "../../api/artifact-version";
 import type { Artifact, Version } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { MultiSelect } from "../../components/MultiSelect";
 import {
-  borderDefault,
-  dangerText,
   inputClasses,
   linkText,
-  surfaceMutedBg,
   textMutedOnSurface,
-  textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { ChangeView } from "../doc/ChangeView";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
-import { versionLabel, versionsNewestFirst } from "./ArtifactHeader";
+import { ComparedVersions } from "./ComparedVersions";
 import { formatArtifactBytes } from "./file-words";
+import { versionLabel } from "./VersionMenu";
 import { artifactVersionUrl } from "./version-address";
-
-function BlobVersionComparison({ after, before }: { after: Version; before: Version }): ReactNode {
-  const identical = before.size === after.size && before.sha256 === after.sha256;
-
-  return (
-    <section aria-label="Blob version comparison" className="space-y-2">
-      <div className="grid grid-cols-2 gap-2">
-        <div className={`rounded-lg p-3 ${borderDefault} ${surfaceMutedBg}`}>
-          <p className={`text-xs font-medium ${textMutedOnSurfaceMuted}`}>
-            From · Version {before.number}
-          </p>
-          <p className={`mt-1 text-sm ${textSecondaryOnSurface}`}>
-            {formatArtifactBytes(before.size)}
-          </p>
-          <p className={`mt-1 break-all text-xs ${textMutedOnSurfaceMuted}`}>
-            SHA-256 {before.sha256}
-          </p>
-        </div>
-        <div className={`rounded-lg p-3 ${borderDefault} ${surfaceMutedBg}`}>
-          <p className={`text-xs font-medium ${textMutedOnSurfaceMuted}`}>
-            To · Version {after.number}
-          </p>
-          <p className={`mt-1 text-sm ${textSecondaryOnSurface}`}>
-            {formatArtifactBytes(after.size)}
-          </p>
-          <p className={`mt-1 break-all text-xs ${textMutedOnSurfaceMuted}`}>
-            SHA-256 {after.sha256}
-          </p>
-        </div>
-      </div>
-      {identical ? <p className={`text-sm ${textMutedOnSurface}`}>Identical blobs.</p> : null}
-    </section>
-  );
-}
 
 function CompareVersionSelect({
   ariaLabel,
@@ -87,7 +48,7 @@ function CompareVersionSelect({
         optionLabel={(number) => labels.get(number) ?? `Version ${number}`}
         options={versions.map((version) => String(version.number))}
         searchLabel="Search versions"
-        triggerClassName={`mt-1 block min-h-11 w-full rounded border px-2 py-2 text-left text-sm ${inputClasses(true)}`}
+        triggerClassName={`mt-1 block min-h-11 w-full rounded-md border px-2 py-2 text-left text-sm ${inputClasses(true)}`}
         value={value === undefined ? undefined : String(value)}
       />
     </div>
@@ -106,33 +67,16 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
   const [after, setAfter] = useState<number | undefined>();
   const beforeVersion = before ?? beforeDefault;
   const afterVersion = after ?? afterDefault;
-  const beforeContent = useQuery({
-    enabled: compareOpen && artifact.kind === "doc" && beforeVersion !== undefined,
-    queryKey: ["artifact", artifact.id, "version", beforeVersion],
-    queryFn: () => api.getArtifactVersion(artifact.id, beforeVersion ?? 0),
-  });
-  const afterContent = useQuery({
-    enabled: compareOpen && artifact.kind === "doc" && afterVersion !== undefined,
-    queryKey: ["artifact", artifact.id, "version", afterVersion],
-    queryFn: () => api.getArtifactVersion(artifact.id, afterVersion ?? 0),
-  });
-  const beforeBlob = versions.find((version) => version.number === beforeVersion);
-  const afterBlob = versions.find((version) => version.number === afterVersion);
-  const compared = comparedTexts(beforeContent, afterContent);
 
   return (
     <div className="space-y-4">
       <section aria-label={`Versions for ${artifact.name}`} className="space-y-2">
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center justify-between gap-3 xl:any-pointer-coarse:min-h-11">
           <h3 className={`text-sm font-semibold ${textSecondaryOnSurface}`}>Versions</h3>
           {versions.length > namedVersions.length ? (
-            <button
-              className={`min-h-11 text-sm font-medium ${linkText}`}
-              onClick={() => setShowAllVersions((current) => !current)}
-              type="button"
-            >
+            <Button onClick={() => setShowAllVersions((current) => !current)} variant="link">
               {showAllVersions ? "Show named versions" : "Show all versions"}
-            </button>
+            </Button>
           ) : null}
         </div>
         {displayedVersions.length === 0 ? (
@@ -167,14 +111,13 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
         <section aria-label={`Compare versions for ${artifact.name}`} className="space-y-2">
           <div className="flex items-center justify-between gap-3">
             <h3 className={`text-sm font-semibold ${textSecondaryOnSurface}`}>Compare versions</h3>
-            <button
+            <Button
               aria-expanded={compareOpen}
-              className={`min-h-11 text-sm font-medium ${linkText}`}
               onClick={() => setCompareOpen((current) => !current)}
-              type="button"
+              variant="link"
             >
               {compareOpen ? "Hide comparison" : "Show comparison"}
-            </button>
+            </Button>
           </div>
           {compareOpen ? (
             <>
@@ -194,19 +137,12 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
                   versions={versions}
                 />
               </div>
-              {artifact.kind === "doc" ? (
-                compared === "failed" ? (
-                  <p className={`text-sm ${dangerText}`}>Could not load versions to compare.</p>
-                ) : compared === "loading" ? (
-                  <p className={`text-sm ${textMutedOnSurface}`}>Loading versions to compare…</p>
-                ) : (
-                  <ChangeView after={compared.after} before={compared.before} />
-                )
-              ) : beforeBlob !== undefined && afterBlob !== undefined ? (
-                <BlobVersionComparison after={afterBlob} before={beforeBlob} />
-              ) : (
-                <p className={`text-sm ${textMutedOnSurface}`}>Select two versions to compare.</p>
-              )}
+              <ComparedVersions
+                after={afterVersion}
+                artifact={artifact}
+                before={beforeVersion}
+                versions={versions}
+              />
             </>
           ) : null}
         </section>

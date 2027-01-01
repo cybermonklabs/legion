@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -7,23 +9,30 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const orderedRequest = "97000000-0000-4000-8000-000000000001"
+const (
+	orderedRequest = "97000000-0000-4000-8000-000000000001"
+	orderedMessage = "97000000-0000-4000-8000-000000000002"
+)
 
 func seedPropagationRequest(t *testing.T, database *Store) {
 	t.Helper()
 	installPropagation(t, database, graphPropagationClasses(),
 		append(slices.Clone(graphRowSecurityTables), "going_requests", "going_request_posts", "going_events", "going_request_sources")...)
-	seedConversationComment(t, database, true)
-	plant(t, database, "projects", map[string]any{"key": "GAMMA"})
-	changeRow(t, database, `insert into going_requests (id, author, project, words, ends_at)
+	for _, project := range []string{"ALPHA", "BETA", "GAMMA"} {
+		plant(t, database, "projects", map[string]any{"key": project})
+	}
+	changeRow(t, database, `insert into messages (id, target, author, body)
+		values ($1, 'person:dave', '{"kind":"user","id":"carol","project":"ALPHA"}', 'a source')`, orderedMessage)
+	facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, ends_at)
 		values ($1, '{"kind":"user","id":"carol"}', 'ALPHA', 'question', now() + interval '1 hour')`, orderedRequest)
-	changeRow(t, database, `insert into going_request_posts (request_id, comment_id) values ($1, $2)`, orderedRequest, orderedComment)
+	changeRow(t, database, `insert into going_request_posts (request_id, message_id) values ($1, $2)`, orderedRequest, orderedMessage)
 	changeRow(t, database, `insert into going_events (request_id, sequence, name, data)
-		values ($1, 1, 'item', jsonb_build_object('kind', 'comment', 'id', $2::text))`, orderedRequest, orderedComment)
-	changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'comment', $2)`, orderedRequest, orderedComment)
+		values ($1, 1, 'item', jsonb_build_object('kind', 'message', 'id', $2::text))`, orderedRequest, orderedMessage)
+	changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'message', $2)`, orderedRequest, orderedMessage)
 }
 
 func finishPropagationRequest(t *testing.T, tx pgx.Tx, answered <-chan error, name string) error {
@@ -37,10 +46,12 @@ func finishPropagationRequest(t *testing.T, tx pgx.Tx, answered <-chan error, na
 	return tx.Commit(t.Context())
 }
 
-func TestACommentTakesItsRequestsBeforeAnyOfTheRowsThatThoseRequestsChange(t *testing.T) {
+// TestAMessageTakesItsRequestsBeforeAnyOfTheRowsThatThoseRequestsChange: no request changes a post's keys, but a fill
+// that reaches a quoted message late adds its project, as the update of the message does here.
+func TestAMessageTakesItsRequestsBeforeAnyOfTheRowsThatThoseRequestsChange(t *testing.T) {
 	t.Parallel()
 	for _, editFirst := range []bool{true, false} {
-		t.Run(map[bool]string{true: "the comment first", false: "the request first"}[editFirst], func(t *testing.T) {
+		t.Run(map[bool]string{true: "the message first", false: "the request first"}[editFirst], func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			database := openTestStore(t)
@@ -56,17 +67,14 @@ func TestACommentTakesItsRequestsBeforeAnyOfTheRowsThatThoseRequestsChange(t *te
 				t.Fatal(err)
 			}
 			editor, editorPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-			if err := SetViewer(ctx, editor, Viewer{Sees: []string{"ALPHA", "BETA", "GAMMA"}, Person: "carol", HeldTo: "BETA", Open: true}); err != nil {
-				t.Fatal(err)
-			}
 			request, requestPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
 			first, firstPID, second, secondPID := editor, editorPID, request, requestPID
-			edit := `update comments set body = 'edited for beta', edited_at = now() where id = $1`
+			edit := `update messages set copied_project_keys = array_append(copied_project_keys, 'BETA') where id = $1`
 			retain := `update going_requests set copied_project_keys = array_append(copied_project_keys, 'GAMMA') where id = $1`
-			firstSQL, firstArg, secondSQL, secondArg := edit, orderedComment, retain, orderedRequest
+			firstSQL, firstArg, secondSQL, secondArg := edit, orderedMessage, retain, orderedRequest
 			if !editFirst {
 				first, firstPID, second, secondPID = request, requestPID, editor, editorPID
-				firstSQL, firstArg, secondSQL, secondArg = retain, orderedRequest, edit, orderedComment
+				firstSQL, firstArg, secondSQL, secondArg = retain, orderedRequest, edit, orderedMessage
 			}
 			if _, err := first.Exec(ctx, `select set_config('propagation_test.gate', 'on', true)`); err != nil {
 				t.Fatal(err)
@@ -85,9 +93,9 @@ func TestACommentTakesItsRequestsBeforeAnyOfTheRowsThatThoseRequestsChange(t *te
 			firstErr := finishPropagationRequest(t, first, firstAnswered, "the first writer after its event is free")
 			secondErr := finishPropagationRequest(t, second, secondAnswered, "the second writer after the first ends")
 			if firstErr != nil || secondErr != nil {
-				t.Fatalf("a comment edit and its request's retained protection cannot both commit: first %v; second %v", firstErr, secondErr)
+				t.Fatalf("a message's late copy and its request's retained protection cannot both commit: first %v; second %v", firstErr, secondErr)
 			}
-			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comments t where id = $1`, orderedComment), `{"project_key":"BETA"}`)
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from messages t where id = $1`, orderedMessage), `{"project_key":"ALPHA", "target_project_keys":["BETA"]}`)
 			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from going_requests t where id = $1`, orderedRequest),
 				`{"project_key":"ALPHA", "target_project_keys":["ALPHA","BETA","GAMMA"]}`)
 			requireRowSecurityExpectedKeys(t, database, []string{"going_requests", "going_request_posts", "going_events", "going_request_sources"})
@@ -157,29 +165,21 @@ func TestARequestReadsItsPostsWithoutLockingThem(t *testing.T) {
 
 func TestABlockAddressWithAnotherSlashFollowsItsComment(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
 	database := openTestStore(t)
 	installPropagation(t, database, graphPropagationClasses(), graphRowSecurityTables...)
-	seedConversationComment(t, database, true)
-	const block = "comment/" + orderedComment + "/tail#block"
+	markPropagationFill(t, database, "graph_tuples", "done")
+	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
+	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
+	const comment = "97000000-0000-4000-8000-000000000003"
+	plant(t, database, "comments", map[string]any{"id": comment, "issue_key": "ALPHA-1", "author": map[string]any{"kind": "user", "id": "carol"}})
 	changeRow(t, database, `insert into graph_tuples (seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		values (970000001, 'comment', $1, 'links', 'comment_block', $2, now(), '{"kind":"user","id":"carol"}', 0)`, orderedComment, block)
-	changeRow(t, database, `update comments set body = 'new credential', author = '{"kind":"user","id":"carol","project":"BETA"}' where id = $1`, orderedComment)
-	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from graph_tuples t where seq = 970000001`),
-		`{"project_key":null, "owner":"person:carol", "target_project_keys":["BETA"]}`)
-}
-
-func TestARetainedMarkAndQueuedSearchKeepTheirExpectedKeysAfterACommentEdit(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	installPropagation(t, database, graphPropagationClasses(), graphRowSecurityTables...)
-	seedConversationComment(t, database, true)
-	changeRow(t, database, `update comments set body = 'new credential', author = '{"kind":"user","id":"carol","project":"BETA"}' where id = $1`, orderedComment)
-	for _, table := range []string{"comment_list_marks", "search_term_queue"} {
-		var held int
-		if err := database.Pool.QueryRow(t.Context(), "select count(*) from "+table).Scan(&held); err != nil || held == 0 {
-			t.Fatalf("%s contains %d rows (%v)", table, held, err)
-		}
+		values (970000001, 'person', 'carol', 'links', 'comment_block', $1, now(), '{"kind":"user","id":"carol"}', 0)`, "comment/"+comment+"/tail#block")
+	want := func(target string) {
+		t.Helper()
+		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from graph_tuples t where seq = 970000001`),
+			`{"project_key":null, "owner":"person:carol", "target_project_keys":`+target+`}`)
 	}
-	requireRowSecurityExpectedKeys(t, database, []string{"comment_list_marks", "search_term_queue"})
+	want(`null`)
+	changeRow(t, database, `update comments set body = 'an edit that gives the comment its keys' where id = $1`, comment)
+	want(`["ALPHA"]`)
 }

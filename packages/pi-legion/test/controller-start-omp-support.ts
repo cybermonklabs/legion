@@ -15,6 +15,7 @@ import {
   deliveryFor,
   type Interactive,
   messageStream,
+  natsConnection,
   ompNatsGuard,
   ompRoot,
   type Request,
@@ -28,7 +29,8 @@ import {
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { endsWhole, type Writer, writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { until } from "@legion/test-fixtures/wait";
-import { connect, headers as natsHeaders, StringCodec } from "nats";
+import { headers as natsHeaders } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
 import pkg from "../package.json";
 
@@ -283,11 +285,9 @@ async function serveController(
     const answered = await hooks.listener?.(url, body);
     if (answered !== undefined) return answered;
     const otherHolder = hooks.roleHeldBy?.();
-    if (
-      url.pathname === "/v1/roles/set" &&
-      body.role === registered.claimToken &&
-      hooks.roleSetBusy?.()
-    ) {
+    const claimsRole =
+      url.pathname === "/v1/roles/set" || url.pathname === "/v1/roles/set-if-holder";
+    if (claimsRole && body.role === registered.claimToken && hooks.roleSetBusy?.()) {
       return Response.json(
         {
           error:
@@ -296,7 +296,7 @@ async function serveController(
         { status: 503, headers: { "Retry-After": "1" } }
       );
     }
-    if (url.pathname === "/v1/roles/set") {
+    if (claimsRole) {
       if (otherHolder !== undefined && body.role === registered.claimToken) {
         return Response.json(
           {
@@ -652,10 +652,10 @@ async function controllerInbound(
 ): Promise<ControllerInbound> {
   const { cleanup } = fixture;
   let noticeFault: Error | undefined;
-  const connection = await connect({ servers: nats });
+  const connection = await natsConnection(connect, nats, "the controller's inbound frames");
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
-  const codec = StringCodec();
+  const encoder = new TextEncoder();
   const noticeSubject = legionControllerNoticeSubject(PROJECT);
   let sequence = 0;
   const nextSequence = (): number => {
@@ -686,7 +686,7 @@ async function controllerInbound(
     envelope: Record<string, unknown>
   ): StoredMessage => {
     const stored = { seq: nextSequence(), storedAt: new Date().toISOString() };
-    const frame = codec.encode(
+    const frame = encoder.encode(
       JSON.stringify({ ...envelope, topic: subject, payload_summary: summary })
     );
     return {
@@ -710,7 +710,7 @@ async function controllerInbound(
       const summary = `CARD-${label}-${randomUUID().slice(0, 8)}`;
       const key = `${label}-${randomUUID()}`;
       const minted = createHash("sha256").update(key).digest("hex").slice(0, 32);
-      const frame = codec.encode(
+      const frame = encoder.encode(
         JSON.stringify({
           event_id: `evt-${key}`,
           source: "envoy",

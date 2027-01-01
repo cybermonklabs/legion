@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -5,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -18,7 +21,6 @@ const (
 		values ('HIDE-1', 'HIDE', 1, 'Hidden', 'U', '{"kind":"user","id":"dave"}')`
 )
 
-// lateLinks write, for each table of links, the row that a public text makes for a link to the kind $1 and the id $2.
 var lateLinks = []struct{ table, insert string }{
 	{"ask_block_refs", `insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id)
 		values ('` + linkingAsk + `', 'b1', 'ask/` + linkingAsk + `#b1', $1, $2)`},
@@ -33,10 +35,10 @@ var lateLinks = []struct{ table, insert string }{
 	{"refs", `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', '` + linkingPost + `', $1, $2)`},
 }
 
-// openLateLinkStore holds a public text of each kind that can link, and an empty private project.
 func openLateLinkStore(t *testing.T) (*Store, RowSecurityList) {
 	t.Helper()
 	database, classes := openTestStore(t), graphPropagationClasses()
+	facts.LoadHandWrittenRows(t, database.Pool)
 	installPropagation(t, database, classes, graphRowSecurityTables...)
 	const writer = `{"kind":"user","id":"carol"}`
 	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility) values
@@ -46,28 +48,18 @@ func openLateLinkStore(t *testing.T) (*Store, RowSecurityList) {
 	changeRow(t, database, `insert into comments (id, issue_key, author, body) values ($1, 'OPEN-1', $2, 'A comment.')`, linkingPost, writer)
 	changeRow(t, database, `insert into messages (id, issue_key, author, body) values ($1, 'OPEN-1', $2, 'A message.')`, linkingMessage, writer)
 	changeRow(t, database, `insert into asks (id, issue_key, author, question, options, urgency) values ($1, 'OPEN-1', $2, 'A question?', '[]', 'med')`, linkingAsk, writer)
-	changeRow(t, database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ('comment', $1, 'comment', 'project', 'live', now(), $2, 0)`, linkingPost, writer)
 	return database, classes
 }
 
 type lateLinkState struct{ agrees, outside, member bool }
 
-// readLateLink says whether the row of a link holds the keys that the comparison expects, and who can read the row: a full
-// member of the deployment outside the private project, and one in it.
 func readLateLink(t *testing.T, database *Store, classes RowSecurityList, table, kind, id string) lateLinkState {
 	t.Helper()
 	metadata, err := RowSecurityMetadataFor(classes, table)
 	if err != nil {
 		t.Fatal(err)
 	}
-	admits := func(projects string) string {
-		predicate, err := RowSecurityPredicate(classes, table, "t", RowSecurityViewer{Projects: "'" + projects + "'::text[]", Open: "true", Parties: "'{}'::text[]"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return "(" + predicate + ")"
-	}
+	admits := func(projects string) string { return admitsLink(t, classes, table, projects) }
 	var state lateLinkState
 	if err := database.Pool.QueryRow(t.Context(), `select (`+metadata.Complete+`) and not (`+rowSecurityExpectedKeyDifferenceSQL(metadata)+`), `+
 		admits("{OPEN}")+`, `+admits("{HIDE,OPEN}")+` from `+table+` t where to_kind = $1 and to_id = $2`, kind, id).
@@ -75,6 +67,15 @@ func readLateLink(t *testing.T, database *Store, classes RowSecurityList, table,
 		t.Fatalf("read the link from %s to %s %s: %v", table, kind, id, err)
 	}
 	return state
+}
+
+func admitsLink(t *testing.T, classes RowSecurityList, table, projects string) string {
+	t.Helper()
+	predicate, err := RowSecurityPredicate(classes, table, "t", RowSecurityViewer{Projects: "'" + projects + "'::text[]", Open: "true", Parties: "'{}'::text[]"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "(" + predicate + ")"
 }
 
 func TestALinkWrittenBeforeItsItemTakesTheItemsProtection(t *testing.T) {
@@ -107,7 +108,7 @@ func TestALinkWrittenBeforeItsItemTakesTheItemsProtection(t *testing.T) {
 					changeRow(t, database, link.insert, item.kind, item.id)
 				}
 				if !passes {
-					changeRow(t, database, withoutInsertStep(item.table))
+					changeRow(t, database, WithoutInsertStepForTest(item.table))
 				}
 			}
 			for _, item := range items {

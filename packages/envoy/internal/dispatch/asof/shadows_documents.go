@@ -1,7 +1,5 @@
 package asof
 
-import "slices"
-
 func artifactsShadow(cut string) string {
 	return `select a.id as id,
 		a.issue_key as issue_key,
@@ -30,12 +28,12 @@ func artifactsShadow(cut string) string {
 		a.writer_project_known, a.writer_origin, a.recipient_project
 	from public.artifacts a
 	left join public.artifact_retirements retirement on retirement.artifact_id = a.id
-	where a.created_at <= ` + cut
+	where a.created_at <= ` + cut + `
+		or (a.created_at <= ` + cut + ` + ` + rowClockMargin + `
+			and (select v.created_at from public.artifact_versions v where v.artifact_id = a.id and v.number = 1) <= ` + cut + `)`
 }
 
 var artifactDeletedTypes = []string{"artifact.removed", "artifact.restored"}
-
-func ArtifactDeletedTypes() []string { return slices.Clone(artifactDeletedTypes) }
 
 var artifactDeletedList = sqlList(artifactDeletedTypes)
 
@@ -45,7 +43,7 @@ func artifactDeletionsShadow(cut string) string {
 		case when mark.type = 'artifact.removed' then mark.actor end as deleted_by,
 		(select count(*) from public.events e where e.type = 'artifact.removed'
 			and e.payload->'artifact'->>'id' = d.artifact_id::text and e.created_at <= ` + cut + `) as delete_count,
-		d.project_key, d.owner, d.parties
+		d.subject_project, d.owner, d.parties
 	from public.artifact_deletions d
 	cross join lateral (
 		select e.type, e.created_at, e.actor from public.events e

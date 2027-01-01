@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  The listener keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as
+  it reads it right before each write, where its writes of the stream's settings dropped it. A
+  change of the setting between that read and the write can still be undone. This is stream
+  generation 10: a listener of generation 9 leaves a stream of generation 10 as it is. The session
+  listener's retention durable takes the generation's name, `keep-to-max-age-g10`, so a start deletes
+  the one before.
+
+  A bus send whose protocol line, with the reply it carries and the sizes of its own message, would
+  pass the server's 4,096-byte control line is refused before it is sent, where the server would
+  close the connection. Every send whose line fits still takes a subject of up to 4,032 bytes.
+time: 2026-12-28T18:30:00Z
+custom:
+    Issue: INFRA-9586

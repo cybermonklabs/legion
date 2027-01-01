@@ -1,7 +1,10 @@
+//go:build testhooks
+
 package store
 
 import (
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -25,12 +28,15 @@ func propagationFixtureClasses() RowSecurityList {
 		"propagation_leaf": {Class: RowSecurityLink, EachTarget: true,
 			Parents: from{rowOf("propagation_link", "p.id = t.home_id")},
 			Targets: from{secondProjectOf(rowOf("propagation_link", "p.id = t.home_id"))}},
+		"propagation_home_leaf": {Class: RowSecurityOwned, Parents: from{rowOf("propagation_link", "p.id = t.home_id")}},
 		"propagation_target": {Class: RowSecurityLink, Unkeyed: true, TargetOnly: true, EachTarget: true, KeyOrder: []string{"id"}, LockOrder: 400,
 			Targets: from{rowOf("propagation_home", "p.id = t.home_id")}},
 		"propagation_target_leaf": {Class: RowSecurityLink, Unkeyed: true, TargetOnly: true, EachTarget: true,
 			Targets: from{secondProjectOf(rowOf("propagation_target", "p.id = t.home_id"))}},
-		"propagation_reverse": {Class: RowSecurityOwned, Owner: deploymentOwned, LockOrder: 50,
-			Changes: from{rowOf("propagation_home", "p.id = t.home_id")}},
+		"propagation_reverse": {Class: RowSecurityOwned, Owner: deploymentOwned, KeyOrder: []string{"id"}, LockOrder: 50,
+			Changes: from{rowOf("propagation_home", "p.id = t.home_id"), rowOf("propagation_above", "p.id = t.home_id")}},
+		"propagation_above": {Class: RowSecurityOwned, KeyOrder: []string{"id"}, LockOrder: 40,
+			Parents: from{copiedRowOf(rowOf("propagation_reverse", "p.home_id = t.id"))}},
 	}
 }
 
@@ -221,31 +227,91 @@ func TestALaterKeyReachesAChildTableWhoseFillHasNotStarted(t *testing.T) {
 	requirePropagationKeys(t, database, "propagation_child", `{"project_key":null, "owner":"person:carol"}`)
 }
 
-func TestATargetThatCompletesASourceReachesAChildTableWhoseFillHasNotStarted(t *testing.T) {
+func TestASourcesFirstSecondProjectsPassOverAChildTableWhoseFillHasNotStarted(t *testing.T) {
 	t.Parallel()
-	database, _ := openPropagationFixture(t)
-	changeRow(t, database, `insert into propagation_home (id, project_key) values (1, 'ALPHA');
-		insert into propagation_other (id) values (1);
-		insert into propagation_link (id, home_id, other_id) values (1, 1, 1);
-		insert into propagation_leaf (id, home_id) values (1, 1)`)
-	requirePropagationKeys(t, database, "propagation_leaf", `{"project_key":"ALPHA", "target_project_keys":null}`)
-	markPropagationFill(t, database, "propagation_link", "started")
-	changeRow(t, database, `update propagation_other set project_key = 'GAMMA'`)
-	requirePropagationKeys(t, database, "propagation_link", `{"project_key":"ALPHA", "target_project_keys":["GAMMA"]}`)
-	requirePropagationKeys(t, database, "propagation_leaf", `{"project_key":"ALPHA", "target_project_keys":["GAMMA"]}`)
+	const waiting, reached = `{"project_key":"ALPHA", "target_project_keys":null}`, `{"project_key":"ALPHA", "target_project_keys":["GAMMA"]}`
+	for _, state := range []string{"absent", "not started", "started", "done"} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			database, classes := openPropagationFixture(t)
+			changeRow(t, database, `insert into propagation_home (id, project_key) values (1, 'ALPHA');
+				insert into propagation_other (id) values (1);
+				insert into propagation_link (id, home_id, other_id) values (1, 1, 1);
+				insert into propagation_leaf (id, home_id) values (1, 1)`)
+			markPropagationFill(t, database, "propagation_link", "started")
+			markPropagationFill(t, database, "propagation_leaf", state)
+			requirePropagationKeys(t, database, "propagation_leaf", waiting)
+			changeRow(t, database, `update propagation_other set project_key = 'GAMMA'`)
+			requirePropagationKeys(t, database, "propagation_link", reached)
+			want, keys := 0, waiting
+			if state == "started" || state == "done" {
+				want, keys = 1, reached
+			}
+			if writes := propagationWrites(t, database, "propagation_leaf"); writes != want {
+				t.Errorf("the source's first second projects wrote %d child rows, want %d", writes, want)
+			}
+			requirePropagationKeys(t, database, "propagation_leaf", keys)
+			fillPropagationTable(t, database, classes, "propagation_leaf")
+			requirePropagationKeys(t, database, "propagation_leaf", reached)
+			changeRow(t, database, `delete from key_fills; update propagation_other set project_key = 'BETA'`)
+			requirePropagationKeys(t, database, "propagation_leaf", `{"project_key":"ALPHA", "target_project_keys":["BETA"]}`)
+		})
+	}
 }
 
-func TestASourcesFirstKeysStillReachTheRowsThatItsChangesName(t *testing.T) {
+// TestASourceThatMovesAsItGetsItsFirstSecondProjectsReachesTheRowsThatReadOnlyItsHome: such a row has its keys already, so
+// no fill would look at it again.
+func TestASourceThatMovesAsItGetsItsFirstSecondProjectsReachesTheRowsThatReadOnlyItsHome(t *testing.T) {
 	t.Parallel()
-	database, _ := openPropagationFixture(t)
-	changeRow(t, database, `insert into propagation_home (id) values (1);
-		alter table propagation_reverse disable trigger user;
-		insert into propagation_reverse (id, home_id) values (1, 1);
-		alter table propagation_reverse enable trigger user`)
-	changeRow(t, database, `update propagation_reverse set body = 'written'`)
-	requirePropagationKeys(t, database, "propagation_reverse", `{"owner":"deployment"}`)
-	if writes := propagationWrites(t, database, "propagation_home"); writes != 1 {
-		t.Errorf("the first keys of a row wrote %d of the rows that its Changes name, want 1", writes)
+	const nobody = `{"project_key":null, "owner":null, "parties":null}`
+	for _, move := range []struct {
+		name                        string
+		home                        int
+		update                      string
+		ofTheFormerID, ofTheOtherID string
+	}{
+		{"to another project", 1, `update propagation_link set home_id = 2, other_id = 2`, `{"project_key":"BETA", "owner":null, "parties":null}`, nobody},
+		{"to another owner", 3, `update propagation_link set home_id = 4, other_id = 2`, `{"project_key":null, "owner":"person:dave", "parties":["person:dave"]}`, nobody},
+		{"to more persons of one owner", 3, `update propagation_link set home_id = 5, other_id = 2`, `{"project_key":null, "owner":"person:carol", "parties":["person:carol","person:dave"]}`, nobody},
+		{"to another id", 1, `update propagation_link set id = 2, other_id = 2`, nobody, `{"project_key":"ALPHA", "owner":null, "parties":null}`},
+	} {
+		t.Run(move.name, func(t *testing.T) {
+			t.Parallel()
+			database, _ := openPropagationFixture(t)
+			changeRow(t, database, `insert into propagation_home (id, project_key, owner, parties) values (1, 'ALPHA', null, null), (2, 'BETA', null, null),
+				(3, null, 'person:carol', '{person:carol}'), (4, null, 'person:dave', '{person:dave}'), (5, null, 'person:carol', '{person:carol,person:dave}');
+				insert into propagation_other (id, project_key) values (1, null), (2, 'GAMMA')`)
+			changeRow(t, database, `insert into propagation_link (id, home_id, other_id) values (1, $1, 1)`, move.home)
+			changeRow(t, database, `insert into propagation_home_leaf (id, home_id) values (1, 1), (2, 2)`)
+			requirePropagationKeys(t, database, "propagation_link", `{"target_project_keys":null}`)
+			changeRow(t, database, move.update)
+			requirePropagationKeys(t, database, "propagation_link", `{"target_project_keys":["GAMMA"]}`)
+			requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from propagation_home_leaf t where id = 1`), move.ofTheFormerID)
+			requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from propagation_home_leaf t where id = 2`), move.ofTheOtherID)
+		})
+	}
+}
+
+func TestASourcesFirstKeysReachTheRowsThatItsChangesNameOnceTheirFillHasBegun(t *testing.T) {
+	t.Parallel()
+	for state, reached := range map[string]int{"absent": 0, "started": 1} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			database, _ := openPropagationFixture(t)
+			changeRow(t, database, `insert into propagation_home (id) values (1);
+				insert into propagation_above (id) values (1);
+				alter table propagation_reverse disable trigger user;
+				insert into propagation_reverse (id, home_id) values (1, 1);
+				alter table propagation_reverse enable trigger user`)
+			markPropagationFill(t, database, "propagation_above", state)
+			changeRow(t, database, `update propagation_reverse set body = 'written'`)
+			requirePropagationKeys(t, database, "propagation_reverse", `{"owner":"deployment"}`)
+			for table, want := range map[string]int{"propagation_above": reached, "propagation_home": 0} {
+				if writes := propagationWrites(t, database, table); writes != want {
+					t.Errorf("the first keys of a row wrote %d rows of %s, which its Changes name, want %d", writes, table, want)
+				}
+			}
+		})
 	}
 }
 
@@ -270,25 +336,16 @@ func TestAChildAndItsSourcesFirstKeysInOneTransactionAgree(t *testing.T) {
 	}
 }
 
-func TestASourcesFirstKeysReadTheChildsMarkAfterTheyWaitForItsOpenInsert(t *testing.T) {
+func TestASourcesFirstKeysWaitForAnOpenInsertOnceTheChildsFillHasBegun(t *testing.T) {
 	t.Parallel()
-	for _, locked := range []bool{true, false} {
-		t.Run(map[bool]string{true: "with the source's lock", false: "without the source's lock"}[locked], func(t *testing.T) {
+	for _, begun := range []bool{false, true} {
+		t.Run(map[bool]string{false: "before the fill", true: "once it has begun"}[begun], func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			database, classes := openPropagationFixture(t)
 			changeRow(t, database, `insert into propagation_home (id) values (1)`)
-			if !locked {
-				const lock = "perform 1 from public.propagation_home held where held.ctid = new.ctid for update;"
-				propagation, err := classes.propagateSQL("propagation_home", slices.Sorted(maps.Keys(classes)))
-				if err != nil {
-					t.Fatal(err)
-				}
-				unlocked := strings.Replace(propagation, lock, "", 1)
-				if unlocked == propagation {
-					t.Fatal("the propagation takes no lock on its own row to remove")
-				}
-				changeRow(t, database, unlocked)
+			if begun {
+				markPropagationFill(t, database, "propagation_child", "started")
 			}
 			child, childPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
 			if _, err := child.Exec(ctx, `insert into propagation_child (id, home_id) values (1, 1)`); err != nil {
@@ -297,34 +354,26 @@ func TestASourcesFirstKeysReadTheChildsMarkAfterTheyWaitForItsOpenInsert(t *test
 			source, sourcePID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
 			written := startRowSecurityStatement(t, ctx, source, `update propagation_home set project_key = 'ALPHA'`)
 			err, early := awaitBlockedBy(t, database, childPID, sourcePID, written)
-			if early == locked {
-				t.Errorf("the source's first keys answered beside the open insert: %t (%v), want %t", early, err, !locked)
-			}
-			markPropagationFill(t, database, "propagation_child", "started")
-			if early {
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := source.Commit(ctx); err != nil {
-					t.Fatal(err)
-				}
+			if early == begun {
+				t.Errorf("the source's first keys answered beside the open insert: %t (%v), want %t", early, err, !begun)
 			}
 			if err := child.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
 			if !early {
-				if err := testwait.Receive(t, "the source's first keys after the insert commits", written); err != nil {
-					t.Fatal(err)
-				}
-				if err := source.Commit(ctx); err != nil {
-					t.Fatal(err)
-				}
+				err = testwait.Receive(t, "the source's first keys after the insert commits", written)
 			}
-			want := `{"project_key":"ALPHA"}`
-			if !locked {
-				want = `{"project_key":null}`
+			if err != nil {
+				t.Fatal(err)
 			}
-			requirePropagationKeys(t, database, "propagation_child", want)
+			if err := source.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if !begun {
+				requirePropagationKeys(t, database, "propagation_child", `{"project_key":null}`)
+				fillPropagationTable(t, database, classes, "propagation_child")
+			}
+			requirePropagationKeys(t, database, "propagation_child", `{"project_key":"ALPHA"}`)
 		})
 	}
 }
@@ -357,5 +406,75 @@ func TestASessionsFirstRowReachesOlderAndLaterTiesBeforeTheirFillStarts(t *testi
 	for _, login := range []string{"carol", "dave"} {
 		requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from session_owners t where session_id = 'late' and login = $1`, login),
 			`{"project_key":"ALPHA", "owner":null, "parties":null}`)
+	}
+}
+
+// TestTheKeyFillCountsNoChangeOfAnotherWriterAsItsOwn: the fill gives a document its first keys and waits for a row below it,
+// whose writer changes the mark and commits. The fill counts that row as changed further only where a trigger writes more
+// than the key. The control compares the rows without locking them first.
+func TestTheKeyFillCountsNoChangeOfAnotherWriterAsItsOwn(t *testing.T) {
+	t.Parallel()
+	for _, table := range slices.Sorted(maps.Keys(storedRow)) {
+		for _, fill := range []struct {
+			name, further string
+			plant, unlock bool
+		}{
+			{name: "the writer alone", further: "0"},
+			{name: "a trigger that writes more", further: "1", plant: true},
+			{name: "control: no lock", further: "1", unlock: true},
+		} {
+			t.Run(table+"/"+fill.name, func(t *testing.T) {
+				t.Parallel()
+				ctx := testwait.Context(t)
+				database := openTestStore(t)
+				changeRow(t, database, `begin; set local session_replication_role = replica;
+					insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'carol');
+					insert into artifacts (id, ref_key, project_key, slug, name, kind, created_by) values ('`+firstKeysOne+`', 'ACME/notes', 'ACME', 'notes', 'notes.md', 'doc', '`+firstKeysCarol+`');
+					insert into comment_watermarks (artifact_id, seq) values ('`+firstKeysOne+`', 7);
+					insert into comment_list_marks (artifact_id, comment_id, seq) values ('`+firstKeysOne+`', '`+firstKeysTwo+`', 7);
+					insert into key_fills (table_name, started_at) values ('artifacts', now()), ('comment_list_marks', now()), ('comment_watermarks', now()); commit`)
+				if fill.plant {
+					changeRow(t, database, `create function writes_more() returns trigger language plpgsql as $$ begin new.seq := new.seq + 1; return new; end $$;
+						create trigger zzz_writes_more before update of project_key on `+table+` for each row execute function writes_more()`)
+				}
+				if fill.unlock {
+					var installed string
+					if err := database.Pool.QueryRow(ctx, `select pg_get_functiondef('public.artifacts_row_security_propagate()'::regprocedure)`).Scan(&installed); err != nil {
+						t.Fatal(err)
+					}
+					lock := regexp.MustCompile(`if current_setting\('` + regexp.QuoteMeta(keyFillTable) + `', true\) <> '' then\n  perform 1 from public\.` + table + ` t, [^\n]* for no key update of t;\nend if;\n`)
+					if locks := len(lock.FindAllString(installed, -1)); locks != 2 {
+						t.Fatalf("the propagation of artifacts locks the rows of %s %d times for the fill, want once for each of the new and the old row", table, locks)
+					}
+					changeRow(t, database, lock.ReplaceAllString(installed, ""))
+				}
+				writer, writerPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+				if _, err := writer.Exec(ctx, `update `+table+` set seq = 9 where artifact_id = $1`, firstKeysOne); err != nil {
+					t.Fatal(err)
+				}
+				filler, fillerPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+				if _, err := filler.Exec(ctx, `set local `+keyFillTable+` = 'artifacts'`); err != nil {
+					t.Fatal(err)
+				}
+				filled := startRowSecurityStatement(t, ctx, filler, `update artifacts set subject_project = subject_project where id = $1`, firstKeysOne)
+				if err, early := awaitBlockedBy(t, database, writerPID, fillerPID, filled); early {
+					t.Fatalf("the fill does not wait for the writer: %v", err)
+				}
+				if err := writer.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if err := testwait.Receive(t, "the fill after the writer has committed", filled); err != nil {
+					t.Fatal(err)
+				}
+				var key, passed, further string
+				if err := filler.QueryRow(ctx, `select project_key, current_setting($1), coalesce(nullif(current_setting($2, true), ''), '0') from `+table+` where artifact_id = $3 and seq >= 9`,
+					keysPassed+table, keysStrayed+table, firstKeysOne).Scan(&key, &passed, &further); err != nil {
+					t.Fatal(err)
+				}
+				if key != "ACME" || passed != "1" || further != fill.further {
+					t.Errorf("the row has the key %s, and the fill counts %s rows passed and %s changed further, want ACME, 1 and %s", key, passed, further, fill.further)
+				}
+			})
+		}
 	}
 }

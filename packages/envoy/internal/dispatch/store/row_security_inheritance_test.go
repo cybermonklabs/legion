@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -6,59 +8,9 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-)
 
-func TestDerivedContentKeepsTheAuthorRestrictionForFullMembers(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	ctx := context.Background()
-	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
-	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
-	const comment = "77777777-7777-4777-8777-777777777777"
-	const ask = "88888888-8888-4888-8888-888888888888"
-	changeRow(t, database, `insert into comments (id, issue_key, author, body, reader_person)
-		values ($1, 'ALPHA-1', '{"kind":"user","id":"carol"}', 'reserved comment', 'carol')`, comment)
-	changeRow(t, database, `insert into asks (id, issue_key, author, question, reader_person)
-		values ($1, 'ALPHA-1', '{"kind":"user","id":"carol"}', 'reserved question', 'carol')`, ask)
-	changeRow(t, database, `insert into comment_block_state (comment_id) values ($1) on conflict do nothing`, comment)
-	changeRow(t, database, `insert into comment_block_texts (comment_id, block_id, revision, text)
-		values ($1, 'b1', 1, 'reserved comment block')`, comment)
-	changeRow(t, database, `insert into ask_block_state (ask_id) values ($1) on conflict do nothing`, ask)
-	changeRow(t, database, `insert into ask_block_texts (ask_id, block_id, revision, text)
-		values ($1, 'b1', 1, 'reserved question block')`, ask)
-	changeRow(t, database, `insert into comment_deliveries (comment_id, target, attempt, delivery, state)
-		values ($1, 'session:recipient', 1, 'btw', 'sent')`, comment)
-	changeRow(t, database, `insert into events (issue_key, type, actor, payload, notify, seq)
-		values ('ALPHA-1', 'comment.created', '{"kind":"user","id":"carol"}', jsonb_build_object('id', $1::text), false, 1)`, comment)
-	for _, person := range []string{"carol", "dave"} {
-		err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `select set_config('dispatch.viewer_sees', 'ALPHA', true),
-				set_config('dispatch.viewer_open', 'true', true), set_config('dispatch.viewer_person', $1, true)`, person); err != nil {
-				return err
-			}
-			for _, table := range []string{"comment_block_state", "comment_block_texts", "ask_block_state", "ask_block_texts", "comment_deliveries", "events"} {
-				var count int
-				if err := tx.QueryRow(ctx, "select count(*) from public."+table).Scan(&count); err != nil {
-					return err
-				}
-				want := 0
-				if person == "carol" {
-					want = 1
-				}
-				if count != want {
-					t.Errorf("full member %s reads %d rows from %s, want %d", person, count, table, want)
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-}
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+)
 
 func TestLiveTargetsRemainPendingUntilTheirSourceKeysAreFilled(t *testing.T) {
 	t.Parallel()
@@ -68,9 +20,10 @@ func TestLiveTargetsRemainPendingUntilTheirSourceKeysAreFilled(t *testing.T) {
 		plant(t, database, "projects", map[string]any{"key": project})
 		plant(t, database, "issues", map[string]any{"key": project + "-1", "project_key": project})
 	}
-	const result = "99999999-9999-4999-8999-999999999999"
+	const result, document = "99999999-9999-4999-8999-999999999999", "99999999-9999-4999-8999-99999999999d"
+	plant(t, database, "artifacts", map[string]any{"id": document, "issue_key": "ALPHA-1", "project_key": "ALPHA", "slug": "spec", "name": "spec.md", "kind": "doc", "ref_key": "ALPHA-1/spec"})
 	plant(t, database, "check_results", map[string]any{
-		"id": result, "issue_key": "BETA-1", "check_issue_key": "ALPHA-1", "project_key": nil,
+		"id": result, "issue_key": "BETA-1", "check_issue_key": "ALPHA-1", "check_artifact_id": document, "project_key": nil,
 		"commit_sha": "1111111111111111111111111111111111111111", "verdict": "pass",
 		"target_project_keys": nil, "target_owner_required": nil, "target_parties": nil,
 	})
@@ -80,7 +33,7 @@ func TestLiveTargetsRemainPendingUntilTheirSourceKeysAreFilled(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select target_project_keys is null from check_result_retractions where result_id = $1`, result).Scan(&pending); err != nil || !pending {
 		t.Fatalf("unfilled source became an empty live target: pending=%t (%v)", pending, err)
 	}
-	keyRows(t, database, RowSecurityClasses, "check_results", "check_result_retractions")
+	keyRows(t, database, RowSecurityClasses, "artifacts", "check_results", "check_result_retractions")
 	var target []string
 	if err := database.Pool.QueryRow(ctx, `select target_project_keys from check_result_retractions where result_id = $1`, result).Scan(&target); err != nil || fmt.Sprint(target) != "[ALPHA]" {
 		t.Fatalf("filled source targets=%v (%v), want [ALPHA]", target, err)
@@ -115,12 +68,58 @@ func TestSearchRecordPredicateUsesTheSuppliedViewer(t *testing.T) {
 		{nil, false, "carol", false, false},
 	} {
 		var visible bool
-		err := database.Pool.QueryRow(ctx, "select coalesce(("+predicate+"), false) from (select '{ALPHA}'::text[] filter_project_keys, $4::boolean filter_projects_truncated, 'person:carol'::text maker_key, null::text maker_project_key) t", row.projects, row.open, row.person, row.truncated).Scan(&visible)
+		err := database.Pool.QueryRow(ctx, "select coalesce(("+predicate+"), false) from (select '{ALPHA}'::text[] filter_project_keys, $4::boolean filter_projects_truncated, 'person:carol'::text maker_key, null::text maker_project_key, true names_project, null::text acting_session) t", row.projects, row.open, row.person, row.truncated).Scan(&visible)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if visible != row.want {
 			t.Errorf("supplied viewer projects=%v full=%t person=%s truncated=%t visible=%t, want %t", row.projects, row.open, row.person, row.truncated, visible, row.want)
+		}
+	}
+}
+
+// TestAListCoversTheProjectsOnlyIfItHoldsEachOfThem holds the answer that shows a full member the rows marked for every
+// project.
+func TestAListCoversTheProjectsOnlyIfItHoldsEachOfThem(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	lists := []struct {
+		name string
+		list any
+		want bool
+	}{
+		{"a null list", nil, false},
+		{"an empty list", "{}", false},
+		{"a null alone", "{NULL}", false},
+		{"an unknown key alone", "{GONE}", false},
+		{"one project missing", "{ALPHA}", false},
+		{"one project missing beside a null", "{ALPHA,NULL}", false},
+		{"one project missing beside an unknown key", "{ALPHA,GONE}", false},
+		{"one project missing and the other twice", "{ALPHA,ALPHA}", false},
+		{"every project", "{ALPHA,BETA}", true},
+		{"every project beside a null", "{ALPHA,NULL,BETA}", true},
+		{"every project beside an unknown key", "{BETA,GONE,ALPHA}", true},
+		{"every project twice", "{ALPHA,BETA,BETA,ALPHA}", true},
+	}
+	covers := func(list any) bool {
+		t.Helper()
+		var all bool
+		if err := database.Pool.QueryRow(t.Context(), `select public.dispatch_projects_cover_all($1::text::text[])`, list).Scan(&all); err != nil {
+			t.Fatal(err)
+		}
+		return all
+	}
+	for _, row := range lists {
+		if !covers(row.list) {
+			t.Errorf("with no project at all, %s does not cover every project", row.name)
+		}
+	}
+	for _, project := range []string{"ALPHA", "BETA"} {
+		plant(t, database, "projects", map[string]any{"key": project})
+	}
+	for _, row := range lists {
+		if got := covers(row.list); got != row.want {
+			t.Errorf("%s covers every project: %t, want %t", row.name, got, row.want)
 		}
 	}
 }
@@ -191,6 +190,7 @@ func TestAnonymousSearchPredicatesNeedNoOwnerFunctionPrivileges(t *testing.T) {
 func TestProtectionMaintenancePreservesCommentSequenceGuards(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	ctx := context.Background()
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
@@ -317,14 +317,13 @@ func TestSearchRequestFunctionsKeepTheirAuditedParallelProperties(t *testing.T) 
 		{"public.dispatch_projects_cover_all(text[])", "s"},
 		{"public.dispatch_search_sees_every_project()", "s"},
 		{"public.dispatch_project_hidden_private(text,text[])", "s"},
-		{"public.session_title_readable(text,jsonb)", "s"},
+		{"public.dispatch_projects_unseen(text[],text[])", "s"},
+		{"public.session_title_readable(text)", "s"},
 		{"public.dispatch_search_items_policy()", "s"},
 		{"public.dispatch_search_items_statement(text,text,boolean,boolean)", "s"},
 		{"public.dispatch_search_condition_words(tsquery,integer,interval,jsonb)", "s"},
-		{"public.dispatch_embedding_project_keys_filled()", "s"},
+		{"public.dispatch_search_builtin_candidates(text,text,tsquery,text[],text[],text,text,timestamptz,timestamptz,jsonb)", "s"},
 		{"public.dispatch_search_project_share(text[])", "s"},
-		{"public.dispatch_search_coverage(text)", "s"},
-		{"public.dispatch_search_coverage_author_visible(text,text)", "s"},
 		{"public.dispatch_writer_keys(jsonb,text,text,boolean,text,text)", "s"},
 		{"public.dispatch_writer_keys(jsonb,text,text,boolean,text,text,text)", "s"},
 		{"public.dispatch_writer_keys(jsonb,text,text,boolean,text,text,boolean,text,text)", "s"},
@@ -334,9 +333,17 @@ func TestSearchRequestFunctionsKeepTheirAuditedParallelProperties(t *testing.T) 
 		{"public.dispatch_title_writer_keys(jsonb,text,text,boolean,text,text,text)", "s"},
 		{"public.dispatch_session_reader_person(text,timestamptz,boolean)", "s"},
 		{"public.user_threads_login(text)", "u"},
+		{"public.dispatch_session_recorded(text)", "s"},
+		{"public.dispatch_conversation_first(text,uuid)", "s"},
+		{"public.dispatch_session_of_another(text,text)", "s"},
+		{"public.dispatch_session_hidden(text,jsonb)", "u"},
+		{"public.dispatch_session_visible(text)", "u"},
+		{"public.dispatch_session_content_visible(text)", "u"},
+		{"public.session_clause_visible(text,jsonb,boolean)", "u"},
+		{"public.session_content_visible(text,jsonb)", "u"},
 		{"public.dispatch_search_coverage_facts()", "u"},
 		{"public.dispatch_search_items(text,text,tsquery,text[],text[],text,text,timestamptz,timestamptz,text,integer,tid[],text[],jsonb)", "u"},
-		{"public.dispatch_search_items_terms(tid[],text,jsonb)", "u"},
+		{"public.dispatch_search_items_terms(tid[],text,jsonb)", "s"},
 		{"public.dispatch_lock_going_inputs(uuid,text[],text[],uuid[],uuid[])", "u"},
 	} {
 		var parallel string
@@ -348,56 +355,5 @@ func TestSearchRequestFunctionsKeepTheirAuditedParallelProperties(t *testing.T) 
 		if parallel != function.parallel {
 			t.Errorf("%s parallel safety=%q, want %q", function.signature, parallel, function.parallel)
 		}
-	}
-}
-
-func TestParallelSearchHelpersKeepCanonicalAuthorLogins(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	seedContentProjects(t, database)
-	var kinds, windows []string
-	for index, kind := range []string{"comment", "ask"} {
-		for source, actor := range []map[string]any{
-			{"kind": "user", "id": " \t\n\v\f\rCaRoL \t\n\v\f\r"},
-			{"kind": "session", "id": "author-session", "owner": " \t\n\v\f\rCaRoL \t\n\v\f\r"},
-		} {
-			id := fmt.Sprintf("92000000-0000-4000-8000-%012d", 2*index+source)
-			plant(t, database, kind+"s", map[string]any{"id": id, "issue_key": "KEYCASE-1"})
-			plant(t, database, "graph_nodes", map[string]any{
-				"kind": kind, "id": id, "visibility": "author", "made_by": actor,
-			})
-			plant(t, database, "search_items", map[string]any{
-				"kind": kind, "id": id, "project_key": "SEEDA", "subject_project": "SEEDA", "issue_key": "KEYCASE-1",
-				"author":    map[string]any{"kind": "user", "id": "carol"},
-				"node_kind": kind, "node_id": id, "search": "astrolabium", "target_project_keys": []string{},
-				"target_owner_required": false, "target_parties": []string{},
-			})
-			window := "comment_block"
-			if kind == "ask" {
-				window = "ask_part"
-			}
-			kinds, windows = append(kinds, window), append(windows, kind+"/"+id+"#b1")
-		}
-	}
-	for _, person := range []string{"carol", "dave"} {
-		readAsTextSearcher(t, database, Viewer{Sees: []string{"SEEDA"}, Person: person, Open: true}, func(tx pgx.Tx) {
-			var candidates, visible int
-			if err := tx.QueryRow(t.Context(), `select count(*) from public.dispatch_search_condition_words(
-				'astrolabium'::tsquery, 100, interval '1 minute', jsonb_build_object('author', jsonb_build_object('kind', 'person', 'id', $1::text)))`,
-				person).Scan(&candidates); err != nil {
-				t.Fatal(err)
-			}
-			if err := tx.QueryRow(t.Context(), `select count(*) from unnest($1::text[], $2::text[]) as held(kind, id)
-				where public.dispatch_search_coverage_author_visible(held.kind, held.id)`, kinds, windows).Scan(&visible); err != nil {
-				t.Fatal(err)
-			}
-			want := 0
-			if person == "carol" {
-				want = 4
-			}
-			if candidates != want || visible != want {
-				t.Errorf("%s reads candidates=%d coverage=%d, want %d for both", person, candidates, visible, want)
-			}
-		})
 	}
 }

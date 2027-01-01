@@ -21,11 +21,16 @@ import {
   documentFrame,
   updateClocks,
 } from "./document-frames";
-import { clickWithRendererDiagnosis, settledState } from "./settled";
+import { untilRoutesSeeRequests } from "./held-press";
+import { clickWithRendererDiagnosis, setExpanded, settledState } from "./settled";
 import { asUser } from "./users";
 
-export function documentEditor(page: Page): Locator {
-  return page.getByRole("textbox", { name: "Document editor" });
+export interface PageReading {
+  readonly behindDialog?: boolean;
+}
+
+export function documentEditor(page: Page, { behindDialog = false }: PageReading = {}): Locator {
+  return page.getByRole("textbox", { includeHidden: behindDialog, name: "Document editor" });
 }
 
 export interface EditorModel {
@@ -106,8 +111,13 @@ export function connectedDot(scope: Page | Locator): Locator {
   return scope.getByRole("status", { name: "connected" });
 }
 
-export async function openSpec(page: Page, issueKey: string, text: string): Promise<void> {
-  await page.goto(`/issues/${issueKey}/spec`);
+export async function openSpec(
+  page: Page,
+  issueKey: string,
+  text: string,
+  options?: Parameters<Page["goto"]>[1]
+): Promise<void> {
+  await page.goto(`/issues/${issueKey}/spec`, options);
   await expect(documentEditor(page)).toContainText(text);
   await expect(connectedDot(page)).toHaveText("connected");
 }
@@ -152,9 +162,15 @@ export function actionBar(page: Page): Locator {
   return page.locator(".dispatch-action-bar");
 }
 
-export async function barAction(page: Page, label: "Comment" | "Suggest" | "Ask"): Promise<void> {
+export async function barAction(
+  page: Page,
+  label: "Comment" | "Suggest" | "Ask",
+  { behindDialog = false }: PageReading = {}
+): Promise<void> {
   await expect(actionBar(page)).toBeInViewport();
-  await actionBar(page).getByRole("button", { exact: true, name: label }).click();
+  await actionBar(page)
+    .getByRole("button", { exact: true, includeHidden: behindDialog, name: label })
+    .click();
 }
 
 export async function openFromSidebar(page: Page, name: "Agents" | "Inbox"): Promise<void> {
@@ -169,8 +185,8 @@ export function composer(page: Page): Locator {
   return page.getByRole("form", { name: "Comment composer" });
 }
 
-export function markSpan(page: Page, markId: string): Locator {
-  return documentEditor(page).locator(`[data-id="${markId}"]`);
+export function markSpan(page: Page, markId: string, reading?: PageReading): Locator {
+  return documentEditor(page, reading).locator(`[data-id="${markId}"]`);
 }
 
 export function markTexts(spans: Locator): Promise<Record<string, string>> {
@@ -178,7 +194,10 @@ export function markTexts(spans: Locator): Promise<Record<string, string>> {
     const texts: Record<string, string> = {};
     for (const element of elements) {
       const id = element.getAttribute("data-id") ?? "";
-      texts[id] = (texts[id] ?? "") + (element.textContent ?? "");
+      const copy = element.cloneNode(true) as Element;
+      // Another reader's caret in the marked text draws their name inside the mark.
+      for (const cursor of copy.querySelectorAll(".proof-collab-cursor")) cursor.remove();
+      texts[id] = (texts[id] ?? "") + (copy.textContent ?? "");
     }
     return texts;
   });
@@ -194,8 +213,12 @@ export function cursorLabel(page: Page, name: string): Locator {
   return page.locator(".proof-collab-cursor__label", { hasText: name });
 }
 
-export async function selectEditorText(page: Page, quote: string): Promise<void> {
-  await setEditorRange(documentEditor(page), { extent: "whole", quote });
+export async function selectEditorText(
+  page: Page,
+  quote: string,
+  reading?: PageReading
+): Promise<void> {
+  await setEditorRange(documentEditor(page, reading), { extent: "whole", quote });
   await actionBar(page).waitFor({ state: "visible" });
 }
 
@@ -281,6 +304,27 @@ async function setEditorRange(
   }, target);
 }
 
+export function tableCell(editor: Locator, text: string): Locator {
+  return editor.locator("th, td").filter({ hasText: new RegExp(`^${text}$`) });
+}
+
+export async function dragAcrossCells(page: Page, from: Locator, to: Locator): Promise<void> {
+  const middle = async (cell: Locator) => {
+    await expect(cell).toBeVisible();
+    const box = await cell.boundingBox();
+    if (box === null) throw new Error(`the cell ${cell} has no layout`);
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  };
+  await from.scrollIntoViewIfNeeded();
+  await to.scrollIntoViewIfNeeded();
+  const start = await middle(from);
+  const end = await middle(to);
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(end.x, end.y, { steps: 10 });
+  await page.mouse.up();
+}
+
 export async function deleteEditorText(page: Page, quote: string): Promise<void> {
   await selectEditorText(page, quote);
   await page.keyboard.press("Backspace");
@@ -294,6 +338,17 @@ export async function typeAtEnd(page: Page, text: string): Promise<void> {
 
 export function marginCard(page: Page, id: string): Locator {
   return page.locator(`[data-margin-item="${id}"]`);
+}
+
+export async function openMarginCard(page: Page, id: string): Promise<Locator> {
+  await expect(page.getByRole("article", { exact: true, name: "Document" })).toHaveAttribute(
+    "data-document-drawn",
+    "true"
+  );
+  const card = marginCard(page, id);
+  const toggle = card.getByRole("button", { expanded: false }).first();
+  await setExpanded("the margin thread", toggle, "open", card);
+  return card;
 }
 
 export function openedThreadCard(page: Page, project: string, rootId: string): Locator {
@@ -491,10 +546,13 @@ export interface DocumentSocketClose {
 
 export interface DocumentTransport {
   hold(): void;
-  holdServerFrames(): void;
+  holdServerFrames(select?: (frame: DocumentFrame) => boolean): void;
   release(): Promise<number>;
+  holdOpenings(): void;
+  releaseOpenings(): void;
   releaseServerFrames(): Promise<void>;
   sever(): Promise<void>;
+  severAfter(select: (frame: DocumentFrame) => boolean): void;
   closes(): readonly DocumentSocketClose[];
   clientFrames(): readonly DocumentFrame[];
   serverFrames(): readonly DocumentFrame[];
@@ -514,8 +572,6 @@ export interface DocumentTransport {
   ): { readonly update: number; readonly step2: number };
 }
 
-/**
- */
 export async function documentTransport(
   page: Page,
   { holding = false }: { holding?: boolean } = {}
@@ -529,18 +585,21 @@ export async function documentTransport(
     readonly pending: DocumentFrame[];
     readonly unanswered: DocumentFrame[];
     readonly forwarded: DocumentFrame[];
-    readonly answers: Map<DocumentFrame, string | Buffer>;
+    readonly answers: Map<DocumentFrame, DocumentFrame>;
   }
   const connects: (() => void)[] = [];
-  const heldServerFrames: { message: string | Buffer; route: WebSocketRoute }[] = [];
+  const heldServerFrames: { frame: DocumentFrame; route: WebSocketRoute }[] = [];
   const heldClientFrames: { frame: DocumentFrame; socket: Socket }[] = [];
   const clientFrames: DocumentFrame[] = [];
   const serverFrames: DocumentFrame[] = [];
   const live: Socket[] = [];
   const closes: DocumentSocketClose[] = [];
   let selectClientFrame: ((frame: DocumentFrame) => boolean) | undefined;
-  let holdingServerFrames = false;
+  let holdsServerFrame: ((frame: DocumentFrame) => boolean) | undefined;
+  let severAfterFrame: ((frame: DocumentFrame) => boolean) | undefined;
   let releasing = !holding;
+  let openings = Promise.resolve();
+  let releaseOpenings = () => {};
   let nextSocket = 0;
   let nextFrame = 0;
   const send = (socket: Socket, frame: DocumentFrame): boolean => {
@@ -553,14 +612,21 @@ export async function documentTransport(
     socket.server.send(frame.message);
     return true;
   };
-  const deliver = (socket: Socket, message: string | Buffer, acknowledgement: boolean) => {
-    if (acknowledgement && holdingServerFrames) {
-      heldServerFrames.push({ message, route: socket.route });
+  const deliver = (socket: Socket, frame: DocumentFrame) => {
+    if (holdsServerFrame?.(frame) === true) {
+      heldServerFrames.push({ frame, route: socket.route });
       return;
     }
-    socket.route.send(message);
+    socket.route.send(frame.message);
   };
-  await page.routeWebSocket(/\/ws\/doc\//u, (route) => {
+  const severSocket = async (socket: Socket) => {
+    if (!socket.closed) {
+      closes.push({ by: "sever", code: 1012, reason: "transport blip", socket: socket.id });
+    }
+    socket.closed = true;
+    await socket.route.close({ code: 1012, reason: "transport blip" });
+  };
+  await page.routeWebSocket(/\/ws\/doc\//u, async (route) => {
     const id = nextSocket++;
     const socket: Socket = {
       answers: new Map(),
@@ -600,37 +666,44 @@ export async function documentTransport(
       socket.server = server;
       live.push(socket);
       server.onClose((code, reason) => {
-        if (!closedBy("server", code, reason)) return;
+        closedBy("server", code, reason);
         void route.close({
           ...(code === undefined ? {} : { code }),
           ...(reason === undefined ? {} : { reason }),
         });
       });
       server.onMessage((message) => {
+        if (socket.closed) return;
         const frame = documentFrame(message, "server", nextFrame++, id);
         serverFrames.push(frame);
         if (frame.type !== MessageType.SyncStatus) {
-          deliver(socket, message, false);
+          deliver(socket, frame);
+          if (severAfterFrame?.(frame) === true) {
+            severAfterFrame = undefined;
+            live.splice(live.indexOf(socket), 1);
+            void severSocket(socket);
+          }
           return;
         }
         const answered = socket.forwarded.shift();
         if (answered === undefined) {
-          deliver(socket, message, true);
+          deliver(socket, frame);
           return;
         }
-        socket.answers.set(answered, message);
+        socket.answers.set(answered, frame);
         for (let first = socket.unanswered[0]; first !== undefined; first = socket.unanswered[0]) {
           const answer = socket.answers.get(first);
           if (answer === undefined) break;
           socket.answers.delete(first);
           socket.unanswered.shift();
-          deliver(socket, answer, true);
+          deliver(socket, answer);
         }
       });
       for (const frame of socket.pending.splice(0)) send(socket, frame);
     };
     if (releasing) connect();
     else connects.push(connect);
+    await openings;
   });
   return {
     clientFrames: () => clientFrames,
@@ -678,8 +751,14 @@ export async function documentTransport(
     hold: () => {
       releasing = false;
     },
-    holdServerFrames: () => {
-      holdingServerFrames = true;
+    holdOpenings: () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      openings = promise;
+      releaseOpenings = resolve;
+    },
+    releaseOpenings: () => releaseOpenings(),
+    holdServerFrames: (select = ({ type }) => type === MessageType.SyncStatus) => {
+      holdsServerFrame = select;
     },
     release: async () => {
       releasing = true;
@@ -690,26 +769,23 @@ export async function documentTransport(
       return held.length;
     },
     releaseServerFrames: async () => {
-      holdingServerFrames = false;
-      for (const { message, route } of heldServerFrames.splice(0)) {
-        route.send(message);
+      holdsServerFrame = undefined;
+      for (const { frame, route } of heldServerFrames.splice(0)) {
+        route.send(frame.message);
       }
     },
     sever: async () => {
-      for (const socket of live.splice(0)) {
-        if (!socket.closed) {
-          closes.push({ by: "sever", code: 1012, reason: "transport blip", socket: socket.id });
-        }
-        socket.closed = true;
-        await socket.route.close({ code: 1012, reason: "transport blip" });
-      }
+      for (const socket of live.splice(0)) await severSocket(socket);
+    },
+    severAfter: (select) => {
+      severAfterFrame = select;
     },
   };
 }
 
 export async function holdFirstRequest(
   page: Page,
-  url: RegExp,
+  url: RegExp | ((url: URL) => boolean),
   options: { method?: string } = {}
 ): Promise<{ held: Promise<Route> }> {
   const first = Promise.withResolvers<Route>();
@@ -722,6 +798,9 @@ export async function holdFirstRequest(
     }
     await route.continue();
   });
+  // A loaded page can send its next request around a route that was just set. One that is not
+  // loaded yet takes its routes with its first document.
+  if (page.url() !== "about:blank") await untilRoutesSeeRequests(page);
   return { held: first.promise };
 }
 

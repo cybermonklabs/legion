@@ -6,12 +6,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 )
-
-const keyFillControlVersion = 20261227022148
 
 func requireKeyFillPaused(t *testing.T, database *Store, when string, want bool) {
 	t.Helper()
@@ -21,41 +20,23 @@ func requireKeyFillPaused(t *testing.T, database *Store, when string, want bool)
 	}
 }
 
-func TestTheMigrationPausesTheKeyFillWhereADatabaseHoldsRows(t *testing.T) {
-	t.Parallel()
-	for name, row := range map[string]struct {
-		table  string
-		values map[string]any
-	}{
-		"no row":    {},
-		"a project": {"projects", map[string]any{"key": "ALPHA"}},
-		"an issue":  {"issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"}},
-		"an event":  {"events", map[string]any{"type": "issue.updated", "actor": map[string]any{"kind": "user", "id": "carol"}}},
-		"a session": {"agent_sessions", map[string]any{"id": "held"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			before := migrationBefore(t, keyFillControlVersion)
-			database := openMigratedTestStore(t, before)
-			if row.table != "" {
-				plant(t, database, row.table, row.values)
-			}
-			migrateAbove(t, database, before, latestVersion)
-			requireKeyFillPaused(t, database, "after the migration over a database with "+name, row.table != "")
-		})
-	}
-}
-
 func TestANewDatabaseHoldsOnlyRowsThatLeaveTheKeyFillRunning(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	var held bool
+	var held, watched bool
 	var nodes int
+	var goOn int
 	if err := database.Pool.QueryRow(t.Context(), `select exists (select from projects) or exists (select from issues)
-		or exists (select from events) or exists (select from agent_sessions), (select count(*) from graph_nodes)`).Scan(&held, &nodes); err != nil {
+		or exists (select from events) or exists (select from agent_sessions), (select count(*) from graph_nodes),
+		(select num_nonnulls(watched_until, first_started_at, size_at_first_start, graph_tuples_paused_at) <> 0 from key_fill_control),
+		(select go_on from key_fill_control)`).Scan(&held, &nodes, &watched, &goOn); err != nil {
 		t.Fatal(err)
 	}
-	if held || nodes == 0 {
-		t.Errorf("a new database holds a row of projects, issues, events or agent_sessions: %t, and %d rows of graph_nodes; want none and the migrations' own", held, nodes)
+	if held || nodes == 0 || watched {
+		t.Errorf("a new database holds a row of projects, issues, events or agent_sessions: %t, %d rows of graph_nodes, and a watch of the key fill: %t; want none, the migrations' own and none", held, nodes, watched)
+	}
+	if goOn != 0 {
+		t.Errorf("a new database has consumed resume number %d, want 0", goOn)
 	}
 	requireKeyFillPaused(t, database, "on a new database", false)
 }
@@ -66,19 +47,23 @@ func TestAnotherMigrateKeepsWhatTheOperatorChose(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			database := openTestStore(t)
 			plant(t, database, "projects", map[string]any{"key": "ALPHA"})
-			changeRow(t, database, `update key_fill_control set paused = $1`, paused)
+			changeRow(t, database, `update key_fill_control set paused = $1, go_on = 7`, paused)
 			if err := database.Migrate(t.Context()); err != nil {
 				t.Fatalf("migrate again: %v", err)
 			}
 			requireKeyFillPaused(t, database, "after another migrate run", paused)
+			var goOn int
+			if err := database.Pool.QueryRow(t.Context(), `select go_on from key_fill_control`).Scan(&goOn); err != nil || goOn != 7 {
+				t.Errorf("after another migrate run, consumed resume number = %d (%v), want 7", goOn, err)
+			}
 		})
 	}
 }
 
-func TestKeyFillsAreNotDoneWhilePausedOrWithoutTheirControl(t *testing.T) {
+func TestKeyFillsAreNotDoneWhilePausedOrWithAStepLeftOrWithoutTheirControl(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatalf("fill the keys: %v", err)
 	}
 	for _, step := range []struct {
@@ -88,6 +73,9 @@ func TestKeyFillsAreNotDoneWhilePausedOrWithoutTheirControl(t *testing.T) {
 	}{
 		{change: `update key_fill_control set paused = true`},
 		{change: `update key_fill_control set paused = false`, want: true},
+		{change: `update key_fill_control set watched_until = now() - interval '1 second'`, want: true},
+		{change: `insert into key_fills (table_name) values ('a_later_step')`},
+		{change: `update key_fills set done_at = now() where table_name = 'a_later_step'`, want: true},
 		{change: `delete from key_fill_control`},
 		{change: `drop table key_fill_control`, gone: true},
 	} {
@@ -109,13 +97,13 @@ func TestABackgroundBatchIsPacedWhetherOrNotItFailed(t *testing.T) {
 			clock.MoveAtEachArm(t)
 			var measured time.Duration
 			var walBytes int64
-			around := database.pausedAndPaced(clock, func(elapsed time.Duration, written int64) time.Duration {
+			around := database.pausedAndPaced(clock, func(_ float64, _ int64, elapsed time.Duration, written int64) time.Duration {
 				measured, walBytes = elapsed, written
 				if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 					_, err := tx.Exec(t.Context(), `lock table paced_batch in access exclusive mode nowait`)
 					return err
 				}); err != nil {
-					t.Errorf("the pace is read while a batch still holds its table: %v", err)
+					t.Errorf("the wait is asked for while a batch still holds its table: %v", err)
 				}
 				return 7 * time.Second
 			})
@@ -133,7 +121,7 @@ func TestABackgroundBatchIsPacedWhetherOrNotItFailed(t *testing.T) {
 				t.Errorf("the paced batch answers done=%t (%v), want its own answer %t (%v)", done, err, failure == nil, failure)
 			}
 			if measured != 2*time.Second || walBytes < 100_000 {
-				t.Errorf("the pace is given %s and %d bytes of write-ahead log, want 2s and at least the 100000 bytes the batch stored", measured, walBytes)
+				t.Errorf("the wait is asked for with %s and %d bytes of write-ahead log, want 2s and at least the 100000 bytes the batch stored", measured, walBytes)
 			}
 			if passed := clock.Now().Sub(time.Unix(0, 0)); passed != 9*time.Second {
 				t.Errorf("the batch and its wait take %s, want 2s and then 7s", passed)
@@ -145,7 +133,8 @@ func TestABackgroundBatchIsPacedWhetherOrNotItFailed(t *testing.T) {
 func TestNoRequestReadsOrChangesThePauseOfTheKeyFill(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	request, err := OpenRequestPool(t.Context(), database.Pool)
+	changeRow(t, database, asksAsStepTwo)
+	request, err := openRequestPoolAtItsShare(t.Context(), database.Pool)
 	if err != nil {
 		t.Fatalf("open the request pool: %v", err)
 	}
@@ -156,7 +145,7 @@ func TestNoRequestReadsOrChangesThePauseOfTheKeyFill(t *testing.T) {
 		`update public.key_fill_control set paused = false`,
 		`delete from public.key_fill_control`,
 	} {
-		if _, err := request.Exec(ctx, statement); !ReadSQLState(err).Is("42501") {
+		if _, err := request.Exec(ctx, statement); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 			t.Errorf("%s in a request: %v, want SQLSTATE 42501", statement, err)
 		}
 	}
@@ -185,12 +174,36 @@ func TestTheKeyFillHasOnePause(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	for _, row := range []struct{ statement, state string }{
-		{`insert into key_fill_control (paused) values (true)`, "23505"},
-		{`insert into key_fill_control (singleton, paused) values (false, true)`, "23514"},
-		{`update key_fill_control set paused = null`, "23502"},
+		{`insert into key_fill_control (paused) values (true)`, pgerrcode.UniqueViolation},
+		{`insert into key_fill_control (singleton, paused) values (false, true)`, pgerrcode.CheckViolation},
+		{`update key_fill_control set paused = null`, pgerrcode.NotNullViolation},
+		{`update key_fill_control set go_on = null`, pgerrcode.NotNullViolation},
 	} {
 		if _, err := database.Pool.Exec(t.Context(), row.statement); !ReadSQLState(err).Is(row.state) {
 			t.Errorf("%s: %v, want SQLSTATE %s", row.statement, err, row.state)
+		}
+	}
+}
+
+func TestTheKeyFillTakesOnlyAPaceInBounds(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	for _, row := range []struct{ pace, state string }{
+		{`duty = 0`, pgerrcode.CheckViolation},
+		{`duty = 0.0009`, pgerrcode.CheckViolation},
+		{`duty = 1.5`, pgerrcode.CheckViolation},
+		{`duty = 'NaN'`, pgerrcode.CheckViolation},
+		{`duty = null`, pgerrcode.NotNullViolation},
+		{`wal_bytes_per_second = 0`, pgerrcode.CheckViolation},
+		{`wal_bytes_per_second = null`, pgerrcode.NotNullViolation},
+	} {
+		if _, err := database.Pool.Exec(t.Context(), `update key_fill_control set `+row.pace); !ReadSQLState(err).Is(row.state) {
+			t.Errorf("a pace of %s: %v, want SQLSTATE %s", row.pace, err, row.state)
+		}
+	}
+	for _, pace := range []string{`duty = 0.001, wal_bytes_per_second = 1`, `duty = 1`} {
+		if _, err := database.Pool.Exec(t.Context(), `update key_fill_control set `+pace); err != nil {
+			t.Errorf("a pace of %s: %v, want it taken", pace, err)
 		}
 	}
 }

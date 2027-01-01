@@ -20,30 +20,32 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryaudit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func TestMain(m *testing.M) {
-	api.PanicOnMisnamedAbsentForTest()
 	os.Exit(storetest.MainEager(m))
 }
 
@@ -59,11 +61,12 @@ var commentColumns = []string{
 // records each topic under the event it carries, so a test can hold what the outbox sent against
 // what it recorded. It is always connected, so its connection never changes.
 type recorder struct {
+	envoybustest.NoBatches
 	mu     sync.Mutex
 	topics map[string][]string
 }
 
-func (r *recorder) WindowUntil(func() time.Time) bus.Sender { return r }
+func (r *recorder) WindowUntil(func() time.Time) envoybustest.Sender { return r }
 
 func (r *recorder) Connected() bool { return true }
 
@@ -80,15 +83,17 @@ func (r *recorder) PublishAsync(item contracts.Envelope) <-chan error {
 
 // Request takes a role forward to the role's holder, recording the envelope, whose topic is still
 // the role's.
-func (r *recorder) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (r *recorder) Request(_ string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return r.PublishAsync(item)
 }
 
 // PublishStoredAsync takes a role route kept on the role's kept lane, recording the envelope,
 // whose topic is still the role's.
-func (r *recorder) PublishStoredAsync(_ string, item contracts.Envelope, _ string) <-chan error {
+func (r *recorder) PublishStoredAsync(_ string, item contracts.Envelope, _ string, _ *envoybustest.KeptCopyIdentity) <-chan error {
 	return r.PublishAsync(item)
 }
+
+func (*recorder) AcknowledgedAt(<-chan error) time.Time { return time.Time{} }
 
 func (r *recorder) Probe(time.Duration) error { return nil }
 
@@ -102,17 +107,19 @@ func (r *recorder) sent(eventID string) []string {
 // (outbox.Deps.RoleClaims and Sessions): every role is held by s-heard, a live self-subscribed
 // session, so a role route is forwarded to it with a Request the recorder takes. It judges that
 // session on the package's own windows, as roles.Buckets does (roles.Windows).
-type heldRoles struct{ roles.Windows }
+type heldRoles struct{ roleresolution.Windows }
 
-func (heldRoles) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
-	return envoystore.RoleClaim{HolderSessionID: "s-heard"}, nil
+func (heldRoles) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
+	return roleresolution.RoleClaim{HolderSessionID: "s-heard"}, nil
 }
 
-func (heldRoles) Holder(context.Context, string) (session.SessionEntry, error) {
-	return session.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
+func (heldRoles) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
+	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
 }
 
-func (heldRoles) LastSeen(string) int64 { return 0 }
+func (heldRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{}
+}
 
 // heardEnvelope is the envelope id the stand-in listener mints for every send to s-heard.
 const heardEnvelope = "envelope-heard-1"
@@ -126,11 +133,11 @@ type rig struct {
 	broker   *events.Broker
 	sent     *recorder
 	// relay is the API server's relay of the delivery intents its writes commit
-	// (api.Background.RelayIntent, dispatch://INFRA-7343), which this rig's outbox is given as
-	// cmd/dispatch gives it: a comment's mention is a destination of its event, and the event is
-	// published only once the relay has settled it.
+	// (api.Background.RelayIntent), which this rig's outbox is given as cmd/dispatch gives it.
 	relay model.RelayFunc
 }
+
+const leaseNoRunOutlasts = "1 hour"
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
@@ -163,7 +170,9 @@ func newRig(t *testing.T) *rig {
 	}))
 	t.Cleanup(listener.Close)
 
-	database := storetest.Open(t)
+	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams[model.DeliveryClaimLapseSetting] = leaseNoRunOutlasts
+	})
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
 	t.Cleanup(func() {
@@ -270,46 +279,36 @@ func (r *rig) comment(t *testing.T, target, login, actor string, body map[string
 	return r.call(t, http.MethodPost, target, login, actor, body, http.StatusCreated)["id"].(string)
 }
 
-func withRecipientAccess(deps outbox.Deps) outbox.Deps {
-	deps.RecipientAccessRequired = access.RecipientAccessRequired
-	deps.RecipientMayReadStored = access.RecipientMayReadStored
-	return deps
-}
-
-// publishAll runs the real outbox until every event is published.
+// publishAll runs the real outbox until every event is published and every delivery intent is
+// settled. The events alone do not say so: an attempt that waited behind a newer one settles after
+// its event is published.
 func (r *rig) publishAll(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		outbox.New(withRecipientAccess(outbox.Deps{
+		outbox.New(outbox.Deps{
 			Store: r.database, Publisher: r.sent, Broker: r.broker, Listen: r.database.Pool.Listener,
 			RoleClaims: heldRoles{}, Sessions: heldRoles{},
 			Intents: r.relay,
-		})).Run(ctx)
+		}).Run(ctx)
 	}()
 	defer func() {
 		cancel()
 		<-stopped
 	}()
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		var unpublished int
+	testwait.Until(t, "the outbox to publish every event and settle every delivery intent (unpublished, pending)", func() ([2]int, bool) {
+		var unpublished, pending int
 		if err := r.database.Pool.QueryRow(context.Background(), `
-			select count(*) from events
-			where published_at is null and coalesce(payload ->> 'pending', 'false') <> 'true'
-		`).Scan(&unpublished); err != nil {
-			t.Fatalf("count unpublished events: %v", err)
+			select (select count(*) from event_delivery
+			        where published_at is null and coalesce(payload ->> 'pending', 'false') <> 'true'),
+			       (select count(*) from delivery_intents where state = 'pending')
+		`).Scan(&unpublished, &pending); err != nil {
+			t.Fatalf("count unpublished events and pending delivery intents: %v", err)
 		}
-		if unpublished == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the outbox left %d events unpublished", unpublished)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return [2]int{unpublished, pending}, unpublished == 0 && pending == 0
+	})
 }
 
 // query runs one statement and returns its column names and its rows, every column read as text.
@@ -484,7 +483,7 @@ func (r *rig) expectAddressedAsRecorded(t *testing.T, row map[string]string) {
 	t.Helper()
 	var recorded []string
 	if err := r.database.Pool.QueryRow(context.Background(),
-		`select published_destinations from events where id = $1::bigint`, row["event_id"]).Scan(&recorded); err != nil {
+		`select published_destinations from event_delivery where id = $1::bigint`, row["event_id"]).Scan(&recorded); err != nil {
 		t.Fatalf("read event %s's destinations: %v", row["event_id"], err)
 	}
 	sent := r.sent.sent(row["event_id"])
@@ -508,7 +507,7 @@ func (r *rig) expectAddressedAsRecorded(t *testing.T, row map[string]string) {
 	if session, ok := strings.CutPrefix(row["target"], "session:"); ok {
 		subject = contracts.LegacyAgentSubject(session)
 	} else if role, ok := strings.CutPrefix(row["target"], "role:"); ok {
-		subject = contracts.RoleTopicPrefix + role
+		subject = subjectnamestest.RoleTopic(role)
 	}
 	want := fmt.Sprint(subject != "" && slices.Contains(recorded, subject))
 	if row["addressed"] != want {
@@ -982,6 +981,79 @@ func TestTheTraceWritesItsFiveSectionsInOrder(t *testing.T) {
 	})
 }
 
+// trace.sql runs under psql too, so it states the rule of asks/rows.NodeStateOf in its own SQL. The
+// two answer the same for an ask that no node holds, for each state that a node states and for a
+// state that was taken back.
+func TestTheTraceStatesAnAskAsAReadOfItDoes(t *testing.T) {
+	r := newRig(t)
+	facts.LetRowsDiffer(t, r.database.Pool)
+	r.call(t, http.MethodPost, "/api/v1/projects", "alice", "", map[string]any{"key": "ACME", "name": "Acme"}, http.StatusCreated)
+	issue, _ := createIssue(t, r, "ACME", "Ask", "An ask.\n")
+	ctx := context.Background()
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if _, err := r.database.Pool.Exec(ctx, statement, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range []struct {
+		name, row string
+		node      bool
+		states    []string
+		takenBack bool
+		want      string
+	}{
+		{name: "no node, open", row: "open", want: "open"},
+		{name: "no node, answered", row: "answered", want: "answered"},
+		{name: "a node that states nothing", row: "answered", node: true, want: "open"},
+		{name: "a node that states open", row: "answered", node: true, states: []string{"open"}, want: "open"},
+		{name: "a node that states answered", row: "open", node: true, states: []string{"answered"}, want: "answered"},
+		{name: "a node that states resolved after answered", row: "open", node: true, states: []string{"answered", "resolved"}, want: "resolved"},
+		{name: "a state that was taken back", row: "answered", node: true, states: []string{"answered"}, takenBack: true, want: "open"},
+	} {
+		ask := r.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", "", "s-asker", map[string]any{"question": row.name + "?"}, http.StatusCreated)["id"].(string)
+		reply := r.comment(t, "/api/v1/issues/"+issue+"/comments", "alice", "", map[string]any{"body": "Which one?", "ask_id": ask})
+		exec(`delete from graph_tuples where from_kind = $1 and from_id = $2 and kind = $3`, graphstore.KindAsk, ask, graphstore.TupleAnswerState)
+		exec(`update asks set state = $2::text, answer = case $2::text when 'answered' then jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'at', now()) end
+			where id = $1`, ask, row.row)
+		if !row.node {
+			exec(`update asks set node_kind = null, node_address = null where id = $1`, ask)
+		}
+		state := func(to string, asserted bool) {
+			t.Helper()
+			if err := pgx.BeginFunc(ctx, r.database.Pool, func(tx pgx.Tx) error {
+				return graphstore.Write(ctx, tx, nil, []graphstore.Tuple{{
+					FromKind: graphstore.KindAsk, FromID: ask, Attribute: graphstore.TupleAnswerState, ToKind: graphstore.KindValue, ToID: to,
+					At: time.Now(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent, Asserted: asserted,
+				}})
+			}); err != nil {
+				t.Fatalf("%s: state %s: %v", row.name, to, err)
+			}
+		}
+		for _, to := range row.states {
+			state(to, true)
+		}
+		if row.takenBack {
+			state(row.states[len(row.states)-1], false)
+		}
+		var read string
+		if err := r.database.Pool.QueryRow(ctx, `select `+askrows.NodeStateOf(`a`)+` from asks a where a.id = $1`, ask).Scan(&read); err != nil {
+			t.Fatalf("%s: read the ask's state: %v", row.name, err)
+		}
+		traced := ""
+		for _, result := range readResults(t, r.run(t, deliveryaudit.TraceSQL, map[string]string{"comment": reply}), "section") {
+			for _, line := range result.rows {
+				if line["section"] == "thread" && line["kind"] == "ask" {
+					traced = line["ask_state"]
+				}
+			}
+		}
+		if read != row.want || traced != row.want {
+			t.Errorf("%s: a read says %q and the trace %q, want %q", row.name, read, traced, row.want)
+		}
+	}
+}
+
 // TestCommentsSQLRoleMentionSessionFallsBackToLatestAttempt verifies that comments.sql reads
 // mention_session_id from the latest comment_deliveries attempt when comment_mentions.resolved_session_id
 // is null (a role mention written without a pre-commit listener lookup, dispatch://INFRA-7343 W3).
@@ -1083,6 +1155,18 @@ func TestTheAuditRunsInAReadOnlyTransaction(t *testing.T) {
 	}
 	if !absent {
 		t.Error("the table the refused statement would have made exists")
+	}
+}
+
+func TestTheAuditMaySitIdleWhileItsOutputIsRead(t *testing.T) {
+	database := storetest.Open(t)
+	var out bytes.Buffer
+	if err := deliveryaudit.Run(context.Background(), database.Pool.Config().ConnString(),
+		"select current_setting('idle_in_transaction_session_timeout')::interval = interval '5 minutes 15 seconds' as bound;\n", nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "bound\nt\n" {
+		t.Errorf("the runner wrote %q, want its transaction to sit idle for up to 5 minutes 15 seconds", out.String())
 	}
 }
 

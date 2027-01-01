@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -33,14 +35,14 @@ func newCodexBridgeCommand(stdout, stderr io.Writer) *cobra.Command {
 		if err != nil {
 			return clicmd.Refuse(cmd, "%v", err)
 		}
-		cfg, err := codexBridgeConfig(argv, os.Environ())
+		cfg, err := codexBridgeConfig(argv, os.Environ(), stderr)
 		if err != nil {
 			redact.PrintRefusal(stderr, "legion codex-bridge", err)
 			return 2
 		}
 		cfg.Warn = func(message string) { _, _ = fmt.Fprintln(stderr, "legion codex-bridge:", message) }
 		if err := codexbridge.Run(ctx, cfg, cmd.InOrStdin(), stdout); err != nil {
-			if !errors.Is(err, context.Canceled) {
+			if ctx.Err() == nil {
 				redact.PrintRefusal(stderr, "legion codex-bridge", err)
 				return 1
 			}
@@ -51,7 +53,7 @@ func newCodexBridgeCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-func codexBridgeConfig(argv, env []string) (codexbridge.Config, error) {
+func codexBridgeConfig(argv, env []string, stderr io.Writer) (codexbridge.Config, error) {
 	if len(argv) < 2 || !filepath.IsAbs(argv[0]) || argv[1] != "app-server" {
 		return codexbridge.Config{}, errors.New("after -- supply an absolute Codex executable followed by app-server")
 	}
@@ -67,7 +69,8 @@ func codexBridgeConfig(argv, env []string) (codexbridge.Config, error) {
 		ResumeTranscript: shimwire.EnvValue(env, "LEGION_CODEX_RESUME_TRANSCRIPT"),
 		Marketplace:      shimwire.EnvValue(env, "LEGION_CODEX_MARKETPLACE"),
 	}
-	if gatewayPath := shimwire.EnvValue(env, runtime.CodexShellGatewayVariable); gatewayPath != "" {
+	if slices.ContainsFunc(env, func(pair string) bool { return strings.HasPrefix(pair, runtime.CodexShellGatewayVariable+"=") }) {
+		gatewayPath := shimwire.EnvValue(env, runtime.CodexShellGatewayVariable)
 		home := shimwire.EnvValue(env, runtime.CodexHomeVariable)
 		bootToken := shimwire.EnvValue(env, "LEGION_BOOT_TOKEN_FILE")
 		cfg.ShellArgs = func(privateDir string) ([]string, error) {
@@ -94,7 +97,7 @@ func codexBridgeConfig(argv, env []string) (codexbridge.Config, error) {
 			return cmd.Run()
 		}
 		cfg.Lifecycle = func(ctx context.Context, nativeEnv []string) (io.WriteCloser, error) {
-			return startCodexLifecycle(ctx, nativeEnv, dir, bun, entry, argv[0])
+			return startCodexLifecycle(ctx, nativeEnv, dir, bun, entry, argv[0], stderr)
 		}
 	}
 	return cfg, nil

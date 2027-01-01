@@ -1,6 +1,9 @@
+//go:build testhooks
+
 package store
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"testing"
@@ -16,11 +19,14 @@ type keyLookupCase struct {
 	key, insert                        string
 	direct, call, rows                 string
 	held                               []string
+	owner                              string
 }
+
+func (lookup keyLookupCase) ownKey() string { return cmp.Or(lookup.owner, keyLookupOwner) }
 
 const (
 	keyLookupOwner    = "looked-up"
-	keyLookupLabels   = `unnest('{copied,hidden,open,owned,reserved,unfilled}'::text[]) label`
+	keyLookupLabels   = `unnest('{copied,hidden,open,owned,unfilled}'::text[]) label`
 	keyLookupDocument = `md5($1::text)::uuid`
 	keyLookupWholeDoc = `md5('the document of every block ask')::uuid`
 	keyLookupBlocks   = `array(select $1::text || label || 1 from ` + keyLookupLabels + `)`
@@ -42,15 +48,28 @@ var keyLookupCases = []keyLookupCase{
 		held: []string{"copied", "hidden", "open", "owned", "unfilled"},
 	},
 	{
+		table: "comments", function: "dispatch_direct_message_keys", arguments: "text", result: "TABLE(id uuid)",
+		index: "comments_direct_roots", searched: "lower(", rowIndex: "comments_pkey",
+		key: "id::text",
+		insert: `insert into comments (author, body, direct_session_id)
+			select jsonb_build_object('kind', 'user', 'id', upper($1::text)), $2::text, 'worker' from generate_series(1, $3::int)`,
+		direct: `direct_session_id is not null and reply_to is null and author->>'kind' = 'user' and lower(author->>'id') = $1`,
+		call:   "public.dispatch_direct_message_keys($1)",
+		rows:   "select id::text from public.comments where id = any(array(select found.id from public.dispatch_direct_message_keys($1) found))",
+		held:   []string{"copied", "hidden", "open", "owned", "unfilled"},
+		owner:  "looked-up-in-comments",
+	},
+	{
 		table: "asks", function: "dispatch_session_ask_keys", arguments: "text[]", result: "TABLE(id uuid)",
 		index: "asks_session_author_created_at_id_idx", searched: "'id'::text)", rowIndex: "asks_pkey",
 		key: "id::text",
 		insert: `insert into asks (issue_key, author, question)
-			select 'KEYCASE-1', jsonb_build_object('kind', 'session', 'id', $1::text), $2::text from generate_series(1, $3::int)`,
+			select 'KEYCASE-1', jsonb_build_object('kind', 'session', 'id', $1::text)
+				|| case $2::text when 'open' then '{"project":"SEEDA"}' when 'hidden' then '{"project":"SEEDB"}' else '{}' end::jsonb, $2::text from generate_series(1, $3::int)`,
 		direct: `author->>'kind' = 'session' and author->>'id' = $1`,
 		call:   "public.dispatch_session_ask_keys(array[$1::text])",
 		rows:   "select id::text from public.asks where id = any(array(select found.id from public.dispatch_session_ask_keys(array[$1::text]) found))",
-		held:   []string{"hidden", "open", "owned", "reserved", "unfilled"},
+		held:   []string{"hidden", "open", "unfilled"},
 	},
 	{
 		table: "asks", function: "dispatch_ask_block_keys", arguments: "uuid[], text[]", result: "TABLE(id uuid)",
@@ -64,7 +83,7 @@ var keyLookupCases = []keyLookupCase{
 		call: "public.dispatch_ask_block_keys(array[" + keyLookupWholeDoc + "], " + keyLookupBlocks + ")",
 		rows: `select id::text from public.asks where id = any(array(
 			select found.id from public.dispatch_ask_block_keys(array[` + keyLookupWholeDoc + `], ` + keyLookupBlocks + `) found))`,
-		held: []string{"hidden", "open", "owned", "reserved", "unfilled"},
+		held: []string{"hidden", "open", "unfilled"},
 	},
 	{
 		table: "asks", function: "dispatch_ask_anchor_keys", arguments: "uuid[]", result: "TABLE(id uuid)",
@@ -76,7 +95,7 @@ var keyLookupCases = []keyLookupCase{
 		call:   "public.dispatch_ask_anchor_keys(array[" + keyLookupDocument + "])",
 		rows: `select id::text from public.asks where id = any(array(
 			select found.id from public.dispatch_ask_anchor_keys(array[` + keyLookupDocument + `]) found))`,
-		held: []string{"hidden", "open", "owned", "reserved", "unfilled"},
+		held: []string{"hidden", "open", "unfilled"},
 	},
 	{
 		table: "comments", function: "dispatch_comment_anchor_keys", arguments: "uuid[]", result: "TABLE(id uuid)",
@@ -88,7 +107,7 @@ var keyLookupCases = []keyLookupCase{
 		call:   "public.dispatch_comment_anchor_keys(array[" + keyLookupDocument + "])",
 		rows: `select id::text from public.comments where id = any(array(
 			select found.id from public.dispatch_comment_anchor_keys(array[` + keyLookupDocument + `]) found))`,
-		held: []string{"copied", "hidden", "open", "owned", "reserved", "unfilled"},
+		held: []string{"hidden", "open", "unfilled"},
 	},
 	{
 		table: "embeddings", function: "dispatch_embedding_window_keys", arguments: "text, text[]", result: "TABLE(id text)",
@@ -101,7 +120,7 @@ var keyLookupCases = []keyLookupCase{
 		call: "public.dispatch_embedding_window_keys('message_block', array[$1::text])",
 		rows: `select id from public.embeddings where kind = 'message_block' and id = any(array(
 			select found.id from public.dispatch_embedding_window_keys('message_block', array[$1::text]) found))`,
-		held: []string{"copied", "hidden", "open", "owned", "reserved", "unfilled"},
+		held: []string{"copied", "hidden", "open", "owned", "unfilled"},
 	},
 	{
 		table: "issue_external_links", function: "dispatch_external_link_keys", arguments: "text[]", result: "TABLE(url text)",
@@ -155,13 +174,12 @@ var keyLookupCases = []keyLookupCase{
 }
 
 func (lookup keyLookupCase) protection(label string) string {
-	columns := map[string]string{
-		"copied":   "project_key = 'SEEDA'",
-		"hidden":   "project_key = 'SEEDB'",
-		"open":     "project_key = 'SEEDA'",
-		"owned":    "project_key = null, owner = 'person:carol', parties = '{person:carol}'",
-		"reserved": "project_key = 'SEEDA', reader_person = 'carol'",
-		"unfilled": "project_key = null",
+	columns := RowSecurityClasses[lookup.table].KeyColumn() + map[string]string{
+		"copied":   " = 'SEEDA'",
+		"hidden":   " = 'SEEDB'",
+		"open":     " = 'SEEDA'",
+		"owned":    " = null, owner = 'person:carol', parties = '{person:carol}'",
+		"unfilled": " = null",
 	}[label]
 	if label == "unfilled" || !slices.Contains(lookup.held, "copied") {
 		return columns
@@ -220,17 +238,18 @@ func TestAKeyLookupFunctionGivesTheKeysItsPolicyAdmits(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
 	written := map[string]map[string]string{}
 	for _, lookup := range keyLookupCases {
 		labels := map[string]string{}
 		for _, label := range lookup.held {
-			labels[lookup.write(t, database, keyLookupOwner, label, 1)[0]] = label
+			labels[lookup.write(t, database, lookup.ownKey(), label, 1)[0]] = label
 		}
 		lookup.write(t, database, "another", "open", 1)
-		written[lookup.function] = labels
+		written[lookup.function+" "+lookup.table] = labels
 	}
 	outsider := Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}
-	every := []string{"copied", "hidden", "open", "owned", "reserved", "unfilled"}
+	every := []string{"copied", "hidden", "open", "owned", "unfilled"}
 	for _, reader := range []struct {
 		name    string
 		viewer  Viewer
@@ -240,14 +259,14 @@ func TestAKeyLookupFunctionGivesTheKeysItsPolicyAdmits(t *testing.T) {
 		{"a full member of the private project", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true}, false, []string{"copied", "hidden", "open", "owned", "unfilled"}},
 		{"a full member outside it", outsider, false, []string{"open", "owned", "unfilled"}},
 		{"a limited member", Viewer{Sees: []string{"SEEDA"}, Person: "dave"}, false, []string{"open"}},
-		{"the reader of a reserved item", Viewer{Sees: []string{"SEEDA"}, Person: "carol"}, false, []string{"open", "owned", "reserved"}},
+		{"a limited member who is a party of a row with no project", Viewer{Sees: []string{"SEEDA"}, Person: "carol"}, false, []string{"open", "owned"}},
 		{"a session of the private project", Viewer{Sees: []string{"SEEDB"}, Session: "key-lookup-session"}, false, []string{"hidden"}},
 		{"no viewer", Viewer{}, false, nil},
 		{"the owner's work inside a request with a viewer", outsider, true, every},
 		{"the owner's work with no viewer", Viewer{}, true, every},
 	} {
 		for _, lookup := range keyLookupCases {
-			t.Run(reader.name+"/"+lookup.function, func(t *testing.T) {
+			t.Run(reader.name+"/"+lookup.function+" "+lookup.table, func(t *testing.T) {
 				want := slices.DeleteFunc(slices.Clone(reader.want), func(label string) bool { return !slices.Contains(lookup.held, label) })
 				readAsTextSearcher(t, database, reader.viewer, func(tx pgx.Tx) {
 					if reader.asOwner {
@@ -261,7 +280,7 @@ func TestAKeyLookupFunctionGivesTheKeysItsPolicyAdmits(t *testing.T) {
 						"select " + lookup.key + " from public." + lookup.table + " where " + lookup.direct,
 						lookup.rows,
 					} {
-						if got := lookup.read(t, tx, statement, keyLookupOwner, written[lookup.function]); !slices.Equal(got, want) {
+						if got := lookup.read(t, tx, statement, lookup.ownKey(), written[lookup.function+" "+lookup.table]); !slices.Equal(got, want) {
 							t.Errorf("%s gives %v, want %v", statement, got, want)
 						}
 					}
@@ -301,7 +320,7 @@ func (lookup keyLookupCase) reads(t *testing.T, database *Store, asRequest bool,
 		}
 	}
 	var raw []byte
-	if err := tx.QueryRow(t.Context(), "explain (analyze, buffers, format json) "+statement, keyLookupOwner).Scan(&raw); err != nil {
+	if err := tx.QueryRow(t.Context(), "explain (analyze, buffers, format json) "+statement, lookup.ownKey()).Scan(&raw); err != nil {
 		t.Fatalf("explain %s as a request %t: %v", statement, asRequest, err)
 	}
 	if _, err := tx.Exec(t.Context(), "reset role"); err != nil {
@@ -323,12 +342,12 @@ func TestAKeyLookupKeepsTheIndexThatThePolicyTakesFromTheDirectCondition(t *test
 	const others = 2000
 	for _, lookup := range keyLookupCases {
 		for _, label := range lookup.held {
-			lookup.write(t, database, keyLookupOwner, label, 1)
+			lookup.write(t, database, lookup.ownKey(), label, 1)
 		}
 		lookup.write(t, database, "another", "open", others)
 	}
 	for _, lookup := range keyLookupCases {
-		t.Run(lookup.function, func(t *testing.T) {
+		t.Run(lookup.function+" "+lookup.table, func(t *testing.T) {
 			changeRow(t, database, "vacuum (analyze) public."+lookup.table)
 			own := int64(len(lookup.held))
 			few := 2 * own
@@ -361,17 +380,21 @@ func TestOnlyARequestAndTheOwnerRunTheKeyLookupFunctions(t *testing.T) {
 		var definer, stable, parallel, pinned, public, limited, request bool
 		var result string
 		var grantees []string
+		settings := []string{"search_path=pg_catalog, public, pg_temp"}
+		if lookup.function == keyLookupOfEachItem {
+			settings = append(settings, "plan_cache_mode=force_generic_plan")
+		}
 		if err := database.Pool.QueryRow(t.Context(), `select p.prosecdef, p.provolatile = 's', p.proparallel = 's',
-			coalesce(p.proconfig = array['search_path=pg_catalog, public, pg_temp'], false),
+			coalesce(p.proconfig = $4::text[], false),
 			has_function_privilege('public'::name, p.oid, 'EXECUTE'), has_function_privilege($2::name, p.oid, 'EXECUTE'),
 			has_function_privilege($3::name, p.oid, 'EXECUTE'), pg_get_function_result(p.oid),
-			array(select distinct granted.grantee::regrole::text from aclexplode(p.proacl) granted where granted.grantee <> p.proowner)
-			from pg_catalog.pg_proc p where p.oid = ($1::text)::regprocedure`, "public."+lookup.function+"("+lookup.arguments+")", LimitedReaderRole, RequestRole).
+			array(select distinct granted.grantee::regrole::text from aclexplode(p.proacl) granted where granted.grantee <> p.proowner order by 1)
+			from pg_catalog.pg_proc p where p.oid = ($1::text)::regprocedure`, "public."+lookup.function+"("+lookup.arguments+")", LimitedReaderRole, RequestRole, settings).
 			Scan(&definer, &stable, &parallel, &pinned, &public, &limited, &request, &result, &grantees); err != nil {
 			t.Fatalf("%s: %v", lookup.function, err)
 		}
-		if !definer || !stable || !parallel || !pinned || public || limited || !request || !slices.Equal(grantees, []string{RequestRole}) {
-			t.Errorf("%s: owner-run %t, stable %t, parallel safe %t, pinned %t, PUBLIC %t, read login %t, request %t, granted to %v; want true, true, true, true, false, false, true and the request role alone",
+		if !definer || !stable || !parallel || !pinned || public || limited || !request || !slices.Equal(grantees, []string{RequestRole, OpenRole}) {
+			t.Errorf("%s: owner-run %t, stable %t, parallel safe %t, its settings alone %t, PUBLIC %t, read login %t, request %t, granted to %v; want true, true, true, true, false, false, true and the two request roles alone",
 				lookup.function, definer, stable, parallel, pinned, public, limited, request, grantees)
 		}
 		if result != lookup.result {

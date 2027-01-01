@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import {
   appendFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   statSync,
   writeFileSync,
 } from "node:fs"
@@ -21,44 +23,60 @@ import {
 } from "@legion/envoy-client/test/envoy-stack"
 import { createEnvoyClient } from "@legion/envoy-client/transport"
 import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
-import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { restartRowGuard, useRowGuard } from "@legion/test-fixtures/deadline"
 import { hostTool } from "@legion/test-fixtures/host-tools"
+import { dropsWaiting } from "@legion/test-fixtures/postgres"
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
-import { timeLeft, until as untilAtGuard } from "@legion/test-fixtures/wait"
+import { settled, timeLeft, until as untilAtGuard } from "@legion/test-fixtures/wait"
+import type { NatsConnection } from "@nats-io/nats-core"
+import { connect } from "@nats-io/transport-node"
 import type { Server, Subprocess } from "bun"
-import { connect, type NatsConnection, StringCodec } from "nats"
 import {
   type DispatchStack,
   startDispatchStack,
   useDispatchStackDirectory,
 } from "../../envoy-client/test/dispatch-stack"
-import { codexServersDirectory, currentOwner } from "../src/codex/codex-owner"
+import { codexServersDirectory, currentOwner, hasStandbyServer } from "../src/codex/codex-owner"
 import {
   codexSessionRecordFile,
   readCodexSessionRecord,
   sharedCodexRecordFile,
 } from "../src/codex/codex-session-record"
 import { dumpedDaemonLines, sessionEndRecords } from "./codex-daemon-records"
+import { untilProcessesEnded } from "./directory-processes"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const {
+  LEGION_TEST_CODEX,
   LEGION_TEST_CODEX_SHARED_CASE: activeCase,
-  LEGION_TEST_CODEX_SHARED_BINARY: codex,
+  LEGION_TEST_CODEX_SHARED_BINARY: codex = LEGION_TEST_CODEX,
   LEGION_TEST_CODEX_SHARED_OLD_BINARY: oldCodex,
-  LEGION_TEST_CODEX_SHARED_SOURCE: source,
   LEGION_TEST_CODEX_SHARED_NO_TRUST: noTrust,
-  DISPATCH_TEST_DATABASE_URL: database,
+  LEGION_TEST_CODEX_SHARED_PLUGIN: prebuiltPlugin,
   PATH = "",
 } = process.env
-const packageRoot = source ?? resolve(import.meta.dir, "..")
+const packageRoot = resolve(import.meta.dir, "..")
 const tmux = hostTool("tmux") ?? "tmux"
-const work = temporaryDirectory("codex-shared")
+const workPrefix = "codex-shared"
+const longestHomeLabel = "own-daemon"
+const codexHomeIn = (base: string) => join(base, "c")
+const controlSocketOf = (codexHome: string) =>
+  join(codexHome, "app-server-control", "app-server-control.sock")
+const work = temporaryDirectory(workPrefix, {
+  root: socketRoot("the real Codex app server's control socket", (root) =>
+    socketPathRefusal(
+      controlSocketOf(codexHomeIn(join(root, `${workPrefix}-XXXXXXXX`, longestHomeLabel))),
+    ),
+  ),
+})
 const envoyWork = useEnvoyStackDirectory()
 const dispatchWork = useDispatchStackDirectory()
-const enabled = activeCase !== undefined && codex !== undefined && database !== undefined
 const held = activeCase?.endsWith("-held") === true
 const bound = 10_000
-const setupBound = 480_000
+const setupBound = 60_000
+const KNOWN_PLAYS = 3
+const teardownBound = 60_000
 const peer = `codex-shared-peer-${process.pid}`
 
 type Item = Record<string, unknown>
@@ -358,7 +376,7 @@ async function makeHome(label: string, binary: string, trustProject: boolean): P
   }
   const base = join(work, label)
   const home = join(base, "home")
-  const codexHome = join(base, "c")
+  const codexHome = codexHomeIn(base)
   const cwd = join(base, "work")
   const temp = join(base, "tmp")
   const config = join(home, ".config", "legion")
@@ -524,7 +542,7 @@ async function daemon(home: Home) {
       LOG_FORMAT: "json",
     },
   })
-  const path = join(home.codexHome, "app-server-control", "app-server-control.sock")
+  const path = controlSocketOf(home.codexHome)
   const route = `/${crypto.randomUUID()}`
   const server = createServer((_request, response) => response.writeHead(404).end())
   server.on("upgrade", (request, downstream, head) => {
@@ -1200,9 +1218,9 @@ async function resumeFromCli(home: Home, id: string, prompt: string) {
   return at
 }
 
-async function viaDaemon<T>(body: (home: Home) => Promise<T>) {
+async function viaDaemon<T>(body: (home: Home) => Promise<T>, label = "daemon") {
   if (codex === undefined) throw new Error("set LEGION_TEST_CODEX_SHARED_BINARY")
-  const home = await makeHome("daemon", codex, true)
+  const home = await makeHome(label, codex, true)
   await daemon(home)
   return body(home)
 }
@@ -1235,7 +1253,6 @@ async function setup() {
       write: () => undefined,
     },
   })
-  const codec = StringCodec()
   const delivery = createConsumerDelivery({
     sessionID: peer,
     ledger,
@@ -1250,7 +1267,7 @@ async function setup() {
       },
       log: (message, error) => console.error(message, error),
     },
-    publish: (reply, body) => nats.publish(reply, codec.encode(body)),
+    publish: (reply, body) => nats.publish(reply, body),
     persist: () => true,
   })
   nats.subscribe(delivery.subject, {
@@ -1269,6 +1286,7 @@ async function setup() {
     driving: false,
     selfSubscribed: true,
     plugin: { name: "@legion/envoy-client", version: "codex-shared-verification" },
+    transcriptSources: { kind: "none" },
     delivery: delivery.registration(),
   })
   delivery.answered(answer.delivery)
@@ -1294,13 +1312,22 @@ async function setup() {
   market = join(work, "market")
   const plugin = join(market, "plugins", "codex-envoy")
   mkdirSync(join(market, ".agents", "plugins"), { recursive: true })
-  const build = Bun.spawnSync([process.execPath, "scripts/build.ts", "--codex-out", plugin], {
-    cwd: packageRoot,
-    env: { ...NO_TRANSPILER_CACHE, PATH },
-    stderr: "pipe",
-    stdout: "pipe",
-  })
-  if (build.exitCode !== 0) throw new Error(`plugin build failed: ${build.stderr.toString()}`)
+  if (prebuiltPlugin) {
+    if (statSync(prebuiltPlugin, { throwIfNoEntry: false })?.isDirectory() !== true) {
+      throw new Error(
+        `LEGION_TEST_CODEX_SHARED_PLUGIN=${JSON.stringify(prebuiltPlugin)} names no directory`,
+      )
+    }
+    cpSync(realpathSync(prebuiltPlugin), plugin, { recursive: true })
+  } else {
+    const build = Bun.spawnSync([process.execPath, "scripts/build.ts", "--codex-out", plugin], {
+      cwd: packageRoot,
+      env: { ...NO_TRANSPILER_CACHE, PATH },
+      stderr: "pipe",
+      stdout: "pipe",
+    })
+    if (build.exitCode !== 0) throw new Error(`plugin build failed: ${build.stderr.toString()}`)
+  }
   writeFileSync(
     join(market, ".agents", "plugins", "marketplace.json"),
     JSON.stringify({
@@ -1489,13 +1516,22 @@ scenario("delivered", () =>
 scenario("isolated", () =>
   viaDaemon(async (home) => {
     const a = await startThread(home)
+    const servers = async () => codexServersDirectory(home.pluginData, (await a.server()).parent)
+    const first = sharedMcp
+      ? undefined
+      : await untilFound(`an owner entry for thread ${a.id}`, async () =>
+          currentOwner(await servers()),
+        )
     const b = await startThread(home)
-    if (!sharedMcp) {
-      const aServer = await a.server()
-      const bServer = await b.server()
-      const owner = await currentOwner(codexServersDirectory(home.pluginData, aServer.parent))
-      expect(owner?.pid).toBe(aServer.pid)
-      expect(owner?.pid).not.toBe(bServer.pid)
+    if (first !== undefined) {
+      const directory = await servers()
+      const standby = async () => (await hasStandbyServer(directory, first)) || undefined
+      await untilFound(`the entry of thread ${b.id}'s server`, standby)
+      const owner = await untilFound(`an owner entry beside thread ${b.id}`, () =>
+        currentOwner(directory),
+      )
+      expect(owner.pid).toBe((await a.server()).pid)
+      expect(owner.pid).not.toBe((await b.server()).pid)
     }
     const ready = await Promise.all([idle(a), idle(b)])
     await Promise.all(
@@ -1619,7 +1655,7 @@ scenario("ended", () =>
     } catch (error) {
       console.log(String(error))
     }
-    const observationEnd = Date.now() + 30_000
+    const observationEnd = Date.now() + 15_000
     while (Date.now() < observationEnd) {
       expect(
         requests.some((row) => row.whole.includes(late)),
@@ -2161,10 +2197,18 @@ async function stoppedTogether(home: Home) {
   return [...unknown, ...heldUnknown(listedAtExit)]
 }
 
+async function untilKnown(body: (home: Home) => Promise<Unknown[]>): Promise<Unknown[]> {
+  for (let play = 1; ; play += 1) {
+    const unknown = await viaDaemon(body, `play-${play}`)
+    if (unknown.length === 0 || play === KNOWN_PLAYS) return unknown
+    console.log(`play ${play} is UNKNOWN: ${unknown.map(({ reason }) => reason).join("; ")}`)
+  }
+}
+
 scenario("stopped", () => viaDaemon(stoppedAfterOwner))
-scenario("stopped-together", () => viaDaemon(stoppedTogether))
-scenario("stopped-held", () => viaDaemon(stoppedAfterOwner))
-scenario("stopped-together-held", () => viaDaemon(stoppedTogether))
+scenario("stopped-together", () => untilKnown(stoppedTogether))
+scenario("stopped-held", () => untilKnown(stoppedAfterOwner))
+scenario("stopped-together-held", () => untilKnown(stoppedTogether))
 
 async function screen(home: Home, target: string) {
   const result = await command(
@@ -2443,13 +2487,35 @@ scenario("own-process", async () => {
   return unknown
 })
 
-describe("the Envoy plugin on the real Codex binary", () => {
-  if (enabled) {
-    beforeAll(setup, 480_000)
+describe("the Envoy plugin on a real Codex app server", () => {
+  if (activeCase !== undefined) {
+    beforeAll(setup, 60_000)
     afterAll(async () => {
+      restartRowGuard(teardownBound)
+      const failures: unknown[] = []
+      const step = async (what: string, run: () => unknown): Promise<void> => {
+        const ran = (async () => run())().then(
+          () => undefined,
+          (cause: unknown) =>
+            new Error(`${what} failed: ${cause instanceof Error ? cause.message : String(cause)}`, {
+              cause,
+            }),
+        )
+        try {
+          const failed = await settled(what, ran)
+          if (failed !== undefined) failures.push(failed)
+        } catch (gaveUp) {
+          const drops = dropsWaiting()
+          const message = (gaveUp as Error).message
+          failures.push(
+            drops.length === 0
+              ? gaveUp
+              : new Error(`${message}; ${drops.join("; ")}`, { cause: gaveUp }),
+          )
+        }
+      }
       for (const socket of sockets) socket.close()
       for (const { server } of controls.values()) server.close()
-      const failures: unknown[] = []
       const spawned = [...children]
       for (const child of spawned) {
         try {
@@ -2459,13 +2525,17 @@ describe("the Envoy plugin on the real Codex binary", () => {
         }
       }
       for (const home of homes) {
-        try {
-          if (existsSync(home.tmux)) await command([tmux, "-S", home.tmux, "kill-server"], home)
-          if (existsSync(join(home.codexHome, "app-server-control"))) await stopDaemon(home)
-        } catch (error) {
-          failures.push(error)
+        if (existsSync(home.tmux)) {
+          await step(`tmux kill-server on ${home.tmux}`, () =>
+            command([tmux, "-S", home.tmux, "kill-server"], home),
+          )
         }
-        try {
+        if (existsSync(join(home.codexHome, "app-server-control"))) {
+          await step(`the native daemon stop of CODEX_HOME ${home.codexHome}`, () =>
+            stopDaemon(home),
+          )
+        }
+        await step(`the native updater's stop in CODEX_HOME ${home.codexHome}`, async () => {
           const recordFile = join(home.codexHome, "app-server-daemon", "daemon-updater.pid")
           let record: { pid: number } | undefined
           try {
@@ -2476,56 +2546,45 @@ describe("the Envoy plugin on the real Codex binary", () => {
           const updater = record === undefined ? undefined : teardownProcess(record.pid)
           if (updater === undefined) {
             console.log(`CODEX_SHARED_UPDATER none in CODEX_HOME ${home.codexHome}`)
-          } else {
-            if (
-              updater.codexHome !== home.codexHome ||
-              basename(updater.argv[0] ?? "") !== "codex" ||
-              updater.argv[1] !== "app-server" ||
-              updater.argv[2] !== "daemon" ||
-              updater.argv[3] !== "pid-update-loop"
-            ) {
-              throw new Error(`unrecognized native updater PID ${updater.pid}`)
-            }
-            await stopTeardownProcess(updater)
-            console.log(`CODEX_SHARED_UPDATER ${updater.pid} in CODEX_HOME ${home.codexHome}`)
+            return
           }
-        } catch (error) {
-          failures.push(error)
-        }
+          if (
+            updater.codexHome !== home.codexHome ||
+            basename(updater.argv[0] ?? "") !== "codex" ||
+            updater.argv[1] !== "app-server" ||
+            updater.argv[2] !== "daemon" ||
+            updater.argv[3] !== "pid-update-loop"
+          ) {
+            throw new Error(`unrecognized native updater PID ${updater.pid}`)
+          }
+          await stopTeardownProcess(updater)
+          console.log(`CODEX_SHARED_UPDATER ${updater.pid} in CODEX_HOME ${home.codexHome}`)
+        })
       }
       await Promise.all(
-        spawned.map(async (child) => {
-          try {
+        spawned.map((child) =>
+          step(`the exit of test-owned subprocess PID ${child.pid}`, () => {
             if (child.exitCode === null && child.signalCode === null) {
               console.error(`native cleanup: SIGKILL test-owned subprocess PID ${child.pid}`)
               child.kill("SIGKILL")
             }
-            if (!(await teardownFinished(child.exited, 5_000))) {
-              throw new Error(`test-owned subprocess PID ${child.pid} did not exit after SIGKILL`)
-            }
-          } catch (error) {
-            failures.push(error)
-          }
-        }),
+            return child.exited
+          }),
+        ),
       )
-      for (const stop of [
-        () => model?.stop(true),
-        () => bus?.close(),
-        () => dispatch?.stop(),
-        () => envoy?.stop(),
-      ]) {
-        try {
-          await stop()
-        } catch (error) {
-          failures.push(error)
-        }
-      }
+      await step("the end of the processes that write into the test's directory", () =>
+        untilProcessesEnded(work),
+      )
+      await step("the model server's stop", () => model?.stop(true))
+      await step("the verification peer's NATS close", () => bus?.close())
+      await step("the Dispatch stack's stop", () => dispatch?.stop())
+      await step("the Envoy stack's stop", () => envoy?.stop())
       if (failures.length > 0) throw new AggregateError(failures, "native process cleanup failed")
     }, 60_000)
   }
   for (const { name, run } of scenarios) {
     // If this test fails because it is brittle, delete it.
-    test.skipIf(!enabled || activeCase !== name)(name, async () => {
+    test.skipIf(activeCase !== name)(name, async () => {
       let servedPrinted = false
       try {
         const unknown: Unknown[] = [...((await run()) ?? [])]

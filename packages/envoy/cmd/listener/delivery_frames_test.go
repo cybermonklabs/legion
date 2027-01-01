@@ -6,18 +6,15 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 )
 
 const deliveryFrameOther = "ses_that_another_reader_owns"
 
-// deliveryFrame is an event that names a session: its payload as Dispatch publishes it, and as it reaches a session
-// other than HOLDER, the one it names, while the listener hides what it cannot place.
 type deliveryFrame struct {
 	kind, published, hidden string
 	summary                 string
@@ -63,6 +60,9 @@ func deliveryFrames() []deliveryFrame {
 		{kind: "comment.created", summary: "Readable",
 			published: `{"id":"c1","body":"Readable","suppressed_route":"role:reviewer","suppressed_route_session_id":"HOLDER"}`,
 			hidden:    `{"id":"c1","body":"Readable","suppressed_route":"role:reviewer"}`},
+		{kind: "comment.edited", summary: "Readable",
+			published: `{"id":"c1","body":"Readable","suppressed_route":"session:HOLDER","suppressed_route_session_id":"HOLDER"}`,
+			hidden:    `{"id":"c1","body":"Readable"}`},
 		{kind: "subscription.remove_requested",
 			published: `{"session_id":"HOLDER","by":` + person + `,"topics":[],"pending":true}`, hidden: `{"by":` + person + `,"topics":[],"pending":true}`},
 		{kind: "subscription.removed", summary: "HOLDER",
@@ -86,39 +86,32 @@ func deliveryFrames() []deliveryFrame {
 	return cases
 }
 
-// frameFor is the frame as Dispatch publishes it. Each post here was written by payloadSession, the session that
-// receives the frames, so a frame that names another session is also a writer's own receipt.
-func (frame deliveryFrame) frameFor(t *testing.T, holder string) (string, model.Actor, []byte) {
+func (frame deliveryFrame) frameFor(t *testing.T, holder string) (string, dispatchActor, []byte) {
 	t.Helper()
 	named := strings.NewReplacer("HOLDER", holder)
-	event := issueEvent("ALPHA", frame.kind, json.RawMessage(named.Replace(frame.published)))
-	event.Actor = model.Actor{Kind: "session", ID: payloadSession, Project: new("ALPHA")}
+	actor := actorNamed(t, payloadSession+" of ALPHA")
 	if frame.byHolder {
-		event.Actor = model.Actor{Kind: "session", ID: holder}
+		actor = actorNamed(t, holder+" of no project")
 	}
 	subject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", frame.kind)
+	data := withActor(t, dispatchEventFrame(t, "ALPHA", frame.kind, json.RawMessage(named.Replace(frame.published)), subject, ""), actor)
 	var envelope contracts.Envelope
-	if err := json.Unmarshal(routed(t, event, subject, ""), &envelope); err != nil {
+	if err := json.Unmarshal(data, &envelope); err != nil {
 		t.Fatal(err)
 	}
-	envelope.SourceSession = event.Actor.ID
+	envelope.SourceSession = actor.ID
 	envelope.PayloadSummary = contracts.DispatchPayloadSummary("ALPHA-1", frame.kind, named.Replace(frame.summary))
-	return subject, event.Actor, []byte(payloadJSON(t, envelope))
+	return subject, actor, []byte(payloadJSON(t, envelope))
 }
 
 func TestAFrameNamesARecipientOnlyToThatSession(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
-	if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: []string{"ALPHA"}, BrokerToken: true}); err != nil {
+	if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: []string{"ALPHA"}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
-	inside := func(privacy string, private ...string) func(string, []byte) frameVerdict {
-		listing := newPrivateProjects(nil, nil)
-		listing.view.Store(&privateProjectsView{projects: private, readAt: listing.now(), known: true})
-		listing.privacy = newPrivacyAnswer(nil, logging.New("test"))
-		started, wall := listing.privacy.times()
-		listing.privacy.view.Store(&privacySnapshot{value: privacy, started: started, wall: wall})
-		relays := &sessionRelays{sessions: rig.deps.sessions, private: listing}
+	inside := func(private ...string) func(string, []byte) frameVerdict {
+		relays := &sessionRelays{sessions: rig.deps.sessions, private: listedCopy(private...)}
 		return func(subject string, data []byte) frameVerdict {
 			return relays.privateWithholds(payloadSession, bus.SessionMessage{Subject: subject, Data: data})
 		}
@@ -128,11 +121,10 @@ func TestAFrameNamesARecipientOnlyToThatSession(t *testing.T) {
 		hides   bool
 		verdict func(string, []byte) frameVerdict
 	}{
-		{"nothing private", false, inside(bus.PrivacyAnswerOpen)},
-		{"a private project", true, inside(bus.PrivacyAnswerRestricted, "PRIV")},
-		{"a limited member alone", true, inside(bus.PrivacyAnswerRestricted)},
+		{"nothing private", false, inside()},
+		{"a private project", true, inside("PRIV")},
 		{"an edge", true, func(subject string, data []byte) frameVerdict {
-			return edgeFrameVerdict(nil, payloadSession, []string{"ALPHA"}, subject, data)
+			return edgeFrameVerdict(nil, []string{"ALPHA"}, storedScope(payloadSession, subject, data))
 		}},
 	} {
 		for _, frame := range deliveryFrames() {
@@ -160,8 +152,8 @@ func TestAFrameNamesARecipientOnlyToThatSession(t *testing.T) {
 						t.Fatal(err)
 					}
 					var event struct {
-						Actor   model.Actor `json:"actor"`
-						Payload any         `json:"payload"`
+						Actor   any `json:"actor"`
+						Payload any `json:"payload"`
 					}
 					if err := json.Unmarshal([]byte(envelope.Payload), &event); err != nil {
 						t.Fatal(err)
@@ -170,12 +162,12 @@ func TestAFrameNamesARecipientOnlyToThatSession(t *testing.T) {
 					if err := json.Unmarshal([]byte(frame.hidden), &want); err != nil {
 						t.Fatal(err)
 					}
-					source := actor.ID
+					by, source := actor.decoded(t), actor.ID
 					if frame.byHolder {
-						actor, source = model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}, ""
+						by, source = map[string]any{"kind": "system", "id": contracts.DispatchHiddenWorkflowActorID}, ""
 					}
-					if !reflect.DeepEqual(event.Payload, want) || !reflect.DeepEqual(event.Actor, actor) || envelope.SourceSession != source {
-						t.Errorf("the frame holds %s from %q, want payload %s by %+v from %q", envelope.Payload, envelope.SourceSession, frame.hidden, actor, source)
+					if !reflect.DeepEqual(event.Payload, want) || !reflect.DeepEqual(event.Actor, any(by)) || envelope.SourceSession != source {
+						t.Errorf("the frame holds %s from %q, want payload %s by %+v from %q", envelope.Payload, envelope.SourceSession, frame.hidden, by, source)
 					}
 				})
 			}
@@ -186,7 +178,7 @@ func TestAFrameNamesARecipientOnlyToThatSession(t *testing.T) {
 func TestAnUnreadPrivateListGivesBackOnlyAFrameThatNamesAnotherSession(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
-	if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: []string{"ALPHA"}, BrokerToken: true}); err != nil {
+	if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{MachineID: "test-machine", Projects: []string{"ALPHA"}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
 	relays := &sessionRelays{sessions: rig.deps.sessions, private: newPrivateProjects(nil, nil)}

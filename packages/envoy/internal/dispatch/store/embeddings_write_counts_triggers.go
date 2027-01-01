@@ -7,8 +7,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // The write counts' triggers on embeddings are the server's to install, not a migration's: CREATE
@@ -28,10 +28,9 @@ import (
 // whatever build wrote them: during a roll, the release before's writes count as this release's
 // do, and after a rollback the triggers stay and the build rolled back to is counted.
 
-// EmbeddingsWriteCountsTriggersLockTimeout bounds every lock wait of an attempt: every write of
-// embeddings queues behind its request while it waits, so it waits no longer than the migrations
-// that lock a written table for a moment do (they set `lock_timeout` to 500 ms for their own
-// statements, as internal/pgmigrate/doc.go describes).
+// EmbeddingsWriteCountsTriggersLockTimeout bounds every lock wait of an attempt: every other
+// transaction's first write of embeddings queues behind its request while it waits, so the bound is far under the migration
+// runner's own (pgmigrate.LockTimeout).
 const EmbeddingsWriteCountsTriggersLockTimeout = 500 * time.Millisecond
 
 // ErrEmbeddingsWriteCountsTriggersHeld is an attempt giving up within its lock timeout behind
@@ -104,18 +103,6 @@ func complete(present []string, start time.Time) bool {
 	return len(present) == len(writeCountsTriggerSet) && !start.IsZero()
 }
 
-// EmbeddingsWriteCountsTriggersInstalled reports whether embeddings carries the three triggers with
-// one recorded coverage start, and that start: the counts hold every committed write of a
-// transaction that started at or after it. It reads the catalog alone and takes no lock on
-// embeddings.
-func EmbeddingsWriteCountsTriggersInstalled(ctx context.Context, pool *Pool) (coverageStart time.Time, installed bool, err error) {
-	present, start, err := writeCountsTriggers(ctx, pool)
-	if err != nil || !complete(present, start) {
-		return time.Time{}, false, err
-	}
-	return start, true, nil
-}
-
 // InstallEmbeddingsWriteCountsTriggers is one attempt to install the three triggers, and answers
 // their coverage start and whether this attempt changed them. A read of the catalog before any lock
 // that finds them complete (complete) ends it with nothing changed. Otherwise the attempt is one
@@ -147,8 +134,7 @@ func InstallEmbeddingsWriteCountsTriggers(ctx context.Context, pool *Pool) (cove
 		return time.Time{}, false, fmt.Errorf("bound the install's lock waits: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `lock table public.embeddings in share row exclusive mode`); err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			return time.Time{}, false, ErrEmbeddingsWriteCountsTriggersHeld
 		}
 		return time.Time{}, false, fmt.Errorf("lock embeddings for the write counts' triggers: %w", err)

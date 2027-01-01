@@ -25,6 +25,43 @@ OLD = '["TestOld"]'
 NEW = '["TestNew"]'
 
 
+INNER = "$(rootpath :test_inner)"
+
+
+def wrapped(*args, gotags=()):
+    """The graph of a test, A, that gives args to a wrapper of one Go test binary, INNER, whose
+    gotags a flattened query prints as given."""
+    inner = json.dumps({
+        "type": "RULE",
+        "rule": {
+            "name": "//a:test_inner",
+            "ruleClass": "go_test",
+            "ruleInput": ["//a:a_test.go"],
+            "attribute": [
+                {"name": "srcs", "stringListValue": ["//a:a_test.go"]},
+                {"name": "tags", "stringListValue": ["ci-inner", "manual"]},
+                {"name": "gotags", "stringListValue": list(gotags)},
+                {"name": "args", "stringListValue": []},
+            ],
+        },
+    })
+    outer = json.dumps({
+        "type": "RULE",
+        "rule": {
+            "name": A,
+            "ruleClass": "sh_test",
+            "ruleInput": ["//bazel/go:wrapper.sh", "//a:test_inner"],
+            "attribute": [
+                {"name": "srcs", "stringListValue": ["//bazel/go:wrapper.sh"]},
+                {"name": "data", "stringListValue": ["//a:test_inner"]},
+                {"name": "tags", "stringListValue": []},
+                {"name": "args", "stringListValue": list(args)},
+            ],
+        },
+    })
+    return RuleGraph([outer, inner])
+
+
 def row(label=A, case=OLD, limit=122, origin="-", runner="go"):
     return f"{label}\t{runner}\t{case}\t{limit}\t{origin}\n"
 
@@ -111,6 +148,19 @@ class CaseGraphTests(unittest.TestCase):
                 else:
                     self.assertEqual(errors, [])
 
+    def test_only_one_of_four_cases_can_keep_the_removed_cases_cap(self):
+        origin = f'[{json.dumps(A)},"go",{OLD}]'
+        replacements = [
+            row(B, f'["TestMoved{index}"]', origin=origin) for index in range(4)
+        ]
+        for entries, count in ((replacements[:1], 0), (replacements, 3)):
+            with self.subTest(replacements=len(entries)):
+                problems = []
+                compare(rows(*entries), rows(row()), {B: 122}, problems)
+                self.assertEqual(len(problems), count, problems)
+                for problem in problems:
+                    self.assertIn("source already moved", problem)
+
     def test_removing_lower_ceiling_does_not_raise_runnable_case(self):
         errors = []
         compare(rows(), rows(row(limit=59)), {A: 60}, errors)
@@ -169,6 +219,11 @@ class CaseGraphTests(unittest.TestCase):
                     self.assertEqual(errors, [])
 
     def test_shards_share_their_tests_fragment(self):
+        for first in (A, f"{A}_shard_1"):
+            with self.subTest(first=first):
+                self.fragment_of_shards(first)
+
+    def fragment_of_shards(self, first):
         shard = "//a:test_shard_2"
         label = "//bazel/casecap/fragments:a/test.tsv"
         own = "//bazel/casecap/fragments:a/test_shard_2.tsv"
@@ -189,6 +244,7 @@ class CaseGraphTests(unittest.TestCase):
                     f"cap fragment must be {label}",
                 ),
                 ("default", A, "default", None, None, "missing exception fragment"),
+                *([("first shard row", first, reference, label, None, f"key them by {A}")] if first != A else []),
                 ("shard row", shard, reference, label, None, f"key them by {A}"),
                 (
                     "other test selects the fragment",
@@ -203,7 +259,7 @@ class CaseGraphTests(unittest.TestCase):
                     graph = RuleGraph(
                         [
                             test_rule(
-                                A, cap=reference, fragment=label, tags=["go-case-cap"]
+                                first, cap=reference, fragment=label, tags=["go-case-cap"]
                             ),
                             test_rule(
                                 shard, cap=cap, fragment=fragment, tags=["go-case-cap"]
@@ -214,7 +270,7 @@ class CaseGraphTests(unittest.TestCase):
                     errors = []
                     declarations(
                         graph,
-                        {A: 122, shard: 122, B: 60},
+                        {first: 122, shard: 122, B: 60},
                         rows(row(keyed)),
                         root,
                         errors,
@@ -225,19 +281,26 @@ class CaseGraphTests(unittest.TestCase):
                         self.assertEqual(errors, [])
 
     def test_stale_rows_take_the_union_of_a_tests_shards(self):
+        for first, suited in ((A, False), (f"{A}_shard_1", False), (f"{A}_shard_1", True)):
+            with self.subTest(first=first, suited=suited):
+                self.stale_rows_of_shards(first, suited)
+
+    def stale_rows_of_shards(self, first, suited):
         shard = A + "_shard_2"
-        runs = {A: [], shard: ["TestOld"]}
+        runs = {first: [], shard: ["TestOld"]}
 
         def census(argv, *, input, **kwargs):
             return "".join(
-                json.dumps(runs[json.loads(line)["Label"]]) + "\n"
+                json.dumps({"Label": json.loads(line)["Label"], "Names": runs[json.loads(line)["Label"]]}) + "\n"
                 for line in input.splitlines()
             )
 
+        suite = [json.dumps({"type": "RULE", "rule": {"name": A, "ruleClass": "test_suite"}})] if suited else []
+        owner = {first: A} if first != A else {}
         gone = f'{A} go ["TestGone"]: stale row: remove it'
         for name, owners, changed, want in (
-            ("union", {shard: A}, {shard}, [gone]),
-            ("one shard alone", {}, {A}, [gone, f"{A} go {OLD}: stale row: remove it"]),
+            ("union", owner | {shard: A}, {shard}, [gone]),
+            ("one shard alone", owner, {first}, [gone, f"{A} go {OLD}: stale row: remove it"]),
         ):
             with (
                 self.subTest(name=name),
@@ -250,7 +313,7 @@ class CaseGraphTests(unittest.TestCase):
             ):
                 errors, warnings = [], []
                 stale.check_go(
-                    RuleGraph([test_rule(A), test_rule(shard)]),
+                    RuleGraph([*suite, test_rule(first), test_rule(shard)]),
                     Path("."),
                     rows(row(), row(case='["TestGone"]')),
                     {},
@@ -282,7 +345,7 @@ class CaseGraphTests(unittest.TestCase):
                 with (
                     self.subTest(names=names),
                     mock.patch.object(stale, "go_census_request", return_value={"Label": A, "Files": ["a/a_test.go"]}),
-                    mock.patch.object(stale.subprocess, "check_output", return_value=(json.dumps(names) + "\n") * 2),
+                    mock.patch.object(stale.subprocess, "check_output", return_value=(json.dumps({"Label": A, "Names": names}) + "\n") * 2),
                 ):
                     problems, warnings = [], []
                     stale.check_go(
@@ -315,7 +378,7 @@ class CaseGraphTests(unittest.TestCase):
                 problems, warnings = [], []
                 with (
                     mock.patch.object(stale, "go_census_request", return_value={"Label": A, "Files": ["b/b_test.go"]}),
-                    mock.patch.object(stale.subprocess, "check_output", return_value='["TestKept"]\n' * 2),
+                    mock.patch.object(stale.subprocess, "check_output", return_value=(json.dumps({"Label": A, "Names": ["TestKept"]}) + "\n") * 2),
                 ):
                     stale.check_go(
                         RuleGraph([test_rule(A)]), root, retained,
@@ -328,7 +391,8 @@ class CaseGraphTests(unittest.TestCase):
     def test_a_target_of_many_shards_reads_its_exported_test_file_once(self):
         exported = "b/" + "exported" * 25 + "_test.go"
         retained = rows(row(case='["TestKept"]', limit=300))
-        owners = {f"{A}_shard_{i}": A for i in range(2, 20_000)}
+        first = f"{A}_shard_1"
+        owners = {f"{A}_shard_{i}": A for i in range(1, 20_000)}
         with TemporaryDirectory() as temp:
             root = Path(temp)
             base = commit_base(root, {exported: "package b\nfunc TestKept(t *testing.T) {}\n"})
@@ -337,12 +401,12 @@ class CaseGraphTests(unittest.TestCase):
                 mock.patch.object(stale, "go_census_request", return_value={"Label": A, "Files": [exported]}),
                 mock.patch.object(
                     stale.subprocess, "check_output",
-                    lambda argv, *, input, **kwargs: '["TestKept"]\n' * len(input.splitlines()),
+                    lambda argv, *, input, **kwargs: (json.dumps({"Label": A, "Names": ["TestKept"]}) + "\n") * len(input.splitlines()),
                 ),
             ):
                 stale.check_go(
-                    RuleGraph([test_rule(A)]), root, retained,
-                    {exported: "M"}, {A}, owners, problems, warnings,
+                    RuleGraph([test_rule(first)]), root, retained,
+                    {exported: "M"}, {first}, owners, problems, warnings,
                     base=base, before=retained,
                 )
         self.assertEqual((problems, warnings), ([], []))
@@ -374,6 +438,18 @@ class CaseGraphTests(unittest.TestCase):
                     compare(retained, retained, defaults, problems, base_tests=base_tests)
                     self.assertEqual((len(problems), len(warnings)), counts, (problems, warnings))
 
+    def test_the_row_of_a_split_test_finds_its_parts_at_the_change_base(self):
+        retained = rows(row())
+        for base_tests, count in (
+            ({A}, 0),
+            ({A + "_shard_1", A + "_shard_2"}, 0),
+            ({B + "_shard_1"}, 1),
+        ):
+            with self.subTest(base_tests=base_tests):
+                problems = []
+                compare(retained, retained, {A: 122}, problems, base_tests=base_tests)
+                self.assertEqual(len(problems), count, problems)
+
     def test_cap_inputs_include_launches_and_fragments(self):
         self.assertFalse(cap_inputs_changed({"a/test.ts": "M"}))
         for path, status in (
@@ -393,48 +469,16 @@ class CaseGraphTests(unittest.TestCase):
             trusted_rows("0" * 40, Path(temp))
 
     def test_go_census_request_reads_quoted_selectors_and_reports_bad_quotes(self):
-        def wrapped(run_arg, skip_arg=None):
-            args = ["-test.run", run_arg]
-            if skip_arg is not None:
-                args.extend(["-test.skip", skip_arg])
-            inner = json.dumps({
-                "type": "RULE",
-                "rule": {
-                    "name": "//a:test_inner",
-                    "ruleClass": "go_test",
-                    "ruleInput": ["//a:a_test.go"],
-                    "attribute": [
-                        {"name": "srcs", "stringListValue": ["//a:a_test.go"]},
-                        {"name": "tags", "stringListValue": ["ci-inner", "manual"]},
-                        {"name": "args", "stringListValue": []},
-                    ],
-                },
-            })
-            outer = json.dumps({
-                "type": "RULE",
-                "rule": {
-                    "name": A,
-                    "ruleClass": "sh_test",
-                    "ruleInput": ["//bazel/go:wrapper.sh", "//a:test_inner"],
-                    "attribute": [
-                        {"name": "srcs", "stringListValue": ["//bazel/go:wrapper.sh"]},
-                        {"name": "data", "stringListValue": ["//a:test_inner"]},
-                        {"name": "tags", "stringListValue": []},
-                        {"name": "args", "stringListValue": ["$(rootpath :test_inner)", *args]},
-                    ],
-                },
-            })
-            return RuleGraph([outer, inner])
-
         graph = wrapped(
-            r"'^TestA$$/^a_rerun'\''s_STEP\.INFO$$'",
-            r"'^TestB$$/^#note$$'",
+            INNER,
+            "-test.run", r"'^TestA$$/^a_rerun'\''s_STEP\.INFO$$'",
+            "-test.skip", r"'^TestB$$/^#note$$'",
         )
         req = go_request(graph, A, [A, "//a:test_inner"], "amd64")
         self.assertEqual(req["Run"], r"^TestA$/^a_rerun's_STEP\.INFO$")
         self.assertEqual(req["Skip"], r"^TestB$/^#note$")
 
-        bad_graph = wrapped("'^TestA")
+        bad_graph = wrapped(INNER, "-test.run", "'^TestA")
         with self.assertRaisesRegex(ValueError, rf"{re.escape(A)}: Bazel cannot tokenize its args:"):
             go_request(bad_graph, A, [A, "//a:test_inner"], "amd64")
 
@@ -445,6 +489,39 @@ class CaseGraphTests(unittest.TestCase):
         self.assertEqual(warnings, [])
         self.assertEqual(len(problems), 1, problems)
         self.assertIn(f"{A}: Bazel cannot tokenize its args:", problems[0])
+
+    def test_go_census_request_reads_the_one_test_a_wrapper_names(self):
+        for args, run in (
+            (("--test", "TestA", INNER), "^TestA$"),
+            ((INNER, "-test.run", "^TestB$$"), "^TestB$"),
+            (("--test", "TestA", INNER, "-test.run", "^TestB$$"), "^TestB$"),
+            ((INNER, "--test", "TestC"), ""),
+            (("--test", "TestA", INNER, "--test", "TestC"), "^TestA$"),
+            ((INNER,), ""),
+        ):
+            with self.subTest(args=args):
+                req = go_request(wrapped(*args), A, [A, "//a:test_inner"], "amd64")
+                self.assertEqual(req["Run"], run)
+
+    def test_go_census_request_reads_the_ordinary_tests_of_a_fuzzing_target(self):
+        for args, run in (
+            ((INNER, "-test.fuzz=^FuzzA$$"), ""),
+            ((INNER, "-test.run", "^$$", "-test.fuzz", "^FuzzA$$"), "^$"),
+        ):
+            with self.subTest(args=args):
+                req = go_request(wrapped(*args), A, [A, "//a:test_inner"], "amd64")
+                self.assertIsNotNone(req)
+                self.assertEqual(req["Run"], run)
+
+    def test_go_census_request_reads_the_tags_of_the_build_outside_a_configuration(self):
+        for printed, built in (
+            (("smoke", "testhooks", "testhooks"), ["testhooks"]),
+            (("smoke", "testhooks"), ["smoke", "testhooks"]),
+            (("smoke",), ["smoke"]),
+        ):
+            with self.subTest(printed=printed):
+                req = go_request(wrapped(INNER, gotags=printed), A, [A, "//a:test_inner"], "amd64")
+                self.assertEqual(req["Tags"], built)
 
 
 if __name__ == "__main__":

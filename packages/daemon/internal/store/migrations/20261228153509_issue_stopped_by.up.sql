@@ -1,0 +1,135 @@
+-- 20261228153509_issue_stopped_by.up.sql — which stop holds an issue, and what a claim's launch may
+-- still be serving (record.Issue.StoppedBy, supervise.Claim.StoppedStartRow).
+--
+-- A person's backlog, icebox or triage of a running issue, or the removal of its legion label, stops
+-- the issue and each open issue beneath it. An issue the stop reaches beneath the stopped one keeps
+-- its Dispatch status, so its status cannot say that its work is stopped. issues.stopped_by holds the
+-- key of the issue whose stop left it: the workflow writes it on each open issue a stop reaches, also
+-- one that waits for its tree at done with Dispatch status todo, and clears it when a person, or the
+-- project's controller for an issue that is not a tree root, moves that issue's own status to todo.
+-- Until then the root's resume does not re-enter it, a done root's linger does not hand it over, the
+-- admission does not take it as a queued root, and an architect's rerun does not run it again.
+-- The stop does not hold the parent's other work. An empty stop source means no stop holds that issue.
+-- A database upgraded first through 20261228153503 already has this column. Keep its values.
+--
+-- Keep claims.start_kind and its values for compatibility with databases that ran this version
+-- before the daemon stopped reading the column.
+--
+-- claims.stopped_start_row holds the outbox row that a stop queued to release the claim, or 0 if none.
+-- Neither an outbox start at or before that row nor a relaunch from a last_start_row at or before it
+-- can start the claim. The fence survives the issue's own resume clearing stopped_by, because that
+-- resume does not authorize a start that a project pause or pod park held before the stop.
+--
+-- A rollback past this migration goes to the all-tree's release that holds 20261228153503 only
+-- (7085d2beb8 up to 4f985b8bbf) while that migration's version row remains, and below both stop
+-- migrations once it is gone. The release with 20261228153503 only reads stopped_by on its task path
+-- alone (daemon/task_reconcile.go:398, store/task_custody.go:47): its workflow admission and resume
+-- read no stop, and none of its code reads stopped_start_row. The release before both reads neither
+-- column. Each runs over the columns untouched, and each refuses an outbox payload field it does not
+-- know (record.decodeOutboxJSON) on every retry. Neither can keep a stop, so the way back, the last
+-- paragraph of this header (migrations.WayBack), run with every daemon of the database stopped, takes
+-- the outbox's lock and refuses while a stop holds work that the release it goes back to would start
+-- again, or while the outbox holds a row that release cannot read. The refusal names each issue,
+-- claim and outbox row it finds and changes nothing:
+--
+-- - An issue with stopped_by set that Dispatch shows open: its dispatch_status is not done. Its
+--   status column does not say, because a stopped issue closed and then reopened in Dispatch without
+--   its own todo keeps status done while Dispatch shows it open. The refusal for the issue ends when
+--   Dispatch shows it done, or when its own todo clears the stop.
+-- - A claim a stop released (stopped_start_row above 0) that the release before could launch from a
+--   start at or before that stop: a queued supervise start row at or before stopped_start_row (for a
+--   production-check look, a row of the claim's role, since the look names its worker again when it
+--   runs), or a last_start_row at or before it while the claim is live. The release before launches
+--   no retired claim, and it reads as retired each claim retired already and each claim queued with
+--   its issue at status done, triage or icebox (this release marks such a claim over, and the way back
+--   of 20261225235304_claims_over turns that mark into state retired). The refusal for the claim ends
+--   once it has started again after the stop or is retired so, and this release has run each such
+--   queued start, which its stop fence finishes without launching. Another claim that takes over
+--   the stopped claim's work ends none of it by itself: that claim's start is not the stopped
+--   claim's, and the stopped claim stays live until one of those holds, so the release before could
+--   still launch it from its old start.
+-- - With SQLSTATE LGW04, an outbox row whose payload carries approvalSeq, which this release puts on
+--   a person's handover of a stopped root (d186243e85), or foldedClose, which it puts on the
+--   issue_close supervise row of a child cancelled in a fold (275c9ba993). Neither release reads
+--   either field. The refusal for the row ends once this release's outbox has sent or dropped it in
+--   its own course.
+--
+-- No step of the rollback ends a refusal: a status written so that the way back can run would start or
+-- end work for the rollback's sake. Keep this release running, and run the way back again once each
+-- refusal ends in the course of the work.
+--
+-- The lock is taken in tries, as 20261222035058_tree_fence takes its triggers' locks: lock_timeout
+-- ends any one wait at 500 ms, the next try starts after a pause that doubles from 100 ms to at most
+-- 2 s, and a lock timeout at or after 15 s from the first try fails the way back with SQLSTATE 55P03.
+-- A writer still running commits its row before the read, so the read sees it.
+--
+-- The refusal reads issues.dispatch_status, issues.status and the approvalSeq and foldedClose of
+-- outbox payloads, which no newer migration's way back touches, and claims.state as the newer ways
+-- back leave it, which is how the release before reads it.
+-- Those ways back run before this one and drop and rewrite what this release added since, such as the
+-- table issue_stops_seen, so a refusal after they committed would leave the store changed. So the
+-- lock and the read run in one grouped transaction with each way back before it:
+-- put every way back
+-- from the first through this one, or through a later one whose header asks the same, in a
+-- temporary SQL file, each block's own begin; and commit; lines taken off, with
+-- BEGIN; before the first block and COMMIT; after the last, and run it once with ON_ERROR_STOP. A
+-- refusal then rolls back every block of the group. Rerun the whole group after a failure, and run
+-- none of its blocks again at its separate position.
+--
+-- Once no refusal holds, the way back keeps the columns, stop sources and claim fences for the next
+-- upgrade: an older release ignores the columns it does not use. A release before both stop
+-- migrations refuses a supervise payload with release, so the way back takes release off each queued
+-- supervise row only when 20261228153503 is absent. It deletes this migration's version row, so a roll
+-- forward runs this file again.
+--
+-- begin;
+-- do $way_back$
+-- declare
+--   started constant timestamptz := clock_timestamp();
+--   budget constant interval := interval '15 seconds';
+--   pause double precision := 0.1;
+--   previous constant text := current_setting('lock_timeout');
+--   refused text;
+-- begin
+--   perform set_config('lock_timeout', '500ms', true);
+--   loop
+--     begin
+--       lock table outbox in exclusive mode;
+--       exit;
+--     exception when lock_not_available then
+--       if clock_timestamp() - started >= budget then
+--         raise;
+--       end if;
+--       perform pg_sleep(least(pause, extract(epoch from budget - (clock_timestamp() - started))));
+--       pause := least(pause * 2, 2);
+--     end;
+--   end loop;
+--   perform set_config('lock_timeout', previous, true);
+--   select string_agg(key, ', ' order by key) into refused from issues where stopped_by <> '' and dispatch_status <> 'done';
+--   if refused is not null then
+--     raise exception 'a stop holds %, each open in Dispatch, and the release before cannot keep a stop: it would start that work again. Keep this release running. The refusal ends for an issue when Dispatch shows it done or its own todo clears its stop in the course of its work, and no step of the rollback is either', refused;
+--   end if;
+--   select string_agg(c.token || ' of ' || c.issue, ', ' order by c.token) into refused from claims c
+--     where c.stopped_start_row > 0 and ((c.last_start_row <= c.stopped_start_row and c.state <> 'retired'
+--         and not (c.state = 'queued' and exists (select 1 from issues i where i.key = c.issue and i.status in ('done', 'triage', 'icebox'))))
+--       or exists (select 1 from outbox o where o.kind = 'supervise' and o.payload->>'op' = 'start' and o.issue = c.issue and o.id <= c.stopped_start_row
+--         and (c.token = coalesce(nullif(o.payload->>'claim', ''), 'legion-' || c.project || '-' || lower(o.issue) || '-' || (o.payload->>'role'))
+--           or (o.payload ? 'checkLook' and c.role = o.payload->>'role'))));
+--   if refused is not null then
+--     raise exception 'a stop released %, each with a start at or before that stop that the release before could launch. Keep this release running. The refusal ends for a claim once it has started again after the stop or is retired or queued with its issue done, in triage or in icebox, and this release has run each of its queued starts at or before the stop, which it finishes without launching; another claim that takes over its work ends none of it', refused;
+--   end if;
+--   select string_agg(format('row %s, %s of %s, with %s', id, kind, issue, concat_ws(' and ',
+--       case when payload ? 'approvalSeq' then 'approvalSeq' end, case when payload ? 'foldedClose' then 'foldedClose' end)), '; ' order by id)
+--     into refused from outbox where payload ? 'approvalSeq' or payload ? 'foldedClose';
+--   if refused is not null then
+--     raise exception using errcode = 'LGW04', message = format('the outbox holds %s, and the release this rollback goes back to refuses each such row on every retry (record.decodeOutboxJSON). Keep this release running: the refusal for a row ends once its outbox has sent the row, or dropped it as no longer wanted, in its own course, and no step of the rollback ends it', refused);
+--   end if;
+-- end $way_back$;
+-- update outbox set payload = payload - 'release'
+-- where kind = 'supervise' and payload ? 'release'
+--   and not exists (select from schema_version where version = 20261228153503);
+-- delete from schema_version where version = 20261228153509;
+-- commit;
+alter table issues add column if not exists stopped_by text not null default '';
+alter table claims add column if not exists start_kind text not null default '';
+alter table claims add column if not exists stopped_start_row bigint not null default 0;

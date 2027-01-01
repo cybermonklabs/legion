@@ -1,0 +1,164 @@
+//go:build testhooks
+
+package core
+
+import (
+	"encoding/json"
+	"net/http"
+
+	pgx "github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+// What the tests of rest alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+var DecodedV2ForTest = DecodedV2
+
+var ChildEventIssueKeyPatternForTest = childEventIssueKeyPattern
+
+var ErrJSONTooLargeForTest = ErrJSONTooLarge
+
+var ErrTransactionPastBoundForTest = ErrTransactionPastBound
+
+var EventPageForTest = EventPage
+
+var GitHubCommitRefForTest = gitHubCommitRef
+
+type GoingRouteMutationForTest = GoingRouteMutation
+
+var InboxCountRowWaitsOnForTest = InboxCountRow.WaitsOn
+
+var LimitToTransactionBoundForTest = limitToTransactionBound
+
+var ListAnswerCacheKeepForTest = (*ListAnswerCache).keep
+
+const ListAnswerEntryBytesForTest = listAnswerEntryBytes
+
+func ListAnswerKeyEtagForTest(v *ListAnswerKey) string { return v.Etag }
+
+type ListAnswerKeyFieldsForTest struct {
+	Etag  string
+	Owner string
+	Route string
+}
+
+func ListAnswerKeyOwnerForTest(v *ListAnswerKey) *string { return &v.owner }
+
+func ListAnswerKeyRouteForTest(v *ListAnswerKey) string { return v.route }
+
+var LockProvenSessionsSharedForTest = lockProvenSessionsShared
+
+var LockSpecTermsForTest = lockSpecTerms
+
+const MarksBesideTheInboxForTest = MarksBesideTheInbox
+
+var MissingRowV1ForTest = MissingRowV1
+
+func NewListAnswerKeyForTest(f ListAnswerKeyFieldsForTest) *ListAnswerKey {
+	return &ListAnswerKey{Etag: f.Etag, owner: f.Owner, route: f.Route}
+}
+
+func NewOpenApprovalRequestForTest(f OpenApprovalRequestFieldsForTest) *OpenApprovalRequest {
+	return &OpenApprovalRequest{author: f.Author, id: f.Id, waitingOn: f.WaitingOn}
+}
+
+var OpenApprovalAsksAtCutStatementForTest = openApprovalAsksAtCutStatement
+
+var OpenApprovalAsksStatementForTest = openApprovalAsksStatement
+
+func OpenApprovalRequestDocumentsForTest(v *OpenApprovalRequest) *[]model.AskApprovalDocument {
+	return &v.documents
+}
+
+func OpenApprovalRequestDocumentsUnknownForTest(v *OpenApprovalRequest) bool {
+	return v.documentsUnknown
+}
+
+type OpenApprovalRequestFieldsForTest struct {
+	Author    model.Actor
+	Id        string
+	WaitingOn string
+}
+
+type OpenApprovalRequestForTest = OpenApprovalRequest
+
+func OpenApprovalRequestIdForTest(v *OpenApprovalRequest) string { return v.id }
+
+func OpenApprovalRequestWaitingOnForTest(v *OpenApprovalRequest) string { return v.waitingOn }
+
+var ParseEventListOptionsForTest = ParseEventListOptions
+
+type PersonMarksLockForTest = personMarksLock
+
+type ProjectResolverForTest = ProjectResolver
+
+var ProofStoreFaultForTest = proofStoreFault
+
+var ReadJSONBodyForTest = ReadJSONBody
+
+var RefPrefixAmbiguousRefusalForTest = RefPrefixAmbiguousRefusal
+
+var RequestSessionForTest = RequestSession
+
+var RouteRowPolicyForTest = RouteRow.policy
+
+func RuleCallerViewerForTest(v *RuleCaller) model.Viewer { return v.Viewer }
+
+var ScanOpenApprovalRequestsForTest = scanOpenApprovalRequests
+
+const ServerTransactionBoundForTest = ServerTransactionBound
+
+var SocketRouteForTest = SocketRoute
+
+type StatusChangeRefusalForTest = StatusChangeRefusal
+
+type TestHookCallForTest = TestHookCall
+
+var TestHookFanoutHeardForTest = (*TestHookFanout).heard
+
+var TestHookFanoutUnansweredForTest = (*TestHookFanout).unanswered
+
+type TestHookPartsForTest = TestHookParts
+
+const TestHookTimeoutForTest = testHookTimeout
+
+type TestHookWaitForTest = TestHookWait
+
+const TestHooksChannelForTest = TestHooksChannel
+
+type TransactionBoundKeyForTest = TransactionBoundKey
+
+var UnaddressedForTest = Unaddressed
+
+var UnreadDirectRepliesCTEForTest = UnreadDirectRepliesCTE("")
+
+var UnreadDirectRepliesCTEOfForTest = UnreadDirectRepliesCTE
+
+var V2BodyArmForTest = V2BodyArm
+
+func V2BodyForTest[T any](r *http.Request) T { return V2Body[T](r) }
+
+func V2RequestBodyReadForTest(v *V2Request) bool { return v.BodyRead }
+
+func V2RequestMembersForTest(v *V2Request) map[string]json.RawMessage { return v.Members }
+
+type WriteConflictHookForTest = WriteConflictHook
+
+// What the tests of rest alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+var ErrSweepCutoffForTest = ErrSweepCutoff
+
+var OwnTimeErrorForTest = func(err error) error { return ownTimeError{err} }
+
+type SettlementTxFieldsForTest struct {
+	Tx     pgx.Tx
+	Cutoff SweepCutoff
+}
+
+const SweepCutOffLineForTest = sweepCutOffLine
+
+var SweepPassErrorForTest = SweepPassError
+
+var WithSweepCutoffForTest = WithSweepCutoff

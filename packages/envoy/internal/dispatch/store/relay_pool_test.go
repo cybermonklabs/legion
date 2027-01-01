@@ -6,16 +6,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// openRelayTestStore is a store opened as cmd/dispatch opens it - a shared pool with the delivery
-// relay's pool opened beside it, as the boot opens it before it builds the outbox. The shared pool
-// here holds four connections rather than systemPoolSize's, as
-// TestListenerIsServedWhileTheSharedPoolIsFullyAcquired opens its store: what these tests read is
-// the relay's own pool, which is the same at any shared size. Holding every shared
-// connection per test while other packages share the server would exceed its test budget
-// (testlimits.SuiteHeadroom).
 func openRelayTestStore(t *testing.T) *Store {
 	t.Helper()
 	config := openTestStore(t).Pool.Config().Copy()
@@ -48,7 +44,8 @@ func backendOf(t *testing.T, database *Store, ctx context.Context) string {
 // The relay mark (OnRelayPool) is what sends a statement to the relay's pool, and it sends
 // nothing else there: a statement of a context without it runs on the shared pool, as every
 // request's does. A transaction is marked the same way, because the relay's claim and its settle
-// are transactions and every statement of them must run where the relay's reads run.
+// are transactions and every statement of them must run where the relay's reads run, and so is a
+// one-trip batch, the form a batched read sends its statements in.
 func TestAMarkedStatementRunsOnTheRelayPoolAndAnUnmarkedOneOnTheShared(t *testing.T) {
 	t.Parallel()
 	database := openRelayTestStore(t)
@@ -80,6 +77,18 @@ func TestAMarkedStatementRunsOnTheRelayPoolAndAnUnmarkedOneOnTheShared(t *testin
 	}
 	if took := relay.Stat().AcquireCount() - relayBefore; took != 0 {
 		t.Errorf("an unmarked statement took %d connections of the relay's pool, want none", took)
+	}
+
+	var batch pgx.Batch
+	var inBatch string
+	batch.Queue("select current_setting('application_name')").QueryRow(func(row pgx.Row) error {
+		return row.Scan(&inBatch)
+	})
+	if err := database.Pool.SendBatchInOneTrip(OnRelayPool(ctx), &batch).Close(); err != nil {
+		t.Fatalf("send a marked one-trip batch: %v", err)
+	}
+	if inBatch != relayApplicationName {
+		t.Errorf("a marked one-trip batch ran on a connection named %q, want %q", inBatch, relayApplicationName)
 	}
 
 	tx, err := database.Pool.Begin(OnRelayPool(ctx))
@@ -138,11 +147,12 @@ func TestTheRelayAnswersWhileRequestsHoldEverySharedConnection(t *testing.T) {
 		t.Fatalf("end the relay's transaction: %v", err)
 	}
 
-	// The same statement unmarked waits for a connection the held ones never give back, so its
-	// own deadline is what ends it: this is what the relay was doing before it had a pool.
-	requestCtx, cancelRequest := context.WithTimeout(ctx, 250*time.Millisecond)
-	defer cancelRequest()
-	if err := database.Pool.QueryRow(requestCtx, "select 1").Scan(&one); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("an unmarked statement with every shared connection held: %v, want context.DeadlineExceeded", err)
-	}
+	testwait.Bubble(t, func(t testing.TB) {
+		requestCtx, cancelRequest := context.WithTimeout(ctx, time.Minute)
+		defer cancelRequest()
+		var one int
+		if err := database.Pool.QueryRow(requestCtx, "select 1").Scan(&one); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the same statement unmarked with every shared connection held: %v, want it to wait for one until its context's deadline, %v", err, context.DeadlineExceeded)
+		}
+	})
 }

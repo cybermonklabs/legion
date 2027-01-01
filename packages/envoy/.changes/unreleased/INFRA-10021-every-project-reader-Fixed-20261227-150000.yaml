@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A reader who sees every project keeps `last_event_at`, the text of a reconcile error and the errors of the Legion views while a project is private. Only a reader who may not see every project gets the fixed texts. The live delivery views show issue titles as they were typed. A hidden key or reference is taken out of pull request titles, CI job names, session group names and session titles, and `priority_from` is null where it names a hidden issue. `message.delivery` leaves out the title of a visible session where that title was written in a hidden project, and an error that quotes it reads `the delivery failed`. The refusal of a claim that a hidden session holds names the system actor in `claim`.
-time: 2026-12-27T15:00:00Z
-custom:
-  Issue: INFRA-10021

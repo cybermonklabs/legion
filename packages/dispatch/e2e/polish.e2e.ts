@@ -1,7 +1,7 @@
 /** @stack real opens the margin ask composer on the live document */
 import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, patchIssue } from "./api";
-import { openAskRecipients } from "./ask-card";
+import { openCardRecipients } from "./ask-card";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -17,7 +17,7 @@ test("the project board's columns stay inside the screen @phone @phone-only", as
     const page = await context.newPage();
     await page.goto("/projects/CORE");
     await page.getByRole("button", { name: "Board" }).click();
-    await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
+    await expect(page.getByRole("region", { exact: true, name: "Project board" })).toBeVisible();
     const boardCard = page.getByRole("article", { name: `${issue.key} Polish the queue` });
     await boardCard.scrollIntoViewIfNeeded();
     await expect(boardCard).toBeVisible();
@@ -58,7 +58,7 @@ test("an untitled session reads the same on the Agents page, the ask card, its f
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
     await expect(card.getByText(label, { exact: true })).toHaveCount(1);
-    const recipients = await openAskRecipients(card);
+    const recipients = await openCardRecipients(card);
     await expect(recipients).toContainText("Reaches 1");
     await expect(recipients.getByText(label, { exact: true })).toHaveCount(1);
 

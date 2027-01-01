@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -62,28 +64,22 @@ func TestABlockAnchorFunctionGivesTheKeysItsPolicyAdmits(t *testing.T) {
 		viewer Viewer
 		want   []string
 	}{
-		{"a full member of the private project", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true}, []string{"copied", "hidden", "open", "owned", "unfilled"}},
-		{"a full member outside it", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, []string{"open", "owned", "unfilled"}},
+		{"a full member of the private project", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true}, []string{"hidden", "open", "unfilled"}},
+		{"a full member outside it", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, []string{"open", "unfilled"}},
 		{"a limited member", Viewer{Sees: []string{"SEEDA"}, Person: "dave"}, []string{"open"}},
-		{"the reader of a reserved item", Viewer{Sees: []string{"SEEDA"}, Person: "carol"}, []string{"open", "owned", "reserved"}},
 		{"a session of the private project", Viewer{Sees: []string{"SEEDB"}, Session: "block-anchor-session"}, []string{"hidden"}},
 		{"no viewer", Viewer{}, nil},
 	} {
 		for _, source := range blockAnchorTables {
 			t.Run(reader.name+"/"+source.table.name, func(t *testing.T) {
-				want := slices.DeleteFunc(slices.Clone(reader.want), func(label string) bool {
-					return !slices.ContainsFunc(textSearchProtections, func(protection textSearchProtection) bool {
-						return protection.label == label && protection.held(source.table)
-					})
-				})
 				readAsTextSearcher(t, database, reader.viewer, func(tx pgx.Tx) {
 					document := "'" + blockAnchorDocument + "'"
-					if got := source.table.labels(t, tx, "public."+source.function+"("+document+")"); !slices.Equal(got, want) {
-						t.Errorf("%s gives %v, want %v", source.function, got, want)
+					if got := source.table.labels(t, tx, "public."+source.function+"("+document+")"); !slices.Equal(got, reader.want) {
+						t.Errorf("%s gives %v, want %v", source.function, got, reader.want)
 					}
 					policed := "(select id from public." + source.table.name + " where " + strings.Replace(blockAnchorCondition, "$1", document, 1) + ")"
-					if got := source.table.labels(t, tx, policed); !slices.Equal(got, want) {
-						t.Errorf("the same anchors of %s under its policy give %v, want %v", source.table.name, got, want)
+					if got := source.table.labels(t, tx, policed); !slices.Equal(got, reader.want) {
+						t.Errorf("the same anchors of %s under its policy give %v, want %v", source.table.name, got, reader.want)
 					}
 					if got := source.table.labels(t, tx, "public."+source.function+"('not-a-document')"); len(got) != 0 {
 						t.Errorf("%s gives %v for a document that no row names, want nothing", source.function, got)
@@ -187,13 +183,13 @@ func TestOnlyARequestAndTheOwnerRunTheBlockAnchorFunctions(t *testing.T) {
 			coalesce(p.proconfig = array['search_path=pg_catalog, public, pg_temp'], false),
 			has_function_privilege('public'::name, p.oid, 'EXECUTE'), has_function_privilege($2::name, p.oid, 'EXECUTE'),
 			has_function_privilege($3::name, p.oid, 'EXECUTE'), pg_get_function_result(p.oid),
-			array(select distinct granted.grantee::regrole::text from aclexplode(p.proacl) granted where granted.grantee <> p.proowner)
+			array(select distinct granted.grantee::regrole::text from aclexplode(p.proacl) granted where granted.grantee <> p.proowner order by 1)
 			from pg_catalog.pg_proc p where p.oid = ('public.' || $1)::regprocedure`, source.function+"(text)", LimitedReaderRole, RequestRole).
 			Scan(&definer, &stable, &parallel, &pinned, &public, &limited, &request, &result, &grantees); err != nil {
 			t.Fatalf("%s: %v", source.function, err)
 		}
-		if !definer || !stable || !parallel || !pinned || public || limited || !request || !slices.Equal(grantees, []string{RequestRole}) {
-			t.Errorf("%s: owner-run %t, stable %t, parallel safe %t, pinned %t, PUBLIC %t, read login %t, request %t, granted to %v; want true, true, true, true, false, false, true and the request role alone",
+		if !definer || !stable || !parallel || !pinned || public || limited || !request || !slices.Equal(grantees, []string{RequestRole, OpenRole}) {
+			t.Errorf("%s: owner-run %t, stable %t, parallel safe %t, pinned %t, PUBLIC %t, read login %t, request %t, granted to %v; want true, true, true, true, false, false, true and the two request roles alone",
 				source.function, definer, stable, parallel, pinned, public, limited, request, grantees)
 		}
 		if want := "TABLE(id uuid)"; result != want {
@@ -203,10 +199,10 @@ func TestOnlyARequestAndTheOwnerRunTheBlockAnchorFunctions(t *testing.T) {
 }
 
 func TestBlockAnchorMigrationMatchesItsGenerator(t *testing.T) {
-	up, err := RowSecurityBlockAnchorSQL(RowSecurityClasses)
+	up, err := RowSecurityBlockAnchorSQL(beforeDirectPosts(RowSecurityClasses))
 	if err != nil {
 		t.Fatal(err)
 	}
-	matchContentMigration(t, "migrations/20261227063415_block_anchor_keys.up.sql", up)
-	matchContentMigration(t, "migrations/20261227063415_block_anchor_keys.down.sql", RowSecurityBlockAnchorDownSQL())
+	matchContentMigration(t, "migrations/20261229080515_block_anchor_keys.up.sql", up)
+	matchContentMigration(t, "migrations/20261229080515_block_anchor_keys.down.sql", RowSecurityBlockAnchorDownSQL())
 }

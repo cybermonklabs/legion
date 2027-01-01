@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  An event names the session that a post was delivered to, or whose subscription ended, only to a reader who may see that session. For any other reader `message.delivery`, `message.accepted` and `message.withdrawn` carry an empty `session_id`, `comment.delivery` carries null, `title` is empty, an error that names the session reads `the delivery failed`, and the state stays. The `deliveries` and role `mentions` of comment and message events take the same forms, and `suppressed_route_session_id` and the `session_id` of `subscription.remove_requested` and `subscription.removed` are left out. This holds in event lists, live events and replays. The listener names such a session only to that session itself, always at an edge and inside the cluster while a project or a person is restricted. An event list is no longer answered from a kept page for a reader from whom something is hidden.
-time: 2026-12-27T11:20:00Z
-custom:
-  Issue: INFRA-10021

@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import { ISSUE_TITLE_MAX } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the click below leaves the page with the focus still in the title's field, which user-event has no form for: its click moves the focus first, and the field's blur would write before the page goes.
@@ -13,6 +13,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { issue as pickedIssue, pickIn, shownBy } from "../../__tests__/issue-picks";
 import { keptWrites } from "../../__tests__/kept-sends-harness";
 import { pickNamed } from "../../__tests__/list-picks";
+import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import { recordedEditors, selectText, writeAtEnd } from "../../__tests__/recorded-editors";
 import {
   answerIssuePatches,
@@ -23,18 +24,19 @@ import {
 } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, priorityPatchRequest } from "../../api/client";
-import { advancesIssuesQuery, prioritiesQuery } from "../../api/queries";
+import { advancesIssuesQuery, prioritiesQuery, priorityHistoryQuery } from "../../api/queries";
 import type {
   Issue,
   IssueSummary,
   PatchPriorityInput,
-  Priorities,
+  PrioritiesV2,
   Priority,
+  PriorityAct,
   PriorityRow,
 } from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
-import { issuePageOf } from "../project/issue-page-fixture";
+import { issuePageOf, pageRequests, readsWhole } from "../project/issue-page-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
@@ -127,16 +129,12 @@ const ROWS: PriorityRow[] = [
   }),
 ];
 
-const BODY: Priorities = {
-  priorities: ROWS,
-  work_under_no_priority: { by_project: null, count: 0, issues: null },
-  priority_work_parked: { by_priority: null, count: 0, issues: null },
-};
+const BODY = prioritiesAnswer(ROWS);
 
-function writtenOver(id: string, overrides: Partial<PriorityRow>): Priorities {
+function writtenOver(id: string, overrides: Partial<PriorityRow>): PrioritiesV2 {
   return {
     ...BODY,
-    priorities: ROWS.map((row) => (row.id === id ? { ...row, ...overrides } : row)),
+    items: ROWS.map((row) => (row.id === id ? { ...row, ...overrides } : row)),
   };
 }
 
@@ -162,7 +160,7 @@ function page(
   issues: IssueSummary[] = [],
   writer = true,
   search = "",
-  gate?: (options: { open?: boolean }) => Promise<void>,
+  gate?: (options: { readonly offset: number }) => Promise<void>,
   makeClient: () => QueryClient = () =>
     new QueryClient({ defaultOptions: { queries: { retry: false } } })
 ) {
@@ -173,13 +171,13 @@ function page(
         advances === undefined ||
         (row.advances ?? []).some((relation) => advances.includes(relation.id))
     );
-  const listing = spyOn(api, "listIssues").mockImplementation(async (options = {}) => {
-    if (gate !== undefined && options.advances !== undefined) await gate(options);
-    return listed(options.advances);
-  });
-  const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) =>
-    issuePageOf(listed(options.advances), options)
+  const listing = spyOn(api, "listIssues").mockImplementation(async (options = {}) =>
+    listed(options.advances)
   );
+  const pages = spyOn(api, "listIssuePage").mockImplementation(async (options) => {
+    if (gate !== undefined && readsWhole(options)) await gate(options);
+    return issuePageOf(listed(options.advances), options);
+  });
   const state = spyOn(api, "getMyState").mockResolvedValue({});
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
   const whoami = writer
@@ -187,7 +185,12 @@ function page(
     : ({ event_head: "0", kind: "token", login: "ci" } as never);
   const viewer = spyOn(api, "whoAmI").mockResolvedValue(whoami);
   const patch = answerPriorityPatches().mockImplementation(async (id) => saved(id));
-  const history = spyOn(api, "getPriorityHistory").mockResolvedValue([]);
+  const history = spyOn(api, "listPriorityActs").mockResolvedValue({
+    items: [],
+    limit: 200,
+    offset: 0,
+    total: 0,
+  });
   const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
   Object.defineProperty(HTMLElement.prototype, "clientHeight", {
     configurable: true,
@@ -201,22 +204,33 @@ function page(
     return app;
   };
   const editors = recordedEditors();
-  let opening: { release: () => void; result: Promise<EditorHandle> } | undefined;
+  let opening:
+    | { built: Promise<EditorHandle>; release: () => void; result: Promise<EditorHandle> }
+    | undefined;
   const createEditor: CreateEditor = (root, options) => {
     const { promise, resolve } = Promise.withResolvers<void>();
-    const result = editors.runtime.createEditor(root, options).then(async (handle) => {
+    const built = editors.runtime.createEditor(root, options);
+    const result = built.then(async (handle) => {
       await promise;
       return handle;
     });
-    opening = { release: resolve, result };
+    opening = { built, release: resolve, result };
     return result;
   };
   const runtime = { ...editors.runtime, createEditor };
-  const description = async () => {
-    const { release, result } = await waitFor(() => {
+  const started = () =>
+    waitFor(() => {
       if (opening === undefined) throw new Error("The description editor did not start");
       return opening;
     });
+  const descriptionBuilt = async () => {
+    const { built } = await started();
+    await act(async () => {
+      await built;
+    });
+  };
+  const description = async () => {
+    const { release, result } = await started();
     opening = undefined;
     await act(async () => {
       release();
@@ -263,18 +277,25 @@ function page(
     priorities.mockResolvedValue(written);
     act(() => client.setQueryData(prioritiesQuery().queryKey, written));
   };
-  const reload = () => {
+  const backToPriority = async (user: UserEvent) => {
+    await user.click(await screen.findByRole("link", { name: "Back to the priority" }));
+    await description();
+  };
+  const reload = async ({ waitForDescription = true } = {}) => {
     view.unmount();
     client.clear();
     client = signedIn();
     view = draw(client);
     act(() => writesOf(client).resume("alice"));
+    if (waitForDescription) await description();
     return client;
   };
   return {
+    backToPriority,
     beforeEffects,
     client,
     description,
+    descriptionBuilt,
     editors,
     listing,
     pages,
@@ -284,6 +305,12 @@ function page(
     view,
     writtenElsewhere,
   };
+}
+
+async function pageWithDescriptionEditor(...args: Parameters<typeof page>) {
+  const drawn = page(...args);
+  await drawn.description();
+  return drawn;
 }
 
 function titleHeading(): HTMLElement {
@@ -350,7 +377,10 @@ test("the description is the documents' editor, with no action on a selection, a
   });
   expect(screen.queryByRole("button", { name: /save/i })).toBeNull();
   await user.tab();
-  expect(document.activeElement).not.toBe(box);
+  expect(document.activeElement, "Tab alone left the text").toBe(box);
+  await user.keyboard("{Control>}m{/Control}");
+  await user.tab();
+  expect(document.activeElement, "Control+M and then Tab did not leave the text").not.toBe(box);
   expect(patch).toHaveBeenCalledTimes(1);
 });
 
@@ -409,7 +439,7 @@ test("the title holds no more than an issue title may, so no longer title is sen
 
 test("the title's notice stands outside the heading, which is named by the title alone, and the field names the notice", async () => {
   const user = userEvent.setup({ delay: null });
-  const { description, patch, writtenElsewhere } = page();
+  const { patch, writtenElsewhere } = await pageWithDescriptionEditor();
   const title = await openTitle(user);
   await onFakeClock(async () => {
     await user.type(title, ", mine");
@@ -428,7 +458,6 @@ test("the title's notice stands outside the heading, which is named by the title
   expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
   expect(heading.getAttribute("aria-describedby")).toBe(notice.id);
   expect(patch).not.toHaveBeenCalled();
-  await description();
 });
 
 test("a reader who may not write reads the description in the same editor, read-only", async () => {
@@ -440,9 +469,20 @@ test("a reader who may not write reads the description in the same editor, read-
   expect(patch).not.toHaveBeenCalled();
 });
 
+test("a reader who may not write reads the owner, or that there is none, as text and no button", async () => {
+  const { description, writtenElsewhere } = page("rocq-lean", [], false);
+  await description();
+  const owner = screen.getByText("BET and LINUX controllers");
+  expect(owner.parentElement?.textContent).toBe("Owner BET and LINUX controllers");
+  expect(owner.closest("button")).toBeNull();
+  writtenElsewhere({ owner: "" });
+  expect(screen.getByText("No owner").closest("button")).toBeNull();
+  expect(screen.queryByRole("combobox", { name: "Owner" })).toBeNull();
+});
+
 test("the owner is a chip beside the title, which opens into its field and writes the owner", async () => {
   const user = userEvent.setup({ delay: null });
-  const { description, patch } = page();
+  const { patch } = await pageWithDescriptionEditor();
   await user.click(await screen.findByRole("button", { name: "Owner BET and LINUX controllers" }));
   const owner = screen.getByRole("combobox", { name: "Owner" });
   expect(document.activeElement).toBe(owner);
@@ -455,12 +495,11 @@ test("the owner is a chip beside the title, which opens into its field and write
   expect(patch.mock.calls[0]?.[1]).toEqual({ owner: "LINUX controller" });
   expect(screen.queryByRole("combobox", { name: "Owner" })).toBeNull();
   expect(screen.getByRole("button", { name: "Owner LINUX controller" })).toBeDefined();
-  await description();
 });
 
 test("a change made while an earlier change to the priority is out waits for it", async () => {
   const user = userEvent.setup({ delay: null });
-  const { client, description, patch } = page();
+  const { client, patch } = await pageWithDescriptionEditor();
   const first = Promise.withResolvers<Priority>();
   patch.mockImplementationOnce(() => first.promise);
   await user.click(await screen.findByRole("button", { name: "Owner BET and LINUX controllers" }));
@@ -492,7 +531,6 @@ test("a change made while an earlier change to the priority is out waits for it"
     expected: { title: "Rocq and Lean speed work restarted" },
     title: "Rocq and Lean speed work restarted again",
   });
-  await description();
 });
 
 test("one link out leaves the scope, naming the issues and why", async () => {
@@ -519,13 +557,76 @@ test("the work under the priority is the issues table, scoped, under its own pre
   const work = await screen.findByRole("region", { name: "Work advancing this priority" });
   expect(await within(work).findByRole("row", { name: "CORE-1 Work CORE-1" })).toBeDefined();
   expect(within(work).queryByRole("row", { name: "OPS-2 Work OPS-2" })).toBeNull();
-  expect(pages.mock.calls.map(([options]) => options)).toEqual([
-    { advances: ["rocq-lean"], open: true, limit: 200, offset: 0 },
-  ]);
-  const wholeReads = listing.mock.calls.filter(([options]) => options?.advances !== undefined);
-  expect(wholeReads.map(([options]) => options?.open)).toEqual([true]);
+  expect(pageRequests(pages)).toEqual({
+    first: [{ advances: ["rocq-lean"], open: true, limit: 200, offset: 0 }],
+    whole: [{ advances: ["rocq-lean"], open: true, limit: 250, offset: 0 }],
+  });
+  expect(listing.mock.calls.filter(([options]) => options?.advances !== undefined)).toEqual([]);
   await description();
 });
+
+test.each([
+  {
+    name: "the next day",
+    at: "2026-10-04T17:00:00Z",
+    next: "2026-10-05T17:00:00Z",
+    zone: "America/Los_Angeles",
+    before: "Today",
+    after: "Yesterday",
+  },
+  {
+    name: "another zone on the same calendar day",
+    at: "2026-10-04T03:00:00Z",
+    next: "2026-10-04T17:00:00Z",
+    zone: "Europe/London",
+    before: "Yesterday",
+    after: "Today",
+  },
+])(
+  "a work-list change updates history headings on $name",
+  async ({ at, next, zone, before, after }) => {
+    const previousZone = process.env.TZ;
+    process.env.TZ = "America/Los_Angeles";
+    setSystemTime(new Date("2026-10-04T17:00:00Z"));
+    try {
+      const { client, description } = page("rocq-lean", [issue("CORE-1", ["rocq-lean"])]);
+      await description();
+      const history = priorityHistoryQuery("rocq-lean").queryKey;
+      await waitFor(() => expect(client.getQueryData<PriorityAct[]>(history)).toEqual([]));
+      await act(async () => {
+        client.setQueryData(history, [
+          {
+            actor: { id: "alice", kind: "user" },
+            asserted: true,
+            at,
+            field: "title",
+            issue: "",
+            value: "A history act",
+          },
+        ]);
+      });
+      const margin = screen.getByRole("complementary", { name: "Margin" });
+      expect(within(margin).getByText(before, { exact: true })).toBeVisible();
+
+      process.env.TZ = zone;
+      setSystemTime(new Date(next));
+      await act(async () => {
+        client.setQueryData(advancesIssuesQuery({ advances: "rocq-lean" }, true).queryKey, [
+          issue("CORE-1", ["rocq-lean"]),
+          issue("CORE-2", ["rocq-lean"]),
+        ]);
+      });
+
+      await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
+      expect(within(margin).getByText(after, { exact: true })).toBeVisible();
+      expect(within(margin).queryByText(before, { exact: true })).toBeNull();
+    } finally {
+      setSystemTime();
+      if (previousZone === undefined) delete process.env.TZ;
+      else process.env.TZ = previousZone;
+    }
+  }
+);
 
 const manyIssues = (count: number) =>
   Array.from({ length: count }, (_, index) => issue(`CORE-${index + 1}`, ["rocq-lean"]));
@@ -538,12 +639,13 @@ const drawnNumbers = (work: HTMLElement) =>
 
 function heldWhole(): { gate: () => Promise<void>; release: () => void } {
   const held = Promise.withResolvers<void>();
+  restores.push(() => held.resolve());
   return { gate: () => held.promise, release: () => held.resolve() };
 }
 
 test("the work's first page draws at once in the server's order, and the rest loads behind it", async () => {
   const { gate, release } = heldWhole();
-  const { description, listing, pages } = page("rocq-lean", manyIssues(450), true, "", gate);
+  const { description, pages } = page("rocq-lean", manyIssues(450), true, "", gate);
   const work = await screen.findByRole("region", { name: "Work advancing this priority" });
   await waitFor(() => expect(drawnNumbers(work).length).toBeGreaterThan(0), { timeout: 5000 });
   const firstPage = drawnNumbers(work);
@@ -551,12 +653,13 @@ test("the work's first page draws at once in the server's order, and the rest lo
   expect(Math.max(...firstPage)).toBeLessThanOrEqual(200);
   expect(within(work).getByText(/Loading the rest of the issues… 200 of 450 in\./)).toBeDefined();
   expect(screen.queryByRole("link", { name: "Open in CORE" })).toBeNull();
-  expect(pages.mock.calls.map(([options]) => options.offset)).toEqual([0]);
-  expect(listing.mock.calls.filter(([options]) => options?.advances !== undefined)).toHaveLength(1);
+  expect(pageRequests(pages).first.map(({ offset }) => offset)).toEqual([0]);
+  expect(pageRequests(pages).whole.map(({ offset }) => offset)).toEqual([0]);
   await act(async () => release());
   await waitFor(() => expect(within(work).queryByText(/Loading the rest/)).toBeNull());
   expect(await screen.findByRole("link", { name: "Open in CORE" })).toBeDefined();
-  expect(pages.mock.calls.map(([options]) => options.offset)).toEqual([0]);
+  expect(pageRequests(pages).first.map(({ offset }) => offset)).toEqual([0]);
+  expect(pageRequests(pages).whole.map(({ offset }) => offset)).toEqual([0, 249]);
   await description();
 });
 
@@ -592,7 +695,8 @@ test("a priority no open issue advances says so in the line of links out", async
 test("a whole read of the work that fails ends the notice of the rest, and Retry reads it again", async () => {
   const user = userEvent.setup();
   let reads = 0;
-  const gate = async () => {
+  const gate = async ({ offset }: { readonly offset: number }) => {
+    if (offset > 0) return;
     reads += 1;
     if (reads <= 1) throw new ApiError(500, { error: "Dispatch could not read it" });
   };
@@ -689,7 +793,7 @@ test("a priority picked on the work table shows on its row at once, and stays un
   const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
   restores.push(() => patchIssue.mockRestore());
   const rows = [issue("CORE-1", ["rocq-lean"])];
-  const { client, description, listing } = page("rocq-lean", rows);
+  const { client, description, pages } = page("rocq-lean", rows);
   const work = await screen.findByRole("region", { name: "Work advancing this priority" });
   await within(work).findByRole("row", { name: "CORE-1 Work CORE-1" });
   await user.click(within(work).getByRole("button", { name: "Columns" }));
@@ -707,9 +811,9 @@ test("a priority picked on the work table shows on its row at once, and stays un
   expect(cached()).toBe(2);
   await afterFrameAndTasks();
   expect(shownBy(trigger())).toBe("P2");
-  const sent = listing.mock.calls.length;
+  const sent = pageRequests(pages).whole.length;
   await act(() => client.refetchQueries({ queryKey: ["issues", "advances"] }));
-  expect(listing.mock.calls.length).toBeGreaterThan(sent);
+  expect(pageRequests(pages).whole.length).toBeGreaterThan(sent);
   expect(cached()).toBe(2);
   expect(shownBy(trigger())).toBe("P2");
   rows.splice(0, 1, { ...issue("CORE-1", ["rocq-lean"]), priority: 2, resolved_priority: 2 });
@@ -732,7 +836,7 @@ test("the work table opens with the issue, its title, its status and its project
   const menu = screen.getByRole("dialog", { name: "Columns" });
   for (const name of ["Key", "Title", "Status", "Project"])
     expect(within(menu).getByRole("checkbox", { name })).toBeChecked();
-  for (const name of ["Claimed by", "Updated", "Priority", "Queue", "Epic", "Assignee"])
+  for (const name of ["Claimed by", "Updated", "Priority", "Queue", "Assignee"])
     expect(within(menu).getByRole("checkbox", { name })).not.toBeChecked();
   await user.keyboard("{Escape}");
   await description();
@@ -813,7 +917,7 @@ test.each([
     keepRefusedTitle(id, mine, "Their title");
     if (id === "rocq-lean")
       priorities.mockRejectedValue(new ApiError(500, { error: "Dispatch could not read it" }));
-    const client = reload();
+    const client = await reload({ waitForDescription: false });
     expect(await screen.findByText(says)).toBeDefined();
     expect(writesOf(client).rows()).toMatchObject([
       { claimed: false, detail: { id, text: mine }, status: "refused" },
@@ -868,7 +972,7 @@ test("a description a reload took up and another person's change refused is kept
 });
 
 async function refusedTitle(
-  priorities: { mockResolvedValue: (body: Priorities) => unknown },
+  priorities: { mockResolvedValue: (body: PrioritiesV2) => unknown },
   patch: { mockRejectedValueOnce: (refusal: Error) => unknown }
 ) {
   const user = userEvent.setup({ delay: null });
@@ -899,11 +1003,10 @@ async function keptTitle(writtenElsewhere: (overrides: Partial<PriorityRow>) => 
 }
 
 async function titleBesideTheirs(sent: boolean) {
-  const drawn = page();
+  const drawn = await pageWithDescriptionEditor();
   const { notice, user } = sent
     ? await refusedTitle(drawn.priorities, drawn.patch)
     : await keptTitle(drawn.writtenElsewhere);
-  await drawn.description();
   return { ...drawn, notice, user };
 }
 
@@ -915,7 +1018,7 @@ const titleFlows = [
 test.each(titleFlows)(
   "a title %s outlives leaving the page, is offered again on the way back, and using it lets it go",
   async (_flow, { over, sent }) => {
-    const { client, description, patch, user } = await titleBesideTheirs(sent);
+    const { backToPriority, client, patch, user } = await titleBesideTheirs(sent);
     const mine = `${ROWS[1]?.title}, mine`;
     const sentBefore = sent ? 1 : 0;
     expect(patch).toHaveBeenCalledTimes(sentBefore);
@@ -939,7 +1042,7 @@ test.each(titleFlows)(
     expect(within(line).getByRole("note", { name: "Your text:" }).textContent).toBe(mine);
     expect(within(line).queryByRole("button", { name: "Retry" })).toBeNull();
 
-    await user.click(screen.getByRole("link", { name: "Back to the priority" }));
+    await backToPriority(user);
     const notice = await screen.findByRole("alert", { name: "Title, changed by another person" });
     expect(within(notice).getByText(mine)).toBeDefined();
     expect(screen.queryByTestId("pending-writes")).toBeNull();
@@ -953,16 +1056,15 @@ test.each(titleFlows)(
     ]);
     await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
     expect(keptWrites()).toEqual([]);
-    await description();
   }
 );
 
 test.each(titleFlows)(
   "a title %s outlives a reload, and keeping theirs lets it go",
   async (_flow, { sent }) => {
-    const { description, patch, reload } = await titleBesideTheirs(sent);
+    const { patch, reload } = await titleBesideTheirs(sent);
     expect(keptWrites()).toHaveLength(1);
-    const client = reload();
+    const client = await reload();
     const notice = await screen.findByRole("alert", { name: "Title, changed by another person" });
     expect(within(notice).getByText(`${ROWS[1]?.title}, mine`)).toBeDefined();
     expect(writesOf(client).rows()).toMatchObject([{ claimed: true, status: "refused" }]);
@@ -974,18 +1076,16 @@ test.each(titleFlows)(
     expect(keptWrites()).toEqual([]);
     expect(titleHeading().textContent).toBe("Theirs");
     expect(patch).toHaveBeenCalledTimes(sent ? 1 : 0);
-    await description();
   }
 );
 
 test("a title another person's change refused goes once the page reads it, so leaving shows nothing", async () => {
-  const { client, description, patch, priorities, writtenElsewhere } = page();
+  const { client, patch, priorities, writtenElsewhere } = await pageWithDescriptionEditor();
   const { user } = await refusedTitle(priorities, patch);
   writtenElsewhere({ title: `${ROWS[1]?.title}, mine` });
   await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
   expect(keptWrites()).toEqual([]);
   expect(screen.queryByRole("alert", { name: /changed by another person/ })).toBeNull();
-  await description();
 
   await user.click(screen.getByRole("link", { name: "‹ Priorities" }));
   await screen.findByRole("link", { name: "Back to the priority" });
@@ -994,18 +1094,17 @@ test("a title another person's change refused goes once the page reads it, so le
 });
 
 test("going to another priority's page hands the title another person's change refused back to the line", async () => {
-  const { client, description, patch, priorities } = page();
+  const { client, description, patch, priorities } = await pageWithDescriptionEditor();
   const { user } = await refusedTitle(priorities, patch);
-  await description();
   await user.click(screen.getByRole("link", { name: "The runbook's page" }));
   await waitFor(() => expect(titleHeading().textContent).toBe("The fleet has a runbook"));
+  await description();
   const line = await screen.findByTestId("pending-writes");
   expect(within(line).getByRole("note", { name: "Your text:" }).textContent).toBe(
     `${ROWS[1]?.title}, mine`
   );
   expect(writesOf(client).rows()).toMatchObject([{ claimed: false, status: "refused" }]);
   expect(screen.queryByRole("alert", { name: /changed by another person/ })).toBeNull();
-  await description();
 });
 
 test("a title typed while a refused one waits for its read is on the shell's line once the page goes", async () => {
@@ -1013,7 +1112,7 @@ test("a title typed while a refused one waits for its read is on the shell's lin
   const { client, description, patch, priorities } = page();
   const title = await openTitle(user);
   await description();
-  priorities.mockImplementation(() => Promise.withResolvers<Priorities>().promise);
+  priorities.mockImplementation(() => Promise.withResolvers<PrioritiesV2>().promise);
   patch.mockRejectedValueOnce(PRIORITY_TITLE_CHANGED);
   const writes = writesOf(client);
   await onFakeClock(async () => {
@@ -1048,7 +1147,7 @@ test("a title typed while a refused one waits for its read is on the shell's lin
 
 test("a title written once the page read another person's, before the field took it in, names the title the field started from, and is offered once", async () => {
   const user = userEvent.setup({ delay: null });
-  const { beforeEffects, client, description, patch, writtenElsewhere } = page();
+  const { beforeEffects, client, patch, writtenElsewhere } = await pageWithDescriptionEditor();
   const title = await openTitle(user);
   patch.mockRejectedValueOnce(PRIORITY_TITLE_CHANGED);
   await onFakeClock(async () => {
@@ -1075,7 +1174,6 @@ test("a title written once the page read another person's, before the field took
   expect(within(notices[0] as HTMLElement).getAllByText(mine)).toHaveLength(1);
   expect(title).toHaveValue("Theirs");
   expect(patch).toHaveBeenCalledTimes(1);
-  await description();
 });
 
 test("a description written once the page read another person's, before the editor took it in, names the description the editor started from, and is offered once", async () => {
@@ -1118,7 +1216,8 @@ test("a description written once the page read another person's, before the edit
 
 test("Use my text writes the title the field holds already, over the title it took in, and it lands", async () => {
   const user = userEvent.setup({ delay: null });
-  const { client, description, patch } = page();
+  const { client, description, descriptionBuilt, patch } = page();
+  await descriptionBuilt();
   const title = await openTitle(user);
   patch.mockRejectedValueOnce(PRIORITY_TITLE_CHANGED);
   await onFakeClock(async () => {
@@ -1143,7 +1242,7 @@ test("Use my text writes the title the field holds already, over the title it to
 
 test("Use my text pressed as the field's own write leaves names that write's title, and lands", async () => {
   const user = userEvent.setup({ delay: null });
-  const { client, description, patch, priorities, writtenElsewhere } = page();
+  const { client, patch, priorities, writtenElsewhere } = await pageWithDescriptionEditor();
   let stored = ROWS[1]?.title ?? "";
   const title = await openTitle(user);
   await onFakeClock(async () => {
@@ -1170,7 +1269,6 @@ test("Use my text pressed as the field's own write leaves names that write's tit
   expect(stored).toBe(mine);
   expect(titleHeading().textContent).toBe(mine);
   expect(screen.queryByRole("alert", { name: /changed by another person/ })).toBeNull();
-  await description();
 });
 
 test("Use my text writes the description the editor holds already, over the description it took in, and it lands", async () => {
@@ -1204,7 +1302,7 @@ function dispatchLosing(
   attribute: "description" | "title",
   lost: string
 ): {
-  read: () => Promise<Priorities>;
+  read: () => Promise<PrioritiesV2>;
   write: (id: string, input: PatchPriorityInput) => Promise<Priority>;
   writeOver: (theirs: string) => void;
 } {
@@ -1244,7 +1342,7 @@ test.each(
   "Use my text in the %s, of %s, is made on the stopped write, which its landing lets go",
   async (attribute, _run, count, again) => {
     const user = userEvent.setup({ delay: null });
-    const { client, description, patch, priorities } = page();
+    const { backToPriority, client, description, patch, priorities } = page();
     const start = ROWS[1]?.[attribute] ?? "";
     const ends = (attribute === "title" ? [", A", "B", "C"] : [" A", " B", " C"]).slice(0, count);
     const texts = ends.map((_end, at) => {
@@ -1285,9 +1383,8 @@ test.each(
     let notice = await screen.findByRole("alert", { name: named });
     if (again) {
       await user.click(screen.getByRole("link", { name: "‹ Priorities" }));
-      await user.click(await screen.findByRole("link", { name: "Back to the priority" }));
+      await backToPriority(user);
       notice = await screen.findByRole("alert", { name: named });
-      await description();
     }
     const [newest, ...older] = within(notice).getAllByRole("button", {
       name: /^Use (my|this) text$/,

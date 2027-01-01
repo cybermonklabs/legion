@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -125,6 +126,44 @@ func TestASessionAnswersFromItsOwnConversationAndARoleFromItsNewest(t *testing.T
 	}
 	if bySession["agent.ses_old.k1"] != "ses_old" || bySession["publish.k2"] != "ses_new" {
 		t.Fatalf("conversations chosen = %v; want ses_old for its own session, ses_new for the role", bySession)
+	}
+}
+
+func TestARoleHandoffInTheProjectFormAnswersFromTheRolesNewest(t *testing.T) {
+	r := newRig(t)
+	r.conversation("ses_old", testerToken, 0)
+	r.conversation("ses_new", testerToken, 10)
+	foreign := claim.Token("legion-other-other-9-tester")
+	if _, err := r.st.RegisterConversation(r.ctx, store.AgentConversation{
+		Session: "ses_foreign", Project: "other", Issue: "OTHER-9", Role: claim.RoleTester, Token: foreign,
+		Harness: runtime.BackendOmp, Location: "/none.jsonl", StartedAt: testNow, RecordedAt: testNow,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, topic, identity string
+		dropped               bool
+	}{
+		{"a role topic under this project", "notifications.role.LEGION." + string(testerToken), "publish.project", false},
+		{"a role topic in the old form", "notifications.role." + string(testerToken), "publish.old", false},
+		{"a role topic under another project", "notifications.role.OTHER." + string(testerToken), "publish.other", true},
+		{"a role topic under this project whose conversation is another project's", "notifications.role.LEGION." + string(foreign), "publish.foreign", true},
+	} {
+		h := envoyHandoff(tc.topic, "ses_old", "evt-"+tc.identity, tc.identity, "What did you test last?")
+		raw, err := json.Marshal(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dropped, err := r.loop.Receive(r.ctx, h, raw); err != nil || dropped != tc.dropped {
+			t.Errorf("Receive of %s = dropped %t, %v; want dropped %t", tc.name, dropped, err, tc.dropped)
+		}
+	}
+	answering := map[string]string{}
+	for _, q := range r.questions() {
+		answering[q.Identity] = q.Session
+	}
+	if want := map[string]string{"publish.project": "ses_new", "publish.old": "ses_new"}; !maps.Equal(answering, want) {
+		t.Fatalf("questions by conversation = %v; want %v", answering, want)
 	}
 }
 
@@ -335,12 +374,12 @@ func TestEachAnswerIsPostedWhereItWasAskedAsTheAgent(t *testing.T) {
 	marker := func(identity string) string { return "\n\n" + intake.AnswerMarker + ids[identity] + " -->" }
 	agent := map[string]any{"kind": "session", "id": "ses_tester"}
 	want := []request{
-		{"POST", "/api/v1/messages/m-1/reply", map[string]any{"actor": agent, "attempt": float64(1), "body": "Plum, from Why?" + marker("dispatch:m-1")}},
-		{"POST", "/api/v1/messages/m-page/reply", map[string]any{"actor": agent, "attempt": float64(3), "body": "Plum, from Hi?" + marker("dispatch:m-page")}},
-		{"POST", "/api/v1/comments/c-1/reply", map[string]any{"actor": agent, "attempt": float64(2), "target": "role:" + string(testerToken),
+		{"POST", "/api/v2/messages/m-1/replies", map[string]any{"actor": agent, "attempt": float64(1), "body": "Plum, from Why?" + marker("dispatch:m-1")}},
+		{"POST", "/api/v2/messages/m-page/replies", map[string]any{"actor": agent, "attempt": float64(3), "body": "Plum, from Hi?" + marker("dispatch:m-page")}},
+		{"POST", "/api/v2/comments/c-1/replies", map[string]any{"actor": agent, "attempt": float64(2), "target": "role:" + string(testerToken),
 			"body": "Plum, from @tester why?" + marker("dispatch:c-1")}},
-		{"POST", "/api/v1/issues/LEGION-9/comments", map[string]any{"actor": agent, "ask_id": askID, "body": "Plum, from Why A?" + marker("dispatch:c-2")}},
-		{"POST", "/api/v1/issues/LEGION-9/comments", map[string]any{"actor": agent, "reply_to": "c-3", "body": "Plum, from Why B?" + marker("dispatch:c-3")}},
+		{"POST", "/api/v2/issues/LEGION-9/comments", map[string]any{"actor": agent, "ask_id": askID, "body": "Plum, from Why A?" + marker("dispatch:c-2")}},
+		{"POST", "/api/v2/issues/LEGION-9/comments", map[string]any{"actor": agent, "reply_to": "c-3", "body": "Plum, from Why B?" + marker("dispatch:c-3")}},
 	}
 	if got := r.dispatch.posts(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Dispatch posts:\n%s\nwant:\n%s", describe(got), describe(want))
@@ -399,7 +438,7 @@ func TestADirectPostABroadcastCopyAndASideQuestionAreAnsweredAtTheDirectReplyRou
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
 	directRoute := regexp.MustCompile(`^/api/v2/comments/([^/]+)/direct-replies$`)
-	replyRoute := regexp.MustCompile(`^/api/v1/(comments|messages)/[^/]+/reply$`)
+	replyRoute := regexp.MustCompile(`^/api/v2/(comments|messages)/[^/]+/replies$`)
 	var mu sync.Mutex
 	stored := map[string]string{}
 	r.dispatch = newStandIn(t, func(w http.ResponseWriter, req request) {
@@ -499,10 +538,10 @@ func TestADirectPostABroadcastCopyAndASideQuestionAreAnsweredAtTheDirectReplyRou
 			t.Errorf("%s: its question = %+v (found %t), the reply stored for its attempt %q; want the question posted and its answer stored", row.name, q, ok, kept)
 		}
 	}
-	if comment, direct := postsTo(r, "/api/v1/comments/c-doc/reply"), postsTo(r, "/api/v2/comments/c-doc/direct-replies"); comment != 1 || direct != 0 {
+	if comment, direct := postsTo(r, "/api/v2/comments/c-doc/replies"), postsTo(r, "/api/v2/comments/c-doc/direct-replies"); comment != 1 || direct != 0 {
 		t.Errorf("the document mention's answer went %d times to the comment reply route and %d times to the direct-reply route; want once to the comment reply route", comment, direct)
 	}
-	if posts := postsTo(r, "/api/v1/messages/m-1/reply"); posts != 1 {
+	if posts := postsTo(r, "/api/v2/messages/m-1/replies"); posts != 1 {
 		t.Errorf("the message's answer went %d times to the message reply route; want once", posts)
 	}
 	r.dispatch.mu.Lock()
@@ -533,8 +572,8 @@ func TestAnAskThreadHoldingTheAnswerIsNotPostedAgain(t *testing.T) {
 	if err := r.st.UpdateQuestion(r.ctx, q, store.QuestionReceived); err != nil {
 		t.Fatal(err)
 	}
-	r.ask["replies"] = []any{map[string]any{"id": "c-3", "author": map[string]any{"kind": "session", "id": "ses_tester"},
-		"body": "Because B.\n\n" + intake.AnswerMarker + q.ID + " -->"}}
+	r.ask["thread"] = map[string]any{"replies": []any{map[string]any{"id": "c-3", "author": map[string]any{"kind": "session", "id": "ses_tester"},
+		"body": "Because B.\n\n" + intake.AnswerMarker + q.ID + " -->"}}}
 	r.restart()
 	r.drain()
 	if posts := r.dispatch.posts(); len(posts) != 0 {
@@ -609,7 +648,7 @@ func TestAnAnswerThatAlsoAsksIsADecisionAndItsQuestionIsAnswered(t *testing.T) {
 		t.Fatalf("model asked %q, may ask nothing %t; want the answer, allowed to ask nothing", req.Question.Text, req.MayAskNothing)
 	}
 	agent := map[string]any{"kind": "session", "id": "ses_tester"}
-	want := []request{{"POST", "/api/v1/issues/LEGION-9/comments", map[string]any{"actor": agent, "ask_id": askID,
+	want := []request{{"POST", "/api/v2/issues/LEGION-9/comments", map[string]any{"actor": agent, "ask_id": askID,
 		"body": "Plum, from Selected: B\n\nUse B. Why did you test A?\n\n" + intake.AnswerMarker + q.ID + " -->"}}}
 	if got := r.dispatch.posts(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Dispatch posts:\n%s\nwant:\n%s", describe(got), describe(want))
@@ -877,22 +916,62 @@ func TestAForwardIsHeldUntilTheRoleIsHeldAndReturnsWhenTheClaimStops(t *testing.
 	r.holder = "ses_tester"
 	r.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
 	r.drain()
-	if q := r.only(); q.State != store.QuestionForwarded || q.ForwardDelivered || r.answerCount() != 0 {
-		t.Fatalf("question = %s, delivered %t; want a held forward, nothing answered", q.State, q.ForwardDelivered)
+	if q := r.only(); q.State != store.QuestionReceived || q.ForwardDelivered || r.answerCount() != 0 {
+		t.Fatalf("question = %s, delivered %t; want it taken back from the refused forward, nothing answered", q.State, q.ForwardDelivered)
+	}
+	forwards := func() []string {
+		var keys []string
+		for _, published := range r.listener.posts() {
+			if published.Path == "/v1/messages/publish" {
+				keys = append(keys, fmt.Sprint(published.Body["dedupe_key"]))
+			}
+		}
+		return keys
 	}
 	if got := notices(); len(got) != 0 {
 		t.Fatalf("worker lane = %+v while the forward is held; want no notice for a message the listener did not take", got)
 	}
-	r.held = false
+	refused := forwards()
+	r.held, r.busDown = false, true
+	r.drain()
+	if q := r.only(); q.ForwardDelivered {
+		t.Fatalf("UNKNOWN: the forward was delivered while the listener's bus did not answer, so the 503 tests nothing")
+	}
+	r.busDown = false
 	r.drain()
 	q := r.only()
 	if !q.ForwardDelivered || len(r.dispatch.posts()) != 0 {
 		t.Fatalf("question = %s, delivered %t; want delivered to the agent alone", q.State, q.ForwardDelivered)
 	}
+	keys := forwards()
+	if len(refused) == 0 || len(keys) < len(refused)+2 {
+		t.Fatalf("forwards under %v, %d of them refused; want the refused ones, then at least one the 503 met and the delivered one", keys, len(refused))
+	}
+	base := "legion-answer:" + r.only().ID
+	for i, key := range keys {
+		want := fmt.Sprintf("%s:r%d", base, min(i, len(refused)))
+		if i == 0 {
+			want = base
+		}
+		if key != want {
+			t.Fatalf("forwards under %v; want the first under %s, each after a refusal under the count of the refusals before it, and each after the 503 under the key the 503 met", keys, base)
+		}
+	}
+	delivered := keys[len(keys)-1]
+	for _, tc := range []struct {
+		key string
+		own bool
+	}{{delivered, true}, {strings.TrimPrefix(delivered, "legion-"), false}} {
+		verdict, err := Classify(r.ctx, envoyHandoff(notify.RoleTopicPrefix+string(testerToken), "ses_tester", "evt-forward", tc.key, "A question for the tester"),
+			store.AgentConversation{Session: "ses_tester"}, reads{})
+		if err != nil || (verdict.Because == "the loop's own answer") != tc.own || (tc.own && verdict.Question != nil) {
+			t.Fatalf("a hand-off under %s is classified %+v (%v); want the loop's own forward: %t", tc.key, verdict, err, tc.own)
+		}
+	}
 	publishes := r.listener.posts()
-	delivered := publishes[len(publishes)-1]
+	last := publishes[len(publishes)-1]
 	want := workerevent.Event{Kind: workerevent.Notice, Issue: q.Issue, Role: string(claim.RoleTester), Session: "ses_tester",
-		Notice: "agent-question", Reason: "question forwarded", TextSHA256: workerevent.TextDigest(forwardedText(t, delivered))}
+		Notice: "agent-question", Reason: "question forwarded", TextSHA256: workerevent.TextDigest(forwardedText(t, last))}
 	if got := notices(); len(got) != 1 || got[0] != want {
 		t.Fatalf("worker lane = %+v; want the one notice %+v of the delivered forward", got, want)
 	}
@@ -1007,7 +1086,9 @@ func sessionTable(t *testing.T, prefix string, rows map[string]time.Time) (dsn, 
 		t.Fatal(err)
 	}
 	for path, at := range rows {
-		if _, err := ompsessions.Import(context.Background(), conn, path, []byte("{}\n"), at); err != nil {
+		stem := strings.TrimSuffix(filepath.Base(path), ".jsonl")
+		header := `{"type":"session","version":3,"id":"` + stem[strings.LastIndex(stem, "_")+1:] + `"}` + "\n"
+		if _, err := ompsessions.Import(context.Background(), conn, path, []byte(header), at); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1055,6 +1136,33 @@ func TestUnderADatabaseStoreTheEngineResumesTheSessionsNewestRow(t *testing.T) {
 		}
 		if q := r.only(); q.State != store.QuestionPosted {
 			t.Fatalf("question = %s; want posted", q.State)
+		}
+	})
+
+	t.Run("a session whose row only its name leads to", func(t *testing.T) {
+		dsn, dsnFile := sessionTable(t, "legion_answerloop_unlisted_test", map[string]time.Time{older: testNow})
+		admin, err := pgx.Connect(context.Background(), dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer admin.Close(context.Background())
+		if _, err := admin.Exec(context.Background(), "CREATE TABLE public.omp_session_files_ids (path TEXT PRIMARY KEY, session_id TEXT NOT NULL)"); err != nil {
+			t.Fatal(err)
+		}
+		r := newRig(t)
+		var logs bytes.Buffer
+		r.cfg.Log = slog.New(slog.NewTextHandler(&logs, nil))
+		r.cfg.Answers.ConversationStore.DSNFile = dsnFile
+		r.restart()
+		r.rowConversation(kept, older)
+		r.receive(messageHandoff(kept, "m-1", 1, "Why plum?"))
+		r.drain()
+		if r.answerCount() != 1 || r.requests[0].Store != (answer.Store{DSNFile: dsnFile, SessionFile: older}) {
+			t.Fatalf("the engine was handed %+v; want one request for %s", r.requests, older)
+		}
+		if logged := logs.String(); strings.Count(logged, "level=WARN msg=\"answers: the id table leads to no file of the session, which was found by its name\"") != 1 ||
+			!strings.Contains(logged, "session="+kept+" sessionFile="+older) {
+			t.Errorf("the loop logged %q; want one warning that names the session and its file", logged)
 		}
 	})
 
@@ -1511,7 +1619,7 @@ func TestAReplyARetryMayPostIsKeptForALaterPass(t *testing.T) {
 func issueMention(id string) (intake.Handoff, string) {
 	return dispatchHandoff("ses_tester", frame("comment.created", person, new("LEGION-9"),
 		map[string]any{"id": id, "issue_key": "LEGION-9", "body": "@tester why " + id + "?"},
-		map[string]any{"attempt": 1, "mode": "steer", "comment_id": id, "target": "role:" + string(testerToken)})), "/api/v1/comments/" + id + "/reply"
+		map[string]any{"attempt": 1, "mode": "steer", "comment_id": id, "target": "role:" + string(testerToken)})), "/api/v2/comments/" + id + "/replies"
 }
 
 func noRouteAsked(id string) (intake.Handoff, string) {
@@ -1576,10 +1684,10 @@ func TestAnAnswerThatMeetsNoRouteThroughTheScheduleIsPassedOn(t *testing.T) {
 	}{
 		{"a direct post", directRoute, "Why c-1?", direct},
 		{"a comment mentioning the agent", mentionRoute, "@tester why c-1?", mention},
-		{"a message", "/api/v1/messages/m-1/reply", "Why m-1?", messageHandoff("ses_tester", "m-1", 1, "Why m-1?")},
-		{"a reply on the agent's ask", "/api/v1/issues/LEGION-9/comments", "Why on the ask?", dispatchHandoff("ses_tester",
+		{"a message", "/api/v2/messages/m-1/replies", "Why m-1?", messageHandoff("ses_tester", "m-1", 1, "Why m-1?")},
+		{"a reply on the agent's ask", "/api/v2/issues/LEGION-9/comments", "Why on the ask?", dispatchHandoff("ses_tester",
 			bare("comment.created", person, new("LEGION-9"), map[string]any{"id": "c-1", "issue_key": "LEGION-9", "body": "Why on the ask?", "ask_id": askID}))},
-		{"a reply in the agent's thread", "/api/v1/issues/LEGION-9/comments", "Why B?", threadReplyHandoff("ses_tester", "c-3", "Why B?")},
+		{"a reply in the agent's thread", "/api/v2/issues/LEGION-9/comments", "Why B?", threadReplyHandoff("ses_tester", "c-3", "Why B?")},
 	} {
 		for _, released := range []bool{false, true} {
 			for _, end := range jitterEnds {
@@ -1797,7 +1905,7 @@ func TestAReplyIsCutSoItsMarkerFitsInTheDispatchEvent(t *testing.T) {
 		{"m-1", whole, whole},
 		{"m-2", split, strings.Repeat("a", room-1) + "…"},
 	} {
-		got, want := posted["/api/v1/messages/"+tc.message+"/reply"], tc.text+markOf(tc.message)
+		got, want := posted["/api/v2/messages/"+tc.message+"/replies"], tc.text+markOf(tc.message)
 		if got != want {
 			t.Errorf("the reply to %s was posted as %d units ending %q; want %d units ending %q",
 				tc.message, dispatchtool.Units16(got), got[max(0, len(got)-60):], dispatchtool.Units16(want), want[len(want)-60:])

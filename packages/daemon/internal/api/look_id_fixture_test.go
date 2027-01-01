@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -101,12 +100,14 @@ func (p projectedLookState) State(ctx context.Context, tx pgx.Tx) (State, []supe
 	}, claims, nil
 }
 
-func (p projectedLookState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (State, []supervise.Claim, error) {
-	return p.State(ctx, tx)
+func (p projectedLookState) Record(ctx context.Context, tx pgx.Tx, _ string) (State, error) {
+	state, _, err := p.State(ctx, tx)
+	return state, err
 }
 
-func (p projectedLookState) ObservedState(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
-	return p.State(ctx, tx)
+func (p projectedLookState) ObservedState(ctx context.Context, tx pgx.Tx) (State, error) {
+	state, _, err := p.State(ctx, tx)
+	return state, err
 }
 
 func (p projectedLookState) Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
@@ -120,12 +121,11 @@ func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 	github := newHandoffGitHub(t)
 	opened := checkOpenedAt.UTC().Truncate(time.Microsecond)
 	cfg := workflow.Config{
-		Project:              testDispatchProject,
-		Repositories:         testRepositories,
-		Steps:                config.DesignGateRootIssues.Steps(),
-		ProductionCheckRole:  claim.RoleTester,
-		ProductionCheckBound: 48 * time.Hour,
-		Clock:                func() time.Time { return opened },
+		Project:             testDispatchProject,
+		Repositories:        testRepositories,
+		Steps:               config.DesignGateRootIssues.Steps(),
+		ProductionCheckRole: claim.RoleTester,
+		Clock:               func() time.Time { return opened },
 	}
 	engine := workflow.New(record.NewStore(), cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	src := projectedLookState{st: h.store, records: record.NewStore()}

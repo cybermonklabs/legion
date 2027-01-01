@@ -17,13 +17,7 @@ func plantRowSecurityOwedMark(t *testing.T, database *Store, table string) func(
 	if err != nil {
 		t.Fatal(err)
 	}
-	var metadata *seedTable
-	for _, candidate := range tables {
-		if candidate.schema == "public" && candidate.relname == table {
-			metadata = candidate
-			break
-		}
-	}
+	metadata := tables[table]
 	if metadata == nil {
 		t.Fatalf("owed table %s has no catalog seed metadata", table)
 	}
@@ -41,13 +35,7 @@ func plantRowSecurityOwedMark(t *testing.T, database *Store, table string) func(
 			values[column.name] = "now() + interval '1 year'"
 		}
 	}
-	if err := seedContentTableWith(t, t.Context(), conn.Conn(), metadata, func(name string) map[string]string {
-		merged := contentSeedOverrides(name)
-		for column, value := range values {
-			merged[column] = value
-		}
-		return merged
-	}); err != nil {
+	if err := seedContentTable(t, t.Context(), conn.Conn(), metadata, func(string) map[string]string { return values }); err != nil {
 		t.Fatalf("seed owed table %s: %v", table, err)
 	}
 	remove := func() { changeRow(t, database, "delete from "+relation) }

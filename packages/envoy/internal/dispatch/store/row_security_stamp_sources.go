@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -9,11 +11,13 @@ import (
 )
 
 // RowSecurityInsertSource describes one insert source's lock and native row order.
+//
+// When reads only the inserted row, aliased t. On joins that row to the source, aliased p.
+//
+// KeyColumns are native source ordering columns, including any immutable prefix before the primary key.
 type RowSecurityInsertSource struct {
-	Table string
-	// When reads only the inserted row, aliased t. On joins that row to the source, aliased p.
-	When, On string
-	// KeyColumns are native source ordering columns, including any immutable prefix before the primary key.
+	Table      string
+	When, On   string
 	KeyColumns []string
 	LockOrder  int
 }
@@ -160,9 +164,7 @@ func (l RowSecurityList) stampGuardsParent(name string) bool {
 	switch name {
 	case "question_document_revisions", "question_version_revisions", "question_owner_revisions":
 		return l[name].Owner != ""
-	case "search_coverage_issues":
-		return l["search_term_queue"].Class == RowSecurityLink
-	case "issue_sessions":
+	case "issue_sessions", "search_coverage_issues":
 		return l[name].ParentGuard
 	default:
 		return requiresParent(name)
@@ -193,16 +195,6 @@ func (l RowSecurityList) stampSessionPlan(name string) ([]stampSessionSource, er
 	return sessions, nil
 }
 
-type stampFactKind uint8
-
-const (
-	stampHome stampFactKind = iota
-	stampProjects
-	stampPeople
-	stampParties
-	stampExists
-)
-
 type stampFact struct {
 	kind                  stampFactKind
 	expression, predicate string
@@ -212,14 +204,11 @@ type stampFact struct {
 
 type cachedStampSource struct {
 	stampSource
-	facts     []stampFact
-	present   string
-	auxiliary bool
+	facts   []stampFact
+	present string
 }
 
-type stampScalar struct {
-	expression, kind, empty, variable string
-}
+type stampScalar struct{ expression, variable string }
 
 type stampSourceCache struct {
 	classes  RowSecurityList
@@ -230,6 +219,17 @@ type stampSourceCache struct {
 	err      error
 }
 
+var namedValue = regexp.MustCompile(`^\(p\.\w+(?:::\w+)? = (t\.\w+(?:::\w+)?|\(?t\.\w+(?: -> '\w+')* ->> '\w+'\)?|(?:coalesce|nullif)\([^()]*\))\)$`)
+
+func namesSource(when, join string) string {
+	for _, term := range conjuncts(join) {
+		if named := namedValue.FindStringSubmatch(term); named != nil {
+			when += " and (" + named[1] + ") is not null"
+		}
+	}
+	return strings.TrimPrefix(when, "true and ")
+}
+
 func newStampSourceCache(classes RowSecurityList, name string) (*stampSourceCache, error) {
 	plan, err := classes.stampSourcePlan(name)
 	if err != nil {
@@ -237,29 +237,21 @@ func newStampSourceCache(classes RowSecurityList, name string) (*stampSourceCach
 	}
 	cache := &stampSourceCache{classes: classes, name: name}
 	for _, source := range plan {
+		source.When = namesSource(source.When, source.Join)
 		cache.sources = append(cache.sources, cachedStampSource{stampSource: source, present: fmt.Sprintf("source_%d_present", len(cache.sources))})
 	}
 	return cache, nil
 }
 
-func (c *stampSourceCache) source(edge RowSecurityParent, auxiliary bool) *cachedStampSource {
+func (c *stampSourceCache) source(edge RowSecurityParent) *cachedStampSource {
 	for index := range c.sources {
 		source := &c.sources[index]
 		if source.Table == edge.Table && source.On == edge.On {
 			return source
 		}
 	}
-	if !auxiliary {
-		c.err = fmt.Errorf("row security: %s has an unplanned source %s on %q", c.name, edge.Table, edge.On)
-		return nil
-	}
-	when, join, err := splitStampSource(edge.On)
-	if err != nil {
-		c.err = err
-		return nil
-	}
-	c.sources = append(c.sources, cachedStampSource{stampSource: stampSource{RowSecurityParent: edge, When: when, Join: join}, present: fmt.Sprintf("source_%d_present", len(c.sources)), auxiliary: true})
-	return &c.sources[len(c.sources)-1]
+	c.err = fmt.Errorf("row security: %s has an unplanned source %s on %q", c.name, edge.Table, edge.On)
+	return nil
 }
 
 func (c *stampSourceCache) fact(source *cachedStampSource, wanted stampFact) stampFact {
@@ -282,7 +274,7 @@ func stampFactName(fact stampFact, field string) string {
 }
 
 func (c *stampSourceCache) home(edge RowSecurityParent, project, owner, parties, predicate string) (string, string, string, string) {
-	fact := c.fact(c.source(edge, false), stampFact{kind: stampHome, expression: project, owner: owner, parties: parties})
+	fact := c.fact(c.source(edge), stampFact{kind: stampHome, expression: project, owner: owner, parties: parties})
 	rows := "where " + stampFactName(fact, "present")
 	if predicate != "" {
 		rows += " and (" + predicate + ")"
@@ -291,47 +283,46 @@ func (c *stampSourceCache) home(edge RowSecurityParent, project, owner, parties,
 }
 
 func (c *stampSourceCache) rows(edge RowSecurityParent, expression, column, predicate string, kind stampFactKind) string {
-	return c.rowsOf(edge, expression, column, predicate, kind, false)
-}
-
-func (c *stampSourceCache) auxiliaryRows(edge RowSecurityParent, expression, column, predicate string, kind stampFactKind) string {
-	return c.rowsOf(edge, expression, column, predicate, kind, true)
-}
-
-func (c *stampSourceCache) rowsOf(edge RowSecurityParent, expression, column, predicate string, kind stampFactKind, auxiliary bool) string {
-	fact := c.fact(c.source(edge, auxiliary), stampFact{kind: kind, expression: expression, predicate: predicate})
+	fact := c.fact(c.source(edge), stampFact{kind: kind, expression: expression, predicate: predicate})
 	if kind == stampParties {
 		return "select " + stampFactName(fact, "parties") + " as " + column + " where " + stampFactName(fact, "required")
 	}
 	return "select unnest(" + stampFactName(fact, "values") + ") as " + column
 }
 
-func (c *stampSourceCache) exists(edge RowSecurityParent, predicate string) string {
-	fact := c.fact(c.source(edge, false), stampFact{kind: stampExists, predicate: predicate})
-	return stampFactName(fact, "exists")
+func (c *stampSourceCache) present(edge RowSecurityParent) string {
+	if source := c.source(edge); source != nil {
+		return source.present
+	}
+	return "false"
 }
 
-func (c *stampSourceCache) scalar(expression, kind, empty string) string {
-	for _, scalar := range c.scalars {
-		if scalar.expression == expression && scalar.kind == kind {
-			return scalar.variable
-		}
-	}
-	variable := fmt.Sprintf("source_scalar_%d", len(c.scalars))
-	c.scalars = append(c.scalars, stampScalar{expression: expression, kind: kind, empty: empty, variable: variable})
-	return variable
+func (c *stampSourceCache) exists(edge RowSecurityParent, predicate string) string {
+	fact := c.fact(c.source(edge), stampFact{kind: stampExists, predicate: predicate})
+	return stampFactName(fact, "exists")
 }
 
 func (c *stampSourceCache) ownerValue(owner string) string {
 	if !strings.Contains(strings.ToLower(owner), "select ") {
 		return owner
 	}
-	return c.scalar("("+owner+")::text", "text", "null")
+	expression := "(" + owner + ")::text"
+	for _, scalar := range c.scalars {
+		if scalar.expression == expression {
+			return scalar.variable
+		}
+	}
+	variable := fmt.Sprintf("source_scalar_%d", len(c.scalars))
+	c.scalars = append(c.scalars, stampScalar{expression: expression, variable: variable})
+	return variable
 }
 
 func (c *stampSourceCache) declarations() string {
 	var sql strings.Builder
 	sql.WriteString("source_scan boolean;\n")
+	for _, marker := range c.classes[c.name].ownMarkers() {
+		fmt.Fprintf(&sql, "%s boolean := false;\n", markerVariables[marker])
+	}
 	for _, source := range c.sources {
 		fmt.Fprintf(&sql, "%s boolean := false;\n", source.present)
 		for _, fact := range source.facts {
@@ -348,7 +339,7 @@ func (c *stampSourceCache) declarations() string {
 		}
 	}
 	for _, scalar := range c.scalars {
-		fmt.Fprintf(&sql, "%s %s := %s;\n", scalar.variable, scalar.kind, scalar.empty)
+		fmt.Fprintf(&sql, "%s text;\n", scalar.variable)
 	}
 	return sql.String()
 }
@@ -416,6 +407,25 @@ func (c *stampSourceCache) sourceQuery(source cachedStampSource, order []string)
 	return columns, ordering, expressions, strings.Join(names, ", ") + variables, nil
 }
 
+var artifactByEither = regexp.MustCompile(`^\(\(p\.ref_key = t\.(\w+) or p\.id::text = t\.(\w+)\)\)$`)
+
+func artifactNamedBy(join string) string {
+	columns := artifactByEither.FindStringSubmatch(join)
+	if columns == nil || columns[1] != columns[2] {
+		return ""
+	}
+	return columns[1]
+}
+
+func (l RowSecurityList) eachSearch(name, join string, write func(join string) string) string {
+	column := artifactNamedBy(join)
+	if column == "" || l[name].OneArtifactSearch {
+		return write(join)
+	}
+	value := "t." + column
+	return "  if strpos(" + value + ", '/') > 0 then\n" + write("(p.ref_key = "+value+")") + "  else\n" + write("(p.id::text = "+value+")") + "  end if;\n"
+}
+
 func stampSourceUnlockedSQL(columns, table, join, ordering, expressions, variables string) string {
 	order := ""
 	if ordering != "" {
@@ -424,18 +434,87 @@ func stampSourceUnlockedSQL(columns, table, join, ordering, expressions, variabl
 	return "with source_rows as materialized (select " + columns + " from public." + table + " p where " + join + order + ") select (select count(*) <> 0 from source_rows), " + expressions + " into " + variables + ";"
 }
 
+var stampSourceByID = regexp.MustCompile(`^\(p\.id = t\.\w+\)$`)
+
+func (s cachedStampSource) pinsPrimaryKey(parent RowSecurityTable) bool {
+	order := parent.KeyOrder
+	return (len(order) == 1 || len(order) == 2 && parent.KeyOrderReason != "") &&
+		order[len(order)-1] == "id" && stampSourceByID.MatchString(s.Join)
+}
+
+func (c *stampSourceCache) readsByPrimaryKey(source cachedStampSource, lock sourceLock) bool {
+	return lock.held() && source.pinsPrimaryKey(c.classes[source.Table])
+}
+
+func (c *stampSourceCache) projectAssignment(guardParent bool) string {
+	table := c.classes[c.name]
+	if table.Writer || table.TargetOnly || table.Owner != "" || len(table.Parents) != 1 || table.Parents[0].Copy ||
+		!slices.Equal(c.classes.KeyColumns(c.name), []string{table.KeyColumn()}) || len(c.sources) != 1 {
+		return ""
+	}
+	source := c.sources[0]
+	lock := c.classes.sourceLock(source.stampSource, guardParent)
+	if len(source.facts) != 1 || source.facts[0].kind != stampHome || !c.readsByPrimaryKey(source, lock) {
+		return ""
+	}
+	project := stampFactName(source.facts[0], "project")
+	if missing := c.classes.missingSource(table.Parents, c); missing != "" {
+		project = "case when " + missing + " then '" + NobodyTarget + "' else " + project + " end"
+	}
+	return "new." + table.KeyColumn() + " := " + project + ";\n"
+}
+
+func (s cachedStampSource) primaryKeyReadSQL() string {
+	expressions, variables := []string{"true"}, []string{s.present}
+	missing := []string{s.present + " := false;"}
+	add := func(fact stampFact, field, expression, absent string) {
+		variable := stampFactName(fact, field)
+		expressions = append(expressions, expression)
+		variables = append(variables, variable)
+		if absent != "" {
+			missing = append(missing, variable+" := "+absent+";")
+		}
+	}
+	const empty = "'{}'::text[]"
+	for _, fact := range s.facts {
+		present, where := "true", ""
+		if fact.predicate != "" {
+			present = "coalesce((" + fact.predicate + "), false)"
+			where = " where " + fact.predicate
+		}
+		switch fact.kind {
+		case stampHome:
+			add(fact, "present", "true", "false")
+			add(fact, "project", "("+fact.expression+")::text", "")
+			add(fact, "owner", "("+fact.owner+")::text", "")
+			add(fact, "parties", "("+fact.parties+")::text[]", "")
+		case stampParties:
+			add(fact, "required", present, "false")
+			add(fact, "parties", ownerIntersection("select "+fact.expression+" as parties"+where), empty)
+		case stampExists:
+			add(fact, "exists", present, "false")
+		default:
+			add(fact, "values", "array(select ("+fact.expression+")::text"+where+")", empty)
+		}
+	}
+	return fmt.Sprintf("  select %s into %s from public.%s p where %s;\n  if not found then %s end if;\n",
+		strings.Join(expressions, ", "), strings.Join(variables, ", "), s.Table, s.Join, strings.Join(missing, " "))
+}
+
 func (l RowSecurityList) stampSourceReadSQL(name string, source stampSource, lock sourceLock, nativeKeyOrder, unlockedRead string) (string, error) {
 	when, err := l.lockCondition(name, source, lock)
 	if err != nil {
 		return "", err
 	}
 	var sql strings.Builder
-	fmt.Fprintf(&sql, "if %s then\n  if %s then\n    perform 1 from public.%s p where %s order by %s for key share;\n  end if;\n  %s\nend if;\n", source.When, when, source.Table, source.Join, nativeKeyOrder, unlockedRead)
+	fmt.Fprintf(&sql, "if %s then\n  if %s then\n%s  end if;\n%send if;\n", source.When, when, l.eachSearch(name, source.Join, func(join string) string {
+		return fmt.Sprintf("    perform 1 from public.%s p where %s order by %s for key share;\n", source.Table, join, nativeKeyOrder)
+	}), unlockedRead)
 	return sql.String(), nil
 }
 
 func (c *stampSourceCache) sourceNeed(source cachedStampSource) string {
-	if source.live || source.reversed || source.auxiliary {
+	if source.live || source.reversed {
 		return "true"
 	}
 	needed := "tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled"
@@ -443,10 +522,7 @@ func (c *stampSourceCache) sourceNeed(source cachedStampSource) string {
 	if table.HasTargets() {
 		needed += " or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null"
 	}
-	if table.Reader {
-		needed += " or new.copied_reader_people is null"
-	}
-	if pending := c.classes.everyProjectCopyPending(c.name, "new"); pending != "" {
+	if pending := c.classes.markedCopyPending(c.name, "new"); pending != "" {
 		needed += " or (" + pending + ")"
 	}
 	return needed
@@ -459,18 +535,10 @@ func (c *stampSourceCache) readSQL(guardParent bool) (string, error) {
 	var sql strings.Builder
 	for _, source := range c.sources {
 		order := c.classes[source.Table].KeyOrder
-		live := c.classes.copyRequires(c.name, source.stampSource)
-		requires := guardParent || live
-		lock := c.classes.sourceLock(source.stampSource, requires)
-		when := ""
-		var err error
-		if source.auxiliary {
-			lock = sourceLock{}
-		} else {
-			when, err = c.classes.lockCondition(c.name, source.stampSource, lock)
-			if err != nil {
-				return "", err
-			}
+		lock := c.classes.sourceLock(source.stampSource, guardParent)
+		when, err := c.classes.lockCondition(c.name, source.stampSource, lock)
+		if err != nil {
+			return "", err
 		}
 		if when != "" {
 			order, err = c.classes.rowOrder(source.Table)
@@ -487,10 +555,15 @@ func (c *stampSourceCache) readSQL(guardParent bool) (string, error) {
 			need = "(" + need + ") or (" + when + ")"
 		}
 		fmt.Fprintf(&sql, "if %s then\n", need)
-		unlocked := stampSourceUnlockedSQL(columns, source.Table, source.Join, ordering, facts, variables)
+		unlocked := c.classes.eachSearch(c.name, source.Join, func(join string) string {
+			return "  " + stampSourceUnlockedSQL(columns, source.Table, join, ordering, facts, variables) + "\n"
+		})
 		if when == "" || c.name == "search_coverage_issues" && source.Table == "issues" {
-			fmt.Fprintf(&sql, "if %s then\n  %s\nend if;\n", source.When, unlocked)
+			fmt.Fprintf(&sql, "if %s then\n%send if;\n", source.When, unlocked)
 		} else {
+			if c.classes[c.name].primaryKeyRead && c.readsByPrimaryKey(source, lock) {
+				unlocked = source.primaryKeyReadSQL()
+			}
 			read, err := c.classes.stampSourceReadSQL(c.name, source.stampSource, lock, ordering, unlocked)
 			if err != nil {
 				return "", err
@@ -498,13 +571,6 @@ func (c *stampSourceCache) readSQL(guardParent bool) (string, error) {
 			sql.WriteString(read)
 		}
 		sql.WriteString("end if;\n")
-		if source.Required != "" && requires && !source.auxiliary {
-			written := "tg_op = 'INSERT' or replacing"
-			if live {
-				written += " or copy_replacing"
-			}
-			fmt.Fprintf(&sql, "if (%s) and (%s) and not %s then\n  raise exception 'the named parent of %s is missing' using errcode = 'foreign_key_violation';\nend if;\n", written, source.Required, source.present, c.name)
-		}
 	}
 	return sql.String(), nil
 }

@@ -16,9 +16,6 @@ var (
 	unreadSQL       = regexp.MustCompile(`--|/\*|\$|"|\b[eExXbBuU]&?'`)
 )
 
-// columnsRead returns the columns of the rows named rows that rendered SQL uses. It reads only what the generator
-// writes: it refuses a quoted name, a comment, a dollar quote, and any use of such a row but one of its columns,
-// because a trigger's column list cannot name what those depend on.
 func columnsRead(sql string, rows ...string) ([]string, error) {
 	if unread := unreadSQL.FindString(sqlString.ReplaceAllString(sql, "''")); unread != "" {
 		return nil, fmt.Errorf("row security: rendered SQL holds %q, which the column reader does not read", unread)
@@ -44,8 +41,4 @@ func columnsRead(sql string, rows ...string) ([]string, error) {
 	}
 	slices.Sort(columns)
 	return slices.Compact(columns), nil
-}
-
-func quotedColumns(columns []string) string {
-	return `"` + strings.Join(columns, `", "`) + `"`
 }

@@ -3,12 +3,12 @@
 # must fail: TestTheRenderCheckRefusesEachDeliveryFault/direct-get-same-name
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
-@@ -183,7 +183,7 @@
- // a pull's next request it imports from elsewhere.
+@@ -148,7 +148,7 @@
+ 
  const jsAPIPrefix = "$JS.API."
  
 -var serverDropped = []string{jsAPIPrefix + "DIRECT.GET.>", jsAPIPrefix + "CONSUMER.MSG.NEXT.>"}
 +var serverDropped = []string{jsAPIPrefix + "CONSUMER.MSG.NEXT.>"}
  
- // The render's check keeps its own copies of these values of the verifier's, so that a fault in
- // the verifier's copies cannot also pass the configuration text.
+ const (
+ 	clauseServicePair    = "service-pair"

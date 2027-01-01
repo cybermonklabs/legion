@@ -1,15 +1,35 @@
-load("@rules_go//go:def.bzl", "nogo", _go_test = "go_test")
+load("@rules_go//go:def.bzl", "nogo")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
+load("//bazel:tree_files.bzl", "tree_files")
+load("//bazel/go:defs.bzl", "CONFIGURED_TAGS", "all_files", "go_test")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "tool_harness_test")
-load("//packages/envoy/internal/lint:analyzers.bzl", "CODE_RULES")
-load(":module_proxy.bzl", "go_import_skeleton")
-load(":nogo_config.bzl", "nogo_config")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load(":sdk_command.bzl", "go_sdk_command")
+load(":tidy_modules.bzl", "TIDY_MODULES_OUTSIDE_WORK")
+load(":tidy_sources.bzl", "workspace_import_skeleton")
 load(":vet.bzl", "VET_ANALYZERS", "go_vet_suite_test")
 
+_TRACKED_GO_MOD_FILES = "@legion_workspace_packages//:tracked-go-mod-files"
+
+[
+    config_setting(
+        name = "tags_" + tag,
+        flag_values = {"@rules_go//go/config:tags": tag},
+    )
+    for tag in CONFIGURED_TAGS
+]
+
 all_files()
+
+exports_files(
+    ["by-hand.sh"],
+    visibility = [
+        "//packages/daemon:__subpackages__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/infra/serversbuild:__pkg__",
+        "//packages/envoy/internal/dispatch:__subpackages__",
+    ],
+)
 
 # keep
 exports_files(
@@ -33,21 +53,43 @@ exports_files(
 
 exports_files(
     [
-        "go-vet-tool.sh",
         "go_build_tags.py",
         "go_name_lists.py",
     ],
     visibility = ["//visibility:public"],
 )
 
+exports_files(["legion_release_modules.BUILD"])
+
 _GO_NAME_LISTS_PARTS = [
     "query-graph",
     "coverage",
     "wrappers",
     "names",
-    "duplicate-runs",
-    "builds-and-resources",
 ]
+
+# keep
+harness_test(
+    name = "vet_tag_matrix_test",
+    size = "small",
+    src = "vet-tag-matrix.test.sh",
+    data = ["vet_tag_matrix.py"],
+)
+
+harness_test(
+    name = "testhooks_off_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel/go",
+        "testhooks_off_test",
+    ],
+    data = [
+        "testhooks_off.py",
+        "testhooks_off_test.py",
+        "vet_tag_matrix.py",
+    ],
+)
 
 # keep
 [
@@ -60,7 +102,9 @@ _GO_NAME_LISTS_PARTS = [
             "go_build_tags.py",
             "go_name_lists.py",
             "//bazel:bazel_patterns.py",
-            # Four cases read the export resolver of the Bun timeout census, which reads these.
+            "//bazel:ratchet_moves.py",
+            # Four cases read the export resolver of the Bun timeout census, which reads these
+            # (graph.py also reads //bazel:ratchet_moves.py above).
             "//bazel/casecap:bun_timeouts.py",
             "//bazel/casecap:go_census.py",
             "//bazel/casecap:graph.py",
@@ -78,50 +122,29 @@ test_suite(
     tests = [":go_name_lists_" + part.replace("-", "_") + "_test" for part in _GO_NAME_LISTS_PARTS],
 )
 
-alias(
+exports_files(
+    ["nats_server_stamp.bzl"],
+    visibility = [
+        "//bazel/images/nats-hub:__pkg__",
+        "//packages/envoy/internal/cipher/natscallout:__pkg__",
+        "//packages/envoy/internal/cmdtest:__pkg__",
+        "//packages/envoy/internal/testnats:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+        "//tests/models:__pkg__",
+    ],
+)
+
+nogo(
     name = "nogo",
-    actual = select({
-        ":race": ":nogo_race",
-        "//conditions:default": ":nogo_full",
-    }),
-    tags = ["manual"],
     visibility = ["//visibility:public"],
-)
-
-config_setting(
-    name = "race",
-    flag_values = {"@rules_go//go/config:race": "true"},
-)
-
-_COMMON_VET = ["@org_golang_x_tools//go/analysis/passes/" + name for name in VET_ANALYZERS] + [
-    "//packages/envoy/testwait/analyzer",
-    "//packages/daemon/internal/daemon/barriercensus",
-    "//packages/daemon/internal/platform/pg/gatewalk",
-]
-
-nogo(
-    name = "nogo_full",
-    config = ":nogo_settings",
-    deps = _COMMON_VET + ["//packages/envoy/internal/lint/" + name for name in CODE_RULES],
-)
-
-nogo(
-    name = "nogo_race",
-    deps = _COMMON_VET,
-)
-
-nogo_config(
-    name = "nogo_settings",
-    envoy = CODE_RULES,
+    deps = ["@org_golang_x_tools//go/analysis/passes/" + name for name in VET_ANALYZERS],
 )
 
 go_vet_suite_test(
     name = "vet_suite_test",
     size = "small",
-    code_rules = "//packages/envoy/cmd/code-rules",
     data = ["//:bazel_pins"],
-    nogo = ":nogo_full_actual",
-    nogo_race = ":nogo_race_actual",
+    nogo = ":nogo_actual",
     tags = ["block-network"],
 )
 
@@ -136,10 +159,17 @@ exports_files(
 )
 
 exports_files(
+    ["all_files.bzl"],
+    visibility = ["//:__pkg__"],
+)
+
+exports_files(
     ["module-proxy.sh"],
     visibility = [
+        "//bazel:__pkg__",
         "//packages/envoy/internal/dispatch/store/cmd/baseline:__pkg__",
         "//packages/envoy/scripts:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 
@@ -148,10 +178,19 @@ harness_test(
     size = "small",
     src = "module-proxy.test.sh",
     data = [
+        "check-go-work-sum.sh",
         "module-proxy.sh",
         "//bazel/tools:go-module-pinned.sh",
     ],
     tags = ["block-network"],
+)
+
+with_tools_test(
+    name = "stdlib_cache_test",
+    size = "small",
+    tags = ["block-network"],
+    test = "stdlib-cache.test.sh",
+    tools = ["go_stdlib"],
 )
 
 sh_test(
@@ -168,38 +207,13 @@ sh_test(
     data = ["wrapper.sh"],
 )
 
-exports_files(
-    ["shard-partition-check.sh"],
-    visibility = ["//visibility:public"],
-)
-
-# Check runtime shard assignment through the public wrapper. The shell harness
-# reads the underlying test binary's native listings without executing cases.
+# The compiled Go fixture used by wrapper_shard_test.
 go_test(
     name = "shard_fixture_test",
     size = "small",
     srcs = ["testdata/shard_fixture_test.go"],
     shard_count = 3,
     shared_inner = True,
-)
-
-go_test(
-    name = "case_cap_reexec_test",
-    size = "small",
-    srcs = ["testdata/case_cap_reexec_test.go"],
-    deps = ["//packages/envoy/testwait"],
-)
-
-sh_test(
-    name = "shard_partition_check_test",
-    size = "small",
-    srcs = ["shard-partition-check.test.sh"],
-    args = ["$(rootpath :shard_fixture_test_inner)"],
-    data = [
-        "shard-partition-check.sh",
-        ":shard_fixture_test_inner",
-        ":test_files",
-    ],
 )
 
 go_test(
@@ -222,10 +236,15 @@ go_sdk_command(
     command = "cmd/test2json",
     visibility = [
         "//:__pkg__",
+        "//packages/daemon/internal/core/agentsession/lean:__pkg__",
+        "//packages/envoy/internal/cipher/proxyrules:__pkg__",
+        "//packages/envoy/internal/dispatch/legion/fencemodel:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
-        "//packages/envoy/modelreplay/deliverypromise:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",
         "//packages/envoy/scripts:__pkg__",
+        "//scripts:__pkg__",
+        "//scripts/skew-live:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
     ],
 )
 
@@ -234,13 +253,15 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-go_import_skeleton(
+workspace_import_skeleton(
     name = "workspace_import_skeleton",
     srcs = [
+        "//packages/atefake:go_import_tree",
         "//packages/daemon:go_import_tree",
         "//packages/envoy:go_import_tree",
         "//tools:go_import_tree",
     ],
+    outside_modules = TIDY_MODULES_OUTSIDE_WORK,
     visibility = ["//visibility:public"],
 )
 
@@ -253,21 +274,121 @@ genrule(
     visibility = ["@go_module_proxy_graph//:__pkg__"],
 )
 
-tool_harness_test(
+harness_test(
     name = "check_go_work_sum",
-    size = "medium",
+    size = "small",
     src = "check-go-work-sum.sh",
     args = [
-        "$(rootpath :workspace_import_skeleton)",
+        "$(rootpath @go_module_proxy_graph//:proxy)",
         "$(rootpath :worker_workspace_drops)",
-    ],
+    ] + TIDY_MODULES_OUTSIDE_WORK,
     data = [
         ":worker_workspace_drops",
-        ":workspace_import_skeleton",
+        "//:go_work",
+        "@go_module_proxy_graph//:proxy",
+    ],
+    env = {"LEGION_HARNESS_READONLY_RUNFILES": "yes"},
+    tags = ["block-network"],
+)
+
+tree_files(
+    name = "go_mod_files",
+    srcs = ["//:tree"],
+    names = ["go.mod"],
+)
+
+tree_files(
+    name = "go_pins",
+    srcs = ["//:tree"],
+    name_suffixes = ["Dockerfile"],
+    paths = [
+        "packages/daemon/go.mod",
+        "packages/envoy/go.mod",
+        "packages/envoy/infra/go.mod",
+    ],
+)
+
+harness_test(
+    name = "check_go_pins",
+    size = "small",
+    src = "check-go-pins.sh",
+    args = ["$(rootpaths :go_pins)"],
+    data = [
+        ":go_pins",
+        "//:.github/actions/setup-bazel/go-version.sh",
+        "//:go.work",
+    ],
+    tags = ["block-network"],
+)
+
+tool_harness_test(
+    name = "check_go_modules_listed",
+    size = "small",
+    src = "check-go-modules-listed.sh",
+    args = ["$(rlocationpath %s)" % _TRACKED_GO_MOD_FILES] + TIDY_MODULES_OUTSIDE_WORK + [
+        "--",
+        "$(rootpaths :go_mod_files)",
+    ],
+    data = [
+        _TRACKED_GO_MOD_FILES,
+        ":go_mod_files",
+        "//:go.work",
     ],
     tags = ["block-network"],
     tools = [
-        "go_module_graph",
+        "go_sdk",
+        "jq",
+    ],
+)
+
+tool_harness_test(
+    name = "check_go_modules_listed_test",
+    size = "small",
+    src = "check-go-modules-listed.test.sh",
+    args = [
+        "$(rlocationpath %s)" % _TRACKED_GO_MOD_FILES,
+        "$(rootpaths :go_mod_files)",
+    ],
+    data = [
+        _TRACKED_GO_MOD_FILES,
+        "check-go-modules-listed.sh",
+        "testdata/node_modules/hidden/go.mod",
+        ":go_mod_files",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "go_sdk",
+        "jq",
+    ],
+)
+
+_HELD_FIXTURE = "bazel/go/testdata/work-sum/held"
+
+workspace_import_skeleton(
+    name = "held_fixture_import_skeleton",
+    srcs = [],
+    outside_modules = [_HELD_FIXTURE],
+)
+
+tool_harness_test(
+    name = "check_go_work_sum_held_module_test",
+    size = "small",
+    src = "check-go-work-sum-held-module.test.sh",
+    args = [
+        "$(rootpath :held_fixture_import_skeleton)",
+        _HELD_FIXTURE,
+        "$(rootpaths //%s:module_files)" % _HELD_FIXTURE,
+    ],
+    data = [
+        "check-go-work-sum.sh",
+        "module-proxy.sh",
+        ":held_fixture_import_skeleton",
+        "//bazel/tools:go-module-pinned.sh",
+        "//%s:module_files" % _HELD_FIXTURE,
+    ],
+    tags = ["block-network"],
+    tools = [
+        "go_sdk",
         "jq",
     ],
 )

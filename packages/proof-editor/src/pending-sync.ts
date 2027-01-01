@@ -6,12 +6,13 @@ import { messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
 
 import { keptEntries } from "./kept-text";
-import { addsParking, scratchOf } from "./parking";
+import { addsParking, documentClients, ofAnotherHistory, scratchOf } from "./parking";
 import {
   keepInMemory,
   keepRecoveryInMemory,
   memoryPendingEdits,
   parkedInMemory,
+  setAsideInMemory,
   takeRecoveriesInMemory,
 } from "./pending-memory";
 import {
@@ -23,6 +24,7 @@ import {
   type RowWriter,
   sameBytes,
 } from "./pending-rows";
+import { FRAGMENT_NAME } from "./roots";
 import { changesOnlyDerived, readField } from "./sync-wire";
 
 declare global {
@@ -66,12 +68,15 @@ export const NOTHING_DROPPED: Readonly<RefusalOutcome> = Object.freeze({
 export interface PendingSync {
   socketOpened(): void;
   frameWritten(frame: Uint8Array): void;
-  filterOutgoing(frame: Uint8Array): Uint8Array | undefined;
+  filterOutgoing<Frame extends Uint8Array>(
+    frame: Frame
+  ): Frame | Uint8Array<ArrayBuffer> | undefined;
   frameReceived(frame: Uint8Array): Promise<void>;
   authenticated(readOnly: boolean): void;
   synced(): Promise<void>;
   saved(): Promise<SaveOutcome>;
   unconfirmed(): { at: number; update: Uint8Array }[];
+  awaitsAnswer(): boolean;
   mayCollect(): boolean;
   refusalSeen(seed: ReadonlyMap<number, number> | undefined): void;
   refused(): Promise<RefusalOutcome>;
@@ -93,6 +98,7 @@ interface RestoredRow {
   key: PendingKey;
   ordinal: number;
   recovery: boolean;
+  stored: Uint8Array;
   sent: Uint8Array;
 }
 
@@ -122,6 +128,45 @@ function keyText(key: PendingKey): string {
   return `${key[1]}:${key[2]}`;
 }
 
+interface PictureCount {
+  linked: number;
+  unlinked: number;
+}
+
+function countPictures(scratch: Y.Doc): Map<string, PictureCount> {
+  const pictures = new Map<string, PictureCount>();
+  const walk = (parent: Y.XmlFragment | Y.XmlElement) => {
+    for (const child of parent.toArray()) {
+      if (!(child instanceof Y.XmlElement)) {
+        continue;
+      }
+      if (child.nodeName === "image") {
+        const picture = JSON.stringify(
+          ["src", "alt", "title"].map((name) => child.getAttribute(name) ?? "")
+        );
+        const count = pictures.get(picture) ?? { linked: 0, unlinked: 0 };
+        count[child.getAttribute("link") ? "linked" : "unlinked"] += 1;
+        pictures.set(picture, count);
+      }
+      walk(child);
+    }
+  };
+  walk(scratch.getXmlFragment(FRAGMENT_NAME));
+  return pictures;
+}
+
+// An editor built before linked images writes a picture again without its link, in place or in a
+// new element, and changes nothing else of it.
+function tookALink(before: Map<string, PictureCount>, after: Map<string, PictureCount>): boolean {
+  for (const [picture, was] of before) {
+    const is = after.get(picture);
+    if (is !== undefined && is.linked < was.linked && is.unlinked > was.unlinked) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isEditorRepair(origin: unknown, transaction: Y.Transaction): boolean {
   return origin === ySyncPluginKey && !transaction.meta.has("addToHistory");
 }
@@ -137,9 +182,11 @@ function unsavedEntries(
       deletes: undefined,
       document: undefined,
       key: ["", clientId, edit.ordinal],
+      kind: undefined,
       login: undefined,
       parked: false,
       seq: edit.ordinal,
+      tabOnly: false,
       update: edit.update,
     })
   );
@@ -746,8 +793,13 @@ export function startPendingSync({
       return;
     }
     try {
+      const held = documentClients(doc);
       if (!readOnly) {
         for (const update of takeRecoveriesInMemory(artifactId, deleteCount, writer.login)) {
+          if (ofAnotherHistory(held, update)) {
+            setAsideInMemory(artifactId, update, deleteCount, writer);
+            continue;
+          }
           Y.applyUpdate(doc, update, CARRIED);
         }
       }
@@ -783,11 +835,15 @@ export function startPendingSync({
         return;
       }
       const pause = typeof window === "undefined" ? undefined : window.__dispatchReplayPause;
-      const parked: PendingKey[] = [];
+      const parked: RestoredEdit[] = [];
       restoring = true;
       try {
         for (const row of restored) {
           if (row.kind !== "recovery") {
+            continue;
+          }
+          if (ofAnotherHistory(held, row.update)) {
+            parked.push(row);
             continue;
           }
           nextOrdinal += 1;
@@ -795,6 +851,7 @@ export function startPendingSync({
             key: row.key,
             ordinal: nextOrdinal,
             recovery: true,
+            stored: row.update,
             sent: row.update,
           };
           restoredRows.push(restoredRow);
@@ -815,7 +872,17 @@ export function startPendingSync({
             send(row.update);
           }
         }
-        let scratch = scratchOf(doc);
+        let deletesALink = false;
+        const watchedScratch = (): Y.Doc => {
+          const copy = scratchOf(doc);
+          copy.on("afterTransaction", (transaction: Y.Transaction) => {
+            Y.iterateDeletedStructs(transaction, transaction.deleteSet, (item) => {
+              deletesALink ||= item instanceof Y.Item && item.parentSub === "link";
+            });
+          });
+          return copy;
+        };
+        let scratch = watchedScratch();
         let ordinary = 0;
         let applied = 0;
         for (const row of restored) {
@@ -825,12 +892,16 @@ export function startPendingSync({
           if (pause !== undefined && ordinary > 0) {
             await pause(applied);
             if (destroyed || readOnly) break;
-            scratch = scratchOf(doc);
+            scratch = watchedScratch();
           }
           ordinary += 1;
-          if (addsParking(scratch, row.update)) {
-            parked.push(row.key);
-            scratch = scratchOf(doc);
+          deletesALink = false;
+          if (
+            addsParking(scratch, row.update) ||
+            (deletesALink && tookALink(countPictures(doc), countPictures(scratch)))
+          ) {
+            parked.push(row);
+            scratch = watchedScratch();
             continue;
           }
           nextOrdinal += 1;
@@ -838,6 +909,7 @@ export function startPendingSync({
             key: row.key,
             ordinal: nextOrdinal,
             recovery: false,
+            stored: row.update,
             sent: row.update,
           });
           Y.applyUpdate(doc, row.update, remoteOrigin);
@@ -848,12 +920,29 @@ export function startPendingSync({
         restoring = false;
       }
       if (parked.length > 0 && !destroyed) {
-        await edits.park(parked);
+        await parkOrKeepInTab(
+          edits,
+          parked,
+          "Could not keep apart document edits that no longer fit"
+        );
       }
       await report();
     } catch (error) {
       console.error("Could not restore the browser's pending document edits", error);
       await report();
+    }
+  };
+
+  const parkOrKeepInTab = async (
+    edits: PendingEdits,
+    rows: Parameters<typeof keepInMemory>[1],
+    message: string
+  ): Promise<void> => {
+    try {
+      await edits.park(rows.map((row) => row.key));
+    } catch (error) {
+      console.error(message, error);
+      await keepInMemory(artifactId, rows, deleteCount, writer);
     }
   };
 
@@ -891,13 +980,19 @@ export function startPendingSync({
     const droppedHeld = new Set(
       held.filter((_, index) => tainted[restoredOrdinary.length + recorded.length + index])
     );
-    const recoveryParks = restoredRows.filter((row) => row.recovery && touches(row.sent));
+    const recoveryParks = restoredRows.filter((row) => row.recovery && touches(row.stored));
     const keptEdits = [
       ...droppedRestored.map((row) => ({ key: row.key, update: row.sent })),
       ...[...droppedRecorded].flatMap((entry) =>
         entry.seq === undefined
           ? []
-          : [{ key: newFormKey(artifactId, doc.clientID, entry.seq), update: entry.update }]
+          : [
+              {
+                key: newFormKey(artifactId, doc.clientID, entry.seq),
+                unwritten: entry.stored === false,
+                update: entry.update,
+              },
+            ]
       ),
     ];
     const kept = [
@@ -905,7 +1000,7 @@ export function startPendingSync({
       ...recoveryParks.map((row) => ({
         key: row.key,
         kind: "recovery" as const,
-        update: row.sent,
+        update: row.stored,
       })),
     ];
     if (kept.length > 0) {
@@ -913,6 +1008,7 @@ export function startPendingSync({
     }
     const gone = new Set([...droppedRestored, ...recoveryParks].map((row) => keyText(row.key)));
     if (
+      recoveryParks.length > 0 ||
       restoredRows.some((row) => !gone.has(keyText(row.key))) ||
       recorded.some((entry) => !droppedRecorded.has(entry))
     ) {
@@ -1058,6 +1154,9 @@ export function startPendingSync({
       const first = recorded.findIndex((entry) => entry.durable !== true);
       return first === -1 ? [] : recorded.slice(first).map(({ at, update }) => ({ at, update }));
     },
+    awaitsAnswer() {
+      return !readOnly && holdsUnanswered();
+    },
     mayCollect() {
       return !keeping && !restoring;
     },
@@ -1105,16 +1204,17 @@ export function startPendingSync({
         const droppedHeld = new Set(
           held.filter((_, index) => tainted[stored.length + unstored.length + index])
         );
-        const storedRecovery = new Map(
-          rows.filter((row) => row.kind === "recovery").map((row) => [keyText(row.key), row.update])
-        );
-        const recoveryParks = restoredRows.filter(
-          (row) => row.recovery && touches(storedRecovery.get(keyText(row.key)) ?? row.sent)
-        );
+        const recoveryParks = restoredRows.filter((row) => row.recovery && touches(row.stored));
         const park = [...parkedRows.map((row) => row.key), ...recoveryParks.map((row) => row.key)];
         const unwritten = [...droppedUnstored].flatMap((entry) =>
           entry.stored === false && entry.seq !== undefined
-            ? [{ key: newFormKey(artifactId, doc.clientID, entry.seq), update: entry.update }]
+            ? [
+                {
+                  key: newFormKey(artifactId, doc.clientID, entry.seq),
+                  unwritten: true,
+                  update: entry.update,
+                },
+              ]
             : []
         );
         let replaced = true;
@@ -1133,13 +1233,14 @@ export function startPendingSync({
             ...recoveryParks.map((row) => ({
               key: row.key,
               kind: "recovery" as const,
-              update: storedRecovery.get(keyText(row.key)) ?? row.sent,
+              update: row.stored,
             })),
           ];
           if (keptRows.length > 0) {
             await keepInMemory(artifactId, keptRows, deleteCount, writer);
           }
           if (
+            recoveryParks.length > 0 ||
             unstored.some(
               (entry, index) => entry.stored === false && !tainted[stored.length + index]
             )
@@ -1176,12 +1277,17 @@ export function startPendingSync({
       }
       restoredRows = restoredRows.filter((restored) => restored !== row);
       repairs = repairs.filter((repair) => repair.through < row.ordinal);
-      try {
-        const edits = await ready;
-        await edits.park([row.key]);
-      } catch (error) {
-        console.error("Could not keep a pending document edit saved before a rebuild", error);
-      }
+      await parkOrKeepInTab(
+        await ready,
+        [
+          {
+            key: row.key,
+            update: row.stored,
+            ...(row.recovery ? { kind: "recovery" as const } : {}),
+          },
+        ],
+        "Could not keep apart a document edit saved before a rebuild"
+      );
       await report();
     },
     destroy() {

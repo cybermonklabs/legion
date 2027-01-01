@@ -1,6 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7347,dispatch://INFRA-7349
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/envconf dispatch://INFRA-7347,dispatch://INFRA-7349
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347,dispatch://INFRA-7349
 package main
 
 import (
@@ -11,124 +8,125 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
+	"github.com/sjawhar/envoy/internal/dispatch/config"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/envconf"
-	"github.com/sjawhar/envoy/internal/principal"
-	"github.com/sjawhar/envoy/internal/redact"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/weborigin"
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
+	refuseTestSettings(env, problems)
+	for _, name := range blankFileSettings(env, settings()) {
+		problems.add(name, "empty", blankFileSetting(name))
+	}
+	if problems.stop() {
+		return bootConfig{}
+	}
 	boot := bootConfig{
 		DatabaseURL:           strings.TrimSpace(env.get("DATABASE_URL")),
-		ProjectOwnerFallback:  strings.TrimSpace(env.get("DISPATCH_PROJECT_OWNER_FALLBACK")),
-		NewIssueLabel:         strings.TrimSpace(env.get("DISPATCH_NEW_ISSUE_LABEL")),
-		NewIssueSession:       strings.TrimSpace(env.get("DISPATCH_NEW_ISSUE_SESSION")),
-		SpecRoots:             specRootsSetting(env),
-		GitHubAPIBase:         strings.TrimSpace(env.get("DISPATCH_GITHUB_API_BASE")),
-		SignInIssuer:          strings.TrimSpace(env.get("DISPATCH_SIGNIN_ISSUER")),
-		SignInClientID:        strings.TrimSpace(env.get("DISPATCH_SIGNIN_CLIENT_ID")),
-		SignInClientSecret:    strings.TrimSpace(env.get("DISPATCH_SIGNIN_CLIENT_SECRET")),
-		SignInGroup:           strings.TrimSpace(env.get("DISPATCH_SIGNIN_GROUP")),
-		SignInDomain:          strings.TrimSpace(env.get("DISPATCH_SIGNIN_DOMAIN")),
 		NATSDisabled:          env.get("DISPATCH_NATS_DISABLED") == "1",
-		TestHooksEnabled:      env.get("DISPATCH_TEST_HOOKS") == "1",
 		WebDist:               env.get("DISPATCH_WEB_DIST"),
 		FileStoreBucket:       strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")),
 		LargeFileStorage:      strings.TrimSpace(env.get(largeFileStorageVariable)),
-		DevSignInSharedKey:    env.get("DISPATCH_DEV_SIGNIN_SHARED_KEY"),
-		InsecureCookie:        env.get("DISPATCH_INSECURE_COOKIE") != "",
 		EnvoyToken:            env.get("ENVOY_TOKEN"),
 		EnvoyAccountTokenFile: strings.TrimSpace(env.get("ENVOY_ACCOUNT_TOKEN_FILE")),
 		EnvoyGoogleAudience:   strings.TrimSpace(env.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE")),
-		LegionStateTokenDir:   strings.TrimSpace(env.get(legion.StateTokenDirVariable)),
+	}
+	boot = resolveBootIssuesCore(env, boot)
+	set, err := dispatchroles.Parse(env.get("DISPATCH_ROLES"))
+	if err != nil {
+		problems.invalid("DISPATCH_ROLES", fmt.Errorf("DISPATCH_ROLES: %w", err))
+	}
+	boot.Roles = set
+	boot.PoolSizes = collectPoolSizes(env, problems)
+	var perProcess int
+	if err == nil {
+		perProcess = poolDemand(boot.Roles, boot.PoolSizes, problems)
+	} else {
+		for _, refused := range poolSizesEverySetOfRolesRefuses(boot.PoolSizes) {
+			problems.invalid(refused.Setting, refused)
+		}
 	}
 	if boot.DatabaseURL == "" {
 		problems.add("DATABASE_URL", "required", errors.New("DATABASE_URL required"))
 	} else {
 		problems.invalid("DATABASE_URL", pgdsn.Refusal(store.DSNSetting, boot.DatabaseURL))
 	}
-	boot.ConnectionBudget = collectConnectionBudget(env, problems)
-	if boot.GitHubAPIBase != "" {
-		problems.invalid("DISPATCH_GITHUB_API_BASE", gitHubAPIBaseRefusal(boot.GitHubAPIBase))
-	}
-	if fallback := boot.ProjectOwnerFallback; fallback != "" {
-		if err := principal.CheckPersonLogin(fallback); err != nil {
-			problems.invalid("DISPATCH_PROJECT_OWNER_FALLBACK", fmt.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK must be a lowercase email, the one a full member signed in with; got a value of %d characters", len(fallback)))
-		}
-	}
-	var err error
-	boot.Admins, err = adminsSetting(env)
-	problems.invalid("DISPATCH_ADMINS", err)
+	boot.ConnectionBudget = collectConnectionBudget(env, perProcess, problems)
+	boot = collectBootGitHubAPIBase(env, boot, problems)
+	boot = collectBootProjectsCore(env, boot, problems)
 	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
 		err := errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
 		problems.group("conflict", err, "ENVOY_ACCOUNT_TOKEN_FILE", "ENVOY_ACCOUNT_GOOGLE_AUDIENCE")
 	}
 	problems.invalid(largeFileStorageVariable, largeFileStorageRefusal(boot.LargeFileStorage))
-	boot.GitHubLink = readGitHubLink(env, problems)
-	if agentTokens := env.get("DISPATCH_AGENT_TOKEN"); strings.TrimSpace(agentTokens) != "" {
-		if boot.AgentTokens, err = auth.ParseSharedAgentTokens(agentTokens); err != nil {
-			problems.invalid("DISPATCH_AGENT_TOKEN", fmt.Errorf("DISPATCH_AGENT_TOKEN %w", err))
-		}
-	}
-	if boot.LegionStateTokenURLs, err = statetoken.Parse(env.get(statetoken.URLsVariable)); err != nil {
-		problems.invalid(statetoken.URLsVariable, err)
-	}
-	if setting := env.get("DISPATCH_SIGNING_KEY"); strings.TrimSpace(setting) != "" {
-		if boot.SigningKey, err = auth.ParseSigningKeys(setting); err != nil {
-			problems.invalid("DISPATCH_SIGNING_KEY", fmt.Errorf("DISPATCH_SIGNING_KEY %w", err))
-		}
-	}
+	boot = collectBootGitHubLink(env, boot, problems)
+	boot = collectBootIdentityCore(env, boot, problems)
+	boot = collectBootLegionCore(env, boot, problems)
+	boot = collectBootIdentitySigningKey(env, boot, problems)
 	if problems.stop() {
 		return boot
 	}
 	boot.ListenAddr, boot.ListenSocket = resolveListen(env, problems)
 	boot.PprofAddr, err = pprofAddress(env)
 	problems.invalid("DISPATCH_PPROF_PORT", err)
-	boot.MaxLiveRooms, err = positiveSetting(env, "DISPATCH_MAX_LIVE_ROOMS")
-	problems.invalid("DISPATCH_MAX_LIVE_ROOMS", err)
-	boot.MaxDocConnections, err = positiveSetting(env, "DISPATCH_MAX_DOC_CONNECTIONS")
-	problems.invalid("DISPATCH_MAX_DOC_CONNECTIONS", err)
-	boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
+	boot = collectBootDocsCore(env, boot, problems)
+	boot = collectBootOutboxCore(env, boot, problems)
+	if !boot.NATSDisabled {
+		var credentialErr *settingFileError
+		boot.NATSCredential, boot.NATSSeedRead, credentialErr = resolveNATSCredential(env)
+		problems.file(credentialErr)
+	}
+	boot.NativeNATSURLs, err = config.NativeNATSURLs(env.lookup)
+	problems.invalid(config.NativeNATSURLsVariable, err)
+	boot.NATSReplicas, err = natsReplicas(env)
 	problems.invalid(bus.ReplicasEnvVar, err)
+	boot.MachineID = strings.TrimSpace(env.get(machineIDSetting))
+	if !boot.NATSDisabled && boot.MachineID != "" {
+		if refusal := natsgrant.DispatchMachineIDRefusal(boot.MachineID); refusal != "" {
+			problems.invalid(machineIDSetting, errors.New(machineIDSetting+" "+refusal))
+		}
+	}
+	_, err = bus.ParseStreamsOperatorMade(env.get(bus.StreamsOperatorMadeEnvVar))
+	problems.invalid(bus.StreamsOperatorMadeEnvVar, err)
+	_, err = bus.LoadMessageIDKey(env.lookup)
+	problems.invalid(bus.MessageIDKeyFileEnvVar, err)
 	if problems.stop() {
 		return boot
 	}
 	boot.RoleHolderWindows = roleHolderWindows(env, problems)
-	boot.APIV1End, err = apiV1End(env)
-	problems.invalid("DISPATCH_API_V1_END", err)
-	boot.SearchFillOff, err = fillOff(env, "DISPATCH_SEARCH_FILL")
-	problems.invalid("DISPATCH_SEARCH_FILL", err)
-	boot.TextTreeFillOff, err = fillOff(env, "DISPATCH_TEXT_TREE_FILL")
-	problems.invalid("DISPATCH_TEXT_TREE_FILL", err)
-	boot.SearchHedgeAfter, err = searchHedgeAfter(env)
-	problems.invalid("DISPATCH_SEARCH_HEDGE_AFTER", err)
-	boot.IssueStreamBound, err = issueStreamBound(env)
-	problems.invalid("DISPATCH_ISSUE_STREAM_BOUND", err)
-	boot.SearchAddedIssues, err = settingOn(env, "DISPATCH_SEARCH_ADDED_ISSUES")
-	problems.invalid("DISPATCH_SEARCH_ADDED_ISSUES", err)
-	boot.MeaningVectorsFillPacing = fillPacing(env, problems, api.DefaultMeaningVectorsPacing,
-		"DISPATCH_MEANING_FILL_DUTY", "DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND")
-	boot.KeyFillPacing = fillPacing(env, problems, api.DefaultKeyFillPacing,
-		"DISPATCH_KEY_FILL_DUTY", "DISPATCH_KEY_FILL_WAL_BYTES_PER_SECOND")
+	boot = collectBootTextversionsCore(env, boot, problems)
+	boot = collectBootDocumentsCore(env, boot, problems)
+	boot = collectBootVersionsCore(env, boot, problems)
+	boot = collectBootTextversionsPause(env, boot, problems)
+	boot = collectBootSearchMeaning(env, boot, problems)
+	boot = collectBootIssuesStreamBound(env, boot, problems)
+	boot = collectBootSearchCore(env, boot, problems)
 	return boot
 }
 
 const largeFileStorageMaxBytes = 200
+
+func poolSizesEverySetOfRolesRefuses(sizes store.PoolSizes) []*store.PoolSizeError {
+	refusedByEachRole := sizes.Refusals(apiRole)
+	for _, role := range []dispatchroles.Set{roomsRole, workerRole} {
+		refusedByThisRole := sizes.Refusals(role)
+		refusedByEachRole = slices.DeleteFunc(refusedByEachRole, func(size *store.PoolSizeError) bool {
+			return !slices.ContainsFunc(refusedByThisRole, func(other *store.PoolSizeError) bool { return other.Setting == size.Setting })
+		})
+	}
+	return refusedByEachRole
+}
 
 func largeFileStorageRefusal(value string) error {
 	switch {
@@ -157,167 +155,32 @@ func credentialURLRefusal(setting, what, raw string) error {
 	return nil
 }
 
-func agentSecretsURLRefusal(raw string) error {
-	if err := credentialURLRefusal("DISPATCH_AGENT_SECRETS_URL", "the broker's URL", raw); err != nil {
-		return err
-	}
-	parsed, err := url.Parse(raw)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.Path != "" {
-		return fmt.Errorf("DISPATCH_AGENT_SECRETS_URL=%q (expected an absolute http(s) URL with no path)", redact.URL(raw))
-	}
-	return nil
-}
-
-func gitHubAPIBaseRefusal(raw string) error {
-	if err := credentialURLRefusal("DISPATCH_GITHUB_API_BASE", "the GitHub API's base URL", raw); err != nil {
-		return err
-	}
-	parsed, err := url.Parse(raw)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return fmt.Errorf("DISPATCH_GITHUB_API_BASE=%q (expected an absolute http(s) URL with a host)", redact.URL(raw))
-	}
-	return nil
-}
-
-const defaultGitHubWebOrigin = "https://github.com"
-
-func readGitHubLink(env settingValues, problems *settingProblems) routes.GitHubLink {
-	link := routes.GitHubLink{
-		ClientID:     strings.TrimSpace(env.get("DISPATCH_APP_CLIENT_ID")),
-		ClientSecret: strings.TrimSpace(env.get("DISPATCH_GITHUB_LINK_CLIENT_SECRET")),
-		WebOrigin:    defaultGitHubWebOrigin,
-		CallbackURL:  strings.TrimSpace(env.get("DISPATCH_GITHUB_LINK_CALLBACK_URL")),
-	}
-	if raw := strings.TrimSpace(env.get("DISPATCH_GITHUB_WEB_ORIGIN")); raw != "" {
-		if origin, err := weborigin.Parse(raw); err != nil {
-			problems.invalid("DISPATCH_GITHUB_WEB_ORIGIN", fmt.Errorf("DISPATCH_GITHUB_WEB_ORIGIN: %w", err))
-		} else {
-			link.WebOrigin = origin.String()
-		}
-	}
-	if link.CallbackURL != "" {
-		if err := gitHubLinkCallbackRefusal(link.CallbackURL); err != nil {
-			problems.invalid("DISPATCH_GITHUB_LINK_CALLBACK_URL", err)
-			link.CallbackURL = ""
-		}
-	}
-	return link
-}
-
-func gitHubLinkCallbackRefusal(raw string) error {
-	const setting = "DISPATCH_GITHUB_LINK_CALLBACK_URL"
-	if err := credentialURLRefusal(setting, "the GitHub App's callback", raw); err != nil {
-		return err
-	}
-	parsed, err := url.Parse(raw)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return fmt.Errorf("%s=%q (expected an absolute http(s) URL, the callback the GitHub App registers)", setting, redact.URL(raw))
-	}
-	return nil
-}
-
-func adminsSetting(env settingValues) ([]string, error) {
-	var admins []string
-	for i, entry := range strings.Split(env.get("DISPATCH_ADMINS"), ",") {
-		email := strings.TrimSpace(entry)
-		if email == "" {
-			continue
-		}
-		if err := principal.CheckPersonLogin(email); err != nil {
-			return nil, fmt.Errorf("DISPATCH_ADMINS must be a comma-separated list of lowercase emails; entry %d is not one", i+1)
-		}
-		if !slices.Contains(admins, email) {
-			admins = append(admins, email)
-		}
-	}
-	return admins, nil
-}
-
-func parsePort(name, raw string) (int, error) {
-	port, err := strconv.Atoi(raw)
-	if err != nil || strings.TrimLeft(raw, "0123456789") != "" || port < 1 || port > 65535 {
-		return 0, fmt.Errorf("invalid %s %q: want a port number 1-65535", name, raw)
-	}
-	return port, nil
-}
-
-func positiveSetting(env settingValues, name string) (int, error) {
-	raw := strings.TrimSpace(env.get(name))
-	if raw == "" {
-		return 0, nil
-	}
-	value, err := strconv.Atoi(raw)
-	if err != nil || strings.TrimLeft(raw, "0123456789") != "" || value < 1 {
-		return 0, fmt.Errorf("%s=%q (expected a positive integer)", name, raw)
-	}
-	return value, nil
-}
-
-func apiV1End(env settingValues) (time.Time, error) {
-	raw := strings.TrimSpace(env.get("DISPATCH_API_V1_END"))
-	if raw == "" {
-		return time.Time{}, nil
-	}
-	end, err := time.Parse(time.RFC3339, raw)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("DISPATCH_API_V1_END=%q is not an RFC 3339 time, such as 2027-01-01T00:00:00Z; leave it unset for no end of /api/v1", raw)
-	}
-	return end, nil
-}
-
 func fillOff(env settingValues, name string) (bool, error) {
-	switch value := env.get(name); value {
-	case "", "on":
-		return false, nil
-	case "off":
-		return true, nil
-	default:
-		return false, fmt.Errorf("%s=%q (expected on or off)", name, value)
-	}
+	value, err := onOffSetting(env, name)
+	return value == "off", err
 }
 
 func settingOn(env settingValues, name string) (bool, error) {
+	value, err := onOffSetting(env, name)
+	return value == "on", err
+}
+
+func onOffSetting(env settingValues, name string) (string, error) {
 	switch value := env.get(name); value {
-	case "", "off":
-		return false, nil
-	case "on":
-		return true, nil
+	case "", "on", "off":
+		return value, nil
 	default:
-		return false, fmt.Errorf("%s=%q (expected on or off)", name, value)
+		return "", fmt.Errorf("%s=%q (expected on or off)", name, value)
 	}
 }
 
-func searchHedgeAfter(env settingValues) (time.Duration, error) {
-	raw := strings.TrimSpace(env.get("DISPATCH_SEARCH_HEDGE_AFTER"))
-	if raw == "" {
-		return 0, nil
-	}
-	value, err := time.ParseDuration(raw)
-	if err != nil || value <= 0 || value >= api.SearchStatementBound {
-		return 0, fmt.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q (expected a positive Go duration below %s, the bound on a search statement, such as 9s; leave it unset for no hedge)", raw, api.SearchStatementBound)
-	}
-	return value, nil
-}
-
-func issueStreamBound(env settingValues) (time.Duration, error) {
-	raw := strings.TrimSpace(env.get("DISPATCH_ISSUE_STREAM_BOUND"))
-	if raw == "" {
-		return 0, nil
-	}
-	value, err := time.ParseDuration(raw)
-	if err != nil || value <= 0 {
-		return 0, fmt.Errorf("DISPATCH_ISSUE_STREAM_BOUND=%q (expected a positive Go duration, such as 130s; leave it unset for the default %s)", raw, api.DefaultIssueStreamBound)
-	}
-	return value, nil
-}
-
-func roleHolderWindows(env settingValues, problems *settingProblems) roles.Windows {
+func roleHolderWindows(env settingValues, problems *settingProblems) roleresolution.Windows {
 	lookup := env.lookup
-	live, horizon, err := envconf.SessionWindows(problems.logger, lookup)
+	live, horizon, err := roleresolution.SessionWindows(problems.logger, lookup)
 	if err != nil && strings.HasPrefix(err.Error(), "invalid ENVOY_SESSION_LIVE_WINDOW ") {
 		const name = "ENVOY_SESSION_LIVE_WINDOW"
 		problems.invalid(name, err)
-		live, horizon, err = envconf.SessionWindows(problems.logger, func(key string) (string, bool) {
+		live, horizon, err = roleresolution.SessionWindows(problems.logger, func(key string) (string, bool) {
 			if key == name {
 				return "", false
 			}
@@ -325,28 +188,67 @@ func roleHolderWindows(env settingValues, problems *settingProblems) roles.Windo
 		})
 	}
 	problems.invalid("ENVOY_SESSION_GONE_HORIZON", err)
-	return roles.Windows{Live: live, Horizon: horizon}
+	return roleresolution.Windows{Live: live, Horizon: horizon}
+}
+
+var natsReplicasRule = &integerRule{Min: 1, Max: bus.MaxReplicas, Expected: fmt.Sprintf("a whole number of copies from 1 to %d", bus.MaxReplicas)}
+
+func natsReplicas(env settingValues) (int, error) {
+	replicas, set, err := integerSetting(env, bus.ReplicasEnvVar)
+	switch {
+	case err != nil:
+		return 0, err
+	case !set:
+		return 1, nil
+	}
+	return int(replicas), nil
+}
+
+func resolveNATSCredential(env settingValues) (cred natscred.Credential, seedRead bool, err *settingFileError) {
+	if err := refuseBlankFileSettings(env, natsSettings.Settings); err != nil {
+		return natscred.Credential{}, false, err
+	}
+	if service := natscred.EnvironmentCredential(env.lookup); service.ServiceTokenFileSet || service.ServiceGoogleAudienceSet {
+		service.ServiceTokenFile = strings.TrimSpace(service.ServiceTokenFile)
+		return service, false, nil
+	}
+	// EnvironmentCredential's own Credential would open the seed's file again at each connection.
+	cred.Seed, cred.SeedVariable, err = fileSetting(env, natscred.NkeySeedEnvVar)
+	return cred, true, err
+}
+
+func inheritedSocket(env settingValues) (*listenfd.Socket, error) {
+	descriptor, set, err := integerSetting(env, "DISPATCH_LISTEN_FD")
+	if err != nil || !set {
+		return nil, err
+	}
+	socket, err := listenfd.InspectFD("DISPATCH_LISTEN_FD", int(descriptor))
+	if err != nil {
+		return nil, err
+	}
+	return &socket, nil
 }
 
 func resolveListen(env settingValues, problems *settingProblems) (string, *listenfd.Socket) {
-	descriptor, set := env.lookup("DISPATCH_LISTEN_FD")
-	if !set {
-		address, err := listenAddress(env)
-		problems.invalid("DISPATCH_PORT", err)
-		return address, nil
-	}
-	socket, err := listenfd.Inspect("DISPATCH_LISTEN_FD", descriptor)
+	socket, err := inheritedSocket(env)
 	if err != nil {
 		problems.invalid("DISPATCH_LISTEN_FD", err)
 		_, err = listenAddress(env)
 		problems.invalid("DISPATCH_PORT", err)
 		return "", nil
 	}
-	setting := func(name string) listenfd.Setting {
-		value := strings.TrimSpace(env.get(name))
-		return listenfd.Setting{Name: name, Value: value, Set: value != ""}
+	if socket == nil {
+		address, err := listenAddress(env)
+		problems.invalid("DISPATCH_PORT", err)
+		return address, nil
 	}
-	if err := socket.CheckAgainst(setting("DISPATCH_LISTEN_HOST"), setting("DISPATCH_PORT")); err != nil {
+	port, portSet, portErr := integerSetting(env, "DISPATCH_PORT")
+	problems.invalid("DISPATCH_PORT", portErr)
+	host := strings.TrimSpace(env.get("DISPATCH_LISTEN_HOST"))
+	if err := socket.CheckAgainstNumber(
+		listenfd.Setting{Name: "DISPATCH_LISTEN_HOST", Value: host, Set: host != ""},
+		listenfd.PortNumber{Name: "DISPATCH_PORT", Number: int(port), Set: portSet},
+	); err != nil {
 		joined, ok := err.(interface{ Unwrap() []error })
 		if !ok {
 			problems.add("DISPATCH_LISTEN_FD", "conflict", err)
@@ -361,16 +263,22 @@ func resolveListen(env settingValues, problems *settingProblems) (string, *liste
 		}
 		return "", nil
 	}
-	return socket.Addr().String(), &socket
+	if portErr != nil {
+		return "", nil
+	}
+	return socket.Addr().String(), socket
 }
 
 func listenMayBeLoopback(env settingValues, listenAddr string) bool {
 	if listenAddr != "" {
 		return routes.LoopbackHostPort(listenAddr)
 	}
-	if descriptor, set := env.lookup("DISPATCH_LISTEN_FD"); set {
-		socket, err := listenfd.Inspect("DISPATCH_LISTEN_FD", descriptor)
-		return err != nil || routes.LoopbackHostPort(socket.Addr().String())
+	socket, err := inheritedSocket(env)
+	if err != nil {
+		return true
+	}
+	if socket != nil {
+		return routes.LoopbackHostPort(socket.Addr().String())
 	}
 	host := strings.TrimSpace(env.get("DISPATCH_LISTEN_HOST"))
 	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
@@ -384,31 +292,12 @@ func listenAddress(env settingValues) (string, error) {
 	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
 		host = host[1 : len(host)-1]
 	}
-	port := strings.TrimSpace(env.get("DISPATCH_PORT"))
-	if port == "" {
-		port = defaultListenPort
-	} else if _, err := parsePort("DISPATCH_PORT", port); err != nil {
+	port, set, err := integerSetting(env, "DISPATCH_PORT")
+	if err != nil {
 		return "", err
 	}
-	return net.JoinHostPort(host, port), nil
-}
-
-func fillPacing(env settingValues, problems *settingProblems, pacing api.FillPacing, dutySetting, rateSetting string) api.FillPacing {
-	if raw := strings.TrimSpace(env.get(dutySetting)); raw != "" {
-		duty, err := strconv.ParseFloat(raw, 64)
-		if err != nil || !(duty >= api.FillMinDuty && duty <= 1) {
-			problems.invalid(dutySetting, fmt.Errorf("%s=%q (expected a number from 0.001 to 1, such as 0.25)", dutySetting, raw))
-		} else {
-			pacing.Duty = duty
-		}
+	if !set {
+		return net.JoinHostPort(host, defaultListenPort), nil
 	}
-	if raw := strings.TrimSpace(env.get(rateSetting)); raw != "" {
-		rate, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || rate <= 0 {
-			problems.invalid(rateSetting, fmt.Errorf("%s=%q (expected a positive whole number of bytes, such as 2097152)", rateSetting, raw))
-		} else {
-			pacing.WALBytesPerSecond = rate
-		}
-	}
-	return pacing
+	return net.JoinHostPort(host, strconv.FormatInt(port, 10)), nil
 }

@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -100,7 +99,7 @@ func TestTheSeedsDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 func (f *seedLockFixture) holdBlockNode(t *testing.T, holder pgx.Tx, index int) {
 	t.Helper()
 	holdNewSeedLockNode(t, holder, graphstore.Node{
-		Kind: refs.BlockNodeKind, ID: f.documentRefKey(index) + "#" + firstParagraphBlock, Supertag: refs.BlockSupertag,
+		Type: graphstore.TypeBlock, ID: f.documentRefKey(index) + "#" + firstParagraphBlock,
 		Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
 		MadeAt: baseTime, MadeBy: seedAuthor, SourceEvent: graphstore.NoEvent,
 	})
@@ -165,7 +164,7 @@ func seedLockWrites(t *testing.T, database *store.Store, pid uint32) []string {
 	rows, err := database.Pool.Query(context.Background(), `
 		select distinct c.relname::text from pg_locks l
 		join pg_class c on c.oid = l.relation
-		where l.pid = $1 and l.granted and c.relkind in ('r', 'p') and l.mode not in ('AccessShareLock', 'RowShareLock')
+		where l.pid = $1 and l.granted and c.relkind in ('r', 'p') and l.mode <> 'AccessShareLock'
 		order by 1`, pid)
 	if err != nil {
 		t.Fatalf("read the tables backend %d has written: %v", pid, err)
@@ -189,7 +188,7 @@ func (f *seedLockFixture) requireDocumentWritten(t *testing.T, index int) {
 		           select 1 from graph_tuples t
 		           where t.from_kind = b.node_kind and t.from_id = b.node_address and t.kind = $2))
 		from document_blocks b where b.artifact_id = $1::uuid
-	`, document, refs.TupleInDocument).Scan(&rows, &named, &stated); err != nil {
+	`, document, graphstore.TupleInDocument).Scan(&rows, &named, &stated); err != nil {
 		t.Fatalf("read back the blocks of document %s: %v", document, err)
 	}
 	if rows != blocksPerLatestVersion || named != rows || stated != rows {

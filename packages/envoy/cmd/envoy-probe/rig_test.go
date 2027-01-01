@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -16,16 +17,23 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 func TestMain(m *testing.M) {
-	os.Exit(cmdtest.Run(func() int { return testnats.Main(m) }))
+	os.Exit(cmdtest.Main(m))
 }
 
 func newProbeHTTPClient(t *testing.T) *http.Client {
@@ -119,6 +127,76 @@ func (s *stack) call(t *testing.T, method, path string, body, answer any) int {
 	return response.StatusCode
 }
 
+type brokerHub struct{ natsURL, adminSeed string }
+
+func startBrokerHub(t *testing.T, machine string, admits natscallout.Deps, users ...testnats.StaticUser) brokerHub {
+	t.Helper()
+	keys := testnats.NewCalloutKeys(t)
+	adminSeed, adminKey := testnats.User(t)
+	url := testnats.StartWithCallout(t, keys, append(users, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})...)
+	protected, err := natsgrant.NewProtectedConsumers([]string{"FIXTURE"}, []string{machine})
+	if err != nil {
+		t.Fatalf("build the protected-consumer inventory: %v", err)
+	}
+	admits.Log = slog.New(slog.DiscardHandler)
+	service, err := natscallout.Start(t.Context(), natscallout.Settings{
+		URLs: []string{url}, SeedFile: writeFile(t, "service.seed", keys.ServiceSeed),
+		IssuerSeedFile: writeFile(t, "issuer.seed", keys.IssuerSeed), XKeySeedFile: writeFile(t, "xkey.seed", keys.XKeySeed),
+		Protected: protected,
+	}, admits)
+	if err != nil {
+		t.Fatalf("start the auth service: %v", err)
+	}
+	t.Cleanup(service.Close)
+	if err := service.Ready(testwait.Context(t)); err != nil {
+		t.Fatalf("the auth service's readiness: %v", err)
+	}
+	return brokerHub{natsURL: url, adminSeed: adminSeed}
+}
+
+type brokerStack struct {
+	brokerHub
+	listener *listenertest.Listener
+}
+
+func startBrokerStack(t *testing.T, machine string, broker *ciphertokentest.TradeBroker, admits natscallout.Deps) *brokerStack {
+	t.Helper()
+	listenerSeed, listenerKey := testnats.User(t)
+	grant := natsgrant.Listener(machine, natslayout.StoreAccountWords())
+	hub := startBrokerHub(t, machine, admits, testnats.StaticUser{NKey: listenerKey, Publish: grant.Publish, Subscribe: grant.Subscribe})
+	bustest.ProvisionURL(t, hub.natsURL, 1, bus.WithEnvironment(testnats.SeedOnly(hub.adminSeed)))
+	listener := listenertest.Start(t, listenertest.Options{NATSURL: hub.natsURL, MachineID: machine, Token: id.New(), PublicURL: true, Unprovisioned: true, Env: []string{
+		bus.NkeySeedEnvVar + "=" + listenerSeed,
+		"ENVOY_AGENT_SECRETS_URL=" + broker.Server.URL,
+		"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + writeFile(t, "account-token", "the listener's own account token"),
+	}})
+	listener.WaitForOutput(t, listenerReady)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the listener's log:\n%s", listener.Output.String())
+		}
+	})
+	return &brokerStack{brokerHub: hub, listener: listener}
+}
+
+func tradesWith(t *testing.T, brokerURL string) []string {
+	t.Helper()
+	return []string{
+		cipherclient.BrokerURLVar + "=" + brokerURL,
+		cipherclient.IdentityVar + "=" + cipherclient.IdentityKubernetes,
+		cipherclient.MachineTokenFileVar + "=" + writeFile(t, "pod-token", "pod-token"),
+	}
+}
+
+func writeFile(t *testing.T, name, text string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 type probeOptions struct {
 	binary      string
 	listenerURL string
@@ -201,6 +279,8 @@ type probeLine struct {
 	Copies        int        `json:"copies"`
 	SourceSession string     `json:"source_session"`
 	Topic         string     `json:"topic"`
+	Code          string     `json:"code"`
+	Since         *time.Time `json:"since"`
 }
 
 func (p *probeProcess) lines() []probeLine {

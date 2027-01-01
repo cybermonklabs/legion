@@ -3,12 +3,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the in-the-step row submits and checks in one synchronous step, which user-event has no form for
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { listOf, pickFromLabelled, textBoxes } from "../../__tests__/list-picks";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -16,7 +15,7 @@ import { legionDaemonQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { AuthenticatedUser, LegionSetting } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { stoppedWriteNote } from "../writes/keyed-write";
 import { LegionDaemonsSection } from "./LegionDaemonsSection";
 
 beforeAll(async () => {
@@ -205,6 +204,8 @@ test.each([
         sent: () => writes.reduce((count, write) => count + write.mock.calls.length, 0),
         start: start === undefined ? undefined : section.getByRole("button", { name: start }),
       });
+      const writer = role === "button" ? label : "Save Legion daemon";
+      expect(section.getByRole("button", { name: writer })).toHaveAttribute("aria-busy", "true");
     } finally {
       await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
     }
@@ -310,59 +311,65 @@ test("the Legion daemon's project list holds a text box that narrows its project
   ).toEqual(["CORE · CORE"]);
 });
 
-test("a daemon save the reader stopped says Retry sends it again, not that it failed", async () => {
-  const putLegionDaemon = spyOn(api, "putLegionDaemon").mockRejectedValue(
-    new NetworkError("/api/v1/projects/ACME/legion/daemon", new TypeError("Failed to fetch"))
-  );
-  spies.push(putLegionDaemon);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const section = await renderSection(legionServer([]), true, queryClient);
-  await pickFromLabelled(userEvent.setup(), "Legion project", "ACME · ACME");
-
-  jest.useFakeTimers();
-  try {
-    const user = userOnFakeClock();
-    await user.click(section.getByLabelText("Legion daemon state URL"));
-    await user.paste("http://127.0.0.1:9731");
-    await user.click(section.getByRole("button", { name: "Save Legion daemon" }));
-    await stopTheLateWrite(queryClient);
-
-    expect(section.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the Legion daemon of ACME", "saved", {
-        method: "PUT",
-        stopped: new SendStoppedError(),
-      })
+test.each(lateEndings)(
+  "a daemon save %s says Retry sends it again, not that it failed",
+  async (_ending, { end, stopped }) => {
+    const putLegionDaemon = spyOn(api, "putLegionDaemon").mockRejectedValue(
+      new NetworkError("/api/v1/projects/ACME/legion/daemon", new TypeError("Failed to fetch"))
     );
-  } finally {
-    realClock();
+    spies.push(putLegionDaemon);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const section = await renderSection(legionServer([]), true, queryClient);
+    await pickFromLabelled(userEvent.setup(), "Legion project", "ACME · ACME");
+
+    jest.useFakeTimers();
+    try {
+      const user = userOnFakeClock();
+      await user.click(section.getByLabelText("Legion daemon state URL"));
+      await user.paste("http://127.0.0.1:9731");
+      await user.click(section.getByRole("button", { name: "Save Legion daemon" }));
+      await end(queryClient, putLegionDaemon);
+
+      expect(section.getByRole("alert").querySelector("p")?.textContent).toBe(
+        stoppedWriteNote("the Legion daemon of ACME", "saved", {
+          method: "PUT",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+    }
   }
-});
+);
 
-test("a daemon removal the reader stopped says Retry makes it again, not that it failed", async () => {
-  const deleteLegionDaemon = spyOn(api, "deleteLegionDaemon").mockRejectedValue(
-    new NetworkError("/api/v1/projects/ACME/legion/daemon", new TypeError("Failed to fetch"))
-  );
-  spies.push(deleteLegionDaemon);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const section = await renderSection(legionServer([setting]), true, queryClient);
-  const remove = await section.findByRole("button", { name: "Remove the Legion daemon of ACME" });
-
-  jest.useFakeTimers();
-  try {
-    const user = userOnFakeClock();
-    await user.click(remove);
-    await stopTheLateWrite(queryClient);
-
-    expect(section.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the removal of ACME's Legion daemon", "made", {
-        method: "DELETE",
-        stopped: new SendStoppedError(),
-      })
+test.each(lateEndings)(
+  "a daemon removal %s says Retry makes it again, not that it failed",
+  async (_ending, { end, stopped }) => {
+    const deleteLegionDaemon = spyOn(api, "deleteLegionDaemon").mockRejectedValue(
+      new NetworkError("/api/v1/projects/ACME/legion/daemon", new TypeError("Failed to fetch"))
     );
-  } finally {
-    realClock();
+    spies.push(deleteLegionDaemon);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const section = await renderSection(legionServer([setting]), true, queryClient);
+    const remove = await section.findByRole("button", { name: "Remove the Legion daemon of ACME" });
+
+    jest.useFakeTimers();
+    try {
+      const user = userOnFakeClock();
+      await user.click(remove);
+      await end(queryClient, deleteLegionDaemon);
+
+      expect(section.getByRole("alert").querySelector("p")?.textContent).toBe(
+        stoppedWriteNote("the removal of ACME's Legion daemon", "made", {
+          method: "DELETE",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+    }
   }
-});
+);
 
 test("a reader who is not a person is shown the daemons and offered no control", async () => {
   const section = await renderSection(legionServer([setting]), false);

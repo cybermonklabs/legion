@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -234,6 +235,7 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := store.OpenLatestMigratedTestStore(t)
+	facts.LoadHandWrittenRows(t, db.Pool)
 	pool := db.Pool
 
 	seedProject(t, ctx, pool, "ACME")
@@ -268,7 +270,7 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 			[]watchedKey{docKey("doc1A", doc1A), docKey("doc1B", doc1B)},
 			append([]watchedKey{ownerIssueKey("ACME-1", "ACME-1"), docKey("doc1C", doc1C)}, unrelated...),
 			func() {
-				execSQL(t, ctx, pool, "move ask doc1A->doc1B", `
+				facts.ExecItems(t, pool, `
 					update asks set block_artifact_id = $1::uuid, block_id = 'b2' where id = $2::uuid
 				`, doc1B, askID)
 			})
@@ -286,7 +288,7 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 			[]watchedKey{docKey("doc1A", doc1A), docKey("doc2A", doc2A)},
 			append([]watchedKey{ownerIssueKey("ACME-1", "ACME-1"), ownerIssueKey("ACME-2", "ACME-2")}, unrelated...),
 			func() {
-				execSQL(t, ctx, pool, "move ask across issues", `
+				facts.ExecItems(t, pool, `
 					update asks set issue_key = 'ACME-2', block_artifact_id = $1::uuid, block_id = 'b_other2' where id = $2::uuid
 				`, doc2A, askID)
 			})
@@ -304,7 +306,7 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 			[]watchedKey{docKey("doc1A", doc1A), ownerIssueKey("ACME-1", "ACME-1")},
 			append([]watchedKey{docKey("spec1", spec1)}, unrelated...),
 			func() {
-				execSQL(t, ctx, pool, "give docless ask a block", `
+				facts.ExecItems(t, pool, `
 					update asks set block_artifact_id = $1::uuid, block_id = 'b_from_docless' where id = $2::uuid
 				`, doc1A, askID)
 			})
@@ -312,7 +314,7 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 			[]watchedKey{docKey("doc1A", doc1A), ownerIssueKey("ACME-1", "ACME-1")},
 			append([]watchedKey{docKey("spec1", spec1)}, unrelated...),
 			func() {
-				execSQL(t, ctx, pool, "remove block from ask", `
+				facts.ExecItems(t, pool, `
 					update asks set block_artifact_id = null, block_id = null where id = $1::uuid
 				`, askID)
 			})
@@ -328,7 +330,7 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 		}
 		stay := append([]watchedKey{ownerIssueKey("ACME-1", "ACME-1"), docKey("spec1", spec1)}, unrelated...)
 		assertDelta(t, ctx, pool, nil, stay, func() {
-			execSQL(t, ctx, pool, "answer docless ask", `
+			facts.ExecItems(t, pool, `
 				update asks set state = 'answered', answer = '{"selected":[],"note":"yes"}'::jsonb where id = $1::uuid
 			`, askID)
 		})
@@ -352,7 +354,7 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 			execSQL(t, ctx, pool, "reword ask", `update asks set question = 'Q2?' where id = $1::uuid`, askID)
 		})
 		assertDelta(t, ctx, pool, []watchedKey{docKey("doc1A", doc1A)}, stay, func() {
-			execSQL(t, ctx, pool, "answer ask", `
+			facts.ExecItems(t, pool, `
 				update asks set state = 'answered', answer = '{"selected":[],"note":"ok"}'::jsonb where id = $1::uuid
 			`, askID)
 		})
@@ -381,7 +383,7 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 					[]watchedKey{docKey("doc1A", doc1A)},
 					append([]watchedKey{ownerIssueKey("ACME-1", "ACME-1")}, unrelated...),
 					func() {
-						execSQL(t, ctx, pool, "answer ask with "+tc.name, `
+						facts.ExecItems(t, pool, `
 							update asks
 							set state = 'answered',
 							    answer = '{"selected":[],"note":"answered"}'::jsonb,
@@ -441,7 +443,6 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 		`, doc1A).Scan(&askID); err != nil {
 			t.Fatalf("insert ask: %v", err)
 		}
-		seedGraphNode(t, ctx, pool, graphstore.KindAsk, askID, graphstore.VisibilityProject, `{"kind":"user","id":"alice"}`)
 		assertDelta(t, ctx, pool,
 			[]watchedKey{docKey("doc1A", doc1A), ownerIssueKey("ACME-1", "ACME-1")},
 			unrelated,
@@ -480,6 +481,7 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 	})
 
 	t.Run("graph_nodes: comment and message nodes reserved for author, and delete of author node", func(t *testing.T) {
+		facts.LetRowsDiffer(t, pool)
 		var commentID, msgID string
 		if err := pool.QueryRow(ctx, `
 			insert into comments (issue_key, author, body) values ('ACME-1', '{"kind":"user","id":"alice"}', 'hi') returning id::text
@@ -964,6 +966,7 @@ func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) 
 	t.Parallel()
 	ctx := context.Background()
 	db := store.OpenLatestMigratedTestStore(t)
+	facts.LoadHandWrittenRows(t, db.Pool)
 	pool := db.Pool
 
 	seedProject(t, ctx, pool, "INV")
@@ -1032,7 +1035,7 @@ func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) 
 	if !qmap.HasPendingCopies() {
 		t.Fatalf("QuestionMap left no copy to read (%v), want the copied block's ask", qmap.Questions)
 	}
-	if qmap, err = refs.QuestionMapCopies(ctx, watched.Pool, who, qmap); err != nil {
+	if qmap, err = refs.QuestionMapCopies(ctx, watched.Pool, *model.ServerViewer, who, qmap); err != nil {
 		t.Fatalf("QuestionMapCopies: %v", err)
 	}
 	if len(qmap.Questions) != 2 {
@@ -1164,6 +1167,7 @@ func TestBumpsOfSharedDocumentsInOppositeOrdersBothCommit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := store.OpenLatestMigratedTestStore(t)
+	facts.LoadHandWrittenRows(t, db.Pool)
 	pool := db.Pool
 
 	seedProject(t, ctx, pool, "ORD")
@@ -1197,11 +1201,11 @@ func TestBumpsOfSharedDocumentsInOppositeOrdersBothCommit(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
 
-	insertAsk := func(tx pgx.Tx, doc, mark string) error {
+	insertAsk := func(tx pgx.Tx, author, doc, mark string) error {
 		_, err := tx.Exec(ctx, `
 			insert into asks (issue_key, author, question, anchor)
-			values ('ORD-1', '{"kind":"user","id":"alice"}', 'Q?', jsonb_build_object('artifact_id', $1::text, 'mark_id', $2::text))
-		`, doc, mark)
+			values ('ORD-1', jsonb_build_object('kind', 'user', 'id', $3::text), 'Q?', jsonb_build_object('artifact_id', $1::text, 'mark_id', $2::text))
+		`, doc, mark, author)
 		return err
 	}
 
@@ -1209,13 +1213,13 @@ func TestBumpsOfSharedDocumentsInOppositeOrdersBothCommit(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		defer open(0, firstDone)
-		if err := insertAsk(tx1, docA, "a1"); err != nil {
+		if err := insertAsk(tx1, "alice", docA, "a1"); err != nil {
 			errs <- fmt.Errorf("tx1 docA: %w", err)
 			return
 		}
 		open(0, firstDone)
 		<-secondDone
-		if err := insertAsk(tx1, docB, "b1"); err != nil {
+		if err := insertAsk(tx1, "alice", docB, "b1"); err != nil {
 			errs <- fmt.Errorf("tx1 docB: %w", err)
 			return
 		}
@@ -1229,12 +1233,12 @@ func TestBumpsOfSharedDocumentsInOppositeOrdersBothCommit(t *testing.T) {
 		defer open(1, secondDone)
 		defer open(2, releaseCommit)
 		<-firstDone
-		if err := insertAsk(tx2, docB, "b2"); err != nil {
+		if err := insertAsk(tx2, "bob", docB, "b2"); err != nil {
 			errs <- fmt.Errorf("tx2 docB: %w", err)
 			return
 		}
 		open(1, secondDone)
-		if err := insertAsk(tx2, docA, "a2"); err != nil {
+		if err := insertAsk(tx2, "bob", docA, "a2"); err != nil {
 			errs <- fmt.Errorf("tx2 docA: %w", err)
 			return
 		}
@@ -1263,6 +1267,7 @@ func TestARevisionNeverFalls(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := store.OpenLatestMigratedTestStore(t)
+	facts.LoadHandWrittenRows(t, db.Pool)
 	pool := db.Pool
 
 	seedProject(t, ctx, pool, "MON")
@@ -1550,16 +1555,10 @@ func TestABumpReadsAndWritesABoundedNumberOfRows(t *testing.T) {
 		}
 	}
 
-	seedProject(t, ctx, pool, "BOUND")
-	seedIssue(t, ctx, pool, "BOUND-1", "BOUND", 1)
-	key, _ := seedArtifact(t, ctx, pool, "BOUND-1", "BOUND", "first", true)
-	execSQL(t, ctx, pool, "reset the first document's fixture revision", `delete from question_document_revisions where artifact_id = $1::uuid`, key)
+	key := uuid.NewString()
 	seedUnfoldedDocRows(t, ctx, db, key, 20)
 	if rows := docRows(t, ctx, pool, key); rows != 20 {
 		t.Fatalf("the burst left %d rows, want 20", rows)
-	}
-	if sum := docRev(t, ctx, pool, key); sum != 20 {
-		t.Fatalf("the burst left revision %d, want 20", sum)
 	}
 	holder, err := pool.Begin(ctx)
 	if err != nil {
@@ -1647,12 +1646,8 @@ func TestABumpReadsAndWritesABoundedNumberOfRows(t *testing.T) {
 	}
 	execSQL(t, ctx, pool, "restore autovacuum", `alter table question_document_revisions reset (autovacuum_enabled)`)
 
-	second, _ := seedArtifact(t, ctx, pool, "BOUND-1", "BOUND", "second", false)
-	execSQL(t, ctx, pool, "reset the second document's fixture revision", `delete from question_document_revisions where artifact_id = $1::uuid`, second)
+	second := uuid.NewString()
 	seedUnfoldedDocRows(t, ctx, db, second, 20)
-	if sum := docRev(t, ctx, pool, second); sum != 20 {
-		t.Fatalf("the second burst left revision %d, want 20", sum)
-	}
 	firstSixteen, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the holder of the first sixteen: %v", err)

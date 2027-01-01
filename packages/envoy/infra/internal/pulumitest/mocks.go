@@ -1,18 +1,20 @@
 package pulumitest
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/blang/semver"
 	p "github.com/pulumi/pulumi-go-provider"
-	"github.com/pulumi/pulumi-go-provider/integration"
+	"github.com/pulumi/pulumi-go-provider/integration/fake"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/tokens"
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
+	"github.com/pulumi/pulumi/sdk/v3/go/propertyrpc"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	comProvider "github.com/pulumi/pulumi/sdk/v3/go/pulumi/provider"
 	pulumirpc "github.com/pulumi/pulumi/sdk/v3/proto/go"
 
 	"github.com/sjawhar/envoy/infra/provider"
@@ -153,26 +155,80 @@ func (m *Mocks) Run(program pulumi.RunFunc) error {
 	return pulumi.RunErr(program, opts...)
 }
 
+// Provider is the provider of envoy-infra, the same one at each call: like the plugin's own process,
+// a test binary generates the provider's schema once.
+var Provider = sync.OnceValues(provider.New)
+
+// Engine answers as the engine of a Pulumi CLI whose version every component takes. The engine that it stands on
+// does not know RequirePulumiVersion, as that of a CLI before 3.217.0.
+type Engine struct{ *fake.EngineServer }
+
+// NewEngine is an Engine with nothing logged yet.
+func NewEngine() Engine { return Engine{fake.NewEngineServer()} }
+
+// RequirePulumiVersion refuses no version.
+func (Engine) RequirePulumiVersion(context.Context, *pulumirpc.RequirePulumiVersionRequest) (*pulumirpc.RequirePulumiVersionResponse, error) {
+	return &pulumirpc.RequirePulumiVersionResponse{}, nil
+}
+
+// Construct has the plugin construct a component whose children m takes.
 func Construct(t testing.TB, m *Mocks, typ, name string, inputs map[string]property.Value, dryRun bool,
 	providers map[tokens.Package]p.ProviderReference, dependsOn ...resource.URN,
 ) (p.ConstructResponse, error) {
 	t.Helper()
-	prov, err := provider.New()
-	if err != nil {
-		t.Fatalf("provider.New: %v", err)
+	return ConstructOn(t, NewEngine(), fake.NewResourceMonitorServer(m), typ, name, inputs, dryRun, providers, dependsOn...)
+}
+
+// ConstructOn is Construct on the engine and the monitor that it is given.
+func ConstructOn(t testing.TB, engine pulumirpc.EngineServer, monitor pulumirpc.ResourceMonitorServer, typ, name string,
+	inputs map[string]property.Value, dryRun bool, providers map[tokens.Package]p.ProviderReference, dependsOn ...resource.URN,
+) (p.ConstructResponse, error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	served := func(what string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("serve %s: %v", what, err)
+		}
 	}
-	server, err := integration.NewServer(t.Context(), "envoy-infra", semver.MustParse("0.0.1"),
-		integration.WithProvider(prov), integration.WithMocks(m))
-	if err != nil {
-		t.Fatalf("serve the plugin: %v", err)
+	prov, err := Provider()
+	served("the plugin's provider", err)
+	engineAddr, _, err := fake.StartEngineServer(ctx, engine)
+	served("the engine", err)
+	host, err := comProvider.NewHostClient(engineAddr)
+	served("the engine's client", err)
+	defer func() {
+		if err := host.Close(); err != nil {
+			t.Errorf("close the engine's client: %v", err)
+		}
+	}()
+	monitorAddr, _, err := fake.StartMonitorServer(ctx, monitor)
+	served("the monitor", err)
+	server, err := p.RawServer("envoy-infra", "0.0.1", prov)(host)
+	served("the plugin", err)
+	given := make(map[string]string, len(providers))
+	for pkg, ref := range providers {
+		given[string(pkg)] = string(ref.Urn) + "::" + string(ref.ID)
 	}
-	return server.Construct(p.ConstructRequest{
-		Urn:          resource.NewURN("s", "p", "", tokens.Type(typ), name),
-		DryRun:       dryRun,
-		Inputs:       property.NewMap(inputs),
-		Providers:    providers,
-		Dependencies: dependsOn,
+	dependencies := make([]string, len(dependsOn))
+	for i, urn := range dependsOn {
+		dependencies[i] = string(urn)
+	}
+	response, err := server.Construct(ctx, &pulumirpc.ConstructRequest{
+		Project: "p", Stack: "s", Config: map[string]string{}, ConfigSecretKeys: []string{},
+		DryRun: dryRun, Parallel: 1, MonitorEndpoint: monitorAddr,
+		Type: typ, Name: name, Inputs: propertyrpc.Marshal(property.NewMap(inputs)),
+		Providers: given, Dependencies: dependencies, AcceptsOutputValues: true,
 	})
+	if err != nil {
+		return p.ConstructResponse{}, err
+	}
+	state, err := propertyrpc.Unmarshal(response.GetState())
+	if err != nil {
+		return p.ConstructResponse{}, err
+	}
+	return p.ConstructResponse{Urn: resource.URN(response.GetUrn()), State: state}, nil
 }
 
 func Plain(v resource.PropertyValue) (resource.PropertyValue, bool) {

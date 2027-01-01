@@ -1,15 +1,15 @@
 """The two-build scenarios of Dispatch's server tests, and the earlier builds they run beside this tree.
 
 dispatch_build_test: one scenario as a test of its own. A scenario runs some tests of one Go
-package, compiled with a build tag (twobuild, basebuild), against earlier builds of Dispatch: the
-previous release, a build dispatch-build-pins.txt pins by its commit (the first-rollout build, the
-base release, the keyed-write rollback build, the rank-first build) or this tree's own. Each build
-is a Bazel output the test reads from its runfiles.
+package, compiled with a build tag (twobuild, basebuild), against earlier builds of Dispatch (the
+previous release, the rollback floor or the base release, each at its commit in
+dispatch-build-pins.txt) or this tree's own. Each build is a Bazel output the test reads from its
+runfiles.
 
 The public test runs packages/envoy/scripts/dispatch-build-test.sh, which exports each build's
 runfiles path and runs the inner test binary through //bazel/go:wrapper.sh, the Go test runner:
 over the tag's tests (wrapper.sh --tagged), or over one named test, which
-require-one-go-test-pass.sh then requires to have passed alone (wrapper.sh --check). The inner is
+require-each-go-test-pass.sh then requires to have passed alone (wrapper.sh --check). The inner is
 the go_test of the package compiled with the tag, which dispatch_build_inner writes, tagged
 ci-inner, so only a public test runs it. With services, the runner runs under a rules_itest
 service_test that starts the servers first (bazel/go/services.bzl), in the sandbox under
@@ -17,20 +17,56 @@ block-network, composed as every shell service owner's is (service_runner_test,
 //bazel/sh:defs.bzl). with-tools.sh readies any declared runtime tools before the runner.
 The deadline bounds service startup and the test run.
 
+A scenario with a tag and a shard_count above 1 may set DISPATCH_TWOBUILD_DEDICATED_TESTS in env:
+dedicated shard groups, the groups apart by commas and the tests of one group joined by "+", as
+"TestA+TestB,TestC". Shard i of the first groups runs group i and nothing else; the other shards
+share the remaining tests as rules_go shards them, less every dedicated name and the names of the
+inner's own -test.skip in args, which the runner merges into one skip. Such a run accepts at most
+one skip in args, as the two arguments `-test.skip` and `^(TestA|TestB)$` (anchored writes the
+second), or `--test.skip` and the same pattern, and it takes shard_count above the number of
+groups: each group takes one shard, and the rest share the pool, which needs one at least. An
+empty DISPATCH_TWOBUILD_DEDICATED_TESTS fails at load. Put each top-level test that does not begin
+with t.Parallel in a group: rules_go moves a pool test to another shard whenever a test is added
+before it, and a pool shard runs its sequential tests one after another, so two of them can push it
+past its deadline on one commit and not the next. The runner asks //tools/tagged-tests which of
+the tag's tests those are (--sequential): the tests whose first statement is not `t.Parallel()` on
+the test's own t (a call after another statement, which can return first, or in a branch, a loop
+or a function literal does not count). In each shard of a scenario with a tag and a shard_count
+above 1, with groups or without, it runs no test while one of them is in neither a group nor the
+skip. A pool shard of parallel tests takes about as long as its longest test. A parallel test that
+needs a shard apart from the pool can join a light group: it starts once the group's sequential
+tests end, and runs alone when it is the group's only parallel test.
+
+Such a scenario is medium, and the pull request's CI runs small tests, so the macro also writes
+`<name less _test>_groups_test`, a small test of the runner's checks alone (--guard): the same
+tagged-tests, the package's _test.go files, the groups and shard_count. It fails where a test
+that does not begin with t.Parallel is in no group, with a list or without one, and where a group
+names a test that tagged-tests does not list for the tag, so such a change fails the pull
+request, not the next run of the scenario on main.
+
 No test depends on another having run, and no two write one directory.
 
 dispatch_release_build: builds the pinned source archive and frozen Bun install from
 bazel/dispatch_release_sources.bzl. The build uses only those files and the repository's
 verified Go proxy (GOPROXY=file://); it does not fetch or install anything from the network.
 
-dispatch_next_release_build: release N+1, which the next-release rows boot (nextRelease,
-cmd/dispatch/twobuild_migrations_test.go): for each set of migrations a row edits, this tree's
-envoy-dispatch built offline with those files edited and each baseline that covers one of them
-left out, beside the edited files and <set>.left-out, the list of those baselines. The edits and
-that list are an action's outputs, written by //packages/envoy/cmd/dispatch/nextrelease from the
-store's migrations; the build copies this command's go_source_tree, puts the edits in it, leaves
-those baselines out of it and runs the declared go with the workspace's modules
-(@go_module_proxy), so a test gets the binaries and compiles nothing.
+dispatch_release_fetch: downloads the three as one published archive and checks its SHA-256
+(release-fetch.sh). It asks its URLs in turn and keeps the first bytes with that SHA-256: where
+--repo_env=LEGION_DOWNLOAD_MIRROR_PREFIX names a mirror (bazel/dispatch_release_sources.bzl), the
+mirror's copy, which curl asks up to three times, and then the origin, which it asks up to six
+times. Its output stays packed, and an action that reads it unpacks it in its own work directory
+(UNPACK_RELEASE).
+
+dispatch_release_source: makes the three from the commit, the Bun registry and the Go proxy
+(release-source.sh), for a commit with no published archive. Where --repo_env=LEGION_NPM_MIRROR
+names an npm registry, the first of its three Bun installs reads that registry, and the later ones
+the registry that Bun's configuration names (npm's by default), as bun.lock's entries name none.
+
+Those two are actions of their own, and the only ones with the network. Where the remote cache holds
+the result of one of them, Bazel takes its outputs' digests from that result and does not run it.
+With minimal downloads, as CI builds, Bazel then writes those files only for an action that runs on
+this machine and reads them; where the cache holds the result of each action that reads them too, it
+writes none of them.
 
 dispatch_tree_build: this tree's own build, laid out as build-dispatch-build.sh lays out an earlier
 one, from Bazel outputs of this tree (the server, the web app, the `dispatch` command bundle) and its
@@ -44,14 +80,23 @@ build the same app twice on every change to it.
 """
 
 load("@rules_go//go:def.bzl", "go_test_binary")
-load("//bazel/go:defs.bzl", "go_case_cap")
+load("//bazel/go:defs.bzl", "anchored", "go_case_cap")
 load("//bazel/go:services.bzl", "go_program_inherit")
-load("//bazel/sh:defs.bzl", "service_runner_test")
+load("//bazel/go:test_pipeline.bzl", "part_of")
+load("//bazel/sh:defs.bzl", "harness_test", "service_runner_test")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes")
+load(
+    ":release_builds.bzl",
+    _dispatch_release_build = "dispatch_release_build",
+    _dispatch_release_fetch = "dispatch_release_fetch",
+    _dispatch_release_member = "dispatch_release_member",
+    _dispatch_release_source = "dispatch_release_source",
+    _dispatch_tree_build = "dispatch_tree_build",
+)
 
 _RUNNER = "//packages/envoy/scripts:dispatch-build-test.sh"
 
-_CHECK = "//packages/envoy/scripts:require_one_go_test_pass"
+_CHECK = "//packages/envoy/scripts:require_each_go_test_pass"
 
 _TAGGED_TESTS = "//tools/tagged-tests"
 
@@ -60,11 +105,13 @@ _WRAPPER = "//bazel/go:wrapper.sh"
 def _is_label(value):
     return value.startswith("//") or value.startswith(":") or value.startswith("@")
 
-def dispatch_build_inner(name, of, gotags, data):
-    """Compile a scenario's inner with the servers' whole build tag set.
+def dispatch_build_inner(name, of, gotags, local_test_tags, data):
+    """Compile a scenario's inner with the server fixtures' dependency tags.
 
-    This stays local because editing go_tagged_inner in bazel/go/defs.bzl makes CI select nearly
-    all Go targets.
+    The inner is built with `gotags` and `local_test_tags` together, and the test inventory reads
+    both there to find the scenario's cases. Those in `local_test_tags` select sources in the test
+    package and its generated test list.
+    They reach dependencies only when the build configuration also enables them.
     """
     build = native.existing_rule(of + "_inner")
     if not build:
@@ -78,9 +125,10 @@ def dispatch_build_inner(name, of, gotags, data):
         data = merge_data(data, [":all_files"]),
         x_defs = dict(build.get("x_defs", {})),
         gc_goopts = build.get("gc_goopts", []),
-        gotags = gotags,
+        gotags = gotags + local_test_tags,
+        local_test_tags = local_test_tags,
         target_compatible_with = build.get("target_compatible_with", []),
-        tags = ["ci-inner"],
+        tags = ["ci-inner"] + part_of(of),
         testonly = True,
         visibility = None,
     )
@@ -100,6 +148,7 @@ def dispatch_build_test(
         services = [],
         tags = [],
         tools = [],
+        apart = {},
         **kwargs):
     """A two-build scenario.
 
@@ -111,10 +160,11 @@ def dispatch_build_test(
       base: the label of a base release the target holds (dispatch_release_build), whose server
         the runner links as $TMPDIR/base-dispatch, with TMPDIR a directory of the test's own, where
         baseRelease reads it.
-      tag: run the tests of the package's files constrained by `//go:build <tag>` alone, the names
-        //tools/tagged-tests prints at test time.
+      tag: run the tests of the package's files constrained by `//go:build <tag>` alone or by
+        `//go:build <tag> && testhooks`, the names //tools/tagged-tests prints at test time.
       test: run the one top-level test of this name, and fail unless it passed, alone, in the
-        run's own events. Exactly one of tag and test.
+        run's own events. Exactly one of tag and test. The check reads those events with jq, so
+        the target declares jq among its tools.
       deadline: seconds for service startup and the test run.
       data: files the tests read beyond the inner test's own data.
       case_caps: the Go case cap fragment for this scenario, if any.
@@ -125,8 +175,101 @@ def dispatch_build_test(
       services: the servers the target starts before the tests (bazel/go/services.bzl).
       tags: the target's tags.
       tools: runtime tools that with-tools.sh readies before the runner.
-      **kwargs: passed to sh_test (timeout, size and env among them).
+      apart: for a scenario with a tag, each target of its own that runs one of the tag's tests
+        under this scenario, by the target's name: a dict of the test, the variables of builds
+        and declare it reads (reads), and the target's case_caps and tags. The target holds only
+        those variables, and takes every other argument from this scenario, less args,
+        shard_count and the variable DISPATCH_TWOBUILD_DEDICATED_TESTS in env. The macro puts
+        `-test.skip ^(A|B)$` of the tests apart at the head of this scenario's args, so that only
+        their targets run them, and fails where args hold a skip of their own, in any spelling Go
+        reads (`-test.skip`, `--test.skip`, either with `=`), or `--`.
+      **kwargs: passed to sh_test (timeout, size and env among them). A scenario with a tag and a
+        shard_count above 1 gets its small `<name less _test>_groups_test` too; a scenario whose env
+        sets DISPATCH_TWOBUILD_DEDICATED_TESTS gives both, and a nonempty value.
     """
+    if apart and tag == None:
+        fail("%s: only a scenario with a tag runs a test apart" % name)
+    for target, given in apart.items():
+        unknown = [key for key in given if key not in ["case_caps", "reads", "tags", "test"]]
+        if unknown or "test" not in given or "reads" not in given:
+            fail("%s: apart gives %s a dict of its test, reads, case_caps and tags, not %r" % (name, target, given))
+        unread = [variable for variable in given["reads"] if variable not in builds and variable not in declare]
+        if unread:
+            fail("%s: %s reads %s, which this scenario's builds and declare do not give" % (name, target, ", ".join(unread)))
+    refused = [arg for arg in args if arg in ["-test.skip", "--test.skip", "--"] or arg.startswith("-test.skip=") or arg.startswith("--test.skip=")]
+    if apart and refused:
+        fail("%s: it runs tests apart, so the macro writes its -test.skip at the head of args: take %s out of args" % (name, ", ".join(refused)))
+    own_args = (["-test.skip", anchored([given["test"] for given in apart.values()])] if apart else []) + list(args)
+    _scenario(
+        name = name,
+        inner = inner,
+        builds = builds,
+        base = base,
+        tag = tag,
+        test = test,
+        deadline = deadline,
+        data = data,
+        declare = declare,
+        case_caps = case_caps,
+        args = own_args,
+        services = services,
+        tags = tags,
+        tools = tools,
+        **kwargs
+    )
+    env = kwargs.get("env") or {}
+    shard_count = kwargs.get("shard_count") or 0
+    if "DISPATCH_TWOBUILD_DEDICATED_TESTS" in env and not env["DISPATCH_TWOBUILD_DEDICATED_TESTS"]:
+        fail("%s: DISPATCH_TWOBUILD_DEDICATED_TESTS is empty, so it groups no test: give its groups" % name)
+    groups = env.get("DISPATCH_TWOBUILD_DEDICATED_TESTS")
+    if groups and (tag == None or shard_count < 2):
+        fail("%s: DISPATCH_TWOBUILD_DEDICATED_TESTS groups a tag's tests over shards, so the scenario gives tag and a shard_count above 1" % name)
+    if tag != None and shard_count > 1:
+        harness_test(
+            name = name.removesuffix("_test") + "_groups_test",
+            size = "small",
+            src = _RUNNER,
+            args = ["--guard", str(shard_count), "--tagged", "$(rootpath %s)" % _TAGGED_TESTS, tag, native.package_name(), "--"] + own_args,
+            data = [_TAGGED_TESTS] + native.glob(["*_test.go"], exclude = [".*_test.go"], allow_empty = True),
+            env = {"DISPATCH_TWOBUILD_DEDICATED_TESTS": groups} if groups else {},
+            tags = ["block-network"],
+        )
+    for target, given in apart.items():
+        own = {key: value for key, value in kwargs.items() if key not in ["env", "shard_count"]}
+        _scenario(
+            name = target,
+            inner = inner,
+            builds = {variable: build for variable, build in builds.items() if variable in given["reads"]},
+            base = base,
+            test = given["test"],
+            deadline = deadline,
+            data = data,
+            declare = {variable: file for variable, file in declare.items() if variable in given["reads"]},
+            case_caps = given.get("case_caps"),
+            services = services,
+            tags = given.get("tags", []),
+            tools = tools,
+            env = {key: value for key, value in (kwargs.get("env") or {}).items() if key != "DISPATCH_TWOBUILD_DEDICATED_TESTS"},
+            **own
+        )
+
+def _scenario(
+        name,
+        inner,
+        builds = {},
+        base = None,
+        tag = None,
+        test = None,
+        deadline = None,
+        data = [],
+        declare = {},
+        case_caps = None,
+        args = [],
+        services = [],
+        tags = [],
+        tools = [],
+        **kwargs):
+    """One scenario target, as dispatch_build_test documents its arguments."""
     if (tag == None) == (test == None):
         fail("%s: give tag (the tag's tests) or test (one named test), exactly one" % name)
     if not builds and not base:
@@ -155,13 +298,15 @@ def dispatch_build_test(
         runner_args += ["--base-build", "$(rlocationpath %s)" % base]
     runner_args += ["--wrapper", "$(rootpath %s)" % _WRAPPER]
     runner_tools = [_WRAPPER]
-    inner_args = []
     if tag:
         runner_args += ["--tagged", "$(rootpath %s)" % _TAGGED_TESTS, tag, native.package_name()]
         runner_tools.append(_TAGGED_TESTS)
+        files += native.glob(["*_test.go"], exclude = [".*_test.go"], allow_empty = True)
     else:
         runner_args += ["--check", "$(rootpath %s)" % _CHECK, "--test", test]
         runner_tools.append(_CHECK)
+        if "jq" not in tools:
+            tools = list(tools) + ["jq"]
     runner_args += ["$(rootpath %s)" % inner] + list(args)
 
     for label in data + held + files + runner_tools + [inner, _RUNNER] + _inner_data(inner):
@@ -180,7 +325,7 @@ def dispatch_build_test(
             kwargs["env_inherit"] = [variable for variable in kwargs["env_inherit"] or [] if variable not in declared.env]
         runner = "//bazel/tools:with-tools.sh"
     capped = go_case_cap(name, env, files, case_caps)
-    tags = list(tags) + ["go-case-cap"]
+    tags = list(tags) + ["go-case-cap"] + part_of(inner.removeprefix(":"))
 
     service_runner_test(
         name = name,
@@ -206,244 +351,12 @@ def _inner_data(inner):
     own = "//%s:" % native.package_name()
     return [":" + label[len(own):] if label.startswith(own) else label for label in (rule.get("data") or [])]
 
-def _is_commit(text):
-    return len(text) == 40 and all([c in "0123456789abcdef" for c in text.elems()])
+dispatch_release_source = _dispatch_release_source
 
-DispatchReleaseSourceInfo = provider(
-    doc = "The pinned release inputs for an offline build.",
-    fields = {"archive": "The commit's source.tar.", "commit": "The full sha.", "files": "The archive, frozen install and Go proxy files.", "install": "The commit's node_modules.tar."},
-)
+dispatch_release_fetch = _dispatch_release_fetch
 
-def _release_build_resources(_os, _inputs_size):
-    return {"cpu": 3, "memory": 7200}
+dispatch_release_member = _dispatch_release_member
 
-def _next_release_build_resources(_os, _inputs_size):
-    return {"cpu": 3, "memory": 3600}
+dispatch_release_build = _dispatch_release_build
 
-def _dispatch_release_inputs_impl(ctx):
-    files = depset([ctx.file.archive, ctx.file.install] + ctx.files.proxy)
-    return [
-        DefaultInfo(files = files),
-        DispatchReleaseSourceInfo(archive = ctx.file.archive, commit = ctx.attr.commit, files = files, install = ctx.file.install),
-    ]
-
-dispatch_release_inputs = rule(
-    implementation = _dispatch_release_inputs_impl,
-    attrs = {
-        "archive": attr.label(allow_single_file = True, mandatory = True),
-        "commit": attr.string(mandatory = True),
-        "install": attr.label(allow_single_file = True, mandatory = True),
-        "proxy": attr.label_list(allow_files = True, mandatory = True),
-    },
-    doc = "The files fetched by a Dispatch release source repository.",
-)
-
-_RELEASE_COMMAND = """
-set -euo pipefail
-bun=$(readlink -f "$1")
-go=$(readlink -f "$2")
-build=$PWD/$3
-archive=$PWD/$4
-commit=$5
-output=$PWD/$6
-install=$PWD/$7
-proxy=${archive%/*}/goproxy
-# A fixed path, the output's with .work added, never mktemp's: Bun writes each bundled module's path,
-# relative to the directory it runs in (this action's), into dispatch.js as a comment, and with a
-# random name two builds of one commit differed in those comments alone, so a rebuild changed the
-# key of every test that holds the build. The output's path is the target's own, so no two release
-# builds share it.
-work=$output.work
-chmod -R u+w -- "$work" 2>/dev/null || true
-rm -rf -- "$work"
-mkdir -p "$work"
-# Go's module cache and a package can hold directories without their write bit, which rm needs.
-trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
-mkdir -p "$work/bin" "$work/home" "$work/tmp"
-for name in bun bunx node; do ln -s "$bun" "$work/bin/$name"; done
-ln -s "$go" "$work/bin/go"
-PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work/tmp" GOPATH="$work/gopath" GOCACHE="$work/gocache" \\
-  GOMODCACHE="$work/modcache" GOFLAGS="-trimpath -modcacherw" CGO_ENABLED=0 GOTOOLCHAIN=local \\
-  GOPROXY="file://$proxy" GOSUMDB=off GONOSUMDB= GONOPROXY= GOPRIVATE= GOINSECURE= GOENV=off \\
-  DO_NOT_TRACK=1 NO_COLOR=1 \\
-  "$build" --commit "$commit" --archive "$archive" --node-modules "$install" --out "$work/out" >&2
-mkdir -p "$output"
-cp -R "$work/out/." "$output/"
-"""
-
-def _dispatch_release_build_impl(ctx):
-    source = ctx.attr.source[DispatchReleaseSourceInfo]
-    if ctx.attr.commit and source.commit != ctx.attr.commit:
-        fail("%s: source pins %s, want %s" % (ctx.label, source.commit, ctx.attr.commit))
-    sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
-    output = ctx.actions.declare_directory(ctx.label.name)
-    ctx.actions.run_shell(
-        command = _RELEASE_COMMAND,
-        arguments = [ctx.file._bun.path, sdk.go.path, ctx.file._build_script.path, source.archive.path, source.commit, output.path, source.install.path],
-        inputs = depset(
-            [ctx.file._bun, ctx.file._build_script, sdk.go, sdk.root_file, sdk.package_list],
-            transitive = [source.files, sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
-        ),
-        outputs = [output],
-        env = {"PATH": "/usr/bin:/bin"},
-        mnemonic = "DispatchReleaseBuild",
-        resource_set = _release_build_resources,
-        progress_message = "Building Dispatch at %s for %%{label}" % source.commit,
-    )
-    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
-
-dispatch_release_build = rule(
-    implementation = _dispatch_release_build_impl,
-    attrs = {
-        "commit": attr.string(doc = "Expected commit for the rolling pins, also visible on this target in the unconfigured graph."),
-        "source": attr.label(mandatory = True, providers = [DispatchReleaseSourceInfo], doc = "The pinned release repository's :release target."),
-        "_build_script": attr.label(default = "//packages/envoy/scripts:build-dispatch-build.sh", allow_single_file = True),
-        "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
-    },
-    toolchains = ["@rules_go//go:toolchain"],
-    doc = "build-dispatch-build.sh's directory for one commit, built offline: its server, web app, command bundle, test data and COMMIT.",
-)
-
-_NEXT_RELEASE_COMMAND = """
-set -euo pipefail
-go=$(readlink -f "$1")
-tree=$PWD/$2
-edits=$PWD/$3
-proxy=$PWD/$4
-out=$PWD/$5
-stamp=$6
-migrations=$7
-shift 7
-work=$out.work
-chmod -R u+w -- "$work" 2>/dev/null || true
-rm -rf -- "$work"
-mkdir -p "$work/home" "$out"
-trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
-export GOROOT="${go%/bin/go}" GOPROXY="file://$proxy" GOSUMDB=off GONOSUMDB= GONOPROXY= GOPRIVATE= \\
-  GOINSECURE= GOENV=off GOWORK= GOTOOLCHAIN=local GOFLAGS=-modcacherw CGO_ENABLED=0 \\
-  HOME="$work/home" GOPATH="$work/path" GOMODCACHE="$work/modcache" GOCACHE="$work/cache"
-for set in "$@"; do
-  # A copy in real files: the tree's files are links here, and go:embed refuses a link.
-  rm -rf -- "$work/src"
-  cp -RL -- "$tree" "$work/src"
-  chmod -R u+w -- "$work/src"
-  mkdir -p "$out/$set"
-  for edited in "$edits/$set"/*; do
-    name=${edited##*/}
-    [ -f "$work/src/$migrations/$name" ] || { echo "dispatch_next_release_build: this tree has no migration $migrations/$name" >&2; exit 1; }
-    cp -- "$edited" "$work/src/$migrations/$name"
-    cp -- "$edited" "$out/$set/$name"
-  done
-  while IFS= read -r name; do
-    [ -f "$work/src/$migrations/$name" ] || { echo "dispatch_next_release_build: this tree has no baseline $migrations/$name" >&2; exit 1; }
-    rm -- "$work/src/$migrations/$name"
-  done <"$edits/$set.left-out"
-  cp -- "$edits/$set.left-out" "$out/$set.left-out"
-  (cd "$work/src/packages/envoy" &&
-    "$go" build -tags testhooks -trimpath -buildvcs=false -ldflags "-X main.buildCommit=$stamp" -o "$out/$set/envoy-dispatch" ./cmd/dispatch)
-done
-"""
-
-def _dispatch_next_release_build_impl(ctx):
-    if not _is_commit(ctx.attr.stamp):
-        fail("%s: stamp must be 40 lower-case hex, not %r" % (ctx.label, ctx.attr.stamp))
-    if not ctx.attr.sets:
-        fail("%s: name at least one set of migrations to edit" % ctx.label)
-    stores = {file.dirname: True for file in ctx.files.migrations}
-    if len(stores) != 1 or not ctx.files.migrations[0].dirname.endswith("/migrations"):
-        fail("%s: migrations must be the files of one migrations directory, not of %s" % (ctx.label, sorted(stores.keys())))
-    migrations = ctx.files.migrations[0].dirname
-    edits = ctx.actions.declare_directory(ctx.label.name + "_edits")
-    ctx.actions.run(
-        executable = ctx.executable._generator,
-        arguments = ["--store", migrations.removesuffix("/migrations"), "--out", edits.path] + ctx.attr.sets,
-        inputs = ctx.files.migrations,
-        outputs = [edits],
-        mnemonic = "DispatchNextReleaseEdits",
-        progress_message = "Writing release N+1's edited migrations for %{label}",
-    )
-    sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
-    out = ctx.actions.declare_directory(ctx.label.name)
-    ctx.actions.run_shell(
-        command = _NEXT_RELEASE_COMMAND,
-        arguments = [sdk.go.path, ctx.file.sources.path, edits.path, ctx.file._proxy.path, out.path, ctx.attr.stamp, ctx.files.migrations[0].short_path.rpartition("/")[0]] + ctx.attr.sets,
-        inputs = depset(
-            [ctx.file.sources, edits, ctx.file._proxy, sdk.go, sdk.root_file, sdk.package_list],
-            transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
-        ),
-        outputs = [out],
-        env = {"PATH": "/usr/bin:/bin"},
-        mnemonic = "DispatchNextReleaseBuild",
-        resource_set = _next_release_build_resources,
-        progress_message = "Building release N+1 of this tree for %{label}",
-    )
-    return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]
-
-dispatch_next_release_build = rule(
-    implementation = _dispatch_next_release_build_impl,
-    attrs = {
-        "sources": attr.label(mandatory = True, allow_single_file = True, doc = "This command's go_source_tree (bazel/go/srcs.bzl): its Go sources and the workspace's module files."),
-        "migrations": attr.label_list(mandatory = True, allow_files = [".sql"], doc = "The store's migrations, which the edits are written from."),
-        "sets": attr.string_list(mandatory = True, doc = "Each set of migrations a release N+1 edits, file names joined with commas."),
-        "stamp": attr.string(mandatory = True, doc = "The commit each N+1 server is stamped with, this tree's (main.buildCommit)."),
-        "_generator": attr.label(default = "//packages/envoy/cmd/dispatch/nextrelease", executable = True, cfg = "exec"),
-        "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True, doc = "The workspace's Go modules (bazel/go/module_proxy.bzl)."),
-    },
-    toolchains = ["@rules_go//go:toolchain"],
-    doc = "For each set, release N+1: this tree's envoy-dispatch built offline with the set's migrations edited and each baseline that covers one left out, beside the edited files and the list of those baselines.",
-)
-
-_TREE_COMMAND = """
-set -euo pipefail
-output=$1 stamp=$2 server=$3 web=$4 cli=$5 blocks=$6
-shift 6
-mkdir -p "$output/web" "$output/pmdoc/testdata/corpus" "$output/pmdoc/schema" "$output/text/testdata"
-cp -- "$server" "$output/envoy-dispatch"
-chmod 0755 "$output/envoy-dispatch"
-cp -R -- "$web/." "$output/web/"
-cp -- "$cli/dispatch.js" "$output/dispatch.js"
-cp -- "$blocks" "$output/pmdoc/schema/blocks.json"
-into=
-for file in "$@"; do
-  case $file in
-  --corpus) into=pmdoc/testdata/corpus ;;
-  --text) into=text/testdata ;;
-  *) cp -- "$file" "$output/$into/" ;;
-  esac
-done
-printf '%s\\n' "$stamp" > "$output/COMMIT"
-"""
-
-def _dispatch_tree_build_impl(ctx):
-    if not _is_commit(ctx.attr.stamp):
-        fail("%s: stamp must be 40 lower-case hex, not %r" % (ctx.label, ctx.attr.stamp))
-    output = ctx.actions.declare_directory(ctx.label.name)
-    arguments = ctx.actions.args()
-    arguments.add_all([output.path, ctx.attr.stamp, ctx.executable.server, ctx.file.web.path, ctx.file.cli.path, ctx.file.blocks])
-    arguments.add("--corpus")
-    arguments.add_all(ctx.files.corpus)
-    arguments.add("--text")
-    arguments.add_all(ctx.files.text)
-    ctx.actions.run_shell(
-        command = _TREE_COMMAND,
-        arguments = [arguments],
-        inputs = [ctx.executable.server, ctx.file.web, ctx.file.cli, ctx.file.blocks] + ctx.files.corpus + ctx.files.text,
-        outputs = [output],
-        mnemonic = "DispatchTreeBuild",
-        progress_message = "Laying out this tree's Dispatch build %{label}",
-    )
-    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
-
-dispatch_tree_build = rule(
-    implementation = _dispatch_tree_build_impl,
-    attrs = {
-        "stamp": attr.string(mandatory = True, doc = "The commit the build's COMMIT names, the one its server is stamped with."),
-        "server": attr.label(mandatory = True, executable = True, cfg = "target", doc = "This tree's envoy-dispatch, stamped with stamp."),
-        "web": attr.label(mandatory = True, allow_single_file = True, doc = "This tree's web app, a directory."),
-        "cli": attr.label(mandatory = True, allow_single_file = True, doc = "A directory holding this tree's dispatch.js."),
-        "blocks": attr.label(mandatory = True, allow_single_file = True, doc = "pmdoc's schema/blocks.json."),
-        "corpus": attr.label_list(mandatory = True, allow_files = True, doc = "pmdoc's testdata/corpus files."),
-        "text": attr.label_list(mandatory = True, allow_files = True, doc = "text's testdata files."),
-    },
-    doc = "This tree's build in build-dispatch-build.sh's layout, from Bazel outputs and source files.",
-)
+dispatch_tree_build = _dispatch_tree_build

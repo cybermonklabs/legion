@@ -1,0 +1,14 @@
+# nats-lists-open-entry-counts-as-renewed: a pass hears that a list needs nothing while its entry is still being written.
+# package: ./internal/catchup/lists/
+# must fail: TestARenewalFinishesAnEntryThatIsBeingWritten
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -102,7 +102,7 @@
+ 	case state.Newest == nil || state.Newest.Kind != last.Kind:
+ 		return "", nil
+ 	case state.Copy.Writing != nil:
+-		return "", ErrBeingWritten
++		return "", nil
+ 	}
+ 	if due = dueAt(state.Copy.Newest.LoggedAt, state.Mark); !due.write {
+ 		return "", unjudged

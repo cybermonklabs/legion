@@ -17,11 +17,13 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -29,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 var (
@@ -51,11 +54,12 @@ type recordWatchRig struct {
 	ctx      context.Context
 	pool     *store.Pool
 	url      string
-	listener *cistore.Store
+	listener *cirecordtest.Store
 	conn     *natsgo.Conn
 	attaches atomic.Int64
 	barriers atomic.Uint64
 	between  atomic.Pointer[func()]
+	keyed    *Intake
 }
 
 func newRecordWatchRig(t *testing.T, url string) *recordWatchRig {
@@ -75,21 +79,21 @@ func newRecordWatchRig(t *testing.T, url string) *recordWatchRig {
 	storeMarksHead(t, ctx, pool, marksOtherRepo, unheldPull, watchH1, "open", "")
 	r := &recordWatchRig{t: t, ctx: ctx, pool: pool, url: url}
 	hook := func() {
-		r.attaches.Add(1)
 		if between := r.between.Swap(nil); between != nil {
 			(*between)()
 		}
+		r.attaches.Add(1)
 	}
-	tuningFor(t).recordWatchAttached.Store(&hook)
+	setRecordWatchAttached(t, tuningFor(t), &hook)
 	return r
 }
 
-func (r *recordWatchRig) openBucket(opts ...cistore.Option) {
+func (r *recordWatchRig) openBucket(opts ...cirecordtest.Option) {
 	r.t.Helper()
 	r.conn = testnats.Connect(r.t, r.url)
 	r.t.Cleanup(r.conn.Close)
-	opts = append([]cistore.Option{cistore.WithReplicas(1), cistore.WithTTL(time.Hour), cistore.WithClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real()))}, opts...)
-	listener, err := cistore.Open(r.ctx, bustest.Fixture(r.conn), logging.New("listener"), opts...)
+	opts = append([]cirecordtest.Option{cirecordtest.WithReplicas(1), cirecordtest.WithTTL(time.Hour), cirecordtest.WithClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real()))}, opts...)
+	listener, err := cirecordtest.Open(r.ctx, envoybustest.Fixture(r.conn), logging.New("listener"), opts...)
 	if err != nil {
 		r.t.Fatalf("open the listener's CI store: %v", err)
 	}
@@ -103,7 +107,7 @@ func (r *recordWatchRig) openBucket(opts ...cistore.Option) {
 func (r *recordWatchRig) record(number int, sha, name string, id uint64, status, conclusion string) {
 	r.t.Helper()
 	observed := time.Now().UTC().Format(time.RFC3339)
-	if err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number),
+	if _, err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number),
 		SHA: sha, CheckName: name, CheckRunID: id, URL: fmt.Sprintf("https://github.com/acme/tools/runs/%d", id),
 		Status: status, Conclusion: conclusion, ObservedAt: observed}); err != nil {
 		r.t.Fatalf("record run %d of acme/tools#%d at %.7s: %v", id, number, sha, err)
@@ -113,10 +117,10 @@ func (r *recordWatchRig) record(number int, sha, name string, id uint64, status,
 func (r *recordWatchRig) overflow(number int, sha string) {
 	r.t.Helper()
 	for i := range 200 {
-		err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number), SHA: sha,
+		_, err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number), SHA: sha,
 			CheckName: fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), CheckRunID: uint64(1000 + i),
 			Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"})
-		if errors.Is(err, bus.ErrTooLarge) {
+		if errors.Is(err, envoybustest.ErrTooLarge) {
 			if !r.state(number, sha).Overflowed {
 				r.t.Fatalf("the record of acme/tools#%d at %.7s refused a run past its bound and is not marked overflowed", number, sha)
 			}
@@ -135,7 +139,7 @@ func (r *recordWatchRig) bucket() jetstream.KeyValue {
 	if err != nil {
 		r.t.Fatalf("jetstream: %v", err)
 	}
-	kv, err := js.KeyValue(testnats.Context(r.t), bus.CIStateBucket)
+	kv, err := js.KeyValue(testnats.Context(r.t), cievidence.BucketName)
 	if err != nil {
 		r.t.Fatalf("bind the CI bucket: %v", err)
 	}
@@ -143,23 +147,23 @@ func (r *recordWatchRig) bucket() jetstream.KeyValue {
 }
 
 func watchKey(number int, sha string) string {
-	return cistore.Key("acme", "tools", strconv.Itoa(number), sha)
+	return cirecord.Key("acme", "tools", strconv.Itoa(number), sha)
 }
 
-func (r *recordWatchRig) state(number int, sha string) cistore.State {
+func (r *recordWatchRig) state(number int, sha string) cirecord.State {
 	r.t.Helper()
 	entry, err := r.bucket().Get(testnats.Context(r.t), watchKey(number, sha))
 	if err != nil {
 		r.t.Fatalf("read the record of acme/tools#%d at %.7s: %v", number, sha, err)
 	}
-	var st cistore.State
+	var st cirecord.State
 	if err := json.Unmarshal(entry.Value(), &st); err != nil {
 		r.t.Fatalf("decode the record of acme/tools#%d at %.7s: %v", number, sha, err)
 	}
 	return st
 }
 
-func (r *recordWatchRig) put(number int, sha string, st cistore.State) {
+func (r *recordWatchRig) put(number int, sha string, st cirecord.State) {
 	r.t.Helper()
 	value, err := json.Marshal(st)
 	if err != nil {
@@ -170,7 +174,7 @@ func (r *recordWatchRig) put(number int, sha string, st cistore.State) {
 	}
 }
 
-func (r *recordWatchRig) claim(number int, sha string) cistore.State {
+func (r *recordWatchRig) claim(number int, sha string) cirecord.State {
 	r.t.Helper()
 	st := r.state(number, sha)
 	claimed, ok, err := r.listener.ClaimSettlement(watchKey(number, sha), st.Hash(), st.Generation, time.Now().Add(time.Hour).UnixMilli(), 0)
@@ -180,7 +184,7 @@ func (r *recordWatchRig) claim(number int, sha string) cistore.State {
 	return claimed
 }
 
-func (r *recordWatchRig) settle(number int, sha string, claimed cistore.State) {
+func (r *recordWatchRig) settle(number int, sha string, claimed cirecord.State) {
 	r.t.Helper()
 	if marked, err := r.listener.MarkSettled(watchKey(number, sha), claimed); err != nil || !marked {
 		r.t.Fatalf("mark the settlement of acme/tools#%d at %.7s = %t, %v; want it marked", number, sha, marked, err)
@@ -211,6 +215,9 @@ func (r *recordWatchRig) awaitAttaches(n int64) {
 	waitFor(r.t, func() bool { return r.attaches.Load() >= n }, func() string {
 		return fmt.Sprintf("the record watch attached %d times, want %d", r.attaches.Load(), n)
 	})
+	if r.keyed != nil {
+		r.keyed.openHeads.running.Wait()
+	}
 	r.barrier()
 }
 
@@ -239,27 +246,36 @@ func (r *recordWatchRig) expiresAt(number int) (time.Time, bool) {
 	return *at, true
 }
 
-func (r *recordWatchRig) startKeyedIntake() *bus.Client {
+func (r *recordWatchRig) startKeyedIntake() *envoybustest.Client {
 	r.t.Helper()
-	client, err := bus.ConnectOwningStream([]string{r.url}, bus.WithName(intakeConnectionName))
+	client, err := envoybustest.ConnectOwningStream([]string{r.url}, envoybustest.WithName(intakeConnectionName))
 	if err != nil {
 		r.t.Fatalf("connect the intake: %v", err)
 	}
 	r.t.Cleanup(client.Close)
-	startIntake(r.t, newIntake(tuningFor(r.t), client, r.pool, deliveryTestLeases(r.t, r.pool), newFakeGitHub(r.t).newTestClient(),
-		events.NewBroker(), loadedSettingsCache(r.t, r.ctx, r.pool), NewAttributor()))
+	r.keyed = newIntake(tuningFor(r.t), client, r.pool, deliveryTestLeases(r.t, r.pool), newFakeGitHub(r.t).newTestClient(),
+		events.NewBroker(), loadedSettingsCache(r.t, r.ctx, r.pool), NewAttributor())
+	startIntake(r.t, r.keyed)
 	return client
 }
 
-func (r *recordWatchRig) startWatchOnly(pool *store.Pool, url string) *bus.Client {
+func (r *recordWatchRig) startWatchOnly(pool *store.Pool, url string) *envoybustest.Client {
 	r.t.Helper()
-	var client *bus.Client
+	var client *envoybustest.Client
 	runCtx, cancel := context.WithCancel(r.ctx)
-	stop, err := startIntakes(runCtx, tuningFor(r.t), func(name string) (*bus.Client, error) {
-		var err error
-		client, err = bus.Connect([]string{url}, bus.WithName(name))
-		return client, err
-	}, pool, deliveryTestIntakeLeases(r.t, pool), nil, events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
+	stop, err := startIntakes(runCtx, tuningFor(r.t), IntakeDeps{
+		Connect: func(name string) (*envoybustest.Client, error) {
+			connected, err := envoybustest.Connect([]string{url}, envoybustest.WithName(name))
+			if name == ciRecordWatchConnectionName {
+				client = connected
+			}
+			return connected, err
+		},
+		Pool:       pool,
+		Leases:     deliveryTestIntakeLeases(r.t, pool),
+		Broker:     events.NewBroker(),
+		Attributor: NewAttributor(),
+	})
 	if err != nil {
 		cancel()
 		r.t.Fatalf("start the intakes with no GitHub App: %v", err)
@@ -293,26 +309,30 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 		r.row("job B ended, which makes the record ready", false, func() {
 			r.record(watchedPull, watchH1, "job-b", 902, "completed", "success")
 		})
-		created, err := r.bucket().Get(testnats.Context(t), watchKey(watchedPull, watchH1))
-		if err != nil {
-			t.Fatalf("read the record of #70: %v", err)
+		wantLatestExpiry := func(after string) {
+			t.Helper()
+			latest, err := r.bucket().Get(testnats.Context(t), watchKey(watchedPull, watchH1))
+			if err != nil {
+				t.Fatalf("read the record of #70: %v", err)
+			}
+			if got, kept := r.expiresAt(watchedPull); !kept || !got.Equal(latest.Created().Add(time.Hour).Truncate(time.Microsecond)) {
+				t.Fatalf("after %s #70's ci_record_expires_at is %s (kept %t), want its latest put plus the bucket's hour, %s", after, got, kept, latest.Created().Add(time.Hour))
+			}
 		}
-		if got, kept := r.expiresAt(watchedPull); !kept || !got.Equal(created.Created().Add(time.Hour).Truncate(time.Microsecond)) {
-			t.Fatalf("#70's ci_record_expires_at is %s (kept %t), want its latest put plus the bucket's hour, %s", got, kept, created.Created().Add(time.Hour))
-		}
-		var claimed cistore.State
+		wantLatestExpiry("the write that makes the record ready")
+		var claimed cirecord.State
 		r.row("the listener's claim of the settlement", false, func() { claimed = r.claim(watchedPull, watchH1) })
 		r.row("MarkVerified's write of the claimed record", false, func() {
 			js, err := r.conn.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatal(err)
 			}
-			info, err := js.StreamInfo("KV_" + bus.CIStateBucket)
+			info, err := js.StreamInfo("KV_" + cievidence.BucketName)
 			if err != nil {
 				t.Fatal(err)
 			}
 			logger := logging.New("verify-writer")
-			writer, err := cistore.OpenWriter(r.conn, js, logger, cistore.NewVerifyWatch(logger), cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+			writer, err := cirecord.OpenWriter(r.conn, js, logger, cirecord.NewVerifyWatch(logger), cirecord.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -322,6 +342,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			}
 		})
 		r.row("the settled record", false, func() { r.settle(watchedPull, watchH1, claimed) })
+		wantLatestExpiry("the settled record's write")
 		r.row("an overflowed write", true, func() { r.overflow(watchedPull, watchH2) })
 		r.row("a write of a verification the listener gave up", true, func() {
 			r.record(watchedPull, watchH3, "job-a", 931, "completed", "success")
@@ -332,15 +353,20 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			stopped.VerifyStopped, stopped.VerifyStops = stopped.Hash(), 1
 			r.put(watchedPull, watchH3, stopped)
 		})
+		r.row("a write of an event the listener refused", true, func() {
+			refused := r.state(watchedPull, watchH3)
+			refused.VerifyStopped, refused.VerifyStops, refused.RefusedHash = "", 0, refused.Hash()
+			r.put(watchedPull, watchH3, refused)
+		})
 		r.row("a write of a pull request no issue holds", false, func() {
-			if err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "other", Repo: "repo", Number: strconv.Itoa(unheldPull),
+			if _, err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "other", Repo: "repo", Number: strconv.Itoa(unheldPull),
 				SHA: watchH1, CheckName: "job-a", CheckRunID: 801, Status: "in_progress", ObservedAt: "2026-12-01T09:00:00Z"}); err != nil {
 				t.Fatalf("record a run of other/repo#80: %v", err)
 			}
 		})
 		consumers := r.bucketConsumers()
 		slices.Sort(consumers)
-		if want := []string{"$KV." + bus.CIStateBucket + ".*.*.*.*", "$KV." + bus.CIStateBucket + ".>"}; !slices.Equal(consumers, want) {
+		if want := []string{"$KV." + cievidence.BucketName + ".*.*.*.*", "$KV." + cievidence.BucketName + ".>"}; !slices.Equal(consumers, want) {
 			t.Fatalf("the CI bucket's consumers filter %v, want the listener's copy's and the record watch's, %v: the watch's filter takes no read or verify request key", consumers, want)
 		}
 	})
@@ -349,8 +375,9 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 		r := newRecordWatchRig(t, testnats.URL(t))
 		seedDeliverySettings(t, r.ctx, r.pool)
 		clearMarks(t, r.ctx, r.pool)
+		logs := captureIntakeLogs(t)
 		client := r.startKeyedIntake()
-		awaitBoundDurable(t, client)
+		awaitOpenHeadsMarked(t, logs, deliveryLines, 1)
 		if marks := marksByIssue(t, r.ctx, r.pool); len(marks) != 3 || marks[marksIssue] != 1 || marks[marksLinked] != 1 || marks[watchSentinel] != 1 {
 			t.Fatalf("the take-over with no watch attached left the marks %v, want one of each issue holding an open head: ACME-1, ACME-2 and %s", marks, watchSentinel)
 		}
@@ -391,7 +418,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 		r.row("the write that makes the record ready", true, func() {
 			r.record(watchedPull, watchH1, "job-a", 901, "completed", "success")
 		})
-		var claimed cistore.State
+		var claimed cirecord.State
 		r.row("the claim of the current generation", false, func() { claimed = r.claim(watchedPull, watchH1) })
 		r.row("the settled record", false, func() { r.settle(watchedPull, watchH1, claimed) })
 		r.row("an overflow after the settlement", true, func() {
@@ -406,7 +433,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 				runs = append(runs, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1,
 					CheckName: fmt.Sprintf("%s%04d", longName, i), CheckRunID: uint64(1000 + i), Status: "completed", Conclusion: "success"})
 			}
-			if _, err := writer.RecordRuns(r.ctx, runs); !errors.Is(err, bus.ErrTooLarge) {
+			if _, err := writer.RecordRuns(r.ctx, runs); !errors.Is(err, envoybustest.ErrTooLarge) {
 				t.Fatalf("write an oversized batch: %v, want ErrTooLarge", err)
 			}
 			if st := r.state(watchedPull, watchH1); !st.Overflowed || !st.SettledEmitted {
@@ -465,21 +492,21 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 
 func (r *recordWatchRig) fold(attempt int, startedAt string) {
 	r.t.Helper()
-	if err := r.listener.RecordSuiteEvent(r.ctx, contracts.SuiteEventObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull),
+	if _, err := r.listener.RecordSuiteEvent(r.ctx, contracts.SuiteEventObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull),
 		SHA: watchH1, SuiteID: "100", Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "9001",
-		Attempt: attempt, RunStartedAt: startedAt}); err != nil {
+		Attempt: attempt, RunStartedAt: startedAt, RunEndedAt: "2026-12-10T23:30:00Z"}); err != nil {
 		r.t.Fatalf("fold attempt %d of suite 100 into acme/tools#%d: %v", attempt, watchedPull, err)
 	}
 }
 
-func (r *recordWatchRig) writer(name string) *cistore.Writer {
+func (r *recordWatchRig) writer(name string) *cirecord.Writer {
 	r.t.Helper()
 	js, err := r.conn.JetStream(testnats.MaxWait(r.t))
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	logger := logging.New(name)
-	writer, err := cistore.OpenWriter(r.conn, js, logger, cistore.NewVerifyWatch(logger), cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real())))
+	writer, err := cirecord.OpenWriter(r.conn, js, logger, cirecord.NewVerifyWatch(logger), cirecord.WithWriterClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real())))
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -504,7 +531,7 @@ func TestTheRecordWatchMarksAWriteThatAddsASuitesFactsOrARun(t *testing.T) {
 	r.record(watchedPull, watchH1, "job-a", 901, "completed", "success")
 	r.barrier()
 	r.row("a delivery that adds a suite", true, func() { r.fold(1, "2026-12-10T23:00:35Z") })
-	var claimed cistore.State
+	var claimed cirecord.State
 	r.row("the listener's claim, which adds nothing", false, func() { claimed = r.claim(watchedPull, watchH1) })
 	r.row("a delivery that adds a second attempt with no start", true, func() { r.fold(2, "") })
 	r.row("a delivery that gives the second attempt its start", true, func() { r.fold(2, "2026-12-10T23:21:56Z") })
@@ -570,10 +597,10 @@ func TestTheRecordWatchLeavesAnExpiryThatPassedBeforeThePut(t *testing.T) {
 
 func TestTheRecordWatchForgetsTheFactsOfAnExpiredRecord(t *testing.T) {
 	t.Parallel()
-	st := cistore.State{
-		Checks:     map[string]cistore.Check{"job-a": {Name: "job-a", CheckRunID: 901, Status: "completed", Conclusion: "success"}},
-		Runs:       map[string][]cistore.Check{"job-a": {{Name: "job-a", CheckRunID: 900, Status: "completed", Conclusion: "success"}}},
-		SuiteFacts: map[string]cistore.SuiteFacts{"100": {Event: "push", Attempts: []cistore.Attempt{{Number: 1}}}},
+	st := cirecord.State{
+		Checks:     map[string]cirecord.Check{"job-a": {Name: "job-a", CheckRunID: 901, Status: "completed", Conclusion: "success"}},
+		Runs:       map[string][]cirecord.Check{"job-a": {{Name: "job-a", CheckRunID: 900, Status: "completed", Conclusion: "success"}}},
+		SuiteFacts: map[string]cirecord.SuiteFacts{"100": {Event: "push", Attempts: []cirecord.Attempt{{Number: 1}}}},
 	}
 	put := time.Date(2026, 12, 10, 23, 0, 0, 0, time.UTC)
 	seen := recordFacts{}
@@ -590,9 +617,70 @@ func TestTheRecordWatchForgetsTheFactsOfAnExpiredRecord(t *testing.T) {
 	}
 }
 
+func TestTheRecordWatchStartsAgainOnceItsReadOfTheRecordsFallsSilent(t *testing.T) {
+	t.Parallel()
+	r := newRecordWatchRig(t, testnats.URL(t))
+	r.openBucket()
+	r.record(watchedPull, watchH1, "job-a", 901, "in_progress", "")
+	r.record(betweenPull, watchH1, "acme-unit", 770, "in_progress", "")
+	creates := testnats.FollowConsumerCreates(t, r.conn, "KV_"+cievidence.BucketName)
+	relay := testnats.StartUnansweredRelayOn(t, r.url, "")
+	relay.OvercountPending(true)
+	logs := captureIntakeLogs(t)
+	timers := fakeIntakeClock()
+	tuningFor(t).clock = timers
+	r.startWatchOnly(r.pool, relay.URL())
+	reads := func() (made int) {
+		for _, create := range creates.Take(t) {
+			if create.DeliverPolicy == "last_per_subject" {
+				made++
+			}
+		}
+		return made
+	}
+	silences := func() (logged int) {
+		for _, record := range logs() {
+			if strings.Contains(fmt.Sprint(record["error"]), "delivered nothing for "+envoybustest.BackoffScanIdleTimeout.String()) {
+				logged++
+			}
+		}
+		return logged
+	}
+	testwait.Until(t, "the watch to read both records (its limit on silence armed 3 times)", func() (int, bool) {
+		arms := timers.Arms()
+		return arms, arms >= 3
+	})
+
+	for _, entry := range []struct {
+		what  string
+		write func()
+	}{
+		{"a deleted record", func() {
+			if err := r.bucket().Delete(testnats.Context(t), watchKey(betweenPull, watchH1)); err != nil {
+				t.Fatalf("delete the record of acme/tools#%d: %v", betweenPull, err)
+			}
+		}},
+		{"a written record", func() { r.record(watchedPull, watchH1, "job-b", 902, "in_progress", "") }},
+	} {
+		timers.Advance(envoybustest.BackoffScanIdleTimeout - 3*time.Second)
+		entry.write()
+		timers.AwaitArmedAt(t, "the limit on the read's silence, begun again at "+entry.what+",", timers.Now().Add(envoybustest.BackoffScanIdleTimeout))
+	}
+	if made, attached, logged := reads(), r.attaches.Load(), silences(); made != 1 || attached != 0 || logged != 0 {
+		t.Fatalf("while entries kept coming the watch read the records %d times, attached %d times and logged %d silences; want one read alone", made, attached, logged)
+	}
+
+	relay.OvercountPending(false)
+	timers.Advance(envoybustest.BackoffScanIdleTimeout)
+	r.awaitAttaches(1)
+	if made, logged := reads(), silences(); made != 1 || logged != 1 {
+		t.Fatalf("after its silence the watch read the records %d times more and logged %d silences, want one of each", made, logged)
+	}
+}
+
 func (r *recordWatchRig) bucketConsumers() []string {
 	r.t.Helper()
-	infos, err := bus.ListConsumers(testnats.Context(r.t), r.conn, "KV_"+bus.CIStateBucket)
+	infos, err := envoybustest.ListConsumers(testnats.Context(r.t), r.conn, "KV_"+cievidence.BucketName)
 	if err != nil {
 		r.t.Fatalf("list the CI bucket's consumers: %v", err)
 	}
@@ -634,10 +722,16 @@ func TestAWatchOnlyReplicaDoesNotBlockAKeyedReplicaFromDelivery(t *testing.T) {
 	keyed := storetest.SecondProcess(t, &store.Store{Pool: r.pool})
 	client := intakeTestClient(t)
 	runCtx, cancel := context.WithCancel(r.ctx)
-	stop, err := StartIntakes(runCtx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{r.url}, bus.WithName(name))
-	}, keyed.Pool, deliveryTestIntakeLeases(t, keyed.Pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil,
-		NewAttributor(), nil, nil, nil)
+	stop, err := StartIntakes(runCtx, IntakeDeps{
+		Connect: func(name string) (*envoybustest.Client, error) {
+			return envoybustest.Connect([]string{r.url}, envoybustest.WithName(name))
+		},
+		Pool:       keyed.Pool,
+		Leases:     deliveryTestIntakeLeases(t, keyed.Pool),
+		GitHub:     newFakeGitHub(t).newTestClient(),
+		Broker:     events.NewBroker(),
+		Attributor: NewAttributor(),
+	})
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes with the App key: %v", err)
@@ -647,7 +741,7 @@ func TestAWatchOnlyReplicaDoesNotBlockAKeyedReplicaFromDelivery(t *testing.T) {
 		stop()
 	})
 	waitFor(t, func() bool {
-		info, err := client.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := client.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.PushBound
 	}, func() string {
 		return "the keyed process never bound the delivery durable beside the watch-only process"
@@ -678,7 +772,7 @@ type recordWaitOn struct {
 }
 
 func (c *recordWaitOn) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
-	if d == cistore.RecordWait && c.armed.CompareAndSwap(false, true) {
+	if d == cirecord.RecordWait && c.armed.CompareAndSwap(false, true) {
 		return c.waits.WithTimeout(ctx, d)
 	}
 	return c.Clock.WithTimeout(ctx, d)
@@ -690,7 +784,7 @@ func TestARecordWriteWhoseAnswerIsLostAfterItLandedIsWrittenOnce(t *testing.T) {
 	r := newRecordWatchRig(t, hold.URL())
 	start := time.Now()
 	waits := clocktest.New(start)
-	r.openBucket(cistore.WithClock(&recordWaitOn{Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real()), waits: waits}))
+	r.openBucket(cirecordtest.WithClock(&recordWaitOn{Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real()), waits: waits}))
 	key := watchKey(watchedPull, watchH1)
 	ctx := testnats.Context(t)
 	watcher, err := r.bucket().Watch(ctx, key, jetstream.UpdatesOnly())
@@ -698,11 +792,14 @@ func TestARecordWriteWhoseAnswerIsLostAfterItLandedIsWrittenOnce(t *testing.T) {
 		t.Fatalf("watch the record's key: %v", err)
 	}
 	t.Cleanup(func() { _ = watcher.Stop() })
-	held := hold.Hold("$KV." + bus.CIStateBucket + "." + key)
+	held := hold.Hold("$KV." + cievidence.BucketName + "." + key)
 	run := contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1, CheckName: "job-a",
 		CheckRunID: 901, URL: "https://github.com/acme/tools/runs/901", Status: "in_progress", ObservedAt: start.UTC().Format(time.RFC3339)}
 	lost := make(chan error, 1)
-	go func() { lost <- r.listener.Record(ctx, run) }()
+	go func() {
+		_, err := r.listener.Record(ctx, run)
+		lost <- err
+	}()
 	select {
 	case <-held.Withheld():
 	case err := <-lost:
@@ -711,12 +808,12 @@ func TestARecordWriteWhoseAnswerIsLostAfterItLandedIsWrittenOnce(t *testing.T) {
 		t.Fatalf("the hold kept no answer to a put on the record's key before the test gave up: %v", ctx.Err())
 	}
 	hold.Release()
-	waits.AwaitArmedAt(t, "the record wait of the write whose answer is withheld", start.Add(cistore.RecordWait))
-	waits.Advance(cistore.RecordWait)
+	waits.AwaitArmedAt(t, "the record wait of the write whose answer is withheld", start.Add(cirecord.RecordWait))
+	waits.Advance(cirecord.RecordWait)
 	if err := testwait.Receive(t, "the write whose answer is withheld to give up at its record wait", lost); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the write whose answer is withheld ended with %v, want it given up at the record wait", err)
 	}
-	if err := r.listener.Record(ctx, run); err != nil {
+	if _, err := r.listener.Record(ctx, run); err != nil {
 		t.Fatalf("write run 901 of acme/tools#%d again: %v", watchedPull, err)
 	}
 	final, err := r.bucket().Get(ctx, key)
@@ -735,5 +832,72 @@ func TestARecordWriteWhoseAnswerIsLostAfterItLandedIsWrittenOnce(t *testing.T) {
 	}
 	if writes != 1 {
 		t.Fatalf("the record of acme/tools#%d was written %d times, want once: the write made again after the one whose answer was lost replaced it", watchedPull, writes)
+	}
+}
+
+func TestTheRecordWatchMarksAJobsEndThatBringsNoSettlement(t *testing.T) {
+	t.Parallel()
+	const suite, elsewhere = "300", "57789"
+	hidden := func(r *recordWatchRig) {
+		r.job(elsewhere, "", "scan", 301, "in_progress", "", "2026-12-01T09:00:01Z")
+		r.job("271000", "", "scan", 302, "completed", "success", "2026-12-01T09:00:02Z")
+	}
+	jobless := func(r *recordWatchRig) { r.started("400") }
+	for _, row := range []struct {
+		name, conclusion string
+		counted          int
+		beside           func(*recordWatchRig)
+		marked           bool
+	}{
+		{"a failure beside another App's older run that goes on", "failure", 1, hidden, true},
+		{"a pass beside another App's older run that goes on", "success", 1, hidden, true},
+		{"a pass beside a workflow that has started and has no job", "success", 1, jobless, true},
+		{"a pass in a suite whose run count GitHub did not give", "success", 0, func(*recordWatchRig) {}, true},
+		{"a pass that settles", "success", 1, func(*recordWatchRig) {}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRecordWatchRig(t, testnats.URL(t))
+			r.openBucket()
+			r.startKeyedIntake()
+			r.awaitAttaches(1)
+			row.beside(r)
+			r.started(suite)
+			r.job(contracts.GithubActionsAppID, suite, "build", 300, "in_progress", "", "2026-12-01T09:00:03Z")
+			if _, err := r.listener.RecordSuite(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1,
+				SuiteID: suite, AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: row.conclusion, ObservedAt: "2026-12-01T09:00:09Z", SuiteLatestRuns: row.counted}); err != nil {
+				t.Fatal(err)
+			}
+			r.barrier()
+			r.row("the end of the last job", row.marked, func() {
+				r.job(contracts.GithubActionsAppID, suite, "build", 300, "completed", row.conclusion, "2026-12-01T09:00:08Z")
+			})
+			st := r.state(watchedPull, watchH1)
+			_, settles, err := r.listener.ClaimSettlement(watchKey(watchedPull, watchH1), st.Hash(), st.Generation, time.Now().Add(time.Hour).UnixMilli(), 0)
+			if err != nil || settles == row.marked {
+				t.Fatalf("the listener settles the head: %t (%v), and the watch marked its issues: %t; want one of the two", settles, err, row.marked)
+			}
+		})
+	}
+}
+
+func (r *recordWatchRig) started(suite string) {
+	r.t.Helper()
+	if _, err := r.listener.RecordSuiteEvent(r.ctx, contracts.SuiteEventObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1,
+		SuiteID: suite, Event: "pull_request", Path: ".github/workflows/" + suite + ".yaml", RunID: "9" + suite, Attempt: 1, RunStartedAt: "2026-12-01T09:00:00Z"}); err != nil {
+		r.t.Fatalf("record the start of the workflow of suite %s: %v", suite, err)
+	}
+}
+
+func (r *recordWatchRig) job(app, suite, name string, id uint64, status, conclusion, at string) {
+	r.t.Helper()
+	run := contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1, CheckName: name, CheckRunID: id,
+		AppID: app, SuiteID: suite, URL: fmt.Sprintf("https://github.com/acme/tools/actions/runs/9001/job/%d", id),
+		Status: status, Conclusion: conclusion, StartedAt: "2026-12-01T09:00:01Z", ObservedAt: at}
+	if status == "completed" {
+		run.CompletedAt = at
+	}
+	if _, err := r.listener.Record(r.ctx, run); err != nil {
+		r.t.Fatalf("record run %d of acme/tools#%d: %v", id, watchedPull, err)
 	}
 }

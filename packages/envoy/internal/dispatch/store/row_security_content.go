@@ -9,29 +9,66 @@ import (
 var searchRecordKeyColumns = []RowSecurityColumn{
 	{Name: "filter_project_keys", Type: "text[]"},
 	{Name: "filter_projects_truncated", Type: "boolean"},
+	{Name: "names_project", Type: "boolean"},
 	{Name: "maker_key", Type: "text"},
 	{Name: "maker_project_key", Type: "text"},
 }
 
-var contentMigrationRegistry RowSecurityList
+var ownerlessEventTypes = []string{
+	"access_group.changed", "check_in.reminded", "github_repository.invalidated", "message.accepted", "message.answered",
+	"message.created", "message.deleted", "message.delivery", "message.edited", "message.withdrawn", "plan.recorded",
+	"priority.updated", "references.published", "step.recorded", "user_agent_state.updated",
+}
+
+var recordEventTypes = []string{"step.recorded", "plan.recorded", "check_in.reminded"}
+
+func recordParent(types []string) RowSecurityParent {
+	return rowOf("issues", "t.type in ("+QuoteLiterals(types)+")"+recordIssueOn)
+}
+
+const recordIssueOn = " and p.key = t.payload ->> 'issue'"
+
+var judgedEventTypes = []string{
+	"access_group.changed", "architecture.sync_failed", "architecture.synced", "artifact.approved",
+	"artifact.changes_requested", "artifact.created", "artifact.human_edited", "artifact.removed", "artifact.renamed",
+	"artifact.restored", "artifact.version", "ask.anchor_refreshed", "ask.answered", "ask.asked_of", "ask.edited",
+	"ask.follower_added", "ask.follower_removed", "ask.handed_back", "ask.opened", "ask.resolved", "ask.rewrite_failed",
+	"ask.rewriting", "block.invalid", "block.repaired", "check.state_changed", "check_in.changed", "check_in.reminded",
+	"child.added", "child.removed",
+	"child.status", "comment.anchor_refreshed", "comment.answered", "comment.created", "comment.deleted",
+	"comment.delivery", "comment.edited", "comment.reopened", "comment.resolved", "controller.feed", "decision.kept",
+	"deploy.recorded", "deploy.written", "document.retired", "github_repository.invalidated", "handoff.recorded",
+	"issue.claimed", "issue.closed", "issue.created", "issue.deployed", "issue.eligibility_changed",
+	"issue.pull_request_attribution_changed", "issue.pull_request_closed", "issue.released", "issue.role_failed",
+	"issue.role_holders_changed", "issue.stopped", "issue.updated", "merge_bot.group_recorded",
+	"merge_window.stack_lending_changed", "message.accepted", "message.answered", "message.created", "message.deleted",
+	"message.delivery", "message.edited", "message.withdrawn", "node.changed", "plan.recorded", "priority.updated",
+	"project.access_changed", "project.controller_changed", "project.created", "project.updated",
+	"references.published", "result.recorded", "result.retracted", "result.superseded", "role.undelivered",
+	"settings.architecture_source.updated", "settings.project_default_assignee.updated",
+	"settings.repo_project.updated", "settings.spec_source.updated", "step.recorded", "subscription.remove_requested",
+	"subscription.removed", "suggestion.accepted", "suggestion.rejected", "thread.follower_added",
+	"thread.follower_removed", "user_agent_state.updated", "user_state.updated", "user_thread_state.updated",
+	"workflow.report.accepted", "workflow.task.changed", "workflow.wait.acknowledged", "workflow.wait.declared",
+}
 
 var contentRelations = []string{
 	"agent_sessions", "answer_agreements", "architecture_snapshots", "architecture_sources",
 	"artifact_deletions", "artifact_retirements", "artifact_reviews", "artifact_version_counts",
 	"artifact_version_forms", "artifact_versions", "artifacts", "ask_block_state", "ask_block_texts",
 	"ask_blocks", "ask_followers", "ask_rewrites", "asks", "broadcasts", "check_result_retractions",
-	"check_results", "check_state_serials", "check_state_sets", "check_states", "comment_block_state",
+	"check_result_supersessions", "check_results", "check_state_serials", "check_state_sets", "check_states", "comment_block_state",
 	"comment_block_texts", "comment_blocks", "comment_deliveries", "comment_fallback_copies",
 	"comment_list_marks", "comment_mentions", "comment_thread_follows", "comment_watermarks", "comments",
 	"component_depends", "component_facts", "components", "decision_keeps", "definitions", "delivery_intents",
 	"doc_ask_block_authors", "doc_checkpoints", "doc_closed_edit_sources", "doc_conditional_edit_queue",
-	"doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", "doc_snapshots",
+	"doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", documentRoomState, "doc_snapshots",
 	"doc_updates", "document_block_texts", "document_block_versions", "document_blocks", "document_edit_notices",
 	"document_indexed_versions", "document_search", "embedding_issue_sources", "embedding_window_states",
 	"embeddings", "event_write_ids", "events", "file_text", "going_events", "going_plan_landings", "going_plan_rows", "going_plans",
 	"going_request_posts", "going_request_sources", "going_requests", "going_run_events", "going_run_steps", "going_runs", "handoffs",
 	"issue_component_members", "issue_components", "issue_external_links", "issue_facts", "issue_filings",
-	"issue_links", "issue_role_holders", "issue_role_session_holders", "issue_task_progress_rules",
+	"issue_links", roleHolderRevisions, "issue_role_holders", "issue_role_session_holders", "issue_task_progress_rules",
 	"item_person_mentions", "kept_delivery_expiries",
 	"meaning_vectors", "meaning_vectors_default", "message_block_state", "message_blocks", "message_deliveries",
 	"message_send_request_keys", "messages", "outbox_role_copy_expiries", "post_body_history",
@@ -41,20 +78,24 @@ var contentRelations = []string{
 	"search_text_versions", "search_text_versions_spec", "session_owners", "session_titles", "spec_check_results",
 	"spec_check_run_reads", "user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state",
 	"user_agent_thread_dismissed", "user_ask_snooze", "user_document_reads", "word_questions", "write_suggestions",
-	"block_grammar_owed", "check_states_owed", "doc_compaction_owed", "doc_settlements_pending", "document_search_backfill",
-	"embeddings_project_key_backfill", "going_run_grants", "key_fills", "meaning_vectors_fill", "meaning_vectors_owner_repairs",
-	"podview_metric_cache", "podview_metric_refreshes", "reference_excerpt_backoff", "search_coverage_counts", "search_coverage_deltas",
-	"search_coverage_filled", "search_items", "search_items_bm25_terms", "search_items_bm25_terms_fill", "search_items_fill",
-	"search_items_queue", "session_titles_backfill", "server_process_excerpts_owed_by_document",
+	"block_grammar_owed", "check_state_pull_scope_owed", "check_states_owed", "doc_compaction_owed", "doc_settlements_pending",
+	"going_run_grants", "key_fills", "meaning_vectors_fill", "meaning_vectors_owner_repairs",
+	"artifact_version_pass_owed", "artifact_version_pass_sweep", "dpop_proofs", "podview_metric_cache", "podview_metric_refreshes", "reference_excerpt_backoff", "search_coverage_counts", "search_coverage_deltas",
+	"github_read_claims", "github_reader_proofs", "github_repository_generations", "github_repository_visibility",
+	"github_snippet_files", "github_snippet_refs", "server_process_session_recording",
+	"embedding_queue", "search_upkeep_counts", "search_upkeep_enqueues", "search_upkeep_issues", "search_upkeep_mark_texts",
+	"search_upkeep_marks", "search_upkeep_state", "search_upkeep_window_ages",
+	"search_items", "search_items_bm25_terms", "search_items_bm25_terms_fill",
+	"search_items_queue", "search_items_unwritten", "server_process_excerpts_owed_by_document",
 	"user_threads", "push_waits", "push_deliveries", "push_subscriptions", "request_keys", "request_key_steps",
 	"projects", "project_access", "project_access_changes", "project_controllers", "project_privacy_acks",
 	"project_privacy_preparations", "project_rank_orders", "project_role_holder_marks",
-	"legion_current", "legion_event_cursors", "legion_event_parts", "legion_observations", "legion_reads", "legion_settings",
+	"legion_current", "legion_event_cursors", "legion_event_parts", "legion_fences", "legion_observations", "legion_reads", "legion_settings",
 	"design_gate_changes", "design_gate_publications", "design_gates", "core_outage_effects", "core_outage_items",
 	"user_issue_state",
 	"issue_sessions", "spec_sources", "near_copy_checks", "related_checks",
-	"issue_sessions_fill", "session_moves", "text_tree_rebuild", "text_trees", "text_trees_legacy",
-	"word_records_cursor", "writing_check_events",
+	"session_moves", "text_tree_rebuild", "text_trees", "text_trees_legacy",
+	"writing_check_events",
 	"session_projects", "session_reached_projects", "route_roster_session_projects",
 }
 
@@ -68,16 +109,31 @@ func searchItemParents() from {
 	}
 }
 
+func claimantOf() from {
+	return from{
+		rowOf("agent_sessions", "t.kind = 'session' and p.id = t.item_id"),
+		rowOf("projects", "t.kind = 'project' and p.key = t.item_id"),
+	}
+}
+
+// GoingRunShapeWithSources is the first shape of a stored run (goingrun.Shape) whose run row names the projects of
+// everything that the run has read, before the run stores what it made from it. Nothing says where the steps, frames and
+// plans of an earlier shape come from, so they are closed. No server works on a run of a later shape than its own, so none
+// adds such rows to a run of this shape.
+const GoingRunShapeWithSources = 2
+
+var goingRunRecords = []string{"going_run_steps", "going_run_events", "going_plans"}
+
 func init() {
 	for _, name := range contentRelations {
 		table := RowSecurityClasses[name]
 		table.Unkeyed, table.Surface, table.Activated = false, "content", true
 		RowSecurityClasses[name] = table
 	}
-	for _, name := range []string{"comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_list_marks", "comment_mentions", "comment_thread_follows", "message_block_state", "message_blocks", "message_send_request_keys", "item_person_mentions", "kept_delivery_expiries", "post_body_history", "outbox_role_copy_expiries", "user_agent_thread_dismissed", "user_ask_snooze"} {
+	for _, name := range []string{"message_block_state", "message_blocks", "message_send_request_keys", "item_person_mentions", "kept_delivery_expiries", "post_body_history", "outbox_role_copy_expiries", "user_agent_thread_dismissed"} {
 		table := RowSecurityClasses[name]
 		table.Class, table.EachTarget = RowSecurityLink, true
-		table.Targets = secondProjectsOf(table.Parents)
+		table.giveTargets(name, secondProjectsOf(table.Parents))
 		RowSecurityClasses[name] = table
 	}
 	for _, name := range []string{"decision_keeps", "user_document_reads"} {
@@ -89,19 +145,14 @@ func init() {
 		table.WriterActor = "jsonb_build_object('kind', 'user', 'id', " + person + ")"
 		RowSecurityClasses[name] = table
 	}
-	for _, name := range []string{"asks", "comments", "search_items"} {
+	messages := RowSecurityClasses["messages"]
+	messages.EveryProjectWhen, messages.EveryProjectReader = undeliveredNotice, true
+	messages.Changes = append(messages.Changes, rowOf("messages", "p.in_reply_to = t.id and p.project_key is null"))
+	RowSecurityClasses["messages"] = messages
+	for _, name := range slices.Sorted(maps.Keys(errorReceipts)) {
 		table := RowSecurityClasses[name]
-		table.Reader = true
+		table.EveryProjectReader = true
 		RowSecurityClasses[name] = table
-	}
-	for _, edge := range []struct{ source, child, condition string }{
-		{"messages", "messages", "p.in_reply_to = t.id"},
-		{"comments", "comments", "p.reply_to = t.id and exists (select from public.artifacts file where file.id = p.artifact_id and file.session_id is not null)"},
-		{"asks", "comments", "p.ask_id = t.id and exists (select from public.artifacts file where file.id = p.artifact_id and file.session_id is not null)"},
-	} {
-		table := RowSecurityClasses[edge.source]
-		table.Changes = append(table.Changes, rowOf(edge.child, edge.condition))
-		RowSecurityClasses[edge.source] = table
 	}
 	for _, name := range []string{"user_agent_state", "user_agent_read", "user_agent_pin", "user_agent_reply_read"} {
 		table := RowSecurityClasses[name]
@@ -109,17 +160,18 @@ func init() {
 		RowSecurityClasses[name] = table
 	}
 	threads := RowSecurityClasses["user_threads"]
-	threads.Class, threads.Key, threads.Owner = RowSecurityOwned, "subject_project", "'person:' || t.login"
+	threads.Class, threads.Key, threads.Owner = RowSecurityLink, "subject_project", "'person:' || t.login"
 	threads.Parents = from{
 		rowOf("asks", "t.kind = 'ask' and p.id = t.thread_id"),
 		rowOf("comments", "t.kind = 'comment' and p.id = t.thread_id"),
 		rowOf("messages", "t.kind = 'message' and p.id = t.thread_id"),
 		rowOf("projects", "p.key = t.project_key"),
 	}
+	threads.Unfound = "its project places it where its item is gone"
+	threads.Targets, threads.EachTarget = secondProjectsOf(from{rowOf("messages", "t.kind = 'message' and p.id = t.thread_id")}), true
 	RowSecurityClasses["user_threads"] = threads
 	for name, columns := range map[string][]string{
 		"messages":           {"in_reply_to", "replies_to_quote", "replies_to_block"},
-		"comments":           {"answers", "reply_to", "ask_id", "replies_to_quote", "replies_to_block"},
 		"comment_deliveries": {"comment_id"},
 		"message_deliveries": {"message_id"},
 		"delivery_intents":   {"post_kind", "post_id"},
@@ -129,10 +181,9 @@ func init() {
 		RowSecurityClasses[name] = table
 	}
 	runs := RowSecurityClasses["going_runs"]
-	runs.Parents = from{
-		rowOf("issues", "p.key = t.context ->> 'issue' and "+visibleToWriter("p.project_key")),
-		rowOf("projects", "p.key = t.context ->> 'project' and "+visibleToWriter("p.key")),
-	}
+	page := rowOf("projects", "p.key = t.context ->> 'project' and "+visibleToWriter("p.key"))
+	runs.Parents = from{rowOf("issues", "p.key = t.context ->> 'issue' and "+visibleToWriter("p.project_key")), page}
+	runs.Targets = append(runs.Targets, copiedRowOf(page))
 	RowSecurityClasses["going_runs"] = runs
 	requests := RowSecurityClasses["going_requests"]
 	requests.Parents = from{rowOf("projects", "p.key = t.project and "+visibleToWriter("p.key"))}
@@ -142,7 +193,8 @@ func init() {
 	runEvents.Targets = append(runEvents.Targets, copiedRowOf(plan), copiedRowOf(secondProjectOf(plan)))
 	RowSecurityClasses["going_run_events"] = runEvents
 	replay := RowSecurityClasses["request_keys"]
-	replay.Source, replay.Key, replay.EachTarget, replay.Reader = true, "subject_project", true, true
+	replay.Source, replay.Key, replay.EachTarget, replay.Owner = true, "subject_project", true, deploymentOwned
+	replay.Unfound = "once anything is private, the server repeats a kept answer only after it finds the item that the answer names"
 	for _, name := range []string{"going_request_sources", "going_events"} {
 		table := RowSecurityClasses[name]
 		if name == "going_request_sources" {
@@ -160,6 +212,9 @@ func init() {
 			table.Targets = append(table.Targets, parent, secondProjectOf(parent),
 				copiedRowOf(parent), copiedRowOf(secondProjectOf(parent)))
 		}
+		if name == "going_request_sources" {
+			table.Targets = append(append(table.Targets, claimantOf()...), copiedRowsOf(claimantOf())...)
+		}
 		RowSecurityClasses[name] = table
 	}
 	posts := RowSecurityClasses["going_request_posts"]
@@ -172,36 +227,46 @@ func init() {
 	replay.Parents = copiedRowsOf(from{
 		rowOf("messages", "p.id::text = t.recovery ->> 'message_id'"),
 		rowOf("comments", "p.id::text = t.recovery ->> 'comment_id'"),
-		rowOf("broadcasts", "p.id::text = t.recovery ->> 'broadcast_id'"),
-		rowOf("artifact_versions", "p.artifact_id::text = t.recovery ->> 'artifact_id' and p.number::text = t.recovery ->> 'version'"),
+		rowOf("broadcasts", uuidNamed("id", "t.recovery ->> 'broadcast_id'")),
+		rowOf("artifact_versions", uuidNamed("artifact_id", "t.recovery ->> 'artifact_id'")+" and "+numberNamed("number", "t.recovery ->> 'version'")),
 		rowOf("artifacts", "p.id::text = t.recovery ->> 'artifact_id'"),
-		rowOf("definitions", "p.id::text = t.recovery ->> 'definition_id'"),
-		rowOf("issues", "p.key = t.recovery -> 'issue' ->> 'key' or p.key = t.recovery -> 'answer' ->> 'issue'"),
+		rowOf("definitions", uuidNamed("id", "t.recovery ->> 'definition_id'")),
+		rowOf("workflow_run_reports", uuidNamed("id", "t.recovery ->> 'receipt'")),
+		rowOf("issues", "p.key = t.recovery -> 'issue' ->> 'key' or p.key = t.recovery -> 'answer' ->> 'issue' or "+
+			"p.key = t.recovery -> 'answer' -> 'issue' ->> 'key' or p.key = t.recovery ->> 'admission_issue'"),
 		rowOf("projects", "p.key = t.recovery -> 'answer' ->> 'project'"),
 	})
 	identities := map[string]string{
 		"messages":       "p.id::text = t.source_id",
 		"comments":       "p.id::text = t.source_id",
 		"asks":           "p.id::text = t.source_id",
-		"broadcasts":     "p.id::text = t.source_id",
+		"broadcasts":     uuidNamed("id", "t.source_id"),
 		"artifacts":      "p.id::text = t.source_id",
-		"definitions":    "p.id::text = t.source_id",
+		"definitions":    uuidNamed("id", "t.source_id"),
 		"issues":         "p.key = t.source_id",
 		"projects":       "p.key = t.source_id",
 		"check_results":  "p.id::text = t.source_id",
-		"handoffs":       "p.id::text = t.source_id",
-		"going_requests": "p.id::text = t.source_id",
-		"going_runs":     "p.id::text = t.source_id",
+		"handoffs":       uuidNamed("id", "t.source_id"),
+		"going_requests": uuidNamed("id", "t.source_id"),
+		"going_runs":     uuidNamed("id", "t.source_id"),
 	}
 	for _, relation := range slices.Sorted(maps.Keys(identities)) {
 		replay.Parents = append(replay.Parents, copiedRowOf(rowOf(relation, "t.source_relation = '"+relation+"' and "+identities[relation])))
 	}
-	replay.Targets = append(copiedRowsOf(secondProjectsOf(replay.Parents)), secondProjectOf(rowOf("request_key_steps", "p.login = t.login and p.idempotency_key = t.idempotency_key")))
+	changed := rowOf("issues", `p.key = any(array(select entry ->> 'key' from jsonb_array_elements(case when jsonb_typeof(t.recovery -> 'answer' -> 'changed') = 'array' then t.recovery -> 'answer' -> 'changed' else '[]'::jsonb end) entry))`)
+	replay.giveTargets("request_keys", append(copiedRowsOf(append(secondProjectsOf(replay.Parents), changed)),
+		secondProjectOf(rowOf("request_key_steps", "p.login = t.login and p.idempotency_key = t.idempotency_key"))))
 	RowSecurityClasses["request_keys"] = replay
+	heads := RowSecurityClasses["pull_request_heads"]
+	heads.JudgedTriggers = map[string]string{
+		"pull_request_heads_older_read":   "it skips an update of an older read order, and otherwise returns the row as it is",
+		"pull_request_heads_unread_write": "it takes the read mark away only where a fact changes, and otherwise returns the row as it is",
+	}
+	RowSecurityClasses["pull_request_heads"] = heads
 	steps := RowSecurityClasses["request_key_steps"]
 	steps.Source, steps.EachTarget = true, true
 	steps.Parents = copiedRowsOf(from{rowOf("issues", "p.key = t.entry ->> 'key'")})
-	steps.Targets = steps.Parents
+	steps.giveTargets("request_key_steps", steps.Parents)
 	steps.Changes = from{rowOf("request_keys", "p.login = t.login and p.idempotency_key = t.idempotency_key")}
 	RowSecurityClasses["request_key_steps"] = steps
 	event := RowSecurityClasses["events"]
@@ -211,330 +276,50 @@ func init() {
 	event.Parents = append(copiedRowsOf(from{comment, message}), event.Parents...)
 	ask := rowOf("asks", "t.type like 'ask.%' and p.id::text = coalesce(t.payload ->> 'ask_id', t.payload ->> 'id')")
 	event.Parents = append(copiedRowsOf(from{ask}), event.Parents...)
-	previous := ask
-	previous.On = "t.type = 'ask.edited' and p.id::text = t.payload ->> 'id'"
-	previous.Column = "previous_project_key"
-	event.Targets = append(event.Targets, copiedRowOf(previous))
 	event.Targets = append(event.Targets, rowOf("agent_sessions", "t.type = 'user_agent_state.updated' and p.id = (t.payload ->> 'session_id')"))
+	event.Targets = append(event.Targets, rowOf("issues", "t.type in ('child.added', 'child.status', 'child.removed') and p.key = t.issue_key"))
+	later := rowOf("check_results", "t.type = 'result.superseded' and "+uuidNamed("id", "t.payload ->> 'result_id'"))
+	earlier := rowOf("check_results", "t.type = 'result.superseded' and "+uuidNamed("id", "t.payload ->> 'supersedes'"))
 	event.Targets = append(event.Targets, copiedRowsOf(from{
-		secondProjectOf(comment), secondProjectOf(message),
-		secondProjectOf(rowOf("message_deliveries", "t.type = 'message.delivery' and p.message_id::text = t.payload ->> 'message_id' and p.attempt::text = t.payload ->> 'attempt'")),
-		secondProjectOf(rowOf("comment_deliveries", "t.type = 'comment.delivery' and p.comment_id::text = t.payload ->> 'comment_id' and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target'")),
+		later, secondProjectOf(later), earlier, secondProjectOf(earlier),
+		rowOf("issues", "t.type in ('result.recorded', 'result.retracted') and p.key = t.payload ->> 'issue'"),
+		secondProjectOf(message),
+		secondProjectOf(rowOf("message_deliveries", "t.type = 'message.delivery' and "+uuidNamed("message_id", "t.payload ->> 'message_id'")+" and p.attempt::text = t.payload ->> 'attempt'")),
+		secondProjectOf(rowOf("comment_deliveries", "t.type = 'comment.delivery' and "+uuidNamed("comment_id", "t.payload ->> 'comment_id'")+" and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target'")),
 	})...)
+	event.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes, ownerlessEventTypes)
+	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
-	for changed := true; changed; {
-		changed = false
-		for name, table := range RowSecurityClasses {
-			if table.Reader || !table.Keyed() || len(table.CustomKeyColumns) != 0 {
-				continue
-			}
-			for _, parent := range slices.Concat(table.Parents, table.Targets) {
-				if RowSecurityClasses[parent.Table].Reader {
-					table.Reader, changed = true, true
-					RowSecurityClasses[name] = table
-					break
-				}
-			}
-		}
-	}
-	contentMigrationRegistry = cloneRowSecurityClasses(RowSecurityClasses)
-	documentRevisionSources(RowSecurityClasses, true)
-	applyRetainedSearchMaintenance(RowSecurityClasses)
-	applyRetainedCommentMarks(RowSecurityClasses)
-	sessions := RowSecurityClasses["issue_sessions"]
-	sessions.ParentGuard = true
-	RowSecurityClasses["issue_sessions"] = sessions
-}
-
-func contentSQLTables() []string {
-	return slices.DeleteFunc(slices.Clone(contentRelations), func(name string) bool {
-		return len(RowSecurityClasses[name].CustomKeyColumns) != 0
-	})
-}
-
-// RowSecurityRelations lists the canonical relations owned by a work surface.
-func RowSecurityRelations(surface string) []string {
-	var names []string
-	for name, table := range RowSecurityClasses {
-		if table.Surface == surface {
-			names = append(names, name)
-		}
-	}
-	slices.Sort(names)
-	return names
-}
-
-var rowSecurityInitialActivation = func() map[string]bool {
-	initial := make(map[string]bool, len(RowSecurityClasses))
-	for name, table := range RowSecurityClasses {
-		initial[name] = table.Unkeyed
-	}
-	return initial
-}()
-
-// RegisterRowSecuritySurface activates the relations annotated with surface after its migration is included.
-func RegisterRowSecuritySurface(classes RowSecurityList, surface string) {
-	for name, table := range classes {
-		if table.Surface == surface {
-			table.Unkeyed, table.Activated = table.TargetOnly, true
-			classes[name] = table
-		}
-	}
-}
-
-// RowSecuritySurfaceActive reports whether a migration registered the surface's stored-row contract.
-func RowSecuritySurfaceActive(surface string) bool {
-	for _, table := range RowSecurityClasses {
-		if table.Surface == surface && table.Activated {
-			return true
-		}
-	}
-	return false
-}
-
-func applyRetainedCommentMarks(classes RowSecurityList) {
-	for _, name := range []string{"comment_list_marks", "comment_watermarks"} {
-		table := classes[name]
-		table.RetainedComment = true
-		for index, parent := range table.Parents {
-			if parent.Table == "comments" {
-				table.Parents[index].Copy = true
-			}
-		}
-		for index, target := range table.Targets {
-			if target.Table == "comments" {
-				table.Targets[index].Copy = true
-			}
-		}
-		classes[name] = table
-	}
-}
-
-func applyRetainedSearchMaintenance(classes RowSecurityList) {
-	queue := classes["search_term_queue"]
-	queue.Class, queue.Parents, queue.Owner = RowSecurityLink, nil, "null::text"
-	queue.EachTarget, queue.Reader = true, true
-	classes["search_term_queue"] = queue
-}
-
-func contentOnlyRegistry(source RowSecurityList) RowSecurityList {
-	classes := cloneRowSecurityClasses(source)
-	withoutLiveRowSecurity(classes)
-	for name, table := range classes {
-		surface := RowSecurityClasses[name].Surface
-		if surface != "" && surface != "content" {
-			table.Activated, table.TargetOnly = false, false
-			if initial, ok := rowSecurityInitialActivation[name]; ok {
-				table.Unkeyed = initial
-			} else {
-				table.Unkeyed = true
-			}
-			classes[name] = table
-		}
-	}
-	return classes
-}
-
-func contentSQLRegistry() RowSecurityList {
-	return contentOnlyRegistry(contentMigrationRegistry)
-}
-
-// retainedStageRegistry is what stands installed before 20261226000501: the graph and live stages run ahead of it, so a
-// propagation function that a retained stage replaces keeps their tables too.
-func retainedStageRegistry() RowSecurityList {
-	return cloneRowSecurityClasses(liveMigrationRegistry)
-}
-
-func contentRetainedCommentMarksRegistry() RowSecurityList {
-	classes := retainedStageRegistry()
-	applyRetainedCommentMarks(classes)
-	return classes
-}
-
-func contentRetainedSearchRegistry() RowSecurityList {
-	classes := contentRetainedCommentMarksRegistry()
-	applyRetainedSearchMaintenance(classes)
-	return classes
-}
-
-func contentFinalRegistry() RowSecurityList {
-	return contentOnlyRegistry(RowSecurityClasses)
-}
-
-func activePropagationTables(classes RowSecurityList) []string {
-	var active []string
-	for _, name := range slices.Sorted(maps.Keys(classes)) {
-		table := classes[name]
-		if table.installed() && len(table.CustomKeyColumns) == 0 {
-			active = append(active, name)
-		}
-	}
-	return active
-}
-
-func propagationFunctionOnly(rendered string) string {
-	function, _, found := strings.Cut(rendered, "\ncreate or replace trigger ")
-	if found {
-		return function + "\n"
-	}
-	return rendered
-}
-
-func propagationSwapSQL(before, after RowSecurityList) (string, error) {
-	beforeActive := activePropagationTables(before)
-	afterActive := activePropagationTables(after)
-	var sql strings.Builder
-	for _, parent := range slices.Sorted(maps.Keys(after)) {
-		oldSQL, err := before.propagateSQL(parent, beforeActive)
-		if err != nil {
-			return "", err
-		}
-		newSQL, err := after.propagateSQL(parent, afterActive)
-		if err != nil {
-			return "", err
-		}
-		if oldSQL == newSQL || newSQL == "" {
-			continue
-		}
-		sql.WriteString(propagationFunctionOnly(newSQL))
-	}
-	return sql.String(), nil
-}
-
-// RowSecurityRetainedCommentMarksSwapSQL renders propagation functions that change when retained comment marks take effect.
-func RowSecurityRetainedCommentMarksSwapSQL() (string, error) {
-	return propagationSwapSQL(retainedStageRegistry(), contentRetainedCommentMarksRegistry())
-}
-
-// RowSecurityRetainedCommentMarksDownSQL restores pre-20261226000501 comment mark stampers, propagation and helper functions.
-func RowSecurityRetainedCommentMarksDownSQL() (string, error) {
-	stage0 := retainedStageRegistry()
-	stage1 := contentRetainedCommentMarksRegistry()
-	var sql strings.Builder
-	sql.WriteString(`set local lock_timeout = '500ms';
-drop trigger comment_list_mark_source_before on public.comments;
-drop trigger zzz_comment_list_mark_source_after on public.comments;
-drop trigger comment_list_mark_scope_before on public.issues;
-drop trigger comment_list_mark_scope_before on public.artifacts;
-drop function public.comment_list_mark_source_capture();
-drop function public.comment_list_mark_scope_capture();
-drop function public.comment_list_mark_source_save(public.comments);
-`)
-	for _, name := range []string{"comment_list_marks", "comment_watermarks"} {
-		stamp, err := stage0.stampSQL(name)
-		if err != nil {
-			return "", err
-		}
-		sql.WriteString(stamp)
-	}
-	sql.WriteString(`create or replace function public.comment_list_mark(mark_issue_key text, mark_artifact_id uuid, mark_comment_id uuid) returns void
-language plpgsql security invoker as $$
-declare
-  raised bigint;
-begin
-  if mark_issue_key is not null then
-    insert into public.comment_watermarks as w (issue_key, seq)
-      values (mark_issue_key, coalesce((select pg_catalog.max(m.seq) from public.comment_list_marks m where m.issue_key = mark_issue_key), 0) + 1)
-      on conflict (issue_key) where issue_key is not null
-      do update set seq = greatest(w.seq,
-        coalesce((select pg_catalog.max(m.seq) from public.comment_list_marks m where m.issue_key = mark_issue_key), 0)) + 1
-      returning w.seq into raised;
-    insert into public.comment_list_marks (issue_key, comment_id, seq) values (mark_issue_key, mark_comment_id, raised)
-      on conflict (issue_key, comment_id) where issue_key is not null
-      do update set seq = excluded.seq;
-  elsif mark_artifact_id is not null then
-    insert into public.comment_watermarks as w (artifact_id, seq)
-      values (mark_artifact_id, coalesce((select pg_catalog.max(m.seq) from public.comment_list_marks m where m.artifact_id = mark_artifact_id), 0) + 1)
-      on conflict (artifact_id) where artifact_id is not null
-      do update set seq = greatest(w.seq,
-        coalesce((select pg_catalog.max(m.seq) from public.comment_list_marks m where m.artifact_id = mark_artifact_id), 0)) + 1
-      returning w.seq into raised;
-    insert into public.comment_list_marks (artifact_id, comment_id, seq) values (mark_artifact_id, mark_comment_id, raised)
-      on conflict (artifact_id, comment_id) where artifact_id is not null
-      do update set seq = excluded.seq;
-  end if;
-end $$;
-alter function public.comment_list_mark(text, uuid, uuid) reset all;
-grant execute on function public.comment_list_mark(text, uuid, uuid) to public;
-`)
-	swap, err := propagationSwapSQL(stage1, stage0)
-	if err != nil {
-		return "", err
-	}
-	sql.WriteString(swap)
-	sql.WriteString("drop table public.comment_list_mark_sources;\ndrop table public.comment_list_mark_scopes;\n")
-	return sql.String(), nil
-}
-
-// RowSecurityRetainedSearchSwapSQL renders propagation functions that change when retained search maintenance takes effect.
-func RowSecurityRetainedSearchSwapSQL() (string, error) {
-	return propagationSwapSQL(contentRetainedCommentMarksRegistry(), contentRetainedSearchRegistry())
-}
-
-// RowSecurityRetainedSearchDownSwapSQL restores Stage-1 propagation functions when rolling back retained search maintenance.
-func RowSecurityRetainedSearchDownSwapSQL() (string, error) {
-	return propagationSwapSQL(contentRetainedSearchRegistry(), contentRetainedCommentMarksRegistry())
-}
-
-func cloneRowSecurityClasses(source RowSecurityList) RowSecurityList {
-	classes := maps.Clone(source)
-	for name, table := range classes {
-		table.Parents = slices.Clone(table.Parents)
-		table.Targets = slices.Clone(table.Targets)
-		table.Changes = slices.Clone(table.Changes)
-		table.CustomKeyColumns = slices.Clone(table.CustomKeyColumns)
-		table.CopyChanges = slices.Clone(table.CopyChanges)
-		table.KeyOrder = slices.Clone(table.KeyOrder)
-		classes[name] = table
-	}
-	return classes
-}
-
-// RowSecurityContentSQL renders every content stage in migration order.
-func RowSecurityContentSQL() (string, error) {
-	rendered, err := RowSecurityContentMigrations()
-	if err != nil {
-		return "", err
-	}
-	var sql strings.Builder
-	for _, migration := range rendered {
-		sql.WriteString(migration.Up)
-	}
-	return sql.String(), nil
+	documentRevisionSources(RowSecurityClasses)
+	placeDirectPosts(RowSecurityClasses)
+	closeUnplacedRows(RowSecurityClasses)
+	judgeReplyPreviews(RowSecurityClasses)
+	addressed := RowSecurityClasses["messages"]
+	addressed.reachesUnseen = true
+	RowSecurityClasses["messages"] = addressed
 }
 
 func visibleToWriter(column string) string {
 	return "(" + viewerAbsent + " or " + column + " = any((select public.dispatch_viewer_projects())::text[]))"
 }
 
-func goingEvidenceReadPolicy(name string) (RowSecurityPolicy, bool) {
-	switch name {
-	case "going_request_sources", "going_request_posts", "going_events":
-	default:
-		return RowSecurityPolicy{}, false
-	}
-	predicate := `"target_project_keys" is not null and array_position("target_project_keys", null) is null
-		and "target_owner_required" is not null and "target_parties" is not null`
-	if name == "going_events" {
-		predicate = `"name" <> 'item' or (` + predicate + `)`
-	}
-	return RowSecurityPolicy{Name: "dispatch_going_evidence_read", Command: "SELECT",
-		Roles: []string{RequestRole}, Using: predicate}, true
-}
-
-func goingEvidenceSourcePresent(classes RowSecurityList, name string) string {
-	return goingEvidenceSourcePresentFrom(classes, name, nil)
-}
-
-func goingEvidenceSourcePresentFrom(classes RowSecurityList, name string, read *stampSourceCache) string {
+func goingEvidenceSourcePresent(classes RowSecurityList, name string, read stampReader) string {
 	var sources []string
 	for _, parent := range classes[name].Targets {
-		if !parent.Copy || parent.Second || parent.Column != "" || parent.Table == "going_requests" {
+		claimant := name == "going_request_sources" && (parent.Table == "agent_sessions" || parent.Table == "projects")
+		if !parent.Copy || parent.Second || !claimant && !slices.Contains(itemTables, parent.Table) {
 			continue
 		}
+		placed := ""
+		if parent.Table == "agent_sessions" {
+			placed = "p.project_key is not null"
+		}
 		exists := "exists (select from public." + parent.Table + " p where " + parent.On + ")"
+		if placed != "" {
+			exists = "exists (select from public." + parent.Table + " p where (" + parent.On + ") and " + placed + ")"
+		}
 		if read != nil {
-			exists = read.exists(parent, "")
+			exists = read.exists(parent, placed)
 		}
 		sources = append(sources, exists)
 	}
@@ -543,14 +328,4 @@ func goingEvidenceSourcePresentFrom(classes RowSecurityList, name string, read *
 		present = "t.name <> 'item' or " + present
 	}
 	return present
-}
-
-func goingEvidenceReaderPolicy(name string) RowSecurityPolicy {
-	using := `(select not pg_has_role(current_user, 'dispatch_row_limited', 'USAGE')
-		and not coalesce(pg_has_role(current_user, to_regrole('dispatch_reader')::oid, 'USAGE'), false))`
-	if name == "going_events" {
-		using = `"name" <> 'item' or ` + using
-	}
-	return RowSecurityPolicy{Name: "dispatch_going_evidence_reader", Command: "SELECT",
-		Roles: []string{"public"}, Using: using}
 }

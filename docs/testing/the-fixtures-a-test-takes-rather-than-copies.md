@@ -8,16 +8,19 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   It is a mutex around a byte sink and nothing else: a type that needs a reader of its own embeds it and keeps that reader, and a writer that is no log sink — an `http.ResponseWriter`, a TCP relay, a writer that gates what it passes on — keeps its own body.
 
 - A bounded wait is the module's `internal/testwait`.
-  `Eventually` is the wait a test usually wants, at the package's own pace (`Poll`), failing with what it waited for: `packages/daemon`'s gives up at the end of its span, `DefaultSpan` from the moment it begins or a longer `Span` its call gives, or 30 s before the binary's deadline where that comes first, and under `-timeout 0` at the end of its span, as `Until`, `Context` and `Remaining` do (below); `packages/envoy`'s gives up after a minute or the binary's own deadline less a second; `WithinPolling` takes a bound and a pace of its own; `Holds` answers rather than fails, for a caller whose failure text is its own diagnostic dump or is built at give-up; and `Bounded` clamps a span of the caller's own to what is left of the binary's deadline less a spare of the caller's, for a wait that keeps a loop or a margin of its own, as `cmd/legion`'s launcher and `legion gh` rows do.
-  In `packages/envoy`, `Until`, `Receive` and `Context` are the waits a new test takes, each bounded only by the binary's deadline less 30 s; `Eventually` keeps its cap of a minute, so a fact that can take longer waits through `Until`, and `WithinPolling`, `Holds` and `Bounded` serve callers not yet moved off them (`internal/testwait/legacy.go`).
+  `Eventually` is the wait a test usually wants, at the package's own pace (`Poll`), failing with what it waited for: `packages/daemon`'s gives up at the end of its span, `DefaultSpan` from the moment it begins or a longer `Span` its call gives, or `Margin` before the binary's deadline (30 s, or a quarter of a `-timeout` under 2 minutes) where that comes first, and under `-timeout 0` at the end of its span, as `Until`, `Context` and `Remaining` do (below); `packages/envoy`'s gives up after a minute or the binary's own deadline less a second; `WithinPolling` takes a bound and a pace of its own; `Holds` answers rather than fails, for a caller whose failure text is its own diagnostic dump or is built at give-up; and `Bounded` clamps a span of the caller's own to what is left of the binary's deadline less a spare of the caller's, for a wait that keeps a loop or a margin of its own, as `cmd/legion`'s launcher and `legion gh` rows do.
+  In `packages/envoy`, `Until`, `Receive` and `Context` are the waits a new test takes, each bounded only by the binary's deadline less `Margin`; `Eventually` keeps its cap of a minute, so a fact that can take longer waits through `Until`, and `WithinPolling`, `Holds` and `Bounded` serve callers not yet moved off them (`internal/testwait/legacy.go`).
   A call an Envoy test needs answered takes `testwait.Context(t)`: a call whose context has no deadline takes the bound the code under it arms for a caller that gives none, five seconds for nats.go's JetStream requests and for the session consumers' selection store, ten for the bus's `RequestTimeout`, and a loaded runner outlasts them with nothing wrong.
-  A nats.go handle whose calls carry no context of their own takes the wait that package measures once for the test, `testnats.MaxWait(t)` for a legacy JetStream context and `testnats.RequestTimeout(t)` for a `jetstream.New`: those are spans nats.go arms per call, not the test's own deadline, so a call made long after the handle can outlast the give-up by that much and the binary's `-timeout` ends it.
-  A call that fails at once on a context with no deadline takes `testnats.Context(t)`, since under `go test -timeout 0` `testwait.Context(t)` has none: a nats.go flush and the bus's `Rooms.Request` refuse it, and the bus's confirmed publish (`StartRequestStoredWithin`) and the listener's `forwardWindow` read it as already passed; a nats.go JetStream call takes `testnats.Context(t)` too, or it waits the handle's own wait, five seconds by default.
-  A request on the session consumers' client that sent nothing because the client read its connection down (`ErrRequestLostWithConnection`, unsent: the client reads the connection within `ConnLockWait`, and a loaded runner can read a live one down) is made again once the connection is back (`internal/bus`'s `madeAgainOnceBack`), as the listener makes it, unless the row exists to see that loss.
-  In the daemon module, `Remaining(t)` is how long a wait that begins now may last, to the end of its span or to the binary's deadline less 30 s where that comes first, for a hang guard that is not the test's subject, such as the acknowledgement window of a consumer whose window also bounds each store read a handling makes, and a wait for those acknowledgements (`packages/daemon/internal/intake`): a short bound of the test's own there, a minute say, lets the machine decide whether a store read of 61 s is cut.
+  Under `-timeout 0` `testwait.Context(t)` still reports a deadline, decades away, so a wait that takes a reported deadline for the test's bound, such as a document service's `IdleForTest`, takes `testwait.GiveUpContext(t)` instead, which ends where `Context` ends and reports no deadline when the test has none.
+  In the daemon module, `Remaining(t)` is how long a wait that begins now may last, to the end of its span or to the binary's deadline less `Margin` where that comes first, for a hang guard that is not the test's subject, such as the acknowledgement window of a consumer whose window also bounds each store read a handling makes, and a wait for those acknowledgements (`packages/daemon/internal/intake`): a short bound of the test's own there, a minute say, lets the machine decide whether a store read of 61 s is cut.
   `packages/envoy`'s `Remaining(t, spare)` is what is left of the binary's deadline less the spare its caller names, with no span of its own.
-  `Receive`, in both modules, waits for one receive from a channel, such as the answer of a call the test started: it gives up 30 s before the binary's deadline (the daemon module's, a quarter of a `-timeout` under 2 minutes, so its waits still wait under a short `-timeout`), and the daemon module's at the end of its span where that comes first, while `packages/envoy`'s sets no span of its own; it writes why to stderr at once and then fails the test, so a call that waits for ever fails by name, even without `-v`, and a call that is merely slow passes; the launcher rig's waits for a role's connection and for its next frame are such waits.
+  `Receive`, in both modules, waits for one receive from a channel, such as the answer of a call the test started: it gives up `Margin` before the binary's deadline, and the daemon module's at the end of its span where that comes first, while `packages/envoy`'s sets no span of its own; it writes why to stderr at once and then fails the test, so a call that waits for ever fails by name, even without `-v`, and a call that is merely slow passes; the launcher rig's waits for a role's connection and for its next frame are such waits.
   A row whose verdict is what a call answers, a refusal or a replaced file, waits for it with `Receive`.
+
+- A nats.go handle whose calls carry no context of their own takes the wait that package measures once for the test, `testnats.MaxWait(t)` for a legacy JetStream context and `testnats.RequestTimeout(t)` for a `jetstream.New`: those are spans nats.go arms per call, not the test's own deadline, so a call made long after the handle can outlast the give-up by that much and the binary's `-timeout` ends it.
+  A nats.go flush, the bus's `Rooms.Request` and confirmed publish (`StartRequestStoredWithin`), and the listener's `forwardWindow` take `testnats.Context(t)`, which shows the deadline those calls require even under `go test -timeout 0`.
+  A nats.go JetStream call takes `testnats.Context(t)` too.
+  A request on the session consumers' client that sent nothing because the client read its connection down (`ErrRequestLostWithConnection`, unsent: the client reads the connection within `ConnLockWait`, and a loaded runner can read a live one down) is made again once the connection is back (`internal/bus`'s `madeAgainOnceBack`), as the listener makes it, unless the row exists to see that loss.
 
 - `StandInDeadline` is the daemon module's context for a test clock that stands in for a production limit, budget or deadline (a `context.WithTimeout` or `WithTimeoutCause`) and passes at a fact of the run under test, such as the moment a probe's stand-in writes that it hangs, rather than at a time a loaded machine can reach before that run has started.
   A clock whose code under test reads its end by `context.Cause`, its parent's end or `Deadline` uses it, because it ends as the real one does by each of those and by `Err`, and only its `Deadline` differs, on purpose;
@@ -28,20 +31,24 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `packages/envoy`'s `UntilPolling` is `Until` at a pace of the caller's.
   `packages/envoy`'s `UntilChanged` is `Until` for a reading whose source signals each change of what it reads:
   it reads again at each change rather than at `Poll`, so `clocktest.Fake`'s `AwaitArmed`, `AwaitArmedAt` and `AwaitArmedCountAt`, which wait through it, return at the arm itself.
-  In Envoy, `Until`, `UntilPolling`, `UntilChanged` and `Context` use the test binary's deadline less 30 s.
+  `Until` and `Context`, and Envoy's `UntilPolling` and `UntilChanged`, use the test binary's deadline less `Margin`.
   The daemon's `Until` and `Context` also end at their span when it comes first.
   A step that is only slow on a loaded machine fails nothing.
-  Under a `-timeout` of 30 s or less that moment has passed before the test starts, so each of them, and the daemon module's `Eventually`, fails at once.
-  `packages/envoy`'s `HoldsOnChange` (`internal/testwait/legacy.go`) is `Holds` for a condition whose source signals each change: it asks again at each change and at its poll, and ends at its bound.
 
-- The daemon module's `Eventually` and `Until` hold a test whose fact never comes for their span, and waits that hold their spans one after another, or the run itself, can bring the test binary to 30 s before its deadline (under `-timeout 30m`, about 29.5 minutes after it began).
+- The daemon module's `Eventually` and `Until` hold a test whose fact never comes for their span, and waits that hold their spans one after another, or the run itself, can bring the test binary to `Margin` before its deadline (under `-timeout 30m`, about 29.5 minutes after it began).
   Every later `Eventually` or `Until` in that binary then begins past that moment, asks once and fails.
   Such a give-up began after its own end and asked only once, and the line after its failure says it is collateral: how far after its end it began, how long it waited, and the longest completed testwait give-up recorded so far in the test binary, with how long that one waited, its test and what it waited for, or that none is recorded yet (`packages/envoy/testwait`, below).
   A watched bound (below) that is no span of the caller's own, one that ends at the test binary's deadline less a spare or, for the daemon module's `Context` and `Remaining`, at the end of their span where that is sooner, and that ended while its test ran, counts as a completed wait from its end on, so a test still running whose bound used up the deadline is named too, and the line reads each time it prints on the clock its wait runs on.
   A wait or a bound that began on a `testing/synctest` bubble's clock is not recorded, so no collateral line names it, and a wait spent on such a clock prints its goroutine stacks, not a collateral line, because that clock is not the real one the test binary's deadline runs on.
   The longest wait recorded only grows, so the last collateral line of a red package run names the longest the binary recorded, and its first give-up line in time order need not name the wait that used the deadline up: the end of a wait whose caller leaves a spare of more than 30 s comes before the wait that holds the binary gives up, so a wait begun past that end fails first.
+  A collateral line names waits alone, never a test that spent the time on work and passed.
+  So where several tests of a run give up together, read the durations of its `--- PASS` lines too, first those of the tests with no `t.Parallel()`, which all run before the parallel ones.
+  The repair is less work in such a test, not a longer limit for the tests that gave up.
+  Where the work of such a test is what it checks, such as a census at production's scale or a model over many seeded histories, it runs in a target of its own instead, so that no other test shares its binary's deadline: the shards of `packages/envoy/internal/dispatch/delivery`'s `delivery_test` skip one such test, which runs as `delivery_window_census_test`.
   A loop that is not a wait-for keeps its body:
-  one that runs its check for a whole span rather than stopping at the first success, one that sends or serves on a tick, one that drives a stand-in process's own main loop, and one that retries a compare-and-set.
+  one that sends or serves on a tick, one that drives a stand-in process's own main loop, and one that retries a compare-and-set.
+  In `packages/daemon`, a check that something does not happen for a whole span takes `testwait.Holds`, with that event as its condition.
+  Where the work under test runs on a fake clock, the check advances that clock or runs in a `testing/synctest` bubble.
 
 - The goroutine stacks and the collateral line a testwait give-up prints after its failure line, and the reading inside that line, are one body for both modules, `packages/envoy/testwait`, as `clitest` is one:
   it imports only the standard library, so a program that links a `testwait` package links no test-support package through it, and `packages/daemon` imports it through its `replace` of `packages/envoy`, so a test binary that links both modules' `internal/testwait` keeps one record of their waits.
@@ -61,6 +68,11 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 - `packages/envoy/testwait`'s `Describe` prints the last reading a give-up's failure text carries (`last read`, in `Until`'s and in Envoy's `UntilPolling`, `UntilChanged` and `Next`): as `%+v` prints it at its top level; below the top it reads a basic value or calls a `Format`, `Error` or `String` method behind a pointer of an exported field, which prints `<nil>` where it is nil and its address otherwise, and it reads nothing behind an unexported field, an anonymous embedding of an unexported type among them, or behind any value below one, that embedding's exported fields included (it calls no method of such a value and follows no pointer it holds, which prints as its address), and no struct, slice or map behind any pointer below the top.
   A reading that holds such an exported pointer to a value a goroutine still writes must be a snapshot its caller takes, copied while it holds that value's lock.
   The reading stops at 4 KiB as the line prints it, with a mark that says it was cut there.
+
+- A read inside an Envoy wait runs under `packages/envoy/internal/testwait`'s `ReadingContext`, made once before the wait, and returns its error into the reading rather than failing the test.
+  `Context` ends at the moment the wait gives up, and the wait reads once more after that moment to print its last reading, so a read under `Context` fails in the very reading the give-up prints; `ReadingContext` ends `CleanupShare` later, still inside the binary's own alarm.
+  A reading inside `InHelper`, which has no test, takes `MainReadingContext` and cancels it once the wait returns.
+  A package keeps no copy of its own.
 
 - A fifo that the code under test must replace without opening it for writing is planted with the daemon module's `internal/testfifo`.
   `Plant(t, path, perm)` makes the fifo and holds a reader on it until the test ends, so an open of it for writing returns at once rather than waiting for a reader, and `OpenedForWriting` answers what that reader was shown: POLLHUP once a writer opened and closed the fifo, POLLIN for bytes it wrote, a writer that holds it open, and nothing otherwise, with no clock.
@@ -102,12 +114,9 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `newHarness` builds the ordinary client.
   Rows that put an HTTP server in front use `newHarnessWithoutClient` and build their client through `inFrontOfGitHub`.
   That client signs with the existing fake's key, so no key, fake or client is constructed only to be discarded.
-  Each response row owns its database, NATS account, fake and logs, so these independent rows run in parallel.
+  Each response row owns its database, NATS server, fake and logs, so these independent rows run in parallel.
 
-- A test of the leak guard, or of code that runs it, names the fixture rule file of `packages/daemon/internal/leakguard/leakguardtest`.
-  `WriteRules` writes the file into a directory of the test's and returns its path, which the test gives `LEGION_PRIVATE_NAME_RULES_FILE`, and `Rules` is the file's text, which a test compiles with `leakguard.LoadRules` where it runs a compiled set itself (`RuleSet.Check`) or hands one to the daemon's branch create.
-  Every name in it is an invented word, and its constants (`RulesHost`, `PairName` and `PairWord`, `Word`, and each rule's class) are what a test puts in the write it checks and looks for in the report, so a Go test of the guard assembles no name of any deployment's rules.
-  It holds no file the guard refuses: a test of a refused rule file builds that file in its own body, often from `Rules` with one change.
+- A test of the leak guard, or of code that runs it, takes the stand-in shared check of `packages/daemon/internal/leakguard/leakguardtest` (`Write`, with `Passes`, `Refuses` or a script of its own), and the invented names there (`InventedHost`, `InventedWord`) where it needs text the guard clears.
 
 - A test of an act that waits on the pane user's helper takes that helper from `packages/daemon/internal/paneuser/paneusertest`.
   `StandIn` is a switch whose helper is a shell script of the test's, run as the test's own user, and `Stops` and `WritesAnEndlessLine` are the two helpers every such act is held to: one the pane user stopped with SIGSTOP, and one that writes a line with no end.
@@ -127,8 +136,17 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   Each build is made once per test process and shared by every test that asks for the same one, in a directory `cmdtest.Main` makes and removes, so a package that builds a command runs its tests through it: `func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }`, or `cmdtest.Run` around another harness's `Main`.
   Under Bazel a target hands its tests the commands it declares through `ENVOY_TEST_BINARIES`: one `{command, binaries}` object or an array of them, each command once.
   A configured manifest refuses a command or flags it does not name, and an `Env` or overlay, and never runs the host go, so the target stays in the sandbox and Bazel can reuse its result.
-  A `go build` that produces no binary, such as a compile check of a generated module, is not a build of this kind, and neither is one that takes no `testing.TB`: `infra/internal/pulumitest/pulumitest.go` builds the test binary's own plugin once per binary, under a `sync.Once` and removed by its `Main`, and returns an error rather than failing a test.
-  Both still run go through `testgo.Output`.
+  The build gets the environment without `DISPATCH_*`, `CMD_DISPATCH_*` and `ENVOY_*`, so of those only `ENVOY_TEST_GO_OVERLAY` makes a second build, and with `PWD` set to the build's directory.
+  A build by another go command than before is a second build too.
+  A caller that starts a process for each test can build the commands once and name them in `ENVOY_TEST_SHARED_BINARIES`, a list of `{name, dir, target, flags, env, unread, path}` with absolute paths.
+  `env` is the whole environment of the caller's build as an object, and `unread` lists the variables whose value may differ because no build depends on it, such as `TMPDIR`.
+  The caller runs `go build -o <path> <flags> <target>` in `dir`, with `PWD` set to `dir` and with the `PATH` that its tests will have: `go test` puts `$GOROOT/bin` first, and only the go of the first directory counts as the same.
+  `flags`, there and in the entry, are what `packages/envoy/scripts/nats-server-stamp.sh <linker flags>` prints, one flag to a line, and then the other flags of the command, so a program built without the NATS server's commit is never taken.
+  A build that differs from the entry in anything else runs go.
+  An entry without `flags` or `env` fails every build that reads the list, and a build named twice or a path that is no file fails that build.
+  Nothing compares such a program with its sources, or with the files that the environment points to, such as the toolchain and the file of `go env -w`.
+  So the caller builds it anew before each run, and changes none of those while the tests run.
+  A `go build` that produces no binary, such as a compile check of a generated module, is not a build of this kind, but it still runs go through `testgo.Output`.
 
 - A Bun or Node test or test helper that starts go takes `goOutput`, `goOutputSync` or `goSpawnSync` from `@legion/test-fixtures/go-command`: go's standard error reaches the test's output as go writes it, stdout stays separate, and a failure names the command and carries both streams.
   `goOutput` returns a promise and runs under Node as well as Bun, because Playwright loads the Dispatch e2e harness under Node; `goOutputSync` needs Bun and takes stdin and an environment for a caller that cannot wait on a promise.
@@ -142,9 +160,10 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `quiet` fits a caller whose own standard error is part of what it answers, such as the skill-scenario rig's panes, and gives up what this rule is for: a download that stalls shows nothing until go exits.
 
 - A test that starts the Envoy listener as a process takes `packages/envoy/internal/listenertest`: `Binary` builds it through `cmdtest.BuildCommand` with the tags and `-X` assignments the test gives, and `Start` starts it on a port the test holds (`cmdtest.HoldPort`, `ENVOY_LISTEN_FD`), with its log, signal and wait.
-  No listener creates a bucket it copies, so `Start` first gives the server every one (`Provision`, as `envoy-infra buckets` does before a deployment's first listener), and `Options.Unprovisioned` starts the listener on the server as the test left it.
+  `Start` provisions the operator-managed buckets with `Provision`, as `envoy-infra buckets` does before a deployment's first listener.
+  `Options.Unprovisioned` starts the listener on the server as the test left it.
   `StartStandIn` is a session in consumer delivery that answers each relay frame by a rule the test gives (`Done`, `Received`, `Nak`, `Nothing`, or a function of the frame) and counts the frames and the replies it sent.
-  `Control` is the client of the observation build's control server (the tag `envoy_observation_test`), which holds the listener at its named barriers and reads its ordered stream of events.
+  `Control` is the client of the observation build's control server (the tag `envoy_observation_test`), which holds the listener at its named barriers, reads its ordered stream of events, holds and releases the event Log's writer and counts the entries that wait behind it (`HeldEventLog`), and closes the socket `/v1` is served on.
   `cmd/listener`'s own `sessionStandIn` stays for that package's in-process rigs, and a listener the test runs in its own process, from the package's handlers, takes none of this.
 
 - A peer that is not there is the module's `internal/testport`: `Refused(t)` is a loopback address whose port the test holds bound, never listening, until it ends, so every dial to it is refused and no other program can bind the port, with or without `SO_REUSEADDR` or `SO_REUSEPORT`.
@@ -159,6 +178,9 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   A transport's own `TLSHandshakeTimeout` then ends the handshake with net/http's `net/http: TLS handshake timeout`, which no other peer gives without a network, and `curl` waits for its `--max-time`.
   A test of a TLS handshake timeout's record (`tlstimeout.Recorder`) points the record's probes at it, or at a proxy that is one (`HTTPS_PROXY`), so no probe reaches a host on the network; `cmd/legion`'s TestMain keeps the record of every run that names no stamps directory from probing at all (`testTLSStampsEnv`).
   It answers no byte, so a test of a handshake that ends, or of an HTTP answer, keeps a server of its own (`httptest.NewTLSServer`), and a test of a dial that is refused takes `testport.Refused`.
+
+- A gRPC stand-in in `packages/envoy` is served by `internal/testgrpc`'s `Serve(t, server)`, which answers its address and stops it when the test ends.
+  gRPC's own `Server.Stop` waits up to 120 s for a connection that has not finished its handshake, and any program of the machine can open one, so `Serve` closes every accepted connection first.
 
 - A listener a client dials — a test NATS server, a relay, proxy or fake in front of one — listens on `testport.ListenLoopback()`, in `packages/envoy` and in `packages/daemon` alike: a port the kernel chooses at a loopback address of its own, one of `127.0.0.0/8` chosen at random on Linux (`LoopbackIP`), and `127.0.0.1` elsewhere.
   A client a test leaves behind keeps dialing its server's address (a bus client reconnects forever), and the kernel gives a freed port to the next listener that asks, in the same test binary or in another one `go test` runs beside it; on `127.0.0.1` that listener's test takes the stranger's connections for its own.
@@ -190,7 +212,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 
 - Three listeners keep their own addresses, each for its own reason.
   Outside Bazel, `internal/smoke`'s NATS and listener containers run on a Docker network of the test's own and publish no port:
-  the listener reaches NATS by its alias, and the test process dials NATS at its address on that network (`testbridge.Address`) before the listener starts, to provision the buckets the listener copies (`startSmokeNATS`).
+  The listener reaches NATS by its alias, and the test process dials NATS at its address on that network (`testbridge.Address`) to provision the operator-managed buckets with `bustest.ProvisionURL` before `startSmoke` starts the listener.
   The Bazel suite takes its address from the declared JetStream service on loopback.
   `infra/core`'s `nats_monitor_test.go` server keeps the address its start script binds, which is what that test checks.
   `infra/host/heldportwrapper`'s test address accepts no connection, so a stranger changes nothing it checks.
@@ -215,10 +237,14 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `Connections` reads until the listing names each connection the server counted (`total_connections`) once.
   It lists client connections alone, not leaf nodes, routes or gateways;
   it reads an in-process `*testnats.Server`, not a container;
-  on a server that has dropped closed records past `max_closed_clients` it fails where `testwait.Until` ends, 30 s before the test binary's deadline;
+  on a server that has dropped closed records past `max_closed_clients` it fails where `testwait.Until` ends, `Margin` before the test binary's deadline;
   and it waits for no connection that has not been made yet, so a test that counts an operation's connections waits for that operation first.
   A reader of open connections alone keeps its own body, since a closed record's lateness does not reach it:
   `cmd/dispatch`'s `natsSubscribers`, which looks for live subscribers, and `packages/daemon/internal/testnats`'s `Connections`, which lists the open clients its drain and leak check read.
+
+- A test whose subject is a nats-server configuration (a rendered `auth.conf`, a cluster without JetStream, a websocket listener) starts its server with `packages/envoy/internal/testnats`'s `StartOptions`, which takes the `Options` as the test made them and changes none.
+  It gives that server another configuration with `ReloadOptions` or `ReloadFile`, not with nats-server's own `Reload`: a reload reads the flags that nats-server keeps of the last command line it read, and `testnats` reads one for each server of `Start`.
+  A server that the test creates and shuts down itself can still write in its store directory after `WaitForShutdown` returns, and the removal of that directory then fails with "directory not empty".
 
 - A test that a command line keeps the rules of a cobra command line takes `packages/envoy/clitest`, one body for both modules: `packages/daemon` can import it through its `replace` of `packages/envoy`.
   It uses only the Envoy module and the standard library, so importing it adds no module dependency.
@@ -243,6 +269,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 
 - A daemon test that runs a real scratch Dispatch server uses `startScratchDispatchOn` in `packages/daemon/internal/daemon/outbox_scratch_dispatch_test.go`.
   It gives the server its own Postgres database and keeps its listener and database across restarts.
-  `packages/daemon/internal/daemon/RIG.md` says which checkout, binary and database it takes.
+  It runs in the checkout `scratchDispatchOptions.root` names, else the one `LEGION_E2E_REPO_ROOT` (`testbuild.RootEnv`) names, else four directories above the working directory, and by default serves that checkout's web files.
+  `docs/testing/a-database-a-go-test-creates.md` says which binary and database it takes: `testbuild.EnvoyBinary`'s `./cmd/dispatch` on a copy of the template database, or an explicit `scratchDispatchOptions.binary` on an empty one.
   It does not configure daemon overrides or arrange a test's events.
   The caller controls those.

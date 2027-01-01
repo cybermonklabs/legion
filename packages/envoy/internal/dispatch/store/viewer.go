@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +14,17 @@ import (
 
 // RequestRole owns no relation and cannot bypass row security.
 const RequestRole = "dispatch_app"
+
+// OpenRole has the rights of RequestRole, and no policy hides a row from it. A request works as it only while row security
+// is off and nobody is limited (public.dispatch_role_for_build), and only for a build of step 2 or later: it has no right
+// on a table that is closed to requests, and a handler of a build of step 1 may still read one.
+const OpenRole = "dispatch_open"
+
+var requestRoles = []string{RequestRole, OpenRole}
+
+// IsRequestRole reports whether role, the current_user of a statement, is one that a request works as, and so neither the
+// tables' owner nor another login.
+func IsRequestRole(role string) bool { return slices.Contains(requestRoles, role) }
 
 // LimitedReaderRole identifies the read login without granting it additional privileges.
 const LimitedReaderRole = "dispatch_row_limited"
@@ -50,6 +62,9 @@ func Prepare(viewer Viewer) (*PreparedViewer, error) {
 	for _, key := range viewer.Sees {
 		if strings.Contains(key, ",") {
 			return nil, fmt.Errorf("store: the viewer names the project key %q, and a setting that joins keys with commas cannot carry it", key)
+		}
+		if slices.Contains(reservedTargets, key) {
+			return nil, fmt.Errorf("store: the viewer names the project key %q, which marks a row that no project places", key)
 		}
 	}
 	prepared.args = make([]any, settingCount)
@@ -123,27 +138,32 @@ func WithSystemWork(ctx context.Context) context.Context {
 	return context.WithValue(ctx, scopeKey{}, &scope{system: true})
 }
 
+// ViewerPerson answers the person whose viewer a statement sent under ctx runs under, empty for a credential of no
+// person. It reports false under the server's own work and where ctx carries no viewer.
+func ViewerPerson(ctx context.Context) (person string, carried bool, err error) {
+	held, _ := ctx.Value(scopeKey{}).(*scope)
+	if held == nil || held.viewer == nil {
+		return "", false, nil
+	}
+	prepared, err := held.viewer(ctx)
+	if err != nil || prepared == nil {
+		return "", false, err
+	}
+	return prepared.settings[settingPerson], true, nil
+}
+
 // SetViewer replaces all five transaction-local settings without changing the transaction's role.
 func SetViewer(ctx context.Context, tx pgx.Tx, viewer Viewer) error {
 	prepared, err := Prepare(viewer)
 	if err != nil {
 		return err
 	}
-	return installViewer(ctx, tx, &viewerSettings{PreparedViewer: prepared, form: asOwnerForTest})
+	return installViewer(ctx, tx, &viewerSettings{PreparedViewer: prepared, form: keepingRole})
 }
 
 func installViewer(ctx context.Context, tx pgx.Tx, settings *viewerSettings) error {
-	for {
-		switch wrapped := tx.(type) {
-		case *cutTx:
-			tx = wrapped.Tx
-		case *trackedTx:
-			tx = wrapped.Tx
-		default:
-			batch := &pgx.Batch{QueuedQueries: []*pgx.QueuedQuery{settings.statement()}}
-			return tx.SendBatch(ctx, batch).Close()
-		}
-	}
+	batch := &pgx.Batch{QueuedQueries: []*pgx.QueuedQuery{settings.statement()}}
+	return unwrapped(tx).SendBatch(ctx, batch).Close()
 }
 
 const (
@@ -159,18 +179,31 @@ const viewerSettingsSQL = `set_config('dispatch.viewer_sees', $1, true), set_con
 	`set_config('dispatch.viewer_session', $3, true), set_config('dispatch.viewer_project', $4, true), ` +
 	`set_config('dispatch.viewer_open', $5, true)`
 
+const buildStep = "1"
+
+const requestRoleSQL = `set_config('role', set_config('dispatch.request_role', ` +
+	`coalesce(public.dispatch_role_for_build(` + buildStep + `), '` + RequestRole + `'), true), true)`
+
+// MayHideSQL says whether the row policies may hide something from somebody: row security is on, or a person is limited. It
+// is for the server's own work, which has no viewer and no step of a build to ask for a role with. In doubt it says yes. It
+// says nothing of a private project, which the server's own checks hide while row security is off.
+const MayHideSQL = `public.dispatch_may_hide()`
+
+const keptRoleSQL = `set_config('role', case current_setting('dispatch.request_role', true) ` +
+	`when '` + OpenRole + `' then '` + OpenRole + `' when 'none' then 'none' else '` + RequestRole + `' end, true)`
+
 type settingsForm int
 
 const (
 	asRequestRole settingsForm = iota
 	asOwner
-	asOwnerForTest
+	keepingRole
 )
 
 var settingsSQL = [...]string{
-	asRequestRole:  `select set_config('role', '` + RequestRole + `', true), ` + viewerSettingsSQL,
-	asOwner:        `select set_config('role', 'none', true), ` + viewerSettingsSQL,
-	asOwnerForTest: `select ` + viewerSettingsSQL,
+	asRequestRole: `select ` + viewerSettingsSQL + `, ` + requestRoleSQL,
+	asOwner:       `select set_config('role', 'none', true), ` + viewerSettingsSQL,
+	keepingRole:   `select ` + viewerSettingsSQL,
 }
 
 type viewerSettings struct {
@@ -182,27 +215,10 @@ func (s *viewerSettings) statement() *pgx.QueuedQuery {
 	return &pgx.QueuedQuery{SQL: settingsSQL[s.form], Arguments: s.args}
 }
 
-func (s *viewerSettings) beginQuery(options pgx.TxOptions) string {
+func (s *viewerSettings) literalStatement() string {
 	literals := make([]string, 0, 2*settingCount)
 	for index, value := range s.settings {
 		literals = append(literals, "$"+strconv.Itoa(index+1), QuoteLiteral(value))
 	}
-	return beginSQL(options) + "; " + strings.NewReplacer(literals...).Replace(settingsSQL[s.form])
-}
-
-func beginSQL(options pgx.TxOptions) string {
-	if options.BeginQuery != "" {
-		return options.BeginQuery
-	}
-	begin := "begin"
-	if options.IsoLevel != "" {
-		begin += " isolation level " + string(options.IsoLevel)
-	}
-	if options.AccessMode != "" {
-		begin += " " + string(options.AccessMode)
-	}
-	if options.DeferrableMode != "" {
-		begin += " " + string(options.DeferrableMode)
-	}
-	return begin
+	return strings.NewReplacer(literals...).Replace(settingsSQL[s.form])
 }

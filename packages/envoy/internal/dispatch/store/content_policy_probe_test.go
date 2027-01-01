@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -9,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type contentPolicyProbe struct {
@@ -216,10 +220,6 @@ func contentPolicySeedWhere(name string, side int) string {
 		return "t.filter_project_keys = array[" + QuoteLiteral(project) + "]::text[] and t.maker_key = " + QuoteLiteral("person:"+person)
 	case "user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state":
 		return "t.project_key is null and t.owner = " + QuoteLiteral("person:"+person)
-	case "search_term_queue":
-		issue := QuoteLiteral([]string{"KEYCASE-1", "KEYCASE-2"}[side])
-		return "t.kind = 'message' and t.issue_key = " + issue + " and t.project_key = " + QuoteLiteral(project) +
-			" and t.item_id in (select m.id from public.messages m where m.issue_key = " + issue + ")"
 	}
 	if entry.Keyed() && !entry.Unkeyed && entry.Class != RowSecurityServer {
 		return "t." + pgx.Identifier{entry.KeyColumn()}.Sanitize() + " = " + QuoteLiteral(project)
@@ -235,16 +235,6 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 		t.Fatalf("read %s policy fixture: %v", table.name, err)
 	}
 	if held {
-		return
-	}
-	if table.name == "search_term_queue" {
-		issue := []string{"KEYCASE-1", "KEYCASE-2"}[side]
-		tag, err := conn.Exec(ctx, `select public.dispatch_search_term_enqueue('message', m.issue_key, null::uuid,
-			m.id, coalesce(m.search, ''::tsvector), to_jsonb(m), null::jsonb)
-			from public.messages m where m.id = (select id from public.messages where issue_key = $1 order by id limit 1)`, issue)
-		if err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("seed search_term_queue policy marker %d from its actual message: rows=%d (%v)", side, tag.RowsAffected(), err)
-		}
 		return
 	}
 	rows, _ := seedEntryRows(table.name)
@@ -307,11 +297,9 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 		row["kind"] = "'read'"
 	case "outbox_role_copy_expiries":
 		row["settled_at"] = "'2026-01-02'"
-	case "outbox_role_undelivered_notes":
-		row["event_id"] = "(select id from events where issue_key = " + QuoteLiteral(issue) + " order by id limit 1)"
 	case "document_edit_notices":
 		row["editors"], row["last_editor"], row["due_at"] = "'[]'", "null", "null"
-	case "embeddings", "meaning_vectors", "meaning_vectors_default":
+	case "embeddings":
 		row["owner_id"] = QuoteLiteral(issue)
 	case "session_titles":
 		row["session_id"] = QuoteLiteral(session)
@@ -322,12 +310,13 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 		row["issue_key"] = QuoteLiteral(issue)
 		row["read_ms"] = "1"
 	case "check_results":
+		row["id"] = QuoteLiteral([]string{seenResult, hiddenResult}[side])
 		row["check_version"] = "1"
 		row["check_artifact_id"] = artifact
 	case "user_issue_state", "user_ask_snooze", "user_document_reads", "user_threads", "user_agent_thread_dismissed":
 		row["login"] = QuoteLiteral(person)
 	case "search_text_versions":
-		row["id"], row["issue_key"], row["artifact_id"] = QuoteLiteral(issue), QuoteLiteral(issue), "null"
+		row["id"], row["issue_key"] = QuoteLiteral(issue), QuoteLiteral(issue)
 	case "search_records":
 		row["caller_kind"], row["caller_id"] = "'user'", QuoteLiteral(person)
 		row["filters"] = QuoteLiteral(`{"projects":["` + project + `"]}`)
@@ -336,6 +325,13 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 	case "search_opened_hits":
 		row["search_id"] = "(select id from search_records t where " + contentPolicySeedWhere("search_records", side) + " order by id limit 1)"
 		row["kind"], row["item_id"] = "'issue'", QuoteLiteral(issue)
+	}
+	if table.name == "check_result_supersessions" {
+		first, second := []string{seenResult, hiddenResult}[side], []string{seenAgain, hiddenAfterSeen}[side]
+		if err := storeSecondResult(ctx, conn, project, second); err != nil {
+			t.Fatal(err)
+		}
+		row["later_result_id"], row["earlier_result_id"] = QuoteLiteral(second), QuoteLiteral(first)
 	}
 	parents := map[string][][]string{}
 	for _, key := range table.keys {
@@ -362,7 +358,12 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 	if err != nil {
 		t.Fatalf("prepare %s policy marker %d: %v", table.name, side, err)
 	}
-	if _, err := conn.Exec(ctx, statement, args...); err != nil {
+	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, statement, args...); err != nil {
+			return err
+		}
+		return facts.Follow(ctx, tx)
+	}); err != nil {
 		t.Fatalf("seed %s policy marker %d from its source: %v", table.name, side, err)
 	}
 }

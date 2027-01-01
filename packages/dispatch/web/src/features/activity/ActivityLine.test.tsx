@@ -89,7 +89,7 @@ const issue: IssueDetails = {
   resolved_priority: null,
   project: "OPS",
   rank: "U",
-  referenced_by_count: 0,
+  referenced_by_count: null,
   route: null,
   repo: null,
   resolved_repo: null,
@@ -415,19 +415,27 @@ test("an agent the line names links to its live conversation", () => {
 
 const sessionEvents = [
   {
-    activity: "requested unsubscribe for an agent",
+    activity: "Unsubscribe requested for an agent",
     description: "Unsubscribe requested for an agent",
-    publicActivity: "requested unsubscribe for session:session-…",
+    publicActivity: "Unsubscribe requested for session:session-…",
     publicDescription: "Unsubscribe requested for session:session-…",
     payload: { by: base.actor, topics: [] },
     type: "subscription.remove_requested",
   },
   {
-    activity: "unsubscribed an agent from notifications",
-    description: "Unsubscribed an agent",
-    publicActivity: "unsubscribed session:session-… from notifications",
-    publicDescription: "Unsubscribed session:session-…",
+    activity: "Unsubscribe requested for an agent",
+    description: "Unsubscribe requested for an agent",
+    publicActivity: "Unsubscribe requested for session:session-…",
+    publicDescription: "Unsubscribe requested for session:session-…",
     payload: { by: base.actor, topics: [] },
+    type: "subscription.removed",
+  },
+  {
+    activity: "Unsubscribed an agent",
+    description: "Unsubscribed an agent",
+    publicActivity: "Unsubscribed session:session-…",
+    publicDescription: "Unsubscribed session:session-…",
+    payload: { by: base.actor, reported: true, topics: [] },
     type: "subscription.removed",
   },
   {
@@ -465,7 +473,7 @@ const sessionEvents = [
 ] as const;
 
 test.each([...sessionEvents])(
-  "$type renders missing and empty sessions without links and keeps its public session reference",
+  "$type, $description: renders missing and empty sessions without links and keeps its public session reference",
   (kind) => {
     for (const sessionId of [undefined, "", "session-visible"]) {
       const payload =
@@ -674,6 +682,16 @@ test.each([
     ],
     activity: "gave the roles to reviewer session-visible",
     description: "Roles given: reviewer session-visible",
+  },
+  {
+    name: "a role holder whose session the reader may not see",
+    holders: [
+      { role: "tester", session: "", recorded_at: base.created_at },
+      { role: "reviewer", session: "session-visible", recorded_at: base.created_at },
+    ],
+    previous_holders: [{ role: "tester", session: "", recorded_at: hiddenClaim.at }],
+    activity: "gave the roles to tester an agent, reviewer session-visible",
+    description: "Roles given: tester an agent, reviewer session-visible",
   },
   {
     name: "role holders with everything public",

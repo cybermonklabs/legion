@@ -119,14 +119,15 @@ func TestTheFingerprintHashesTheRankButNotThePriority(t *testing.T) {
 // reads it. L (ACME-90, #1) is an unfinished start prerequisite of OTHER-10, at place 10, and the
 // unrelated K (ACME-50, #2) conflicts with it: L takes OTHER-10's place, so it holds K, and K's
 // line names whose rank L takes. Once OTHER-10 is done, its link lends nothing, and K holds L. Then
-// K's issue gets more dependents than the loader's bound: K's rank is not read, so neither gets a
-// new success, and each run names that rank and why. Negative controls: a window that reads each
-// issue's own row leaves K free and L held at the first pass; one that reads an unread rank as the
-// lowest frees L at the last.
+// K's issue and ACME-51 block each other, a cycle the loader refuses: K's rank is not read, so
+// neither gets a new success, and each run names that rank and why. Negative controls: a window
+// that reads each issue's own row leaves K free and L held at the first pass; one that reads an
+// unread rank as the lowest frees L at the last.
 func TestTheEvaluatorRanksByTheLoadersEffectiveRank(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Evaluator.FactWait = -1
 	w := &writes{h: h}
 	h.Issue("OTHER-10", "OTHER", -1, "0010")
 	h.Issue("ACME-90", "ACME", -1, "0090")
@@ -150,10 +151,13 @@ func TestTheEvaluatorRanksByTheLoadersEffectiveRank(t *testing.T) {
 	h.Done("OTHER-10")
 	h.Pass()
 	w.require(t, "OTHER-10 done", create(l, "failure", "Held by #2"), create(k, "success", freeTitle(2)))
-	h.Dependents("ACME-50", "FAN", deliveryrank.MaxClosure+1)
+	h.Issue("ACME-51", "ACME", -1, "0051")
+	h.BlockedBy("ACME-50", "ACME-51")
+	h.BlockedBy("ACME-51", "ACME-50")
 	h.Pass()
-	unread := "Not judged: the delivery rank of the Dispatch issue of #2 (the dependency closure exceeds the delivery rank issue limit)"
-	w.require(t, "K's rank past the loader's bound", retitle(l, unread), create(k, "failure", unread))
+	const cycle = "the delivery rank of the Dispatch issue of #2 (the delivery rank dependency closure contains a cycle)"
+	w.require(t, "K's rank in a cycle", create(l, "action_required", "Not judged: #1 waits for whether #2 holds it; "+cycle),
+		create(k, "action_required", "Not judged: #2 waits for the delivery rank of its Dispatch issue (the delivery rank dependency closure contains a cycle)"))
 }
 
 func TestTheEvaluatorRanksAChildByItsOwnPlace(t *testing.T) {

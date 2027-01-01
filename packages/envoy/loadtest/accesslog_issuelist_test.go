@@ -3,13 +3,13 @@ package main
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"math"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"gopkg.in/yaml.v3"
 )
 
 func fixtureText(t *testing.T, name string) []string {
@@ -34,18 +34,6 @@ func fixtureText(t *testing.T, name string) []string {
 		}
 	}
 	return out
-}
-
-func capturedFixture(t *testing.T, name, writtenBy string) []accessLine {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join("testdata", "accesslog", name))
-	if errors.Is(err, fs.ErrNotExist) {
-		t.Skipf("testdata/accesslog/%s is not committed yet: %s. This row runs once the file is committed.", name, writtenBy)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	return judgedLines(t, string(b))
 }
 
 func fieldPattern(key string) *regexp.Regexp {
@@ -118,8 +106,7 @@ func lineTime(at time.Time) string { return at.UTC().Format("2006-01-02T15:04:05
 // over every line of the route; and the stack's lines by the form their User-Agent names, at the
 // base, which logs no advances_form and no query_keys, and at the head alike, the priority page's
 // forms in the list of one priority and in no size class, and a form of one priority of another id
-// in both. The rows over the lines the Job's load runs write are skipped while those files are not
-// committed.
+// in both.
 func TestTheAccessLogJudgeGroupsByFormAndSizeClass(t *testing.T) {
 	mix := issueListMix(t)
 	t.Run("production's advances forms", func(t *testing.T) {
@@ -186,62 +173,6 @@ func TestTheAccessLogJudgeGroupsByFormAndSizeClass(t *testing.T) {
 			t.Errorf("the stack's lines read %d requests in the classes %v, want 2 in %v: the priority page's two in none", rep.Requests, rep.ClassLines, want)
 		}
 	})
-	t.Run("the base run's captured advances lines", func(t *testing.T) {
-		lines := capturedFixture(t, "issue-list-base-advances.txt",
-			"job/issue-list-run.sh load at the base (ISSUE_LIST_SIDE=base) writes it to its bucket from its step's dispatch.log: the priority page's lines, hosts and addresses made placeholders")
-		holdsLinesOfItsForms(t, lines, mix)
-		for _, l := range lines {
-			if l.AdvancesForm != "" || l.QueryKeys != "" {
-				t.Errorf("a base line logs advances_form %q and query_keys %q, which the base does not write", l.AdvancesForm, l.QueryKeys)
-			}
-		}
-	})
-	t.Run("the head run's captured stack lines", func(t *testing.T) {
-		lines := capturedFixture(t, "issue-list-stack.txt",
-			"job/issue-list-run.sh load at the head (ISSUE_LIST_SIDE=head) writes it to its bucket from its step's dispatch.log: the forms' lines with first_byte_ms, stream_end, status=499 or query_keys, hosts and addresses made placeholders")
-		holdsLinesOfItsForms(t, lines, mix)
-		for _, l := range lines {
-			if l.FirstByte && (!l.Streamed || !l.Held) {
-				t.Errorf("a head line with first_byte_ms reads no stream_fetches or no hold: %+v", l)
-			}
-		}
-	})
-}
-
-func holdsLinesOfItsForms(t *testing.T, lines []accessLine, mix *routeMix) {
-	t.Helper()
-	if len(lines) == 0 {
-		t.Fatal("the fixture holds no request line")
-	}
-	templates := map[string]string{}
-	for _, rt := range mix.Routes {
-		templates[rt.Caller] = rt.Template
-	}
-	perForm, onePriority, classes := map[string]int{}, 0, 0
-	for _, l := range lines {
-		form, ok := strings.CutPrefix(l.UserAgent, issueListUserAgent)
-		template, inMix := templates[form]
-		if !ok || !inMix {
-			t.Fatalf("a line's User-Agent %q names no form of %s", l.UserAgent, mix.Source)
-		}
-		perForm[form]++
-		f := templateForm(template)
-		if f.onePriority {
-			onePriority++
-		}
-		if f.route == issueListV1Route && !f.priorityPage {
-			classes++
-		}
-	}
-	rep := reportOf(t, lines, mix, nil)
-	for form, n := range perForm {
-		if r := rowNamed(t, rep.Forms, form); r.Completed != n {
-			t.Errorf("the form %s holds %d lines, want %d", form, r.Completed, n)
-		}
-	}
-	if r := rowNamed(t, rep.Routes, issueListOnePriority); r.Completed != onePriority || rep.Requests != classes {
-		t.Errorf("the list of one priority holds %d lines and the size classes %d, want %d and %d", r.Completed, rep.Requests, onePriority, classes)
-	}
 }
 
 // TestTheAccessLogJudgeJudgesAStreamedFormToItsFirstByte holds the time each line is judged to: a
@@ -576,95 +507,6 @@ func TestTheAccessLogJudgeCountsTheMostStreamsHeldAtOnce(t *testing.T) {
 				t.Fatalf("the holds read %+v, want the most %d, the longest %d ms over %d lines", rep.Holds, c.most, c.longest, held)
 			}
 		})
-	}
-}
-
-func postgresSamples(cores func(i int) float64) []sample {
-	at := time.Date(2026, 12, 3, 14, 0, 0, 0, time.UTC)
-	ticks := 0.0
-	var ss []sample
-	for i := range 37 {
-		if i > 0 {
-			ticks += cores(i-1) * 5 * clkTck
-		}
-		ss = append(ss, sample{At: at.Add(time.Duration(i) * 5 * time.Second), InWindow: true, CPUTicks: map[string]float64{postgresProcess: ticks}})
-	}
-	return ss
-}
-
-// TestTheAccessLogJudgeReportsTheStreamsCostBesideItsBudgets holds the report's lines of the
-// streams' cost: the most streams held at one time beside the request pool's 38 connections,
-// which are the server's own (store's production Request pool), and the stack's Postgres cores from a
-// step's samples.json, their mean and their highest 1-minute mean. One 5-second sample's spike
-// moves the highest minute less than a sustained minute does, though its 5-second peak, the one
-// summary.json keeps, is far above the sustained minute's.
-func TestTheAccessLogJudgeReportsTheStreamsCostBesideItsBudgets(t *testing.T) {
-	production, err := store.ScaledPoolSizes(store.ConnectionsPerTestProcess)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if production.Request != dispatchRequestPool {
-		t.Fatalf("the server's request pool holds %d connections and the report's budget %d", production.Request, dispatchRequestPool)
-	}
-	dir := t.TempDir()
-	spikePath, sustainedPath := filepath.Join(dir, "spike.json"), filepath.Join(dir, "sustained.json")
-	writeFixtureJSON(t, spikePath, postgresSamples(func(i int) float64 { return map[bool]float64{true: 8, false: 1}[i == 18] }))
-	writeFixtureJSON(t, sustainedPath, postgresSamples(func(i int) float64 { return map[bool]float64{true: 2, false: 1}[i >= 12 && i < 24] }))
-	readSamplesOf := func(path string) []sample {
-		t.Helper()
-		ss, err := readSamples(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return ss
-	}
-	at := time.Date(2026, 12, 3, 14, 16, 20, 0, time.UTC)
-	lines := linesOf(t, heldLine(t, at, 3, 900, 1000), heldLine(t, at.Add(500*time.Millisecond), 3, 900, 1000))
-	report := func(samplesPath string) (issueListReport, string) {
-		t.Helper()
-		rep := reportOf(t, lines, nil, nil)
-		var ss []sample
-		if samplesPath != "" {
-			ss = readSamplesOf(samplesPath)
-		}
-		rep.coresFrom(ss, samplesPath != "")
-		var out strings.Builder
-		if err := issueListVerdict(&out, &rep, false, false, false); err != nil {
-			t.Fatal(err)
-		}
-		return rep, out.String()
-	}
-	spike, spikeText := report(spikePath)
-	sustained, sustainedText := report(sustainedPath)
-	for _, c := range []struct {
-		name          string
-		cores         *postgresCores
-		mean, highest float64
-	}{{"a spike", spike.Cores, 215.0 / 180, 95.0 / 60}, {"a sustained minute", sustained.Cores, 240.0 / 180, 2}} {
-		if c.cores == nil || c.cores.Samples != 37 || c.cores.Minutes != 3 ||
-			fmt.Sprintf("%.4f %.4f", c.cores.Mean, c.cores.HighestMinute) != fmt.Sprintf("%.4f %.4f", c.mean, c.highest) {
-			t.Fatalf("%s read Postgres's cores %+v, want a mean of %.4f and a highest minute of %.4f over 37 samples", c.name, c.cores, c.mean, c.highest)
-		}
-	}
-	if spike.Cores.HighestMinute >= sustained.Cores.HighestMinute {
-		t.Fatalf("a spike's highest minute %.2f is not below a sustained minute's %.2f", spike.Cores.HighestMinute, sustained.Cores.HighestMinute)
-	}
-	if p, q := summarizeResources(readSamplesOf(spikePath), 0, 180).CPUCoresPeak5s[postgresProcess], summarizeResources(readSamplesOf(sustainedPath), 0, 180).CPUCoresPeak5s[postgresProcess]; p != 8 || q != 2 {
-		t.Fatalf("the 5-second peaks read %g and %g, want 8 for the spike and 2 for the sustained minute", p, q)
-	}
-	for text, rows := range map[string][]string{
-		spikeText: {"| most streams held at one time | 2 | the request pool's 38 connections |", "| longest `stream_hold_ms` | 900 | - |",
-			"| Postgres cores, mean over the window | 1.19 over 37 samples | - |", "| Postgres cores, highest 1-minute mean | 1.58 over 3 whole minutes | - |"},
-		sustainedText: {"| Postgres cores, mean over the window | 1.33 over 37 samples | - |", "| Postgres cores, highest 1-minute mean | 2.00 over 3 whole minutes | - |"},
-	} {
-		for _, row := range rows {
-			if !strings.Contains(text, row) {
-				t.Errorf("the report holds no row %q:\n%s", row, text)
-			}
-		}
-	}
-	if _, text := report(""); !strings.Contains(text, "| Postgres cores, mean over the window | - | - |") || !strings.Contains(text, "Postgres's cores are not known: no samples.json was given.") {
-		t.Fatalf("a report with no samples.json does not say its cores are not known:\n%s", text)
 	}
 }
 
@@ -1611,24 +1453,85 @@ func TestTheV2TenfoldRenderRefusesASkippedStartStateAtTheHead(t *testing.T) {
 	const refusal = "ISSUE_LIST_V2_START_STATE=skip is the base side's alone"
 	for _, side := range []string{"head", "base"} {
 		t.Run(side, func(t *testing.T) {
-			cmd := exec.Command("bash", heapOnlyScript, "render", "v2-tenfold")
-			cmd.Env = append(os.Environ(), "OMP_SESSION_ID=01a239ae-0987-756b-8d82-d93665fcc664",
-				"ISSUE_LIST_IMAGE=registry.example/legion/worker@sha256:"+strings.Repeat("0", 64), "ISSUE_LIST_BUCKET=gs://render-test/out",
-				"ISSUE_LIST_COMMIT="+strings.Repeat("1", 40), "ISSUE_LIST_BASE_COMMIT="+strings.Repeat("2", 40),
-				"ISSUE_LIST_RUN=v2-tenfold-"+side+"-1", "ISSUE_LIST_SIDE="+side, "ISSUE_LIST_V2_START_STATE=skip", "ISSUE_LIST_QUALITY_REPORT=")
+			cmd := renderIssueListJob("v2-tenfold", side, "ISSUE_LIST_V2_START_STATE=skip")
 			var stderr strings.Builder
 			cmd.Stderr = &stderr
 			err := cmd.Run()
 			refused := strings.Contains(stderr.String(), refusal)
 			if side == "base" {
-				if refused {
-					t.Fatalf("render refused the base side's skip: %s", stderr.String())
+				if err != nil {
+					t.Fatalf("render refused the base side's skip: %v: %s", err, stderr.String())
 				}
 				return
 			}
 			var exit *exec.ExitError
 			if !errors.As(err, &exit) || exit.ExitCode() != 2 || !refused {
 				t.Fatalf("render answered %v saying %q, want exit 2 naming %q", err, stderr.String(), refusal)
+			}
+		})
+	}
+}
+
+func renderIssueListJob(mode, side string, env ...string) *exec.Cmd {
+	cmd := exec.Command("bash", heapOnlyScript, "render", mode)
+	cmd.Env = append(append(os.Environ(), "OMP_SESSION_ID=01a239ae-0987-756b-8d82-d93665fcc664",
+		"ISSUE_LIST_IMAGE=registry.example/legion/worker@sha256:"+strings.Repeat("0", 64), "ISSUE_LIST_BUCKET=gs://render-test/out",
+		"ISSUE_LIST_COMMIT="+strings.Repeat("1", 40), "ISSUE_LIST_BASE_COMMIT="+strings.Repeat("2", 40),
+		"ISSUE_LIST_RUN="+mode+"-1", "ISSUE_LIST_SIDE="+side, "ISSUE_LIST_PROFILE=", "ISSUE_LIST_V1_PART=",
+		"ISSUE_LIST_QUALITY_REPORT=", "ISSUE_LIST_V2_START_STATE="), env...)
+	return cmd
+}
+
+func TestTheRenderKeepsOnlyTheLocalSSDJobsApart(t *testing.T) {
+	t.Parallel()
+	apart := map[string]any{"podAntiAffinity": map[string]any{"requiredDuringSchedulingIgnoredDuringExecution": []any{map[string]any{
+		"topologyKey":       "kubernetes.io/hostname",
+		"namespaceSelector": map[string]any{},
+		"labelSelector":     map[string]any{"matchExpressions": []any{map[string]any{"key": "batch.kubernetes.io/job-name", "operator": "Exists"}}},
+	}}}}
+	for _, c := range []struct {
+		mode, side string
+		localSSD   bool
+	}{
+		{"load", "head", true},
+		{"v2-tenfold", "head", true},
+		{"v1-tenfold", "head", true},
+		{"heap-only", "head", false},
+		{"v2-explain", "head", false},
+		{"check-stream", "", false},
+		{"lint-counts", "", false},
+		{"scale-tests", "", false},
+	} {
+		t.Run(c.mode, func(t *testing.T) {
+			var stderr strings.Builder
+			cmd := renderIssueListJob(c.mode, c.side)
+			cmd.Stderr = &stderr
+			rendered, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("render: %v: %s", err, stderr.String())
+			}
+			var job struct {
+				Spec struct {
+					Template struct {
+						Spec struct {
+							Containers []any          `yaml:"containers"`
+							Affinity   map[string]any `yaml:"affinity"`
+						} `yaml:"spec"`
+					} `yaml:"template"`
+				} `yaml:"spec"`
+			}
+			if err := yaml.Unmarshal(rendered, &job); err != nil {
+				t.Fatal(err)
+			}
+			if len(job.Spec.Template.Spec.Containers) != 1 {
+				t.Fatalf("the rendered Job has %d containers, want 1:\n%s", len(job.Spec.Template.Spec.Containers), rendered)
+			}
+			var want map[string]any
+			if c.localSSD {
+				want = apart
+			}
+			if got := job.Spec.Template.Spec.Affinity; !reflect.DeepEqual(got, want) {
+				t.Errorf("the Job of %s has the affinity %v, want %v", c.mode, got, want)
 			}
 		})
 	}

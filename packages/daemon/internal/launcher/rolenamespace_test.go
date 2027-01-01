@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
 
@@ -47,8 +49,11 @@ func requireRoleNamespaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	roleNamespaces.once.Do(func() { roleNamespaces.refusal = probeRoleNamespaces(t, self, dir) })
+	roleNamespaces.once.Do(func() { roleNamespaces.refusal = probeRoleNamespaces(context.Background(), t, self, dir) })
 	if roleNamespaces.refusal != "" {
+		if os.Getenv("LEGION_TEST_REQUIRE_ROLE_NAMESPACES") == "1" {
+			t.Fatal(roleNamespaces.refusal)
+		}
 		skipOutsideCI(t, "%s", roleNamespaces.refusal)
 	}
 }
@@ -58,11 +63,12 @@ var roleNamespaces struct {
 	refusal string
 }
 
-func probeRoleNamespaces(t *testing.T, self, dir string) string {
+func probeRoleNamespaces(ctx context.Context, t *testing.T, self, dir string) string {
 	attr, err := roleNamespaceAttr(false)
 	var output []byte
 	if err == nil {
-		probe := exec.Command(self, reentry(t, "TestRoleNamespaceProbeHelper")...)
+		probe := exec.CommandContext(ctx, self, reentry(t, "TestRoleNamespaceProbeHelper")...)
+		probe.WaitDelay = procgroup.WaitDelayNow()
 		probe.Env = append(os.Environ(), roleProbeEnv+"="+dir)
 		probe.SysProcAttr = attr
 		output, err = probe.CombinedOutput()
@@ -121,11 +127,24 @@ func namespaceScratchUnder(t *testing.T, root, socket string) string {
 	return dir
 }
 
-func useRoleLayout(t *testing.T, home, homeMounts, fixed string) {
+// useRoleLayout points the launcher's own cover at a test's layout. The pods' home layers
+// directory is role-homes beside temp, which a cover built by the launcher keys by its pod UID;
+// a test that gives the launcher no pod UID, as Run's validation would refuse, is given one.
+func useRoleLayout(t *testing.T, home, homeMounts, fixed, temp string) {
 	t.Helper()
+	homeLayers := filepath.Join(filepath.Dir(temp), "role-homes")
+	for _, dir := range []string{temp, homeLayers} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	launch := roleInitByTestBinary(t)
 	withLauncher(t, func(cfg *Config) {
-		cfg.roleHome, cfg.roleHomeMounts, cfg.roleFixedRoot, cfg.roleInitLaunch = home, homeMounts, fixed, launch
+		cfg.roleHome, cfg.roleHomeMounts, cfg.roleFixedRoot, cfg.roleTempDir, cfg.roleInitLaunch = home, homeMounts, fixed, temp, launch
+		cfg.roleHomeLayers = homeLayers
+		if cfg.PodUID == "" {
+			cfg.PodUID = "test-pod"
+		}
 	})
 }
 
@@ -225,6 +244,9 @@ func TestRoleInitHelper(t *testing.T) {
 			fmt.Println(readRoleLeftovers(cfg.MicroVM))
 		}
 		fmt.Fprintln(os.Stderr, "role-init:", err)
+		if errors.Is(err, ErrRoleLeft) {
+			os.Exit(RoleLeftExit)
+		}
 		os.Exit(RoleInitSetupFailedExit)
 	}
 	exitHelper(t)

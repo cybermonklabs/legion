@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Release support for archive validation, private-name checks, the pinned AWS
-# provider, the Dispatch comparison branch and changelog validation.
+# Release support for archive validation, the pinned AWS provider and changelog
+# validation.
 # GitHub Releases, npm and image publication are driven by release.yaml.
 set -euo pipefail
 # A function run in a command substitution keeps -e, so a command failing in it
@@ -14,7 +14,7 @@ set -euo pipefail
 # a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
 shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh <scan-release|add-asset|aws-provider-decision|push-pin|pin-commit|check-built|extract-built|handed|legion-targets|fold-orphans|fold-check|no-credential> ...}
+command=${1:?usage: release-push.sh <add-asset|aws-provider-decision|check-built|extract-built|handed|legion-targets|infra-targets|gather-assets|fold-orphans|fold-check|no-credential> ...}
 
 # is_plain_version <value>: true when <value> is X.Y.Z, each field a number
 # without leading zeros (release-bump.sh does arithmetic on the fields, where a
@@ -53,14 +53,6 @@ quote_all() {
   printf '%s' "${quoted% }"
 }
 
-github_known_hosts() {
-  cat <<'KNOWN_HOSTS'
-github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
-github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=
-github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=
-KNOWN_HOSTS
-}
-
 fail_error() {
   echo "::error::release-push.sh $command: $1" >&2
   exit 1
@@ -72,169 +64,9 @@ on_exit_remove() {
   trap 'rm -rf "${exit_removes[@]}"' EXIT
 }
 
-# The leak guard's engine: gitleaks, the version packages/daemon/go.mod holds
-# for github.com/zricethezav/gitleaks/v8 (8.30.1), so the binary this script
-# runs and the library the daemon's leakguard links are one release. The
-# archive is pinned by the sha256 its own gitleaks_8.30.1_checksums.txt gives
-# for it. It is fetched here, by this script, rather than installed by a step or
-# an action of the publish job, because .github/scripts/check-release-credentials.sh
-# refuses a credentialed job that runs any `scripts/` program but this one and
-# every `uses:` outside its five-action allow-list, while curl, tar and
-# sha256sum are not dependency commands.
-leak_engine_url=https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
-leak_engine_sha256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-# gitleaks exits 0 for a scan that found nothing and the --exit-code value for
-# one that found something; a failure of its own, a rule file it cannot load
-# among them, is a 1. So the finding status is a value of its own here, and
-# every other non-zero status is a setup failure rather than a clean scan.
-leak_found=7
-leak_rules=''
-leak_engine=''
-
-# leak_guard <write> [<asset>...] -- <text>...: refuse <write>, and with it the
-# command, unless every <text> and every <asset> passes this repository's own
-# private-name rules, the rule file
-# .github/private-names.toml as this checkout holds
-# it. That rule file alone is run, and no shared check: this job holds no
-# credential for the private repository that publishes the shared one and needs
-# none, since every refusal of the measured window was of this repository's own
-# classes.
-#
-# <write> names the write in the refusal. It is a fixed phrase, never anything
-# read from the release, so the refusal carries no private name of its own. An
-# <asset> is checked by its own file name and by the member names of the archive
-# it is, which is the shared check's policy for a compressed file; an asset that
-# is no archive this lane lists - the releases ship SHA256SUMS - is checked by
-# its bytes.
-#
-# A refusal says that it refused and which write it refused, and neither the
-# line that matched nor the class that matched it: a public repository's Actions
-# log is world-readable, and the engine's own output, which carries both, is
-# discarded. For the same reason an asset is named by its position and not by
-# its name. A setup failure - the engine cannot be fetched or verified, the rule
-# file is absent, the rule file does not parse, an asset cannot be listed - says
-# it is one, names what it met, and refuses the write just the same.
-#
-# Each invocation verifies the pinned archive and extracts a private copy of the
-# scanner. In GitHub Actions the first successful fetch keeps the verified archive
-# in that job's runner temp directory, so later writes do not need the network.
-# Tests can name a stand-in with $RELEASE_PUSH_LEAK_ENGINE instead.
-leak_guard() {
-  local write=$1 assets=() texts=() asset listed material='' dir archive cached='' reused=false status=0 index=0
-  local setup="the leak guard could not run, so $write is refused and nothing was written:"
-  shift
-  while [ $# -gt 0 ]; do
-    case $1 in
-      --) shift; texts=("$@"); break ;;
-      *) assets+=("$1"); shift ;;
-    esac
-  done
-  if [ -z "$leak_engine" ]; then
-    leak_rules="$(dirname -- "${BASH_SOURCE[0]}")/../private-names.toml"
-    [ -f "$leak_rules" ] ||
-      fail_error "$setup the rule file .github/private-names.toml is not in this checkout"
-    if [ -n "${RELEASE_PUSH_LEAK_ENGINE:-}" ]; then
-      leak_engine=$RELEASE_PUSH_LEAK_ENGINE
-    else
-      if [ "${GITHUB_ACTIONS:-}" = true ] && [ -n "${RUNNER_TEMP:-}" ]; then
-        dir=$(mktemp -d "$RUNNER_TEMP/release-push.XXXXXXXX")
-        cached="$RUNNER_TEMP/release-push-gitleaks-$leak_engine_sha256.tar.gz"
-      else
-        dir=$(mktemp -d)
-      fi
-      on_exit_remove "$dir"
-      archive=$dir/gitleaks.tar.gz
-      if [ -n "$cached" ] && { [ -e "$cached" ] || [ -L "$cached" ]; }; then
-        [ -f "$cached" ] && [ ! -L "$cached" ] && cp -- "$cached" "$archive" ||
-          fail_error "$setup the job's scanner archive could not be read"
-        reused=true
-      else
-        curl --fail --silent --show-error --location --retry 3 --retry-all-errors --max-time 120 \
-          --output "$archive" "$leak_engine_url" ||
-          fail_error "$setup $leak_engine_url could not be fetched"
-      fi
-      printf '%s  %s\n' "$leak_engine_sha256" "$archive" > "$dir/SHA256SUMS"
-      sha256sum --check --strict "$dir/SHA256SUMS" > /dev/null ||
-        fail_error "$setup the scanner archive is not the pinned bytes, sha256 $leak_engine_sha256"
-      if [ -n "$cached" ] && ! "$reused"; then
-        ln -T -- "$archive" "$cached" ||
-          fail_error "$setup the verified scanner archive could not be saved for the job"
-      fi
-      tar -xzf "$archive" -C "$dir" gitleaks ||
-        fail_error "$setup the fetched archive holds no gitleaks binary"
-      leak_engine=$dir/gitleaks
-    fi
-    # The probe: a text no rule of the file matches must scan clean. A rule file
-    # the engine cannot read is met here, once, instead of passing as a clean
-    # scan at every write.
-    printf 'release-push.sh leak guard probe\n' |
-      "$leak_engine" stdin --config "$leak_rules" --no-banner \
-        --ignore-gitleaks-allow --exit-code "$leak_found" > /dev/null 2>&1 ||
-      status=$?
-    [ "$status" = 0 ] ||
-      fail_error "$setup gitleaks exited $status over a text no rule matches, so the rule file .github/private-names.toml does not parse, or this gitleaks refused it"
-  fi
-  for asset in "${texts[@]}"; do material+=$asset$'\n'; done
-  for asset in "${assets[@]}"; do
-    index=$((index + 1))
-    material+=$asset$'\n'
-    case $asset in
-      *.tgz | *.tar.gz)
-        listed=$(tar -tzf "$asset" 2> /dev/null) ||
-          fail_error "$setup asset $index of ${#assets[@]} could not be listed as a gzipped tar" ;;
-      *.zip)
-        listed=$(unzip -Z1 "$asset" 2> /dev/null) ||
-          fail_error "$setup asset $index of ${#assets[@]} could not be listed as a zip" ;;
-      *)
-        listed=$(cat -- "$asset" 2> /dev/null) ||
-          fail_error "$setup asset $index of ${#assets[@]} is no archive this lane lists and could not be read" ;;
-    esac
-    material+=$listed$'\n'
-  done
-  status=0
-  # --ignore-gitleaks-allow turns off the engine's own inline escape. gitleaks
-  # drops every finding of a line holding `gitleaks:allow`, and
-  # .github/scripts/check-private-names.sh, the script these rules are ported
-  # from, honours no such thing: left on, a release note or an archive member
-  # name carrying that comment would publish a private name this lane is here
-  # to refuse. The daemon's own engine is turned off the same way
-  # (packages/daemon/internal/leakguard/rules.go). The cost is that a
-  # legitimate text holding those two words beside a name of one of the three
-  # classes is refused like any other, and its writer rewrites the name.
-  printf '%s' "$material" |
-    "$leak_engine" stdin --config "$leak_rules" --no-banner \
-      --ignore-gitleaks-allow --exit-code "$leak_found" > /dev/null 2>&1 ||
-    status=$?
-  case $status in
-    0) ;;
-    "$leak_found")
-      fail_error "this repository's private-name rules refused $write, so nothing was written. Neither the text that matched nor the class it matched is printed here: this repository's Actions log is world-readable. Run .github/scripts/check-private-names.sh over what this step publishes, where a person alone reads it, to find it." ;;
-    *) fail_error "$setup gitleaks exited $status over the material of $write" ;;
-  esac
-}
-
-ssh_dir=''
-
-deploy_key_env() {
-  local key known_hosts
-  [ -z "$ssh_dir" ] || return 0
-  [ -n "${DEPLOY_KEY:-}" ] || fail_error "DEPLOY_KEY holds the deploy key to reach GitHub with; it is unset or empty."
-  [ -n "${GITHUB_REPOSITORY:-}" ] || fail_error "GITHUB_REPOSITORY names the repository on GitHub; it is unset or empty."
-  ssh_dir=$(mktemp -d)
-  on_exit_remove "$ssh_dir"
-  (
-    umask 077
-    printf '%s\n' "$DEPLOY_KEY" > "$ssh_dir/key"
-    github_known_hosts > "$ssh_dir/known_hosts"
-  )
-  printf -v key '%q' "$ssh_dir/key"
-  printf -v known_hosts '%q' "$ssh_dir/known_hosts"
-  export GIT_SSH_COMMAND="ssh -F /dev/null -i $key -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=$known_hosts -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes"
-  remote="git@github.com:$GITHUB_REPOSITORY.git"
-}
-
 # Every role loads its rebuilt generated plugins under legion/roles/<role>/<plugin>:
-# one plugin for each source in the role skill table (packages/pi-shared/src/role-skills.json).
+# one plugin for each source in the role skill table (packages/pi-shared/src/role-skills.json). A role
+# whose program the launcher runs loads none of them: it gets the agents under legion/roles/<role>/agents.
 # No legacy root plugin is generated or packed.
 built_roles=(architect planner implementer tester reviewer merger controller)
 built_plugins='legion|superpowers|compound-engineering'
@@ -249,7 +81,7 @@ declare -A skill_scripts=(
 declare -A skill_siblings=([executing-plans]='subagent-driven-development')
 
 check_built() {
-  local tar_file=$1 shown_tar names listing i member mode shown need role skill sibling script roles root
+  local tar_file=$1 shown_tar names listing i member mode size shown need role skill sibling script roles root
   local -a members modes
   local -A regular=() executable=() role_agents=()
   roles=$(IFS='|' && printf '%s' "${built_roles[*]}")
@@ -288,9 +120,10 @@ check_built() {
         [[ $member == legion/codex-role-server.js || $member == legion/THIRD_PARTY_NOTICES ]] ||
         [[ $member =~ ^$root/($built_plugins)/(\.claude-plugin/(plugin\.json)?|skills/.*)?$ ]] ||
         [[ $member =~ ^$root/legion/(agents/.*|hooks/(hooks\.json)?)$ ]] ||
+        [[ $member =~ ^$root/agents/([A-Za-z0-9_-]+\.md)?$ ]] ||
         [[ $member =~ ^$root/(superpowers|compound-engineering)/LICENSE$ ]]
     }; then
-      fail_error "$shown is no part of a role's generated plugins, legion/roles/<role>/<plugin>: each plugin's .claude-plugin/plugin.json and skills/, legion's agents/ and hooks/hooks.json, and another plugin's LICENSE"
+      fail_error "$shown is no part of a role's generated plugins, legion/roles/<role>/<plugin>: each plugin's .claude-plugin/plugin.json and skills/, legion's agents/ and hooks/hooks.json, and another plugin's LICENSE; nor one of its agents, legion/roles/<role>/agents/<agent>.md"
     fi
     if [[ $mode == -* ]]; then
       if [ "${mode:3:1}${mode:6:1}${mode:9:1}" != --- ]; then
@@ -302,6 +135,10 @@ check_built() {
         executable[$member]=1
       fi
       [[ $member =~ ^legion/roles/([^/]+)/legion/agents/ ]] && role_agents[${BASH_REMATCH[1]}]=1
+      if [[ $member =~ ^$root/agents/ ]]; then
+        read -r _ _ size _ <<<"${modes[i]}"
+        [ "$size" != 0 ] || fail_error "$shown is empty"
+      fi
       regular[$member]=1
     fi
   done
@@ -323,6 +160,12 @@ check_built() {
     if [ -z "${role_agents[$role]:-}" ]; then
       fail_error "$shown_tar holds no file under legion/roles/$role/legion/agents/, which every build of the plugin fills"
     fi
+    for member in "${!regular[@]}"; do
+      [[ $member == "legion/roles/$role/legion/agents/"*.md ]] || continue
+      need="legion/roles/$role/agents/${member##*/}"
+      [ -n "${regular[$need]:-}" ] ||
+        fail_error "$shown_tar holds no $need, the copy of $member for a program that loads no plugin"
+    done
     # The scripts a skill of the row runs by their path: executable wherever that skill is, and
     # beside each sibling skill whose scripts it runs.
     for skill in "${!skill_scripts[@]}"; do
@@ -356,29 +199,109 @@ extract_built() {
   tar -xf "$tar_file" -C packages/claude-envoy --no-same-owner || fail_error "extracting $shown_tar into packages/claude-envoy failed"
 }
 
-legion_targets() {
-  local file listed entry
+release_targets() {
+  local name=$1 key=$2 file listed entry
   local -a entries targets=()
-  file="$(dirname -- "${BASH_SOURCE[0]}")/../go-release-targets.json"
+  local -A seen=()
+  local refuse="::error file=.github/$name::release-push.sh $command"
+  file="$(dirname -- "${BASH_SOURCE[0]}")/../$name"
   # One line for each entry, as JSON, so an entry that holds a newline or is no string is still
   # one line, and is refused below.
-  if ! listed=$(jq -r '.legion | if type == "array" then .[] | tojson else error("its legion key is no list") end' "$file" 2>&1); then
-    echo "::error file=.github/go-release-targets.json::release-push.sh legion-targets: could not read the legion targets of $file: $listed" >&2
+  if ! listed=$(jq -rs --arg key "$key" 'if length != 1 then error("it holds \(length) JSON documents, not one") else .[0] end | .[$key] | if type == "array" then .[] | tojson else error("its \($key) key is no list") end' "$file" 2>&1); then
+    echo "$refuse: could not read the $key targets of $file: $listed" >&2
     exit 1
   fi
   if [ -z "$listed" ]; then
-    echo "::error file=.github/go-release-targets.json::release-push.sh legion-targets: .github/go-release-targets.json lists no legion target; refusing the list" >&2
+    echo "$refuse: .github/$name lists no $key target; refusing the list" >&2
     exit 1
   fi
   mapfile -t entries <<<"$listed"
   for entry in "${entries[@]}"; do
     if ! [[ $entry =~ ^\"([a-z0-9]+/[a-z0-9]+)\"$ ]]; then
-      echo "::error file=.github/go-release-targets.json::release-push.sh legion-targets: the legion target $entry is not <os>/<arch>, two names of lower-case letters and digits on each side of one /; refusing the list" >&2
+      echo "$refuse: the $key target $entry is not <os>/<arch>, a name of lower-case letters and digits on each side of one /; refusing the list" >&2
       exit 1
     fi
+    if [ -n "${seen[${BASH_REMATCH[1]}]+x}" ]; then
+      echo "$refuse: the $key target $entry is listed twice, and each target is built once; refusing the list" >&2
+      exit 1
+    fi
+    seen[${BASH_REMATCH[1]}]=1
     targets+=("${BASH_REMATCH[1]}")
   done
+  if [ -z "${seen[linux/amd64]+x}" ]; then
+    echo "$refuse: .github/$name lists no linux/amd64 $key target, and the release smoke-tests the $key build of linux/amd64; refusing the list" >&2
+    exit 1
+  fi
   printf '%s\n' "${targets[@]}"
+}
+
+gather_assets() {
+  local usage="usage: release-push.sh gather-assets <from> <to> <artifact-prefix> <file>... -- <target>..."
+  [ $# -ge 3 ] || fail_error "$usage"
+  local from=${1%/} to=${2%/} prefix=$3 file entry name index
+  local -a templates=() targets=() dirs=() unexpected=() missing=() files sources=() gathered=()
+  local -A wanted=()
+  shift 3
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do
+    templates+=("$1")
+    shift
+  done
+  [ $# -gt 0 ] || fail_error "$usage"
+  shift
+  [ ${#templates[@]} -gt 0 ] || fail_error "no <file> comes before --; $usage"
+  [ $# -gt 0 ] || fail_error "no <target> follows --; $usage"
+  targets=("$@")
+  if [ -L "$from" ] || { [ -e "$from" ] && [ ! -d "$from" ]; }; then
+    fail_error "$(quote_all "$from") is not a directory"
+  fi
+  [ ! -e "$to" ] && [ ! -L "$to" ] || fail_error "$(quote_all "$to") is there already; gather-assets makes it"
+
+  for index in "${!targets[@]}"; do
+    dirs+=("$from/$prefix$index")
+    wanted[$prefix$index]=1
+  done
+  if [ ! -d "$from" ]; then
+    for index in "${!targets[@]}"; do
+      missing+=("$prefix$index")
+    done
+  elif [ ${#targets[@]} -eq 1 ] && [ ! -e "${dirs[0]}" ] && [ ! -L "${dirs[0]}" ] &&
+    [ -n "$(find "$from" -mindepth 1 -maxdepth 1 ! -type d -print -quit)" ]; then
+    dirs=("$from")
+  else
+    if ! find "$from" -mindepth 1 -maxdepth 1 -printf '%f\0' | sort -z |
+      while IFS= read -r -d '' entry; do
+        [ -n "${wanted[$entry]+x}" ] || unexpected+=("$entry")
+      done; then
+      fail_error "listing $(quote_all "$from") failed"
+    fi
+    for index in "${!targets[@]}"; do
+      [ -e "${dirs[index]}" ] || [ -L "${dirs[index]}" ] || missing+=("$prefix$index")
+    done
+  fi
+  if [ ${#missing[@]} -gt 0 ] || [ ${#unexpected[@]} -gt 0 ]; then
+    [ ${#missing[@]} -eq 0 ] ||
+      echo "::error::release-push.sh $command: $(quote_all "$from") lacks the artifacts $(quote_all "${missing[@]}")" >&2
+    [ ${#unexpected[@]} -eq 0 ] ||
+      echo "::error::release-push.sh $command: $(quote_all "$from") holds artifacts the build does not upload: $(quote_all "${unexpected[@]}")" >&2
+    exit 1
+  fi
+
+  for index in "${!targets[@]}"; do
+    files=()
+    for file in "${templates[@]}"; do
+      files+=("${file//\{\}/${targets[index]/\//-}}")
+    done
+    check_hand_over "${dirs[index]}" "the build of ${targets[index]} does not make" "${files[@]}"
+    for name in "${files[@]}"; do
+      [ -s "${dirs[index]}/$name" ] || fail_error "$(quote_all "${dirs[index]}/$name") is empty"
+      sources+=("${dirs[index]}/$name")
+      gathered+=("$name")
+    done
+  done
+  mkdir -- "$to" || fail_error "making $(quote_all "$to") failed"
+  for index in "${!sources[@]}"; do
+    mv -- "${sources[index]}" "$to/${gathered[index]}" || fail_error "moving $(quote_all "${sources[index]}") into $(quote_all "$to") failed"
+  done
 }
 
 check_hand_over() {
@@ -462,65 +385,6 @@ run_commit_sha() {
   printf '%s\n' "$sha"
 }
 
-readonly pin_branch=release-pin
-readonly pins_file=packages/envoy/scripts/dispatch-build-pins.txt
-readonly pin_tag_prefix=legion-envoy-v
-
-# pin_commit_for <tag> [<run commit>]: write the commit that moves PREVIOUS_RELEASE_COMMIT of
-# $pins_file to the release commit <tag> names, on that commit, with git's plumbing alone (no
-# checkout, index or work tree of the clone is written), and set pin_commit to it. Its author is
-# github-actions[bot], both its dates are the release commit's, it is never signed, and its
-# message names the release, so one release has one pin commit wherever it is written: push-pin
-# pushes it and pin-commit prints it. With <run commit>, a tag on another commit is refused before
-# anything is written. It also sets release_commit, pinned (the commit the release's file pins)
-# and pin_message.
-pin_commit_for() {
-  local tag=$1 listed mode text blob scratch tree date
-  release_commit=$(git rev-parse -q --verify "refs/tags/$tag^{commit}") ||
-    fail_error "this clone has no tag $(quote_all "$tag")"
-  [ -z "${2:-}" ] || [ "$release_commit" = "$2" ] ||
-    fail_error "the tag $(quote_all "$tag") names $release_commit, not the run's commit $2"
-  listed=$(git ls-tree "$release_commit" -- "$pins_file") || fail_error "reading $pins_file at $release_commit failed"
-  [[ $listed =~ ^(100644|100755)\ blob\ [0-9a-f]{40}$'\t' ]] ||
-    fail_error "$release_commit holds no regular file $pins_file"
-  mode=${listed%% *}
-  text=$(git cat-file blob "$release_commit:$pins_file") || fail_error "reading $pins_file at $release_commit failed"
-  pinned=$(printf '%s\n' "$text" | sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p')
-  is_commit_sha "$pinned" ||
-    fail_error "$pins_file at $release_commit gives PREVIOUS_RELEASE_COMMIT no single commit of 40 lower-case hex"
-  pin_message="ci(dispatch): the two-build tests' previous release is $tag"
-  blob=$(printf '%s\n' "$text" | sed "s/^PREVIOUS_RELEASE_COMMIT=.*/PREVIOUS_RELEASE_COMMIT=$release_commit/" |
-    git hash-object -w --stdin) || fail_error "writing the moved $pins_file failed"
-  scratch=$(mktemp -d)
-  on_exit_remove "$scratch"
-  GIT_INDEX_FILE=$scratch/index git read-tree "$release_commit" || fail_error "reading the tree of $release_commit failed"
-  GIT_INDEX_FILE=$scratch/index git update-index --cacheinfo "$mode,$blob,$pins_file" || fail_error "moving $pins_file in the index failed"
-  tree=$(GIT_INDEX_FILE=$scratch/index git write-tree) || fail_error "writing the tree failed"
-  # Gone before any push, so nothing of this command is on disk while it pushes.
-  rm -rf -- "$scratch"
-  date=$(git -c log.showSignature=false log -1 --format=%cI "$release_commit") || fail_error "reading the date of $release_commit failed"
-  # The identity as environment variables, which git takes over any user.name or GIT_AUTHOR_* of
-  # the reader's own, so pin-commit in an agent's pane prints the commit push-pin pushed.
-  pin_commit=$(GIT_AUTHOR_NAME='github-actions[bot]' GIT_AUTHOR_EMAIL='41898282+github-actions[bot]@users.noreply.github.com' \
-    GIT_COMMITTER_NAME='github-actions[bot]' GIT_COMMITTER_EMAIL='41898282+github-actions[bot]@users.noreply.github.com' \
-    GIT_AUTHOR_DATE=$date GIT_COMMITTER_DATE=$date \
-    git -c i18n.commitEncoding=UTF-8 commit-tree --no-gpg-sign "$tree" -p "$release_commit" -m "$pin_message") ||
-    fail_error "writing the commit failed"
-}
-
-# genuine_pin <head> <held>: true when <head> is the commit pin-commit gives a $pin_tag_prefix tag
-# of this clone that names <held>, as push-pin pushed it; a head anyone else wrote is not.
-genuine_pin() {
-  local head=$1 held=$2 candidate expected
-  while IFS= read -r candidate; do
-    # An empty exit list in the subshell: pin_commit_for's on_exit_remove sets the EXIT trap over
-    # the list it holds, and a copy holding push-pin's key directory would delete the key on exit.
-    expected=$( (exit_removes=(); pin_commit_for "$candidate" && printf '%s\n' "$pin_commit") 2> /dev/null) || continue
-    [ "$expected" = "$head" ] && return 0
-  done < <(git tag --points-at "$held" --list "$pin_tag_prefix*")
-  return 1
-}
-
 # A package directory for fold-orphans and fold-check.
 # It goes into paths and pathspecs, so package_dir_re keeps it free of
 # pathspec magic (a leading ':') and of glob characters and it needs no
@@ -582,12 +446,6 @@ fragments_of() {
   fi
 }
 
-# unlisted_files <package-dir>...: set unlisted to every path HEAD's tree holds
-# under the .changes/ of a package no <package-dir> names, sorted; an empty
-# array when there is none. fold-orphans refuses them (the header's paragraph
-# for it). It reads HEAD's tree, as fragments_of does, never the working tree,
-# and the package a path belongs to is read from the path with a bash regex, so
-# the only pathspec is packages/, which holds no magic.
 unlisted_files() {
   local dir path listed=' '
   unlisted=()
@@ -596,16 +454,16 @@ unlisted_files() {
   done
   # pipefail gives git's status: a listing git could not make read no file, and
   # is refused rather than taken for a tree holding none.
-  if ! git ls-tree -r -z --name-only HEAD -- packages/ |
+  if ! git ls-tree -r -z --name-only HEAD -- packages/ plugins/ |
     while IFS= read -r -d '' path; do
-      [[ $path =~ ^(packages/[^/]+)/\.changes/ ]] || continue
+      [[ $path =~ ^((packages|plugins)/[^/]+)/\.changes/ ]] || continue
       [[ $listed == *" ${BASH_REMATCH[1]} "* ]] || unlisted+=("$path")
     done; then
-    fail_error "listing the files HEAD holds under packages/ failed, so none of them was read"
+    fail_error "listing the files HEAD holds under packages/ and plugins/ failed, so none of them was read"
   fi
   if [ ${#unlisted[@]} -gt 0 ]; then
     printf '%s\0' "${unlisted[@]}" | LC_ALL=C sort -z | mapfile -d '' -t unlisted ||
-      fail_error "sorting the files under packages/ failed"
+      fail_error "sorting the files under packages/ and plugins/ failed"
   fi
 }
 
@@ -652,12 +510,6 @@ render_notes() {
 }
 
 case "$command" in
-  scan-release)
-    [ $# -ge 3 ] || fail_error "usage: release-push.sh scan-release <tag> <notes-file> <asset>..."
-    tag=$2 notes=$3
-    shift 3
-    leak_guard 'the release upload' "$@" -- "$tag" "$(<"$notes")"
-    ;;
   add-asset)
     usage='usage: release-push.sh add-asset <tag> <asset>'
     if [ $# -ne 3 ]; then
@@ -683,7 +535,6 @@ case "$command" in
     fi
     [ "$draft" = false ] ||
       fail_error "GitHub's release lookup for $tag answered $(quote_all "$draft") for draft, not false, so nothing was put on it"
-    leak_guard 'the new asset upload to the published release' "$asset" --
     # No --clobber: an asset of that name the release holds is refused, by gh from its own read of
     # the release, or by GitHub for one an asset took since (docs.github.com, REST API, "Upload a
     # release asset": a second asset of one name is refused until the first is deleted), and
@@ -792,77 +643,6 @@ case "$command" in
     echo "The published release $tag lacks $(quote_all "${missing[@]}"): this run builds it at its tag's commit and uploads those files alone" >&2
     echo action=finish
     ;;
-  push-pin)
-    [ $# -eq 2 ] || fail_error "usage: release-push.sh push-pin <tag>"
-    tag=$2
-    [[ $tag == "$pin_tag_prefix"* ]] ||
-      fail_error "the tag $(quote_all "$tag") is no $pin_tag_prefix* release: release-pin pins the previous Dispatch release alone"
-    tag_ref="refs/tags/$tag"
-    git check-ref-format "$tag_ref" > /dev/null 2>&1 ||
-      fail_error "invalid release tag; refusing it"
-    run_commit_sha
-    if ! git show-ref --verify --quiet "$tag_ref"; then
-      tag_refs=$(git ls-remote --refs origin "$tag_ref" 2> /dev/null) ||
-        fail_error "reading the requested release tag from origin failed"
-      tag_object=''
-      while IFS=$'\t' read -r object ref; do
-        [ "$ref" != "$tag_ref" ] || tag_object=$object
-      done <<< "$tag_refs"
-      [[ $tag_object =~ ^[0-9a-f]{40}$ ]] ||
-        fail_error "origin has no requested release tag"
-      git fetch -q --no-tags --no-write-fetch-head origin "$tag_object:$tag_ref" > /dev/null 2>&1 ||
-        fail_error "fetching the requested release tag from origin failed"
-    fi
-    pin_commit_for "$tag" "$GITHUB_SHA"
-    # Before the deploy key is written at all: the branch's name and the commit's message are what
-    # this write puts on GitHub beside the moved line.
-    leak_guard 'the pin push' -- "$pin_branch" "$pin_message"
-    commit=$pin_commit
-    deploy_key_env
-    # A re-run of an older release's job must not move the pin back. main is protected, so a main
-    # that already pins a commit this release's commit is an ancestor of (as after the pin pull
-    # request merged and the branch was deleted) means no move. The branch is not protected, so it
-    # is believed only when its head is the pin commit of the release it names (genuine_pin);
-    # any other head is replaced.
-    main_head=$(git ls-remote "$remote" refs/heads/main | cut -f1) || fail_error "reading main's head failed"
-    if [ -n "$main_head" ]; then
-      git fetch -q --no-tags --no-write-fetch-head "$remote" "$main_head" ||
-        fail_error "fetching main's head $main_head failed"
-      main_pin=$(git cat-file blob "$main_head:$pins_file" 2> /dev/null | sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p') || main_pin=
-      if is_commit_sha "$main_pin" && git merge-base --is-ancestor "$GITHUB_SHA" "$main_pin" 2> /dev/null; then
-        echo "::notice::main already pins $main_pin, which holds this release's $GITHUB_SHA, so $pin_branch is left as it is"
-        exit 0
-      fi
-    fi
-    branch_head=$(git ls-remote "$remote" "refs/heads/$pin_branch" | cut -f1) ||
-      fail_error "reading the head of $pin_branch failed"
-    if [ -n "$branch_head" ]; then
-      git fetch -q --no-tags --no-write-fetch-head "$remote" "$branch_head" ||
-        fail_error "fetching $pin_branch's head $branch_head failed"
-      held=$(git cat-file blob "$branch_head:$pins_file" 2> /dev/null | sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p') || held=
-      if is_commit_sha "$held" && [ "$held" != "$GITHUB_SHA" ] &&
-        git merge-base --is-ancestor "$GITHUB_SHA" "$held" 2> /dev/null && genuine_pin "$branch_head" "$held"; then
-        echo "::notice::$pin_branch already pins $held, a later release than this release's $GITHUB_SHA, so it stays at $branch_head"
-        exit 0
-      fi
-    fi
-    # One branch for every release, moved to each, so no release leaves a branch nobody merges:
-    # INFRA's controller opens or updates the one pull request from it (INFRA-7803's spec, "Who
-    # moves the pins").
-    if ! git push --force "$remote" "$commit:refs/heads/$pin_branch"; then
-      head=$(git ls-remote "$remote" "refs/heads/$pin_branch" | cut -f1)
-      fail_error "pushing $pin_branch was refused; its head is $(quote_all "${head:-none}"), not this job's commit $commit"
-    fi
-    head=$(git ls-remote "$remote" "refs/heads/$pin_branch" | cut -f1)
-    [ "$head" = "$commit" ] ||
-      fail_error "after the push, $pin_branch holds $(quote_all "${head:-none}"), not this job's commit $commit"
-    echo "pushed $pin_branch at $commit, which moves PREVIOUS_RELEASE_COMMIT from $pinned to $GITHUB_SHA"
-    ;;
-  pin-commit)
-    [ $# -eq 2 ] || fail_error "usage: release-push.sh pin-commit <tag>"
-    pin_commit_for "$2"
-    printf '%s\n' "$pin_commit"
-    ;;
   check-built)
     [ $# -eq 2 ] || fail_error "usage: release-push.sh check-built <tar>"
     check_built "$2"
@@ -879,12 +659,19 @@ case "$command" in
     handed_version "$2" "$3"
     handed_tag "$2" "$3" "$4" "${@:5}"
     ;;
-  legion-targets)
+  legion-targets | infra-targets)
     if [ $# -ne 1 ]; then
-      echo "::error::release-push.sh legion-targets takes no argument; usage: release-push.sh legion-targets" >&2
+      echo "::error::release-push.sh $command takes no argument; usage: release-push.sh $command" >&2
       exit 1
     fi
-    legion_targets
+    if [ "$command" = legion-targets ]; then
+      release_targets go-release-targets.json legion
+    else
+      release_targets envoy-infra-targets.json envoy-infra
+    fi
+    ;;
+  gather-assets)
+    gather_assets "${@:2}"
     ;;
   fold-orphans)
     shift

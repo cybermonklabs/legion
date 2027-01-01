@@ -1,9 +1,11 @@
+//go:build testhooks
+
 package store
 
 import "fmt"
 
-func rowSecurityGoingLocksSQL(classes RowSecurityList) (string, error) {
-	body, err := RowSecurityLockBodySQL(classes, []RowSecurityLockInput{
+func rowSecurityGoingLocks(classes RowSecurityList) (string, error) {
+	body, err := rowSecurityLockBody(classes, []RowSecurityLockInput{
 		{
 			Table: "going_request_sources",
 			Rows: `select input_request_id as request_id, source.kind, source.item_id
@@ -16,7 +18,7 @@ from unnest(comment_ids) as post(id)
 union all
 select input_request_id, null::uuid, post.id from unnest(message_ids) as post(id)`,
 		},
-	})
+	}, false)
 	if err != nil {
 		return "", err
 	}

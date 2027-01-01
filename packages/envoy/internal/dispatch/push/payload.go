@@ -10,41 +10,15 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
-	"github.com/yuin/goldmark/text"
+	gmtext "github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
 )
 
 const maxWaitingIDs = 50
-
-type waitingForPerson struct {
-	pairs      map[string]WaitingPair
-	ids        []string
-	checked    bool
-	membership error
-}
-
-func populateWaiting(people map[string]*waitingForPerson, pairs []WaitingPair) {
-	for _, pair := range pairs {
-		if p := people[pair.Login]; p != nil {
-			p.pairs[pair.AskID] = pair
-		}
-	}
-	for _, p := range people {
-		p.sortIDs()
-	}
-}
-
-func (p *waitingForPerson) sortIDs() {
-	p.ids = p.ids[:0]
-	for id := range p.pairs {
-		p.ids = append(p.ids, id)
-	}
-	slices.Sort(p.ids)
-	p.ids = p.ids[:min(len(p.ids), maxWaitingIDs)]
-}
 
 type notification struct {
 	Title    string           `json:"title"`
@@ -73,7 +47,7 @@ type message struct {
 	AppBadge     int          `json:"app_badge"`
 }
 
-func (s *Sender) payload(pair WaitingPair, person *waitingForPerson, origin string, found time.Time) ([]byte, error) {
+func (s *Sender) payload(pair WaitingPair, waiting []WaitingPair, origin string, found time.Time) ([]byte, error) {
 	if !slices.Contains(s.cfg.ServedOrigins, origin) || slices.Contains(s.cfg.FormerOrigins, origin) {
 		origin = s.cfg.CanonicalOrigin
 	}
@@ -89,16 +63,19 @@ func (s *Sender) payload(pair WaitingPair, person *waitingForPerson, origin stri
 	case pair.DocumentName != nil && pair.DocumentSlug != nil:
 		title = pair.ProjectKey + ": " + *pair.DocumentName
 		navigate = origin + "/projects/" + url.PathEscape(pair.ProjectKey) + "/documents/" + url.PathEscape(*pair.DocumentSlug) + "?ask=" + url.QueryEscape(pair.AskID)
-	case pair.AskID != "":
-		title = "Question"
-		navigate = origin + "/?item=" + url.QueryEscape(pair.AskID)
 	default:
 		return nil, errors.New("push ask has no notification address")
 	}
-	m := message{WebPush: 8030, Mutable: true, AppBadge: len(person.pairs),
+	ids := make([]string, len(waiting))
+	for i := range waiting {
+		ids[i] = waiting[i].AskID
+	}
+	slices.Sort(ids)
+	ids = ids[:min(len(ids), maxWaitingIDs)]
+	m := message{WebPush: 8030, Mutable: true, AppBadge: len(waiting),
 		Notification: notification{
-			Title: firstRunes(title, 200), Body: plainQuestion(pair.Question), Navigate: navigate, Tag: "ask-" + pair.AskID, Lang: "en", Mutable: true,
-			Data: notificationData{AskID: pair.AskID, Waiting: person.ids, Complete: len(person.ids) == len(person.pairs),
+			Title: text.HeadRunes(title, 200), Body: plainQuestion(pair.Question), Navigate: navigate, Tag: "ask-" + pair.AskID, Lang: "en", Mutable: true,
+			Data: notificationData{AskID: pair.AskID, Waiting: ids, Complete: len(ids) == len(waiting),
 				AsOf: pair.AsOf.UTC().Format("2006-01-02T15:04:05.000Z07:00"), FoundAt: found.UTC().Format(time.RFC3339Nano), Navigate: navigate},
 		}}
 	payload, err := json.Marshal(m)
@@ -126,16 +103,6 @@ func (s *Sender) payload(pair WaitingPair, person *waitingForPerson, origin stri
 	return json.Marshal(m)
 }
 
-func firstRunes(s string, n int) string {
-	for i := range s {
-		if n == 0 {
-			return s[:i]
-		}
-		n--
-	}
-	return s
-}
-
 var questionParser = goldmark.New(goldmark.WithExtensions(extension.GFM)).Parser()
 
 func plainQuestion(question string) string {
@@ -151,7 +118,7 @@ func plainQuestion(question string) string {
 			left--
 		}
 	}
-	root := questionParser.Parse(text.NewReader(source))
+	root := questionParser.Parse(gmtext.NewReader(source))
 	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			if node.Type() == ast.TypeBlock && node.NextSibling() != nil {

@@ -15,8 +15,8 @@ import (
 )
 
 func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
-	question := routeKey{"GET", "/api/v1/references/questions"}
-	answers := routeKey{"GET", "/api/v1/agents/{session_id}/answers"}
+	question := routeKey{"GET", "/api/v2/asks"}
+	answers := routeKey{"GET", "/api/v2/agents/{session_id}/answers"}
 	from, err := time.Parse(time.RFC3339, latencyFixtureFrom)
 	if err != nil {
 		t.Fatal(err)
@@ -36,13 +36,13 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 			line(from.Add(2*time.Second), question, 401, 20, 2),
 			line(from.Add(3*time.Second), question, 499, 30, 7),
 			line(to, question, 503, 1000, 8),
-			strings.Replace(line(to, answers, 200, 9, 1), "route="+answers.route, `route="`+answers.route+`"`, 1),
+			strings.Replace(line(to, answers, 200, 9, 1), "route="+answers.route, `route="`+answers.route+`"`, 1) + ` github_calls=0 commit=0123456789abcdef0123456789abcdef01234567`,
 			line(to.Add(time.Second), answers, 200, 800, 700),
 			strings.Replace(valid, `msg="dispatch: request"`, `msg="dispatch: request closed by its client"`, 1),
 			strings.Replace(valid, " elapsed_ms=12", "", 1),
 			valid + ` caller="unterminated`,
 		}, "\n")
-		got, err := readLatencyLog(strings.NewReader(log), from, to)
+		got, err := readLatencyLog(strings.NewReader(log), from, to, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -78,7 +78,7 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				elapsed := append(slices.Repeat([]int64{10}, 94), slices.Repeat([]int64{tc.p95}, 4)...)
 				elapsed = append(elapsed, tc.p99, tc.p99)
-				row := latencyRow{key: question, judged: true, rl: &routeLatency{elapsed: elapsed}}
+				row := latencyRow{key: question, rl: &routeLatency{elapsed: elapsed}}
 				row.judge()
 				if len(row.reasons) != tc.failures {
 					t.Errorf("p95 %d, p99 %d: reasons %v, want %d", tc.p95, tc.p99, row.reasons, tc.failures)
@@ -86,7 +86,7 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 			})
 		}
 		for _, n := range []int{1, 2} {
-			row := latencyRow{key: question, judged: true, rl: &routeLatency{elapsed: slices.Repeat([]int64{10}, 1000), fiveXX: n}}
+			row := latencyRow{key: question, rl: &routeLatency{elapsed: slices.Repeat([]int64{10}, 1000), fiveXX: n}}
 			row.judge()
 			if len(row.reasons) != n-1 {
 				t.Errorf("%d server errors out of 1000: reasons %v, want %d", n, row.reasons, n-1)
@@ -111,7 +111,7 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 			{"listed route has no lines", 100, 100, 0, 0, 0, 1},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				row := latencyRow{key: answers, judged: true, sched: &scheduledCounts{lines: 1, scheduled: tc.scheduled, sent: tc.sent},
+				row := latencyRow{key: answers, sched: &scheduledCounts{lines: 1, scheduled: tc.scheduled, sent: tc.sent},
 					rl: &routeLatency{elapsed: slices.Repeat([]int64{9}, tc.ok+tc.notModified+tc.rejected),
 						status: map[int]int{200: tc.ok, 304: tc.notModified, 401: tc.rejected}}}
 				row.judge()
@@ -122,8 +122,8 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 		}
 	})
 
-	const empty = "browser GET /api/v1/agents/{empty}/answers?max_chars=8000"
-	const full = "browser GET /api/v1/agents/{full}/answers?max_chars=8000"
+	const empty = "browser GET /api/v2/agents/{empty}/answers?max_chars=8000"
+	const full = "browser GET /api/v2/agents/{full}/answers?max_chars=8000"
 	t.Run("credit", func(t *testing.T) {
 		var sum latencySummary
 		sum.Requests.Routes = map[string]routeSummary{
@@ -135,13 +135,13 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 		if counts[answers] == nil || *counts[answers] != want || *counts[question] != (scheduledCounts{}) || len(credited) != 2 || len(refused) != 0 {
 			t.Errorf("answers route = %+v, want %+v; credits %v refusals %v", counts[answers], want, credited, refused)
 		}
-		const stray = "browser GET /api/v1/references?kind=artifact"
+		const stray = "browser GET /api/v2/references?to={key_ref}"
 		sum.Requests.Routes[stray] = routeSummary{Scheduled: 10, Count: 10}
 		counts, credited, refused = creditMixLines(sum, []routeKey{question, answers})
 		if *counts[answers] != want || *counts[question] != (scheduledCounts{}) || len(credited) != 2 || len(refused) != 1 || !strings.Contains(refused[0], stray) {
 			t.Errorf("an unmatched mix line must be refused without a credit: %v / %v", credited, refused)
 		}
-		twin := routeKey{"GET", "/api/v1/agents/{id}/answers"}
+		twin := routeKey{"GET", "/api/v2/agents/{id}/answers"}
 		counts, credited, refused = creditMixLines(sum, []routeKey{question, answers, twin})
 		if *counts[answers] != (scheduledCounts{}) || *counts[twin] != (scheduledCounts{}) || len(credited) != 0 || len(refused) != 3 {
 			t.Errorf("ambiguous mix lines must be refused without a credit: %v / %v", credited, refused)
@@ -208,7 +208,7 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 		const reason = "the fixture generator fell behind"
 		sum.SetAside = &setAsideSummary{Why: reason}
 		sum.Requests.Routes = map[string]routeSummary{
-			"browser GET /api/v1/references/questions?kind=artifact": {Scheduled: 1, Count: 1},
+			"browser GET /api/v2/asks?source=artifact:{doc}": {Scheduled: 1, Count: 1},
 			empty: {Scheduled: 1, Count: 1},
 		}
 		log := line(from, question, 200, 9, 1) + "\n" + line(from, answers, 200, 4, 1)
@@ -223,10 +223,28 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("empty window has no verdict", func(t *testing.T) {
+		dir := t.TempDir()
+		logPath, windowPath := filepath.Join(dir, "dispatch.log"), filepath.Join(dir, "window-requests.txt")
+		for path, data := range map[string]string{logPath: line(from, question, 200, 9, 1), windowPath: "\n"} {
+			if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var out bytes.Buffer
+		err := serverLatency([]string{"--log", logPath, "--window", windowPath}, &out, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "no verdict") || !strings.Contains(err.Error(), windowPath) {
+			t.Errorf("command verdict = %v, want none, naming %s", err, windowPath)
+		}
+		if report := out.String(); strings.Contains(report, "verdict: pass") || !strings.Contains(report, "verdict: none") {
+			t.Errorf("the report must take no verdict:\n%s", report)
+		}
+	})
 }
 
 func TestServerLatencyJudgesTheRecordedSchedule(t *testing.T) {
-	const route = "GET /api/v1/agents/{session_id}/answers"
+	const route = "GET /api/v2/agents/{session_id}/answers"
 	for _, tc := range []struct {
 		name                                     string
 		scheduled, sent, served, ok, notModified int
@@ -252,7 +270,7 @@ func TestServerLatencyJudgesTheRecordedSchedule(t *testing.T) {
 			}
 			var sum latencySummary
 			sum.Requests.Routes = map[string]routeSummary{
-				"host GET /api/v1/agents/{full}/answers?max_chars=8000": {Scheduled: tc.scheduled, Count: tc.sent},
+				"host GET /api/v2/agents/{full}/answers?max_chars=8000": {Scheduled: tc.scheduled, Count: tc.sent},
 			}
 			out, err := runLatencyFixture(t, log.String(), []string{route}, &sum)
 			if tc.failure == "" {
@@ -279,13 +297,13 @@ func TestServerLatencyJudgesTheRecordedSchedule(t *testing.T) {
 
 func TestServerLatencyCreditsTheRecordedMixLines(t *testing.T) {
 	const (
-		questions = "GET /api/v1/references/questions"
-		answers   = "GET /api/v1/agents/{session_id}/answers"
-		twin      = "GET /api/v1/agents/{id}/answers"
-		qmap      = "browser GET /api/v1/references/questions?kind=artifact"
-		empty     = "host GET /api/v1/agents/{empty}/answers?max_chars=8000"
-		full      = "host GET /api/v1/agents/{full}/answers?max_chars=8000"
-		stray     = "browser GET /api/v1/references?kind=artifact"
+		questions = "GET /api/v2/asks"
+		answers   = "GET /api/v2/agents/{session_id}/answers"
+		twin      = "GET /api/v2/agents/{id}/answers"
+		qmap      = "browser GET /api/v2/asks?source=artifact:{doc}"
+		empty     = "host GET /api/v2/agents/{empty}/answers?max_chars=8000"
+		full      = "host GET /api/v2/agents/{full}/answers?max_chars=8000"
+		stray     = "browser GET /api/v2/references?to={key_ref}"
 	)
 	both := []string{questions, answers}
 	run := func(t *testing.T, routes []string, lines map[string]routeSummary, answered int) (string, error) {
@@ -426,4 +444,129 @@ func latencyCommandCells(t *testing.T, text, route string) map[string]string {
 	}
 	t.Fatalf("report omits route %q", route)
 	return nil
+}
+
+func TestSequencedRouteTagsKeepTheRequestWindow(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "window-requests.txt")
+	const requests = "1 cli GET /api/v2/references?to={key_ref}\n2 cli GET /api/v2/references?from={key_ref}\n3 browser GET-IF /api/v2/issues/{key}/events\n4 browser GET /api/v2/me/inbox\n"
+	if err := os.WriteFile(path, []byte(requests), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, agent string
+		want        bool
+	}{
+		{"unknown tag", "loadgen/1 measured 1 unknown-tag", false},
+		{"invalid sequence", "loadgen/1 measured nope loadgen-route-cost/references-to", false},
+		{"priming", "dispatch-loadgen-conditional", false},
+		{"legacy tag", "Go-http-client/1.1 loadgen-route-cost/references-to", false},
+		{"references to", "loadgen/1 measured 1 loadgen-route-cost/references-to", true},
+		{"references from", "loadgen/1 measured 2 loadgen-route-cost/references-from", true},
+		{"conditional", "loadgen/1 measured 3 dispatch-loadgen-conditional", true},
+		{"plain", "loadgen/1 measured 4", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			window, err := readLatencyWindow(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := window.match(requestLine{agent: tc.agent, routeKey: routeKey{"GET", "/api/v2/me/inbox"}})
+			if err != nil || got != tc.want {
+				t.Fatalf("match %q = %t, %v, want %t", tc.agent, got, err, tc.want)
+			}
+			if tc.want {
+				if _, err := window.match(requestLine{agent: tc.agent}); err == nil || !strings.Contains(err.Error(), "duplicate request") {
+					t.Errorf("duplicate tagged request: %v", err)
+				}
+				window.finish()
+				if window.step != "measured" {
+					t.Errorf("step %q, want measured", window.step)
+				}
+			}
+		})
+	}
+	window, err := readLatencyWindow(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := window.match(requestLine{agent: "loadgen/1 measured 1 loadgen-route-cost/references-to"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := window.match(requestLine{agent: "loadgen/1 other 2 loadgen-route-cost/references-from"}); err == nil || !strings.Contains(err.Error(), "not \"measured\"") {
+		t.Errorf("another step's tagged request: %v", err)
+	}
+}
+
+func TestServerLatencyReadsBothFormsOfTheRequestLine(t *testing.T) {
+	const route = "GET /api/v2/asks"
+	var text strings.Builder
+	writeLatencyRequestLine(&text, route, 200, 12, 4)
+	jsonLine := `{"time":"2026-12-18T17:42:14Z","severity":"INFO","message":"dispatch: request","method":"GET","route":"/api/v2/asks","path":"/api/v2/asks","caller_kind":"token","caller":"person@example.com","user_agent":"loadgen test","status":200,"elapsed_ms":82,"bytes":10,"db_ms":1,"db_calls":1}`
+	warning := `time=2026-12-18T17:42:15Z level=WARN msg="dispatch: request authenticated with a previous shared agent token" entry=2 address=192.0.2.1 user_agent=x path=/api/v2/me`
+	log := text.String() + jsonLine + "\n" + warning + "\n"
+	out, err := runLatencyFixture(t, log, []string{route}, nil)
+	if err != nil {
+		t.Fatalf("server-latency: %v\n%s", err, out)
+	}
+	wantLatencyCells(t, out, route, map[string]string{"count": "2", "max ms": "82", "verdict": "pass"})
+	if !strings.Contains(out, "2 in the window, 0 outside it, 0 malformed; 1 line that are no request line") {
+		t.Errorf("want both lines in the window and the warning passed over:\n%s", out)
+	}
+	out, err = runLatencyFixture(t, log+jsonLine[:len(jsonLine)/2]+"\n", []string{route}, nil)
+	if err == nil || !strings.Contains(err.Error(), "1 malformed request line") || !strings.Contains(out, "malformed request line 4:") {
+		t.Errorf("a cut JSON line was not refused and named: %v\n%s", err, out)
+	}
+	at := time.Date(2026, 12, 18, 17, 42, 14, 0, time.UTC)
+	textLine := strings.TrimSpace(text.String())
+	cut, longer := jsonLine[:len(jsonLine)/2], strings.Replace(jsonLine, `dispatch: request"`, `dispatch: request authenticated with a previous shared agent token"`, 1)
+	frontLost := func(line string) string { return line[strings.Index(line, "INFO")+2:] }
+	cutBehindStatus, _, _ := strings.Cut(textLine, " elapsed_ms=")
+	unclosed := func(agent string) string {
+		return strings.TrimSuffix(strings.Replace(jsonLine, "loadgen test", agent, 1), "}")
+	}
+	const wholeText = `time=2026-12-18T17:42:14Z level=INFO msg="dispatch: roles" roles=api`
+	for _, tc := range []struct {
+		name, line                string
+		from                      time.Time
+		malformed, outside, other int
+	}{
+		{"a cut Cloud line inside the window", cut, at, 1, 0, 0},
+		{"a cut Cloud line outside the window", cut, at.Add(time.Second), 0, 1, 0},
+		{"a cut Cloud line that lost its time too", strings.Replace(cut, `"time":"2026-12-18T17:42:14Z",`, "", 1), at.Add(time.Second), 1, 0, 0},
+		{"a Cloud line that lost its front", frontLost(jsonLine), at, 1, 0, 0},
+		{"a Cloud line behind another writer's partial line", "gc 52 @0.554s 28%: 0.18" + jsonLine, at, 1, 0, 0},
+		{"a Cloud line behind a partial Cloud line from before the window", `{"time":"2026-12-18T17:42:13Z","severity":"IN` + jsonLine, at, 1, 0, 0},
+		{"a Cloud line inside the last member of a Cloud line from before the window", `{"time":"2026-12-18T17:42:13Z","severity":"INFO","message":"dispatch: roles","roles":` + jsonLine, at, 1, 0, 0},
+		{"a Cloud line behind a partial text line from before the window", `time=2026-12-18T17:42:13Z level=INFO msg="dispatch: li` + jsonLine, at, 1, 0, 0},
+		{"a text line behind a partial Cloud line from before the window", `{"time":"2026-12-18T17:42:13Z","severity":"IN` + textLine, at, 1, 0, 0},
+		{"a text line behind a partial text line from before the window", `time=2026-12-18T17:42:13Z level=IN` + textLine, at, 1, 0, 0},
+		{"a text line cut behind its status, and a whole text line right behind it", cutBehindStatus + wholeText, at, 1, 0, 0},
+		{"a text line cut behind its status, a space, and a whole text line", cutBehindStatus + " " + wholeText, at, 1, 0, 0},
+		{"a whole text line with no newline, and a whole text line right behind it", textLine + wholeText, at, 1, 0, 0},
+		{"a whole text line with a second message", textLine + ` msg="dispatch: roles"`, time.Time{}, 1, 0, 0},
+		{"a cut Cloud line outside the window whose user agent is the word time", unclosed("time"), at.Add(time.Second), 0, 1, 0},
+		{"a cut Cloud line outside the window whose user agent holds time=", unclosed("time=3"), at.Add(time.Second), 0, 1, 0},
+		{"a cut text line outside the window", textLine[:len(textLine)-len(" db_ms=4")+3], at.Add(time.Hour), 0, 1, 0},
+		{"a Cloud line that mentions the message inside another value", strings.Replace(jsonLine, `"message":"dispatch: request"`, `"message":"dispatch: note","detail":"\"message\":\"dispatch: request\""`, 1), at, 0, 0, 1},
+		{"a whole line of another message that holds the message in a member of its own", strings.Replace(jsonLine, `"message":"dispatch: request"`, `"message":"dispatch: note","detail":{"message":"dispatch: request"}`, 1), at, 0, 0, 1},
+		{"the same line with a severity the server never writes", strings.NewReplacer(`"severity":"INFO"`, `"severity":"NOTICE"`, `"message":"dispatch: request"`, `"message":"dispatch: note","detail":{"message":"dispatch: request"}`).Replace(jsonLine), at, 0, 0, 1},
+		{"a whole request line with a severity the server never writes", strings.Replace(jsonLine, `"severity":"INFO"`, `"severity":"NOTICE"`, 1), at, 1, 0, 0},
+		{"a Cloud line with a longer message", longer, at, 0, 0, 1},
+		{"a Cloud line with a longer message that lost its front", frontLost(longer), at, 0, 0, 1},
+	} {
+		got, err := readLatencyLog(strings.NewReader(tc.line), tc.from, time.Time{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.malformed) != tc.malformed || got.outside != tc.outside || got.other != tc.other || got.inWindow != 0 {
+			t.Errorf("%s: %d malformed, %d outside, %d unrelated, %d in the window; want %d, %d, %d, 0",
+				tc.name, len(got.malformed), got.outside, got.other, got.inWindow, tc.malformed, tc.outside, tc.other)
+		}
+	}
+	numbered, err := parseRequestLine(strings.Replace(jsonLine, `"user_agent":"loadgen test"`, `"user_agent":"loadgen/1 measured 7","db_wait_ms":140`, 1))
+	if err != nil || numbered.agent != "loadgen/1 measured 7" || !numbered.hasDBWait || numbered.dbWaitMs != 140 {
+		t.Errorf("a numbered JSON line reads as %+v, %v; want its user agent and its 140 ms of pool wait", numbered, err)
+	}
 }

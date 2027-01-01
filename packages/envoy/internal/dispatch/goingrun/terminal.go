@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -43,22 +44,26 @@ func logRecord(ctx context.Context, record modelrun.Record) {
 	modelrun.Log(log.logger, record)
 }
 
-// Stop ends the owner's run. An already terminal run stays unchanged, with no second frame or
-// record. Wrong-owner, missing, and expired runs all return pgx.ErrNoRows.
-func Stop(ctx context.Context, pool *store.Pool, id, login, reason string) error {
+// Stop ends the caller's run. An already terminal run stays unchanged, with no second frame or
+// record. A missing run, an expired one and one that the caller may not read all return pgx.ErrNoRows.
+func Stop(ctx context.Context, pool *store.Pool, id string, caller model.Actor, reason string) error {
+	args, err := readBy(id, caller)
+	if err != nil {
+		return err
+	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
 	var state string
-	if err := tx.QueryRow(ctx, `select r.state from going_runs r where `+visibleRun+` for no key update`, id, login, kept.Seconds()).Scan(&state); err != nil {
-		return hiddenAsMissing(err)
+	if err := tx.QueryRow(ctx, `select r.state from going_runs r where `+visibleRun+` for no key update`, args...).Scan(&state); err != nil {
+		return err
 	}
 	if Ended(state) {
 		return nil
 	}
-	return hiddenAsMissing(commitEnd(ctx, tx, id, End{State: "stopped", Reason: reason}))
+	return commitEnd(ctx, tx, id, End{State: "stopped", Reason: reason})
 }
 
 // Finish persists the worker's terminal state and end frame, but only under its live lease.
