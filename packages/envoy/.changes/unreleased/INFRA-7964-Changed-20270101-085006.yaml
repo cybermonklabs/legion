@@ -6,15 +6,18 @@ body: |-
   of its top layer. Dispatch no longer reads `DISPATCH_MERGE_BOT_STACKS`: the
   server warns where it is set and starts, and `config check` and `migrate`
   accept any value of it. No group leaves a layer out with the reason
-  `stack_not_proven`, and `GET /api/v2/merge-bot/groups` no longer answers a left-out
-  pull request's `own_readiness`. `stack_not_proven` is now a retired reason: the
-  read still answers it for a group that an earlier build recorded, and
-  `merge-bot-check goal` reads such a row as a past left-out, which neither makes
-  the pull request ready nor makes its readiness or its first ready record
-  unknown. `merge-bot-check goal` also reads the head branch of each pull request,
-  and counts an open layer of a chain made by hand, based on the head branch of
-  the pull request below it, toward the branch that chain reaches, not as a pull
-  request with another merge target.
+  `stack_not_proven`, and no group records a left-out pull request's
+  `own_readiness`. `stack_not_proven` is now a retired reason: the reads still
+  answer it for a group that an earlier build recorded, with the `own_readiness`
+  that row holds, and `merge-bot-check goal` reads such a row as a past left-out,
+  which neither makes the pull request ready nor makes its readiness or its first
+  ready record unknown. `merge-bot-check goal` also reads the head branch, the
+  close time and the head repository of each pull request, and counts an open
+  layer of a chain made by hand toward the branch that chain reaches, not as a
+  pull request with another merge target. The layer below is the pull request
+  from the repository, not from a fork, whose head branch is the layer's base and
+  that is open when the layer is ready: a merged or closed pull request whose
+  branch a later one reuses is not a layer.
 time: 2027-01-01T08:50:06Z
 custom:
   Issue: INFRA-7964
