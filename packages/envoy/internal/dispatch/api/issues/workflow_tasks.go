@@ -253,7 +253,7 @@ func taskLaunchOpeningPull(workflow *workflowstore.TaskWorkflow, attempt *workfl
 }
 
 func afterCheckoutMismatch(latest *workflowstore.AttemptLaunch, turn workflowstore.LaunchTurn) bool {
-	return latest != nil && latest.Retired && latest.EndResult == report.CheckoutMismatch && turn.Next
+	return latest != nil && latest.EndResult == report.CheckoutMismatch && turn.Next
 }
 
 func mayTakeNewTaskPlace(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, turn workflowstore.LaunchTurn) bool {
@@ -261,7 +261,7 @@ func mayTakeNewTaskPlace(workflow *workflowstore.TaskWorkflow, a *workflowstore.
 	if latest == nil {
 		return true
 	}
-	if !latest.Retired || !turn.Next {
+	if !turn.Next {
 		return false
 	}
 	if afterCheckoutMismatch(latest, turn) {
@@ -310,7 +310,7 @@ func importedTaskWorktreePlacement(ctx context.Context, tx pgx.Tx, issue, attemp
 		cross join lateral (
 			select imported.attempt
 			from workflow_task_imports i
-			cross join lateral jsonb_array_elements(i.contents->'attempts') imported(attempt)
+			cross join lateral jsonb_array_elements(nullif(i.contents->'attempts', 'null'::jsonb)) imported(attempt)
 			where i.issue_key = a.issue_key and i.plan_id::text = a.plan_id
 			union all
 			select c.contents->'attempt'
@@ -501,7 +501,7 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	launch := workflowstore.RunLaunch{Run: a.ID, Number: number, BindingID: binding, Session: input.Session, AgentKey: agent,
 		Placement: placement, ReadinessRevision: slot.ReadinessRevision,
 		DurableReports: core.V2Query[runLaunchBindingQuery](write.request).ReportWriteRoute != nil}
-	confirmation, err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch, write.review.comparison, write.review.comparisonSupported)
+	confirmation, err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch, turn, write.review.comparison, write.review.comparisonSupported)
 	if err != nil {
 		return nil, legionkit.TaskWriteError(err)
 	}

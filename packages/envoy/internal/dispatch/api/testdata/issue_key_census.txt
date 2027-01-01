@@ -2146,6 +2146,7 @@ path steps/{id} none
 path subscribers/{session_id} none
 path tasks/{task} none
 path threads/{id} none
+path tokens/{id} none
 path unsubscribe-requests/{event_id} none
 path versions/{number} none
 path waits/{id} none

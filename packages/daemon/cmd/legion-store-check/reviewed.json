@@ -489,6 +489,11 @@
       "name": "task_launch_retained_at_close",
       "sha256": "8f650d71714fbf824fb034d7774d5172d50a936c5664ac80bbfe5fddca1d1c4e",
       "effect": "adds"
+    },
+    {
+      "name": "outbox_first_reading",
+      "sha256": "8c2c15ff4530b6d9420d1d6a1b8da0a1af5b173f48023682b956989075802cef",
+      "effect": "adds"
     }
   ],
   "maps": {

@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -18,13 +17,13 @@ func GeneratedMerger(key string) bool {
 }
 
 // ConvertedMerger reports whether a is an attempt of a merger of a pull request that the import of
-// a legacy workflow converted. The import names each such task converted- and a UUID (importUUID,
-// packages/daemon/internal/daemon/task_workflow_import.go); the positional id the store derives
-// for a converted task is converted- and the 32 hex digits of an md5 (task_import.go). A merger
-// that a plan names, even converted-merge, keeps the rules of an ordinary task.
+// a legacy workflow converted (TaskAttempt.Imported): the stored import, or a continuation of it,
+// holds the attempt, or a follows, as its previous attempt (TaskAttempt.Previous), such an attempt
+// of the same task, as when the task takes a new attempt after it is opened again, also under a
+// later plan version. A merger that a plan names keeps the rules of an ordinary task, whatever its
+// id, also where an imported attempt of another role had that id.
 func ConvertedMerger(a *TaskAttempt) bool {
-	id, converted := strings.CutPrefix(a.Definition.ID, "converted-")
-	return converted && uuid.Validate(id) == nil && a.Definition.Role == "merger" && a.Definition.PullRequest > 0
+	return a.Imported && a.Definition.Role == "merger" && a.Definition.PullRequest > 0
 }
 
 // MergerSource returns the work a generated merger attempt merges: its input of the task the
