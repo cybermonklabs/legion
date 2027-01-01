@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func TestBatchedIssueReadAnswersTheSequentialLoadersBytes(t *testing.T) {
@@ -464,6 +465,44 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 	}
 	if again := preparedStatementNames(t, deps.Store); len(again) != len(after) {
 		t.Fatalf("the read after the missing key prepared statements again: %v, where %v were prepared", again, after)
+	}
+}
+
+func TestTheSettingOfTheIssueReadsWaitsEndsWithThem(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	fixture := testserver.BuildFullIssueRead(t, handler)
+	deps.Store = storetest.SingleConnection(t, database)
+	read, err := api.ServerReadIssueForTest(testserver.DirectServer(deps), t.Context(), model.Actor{}, fixture.Key, false, issues.EveryIssueReadPartForTest)
+	if err != nil {
+		t.Fatalf("read the issue: %v", err)
+	}
+	if len(read.Blocks) != 1 || read.ReferencedByCount == nil {
+		t.Fatalf("the read answers blocks %v and the count %v, want one issue and a count", read.Blocks, read.ReferencedByCount)
+	}
+	for _, statement := range []struct {
+		name  string
+		holds []string
+		kept  bool
+	}{
+		{"the issues and plans that wait on the issue", []string{workflowstore.QualifiedNeedsIntoStatement}, true},
+		{"the artifacts, which the batch reads next", []string{documentkit.IssueArtifactsStatementForTest}, false},
+		{"the count of what refers to the issue", []string{"select to_id, count(*)::int from (", "r.to_kind = 'issue'"}, false},
+	} {
+		var kept, anew int64
+		if err := deps.Store.Pool.QueryRow(t.Context(), `
+			select sum(generic_plans), sum(custom_plans) from pg_prepared_statements
+			where (select bool_and(strpos(statement, part) > 0) from unnest($1::text[]) part)
+		`, statement.holds).Scan(&kept, &anew); err != nil {
+			t.Fatalf("read how %s ran: %v", statement.name, err)
+		}
+		if kept+anew != 1 || (kept == 1) != statement.kept {
+			t.Errorf("%s ran %d times with a plan for any value and %d times with one for its own, want once with the plan for any value: %t", statement.name, kept, anew, statement.kept)
+		}
+	}
+	var mode string
+	if err := deps.Store.Pool.QueryRow(t.Context(), `select current_setting('plan_cache_mode')`).Scan(&mode); err != nil || mode != "auto" {
+		t.Errorf("the read leaves plan_cache_mode = %s on its connection, %v, want auto", mode, err)
 	}
 }
 

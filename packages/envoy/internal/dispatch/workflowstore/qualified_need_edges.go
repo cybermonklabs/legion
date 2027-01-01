@@ -63,17 +63,25 @@ var QualifiedNeedsOfStatement = `with ` + newestPlanOf("$1::text[]") + qualified
 // QualifiedNeedsIntoStatement reads QualifiedNeedsInto in one statement: $1 is the targets
 // (text[]); the same columns and order as QualifiedNeedsOfStatement. It finds the issues whose
 // plans name a target as DependentTaskPlans does, by containment on the plan nodes'
-// attributes (workflow_nodes_plan_dependencies), then reads each one's newest plan alone.
+// attributes (workflow_nodes_plan_dependencies), then reads each one's newest plan alone. It
+// searches once for each target, and then reads each plan's issue by the plan's id: PostgreSQL
+// guesses that each target is named by a hundredth of all plans, and for a guess that large it
+// would start parallel workers and read the issue of every plan.
 var QualifiedNeedsIntoStatement = `with waiters as (
 		select distinct membership.to_id as issue
-		from workflow_nodes n join workflow_tuples membership
-		  on membership.from_kind = n.kind and membership.from_id = n.id
-		where n.kind = '` + KindPlan + `' and membership.to_kind = '` + KindIssue + `'
-		  and membership.kind = '` + RelationPartOf + `' and membership.asserted
-		  and n.attributes @> any(array(
-		    select jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object(
-		        'qualified_needs', jsonb_build_array(jsonb_build_object('issue', target.key)))))
-		    from unnest($1::text[]) target(key)))
+		from unnest($1::text[]) target(key)
+		cross join lateral (
+		  select n.id from workflow_nodes n
+		  where n.kind = '` + KindPlan + `' and n.attributes @> jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object(
+		      'qualified_needs', jsonb_build_array(jsonb_build_object('issue', target.key)))))
+		  offset 0
+		) naming
+		cross join lateral (
+		  select t.to_id from workflow_tuples t
+		  where t.from_kind = '` + KindPlan + `' and t.from_id = naming.id and t.to_kind = '` + KindIssue + `'
+		    and t.kind = '` + RelationPartOf + `' and t.asserted
+		  offset 0
+		) membership
 	), ` + newestPlanOf("array(select issue from waiters)") +
 	qualifiedNeedEdges(` and need.value->>'issue' = any($1::text[])`)
 
