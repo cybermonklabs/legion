@@ -75,6 +75,14 @@ class Repository:
         return self.git("rev-parse", "HEAD")
 
 
+def no_closure(script=None):
+    """Set the template replay's Go closure empty. The repositories of InRepository hold no Go tree, so go
+    cannot list the closure there, and plan, which lists it for each change, would run the template replay for
+    every change. A test of the rollback check's own paths, of ci.yaml or of the wait sets it empty;
+    ReplayClosureTest lists real closures."""
+    return patch.object(script or rollback, "closure_changes", return_value=[])
+
+
 class InRepository(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -95,9 +103,11 @@ class InRepository(unittest.TestCase):
 
 
 class PlanTest(InRepository):
-    def plan(self, files):
+    def plan(self, files, listed=False):
+        """Plan the merge that files make, with an empty closure unless listed."""
         merge = self.repo.commit(files)
-        migrations, templates, _ = rollback.plan(self.base, merge)
+        with contextlib.nullcontext() if listed else no_closure():
+            migrations, templates, _ = rollback.plan(self.base, merge)
         return migrations, templates
 
     def ci_yaml(self, old, new):
@@ -118,18 +128,21 @@ class PlanTest(InRepository):
         edited = "alter table claims add column boot_relaunch_owed boolean not null default false check (boot_relaunch_owed);\n"
         self.assertEqual((True, True), self.plan({MIGRATION: edited}))
 
-    def test_a_go_change_whose_closure_is_unknown_needs_the_template_replay_alone(self):
+    def test_a_change_whose_closure_is_unknown_needs_the_template_replay_alone(self):
         # This repository holds no go.work, go.mod or checker source, so the Go closure of the template
-        # replay cannot be listed, and a change in a Go package runs that replay (ReplayClosureTest). The
-        # migration jobs run only for a migration or the check.
+        # replay cannot be listed, and each change runs that replay (ReplayClosureTest): a test can name any
+        # path, so plan lists the closure for a change in no Go package too. The migration jobs run only for
+        # a migration or the check.
         for files in ({TEMPLATE: "package testdb\n\n// changed\n"},
                       {STORE_TEST: "package store\n\nvar stoppedAt testdb.Template\n"},
                       {"packages/daemon/internal/record/main_test.go": "package record\n\nfunc TestMain(m *testing.M) { testpg.Main(\"record\", m.Run) }\n"},
                       {"packages/daemon/internal/store/store.go": "package store\n\nfunc (s *Store) Migrate() {}\n"},
-                      {"packages/daemon/internal/platform/pg/open.go": "package pg\n\nfunc Open() {}\n"}):
+                      {"packages/daemon/internal/platform/pg/open.go": "package pg\n\nfunc Open() {}\n"},
+                      {"README.md": "changed\n"},
+                      {"bazel/images/BUILD.bazel": "# next to the images\n"}):
             with self.subTest(files=list(files)):
                 self.repo.git("reset", "-q", "--hard", self.base)
-                self.assertEqual((False, True), self.plan(files))
+                self.assertEqual((False, True), self.plan(files, listed=True))
 
     def test_a_change_to_the_check_runs_every_job(self):
         for path in (CHECKER, COPY, WORKFLOW_PATH, IMAGES):
@@ -181,7 +194,7 @@ class PlanTest(InRepository):
                             str(clone)], check=True, env=os.environ | ENV)
             os.chdir(clone)
             try:
-                with patch.dict(os.environ, {"GIT_TRACE2_EVENT": str(trace)}):
+                with patch.dict(os.environ, {"GIT_TRACE2_EVENT": str(trace)}), no_closure():
                     migrations, templates, _ = rollback.plan(base, merge)
             finally:
                 os.chdir(self.repo.root)
@@ -212,7 +225,7 @@ class PlanTest(InRepository):
 
 class PlanPathTest(unittest.TestCase):
     def test_an_unrelated_path_with_non_utf8_bytes_needs_no_check(self):
-        with patch.object(rollback, "git", return_value=b"notes-\xff.txt\0"):
+        with patch.object(rollback, "git", return_value=b"notes-\xff.txt\0"), no_closure():
             self.assertEqual((False, False, []), rollback.plan("base", "merge"))
 
 
@@ -337,7 +350,7 @@ class WaitTest(InRepository):
             raise AssertionError(f"read {path}")
 
         printed = io.StringIO()
-        with contextlib.redirect_stdout(printed):
+        with contextlib.redirect_stdout(printed), no_closure():
             self.assertEqual(0, rollback.run_wait(self.env(merge), call=refuse, sleep=refuse))
         self.assertIn("no daemon migration, rollback check or Go closure of the template replay", printed.getvalue())
 
@@ -498,11 +511,13 @@ class PlanJobCase(InRepository):
         return module
 
     def run_plan(self, merge, script=None):
-        """Run the plan job's step, with the merge's copy of the script unless script is given; return its outputs."""
+        """Run the plan job's step, with the merge's copy of the script unless script is given and an empty
+        closure (no_closure); return its outputs."""
         script = script or self.merge_copy(merge)
         with tempfile.TemporaryDirectory() as scratch:
             output = Path(scratch, "output")
-            with patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}), contextlib.redirect_stdout(io.StringIO()):
+            with patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}), contextlib.redirect_stdout(io.StringIO()), \
+                    no_closure(script):
                 script.run_plan(self.base, merge)
             return output.read_text().split()
 
@@ -1314,6 +1329,35 @@ CHECKER_BUILD = CLOSURE_CHECKER + "BUILD.bazel"
 CLOSURE_MAIN = CLOSURE_CHECKER + "main.go"
 GO_MOD_PATH = "packages/daemon/go.mod"
 STORE = "packages/daemon/internal/store/"
+RECORD = "packages/daemon/internal/record/"
+# A record test that reads a file in each form of path plan takes, from record's directory, where it runs.
+READS_TEST = r'''package record
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+var cwFixtures = filepath.Join("..", "..", "..", "contracts", "fixtures", "dispatch-results")
+
+func TestReads(t *testing.T) {
+	for _, path := range []string{
+		filepath.Join("..", "..", "..", "contracts", "fixtures", "dedupe-keys.json"),
+		filepath.Join(cwFixtures, "closed"+".json"),
+		"../../../contracts/notes/one.txt",
+		`../../../contracts/raw.json`,
+		"..\x2f..\u002f..\057contracts/escaped.json",
+		filepath.Join(
+			"..", "..", // up to packages/daemon
+			"..", /* packages */ "envoy", "text", "testdata", "cases.json"),
+	} {
+		if _, err := os.ReadFile(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+'''
 PG = "packages/daemon/internal/platform/pg/"
 PGDUMP = "packages/daemon/internal/platform/pgdump/dump.go"
 UNRELATED = "packages/daemon/internal/unrelated/unrelated.go"
@@ -1658,16 +1702,38 @@ class ReplayClosureTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertSelectsNothing(self.base, {path: text})
 
-    def test_a_change_in_no_go_package_runs_no_go(self):
-        tools = Path(self.scratch, "nogo")
-        tools.mkdir()
-        fake = tools / "go"
-        fake.write_text("#!/bin/sh\nexit 97\n")
-        fake.chmod(0o755)
-        with patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}):
-            self.assertSelectsNothing(self.base, {"README.md": "changed\n", "docs/notes.md": "notes\n"})
-            # Control: the stand-in fails a plan that lists the closure.
-            self.assertSelects(self.base, {UNRELATED: "package unrelated\n\nfunc Unrelated() { _ = 1 }\n"})
+    def test_a_file_a_replayed_test_names_selects_the_template_replay(self):
+        # Tester19718's finding: record's tests read packages/contracts/fixtures, where no Go package is, with
+        # paths such as filepath.Join("..", "..", "..", "contracts", "fixtures", "dedupe-keys.json"). The test
+        # below reads each file in one form of path, and so does testdb's code, from the directory where the
+        # test runs.
+        reads = self.tree_edit({RECORD + "reads_test.go": READS_TEST, "packages/envoy/text/text.go": "package text\n",
+                                "packages/daemon/internal/testpg/testdb/seed.go":
+                                    'package testdb\n\n// seedFile is read from the directory of the test that runs.\nconst seedFile = "../../../contracts/seed.sql"\n'})
+        named = {
+            "a Join of literals": "packages/contracts/fixtures/dedupe-keys.json",
+            "a file in a directory that a Join of literals names": "packages/contracts/fixtures/dispatch-results/closed.json",
+            "a new file in that directory": "packages/contracts/fixtures/dispatch-results/new.json",
+            "one literal": "packages/contracts/notes/one.txt",
+            "a raw literal": "packages/contracts/raw.json",
+            "a literal with escapes": "packages/contracts/escaped.json",
+            "a Join over lines with a comment": "packages/envoy/text/testdata/cases.json",
+            "a literal in a package the replay runs no test of": "packages/contracts/seed.sql",
+            "a .gitattributes above a named file": "packages/contracts/.gitattributes",
+        }
+        for form, path in named.items():
+            with self.subTest(form=form):
+                reasons = self.assertSelects(reads, {path: "changed\n"})
+                self.assertIn(f"changes: {path}", reasons[-1])
+                # Control: before the test names it, the same change selects nothing.
+                self.assertSelectsNothing(self.base, {path: "changed\n"})
+        # Controls: files beside the named ones, which no test names, and one below packages/daemon/internal,
+        # the directory above record that the test's ".." names before it joins more.
+        for path in ("packages/contracts/fixtures/other.json", "packages/contracts/notes/two.txt",
+                     "packages/envoy/text/testdata/other.json", "packages/contracts/other/.gitattributes",
+                     "packages/daemon/internal/unrelated/testdata/golden.txt"):
+            with self.subTest(path=path):
+                self.assertSelectsNothing(reads, {path: "changed\n"})
 
     def test_data_of_a_replayed_package_and_the_files_it_builds_with_select_the_template_replay(self):
         for path, text in ((STORE + "testdata/golden.txt", "changed\n"),

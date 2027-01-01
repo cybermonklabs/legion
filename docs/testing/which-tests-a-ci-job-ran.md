@@ -42,8 +42,8 @@ A pull request whose merge changes daemon migrations (`packages/daemon/internal/
 As its last step, after the test reports are uploaded, `ci` waits for a run of that workflow for the same pull request number and head commit.
 It judges that run's newest attempt, and waits again when a re-run of the run starts while it reads the result.
 The `plan` job must pass, along with `static check`, `replay from the published release` and `replay of this merge's tests`.
-A merge that changes no migration and no part of the check, but changes a file in the Go dependency closure of the packages that `replay of this merge's tests` builds, needs `plan` and that job alone.
-So does such a merge whose closure the plan cannot list: it changes a file in a Go package or a Go module file, and `go list` fails or runs past its time limit.
+A merge that changes no migration and no part of the check, but changes a file in the Go dependency closure of the packages that `replay of this merge's tests` builds, a file those tests read when they run, or a `.gitattributes` that applies to such a file, needs `plan` and that job alone.
+So does any other merge whose closure the plan cannot list: a step before `go` fails, or `go list` fails or runs past its time limit.
 `ci` reads those job names and the run's title from the merge's copy of the workflow, the copy that the run uses.
 On any other pull request `ci` waits for nothing.
 The script `.github/scripts/ci-daemon-rollback.py` decides which jobs a merge needs.

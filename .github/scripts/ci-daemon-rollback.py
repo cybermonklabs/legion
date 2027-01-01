@@ -10,6 +10,7 @@ wait              in ci.yaml's ci job: when the tested merge needs a check, wait
                   daemon-rollback.yaml, the file the run used.
 """
 
+import collections
 import datetime
 import http.client
 import json
@@ -109,9 +110,13 @@ WAIT_SECONDS = 84 * 60
 # `go list -deps` closes the set, in each of the base's and the merge's trees, so a file that the merge
 # deletes from the base's closure counts. When the set cannot be computed, plan selects the template
 # replay. The closure holds the files go reads to build, and the .gitattributes files that git archive
-# reads to write the tree. A file that a replayed test opens only when it runs counts only when it is in
-# the directory of a closure package, as a testdata file is: the fixtures under packages/contracts, which
-# record tests read, do not.
+# reads to write the tree. It also holds the files the replayed tests read when they run: each file in the
+# directory of a replayed package or below it, and each path that the Go files of the closure name with a
+# string literal, or with the string literals that start a call of a Join function, from the directory of
+# that file's package or of a replayed package, where the test binary runs. So record's
+# filepath.Join("..", "..", "..", "contracts", "fixtures", "dedupe-keys.json") holds that fixture. A path
+# that a test makes in another way, such as from a walk of the tree or a variable between the literals of
+# a Join, is not held.
 TESTPG = "packages/daemon/internal/testpg/"
 REPLAY_SOURCE = CHECKER + "replay.go"
 # The declarations of the checker that name what the replay builds, as gofmt writes them. Any other form
@@ -134,18 +139,30 @@ REPLAY_PACKAGES_ASSIGNED = re.compile(
 # The build the replay's runner makes, whatever runs plan: ubuntu's amd64 runner with cgo. An empty GOFLAGS
 # is unset to go, which then reads GOFLAGS from its env file (`go env -w`); no runner writes one.
 GO_ENV = {"GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "1", "GOFLAGS": ""}
-GO_LIST_FIELDS = "ImportPath,Dir,Standard,Module,Match,Deps,Incomplete,Error,DepsErrors,EmbedFiles"
+GO_LIST_FIELDS = "ImportPath,Dir,Standard,Module,Match,Deps,Incomplete,Error,DepsErrors,EmbedFiles,GoFiles,CgoFiles"
 # The longest the closure of both trees may take, in the plan job and again in ci's wait; then it is
 # unknown, and the template replay runs. On GitHub's runner the plan job's took 50 to 66 s with go's
 # module cache empty, and 9 to 51 s after an earlier listing; ci's wait's took 19 to 30 s, and 10 to
 # 15 s (#19718).
 CLOSURE_SECONDS = 300
-# The names of the files that state a module's or a workspace's dependencies.
-GO_MODULE_FILES = ("go.mod", "go.sum", "go.work", "go.work.sum")
 # git archive, which writes both the replay's tree and plan's, applies each directory's attributes, such
 # as export-ignore, to that directory and the directories below it.
 GIT_ATTRIBUTES = ".gitattributes"
 JSON_SPACE = re.compile(r"\s*")
+# In Go source: a comment, a rune literal, or a string literal (group 1); or the start of a call of a function
+# named Join (group 2), such as filepath.Join. Comments and rune literals are matched only to skip them.
+GO_STRING = r"""(`[^`]*`|"(?:[^"\\\n]|\\.)*")"""
+GO_LITERAL = re.compile(r"""//[^\n]*|/\*.*?\*/|'(?:[^'\\\n]|\\.)*'|""" + GO_STRING + r"|(\.Join\()", re.S)
+# One argument of such a call that is a string literal alone, and the comma or parenthesis after it.
+GO_GAP = r"(?:\s|//[^\n]*\n|/\*.*?\*/)*"
+JOIN_ARGUMENT = re.compile(GO_GAP + GO_STRING + GO_GAP + "([,)])", re.S)
+GO_ESCAPE = re.compile(r"""\\(?:([abfnrtv\\'"])|([0-7]{3})|x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8}))""")
+GO_ESCAPED = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, "'": 39, '"': 34}
+# The files and directories of a closure, and what it reads, as frozensets of repository paths: the
+# directories of its packages; the files it embeds or builds with (go.mod, go.sum, go.work, go.work.sum); the
+# directories of the packages whose tests the replay builds and runs; and the paths its Go files name, which
+# those tests may read when they run (named_paths).
+Closure = collections.namedtuple("Closure", "directories files tested reads")
 
 
 def git(*args, env=None, data=None):
@@ -245,6 +262,57 @@ def package_directory(path, packages, modules, closure=frozenset()):
         directory = posixpath.dirname(directory)
 
 
+def go_string(literal):
+    """The value of a Go string literal, as go reads it: a raw one without its carriage returns, and an
+    interpreted one with its escapes decoded, its bytes read as UTF-8."""
+    if literal[0] == "`":
+        return literal[1:-1].replace("\r", "")
+    text, value, start = literal[1:-1], bytearray(), 0
+    for escape in GO_ESCAPE.finditer(text):
+        value += text[start:escape.start()].encode()
+        named, octal, byte, short, long = escape.groups()
+        if named:
+            value.append(GO_ESCAPED[named])
+        elif octal or byte:
+            value.append(int(octal, 8) if octal else int(byte, 16))
+        else:
+            value += chr(int(short or long, 16)).encode("utf-8", "surrogatepass")
+        start = escape.end()
+    value += text[start:].encode()
+    return value.decode("utf-8", "surrogateescape")
+
+
+def named_paths(source):
+    """The relative paths that source, Go code, may name: each string literal, and the string literals that
+    start the arguments of a call of a Join function, joined with slashes."""
+    names = set()
+    for match in GO_LITERAL.finditer(source):
+        literal, join = match.groups()
+        if literal:
+            names.add(go_string(literal))
+        elif join:
+            parts, position = [], match.end()
+            while argument := JOIN_ARGUMENT.match(source, position):
+                parts.append(go_string(argument[1]))
+                position = argument.end()
+                if argument[2] == ")":
+                    break
+            if len(parts) > 1:
+                names.add("/".join(parts))
+    return names
+
+
+def named_path(name, directory):
+    """The repository path that name, taken from directory, names. None for directory itself or a directory
+    above it, to which a test joins more before it reads a file, and for a path outside the repository."""
+    if not name or name.startswith("/") or "\0" in name:
+        return None
+    path = posixpath.normpath(posixpath.join(directory, name))
+    if path in (".", "..") or path.startswith("../") or path == directory or directory.startswith(path + "/"):
+        return None
+    return path
+
+
 def seconds_left(deadline):
     """The seconds before deadline, a time.monotonic() value; raise ClosureError when none are left."""
     left = deadline - time.monotonic()
@@ -341,17 +409,14 @@ def go_list(directory, deadline, *args):
 
 
 def replay_closure(tree, deadline):
-    """Return (directories, files, tested) of tree: the directories of the packages in the template
-    replay's closure, the files it embeds or builds with (go.mod, go.sum, go.work, go.work.sum), and the
-    directories of the packages whose tests it builds, as repository paths. Raise ClosureError when go
-    cannot list all of them."""
+    """Return the Closure of tree, as repository paths. Raise ClosureError when go cannot list all of it."""
     try:
         directory, packages = replay_roots(tree)
     except (OSError, UnicodeError) as error:
         raise ClosureError(f"the checker's source cannot be read: {error}") from None
     module = os.path.join(tree, directory)
     root = os.path.realpath(tree) + os.sep
-    directories, files, tested = set(), set(), set()
+    directories, files, tested, names, scanned = set(), set(), set(), {}, set()
 
     def inside(path):
         path = os.path.realpath(path)
@@ -386,14 +451,21 @@ def replay_closure(tree, deadline):
                 # and the replay builds no test of it.
                 for name in package.get("EmbedFiles") or []:
                     files.add(posixpath.join(place, name))
+                # The files go compiles into the package. A test variant's GoFiles hold its test files too.
+                for name in (package.get("GoFiles") or []) + (package.get("CgoFiles") or []):
+                    source = os.path.join(package["Dir"], name)
+                    if source not in scanned and inside(source) is not None:
+                        scanned.add(source)
+                        for named in named_paths(read_text(source)):
+                            names.setdefault(named, set()).add(place)
             # Outside vendor mode, go gives a replaced module the GoMod of its replacement (modload/build.go).
             if (go_mod := (package.get("Module") or {}).get("GoMod")) and (go_mod := inside(go_mod)) is not None:
                 files.update((go_mod, posixpath.join(posixpath.dirname(go_mod), "go.sum")))
         if missing := [pattern for pattern in roots if pattern not in matched]:
             raise ClosureError(f"go list listed no package for {', '.join(missing)}")
         # -deps prints each package that a listed package names in its Deps.
-        names = {package["ImportPath"] for package in listed}
-        if unlisted := sorted({name for package in listed for name in package.get("Deps") or [] if name not in names}):
+        imports = {package["ImportPath"] for package in listed}
+        if unlisted := sorted({name for package in listed for name in package.get("Deps") or [] if name not in imports}):
             raise ClosureError(f"go list printed no package for {len(unlisted)} of the dependencies it names, such as {unlisted[0]}")
     workspace = go_list(module, deadline, "env", "GOWORK").strip()
     if workspace not in ("", "off"):
@@ -407,27 +479,36 @@ def replay_closure(tree, deadline):
         if not go_mod or (go_mod := inside(go_mod)) is None:
             raise ClosureError(f"go list -m printed a module without a go.mod in the tree: {main!r:.200}")
         files.update((go_mod, posixpath.join(posixpath.dirname(go_mod), "go.sum")))
-    return frozenset(directories), frozenset(files), frozenset(tested)
+    # A test binary runs in the directory of its replayed package, and code finds the directory of its own
+    # file with runtime.Caller: plan takes each name from both.
+    reads = {path for named, places in names.items() for place in places | tested if (path := named_path(named, place))}
+    return Closure(frozenset(directories), frozenset(files), frozenset(tested), frozenset(reads))
 
 
-def holds(path, packages, modules, directories, files, tested):
-    """Whether a closure holds path: a file it embeds or builds with; a file go reads in the directory of
-    one of its packages (package_directory); or a .gitattributes that git archive applies to such a file,
-    which is one in a directory at or above a closure package's directory or an embedded file's, or one that
-    belongs to a closure package, as in its testdata (Reviewer19718's fix). go reads no Bazel file, and no
-    test file of a package whose tests the replay does not build."""
-    if path in files:
+def holds(path, packages, modules, closure):
+    """Whether closure holds path: a file it embeds or builds with; a path its Go files name, or a file in
+    such a directory; a file go reads in the directory of one of its packages (package_directory); or a
+    .gitattributes that git archive applies to such a file, which is one in a directory at or above a closure
+    package's directory, an embedded file's or a named path, or one that belongs to a closure package, as
+    in its testdata (Reviewer19718's fix). go reads no Bazel file, and no test file of a package whose tests
+    the replay does not build."""
+    if path in closure.files:
         return True
+    above = path
+    while above:
+        if above in closure.reads:
+            return True
+        above = posixpath.dirname(above)
     name = posixpath.basename(path)
     if name == GIT_ATTRIBUTES:
         above = posixpath.dirname(path)
-        places = set(directories) | {posixpath.dirname(file) for file in files}
+        places = closure.directories | closure.reads | {posixpath.dirname(file) for file in closure.files}
         return (any(not above or place == above or place.startswith(above + "/") for place in places)
-                or package_directory(path, packages, modules, directories) in directories)
+                or package_directory(path, packages, modules, closure.directories) in closure.directories)
     if name in ("BUILD.bazel", "BUILD") or name.endswith(".bzl"):
         return False
-    directory = package_directory(path, packages, modules, directories)
-    return directory in directories and (not name.endswith("_test.go") or directory in tested)
+    directory = package_directory(path, packages, modules, closure.directories)
+    return directory in closure.directories and (not name.endswith("_test.go") or directory in closure.tested)
 
 
 def read_text(path):
@@ -452,13 +533,11 @@ def replayed_changes(base, merge, paths):
 
 
 def closure_changes(base, merge, paths):
-    """Return the paths that the base's or the merge's closure holds (holds). When no changed path is in
-    a package, or is a go.mod, go.sum, go.work, go.work.sum or .gitattributes, no closure can hold one,
-    and none is computed."""
-    listings = {commit: go_directories(commit) for commit in (base, merge)}
-    if not any(posixpath.basename(path) in (*GO_MODULE_FILES, GIT_ATTRIBUTES)
-               or package_directory(path, *listings[commit]) is not None for path in paths for commit in listings):
+    """Return the paths that the base's or the merge's closure holds (holds). A replayed test can name any
+    path, so each change but an empty one lists both closures."""
+    if not paths:
         return []
+    listings = {commit: go_directories(commit) for commit in (base, merge)}
     selected, deadline = [], time.monotonic() + CLOSURE_SECONDS
     with tempfile.TemporaryDirectory() as scratch:
         beside = git("hash-object", "-t", "tree", "--stdin", data=b"").decode().strip()
@@ -466,12 +545,11 @@ def closure_changes(base, merge, paths):
             tree = os.path.join(scratch, commit)
             try:
                 extract(commit, tree, beside, deadline)
-                directories, files, tested = replay_closure(tree, deadline)
+                closure = replay_closure(tree, deadline)
             except (ClosureError, OSError, subprocess.SubprocessError, UnicodeError) as error:
                 raise ClosureError(f"at {commit}: {error}") from None
             beside = commit
-            selected += [path for path in paths
-                         if path not in selected and holds(path, *listings[commit], directories, files, tested)]
+            selected += [path for path in paths if path not in selected and holds(path, *listings[commit], closure)]
             shutil.rmtree(tree, ignore_errors=True)
     return selected
 
