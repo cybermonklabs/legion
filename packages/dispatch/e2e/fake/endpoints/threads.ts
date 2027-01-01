@@ -1,7 +1,13 @@
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
 
-import type { Actor, AskRead, CommentWithTrees, MyReplyRow } from "../../../web/src/api/types";
+import type {
+  Actor,
+  AskRead,
+  CommentWithTrees,
+  IssueAskRow,
+  MyReplyRow,
+} from "../../../web/src/api/types";
 import {
   answers,
   type Endpoint,
@@ -13,7 +19,6 @@ import {
 } from "../endpoint";
 import type { AskThread, ThreadReply, World } from "../world";
 import { agentStates } from "./agents";
-import { scenarioIssue } from "./issues";
 
 function tree(text: string) {
   return { content: [{ content: [{ text, type: "text" }], type: "paragraph" }], type: "doc" };
@@ -288,6 +293,16 @@ function detail(thread: AskThread, world: World): AskRead {
   };
 }
 
+export function issueAskRow(thread: AskThread, world: World): IssueAskRow {
+  const {
+    opened_event_id: _event,
+    referenced_by_count: _count,
+    ...ask
+  } = detail(thread, world).ask;
+  const last = thread.replies.at(-1);
+  return { ...ask, last_reply: last === undefined ? null : reply(thread, last) };
+}
+
 const askDetail: Endpoint = {
   answer: (world, ask) => {
     const { id } = named(askDetail, ask);
@@ -299,14 +314,7 @@ const askDetail: Endpoint = {
   path: "/api/v1/asks/{id}",
 };
 
-const issueSubscribers: Endpoint = getEndpoint("/api/v1/issues/{key}/subscribers", (world, ask) => {
-  if (scenarioIssue(world, named(issueSubscribers, ask).key) === undefined) {
-    throw new UnmodelledRequest("issue absent from the fixture");
-  }
-  return [];
-});
-
-export const threadEndpoints: readonly Endpoint[] = [askDetail, agentStates, issueSubscribers];
+export const threadEndpoints: readonly Endpoint[] = [askDetail, agentStates];
 
 export const threadReadMark: Endpoint = {
   answer: (world, ask) => {

@@ -7,7 +7,12 @@ import { frontmatter } from "micromark-extension-frontmatter";
 import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 
 import type { Result } from "../../../web/src/api/paths";
-import type { Actor, ArtifactWithTrees, IssueSummary } from "../../../web/src/api/types";
+import type {
+  Actor,
+  ArtifactWithTrees,
+  IssueAskRow,
+  IssueSummary,
+} from "../../../web/src/api/types";
 import { compareTimestamps } from "../../../web/src/lib/timestamps";
 import {
   type Answer,
@@ -21,6 +26,7 @@ import {
   UnmodelledRequest,
 } from "../endpoint";
 import type { Issue, World } from "../world";
+import { issueAskRow } from "./threads";
 
 type IssueLifecycle =
   | { readonly status: "done"; readonly closedAt: string }
@@ -424,6 +430,51 @@ const specComments: Endpoint = {
   path: "/api/v1/issues/{key}/comments",
   queries: ["artifact", "limit", "order"],
 };
+const ASK_STATES = ["all", "answered", "open"];
+
+export function issueAsksRead(
+  asksOf: (world: World, key: string) => readonly IssueAskRow[] | undefined
+): Endpoint {
+  const endpoint: Endpoint = getEndpoint(
+    "/api/v1/issues/{key}/asks",
+    (world, ask) => {
+      const state = singleQuery(ask, "state") ?? "all";
+      const document = singleQuery(ask, "document");
+      const issueOpen = singleQuery(ask, "include_issue_open");
+      if (!ASK_STATES.includes(state)) {
+        throw new UnmodelledQuery("expected state=all, state=answered or state=open");
+      }
+      if (issueOpen !== undefined && (issueOpen !== "1" || document === undefined)) {
+        throw new UnmodelledQuery("expected include_issue_open=1 beside document");
+      }
+      const rows = asksOf(world, named(endpoint, ask).key ?? "");
+      if (rows === undefined) throw new UnmodelledRequest("issue absent from the fixture");
+      return rows
+        .filter(
+          (row) =>
+            document === undefined ||
+            row.artifact_id === document ||
+            (issueOpen === "1" && row.state === "open")
+        )
+        .filter((row) => state === "all" || row.state === state);
+    },
+    ["document", "include_issue_open", "state"]
+  );
+  return endpoint;
+}
+
+const threadAsks = issueAsksRead((world, key) =>
+  scenarioIssue(world, key) === undefined
+    ? undefined
+    : world.threads
+        .filter((thread) => thread.issue.key === key)
+        .map((thread) => issueAskRow(thread, world))
+);
+
+const issueSubscribers: Endpoint = getEndpoint("/api/v1/issues/{key}/subscribers", (world, ask) => {
+  heldIssue(world, named(issueSubscribers, ask).key);
+  return [];
+});
 
 export const issueEndpoints: readonly Endpoint[] = [
   issueRead,
@@ -432,4 +483,6 @@ export const issueEndpoints: readonly Endpoint[] = [
   myIssueMark,
   specText,
   specComments,
+  threadAsks,
+  issueSubscribers,
 ];
