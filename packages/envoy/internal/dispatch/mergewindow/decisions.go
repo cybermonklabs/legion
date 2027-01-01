@@ -59,6 +59,7 @@ func boundPeerReads(ctx context.Context, lease *pgxpool.Conn, s Snapshot, e Eval
 	if err := rows.Err(); err != nil {
 		return time.Time{}, err
 	}
+	owed := owedReads(s)
 	var wake time.Time
 	for i := range e.Heads {
 		h := &e.Heads[i]
@@ -71,12 +72,31 @@ func boundPeerReads(ctx context.Context, lease *pgxpool.Conn, s Snapshot, e Eval
 			if v.PeerReadUntil.IsZero() {
 				v.PeerReadUntil = now.Add(GitHubReadBound)
 			}
+			// A read owed past its bound has been missing since it was owed, as the check counts
+			// it (missingSince), so the label gives way with the check.
+			for _, fact := range v.Unread {
+				if at, ok := owed[fact]; ok {
+					v.PeerReadUntil = sooner(v.PeerReadUntil, at.Add(GitHubReadBound))
+				}
+			}
 			if now.Before(v.PeerReadUntil) {
 				wake = sooner(wake, v.PeerReadUntil)
 			}
 		}
 	}
 	return wake, nil
+}
+
+// owedReads is, by its fact (owedReadFact), the moment each read a pull request owes past
+// GitHubReadBound was owed from.
+func owedReads(s Snapshot) map[string]time.Time {
+	owed := map[string]time.Time{}
+	for _, p := range s.PullRequests {
+		if p.ReadOwedSince != nil {
+			owed[p.owedReadFact()] = *p.ReadOwedSince
+		}
+	}
+	return owed
 }
 
 type missingFacts struct {
@@ -122,12 +142,7 @@ func missingSince(s Snapshot, v Evaluation, prior map[string]time.Time, now time
 			}
 		}
 	}
-	owed := map[string]time.Time{}
-	for _, p := range s.PullRequests {
-		if p.ReadOwedSince != nil {
-			owed[p.owedReadFact()] = *p.ReadOwedSince
-		}
-	}
+	owed := owedReads(s)
 	for _, fact := range lacked {
 		since, known := prior[fact]
 		if !known {

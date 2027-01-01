@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The merge window admits pull requests again where the default branch moves faster than GitHub
+  computes test merges. GitHub can answer `MERGEABLE` with a test merge of the current head on an
+  older commit of the default branch. Before, each such read kept no conflict result, so after a
+  ruleset wake made every pull request unread, the window admitted none. Now Dispatch's git worker
+  answers each pull request's conflict with the tip of the default branch, and GitHub's answer
+  decides no admission; only a Legion task's own readiness still takes GitHub's `MERGEABLE`, at the
+  tip that the read saw.
+time: 2027-01-01T19:41:28Z
+custom:
+  Issue: INFRA-8862
