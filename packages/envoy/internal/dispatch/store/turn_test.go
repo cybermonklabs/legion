@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -963,8 +965,15 @@ func requireWaitAloneForTheLastLock(t *testing.T, limits TurnLimits) {
 
 	releaseProject()
 	awaitWaiters(1)
-	if err := LockOwners(testwait.Context(t), holder, issue, project); err != nil {
+	owners, err := holder.Begin(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := LockOwners(testwait.Context(t), owners, issue, project); err != nil {
 		t.Fatalf("the holder of the last lock takes the owners that the writer had: %v", err)
+	}
+	if err := owners.Rollback(testwait.Context(t)); err != nil {
+		t.Fatalf("give the owners back before the last lock: %v", err)
 	}
 	order := make(chan string, 2)
 	go func() {

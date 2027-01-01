@@ -619,6 +619,10 @@ func TestAnEmptyCatalogLogsAnEmptyInventoryOnlyOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A partition of meaning_vectors with no vacuum on record gets one from the pass.
+	if _, err := db.Pool.Exec(ctx, `vacuum public.meaning_vectors_default`); err != nil {
+		t.Fatal(err)
+	}
 	var output logtest.Buffer
 	w := Worker{Pool: db.Pool, Logger: slog.New(slog.NewTextHandler(&output, nil))}
 	w.Pass(ctx)

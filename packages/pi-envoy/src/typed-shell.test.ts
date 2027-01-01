@@ -473,6 +473,27 @@ describe("running a person's command", () => {
   });
 
   // If this test fails because it is brittle, delete it.
+  test("does not split a surrogate pair when cutting output at the bound", async () => {
+    const directory = scratch();
+    try {
+      const pad = SHELL_OUTPUT_MAX - 1;
+      const emoji = "\u{1F600}";
+      const result = await runShellCommand(
+        `printf '%s' "$(printf 'a%.0s' $(seq 1 ${pad}))${emoji}z"`,
+        {
+          cwd: directory,
+          limitMs: deadlineLimitMs(),
+        }
+      );
+      expect(result.cut).toBe(true);
+      expect(result.output).not.toMatch(/[\uD800-\uDFFF]/u);
+      expect(result.output.length).toBeLessThanOrEqual(SHELL_OUTPUT_MAX);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  // If this test fails because it is brittle, delete it.
   test("bounds what an endless command writes to disk, not only what it reads back", async () => {
     const directory = scratch();
     const bound = 16 * SHELL_OUTPUT_MAX;

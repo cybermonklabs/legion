@@ -12,14 +12,19 @@ filegroup(
 go_library(
     name = "routes",
     srcs = [
+        "api_v1_ended.go",
         "api_v1_successor.go",
         "api_v2_ended.go",
+        "app_context.go",
         "assets.go",
         "client_address.go",
+        "cookie_origin.go",
         "csp_reports.go",
+        "dashboard_files.go",
         "devsignin.go",
         "doc.go",
         "github_link.go",
+        "github_proxy.go",
         "host_origins.go",
         "mounted_paths.go",
         "oauthstate.go",
@@ -27,6 +32,7 @@ go_library(
         "router.go",
         "rum.go",
         "service_desc.go",
+        "signin.go",
         "testhooks.go",
     ],
     embedsrcs = glob([
