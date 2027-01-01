@@ -5,13 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -241,50 +239,6 @@ func (e *Evaluator) repoToken(ctx context.Context, owner, name, repo string, cac
 type workerMemo struct {
 	base    string
 	answers Answers
-}
-
-type informState struct {
-	mu                    sync.Mutex
-	answers               map[conflicts.Question]informAnswer
-	from, refreshFrom     informCursor
-	misses, refreshMisses int
-}
-
-type informAnswer struct {
-	base   string
-	answer conflicts.Answer
-}
-
-func (e *Evaluator) informStateOf(repo string) *informState {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.informs == nil {
-		e.informs = map[string]*informState{}
-	}
-	st := e.informs[repo]
-	if st == nil {
-		st = &informState{answers: map[conflicts.Question]informAnswer{}}
-		e.informs[repo] = st
-	}
-	return st
-}
-
-func (st *informState) shown(base string) Answers {
-	out := make(Answers, len(st.answers))
-	for q, a := range st.answers {
-		out[ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}] = a.answer
-	}
-	return out
-}
-
-func (st *informState) keep(w *window) {
-	heads := make(map[string]bool, len(w.prs))
-	for _, p := range w.prs {
-		heads[p.Head] = true
-	}
-	maps.DeleteFunc(st.answers, func(q conflicts.Question, _ informAnswer) bool {
-		return !heads[q.Head] || !heads[q.Protected] || q.Below != "" && !heads[q.Below]
-	})
 }
 
 func (e *Evaluator) memo(repo, base string) *workerMemo {

@@ -18,6 +18,7 @@ go_library(
         "evaluator_state.go",
         "github_admission.go",
         "github_readiness.go",
+        "information.go",
         "model.go",
         "nohooks.go",
         "publisher.go",

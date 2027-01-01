@@ -399,6 +399,24 @@ func TestStackInformationFollowsTheRunTheWindowJudges(t *testing.T) {
 	})
 }
 
+// TestAnUpperLayersInformationQuestionLandsOnItsLowerLayer: #2 is a layer above #1 in one stack,
+// and #3, of higher rank and not ready, is on main. The information questions of #2's run ask about
+// #1's change on main and about #2's change on #1's head, so the question of the upper layer names
+// #1's head as the commit below it.
+func TestAnUpperLayersInformationQuestionLandsOnItsLowerLayer(t *testing.T) {
+	t.Parallel()
+	s := window(pull(1, issueAt("ACME", 30), layerOf(7, "main")), pull(2, issueAt("ACME", 30), layerOf(7, "b1")), pull(3, issueAt("ACME", 10), failedChecks))
+	questions := mergewindow.InformationQuestions(s)
+	for _, want := range []conflicts.Question{
+		{Head: headOf(1), Protected: headOf(3)},
+		{Below: headOf(1), Head: headOf(2), Protected: headOf(3)},
+	} {
+		if !slices.Contains(questions, want) {
+			t.Fatalf("the information questions %+v do not ask %+v", questions, want)
+		}
+	}
+}
+
 // TestInformationLeavesTheLineTheMergeBotRecords: the merge bot records each verdict's line as
 // the evidence of its group (mergebot.SameGroup), and names what the line names (Named). A
 // conflict that only adds information changes neither, so a group with the same members is not a

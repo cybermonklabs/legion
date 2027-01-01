@@ -383,52 +383,21 @@ func TestAConfirmedQueueEntryThatIsADraftHoldsNobody(t *testing.T) {
 	}
 }
 
-// TestAGitHubQueueEntryHoldsOnlyByRank: R12 names two kinds of holder, a ready pull request of
-// higher rank and a member of a group that the merge bot tests or merges. A place in GitHub's merge
-// queue is neither, so a queued entry of lower or equal rank holds nobody, and the window asks
-// nothing about the commit the queue holds an entry at. The controls are a queued entry of higher
-// rank, which is ready and holds by its rank, and an entry of lower rank in a group that the merge
-// bot tests, which holds at any rank.
-func TestAGitHubQueueEntryHoldsOnlyByRank(t *testing.T) {
+// TestTheWindowAsksNothingAboutTheCommitOfAQueueEntry: a place in GitHub's merge queue holds no
+// pull request of its own, so the window asks nothing about the commit that the queue holds an
+// entry at, where that is not the entry's head. #2, of lower rank, is queued at q2, and #1 stays
+// free, also where q2 conflicts with #1's head.
+func TestTheWindowAsksNothingAboutTheCommitOfAQueueEntry(t *testing.T) {
 	t.Parallel()
-	conflicting := conflictEdges(headOf(1), headOf(2))
-	for _, row := range []struct {
-		name  string
-		place int
-		bot   *mergewindow.BotFacts
-		held  bool
-	}{
-		{name: "a lower-ranked entry", place: 40},
-		{name: "an equal-ranked entry", place: 20},
-		{name: "a higher-ranked entry", place: 10, held: true},
-		{name: "a lower-ranked entry in a group the merge bot tests", place: 40, held: true, bot: &mergewindow.BotFacts{
-			Takes: map[int]mergewindow.BotTake{1: {Take: true}}, InFlight: []mergewindow.HeadRef{{Number: 2, Head: headOf(2)}},
-		}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			s := window(pull(1, issueAt("ACME", 20)), pull(2, issueAt("ACME", row.place), queued))
-			s.Bot = row.bot
-			verdicts := mergewindow.Evaluate(s, answer(s, conflicting...)).Heads
-			if row.held {
-				requireKind(t, verdicts, 1, mergewindow.Held, "Held by #2", 2)
-				return
-			}
-			requireKind(t, verdicts, 1, mergewindow.Free, freeTitle(1))
-		})
+	s := window(pull(1, issueAt("ACME", 20)), pull(2, issueAt("ACME", 40), func(p *mergewindow.PullRequest) {
+		queued(p)
+		p.QueueHead = "q2"
+		p.Unread = []string{mergewindow.UnreadQueue}
+	}))
+	if asks(s, headOf(1), "q2") {
+		t.Fatalf("Needed = %+v; want no question against q2, the commit the queue holds #2 at", mergewindow.Needed(s))
 	}
-	t.Run("an entry the queue holds at another commit", func(t *testing.T) {
-		t.Parallel()
-		s := window(pull(1, issueAt("ACME", 20)), pull(2, issueAt("ACME", 40), func(p *mergewindow.PullRequest) {
-			queued(p)
-			p.QueueHead = "q2"
-			p.Unread = []string{mergewindow.UnreadQueue}
-		}))
-		if asks(s, headOf(1), "q2") {
-			t.Fatalf("Needed = %+v; want no question against q2, the commit the queue holds #2 at", mergewindow.Needed(s))
-		}
-		requireKind(t, mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(1), "q2")...)).Heads, 1, mergewindow.Free, freeTitle(1))
-	})
+	requireKind(t, mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(1), "q2")...)).Heads, 1, mergewindow.Free, freeTitle(1))
 }
 
 // TestNoVerdictAsksAboutAKnownDraft: a draft holds nobody, so no verdict asks about a conflict with

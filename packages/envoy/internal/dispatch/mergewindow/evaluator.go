@@ -911,114 +911,6 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 	return answers, cost.failed == 0
 }
 
-func (e *Evaluator) inform(ctx context.Context, repo, token string, by time.Time, w *window, cost *passCost, refresh bool) (Answers, time.Time) {
-	s := w.s
-	if s.Unread != "" || s.BaseSHA == "" {
-		return nil, time.Time{}
-	}
-	st := e.informStateOf(repo)
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	st.keep(w)
-	if e.Worker == nil {
-		return st.shown(s.BaseSHA), time.Time{}
-	}
-	cursor, misses := &st.from, &st.misses
-	want := func(q conflicts.Question) bool {
-		_, ok := st.answers[q]
-		return !ok
-	}
-	if refresh {
-		cursor, misses = &st.refreshFrom, &st.refreshMisses
-		want = func(q conflicts.Question) bool {
-			a, ok := st.answers[q]
-			return ok && a.base != s.BaseSHA
-		}
-	}
-	now := e.clock().Now()
-	informBy := now.Add(informTimeout)
-	if by.Before(informBy) {
-		informBy = by
-	}
-	if end, ok := ctx.Deadline(); ok && end.Before(informBy) {
-		informBy = end
-	}
-	stop := informBy.Add(-conflicts.DeadlineMargin)
-	walkStop := now.Add(stop.Sub(now) / 2)
-	retry := func(failed bool) (Answers, time.Time) {
-		wait := passRetryAfter(0)
-		if failed {
-			wait = passRetryAfter(*misses)
-			*misses++
-		} else {
-			*misses = 0
-		}
-		return st.shown(s.BaseSHA), e.clock().Now().Add(wait)
-	}
-	if ctx.Err() != nil || !now.Before(walkStop) {
-		return retry(true)
-	}
-	needed, next, whole := w.informationWave(*cursor, want, requestsAtOnce*questionsPerRequest, func() bool {
-		return ctx.Err() == nil && e.clock().Now().Before(walkStop)
-	})
-	switch {
-	case len(needed) == 0 && whole:
-		*misses = 0
-		return st.shown(s.BaseSHA), time.Time{}
-	case token == "":
-		return retry(true)
-	case len(needed) == 0:
-		*cursor = next
-		return retry(false)
-	case ctx.Err() != nil || !e.clock().Now().Before(stop):
-		return retry(true)
-	}
-	*cursor = next
-	if refresh {
-		cost.refreshing, cost.refreshBy = len(needed), informBy
-	} else {
-		cost.informing, cost.informBy = len(needed), informBy
-	}
-	ctx, cancel := e.clock().WithDeadline(ctx, informBy)
-	defer cancel()
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	got, changed := 0, false
-	for batch := range slices.Chunk(needed, questionsPerRequest) {
-		wg.Go(func() {
-			answers, err := e.conflictAnswers(ctx, repo, token, s.BaseSHA, batch, informBy)
-			if err != nil {
-				e.log().Warn("dispatch: merge window: ask the conflict worker about conflicts named as information", "repository", repo, "questions", len(batch), "error", err)
-				return
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			for _, a := range answers {
-				if !answered(a) && !staleStack(a) {
-					continue
-				}
-				changed = changed || !sameInformation(st.answers[a.Question].answer, a)
-				st.answers[a.Question] = informAnswer{base: s.BaseSHA, answer: a}
-				got++
-			}
-		})
-	}
-	wg.Wait()
-	if refresh {
-		cost.refreshed = got
-	} else {
-		cost.informed = got
-	}
-	if !whole || got < len(needed) {
-		return retry(got < len(needed))
-	}
-	*misses = 0
-	if refresh && changed {
-		return st.shown(s.BaseSHA), e.clock().Now().Add(passRetryAfter(0))
-	}
-	return st.shown(s.BaseSHA), time.Time{}
-}
-
 // conflictAnswers asks the conflict worker batch at base, by deadline, and answers each answer
 // that answers a question of batch, in its place, by the method this window reads; it logs the
 // answers of another method, which it leaves out.
@@ -1044,13 +936,6 @@ func (e *Evaluator) conflictAnswers(ctx context.Context, repo, token, base strin
 			"answers", other, "worker_method", method, "method", conflicts.MethodVersion)
 	}
 	return answers, nil
-}
-
-func sameInformation(a, b conflicts.Answer) bool {
-	if (a.Verdict == conflicts.VerdictConflict) != (b.Verdict == conflicts.VerdictConflict) {
-		return false
-	}
-	return a.Verdict != conflicts.VerdictConflict || slices.Equal(a.Files, b.Files) && a.FileCount == b.FileCount
 }
 
 type askState struct {

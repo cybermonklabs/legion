@@ -161,8 +161,7 @@ func (w *window) indexCompletions() completionIndex {
 		below := ""
 		for _, layer := range w.chain[i] {
 			for q, p := range w.prs {
-				if !moves && !mutable[q] || q == i || p.Head == "" || p.Head == w.prs[i].Head || p.Head == w.prs[layer].Head ||
-					!w.mayLandOnDefault(q) || w.sameStack(i, q) || w.joinsStack(i, q) ||
+				if !moves && !mutable[q] || p.Head == "" || !w.pairs(i, layer, q) || !w.mayLandOnDefault(q) ||
 					w.inFlight(i) && !w.inFlight(q) || p.Draft && !slices.Contains(p.Unread, UnreadState) {
 					continue
 				}
