@@ -182,21 +182,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		}
 		tree, made.rendered.schema = made.rendered.tree, schema
 		if markdown != nil {
-			checks := checkBlockNodes(tree)
-			introduced := introducedCIChecks(checks, stored)
-			if err := refuseCICheckText(introduced); err != nil {
-				return rebuiltDocument{}, err
-			}
-			if err := refuseCheckBranches(checks, stored); err != nil {
-				return rebuiltDocument{}, err
-			}
-			if err := refuseBlockPointers(ctx, tx, artifactID, tree, stored, made.rendered.offsets); err != nil {
-				return rebuiltDocument{}, err
-			}
-			if err := refuseCICheckBlocks(ctx, tx, artifactID, introduced); err != nil {
-				return rebuiltDocument{}, err
-			}
-			if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, tree, stored); err != nil {
+			if err := refuseWrittenBlocks(ctx, tx, artifactID, tree, stored, made.rendered.offsets); err != nil {
 				return rebuiltDocument{}, err
 			}
 		}
@@ -234,19 +220,15 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err := storeRetiredClients(ctx, tx, artifactID, rebuilt.clients); err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
-	if rebuilt.from == FromStoredUpdates || rebuilt.wroteClosedStates {
-		owed, err := updateOwedStatement(artifactID, owedUpdates{})
-		if err != nil {
-			return RebuildReport{}, VersionResult{}, err
-		}
-		if err := owed.exec(ctx, tx); err != nil {
-			return RebuildReport{}, VersionResult{}, err
-		}
+	owed, err := updateOwedStatement(artifactID, owedUpdates{})
+	if err != nil {
+		return RebuildReport{}, VersionResult{}, err
+	}
+	if err := owed.exec(ctx, tx); err != nil {
+		return RebuildReport{}, VersionResult{}, err
 	}
 	ledger := ledgerFrom(ctx)
-	if rebuilt.from == FromStoredUpdates {
-		ledger.owedSettlements = append(ledger.owedSettlements, artifactID)
-	}
+	ledger.owedSettlements = append(ledger.owedSettlements, artifactID)
 	clients, refused, waiting := len(rebuilt.clients), rebuilt.refused, rebuilt.waiting
 	ledger.AfterPublish(func() { s.logRebuild(artifactID, report, clients, refused, waiting) })
 	if markdown == nil || latest.holds(canonical) {
@@ -267,6 +249,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	}, actor, &versionWrite{
 		authors: actorSlice(capture.authors),
 		capture: &capture,
+		index:   indexWhole,
 	})
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
