@@ -228,6 +228,10 @@ func paired(partner Code, name string, status int, meaning string) Code {
 	return declare(code)
 }
 
+func pairedInV2Only(partner Code, name string, status int, meaning string) Code {
+	return declare(Code{name: name, status: status, meaning: meaning, partner: &partner})
+}
+
 func sameInBoth(name string, status int, meaning string) Code {
 	return Code{name: name, status: status, v1Name: name, v1Status: status, meaning: meaning}
 }
