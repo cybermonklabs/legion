@@ -83,7 +83,7 @@ Where the upgrade steps of [the upgrade guide](../../../docs/site/src/content/do
 6. If you started `legion-envoy-v79.6.0`, wait until its work is done, as step 4 of the guide's upgrade steps says.
    Then stop it with the command of step 5, set `ENVOY_IMAGE_TAG=91.0.0` in `compose/.env`, and take step 4 again.
 
-7. Once `legion-envoy-v91.0.0` serves and search upkeep is active, as step 5 of the guide's upgrade steps says, start the deployer's service again, and let it start with the host.
+7. Once step 5 of the guide's upgrade steps is done, start the deployer's service again, and let it start with the host.
    `compose/.env` names another image than the newest one, so the deployer takes a dump, replaces the earlier release and records the new image.
 
 The deployer compares the newest image with `compose/.env`, never with the container that runs.
