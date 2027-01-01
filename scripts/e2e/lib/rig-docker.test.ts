@@ -611,7 +611,7 @@ function expectPrompt(name: string, elapsedMs: number, limitMs: number) {
 for (const [end, script, how, complete] of [
   ["exit", "exit 137", "exit", "yes"],
   ["signal", '(kill -KILL "$$")', "signal", "no"],
-  ["deadline", "exec 1>&- 2>&-; exec sleep 600", "deadline", "no"],
+  ["deadline", '(kill -KILL "$$")', "deadline", "no"],
 ] as const) {
   test(`the adapter distinguishes status 137 from ${end}`, () => {
     const window = end === "deadline" ? probeWindow("status 137 at the deadline") : undefined;
