@@ -320,6 +320,15 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 		var written pgconn.CommandTag
 		err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
 			skipScope := step.scopeTable != "" && marksMode != "original"
+			if step.scopeTable == "asks" {
+				planted, err := tx.Exec(ctx, `insert into public.comments (issue_key, artifact_id, author, body, created_at, reply_to)
+					select issue_key, artifact_id, author, 'Row 992 planted reply', created_at + interval '1 second', id
+					  from public.comments where body = 'Okapi okapi okapi.'`)
+				if err != nil || planted.RowsAffected() != 1 {
+					return fmt.Errorf("plant exactly one dependent comment: %v (%v)", planted, err)
+				}
+				t.Log("seeded exactly one comment reply before the scope guard")
+			}
 			if skipScope {
 				// Artifacts precede the comments. For the other inserts, a scope mark
 				// reaches only comments that have a reply, ask parent, or quoted block.
