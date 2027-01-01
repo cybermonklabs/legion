@@ -310,7 +310,7 @@ go_test(
 # keep
 go_test(
     name = "loadtest_measurements_test",
-    size = "medium",
+    size = "small",
     srcs = [
         "mentions_test.go",
         "metrics_acquire_test.go",
@@ -1202,7 +1202,7 @@ go_test(
 # keep
 go_test(
     name = "loadtest_restart_test",
-    size = "medium",
+    size = "small",
     srcs = [
         "restart_test.go",
         "restartreport_test.go",

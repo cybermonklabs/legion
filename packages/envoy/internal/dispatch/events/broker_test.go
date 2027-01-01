@@ -26,11 +26,11 @@ import (
 func TestAPublishedWriteIsCountedOnceAndFannedOutInOrder(t *testing.T) {
 	t.Parallel()
 	registry, broker := metrics.New(), NewBroker()
-	broker.Count(registry)
+	t.Cleanup(broker.Count(registry, nil))
 	stream, cancel := broker.Subscribe()
 	defer cancel()
 
-	broker.Publish(model.Event{ID: 1, Type: "issue.created"}, model.Event{ID: 2, Type: "issue.updated"}, model.Event{ID: 3, Type: "issue.created"})
+	broker.Publish(model.Event{ID: 1, Type: "comment.created"}, model.Event{ID: 2, Type: "comment.edited"}, model.Event{ID: 3, Type: "comment.created"})
 
 	for want := int64(1); want <= 3; want++ {
 		if got := testwait.Receive(t, "the next event of the write", stream); got.ID != want {
@@ -38,7 +38,7 @@ func TestAPublishedWriteIsCountedOnceAndFannedOutInOrder(t *testing.T) {
 		}
 	}
 	text := string(registry.Text(CommittedMetric))
-	for _, sample := range []string{`{type="issue.created"} 2`, `{type="issue.updated"} 1`} {
+	for _, sample := range []string{`{type="comment.created"} 2`, `{type="comment.edited"} 1`} {
 		if !strings.Contains(text, CommittedMetric+sample) {
 			t.Errorf("the count of committed events lacks %s:\n%s", sample, text)
 		}

@@ -11,6 +11,7 @@ import (
 	"maps"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1220,6 +1222,36 @@ func TestAnIntrospectionTheBrokerAnswered503CarriesItsRetryAfter(t *testing.T) {
 				t.Fatalf("RetryAfter(%v) = %s, %t, want %s, %t", err, wait, carried, row.wait, row.carried)
 			}
 		})
+	}
+}
+
+func TestARedirectOfTheBrokersAddressIsNoAnswerAndTheQuestionGoesNoFurther(t *testing.T) {
+	const presented = "a-token-whose-question-is-sent-on"
+	for name, client := range map[string]*http.Client{"the verifier's own client": nil, "a client that the caller gives": {}} {
+		for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+			t.Run(fmt.Sprintf("%s, %d", name, status), func(t *testing.T) {
+				caller := newSigner(t)
+				var arrived atomic.Int64
+				elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					arrived.Add(1)
+					_ = json.NewEncoder(w).Encode(liveToken(caller.jkt, time.Hour))
+				}))
+				testcleanup.Add(t, elsewhere.Close)
+				rig := newRig(t, func(o *ciphertoken.Options) { o.HTTP = client })
+				rig.broker.Answers(presented, func(w http.ResponseWriter) {
+					w.Header().Set("Location", elsewhere.URL+ciphertoken.IntrospectPath)
+					w.WriteHeader(status)
+				})
+
+				decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, presented))
+				if !errors.Is(err, ciphertoken.ErrBrokerUnreachable) || errors.Is(err, ciphertoken.ErrNotActive) {
+					t.Errorf("a broker's address that redirects answered %+v, %v, want ErrBrokerUnreachable and no refusal", decided, err)
+				}
+				if arrived.Load() != 0 {
+					t.Errorf("%d requests arrived at the other address, want none", arrived.Load())
+				}
+			})
+		}
 	}
 }
 
