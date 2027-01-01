@@ -747,3 +747,79 @@ func waitPastTheClose(t *testing.T, pair *dispatchPair, key string, past time.Du
 		t.Fatalf("the database's clock stands %.3fs past %s's close, want at least %v", since, key, past)
 	}
 }
+
+func heldProbe(t *testing.T, before time.Duration, gap, lift bool) {
+	t.Helper()
+	dispatchSlots.reserve(t, 2)
+	var pair *dispatchPair
+	if lift {
+		pair = startPairWithAHeldStore(t)
+	} else {
+		pair = newPair(t)
+		pair.start(t, map[string]string{
+			"DISPATCH_TEST_SETTLE_DELAY":             time.Hour.String(),
+			"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD": time.Hour.String(),
+			"DISPATCH_TEST_STORE_DELIVERY_LIMIT":     testwait.UntilGiveUp(t).String(),
+		})
+	}
+	run := newAcknowledgedEditsRun(t, pair)
+	run.sendWhileTheAgentWrites(t)
+	gate := holdDocUpdates(t, run.pair)
+	burst := []*keptEdit{run.browser.send(t, run.ledger.marker(browserWriter))}
+	roomAppendsWaitingOnTheLock(t, run.pair)
+	if gap {
+		run.pair.a.holdPersistence(t, run.artifactID, 18*time.Second)
+	}
+	behind := run.sendUnansweredBurst(t)
+	burst = append(burst, behind[:]...)
+	time.Sleep(before)
+	waiting := 0
+	if err := run.pair.database.Pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
+		where datname = current_database() and split_part(application_name, ' ', 1) = 'dispatch-room-appends' and wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("PROBE %s saves at the lock %s after the burst: %d", t.Name(), before, waiting)
+	if !lift {
+		_ = gate.Rollback(context.Background())
+		return
+	}
+	began := time.Now()
+	output := len(run.pair.a.Output.String())
+	run.pair.a.Terminate(t)
+	run.browser.awaitEnd(t)
+	run.awaitExitHeldByTheAppends(t)
+	if err := gate.Rollback(testwait.Context(t)); err != nil {
+		t.Fatalf("release the appends: %v", err)
+	}
+	t.Logf("PROBE %s the lock went %s after the stop began", t.Name(), time.Since(began))
+	run.pair.a.WaitExit(t, "SIGTERM")
+	t.Logf("PROBE %s A exited %s after the stop began", t.Name(), time.Since(began))
+	stored := countMarkers(storedText(t, run.pair, run.artifactID))
+	line := ""
+	for _, edit := range burst {
+		line += fmt.Sprintf(" %s=%d", edit.marker, stored[edit.marker])
+	}
+	t.Logf("PROBE %s stored:%s", t.Name(), line)
+	t.Logf("A from SIGTERM to its exit:\n%s", run.pair.a.Output.String()[output:])
+	run.requireEveryAcknowledgedEditStoredOnce(t, startReplacement(t, run.pair))
+}
+
+func TestHeldProbe(t *testing.T) {
+	t.Parallel()
+	for _, probe := range []struct {
+		name      string
+		before    time.Duration
+		gap, lift bool
+	}{
+		{"gap-1", 0, true, true}, {"gap-2", 0, true, true}, {"gap-3", 0, true, true},
+		{"gap-4", 0, true, true}, {"gap-5", 0, true, true}, {"gap-6", 0, true, true},
+		{"gap-7", 0, true, true}, {"gap-8", 0, true, true}, {"gap-9", 0, true, true},
+		{"lock-32s-lifted-1", 32 * time.Second, false, true}, {"lock-32s-lifted-2", 32 * time.Second, false, true}, {"lock-32s-lifted-3", 32 * time.Second, false, true},
+		{"lock-32s-default-1", 32 * time.Second, false, false}, {"lock-32s-default-2", 32 * time.Second, false, false}, {"lock-32s-default-3", 32 * time.Second, false, false},
+	} {
+		t.Run(probe.name, func(t *testing.T) {
+			t.Parallel()
+			heldProbe(t, probe.before, probe.gap, probe.lift)
+		})
+	}
+}
