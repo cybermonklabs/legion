@@ -561,6 +561,7 @@ func TestACommandEndsOnTheOldPathWithTheRealSignIn(t *testing.T) {
 	t.Parallel()
 	s := newMoveStand(t)
 	t.Run("back", func(t *testing.T) {
+		t.Parallel()
 		for _, tc := range []struct {
 			name    string
 			changes int
@@ -606,6 +607,7 @@ func TestACommandEndsOnTheOldPathWithTheRealSignIn(t *testing.T) {
 		}
 	})
 	t.Run("set by hand", func(t *testing.T) {
+		t.Parallel()
 		for i, tc := range []struct {
 			name    string
 			changes int
