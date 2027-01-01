@@ -173,6 +173,8 @@ ROUTE_CENSUSES = {
     '//packages/envoy/internal/dispatch/api/tests/routes:other_project_walk_2_test',
     '//packages/envoy/internal/dispatch/api/tests/routes:other_project_walk_3_test',
     '//packages/envoy/internal/dispatch/api/tests/routes:other_project_walk_4_test',
+    # TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter
+    '//packages/envoy/internal/dispatch/api/tests/routes:read_class_drive_test',
     '//packages/envoy/internal/dispatch/api/tests/routes:route_inventory_1_test',
     '//packages/envoy/internal/dispatch/api/tests/routes:route_inventory_2_test',
     '//packages/envoy/internal/dispatch/api/tests/routes:second_addresses_1_test',

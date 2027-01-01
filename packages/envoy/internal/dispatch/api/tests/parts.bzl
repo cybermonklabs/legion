@@ -171,6 +171,7 @@ _PARTS = {
         "listener_results",
         "open_head_states",
         "published_states",
+        "read_class_drive",
         "read_only_results",
         "settle_stops",
         "settler_ci_record",
