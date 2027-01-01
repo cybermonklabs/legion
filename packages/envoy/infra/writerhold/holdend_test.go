@@ -2,8 +2,11 @@ package writerhold
 
 import (
 	"context"
+	"errors"
+	"io"
 	"testing"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
@@ -41,6 +44,37 @@ func (h *heldStack) lastEntry(id string) holdrecord.Operation {
 	ops := h.journal(id).Ops
 	require.NotEmpty(h.t, ops)
 	return ops[len(ops)-1]
+}
+
+// A stop names what every earlier run of its command left, one that stopped while this run started
+// too. It fails when RunHeld takes the earlier runs from a journal older than its admission.
+func TestHoldAStopNamesWhatARunLeftWhileThisOneStarted(t *testing.T) {
+	h := newHeldStack(t)
+	h.seedProtectedStreams()
+	h.awaitStreamLeaders()
+	ctx := context.Background()
+	id := h.s.Prepare(t, holdrecord.WorkflowStreamsUpdate)
+	h.s.HoldWithoutTheSteps(t, id)
+	other := h.s.Broker.Client(t)
+	h.afterTheNextRead(recordsPath, func() {
+		_, err := other.Admit(ctx, id, holdrecord.Request{Command: CommandStreamsUpdate}, nil)
+		if err == nil {
+			err = other.AppendStopLeft(ctx, id, CommandStreamsUpdate, "the other run's stop", "ENVOY_MEASURE made")
+		}
+		if err != nil {
+			t.Errorf("stop hold %s's update from another run: %v", id, err)
+		}
+	})
+	refused := errors.New("the change refused")
+	_, err := RunHeld(ctx, h.s.Records, h.op, HeldCommand{
+		Workflow: holdrecord.WorkflowStreamsUpdate, Command: CommandStreamsUpdate, HoldID: id,
+		Reason: "an update that changes nothing",
+		Change: func(context.Context, *nats.Conn, string) (map[string]Change, map[string]string, error) {
+			return nil, nil, refused
+		},
+	}, io.Discard)
+	require.ErrorIs(t, err, refused)
+	require.Equal(t, "an earlier run left: ENVOY_MEASURE made", h.lastEntry(id).Outputs["left"])
 }
 
 // `streams update` whose own check refuses after its intent writes a stop entry through RunHeld.

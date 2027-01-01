@@ -2,6 +2,7 @@ package holdrecord
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -238,7 +239,7 @@ func TestAbortOfACompleteRecordFollowsReleasesStop(t *testing.T) {
 	}
 }
 
-func TestExpectedAbsentIsTheFirstHoldSetsRecordLessWhatTheHoldMade(t *testing.T) {
+func TestExpectedAbsentIsWhatEveryHoldSetRecordedLessWhatTheHoldMade(t *testing.T) {
 	d := Done{Workflow: WorkflowStreamsUpdate, Ops: []Operation{
 		{Command: CommandSet, State: StateIntent, Inputs: ExpectedAbsentInputs([]string{"KV_b", "KV_a"})},
 		{Command: CommandSet, State: StateStop},
@@ -246,13 +247,27 @@ func TestExpectedAbsentIsTheFirstHoldSetsRecordLessWhatTheHoldMade(t *testing.T)
 		{Command: CommandSet, State: StateDone},
 	}}
 	if got := ExpectedAbsent(d); !slices.Equal(got, []string{"KV_a", "KV_b"}) {
-		t.Errorf("ExpectedAbsent answered %q, want the first hold set's KV_a and KV_b", got)
+		t.Errorf("ExpectedAbsent answered %q, want KV_a and KV_b, which both sets recorded", got)
 	}
-	d.Ops = append(d.Ops, Operation{Command: "streams update", State: StateDone, Outputs: MadeOutputs([]string{"KV_a"})})
+	d.Ops = append(d.Ops, Operation{Command: "streams update", State: StateDone, Outputs: MadeOutputs(d, []string{"KV_a", "KV_c"})})
 	if got := ExpectedAbsent(d); !slices.Equal(got, []string{"KV_b"}) {
 		t.Errorf("ExpectedAbsent answered %q after the update made KV_a, want KV_b alone", got)
 	}
+	if got := d.Ops[len(d.Ops)-1].Outputs; !maps.Equal(got, map[string]string{"made.KV_a": "true"}) {
+		t.Errorf("the update's done entry records %v, want the excepted KV_a alone", got)
+	}
 	if got := ExpectedAbsent(Done{Workflow: WorkflowStreamsUpdate}); got != nil {
 		t.Errorf("ExpectedAbsent of a hold with no hold set answered %q, want none", got)
+	}
+}
+
+func TestAStoreThatOneHoldSetReadIsExceptedNoMore(t *testing.T) {
+	set := func(absent ...string) Operation {
+		return Operation{Command: CommandSet, State: StateIntent, Inputs: ExpectedAbsentInputs(absent)}
+	}
+	stop := Operation{Command: CommandSet, State: StateStop}
+	d := Done{Workflow: WorkflowStreamsUpdate, Ops: []Operation{set("KV_a", "KV_b"), stop, set("KV_b"), stop, set("KV_a", "KV_b"), {Command: CommandSet, State: StateDone}}}
+	if got := ExpectedAbsent(d); !slices.Equal(got, []string{"KV_b"}) {
+		t.Errorf("ExpectedAbsent answered %q after the second run read KV_a and stopped, want KV_b alone", got)
 	}
 }

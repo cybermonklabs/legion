@@ -1,6 +1,7 @@
 package holdrecord
 
 import (
+	"errors"
 	"fmt"
 	"hash/maphash"
 	"os"
@@ -504,6 +505,24 @@ func TestTheHoldJournalModelWithoutReleasedNoJournalAbort(t *testing.T) {
 func TestTheHoldJournalModelWithoutRestoreBack(t *testing.T) {
 	t.Parallel()
 	walkModel(t, currentModelBut("RestoreBack", func(r *modelRules) { r.RestoreBack = false }), modelWalk{want: classWayOut, wantIn: []string{"hub-restore"}, fail: true})
+}
+
+func TestTheHoldJournalModelKeepsWhetherADoneEntryFollowedReleasesStop(t *testing.T) {
+	t.Parallel()
+	sc := modelScenario{W: WorkflowSelectionRecovery}
+	s := modelState{Row: 'H', modelJournal: modelJournal{Rec: true, Ever: modelCmds(0).with(cmdSet).with(cmdCreateBucketAfterLoss).with(cmdReplayFinal),
+		Last: cmdReplayFinal, Complete: true, StopLatest: modelCmds(0).with(cmdRelease)}}
+	table := tableOf(currentModel)
+	abort := func(s modelState) error {
+		return table.decide(toDone(sc, s.modelJournal), modelAsk{cmd: cmdAbort}.request())
+	}
+	if err := abort(s); err != nil {
+		t.Errorf("abort after release's stop answered %v, want admitted", err)
+	}
+	s.Slots[0] = modelSlot{Cmd: cmdReplayFinal}
+	if err := abort(finish(table, sc, writeIntent(s, cmdReplayFinal), 0)); !errors.Is(err, ErrAlreadyDone) {
+		t.Errorf("abort after a final replay that followed release's stop answered %v, want ErrAlreadyDone", err)
+	}
 }
 
 func TestTheHoldJournalModelWithoutAbortAfterReleaseStop(t *testing.T) {

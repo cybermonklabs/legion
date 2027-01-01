@@ -167,14 +167,7 @@ type EnvValue struct {
 // a source that is not whole or a render that does not parse is UNKNOWN; a finding is a Refusal
 // naming each finding.
 func Precondition(ctx context.Context, host Host) (*Render, error) {
-	if host == nil {
-		return nil, noHost(StepPreflight)
-	}
-	src, err := host.Source(ctx)
-	if err != nil {
-		return nil, hostUnknown(StepPreflight, err, "read how the declared servers start")
-	}
-	r, err := newRender(src)
+	r, err := readRender(ctx, host, StepPreflight)
 	if err != nil {
 		return nil, err
 	}
@@ -182,6 +175,17 @@ func Precondition(ctx context.Context, host Host) (*Render, error) {
 		return nil, err
 	}
 	return r, nil
+}
+
+func readRender(ctx context.Context, host Host, step string) (*Render, error) {
+	if host == nil {
+		return nil, noHost(step)
+	}
+	src, err := host.Source(ctx)
+	if err != nil {
+		return nil, hostUnknown(step, err, "read how the declared servers start")
+	}
+	return newRender(src)
 }
 
 // newRender is the render src describes, parsed once for each declared server with the

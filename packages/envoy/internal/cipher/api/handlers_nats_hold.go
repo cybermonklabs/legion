@@ -378,78 +378,71 @@ func (s *server) moveNATSHold(w http.ResponseWriter, r *http.Request, operator s
 	if !readHoldBody(w, r, &body) {
 		return
 	}
+	s.moveHoldRow(r.Context(), &holdChange{s: s, w: w, name: "move", from: holdRowUnread}, body, operator)
+}
+
+func (s *server) moveHoldRow(ctx context.Context, change *holdChange, body holdMoveBody, operator string) {
 	signedAt, ok := holdSignedAt(body.SignedAt)
-	asked := natshold.Row{Phase: body.Phase, HoldID: body.HoldID, Reason: body.Reason, UpdatedBy: operator, SignedAt: signedAt, Sig: body.Sig}
-	from := holdRowUnread
-	refused := func(code string) { logHoldRefused("move", code, from, asked) }
+	change.asked = natshold.Row{Phase: body.Phase, HoldID: body.HoldID, Reason: body.Reason, UpdatedBy: operator, SignedAt: signedAt, Sig: body.Sig}
 	if body.ExpectedGen < 0 || !ok {
-		refused("bad_request")
-		writeHoldRefusal(w, http.StatusBadRequest, "bad_request", "expected_gen is a gen, at least 0, and signed_at an RFC 3339 time at a whole microsecond", nil)
+		change.refuseChange(http.StatusBadRequest, "bad_request", "expected_gen is a gen, at least 0, and signed_at an RFC 3339 time at a whole microsecond")
 		return
 	}
 	gen := uint64(body.ExpectedGen) + 1
-	asked.Gen = gen
+	change.asked.Gen = gen
 	if err := signedrecord.Verify(s.deps.NATSHold.Keys, body.Sig, signedrecord.HoldRow(gen, body.Phase, body.HoldID, signedAt)); err != nil {
-		refused("bad_signature")
-		writeHoldRefusal(w, http.StatusBadRequest, "bad_signature", "no key of BROKER_NATS_HOLD_SIGNING_KEYS signed the row at the gen it would store: "+err.Error(), nil)
+		change.refuseChange(http.StatusBadRequest, "bad_signature", "no key of BROKER_NATS_HOLD_SIGNING_KEYS signed the row at the gen it would store: "+err.Error())
 		return
 	}
 	accept := func(current natshold.Row, log []natshold.LogEntry) error {
-		from = current.Phase
+		change.from = current.Phase
 		if err := s.acceptRow(current); err != nil {
 			return err
 		}
 		return s.rowSignedAtAdmitted(gen, signedAt, log)
 	}
-	row, err := s.holdStore().Move(r.Context(), uint64(body.ExpectedGen), asked, accept)
+	row, err := s.holdStore().Move(ctx, uint64(body.ExpectedGen), change.asked, accept)
 	var conflict *natshold.Conflict
 	switch {
 	case err == nil:
 	case errors.Is(err, errRowSkewed):
-		refused("clock_skew")
-		writeHoldRefusal(w, http.StatusConflict, "clock_skew", "the move stores nothing: "+err.Error(), nil)
+		change.refuseChange(http.StatusConflict, "clock_skew", "the move stores nothing: "+err.Error())
 		return
 	case errors.Is(err, signedrecord.ErrReplay):
-		refused("gen_mismatch")
-		writeHoldRefusal(w, http.StatusConflict, "gen_mismatch", fmt.Sprintf("the hold row the move starts from reads as unknown: %v: an older row put back", err), nil)
+		change.refuseChange(http.StatusConflict, "gen_mismatch", fmt.Sprintf("the hold row the move starts from reads as unknown: %v: an older row put back", err))
 		return
 	case errors.Is(err, signedrecord.ErrFork), errors.Is(err, signedrecord.ErrBackdated):
-		refused("below_floor")
-		writeHoldRefusal(w, http.StatusConflict, "below_floor", fmt.Sprintf("the hold row the move starts from reads as unknown: %v: another row at the gen this broker served, read or wrote, or a row of an earlier history", err), nil)
+		change.refuseChange(http.StatusConflict, "below_floor", fmt.Sprintf("the hold row the move starts from reads as unknown: %v: another row at the gen this broker served, read or wrote, or a row of an earlier history", err))
 		return
 	case !errors.As(err, &conflict):
-		refused("DATABASE_UNAVAILABLE")
-		writeUnavailable(w, "DATABASE_UNAVAILABLE", "move the hold row", err)
+		change.failChangeUnavailable("move the hold row", err)
 		return
 	case errors.Is(err, natshold.ErrGenLogged):
-		refused("below_floor")
-		writeHoldRefusal(w, http.StatusConflict, "below_floor", err.Error(), nil)
+		change.refuseChange(http.StatusConflict, "below_floor", err.Error())
 		return
 	case errors.Is(err, natshold.ErrNoRow):
-		from = holdRowNone
-		refused(s.writeHoldConflict(w, http.StatusNotFound, "no_row", err.Error(), conflict))
+		change.from = holdRowNone
+		change.refuseChangeOnRow(http.StatusNotFound, "no_row", err.Error(), conflict)
 		return
 	case errors.Is(err, natshold.ErrGenMismatch):
-		refused(s.writeHoldConflict(w, http.StatusConflict, "gen_mismatch", err.Error(), conflict))
+		change.refuseChangeOnRow(http.StatusConflict, "gen_mismatch", err.Error(), conflict)
 		return
 	case errors.Is(err, natshold.ErrHoldMismatch):
-		refused(s.writeHoldConflict(w, http.StatusConflict, "hold_mismatch", err.Error(), conflict))
+		change.refuseChangeOnRow(http.StatusConflict, "hold_mismatch", err.Error(), conflict)
 		return
 	case errors.Is(err, natshold.ErrBadTransition):
-		refused(s.writeHoldConflict(w, http.StatusBadRequest, "bad_transition", err.Error(), conflict))
+		change.refuseChangeOnRow(http.StatusBadRequest, "bad_transition", err.Error(), conflict)
 		return
 	default:
-		refused("INTERNAL")
-		writeInternal(w, "move the hold row", err)
+		change.failChangeInternal("move the hold row", err)
 		return
 	}
-	logHoldStored("move", from, row)
+	change.stored = true
 	if err := s.acceptWritten(row); err != nil {
-		refused("below_floor")
-		writeHoldRefusal(w, http.StatusConflict, "below_floor", "the move's row reads as unknown: "+err.Error(), nil)
+		change.refuseChange(http.StatusConflict, "below_floor", "the move's row reads as unknown: "+err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, holdRowAnswer(row))
+	change.answerChange(row)
 }
 
 // holdRecordBody is PUT /v1/nats-hold/records' body.

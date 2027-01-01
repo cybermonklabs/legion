@@ -314,6 +314,9 @@ func toDone(sc modelScenario, j modelJournal) Done {
 			}
 		}
 	}
+	if !j.Proved {
+		d.Ops = append(d.Ops, before...)
+	}
 	if j.Last != noCmd && !(j.Proved && j.Last == cmdProve) {
 		done(j.Last, nil)
 	}

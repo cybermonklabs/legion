@@ -3,8 +3,9 @@ body: |-
   **The broker logs each change of the NATS writer hold's row.**
   Each move and each restore that it stores writes one line at INFO: the hold's id, the phase before
   and after, the row's gen, the operator's account and the reason given. Each one that it refuses
-  writes one line at WARN with the refusal's code. No line holds a token, a signature or a hold
-  record. The operate guide lists both lines.
+  writes one line at WARN with the refusal's code, and so does one that it stored and whose row it
+  then cannot serve. No line holds a token, a signature or a hold record. The operate guide lists
+  the lines.
 time: 2026-12-30T19:15:00Z
 custom:
   Issue: INFRA-7052

@@ -260,8 +260,9 @@ A store that the table declares and that nobody has made yet is missing at the h
    answers, its audiences, and the sha256 of the whole token as read from the operator's token file
    (never the token) with its expiry. The intent also records each protected stream that the
    preflight found absent and that the hold's workflow allows to be absent (`expected_absent.<stream>`):
-   the end of the hold takes no other store as absent. If a rerun of `hold set` finds such a stream,
-   its `done` entry records that (`made.<stream>`), and the exception ends. Last, before the intent, the serving broker's read (above):
+   the end of the hold takes no other store as absent, and it takes none that a later run of
+   `hold set` found, whose intent does not name it. The rerun of a killed `hold set` writes a new
+   intent only where it finds such a stream. Last, before the intent, the serving broker's read (above):
    every running pod of the selected Deployment at `--broker-digest`.
 2. The row moves to `held`; the probe is refused.
 3. Each stream that step 1 took as absent is confirmed ("When a stream is absent"); one that is not
@@ -528,8 +529,8 @@ The table here is every store that the build declares (`streamset.Declared`) and
 - A store that the names list must also answer its `STREAM.INFO`.
   One that does not within 60 s is UNKNOWN too, since the hub may have lost its copies.
 
-- A store that the hold's first `hold set` recorded as absent (`expected_absent.<stream>`) is not missing, until a `done` entry of the hold records that it is there (`made.<stream>`).
-  That is the entry of the command that made it, whichever of its runs did, or of the `hold set` whose rerun found it.
+- A store that every run of the hold's `hold set` recorded as absent (`expected_absent.<stream>`) is not missing, until a `done` entry of the hold records that it is there (`made.<stream>`).
+  That is the entry of the command that made it, whichever of its runs did.
   A hold with no such record, such as one that an older build set, excepts nothing.
 
 - The operator's login reads the stores of its own account only.
@@ -537,7 +538,7 @@ The table here is every store that the build declares (`streamset.Declared`) and
 
 `hold release` refuses (exit 1) while a store is missing, and names each one.
 No flag skips this.
-The row, the barrier keys and the record stay as they were, and the same command ends the hold once each store is back.
+The row and the barrier keys stay as they were, and the same command ends the hold once each store is back, also after a `hold abort` that was refused for its names.
 
 For a store that cannot come back, the refusal prints the `hold abort` command that ends the hold without it:
 
@@ -546,6 +547,7 @@ envoy-infra hold abort --hold ID --reason R --nats URL... --missing-store ENVOY_
 ```
 
 - The names must be exactly the stores that are missing when the abort runs.
+  A name that is not in the table is a usage error.
   With no names, or with others, the abort refuses and prints the list: a store that came back after the release's refusal makes the earlier list wrong.
 
 - When no store is missing, the abort refuses, and `hold release` ends the hold.

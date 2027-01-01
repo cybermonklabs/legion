@@ -59,12 +59,18 @@ var accountSourceKeys = []string{
 	"resolver", "account_resolver", "accounts_resolver", "resolver_preload", "trusted", "trusted_keys",
 }
 
+const accountsKey = "accounts"
+
+func accountKeys(m map[string]any) []string {
+	return keysOf(m, append([]string{accountsKey}, accountSourceKeys...)...)
+}
+
 // renderFindings is every finding of check in one parse m, keys matched without case as
 // nats-server matches them (strings.ToLower in each parse function of server/opts.go), and the auth
 // service user that parse's one authorization block names ("" with a finding).
 func renderFindings(m map[string]any, files map[string]string) ([]string, string) {
 	var f []string
-	for _, k := range keysOf(m, "accounts") {
+	for _, k := range keysOf(m, accountsKey) {
 		f = append(f, accountFindings(k, m[k], files)...)
 	}
 	for _, k := range keysOf(m, "mappings", "maps") {

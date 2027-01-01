@@ -4,8 +4,8 @@ body: |-
   Before it changes anything, it compares the hub's stores with the stores that the build declares.
   It names each missing store and exits 1, or exits 2 when the hub's names or the info of a listed
   store cannot be read. The hold stays as it was, and the same command works once the stores are back.
-  A store that `hold set` found absent and recorded is excepted. `hold set` records these from this
-  release on, so a hold that an older release set has no exception.
+  A store that each run of `hold set` found absent and recorded is excepted. `hold set` records these
+  from this release on, so a hold that an older release set has no exception.
   **`envoy-infra hold abort --missing-store S` ends such a hold without the store.** On a complete
   record it is admitted only after the refused release, and only when the names are exactly the
   stores that are missing at that moment; its journal entry keeps them. Before the record is

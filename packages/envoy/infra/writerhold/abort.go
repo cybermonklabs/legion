@@ -30,13 +30,13 @@ import (
 // newest done prove's, else step 1's), and names a proven disk that is gone. Last before its row
 // move it removes the barrier key from every bucket (see purgeBarriers). Then the row moves to
 // released, in hub-restore the disks are read once more (a restore between the last check and the
-// move is outside any hold, which it names), and its done entry follows. On a row already released under this hold id it sends no move:
-// while the journal shows prepare (a row lost in prepare and restored released) it is admitted,
-// deletes the cohort record
-// and writes its done entry, which ends the hold (abortReleasedPrepare); with no journal at all (a
-// row lost in prepare before its journal was written) it deletes the cohort record alone and writes
-// no entry, which the table admits with no journal (holdrecord's ReleasedNoJournalAbort); otherwise
-// it writes the done entry an abort killed after its move left unwritten.
+// move is outside any hold, which it names), and its done entry follows. On a row already released
+// under this hold id it sends no move: while the journal shows prepare (a row lost in prepare and
+// restored released) it is admitted, deletes the cohort record and writes its done entry, which ends
+// the hold (abortReleasedPrepare); with no journal at all (a row lost in prepare before its journal
+// was written) it deletes the cohort record alone and writes no entry, which the table admits with
+// no journal (holdrecord's ReleasedNoJournalAbort); otherwise it writes the done entry an abort
+// killed after its move left unwritten.
 //
 // It reads no cutover row: it judges no family, so a row that a census names or refuses never keeps a
 // hold from its end.
@@ -54,10 +54,6 @@ func abort(ctx context.Context, records *holdrecord.Client, op *Operator, o opti
 	case natsgrant.OperatorPhaseReleased:
 		return abortFromReleased(ctx, records, row, o, stdout)
 	}
-	d, _, err := records.Journal(ctx, o.holdID)
-	if err != nil {
-		return err
-	}
 	named := slices.Compact(slices.Sorted(slices.Values(o.missingStores)))
 	if _, err := records.Admit(ctx, o.holdID, holdrecord.Request{Command: holdrecord.CommandAbort}, holdrecord.MissingStoreInputs(named)); err != nil {
 		return err
@@ -67,13 +63,16 @@ func abort(ctx context.Context, records *holdrecord.Client, op *Operator, o opti
 	// row released, writes the done entry the move left, and a stop would leave a released row
 	// whose journal no command ends (only an abort of a journal in prepare is admitted on it).
 	stop := func(cause error) error { return appendStop(ctx, records, o.holdID, holdrecord.CommandAbort, cause) }
-	after, _, err := records.Journal(ctx, o.holdID)
+	d, _, err := records.Journal(ctx, o.holdID)
 	if err != nil {
 		return stop(err)
 	}
-	printStopRecords(stdout, after)
+	printStopRecords(stdout, d)
 	if err := abortStores(ctx, op, d, named, stdout); err != nil {
-		return stop(err)
+		if d.CutRun(holdrecord.CommandAbort) {
+			return stop(err)
+		}
+		return appendStopUnchanged(ctx, records, o.holdID, holdrecord.CommandAbort, err)
 	}
 	hub := d.Workflow == holdrecord.WorkflowHubRestore
 	if hub {

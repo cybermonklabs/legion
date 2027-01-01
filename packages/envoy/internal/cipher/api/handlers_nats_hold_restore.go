@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,23 +62,23 @@ func (s *server) restoreNATSHold(w http.ResponseWriter, r *http.Request, operato
 	if !readHoldBody(w, r, &body) {
 		return
 	}
+	s.restoreHoldRow(r.Context(), &holdChange{s: s, w: w, name: "restore", from: holdRowUnread}, body, operator)
+}
+
+func (s *server) restoreHoldRow(ctx context.Context, change *holdChange, body holdRestoreBody, operator string) {
 	signedAt, ok := holdSignedAt(body.SignedAt)
-	asked := natshold.Row{Phase: body.Phase, HoldID: body.HoldID, Reason: body.Reason, UpdatedBy: operator, SignedAt: signedAt, Sig: body.Sig}
-	from := holdRowUnread
-	refused := func(code string) { logHoldRefused("restore", code, from, asked) }
+	change.asked = natshold.Row{Phase: body.Phase, HoldID: body.HoldID, Reason: body.Reason, UpdatedBy: operator, SignedAt: signedAt, Sig: body.Sig}
 	if body.Gen < 1 || !ok {
-		refused("bad_request")
-		writeHoldRefusal(w, http.StatusBadRequest, "bad_request", "gen is a gen, at least 1, and signed_at an RFC 3339 time at a whole microsecond", nil)
+		change.refuseChange(http.StatusBadRequest, "bad_request", "gen is a gen, at least 1, and signed_at an RFC 3339 time at a whole microsecond")
 		return
 	}
-	asked.Gen = uint64(body.Gen)
-	if err := signedrecord.Verify(s.deps.NATSHold.Keys, body.Sig, signedrecord.HoldRow(asked.Gen, body.Phase, body.HoldID, signedAt)); err != nil {
-		refused("bad_signature")
-		writeHoldRefusal(w, http.StatusBadRequest, "bad_signature", "no key of BROKER_NATS_HOLD_SIGNING_KEYS signed the row at its gen: "+err.Error(), nil)
+	change.asked.Gen = uint64(body.Gen)
+	if err := signedrecord.Verify(s.deps.NATSHold.Keys, body.Sig, signedrecord.HoldRow(change.asked.Gen, body.Phase, body.HoldID, signedAt)); err != nil {
+		change.refuseChange(http.StatusBadRequest, "bad_signature", "no key of BROKER_NATS_HOLD_SIGNING_KEYS signed the row at its gen: "+err.Error())
 		return
 	}
 	trust := func(latest *natshold.LogEntry) error {
-		from = holdRowNone
+		change.from = holdRowNone
 		return s.restoreTrusted(latest)
 	}
 	admit := func(log []natshold.LogEntry, journals []natshold.Record, next natshold.Row) error {
@@ -86,49 +87,44 @@ func (s *server) restoreNATSHold(w http.ResponseWriter, r *http.Request, operato
 		}
 		return s.restoreAdmitted(log, journals, next)
 	}
-	row, err := s.holdStore().Restore(r.Context(), asked, natshold.RestoreJudge{Trust: trust, Admit: admit})
+	row, err := s.holdStore().Restore(ctx, change.asked, natshold.RestoreJudge{Trust: trust, Admit: admit})
 	var conflict *natshold.Conflict
 	switch {
 	case err == nil:
 	case errors.Is(err, errRowSkewed):
-		refused("clock_skew")
-		writeHoldRefusal(w, http.StatusConflict, "clock_skew", "the restore stores nothing: "+err.Error(), nil)
+		change.refuseChange(http.StatusConflict, "clock_skew", "the restore stores nothing: "+err.Error())
 		return
 	case errors.Is(err, errHoldLogUnknown), errors.Is(err, signedrecord.ErrReplay), errors.Is(err, signedrecord.ErrFork), errors.Is(err, signedrecord.ErrBackdated), errors.Is(err, natshold.ErrGenLogged):
-		refused("below_floor")
-		writeHoldRefusal(w, http.StatusConflict, "below_floor", "the restore stores nothing: "+err.Error(), nil)
+		change.refuseChange(http.StatusConflict, "below_floor", "the restore stores nothing: "+err.Error())
 		return
 	case !errors.As(err, &conflict):
-		refused("DATABASE_UNAVAILABLE")
-		writeUnavailable(w, "DATABASE_UNAVAILABLE", "restore the hold row", err)
+		change.failChangeUnavailable("restore the hold row", err)
 		return
 	case errors.Is(err, natshold.ErrBadTransition):
-		refused(s.writeHoldConflict(w, http.StatusBadRequest, "bad_transition", err.Error(), conflict))
+		change.refuseChangeOnRow(http.StatusBadRequest, "bad_transition", err.Error(), conflict)
 		return
 	case errors.Is(err, natshold.ErrHoldMismatch):
-		refused(s.writeHoldConflict(w, http.StatusConflict, "hold_mismatch", err.Error(), conflict))
+		change.refuseChangeOnRow(http.StatusConflict, "hold_mismatch", err.Error(), conflict)
 		return
 	case errors.Is(err, natshold.ErrRowExists):
 		if conflict.Current != nil {
-			from = conflict.Current.Phase
+			change.from = conflict.Current.Phase
 		}
-		refused(s.writeHoldConflict(w, http.StatusConflict, "row_exists", err.Error(), conflict))
+		change.refuseChangeOnRow(http.StatusConflict, "row_exists", err.Error(), conflict)
 		return
 	case errors.Is(err, natshold.ErrGenMismatch):
-		refused(s.writeHoldConflict(w, http.StatusConflict, "gen_mismatch", err.Error(), conflict))
+		change.refuseChangeOnRow(http.StatusConflict, "gen_mismatch", err.Error(), conflict)
 		return
 	default:
-		refused("INTERNAL")
-		writeInternal(w, "restore the hold row", err)
+		change.failChangeInternal("restore the hold row", err)
 		return
 	}
-	logHoldStored("restore", from, row)
+	change.stored = true
 	if err := s.acceptWritten(row); err != nil {
-		refused("below_floor")
-		writeHoldRefusal(w, http.StatusConflict, "below_floor", "the restored row reads as unknown: "+err.Error(), nil)
+		change.refuseChange(http.StatusConflict, "below_floor", "the restored row reads as unknown: "+err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, holdRowAnswer(row))
+	change.answerChange(row)
 }
 
 // restoreTrusted is a restore's trust in the log's latest entry, before any gen is compared: the

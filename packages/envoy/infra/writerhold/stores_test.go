@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -147,6 +148,66 @@ func TestHoldAbortEndsAHoldWithoutTheStoreItNames(t *testing.T) {
 	h.requireStreamAbsent(roles)
 }
 
+// An abort that is refused for its names changed nothing, so release still ends a hold in which no
+// other command ran.
+func TestHoldReleaseEndsAHoldAfterAnAbortRefusedForItsNames(t *testing.T) {
+	h := newHeldStack(t)
+	h.seedProtectedStreams()
+	h.awaitStreamLeaders()
+	roles := kvStreamPrefix + bus.RoleClaimBucket
+	id := h.s.Prepare(t, holdrecord.WorkflowStreamsUpdate)
+	h.s.HoldWithoutTheSteps(t, id)
+	h.deleteStores(roles)
+
+	code, _, stderr := h.endHold(actionRelease, id)
+	require.Equal(t, 1, code, "release with %s missing: %s", roles, stderr)
+	code, _, stderr = h.endHold(actionAbort, id, streamset.MeasureStream)
+	require.Equal(t, 1, code, "abort with a name of another store: %s", stderr)
+	require.Contains(t, stderr, "with exactly: --missing-store "+roles+"\n")
+	require.Equal(t, holdrecord.LeftUnchanged, h.lastEntry(id).Outputs["left"])
+
+	h.putStoreBack(roles)
+	code, _, stderr = h.endHold(actionRelease, id)
+	require.Zero(t, code, "release once %s is back: %s", roles, stderr)
+}
+
+// Another run can complete the record while abort starts. Abort then needs each missing store named,
+// as on every complete record. It fails when abort compares by a journal older than its admission.
+func TestHoldAbortComparesTheStoresByTheJournalOfItsAdmission(t *testing.T) {
+	h := newHeldStack(t)
+	h.seedProtectedStreams()
+	h.awaitStreamLeaders()
+	ctx, roles := context.Background(), kvStreamPrefix+bus.RoleClaimBucket
+	id := h.s.Prepare(t, holdrecord.WorkflowStreamsUpdate)
+	h.s.HoldWithoutTheSteps(t, id)
+	update := holdrecord.Request{Command: CommandStreamsUpdate}
+	_, err := h.s.Records.Admit(ctx, id, update, nil)
+	require.NoError(t, err)
+	require.NoError(t, h.s.Records.AppendStop(ctx, id, CommandStreamsUpdate, "the first run's stop"))
+	h.deleteStores(roles)
+	row, other := h.rowText(), h.s.Broker.Client(t)
+	h.afterTheNextRead(recordsPath, func() {
+		_, err := other.Admit(ctx, id, update, nil)
+		if err == nil {
+			err = other.AppendDone(ctx, id, CommandStreamsUpdate, nil)
+		}
+		if err == nil {
+			_, err = other.Admit(ctx, id, holdrecord.Request{Command: holdrecord.CommandRelease}, nil)
+		}
+		if err == nil {
+			err = other.AppendStop(ctx, id, holdrecord.CommandRelease, "the hub lacks "+roles)
+		}
+		if err != nil {
+			t.Errorf("complete hold %s from another run: %v", id, err)
+		}
+	})
+
+	code, _, stderr := h.endHold(actionAbort, id)
+	require.Equal(t, 1, code, "abort with no name: %s", stderr)
+	require.Contains(t, stderr, "with exactly: --missing-store "+roles+"\n")
+	require.Equal(t, row, h.rowText(), "the refused abort changed the row")
+}
+
 // A reading that the hub refuses says nothing of what is missing, so neither command takes it as a
 // loss or as a pass. The release on the hub itself then ends the same hold.
 func TestHoldStoresThatCannotBeReadEndNoHold(t *testing.T) {
@@ -261,6 +322,37 @@ func TestHoldAStoreThatTheSetsRerunFoundIsMissingWhenItIsGone(t *testing.T) {
 	require.Contains(t, stderr, "the hub lacks "+selection)
 }
 
+// A killed set's rerun that reads a store which the hold excepts writes that in an intent of its own
+// before it goes on: when it then stops and the hub loses the store, the release refuses.
+func TestHoldAKilledSetsRerunEndsTheExceptionOfAStoreThatItFinds(t *testing.T) {
+	h := newHeldStack(t)
+	h.seedProtectedStreams()
+	h.awaitStreamLeaders()
+	selection := kvStreamPrefix + bus.SessionConsumersBucket
+	id := h.prepared(holdrecord.WorkflowCutover)
+	inputs := h.stackProbeRecord(time.Time{})
+	maps.Copy(inputs, holdrecord.ExpectedAbsentInputs([]string{selection}))
+	_, err := h.s.Records.Admit(context.Background(), id, holdrecord.Request{Command: holdrecord.CommandSet}, inputs)
+	require.NoError(t, err)
+	connect, calls := h.op.Connect, 0
+	h.op.Connect = func(ctx context.Context) (*nats.Conn, error) {
+		if calls++; calls == 2 {
+			return nil, errors.New("the hub is away")
+		}
+		return connect(ctx)
+	}
+	code, _, stderr := h.run(actionSet, "--hold", id, "--reason", "the killed set's rerun")
+	h.op.Connect = connect
+	require.Equal(t, 2, code, "hold set's rerun, whose second connection fails: %s", stderr)
+	require.Equal(t, natsgrant.OperatorPhaseHeld, h.row().Phase)
+	require.Empty(t, holdrecord.ExpectedAbsent(h.journal(id)))
+
+	h.deleteStores(selection)
+	code, _, stderr = h.endHold(actionRelease, id)
+	require.Equal(t, 1, code, "release with %s gone: %s", selection, stderr)
+	require.Contains(t, stderr, "the hub lacks "+selection)
+}
+
 func barrierHubConnect(t *testing.T, hub *barrierHub) func(context.Context) (*nats.Conn, error) {
 	return func(context.Context) (*nats.Conn, error) {
 		return testnats.ConnectSeed(t, hub.url, "", nats.CustomInboxPrefix(natsgrant.OperatorInbox))
@@ -302,13 +394,30 @@ func TestHoldAnUnlistedStoreIsMissingOnlyOnAHubOfOneAccount(t *testing.T) {
 	require.Equal(t, storesRead{expectedAbsent: []string{roles}}, stores)
 }
 
-// Release has no way past the comparison, so the flag that abort takes is a usage error on it.
-func TestHoldReleaseTakesNoMissingStore(t *testing.T) {
+// Only abort takes the flag, and only for a store that it can compare: a name that no reading can
+// match would be signed into the journal, whose size is limited.
+func TestHoldOnlyAbortTakesAMissingStoreOfTheTable(t *testing.T) {
 	deps := Deps{Records: func(context.Context, HubFlags, bool) (*holdrecord.Client, error) {
 		return nil, errors.New("the broker's routes, which a usage error never opens")
 	}}
-	var stdout, stderr bytes.Buffer
-	args := append([]string{actionRelease, "--hold", "h", "--reason", "r", "--nats", "nats://hub", "--missing-store", "ENVOY_MEASURE"}, commonArgs...)
-	require.Equal(t, 2, Command(t.Context(), args, &stdout, &stderr, deps))
-	require.Contains(t, stderr.String(), "--missing-store is not taken: only abort ends a hold without a store")
+	ends := []string{"--hold", "h", "--reason", "r", "--nats", "nats://hub"}
+	const notTaken = "--missing-store is not taken: only abort ends a hold without a store"
+	for _, row := range []struct {
+		action string
+		flags  []string
+		store  string
+		says   string
+	}{
+		{actionRelease, ends, streamset.MeasureStream, notTaken},
+		{actionKeygen, nil, streamset.MeasureStream, notTaken},
+		{actionBrokerCheck, nil, streamset.MeasureStream, notTaken},
+		{actionAbort, ends, "ENVOY_MEASURES", `--missing-store "ENVOY_MEASURES" is no store of the table`},
+	} {
+		t.Run(row.action, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			args := slices.Concat([]string{row.action, "--missing-store", row.store}, row.flags, commonArgs)
+			require.Equal(t, 2, Command(t.Context(), args, &stdout, &stderr, deps), "%s", stderr.String())
+			require.Contains(t, stderr.String(), row.says)
+		})
+	}
 }

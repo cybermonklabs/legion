@@ -243,6 +243,9 @@ func finish(t modelTable, sc modelScenario, s modelState, k int) modelState {
 		}
 	} else {
 		s.Since = s.Since.with(c)
+		if s.StopLatest.has(cmdRelease) {
+			s.StopLatest, s.StopBefore = s.StopLatest.without(cmdRelease), s.StopBefore.with(cmdRelease)
+		}
 	}
 	s.Intent = s.Intent.without(c)
 	s.StopLatest, s.StopBefore = s.StopLatest.without(c), s.StopBefore.without(c)
@@ -615,7 +618,7 @@ func steps(r modelRules, t modelTable, sc modelScenario, s modelState, k int) []
 		switch sl.Step {
 		case 1:
 			if s.Complete && s.Doomed != cmdRelease {
-				return []modelEdge{refuse(r, t, sc, s, k, "refused, no store is missing", false)}
+				return []modelEdge{refuseLeft(r, t, sc, s, k, "refused, no store is missing", false, leftOf(sc, s, c, 'U'))}
 			}
 			if !sc.Hub {
 				return []modelEdge{adv(ns, name+": nothing to check outside hub-restore")}

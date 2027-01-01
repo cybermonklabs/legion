@@ -64,20 +64,13 @@ func (op *Operator) readStores(ctx context.Context, d holdrecord.Done) (storesRe
 }
 
 func (op *Operator) oneAccount(ctx context.Context, unlisted []string) error {
-	if op.Hub.Host == nil {
-		return noHost(StepStores)
-	}
 	what := fmt.Sprintf("the operator's login finds no %s", strings.Join(unlisted, ", "))
-	var render *Render
-	src, err := op.Hub.Host.Source(ctx)
-	if err == nil {
-		render, err = newRender(src)
-	}
+	render, err := readRender(ctx, op.Hub.Host, StepStores)
 	if err != nil {
 		return unknownf(StepStores, err, "%s, and whether the hub has more than one account could not be read", what)
 	}
 	for _, server := range render.Servers {
-		if keys := keysOf(render.parsed[server], append([]string{"accounts"}, accountSourceKeys...)...); len(keys) > 0 {
+		if keys := accountKeys(render.parsed[server]); len(keys) > 0 {
 			return unknownf(StepStores, nil, "%s, and %s's configuration declares accounts (%s): the operator's login reads its own account's stores alone, so a store outside it is not known to be missing",
 				what, server, strings.Join(keys, ", "))
 		}

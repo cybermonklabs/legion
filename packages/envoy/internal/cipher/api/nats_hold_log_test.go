@@ -68,6 +68,22 @@ func TestEveryChangeOfTheHoldRowIsLogged(t *testing.T) {
 	expect("a restore over a row", restoreRefused, "WARN", restored,
 		map[string]any{"code": "row_exists", "hold": "hold-1", "from": "held", "to": "released", "gen": 4.0})
 
+	for _, statement := range []string{
+		`create function change_the_hold_row() returns trigger language plpgsql as $$ begin new.sig := 'a trigger'; new.updated_by := 'a trigger'; new.reason := 'a trigger'; return new; end $$`,
+		`create trigger change_the_hold_row before update on nats_hold for each row execute function change_the_hold_row()`,
+	} {
+		if _, err := rig.pool.Exec(context.Background(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rig.do(http.MethodPut, "/v1/nats-hold", rig.operator(), rig.moveBody(3, "released", "hold-1")).
+		require(t, "a move whose stored row does not verify", http.StatusConflict, "below_floor")
+	expect("a move whose stored row does not verify", "broker: a move of the hold row was stored, and its answer refused", "WARN", moved,
+		map[string]any{"code": "below_floor", "hold": "hold-1", "from": "held", "to": "released", "gen": 4.0})
+	if _, err := rig.pool.Exec(context.Background(), `drop trigger change_the_hold_row on nats_hold`); err != nil {
+		t.Fatal(err)
+	}
+
 	if _, err := rig.pool.Exec(context.Background(), `update nats_hold set (gen, phase, signed_at, sig) = (select gen, phase, signed_at, sig from nats_hold_log where gen = 2)`); err != nil {
 		t.Fatal(err)
 	}

@@ -158,6 +158,9 @@ func (o options) usageProblem() string {
 			problems = append(problems, p)
 		}
 	}
+	if o.action != actionAbort && len(o.missingStores) > 0 {
+		add("--" + missingStoreFlag + " is not taken: only abort ends a hold without a store")
+	}
 	if o.action == actionKeygen {
 		add(need("signing-key-secret", o.KeySecret))
 		return strings.Join(problems, "; ")
@@ -176,9 +179,6 @@ func (o options) usageProblem() string {
 	if writes {
 		add(need("signing-key-secret", o.KeySecret))
 		add(need("reason", reasonFor(o)))
-	}
-	if o.action != actionAbort && len(o.missingStores) > 0 {
-		add("--" + missingStoreFlag + " is not taken: only abort ends a hold without a store")
 	}
 	switch o.action {
 	case actionPrepare:
@@ -217,6 +217,11 @@ func (o options) usageProblem() string {
 	problems = slices.Compact(problems)
 	if o.workflow != "" && !slices.Contains(workflows(), o.workflow) {
 		add(fmt.Sprintf("--workflow %q is not one of %s", o.workflow, strings.Join(workflows(), ", ")))
+	}
+	for _, store := range o.missingStores {
+		if !slices.Contains(tableStores(), store) {
+			add(fmt.Sprintf("--%s %q is no store of the table", missingStoreFlag, store))
+		}
 	}
 	for _, pair := range append(append([]string{}, o.restored...), o.snapshots...) {
 		if target, value, ok := strings.Cut(pair, "="); !ok || target == "" || value == "" {

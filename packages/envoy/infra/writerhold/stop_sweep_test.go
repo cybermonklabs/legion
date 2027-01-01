@@ -165,6 +165,15 @@ func TestHoldEveryExitAfterAnIntentWritesItsStop(t *testing.T) {
 			code, _, stderr := h.streamsRun(nil, "update", "--hold", id)
 			return id, code, stderr
 		}, abortEnds},
+		{"a held command, its journal read after its intent", CommandStreamsUpdate, func(h *heldStack) (string, int, string) {
+			h.seedProtectedStreams()
+			h.awaitStreamLeaders()
+			id := h.s.Prepare(h.t, holdrecord.WorkflowStreamsUpdate)
+			h.s.HoldWithoutTheSteps(h.t, id)
+			h.brokerFails(journalReadAfterIntent(CommandStreamsUpdate))
+			code, _, stderr := h.streamsRun(nil, "update", "--hold", id)
+			return id, code, stderr
+		}, abortEnds},
 		{"a held command's rerun, its connect before its admission", CommandStreamsUpdate, func(h *heldStack) (string, int, string) {
 			h.seedProtectedStreams()
 			id := h.s.Prepare(h.t, holdrecord.WorkflowStreamsUpdate)

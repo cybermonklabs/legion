@@ -142,7 +142,11 @@ func ExpectedAbsentInputs(stores []string) map[string]string {
 
 func MissingStoreInputs(stores []string) map[string]string { return keyed(missingStorePrefix, stores) }
 
-func MadeOutputs(stores []string) map[string]string { return keyed(madePrefix, stores) }
+// MadeOutputs records each store that the hold excepts as absent (ExpectedAbsent) and that present,
+// what a command of the hold read last, holds: the exception of that store ends there.
+func MadeOutputs(d Done, present []string) map[string]string {
+	return keyed(madePrefix, slices.DeleteFunc(ExpectedAbsent(d), func(store string) bool { return !slices.Contains(present, store) }))
+}
 
 func keyed(prefix string, stores []string) map[string]string {
 	out := make(map[string]string, len(stores))
@@ -152,18 +156,25 @@ func keyed(prefix string, stores []string) map[string]string {
 	return out
 }
 
-// ExpectedAbsent are the stores that the hold's first hold set recorded as absent, less each one
-// that a done entry of the hold records as there since: that one is missing only if the hub lost it.
+// ExpectedAbsent are the stores that every hold set of the hold recorded as absent, less each one
+// that a done entry of the hold records as there since. Any other store was there in the hold, so it
+// is missing only if the hub lost it.
 func ExpectedAbsent(d Done) []string {
-	set := slices.IndexFunc(d.Ops, func(o Operation) bool { return o.Command == CommandSet && o.State == StateIntent })
-	if set < 0 {
+	var sets []map[string]string
+	for _, o := range d.Ops {
+		if o.Command == CommandSet && o.State == StateIntent {
+			sets = append(sets, o.Inputs)
+		}
+	}
+	if len(sets) == 0 {
 		return nil
 	}
 	var absent []string
-	for key := range d.Ops[set].Inputs {
+	for key := range sets[0] {
 		store, recorded := strings.CutPrefix(key, expectedAbsentPrefix)
-		made := slices.ContainsFunc(d.Ops, func(o Operation) bool { return o.Outputs[madePrefix+store] != "" })
-		if recorded && !made {
+		found := slices.ContainsFunc(sets, func(inputs map[string]string) bool { return inputs[key] == "" }) ||
+			slices.ContainsFunc(d.Ops, func(o Operation) bool { return o.Outputs[madePrefix+store] != "" })
+		if recorded && !found {
 			absent = append(absent, store)
 		}
 	}

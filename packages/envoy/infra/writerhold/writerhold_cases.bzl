@@ -270,6 +270,18 @@ PARTS = [
     [
         "TestHoldAStoreThatTheSetsRerunFoundIsMissingWhenItIsGone",
     ],
+    [
+        "TestHoldAKilledSetsRerunEndsTheExceptionOfAStoreThatItFinds",
+    ],
+    [
+        "TestHoldReleaseEndsAHoldAfterAnAbortRefusedForItsNames",
+    ],
+    [
+        "TestHoldAbortComparesTheStoresByTheJournalOfItsAdmission",
+    ],
+    [
+        "TestHoldAStopNamesWhatARunLeftWhileThisOneStarted",
+    ],
 ]
 
 SUBTESTS = [
@@ -292,6 +304,7 @@ SUBTESTS = [
             "hold release, its journal read after its intent",
             "hold abort of a row restored released from prepare, its cohort delete",
             "a held command, its done entry",
+            "a held command, its journal read after its intent",
             "a held command's rerun, its connect before its admission",
         ],
     ),

@@ -191,6 +191,13 @@ func appendStop(ctx context.Context, records *holdrecord.Client, holdID, command
 	return cause
 }
 
+func appendStopUnchanged(ctx context.Context, records *holdrecord.Client, holdID, command string, cause error) error {
+	if err := records.AppendStopLeft(ctx, holdID, command, cause.Error(), holdrecord.LeftUnchanged); err != nil {
+		return errors.Join(cause, err)
+	}
+	return cause
+}
+
 // latestIs reports whether command's latest entry in d is in state (holdrecord's Done.Latest).
 func latestIs(d holdrecord.Done, command, state string) bool {
 	e, ok := d.Latest(command)
@@ -515,10 +522,10 @@ func settable(ctx context.Context, records *holdrecord.Client, holdID string) er
 // that crashed), it is admitted through holdrecord.Admit before anything changes, whatever the
 // row's phase: the first run with the row prepare, and the rerun after its own stop with the row
 // held, so the rerun takes the one-command lock and writes a new intent before it restarts any
-// server, and its done entry follows that intent. A set already done is refused there. The done entry
-// records each stream that the hold's first run read absent and this run read present, since one
-// server's `stream not found` can be wrong: only a store that is absent now may be absent at the
-// hold's end (holdrecord.ExpectedAbsent).
+// server, and its done entry follows that intent. A set already done is refused there. The rerun of a
+// crashed set writes a new intent too where it reads a stream that the hold excepts as absent, since
+// one server's `stream not found` can be wrong: that intent does not name the stream, which ends the
+// exception (holdrecord.ExpectedAbsent) even when the rerun then stops or is killed.
 func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, reason string, absent []string, inputs map[string]string, broker func(context.Context) error) (*ReportReading, error) {
 	row, err := records.HoldRow(ctx, holdID)
 	if err != nil {
@@ -593,7 +600,7 @@ func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, 
 		}
 	}
 
-	if !pending {
+	if !pending || len(holdrecord.MadeOutputs(d, present)) > 0 {
 		admitted := maps.Clone(inputs)
 		if admitted == nil {
 			admitted = map[string]string{}
@@ -601,7 +608,7 @@ func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, 
 		maps.Copy(admitted, probeRecord)
 		maps.Copy(admitted, holdrecord.ExpectedAbsentInputs(readAbsent(streams)))
 		if _, err := records.Admit(ctx, holdID, holdrecord.Request{Command: holdrecord.CommandSet}, admitted); err != nil {
-			return nil, err
+			return nil, stop(err)
 		}
 		pending = true
 		// The record the intent holds now is what each later dial of the probe counts against.
@@ -658,7 +665,7 @@ func Set(ctx context.Context, records *holdrecord.Client, op *Operator, holdID, 
 	if err := checkReportReloads(restarted, reading); err != nil {
 		return nil, stop(err)
 	}
-	outputs := holdrecord.MadeOutputs(madeStreams(streams, holdrecord.ExpectedAbsent(d)))
+	outputs := map[string]string{}
 	for _, r := range restarted {
 		outputs["server_id."+r.Pod] = r.Varz.ServerID
 		outputs["exit."+r.Pod] = r.Exit.String()
