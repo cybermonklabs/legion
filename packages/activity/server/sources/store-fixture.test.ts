@@ -133,8 +133,10 @@ storeTest("probe", async () => {
         "ACTIVITY_TEST_STORE_URL names store.example, which is not a loopback host."
       );
       expect(refused.code).not.toBe(0);
+      // The test store gets two requests, each with no credential: the creation of the
+      // transcripts database that the reader names, and the probe's query.
       expect({ credentials, deploymentRequests }).toEqual({
-        credentials: [null],
+        credentials: [null, null],
         deploymentRequests: 0,
       });
     } finally {

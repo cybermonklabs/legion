@@ -27,8 +27,13 @@ _WARMING_TESTS = [
 
 _SOURCE_NAMES_TESTS = ["scripts/source-names.test.ts"]
 
-# The store tests, which run against the ClickHouse server that bun_test_clickhouse starts.
+# The store tests, which send SQL to the ClickHouse server that bun_test_clickhouse starts. A test
+# file that reads a test ClickHouse URL or uses storeTest carries this name; scripts/source-names
+# fails a file that does not.
 _CLICKHOUSE_TESTS = glob(["**/*.clickhouse.test.ts"])
+
+# The HTTP URL of that server, which the target gives its tests.
+_CLICKHOUSE_URL = "http://127.0.0.1:" + named_port("//bazel/clickhouse:server", "http") + "/"
 
 _TEST_PATTERNS = [
     "**/*.test.ts",
@@ -168,7 +173,8 @@ bun_test(
     data = _TEST_DATA,
 )
 
-# Its check fails the run when a case skips: each store test skips without a ClickHouse URL.
+# Its check fails the run when a case skips, when a store test file runs no case, or when a case
+# asserts nothing: each store test skips without a ClickHouse URL.
 bun_test(
     name = "bun_test_clickhouse",
     size = "small",
@@ -176,7 +182,8 @@ bun_test(
     check = "scripts/clickhouse-cases-check.py",
     data = _TEST_DATA,
     env = {
-        "ACTIVITY_TEST_CLICKHOUSE_URL": "http://127.0.0.1:" + named_port("//bazel/clickhouse:server", "http") + "/",
+        "ACTIVITY_TEST_CLICKHOUSE_URL": _CLICKHOUSE_URL,
+        "ACTIVITY_TEST_STORE_URL": _CLICKHOUSE_URL,
     },
     services = ["clickhouse"],
     tags = ["resources:memory:1500"],

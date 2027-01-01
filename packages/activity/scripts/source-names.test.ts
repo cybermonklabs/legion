@@ -122,3 +122,36 @@ test("every temporary directory of a test names its root", () => {
   expect(calls.length).toBeGreaterThan(0);
   expect(unrooted).toEqual([]);
 });
+
+// A store test sends SQL to a test ClickHouse and skips without its URL. Only bun_test_clickhouse
+// gives it a URL, and that target takes a test file by its name, so a store test under another
+// name skips in every CI run. A file is a store test when it imports storeTest or reads either
+// URL variable; a variable's name as the key of an object literal (a test's own settings) is not
+// a read.
+test("every test file that reads a test ClickHouse URL or imports storeTest is named *.clickhouse.test.ts", () => {
+  const variables = new Set(["ACTIVITY_TEST_CLICKHOUSE_URL", "ACTIVITY_TEST_STORE_URL"]);
+  const self = relative(root, realpathSync(import.meta.path));
+  const store: string[] = [];
+  for (const file of typeScriptMatches.map((match) => relative(root, realpathSync(match)))) {
+    if (!/\.test\.tsx?$/.test(file) || file === self) continue;
+    const text = ts.sys.readFile(join(root, file)) ?? "";
+    if (![...variables, "storeTest"].some((name) => text.includes(name))) continue;
+    const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+    let reads = false;
+    const visit = (node: ts.Node): void => {
+      if (ts.isImportSpecifier(node) && (node.propertyName ?? node.name).text === "storeTest")
+        reads = true;
+      if (
+        (ts.isIdentifier(node) || ts.isStringLiteral(node)) &&
+        variables.has(node.text) &&
+        !(ts.isPropertyAssignment(node.parent) && node.parent.name === node)
+      )
+        reads = true;
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    if (reads) store.push(file);
+  }
+  expect(store.filter((file) => file.endsWith(".clickhouse.test.ts")).length).toBeGreaterThan(0);
+  expect(store.filter((file) => !file.endsWith(".clickhouse.test.ts"))).toEqual([]);
+});
