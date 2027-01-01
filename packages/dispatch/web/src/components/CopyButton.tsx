@@ -96,7 +96,6 @@ export function CopyButton({
 
   return (
     <>
-      {/* biome-ignore lint/plugin/native-control: this copy control gives its box of 32 px, 44 px on a phone, to the heads and rows laid out around it (--copy-box), in the link's colour, and its icon turns into a check in the colour of the answer; the shared IconButton is a square of 28 px in the text's colour and draws one icon */}
       <button
         aria-disabled={copyOut || undefined}
         aria-label={name}

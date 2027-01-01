@@ -41,7 +41,7 @@ export function ChildIssueFacts({
   const blockers = child.needs ?? [];
   return (
     <span
-      className={`ml-2 text-xs leading-6 [overflow-wrap:anywhere] ${pageQuietText}`}
+      className={`ml-2 text-xs [overflow-wrap:anywhere] ${pageQuietText}`}
       data-child-facts=""
       data-child-status={child.status}
     >
