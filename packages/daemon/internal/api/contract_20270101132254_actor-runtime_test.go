@@ -20,7 +20,50 @@ func init() {
 	registerEntryTestRows(entryTestRows{
 		entry:  actorRuntimeContract,
 		states: func(t *testing.T) []State { return []State{actorControllerState(t), actorArchitectState(t)} },
+		carry:  withActorArchitectIssue,
 	})
+}
+
+// actorArchitectIssue is the key of the issue withActorArchitectIssue adds to the carried state.
+const actorArchitectIssue = "LEGION-990"
+
+// withActorArchitectIssue adds to the state an issue whose architect runs in an actor, a copy of its
+// first issue with an architect, so that the entry's band has a locator to take.
+func withActorArchitectIssue(state State) State {
+	for _, key := range slices.Sorted(maps.Keys(state.Issues)) {
+		issue, ok := withActorArchitect(state.Issues[key])
+		if !ok {
+			continue
+		}
+		issue.Key = actorArchitectIssue
+		issues := maps.Clone(state.Issues)
+		issues[actorArchitectIssue] = issue
+		state.Issues = issues
+		return state
+	}
+	return state
+}
+
+// withActorArchitect gives the issue's architect, in its view and in its claims, the locator of a
+// claim in an actor; false when the issue has no architect.
+func withActorArchitect(issue Issue) (Issue, bool) {
+	if issue.Architect == nil {
+		return issue, false
+	}
+	architect := *issue.Architect
+	architect.Locator = actorArchitectLocator()
+	issue.Architect = &architect
+	if issue.Claims != nil {
+		claims := maps.Clone(issue.Claims)
+		for token, entry := range claims {
+			if entry.Role == claim.RoleArchitect {
+				entry.Claim.Locator = actorArchitectLocator()
+				claims[token] = entry
+			}
+		}
+		issue.Claims = claims
+	}
+	return issue, true
 }
 
 const actorArchitectUID = "8d4f6f1e-2b7a-4c1e-9f3a-5a6b7c8d9e01"
@@ -38,28 +81,10 @@ func actorArchitectState(t *testing.T) State {
 	t.Helper()
 	state := populatedState(t)
 	for _, key := range slices.Sorted(maps.Keys(state.Issues)) {
-		issue := state.Issues[key]
-		if issue.Architect == nil {
-			continue
+		if issue, ok := withActorArchitect(state.Issues[key]); ok {
+			state.Issues[key] = issue
+			return state
 		}
-		architect := *issue.Architect
-		architect.Locator = actorArchitectLocator()
-		if issue.Architect.Locator != nil {
-			architect.Locator.Claim = issue.Architect.Locator.Claim
-		}
-		issue.Architect = &architect
-		if issue.Claims != nil {
-			claims := maps.Clone(issue.Claims)
-			for token, entry := range claims {
-				if entry.Role == claim.RoleArchitect {
-					entry.Claim.Locator = actorArchitectLocator()
-					claims[token] = entry
-				}
-			}
-			issue.Claims = claims
-		}
-		state.Issues[key] = issue
-		return state
 	}
 	t.Fatal("the populated state holds no issue with an architect")
 	return state
