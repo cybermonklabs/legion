@@ -51,6 +51,7 @@ import type {
   FileRoundTripInput,
   GraphEdge,
   GraphEdgeKind,
+  GraphNode,
   GraphReferences,
   Handoff,
   HandoffSummary,
@@ -806,6 +807,23 @@ export type GraphReferencesQuery = ({ readonly to: string } | { readonly from: s
   readonly dependencyKind?: NonNullable<GraphEdge["dependency_kind"]>;
   readonly since?: number;
 };
+
+export type PlacedLink = GraphEdge & { readonly at?: GraphNode };
+
+interface LinkHolder {
+  readonly links: readonly Omit<PlacedLink, "direction">[] | null;
+}
+
+interface LinksPage {
+  readonly items: readonly (PlacedLink | LinkHolder)[] | null;
+  readonly total?: number | null;
+  readonly next?: string | null;
+}
+
+function linksOf(item: PlacedLink | LinkHolder): readonly PlacedLink[] {
+  if (!("links" in item)) return [item];
+  return (item.links ?? []).map((link) => ({ ...link, direction: "in" }));
+}
 
 export interface IssueMentionsQuery {
   readonly relation: "mentions_in" | "mentions_out";
@@ -3352,6 +3370,37 @@ export class DispatchClient {
       undefined,
       query
     );
+  }
+
+  async readLinksWithin(issueRef: string): Promise<PlacedLink[]> {
+    const asked = { to: issueRef, kind: "prevented_by,part_of", within: true, limit: LIST_PAGE };
+    const links: PlacedLink[] = [];
+    let held = false;
+    let page: object | undefined = asked;
+    for (let items = 0; page !== undefined; ) {
+      const answer: LinksPage = await this.#json(
+        "GET",
+        ["api", "v2", "references"],
+        undefined,
+        page
+      );
+      const read = answer.items ?? [];
+      links.push(...read.flatMap(linksOf));
+      items += read.length;
+      if (answer.next !== undefined) {
+        held = true;
+        page =
+          answer.next === null
+            ? undefined
+            : Object.fromEntries(new URL(answer.next, this.#baseUrl).searchParams);
+      } else {
+        const rest = read.length > 0 && items < (answer.total ?? 0);
+        page = rest ? { ...asked, offset: items } : undefined;
+      }
+    }
+    return held
+      ? links.sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at))
+      : links;
   }
 
   async getReferences(query: GraphReferencesQuery): Promise<GraphReferences> {
