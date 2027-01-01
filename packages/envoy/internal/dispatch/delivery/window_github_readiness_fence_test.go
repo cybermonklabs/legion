@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/webhooktest"
@@ -766,7 +765,7 @@ func TestARulesetWakeWaitsForTheRecordOfItsRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = record.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := advisorystore.LockRepositoryDefaultBranch("acme/widgets").Exec(ctx, record); err != nil {
+	if err := store.LockAdvisory(ctx, record, store.AdvisoryLock{Key: repositoryBranchLockKey, Arg: "acme/widgets"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := record.Exec(ctx, `update merge_window_repositories set repo = 'acme/widgets' where repo = 'acme/widgets-unrecorded'`); err != nil {
