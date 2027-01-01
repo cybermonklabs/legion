@@ -235,7 +235,7 @@ func TestAFileNameThatNoTextHoldsReadsNoTextOnTheOneKeywordList(t *testing.T) {
 	}
 	ctx := t.Context()
 	apitest.DrainSearchItems(t, ctx, database)
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "kestrel-lease-ledger.md", Limit: searchkit.SearchDefaultLimitForTest,
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "kestrel-lease-ledger.md", Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Lists: oneList})
 	read, path := testserver.Bm25ReadOf(t, database, parameters)
 	answer := bm25ReadAnswerOf(t, ctx, database, read, path, parameters)
@@ -319,12 +319,12 @@ func TestTheReadScoresFromStoredTermsAndReadsOnlyTheTextsWithoutOnTheOneKeywordL
 	theReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout(t, oneList)
 }
 
-func theReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+func theReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	w := newTermsWorld(t, "TERMREAD")
 	ctx := context.Background()
 	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "releases embedding", Kinds: comments, Limit: searchkit.SearchDefaultLimitForTest,
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "releases embedding", Kinds: comments, Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Lists: lists})
 	narrow := testserver.Bm25ReadOn(parameters, searchkit.SearchBM25NarrowForTest)
 	loops := bm25TextReadLoops(t, testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", narrow, searchkit.SearchBM25NarrowForTest, parameters))
