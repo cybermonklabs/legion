@@ -38,7 +38,8 @@ type Settings struct {
 	// default, bus.SessionBucketMaxAge (session.BucketMaxAge), the age it is created with.
 	SessionMaxAge time.Duration
 	// NotificationsAllowMsgTTL is ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL: the notification stream allows
-	// per-message TTL (bus.WithStreamMessageTTL). No other declared stream ever does.
+	// per-message TTL (bus.WithStreamMessageTTL). Of the other declared streams, fan-out's rows store
+	// alone allows it, by its row, under either setting.
 	NotificationsAllowMsgTTL bool
 }
 
@@ -82,10 +83,14 @@ type Stream struct {
 	Row *topology.Store
 }
 
-// OptIn reports whether s is a row that a hub holds only where its operator asked for it
-// (topology.Store.OptIn). Declared holds it, since the census reports a stream outside the set;
-// streams check and streams update pass over it on a hub that lacks it.
-func (s Stream) OptIn() bool { return s.Row != nil && s.Row.OptIn() }
+// OptIn reports whether s is a row that the topology Job alone makes: one that a hub holds only
+// where its operator asked for it (topology.Store.OptIn), or one that waits for the hub's accounts
+// (topology.NotInGlobal), which that Job asks the hub about and streams update does not. Declared
+// holds it, since the census reports a stream outside the set; streams check and streams update pass
+// over it on a hub that lacks it.
+func (s Stream) OptIn() bool {
+	return s.Row != nil && (s.Row.OptIn() || s.Row.Global == topology.NotInGlobal)
+}
 
 // Declared is the declared set under s, each stream once, in a fixed order: ENVOY_NOTIFICATIONS,
 // each bucket of bus.ListenerBuckets the topology table does not declare, in its order, each row of

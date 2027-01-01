@@ -129,9 +129,9 @@ type ConsumerSet struct {
 // (bus.RetentionDurableConfig), a pull consumer nothing reads that keeps every message its filters
 // cover until the stream's MaxAge once the stream runs interest retention; each proof-frontier
 // durable (natsgrant.ProofFrontierProject), a pull consumer with explicit acknowledgement and its
-// project's one filter (natsgrant.ProofFrontierFilter); the topology table's declared consumers;
-// the intake's two route durables on its
-// delivery stream and its body store's readers' ordered consumers (stores.Declared); set's
+// project's one filter (natsgrant.ProofFrontierFilter); every consumer that provisioning makes by
+// its name (topology.FixedReaders), those of the topology table's rows and fan-out's readers of the
+// log; the intake's two route durables on its delivery stream and its body store's readers' ordered consumers (stores.Declared); set's
 // daemons'; and on each declared bucket, its watchers' ordered consumers, delivering under _INBOX
 // or any listener machine's edge prefix. A push consumer under any of the CI intake, CI repairs,
 // merge bot runner, OSS Verify, consumer drill, ClickHouse, retention or proof-frontier names takes no shape:
@@ -178,14 +178,12 @@ func DeclaredConsumers(set ConsumerSet) []ConsumerShape {
 		ConsumerShape{Stream: bus.Stream, Name: retention.Durable, FilterSubjects: filterSubjects(retention), AckPolicy: retention.AckPolicy},
 		ConsumerShape{Stream: bus.Stream, Family: proofFrontierFilter, AckPolicy: nats.AckExplicitPolicy},
 	)
-	for _, store := range topology.Declared() {
-		for _, consumer := range store.Consumers {
-			config := consumer.Config
-			shapes = append(shapes, ConsumerShape{
-				Stream: store.Name(), Name: config.Durable, FilterSubjects: filterSubjects(config),
-				Push: config.DeliverSubject != "", DeliverGroup: config.DeliverGroup, AckPolicy: config.AckPolicy,
-			})
-		}
+	for _, reader := range topology.FixedReaders() {
+		config := reader.Consumer.Config
+		shapes = append(shapes, ConsumerShape{
+			Stream: reader.Stream, Name: config.Durable, FilterSubjects: filterSubjects(config),
+			Push: config.DeliverSubject != "", DeliverGroup: config.DeliverGroup, AckPolicy: config.AckPolicy,
+		})
 	}
 	for _, store := range stores.Declared(stores.Copies) {
 		switch {
@@ -319,9 +317,9 @@ func RequireConverted(rows map[string]string) error {
 //   - a declared stream that the server writes with no client (streamset.ServerWrites: a source, a
 //     mirror, a republish or a subject transform) by a setting its declaration does not have;
 //   - a declared stream that is sealed, or allows message schedules or a per-message TTL its
-//     declaration does not (the notification stream's under in.Settings.NotificationsAllowMsgTTL
-//     alone), settings nats-server cannot turn off: the hold's window restores that stream from its
-//     backup.
+//     declaration does not (the notification stream's under in.Settings.NotificationsAllowMsgTTL,
+//     and fan-out's rows store's, alone do), settings nats-server cannot turn off: the hold's window
+//     restores that stream from its backup.
 //
 // A stream that the census takes for older was made before the hold, unless the server that wrote its
 // creation time was then more than signedrecord.SignedAtSkew behind the broker. The hold's time is the
@@ -525,8 +523,9 @@ func declaredStream(declared []streamset.Stream, name string) (streamset.Stream,
 }
 
 // unswitchable names the first setting of info's stream nats-server cannot turn off once it is on
-// and stream, its declaration, does not carry, and is empty for none: only a declaration of the
-// notification stream under Settings.NotificationsAllowMsgTTL carries one, a per-message TTL.
+// and stream, its declaration, does not carry, and is empty for none: only the declarations of the
+// notification stream under Settings.NotificationsAllowMsgTTL and of fan-out's rows store carry one,
+// a per-message TTL.
 func unswitchable(stream streamset.Stream, info streamset.Info) string {
 	switch {
 	case info.Config.Sealed:
