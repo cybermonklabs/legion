@@ -127,6 +127,7 @@ The second population needs a seed of its own, and `run-step.sh` passes none, so
 Seed in this order:
 
 1. `loop-seed-plan` plans the seed; `-rehearsal <n>` plans the first n proposals alone.
+   Plan at least 5: the first four hold no review page, and the loop's writes need one.
 
 2. `loop-seed-write -plan <plan>` writes it through Dispatch's API, and resumes where it stopped.
 
@@ -137,7 +138,8 @@ Seed in this order:
 
 5. `seed` writes the baseline population's seed.
 
-6. `seed-finish` waits until Dispatch has indexed both.
+6. `seed-finish -pg <url>` waits until Dispatch has indexed both.
+   It waits for meaning search only with `-url` and `-token-file` as well.
 
 A step at factor f adds f times the loop's load (3.5 writes, 38.5 reads and 1.75 unit sessions a second) to production's own 4 writes and 60 reads a second.
 At factor 2 that is:
@@ -148,7 +150,8 @@ loadgen run -name 2x -out <step dir> -seed <seed.json> -loop-seed <loopseed.seed
   -loop-listeners <url>,<url> -route-mix routes-spec-loop-2026-11-03.txt -generator-role <role>
 ```
 
-`loadgen curves -series loop` judges the steps, and voids a step that names no `-generator-role`.
+`loadgen curves -series loop` judges the steps, and voids a step that names no `-generator-role` or has no `cgroup.json`.
+`loadgen run` writes none: on a cluster copy, `loadgen cgroup-merge <step dir> <run dir>/cgroup.jsonl` makes it from the pods' samples, and the local stack takes no such samples.
 
 ### Route mixes
 
@@ -165,7 +168,6 @@ A line with an encoding is a form of the issue list, read to its last byte by a 
 `trees` asks for display trees (`Dispatch-Trees: 1`).
 `whole`, on a form of `GET /api/v1/issues`, checks each body's keys and count, and has the mix take its lines in turn, not at random; with `readers=<n>` and weight 0, n slow readers send the line through the window's last 5 minutes, at 1 MB a second each.
 The ask, comment, document and reference placeholders need a seed made with `--asks-census`.
-`{roster_middle}` and `{roster_end}` page the agents list from 45 s and about 415 s before each request.
 `GET-IF` sends the reader's last ETag, and its 304s are answers; the validators are primed before the load, unmeasured.
 `loadgen issue-list-forms` prints each line as the client renders it.
 
@@ -408,7 +410,7 @@ The copy takes no production credential, and no credential is an argument of a p
 - On the worker, the tools that `cluster.sh --help` names at its end.
 
 - An image of the Dispatch commit (`ghcr.io/cybermonklabs/legion/envoy:<full sha>` or `envoy:test-<full sha>`).
-  To publish a test image, select a commit that contains the loadtest code and meets the rollback requirement for [manual test image publication](../../../docs/deployment.md).
+  To publish a test image, select a commit that contains the loadtest code and descends from the latest published daemon release on `main`: `release.yaml` checks rollback compatibility against that release (`.github/scripts/release-check-daemon-rollback.sh`).
   Run `gh workflow run release.yaml --ref main -f source_commit=<full sha>` with that commit.
 
 - The Dispatch commit, and those `up` builds the stored-order checker and `browsertype` from, in this checkout's git store; `LOADTEST_CLUSTER_LOADGEN`, `_CHECKER` and `_FIXTUREBUCKETS` may name those binaries prebuilt.
@@ -452,7 +454,8 @@ It needs a copy brought up with a `browsertype` commit, and typed steps stay out
 `loadgen open-docs` holds a multiple of production's peak of open documents on one Dispatch, each at its row's size with its row's sockets, every socket typing once a minute.
 The peak is [open-docs-2026-11-30.json](open-docs-2026-11-30.json), which `loadgen` carries and `loadgen open-docs-day` makes from a production day.
 `loadgen open-docs-series` turns a run into each Dispatch process's working set and the documents open every 15 s, and `loadgen open-docs-judge` fails an ended process (a day's inferred rollout passes), a missing reading, a working set at 80% of its limit, a socket with no access line, or documents under 95% of the target.
-By default (`DISPATCH_MAX_LIVE_ROOMS`, `DISPATCH_MAX_DOC_CONNECTIONS`) a Dispatch process holds at most 1,000 rooms and 1,000 document connections, so at most a multiple of 20.
+By default (`DISPATCH_MAX_DOC_CONNECTIONS`) a Dispatch process holds at most 1,000 document connections, so at most a multiple of 20, and it holds its open documents to a quarter of its memory limit.
+It closes a socket past either limit with 4503, which `open-docs.json` counts under `closes`.
 `cluster.sh open-docs` runs the drive in the Job of [cluster/manifests/drive.yaml](cluster/manifests/drive.yaml), and `step` and `replay` can run it beside their load; elsewhere, sample `cgroup.jsonl` from 15 s before the drive until its end.
 [testdata/opendocs](testdata/opendocs/README.md) holds the capture fixtures.
 

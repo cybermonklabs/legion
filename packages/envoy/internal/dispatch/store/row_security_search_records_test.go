@@ -195,7 +195,7 @@ func TestASearchOfAnAgentWaitsForItsProject(t *testing.T) {
 			plantEntries(t, database, "placed", "BETA")
 			plantEntries(t, database, "unplaced", "")
 
-			if err := database.FillKeys(t.Context(), discardLog); err != nil {
+			if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 				t.Fatal(err)
 			}
 			requireSearchKeys(t, database, searches["placed"], `{"maker_key":"session:placed", "maker_project_key":`+stamp.placed+`}`)
@@ -237,7 +237,7 @@ func TestASearchOfAnAgentWaitsForItsProject(t *testing.T) {
 func TestTheKeyFillIsNotDoneBeforeBothSearchTables(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	changeRow(t, database, `update key_fills set done_at = null where table_name in ('search_records', 'search_opened_hits')`)

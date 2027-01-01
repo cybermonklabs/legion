@@ -89,9 +89,11 @@ func guardedRolePassLifetime(client *bus.Client) (rolePassLifetime, error) {
 }
 
 func (l rolePassLifetime) current(client *bus.Client) bool {
-	return client.Connection() == l.conn && l.conn.Stats().Reconnects == l.reconnects
+	return l.conn != nil && client.Connection() == l.conn && l.conn.Stats().Reconnects == l.reconnects
 }
 
+// receives asks for the link first: a connection that is up again has already counted its reconnect, so
+// current then answers for the link that was seen. The other way round, a break between the two reads passes.
 func (l rolePassLifetime) receives(client *bus.Client) bool {
 	return l.conn != nil && l.conn.IsConnected() && l.current(client)
 }
@@ -156,13 +158,18 @@ func (p *rolePass) start(environment func(string) (string, bool)) *rolePass {
 		p.logger.Info(p.name + " not subscribed: " + reason)
 		return nil
 	}
+	p.followConnection()
+	p.settle(p.subscribe)
+	return p
+}
+
+func (p *rolePass) followConnection() {
 	p.deps.client.AddDisconnectHook(p.show)
 	p.deps.client.AddReconnectHook(func(context.Context, *nats.Conn) error {
 		p.settle(p.subscribe)
 		return nil
 	})
-	p.settle(p.subscribe)
-	return p
+	p.deps.client.AddCoreRefusalHook(p.subject, func() { p.running.TryGo(p.confirmAgain) })
 }
 
 func (p *rolePass) settle(ask func() error) {
@@ -190,6 +197,22 @@ func (p *rolePass) settleLocked(ask func() error) {
 	}
 	if outcome == rolePassUnanswered && !p.asking {
 		p.asking = p.running.TryGo(p.askUntilAnswered)
+	}
+}
+
+func (p *rolePass) confirmAgain() {
+	p.settling.Lock()
+	defer p.settling.Unlock()
+	p.mu.Lock()
+	confirmed := p.confirmed
+	stood := confirmed.receives(p.deps.client)
+	if stood {
+		p.confirmed = rolePassLifetime{}
+		p.showLocked()
+	}
+	p.mu.Unlock()
+	if stood {
+		p.settleLocked(func() error { return p.confirm(confirmed.conn) })
 	}
 }
 
