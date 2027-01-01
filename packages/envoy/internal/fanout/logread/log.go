@@ -495,17 +495,8 @@ func (r *Reader) createConsumer(ctx context.Context) error {
 		return nil, r.madeAs(info, name)
 	})
 	if err == nil && handle == nil {
-		handle, err = ask(ctx, r, func(ctx context.Context) (jetstream.Consumer, error) {
+		handle, err = unanswered.Ask(ctx, r.js.Options().DefaultTimeout, func(ctx context.Context) (jetstream.Consumer, error) {
 			return made(r.js.Consumer(ctx, r.stream, name))
-		}, r.api("CONSUMER.INFO."+r.stream+"."+name), nil, func(reply *nats.Msg) (jetstream.Consumer, error) {
-			info, err := consumerMade(reply)
-			if err != nil {
-				return nil, err
-			}
-			if err := r.madeAs(info, name); err != nil {
-				return nil, err
-			}
-			return nil, fmt.Errorf("%w: the lookup of consumer %s of %s was answered only on a connection of its own", unanswered.ErrLimit, name, r.stream)
 		})
 	}
 	if err == nil {
@@ -560,8 +551,6 @@ func consumerMade(reply *nats.Msg) (*jetstream.ConsumerInfo, error) {
 		switch response.Error.ErrorCode {
 		case jetstream.JSErrCodeStreamNotFound:
 			return nil, jetstream.ErrStreamNotFound
-		case jetstream.JSErrCodeConsumerNotFound:
-			return nil, jetstream.ErrConsumerNotFound
 		case jetstream.JSErrCodeMaximumConsumersLimit:
 			return nil, jetstream.ErrMaximumConsumersLimit
 		}

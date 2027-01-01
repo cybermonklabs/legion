@@ -42,8 +42,6 @@ type Hub struct {
 	clock   clock.Clock
 	stop    func()
 	dial    bus.DefiniteDial
-	life    context.Context
-	end     context.CancelFunc
 	sending func(ctx context.Context)
 }
 
@@ -80,28 +78,13 @@ func connect(servers []string, clk clock.Clock, login nats.Option) (*Hub, error)
 		conn.Close()
 		return nil, err
 	}
-	h.life, h.end = context.WithCancel(context.Background())
 	return h, nil
 }
 
-// Close ends the connection and every call on a connection of its own. A call after Close fails with
-// nats.ErrConnectionClosed.
+// Close ends the connection.
 func (h *Hub) Close() {
-	h.end()
 	h.stop()
 	h.conn.Close()
-}
-
-func (h *Hub) definite(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
-	if h.life.Err() != nil {
-		return nil, nats.ErrConnectionClosed
-	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	defer context.AfterFunc(h.life, cancel)()
-	return bus.DefiniteOn(ctx, h.dial, func(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) {
-		return bus.AskDefinitely(ctx, conn, msg)
-	})
 }
 
 func within(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -130,7 +113,9 @@ func (h *Hub) asked(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 	}
 	again, stop := context.WithTimeout(ctx, requestWait)
 	defer stop()
-	definite, definiteErr := h.definite(again, msg)
+	definite, definiteErr := bus.DefiniteOn(again, h.dial, func(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) {
+		return bus.AskDefinitely(ctx, conn, msg)
+	})
 	switch {
 	case errors.Is(definiteErr, bus.ErrNoDefiniteAnswer):
 		return reply, err
@@ -155,7 +140,9 @@ func (h *Hub) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 func (h *Hub) recordWrite(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 	ctx, cancel := within(ctx)
 	defer cancel()
-	reply, err := h.definite(ctx, msg)
+	reply, err := bus.DefiniteOn(ctx, h.dial, func(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) {
+		return bus.AskDefinitely(ctx, conn, msg)
+	})
 	if errors.Is(err, bus.ErrPublishDenied) {
 		return nil, fmt.Errorf("%w: %s", sessionmove.ErrDenied, msg.Subject)
 	}
