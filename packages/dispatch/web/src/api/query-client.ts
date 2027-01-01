@@ -18,6 +18,7 @@ import {
   type QueryState,
   type RefetchOptions,
   type RefetchQueryFilters,
+  timeoutManager,
   type Updater,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -34,9 +35,24 @@ import {
   isSearchTimeout,
 } from "./client";
 import { firstAttemptFunction } from "./first-attempt-function";
+import {
+  backgroundRead,
+  type ReadContext,
+  readContext,
+  readingAs,
+  sharedRead,
+} from "./read-purpose";
 import type { DispatchEvent } from "./types";
 
 export const QUERY_RETRY_DELAY_MS = 500;
+
+timeoutManager.setTimeoutProvider<number>({
+  clearInterval: (id) => window.clearInterval(id),
+  clearTimeout: (id) => window.clearTimeout(id),
+  setInterval: (poll, delay) =>
+    window.setInterval(() => readingAs(backgroundRead(), () => poll()), delay),
+  setTimeout: (run, delay) => window.setTimeout(run, delay),
+});
 
 const RETRY_AFTER_CEILING_MS = 30_000;
 
@@ -135,9 +151,34 @@ interface AskListReadTime extends AskListReadStart {
   readonly landedOrder: number;
 }
 
+interface FollowUp {
+  context: ReadContext;
+  readonly ended: Promise<boolean>;
+}
+
+const readContexts = new WeakMap<Query, ReadContext>();
+const unanswered = new WeakSet<Query>();
+
+function noteReadContext(event: QueryCacheNotifyEvent): void {
+  if (event.type !== "updated") return;
+  const { action, query } = event;
+  if (action.type === "fetch") {
+    const context = readContext(query.state.data === undefined);
+    const restarts = context.purpose === "background" && unanswered.has(query);
+    if (!restarts) readContexts.set(query, context);
+    unanswered.add(query);
+  } else if (answersAFetch(event)) {
+    unanswered.delete(query);
+  }
+}
+
+export function lastReadContext(query: Query): ReadContext | undefined {
+  return readContexts.get(query);
+}
+
 export class DispatchQueryClient extends QueryClient {
   readonly #attempts = new Set<(queryHash: string) => void>();
-  readonly #followUps = new Map<string, Promise<boolean>>();
+  readonly #followUps = new Map<string, FollowUp>();
   readonly #told = new WeakSet<object>();
   #askEventOrder = 0;
   readonly #askReads = new WeakMap<Query, AskListReadStart>();
@@ -146,7 +187,13 @@ export class DispatchQueryClient extends QueryClient {
 
   constructor(config?: QueryClientConfig) {
     super(config);
-    this.getQueryCache().subscribe((event) => {
+    const cache = this.getQueryCache();
+    const onFocus = cache.onFocus.bind(cache);
+    const onOnline = cache.onOnline.bind(cache);
+    cache.onFocus = () => readingAs(backgroundRead(), onFocus);
+    cache.onOnline = () => readingAs(backgroundRead(), onOnline);
+    cache.subscribe((event) => {
+      noteReadContext(event);
       noteRead(event);
       if (event.type !== "updated" || event.action.type !== "success") return;
       if (!isAskListKey(event.query.queryKey)) return;
@@ -235,11 +282,12 @@ export class DispatchQueryClient extends QueryClient {
       }
       const query = this.getQueryCache().get(queryHash);
       const run = firstAttemptFunction(query, queryFn);
+      const reading = (query === undefined ? undefined : lastReadContext(query)) ?? readContext();
       const send = () => {
         if (query !== undefined && isAskListKey(query.queryKey)) {
           this.#askReads.set(query, { startedAt: Date.now(), startedOrder: ++this.#askEventOrder });
         }
-        return run(context);
+        return readingAs(reading, () => run(context));
       };
       const holds = readHolds.get(this);
       if (holds === undefined || !holdsRead(holds, context.queryKey)) return send();
@@ -264,7 +312,7 @@ export class DispatchQueryClient extends QueryClient {
         )
         .map((query) => {
           const ended = this.#refetch(query, options);
-          this.#note(query, this.#followUps.get(query.queryHash) ?? ended);
+          this.#note(query, this.#followUps.get(query.queryHash)?.ended ?? ended);
           return bounded
             ? ended.then((cancelled) => (cancelled ? this.#answerAfter(query) : undefined))
             : ended;
@@ -293,14 +341,16 @@ export class DispatchQueryClient extends QueryClient {
       return rethrow ? answered : answered.catch(() => false);
     }
     const hash = query.queryHash;
+    const context = readContext(false);
     let followUp = this.#followUps.get(hash);
     if (followUp === undefined) {
-      followUp = running
+      const ended = running
         .then(
           () => undefined,
           () => undefined
         )
         .then(() => {
+          const asked = this.#followUps.get(hash)?.context ?? context;
           this.#followUps.delete(hash);
           if (
             this.getQueryCache().get(hash) !== query ||
@@ -314,13 +364,16 @@ export class DispatchQueryClient extends QueryClient {
           if (newer !== undefined) {
             return this.#answered(query, newer, newer, false).catch(() => false);
           }
-          return this.#refetch(query, options);
+          return readingAs(asked, () => this.#refetch(query, options));
         });
+      followUp = { context, ended };
       this.#followUps.set(hash, followUp);
+    } else {
+      followUp.context = sharedRead([followUp.context, context]);
     }
     return query.state.fetchStatus === "paused" && !waitingForPaused.has(this)
       ? Promise.resolve(false)
-      : followUp;
+      : followUp.ended;
   }
 
   #answered(

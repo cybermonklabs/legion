@@ -32,6 +32,7 @@ import {
   useLiveSocketPill,
 } from "./live-socket";
 import { refreshQueries } from "./query-refresh";
+import { webRequestHeaders } from "./request-context";
 import type {
   DeliveryLiveBody,
   DeliveryLiveDelta,
@@ -197,7 +198,7 @@ test("the snapshot is written with setQueryData and resolves the first load", as
   try {
     const { socket, sub } = await opened();
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    expect(socket.url).toBe(`${protocol}//${window.location.host}/ws/live`);
+    expect(socket.url.split("?")[0]).toBe(`${protocol}//${window.location.host}/ws/live`);
     expect(socket.subscribed("timeline")).toEqual({ type: "subscribe", sub, view });
 
     socket.receive(snapshot(sub));
@@ -901,13 +902,18 @@ test("a 1012 reopens within the first attempt's spread and reports a gap to the 
   }
 });
 
-test("the socket names the page's entry chunk in its address, and no capability", async () => {
+test("the socket names the page's entry chunk, its browser and its tab in its address, and no capability", async () => {
   const script = runningPage("/assets/index-current.js");
   const stop = live.subscribeEvents(eventFeed().handlers);
   try {
     const address = new URL(sockets.latest().url);
     expect(address.pathname).toBe("/ws/live");
-    expect([...address.searchParams]).toEqual([["web_build", "/assets/index-current.js"]]);
+    const request = webRequestHeaders("background");
+    expect(Object.fromEntries(address.searchParams)).toEqual({
+      web_browser: request["Dispatch-Web-Browser"] ?? "",
+      web_build: "/assets/index-current.js",
+      web_tab: request["Dispatch-Web-Tab"] ?? "",
+    });
   } finally {
     stop();
     script.remove();

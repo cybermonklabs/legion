@@ -11,6 +11,7 @@ import {
 import { ApiError, api, notOfferedYetError } from "./client";
 import type { Query } from "./paths";
 import { boardMovesSettled } from "./queries";
+import { sameRead } from "./read-purpose";
 import type { IssueSummary } from "./types";
 
 export const BOARD_PAGE_ROWS = 50;
@@ -68,19 +69,22 @@ async function readCell(
   signal: AbortSignal,
   fallback?: BoardClaimWarning
 ): Promise<BoardPage> {
+  const same = sameRead();
   const attempt = (claim = filters.claim, start = offset) =>
-    api.get(
-      "/api/v2/projects/{key}/issues",
-      { key: project },
-      {
-        ...filters,
-        ...(claim === undefined ? {} : { claim }),
-        status: [status],
-        ...(lane === undefined ? {} : { priority: [lane === null ? "none" : String(lane)] }),
-        limit,
-        offset: start,
-      },
-      { signal }
+    same(() =>
+      api.get(
+        "/api/v2/projects/{key}/issues",
+        { key: project },
+        {
+          ...filters,
+          ...(claim === undefined ? {} : { claim }),
+          status: [status],
+          ...(lane === undefined ? {} : { priority: [lane === null ? "none" : String(lane)] }),
+          limit,
+          offset: start,
+        },
+        { signal }
+      )
     );
   const read = (claim = filters.claim, start = offset) =>
     retryNoRoute(
@@ -157,8 +161,9 @@ export function boardCountQuery(project: string, filters: BoardFilters, cell: Bo
   return queryOptions({
     queryKey: [...cellKey(project, filters, cell), "count"] as const,
     queryFn: async (context): Promise<BoardCount> => {
+      const same = sameRead();
       await boardMovesSettled(context, project);
-      const answer = await readCell(project, filters, cell, 1, 0, context.signal);
+      const answer = await same(() => readCell(project, filters, cell, 1, 0, context.signal));
       return { total: answer.total, claimWarning: answer.claimWarning };
     },
   });
@@ -170,19 +175,13 @@ export function boardPageQuery(project: string, filters: BoardFilters, cell: Boa
     initialPageParam: 0 as BoardPageParam,
     structuralSharing: keepOneBoardPopulation,
     queryFn: async (context) => {
+      const same = sameRead();
       await boardMovesSettled(context, project);
       const param = context.pageParam;
-      return typeof param === "number"
-        ? readCell(project, filters, cell, BOARD_PAGE_ROWS, param, context.signal)
-        : readCell(
-            project,
-            filters,
-            cell,
-            BOARD_PAGE_ROWS,
-            param.offset,
-            context.signal,
-            param.warning
-          );
+      const [offset, warning] = typeof param === "number" ? [param] : [param.offset, param.warning];
+      return same(() =>
+        readCell(project, filters, cell, BOARD_PAGE_ROWS, offset, context.signal, warning)
+      );
     },
     getNextPageParam: ({ limit, offset, total, claimWarning }): BoardPageParam | undefined => {
       const next = offset + limit;

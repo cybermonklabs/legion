@@ -1,9 +1,6 @@
 import type { AgentStreamResponder } from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
-import {
-  LIVE_SOCKET_BUILD_RETIRED_CLOSE,
-  LIVE_SOCKET_WEB_BUILD_PARAM,
-} from "@legion/contracts/dispatch-api-limits";
+import { LIVE_SOCKET_BUILD_RETIRED_CLOSE } from "@legion/contracts/dispatch-api-limits";
 import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
 import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
@@ -11,11 +8,12 @@ import { useSyncExternalStore } from "react";
 import { applyDelta, applyRevs } from "../features/delivery/lib/applyDelta";
 import { noteLiveFrame } from "../lib/read-observation";
 import type { SocketRoundTrip } from "../lib/timing-contract";
-import { runningBuild } from "./build";
 import { ApiError } from "./client";
 import { requireBuildReload } from "./event-compatibility";
 import { askSignInAgain } from "./query-client";
 import { reachable, unreachable } from "./reachability";
+import { backgroundRead, readingAs } from "./read-purpose";
+import { webSocketParameters } from "./request-context";
 import type {
   DeliveryLiveBody,
   DeliveryLiveDelta,
@@ -179,10 +177,7 @@ type Subscription = DeliverySubscription | EventsSubscription | AgentSubscriptio
 
 function liveSocketUrl(): string {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const build = runningBuild();
-  const query =
-    build === "" ? "" : `?${new URLSearchParams({ [LIVE_SOCKET_WEB_BUILD_PARAM]: build })}`;
-  return `${protocol}//${window.location.host}/ws/live${query}`;
+  return `${protocol}//${window.location.host}/ws/live?${new URLSearchParams(webSocketParameters())}`;
 }
 
 function after(ms: number, fn: () => void): () => void {
@@ -461,7 +456,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     const now = Date.now();
     if (now - signInCheckedAt < SIGN_IN_CHECK_MS) return;
     signInCheckedAt = now;
-    void askSignInAgain(queryClient);
+    void readingAs(backgroundRead(), () => askSignInAgain(queryClient));
   };
 
   const reconnecting = () => {

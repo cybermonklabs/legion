@@ -174,9 +174,15 @@ import {
   DISPATCH_TIMING_ID_HEADER,
   DISPATCH_TIMING_POST_ROUTES,
   DISPATCH_UPLOAD_SOURCE_FIELD,
+  DISPATCH_WEB_BROWSER_HEADER,
   DISPATCH_WEB_CAPABILITIES_HEADER,
+  DISPATCH_WEB_READ_HEADER,
+  DISPATCH_WEB_READS,
+  DISPATCH_WEB_TAB_HEADER,
   MINUTES_ATTRIBUTE_MAX,
   PUSH_DEVICE_LABEL_MAX_RUNES,
+  SOCKET_WEB_BROWSER_PARAM,
+  SOCKET_WEB_TAB_PARAM,
   WEB_CAPABILITIES_PARAM,
   WEB_CAPABILITY_DOCUMENT_DELETE,
   WEB_CAPABILITY_SEND_AT_COMMIT,
@@ -1273,6 +1279,21 @@ const LiveSocketBuildRetiredClose = ${LIVE_SOCKET_BUILD_RETIRED_CLOSE}
 const DashboardEntryChunkPattern = ${JSON.stringify(DASHBOARD_ENTRY_CHUNK_PATTERN.source)}
 const DispatchWebBuildHeader = ${JSON.stringify(DISPATCH_WEB_BUILD_HEADER)}
 const LiveSocketWebBuildParam = ${JSON.stringify(LIVE_SOCKET_WEB_BUILD_PARAM)}
+
+// DispatchWebBrowserHeader, DispatchWebTabHeader and DispatchWebReadHeader are the request headers
+// a dashboard page names its browser, its tab and the purpose of the request in, and
+// SocketWebBrowserParam and SocketWebTabParam the query parameters its live and document sockets
+// name the browser and the tab in. DispatchWebReads are the purposes. The access log writes them
+// and nothing grants by them. Generated from DISPATCH_WEB_BROWSER_HEADER, DISPATCH_WEB_TAB_HEADER,
+// DISPATCH_WEB_READ_HEADER, SOCKET_WEB_BROWSER_PARAM, SOCKET_WEB_TAB_PARAM and DISPATCH_WEB_READS in
+// packages/contracts.
+const DispatchWebBrowserHeader = ${JSON.stringify(DISPATCH_WEB_BROWSER_HEADER)}
+const DispatchWebTabHeader = ${JSON.stringify(DISPATCH_WEB_TAB_HEADER)}
+const DispatchWebReadHeader = ${JSON.stringify(DISPATCH_WEB_READ_HEADER)}
+const SocketWebBrowserParam = ${JSON.stringify(SOCKET_WEB_BROWSER_PARAM)}
+const SocketWebTabParam = ${JSON.stringify(SOCKET_WEB_TAB_PARAM)}
+
+var DispatchWebReads = []string{${DISPATCH_WEB_READS.map((read) => JSON.stringify(read)).join(", ")}}
 
 // DispatchWebCapabilitiesHeader is the request header a page names what its code can do in on
 // every request, and WebCapabilitiesParam the query parameter its document socket names it in:

@@ -1,7 +1,4 @@
-import {
-  DASHBOARD_ENTRY_CHUNK_PATTERN,
-  DISPATCH_WEB_BUILD_HEADER,
-} from "@legion/contracts/dispatch-api-limits";
+import { DASHBOARD_ENTRY_CHUNK_PATTERN } from "@legion/contracts/dispatch-api-limits";
 import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
 import { Button, innermostModal, NOTICE_LAYER } from "@legion/design/ui";
@@ -10,6 +7,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { runningBuild } from "../../api/build";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
 import { subscribeEndedRoute, subscribeReload } from "../../api/event-compatibility";
+import { webRequestHeaders } from "../../api/request-context";
 import { focusOwnStop } from "../../components/focus-place";
 import { useFootInset } from "../../hooks/useFootInset";
 import { beginRead, endRead } from "../../lib/read-observation";
@@ -42,7 +40,7 @@ export async function readDeployment(): Promise<"changed" | "rolling" | "same" |
   try {
     const response = await fetch(DASHBOARD_BUILDS_PATH, {
       cache: "no-store",
-      ...(running === "" ? {} : { headers: { [DISPATCH_WEB_BUILD_HEADER]: running } }),
+      headers: webRequestHeaders("background"),
       signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
     });
     if (response.status !== 200) {

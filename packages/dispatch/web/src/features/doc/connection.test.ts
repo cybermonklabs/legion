@@ -54,6 +54,7 @@ import { createElement } from "react";
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { jump, onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
+import { webRequestHeaders } from "../../api/request-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { ConnectionDot } from "./ConnectionDot";
@@ -1054,7 +1055,7 @@ test.each([
   [3, "3"],
   [undefined, null],
 ] as const)(
-  "the socket's URL carries the count of deletes %p as delete_count %p, and the page's capability",
+  "the socket's URL carries the count of deletes %p as delete_count %p, the page's capability, its browser and its tab",
   async (count, sent) => {
     await withProvider(
       artifactId(),
@@ -1064,6 +1065,9 @@ test.each([
         expect(query.get("delete_count")).toBe(sent);
         expect(query.get("web_capabilities")).toBe("document-delete");
         expect(query.get("schema_version")).toBe("1");
+        const request = webRequestHeaders("background");
+        expect(query.get("web_browser")).toBe(request["Dispatch-Web-Browser"] ?? "");
+        expect(query.get("web_tab")).toBe(request["Dispatch-Web-Tab"] ?? "");
       },
       0,
       OpenSocket,

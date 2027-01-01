@@ -9,6 +9,7 @@ import {
 import { queryScreenState } from "../features/shell/useQueriesOnScreen";
 import { ApiError } from "./client";
 import { heldAfterSearchTimeout } from "./query-client";
+import { backgroundRead, readingAs } from "./read-purpose";
 
 /** Whether a query is owned by a live socket subscription (a delivery view) rather than refreshed
  *  by events. */
@@ -357,7 +358,13 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     return;
   }
   forgive(state, hash);
-  void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
+  fetchOwed(query);
+}
+
+function fetchOwed(query: Query): void {
+  readingAs(backgroundRead(), () => {
+    void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
+  });
 }
 
 /** Inbox asks and threads share one HTTP read when their queries start together. Collect the
@@ -394,7 +401,7 @@ function scheduleInboxRefresh(state: SchedulerState, queryClient: QueryClient, d
     for (const query of ready) {
       if (cache.get(query.queryHash) === query && canRefresh(state, query)) {
         forgive(state, query.queryHash);
-        void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
+        fetchOwed(query);
       }
     }
   }, delay);

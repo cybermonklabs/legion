@@ -27,6 +27,7 @@ import {
   refreshQueries,
   trackQueryFetches,
 } from "./query-refresh";
+import { backgroundRead, readingAs } from "./read-purpose";
 import type { AuthenticatedUser, DispatchEvent } from "./types";
 
 export interface EventPages {
@@ -244,7 +245,7 @@ export function useEventFeed({
           ) {
             queryClient.recordAskAnswer(["asks", event.issue_key], event.payload.id);
           }
-          markCorrectedPost(queryClient, event, viewer);
+          readingAs(backgroundRead(), () => markCorrectedPost(queryClient, event, viewer));
           markAskThreadsSeededByAnInFlightInbox(queryClient, targets, askThreadsIssue(event));
         } catch (error) {
           console.error("event feed: an event this page could not apply", raw, error);

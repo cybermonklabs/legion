@@ -17,6 +17,7 @@ import {
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
   retryAfterDelayMs,
 } from "../../api/client";
+import { type ReadContext, readContext, readingAs, sharedRead } from "../../api/read-purpose";
 import { buildIssuePath, parseIssuePath } from "./page-routes";
 
 type ReadSeveralPage = Awaited<ReturnType<typeof api.getReferenceReads>>;
@@ -38,6 +39,7 @@ interface Pending {
   enables: boolean;
   refresh: boolean;
   readonly waiting: Waiting[];
+  context: ReadContext;
 }
 
 function readLength(path: string): number {
@@ -113,9 +115,11 @@ export class ReadsTogether {
 
   read(path: string, enables = false, refresh = false): Promise<unknown> {
     const { promise, reject, resolve } = Promise.withResolvers<unknown>();
+    const context = readContext();
     const pending = this.#pending.get(path);
     if (pending === undefined) {
       this.#pending.set(path, {
+        context,
         enables: enables || this.#leads.has(path),
         length: readLength(path),
         path,
@@ -123,6 +127,7 @@ export class ReadsTogether {
         waiting: [{ reject, resolve }],
       });
     } else {
+      pending.context = sharedRead([pending.context, context]);
       pending.refresh ||= refresh;
       pending.waiting.push({ reject, resolve });
     }
@@ -253,7 +258,9 @@ export class ReadsTogether {
   async #answer(batch: readonly Pending[]): Promise<void> {
     let members: readonly ReadMember[];
     try {
-      members = (await this.#readSeveral(batch.map((read) => read.path))).items ?? [];
+      const paths = batch.map((read) => read.path);
+      const context = sharedRead(batch.map((read) => read.context));
+      members = (await readingAs(context, () => this.#readSeveral(paths))).items ?? [];
     } catch (error) {
       for (const read of batch) {
         for (const waiting of read.waiting) waiting.reject(error);

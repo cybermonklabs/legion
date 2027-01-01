@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, isAgentHistoryNoAnswer } from "../../api/client";
+import { backgroundRead, readContext, readingAs } from "../../api/read-purpose";
 import {
   type AgentConversation,
   applyFrames,
@@ -153,17 +154,15 @@ export function useSubagentTranscript(
     if (!front || reading.current !== null || readFor === wanted) return;
     const request = new AbortController();
     reading.current = request;
-    void api
-      .getAgentStreamHistory(sessionId, cursor, request.signal)
-      .then((answer) => readHistoryPage(answer, sessionId))
-      .then((newest) =>
-        readBackToHeld(heldNow.current, newest, async (before) =>
-          readHistoryPage(
-            await api.getAgentStreamHistory(sessionId, before, request.signal),
-            sessionId
-          )
-        )
-      )
+    const automatic = readFor?.startsWith(`${attempt}\n`) === true;
+    const context = automatic ? backgroundRead() : readContext();
+    const pageAt = async (at: string) =>
+      readHistoryPage(
+        await readingAs(context, () => api.getAgentStreamHistory(sessionId, at, request.signal)),
+        sessionId
+      );
+    void pageAt(cursor)
+      .then((newest) => readBackToHeld(heldNow.current, newest, pageAt))
       .then(
         (newest) => {
           if (request.signal.aborted) return;
@@ -180,7 +179,7 @@ export function useSubagentTranscript(
         reading.current = null;
         setReadFor(wanted);
       });
-  }, [cursor, front, hold, readFor, sessionId, wanted]);
+  }, [attempt, cursor, front, hold, readFor, sessionId, wanted]);
 
   useEffect(
     () => () => {

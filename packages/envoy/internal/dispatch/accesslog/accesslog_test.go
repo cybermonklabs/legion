@@ -1171,6 +1171,77 @@ func TestTheLineNamesThePagesBuild(t *testing.T) {
 	}
 }
 
+func TestTheLineNamesTheBrowserTheTabAndThePurpose(t *testing.T) {
+	const browser, tab = "0b7c9a1e-6f1d-4c55-9a53-1f0f6b2f4c11", "5d0e3b7a-2c84-4f0e-8a67-9e1d4c6b7f22"
+	sent := http.Header{
+		contracts.DispatchWebBrowserHeader: {browser},
+		contracts.DispatchWebTabHeader:     {tab},
+		contracts.DispatchWebReadHeader:    {"background"},
+	}
+	with := func(header, value string) http.Header {
+		changed := sent.Clone()
+		changed.Set(header, value)
+		return changed
+	}
+	parameters := "?web_browser=" + browser + "&web_tab=" + tab + "&web_read=write"
+	for _, row := range []struct {
+		name, route, target string
+		header              http.Header
+		want                []string
+		absent              []string
+	}{
+		{name: "a request's headers", route: "/r", target: "/r", header: sent,
+			want: []string{"web_browser=" + browser, "web_tab=" + tab, "web_read=background"}},
+		{name: "the live socket's parameters", route: LiveSocketRoute, target: "/ws/live" + parameters,
+			want: []string{"web_browser=" + browser, "web_tab=" + tab}, absent: []string{"web_read"}},
+		{name: "a document socket's parameters", route: DocumentSocketRoute, target: "/ws/doc/room" + parameters + "&web_build=%2Fassets%2Findex-a.js",
+			want: []string{"web_browser=" + browser, "web_tab=" + tab, "web_build=/assets/index-a.js"}, absent: []string{"web_read"}},
+		{name: "a header over a parameter", route: LiveSocketRoute, target: "/ws/live?web_browser=other&web_tab=other", header: sent,
+			want: []string{"web_browser=" + browser, "web_tab=" + tab}, absent: []string{"other"}},
+		{name: "the parameters on another route", route: "/r", target: "/r" + parameters,
+			absent: []string{"web_browser", "web_tab", "web_read", "started_at", browser, tab}},
+		{name: "an identifier of 64 characters", route: "/r", target: "/r", header: with(contracts.DispatchWebTabHeader, strings.Repeat("a", 64)),
+			want: []string{"web_tab=" + strings.Repeat("a", 64)}},
+		{name: "a longer identifier", route: "/r", target: "/r", header: with(contracts.DispatchWebTabHeader, strings.Repeat("a", 65)),
+			want: []string{"web_browser=" + browser}, absent: []string{"web_tab", "aaaa"}},
+		{name: "an identifier with another character", route: "/r", target: "/r", header: with(contracts.DispatchWebBrowserHeader, "a\" web_read=write"),
+			want: []string{"web_tab=" + tab}, absent: []string{"web_browser", "web_read=write"}},
+		{name: "a purpose that is none of the four", route: "/r", target: "/r", header: with(contracts.DispatchWebReadHeader, "urgent"),
+			want: []string{"web_tab=" + tab}, absent: []string{"web_read", "urgent"}},
+		{name: "a request that names no page", route: "/r", target: "/r",
+			absent: []string{"web_browser", "web_tab", "web_read", "started_at"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			request := httptest.NewRequest(http.MethodGet, row.target, nil)
+			if row.header != nil {
+				request.Header = row.header
+			}
+			before := time.Now().Truncate(time.Millisecond)
+			var inside time.Time
+			Handler(row.route, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { inside = time.Now() }), nil).
+				ServeHTTP(httptest.NewRecorder(), request)
+			got := line(t, logged)
+			carries(t, got, row.want...)
+			for _, absent := range row.absent {
+				if strings.Contains(got, absent) {
+					t.Errorf("access-log line %q carries %q", got, absent)
+				}
+			}
+			stamp, named := valueOf(got, "started_at")
+			if named != (len(row.want) > 0) {
+				t.Fatalf("access-log line %q: started_at named = %t, want it on a page's line alone", got, named)
+			}
+			if !named {
+				return
+			}
+			if at, err := time.Parse(time.RFC3339, stamp); err != nil || !strings.HasSuffix(stamp, "Z") || at.Before(before) || at.After(inside) {
+				t.Errorf("started_at = %q (%v), want UTC from %s to %s", stamp, err, before.UTC(), inside.UTC())
+			}
+		})
+	}
+}
+
 func valueOf(line, key string) (string, bool) {
 	for _, member := range accesslogtest.Members(line) {
 		if member[0] == key {
@@ -1989,7 +2060,8 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"related_answer_ms", number}, member{"related_embed_ms", number},
 		member{"ci_heads_whole", number}, member{"ci_heads_not_whole", number},
 		member{"ci_heads_unknown", number}, member{"ci_heads_failed", number},
-		member{"cut", text}, member{"web_build", text}, member{"log_id", text},
+		member{"cut", text}, member{"web_build", text}, member{"web_browser", text}, member{"web_tab", text},
+		member{"web_read", text}, member{"started_at", text}, member{"log_id", text},
 		member{"code", text}, member{"aborted", truth},
 	)
 	answered := append(slices.Clip(every),
@@ -2059,6 +2131,9 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		logged := capture(t)
 		request := httptest.NewRequest(http.MethodGet, "/r", nil)
 		request.Header.Set("Dispatch-Web-Build", "/assets/index-a.js")
+		request.Header.Set("Dispatch-Web-Browser", "browser-1")
+		request.Header.Set("Dispatch-Web-Tab", "tab-1")
+		request.Header.Set("Dispatch-Web-Read", "interactive")
 		func() {
 			defer func() { _ = recover() }()
 			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

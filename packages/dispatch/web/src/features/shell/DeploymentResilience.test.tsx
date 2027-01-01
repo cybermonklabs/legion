@@ -67,6 +67,15 @@ function navigateEvent(
   });
 }
 
+function backgroundReadOf(build?: string): unknown {
+  return {
+    "Dispatch-Web-Browser": expect.any(String),
+    ...(build === undefined ? {} : { "Dispatch-Web-Build": build }),
+    "Dispatch-Web-Read": "background",
+    "Dispatch-Web-Tab": expect.any(String),
+  };
+}
+
 const recoveryUninstalls = new Set<() => void>();
 
 function installChunkFailureRecoveryForTest(): void {
@@ -506,7 +515,7 @@ test("shows a reloadable update notice when one build other than the tab's is li
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
       cache: "no-store",
-      headers: { "Dispatch-Web-Build": "/assets/index-current.js" },
+      headers: backgroundReadOf("/assets/index-current.js"),
       signal: expect.any(AbortSignal),
     });
 
@@ -1494,7 +1503,7 @@ for (const [when, builds] of noNotice) {
       expect(fetch).toHaveBeenCalledTimes(1);
       expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
         cache: "no-store",
-        headers: { "Dispatch-Web-Build": "/assets/index-current.js" },
+        headers: backgroundReadOf("/assets/index-current.js"),
         signal: expect.any(AbortSignal),
       });
     } finally {
@@ -1530,7 +1539,7 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
     ).not.toBeInTheDocument();
     expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
       cache: "no-store",
-      headers: { "Dispatch-Web-Build": "dev-build" },
+      headers: backgroundReadOf("dev-build"),
       signal: expect.any(AbortSignal),
     });
   } finally {
@@ -1542,7 +1551,7 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
   }
 });
 
-test("the check of a page with no build names no build and no capability", async () => {
+test("the check of a page with no build names its browser, its tab and its purpose, no build and no capability", async () => {
   jest.useFakeTimers();
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     serverAnswering({
@@ -1560,6 +1569,7 @@ test("the check of a page with no build names no build and no capability", async
 
     expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
       cache: "no-store",
+      headers: backgroundReadOf(),
       signal: expect.any(AbortSignal),
     });
   } finally {

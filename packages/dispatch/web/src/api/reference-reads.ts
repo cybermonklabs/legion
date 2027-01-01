@@ -2,12 +2,14 @@ import { issueReferenceSections } from "@legion/contracts/dispatch-api-graph";
 import { infiniteQueryOptions, queryOptions, skipToken } from "@tanstack/react-query";
 
 import { ApiError, api, type IssueReferencePresentation, type IssueReferenceShape } from "./client";
+import { sameRead } from "./read-purpose";
 
 export type ReferenceDirection = "out" | "in";
 
 const PAGE_SIZE = 50;
 
 async function readReferenceShape(issueKey: string, shape: IssueReferenceShape) {
+  const same = sameRead();
   try {
     return await api.getIssueReferences(issueKey, shape);
   } catch (error) {
@@ -21,7 +23,7 @@ async function readReferenceShape(issueKey: string, shape: IssueReferenceShape) 
     ) {
       throw error;
     }
-    return api.getIssueReferences(issueKey);
+    return same(() => api.getIssueReferences(issueKey));
   }
 }
 

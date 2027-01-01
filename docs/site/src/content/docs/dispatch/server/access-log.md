@@ -37,6 +37,31 @@ Each maximum covers the calls that ended since that horizon's previous line, the
 A line comes before the write that its own observation starts, and other lines can come while that write runs: the first line after the write ends carries it.
 The maxima cover every caller of the process, so they do not prove which observation one request waited for.
 
+A request of the web app also has these fields:
+
+- `web_build`: the build of the page, as the path of its entry chunk.
+
+- `web_browser`: an identifier that the browser keeps for Dispatch, so all its tabs have the same one.
+  A browser that refuses the page its storage gives each load of the page a new one.
+
+- `web_tab`: an identifier of one loaded page.
+  A reload gives a new one.
+
+- `web_read`: what the request was for, which is one of four words.
+  `initial` is a first read of something while the page loads.
+  `background` is a read that the page starts on its own: after an event, when the window gets the focus or the network comes back, or on a timer.
+  `write` is a request that is not a `GET`, and the page's questions about how much of its own upload arrived.
+  `interactive` is every other read.
+
+- `started_at`: when Dispatch started to handle the request, in UTC with milliseconds.
+  `time` is when the request ended.
+
+The live socket and the sockets of documents give these values, without `web_read`, in their query, because a browser sets no header on a websocket.
+A `web_browser` or `web_tab` that is longer than 64 characters, or that has a character other than an ASCII letter, a digit or a hyphen, and a `web_read` that is none of the four words, are not in the line.
+Every caller can send any of these values, so they give no access and prove nothing about who sent the request.
+
+To count what one browser read on its own in a minute, count the lines of one `web_browser` with `web_read="background"` by `started_at`.
+
 The line must never hold a token, a cookie, the raw query string, a request body or a response body: most tokens and the session cookie let their holder act as the caller, and a query or a body can quote private text.
 An issue list's line names only the query parameters that the lists take (`query_keys`): any other name in a query can be text that its caller wrote, as after an `&` that a search did not encode.
 

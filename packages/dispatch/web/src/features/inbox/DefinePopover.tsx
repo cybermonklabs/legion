@@ -5,6 +5,7 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
+import { sameRead } from "../../api/read-purpose";
 import type { Definition } from "../../api/types";
 import { floatLayer } from "../../components/float-layer";
 import { boxInSight } from "../../components/focus-place";
@@ -112,8 +113,9 @@ type Answered =
 
 async function citedText(route: DispatchReferenceRoute) {
   if (route.kind === "spec") {
+    const same = sameRead();
     const issue = await api.getIssue(route.key, { referenced_by_count: "none" });
-    return api.getArtifactTextWithBlocks(issue.primary_artifact_id);
+    return same(() => api.getArtifactTextWithBlocks(issue.primary_artifact_id));
   }
   if (route.kind === "artifact" && "key" in route) {
     return api.getIssueArtifactTextWithBlocks(route.key, route.slug);
