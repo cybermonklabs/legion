@@ -62,6 +62,13 @@ func (row RouteRow) ReleasesRefusals() bool {
 	return row.WithholdsStoredSuccess != nil
 }
 
+// JudgingKeptSuccess is route with judge deciding who gets a kept success and what, as a row's
+// AuthorizeStoredSuccess does.
+func (route KeyedRoute) JudgingKeptSuccess(judge func(http.ResponseWriter, *http.Request, []byte) ([]byte, bool)) KeyedRoute {
+	route.authorizeStoredSuccess = judge
+	return route
+}
+
 // JudgesStoredSuccess is whether the route itself decides who gets this kept success.
 func (route KeyedRoute) JudgesStoredSuccess(held HeldRequestKey) bool {
 	return route.authorizeStoredSuccess != nil && held.Kept && held.Succeeded()
