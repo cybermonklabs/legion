@@ -29,8 +29,9 @@ func (a CloseCheckBasis) Equal(b CloseCheckBasis) bool {
 	return a.Merged == b.Merged && a.Repo == b.Repo && slices.Equal(a.Heads, b.Heads)
 }
 
-// CloseCheckDelivery is a merge that a task of the issue's workflow delivered, with the pull request and
-// base branch it merged through.
+// CloseCheckDelivery is the merge of the pull request of a task of the issue's workflow, with the pull
+// request and base branch it merged through. It is selected as workflowstore.ExpectedTaskCloseMerge selects
+// it, so the task's delivery need not be proved yet: only a verified close records that a report is in the merge.
 type CloseCheckDelivery struct {
 	Repository, Branch, Merge string `json:"-" dispatch:"private"`
 	Pull                      int    `json:"-" dispatch:"private"`
@@ -38,7 +39,7 @@ type CloseCheckDelivery struct {
 
 type CloseCheckInputs struct {
 	Basis CloseCheckBasis `json:"-" dispatch:"private"`
-	// Deliveries are the merges that the tasks of the issue's workflow delivered. An ordinary close reads
+	// Deliveries are the merges of the pull requests of the issue's workflow tasks. An ordinary close reads
 	// them only when no merged pull request is attributed to the issue, and then judges the issue's
 	// after_merge and default_branch checks at them.
 	Deliveries           []CloseCheckDelivery `json:"-" dispatch:"private"`
