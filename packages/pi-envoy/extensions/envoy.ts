@@ -11470,6 +11470,12 @@ function installEnvoyToolExecute(
               interests: topics.map((topic) => ({ topic, source: "live" })),
             });
           }
+          const beside = programBeside ? await programFor(context) : undefined;
+          if (beside !== undefined) {
+            const interests = await beside.following(signal);
+            const topics = interests.map(({ topic }) => topic);
+            return toolSuccess(JSON.stringify({ topics }, null, 2), { interests });
+          }
           const registry = await client.getInterest(vars.sessionID);
           const agentPrefix = legacyAgentSubject("");
           const registryTopics = registry.topics.filter((topic) => {
@@ -11776,7 +11782,7 @@ async function unsubscribeByProgram(
 ): Promise<ToolResult> {
   const asked =
     namedTopicsFor(parameters)?.map(normalizeSubscriptionTopic) ??
-    (notices.length > 0 ? await program.following(signal) : undefined);
+    (notices.length > 0 ? (await program.following(signal)).map(({ topic }) => topic) : undefined);
   const topics = asked?.filter((topic) => !notices.includes(topic));
   // To the program an empty list is every topic.
   const answer =

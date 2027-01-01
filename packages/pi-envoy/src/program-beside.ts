@@ -27,7 +27,7 @@ const Role = /* @__PURE__ */ lazySchema("Role", () =>
   z.object({ released: z.string().optional(), warnings: z.array(z.string()) })
 );
 const Session = /* @__PURE__ */ lazySchema("Session", () =>
-  z.object({ topics: z.array(z.object({ topic: z.string() })) })
+  z.object({ topics: z.array(z.object({ topic: z.string(), source: z.string() })) })
 );
 const Inbox = /* @__PURE__ */ lazySchema("Inbox", () =>
   z.object({ messages: z.array(z.record(z.string(), z.unknown())) })
@@ -50,7 +50,8 @@ export interface ProgramBeside {
   ) => Promise<z.infer<typeof Unsubscribed>>;
   /** It refuses another role than the one that Legion gave the agent. */
   readonly takeRole: (role: string) => Promise<z.infer<typeof Role>>;
-  readonly following: (signal?: AbortSignal) => Promise<readonly string[]>;
+  /** Also what Envoy has not registered yet. */
+  readonly following: (signal?: AbortSignal) => Promise<z.infer<typeof Session>["topics"]>;
   readonly inbox: (signal?: AbortSignal) => Promise<readonly Readonly<Record<string, unknown>>[]>;
 }
 
@@ -100,8 +101,7 @@ export function programBesideAt(socket: string): ProgramBeside {
     subscribe: (topics, signal) => change(Subscribed, "/subscribe", { topics }, signal),
     unsubscribe: (topics, signal) => change(Unsubscribed, "/unsubscribe", { topics }, signal),
     takeRole: (role) => change(Role, "/role", { role }),
-    following: async (signal) =>
-      (await ask(Session, "/session", undefined, signal)).topics.map(({ topic }) => topic),
+    following: async (signal) => (await ask(Session, "/session", undefined, signal)).topics,
     inbox: async (signal) =>
       (await ask(Inbox, `/inbox?limit=${INBOX_MOST}`, undefined, signal)).messages,
   };

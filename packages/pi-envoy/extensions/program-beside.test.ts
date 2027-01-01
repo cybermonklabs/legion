@@ -195,6 +195,11 @@ describe("beside Envoy's own program", () => {
         text: "Use main.",
         state: "saved",
       };
+      // The program saved the second topic, and Envoy does not have it yet.
+      const saved = [
+        { topic: `notifications.agent.${SESSION}`, source: "registry" },
+        { topic: "notifications.team.infra.all", source: "live" },
+      ];
       const program = programAt("tools", [
         Response.json({
           added: ["notifications.team.infra.all"],
@@ -214,6 +219,7 @@ describe("beside Envoy's own program", () => {
           registration_error: "not connected to Envoy: this holds from the next connection",
         }),
         Response.json({ removed: [], kept: [`notifications.agent.${SESSION}`] }),
+        Response.json({ session: SESSION, topics: saved, refused: [], registration_error: "away" }),
         Response.json({ messages: [message] }),
       ]);
       program.serve();
@@ -247,6 +253,11 @@ describe("beside Envoy's own program", () => {
       // To the program no topics are all topics, and the tool names none.
       const none = await agent.run("envoy_unsubscribe", { topics: [] });
       expect(none.details).toEqual({ removed: [], kept: [] });
+      const list = await agent.run("envoy_list");
+      expect(list.details).toEqual({ interests: saved });
+      expect(JSON.parse(list.content[0]?.text ?? "")).toEqual({
+        topics: saved.map(({ topic }) => topic),
+      });
       const inbox = await agent.run("envoy_inbox");
       expect(JSON.parse(inbox.content[0]?.text ?? "")).toEqual([message]);
 
@@ -254,6 +265,7 @@ describe("beside Envoy's own program", () => {
         'POST /subscribe {"topics":["notifications.team.infra.all","notifications.team.legion.all","notifications.github.example.private.pr.7"]}',
         'POST /unsubscribe {"topics":["notifications.team.infra.all"]}',
         "POST /unsubscribe {}",
+        "GET /session",
         "GET /inbox?limit=50",
       ]);
       expect(requests).toEqual([]);
