@@ -41,7 +41,7 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	}
 
 	writer := crdt.New(crdt.WithClientID(7))
-	text := writer.GetText("t")
+	text := writer.GetText(marksMapName)
 	writer.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, "base", nil) })
 	base := crdt.EncodeStateAsUpdateV1(writer, nil)
 	atBase := writer.StateVector()
@@ -103,7 +103,7 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	if err := crdt.ApplyUpdateV1(restarted, base, nil); err != nil {
 		t.Fatalf("send the predecessor after restart: %v", err)
 	}
-	if got := restarted.GetText("t").ToString(); got != "base later" {
+	if got := restarted.GetText(marksMapName).ToString(); got != "base later" {
 		t.Fatalf("the restart then predecessor holds %q, want the parked successor too", got)
 	}
 	if report := assertStoredOrder(t, service, artifactID); report.UpdatesAwaitingPredecessor != 1 {
@@ -129,7 +129,7 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	if err := crdt.ApplyUpdateV1(reloaded, history.Update, nil); err != nil {
 		t.Fatalf("open the stored history: %v", err)
 	}
-	if got := reloaded.GetText("t").ToString(); got != "base later" {
+	if got := reloaded.GetText(marksMapName).ToString(); got != "base later" {
 		t.Fatalf("the stored history holds %q, want %q", got, "base later")
 	}
 	if pending := reloaded.PendingStats(); pending.Items != 0 {
@@ -160,7 +160,7 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	if reloaded.GetXmlFragment(fragmentName).ToXML() != live.GetXmlFragment(fragmentName).ToXML() {
 		t.Fatal("the stored history and the live room have different document trees")
 	}
-	if got, want := reloaded.GetText("t").ToString(), live.GetText("t").ToString(); got != want {
+	if got, want := reloaded.GetText(marksMapName).ToString(), live.GetText(marksMapName).ToString(); got != want {
 		t.Fatalf("the stored history's text is %q, want the live room's %q", got, want)
 	}
 	for _, doc := range []*crdt.Doc{reloaded, live} {
@@ -181,11 +181,11 @@ func TestAPeerUpdateThatChangesTheRoomAndParksKeepsBothAcrossARestart(t *testing
 	}
 
 	now := crdt.New(crdt.WithClientID(7))
-	nowText := now.GetText("a")
+	nowText := now.GetText(marksMapName)
 	now.Transact(func(txn *crdt.Transaction) { nowText.Insert(txn, 0, "now", nil) })
 	integrates := crdt.EncodeStateAsUpdateV1(now, nil)
 	other := crdt.New(crdt.WithClientID(8))
-	otherText := other.GetText("b")
+	otherText := other.GetText(marksMapName)
 	other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 0, "base", nil) })
 	predecessor := crdt.EncodeStateAsUpdateV1(other, nil)
 	atBase := other.StateVector()
@@ -227,11 +227,8 @@ func TestAPeerUpdateThatChangesTheRoomAndParksKeepsBothAcrossARestart(t *testing
 	if err := crdt.ApplyUpdateV1(restarted, predecessor, nil); err != nil {
 		t.Fatalf("send the predecessor after the restart: %v", err)
 	}
-	if got := restarted.GetText("a").ToString(); got != "now" {
-		t.Fatalf("the restarted room's integrated edit = %q, want %q", got, "now")
-	}
-	if got := restarted.GetText("b").ToString(); got != "base later" {
-		t.Fatalf("the restart then predecessor holds %q, want the parked edit too", got)
+	if got, want := restarted.GetText(marksMapName).ToString(), "nowbase later"; got != want {
+		t.Fatalf("after a restart and the predecessor, the document holds %q, want %q: the edit that the room took in, and the parked one", got, want)
 	}
 	assertStoredOrder(t, service, artifactID)
 }

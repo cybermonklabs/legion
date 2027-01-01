@@ -495,13 +495,21 @@ func commandTokensWith(t *testing.T, answer func(w http.ResponseWriter, r *http.
 
 type keyProofHolds struct {
 	*appauth.Manager
-	begun string
+	begun  string
+	mu     sync.Mutex
+	forgot map[appauth.AppRole]bool
 }
 
 func (k *keyProofHolds) InstalledOwners(ctx context.Context, role appauth.AppRole) ([]string, error) {
 	if err := os.WriteFile(k.begun, nil, 0o644); err != nil {
 		return nil, err
 	}
+	k.mu.Lock()
+	if !k.forgot[role] {
+		k.forgot[role] = true
+		k.Manager.Forget(role, "acme")
+	}
+	k.mu.Unlock()
 	return k.Manager.InstalledOwners(ctx, role)
 }
 
@@ -518,7 +526,7 @@ func TestABootWaitsForATokenCommandThatOutlastsEveryAttemptOfTheKeyProof(t *test
 	})
 	logs := &syncBuffer{}
 	started := time.Now()
-	if err := bootsOn(t, workflowConfig(t, workflowNATS(t)), &keyProofHolds{Manager: manager, begun: begun}, calls, 60*time.Second, slog.New(slog.NewJSONHandler(logs, nil))); err != nil {
+	if err := bootsOn(t, workflowConfig(t, workflowNATS(t)), &keyProofHolds{Manager: manager, begun: begun, forgot: map[appauth.AppRole]bool{}}, calls, 60*time.Second, slog.New(slog.NewJSONHandler(logs, nil))); err != nil {
 		t.Fatalf("boot = %v, want it to wait for the token_command past every attempt of the key proof and serve", err)
 	}
 	if took := time.Since(started); took < hold {
@@ -577,8 +585,8 @@ func TestABootRunsEachAppsTokenCommandOnceForTheLoginsReadAcrossItsAttempts(t *t
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("read the %s App's runs: %v", role, err)
 		}
-		if n := strings.Count(string(ran), "run\n"); n != 2 {
-			t.Errorf("the %s App's token_command ran %d times for its release of every installation, want 2: one for the logins read across its attempts and one for the key proof", role, n)
+		if n := strings.Count(string(ran), "run\n"); n != 1 {
+			t.Errorf("the %s App's token_command ran %d times for its release of every installation, want once: the logins read's release serves its attempts and the key proof", role, n)
 		}
 	}
 }

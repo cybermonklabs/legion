@@ -139,33 +139,126 @@ func (e *Engine) Ancestry(ctx context.Context, tx pgx.Tx, issue record.Issue, ch
 	return chain, nil
 }
 
-func (e *Engine) tellReparented(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact intake.DispatchIssue) error {
-	if fact.Parent == "" || fact.Parent == issue.ToldParent || !claim.IsTreeRoot(issue.Key, issue.Tree) {
+func (e *Engine) tellReparented(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact intake.DispatchIssue, left string) error {
+	if fact.Parent == issue.ToldParent || fact.Parent == "" && !fact.ParentKnown || !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return nil
 	}
-	ran, err := e.RanAsRoot(ctx, tx, *issue)
-	if err != nil || ran == "" {
+	tree, ran, err := e.liveTreeOfParent(ctx, tx, *issue, fact.Parent, left)
+	if err != nil {
 		return err
 	}
-	parent, err := e.store.Issue(ctx, tx, fact.Parent)
-	if err != nil || parent == nil || parent.Tree == issue.Tree {
-		return err
-	}
-	root, err := e.store.Issue(ctx, tx, parent.Tree)
-	if err != nil || root == nil {
-		return err
-	}
-	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
-	if err != nil || !live {
-		return err
+	if tree == "" {
+		if issue.ToldParent == "" {
+			return nil
+		}
+		issue.ToldParent = ""
+		return e.WriteIssue(ctx, tx, *issue)
 	}
 	issue.ToldParent = fact.Parent
 	if err := e.WriteIssue(ctx, tx, *issue); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a root that ran was re-parented under a live tree and stays its own tree; the parent is read before it is told", "issue", issue.Key,
-		"parent", fact.Parent, "tree", root.Key, "reason", ran)
-	return e.enqueue(ctx, tx, issue.Key, record.ReparentSeed{Parent: fact.Parent, Tree: root.Key, Ran: ran})
+		"parent", fact.Parent, "tree", tree, "reason", ran)
+	return e.enqueue(ctx, tx, issue.Key, record.ReparentSeed{Parent: fact.Parent, Tree: tree, Ran: ran})
+}
+
+func (e *Engine) liveTreeOfParent(ctx context.Context, tx pgx.Tx, issue record.Issue, parentKey, left string) (tree, ran string, err error) {
+	if parentKey == "" {
+		return "", "", nil
+	}
+	if ran, err = e.RanAsRoot(ctx, tx, issue); err != nil || ran == "" {
+		return "", "", err
+	}
+	if left != "" {
+		ran = leftTreeWords(issue, left)
+	}
+	parent, err := e.store.Issue(ctx, tx, parentKey)
+	if err != nil || parent == nil || parent.Tree == issue.Tree {
+		return "", "", err
+	}
+	root, err := e.store.Issue(ctx, tx, parent.Tree)
+	if err != nil || root == nil {
+		return "", "", err
+	}
+	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
+	if err != nil || !live {
+		return "", "", err
+	}
+	return root.Key, ran, nil
+}
+
+// ParentOutsideTree reports whether parent, the Dispatch parent of member, is outside the tree of member: no parent, or
+// an issue the daemon records in another tree. An issue the daemon does not record proves nothing, so it answers false,
+// as it does for a root.
+func (e *Engine) ParentOutsideTree(ctx context.Context, tx pgx.Tx, member record.Issue, parent string) (bool, error) {
+	if claim.IsTreeRoot(member.Key, member.Tree) {
+		return false, nil
+	}
+	if parent == "" {
+		return true, nil
+	}
+	recorded, err := e.store.Issue(ctx, tx, parent)
+	if err != nil {
+		return false, fmt.Errorf("read %s, the Dispatch parent of %s: %w", parent, member.Key, err)
+	}
+	return recorded != nil && recorded.Tree != member.Tree, nil
+}
+
+// LeftTree reports whether an event puts member outside its tree: none of the event's ancestors is
+// the tree's root or an issue the daemon records in that tree, and its parent is outside the tree
+// (ParentOutsideTree). Dispatch shows a parent the daemon cannot see as null, and removes from the
+// ancestors only the keys of projects the daemon cannot see, so a hidden parent beneath the tree
+// keeps member in it. The tree's own issues are of the daemon's project, which Dispatch never hides
+// from it, and the ancestors are the whole parent chain, so a null parent with none of them among
+// the ancestors is outside the tree, whether it is no parent or one the daemon cannot see.
+func (e *Engine) LeftTree(ctx context.Context, tx pgx.Tx, member record.Issue, parent string, ancestors []string) (bool, error) {
+	outside, err := e.ParentOutsideTree(ctx, tx, member, parent)
+	if err != nil || !outside {
+		return false, err
+	}
+	for _, ancestor := range ancestors {
+		if ancestor == member.Tree {
+			return false, nil
+		}
+		recorded, err := e.store.Issue(ctx, tx, ancestor)
+		if err != nil {
+			return false, fmt.Errorf("read %s, a Dispatch ancestor of %s: %w", ancestor, member.Key, err)
+		}
+		if recorded != nil && recorded.Tree == member.Tree {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// TellLeftTree tells the architect of left, the tree member left, and the architect of a live tree that holds its new
+// Dispatch parent, that member is a tree of its own. Admission calls it once it has re-admitted member as that tree.
+func (e *Engine) TellLeftTree(ctx context.Context, tx pgx.Tx, member *record.Issue, fact intake.DispatchIssue, left string) error {
+	if err := e.notice(ctx, tx, left, leftTheTree(*member, left, fact.Parent)); err != nil {
+		return err
+	}
+	return e.tellReparented(ctx, tx, member, fact, left)
+}
+
+func leftTheTree(member record.Issue, tree, parent string) record.Notice {
+	where := "no issue of this tree is above it in Dispatch, which shows no parent of it that Legion can see"
+	if parent != "" {
+		where = fmt.Sprintf("its parent in Dispatch is %s, which is outside this tree", parent)
+	}
+	reason := fmt.Sprintf("%s left the tree of %s: %s. It is a tree of its own in Legion now, under its own architect.", member.Key, tree, where)
+	if member.CarriesRun() {
+		reason += " Its run goes with it."
+	}
+	reason += " This tree does not wait on it, stop it or hand it over."
+	return record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: reason}
+}
+
+func leftTreeWords(issue record.Issue, left string) string {
+	if issue.CarriesRun() {
+		return fmt.Sprintf("it left the tree of %s with the run it carries", left)
+	}
+	return "it left the tree of " + left
 }
 
 func (e *Engine) reparentRead(ctx context.Context, tx pgx.Tx, fact intake.ReparentRead) (intake.Result, error) {
@@ -191,7 +284,7 @@ func (e *Engine) reparentRead(ctx context.Context, tx pgx.Tx, fact intake.Repare
 }
 
 func reparentedWords(issue, parent, tree, ran string, version int) string {
-	stays := fmt.Sprintf("%s is now a child of %s in Dispatch, and it stays a tree of its own in Legion: %s, so the tree of %s cannot take it in and no architect of that tree can release it.",
+	stays := fmt.Sprintf("%s is now a child of %s in Dispatch, and it is a tree of its own in Legion: %s, so the tree of %s cannot take it in and no architect of that tree can release it.",
 		issue, parent, ran, tree)
 	if version == 0 {
 		return stays + fmt.Sprintf(" It runs under its own architect, and its work reaches the tree of %s only through that tree's own issues.", tree)
@@ -213,9 +306,6 @@ func (e *Engine) Adopt(ctx context.Context, tx pgx.Tx, issue, root record.Issue,
 		}
 	}
 	if err := e.catchUpOnWhatTheTreeIsOwed(ctx, tx, root); err != nil {
-		return err
-	}
-	if err := e.notice(ctx, tx, issue.Key, joinedTheTree(issue.Key, root.Key, "the admission queue")); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a queued root joined a live tree", "issue", issue.Key, "tree", root.Tree, "generation", issue.Generation+1)
@@ -262,11 +352,6 @@ func (e *Engine) StopLeftTree(ctx context.Context, tx pgx.Tx, left record.Issue)
 	return e.everyClaim(ctx, tx, left, "end_session", false, fmt.Sprintf("%s left tree %s", left.Key, left.Tree))
 }
 
-func joinedTheTree(issue, root, from string) record.Notice {
-	return record.Notice{Kind: "child-status", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("%s joined the tree of %s from %s", issue, root, from)}
-}
-
 func (e *Engine) catchUpOnWhatTheTreeIsOwed(ctx context.Context, tx pgx.Tx, root record.Issue) error {
 	decisions, approval, err := e.store.UnclaimedKept(ctx, tx, root.Tree)
 	if err != nil {
@@ -291,12 +376,9 @@ func (e *Engine) AdoptMember(ctx context.Context, tx pgx.Tx, member record.Issue
 	if err := e.catchUpOnWhatTheTreeIsOwed(ctx, tx, root); err != nil {
 		return err
 	}
-	from, logged := "the closed tree of "+member.Tree, "workflow: a closed tree's member joined a live tree"
+	logged := "workflow: a closed tree's member joined a live tree"
 	if parked {
-		from, logged = "the parked tree of "+member.Tree, "workflow: a parked tree's member joined a live tree with the records beneath it"
-	}
-	if err := e.notice(ctx, tx, member.Key, joinedTheTree(member.Key, root.Key, from)); err != nil {
-		return err
+		logged = "workflow: a parked tree's member joined a live tree with the records beneath it"
 	}
 	e.logOnCommit(ctx, logged, "issue", member.Key, "tree", root.Tree, "from", member.Tree, "moved", len(moving),
 		"generation", member.Generation+1)

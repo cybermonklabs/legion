@@ -216,18 +216,30 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   person's own prefix of a Cloud Storage bucket, whose stored value names the account, the bucket
   and the domain of its people:
   `{"service_account": "<id>@<project>.iam.gserviceaccount.com", "bucket": "<bucket>", "domain": "<domain>"}`
-  ([Concepts](/legion/broker/concepts/#a-persons-user-data)). When you delete an
-  `azure-login` secret, also delete the federated credential that trusts its subject,
+  ([Concepts](/legion/broker/concepts/#a-persons-user-data)). Use `slack-login` for a rotating Slack
+  login, whose stored value names the client, Slack's token endpoint and the refresh token that
+  starts the login's chain:
+  `{"client_id": "<client id>", "token_url": "https://slack.com/api/oauth.v2.user.access", "refresh_token": "xoxe-…"}`;
+  the broker releases the access token alone, and only once the deployment sets
+  `BROKER_SLACK_CHAIN_KMS_KEY`
+  ([Concepts](/legion/broker/concepts/#requests-and-grants)). Use `google-session` for a signed
+  assertion that names the session, for Google Workload Identity Federation, whose stored value names
+  the Cloud KMS key version that signs it and the accounts each service may assert
+  ([Concepts](/legion/broker/concepts/#google-session-grants)). A `google-session` secret is
+  `--tier agent` alone, and releases nothing until the deployment binds it to that key version in
+  `BROKER_GOOGLE_SESSION_SECRETS`, an administrator's setting ([Operate](/legion/broker/operate/)).
+  When you delete an `azure-login` secret, also delete the federated credential that trusts its subject,
   `system:serviceaccount:cipher-azure:<NAME>`, unless you mean to make a secret of that name again:
   a secret made later with that name mints the same subject, so it signs in wherever that subject
   is still trusted. An `anthropic-federation`
   secret is `--tier human` alone, a person approves every release of it (the model judge decides
   none, whatever the profiles file says), and its federation rule's `token_lifetime_seconds` must be
   3600 or less, or the broker refuses its tokens. A `google-service-account`, an
-  `anthropic-federation` and a `userdata` secret are an administrator's to write and to set a new
-  value for, not a self-service step, even for the person who owns one: which account the broker
-  mints for is the deployment's choice, bound to the secret's name in
-  `BROKER_SERVICE_ACCOUNT_SECRETS`, and a secret the deployment has bound to nothing releases no
+  `anthropic-federation`, a `userdata` and a `google-session` secret are an administrator's to write
+  and to set a new value for, not a self-service step, even for the person who owns one: which
+  account the broker mints for, or which key version signs, is the deployment's choice, bound to the
+  secret's name in `BROKER_SERVICE_ACCOUNT_SECRETS` or, for `google-session`,
+  `BROKER_GOOGLE_SESSION_SECRETS`, and a secret the deployment has bound to nothing releases no
   token at all, however good its value. Ask whoever runs your deployment to create it and bind it.
   Use `none`, or omit the flag, for a stored secret. A type needs a broker that reads the `type`
   tag: against an earlier one, whose settings name no `secret_type_tag`, `create --type`, `set`
@@ -354,9 +366,9 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   `allow`, and refuses it otherwise (`proxy-narrowed-profiles`). A profile's own `allow` is refused
   unless its source carries this tag, so taking a narrowing away needs a change of the file and a
   change of the tag. `retag --proxy-narrowed none` removes it.
-- **`--max-grant`** is optional, except with `--admin true`, `--type google-service-account` and
-  `--type anthropic-federation`, where each needs it, of an hour or less. It is the longest
-  `--ttl` a request for this secret may use.
+- **`--max-grant`** is optional, except with `--admin true`, `--type google-service-account`,
+  `--type google-session` and `--type anthropic-federation`, where each needs it, of an hour or
+  less. It is the longest `--ttl` a request for this secret may use.
   It must be a duration of at least one second.
 - **`--default-grant session`** is optional. A request with no `--ttl` for secrets that all carry it
   gets a grant that lasts until its session ends, instead of the default: 15 minutes when any
@@ -695,6 +707,11 @@ version: 8ae2ea20-8e93-4f1a-b3d1-2e5396ecef72 AWSCURRENT
 
 Neither ever prints a value, and both take `--json`.
 
+`agent-secrets secret show NAME --expect-writer EMAIL` requires the command's verified store sign-in to match `EMAIL`.
+It exits nonzero if it cannot verify the account or the account differs.
+`secret show --json` includes `current_version`, the store's identifier for the current version.
+On Google Secret Manager this is the enabled version's number as a string, or the empty string when there is no enabled current version.
+
 ## Change its value
 
 ```console
@@ -736,8 +753,8 @@ as it was. A retag that names `none` beside another change is refused before it 
 So is a retag that would leave a `github-app` secret without `--github-owners`, as the broker would
 then refuse to serve it, one that names `--github-owners` on a secret of another type, one that
 names `--scopes` on a secret of another type, and one that would leave an `admin`,
-`google-service-account` or `anthropic-federation` secret without a `--max-grant` of an hour or
-less.
+`google-service-account`, `google-session` or `anthropic-federation` secret without a `--max-grant`
+of an hour or less.
 Run the removal and the other change as two retags:
 
 ```console
@@ -951,6 +968,42 @@ the exit 0 then says:
 with the signed `curl` that checks it. The command exits 0: the write stands and nothing
 contradicts it.
 
+### Confirm a secret version
+
+On Google Secret Manager, `secret set` prints `version: <resource>` for the version the store added.
+Use `--confirm-version` on a typed secret to require the broker to confirm that version.
+The command checks its broker sign-in before writing.
+The command prints `broker version: <resource>` and exits 0 when the broker confirms the written version for the expected name and type and the store still reports that type.
+A missing or different broker version causes exit 1 and leaves the write in the store.
+
+Keep the local key if confirmation fails.
+To reread without adding another version, set `AGENT_SECRETS_URL` to your broker's address and run this from a session that can get the secret or one of its profiles automatically, or whose operator may approve its own request.
+For an approval, the broker must allow sign-in and the secret must be available to the session.
+Compare the `version` field in the reply with the store's receipt.
+
+```sh
+route="${AGENT_SECRETS_URL%/}/v1/secrets/NAME/reread"
+proof=$(agent-secrets sign --method POST --url "$route") &&
+  curl -fsS -X POST -H "Proof: $proof" "$route?confirm_version=true"
+```
+
+`agent-secrets secret set --capabilities` prints the client version and the App key target format.
+For `secret set --confirm-version --expect-app-key-target FILE --json`, `FILE` holds one UTF-8 JSON object with these members:
+
+| Member | Value |
+| --- | --- |
+| `format` | The string `app-key-target-v1`. |
+| `name`, `secret_name`, `owner`, `type`, `github_owners`, `created` | The corresponding strings from `secret show --json`. The type must be `github-app`. |
+| `versions` | The version history from `secret show --json`. An empty object means the secret has no versions. |
+| `has_value`, `current_version` | Whether the current version is enabled, and its number as a string. The number is the empty string when there is no enabled current version. |
+| `app_id`, `replace` | The App ID as a string and whether its owner permits a new version on a secret with existing history as a boolean. |
+
+Use each member once and keep its spelling and case.
+The client checks the target against the store again just before writing.
+The JSON receipt has `version` and `broker_version` only after the broker confirms the written version.
+
+### Check the type after a write
+
 A write that leaves a type (`create --type`, `set` on a type secret, a `retag` that leaves one)
 also reads the secret's type tag back from the store, under the sign-in it wrote with, whatever
 the broker answers, a refused or unreachable reread included. When the store holds another type,
@@ -962,7 +1015,7 @@ read them fails every typed write. When the tag is right and the reread went wit
 prints one line instead of the one above,
 `NAME carries the type tag <type> in <store>, but whether the broker at <host> serves it as <type> was not checked (…), so this exit 0 says only that the store holds the tag`,
 which says to store no key or login in NAME until the retag it names, run where the command has a
-broker identity, prints `broker: serving NAME from … (type <type>)`. It exits 0.
+broker identity, prints `broker: serving NAME from … (type <type>)`.
 
 `<store>` is the store the broker's settings name: `AWS Secrets Manager account <id> in <region>`,
 `GCP Secret Manager project <number>`, or, on a local stack, `memory file <path>`. The
