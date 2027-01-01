@@ -513,6 +513,7 @@ function Bullet({
     );
   }
   return (
+    // biome-ignore lint/plugin/native-control: the row's bullet is itself the control that folds the row: a 7 px dot in the colour of its kind, in the 20 px column of the marks; the shared IconButton draws an icon in a square of 28 px
     <button
       aria-expanded={expanded}
       aria-label={expanded ? CONTROL_LABELS.fold : CONTROL_LABELS.unfold}

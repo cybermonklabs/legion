@@ -16,6 +16,7 @@ export function EarlierReplies({
   framed?: boolean;
   onToggle: () => void;
   open: boolean;
+  // biome-ignore lint/plugin/free-element-prop: a render callback, so the replies are built only while they are shown, under the id that the button names (aria-controls)
   replies: (id: string) => ReactNode;
 }): ReactNode {
   const foldId = useId();
