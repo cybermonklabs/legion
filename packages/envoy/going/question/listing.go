@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -297,7 +296,8 @@ func (l listing) noun() string {
 
 func (a *answer) listChildren(ctx context.Context, parent string) (listed, error) {
 	out := listed{of: "sub-issues of " + parent}
-	read, found, err := a.get(ctx, "Read the sub-issues of "+parent, "/api/v2/issues?"+query(map[string]string{"parent": parent, "limit": strconv.Itoa(childrenRead)}), nil)
+	label, path := childrenOf(parent)
+	read, found, err := a.get(ctx, label, path, nil)
 	if err != nil || !found {
 		return out, err
 	}
