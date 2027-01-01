@@ -63,7 +63,7 @@ func recordInsertedText(
 	if err := write(); err != nil {
 		return err
 	}
-	inserted, err := pmdoc.AuthoredTextRuns(fragment, live.clientID, since, nil)
+	inserted, err := pmdoc.AuthoredTextSince(fragment, live.clientID, since)
 	if err != nil {
 		return documentSchemaError(err)
 	}
