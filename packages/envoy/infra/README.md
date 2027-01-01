@@ -211,6 +211,7 @@ Do these steps in this order:
 1. Make the stores that the program reads and writes, since it creates none.
    `envoy-infra topology apply` makes `envoy_private_projects`, `envoy_fanout` and `envoy_fanout_liveness`, and the listener makes the log, `ENVOY_NOTIFICATIONS`.
    Nothing in this release makes the mailboxes, `ENVOY_MAILBOXES`.
+   The listener makes the log without `deny_delete` and `deny_purge`, and every slice waits until the log has both.
 2. Add fan-out's namespace to `clientNamespaces` of the hub.
 3. Add two entries to `BROKER_NATS_SERVICES` of the auth service, `fanout/-/*=<account>` and `fanout-answer/-/*=<account>`.
    The component's output `serviceAccount` is the `<account>`: `system:serviceaccount:<namespace>:<name>-fanout`.
@@ -261,11 +262,13 @@ envoy-infra fanout sign \
   --namespace <the namespace of the servers of NATS_URLS> \
   --statefulset <their StatefulSet> \
   --native-namespace <the namespace of the servers of NATIVE_NATS_URLS> \
-  --native-statefulset <their StatefulSet>
+  --native-statefulset <their StatefulSet> \
+  --native-stepdown-token-file <a token of the login stepdown there>
 ```
 
 Give the addresses that fan-out itself has.
-Leave `NATIVE_NATS_URLS`, `--native-namespace` and `--native-statefulset` out where one set of servers holds everything.
+Leave `NATIVE_NATS_URLS` and the three flags that begin with `--native-` out where one set of servers holds everything.
+Servers with the account layout `native` let no operator move a lead, so there the command moves it with the login `stepdown`.
 The command needs the hub in Kubernetes, with three servers in each set, because it reads and writes the ConfigMap `envoy-lacking-servers` there.
 So it does not run for a hub on AWS.
 Each set has a namespace of its own, with such a ConfigMap of its own.

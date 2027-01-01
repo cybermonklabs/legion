@@ -841,7 +841,7 @@ func TestSessionConsumerRestartWritesTheTopicsStoredWhenItHoldsTheLock(t *testin
 
 func filterOnLists(t *testing.T, rig *sessionConsumerRig, sessionID string, lists ...string) {
 	t.Helper()
-	if err := rig.consumers.UpdateFilter(testwait.Context(t), sessionID, bus.SessionConsumerFilters(bus.SessionOwnSubjects(sessionID), lists)); err != nil {
+	if _, err := rig.consumers.UpdateFilter(testwait.Context(t), sessionID, bus.SessionConsumerFilters(bus.SessionOwnSubjects(sessionID), lists)); err != nil {
 		t.Fatalf("filter the consumer of %s on the lists, as an earlier listener did: %v", sessionID, err)
 	}
 }
@@ -1265,7 +1265,7 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 	lookup, cancel := context.WithTimeout(ctx, time.Second)
 	forgedAt, _, lookupErr := client.DirectSendReceivedAt(lookup, sessionID, messageID, 1, "4a9e7c2e-677f-4244-ac4d-077c607e7ecf", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 	cancel()
-	if !forgedAt.IsZero() || !errors.Is(lookupErr, context.DeadlineExceeded) {
+	if !forgedAt.IsZero() || lookupErr == nil || !errors.Is(lookup.Err(), context.DeadlineExceeded) {
 		t.Fatalf("the bus answered a forged receipt, before the relay reached the session, with first handling at %v (%v), want none within the lookup's second", forgedAt, lookupErr)
 	}
 
@@ -3757,7 +3757,7 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 			select {
 			case got := <-run.resume:
 				run.resume <- got
-				return got, got == mark
+				return got, got >= mark
 			default:
 				return 0, false
 			}

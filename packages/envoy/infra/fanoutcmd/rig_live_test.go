@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -128,7 +129,8 @@ func (k *kubeAPI) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	})
 }
 
-// rig is a hub with one or two sets of three servers, where the operator signs in with its released grant.
+// rig is a hub with one or two sets of three servers, where the operator signs in with its released grant. On
+// the second set it has the grant of the layout native, and the login stepdown moves the leads.
 // Each set has the namespace of its own name. kube is that of the log's set, and mailKube that of the
 // mailboxes' set where it is another.
 type rig struct {
@@ -147,28 +149,33 @@ func quoted(subjects []string) string {
 	return "[ " + strings.Join(list, ", ") + " ]"
 }
 
+func user(name, token string, grant natsgrant.Permissions) string {
+	return fmt.Sprintf("	{ user: %q, password: %q, permissions: { publish: { allow: %s, deny: %s }, subscribe: { allow: %s } } }\n",
+		name, token, quoted(grant.Publish), quoted(grant.PublishDeny), quoted(grant.Subscribe))
+}
+
 func startRig(t *testing.T, statefulSets ...string) *rig {
 	t.Helper()
-	const token = "operators-token"
-	grant := natsgrant.Operator(natsgrant.OperatorPhaseReleased)
+	const token, moversToken = "operators-token", "movers-token"
 	r := &rig{}
 	namespaces := http.NewServeMux()
 	for _, name := range statefulSets {
 		kube := &kubeAPI{namespace: name, data: map[string]string{}, statefulSets: map[string]int32{"lone": 1, name: 3}}
 		namespaces.Handle("/api/v1/namespaces/"+name+"/", kube)
 		namespaces.Handle("/apis/apps/v1/namespaces/"+name+"/", kube)
+		grant, mover := natsgrant.Operator(natsgrant.OperatorPhaseReleased), ""
 		if r.kube == nil {
 			r.kube = kube
 		} else {
 			r.mailKube = kube
+			grant, mover = natslayout.OperatorAtNative(), user(natscred.StepDownUser, moversToken, natsgrant.StepDown())
 		}
 		r.clusters = append(r.clusters, testnats.StartStatefulSetCluster(t, name, 3, fmt.Sprintf(`
 no_auth_user: admin
 authorization { users: [
 	{ user: admin, password: admin }
-	{ user: %q, password: %q, permissions: { publish: { allow: %s, deny: %s }, subscribe: { allow: %s } } }
-] }
-`, natscred.ServiceUser, token, quoted(grant.Publish), quoted(grant.PublishDeny), quoted(grant.Subscribe))))
+%s%s] }
+`, user(natscred.ServiceUser, token, grant), mover)))
 	}
 	r.on(bus.Stream).CreateStream(t, nats.StreamConfig{
 		Name: bus.Stream, Subjects: []string{"notifications.envoy.issue.>", native.SessionListPrefix + ">"}, Replicas: 3,
@@ -183,15 +190,16 @@ authorization { users: [
 	api := httptest.NewServer(namespaces)
 	t.Cleanup(api.Close)
 	dir := t.TempDir()
-	tokenFile, kubeconfig := filepath.Join(dir, "token"), filepath.Join(dir, "kubeconfig")
+	tokenFile, moversFile, kubeconfig := filepath.Join(dir, "token"), filepath.Join(dir, "movers-token"), filepath.Join(dir, "kubeconfig")
 	require.NoError(t, os.WriteFile(tokenFile, []byte(token), 0o600))
+	require.NoError(t, os.WriteFile(moversFile, []byte(moversToken), 0o600))
 	require.NoError(t, os.WriteFile(kubeconfig, fmt.Appendf(nil, `{"apiVersion":"v1","kind":"Config","current-context":"hub",
 "clusters":[{"name":"hub","cluster":{"server":%q}}],"users":[{"name":"operator","user":{"token":"x"}}],
 "contexts":[{"name":"hub","context":{"cluster":"hub","user":"operator"}}]}`, api.URL), 0o600))
 	r.args = []string{"--token-file", tokenFile, "--kubeconfig", kubeconfig, "--namespace", statefulSets[0], "--statefulset", statefulSets[0]}
 	r.env = map[string]string{logURLsSetting: r.clusters[0].URL()}
 	if len(statefulSets) == 2 {
-		r.args = append(r.args, "--native-namespace", statefulSets[1], "--native-statefulset", statefulSets[1])
+		r.args = append(r.args, "--native-namespace", statefulSets[1], "--native-statefulset", statefulSets[1], "--native-stepdown-token-file", moversFile)
 		r.env[nativeURLsSetting] = r.clusters[1].URL()
 	}
 	return r

@@ -284,18 +284,21 @@ func (w work) Taken(ctx context.Context, slice int, _ state.Owner) {
 
 func (w work) StorePlace(ctx context.Context, slice int) error {
 	s := w.service
+	var running Slice
 	s.slices.Lock()
-	h := s.held[slice]
+	if h := s.held[slice]; h != nil {
+		running = h.slice
+	}
 	s.slices.Unlock()
-	if h == nil || h.slice == nil {
+	if running == nil {
 		return nil
 	}
 	answered, end := s.clock.WithTimeout(ctx, AnswerLimit)
-	h.slice.Settle(answered)
+	running.Settle(answered)
 	end()
 	placed, cancel := s.clock.WithTimeout(ctx, placeLimit)
 	defer cancel()
-	return h.slice.StorePlace(placed)
+	return running.StorePlace(placed)
 }
 
 func (w work) Lost(slice int, reason owner.Reason) {

@@ -221,7 +221,7 @@ func (c *core) copied(s *session, o *openCopy, r copywrite.Result) {
 		if r.Damaged != 0 {
 			c.entries.judgedMissing(c.ctx, r.Damaged, nil)
 			if o.gap().Reason != native.FanoutGapRowLost {
-				c.tellDamaged(s)
+				c.tellDamaged(s, due{work: o.work, owed: o.owed})
 			}
 		}
 		switch {
@@ -308,7 +308,7 @@ func (c *core) settle(s *session) {
 		return func() {
 			s.settling = false
 			if newest.damaged {
-				c.tellDamaged(s)
+				c.tellDamaged(s, due{})
 			}
 			if newest.Answer.Seq > s.row.Copy {
 				c.landed(s, newest)

@@ -6,7 +6,7 @@
 @@ -354,7 +354,6 @@
  		}
  	}
- 	reads, stepDowns := natsgrant.JSRead().Publish, natsgrant.StepDown().Publish
+ 	reads, stepDowns := natsgrant.JSRead().Publish, j.stepDownsBesideTheLog()
 -	notificationsReader := natslayout.ReaderAccount(j.holder(bus.Stream))
  	readers := j.readerAccounts()
  	names := make([]string, 0, len(readers))

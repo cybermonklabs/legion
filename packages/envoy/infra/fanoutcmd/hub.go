@@ -36,9 +36,10 @@ var (
 
 // side is one set of the hub's servers, its record, and the operator's login there. It calls only what the
 // operator may: that holds no information of the mailboxes or of fan-out's bucket, so no call may ask for
-// it first.
+// it first. mover is the login that moves a lead, which can be the operator's.
 type side struct {
 	conn    *nats.Conn
+	mover   *nats.Conn
 	js      nats.JetStreamContext
 	servers []string
 	sets    []topology.ServerSet
@@ -67,6 +68,9 @@ func (h hub) sides() []*side {
 func (h hub) close() {
 	for _, s := range h {
 		s.conn.Close()
+		if s.mover != nil {
+			s.mover.Close()
+		}
 	}
 }
 
@@ -229,7 +233,7 @@ func (s *side) lead(ctx context.Context, stream, server string) (*term, error) {
 // the leader answers, and it refuses a hand-over to itself by these words, without a turn.
 func (s *side) leads(ctx context.Context, stream, server string) (bool, error) {
 	request := map[string]any{"placement": map[string]string{"preferred": server}}
-	err := s.ask(ctx, "STREAM.LEADER.STEPDOWN."+stream, request, &struct{}{})
+	err := ask(ctx, s.mover, "STREAM.LEADER.STEPDOWN."+stream, request, &struct{}{})
 	var refused *nats.APIError
 	if errors.As(err, &refused) && refused.Description == fmt.Sprintf("preferred server %q is already leader", server) {
 		return true, nil
@@ -348,6 +352,10 @@ func (s *side) next(ctx context.Context, stream string, seq uint64) (uint64, tim
 }
 
 func (s *side) ask(ctx context.Context, call string, request, answer any) error {
+	return ask(ctx, s.conn, call, request, answer)
+}
+
+func ask(ctx context.Context, conn *nats.Conn, call string, request, answer any) error {
 	var body []byte
 	if request != nil {
 		var err error
@@ -357,9 +365,9 @@ func (s *side) ask(ctx context.Context, call string, request, answer any) error 
 	}
 	ctx, cancel := context.WithTimeout(ctx, askLimit)
 	defer cancel()
-	reply, err := s.conn.RequestWithContext(ctx, jetstream.DefaultAPIPrefix+call, body)
+	reply, err := conn.RequestWithContext(ctx, jetstream.DefaultAPIPrefix+call, body)
 	if err != nil {
-		return s.refusal(err)
+		return refusal(conn, err)
 	}
 	var refused struct {
 		Error *nats.APIError `json:"error"`
@@ -373,10 +381,12 @@ func (s *side) ask(ctx context.Context, call string, request, answer any) error 
 	return json.Unmarshal(reply.Data, answer)
 }
 
+func (s *side) refusal(err error) error { return refusal(s.conn, err) }
+
 // refusal names a missing right, of which the server tells only the connection: the request itself just
 // gets no answer.
-func (s *side) refusal(err error) error {
-	if last := s.conn.LastError(); errors.Is(last, nats.ErrPermissionViolation) {
+func refusal(conn *nats.Conn, err error) error {
+	if last := conn.LastError(); errors.Is(last, nats.ErrPermissionViolation) {
 		return last
 	}
 	return err
