@@ -17,9 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -877,7 +877,7 @@ func noGateHandler(t *testing.T, f checkInFixture, method, pattern string) http.
 		if route.Method != method || route.Pattern != pattern {
 			continue
 		}
-		route.Sight = core.SightFilteredForTest
+		route.Sight = routing.SightFiltered
 		if route.IDs != nil && api.ServerHeldByTheHiddenTargetCheckForTest(f.Served, route) {
 			ids := *route.IDs
 			ids.Kind = ""

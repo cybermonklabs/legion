@@ -13,8 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -83,7 +83,7 @@ func TestAKeyedAskWhoseHolderDiedBeforeItsCommitIsStoredOnceByItsRepeat(t *testi
 	request.SetPathValue("key", rig.issueKey)
 	request.Header.Set("Content-Type", "application/json")
 	digest := sha256.New()
-	requestkit.WriteRequestFieldsForTest(digest, request, request.Method, keyedAskPattern, core.PatternWildcards(keyedAskPattern))
+	requestkit.WriteRequestFieldsForTest(digest, request, request.Method, keyedAskPattern, routing.PatternWildcards(keyedAskPattern))
 	io.WriteString(digest, keyedAskBody)
 	apitest.SeedExec(t, rig.database, "the dead ask holder's key", `
 		insert into request_keys (login, idempotency_key, request_digest, method, path, leased_at)
