@@ -235,7 +235,7 @@ func Open(t testing.TB) *store.Store {
 func migrateWithThisTree(databaseURL string) error {
 	end, bounded := testwait.MainGiveUpAt()
 	return throughStoreUnder(databaseURL, templateLocking(end, bounded), func(ctx context.Context, database *store.Store) error {
-		if err := migrateTemplate(ctx, database); err != nil {
+		if err := migrateTemplate(ctx, database, openMigrated); err != nil {
 			return err
 		}
 		if _, err := database.BuildSearchIndexes(ctx); err != nil {
@@ -318,12 +318,14 @@ func migrateThen(databaseURL string, migrate func(ctx context.Context, database 
 	})
 }
 
-// migrateTemplate runs this tree's migrations, then each of templateSteps, in order
-// (runTemplateSteps), and loads facts.HandWrittenRows, which the templates of an older schema
-// cannot hold.
-func migrateTemplate(ctx context.Context, database *store.Store) error {
+// migrateTemplate runs this tree's migrations, calls migrated if set, then runs the template
+// steps and loads facts.HandWrittenRows, which the templates of an older schema cannot hold.
+func migrateTemplate(ctx context.Context, database *store.Store, migrated func(context.Context, *store.Store)) error {
 	if err := database.Migrate(ctx); err != nil {
 		return err
+	}
+	if migrated != nil {
+		migrated(ctx, database)
 	}
 	if err := runTemplateSteps(ctx, database); err != nil {
 		return err
@@ -333,6 +335,8 @@ func migrateTemplate(ctx context.Context, database *store.Store) error {
 	}
 	return nil
 }
+
+var openMigrated func(ctx context.Context, database *store.Store)
 
 // runTemplateSteps runs each of templateSteps on database, in order.
 func runTemplateSteps(ctx context.Context, database *store.Store) error {
