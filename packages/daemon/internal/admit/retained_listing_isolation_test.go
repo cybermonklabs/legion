@@ -27,7 +27,7 @@ import (
 // alone: the other moves its issue, the pass admits the tree, and the refused listing stays retained for the next owed
 // pass, with a warning per failure. At its sixth failure in a row it is dropped with one error naming the issue, the
 // error and the count, admission tells the daemon of the drop once so it lists the issue again, and the owed pass pays.
-// The listing after that queues it again, and it applies once the store takes it (INFRA-9179).
+// The listing after that queues it again, and it applies once the store takes it.
 func TestARetainedListingThatFailsRollsBackAloneAndIsDroppedAfterSixPassesInARow(t *testing.T) {
 	t.Parallel()
 	const tree, good, bad, after = "LEGION-168", "LEGION-214", "LEGION-215", "LEGION-216"

@@ -373,9 +373,9 @@ func (r relistDaemonRig) state(t *testing.T) {
 }
 
 // TestADroppedRetainedListingIsListedAgainAndAppliesThroughTheDaemon: the test database refuses the move of a done root
-// under a live root until admission drops its retained listing; then it refuses nothing. 3 s after the drop
-// (the daemon's 5 min, shortened) the daemon reads the issue again, the listing is queued again and the next owed pass
-// applies the move. Before INFRA-9179's relist the dropped listing waited for the next listing of its issue.
+// under a live root until admission drops its retained listing; then it refuses nothing. 3 s after the drop (the
+// daemon's 5 min, shortened) the daemon reads the issue again, the listing is queued again and the next owed pass
+// applies the move.
 func TestADroppedRetainedListingIsListedAgainAndAppliesThroughTheDaemon(t *testing.T) {
 	t.Parallel()
 	r := newRelistDaemonRig(t)
