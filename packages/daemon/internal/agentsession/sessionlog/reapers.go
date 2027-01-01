@@ -61,7 +61,7 @@ func (l *PG) AppendEvidence(ctx context.Context, sid uuid.UUID, reporter Executo
                 join public.executor_incarnations target using (executor_id, host_ref)
                 join public.sessions s on s.id = $1
                 cross join lateral jsonb_each_text(s.reapers -> (target.executor_id || '/' || target.incarnation::text) -> 'cgroup_ids') cg
- where source.incarnation = $2 and cg.value::bigint = $3 order by target.incarnation`), sid, inc.Incarnation, int64(report.CgroupID))
+ where source.incarnation = $2 and cg.value::bigint = $3 order by target.incarnation`, sid, inc.Incarnation, int64(report.CgroupID)))
 				if err != nil {
 					return err
 				}
