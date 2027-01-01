@@ -61,6 +61,38 @@ func ReadUnshared(frag *crdt.YXmlFragment) (ValidDocument, error) {
 	return valid, nil
 }
 
+// ReadUnsharedAfter reads frag as ReadUnshared does, and takes from before, the read of an earlier
+// state of frag, each top-level block for which kept answers its node there. It reads frag whole where
+// before was read under another schema, or where a child of frag is no element.
+func ReadUnsharedAfter(before ValidDocument, frag *crdt.YXmlFragment, kept func(block *crdt.YXmlElement) *Node) (ValidDocument, error) {
+	if before.inexact == nil || before.schema != active.Load() {
+		return ReadUnshared(frag)
+	}
+	inexact := &inexactNodes{unshared: true, nodes: maps.Clone(before.inexact.nodes)}
+	readText := func(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
+		return readUnsharedText(text, copyAttrs, inexact)
+	}
+	tree := &Node{Type: "doc", Children: make([]*Node, 0, len(before.doc.Children))}
+	for _, child := range frag.Children() {
+		block, element := child.(*crdt.YXmlElement)
+		if !element {
+			return ReadUnshared(frag)
+		}
+		node := kept(block)
+		if node == nil {
+			var err error
+			if node, err = readElement(block, readText, 1, true, inexact); err != nil {
+				return ValidDocument{}, err
+			}
+		}
+		tree.Children = append(tree.Children, node)
+	}
+	if err := before.validateChanged(tree); err != nil {
+		return ValidDocument{}, unknownBeside(tree, err)
+	}
+	return ValidDocument{doc: tree, schema: before.schema, inexact: inexact}, nil
+}
+
 func ReadInTransaction(txn *crdt.Transaction, frag *crdt.YXmlFragment) (*Node, error) {
 	if txn == nil {
 		return nil, fmt.Errorf("%w: ReadInTransaction requires transaction", ErrSchema)

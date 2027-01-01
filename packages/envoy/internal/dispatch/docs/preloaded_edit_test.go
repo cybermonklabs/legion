@@ -1261,6 +1261,11 @@ func TestACopyBroughtUpToDateIsTheCopyMadeNow(t *testing.T) {
 					if problem := copyDifference(op.fork, fresh); problem != "" {
 						t.Errorf("%s: %s", at, problem)
 					}
+					if want, err := treeOf(fresh); err != nil {
+						t.Errorf("%s: read a new copy: %v", at, err)
+					} else if kept := op.write.prepared.tree.Node(); !kept.EqualWithBlockIDs(want) {
+						t.Errorf("%s: the tree that the edit kept from before its lock differs from that of a new copy", at)
+					}
 					return nil
 				}); err != nil {
 					t.Fatalf("%s: take the lock: %v", at, err)
@@ -1271,6 +1276,143 @@ func TestACopyBroughtUpToDateIsTheCopyMadeNow(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAnEditBesideATypingPageKeepsItsCopyAndReadsOnlyTheTypedBlock(t *testing.T) {
+	t.Parallel()
+	everyLook := func(hooks *commitHooks) *atomic.Pointer[func(string)] { return &hooks.beforeReadPointDrain }
+	for _, row := range []struct {
+		name                       string
+		whileCopying, whileLocking func(*commitHooks) *atomic.Pointer[func(string)]
+		between                    func(peer *roomPeer, letter func())
+		inCopy, givenUp            bool
+	}{
+		{name: "a letter after the edit follows the document and before its copy", inCopy: true,
+			whileCopying: func(hooks *commitHooks) *atomic.Pointer[func(string)] { return &hooks.afterOpenCopyFollows }},
+		{name: "letters between the copy and the lock", between: func(_ *roomPeer, letter func()) { letter(); letter() }},
+		{name: "a letter at each look under the lock", between: func(_ *roomPeer, letter func()) { letter() }, whileLocking: everyLook},
+		{name: "more than a copy follows", givenUp: true, between: func(peer *roomPeer, letter func()) {
+			for range 2 {
+				pasted, text := strings.Repeat("pasted ", maxFollowedBytes/10), peer.text("Charlie")
+				peer.send(func(txn *crdt.Transaction) { text.Insert(txn, 7, pasted, nil) })
+				peer.send(func(txn *crdt.Transaction) { text.Delete(txn, 7, len(pasted)) })
+			}
+			letter()
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newResidentReadService(t, preloadedText)
+			peer := newRoomPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "alice"}, nil)
+			letters, typing := 0, false
+			letter := func() {
+				letters++
+				text := peer.text("Alpha")
+				peer.send(func(txn *crdt.Transaction) { text.Insert(txn, 5, "!", nil) })
+			}
+			types := func(at func(*commitHooks) *atomic.Pointer[func(string)]) (stop func()) {
+				if at == nil {
+					return func() {}
+				}
+				hook := func(string) {
+					if !typing && letters < 6 {
+						typing = true
+						letter()
+						typing = false
+					}
+				}
+				at(&service.commitHooks).Store(&hook)
+				return func() { at(&service.commitHooks).Store(nil) }
+			}
+
+			stop := types(row.whileCopying)
+			loaded, err := loadEdit(testwait.Context(t), service, artifactID)
+			stop()
+			if err != nil {
+				t.Fatalf("copy the document before the lock: %v", err)
+			}
+			edit := loaded.Value(preloadedEditKey{}).(*preloadedEdit)
+			copied, tree := edit.loaded.Doc, edit.read.tree.Node()
+			if row.between != nil {
+				row.between(peer, letter)
+			}
+			waitForLandedAppends(t, service, artifactID)
+			if err := joinedWriteContext(loaded, service, func(joined context.Context) error {
+				stop := types(row.whileLocking)
+				op, err := service.openLiveOperation(joined, artifactID)
+				stop()
+				if err != nil {
+					return err
+				}
+				if kept := op.fork == copied; kept == row.givenUp {
+					t.Errorf("the edit took the copy that it made before its lock: %t, want %t", kept, !row.givenUp)
+				}
+				prepared := op.write.prepared.tree.Node()
+				if got, err := treeOf(op.fork); err != nil || !row.givenUp && !prepared.EqualWithBlockIDs(got) {
+					t.Errorf("the tree that the edit kept from before its lock is not that of its copy (%v)", err)
+				}
+				if !row.givenUp && prepared != nil {
+					for index, block := range prepared.Children {
+						if again := block != tree.Children[index]; again != (index == 0 && !row.inCopy) {
+							t.Errorf("block %d of the copy was read again under the lock: %t", index, again)
+						}
+					}
+				}
+				before := readForkReads(service)
+				if _, err := service.ApplyOps(joined, artifactID, replaceOp("Bravo", "Baker"), preloadedAgent, nil); err != nil {
+					return err
+				}
+				want := uint64(1)
+				if row.givenUp {
+					want = 2
+				}
+				if got := readForkReads(service).minus(before).read; got != want {
+					t.Errorf("the edit read the whole document %d times under the lock, want %d", got, want)
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("edit the document: %v", err)
+			}
+			if letters == 0 {
+				t.Fatal("the page typed nothing")
+			}
+			waitForLandedAppends(t, service, artifactID)
+			want := "Alpha" + strings.Repeat("!", letters) + " paragraph.\n\nBaker paragraph.\n\nCharlie paragraph.\n"
+			stored, err := service.storedTree(context.Background(), artifactID)
+			if err != nil {
+				t.Fatalf("read the stored document: %v", err)
+			}
+			if got, err := documentMarkdown(stored); err != nil || got != want {
+				t.Errorf("the store holds %q (%v), want %q", got, err, want)
+			}
+			if got := followersOf(service, peer.room()); got != 0 {
+				t.Errorf("%d copies still follow the document after the edit, want none", got)
+			}
+		})
+	}
+}
+
+func followersOf(service *Service, live *crdt.Doc) int {
+	rendering := service.renderingOf(live)
+	rendering.deliver.Lock()
+	defer rendering.deliver.Unlock()
+	return len(rendering.followers)
+}
+
+func TestACopyStopsFollowingWhenItsRequestEnds(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newResidentReadService(t, preloadedText)
+	peer := newRoomPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "alice"}, nil)
+	request, end := context.WithCancel(testwait.Context(t))
+	defer end()
+	if _, err := loadEdit(request, service, artifactID); err != nil {
+		t.Fatalf("copy the document before the lock: %v", err)
+	}
+	if got := followersOf(service, peer.room()); got != 1 {
+		t.Fatalf("%d copies follow the document, want the one of the edit", got)
+	}
+	end()
+	testwait.Eventually(t, "the copy to stop following the document", func() bool { return followersOf(service, peer.room()) == 0 })
 }
 
 func copyDifference(kept, fresh *crdt.Doc) string {
