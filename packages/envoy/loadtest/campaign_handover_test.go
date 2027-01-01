@@ -370,3 +370,70 @@ func TestLeftWarmupIsReadOverItsOwnTimes(t *testing.T) {
 		t.Errorf("the process that reads at Google asked %d times and holds %+v", asked, j.Warmup)
 	}
 }
+
+func (tc *testCampaign) changeState(change func(*campaignState)) {
+	tc.t.Helper()
+	st := tc.stateNow()
+	change(st)
+	b, err := json.Marshal(st)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(tc.state, campaignStateFile), b, 0o644)
+	}
+	if err != nil {
+		tc.t.Fatal(err)
+	}
+}
+
+func TestCampaignWithNoGoogleIdentityDeletesItsCopyAtItsEnd(t *testing.T) {
+	t.Parallel()
+	for name, swept := range map[string]bool{"once no run is cloned from it": false, "but leaves one past its delete time to the sweeper": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tc := newTestCampaign(t, nil)
+			tc.cluster.polls = 4
+			tc.startsHandedOver(testNoCheckRehearsal(tc, "a first try"))
+			tc.cluster.crashWhen = func(st *campaignState) bool {
+				return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRoleShape && j.State == jobCreating })
+			}
+			tc.lead()
+			cp := copyOfState(tc.stateNow(), 1, tableCopyPrepared)
+			var run *fakeCampaignJob
+			for _, j := range tc.cluster.jobs {
+				if j.role == campaignRoleShape && argAfter(j.args, "--prepared") == cp.Instance {
+					run = j
+				}
+			}
+			if run == nil || cp.Ready == nil {
+				t.Fatalf("no run was made from the copy %+v before the crash; the campaign printed:\n%s", cp, &tc.out)
+			}
+			deleteAfter := testDeleteTime(t, tc.cluster.jobs[cp.Job])
+			at := cp.Ready.Add(26 * time.Hour)
+			tc.cluster.cloneTakes = at.Add(time.Hour).Sub(run.createdAt)
+			if swept {
+				at = deleteAfter
+			}
+			if err := tc.clock.sleep(t.Context(), at.Sub(tc.clock.now())); err != nil {
+				t.Fatal(err)
+			}
+			tc.changeState(func(st *campaignState) { st.HandOver.ProductionFlags.ReadAt = tc.clock.now() })
+			tc.cluster.deleteFails = 1
+			status := tc.lead()
+			deletes, out := testCopyDeletes(tc, cp), tc.out.String()
+			if swept {
+				if want := "reached its delete time " + stampUTC(deleteAfter); len(deletes) != 0 || strings.Count(out, cp.Instance+" "+want) != 1 {
+					t.Errorf("past its delete time the copy %s has %d deletes, want none and one line with %q; the process ended with exit %d and printed:\n%s", cp.Key, len(deletes), want, status, out)
+				}
+				return
+			}
+			if len(deletes) != 2 || deletes[0].outcome != "job-fails" || deletes[1].outcome == "job-fails" || !slices.Contains(deletes[1].args, cp.Instance) {
+				t.Fatalf("the copy %s has the deletes %+v, want one that failed and one that followed it; the process ended with exit %d and printed:\n%s", cp.Key, deletes, status, out)
+			}
+			if stands := run.createdAt.Add(tc.cluster.cloneTakes); deletes[0].createdAt.Before(stands) {
+				t.Errorf("the copy %s was deleted at %s, while a run was cloned from it until %s", cp.Key, deletes[0].createdAt, stands)
+			}
+			if !strings.Contains(out, "failed: BackoffLimitExceeded") || !strings.Contains(out, "whose delete ") {
+				t.Errorf("the campaign did not say that the first delete failed and that it tries again; it printed:\n%s", out)
+			}
+		})
+	}
+}

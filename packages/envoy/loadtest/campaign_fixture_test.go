@@ -2494,3 +2494,22 @@ func testGraphQLCosts(t *testing.T) string {
 	}
 	return path
 }
+
+func testCopyDeletes(tc *testCampaign, cp *campaignCopy) []*fakeCampaignJob {
+	var out []*fakeCampaignJob
+	for _, j := range tc.stateNow().Jobs {
+		if j.Role == campaignRoleDelete && j.Host == cp.Job {
+			out = append(out, tc.cluster.jobs[j.Name])
+		}
+	}
+	return out
+}
+
+func testDeleteTime(t *testing.T, j *fakeCampaignJob) time.Time {
+	t.Helper()
+	at, err := time.Parse(time.RFC3339, argAfter(j.args, "--delete-after"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return at
+}

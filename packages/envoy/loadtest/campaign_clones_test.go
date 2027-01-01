@@ -8,25 +8,6 @@ import (
 	"time"
 )
 
-func testCopyDeletes(tc *testCampaign, cp *campaignCopy) []*fakeCampaignJob {
-	var out []*fakeCampaignJob
-	for _, j := range tc.stateNow().Jobs {
-		if j.Role == campaignRoleDelete && j.Host == cp.Job {
-			out = append(out, tc.cluster.jobs[j.Name])
-		}
-	}
-	return out
-}
-
-func testDeleteTime(t *testing.T, j *fakeCampaignJob) time.Time {
-	t.Helper()
-	at, err := time.Parse(time.RFC3339, argAfter(j.args, "--delete-after"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return at
-}
-
 func TestCampaignDeletesItsPreparedCopyOnceEachRunHasItsVerdict(t *testing.T) {
 	t.Parallel()
 	tc := newTestCampaign(t, nil)
@@ -34,20 +15,26 @@ func TestCampaignDeletesItsPreparedCopyOnceEachRunHasItsVerdict(t *testing.T) {
 		t.Fatalf("the dry run ended with %v; it printed:\n%s", err, &tc.out)
 	}
 	st := tc.stateNow()
-	var last time.Time
-	for _, j := range st.Jobs {
-		if j.Role == campaignRoleShape && j.EndedAt != nil && j.EndedAt.After(last) {
-			last = *j.EndedAt
+	lastRun := func(shapes ...string) (last time.Time) {
+		for _, j := range st.Jobs {
+			if j.Role == campaignRoleShape && j.EndedAt != nil && j.EndedAt.After(last) && (len(shapes) == 0 || slices.Contains(shapes, j.Shape)) {
+				last = *j.EndedAt
+			}
 		}
+		return last
 	}
+	last := lastRun()
 	roles := map[string]int{}
 	for _, cp := range st.Dumps[0].Copies {
 		roles[cp.Role]++
 		made, deletes := tc.cluster.jobs[cp.Job], testCopyDeletes(tc, cp)
 		part, life := argAfter(made.args, "--instance-part"), testDeleteTime(t, made).Sub(made.createdAt).Round(time.Minute)
 		if cp.Role != campaignRolePrepare {
-			if part != cp.Job || life != 35*time.Hour || len(deletes) != 0 {
-				t.Errorf("the copy %s, made from the prepared one, has the part %s, the life %s and %d deletes, want %s, a clone's 35h and none", cp.Key, part, life, len(deletes), cp.Job)
+			if part != cp.Job || life != 35*time.Hour {
+				t.Errorf("the copy %s, made from the prepared one, has the part %s and the life %s, want %s and a clone's 35h", cp.Key, part, life, cp.Job)
+			}
+			if own := lastRun(cp.Shapes...); len(deletes) != 1 || deletes[0].createdAt.Before(own) || !slices.Contains(deletes[0].args, cp.Instance) {
+				t.Errorf("the copy %s on %s has the deletes %+v, want one, after the end %s of its own last run", cp.Key, cp.Instance, deletes, own)
 			}
 			continue
 		}
@@ -60,6 +47,44 @@ func TestCampaignDeletesItsPreparedCopyOnceEachRunHasItsVerdict(t *testing.T) {
 	}
 	if roles[campaignRolePrepare] == 0 || roles[campaignRoleDerive] == 0 {
 		t.Fatalf("the dry run made copies of the roles %v, want a prepared one and one made from it", roles)
+	}
+}
+
+func TestCampaignDeletesACopyMadeFromThePreparedOneOnceItsOwnRunCounts(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		outcomes map[string][]string
+		void     bool
+	}{
+		"while another copy's run goes on":       {map[string][]string{"prod-32/first": {"slow"}}, false},
+		"and not after a void one, but the next": {map[string][]string{"n4-48/first": {"void-cpu"}}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tc := newTestCampaign(t, c.outcomes)
+			if err := tc.run(testDryRunStart(tc.start)...); err != nil {
+				t.Fatalf("the dry run ended with %v; it printed:\n%s", err, &tc.out)
+			}
+			st := tc.stateNow()
+			cp := copyOfState(st, 1, "derive-1")
+			deletes := testCopyDeletes(tc, cp)
+			if len(deletes) != 1 {
+				t.Fatalf("the copy %s has %d deletes, want one; the campaign printed:\n%s", cp.Key, len(deletes), &tc.out)
+			}
+			counts := jobOfState(st, "n4-48", shapeKindFirst)
+			if c.void {
+				first := counts
+				counts = jobOfState(st, "n4-48", shapeKindRerun)
+				if said := cp.Key + " stays on its instance " + cp.Instance + ", since its run " + first.Name + " is void"; strings.Count(tc.out.String(), said) != 1 {
+					t.Errorf("the campaign did not say once %q; it printed:\n%s", said, &tc.out)
+				}
+			} else if other := jobOfState(st, "prod-32", shapeKindFirst); !deletes[0].createdAt.Before(*other.EndedAt) {
+				t.Errorf("the copy %s was deleted at %s, once prod-32's run had ended at %s, want it deleted while that run goes on", cp.Key, deletes[0].createdAt, other.EndedAt)
+			}
+			if counts == nil || deletes[0].createdAt.Before(*counts.EndedAt) {
+				t.Errorf("the copy %s was deleted at %s, want it deleted after its run that counts, %+v", cp.Key, deletes[0].createdAt, counts)
+			}
+		})
 	}
 }
 
