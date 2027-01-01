@@ -191,7 +191,7 @@ func (r *docsWriterRig) tickEvents() docsWriter {
 		},
 		ready: func(t *testing.T, ctx context.Context) docsRun {
 			awaitHorizon(t)
-			if _, _, err := r.service.readEventsAfterCursor(ctx, &BlockIndexTick{}); err != nil {
+			if _, err := r.service.readEventsAfterCursor(ctx, &BlockIndexTick{}); err != nil {
 				t.Fatalf("read the events before the run's: %v", err)
 			}
 			slug := r.fresh("lock-steps-unseen")
@@ -223,7 +223,7 @@ func (r *docsWriterRig) tickEvents() docsWriter {
 				},
 				write: func() error {
 					var tick BlockIndexTick
-					if _, _, err := r.service.readEventsAfterCursor(ctx, &tick); err != nil {
+					if _, err := r.service.readEventsAfterCursor(ctx, &tick); err != nil {
 						return err
 					}
 					if tick.Marked != 1 || tick.Comments != 1 {

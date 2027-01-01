@@ -176,7 +176,6 @@ type Service struct {
 	formsDutyIdle       time.Duration
 	horizonOnce         sync.Once
 	eventHorizon        *events.Horizon
-	objectPassFinished  atomic.Int64
 	maxPendingItems     int
 	historySizeLimit    time.Duration
 	roomItemLimit       int
