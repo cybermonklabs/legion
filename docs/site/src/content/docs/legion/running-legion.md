@@ -1377,7 +1377,7 @@ What each part is for:
   with its queue, the turns ahead of it, its due moment and both queues' lengths. The daemon's line
   `supervise: wake ran` names the `queue` each paced wake came from (`message` or `other`), the
   turns it waited (`turnsWaited`) and its let-out moment (`letOutAt`). A paced supervisor release
-  also names its original join time (`joinedAt`). A restored launch also names `keptPlace`.
+  also names its original join time (`joinedAt`). A restored launch also names `KeptPlace`.
   A wake the first queue let out names its current `reason` (`sign-off`, `message` or `death`) when
   one stands; a restored first-queue position whose old reason cleared names none.
 

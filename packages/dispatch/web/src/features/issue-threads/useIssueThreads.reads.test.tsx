@@ -10,7 +10,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -3208,7 +3208,7 @@ async function drawKeyedThreads(
   }
   const editLabels = jest.fn();
   const setPriority = jest.fn();
-  render(
+  const { unmount } = render(
     <MemoryRouter
       initialEntries={[
         `/issues/${ISSUE.key}/threads${record === undefined ? "" : `/${record}`}?threads=1`,
@@ -3236,6 +3236,7 @@ async function drawKeyedThreads(
       if (real !== undefined) Object.defineProperty(HTMLElement.prototype, "clientWidth", real);
     },
     setPriority,
+    unmount,
     user: userEvent.setup(),
   };
 }
@@ -3310,6 +3311,56 @@ test("in the single-item layout, j and k move the focus, Enter and r open the fo
     await waitFor(() =>
       expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Reply" }))
     );
+  } finally {
+    page.restore();
+  }
+});
+
+const ARROW_SPOT = { clientX: 20, clientY: 20 };
+
+async function pressTheArrow(user: UserEvent): Promise<void> {
+  const arrow = await screen.findByRole("button", { name: "Back to the issue's threads" });
+  await user.pointer({ coords: ARROW_SPOT, keys: "[MouseLeft]", target: arrow });
+}
+
+function drawOutsideButton(): { readonly button: HTMLElement; readonly pressed: () => number } {
+  const pressed = jest.fn();
+  render(
+    <button onClick={pressed} type="button">
+      Outside
+    </button>
+  );
+  return {
+    button: screen.getByRole("button", { name: "Outside" }),
+    pressed: () => pressed.mock.calls.length,
+  };
+}
+
+test("in the single-item layout, a press at the back arrow's spot within a second of the arrow, once the Threads tab is gone, acts on the button there", async () => {
+  const page = await drawKeyedThreads(700, { record: "c-4" });
+  try {
+    const outside = drawOutsideButton();
+    await pressTheArrow(page.user);
+    expect(page.opened()).toEqual(openThread());
+    page.unmount();
+    await page.user.pointer({ coords: ARROW_SPOT, keys: "[MouseLeft]", target: outside.button });
+    expect(outside.pressed()).toBe(1);
+  } finally {
+    page.restore();
+  }
+});
+
+test("in the single-item layout, after the back arrow and a right press at its spot, which makes no click, Enter on another button acts on it", async () => {
+  const page = await drawKeyedThreads(700, { record: "c-4" });
+  try {
+    const outside = drawOutsideButton();
+    await pressTheArrow(page.user);
+    expect(page.opened()).toEqual(openThread());
+    await page.user.pointer({ coords: ARROW_SPOT, keys: "[MouseRight]", target: outside.button });
+    expect(outside.pressed()).toBe(0);
+    act(() => outside.button.focus());
+    await page.user.keyboard("{Enter}");
+    expect(outside.pressed()).toBe(1);
   } finally {
     page.restore();
   }

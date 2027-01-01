@@ -4269,7 +4269,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardEndsTheGrowerBeforeForksThatReportTheirParentsSharedBlock"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_7","go",["TestControllerPodMemoryGuardEndsTheGrowerBeforeForksThatReportTheirParentsSharedBlock"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardEndsTheGrowerLeftAfterADipBelowTheMarkByItsGrowthSinceTheStaysFirstKill"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_5","go",["TestControllerPodMemoryGuardEndsTheGrowerLeftAfterADipBelowTheMarkByItsGrowthSinceTheStaysFirstKill"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardEndsTheGrowerNextAfterAKillWhereReadingsComeWiderApartThanTheWindow"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_3","go",["TestControllerPodMemoryGuardEndsTheGrowerNextAfterAKillWhereReadingsComeWiderApartThanTheWindow"]]
-//packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardEndsTheLargestAtTheMarkAndTheNextAfterAFall"]	300	-
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardEndsTheLargestNewProcessAfterAKillBeforeALargerIdleOneOrAGrowerAndTheLargestWhereNoneApplies"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_6","go",["TestControllerPodMemoryGuardEndsTheLargestNewProcessAfterAKillBeforeALargerIdleOneOrAGrowerAndTheLargestWhereNoneApplies"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardGoesOnForAGrowerItCouldNotReadAtAReadingAfterTheKill"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_5","go",["TestControllerPodMemoryGuardGoesOnForAGrowerItCouldNotReadAtAReadingAfterTheKill"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardLiveSandbox"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_6","go",["TestControllerPodMemoryGuardLiveSandbox"]]
@@ -4285,7 +4284,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardReadsTheNewestStartedSinceTheBandWithinHalfAnIntervalAndEndsTheLargestItRead"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_2","go",["TestControllerPodMemoryGuardReadsTheNewestStartedSinceTheBandWithinHalfAnIntervalAndEndsTheLargestItRead"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSettings"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_2","go",["TestControllerPodMemoryGuardRunsAtTheDefaultsUntilAnAcknowledgementsSettings"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardRunsInTheRolesDirFormAtTheControllerPodsSettings"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_5","go",["TestControllerPodMemoryGuardRunsInTheRolesDirFormAtTheControllerPodsSettings"]]
-//packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardRunsOnlyInTheContainersFirstProcess"]	300	-
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardSparesItsOwnProcessesByTheirPlaceInTheTree"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_6","go",["TestControllerPodMemoryGuardSparesItsOwnProcessesByTheirPlaceInTheTree"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardStopsWhereNothingFallsOrNothingMayBeEnded"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_4","go",["TestControllerPodMemoryGuardStopsWhereNothingFallsOrNothingMayBeEnded"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardTurnsOffOnAPanicInItsLoopAndTheLauncherServesOn"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_6","go",["TestControllerPodMemoryGuardTurnsOffOnAPanicInItsLoopAndTheLauncherServesOn"]]
@@ -5009,7 +5007,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/memoryguard:memoryguard_test	go	["TestGuestWritesOneUnnamedLineWithTheRisesMemoryWhenNoProcessShowsTheKill"]	300	-
 //packages/daemon/internal/memoryguard:memoryguard_test	go	["TestMemoryGuardActsOnANewRiseOnlyAfterTheReadingFellBelowTheMark"]	300	-
 //packages/daemon/internal/memoryguard:memoryguard_test	go	["TestMemoryGuardActsOnAnonPagesNotOnACounterAMappedFileRaises"]	300	-
-//packages/daemon/internal/memoryguard:memoryguard_test	go	["TestMemoryGuardAfterAGiveUpAssessesAtExactlyOnePercent"]	300	-
 //packages/daemon/internal/memoryguard:memoryguard_test	go	["TestMemoryGuardAfterAGiveUpAssessesNothingWhileTheReadingMovesByLessThanOnePercent"]	300	-
 //packages/daemon/internal/memoryguard:memoryguard_test	go	["TestMemoryGuardAfterAGiveUpChoosesNoProcessItCouldNotRead"]	300	-
 //packages/daemon/internal/memoryguard:memoryguard_test	go	["TestMemoryGuardAfterAGiveUpCountsAPidUsedAgainFromZero"]	300	-
@@ -23665,9 +23662,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dockercanary:dockercanary_test	go	["TestTheTestReachesNothingButItsContainers"]	300	-
 //packages/envoy/internal/id:id_test	go	["TestNewIsThirtyTwoLowercaseHexCharacters"]	300	-
 //packages/envoy/internal/id:id_test	go	["TestTwoCallsOfNewDiffer"]	300	-
-//packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests	go	["TestMergeStateAgreesWithTheModel"]	300	-
-//packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests	go	["TestMergeStateCanonicalDiscoveryAgreesWithTheModel"]	300	-
-//packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests	go	["TestMergeStateClaimClockAgreesWithTheModel"]	300	-
 //packages/envoy/internal/mergestate:mergestate_test	go	["TestABasePushEnablesReadsOnlyForSubscribedPullRequestsOnThatBase"]	300	-
 //packages/envoy/internal/mergestate:mergestate_test	go	["TestAFailedPublishKeepsTheEventPending"]	300	-
 //packages/envoy/internal/mergestate:mergestate_test	go	["TestALateSubscriberGetsOneCopy"]	300	-
