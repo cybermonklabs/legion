@@ -821,8 +821,9 @@ func TestAStaleStackMemberHoldsNoPullRequestAtAnotherHead(t *testing.T) {
 // said whether it takes the five. #2, whose stack is up to date and whose answer is clean, keeps its
 // Free admission: a stale member cannot land at hU, so whether the bot takes it is no fact that a
 // completion of the head tries.
-// Fails where each stale member adds the merge bot's answer as a fact of the head: five such facts
-// are more than a completion tries, and #2's admission falls to Not judged.
+// Fails where each stale member adds the merge bot's answer as a fact of the head: each stale member
+// is then Not judged on the merge bot's questions, not on its stack, and five such facts are more
+// than a completion tries, so #2's admission falls to Not judged.
 func TestStaleStackMembersAskTheMergeBotNothingAtASharedHead(t *testing.T) {
 	t.Parallel()
 	pulls := []mergewindow.PullRequest{
@@ -851,7 +852,7 @@ func TestStaleStackMembersAskTheMergeBotNothingAtASharedHead(t *testing.T) {
 	e := mergewindow.Evaluate(s, a)
 	for _, p := range stale {
 		if _, v := verdictOf(t, e.Heads, p[0]); v.Kind != mergewindow.NotJudged || !slices.Contains(v.Unread, fmt.Sprintf("the stack of #%d, not up to date", p[0])) {
-			t.Fatalf("control: #%d is %s; want Not judged on its stack", p[0], sharedVerdictText(v))
+			t.Errorf("#%d is %s; want Not judged on its stack", p[0], sharedVerdictText(v))
 		}
 	}
 	if !slices.ContainsFunc(e.Admissions, func(adm mergewindow.Admission) bool { return adm.Number == 2 && adm.Kind == mergewindow.Free }) {
