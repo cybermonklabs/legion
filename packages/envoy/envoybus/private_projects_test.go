@@ -358,6 +358,33 @@ func TestASyncListsOnlyWhatChanged(t *testing.T) {
 	require.Equal(t, []string{"AA"}, hub.keys(t))
 }
 
+func TestAnUnchangedSyncConfirmsTheBucketAfterItsReadOfThePrivateProjects(t *testing.T) {
+	t.Parallel()
+	hub := startPrivateProjectsHub(t, true)
+	writer := hub.writer(t, "writer")
+	stands := database{"X": at(1, committed)}
+	for range 2 {
+		_, _, err := syncReading(t, writer, always(stands))
+		require.NoError(t, err)
+	}
+	_, reads, err := syncReading(t, writer, always(stands))
+	require.NoError(t, err)
+	require.Equal(t, 1, reads, "control: the Sync after a Sync that listed and wrote nothing lists nothing")
+	kv := hub.bucket(t)
+	synced, _, err := syncReading(t, writer, func(n int) (database, error) {
+		if n == 1 {
+			if err := kv.Delete("X"); err != nil {
+				return nil, err
+			}
+		}
+		return stands, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"X"}, hub.keys(t), "reading stream state before the database missed the key deleted during that read")
+	require.Equal(t, envoybus.PrivateProjectsSync{Compared: true, Marked: true, Complete: true, Put: []string{"X"}}, synced,
+		"reading stream state before the database deferred repair until another Sync")
+}
+
 func TestASyncWritesAgainWhatNATSLost(t *testing.T) {
 	t.Parallel()
 	hub := startPrivateProjectsHub(t, true)
