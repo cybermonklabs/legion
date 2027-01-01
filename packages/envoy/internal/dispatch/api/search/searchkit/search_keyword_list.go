@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -502,7 +503,9 @@ func (p SearchParameters) readPathName(path searchBM25Path) string {
 }
 
 func readKeywordList(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read searchBM25Read, path searchBM25Path, statement string, names bool, until time.Time) (searchBM25Read, error) {
-	arguments := searchBM25ReadArguments(parameters, read.engine, names)
+	leak := parameters
+	leak.Project, leak.Viewer = "", *model.ServerViewer
+	arguments := searchBM25ReadArguments(leak, read.engine, names)
 	depths := parameters.keywordListDepths()
 	counts := searchKeywordListCounts(parameters.Kinds.candidateKinds(), parameters.missingIndexes, path)
 	for {
