@@ -1305,11 +1305,22 @@ PGDUMP = "packages/daemon/internal/platform/pgdump/dump.go"
 UNRELATED = "packages/daemon/internal/unrelated/unrelated.go"
 REPLAY_SOURCE = f"""package main
 
+import "fmt"
+
 const replayModule = "{DAEMON_MODULE}/"
 
 var replayPackages = []string{{
 \treplayModule + "internal/store",
 \treplayModule + "internal/record",
+}}
+
+// replayed reads the list in each form the checker reads it.
+func replayed() []error {{
+\tproblems := make([]error, 0, len(replayPackages))
+\tfor i, pkg := range replayPackages {{
+\t\tproblems = append(problems, fmt.Errorf("run replay tests in %s: %s", replayPackages[i], pkg))
+\t}}
+\treturn problems
 }}
 """
 CHECKER_BUILD_SOURCE = """load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
@@ -1540,6 +1551,14 @@ class ReplayClosureTest(unittest.TestCase):
             "replayPackages from a function": {REPLAY_GO: f'package main\n\nconst replayModule = "{DAEMON_MODULE}/"\n\n'
                                                           'var replayPackages = packages()\n\nfunc packages() []string { return nil }\n'},
             "replayPackages set again in another file": {CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN] + '\nfunc init() { replayPackages = append(replayPackages, "x") }\n'},
+            **{f"replayPackages changed by {form}": {CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN] + f"\nfunc init() {{ {statement} }}\n"}
+               for form, statement in (("an assignment of two values", 'replayPackages, _ = append(replayPackages, "x"), 0'),
+                                       ("an element in an assignment of two", 'replayPackages[0], _ = "x", 0'),
+                                       ("a copy into it", 'copy(replayPackages, []string{"x"})'),
+                                       ("its address", 'p := &replayPackages; *p = nil'),
+                                       ("an element's address", 'p := &replayPackages[0]; *p = "x"'),
+                                       ("a slice of it", 's := replayPackages[:1]; s[0] = "x"'),
+                                       ("a call that takes it whole", 'fill(replayPackages)'))},
             "a replayed package that is gone": {REPLAY_GO: REPLAY_SOURCE.replace('"internal/record"', '"internal/gone"')},
             "no daemon directory": {CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN].replace("const daemon", "var daemon")},
             # go list reads a file only up to its imports. It keeps the Dir of a package whose import block
