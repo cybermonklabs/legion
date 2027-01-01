@@ -184,7 +184,9 @@ So is a result that the record does not know for certain: the line then names th
 A suite that is still running at GitHub too is no difference, also where it has no check run yet, such as that of a workflow that waits for an approval.
 
 GitHub's list (`statusCheckRollup`) leaves out every check of a workflow run that was started by hand (`workflow_dispatch`), and the record keeps them.
-So a check of such a run that only the record has is no difference, but a gap of it is.
+So a check of such a run that only the record has is no difference.
+It is one where GitHub has completed the suite and the record still has the check as not completed.
+A gap of such a check is a difference too, and the check then also counts as not compared.
 The run prints how many it did not compare at a head:
 
 ```

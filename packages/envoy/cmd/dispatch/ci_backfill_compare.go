@@ -224,7 +224,11 @@ func (r *ciCompareRun) compare(ctx context.Context, heads []compareHead) ([]comp
 				if err != nil {
 					return nil, fmt.Errorf("read the record of %s: %w", c.head, err)
 				}
-				c.differences, c.running, c.byHand = compareRecord(answer, record)
+				events, err := record.SuiteEvents(ctx, r.pool)
+				if err != nil {
+					return nil, fmt.Errorf("read the record of %s: %w", c.head, err)
+				}
+				c.differences, c.running, c.byHand = compareRecord(answer, record, events)
 			}
 		}
 	}
@@ -502,7 +506,7 @@ func gapKey(gap cievents.Gap) (resultKey, string) {
 
 const startedByHand = "workflow_dispatch"
 
-func compareRecord(answered headResults, record cievents.Head) (differences []string, running bool, byHand int) {
+func compareRecord(answered headResults, record cievents.Head, events map[int64]string) (differences []string, running bool, byHand int) {
 	github, checks := map[resultKey]string{}, 0
 	for _, suite := range answered.suites {
 		github[resultKey{scope: oneSuite, suite: suite.DatabaseID}] = strings.ToLower(suite.Status)
@@ -523,9 +527,8 @@ func compareRecord(answered headResults, record cievents.Head) (differences []st
 	if len(newest) > 0 {
 		github[resultKey{}] = fmt.Sprintf("%d results", len(newest))
 	}
-	stored := map[resultKey][]string{}
+	stored, runs := map[resultKey][]string{}, map[resultKey]cievidence.CheckRun{}
 	if record.Known {
-		runs := map[resultKey]cievidence.CheckRun{}
 		for _, run := range record.Runs {
 			key := resultKey{scope: oneCheck, suite: run.CheckSuiteID, name: run.Name}
 			if run.ID > runs[key].ID {
@@ -541,12 +544,10 @@ func compareRecord(answered headResults, record cievents.Head) (differences []st
 		for key := range newest {
 			differ[key] = !slices.Equal(stored[key], []string{github[key]})
 		}
-		suitesByHand := map[int64]bool{}
-		for _, suite := range record.Suites {
-			suitesByHand[suite.ID] = suite.Workflow != nil && suite.Workflow.Event == startedByHand
-		}
 		for key, value := range stored {
-			if suitesByHand[key.suite] {
+			_, listed := newest[key]
+			stuck := runs[key].Status != cievidence.RunCompleted && github[resultKey{scope: oneSuite, suite: key.suite}] == "completed"
+			if events[key.suite] == startedByHand && !listed && !stuck {
 				byHand++
 				continue
 			}
