@@ -669,6 +669,23 @@ func TestAStandingStatusReadLeavesEventsItCannotApply(t *testing.T) {
 				got.LastDispatchSeq, got.DispatchStatus, left.issues[reconcileRunning])
 		}
 	})
+	t.Run("detail from a different project", func(t *testing.T) {
+		t.Parallel()
+		rig := newIssueReconcileRig(t)
+		useStandingStatusWorker(t, rig)
+		board := rig.w.dispatch.(*standingStatusDispatch)
+		board.detailProject = "OTHER"
+		rig.client.move(t, reconcileRunning, "status", func(issue *dispatch.IssueSummary) {
+			issue.Status = "needs_review"
+			issue.Title = "Title from a different project"
+		})
+		left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+		got := readIssue(t, rig.w.pool, reconcileRunning)
+		if got.LastDispatchSeq != 1 || got.DispatchStatus != "in_progress" || got.Title != reconcileRunning || !left.issues[reconcileRunning] {
+			t.Fatalf("a foreign detail left revision %d, status %q and title %q, retry owed=%t",
+				got.LastDispatchSeq, got.DispatchStatus, got.Title, left.issues[reconcileRunning])
+		}
+	})
 	t.Run("a link still needs its event", func(t *testing.T) {
 		t.Parallel()
 		rig := newIssueReconcileRig(t)
@@ -741,10 +758,19 @@ func TestAStandingStatusReadLeavesEventsItCannotApply(t *testing.T) {
 type standingStatusDispatch struct {
 	*droppingDispatch
 	dispatch.TaskIssueClient
+	detailProject string
+}
+
+func (d *standingStatusDispatch) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
+	row, err := d.droppingDispatch.IssueRow(ctx, key)
+	if err == nil && d.detailProject != "" {
+		row.Project = d.detailProject
+	}
+	return row, err
 }
 
 func (d *standingStatusDispatch) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
-	row, err := d.IssueRow(ctx, key)
+	row, err := d.droppingDispatch.IssueRow(ctx, key)
 	if err != nil {
 		return dispatch.WorkflowSnapshot{}, err
 	}
