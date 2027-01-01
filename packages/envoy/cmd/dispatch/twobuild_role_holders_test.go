@@ -10,8 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -37,9 +38,9 @@ func sendAsDaemon(t *testing.T, p *dispatchProcess, broker *ciphertokentest.Stub
 	caller := ciphertokentest.NewCaller(t)
 	token := "two-build-daemon-" + caller.JKT()
 	broker.Says(token, ciphertoken.Introspection{
-		Active: true, ClientID: ciphertoken.ExchangeClientID, ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
-		Person: dispatchTestLogin, Session: ciphertoken.LegionDaemonSessionPrefix + project, Scope: ciphertoken.ScopeLegionStatus,
-		ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{project}, Thumbprint: caller.JKT(),
+		Active: true, ClientID: cipheroauth.ExchangeClientID, ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
+		Person: dispatchTestLogin, Session: cipheroauth.LegionDaemonSessionPrefix + project, Scope: cipheroauth.ScopeLegionStatus,
+		ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{project}, Thumbprint: caller.JKT(),
 	})
 	return p.send(t, method, path, body, caller.Signed(t, method, twoBuildDaemonOrigin+path, token).Header)
 }
@@ -171,7 +172,7 @@ func TestRoleHoldersAcrossBuilds(t *testing.T) {
 						holdOutOfDateOlderRoleHolders(t, builds.database, issue, outOfDate)
 					}
 					answer := sendAsDaemon(t, publication.build, broker, project, http.MethodPut, fmt.Sprintf(route.put, issue),
-						roleHolderBody(t, ciphertoken.LegionDaemonSessionPrefix+project, map[string]any{"holders": publication.set}))
+						roleHolderBody(t, cipheroauth.LegionDaemonSessionPrefix+project, map[string]any{"holders": publication.set}))
 					if answer.status != http.StatusOK {
 						t.Fatalf("%s: %s", what, answer)
 					}

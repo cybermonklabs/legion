@@ -86,16 +86,7 @@ func TestAContinuedListBesideAPinOrARouteReadsTheStoredMembershipByItsReadersCut
 		{Query: "advances=" + apitest.CutChainB, Advances: apitest.CutChainB},
 		{Query: "advances=" + apitest.CutChainB + "&own=true", Advances: apitest.CutChainB, Own: true},
 	}
-	sorts := []struct {
-		order   apiissues.V2OrderForTest
-		sort    string
-		compare func(a, b apitest.StoredIssueMeta) int
-	}{
-		{apiissues.V2OrderStatusForTest, "status", oracleCompareIssues},
-		{apiissues.V2OrderStatusReversedForTest, "-status", func(a, b apitest.StoredIssueMeta) int { return oracleCompareIssues(b, a) }},
-		{apiissues.V2OrderRankForTest, "rank", oracleCompareRank},
-		{apiissues.V2OrderRankReversedForTest, "-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
-	}
+	sorts := slices.Concat([]oracleOrder{{apiissues.V2OrderStatusForTest, "status", oracleCompareIssues}}, oracleReorders)
 	routes := []struct{ path, project, prefix string }{
 		{"/api/v2/issues", "", "plain"}, {"/api/v2/projects/SEEN/issues", "SEEN", "plain_project"},
 	}

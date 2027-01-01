@@ -10,7 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 )
 
 func requireCLITaskRecords(t *testing.T, cli cliBuild, server *dispatchProcess, broker *ciphertokentest.StubBroker, serverName string) {

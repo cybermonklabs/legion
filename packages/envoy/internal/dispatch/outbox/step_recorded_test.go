@@ -14,9 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -53,9 +54,9 @@ func recordRoute(t *testing.T, database *store.Store, broker *events.Broker) rec
 	caller := ciphertokentest.NewCaller(t)
 	tokenBroker := ciphertokentest.NewStubBroker(t)
 	tokenBroker.Says(recordDaemonToken, ciphertoken.Introspection{
-		Active: true, Session: ciphertoken.LegionDaemonSessionPrefix + "TT", Person: "alice",
-		ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"TT"},
-		Scope: ciphertoken.ScopeLegionStatus, ClientID: ciphertoken.ExchangeClientID,
+		Active: true, Session: cipheroauth.LegionDaemonSessionPrefix + "TT", Person: "alice",
+		ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{"TT"},
+		Scope: cipheroauth.ScopeLegionStatus, ClientID: cipheroauth.ExchangeClientID,
 		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), Thumbprint: caller.JKT(),
 	})
 	accountToken := filepath.Join(t.TempDir(), "account-token")

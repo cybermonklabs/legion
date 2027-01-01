@@ -17,10 +17,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrateevents"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -127,7 +128,7 @@ func (r *wakesRig) writes(t *testing.T) []wakesWrite {
 		}
 	}
 	editor := r.a.openEditor(t, r.document, "before\n")
-	session := ciphertoken.LegionDaemonSessionPrefix + r.project
+	session := cipheroauth.LegionDaemonSessionPrefix + r.project
 	daemon := map[string]string{"kind": "session", "id": session}
 	// record writes as the project's daemon, which proves its session with a broker token bound to
 	// its own key: each write takes a new key and token, so no proof is spent twice.
@@ -141,9 +142,9 @@ func (r *wakesRig) writes(t *testing.T) []wakesWrite {
 			caller := ciphertokentest.NewCaller(t)
 			token := "event-wakes-daemon-" + caller.JKT()
 			r.broker.Says(token, ciphertoken.Introspection{
-				Active: true, ClientID: ciphertoken.ExchangeClientID, ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
-				Person: dispatchTestLogin, Session: session, Scope: ciphertoken.ScopeLegionStatus,
-				ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{r.project}, Thumbprint: caller.JKT(),
+				Active: true, ClientID: cipheroauth.ExchangeClientID, ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
+				Person: dispatchTestLogin, Session: session, Scope: cipheroauth.ScopeLegionStatus,
+				ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{r.project}, Thumbprint: caller.JKT(),
 			})
 			answer, err := r.a.trySend(http.MethodPut, route, string(encoded), caller.Signed(t, http.MethodPut, wakesDaemonOrigin+route, token).Header)
 			if err == nil && answer.status != http.StatusOK {

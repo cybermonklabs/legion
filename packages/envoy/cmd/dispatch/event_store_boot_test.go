@@ -20,10 +20,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -472,14 +473,14 @@ const (
 // from no other credential.
 func recordRun(t *testing.T, process *dispatchProcess, broker *ciphertokentest.StubBroker, project, issue string) {
 	t.Helper()
-	session := ciphertoken.LegionDaemonSessionPrefix + project
+	session := cipheroauth.LegionDaemonSessionPrefix + project
 	daemon := map[string]string{"kind": "session", "id": session}
 	caller := ciphertokentest.NewCaller(t)
 	token := "event-store-daemon-" + caller.JKT()
 	broker.Says(token, ciphertoken.Introspection{
-		Active: true, ClientID: ciphertoken.ExchangeClientID, ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
-		Person: dispatchTestLogin, Session: session, Scope: ciphertoken.ScopeLegionStatus,
-		ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{project}, Thumbprint: caller.JKT(),
+		Active: true, ClientID: cipheroauth.ExchangeClientID, ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
+		Person: dispatchTestLogin, Session: session, Scope: cipheroauth.ScopeLegionStatus,
+		ProjectScope: cipheroauth.ProjectScopeNamed, Projects: []string{project}, Thumbprint: caller.JKT(),
 	})
 	identity := func(more map[string]any) map[string]any {
 		body := map[string]any{"actor": daemon, "task": "default", "step": 2, "kind": "step", "role": "implementer", "type": "implementation", "generation": 1}
