@@ -171,6 +171,9 @@ const firstFillRefreshes = 4
 func (v *readsOneIssue) storesTheFirstBatches() {
 	t, store := v.t, v.store
 	defer logMemoryAtFailure(t, store)
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "INSERT INTO events.issue_timeline_rows (project, issue_key) VALUES ('P1', 'P1-1')"); err != nil {
+		t.Fatalf("plant: store a timeline row before the fill's first refresh: %v", err)
+	}
 	firstTimelineVolumeRefresh(t, store)
 	started := time.Now()
 	v.refreshes = 1 + refreshWhileStale(t, store, firstFillRefreshes-1)
