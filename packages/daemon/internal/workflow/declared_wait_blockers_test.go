@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 const (
@@ -238,4 +240,61 @@ func TestAPausedProjectKeepsTheWaitUntilThePauseEnds(t *testing.T) {
 	}
 	applyBlockerFact(t, rig, "resumed", intake.ProjectResumed{Pause: pause})
 	oneBlockerWake(t, rig, run)
+}
+
+// Under a stop of the claim neither the time of a wait nor the end of its blockers ends it. Once the stop is lifted, the due
+// event of its time, which stays in the outbox, ends it, and any fact ends it for its blockers.
+func TestAWaitOfAStoppedClaimStandsUntilItsStopIsLifted(t *testing.T) {
+	t.Parallel()
+	due := func(rig wakeRig, run record.Run) error {
+		_, err := intake.ApplyFact(t.Context(), testpg.ForProject(rig.pool), "outbox", "wait-due:"+run.Wait.ID,
+			intake.WaitDue{Issue: run.Ref.Issue(), ID: run.Wait.ID}, rig.engine, admissionStub{}, WaitReconciler{Engine: rig.engine})
+		return err
+	}
+	for name, c := range map[string]struct {
+		comes func(t *testing.T, rig wakeRig, run record.Run)
+		again func(t *testing.T, rig wakeRig, run record.Run, time int)
+	}{
+		"its blockers finish": {comes: func(t *testing.T, rig wakeRig, _ record.Run) {
+			blockerMoves(t, rig, firstBlocker, "done", 2)
+			blockerMoves(t, rig, secondBlocker, "done", 2)
+		}, again: func(t *testing.T, rig wakeRig, _ record.Run, time int) {
+			blockerMoves(t, rig, "LEGION-90", "in_progress", int64(time))
+		}},
+		"its time comes": {comes: func(t *testing.T, rig wakeRig, run record.Run) {
+			rig.clock.now = run.Wait.WakeAt
+			for range 2 {
+				if err := due(rig, run); !errors.Is(err, wait.ErrWaiting) {
+					t.Fatalf("the time of a wait whose claim is stopped = %v, want it to wait for the lift", err)
+				}
+			}
+		}, again: func(t *testing.T, rig wakeRig, run record.Run, _ int) {
+			if err := due(rig, run); err != nil {
+				t.Fatalf("the time of a wait after the lift = %v", err)
+			}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeRig(t)
+			run := declareBlockedWait(t, rig, firstBlocker, secondBlocker)
+			stop := func(mark int64) {
+				t.Helper()
+				if made, err := rig.pool.Exec(t.Context(), `update claims set stopped_start_row = $2, last_start_row = 0 where token = $1`,
+					string(run.Claim), mark); err != nil || made.RowsAffected() != 1 {
+					t.Fatalf("set the stop mark of %s to %d: %d rows, %v", run.Claim, mark, made.RowsAffected(), err)
+				}
+			}
+			stop(1000)
+			c.comes(t, rig, run)
+			waitStands(t, rig, run)
+			stop(0)
+			for time := range 2 {
+				c.again(t, rig, run, time+1)
+			}
+			if starts := superviseRowsOf(t, rig.pool, run.Ref.Issue(), "start"); len(starts) != 1 || starts[0].WaitID != run.Wait.ID {
+				t.Fatalf("start rows = %+v, want one for wait %s", starts, run.Wait.ID)
+			}
+		})
+	}
 }
