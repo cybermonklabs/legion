@@ -16,8 +16,8 @@ var issueClaimTypes = []string{"issue.claimed", "issue.released"}
 func IssueClaimTypes() []string { return slices.Clone(issueClaimTypes) }
 
 var (
-	issueStateList = sqlList(issueStateTypes)
-	issueClaimList = sqlList(issueClaimTypes)
+	issueStateList = sqlList(IssueStateTypes())
+	issueClaimList = sqlList(IssueClaimTypes())
 )
 
 func IssueStateList() string { return issueStateList }
@@ -133,12 +133,16 @@ func IssueThen(row, cut, issue string, columns ...string) string {
 // them from its row as it stands, and only the others are built from their events, so a list
 // builds the issues that changed and not its whole project.
 //
+// The others come from changed, a term of the statement that builds them (IssuesChangedAfter), under
+// the names of the columns here. A list that reads its rows twice names one materialized term in
+// both, and so builds each of them once.
+//
 // The row does not hold the time an issue closed as its event does, so closed_at reads the event of
 // each closed issue, and open, which costs no such read, says only whether the issue was open.
 //
 // The statement around it goes through Bind, which gives issues and events as they stood at the
 // cut.
-func IssueRowsAtCut(cut string) string {
+func IssueRowsAtCut(cut, changed string) string {
 	return `(
 			select r.key, r.project_key, r.status, (r.rank collate "C") as rank, r.labels, r.priority, r.parent_key,
 				r.created_at, r.updated_at, r.closed_at is null as open,
@@ -150,10 +154,15 @@ func IssueRowsAtCut(cut string) string {
 			where ` + IssueUnchangedAfter("r", cut) + `
 			union all
 			select i.key, i.project_key, i.status, i.rank, i.labels, i.priority, i.parent_key,
-				i.created_at, i.updated_at, i.closed_at is null, i.closed_at
-			from issues i
-			where i.key in (select r.key from public.issues r where not ` + IssueUnchangedAfter("r", cut) + `)
+				i.created_at, i.updated_at, i.open, i.closed_at
+			from ` + changed + ` i
 		)`
+}
+
+// IssuesChangedAfter is a condition on the row issue of the issues view at the cut: that a write has
+// touched the issue since (IssueUnchangedAfter), so that a read at the cut builds it from its events.
+func IssuesChangedAfter(issue, cut string) string {
+	return issue + `.key in (select r.key from public.issues r where not ` + IssueUnchangedAfter("r", cut) + `)`
 }
 
 func IssueAtCut(key, cut string) string {

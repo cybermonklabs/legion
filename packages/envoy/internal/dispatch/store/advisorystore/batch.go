@@ -96,10 +96,12 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 // as cancelled each of them that has not answered, those of a later part included (TraceBatchEnd).
 // Batch.Send's rule for its sender: the sender sends a part on one transaction, under the context
 // that Batch.Send hands it, as one pgx batch or as several, which together hold the part's queued
-// queries, in their order, and nothing else; it runs nothing else on the transaction between the
-// pgx batches of the part; and it sends no pgx batch of the part after one failed, that is, after
-// pgx's Close of one answered an error, so that the results it returns answer that failure on
-// Close. To a sender that keeps the rule the registry answers exactly: a take whose statement a
+// queries, or copies of them, in their order, and nothing else; it runs nothing else on the
+// transaction between the pgx batches of the part; and it sends no pgx batch of the part after one
+// failed, that is, after pgx's Close of one answered an error, so that the results it returns
+// answer that failure on Close. A copy serves as its query: a take is known by its timed text
+// (openTake), and a statement over keys and its probe by their callbacks and the statement's
+// rewriter. To a sender that keeps the rule the registry answers exactly: a take whose statement a
 // later pgx batch runs is timed and recorded there as in one pgx batch, against the part's T0,
 // which the first pgx batch carried, except that one that is the first statement of its pgx batch
 // and that a fatal failure of the server's ends while it waits observes no wait (TraceBatchQuery);
@@ -291,7 +293,19 @@ func (p *sentPart) read(a *attempt, err error) error {
 	return nil
 }
 
+// openTake is the first take of the part that has not run and whose timed statement is sql, nil
+// for a statement that is no take's.
+func (p *sentPart) openTake(sql string) *attempt {
+	for _, a := range p.attempts {
+		if !a.done && a.take.timedSQL() == sql {
+			return a
+		}
+	}
+	return nil
+}
+
 type clockArm struct {
+	conn  *pgx.Conn
 	clock *writeClock
 	id    uint64
 }
@@ -300,6 +314,7 @@ type clockArm struct {
 // calls a batch query's rewriter after deallocating invalidated statements, before preparation
 // and execution, even on connections without the registry's tracer.
 func (c *clockArm) RewriteQuery(_ context.Context, conn *pgx.Conn, sql string, args []any) (string, []any, error) {
+	c.conn = conn
 	if c.clock = writeClockOf(conn.PgConn().Conn()); c.clock != nil {
 		c.id = c.clock.armFor(conn)
 	}
@@ -325,7 +340,7 @@ func (p *sentPart) readT0(results pgx.BatchResults) error {
 		return err
 	}
 	var final net.Conn
-	if conn := rows.Conn(); conn != nil {
+	if conn := p.arm.conn; conn != nil {
 		final = conn.PgConn().Conn()
 	}
 	if err = scanRow(rows, &p.t0); err != nil {

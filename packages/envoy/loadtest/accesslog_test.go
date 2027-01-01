@@ -147,10 +147,11 @@ func TestTheAccessLogReaderReadsEveryShapeOfLine(t *testing.T) {
 	}
 	for name, line := range map[string]string{
 		"a JSON line whose elapsed_ms does not read": strings.Replace(accessJSON(time.Now(), "GET", "/api/v1/whoami", 200, 3), `"elapsed_ms":3`, `"elapsed_ms":"three"`, 1),
-		"a cut JSON line":                                  strings.TrimSuffix(accessJSON(time.Now(), "GET", "/api/v1/whoami", 200, 3), "}"),
-		"a JSON line that lost its front":                  strings.SplitN(accessJSON(time.Now(), "GET", "/api/v1/whoami", 200, 3), "INFO", 2)[1],
-		"a JSON line behind a partial JSON line":           `{"time":"2026-12-03T08:00:01Z","severity":"ERROR","message":"dispatch: stream wri` + accessJSON(time.Now(), "GET", "/api/v1/whoami", 200, 3),
-		"a JSON line behind another writer's partial line": "gc 52 @0.554s 28%: 0.18" + accessJSON(time.Now(), "GET", "/api/v1/whoami", 200, 3),
+		"a cut JSON line":                                    strings.TrimSuffix(accessJSON(time.Now(), "GET", "/api/v1/whoami", 200, 3), "}"),
+		"a JSON line that lost its front":                    strings.SplitN(accessJSON(time.Now(), "GET", "/api/v1/whoami", 200, 3), "INFO", 2)[1],
+		"a JSON line behind a partial JSON line":             `{"time":"2026-12-03T08:00:01Z","severity":"ERROR","message":"dispatch: stream wri` + accessJSON(time.Now(), "GET", "/api/v1/whoami", 200, 3),
+		"a text line with another text line right behind it": accessText(time.Now(), "GET", "/api/v1/whoami", 200, 3) + `time=2026-12-03T08:00:01.000Z level=INFO msg="dispatch: listening"`,
+		"a JSON line behind another writer's partial line":   "gc 52 @0.554s 28%: 0.18" + accessJSON(time.Now(), "GET", "/api/v1/whoami", 200, 3),
 	} {
 		if _, err := readAccessLog(strings.NewReader(mixed+"\n"+line), time.Time{}, time.Time{}); err == nil || !strings.Contains(err.Error(), "line 6") {
 			t.Errorf("%s was refused with %v, want its line named", name, err)

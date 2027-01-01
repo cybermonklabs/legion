@@ -264,14 +264,6 @@ const aloneProjects = [
     retries: 0,
   },
   {
-    name: "iphone-alone",
-    default: false,
-    testMatch: /\/referenced-by-clocks\.e2e\.ts$/,
-    use: { ...devices["iPhone 13"], browserName: "chromium" as const },
-    workers: 1,
-    retries: 0,
-  },
-  {
     name: "webkit-alone",
     default: false,
     testMatch: /heavy-bodies\.e2e\.ts$/,

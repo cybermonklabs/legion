@@ -396,6 +396,42 @@ func (r *splitResults) Close() error {
 	return r.BatchResults.Close()
 }
 
+type copyingSender struct{ q BatchSender }
+
+func (s copyingSender) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	copies := &pgx.Batch{}
+	for _, q := range batch.QueuedQueries {
+		item := *q
+		copies.QueuedQueries = append(copies.QueuedQueries, &item)
+	}
+	return s.q.SendBatch(ctx, copies)
+}
+
+// The store's pools send a batch as copies of its items. Two takes of issue-rank with different
+// keys, in one batch so sent, have the same text: they observe two waits and two holds, and the
+// recorder writes the first as taken with nothing held and the second as taken behind the first.
+//
+//nolint:paralleltest // it installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
+func TestATakeThatItsSenderCopiesIsTimedAndRecorded(t *testing.T) {
+	r := instrumented(t, testPool(t, true))
+	dir := recordInto(t)
+	tx := r.tx()
+	batch := &pgx.Batch{}
+	var locks Batch
+	locks.Queue(batch, LockIssueRank("COPY-A"))
+	batch.Queue(`select 1`)
+	locks.Queue(batch, LockIssueRank("COPY-B"))
+	must(t, locks.Send(r.ctx, copyingSender{tx}, batch).Close())
+	must(t, tx.Rollback(r.ctx))
+	r.counts(&IssueRank, 2, 2)
+	records, _, err := ReadRecords(dir)
+	must(t, err)
+	if len(records) != 2 || len(records[0].Takes) != 1 || len(records[0].Held) != 0 ||
+		len(records[1].Takes) != 1 || records[1].Takes[0] == records[0].Takes[0] || !slices.Equal(records[1].Held, records[0].Takes) {
+		t.Errorf("the recorder wrote %+v, want the take of %s at the first Queue, then the one at the second with the first held", records, IssueRank.Name)
+	}
+}
+
 // A sender that keeps Batch.Send's rule may send one batch of the registry's as several pgx batches
 // on one transaction. A take whose statement runs in a later pgx batch is timed and recorded
 // there. In the first case, the batch goes out as two pgx batches, a second apart: the first ends

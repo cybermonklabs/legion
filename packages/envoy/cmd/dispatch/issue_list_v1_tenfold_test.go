@@ -80,12 +80,12 @@ func TestEachV1ListEndsWholeWithNoStatistics(t *testing.T) {
 		`update pg_class set reltuples = -1, relpages = 0, relallvisible = 0, relallfrozen = 0
 			where relnamespace = 'public'::regnamespace and relkind in ('r', 'i')`,
 	} {
-		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
+		if err := storetest.RunScript(t.Context(), database.Pool, statement); err != nil {
 			t.Fatalf("clear the statistics: %v", err)
 		}
 	}
 	roster := startV1Roster(t, v1SessionRoutes(t, database))
-	server := startV1ListServer(t, database.Pool.Config().ConnString(), head, roster)
+	server := startV1ListServer(t, database.Pool.Config().ConnString(), dispatchOptions{Binary: head}, roster)
 	project := v1Query("project", corpus.LargestProject)
 	label := mostCarriedLabel(t, database)
 	forms := []v1ListForm{
@@ -158,9 +158,9 @@ func TestNoV1ListTakesMoreDatabaseTimeThanTheBase(t *testing.T) {
 			}
 			roster := startV1Roster(t, v1SessionRoutes(t, database))
 			pair := v1ListPair{corpus: profile.String(), report: report}
-			for side, binary := range []string{head, base} {
+			for side, build := range []dispatchOptions{{Binary: head}, {Binary: base, EarlierBuild: true}} {
 				pair.proxies[side] = startV1Proxy(t, loadgen, database)
-				pair.servers[side] = startV1ListServer(t, pair.proxies[side].databaseURL, binary, roster)
+				pair.servers[side] = startV1ListServer(t, pair.proxies[side].databaseURL, build, roster)
 			}
 			tenfold := profile == issuelistseed.Tenfold
 			small := 200
@@ -331,10 +331,10 @@ func (proxy v1Proxy) roundTrips(t *testing.T) float64 {
 	return *counts.RoundTrips
 }
 
-func startV1ListServer(t *testing.T, databaseURL, binary string, roster *v1Roster) *dispatchProcess {
+func startV1ListServer(t *testing.T, databaseURL string, build dispatchOptions, roster *v1Roster) *dispatchProcess {
 	t.Helper()
-	server := startDispatchProcessWith(t, databaseURL,
-		dispatchOptions{Binary: binary, EarlierBuild: binary == os.Getenv(v1TenfoldBaseServerEnv), SigningKey: v1CompareSigningKey, Env: map[string]string{"ENVOY_URL": roster.server.URL}})
+	build.SigningKey, build.Env = v1CompareSigningKey, map[string]string{"ENVOY_URL": roster.server.URL}
+	server := startDispatchProcessWith(t, databaseURL, build)
 	server.waitHealthy(t)
 	return server
 }

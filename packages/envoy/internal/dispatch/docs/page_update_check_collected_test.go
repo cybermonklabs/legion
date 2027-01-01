@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -9,36 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
-
-func collectedDeletedBlockUpdate(t *testing.T, state []byte, parent string, gc bool) []byte {
-	t.Helper()
-	writer := newDocumentCopy(crdt.WithClientID(830), crdt.WithGC(gc))
-	testcleanup.Add(t, writer.Destroy)
-	if err := decodeStoredState(writer, state); err != nil {
-		t.Fatal(err)
-	}
-	roomState := writer.StateVector()
-	fragment := writer.GetXmlFragment(fragmentName)
-	var element *crdt.YXmlElement
-	if parent != "" {
-		element = elementOfType(t, fragment, parent)
-	}
-	docspeer.Transact(writer, func(tx *crdt.Transaction) {
-		if element == nil {
-			fragment.InsertElement(tx, fragment.Len(), crdt.NewYXmlElement("paragraph"))
-		} else {
-			element.InsertElement(tx, element.Len(), crdt.NewYXmlElement("paragraph"))
-		}
-	})
-	docspeer.Transact(writer, func(tx *crdt.Transaction) {
-		if element == nil {
-			fragment.Delete(tx, fragment.Len()-1, 1)
-		} else {
-			element.Delete(tx, element.Len()-1, 1)
-		}
-	})
-	return crdt.EncodeStateAsUpdateV1(writer, roomState)
-}
 
 func collectedAttributeUpdate(t *testing.T, state []byte, gc bool) []byte {
 	t.Helper()

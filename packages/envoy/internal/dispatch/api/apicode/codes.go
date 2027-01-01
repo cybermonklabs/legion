@@ -85,9 +85,7 @@ var (
 	//carry:part going_codes.go
 	//carry:part legion_codes.go
 	//carry:part documents_codes.go
-	// InternalError avoids a selector named Internal: the leak guard's private-host rule
-	// (.github/private-names.toml, private_host_rule) reads that selector followed by a method
-	// call as a host under the internal domain and refuses the push.
+	// InternalError names INTERNAL without making a Go selector look like an internal hostname.
 	InternalError = both("INTERNAL", http.StatusInternalServerError, "A failure of the server's own, not of the request: a store, a service it calls or its own code failed. Its message names no cause, and the server logs it.")
 	//carry:part issues_codes.go
 	//carry:part documents_codes.go
@@ -169,9 +167,9 @@ var (
 	//carry:part issues_codes.go
 
 	//carry:part identity_codes.go
-	PushOff                  = both("PUSH_OFF", http.StatusNotFound, "Push notifications are off on this deployment.")
-	PushEndpointRefused      = both("PUSH_ENDPOINT_REFUSED", http.StatusBadRequest, "The push subscription's endpoint does not name an allowed push service.")
-	PushSubscriptionNotFound = both("PUSH_SUBSCRIPTION_NOT_FOUND", http.StatusNotFound, "The caller holds no push subscription with that id.")
+	PushOff                  = v2Only("PUSH_OFF", http.StatusNotFound, "Push notifications are off on this deployment.")
+	PushEndpointRefused      = v2Only("PUSH_ENDPOINT_REFUSED", http.StatusBadRequest, "The push subscription's endpoint does not name an allowed push service.")
+	PushSubscriptionNotFound = v2Only("PUSH_SUBSCRIPTION_NOT_FOUND", http.StatusNotFound, "The caller holds no push subscription with that id.")
 	//carry:part documents_codes.go
 
 	//carry:part legion_codes.go
@@ -214,7 +212,7 @@ var (
 	//carry:part architecture_codes.go
 
 	//carry:part documents_codes.go
-	StateStale = both("STATE_STALE", http.StatusConflict, "The write conflicts with the state it needs: for example a mark or state moved after the caller read it, a plan-document write could not lock the plan holder's changing issue in time, or a v1 plan-document write finds that the plan holder or its authority is no longer current. A stale-mark answer carries the current state.")
+	StateStale = both("STATE_STALE", http.StatusConflict, "The write conflicts with the state it needs: for example a mark or state moved after the caller read it. A stale-mark answer carries the current state.")
 	//carry:part agents_codes.go
 	//carry:part documents_codes.go
 	//carry:part github_codes.go
@@ -250,8 +248,9 @@ var (
 	//carry:part identity_codes.go
 
 	// AsOfNotServed refuses an as_of sent to a row that holds no history (asOfGate), or a
-	// parameter that a read at a cut cannot answer (apiform.RefuseAtCut). A row whose query the decoder reads refuses as_of, unless it declares it,
-	// as it refuses any key it does not declare (QueryKeyUnknown).
+	// parameter that a read at a cut cannot answer (apiform.RefuseFormAtCut). A row whose query the
+	// decoder reads and that answers no past time refuses as_of as it refuses any key it does not
+	// declare (QueryKeyUnknown).
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest, "The read does not answer as_of, or it was sent with a parameter that a read at a cut cannot answer; send it without that parameter.")
 	//carry:part legion_codes.go
 

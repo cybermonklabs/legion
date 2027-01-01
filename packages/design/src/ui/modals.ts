@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { focused, NOTICE_CLASS, PANEL, POPUP_IN_MODAL } from "./layers";
+import { type Ref, type RefCallback, useCallback, useLayoutEffect, useState } from "react";
+import { focused, NOTICE_CLASS, openPanels, PANEL, POPUP_IN_MODAL } from "./layers";
 
 const ABOVE_MODAL = `[class~="${NOTICE_CLASS}"],${POPUP_IN_MODAL}`;
 const IN_TAB_ORDER = ':not([tabindex="-1"])';
@@ -19,12 +19,23 @@ const TAB_STOPS = [
 const openModals = new Set<HTMLElement>();
 const modalWatchers = new Set<() => void>();
 
-export function innermostModal(): HTMLElement | null {
+export function innermostOf(modals: Iterable<HTMLElement>): HTMLElement | null {
   let innermost: HTMLElement | null = null;
-  for (const modal of openModals) {
+  for (const modal of modals) {
     if (innermost === null || !modal.contains(innermost)) innermost = modal;
   }
   return innermost;
+}
+
+export function innermostModal(): HTMLElement | null {
+  return innermostOf(openModals);
+}
+
+export function partsOver(modal: HTMLElement): Element[] {
+  const opened = [...openModals];
+  const later = opened.slice(opened.indexOf(modal) + 1);
+  const popups = openPanels().filter((panel) => !opened.some((other) => other === panel));
+  return [...later, ...popups].filter((part) => !part.contains(modal));
 }
 
 export function watchModals(watcher: () => void): () => void {
@@ -66,8 +77,15 @@ function tabStopsIn(root: HTMLElement, backwards: boolean): HTMLElement[] {
 
 function stopsAbove(modal: HTMLElement, backwards: boolean): HTMLElement[] {
   return [...document.querySelectorAll<HTMLElement>(ABOVE_MODAL)]
-    .filter((part) => !modal.contains(part) && part.closest(PANEL) === null)
-    .flatMap((part) => tabStopsIn(part, backwards));
+    .filter((part) => !modal.contains(part))
+    .flatMap((part) => tabStopsIn(part, backwards))
+    .filter((stop) => stop.closest(PANEL) === null);
+}
+
+function stopsBefore(control: HTMLElement, stops: readonly HTMLElement[]): number {
+  return stops.filter(
+    (stop) => (control.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_PRECEDING) !== 0
+  ).length;
 }
 
 export function moveAcrossModal(
@@ -76,13 +94,19 @@ export function moveAcrossModal(
   backwards: boolean
 ): boolean {
   const above = stopsAbove(modal, backwards);
-  if (above.length === 0) return false;
-  const stops = [...tabStopsIn(modal, backwards), ...above];
+  const inside = tabStopsIn(modal, backwards);
+  const fromTheBox = active === modal && backwards;
+  const stops = fromTheBox ? [...above, ...inside] : [...inside, ...above];
   const at = stops.indexOf(active);
-  if (at === -1) return false;
-  const ahead = [...stops.slice(at + 1), ...stops.slice(0, at)];
+  if (at === -1 && !modal.contains(active)) return false;
+  const next = at === -1 ? stopsBefore(active, inside) : at + 1;
+  const ahead = [...stops.slice(next), ...stops.slice(0, at === -1 ? next : at)];
   if (backwards) ahead.reverse();
-  if (modal.contains(active) && ahead[0] !== undefined && modal.contains(ahead[0])) return false;
+  const behind = backwards ? Node.DOCUMENT_POSITION_FOLLOWING : Node.DOCUMENT_POSITION_PRECEDING;
+  const [to] = ahead;
+  if (to !== undefined && modal.contains(active) && modal.contains(to)) {
+    if ((active.compareDocumentPosition(to) & behind) === 0) return false;
+  }
   for (const stop of ahead) {
     stop.focus();
     if (focused() === stop) break;
@@ -98,19 +122,48 @@ function keepTabInTheRing(event: KeyboardEvent): void {
   if (moveAcrossModal(modal, active, event.shiftKey)) event.preventDefault();
 }
 
+let releasePage: (() => void) | null = null;
+
+function holdPage(): () => void {
+  const { overflow, paddingRight } = document.body.style;
+  const scrollbar = window.innerWidth - document.documentElement.clientWidth;
+  document.body.style.overflow = "hidden";
+  if (scrollbar > 0) document.body.style.paddingRight = `${scrollbar}px`;
+  document.addEventListener("keydown", keepTabInTheRing);
+  return () => {
+    document.removeEventListener("keydown", keepTabInTheRing);
+    document.body.style.overflow = overflow;
+    document.body.style.paddingRight = paddingRight;
+  };
+}
+
 export function holdModal(modal: HTMLElement): () => void {
   openModals.add(modal);
-  if (openModals.size === 1) document.addEventListener("keydown", keepTabInTheRing);
+  releasePage ??= holdPage();
   for (const watcher of modalWatchers) watcher();
   return () => {
     openModals.delete(modal);
-    if (openModals.size === 0) document.removeEventListener("keydown", keepTabInTheRing);
+    if (openModals.size === 0) {
+      releasePage?.();
+      releasePage = null;
+    }
     for (const watcher of modalWatchers) watcher();
   };
 }
 
-export function useModalElement(open: boolean): (node: HTMLElement | null) => void {
+export function useModalElement(
+  open: boolean,
+  ref: Ref<HTMLDivElement> | undefined,
+  hold: (modal: HTMLElement) => () => void = holdModal
+): RefCallback<HTMLDivElement> {
   const [modal, setModal] = useState<HTMLElement | null>(null);
-  useEffect(() => (open && modal !== null ? holdModal(modal) : undefined), [modal, open]);
-  return setModal;
+  useLayoutEffect(() => (open && modal !== null ? hold(modal) : undefined), [hold, modal, open]);
+  return useCallback(
+    (node) => {
+      setModal(node);
+      if (typeof ref === "function") return ref(node);
+      if (ref != null) ref.current = node;
+    },
+    [ref]
+  );
 }

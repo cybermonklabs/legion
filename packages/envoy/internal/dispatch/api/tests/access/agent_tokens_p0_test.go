@@ -44,7 +44,7 @@ func TestSettingsScopeMustBeExplicitAndCannotBeReadOnly(t *testing.T) {
 // TestAMintGivesP0OnlyWhereItsMakerNamesIt: a browser's mint that names no scopes holds person and
 // approve, and no p0; one naming person, approve and p0 holds the three; one naming p0 alone holds
 // p0 alone. A token holding person, approve and p0 that mints naming no scopes gives person and
-// approve, and naming person and p0 gives those two. GET /api/v1/me/agent-tokens lists each token
+// approve, and naming person and p0 gives those two. GET /api/v2/me/agent-tokens lists each token
 // with the scopes it holds, p0 among them where it is held.
 func TestAMintGivesP0OnlyWhereItsMakerNamesIt(t *testing.T) {
 	t.Parallel()
@@ -184,7 +184,7 @@ func TestReadAndP0NeverShareAToken(t *testing.T) {
 			if response.Code >= http.StatusInternalServerError {
 				t.Fatalf("status=%d, want 400 and never a 5xx", response.Code)
 			}
-			apitest.RequireRefused(t, response, http.StatusBadRequest, apicode.TokenScopesInput.V1Name())
+			apitest.RequireRefused(t, response, http.StatusBadRequest, apicode.TokenScopesInput.Name())
 		})
 	}
 	apitest.RequireTokensUnchanged(t, handler, before)

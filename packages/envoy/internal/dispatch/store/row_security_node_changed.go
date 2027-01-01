@@ -40,7 +40,7 @@ func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
 
 // RowSecurityNodeChangedSQL replaces the stamp of events by one that judges node.changed.
 func RowSecurityNodeChangedSQL() (string, error) {
-	return eventsStampSQL(nodeChangedKeysHead, RowSecurityClasses)
+	return eventsStampSQL(nodeChangedKeysHead, beforeOnePlan(RowSecurityClasses))
 }
 
 // RowSecurityNodeChangedDownSQL puts back the stamp of events that stood before.

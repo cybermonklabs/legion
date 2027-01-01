@@ -21,10 +21,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -112,10 +112,10 @@ type Deps struct {
 	// request writes is read as the reference its page names.
 	Origins text.Origins
 	Docs    docs.API
-	// WhoamiOrigins is the server's origins as GET /api/v1/whoami names them: the router's one
-	// origin table's list (routes: hostOrigins.origins), the list GET /auth/whoami names, so the
-	// dispatch command reads the list the page reads and the API keeps no copy of the settings it
-	// is built from. nil, where neither list is set or no router built the API, names none.
+	// WhoamiOrigins is the server's origins as GET /api/v1/whoami and GET /api/v2/me name them: the
+	// router's one origin table's list (routes: hostOrigins.origins), the list GET /auth/whoami names,
+	// so the dispatch command reads the list the page reads and the API keeps no copy of the settings
+	// it is built from. nil, where neither list is set or no router built the API, names none.
 	WhoamiOrigins       []string
 	PushPublicKey       string
 	PushEndpointOrigins []string
@@ -153,8 +153,10 @@ type Deps struct {
 	// Notices is the process's one shared LISTEN connection (the pglisten.Hub cmd/dispatch
 	// builds), the one a message create's and a Retry's wait for the relay's outcome hears on: the
 	// relay's settle notice (dispatch_delivery_settled) for the attempt it waits on, and the hub's
-	// redial, after which a notice sent while it had no connection is read again. Its handlers are
-	// registered before the hub runs. Nil is a server that hears none.
+	// redial, after which a notice sent while it had no connection is read again. The sockets'
+	// access answers and the delivery hub hear their channels on it too, and events.LogWaker wakes
+	// the delivery hub and the event stream relay through it. Its handlers are registered before the
+	// hub runs. Nil is a server that hears none.
 	Notices *pglisten.Hub
 	// CredentialCheck is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves). Each closes at the first check that refuses the caller.
@@ -241,22 +243,19 @@ type Deps struct {
 	BodyDrainClock clock.Clock
 	// PollClock is what the server's polls and the retries of its background reads wait on: the
 	// event feed head's waits and the bound they run to (eventFeedHead), and the delivery hub's
-	// waits before it reads its change cursor or takes its feed again (intake, seedEvents). The
+	// waits before it reads where the change log or the event log stands again (untilRead). The
 	// event stream relay's waits run on the relay's own clock
 	// (events.EventStreamRelay). Nil is clock.Real(), as a deployment leaves it; only a test sets
 	// another, a clocktest fake it moves to each wait armed on it. It is not Clock, so a test that
 	// holds the server's clock still, as many of this package's do, still has these waits end on
 	// the wall clock.
 	PollClock clock.Clock
-	// ListenerRosterUncached is for end-to-end test processes only: every read of the listener's
-	// session list (route_status on an issue read, GET /api/v1/agents and GET /api/v2/agents) asks
-	// the listener rather than reading the stored answer every process shares (the route_roster
-	// row), so a test that changes the listener's sessions sees the change at its next read. A
-	// deployment leaves it false.
-	ListenerRosterUncached bool
 	// Metrics is the process's registry, which register adds the API's own gauges and counters
 	// to; nil adds none, as this package's tests run.
 	Metrics *metrics.Registry
+	// TreeLocks counts in Metrics what the issue-tree locks of each server of these Deps cost: the API's
+	// writes and the boot repair's.
+	TreeLocks TreeLockSeries
 	// Shares is the process's ledger of each caller's database time (accesslog.Shares), which
 	// every access line this package writes charges: the table's routes (routeHandler), the
 	// document socket and the live socket. Nil charges nothing, as this package's tests run.
@@ -384,31 +383,30 @@ type Server struct {
 	// (list_answers.go). Every server register mounts has one; a server a test builds directly
 	// (directServer) has none, and every method of the cache takes a nil one, which keeps
 	// nothing.
-	ListAnswers               *ListAnswerCache `json:"-" dispatch:"private"`
-	ServerRouteState          `dispatch:"private"`
-	ServerSearchState         `dispatch:"private"`
-	ServerReadWorkersState    `dispatch:"private"`
-	ServerSourceMapsState     `dispatch:"private"`
-	ServerDeliveryState       `dispatch:"private"`
-	ServerDeliveryCommitState `dispatch:"private"`
-	ServerCommentsState       `dispatch:"private"`
-	ServerEventState          `dispatch:"private"`
-	ServerLiveState           `dispatch:"private"`
-	ServerWriteState          `dispatch:"private"`
-	ServerPrioritiesState     `dispatch:"private"`
-	ServerNoticeState         `dispatch:"private"`
-	ServerResultsState        `dispatch:"private"`
-	ServerQuestionsState      `dispatch:"private"`
-	ServerFenceState          `dispatch:"private"`
-	ServerAuthState           `dispatch:"private"`
-	ServerIssueMapsState      `dispatch:"private"`
-	ServerBroadcastState      `dispatch:"private"`
-	ServerGitHubState         `dispatch:"private"`
-	ServerDocumentsState      `dispatch:"private"`
-	ServerAgentsState         `dispatch:"private"`
-	ServerGoingState          `dispatch:"private"`
-	ServerIssueListState      `dispatch:"private"`
-	ServerSessionsState       `dispatch:"private"`
+	ListAnswers            *ListAnswerCache `json:"-" dispatch:"private"`
+	ServerRouteState       `dispatch:"private"`
+	ServerSearchState      `dispatch:"private"`
+	ServerReadWorkersState `dispatch:"private"`
+	ServerSourceMapsState  `dispatch:"private"`
+	ServerDeliveryState    `dispatch:"private"`
+	ServerCommentsState    `dispatch:"private"`
+	ServerEventState       `dispatch:"private"`
+	ServerLiveState        `dispatch:"private"`
+	ServerWriteState       `dispatch:"private"`
+	ServerPrioritiesState  `dispatch:"private"`
+	ServerNoticeState      `dispatch:"private"`
+	ServerResultsState     `dispatch:"private"`
+	ServerQuestionsState   `dispatch:"private"`
+	ServerFenceState       `dispatch:"private"`
+	ServerAuthState        `dispatch:"private"`
+	ServerIssueMapsState   `dispatch:"private"`
+	ServerBroadcastState   `dispatch:"private"`
+	ServerGitHubState      `dispatch:"private"`
+	ServerDocumentsState   `dispatch:"private"`
+	ServerAgentsState      `dispatch:"private"`
+	ServerGoingState       `dispatch:"private"`
+	ServerIssueListState   `dispatch:"private"`
+	ServerSessionsState    `dispatch:"private"`
 }
 
 // Queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
@@ -428,22 +426,30 @@ type Queryer interface {
 // db_wait_ms, whether they run before its line is written or after. None of that work notes a
 // caller or a search on the line (accesslog.Note, accesslog.NoteSearch), so the mask takes
 // nothing else from it. It is without the request's auth timer too (withoutAuthTime), so its access
-// reads add nothing to that request's time.
+// reads add nothing to that request's time, and without the write check (store.WithoutBeforeWrite), so
+// the work goes on after the request's credential has ended.
 func DetachedFrom(ctx context.Context) context.Context {
-	return store.WithBeforeWrite(WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx))), nil)
+	return store.WithoutBeforeWrite(WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx))))
 }
 
-// goReadWorker counts a read worker for a test that joins it. Production leaves readWorkers nil
-// and starts the same goroutine without a counter.
+// GoReadWorker runs work in a goroutine of its own, which ReadWorkers counts. Only tests wait on
+// that counter: a shutdown does not. Nothing may stop it, since Go drops the work given to a
+// stopped counter.
 func (s *Server) GoReadWorker(work func()) {
-	if workers := s.ReadWorkers; workers != nil {
-		workers.Go(work)
-		return
-	}
-	go work()
+	s.ReadWorkers.Go(work)
 }
 
-const MeaningSearchLimit = 4
+// DefaultMeaningSlots is how many meaning slots a process has where SearchDepsInput.MeaningSlots
+// is zero.
+const DefaultMeaningSlots = 4
+
+// MinMeaningSlots is the fewest meaning slots with which related checks, which leave one slot to
+// searches, can run.
+const MinMeaningSlots = 2
+
+// MeaningSlotConnections is the most connections of the shared pool that the holder of one meaning
+// slot has at once: a search's own and those of its helpers.
+const MeaningSlotConnections = 1 + meaningQueueHelpers
 
 const SearchBusyRetryAfterSeconds = 1
 
@@ -470,21 +476,45 @@ func (s *Server) MeaningSlotWaitBound() time.Duration {
 // shared slot if one is free, and with none answers by its keyword statement (runSearch). The
 // question answerer waits for a shared slot within its deadline. Related checks also need one of
 // the relatedWork places, so those checks cannot occupy the final shared slot.
+//
+// filtered is the process's one extended-budget place. A search filtered by status, author or a
+// written time whose document or comment slice is above its kind's exact-read bound tries to take
+// it once, without waiting, before its count passes (meaningQueue.build), and gives it back only
+// once its meaning queue has stopped (meaningQueue.stop). Such a search spends up to 1 s on
+// documents and 4 s on comments beside its other slices, while it holds a shared slot and its
+// helpers' connections, so a few of them at once would hold every slot for seconds. A search
+// refused the place runs no count pass: it walks each such slice with the walk's first graph
+// search alone, within the slice's share of the time left, marked filter_budget.
 type meaningSlots struct {
 	shared      *semaphore.Weighted
 	relatedWork *semaphore.Weighted
+	filtered    *semaphore.Weighted
 }
 
 // meaningSearchSlots is the process's one meaningSlots, which every route and direct server
 // caller shares; the first call makes it.
 func (s *Server) MeaningSearchSlots() meaningSlots {
 	s.MeaningSlotsOnce.Do(func() {
+		slots := int64(s.MeaningSlotCount())
 		s.MeaningSlots = meaningSlots{
-			shared:      semaphore.NewWeighted(MeaningSearchLimit),
-			relatedWork: semaphore.NewWeighted(MeaningSearchLimit - 1),
+			shared:      semaphore.NewWeighted(slots),
+			relatedWork: semaphore.NewWeighted(slots - 1),
+			filtered:    semaphore.NewWeighted(1),
 		}
 	})
 	return s.MeaningSlots
+}
+
+func (s *Server) MeaningSlotCount() int {
+	return cmp.Or(s.Deps.MeaningSlots, DefaultMeaningSlots)
+}
+
+func (s meaningSlots) tryFilteredPlace() bool {
+	return s.filtered.TryAcquire(1)
+}
+
+func (s meaningSlots) releaseFilteredPlace() {
+	s.filtered.Release(1)
 }
 
 // errMeaningSlotsBusy is waitInteractive's answer when no shared slot came free within its wait
@@ -634,12 +664,17 @@ func (s *Server) OptionalActor(r *http.Request) (actor model.Actor, human bool, 
 	if caller, ok := r.Context().Value(ResolvedCallerKey{}).(ResolvedCaller); ok {
 		return caller.Actor, caller.Human, caller.Err
 	}
-	defer func() {
-		if err == nil {
-			HoldCaller(r.Context(), actor, human)
-			s.CredentialResolved(r)
-		}
-	}()
+	err = s.AskCredential(r, func() error {
+		actor, human, err = s.presentedActor(r)
+		return err
+	})
+	if err == nil {
+		HoldCaller(r.Context(), actor, human)
+	}
+	return actor, human, err
+}
+
+func (s *Server) presentedActor(r *http.Request) (model.Actor, bool, error) {
 	timed := AuthTimeOf(r.Context())
 	timed.Start()
 	defer timed.Stop()
@@ -915,7 +950,18 @@ func (s *Server) BearerSessionActor(r *http.Request, authenticated model.Actor, 
 }
 
 func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
-	actor, err := SessionActorOf(r.Context(), s.Database(), authenticated, supplied)
+	actor, noted, err := s.resolveSessionOfAnyLength(r, authenticated, supplied)
+	if err == nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		err = apiform.RefuseLongWriter(actor, graphstore.MaxAddressBytes)
+	}
+	if err != nil {
+		return model.Actor{}, "", err
+	}
+	return actor, noted, nil
+}
+
+func (s *Server) resolveSessionOfAnyLength(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
+	actor, err := sessionActorOfAnyLength(r.Context(), s.Database(), authenticated, supplied)
 	if err != nil {
 		return model.Actor{}, "", err
 	}
@@ -927,6 +973,17 @@ func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor
 }
 
 func SessionActorOf(ctx context.Context, q Queryer, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
+	actor, err := sessionActorOfAnyLength(ctx, q, authenticated, supplied)
+	if err == nil {
+		err = apiform.RefuseLongWriter(actor, graphstore.MaxAddressBytes)
+	}
+	if err != nil {
+		return model.Actor{}, err
+	}
+	return actor, nil
+}
+
+func sessionActorOfAnyLength(ctx context.Context, q Queryer, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	supplied = actorWithOriginLineFeeds(supplied)
 	if CredentialProvesSession(authenticated) {
 		named := ActorNamesWriter(supplied)
@@ -1311,7 +1368,7 @@ func (s *Server) actingPersonFrom(r *http.Request, actor model.Actor) (model.Act
 		return model.Actor{}, err
 	}
 	if named := strings.TrimSpace(sent); person.Act != nil && named != "" {
-		if err := s.actThroughSession(r, actor, named); err != nil {
+		if err := s.ActThroughSession(r, named); err != nil {
 			return model.Actor{}, err
 		}
 	}
@@ -1394,11 +1451,7 @@ func (s *Server) ActSessionFromBody(w http.ResponseWriter, r *http.Request, acto
 		return model.Actor{}, false
 	}
 	if session != "" {
-		caller, _, ok := s.AdmittedCaller(w, r)
-		if !ok {
-			return model.Actor{}, false
-		}
-		if err := s.actThroughSession(r, caller, session); err != nil {
+		if err := s.ActThroughSession(r, session); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return model.Actor{}, false
 		}
@@ -1673,6 +1726,12 @@ func (s *Server) Publish(ctx context.Context, committed ...model.Event) {
 	s.StoreEventDisplayTrees(ctx, committed)
 }
 
+// PublishFirst has ledger publish the events of a write before the write gives its owner back
+// (docs.Ledger.AfterPublish).
+func (s *Server) PublishFirst(ctx context.Context, ledger *docs.Ledger, written ...*model.Event) {
+	ledger.AfterPublish(func() { s.Publish(ctx, AppendedEvents(written...)...) })
+}
+
 // clock is the clock the server's timers run on and the deploy routes and every route that judges
 // an agent-state cutoff read their now from (Deps.Clock names each): Deps.Clock, clock.Real()
 // where that is nil, for a server Register builds and for one built directly alike, so no server
@@ -1730,16 +1789,52 @@ func (s *Server) beginWith(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 		_ = tx.Rollback(ctx)
 		return nil, fmt.Errorf("set the transaction's bound: %w", err)
 	}
-	return tx, nil
+	return docs.FenceTransactionSchema(ctx, tx), nil
 }
 
-// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn).
+// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn). Under
+// WithTransactionBound each transaction that it opens has Postgres's limits from before its first lock.
 func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return nil, err
 	}
-	return pool.BeginInTurn(ctx, opening)
+	bound, bounded := ctx.Value(turnBoundKey{}).(*TransactionBound)
+	if !bounded {
+		return fencedInTurn(ctx, opening, pool.BeginInTurn)
+	}
+	tx, err := fencedInTurn(ctx, opening, func(ctx context.Context, opening turnOpening) (pgx.Tx, error) {
+		return pool.BeginInTurnWithin(ctx, bound.start, opening)
+	})
+	if err != nil && bound.passed {
+		return nil, fmt.Errorf("%w: %w", ErrTransactionPastBound, err)
+	}
+	return tx, err
+}
+
+// BeginInTurnLoading is BeginInTurn for a write that loads something first
+// (store.Pool.BeginInTurnLoading). It sets no bound of WithTransactionBound.
+func (s *Server) BeginInTurnLoading(ctx context.Context, load store.TurnLoad, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return nil, err
+	}
+	return fencedInTurn(ctx, opening, func(ctx context.Context, opening turnOpening) (pgx.Tx, error) {
+		return pool.BeginInTurnLoading(ctx, load, opening)
+	})
+}
+
+type turnOpening = func(ctx context.Context, tx pgx.Tx) error
+
+func fencedInTurn(ctx context.Context, opening turnOpening, begin func(ctx context.Context, opening turnOpening) (pgx.Tx, error)) (pgx.Tx, error) {
+	var fenced pgx.Tx
+	if _, err := begin(ctx, func(turn context.Context, tx pgx.Tx) error {
+		fenced = docs.FenceTransactionSchema(ctx, tx)
+		return opening(turn, fenced)
+	}); err != nil {
+		return nil, err
+	}
+	return fenced, nil
 }
 
 // Database is what a rule reads through: the pool, or, where this server has none, a Queryer whose
@@ -1817,7 +1912,7 @@ var ErrIssueClosed error = Errorf(apicode.IssueClosed, "issue is closed")
 // refuseClosed is the one place the writes that take the owner's lock through ownerStatus refuse
 // a closed owner: the locked checks (requireOpenOwnerStatus, lockCommentOwner, lockedComment) and
 // the pooled pre-check a comment with mentions and an upload make before their transaction opens
-// (refuseOwnerBeforeResolving) all decide here. It is not every closed-issue refusal the API
+// (refuseOwnerBeforeLocking) all decide here. It is not every closed-issue refusal the API
 // makes: closedWrite names the writes that decide for themselves. open is what the owner's row
 // read (ownerStatus, issueStatus): an issue is open until it closed, and a project document
 // always is.

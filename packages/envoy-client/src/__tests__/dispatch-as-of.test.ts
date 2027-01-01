@@ -140,8 +140,8 @@ describe("each read command with and without --as-of", () => {
       noHistory: [
         "GET /api/v1/agents",
         "GET /api/v1/issues/{key}/coverage",
-        "GET /api/v1/issues/{key}/references",
         "GET /api/v1/references",
+        "GET /api/v2/issues/{key}/reference-summary",
       ],
       parts: [LEFT_OUT.graph, LEFT_OUT.issueReferences, LEFT_OUT.coverage, LEFT_OUT.liveness],
       fields: ISSUE_FIELDS,
@@ -397,7 +397,7 @@ describe("each read command with and without --as-of", () => {
 
   test("inbox at a cut lists each ask under whose turn it is, prints a left-out question, and leaves out Later, threads and credential requests", async () => {
     const { present, past } = await readBothWays(READ_FORMS.inbox, {
-      noHistory: ["GET /api/v1/credential-requests"],
+      noHistory: ["GET /api/v2/credential-requests"],
       parts: [LEFT_OUT.unreadThreads, LEFT_OUT.credentialRequests, LEFT_OUT.snoozes],
       fields: [
         "snoozes",

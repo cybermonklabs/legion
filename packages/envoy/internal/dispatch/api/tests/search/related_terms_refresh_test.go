@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -212,11 +213,9 @@ func TestRefreshAppliesEveryKindOfChangeAsAFullRebuildCountsIt(t *testing.T) {
 				t.Fatalf("ask on the issue: status=%d body=%s", response.Code, response.Body.String())
 			}
 			ask = apitest.DecodeBody[model.Ask](t, response).ID
-			if _, err := database.Pool.Exec(context.Background(), `
+			facts.ExecItems(t, database.Pool, `
 				update asks set block_id = 'ask-1', block_artifact_id = $2, question = $3 where id = $1
-			`, ask, issue.PrimaryArtifactID, "Which azimuth do we keep?"); err != nil {
-				t.Fatalf("attach the ask to a block: %v", err)
-			}
+			`, ask, issue.PrimaryArtifactID, "Which azimuth do we keep?")
 		}},
 		{"a message", func(t *testing.T) {
 			created := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "The survey is booked."}, "alice")

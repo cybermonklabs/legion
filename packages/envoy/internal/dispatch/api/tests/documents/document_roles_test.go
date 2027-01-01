@@ -38,7 +38,7 @@ func TestIssueDocumentsTakeTheirRoleFromTheirName(t *testing.T) {
 		t.Fatalf("second upload of plan.md = %#v version %d, want version 2 of the plan", again.Artifact, again.Version.Number)
 	}
 
-	spec := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID, nil, "alice")
+	spec := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID, nil, "alice")
 	if spec.Code != http.StatusOK {
 		t.Fatalf("read the spec: status=%d body=%s", spec.Code, spec.Body.String())
 	}
@@ -89,25 +89,25 @@ func TestADecisionsDocumentIsRefusedByNameAndOneThatStandsTakesItsNextVersion(t 
 	refused := func(what string, response *httptest.ResponseRecorder) {
 		t.Helper()
 		body := response.Body.String()
-		if response.Code != http.StatusConflict || !strings.Contains(body, apicode.DecisionsAreNodes.V1Name()) ||
+		if response.Code != http.StatusConflict || !strings.Contains(body, apicode.DecisionsAreNodes.Name()) ||
 			!strings.Contains(body, "`decision` block") || !strings.Contains(body, "spec") {
 			t.Fatalf("%s: status=%d body=%s, want 409 %s saying to write a `decision` block in the spec",
-				what, response.Code, body, apicode.DecisionsAreNodes.V1Name())
+				what, response.Code, body, apicode.DecisionsAreNodes.Name())
 		}
 	}
 	for _, name := range []string{"decisions.md", "Decisions.MD", "decisions-md"} {
-		refused("an upload of "+name, apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/artifacts",
+		refused("an upload of "+name, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts",
 			map[string]string{"name": name, "content": "# Decisions\n\n## Transport\n\nHTTP it is.\n"}, "alice"))
 	}
 	refused("a create of decisions.md with no content",
-		apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]string{"name": "decisions.md"}, "alice"))
+		apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{"name": "decisions.md"}, "alice"))
 
 	notes := apitest.UploadDocument(t, handler, owner, "notes.md", "# Notes\n\nOne.\n")
 	if notes.Artifact.Role != "" {
 		t.Fatalf("notes.md = %#v, want a document of its own name taken with no role", notes.Artifact)
 	}
 	refused("a rename of notes.md to decisions.md", apitest.DispatchRequest(t, handler, http.MethodPatch,
-		"/api/v1/artifacts/"+notes.Artifact.ID, map[string]string{"name": "decisions.md"}, "alice"))
+		"/api/v2/artifacts/"+notes.Artifact.ID, map[string]string{"name": "decisions.md"}, "alice"))
 	if project := apitest.UploadDocument(t, handler, "/api/v1/projects/DEC", "decisions.md", "# Decisions\n\nOne.\n"); project.Artifact.Role != "" {
 		t.Fatalf("project document = %#v, want it taken with no role: the refusal is an issue's", project.Artifact)
 	}
@@ -135,10 +135,10 @@ func TestADecisionsDocumentIsRefusedByNameAndOneThatStandsTakesItsNextVersion(t 
 
 	apitest.RetireTestDocument(t, database, standing)
 	refused("an upload of decisions.md once it is retired", apitest.DispatchRequest(t, handler, http.MethodPost,
-		"/api/v1/issues/"+other.Key+"/artifacts", map[string]string{"name": "decisions.md", "content": "# Decisions\n\nThree.\n"}, "alice"))
+		"/api/v2/issues/"+other.Key+"/artifacts", map[string]string{"name": "decisions.md", "content": "# Decisions\n\nThree.\n"}, "alice"))
 	ops := map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "Four."}}, "summary": "edit"}
 	refused("an edit of the retired decisions document by its id", apitest.DispatchRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+standing+"/edits", ops, "alice"))
+		"/api/v2/artifacts/"+standing+"/edits", ops, "alice"))
 	refused("an edit of the retired decisions document by its slug", apitest.DispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/issues/"+other.Key+"/artifacts/decisions-md/edits", ops, "alice"))
 }

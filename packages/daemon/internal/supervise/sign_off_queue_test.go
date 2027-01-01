@@ -144,14 +144,14 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		if err := h.handle(RequestSpawn{Claim: h.token}); !errors.Is(err, errBoom) {
 			t.Fatalf("the marked start's launch = %v, want the runtime's last refusal", err)
 		}
-		h.wantState(StateFailed)
+		h.wantState(StateExhausted)
 		h.wantWakeLine(h.token, "queue=message", "turnsWaited=0", "reason=sign-off")
 		if c := h.claim(); c.SignOffMarked() || c.SignOffMarkRow != 41 || !c.SignOffMarkAt.IsZero() {
-			t.Fatalf("the failed claim holds the mark of row %d at %s, standing %t; want the mark of row 41 ended and its row kept",
+			t.Fatalf("the exhausted claim holds the mark of row %d at %s, standing %t; want the mark of row 41 ended and its row kept",
 				c.SignOffMarkRow, c.SignOffMarkAt, c.SignOffMarked())
 		}
 		if stored := h.store.load(h.token); stored.SignOffMarkRow != 41 || !stored.SignOffMarkAt.IsZero() {
-			t.Fatalf("the failed claim's write holds the mark of row %d at %s; want the mark of row 41 ended", stored.SignOffMarkRow, stored.SignOffMarkAt)
+			t.Fatalf("the exhausted claim's write holds the mark of row %d at %s; want the mark of row 41 ended", stored.SignOffMarkRow, stored.SignOffMarkAt)
 		}
 		h.advance(time.Hour)
 		h.startedBy(h.m, row)

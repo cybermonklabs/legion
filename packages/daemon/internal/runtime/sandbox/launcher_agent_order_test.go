@@ -30,6 +30,8 @@ func TestTheStartOfARunOfTheNewWayOrdersTheAdapterAndNamesItsProgram(t *testing.
 		t.Fatal(err)
 	}
 	spec := agentOrderSpec(t)
+	const keyCommand = "cat /etc/model-key"
+	spec.Secrets[runtime.ClaudeModelKeyCommandSecret] = keyCommand
 	l := launchOf(t, r, spec)
 	start := launcherCommand(l, r)
 	if start.Agent == nil {
@@ -56,11 +58,15 @@ func TestTheStartOfARunOfTheNewWayOrdersTheAdapterAndNamesItsProgram(t *testing.
 			t.Errorf("the order's %s is %q, want %q", tc.name, tc.got, tc.want)
 		}
 	}
+	pointer := startEnv(start)[runtime.ClaudeModelKeyCommandFileVariable]
+	if want := generationDir(spec.Generation) + "/" + runtime.ClaudeModelKeyCommandSecret; pointer != want || start.Files[runtime.ClaudeModelKeyCommandSecret] != keyCommand {
+		t.Errorf("the start names the model key command at %q with the text %q, want %q with %q", pointer, start.Files[runtime.ClaudeModelKeyCommandSecret], want, keyCommand)
+	}
 	if !slices.Equal(order.PluginDirs, []string{claudePluginDir}) {
 		t.Errorf("the order names the plugin directories %q, want %q", order.PluginDirs, []string{claudePluginDir})
 	}
-	if order.NewTries != agentNewTries {
-		t.Errorf("the order allows %d new tries after a model error, want %d", order.NewTries, agentNewTries)
+	if order.NewTries != 6 {
+		t.Errorf("the order allows %d new tries after a model error, want 6", order.NewTries)
 	}
 	if len(order.ToolServers) != 1 || order.ToolServers[0].Name != claudelaunch.MCPServer ||
 		order.ToolServers[0].Command == "" || len(order.ToolServers[0].Args) == 0 {

@@ -5,6 +5,7 @@ package access_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -67,7 +68,7 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	tour.WritePlan(t, finished, uuid.NewString(), apitest.TourDefaultPlan())
 	apitest.CloseIssue(t, tour.Handler, finished.Key)
 	repo := tour.ArchitectureRepo(t)
-	if saved := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/projects/"+apitest.SightHidden+"/architecture-sources/"+repo,
+	if saved := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v2/projects/"+apitest.SightHidden+"/architecture-sources/"+repo,
 		map[string]any{"branch": "main"}, "alice"); saved.Code != http.StatusOK {
 		t.Fatalf("save HIDDEN's architecture source %s: %d %s", repo, saved.Code, saved.Body.String())
 	}
@@ -75,7 +76,7 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	const hiddenLabel = "private-label-for-sight"
 	f.WalkMarkers = append(f.WalkMarkers, hiddenLabel)
 	for path, body := range map[string]map[string]any{
-		"/api/v1/projects/" + apitest.SightHidden + "/spec-sources/" + repo: {"branch": "main"},
+		"/api/v2/projects/" + apitest.SightHidden + "/spec-sources/" + repo: {"branch": "main"},
 		"/api/v1/projects/" + apitest.SightHidden + "/legion/daemon":        {"state_url": sightHiddenDaemon(t)},
 		"/api/v1/issues/" + issue.Key:                                       {"assignee": apitest.SightControl, "labels": []string{hiddenLabel}},
 	} {
@@ -96,7 +97,7 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 		t.Fatalf("ask on HIDDEN's issue: %d %s", asked.Code, asked.Body.String())
 	}
 	apitest.RequireTaken(t, "name HIDDEN's session in the new-issue settings", apitest.DispatchRequest(t, tour.Handler, http.MethodPut,
-		"/api/v1/settings/new-issue", map[string]any{"label": "", "session": apitest.SightHiddenSession}, "alice"), http.StatusOK)
+		"/api/v2/settings/new-issue", map[string]any{"label": "", "session": apitest.SightHiddenSession}, "alice"), http.StatusOK)
 	if sub := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": apitest.SightHidden, "title": "A HIDDEN sub-issue", "parent": issue.Key,
 	}, "alice"); sub.Code != http.StatusCreated {
@@ -107,6 +108,9 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	apitest.SeedExec(t, tour.Database, "record HIDDEN's spec check", `insert into spec_check_results
 		(project_key, repository, check_id, commit_sha, procedure_digest, job, leg, check_run_id, run_id, attempt, verdict, attestation, session)
 		values ($1, 'legion/arch', 'k1', $2, 'digest', 'spec', 'leg', 1, 1, 1, 'pass', '{}', $3)`, apitest.SightHidden, apitest.HeadCommit, apitest.SightHiddenSession)
+	apitest.SeedExec(t, tour.Database, "record Dispatch's read of HIDDEN's CI run", `insert into spec_check_run_reads
+		(repository, run_id, attempt, project_key, workflow_path, event, head_sha, outcome, results)
+		values ('legion/arch', 1, 1, $1, '.github/workflows/ci-results-push.yaml', 'push', $2, 'recorded', 1)`, apitest.SightHidden, apitest.HeadCommit)
 	for _, proposed := range []bool{false, true} {
 		written := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/constraints",
 			map[string]any{"standard": "HIDDEN's rule", "reference": "HIDDEN's notes"}, "alice")
@@ -131,9 +135,12 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 		}
 	}
 	for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
-		seedOwnAnswers(t, f, login)
+		seedOwnRows(t, f, login)
+		seedOwnReviews(t, f, login)
 	}
+	f.WalkValues["GET /api/v1/asks/open ?"] = "project=" + apitest.SightHidden
 	seedHiddenAttestation(t, tour, f)
+	seedHiddenBroadcastsHandoffsLenses(t, tour, f)
 	seedHiddenDesignGateChange(t, tour, f)
 	seedHiddenLabel(t, tour, f)
 	seedHiddenNearCopyCheck(t, f)
@@ -143,6 +150,33 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	seedHiddenWorkflowChange(t, tour, f)
 	f.WalkValues["GET /api/v1/people/{login}/nodes {login}"] = apitest.BrokerTestPerson
 	f.WalkValues["GET /api/v2/nodes ?"] = "person=" + apitest.BrokerTestPerson
+	seedHiddenLiveSession(t, tour)
+	seedHiddenDocumentMark(t, tour, f)
+	apitest.RequireTaken(t, "pin HIDDEN's session as "+apitest.SightControl, apitest.DispatchRequest(t, tour.Handler, http.MethodPatch,
+		"/api/v2/me/marks/agent/"+apitest.SightHiddenSession, map[string]any{"pinned": true}, apitest.SightControl), http.StatusOK)
+}
+
+func seedHiddenLiveSession(t *testing.T, tour *testserver.RouteTour) {
+	t.Helper()
+	tour.Listener.Mu.Lock()
+	tour.Listener.Sessions = append(tour.Listener.Sessions, map[string]any{
+		"session_id": apitest.SightHiddenSession, "title": "HIDDEN's session", "capabilities": []string{"btw"}, "last_seen": 300,
+	})
+	tour.Listener.Mu.Unlock()
+	testserver.ExpireStoredRoster(t, tour.Served)
+	for _, path := range []string{"/api/v1/agents", "/api/v1/agents/known?id=" + apitest.SightHiddenSession} {
+		if read := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, path, nil, apitest.BrokerTestPerson); !strings.Contains(read.Body.String(), "HIDDEN's session") {
+			t.Fatalf("GET %s as HIDDEN's owner: %d %s, want the live session's title", path, read.Code, read.Body.String())
+		}
+	}
+}
+
+func seedHiddenDocumentMark(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {
+	t.Helper()
+	const route = "GET /api/v2/me/marks/{kind}/{id}"
+	f.WalkValues[route+" {kind}"], f.WalkValues[route+" {id}"] = "document", f.Hidden.Document
+	apitest.RequireTaken(t, "mark HIDDEN's document read as "+apitest.SightControl, apitest.DispatchRequest(t, tour.Handler, http.MethodPatch,
+		"/api/v2/me/marks/document/"+f.Hidden.Document, map[string]any{"read_version": 1}, apitest.SightControl), http.StatusOK)
 }
 
 func seedHiddenNearCopyCheck(t *testing.T, f *testserver.SightFixture) {
@@ -152,9 +186,7 @@ func seedHiddenNearCopyCheck(t *testing.T, f *testserver.SightFixture) {
 		t.Fatal("HIDDEN's creates recorded no near-copy check")
 	}
 	f.WalkMarkers = append(f.WalkMarkers, check)
-	for _, version := range []string{"v1", "v2"} {
-		f.WalkValues["GET /api/"+version+"/near-copy-checks/{id} {id}"] = check
-	}
+	f.WalkValues["GET /api/v2/near-copy-checks/{id} {id}"] = check
 }
 
 func seedHiddenReportReads(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {
@@ -177,6 +209,32 @@ func seedHiddenReportReads(t *testing.T, tour *testserver.RouteTour, f *testserv
 	f.WalkValues[prefix+"/launches/{number} {key}"] = issue.Key
 	f.WalkValues[prefix+"/launches/{number} {run}"] = launch
 	f.WalkValues[prefix+"/launches/{number} ?"] = "task=launch"
+}
+
+func seedHiddenBroadcastsHandoffsLenses(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {
+	t.Helper()
+	sent := apitest.PostBroadcast(t, tour.Handler, map[string]any{
+		"body": "Report on HIDDEN's work.", "delivery": "btw", "session_ids": []string{apitest.TourRecipient},
+	}, "alice")
+	if sent.Code != http.StatusCreated {
+		t.Fatalf("send HIDDEN's session a broadcast: %d %s", sent.Code, sent.Body.String())
+	}
+	apitest.SeedExec(t, tour.Database, "place the broadcast's session in HIDDEN",
+		`insert into session_projects (session_id, project_key) values ($1, $2)`, apitest.TourRecipient, apitest.SightHidden)
+	apitest.SeedExec(t, tour.Database, "tie the broadcast's session to the control",
+		`insert into session_owners (session_id, login) values ($1, $2)`, apitest.TourRecipient, apitest.SightControl)
+	address := "dispatch://" + f.Hidden.Issue
+	if invoked := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+f.Hidden.Issue+"/lenses", map[string]any{
+		"on": address, "kind": graphstore.LensKindPreMortem, "verdict": "HIDDEN's work can stall.",
+	}, "alice"); invoked.Code != http.StatusCreated {
+		t.Fatalf("invoke a lens on HIDDEN's issue: %d %s", invoked.Code, invoked.Body.String())
+	}
+	broadcast := apitest.DecodeBody[apitest.BroadcastResponse](t, sent).ID
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		f.WalkValues["GET "+version+"/broadcasts/{id} {id}"] = broadcast
+		f.WalkValues["GET "+version+"/handoffs/{id} {id}"] = f.HiddenHandoff
+		f.WalkValues["GET "+version+"/lenses ?"] = url.Values{"on": {address}}.Encode()
+	}
 }
 
 func seedBoundReportReads(t *testing.T, tour *testserver.RouteTour, issue, session string) (worker testserver.TourCaller, launch, reported string, receipt report.Receipt) {

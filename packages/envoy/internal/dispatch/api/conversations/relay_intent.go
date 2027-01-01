@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -110,8 +111,15 @@ func (s *Server) tryIntent(
 		return model.IntentOutcome{LeftToLaterRelease: true}, nil
 	case state.heldByOther:
 		return s.deferHeldIntent(ctx, intent, state.heldUntil, fence)
-	case state.done:
+	case state.missing:
+		return settle(RelaySettle{intentState: model.IntentRefused})
+	case state.done && intent.FirstTriedAt == nil:
 		return settle(RelaySettle{intentState: state.doneState, failure: state.doneError})
+	case state.done:
+		if message, ok := attempt.(*MessageRelay); ok {
+			message.title = s.storedSessionTitle(ctx, message.read.SessionID)
+		}
+		return settle(RelaySettle{updateAttempt: true, answeredOnly: true})
 	case state.refuseReason != "":
 		failure := state.refuseReason
 		return settle(RelaySettle{
@@ -210,22 +218,19 @@ func (s *Server) tryIntent(
 		}
 		outcome = s.SendResolvedDelivery(ctx, prepared)
 		*sendMade = *sendMade || outcome.sendMade
-		if outcome.leftUnsent() {
+		if outcome.notSent {
 			return s.endUnsentTry(ctx, intent, attempt, state, firstTryWritten, limit, sendBy, fence)
 		}
 		outcome.observeDelivered(fence)
 	}
-	fence.Answered()
+	fence.RunAfterAnswered()
 
-	if intentMayRetry(outcome) {
-		now, err := s.relayNow(ctx)
-		if err != nil {
-			return model.IntentOutcome{}, err
-		}
-		deadline := state.deadline(intent, attempt.createdAt(), now)
-		if s.intentShouldRetry(intent, attempt.createdAt(), deadline, outcome, now) {
-			return s.recordIntentRetry(ctx, intent, outcome, fence)
-		}
+	again, err := s.retries(ctx, intent, attempt, state, outcome)
+	if err != nil {
+		return model.IntentOutcome{}, err
+	}
+	if again {
+		return s.recordIntentRetry(ctx, intent, outcome, fence)
 	}
 
 	answer, err := attempt.answer(ctx, outcome, state)
@@ -236,17 +241,14 @@ func (s *Server) tryIntent(
 	if answer.secondarySend {
 		answer.outcome.observeDelivered(fence)
 	}
-	again := false
 	if answer.outcome.queueUnanswered {
-		now, err := s.relayNow(ctx)
+		again, err = s.retries(ctx, intent, attempt, state, answer.outcome)
 		if err != nil {
 			return model.IntentOutcome{}, err
 		}
-		deadline := state.deadline(intent, attempt.createdAt(), now)
-		again = s.intentShouldRetry(intent, attempt.createdAt(), deadline, answer.outcome, now)
 	}
 	if again || answer.cutoff != nil {
-		settled, err := settle(RelaySettle{claim: answer.claim, updateAttempt: true, answeredOnly: true})
+		settled, err := settle(RelaySettle{updateAttempt: true, answeredOnly: true})
 		if err != nil || settled.Settled {
 			return settled, err
 		}
@@ -313,7 +315,7 @@ type RelayedAttempt interface {
 	post() listenerwire.DispatchPost
 	ownerEvent() model.Event
 	settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle) (settledAttempt, error)
-	readRow(ctx context.Context, tx pgx.Tx, claim AttemptClaim) (row settledAttempt, mine bool, err error)
+	readRow(ctx context.Context, tx pgx.Tx) (row settledAttempt, mine bool, err error)
 }
 
 func (s *Server) relayedAttemptOf(intent model.DeliveryIntent) RelayedAttempt {
@@ -324,6 +326,7 @@ func (s *Server) relayedAttemptOf(intent model.DeliveryIntent) RelayedAttempt {
 }
 
 type relayAttemptState struct {
+	missing       bool
 	done          bool
 	doneState     string
 	doneError     *string
@@ -334,6 +337,7 @@ type relayAttemptState struct {
 	claim         AttemptClaim
 	firstTried    *time.Time
 	connectedOnly bool
+	anyPrivate    bool
 }
 
 func (s relayAttemptState) deadline(intent model.DeliveryIntent, attemptCreatedAt, now time.Time) time.Time {
@@ -401,6 +405,14 @@ type settledAttempt struct {
 func (s *Server) SettleRelayIntent(
 	ctx context.Context, intent model.DeliveryIntent, attempt RelayedAttempt, in RelaySettle, fence model.Fence,
 ) (model.IntentOutcome, error) {
+	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (model.IntentOutcome, error) {
+		return s.settleRelayIntentAttempt(ctx, intent, attempt, in, fence)
+	})
+}
+
+func (s *Server) settleRelayIntentAttempt(
+	ctx context.Context, intent model.DeliveryIntent, attempt RelayedAttempt, in RelaySettle, fence model.Fence,
+) (model.IntentOutcome, error) {
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return model.IntentOutcome{}, err
@@ -426,7 +438,7 @@ func (s *Server) SettleRelayIntent(
 		case err == nil:
 			wrote, receipt = true, &row
 		case errors.Is(err, pgx.ErrNoRows):
-			existing, mine, readErr := attempt.readRow(ctx, tx, in.claim)
+			existing, mine, readErr := attempt.readRow(ctx, tx)
 			if readErr != nil {
 				return model.IntentOutcome{}, readErr
 			}
@@ -617,12 +629,23 @@ func intentStateForOutcome(outcome SendOutcome) string {
 	}
 }
 
+func (s *Server) retries(
+	ctx context.Context, intent model.DeliveryIntent, attempt RelayedAttempt, state relayAttemptState, outcome SendOutcome,
+) (bool, error) {
+	if !intentMayRetry(outcome) {
+		return false, nil
+	}
+	now, err := s.relayNow(ctx)
+	if err != nil {
+		return false, err
+	}
+	deadline := state.deadline(intent, attempt.createdAt(), now)
+	return s.intentShouldRetry(intent, attempt.createdAt(), deadline, outcome, now), nil
+}
+
 func (s *Server) intentShouldRetry(
 	intent model.DeliveryIntent, attemptCreatedAt, deadline time.Time, outcome SendOutcome, now time.Time,
 ) bool {
-	if !intentMayRetry(outcome) {
-		return false
-	}
 	if outcome.roleNotKept {
 		return now.Sub(attemptCreatedAt) < roleHolderWait
 	}
@@ -771,6 +794,13 @@ func intentClaimMirrorSQL(table, setMore, where, columns, intentParam string) st
 func intentClaimHeldHere(intentParam string) string {
 	return `(claimed_at is not distinct from (select claimed_at from delivery_intents where id = ` +
 		intentParam + `) or ` + model.DeliveryClaimFreeSQL + `)`
+}
+
+func pendingIntentHoldsClaim(attemptTable, intentParam string) string {
+	return `exists (
+		select 1 from delivery_intents i
+		where i.id = ` + intentParam + ` and i.state = 'pending' and i.claimed_at = ` + attemptTable + `.claimed_at
+	)`
 }
 
 func (s *Server) relayNow(ctx context.Context) (time.Time, error) {

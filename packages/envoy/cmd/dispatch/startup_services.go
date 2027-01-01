@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -78,9 +79,14 @@ func (startup *startupState) prepareServices() {
 		Events:      broker,
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
+		ProcessID:   database.Pool.Identity().String(),
 		Metrics:     startup.met,
 		Rooms:       startup.connectRooms(signingKey),
 	})
+	if err := applyRoomSettings(boot, documentService); err != nil {
+		slog.Error("dispatch: apply the test process's room settings", "error", err)
+		startup.exitBoot()
+	}
 	logProcessRoles(startup.ctx, boot, len(startup.declaredCallers), documentService.ProcessID())
 	specForm, err := documents.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
 	if err != nil {
@@ -112,9 +118,7 @@ func (startup *startupState) configureRuntime() {
 	fileStore, serviceTokens := startup.fileStore, startup.serviceTokens
 	mergeWindow, met := startup.mergeWindow, startup.met
 	var embedder embed.Embedder
-	if boot.EmbedderOff {
-		slog.Warn("dispatch: meaning search unavailable", "error", "DISPATCH_TEST_EMBEDDER_OFF=1")
-	} else {
+	if !boot.skipsEmbedder() {
 		client, err := newEmbedder(ctx, boot.Embedder)
 		if err != nil {
 			slog.Error("dispatch: build the embedder", "error", err)
@@ -168,11 +172,14 @@ func (startup *startupState) configureRuntime() {
 		RewriteDefine:  rewriteDefine,
 		GitHubFacts:    githubfacts.Store{DB: database.Pool},
 	}
+	startup.meaningVectorResidency = core.NewMeaningVectorResidency()
+	core.RegisterMeaningGraphMisses(met, startup.meaningVectorResidency)
 	slog.Info("dispatch: session copies on Dispatch's own form", "enabled", bool(boot.SessionCopyForm))
 	if keepWarm != nil {
 		built.EmbedKeepWarmInterval, built.EmbedKeepWarmIdentity = boot.Embedder.KeepWarmInterval, keepWarm.Identity()
 	}
 	built.GitHubConditional = gitHubConditional
+	built.AwaitPrivateListed = startup.awaitPrivateListed
 	if err := testHookModels(&built, boot.Writing, pacer); err != nil {
 		slog.Error("dispatch: build the test models", "error", err)
 		startup.exitBoot()
@@ -206,6 +213,7 @@ func (startup *startupState) configureRuntime() {
 	}
 	built.BrokerTokens = brokerTokens
 	database.Pool.RegisterGitHubGraphQLMetrics(met)
+	database.Pool.RegisterMeaningVectorRepeatMetrics(met)
 	database.Pool.RegisterTurnMetrics(met)
 	registerStreamMetric(met, startup.presence)
 	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_entries", "Number of cached (document, version) entries in the question-blocks cache", func() int64 {
@@ -248,7 +256,6 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	built.RoomQueryDeadline = boot.RoomQueryDeadline
 	built.StoreDeliveryLimit = boot.StoreDeliveryLimit
 	built.EditNoticeQuiet = boot.EditNoticeQuiet
-	built.MaxLiveRooms = boot.MaxLiveRooms
 	built.MaxDocConnections = boot.MaxDocConnections
 	documentTestHooks(boot, &built)
 	built.Origins = text.ServerOrigins(serverURL, boot.ServedOrigins, boot.FormerOrigins)
@@ -266,6 +273,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.Admins = boot.Admins
 	built.AccessAccounts = boot.AccessAccounts
 	built.PrivacyStores = boot.PrivacyStores
+	built.PrivateSwitch = boot.PrivateSwitch
 	built.NewIssueLabel = boot.NewIssueLabel
 	built.NewIssueSession = boot.NewIssueSession
 	built.ServedOrigins = boot.ServedOrigins
@@ -293,13 +301,19 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.IssueCreateScope = boot.IssueCreateScope
 	built.AllowOmittedArchitectSession = !boot.RequireOutsideTaskSession
 	built.OutageIssueProjects = boot.OutageIssueProjects
+	built.ForwardMergeManualResults = boot.ForwardMergeManualResults
 	built.DeployRecorderRows = boot.DeployRecorderRows
 	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
 	built.SessionMoveConsumers = boot.SessionMoveConsumers
+	built.SessionMoveLegacy = boot.SessionMoveLegacy
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
+	built.MeaningVectorArms = boot.MeaningVectorArms
+	built.MeaningSlots = boot.MeaningSlots
 	built.IssueStreamBound = boot.IssueStreamBound
 	built.SearchAddedIssues = boot.SearchAddedIssues
+	built.SearchOneKeywordList = boot.SearchOneKeywordList
+	built.SearchOneListRestricted = boot.SearchOneListRestricted
 	built.SearchItemsWorkerRuns = true
 	appTestHooks(boot, &built)
 	built.RouteRosterTTL = boot.RouteRosterTTL
@@ -309,7 +323,6 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.GoingRunEvents = going.NewGoingRunEventSignal()
 	built.HorizonStallAfter = boot.HorizonStallAfter
 	built.HorizonWarnEvery = boot.HorizonWarnEvery
-	built.ListenerRosterUncached = boot.ListenerRosterUncached
 	built.DevSignIn = boot.DevSignIn
 	built.RUM = boot.RUM
 	built.LargeFileStorage = boot.LargeFileStorage

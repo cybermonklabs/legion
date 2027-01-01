@@ -1,0 +1,14 @@
+# nats-mailrules-waiting-uses-no-topic-bytes: stored waiting topics consume no list capacity.
+# package: ./internal/catchup/mailrules/
+# must fail: TestWaitingTopicsShareTheStoredListLimit
+--- a/packages/envoy/internal/catchup/mailrules/topic_list.go
++++ b/packages/envoy/internal/catchup/mailrules/topic_list.go
+@@ -56,7 +56,7 @@
+ 		total += listedBytes(refusal.Topic)
+ 	}
+ 	for _, waiting := range list.Waiting {
+-		total += listedBytes(waiting.Topic)
++		_ = waiting
+ 	}
+ 	return max(total, len("[]"))
+ }

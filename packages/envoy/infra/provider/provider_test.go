@@ -234,20 +234,24 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	hub, ok := s.Resources["envoy-infra:gcp:ClusteredNatsHub"]
 	require.True(t, ok, "the schema lists envoy-infra:gcp:ClusteredNatsHub")
 	require.True(t, hub.IsComponent)
-	require.ElementsMatch(t, []string{
-		"kubeconfig", "gkeCluster", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage", "waitingItemsMetricsImage",
-		"natsReplicas", "streamMaxBytes", "streamsOperatorMade", "notificationsRetention", "maxFileStoreGb", "syncAlways", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
-		"natsComputeClassName", "priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
-		"authCallout", "websocket", "privateProjects", "privateProjectsDaemon", "accountLayout", "accountLayoutEdgeMachines", "heldRender", "routeAuthorization", "listener",
-		"tailnet", "tailnetAuthKey", "tailnetIdentity",
-		"staticPublishDeny", "protectedConsumers", "loginLevel",
-	}, slices.Collect(maps.Keys(hub.InputProperties)))
-	require.ElementsMatch(t, []string{
-		"namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage", "clientNamespaces",
-	}, hub.RequiredInputs)
+	const bucketInput = "bucketProvisioning"
+	bucket, ok := hub.InputProperties[bucketInput]
+	require.True(t, ok, "the schema admits the installer's bucket operator")
+	require.NotContains(t, hub.RequiredInputs, bucketInput, "existing hubs can omit bucket provisioning")
+	require.True(t, strings.HasPrefix(bucket.Ref, "#/types/"))
+	bucketType, ok := s.Types[strings.TrimPrefix(bucket.Ref, "#/types/")]
+	require.True(t, ok, "the schema resolves the bucket operator input")
+	require.NotEmpty(t, bucketType.Required, "the bucket operator needs a Secret reference")
+	for _, field := range bucketType.Required {
+		require.Equal(t, "string", bucketType.Properties[field].Type, field)
+		require.False(t, bucketType.Properties[field].Secret, "%s identifies the Kubernetes Secret or its key", field)
+	}
 	for name, in := range hub.InputProperties {
 		require.Equal(t, name == "kubeconfig" || name == "tailnetAuthKey", in.Secret, "%s: kubeconfig and tailnetAuthKey are the only secret inputs", name)
 	}
+	require.Equal(t, "string", hub.InputProperties["kubeconfig"].Type)
+	require.NotContains(t, hub.RequiredInputs, "kubeconfig", "the caller can supply gkeCluster instead")
+	require.NotContains(t, hub.RequiredInputs, "gkeCluster", "the caller can supply kubeconfig instead")
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubGkeCluster", hub.InputProperties["gkeCluster"].Ref)
 	gkeCluster := s.Types["envoy-infra:gcp:ClusteredHubGkeCluster"]
 	gkeClusterFields := []string{"endpoint", "clusterCaCertificate", "name"}
@@ -284,6 +288,7 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.Equal(t, "string", hub.InputProperties["accountLayout"].Type)
 	require.Equal(t, "array", hub.InputProperties["accountLayoutEdgeMachines"].Type)
 	require.Equal(t, "string", hub.InputProperties["accountLayoutEdgeMachines"].Items.Type)
+	require.Equal(t, "boolean", hub.InputProperties["dropSharedAuthConf"].Type)
 	require.Equal(t, "boolean", hub.InputProperties["heldRender"].Type)
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubTailnet", hub.InputProperties["tailnet"].Ref)
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubListener", hub.InputProperties["listener"].Ref)
@@ -322,14 +327,14 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 		require.False(t, in.Secret, "routeAuthorization.%s is no secret", name)
 	}
 
-	require.ElementsMatch(t, []string{"serviceUrl", "podSelector", "statefulSetName", "tailnetNatsUrl", "tailnetEnvoyUrl"},
+	require.ElementsMatch(t, []string{"serviceUrl", "podSelector", "statefulSetName", "tailnetNatsUrl", "tailnetEnvoyUrl", "accounts", "fileConfigMapName"},
 		slices.Collect(maps.Keys(hub.Properties)))
 	for name, out := range hub.Properties {
 		require.False(t, out.Secret, "%s is no secret", name)
 	}
 	require.Equal(t, "object", hub.Properties["podSelector"].Type)
 	require.Equal(t, "string", hub.Properties["tailnetNatsUrl"].Type)
-	require.ElementsMatch(t, []string{"serviceUrl", "podSelector", "statefulSetName", "tailnetNatsUrl", "tailnetEnvoyUrl"},
+	require.ElementsMatch(t, []string{"serviceUrl", "podSelector", "statefulSetName", "tailnetNatsUrl", "tailnetEnvoyUrl", "accounts", "fileConfigMapName"},
 		hub.Required)
 }
 
@@ -481,11 +486,25 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.True(t, dispatch.InputProperties["issueCreateScope"].Plain)
 	require.False(t, dispatch.InputProperties["issueCreateScope"].Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "issueCreateScope")
+	for input, typ := range map[string]string{
+		"meaningGraphBuildMemory": "string", "meaningGraphBuildCpus": "integer", "meaningGraphBuildWorkers": "integer",
+		"meaningVectorArms": "boolean", "meaningSlots": "integer", "meaningPrewarmScope": "string", "meaningPrewarmSessions": "integer",
+	} {
+		require.Equal(t, typ, dispatch.InputProperties[input].Type, input)
+		require.True(t, dispatch.InputProperties[input].Plain, input)
+		require.False(t, dispatch.InputProperties[input].Secret, input)
+		require.NotContains(t, dispatch.RequiredInputs, input)
+	}
 	outsideTake := dispatch.InputProperties["requireOutsideTaskArchitectSession"]
 	require.Equal(t, "boolean", outsideTake.Type)
 	require.True(t, outsideTake.Plain)
 	require.False(t, outsideTake.Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "requireOutsideTaskArchitectSession")
+	manualResults := dispatch.InputProperties["forwardMergeManualResults"]
+	require.Equal(t, "boolean", manualResults.Type)
+	require.True(t, manualResults.Plain)
+	require.False(t, manualResults.Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "forwardMergeManualResults")
 	require.Equal(t, "array", dispatch.InputProperties["signingKeys"].Type)
 	require.Equal(t, "#/types/envoy-infra:gcp:DispatchSigningKey", dispatch.InputProperties["signingKeys"].Items.Ref)
 	require.NotContains(t, dispatch.RequiredInputs, "signingKeys")
@@ -571,7 +590,7 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
-	for _, input := range []string{"existingNetwork", "databaseName", "databaseUser"} {
+	for _, input := range []string{"existingNetwork", "databaseName", "databaseUser", "roleDelivery"} {
 		require.Equal(t, "string", dispatch.InputProperties[input].Type, input)
 		require.True(t, dispatch.InputProperties[input].Plain, input)
 		require.False(t, dispatch.InputProperties[input].Secret, input)

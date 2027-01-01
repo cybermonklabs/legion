@@ -275,9 +275,6 @@ func (d *blockingDispatch) ProjectEvent(_ context.Context, project string, id in
 func (d *blockingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *blockingDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
-	return dispatch.Handoff{}, nil
-}
 func (d *blockingDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil
 }
@@ -288,18 +285,6 @@ func (d *blockingDispatch) ApprovedVersionBefore(context.Context, string, int) (
 	return 0, nil, nil
 }
 func (d *blockingDispatch) PutGatedSteps(context.Context, string, []string) error {
-	return nil
-}
-func (d *blockingDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error {
-	return nil
-}
-func (d *blockingDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
-	return nil
-}
-func (d *blockingDispatch) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
-	return nil
-}
-func (d *blockingDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
 func (d *blockingDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
@@ -468,9 +453,6 @@ func (d *refusingDispatch) ProjectEvent(_ context.Context, project string, id in
 func (d *refusingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *refusingDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
-	return dispatch.Handoff{}, nil
-}
 func (d *refusingDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil
 }
@@ -481,18 +463,6 @@ func (d *refusingDispatch) ApprovedVersionBefore(context.Context, string, int) (
 	return 0, nil, nil
 }
 func (d *refusingDispatch) PutGatedSteps(context.Context, string, []string) error {
-	return nil
-}
-func (d *refusingDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error {
-	return nil
-}
-func (d *refusingDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
-	return nil
-}
-func (d *refusingDispatch) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
-	return nil
-}
-func (d *refusingDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
 	return nil
 }
 func (d *refusingDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
@@ -552,9 +522,6 @@ func (d *boardDispatch) ProjectEvent(_ context.Context, project string, id int64
 func (d *boardDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
-func (d *boardDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
-	return dispatch.Handoff{}, nil
-}
 func (d *boardDispatch) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
 func (d *boardDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil
@@ -563,18 +530,6 @@ func (d *boardDispatch) ApprovedVersionBefore(context.Context, string, int) (int
 	return 0, nil, nil
 }
 func (d *boardDispatch) PutGatedSteps(context.Context, string, []string) error { return nil }
-func (d *boardDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error {
-	return nil
-}
-func (d *boardDispatch) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
-	return nil
-}
-func (d *boardDispatch) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
-	return nil
-}
-func (d *boardDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
-	return nil
-}
 func (d *boardDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
@@ -626,8 +581,8 @@ func TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T
 			if len(tc.statuses) > 0 && client.at != reread.LastSeq {
 				t.Fatalf("the retry wrote at sequence %d, want the re-read's %d", client.at, reread.LastSeq)
 			}
-			if wakes := triageWakes(t, pool, tc.key); wakes != 0 {
-				t.Fatalf("triage wakes queued for the controller = %d, want none: the retry applies nothing of its read", wakes)
+			if notices := controllerNoticesOf(t, pool, tc.key); notices != 0 {
+				t.Fatalf("controller notices queued = %d, want none: the retry applies nothing of its read", notices)
 			}
 			if lines := loggedLines(t, logs.String(), dropped); len(lines) != tc.logged {
 				t.Fatalf("logged %q %d times, want %d: %s", dropped, len(lines), tc.logged, logs.String())
@@ -929,14 +884,50 @@ func (d *refusedOnceDispatch) SetStatusAt(ctx context.Context, issue dispatch.Is
 	return d.outboxDispatch.SetStatusAt(ctx, issue, status)
 }
 
-func triageWakes(t *testing.T, pool *store.Pool, issue string) int {
+func controllerNoticesOf(t *testing.T, pool *store.Pool, issue string) int {
 	t.Helper()
-	var wakes int
-	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3`,
-		string(record.OutboxKindControllerNotice), issue, string(record.TriageNotice)).Scan(&wakes); err != nil {
-		t.Fatalf("count the triage wakes queued for %s: %v", issue, err)
+	var notices int
+	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where kind = $1 and issue = $2`,
+		string(record.OutboxKindControllerNotice), issue).Scan(&notices); err != nil {
+		t.Fatalf("count the controller notices queued for %s: %v", issue, err)
 	}
-	return wakes
+	return notices
+}
+
+// An earlier release queued controller notices of kinds this one no longer sends. The lane settles
+// each without sending it, so a row left by that release neither waits on a retry nor fails.
+func TestAQueuedControllerNoticeOfAKindNoLongerSentIsSettledUnsent(t *testing.T) {
+	t.Parallel()
+	const settled = "outbox: a queued controller notice of a kind this daemon no longer sends is settled unsent"
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	clock := microClock()
+	var logs syncBuffer
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: &outboxDispatch{}, log: slog.New(slog.NewJSONHandler(&logs, nil)),
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	kinds := []string{"todo", "slot-free", "triage", "parked-decision", "project-paused", "project-resumed", "intake-gave-up",
+		"pod-wait-held", "update-stalled", "memory-guard-kill", "production-check-held", "core-obligation-controller", "tree-stalled"}
+	for _, kind := range kinds {
+		if _, err := pool.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ($1, 'LEGION', jsonb_build_object('kind', $2::text), 0, $3, '')`,
+			string(record.OutboxKindControllerNotice), kind, clock.Now().Add(-time.Minute)); err != nil {
+			t.Fatalf("queue the %s controller notice an earlier release wrote: %v", kind, err)
+		}
+	}
+	runLanes(t, runner, clock)
+	runner.wake("LEGION", record.OutboxKindControllerNotice)
+	testwait.Eventually(t, "every controller notice of a retired kind settled", func() bool { return controllerNoticesOf(t, pool, "LEGION") == 0 })
+	lines := loggedLines(t, logs.String(), settled)
+	var logged []string
+	for _, line := range lines {
+		kind, _ := line["notice_kind"].(string)
+		logged = append(logged, kind)
+	}
+	slices.Sort(logged)
+	slices.Sort(kinds)
+	if !slices.Equal(logged, kinds) {
+		t.Fatalf("logged %q for the kinds %v, want one line for each of %v: %s", settled, logged, kinds, logs.String())
+	}
 }
 
 func TestOutboxRunSurvivesAFailedClaimAndAFailedFinish(t *testing.T) {

@@ -57,7 +57,8 @@ export function PinnedTab({
                   textSourceKind(conversation.kind),
                   conversation.recordId,
                   conversation.issue,
-                  conversation.questionDocument
+                  conversation.questionDocument,
+                  conversation.author.kind
                 )}
                 surface="margin-pinned-conversation"
                 tree={conversation.tree}

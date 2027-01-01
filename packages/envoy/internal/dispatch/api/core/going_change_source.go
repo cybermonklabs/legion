@@ -35,10 +35,10 @@ const (
 
 var _ changeplan.Source = (*changeWork)(nil)
 
-func (w *changeWork) read(ctx context.Context, path string, query url.Values, into any) (bool, error) {
+func (w *changeWork) answer(ctx context.Context, path string, query url.Values) (agentwire.CallAnswer, error) {
 	caller, refusal := w.a.authorizeCall(ctx, w.request(agentwire.KindRoute))
 	if refusal != nil {
-		return false, refusal
+		return agentwire.CallAnswer{}, refusal
 	}
 	asked := path
 	if len(query) != 0 {
@@ -47,11 +47,19 @@ func (w *changeWork) read(ctx context.Context, path string, query url.Values, in
 	answer := w.a.serveRead(ctx, caller, asked)
 	switch {
 	case ctx.Err() != nil:
-		return false, ctx.Err()
+		return agentwire.CallAnswer{}, ctx.Err()
 	case answer.Status == http.StatusNotFound || answer.Status == http.StatusGone:
-		return false, nil
+		return answer, nil
 	case answer.Status != http.StatusOK || answer.Cut:
-		return false, GoingAgentRefusal(apicode.AgentCallFailed, "read %s: status %d, cut %t", path, answer.Status, answer.Cut)
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentCallFailed, "read %s: status %d, cut %t", path, answer.Status, answer.Cut)
+	}
+	return answer, nil
+}
+
+func (w *changeWork) read(ctx context.Context, path string, query url.Values, into any) (bool, error) {
+	answer, err := w.answer(ctx, path, query)
+	if err != nil || answer.Status != http.StatusOK {
+		return false, err
 	}
 	if err := json.Unmarshal(answer.Body, into); err != nil {
 		return false, fmt.Errorf("read %s: %w", path, err)
@@ -238,8 +246,16 @@ func (w *changeWork) comments(ctx context.Context, key string, offset int) (chan
 }
 
 func (w *changeWork) People(ctx context.Context) ([]changeplan.Person, error) {
-	var people []changeplan.Person
-	_, err := w.read(ctx, "/api/v1/people", nil, &people)
+	directory, _, err := GoingPeople(func(page url.Values) (agentwire.CallAnswer, error) {
+		return w.answer(ctx, "/api/v2/users", page)
+	})
+	people := make([]changeplan.Person, len(directory))
+	for i, person := range directory {
+		people[i].Email = person.Email
+		if person.Name != nil {
+			people[i].Name = *person.Name
+		}
+	}
 	return people, err
 }
 

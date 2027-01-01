@@ -36,11 +36,9 @@ pod_update_rounds_per_minute: 1        # pod-update rounds one sweep of the daem
 controller: operator                   # who runs the controller: operator (legion controller start,
                                        # the default) or daemon (a pod this daemon launches and keeps;
                                        # under runtime: tmux, a pane in a window of its own)
-consumer_names: fixed                  # how the daemon names its durable consumers: fixed (the default,
-                                       # legion-go-<project>-<kind>) or fresh (a new name at each creation,
-                                       # selected by the daemon's intake_consumers table). Set fresh once the
-                                       # operator's consumer-names cutover is done: fixed then stops at its start
-                                       # or at its next NATS reconnect
+consumer_names: fixed                  # fixed is the only value; an absent key or null uses it too.
+                                       # fresh is refused: the database pool refuses the statements
+                                       # outside a transaction it needs; use fixed or remove the key.
 # controller_p0: true                  # let the controller make work of this project P0 with its own
 #                                      # Dispatch credential, with no person's token; it needs
 #                                      # dispatch_token_broker: true. Off by default
@@ -151,18 +149,19 @@ projects:
   #                                    # are measured against
   #     planning: {mode: random, unit: issue, variants: [{name: owner, plan: owner}, {name: default, plan: default}]}
   #                                    # an experiment that sets how each issue is done: an arm's
-  #                                    # plan is owner, whose issues take the plan their owner
-  #                                    # gives with register_plan; default, whose issues run this
-  #                                    # project's default_steps; or owner-alone, whose issues
-  #                                    # their owner does alone, as both implementer and
-  #                                    # acceptance. The owner of a default or owner-alone issue
-  #                                    # may change only the text of its work task, implementer
-  #                                    # (default in a plan moved into Dispatch from an earlier
-  #                                    # daemon's record); register_plan answers a version that
-  #                                    # changes more 409 PLAN_REFUSED. Every arm of it names
-  #                                    # plan, it is unit: issue, and no other experiment of the
-  #                                    # project sets plan. Each issue keeps the plan of its draw
-  #                                    # for its whole life, whatever this file says later
+  #                                    # plan is owner, whose issues take the plan their owner gives
+  #                                    # with register_plan; default, whose issues normally run this
+  #                                    # project's default_steps; or owner-alone, whose issues their
+  #                                    # owner does alone, as both implementer and acceptance. Once
+  #                                    # Legion has selected the arm's plan for a default or
+  #                                    # owner-alone issue, its owner may change only the text of
+  #                                    # its work task, implementer (default in a plan moved into
+  #                                    # Dispatch from an earlier daemon's record); register_plan
+  #                                    # answers a version of that plan that changes more 409
+  #                                    # PLAN_REFUSED. Every arm of it names plan, it is unit:
+  #                                    # issue, and no other experiment of the project sets plan.
+  #                                    # Each issue keeps the plan of its draw for its whole life,
+  #                                    # whatever this file says later
 # leak_check:                          # optional: the deployment's shared public leak check, which
 #   repository: example-org/deployment # the daemon reads at the worker image's pin
 #   manifest_sha256: <64 hex digits>   # (LEGION_LEAK_CHECK_TAG) and pushes to every pod: the
@@ -551,14 +550,17 @@ runtime:
         PI_CONFIG_FILES: /etc/legion-operator/overlay.yml
         CLAUDE_CODE_USE_FOUNDRY: "0"
         # Your own OpenTelemetry resource attributes, the ones this deployment's spend is
-        # billed under: Legion keeps them and appends the launch's legion.issue and
-        # legion.role, so a pod's attributes name the issue it serves (the controller's pod,
+        # billed under: Legion keeps them and appends the launch's legion.issue,
+        # legion.role and, for an issue's role, legion.repository (the owner/name of the launch's
+        # task's repository, or the issue's for a launch without a task, in lower case), so
+        # a pod's attributes name the issue it serves and its repository (the controller's pod,
         # which serves no issue, carries the role alone). A deployment's spend collector may
-        # keep a fixed list of attributes: include legion.issue, legion.role and legion.arms
-        # in that list to group spend by issue, role or experiment arm.
+        # keep a fixed list of attributes: include legion.issue, legion.role, legion.repository
+        # and legion.arms in that list to group spend by issue, role, repository or experiment arm.
         # The loader refuses a member the agent's parser would
         # throw on — one that is no single key=value, an empty key, a side that does not
-        # percent-decode or runs past 255 characters, or one naming legion.issue or legion.role
+        # percent-decode or runs past 255 characters, or one naming legion.issue, legion.role,
+        # legion.repository or legion.arms
         # — since one such member costs the pod every attribute of the variable:
         # OTEL_RESOURCE_ATTRIBUTES: acme.project=widgets,acme.lane=widgets-platform
       service_account: legion-worker

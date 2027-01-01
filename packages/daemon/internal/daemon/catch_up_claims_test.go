@@ -21,7 +21,7 @@ import (
 )
 
 // A told catch-up of the same root keeps its row, so no later one takes what it claims: the told case
-// with a start seeds the start's hold, and shows the handlers alone. The test below moves the issue.
+// with a start seeds the start's hold, and shows the handlers alone.
 func TestAnUnreadCatchUpLeavesWhatAnotherRowOrAStartHolds(t *testing.T) {
 	t.Parallel()
 	later := func(c *publishedCatchUp) (int64, record.DeliveryHold) { return c.next().row.ID, record.DeliveryHold{} }
@@ -268,6 +268,10 @@ func TestACatchUpThatAnOlderDaemonSettledGivesBackAllItNamed(t *testing.T) {
 				c.sends(notify.Published{}, &notify.EndedError{Reason: listenerwire.ReasonRecipientRefused})
 				return listenerwire.ReasonRecipientRefused
 			},
+			"the answer to its next send that the message is kept": func(c *publishedCatchUp) string {
+				c.sends(notify.Published{Kept: true}, nil)
+				return listenerwire.ReasonRecipientRefused
+			},
 			"the stored notice while its next send is on its way, and the answer to that send": func(c *publishedCatchUp) string {
 				c.sends(notify.Published{}, &notify.EndedError{Reason: listenerwire.ReasonExpired}, func() { c.ends(listenerwire.ReasonExpired) })
 				return listenerwire.ReasonExpired
@@ -285,6 +289,24 @@ func TestACatchUpThatAnOlderDaemonSettledGivesBackAllItNamed(t *testing.T) {
 				c.owesNothing()
 			})
 		}
+	}
+	for name, later := range map[string]bool{"in the same run of its root": false, "in a later run of its root": true} {
+		t.Run("an older daemon told it, and it ends "+name+", which has no gate", func(t *testing.T) {
+			t.Parallel()
+			c := newPublishedCatchUp(t)
+			c.isToldByAnOlderDaemon()
+			c.settlesAsAnOlderDaemon()
+			c.finished()
+			c.losesItsGates()
+			approval := c.approval
+			if later {
+				c.readmit()
+				approval = record.KeptApproval{}
+			}
+			c.ends(listenerwire.ReasonRecipientRefused)
+			c.owes(listenerwire.ReasonRecipientRefused, approval, c.answer, c.review)
+			c.warnedOnceThatNothingWasRecorded()
+		})
 	}
 	t.Run("an older daemon told it with the approval withheld", func(t *testing.T) {
 		t.Parallel()
@@ -482,7 +504,7 @@ func (c *publishedCatchUp) rollsBackAndForward() {
 	}
 }
 
-// A receipt timeout queues a copy, which goes out and settles under the key of its original, twice.
+// A copy that an earlier release left goes out and settles under the key of its original, twice.
 // What it forgot comes back at the first end alone, whatever happens before the message ends again.
 func TestWhatACopyForgotComesBackWhenItsCatchUpEndsUnread(t *testing.T) {
 	t.Parallel()
@@ -522,16 +544,10 @@ func (c *publishedCatchUp) keeps(decision record.ParkedDecision) {
 func whatACopyForgotComesBack(t *testing.T, reason string, beforeTheCopy func(*publishedCatchUp) (record.ParkedDecision, int), afterTheCopy func(*publishedCatchUp)) {
 	t.Helper()
 	c := newPublishedCatchUp(t)
-	c.sends(notify.Published{}, notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_infra_architect"})
+	c.sent.key = rowKey(t, c.pool, c.row.ID)
 	copied := *c
-	rows := catchUpRows(t, c.pool, "INFRA-12")
-	if len(rows) != 1 || c.copiesOf(c.row.ID) != 1 {
-		t.Fatalf("UNKNOWN: the outbox holds %d catch-ups, %d of them copies, want the one copy", len(rows), c.copiesOf(c.row.ID))
-	}
-	copied.row = rows[0]
-	if _, err := c.pool.Exec(t.Context(), "update outbox set next_at = $2 where id = $1", copied.row.ID, c.clock); err != nil {
-		t.Fatalf("let the copy be due: %v", err)
-	}
+	copied.row.ID = earlierCopy{issue: "INFRA-12", sent: c.notice, key: c.sent.key, of: c.row.ID, due: c.clock}.
+		inPlaceOfItsNotice(t, c.pool, c.runner.records)
 	answer, untold := c.answer, 0
 	if beforeTheCopy != nil {
 		answer, untold = beforeTheCopy(c)
