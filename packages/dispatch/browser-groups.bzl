@@ -493,6 +493,7 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
+        "size": "large",
         "seconds": 35,
         "specs": [
             "e2e/document-opening.e2e.ts",
