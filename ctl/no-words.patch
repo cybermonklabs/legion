@@ -1,0 +1,22 @@
+diff --git a/packages/envoy-client/src/host/transport-path.ts b/packages/envoy-client/src/host/transport-path.ts
+--- a/packages/envoy-client/src/host/transport-path.ts
++++ b/packages/envoy-client/src/host/transport-path.ts
+@@ -292,7 +292,6 @@
+       stood(token) {
+         standing = token;
+         if (isStandIn(token)) refusedFor = undefined;
+-        if (told?.session === token.session) host.tell(ARRIVE_AGAIN);
+         told = undefined;
+       },
+       refused(token) {
+diff --git a/packages/claude-envoy/src/envoy-channel-server.ts b/packages/claude-envoy/src/envoy-channel-server.ts
+--- a/packages/claude-envoy/src/envoy-channel-server.ts
++++ b/packages/claude-envoy/src/envoy-channel-server.ts
+@@ -6322,7 +6322,6 @@
+     session: currentSessionId,
+     relayAlone: relayAlone({
+       tell(text) {
+-        starting = text
+         const content = envoyNoticeText({ notice: text })
+         const show = () => notifier.notification({ content, session: identity.id })
+         untilShown(show, () => stopping).catch((error: unknown) => {
