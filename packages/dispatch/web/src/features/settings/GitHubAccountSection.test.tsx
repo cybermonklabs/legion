@@ -13,7 +13,7 @@ import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { AuthenticatedUser } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
-import { stoppedWriteNote } from "../writes/keyed-write";
+import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { GitHubAccountSection } from "./GitHubAccountSection";
 
 const alice: AuthenticatedUser = {

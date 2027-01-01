@@ -240,26 +240,11 @@ func (g *GateReader) pullHeadsOf(ctx context.Context, row delivery.AttributedHea
 	return heads, nil
 }
 
-// awaitsManualResults reports whether the decision carries the producer's receipt to head, a head
-// the producer did not report, and every check that fails there is a before_merge check that CI
-// does not prove and that holds no result at head. After a merge of the base, such a check needs a
-// new result or a carry that its decider records (R41: the merger when it made the merge, else the
-// tester, else the reviewer); Dispatch counts no earlier head's pass by itself. The carry of the
-// receipt rests on its own proof (MergeEvidence: the acceptance carry and the conflict worker's
-// read), and the merger's readiness needs it (pullHoldsReport), so the gate records it while the
-// check waits, and the merger gets its task. That carry holds no joined approval, so the gate reads
-// no tree for a joined delivery's inputs there: after a merge it proves the source's report only,
-// and the inputs wait for the read of the merge commit (workflowstore.TaskWorkflow.UnheldJoinedInputs),
-// which follows the input commits and so finds none in a squash merge.
-// A joined approval recorded there before, when the check passed, is withdrawn and the carry kept
-// (withdrawJoinedApprovalKeepingCarry). A failure, a check CI proves, or a missing task step is no
-// such wait.
 func awaitsManualResults(evidence taskGateResult, head string, checks []displaymodel.CheckBlock, applicable, failing []string) bool {
-	if len(evidence.carried) == 0 || !evidence.accepted || len(failing) == 0 ||
+	if len(evidence.carried) == 0 || !evidence.accepted || len(evidence.failing) != 0 || len(failing) == 0 ||
 		evidence.basis.Producer.Commit == "" || evidence.basis.Producer.Commit == head {
 		return false
 	}
-	waiting := make(map[string]bool)
 	for _, check := range checks {
 		if check.When != docs.CheckWhenBeforeMerge || !slices.Contains(applicable, check.BlockID) ||
 			check.PassStands.Answer == model.PassStandsYes {
@@ -267,12 +252,6 @@ func awaitsManualResults(evidence taskGateResult, head string, checks []displaym
 		}
 		if check.CICheck != "" || check.PassStands.Answer != model.PassStandsNo ||
 			check.PassStands.Reason != model.PassStandsReasonNoResult {
-			return false
-		}
-		waiting[check.BlockID] = true
-	}
-	for _, name := range failing {
-		if !waiting[name] {
 			return false
 		}
 	}
@@ -555,12 +534,6 @@ func namesBranches(check displaymodel.CheckBlock) bool {
 	return len(check.Branches) > 0
 }
 
-// withoutManualChecks drops from the interim waiver (NoBranchNoResult) each check that CI does
-// not run. With DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, a merge of the base leaves such a check
-// with no result at the merge commit until its decider records a result or a carry there (R41),
-// so the waiver would let that head merge undecided: the setting ends the waiver for these checks.
-// A CI check whose ci-ok run proves no check keeps its waiver; the setting does not change how CI
-// results count.
 func withoutManualChecks(checks []displaymodel.CheckBlock, waived []string) []string {
 	return slices.DeleteFunc(slices.Clone(waived), func(id string) bool {
 		at := slices.IndexFunc(checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == id })

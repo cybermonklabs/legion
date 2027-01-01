@@ -2,28 +2,22 @@ package requestkit
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
+
 	"fmt"
 
-	"reflect"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
+// LayerJudgement is what one layer answers a call before it is made. Undecided says that only the
+// call itself finds the answer, or that a row the call names is missing or unreadable to its caller.
 type LayerJudgement struct {
-	Refusal         error            `json:"-" dispatch:"private"`
-	InputRefusal    error            `json:"-" dispatch:"private"`
-	Unreadable      bool             `json:"-" dispatch:"private"`
-	UnreadInHandler bool             `json:"-" dispatch:"private"`
-	AtCall          *core.RuleAtCall `json:"-" dispatch:"private"`
-	Marked          context.Context  `json:"-" dispatch:"private"`
+	Refusal   error           `json:"-" dispatch:"private"`
+	Undecided bool            `json:"-" dispatch:"private"`
+	Marked    context.Context `json:"-" dispatch:"private"`
 }
 
 func RouteUsesControllerRule(route core.ApiRoute) bool {
@@ -34,20 +28,9 @@ func (*Server) JudgesNothing(context.Context, core.Queryer, core.RuleCaller, *co
 	return LayerJudgement{}, nil
 }
 
-func (s *Server) JudgeBodyDrain(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, body []byte) (LayerJudgement, error) {
+func (s *Server) JudgeBodyDrain(_ context.Context, _ core.Queryer, _ core.RuleCaller, step *core.RuleStep, body []byte) (LayerJudgement, error) {
 	if limit, tooLarge := s.bodyBoundOf(step.Route); int64(len(body)) > limit {
-		judged, err := s.JudgeLimitedToken(ctx, q, caller, step, body)
-		if err != nil {
-			return LayerJudgement{}, err
-		}
-		var refusal *apicode.Refused
-		if errors.As(judged.Refusal, &refusal) {
-			_, status, _, _ := apirefusal.RenderCode(step.Route.RefusalFormForAPI(), refusal.Code, refusal.StatusOverride)
-			if bodyBoundKeepsStatus(status) {
-				return judged, nil
-			}
-		}
-		return LayerJudgement{InputRefusal: tooLarge}, nil
+		return LayerJudgement{Refusal: tooLarge}, nil
 	}
 	return LayerJudgement{}, nil
 }
@@ -77,7 +60,7 @@ func (s *Server) JudgeCallerRule(_ context.Context, _ core.Queryer, caller core.
 	case routing.CallerIssueCreator:
 		refusal = core.IssueCreateScopeRefusal(core.IssueCreateNeitherScopeText)
 	default:
-		return LayerJudgement{}, fmt.Errorf("the capability check judges no caller rule %s, which %s %s states", CallerKindName(rule.Kind), step.Route.Method, step.Route.Pattern)
+		return LayerJudgement{}, fmt.Errorf("no layer judges the caller rule %s, which %s %s states", CallerKindName(rule.Kind), step.Route.Method, step.Route.Pattern)
 	}
 	if !core.CallerKindFactsOf(rule.Kind).Refuses(s.Server, nil, caller.Actor, caller.Human) {
 		return LayerJudgement{}, nil
@@ -137,7 +120,7 @@ func (s *Server) JudgeClosedOwner(ctx context.Context, q core.Queryer, caller co
 	if err != nil {
 		return LayerJudgement{Refusal: err}, nil
 	}
-	return LayerJudgement{Unreadable: !readable}, nil
+	return LayerJudgement{Undecided: !readable}, nil
 }
 
 // JudgeApproveOnlyAskAnswer judges a call with no Idempotency-Key as one with it: the handler then
@@ -148,29 +131,11 @@ func (s *Server) JudgeApproveOnlyAskAnswer(ctx context.Context, q core.Queryer, 
 	}
 	found, sees, err := core.ReadCallerRow(ctx, q, routing.ProjectPathAsk, step.Path, caller.Viewer)
 	if err != nil || !found || !sees {
-		return LayerJudgement{Unreadable: true}, err
+		return LayerJudgement{Undecided: true}, err
 	}
 	kind, err := askKind(ctx, q, step.Path.PathValue("id"))
 	if err != nil {
 		return LayerJudgement{}, err
 	}
 	return LayerJudgement{Refusal: asking.RefuseApproveOnly(kind)}, nil
-}
-
-// DecodeFileUpload reads the members of a step whose call sends them as the fields of a multipart
-// form, beside its file.
-func DecodeFileUpload(route *core.ApiRoute, data []byte) (*core.V2Request, error) {
-	decoded := &core.V2Request{BodyRead: true}
-	if err := json.Unmarshal(data, &decoded.Members); err != nil {
-		return nil, fmt.Errorf("read the members of an upload: %w", err)
-	}
-	fields := make(map[string][]string, len(decoded.Members))
-	for name, value := range decoded.Members {
-		text := string(value)
-		_ = json.Unmarshal(value, &text)
-		fields[name] = []string{text}
-	}
-	var err error
-	decoded.Body, err = DecodeUploadForm(reflect.TypeOf(route.Body.Type), fields)
-	return decoded, err
 }
