@@ -315,6 +315,7 @@ _EDIT_REBUILD = [
     "TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision",
     "TestATablesRowIsDeletedUnderATokenWhereTheDecodeCapKeepsACopysMark",
     "TestAnEditPastTheDecodeCapRebuildsTheDocument",
+    "TestAnEditThatKeepsTheTextOwesASettlementWhereItRebuildsTheHistory",
     "TestTheColdCapFallbackKeepsARefusalWithParkedItems",
 ]
 
