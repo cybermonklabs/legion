@@ -385,7 +385,7 @@ func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []stri
 	}
 	add(referencedByArm{kind: `r.kind`, fromKind: `r.from_kind`, fromID: `r.from_id`, row: `not ` + heldByABlockOfTheIssue("r", nodeIDParam)},
 		`r.created_at`, `coalesce(case when r.from_kind = 'artifact' then `+artifactStoreAddress(`r.from_id`)+` end, '')`,
-		`refs r`, `r.to_kind = 'issue' and `+linkTargetID("refs", "r")+` = `+nodeIDParam)
+		`refs r`, `r.to_kind = 'issue' and `+LinkTargetID("refs", "r")+` = `+nodeIDParam)
 	add(referencedByArm{kind: `r.kind`, fromKind: `'` + BlockNodeKind + `'`, fromID: `r.from_node`, literalKind: BlockNodeKind},
 		`r.created_at`, `''`, `block_refs r`, `r.to_kind = 'issue' and r.to_id = `+nodeIDParam+` and `+rowNamesNoNode(`r.node_kind`)+`
 			and `+blockRefListed("r", "r.to_id"))
@@ -395,7 +395,7 @@ func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []stri
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
 		add(referencedByArm{kind: `r.kind`, fromKind: `'` + item.BlockKind() + `'`, fromID: linkFromNode(tables.refs, "r"), literalKind: item.BlockKind(), item: `r.` + tables.item},
-			`r.created_at`, `''`, tables.refs+` r`, `r.to_kind = 'issue' and `+linkTargetID(tables.refs, "r")+` = `+nodeIDParam)
+			`r.created_at`, `''`, tables.refs+` r`, `r.to_kind = 'issue' and `+LinkTargetID(tables.refs, "r")+` = `+nodeIDParam)
 	}
 	return arms
 }
@@ -660,7 +660,13 @@ func (w *referencedByWalk) place(need int) ([]placedSource, error) {
 		batch = 2 * need
 	}
 	for total < need && next < len(w.candidates) {
-		if err := w.checkFrom(next, batch); err != nil {
+		var err error
+		if next == 0 {
+			err = w.checkSources(batch)
+		} else {
+			err = w.checkInOrder(next, batch)
+		}
+		if err != nil {
 			return nil, err
 		}
 		batch = min(max(2*batch, referencedByFirstChecks), referencedByMostChecks)
@@ -694,17 +700,21 @@ func (w *referencedByWalk) place(need int) ([]placedSource, error) {
 	return placed, nil
 }
 
-func (w *referencedByWalk) checkFrom(start, count int) error {
+func (w *referencedByWalk) checkSources(count int) error {
 	var batch []int
-	taken := map[string]bool{}
+	for at := 0; at < len(w.candidates) && len(batch) < count; at++ {
+		if key := w.candidates[at].source; !w.checked[at] && w.ofCandidateKey[key][0] == at {
+			batch = append(batch, w.ofCandidateKey[key]...)
+		}
+	}
+	return w.checkAll(batch)
+}
+
+func (w *referencedByWalk) checkInOrder(start, count int) error {
+	var batch []int
 	for at := start; at < len(w.candidates) && len(batch) < count; at++ {
-		switch key := w.candidates[at].source; {
-		case w.checked[at] || taken[key]:
-		case start > 0:
+		if !w.checked[at] {
 			batch = append(batch, at)
-		default:
-			taken[key] = true
-			batch = append(batch, w.unchecked(key)...)
 		}
 	}
 	return w.checkAll(batch)

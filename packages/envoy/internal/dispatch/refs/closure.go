@@ -249,7 +249,7 @@ func linksIn(viewer func() string, created, kinds string) string {
 			cross join lateral (
 				select ` + columns + `
 				from ` + table + ` r
-				where r.to_kind = k.kind and ` + linkTargetID(table, "r") + ` = any(k.ids)` + kinds + `
+				where r.to_kind = k.kind and ` + LinkTargetID(table, "r") + ` = any(k.ids)` + kinds + `
 				offset 0
 			) r (` + names + `)`
 	}

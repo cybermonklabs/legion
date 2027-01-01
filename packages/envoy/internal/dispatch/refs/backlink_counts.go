@@ -773,7 +773,7 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 	}
 	arm := func(table, source string) string {
 		counted, _, _, _ := target.read(`r.to_id`)
-		_, join, keyed, _ := target.read(linkTargetID(table, "r"))
+		_, join, keyed, _ := target.read(LinkTargetID(table, "r"))
 		return `select ` + counted + ` from ` + table + ` r` + join + `
 			where r.to_kind = '` + target.kind + `' and ` + keyed + exclude + ` and ` + source
 	}
@@ -796,8 +796,7 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 	if target.kind == BlockNodeKind {
 		arms = append(arms, askShapedArm(target, excludeKinds))
 	}
-	// One arm per item kind over the links its blocks hold: <kind>_block_refs_to
-	// (to_kind, to_id, (<item>::text)).
+	// One arm per item kind over the links its blocks hold.
 	for _, item := range itemKinds {
 		if target.kind == "issue" && target.blocks == "" && item == ItemComment {
 			arms = append(arms, issueCommentBlockArm(target, exclude))
@@ -809,7 +808,7 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 	return arms
 }
 
-// heldMentionsArm is the refs arm, read through refs_to (to_kind, to_id): every mention whose
+// heldMentionsArm is the refs arm: every mention whose
 // source is a node kind this build reads, but the item mentions a block of that item holds,
 // whose blocks' own edges are counted in their place (heldByABlock). heldByABlock belongs on
 // this arm alone: it is gated on kind = 'mentions' and from_kind in artifact, comment, message,
@@ -834,7 +833,7 @@ func heldMentionsArm(target backlinkTarget, exclude string) string {
 	}
 	return target.readOnce(func(toIDIs string) string {
 		return `select r.to_id, r.from_kind, r.from_id from refs r
-			where r.to_kind = '` + target.kind + `' and ` + linkTargetID("refs", "r") + toIDIs + ` and r.from_kind = any($2)` + exclude + `
+			where r.to_kind = '` + target.kind + `' and ` + LinkTargetID("refs", "r") + toIDIs + ` and r.from_kind = any($2)` + exclude + `
 			and not ` + heldByABlock("r") + `
 			offset 0`
 	}, VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen))
