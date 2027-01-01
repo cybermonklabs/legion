@@ -94,7 +94,7 @@ type PendingPage struct {
 }
 
 // PendingPage answers one page. A broker from before pages answers the whole list, as Pending does.
-func (a *Approver) PendingPage(ctx context.Context, approver string, page PendingPage) (Answer[cipherwire.PendingResponse], error) {
+func (a *Approver) PendingPage(ctx context.Context, approver string, page PendingPage) (Answer[cipherwire.PendingPageResponse], error) {
 	query := url.Values{"approver": {approver}, "state": pendingStates(page.State), "limit": {strconv.Itoa(page.Limit)}}
 	if page.OldestFirst {
 		query.Set("sort", "requested_at")
@@ -102,7 +102,7 @@ func (a *Approver) PendingPage(ctx context.Context, approver string, page Pendin
 	if page.After != "" {
 		query.Set("after", page.After)
 	}
-	return list[cipherwire.PendingResponse](ctx, a, "/v1/pending", query)
+	return list[cipherwire.PendingPageResponse](ctx, a, "/v1/pending", query)
 }
 
 // PendingCount counts approver's requests in state, or in both states where it is empty. The broker

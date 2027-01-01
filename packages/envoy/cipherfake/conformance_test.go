@@ -423,7 +423,7 @@ func with(form url.Values, name string, values ...string) url.Values {
 func readPages(t *testing.T, b half, approver string, page ciphercontrol.PendingPage) (ids []string, sizes []any) {
 	t.Helper()
 	for range 100 {
-		answered := said[cipherwire.PendingResponse](t)(b.base().approver().PendingPage(t.Context(), approver, page))
+		answered := said[cipherwire.PendingPageResponse](t)(b.base().approver().PendingPage(t.Context(), approver, page))
 		if answered.status != http.StatusOK {
 			t.Fatalf("the page %+v answered %s", page, answered)
 		}

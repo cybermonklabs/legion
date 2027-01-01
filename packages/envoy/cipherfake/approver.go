@@ -72,7 +72,7 @@ func (b *Broker) listPending(r *http.Request) (any, error) {
 		return nil, err
 	}
 	rows := b.waitingOn(login, states)
-	answer := cipherwire.PendingResponse{Pending: []cipherwire.PendingEntry{}}
+	answer := cipherwire.PendingPageResponse{Pending: []cipherwire.PendingEntry{}}
 	if page != nil {
 		var next *place
 		if rows, next = page.read(rows, login); next != nil {

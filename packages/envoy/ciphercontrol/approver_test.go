@@ -91,7 +91,7 @@ func TestEachCallSendsItsRouteAndItsWireBody(t *testing.T) {
 			},
 			method: http.MethodGet, path: "/v1/pending?after=p%2B1&approver=ada%40example.com&limit=20&state=pending&state=expired",
 			answer: `{"pending":[],"next_after":"p2"}`,
-			read:   cipherwire.PendingResponse{Pending: []cipherwire.PendingEntry{}, NextAfter: "p2"},
+			read:   cipherwire.PendingPageResponse{Pending: []cipherwire.PendingEntry{}, NextAfter: "p2"},
 		},
 		"the oldest of one state": {
 			call: func(ctx context.Context, a *ciphercontrol.Approver) outcome {
@@ -99,14 +99,14 @@ func TestEachCallSendsItsRouteAndItsWireBody(t *testing.T) {
 			},
 			method: http.MethodGet, path: "/v1/pending?approver=ada%40example.com&limit=1&sort=requested_at&state=pending",
 			answer: `{"pending":[{"record_id":"r1","state":"pending"}]}`,
-			read:   cipherwire.PendingResponse{Pending: []cipherwire.PendingEntry{{RecordID: "r1", State: "pending"}}},
+			read:   cipherwire.PendingPageResponse{Pending: []cipherwire.PendingEntry{{RecordID: "r1", State: "pending"}}},
 		},
 		"a page with no limit, which the broker refuses": {
 			call: func(ctx context.Context, a *ciphercontrol.Approver) outcome {
 				return of(a.PendingPage(ctx, "ada@example.com", ciphercontrol.PendingPage{State: "expired"}))
 			},
 			method: http.MethodGet, path: "/v1/pending?approver=ada%40example.com&limit=0&state=expired",
-			answer: `{"pending":[]}`, read: cipherwire.PendingResponse{Pending: []cipherwire.PendingEntry{}},
+			answer: `{"pending":[]}`, read: cipherwire.PendingPageResponse{Pending: []cipherwire.PendingEntry{}},
 		},
 		"count one state": {
 			call: func(ctx context.Context, a *ciphercontrol.Approver) outcome {

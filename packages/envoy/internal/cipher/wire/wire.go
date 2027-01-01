@@ -69,8 +69,19 @@ type PendingEntry struct {
 	Reason string `json:"reason"`
 }
 
-// PendingResponse is GET /v1/pending's answer.
+// PendingResponse is GET /v1/pending's answer to a caller that asks for no page, the whole list.
 type PendingResponse struct {
+	// The undecided records the named person decides. With no ?state=, every record still
+	// pending by what is stored, newest first, an overdue one included until the expiry sweep
+	// ends it; with ?state=, the records of the states asked for, the pending ones first and the
+	// expired ones nobody has dismissed after them, each newest first.
+	Pending []PendingEntry `json:"pending"`
+}
+
+// PendingPageResponse is GET /v1/pending's answer with what a page of it (?limit=) adds. It is a type
+// beside PendingResponse because Dispatch declares that one as the answer of a route of its own, which
+// has no pages.
+type PendingPageResponse struct {
 	// The undecided records the named person decides. With no ?state=, every record still
 	// pending by what is stored, newest first, an overdue one included until the expiry sweep
 	// ends it; with ?state=, the records of the states asked for, the pending ones first and the

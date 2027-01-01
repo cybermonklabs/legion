@@ -15,10 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
-// pendingResponse is GET /v1/pending's answer: wire.PendingResponse itself, named here because
+// pendingResponse is GET /v1/pending's answer: wire.PendingPageResponse itself, named here because
 // the broker's generated HTTP reference documents a route's answer from a type this package
 // declares, as introspectionResponse names oauthwire.Introspection (handlers_introspect.go).
-type pendingResponse = wire.PendingResponse
+type pendingResponse = wire.PendingPageResponse
 
 // pendingCountResponse is GET /v1/pending/count's answer, named here as pendingResponse is.
 type pendingCountResponse = wire.PendingCountResponse
