@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -592,6 +593,69 @@ func (r *personHandoverRig) uploadDocument(key, name, content string) string {
 		r.t.Fatalf("Dispatch uploaded %s to %s as %+v; want a second document with an id, not the primary one", name, key, uploaded.Artifact)
 	}
 	return uploaded.Artifact.ID
+}
+
+func (r *personHandoverRig) writeDocument(key, name, content string) string {
+	t := r.t
+	t.Helper()
+	var uploaded struct {
+		Artifact struct {
+			ID      string `json:"id"`
+			Primary bool   `json:"primary"`
+		} `json:"artifact"`
+	}
+	upload := map[string]any{"name": name, "content": content}
+	if token := r.documentToken(key, name); token != "" {
+		upload["precondition"] = map[string]string{"document": token}
+	}
+	var last []byte
+	testwait.Eventually(t, "Dispatch to take "+name+" on "+key, func() bool {
+		status, answer := dispatchAnswerAs(t, r.baseURL, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", upload, asPerson)
+		last = answer
+		switch {
+		case status == http.StatusOK || status == http.StatusCreated:
+			if err := json.Unmarshal(answer, &uploaded); err != nil {
+				t.Fatalf("decode the upload of %s to %s from %s: %v", name, key, answer, err)
+			}
+			return true
+		case strings.Contains(string(answer), "which no document holds"):
+			return false
+		}
+		t.Fatalf("Dispatch refused %s on %s: %d %s", name, key, status, answer)
+		return false
+	})
+	if uploaded.Artifact.ID == "" || uploaded.Artifact.Primary {
+		t.Fatalf("Dispatch took %s on %s as %+v (%s); want a document with an id, not the primary one", name, key, uploaded.Artifact, last)
+	}
+	return uploaded.Artifact.ID
+}
+
+func (r *personHandoverRig) documentToken(key, name string) string {
+	r.t.Helper()
+	path := "/api/v1/issues/" + key + "/artifacts/" + url.PathEscape(name) + "/text"
+	status, answer := dispatchAnswerAs(r.t, r.baseURL, http.MethodGet, path, nil, asSession)
+	switch status {
+	case http.StatusOK:
+		var text struct {
+			Token string `json:"token"`
+		}
+		if err := json.Unmarshal(answer, &text); err != nil {
+			r.t.Fatalf("decode the text read of %s's document %s from %s: %v", key, name, answer, err)
+		}
+		if text.Token == "" {
+			r.t.Fatalf("the text read of %s's document %s names no token: %s", key, name, answer)
+		}
+		return text.Token
+	case http.StatusNotFound:
+		var refusal struct {
+			Code string `json:"code"`
+		}
+		if err := json.Unmarshal(answer, &refusal); err == nil && refusal.Code == "ARTIFACT_NOT_FOUND" {
+			return ""
+		}
+	}
+	r.t.Fatalf("GET %s as %s = %d: %s, want 200 with the document's token or 404 ARTIFACT_NOT_FOUND", path, asSession, status, answer)
+	return ""
 }
 
 type scratchAsk struct {
