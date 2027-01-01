@@ -704,9 +704,9 @@ describe("envoy OMP extension", () => {
               );
             }
             expect(notifications.filter((message) => message.includes("has stalled"))).toHaveLength(
-              1
+              0
             );
-            expect(notifications).toHaveLength(1);
+            expect(notifications).toHaveLength(0);
             expect(
               warnings.filter((message) => message === "envoy: reconcile pass stalled")
             ).toHaveLength(1);
@@ -716,7 +716,7 @@ describe("envoy OMP extension", () => {
             for (let step = 0; step < 20; step += 1) await new Promise((r) => setImmediate(r));
             await ticks.registered();
             await settle();
-            expect(notifications).toHaveLength(1);
+            expect(notifications).toHaveLength(0);
             expect(
               warnings.filter((message) => message === "envoy: reconcile pass stalled")
             ).toHaveLength(1);

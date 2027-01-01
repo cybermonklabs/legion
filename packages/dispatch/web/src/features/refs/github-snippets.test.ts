@@ -10,7 +10,6 @@ import {
   type DrawnGitHubSnippet,
   drawableGitHubSnippet,
   drawGitHubSnippets,
-  fileLanguage,
   type GitHubLineLink,
   gitHubSnippetFigure,
   gitHubSnippetHeader,
@@ -479,12 +478,18 @@ test("a snippet's figure links its header to GitHub and draws its lines as a blo
   expect(code?.textContent).toBe("func a() {\n}");
 });
 
-test("a file's language is the one the highlighter reads its extension as, or none", () => {
-  expect(fileLanguage("src/main.go")).toBe("go");
-  expect(fileLanguage("web/App.tsx")).toBe("typescript");
-  expect(fileLanguage("include/a.h")).toBe("c");
-  expect(fileLanguage("README.md")).toBe("md");
-  expect(fileLanguage("Makefile")).toBe("");
-  expect(fileLanguage(".gitignore")).toBe("");
-  expect(fileLanguage("data.unknown")).toBe("");
+test.each([
+  ["theories/Lists.v", "coq"],
+  ["web/Row.tsx", "javascript"],
+  ["include/list.hpp", "cpp"],
+  ["Makefile", undefined],
+])("a snippet of %s is a block of %s", (path, language) => {
+  const link = parseGitHubLineLink(RANGE);
+  if (link === undefined) throw new Error("the range link reads as no line link");
+  const figure = gitHubSnippetFigure(link, RANGE, { commit: COMMIT, lines: ["x"], path }, document);
+  const code = figure.querySelector<HTMLElement>("pre > code");
+  expect([code?.parentElement?.dataset.language, code?.dataset.language]).toEqual([
+    language,
+    language,
+  ]);
 });

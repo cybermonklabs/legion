@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -306,7 +305,7 @@ func TestAFailedAttemptServesItsTwoTimes(t *testing.T) {
 		{
 			name: "a broadcast's copy", refused: refusedCopy, taken: takenCopy, retry: "/api/v1/messages/" + refusedCopy + "/deliveries",
 			retried: map[string]any{"delivery": "steer"},
-			reads:   []string{"/api/v1/broadcasts/" + sent.ID, "/api/v2/broadcasts/" + sent.ID},
+			reads:   []string{"/api/v2/broadcasts/" + sent.ID},
 		},
 	}
 
@@ -508,9 +507,7 @@ func TestAStoredAnchorRefreshHoldsNoAttemptTimes(t *testing.T) {
 	documentService, handler, database, _ := testserver.BrowserDocumentServer(t)
 	const words = "zarquonrefresh"
 	issue := apitest.CreateInteractionIssue(t, handler, "RFR", "A refreshed anchor", "The "+words+" brown fox")
-	apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-		Kind: docs.MarkSuggestion, ID: "m-refresh", Attrs: apitest.BrowserSuggestionAttrs("m-refresh", "user:alice", "insert"),
-	}, words+" ")
+	apitest.WriteCraftedMark(t, database, documentService, issue.PrimaryArtifactID, apitest.BrowserSuggestion("m-refresh", "user:alice", "insert"), words+" ")
 	suggestion := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 		"body":       "Add this word.",
 		"anchor":     map[string]any{"artifact": "spec", "mark_id": "m-refresh"},

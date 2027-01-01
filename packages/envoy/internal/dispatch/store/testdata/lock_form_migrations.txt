@@ -1,6 +1,6 @@
 # The migrations that hold up the saves or the reads of a standing table in one of the two lock forms: one table under a
 # lock_timeout of at most 3 s, or several at once with nowait. The test
-# TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation runs each that older_migrations.txt does not name beside
+# TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation runs each that the newest baseline does not cover beside
 # a holder of its tables. A migration that is not here takes ACCESS EXCLUSIVE on no table of the test's held list.
 20261225115754_merge_bot_build_tester.up.sql
 20261225151838_merge_bot_target_reports.up.sql
@@ -161,8 +161,25 @@
 20261231190000_worker_tables_closed.up.sql
 20261231204200_request_tables_closed.up.sql
 20270101032400_drop_merge_bot_staging_prefix_index.up.sql
+20270101080000_session_tables_closed.up.sql
+20270101080200_listed_projects_unused.up.sql
 20270101082500_drop_search_queue_notifications.up.sql
 20270101082501_drop_event_notifications.up.sql
+20270101082900_events_caused_by.up.sql
 20270101114856_check_ins.up.sql
 20270101120001_document_search_words_missing.up.sql
 20270101125500_insert_pass.up.sql
+20270101140000_direct_post_columns_other.up.sql
+20270101140001_direct_post_columns_comments.up.sql
+20270101140002_direct_post_columns_comment_blocks.up.sql
+20270101140003_direct_post_columns_comment_block_texts.up.sql
+20270101140004_direct_post_columns_comment_block_state.up.sql
+20270101140020_direct_post_stamps.up.sql
+20270101140030_direct_post_policy_other.up.sql
+20270101140031_direct_post_policy_comments.up.sql
+20270101140032_direct_post_policy_comment_blocks.up.sql
+20270101140033_direct_post_policy_comment_block_texts.up.sql
+20270101140034_direct_post_policy_comment_block_state.up.sql
+20270101165000_comment_block_refs_owner.up.sql
+20270101190416_merge_bot_marks_first_group_at.up.sql
+20270101190417_pull_request_heads_readiness_history_incomplete.up.sql

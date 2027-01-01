@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions/versionstest"
 )
 
 type dbFlags struct {
@@ -68,7 +69,8 @@ func versionForm(ctx context.Context, db interface {
 	if _, err := tx.Exec(ctx, "set local search_path = public"); err != nil {
 		return versions.Form{}, err
 	}
-	return versions.ReadForm(ctx, tx)
+	form, err := versionstest.ReadForm(ctx, tx)
+	return form.Form, err
 }
 
 const replayCheckSeedHelp = `Prints each difference, and writes the result to -out as JSON:

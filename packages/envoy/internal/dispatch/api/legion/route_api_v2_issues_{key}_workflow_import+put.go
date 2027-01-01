@@ -28,7 +28,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/import", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight:       routing.SightPath,
+		Sight: routing.SightPath, FullMembersOnly: true,
 		Description: "Convert the issue's earlier daemon work under one import identity. The issue's daemon supplies its exact plan, attempts, launches, reports and pending work. An identical retry returns the saved import. A different import cannot replace converted work.",
 		Handler:     (&Server{Server: s}).importTaskWorkflow, Resource: "workflow-import", Kind: routing.KindItem,
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: workflowstore.TaskWorkflowImport{}},
@@ -262,7 +262,7 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			failed = true
 			continue
 		}
-		result, err := legionkit.TaskReportDecision(workflow, attempt, launch.Placement, facts, false, false)
+		result, err := legionkit.TaskReportDecision(workflow, attempt, workflow.TaskForAttempt(attempt), launch.Placement, facts, false, false)
 		if err != nil {
 			return nil, err
 		}
@@ -288,7 +288,7 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	if err != nil {
 		return nil, err
 	}
-	return legionkit.AppendTaskNotices(ctx, tx, broker, issue, append(messages, untraced...))
+	return legionkit.AppendTaskNotices(ctx, tx, broker, issue, legionkit.TaskWorkflowActor, append(messages, untraced...))
 }
 
 func importedReturnTarget(attempt *workflowstore.TaskAttempt, converted workflowstore.TaskImportAttempt, imported []workflowstore.TaskImportAttempt, place int) string {
@@ -379,7 +379,7 @@ func settleImportedReview(ctx context.Context, tx pgx.Tx, workflow *workflowstor
 	if !hasSource || !workflow.MatchesCurrentInputs(attempt) || !workflow.InputsCurrent(attempt) {
 		return nil
 	}
-	result, err := legionkit.TaskReportDecision(workflow, attempt, launch.Placement, receipt.Facts, false, false)
+	result, err := legionkit.TaskReportDecision(workflow, attempt, workflow.TaskForAttempt(attempt), launch.Placement, receipt.Facts, false, false)
 	if err != nil || result.Decision != "pass" {
 		return err
 	}

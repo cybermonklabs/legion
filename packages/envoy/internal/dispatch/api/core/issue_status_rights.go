@@ -12,7 +12,7 @@ import (
 )
 
 func PersonOrStatusRepair(writer IssueWriter) bool {
-	return writer.Credential.IsPerson() || writer.Actor == ParentStatusRuleActor
+	return writer.Credential.IsPerson() || writer.Actor.SameAs(ParentStatusRuleActor)
 }
 
 func StatusWriteRefusal(reason string) error {

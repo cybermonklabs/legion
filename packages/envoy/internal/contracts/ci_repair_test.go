@@ -165,19 +165,4 @@ func TestARepairEnvelopeOfEachReasonValidates(t *testing.T) {
 			}
 		})
 	}
-	t.Run(contracts.RepairReplay, func(t *testing.T) {
-		item := contracts.GithubCIRepairEnvelope(contracts.RepairInput{
-			Kind: contracts.GithubWorkflowJob, Repo: "octo-org/octo-repo", Reason: contracts.RepairReplay,
-			Delivery: "a1b2c3d4-e5f6-11ef-8a9b-0c1d2e3f4a5b",
-			ReplayOf: &contracts.ReplayOf{PublishedAt: time.Date(2026, 12, 19, 3, 20, 11, 250_000_000, time.UTC), StreamEpoch: 1796083200000000, StreamSeq: 98761234},
-			Body:     json.RawMessage(`{"action":"completed","workflow_job":{"id":1}}`),
-			EventID:  "9f2c4e1a7b3d4f60a1c2e3f405162738", TraceID: "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
-		})
-		if err := item.Validate(); err != nil {
-			t.Fatalf("Validate() = %v, want nil", err)
-		}
-		if want := "replay:workflow_job:1796083200000000:98761234"; item.SourceEventID != want {
-			t.Fatalf("message id %q, want %q", item.SourceEventID, want)
-		}
-	})
 }

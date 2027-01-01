@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var RoutePostV1Issues = core.DeclareRoute(core.RouteDecl{
@@ -67,6 +68,7 @@ var RoutePostV1Issues = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).createIssue(arg0, arg1)
 	},
+	OwnerRules:             []store.OwnerRule{store.OwnerWeighsRelatedTerms},
 	AuthorizeStoredSuccess: (*core.Server).AuthorizeStoredIssue,
 	Successor:              core.SuccessorIs(http.MethodPost, "/issues"),
 	WriteClass:             routing.ScopeProjectInBody,
