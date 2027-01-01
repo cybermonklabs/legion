@@ -422,9 +422,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				segment:        textSegment,
 			}
 			text.spell(first, hasLink, bareURL)
-			if !r.writesTextForTest(n, &position, prefix, text) {
-				r.writeInlineText(n, &position, prefix, text)
-			}
+			r.writeInlineText(n, &position, prefix, text)
 		case "hardbreak":
 			r.closeMarks(active, escapePipes)
 			active = nil
@@ -693,6 +691,9 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 		for plainTo > 0 && !utf8.RuneStart(value[plainTo]) {
 			plainTo--
 		}
+	}
+	if writesEachCharacter() {
+		plainTo = 0
 	}
 	for byteOffset := 0; byteOffset < len(value); {
 		if first := value[byteOffset]; (plainBytes[first] || first == ' ') && r.addresses == nil && lineStart < 0 && (byteOffset > 0 || !context.flankFirst) {

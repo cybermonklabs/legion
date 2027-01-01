@@ -388,13 +388,16 @@ func TestRenderAndReadBackLeaveTheirInputUntouched(t *testing.T) {
 func TestWrittenMarksDoesNotAliasABareURLsMarks(t *testing.T) {
 	t.Parallel()
 	const url = "https://example.com"
-	node := &Node{Type: "text", Text: url, Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(url)}}}, {Type: "strong"}}}
-	want := slices.Clone(node.Marks)
-	written := writtenMarks(node, false, false)
-	if len(written) != 1 || written[0].Type != "strong" {
-		t.Fatalf("writtenMarks = %v, want the bare URL's link left out", written)
-	}
-	if !reflect.DeepEqual(node.Marks, want) {
-		t.Fatalf("writtenMarks left the node's marks %v, want %v", node.Marks, want)
+	link := Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(url)}}}
+	for _, marks := range [][]Mark{{link, {Type: "strong"}}, {link}} {
+		node := &Node{Type: "text", Text: url, Marks: marks}
+		want := slices.Clone(node.Marks)
+		written := writtenMarks(node, false, false)
+		if !reflect.DeepEqual(written, want[1:]) {
+			t.Fatalf("writtenMarks = %v, want the bare URL's link left out: %v", written, want[1:])
+		}
+		if !reflect.DeepEqual(node.Marks, want) {
+			t.Fatalf("writtenMarks left the node's marks %v, want %v", node.Marks, want)
+		}
 	}
 }
