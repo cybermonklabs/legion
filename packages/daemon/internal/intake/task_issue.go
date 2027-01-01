@@ -1196,10 +1196,6 @@ func StandingStatusReadCoversHistory(ctx context.Context, read func(context.Cont
 		}
 		return nil
 	})
-	var gap taskIssueHistoryGap
-	if errors.As(err, &gap) {
-		return false, nil
-	}
 	return covered, err
 }
 
