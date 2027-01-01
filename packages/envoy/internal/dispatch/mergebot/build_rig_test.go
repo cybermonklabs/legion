@@ -1,7 +1,10 @@
 package mergebot
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -912,6 +915,28 @@ func RemoveBuildJobsForTest(t *testing.T, tester *BuildTester) {
 func NewBuildLandingRigWithoutTestOutputForTest(t *testing.T, journal BuildJournal, label, output string) (*BuildTester, func(Staging, *FailedTargetsFile)) {
 	t.Helper()
 	return newBuildLandingRig(t, journal, nil, output, nil, label)
+}
+
+func NamedTargetsForTest(t *testing.T, command string) []string {
+	t.Helper()
+	_, after, ok := strings.Cut(command, "\nMB_TARGETS='")
+	packed, _, closed := strings.Cut(after, "'\n")
+	if !ok || !closed {
+		return nil
+	}
+	raw, err := base64.StdEncoding.DecodeString(packed)
+	if err != nil {
+		t.Fatalf("MB_TARGETS %.80q is not base64: %v", packed, err)
+	}
+	r, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("MB_TARGETS is not gzip: %v", err)
+	}
+	labels, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Fields(string(labels))
 }
 
 func BuildPlanCheckoutForTest(t *testing.T, tester *BuildTester, name string) (ref, command string) {

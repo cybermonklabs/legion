@@ -3,7 +3,9 @@ package mergebot
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -150,18 +152,25 @@ func TestBuildFullSecondRunWritesFlakyTests(t *testing.T) {
 
 // TestBuildNamedTargetsFitTheJobCommand: the longest list of targets that a named-test run takes
 // keeps a native Job's command, one environment variable (RT_CMD), under the 128 KiB that Linux
-// allows an environment string, for the plan and for a part.
+// allows an environment string, for the plan and for a part. The list goes packed, so a failure of
+// 5000 targets of the repository's shape still runs as a named run.
 func TestBuildNamedTargetsFitTheJobCommand(t *testing.T) {
 	t.Parallel()
-	var named []string
-	for i, size := 0, 2; ; i++ {
-		label := fmt.Sprintf("//p%06x/q%07x:t_%05x_test", i*7919%0xffffff, i*104729%0xfffffff, i)
-		if size+len(label)+1 > maxNamedTargetsBytes {
-			break
-		}
-		named, size = append(named, label), size+len(label)+1
+	shaped := make([]string, 5000)
+	for i := range shaped {
+		shaped[i] = fmt.Sprintf("//packages/envoy/internal/dispatch/package_%d/tests:package_test_shard_%d", i/7, i)
 	}
-	if value := len(namedTargetsValue(named)); value > maxNamedTargetsBytes || value < maxNamedTargetsBytes-100 {
+	if value := len(namedTargetsValue(shaped)); value > maxNamedTargetsBytes {
+		t.Fatalf("a list of %d targets of the repository's shape takes %d bytes; want at most %d, so that it runs as a named run",
+			len(shaped), value, maxNamedTargetsBytes)
+	}
+	rng := rand.New(rand.NewPCG(1, 2))
+	pool := make([]string, 8000)
+	for i := range pool {
+		pool[i] = fmt.Sprintf("//p%016x:t_%016x_test", rng.Uint64(), rng.Uint64())
+	}
+	named := pool[:sort.Search(len(pool)+1, func(n int) bool { return len(namedTargetsValue(pool[:n])) > maxNamedTargetsBytes })-1]
+	if value := len(namedTargetsValue(named)); value > maxNamedTargetsBytes || value < maxNamedTargetsBytes-200 {
 		t.Fatalf("the named list takes %d bytes; want it just under %d", value, maxNamedTargetsBytes)
 	}
 	settings := newBuildRig(t).tester.Settings

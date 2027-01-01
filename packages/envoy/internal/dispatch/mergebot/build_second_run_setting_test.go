@@ -255,7 +255,7 @@ func TestBuildRestartKeepsTheBaseFailuresLeftOut(t *testing.T) {
 		t.Fatalf("pushes %+v; want the second run of //b:b_test alone", stagings.pushes)
 	}
 	stagings.pushes = nil
-	r.draftInWindow(b, 2)
+	r.tester.SecondRuns = false
 	r.tester.MainRunsAt = func(context.Context, string, string) ([]BuildRunRef, error) {
 		return nil, errors.New("the database connection ended before the list of full builds on main")
 	}
@@ -301,7 +301,7 @@ func TestBuildRestartStallsWithoutThePinnedBase(t *testing.T) {
 				t.Fatalf("pushes %+v; want the second run of //b:b_test alone", stagings.pushes)
 			}
 			stagings.pushes = nil
-			r.draftInWindow(b, 2)
+			r.tester.SecondRuns = false
 			r.jr.mu.Lock()
 			if row.lost == "unreadable" {
 				r.jr.failReadOf = rigBaseBuild.Staging

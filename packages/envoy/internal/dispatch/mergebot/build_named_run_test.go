@@ -66,7 +66,7 @@ func TestBuildNamedRunTestsOnlyTheNamedTargets(t *testing.T) {
 		}
 		for _, job := range append([]string{plan}, parts...) {
 			_, command := BuildPlanCheckoutForTest(t, r.tester, r.jobName(job))
-			if !strings.Contains(command, "\nMB_TARGETS='//a:a_test //r:arm_only_test'\n") {
+			if !slices.Equal(NamedTargetsForTest(t, command), []string{"//a:a_test", "//r:arm_only_test"}) {
 				t.Fatalf("the command of %s does not name the two tests:\n%s", job, command)
 			}
 		}

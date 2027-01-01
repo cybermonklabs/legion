@@ -37,9 +37,9 @@ func TestMergeBotRunsFailedTestsOnceMore(t *testing.T) {
 		second := requireSecondRun(t, r, first, testerReachedTarget)
 		plan := requireNamedPlanJournaledFirst(t, r, second, testerReachedTarget)
 		ref, command := mergebot.BuildPlanCheckoutForTest(t, r.b.BuildTester, plan)
-		if ref != first.SHA || !strings.Contains(command, "\nMB_TARGETS='"+testerReachedTarget+"'\n") {
+		if ref != first.SHA || !slices.Equal(mergebot.NamedTargetsForTest(t, command), []string{testerReachedTarget}) {
 			t.Fatalf("the second run's plan Job tests %q with a command naming %q; want only %s at the staging commit %s",
-				ref, namedTargetsLine(command), testerReachedTarget, first.SHA)
+				ref, mergebot.NamedTargetsForTest(t, command), testerReachedTarget, first.SHA)
 		}
 		finish(second, nil)
 		r.step(t)
@@ -453,15 +453,6 @@ func requireNamedPlanJournaledFirst(t *testing.T, r *stagingRig, s mergebot.Stag
 		return events[created].Name
 	}
 	t.Fatalf("the second run of staging %s started no plan Job", s.ID)
-	return ""
-}
-
-func namedTargetsLine(command string) string {
-	for line := range strings.Lines(command) {
-		if strings.HasPrefix(line, "MB_TARGETS=") {
-			return strings.TrimSpace(line)
-		}
-	}
 	return ""
 }
 
