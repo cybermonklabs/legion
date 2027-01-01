@@ -52,14 +52,49 @@ func defaultMergeNeedsAttempt(task PlanTask) bool {
 }
 
 func (w *TaskWorkflow) sourceSeparatelyMerges(task PlanTask) bool {
+	if w.Plan.MergeMode == ExplicitMerges || w.Plan.LegacyMergeSlots[task.TaskKey()] != "" {
+		return w.SeparatelyMerges(task)
+	}
 	if len(task.Attests) != 0 {
 		attempt := w.TaskResultAttempt(w.Slot(task.TaskKey()))
 		if attempt == nil || ResultPullRequest(attempt) == nil {
 			return false
 		}
 		task = w.resultMergeTask(attempt, &task)
+		if w.Plan.LegacyMergeSlots != nil {
+			return w.migratedAttesterMergeStands(attempt, task)
+		}
 	}
 	return w.SeparatelyMerges(task)
+}
+
+func (w *TaskWorkflow) migratedAttesterMergeStands(attempt *TaskAttempt, task PlanTask) bool {
+	if len(task.Attests) == 0 || task.Merges == nil || !*task.Merges {
+		return false
+	}
+	hasReceipt := func(a *TaskAttempt) bool {
+		if a == nil {
+			return false
+		}
+		launch := reportingTaskLaunch(a)
+		return launch != nil && launch.Session != "" &&
+			a.Report.ForLaunch(w.Issue, a.ID, uint64(launch.Number), launch.Session)
+	}
+	if !hasReceipt(attempt) {
+		return false
+	}
+	pull := w.savedResultPullIdentity(attempt)
+	if !pull.Known() {
+		return false
+	}
+	return slices.ContainsFunc(attempt.Inputs, func(edge AttemptInput) bool {
+		input := w.Attempt(edge.Attempt)
+		if !edge.Attests || !hasReceipt(input) {
+			return false
+		}
+		identity := w.savedResultPullIdentity(input)
+		return identity.RepositoryID == pull.RepositoryID && identity.PullID == pull.PullID
+	})
 }
 
 func (w *TaskWorkflow) generatedTasks() []generatedTask {
@@ -69,10 +104,12 @@ func (w *TaskWorkflow) generatedTasks() []generatedTask {
 			continue
 		}
 		duty := generatedTask{generation: w.Plan.Generation, serves: task.TaskKey()}
-		for _, role := range []string{generatedMerger, generatedRetro} {
-			duty.role = role
+		if w.Plan.MergeMode != ExplicitMerges {
+			duty.role = generatedMerger
 			generated = append(generated, duty)
 		}
+		duty.role = generatedRetro
+		generated = append(generated, duty)
 	}
 	return generated
 }
@@ -140,6 +177,12 @@ func (w *TaskWorkflow) deriveGeneratedTaskSlot(slot *TaskSlot) bool {
 	if !generated {
 		return false
 	}
+	if selected := w.Plan.TaskByKey(slot.Key); selected != nil && selected.MergeOf != "" {
+		return false
+	}
+	if duty.role == generatedMerger && w.Plan.MergeMode == ExplicitMerges {
+		return true
+	}
 	definition := w.generatedPlanTask(slot.ID)
 	if definition == nil {
 		return true
@@ -205,15 +248,23 @@ func takenFor(attempt *TaskAttempt, source string) bool {
 func (w *TaskWorkflow) VisibleTaskSlots(includeTakeRepository bool) []TaskSlot {
 	slots := make([]TaskSlot, 0, len(w.Tasks))
 	for _, slot := range w.Tasks {
-		if duty, generated := generatedTaskOf(slot.Key); generated {
+		duty, generated := generatedTaskOf(slot.Key)
+		if generated {
 			if duty.role == generatedProduction && w.ReleaseOwner(&slot) == nil {
 				continue
 			}
-			if duty.role != generatedProduction && slot.Attempt == "" && !slot.Ready && slot.ClosedAt == nil {
+			if duty.role != generatedProduction && slot.Attempt == "" && !slot.Ready && slot.ClosedAt == nil &&
+				(slot.DeliveryReady == nil || !*slot.DeliveryReady) {
 				continue
 			}
-			if includeTakeRepository && (slot.Ready || slot.Attempt != "") {
-				slot.TakeRepository = w.TaskSourceRepository(*w.generatedPlanTask(slot.ID))
+		}
+		if includeTakeRepository && (generated || slot.Role == generatedMerger) && (slot.Ready || slot.Attempt != "") {
+			task := w.Plan.TaskByKey(slot.Key)
+			if task == nil && generated {
+				task = w.generatedPlanTask(slot.ID)
+			}
+			if task != nil && (generated || task.MergeOf != "") {
+				slot.TakeRepository = w.TaskSourceRepository(*task)
 			}
 		}
 		slots = append(slots, slot)
@@ -346,12 +397,27 @@ func (w *TaskWorkflow) pullHoldsReport(pull *TaskPull, receipt *report.Receipt) 
 
 func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([]AttemptInput, bool) {
 	task, source := w.generatedSource(duty)
+	if task == nil {
+		return nil, false
+	}
 	if source == nil || !source.PassStands && !source.Delivered {
 		return nil, false
 	}
 	inputs := []AttemptInput{{Attempt: source.ID}}
 	if duty.role == generatedProduction {
 		return inputs, source.Delivered && w.heldFor(duty, source.ID)
+	}
+	merge := w.Plan.mergeOf(*task)
+	if merge != nil {
+		prerequisites, ready := w.CurrentInputs(*merge)
+		if !ready {
+			return nil, false
+		}
+		for _, prerequisite := range prerequisites {
+			if !slices.Contains(inputs, prerequisite) {
+				inputs = append(inputs, prerequisite)
+			}
+		}
 	}
 	if source.Delivered {
 		return inputs, duty.role == generatedRetro
@@ -364,7 +430,8 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([
 	if replayUnreadPull {
 		pull = w.ReportedPullObservation(source)
 	}
-	if pull == nil && (ResultPullRequest(source) != nil || task.Merges == nil) ||
+	if pull == nil && (ResultPullRequest(source) != nil ||
+		merge == nil && task.Merges == nil || merge != nil && source.Report.Commit != "") ||
 		pull != nil && (pull.State != "open" || !w.pullHoldsReport(pull, source.Report)) {
 		return nil, false
 	}
@@ -391,12 +458,18 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([
 		if pull != nil && !w.pullHoldsReport(pull, a.Report) {
 			return nil, false
 		}
-		inputs = append(inputs, AttemptInput{Attempt: a.ID})
+		input := AttemptInput{Attempt: a.ID}
+		if !slices.Contains(inputs, input) {
+			inputs = append(inputs, input)
+		}
 		if check.Role != "acceptance" {
 			for _, key := range a.Independent {
 				independent[key] = true
 			}
 		}
+	}
+	if merge != nil && pull == nil {
+		return inputs, true
 	}
 	for _, contribution := range included {
 		attempt := w.TaskResultAttempt(w.Slot(contribution.TaskKey()))
@@ -409,6 +482,20 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([
 		}
 	}
 	return inputs, true
+}
+
+func (w *TaskWorkflow) explicitMergeDuty(task PlanTask) (generatedTask, bool) {
+	if task.MergeOf == "" {
+		return generatedTask{}, false
+	}
+	source := w.Plan.taskByID(task.MergeOf)
+	if source == nil {
+		return generatedTask{}, false
+	}
+	if w.Plan.MergeMode != ExplicitMerges && w.Plan.LegacyMergeSlots[source.TaskKey()] != task.TaskKey() {
+		return generatedTask{}, false
+	}
+	return generatedTask{role: generatedMerger, generation: w.Plan.Generation, serves: source.TaskKey()}, true
 }
 
 func (w *TaskWorkflow) MergeContributors(source *TaskAttempt) map[string]*TaskAttempt {
@@ -548,7 +635,7 @@ func mergePlanTasks(plan *Plan, source PlanTask) ([]PlanTask, []PlanTask) {
 		}
 		included[task.ID] = true
 		for _, input := range plan.sameIssueNeeds(task) {
-			if input.ChildIssue == "" && !workflow.SeparatelyMerges(input) {
+			if input.ChildIssue == "" && input.MergeOf == "" && !workflow.SeparatelyMerges(input) {
 				add(input)
 			}
 		}
@@ -566,7 +653,7 @@ func mergePlanTasks(plan *Plan, source PlanTask) ([]PlanTask, []PlanTask) {
 		if included[task.ID] {
 			contributions = append(contributions, task)
 		}
-		if task.ID == source.ID || !task.Checking() {
+		if task.ID == source.ID || task.Check != nil || !task.Checking() {
 			continue
 		}
 		if slices.ContainsFunc(task.Attests, func(id string) bool { return included[id] }) ||

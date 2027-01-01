@@ -130,13 +130,14 @@ type AgentTask struct {
 }
 
 type Placement struct {
-	Workspace    string `json:"workspace" enum:"issue,worktree,pod"`
-	PlaceKey     string `json:"place_key"`
-	Repository   string `json:"repository,omitempty"`
-	Revision     string `json:"revision,omitempty"`
-	PullRequest  int    `json:"pull_request,omitempty"`
-	RepositoryID int64  `json:"repository_id,omitempty" minimum:"1"`
-	PullID       int64  `json:"pull_id,omitempty" minimum:"1"`
+	Workspace        string `json:"workspace" enum:"issue,worktree,pod"`
+	PlaceKey         string `json:"place_key"`
+	Repository       string `json:"repository,omitempty"`
+	Revision         string `json:"revision,omitempty"`
+	CheckoutRevision string `json:"checkout_revision,omitempty"`
+	PullRequest      int    `json:"pull_request,omitempty"`
+	RepositoryID     int64  `json:"repository_id,omitempty" minimum:"1"`
+	PullID           int64  `json:"pull_id,omitempty" minimum:"1"`
 }
 
 const DurableWriteRoute = "reports"

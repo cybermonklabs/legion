@@ -71,7 +71,7 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 			return err
 		}
 		a := workflow.Attempt(write.Run)
-		if a == nil || a.TeamRun != team || !workflow.LaunchAllowed(a) {
+		if a == nil || a.Definition.Check != nil || a.TeamRun != team || !workflow.LaunchAllowed(a) {
 			return nil
 		}
 		if latest := a.LatestLaunch(); latest != nil && (!latest.Retired || number <= latest.Number) {
@@ -218,7 +218,7 @@ func (write *runReportWrite) confirmReviewPullPlacement(ctx context.Context, wor
 	if latest := attempt.LatestLaunch(); latest != nil && turn.Number <= latest.Number {
 		return placement, nil
 	}
-	if !report.IsReviewTaskRole(attempt.Definition.Role, attempt.Definition.Type) {
+	if attempt.Definition.Check != nil || !report.IsReviewTaskRole(attempt.Definition.Role, attempt.Definition.Type) {
 		return placement, nil
 	}
 	if _, production := workflow.ProductionSource(attempt); production {

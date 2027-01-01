@@ -603,6 +603,13 @@ func (s *Server) recordResultUnderOwnerLocks(
 	if err := insertCheckResult(ctx, tx, &result); err != nil {
 		return recordedCheckResult{}, err
 	}
+	if issueKey != check.IssueKey {
+		if _, err := tx.Exec(ctx, `select check_states_owe($1) where exists (
+			select 1 from workflow_task_attempts where issue_key = $1 and task->'check'->>'artifact' = $2)`,
+			issueKey, check.ArtifactID); err != nil {
+			return recordedCheckResult{}, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return recordedCheckResult{}, err
 	}

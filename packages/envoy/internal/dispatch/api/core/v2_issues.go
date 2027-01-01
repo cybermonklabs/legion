@@ -31,6 +31,9 @@ func PlanHeld(sent PlanRecordInput, stored workflowstore.Plan) PlanRecordInput {
 	if sent.PlanGroup != "" {
 		held.PlanGroup = stored.Group
 	}
+	if sent.MergeMode != "" {
+		held.MergeMode = stored.MergeMode
+	}
 	var document workflowstore.PlanDocument
 	if stored.Document != nil {
 		document = *stored.Document

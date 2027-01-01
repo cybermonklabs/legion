@@ -50,10 +50,11 @@ type PlanRegisterResponse struct {
 }
 
 type RegisteredPlan struct {
-	Version  int                 `json:"version"`
-	Added    *[]string           `json:"added,omitempty"`
-	Tasks    []RegisteredTask    `json:"tasks"`
-	Attempts []RegisteredAttempt `json:"attempts,omitempty"`
+	Version   int                 `json:"version"`
+	MergeMode string              `json:"merge_mode,omitempty"`
+	Added     *[]string           `json:"added,omitempty"`
+	Tasks     []RegisteredTask    `json:"tasks"`
+	Attempts  []RegisteredAttempt `json:"attempts,omitempty"`
 }
 
 type RegisteredAttempt struct {
@@ -68,6 +69,7 @@ type RegisteredTask struct {
 	Role    string        `json:"role,omitempty"`
 	Agent   string        `json:"agent,omitempty"`
 	Model   string        `json:"model,omitempty"`
+	MergeOf string        `json:"merge_of,omitempty"`
 	Steps   []string      `json:"steps"`
 	Needs   *[]string     `json:"needs,omitempty"`
 	Running []RunningStep `json:"running,omitempty"`

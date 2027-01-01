@@ -90,12 +90,13 @@ type IssueWorkflowSnapshot struct {
 
 // WorkflowIssueFacts holds admission and relationship facts for a snapshot reader.
 type WorkflowIssueFacts struct {
-	Status    string                  `json:"status" closedset:"issue_status"`
-	Labeled   bool                    `json:"labeled"`
-	Parent    *WorkflowParentTask     `json:"parent"`
-	Children  []WorkflowChildSnapshot `json:"children" nullable:"false"`
-	Admission WorkflowAdmissionFacts  `json:"admission"`
-	Lifecycle *TaskLifecycle          `json:"lifecycle,omitempty"`
+	Status            string                  `json:"status" closedset:"issue_status"`
+	Labeled           bool                    `json:"labeled"`
+	NamedMergesActive bool                    `json:"named_merges_active,omitempty" description:"Dispatch has activated explicit selection of named merge tasks."`
+	Parent            *WorkflowParentTask     `json:"parent"`
+	Children          []WorkflowChildSnapshot `json:"children" nullable:"false"`
+	Admission         WorkflowAdmissionFacts  `json:"admission"`
+	Lifecycle         *TaskLifecycle          `json:"lifecycle,omitempty"`
 }
 
 // TaskLifecycle shows the stop boundary and whether that stop still holds the issue.

@@ -260,6 +260,35 @@ func TestTaskCutoverImportRecoversAnExactReplayAndRefusesChangedEvidence(t *test
 	}
 }
 
+func TestTaskCutoverImportKeepsNamedDeliveryAndBothDependencies(t *testing.T) {
+	rig := testserver.NewActivatedTaskWorkflowRig(t)
+	importID, planID := uuid.NewString(), uuid.NewString()
+	body := map[string]any{
+		"import_id": importID,
+		"plan": map[string]any{
+			"id": planID, "source": "default", "generation": 1, "merge_mode": "explicit",
+			"tasks": []map[string]any{
+				{"id": "work", "role": "implementer"},
+				{"id": "deliver", "role": "merger", "merge_of": "work"},
+				{"id": "use-work", "role": "researcher", "needs": []string{"work"}},
+				{"id": "use-delivery", "role": "researcher", "needs": []string{"deliver"}},
+			},
+		},
+		"attempts": []any{},
+	}
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 1)
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 0)
+	snapshot := apitest.DecodeBody[report.IssueWorkflowSnapshot](t, apitest.WantStatus(t, "read the imported explicit graph",
+		rig.Call(t, http.MethodGet, "/workflow", rig.Daemon, nil), http.StatusOK))
+	plan := snapshot.Plan
+	if plan == nil || plan.ID != planID || plan.MergeMode != "explicit" || len(plan.Tasks) != 4 ||
+		plan.Tasks[1].ID != "deliver" || plan.Tasks[1].MergeOf != "work" ||
+		!reflect.DeepEqual(plan.Tasks[2].Needs, new([]string{"work"})) ||
+		!reflect.DeepEqual(plan.Tasks[3].Needs, new([]string{"deliver"})) {
+		t.Fatalf("import changed the named merger or either dependency: %+v", plan)
+	}
+}
+
 func TestTaskCutoverImportKeepsAReportAcceptedDuringTheUpgrade(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	issue, attempt, binding := rig.Issue.Key, uuid.NewString(), uuid.NewString()

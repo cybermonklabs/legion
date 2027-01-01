@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -187,6 +188,20 @@ type taskOutcome struct {
 	decision report.TaskDecision
 	serial   int64
 	failed   []string
+}
+
+// ValidTaskReportCommit lets a producer served by a named merger declare no change at a
+// recorded checkout. An unbound report or a report for an assigned pull still needs a commit.
+func (w *TaskWorkflow) ValidTaskReportCommit(task PlanTask, placement *report.Placement, facts report.Facts) bool {
+	if facts.Commit != "" {
+		return commitid.Valid(facts.Commit)
+	}
+	if !task.ProducesWork() {
+		return true
+	}
+	return facts.PullRequest == nil && task.PullRequest == 0 && placement.PullRequest == 0 &&
+		placement.Repository != "" && commitid.Valid(placement.Revision) && !commitid.Zero(placement.Revision) &&
+		w.Plan != nil && w.Plan.MergeMode == ExplicitMerges && w.Plan.mergeOf(task) != nil
 }
 
 func (w *TaskWorkflow) taskOutcome(a *TaskAttempt, facts report.Facts, decision report.TaskDecision, serial int64, tested TestingResult) (taskOutcome, error) {

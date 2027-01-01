@@ -685,12 +685,16 @@ type attestationTask struct {
 func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, role claim.Role, head string, pull int) attestationTask {
 	t := r.t
 	t.Helper()
+	runtimeRole := taskRuntimeRole(string(role))
+	if role == "acceptance" {
+		runtimeRole = claim.RoleArchitect
+	}
 	var task attestationTask
 	var received shimwire.Prompt
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the native "+id+" prompt", func() bool {
 		r.attach()
 		for _, c := range r.claims {
-			if c.issue != r.key || c.role != taskRuntimeRole(string(role)) {
+			if c.issue != r.key || c.role != runtimeRole {
 				continue
 			}
 			select {
@@ -1043,7 +1047,12 @@ func newConfiguredAttestationRig(t *testing.T, configure func(*tasksRig), dispat
 	}
 	client := typedPlanDispatchClient(t, r.cfg)
 	r.boot()
-	r.registerArchitects()
+	if r.holdArchitectPrompt != nil {
+		r.awaitLaunch(r.token(claim.RoleArchitect))
+		r.attach()
+	} else {
+		r.registerArchitects()
+	}
 	return r, client
 }
 

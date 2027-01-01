@@ -210,7 +210,7 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 	// The releasing team's view of dependencies cannot erase an accepted result, nor a passing review
 	// that waits only for its checks: SettleReviewChecks decides that exact receipt.
 	if slot.Key != PlanningTaskKey && held != nil &&
-		(w.byAttempt[held.ID].decision == report.TaskPass || held.Delivered || w.reviewAwaitsChecks(held)) {
+		(w.byAttempt[held.ID].decision == report.TaskPass || held.Delivered || w.reviewAwaitsChecks(held) || w.authoredFailureStands(held)) {
 		kept = held.ID
 	}
 	if err := w.releaseSlot(ctx, tx, slot, kept); err != nil {
