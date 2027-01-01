@@ -200,9 +200,9 @@ func TestUploadReplacingADocumentWithNoTokenIsRefusedAndLogged(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Logger: logger})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	ofProject := testserver.CreateProjectDocument(t, handler, "TEST", "notes.md", "# Notes\n\nbefore\n")
-	owners := []struct{ name, path, document, refKey string }{
-		{"an issue", "/issues/" + issue.Key, testserver.SeedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n"), issue.Key + "/notes-md"},
-		{"a project", "/projects/TEST", ofProject.ID, ofProject.RefKey},
+	owners := []struct{ name, path, document string }{
+		{"an issue", "/issues/" + issue.Key, testserver.SeedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")},
+		{"a project", "/projects/TEST", ofProject.ID},
 	}
 	sendJSON := func(login, target, content string, base map[string]string, members map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
@@ -271,10 +271,13 @@ func TestUploadReplacingADocumentWithNoTokenIsRefusedAndLogged(t *testing.T) {
 					if strings.Count(logged, "\n") != 1 {
 						t.Fatalf("the refusal logged %q, want one line", logged)
 					}
-					for _, want := range []string{"level=INFO", "artifact=" + owner.document, "document=" + owner.refKey, "caller_kind=user", "caller=bob"} {
+					for _, want := range []string{"level=INFO", "artifact=" + owner.document, "caller_kind=user", "caller=bob"} {
 						if !strings.Contains(logged, want) {
 							t.Errorf("the refusal logged %q, want it to hold %s", logged, want)
 						}
+					}
+					if strings.Contains(logged, "notes-md") {
+						t.Errorf("the refusal logged %q, want the document by its id alone", logged)
 					}
 
 					taken := shape.send("alice", target, content, apitest.UploadBase(t, handler, owner.document))

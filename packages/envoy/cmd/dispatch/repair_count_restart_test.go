@@ -106,7 +106,7 @@ func TestTheRepairCountReadsAcrossARestart(t *testing.T) {
 		for _, run := range runs {
 			lines = append(lines, run.process.linesMatching(logLine(logged.message))...)
 		}
-		want := append([]string{"artifact", notes, "document", key + "/notes-md"}, logged.fields...)
+		want := append([]string{"artifact", notes}, logged.fields...)
 		if len(lines) != 1 || !logLine(logged.message, want...).holds(lines[0]) {
 			t.Errorf("the two runs logged %q, want one line %q with %q", rawLines(lines), logged.message, want)
 		}

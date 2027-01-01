@@ -13,8 +13,8 @@ body: |-
   document that holds content of a newer Dispatch is still refused `409 DOC_NEWER_CONTENT`. An
   upload repeated under its `Idempotency-Key` still gets the answer of its first call. Each refusal
   for the missing version writes one log line,
-  `dispatch: refused an upload that names no version of the document it replaces`, with the document
-  and the caller. The counter `envoy_dispatch_document_replacements_unguarded_total` is gone: take it
+  `dispatch: refused an upload that names no version of the document it replaces`, with the document's
+  id and the caller. The counter `envoy_dispatch_document_replacements_unguarded_total` is gone: take it
   out of each dashboard and alert that reads it.
   `envoy_dispatch_file_replacements_unguarded_total` and `envoy_dispatch_document_repairs_total`
   stay.

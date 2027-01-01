@@ -998,11 +998,11 @@ names one, the dashboard's own uploads included.
 `envoy_dispatch_result_roles_named_total` counts the result writes whose body
 named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
 not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
-stored; the loss changes no search's answer. The first logs the artifact and the file, not the
+stored; the loss changes no search's answer. The first logs the artifact's id, not the
 caller: match the upload's path and the line's time with the access log, which names the caller.
 
 Dispatch refuses an upload that replaces a document and names no version of it, and no counter counts those.
-Each logs at INFO as `dispatch: refused an upload that names no version of the document it replaces`, with `artifact`, `document`, and the caller as `caller_kind` and `caller`.
+Each logs at INFO as `dispatch: refused an upload that names no version of the document it replaces`, with the document's id as `artifact`, and the caller as `caller_kind` and `caller`.
 
 `envoy_dispatch_search_degraded_total` counts each search answer that carries a `degraded` mark once.
 Its labels `reason` and `cause` are the `degraded` and `degraded_cause` of the search's [record](/legion/dispatch/server/search/#search-records), and `cause` is empty where the reason has none.

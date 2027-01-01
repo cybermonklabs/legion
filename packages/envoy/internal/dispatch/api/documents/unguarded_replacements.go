@@ -33,18 +33,18 @@ const unguardedReplacementRefusedMessage = "dispatch: refused an upload that nam
 const documentRepairMessage = "dispatch: an upload repaired a document outside the Proof schema; a repair names no token"
 
 func (s *Server) noteUnguardedReplacementRefused(artifact model.Artifact, actor model.Actor) {
-	s.Log().Info(unguardedReplacementRefusedMessage, "artifact", artifact.ID, "document", artifact.RefKey,
+	s.Log().Info(unguardedReplacementRefusedMessage, "artifact", artifact.ID,
 		"caller_kind", actor.Kind, "caller", accesslog.ClipShown(actor.ID))
 }
 
 func (s *Server) noteDocumentRepair(artifact model.Artifact) {
 	s.DocumentRepairs.Inc()
-	s.Log().Info(documentRepairMessage, "kind", "repair", "artifact", artifact.ID, "document", artifact.RefKey)
+	s.Log().Info(documentRepairMessage, "kind", "repair", "artifact", artifact.ID)
 }
 
 const unguardedFileReplacementMessage = "dispatch: an upload replaced a file naming no token for the version it replaces; taken unchecked until every client sends one"
 
 func (s *Server) noteUnguardedFileReplacement(artifact model.Artifact) {
 	s.UnguardedFileReplacements.Inc()
-	s.Log().Info(unguardedFileReplacementMessage, "artifact", artifact.ID, "file", artifact.RefKey)
+	s.Log().Info(unguardedFileReplacementMessage, "artifact", artifact.ID)
 }
