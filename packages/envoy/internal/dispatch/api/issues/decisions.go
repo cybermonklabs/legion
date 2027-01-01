@@ -224,7 +224,7 @@ func (s *Server) issueDecisionOf(ctx context.Context, who model.Actor, key, bloc
 		return document, decision, nil
 	}
 	if deleted != nil {
-		return *deleted, displaymodel.Decision{}, nil
+		return model.Artifact{}, displaymodel.Decision{}, core.ArtifactDeletedError(*deleted)
 	}
 	return model.Artifact{}, displaymodel.Decision{}, core.Errorf(apicode.BlockNotFound, "issue %s has no document holding a decision %q", key, blockID)
 }
