@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
@@ -26,9 +27,10 @@ type MintedGrant struct {
 }
 
 // HoldGrant locks the counts that grant names (HoldAccess) and then reads whether a table still holds
-// the grant live, since a loss deletes the grant after it has raised the counts.
+// the grant live, since a loss deletes the grant after it has raised the counts. So the mint compares no
+// counts, and starts a decision that has read none.
 func (s *Store) HoldGrant(ctx context.Context, grant MintedGrant) error {
-	if err := s.HoldAccess(ctx, grant.Claims); err != nil {
+	if err := s.HoldAccess(accesscount.Track(ctx), grant.Claims); err != nil {
 		return err
 	}
 	var live bool

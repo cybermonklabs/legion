@@ -161,8 +161,7 @@ func TestAScopedLanesSeedAsksAgainAfterAReadThatGetsNoAnswer(t *testing.T) {
 			before := natsgrant.DaemonConsumer{Name: dispatchConsumerName("P"), Filter: "notifications.dispatch.issue.>"}
 			stream := &silentStream{answeredGets: row.answeredGets, silentGets: 1, stored: &jetstream.ConsumerInfo{
 				Config: jetstream.ConsumerConfig{Durable: before.Name}, AckFloor: jetstream.SequenceInfo{Stream: 41}}}
-			spec := ConsumerSpec{Clock: clk, Names: consumernames.ModeFixed}
-			consumers := &Consumers{spec: spec, names: &fixedNaming{js: stream, spec: spec}}
+			consumers := &Consumers{spec: ConsumerSpec{Clock: clk}, js: stream}
 			config := jetstream.ConsumerConfig{Durable: consumernames.DaemonConsumerName("P", consumernames.DaemonPrivateDispatch)}
 			step, cancel := clock.WithShownTimeout(clk, context.Background(), 30*time.Second)
 			defer cancel()

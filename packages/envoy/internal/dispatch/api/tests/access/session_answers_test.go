@@ -23,7 +23,8 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -362,7 +363,7 @@ func TestSessionAnswersAtACutRequiresPublicationByTheCut(t *testing.T) {
 	response := read(targetSince, cut)
 	expectOmitted(response.Header(), response.Body.Bytes(), created)
 	partial := read(target+"?max_chars=1", cut)
-	expectOmitted(partial.Header(), partial.Body.Bytes(), cut.Time().Add(-api.SessionAnswersWindowForTest))
+	expectOmitted(partial.Header(), partial.Body.Bytes(), cut.Time().Add(-conversations.SessionAnswersWindowForTest))
 	token := rig.CutCaller(t, cut)
 	answered := rig.Read(t, token, testserver.WithAsOf(t, targetSince, atPublication), false)
 	if answered.Status != http.StatusOK || answered.Header.Get(contracts.DispatchAsOfHeader) != cut.String() {
@@ -1185,7 +1186,7 @@ func (p *refusingOutboxPublisher) Request(_ string, item contracts.Envelope, _ e
 	return p.PublishAsync(item)
 }
 
-func (p *refusingOutboxPublisher) PublishStoredAsync(_ string, item contracts.Envelope, _ string) <-chan error {
+func (p *refusingOutboxPublisher) PublishStoredAsync(_ string, item contracts.Envelope, _ string, _ *envoybustest.KeptCopyIdentity) <-chan error {
 	return p.PublishAsync(item)
 }
 

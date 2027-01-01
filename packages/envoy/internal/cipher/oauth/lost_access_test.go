@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -49,9 +51,10 @@ func (d *holdDispatch) keepsIn(f *fixture) *holdDispatch {
 	return d
 }
 
-// restarted is d as a broker sees it that has just started: it remembers no answer of its own.
-func (d *holdDispatch) restarted() *holdDispatch {
-	again := &holdDispatch{standIn: d.standIn, account: d.account, access: projectaccess.New(d.standIn.URL, d.account, nil), store: d.store}
+// restarted is d as a broker sees it that has just started and reaches it through client at url: it
+// remembers no answer of its own.
+func (d *holdDispatch) restarted(url string, client *http.Client) *holdDispatch {
+	again := &holdDispatch{standIn: d.standIn, account: d.account, access: projectaccess.New(url, d.account, client), store: d.store}
 	again.access.UseClock(again.now)
 	again.gate = hold.New(hold.Config{Access: again.access, Now: again.now})
 	return again
@@ -141,8 +144,8 @@ func TestAnAnswerFromBeforeTheLossGivesNothingBack(t *testing.T) {
 	for name, prepare := range map[string]func(*testing.T, *holdDispatch) lateTrade{
 		"a machine login": machineLoginTrade,
 		"a pod's entry":   podEntryTrade,
-		"a pod's entry, once its person is limited":     limitedIn(podEntryTrade),
-		"a machine login, once its approver is limited": limitedIn(machineLoginTrade),
+		"a pod's entry, once its person is limited": limitedIn(podEntryTrade),
+		"a machine login whose approver is limited": limitedIn(machineLoginTrade),
 		"a person's sign-in": func(t *testing.T, d *holdDispatch) lateTrade {
 			f := newSignInFixtureWith(t, d.configure)
 			d.keepsIn(f.fixture)
@@ -228,63 +231,180 @@ func TestAnAnswerFromBeforeTheLossGivesNothingBack(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestAMemberLimitedBetweenTwoQuestionsIsDecidedAgain(t *testing.T) {
-	t.Parallel()
-	d := newHoldDispatch(t, map[string]projectaccesstest.Row{project: privateFor(person)}, person)
-	f, key := newExchangeFixture(t, d.configure), newKey(t)
-	d.keepsIn(f.fixture)
-	machine := f.devBoxToken(t, key, person)
-	d.standIn.WhileOnItsWay(project, func() {
-		d.standIn.SetMemberKind(person, projectaccess.MemberRestricted)
-		if err := f.provider.EndLost(context.WithoutCancel(t.Context()), lossOf(wire.AccessLoss{Person: person, Limited: true})); err != nil {
-			t.Errorf("EndLost between the question about the person and the one about the project: %v", err)
-		}
-	})
-	status, body := f.machineTrade(t, machine, project, key)
-	expectTrade(t, "the trade of a member who became limited after Dispatch called them full", status, body, http.StatusServiceUnavailable, "temporarily_unavailable", lostWhileDecided)
-	status, body = f.machineTrade(t, machine, project, key)
-	expectTrade(t, "the limited member's next trade", status, body, http.StatusOK, "", "")
-	if t.Failed() {
+// memberWordTrade is a trade that asks for the word member of a full member. Once the member is limited
+// it says so, or it is refused in the words of refused.
+type memberWordTrade struct {
+	*fixture
+	dispatch *holdDispatch
+	trade    func() (int, map[string]any)
+	refused  string
+}
+
+func (m memberWordTrade) knowsTheLimit(t *testing.T, what string) {
+	t.Helper()
+	if m.refused == "" {
+		m.says(t, what, "limited")
 		return
 	}
-	if lives := expiresIn(t, body); lives > exchange.RestrictedLifetime {
-		t.Errorf("the limited member's token lives %s, want at most %s", lives, exchange.RestrictedLifetime)
-	}
+	status, body := m.trade()
+	expectTrade(t, what, status, body, http.StatusBadRequest, "invalid_request", m.refused)
+}
+
+func (m memberWordTrade) says(t *testing.T, what, word string) (token string) {
+	t.Helper()
+	status, body := m.trade()
+	expectTrade(t, what, status, body, http.StatusOK, "", "")
+	requireMember(t, body, word)
+	token, _ = body["access_token"].(string)
+	return token
 }
 
 // If this test fails because it is brittle, delete it.
-func TestTheLastLostProjectLeavesNoTokenWithoutOne(t *testing.T) {
+func TestNoTokenAfterALossSaysThatItsPersonIsFull(t *testing.T) {
 	t.Parallel()
-	d := newHoldDispatch(t, map[string]projectaccesstest.Row{project: privateFor(person)}, person)
-	f, key := newExchangeFixture(t, d.configure), newKey(t)
-	d.keepsIn(f.fixture)
-	machine := f.devBoxToken(t, key, person)
-	f.registers(t, account, "pod-uid-1", lostSession)
-	pod := exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, lostSession)
-	trades := []struct {
-		name, session string
-		trade         func() (int, map[string]any)
-	}{
-		{"a machine login", "ada-devbox", func() (int, map[string]any) { return f.machineTrade(t, machine, project, key) }},
-		{"a pod's entry", lostSession, func() (int, map[string]any) { return f.exchange(t, pod, newKey(t)) }},
-	}
-	for _, c := range trades {
-		status, body := c.trade()
-		expectTrade(t, c.name+" before the loss", status, body, http.StatusOK, "", "")
-	}
-	d.standIn.SetRow(project, privateFor())
-	f.loses(t, wire.AccessLoss{Person: person, Project: project})
-	for _, c := range trades {
-		status, body := c.trade()
-		expectTrade(t, c.name+" for the person's last project, once it is lost", status, body, http.StatusBadRequest, "invalid_request", "")
-		f.expectNoGoodToken(t, c.session)
+	for name, prepare := range map[string]func(*testing.T) memberWordTrade{
+		"a pod's entry where nothing asks for a hold first": func(t *testing.T) memberWordTrade {
+			d := newHoldDispatch(t, map[string]projectaccesstest.Row{project: privateFor(person)}, person)
+			f := newExchangeFixture(t, func(c *oauth.Config) {
+				c.Exchange.Projects, c.Exchange.Member = d.access, projectaccess.Members(d.access, []string{signInDomain})
+			})
+			f.registers(t, account, "pod-uid-1", lostSession)
+			form := exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, lostSession)
+			form.Set(oauthwire.FormMember, "true")
+			return memberWordTrade{fixture: f.fixture, dispatch: d, trade: func() (int, map[string]any) { return f.exchange(t, form, newKey(t)) }}
+		},
+		"a machine under the name that its person enrolled": func(t *testing.T) memberWordTrade {
+			b := newBoxUnder(t, adasMachine)
+			form := b.boxTrade(t, signInMachine, b.session)
+			form.Set(oauthwire.FormMember, "true")
+			return memberWordTrade{fixture: b.fixture, dispatch: b.dispatch, trade: func() (int, map[string]any) { return b.exchange(t, form, b.key) }}
+		},
+		"a machine under an old pane name of the pilot": func(t *testing.T) memberWordTrade {
+			b := newBoxUnder(t, adasMachine)
+			for _, old := range []string{
+				`insert into pane_session_registrars (session_name, machine) select session, principal from oauth_session_bindings where session = $1`,
+				`update oauth_session_bindings set pane = true where session = $1`,
+			} {
+				if _, err := b.pool.Exec(t.Context(), old, b.session); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pilot := pilotSettings()
+			pilot.Account, pilot.Subject = adasMachine.Account, "110"+adasMachine.Account
+			broker := b.replicaWith(t, func(c *oauth.Config) {
+				c.Exchange.MachineCredentials, c.Exchange.PersonSignIns = recordCredential, b.record
+				b.configure(c)
+				c.Exchange.ActorPilot = &pilot
+			}, b.listed(adasMachine))
+			form := b.boxTrade(t, signInMachine, b.session)
+			form.Set(oauthwire.FormMember, "true")
+			return memberWordTrade{fixture: broker.fixture, dispatch: b.dispatch, trade: func() (int, map[string]any) { return broker.exchange(t, form, b.key) }}
+		},
+		"an attested pod that took over the name of an old session": func(t *testing.T) memberWordTrade {
+			const oldAccount, pod, box = "system:serviceaccount:example-legacy:agent-session", "pod-uid-moved", "moved-box"
+			d := newHoldDispatch(t, nil, person)
+			f := newPersonPodFixture(t, func(c *oauth.Config) {
+				c.Exchange.Projects, c.Exchange.Member = d.access, projectaccess.Members(d.access, []string{signInDomain})
+				c.Exchange.SessionMoveLegacyAccount = oldAccount
+			})
+			if _, err := f.pool.Exec(t.Context(), `insert into oauth_session_bindings (session, principal, expires_at) values ($1, $2, now() + interval '1 hour')`,
+				agentSession, "account:"+oldAccount); err != nil {
+				t.Fatal(err)
+			}
+			attested := time.Now().Add(-time.Hour)
+			f.persons.SandboxAttestedAfter = map[string]time.Time{"engineering": attested}
+			form, key := f.adasPodForm(t, pod, agentSession), newKey(t)
+			f.api.ControlledBy("engineering", "pod-"+pod, box, "uid-of-"+box, attested.Add(time.Minute))
+			f.api.RecordSession("engineering", box, agentSession)
+			form.Set(oauthwire.FormMember, "true")
+			return memberWordTrade{fixture: f.fixture, dispatch: d, trade: func() (int, map[string]any) { return f.exchange(t, form, key) },
+				refused: "the pod acts for " + person + ", a restricted member"}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := prepare(t)
+			d := m.dispatch.keepsIn(m.fixture)
+			token := m.says(t, "the trade of a full member", "full")
+			d.standIn.SetMemberKind(person, projectaccess.MemberRestricted)
+			m.loses(t, wire.AccessLoss{Person: person, Limited: true})
+			if m.introspectedAs(t, token).Active {
+				t.Error("the token that calls its person full is still good after the loss")
+			}
+			m.knowsTheLimit(t, "the next trade, while the broker still remembers the answer from before the loss")
+		})
+		t.Run(name+" while its trade runs", func(t *testing.T) {
+			t.Parallel()
+			m := prepare(t)
+			d := m.dispatch.keepsIn(m.fixture)
+			d.pastCache()
+			asked := false
+			d.standIn.WhileOnItsWay(person, func() {
+				asked = true
+				d.standIn.SetMemberKind(person, projectaccess.MemberRestricted)
+				if err := m.store.EndLost(context.WithoutCancel(t.Context()), lossOf(wire.AccessLoss{Person: person, Limited: true})); err != nil {
+					t.Errorf("EndLost while Dispatch's answer is on its way: %v", err)
+				}
+			})
+			status, body := m.trade()
+			if !asked {
+				t.Fatalf("the trade answered %d %v and asked Dispatch nothing about %s", status, body, person)
+			}
+			expectTrade(t, "the trade that the loss overtook", status, body, http.StatusServiceUnavailable, "temporarily_unavailable", lostWhileDecided)
+			m.knowsTheLimit(t, "the next trade")
+		})
 	}
 }
 
 // If this test fails because it is brittle, delete it.
 func TestALimitedMemberStaysOutAfterARestart(t *testing.T) {
 	t.Parallel()
+	answers := func(status int, body string) func(*testing.T, *holdDispatch) (string, *http.Client) {
+		return func(_ *testing.T, d *holdDispatch) (string, *http.Client) {
+			d.standIn.SetAnswer(status, body)
+			return d.standIn.URL, nil
+		}
+	}
+	for name, c := range map[string]struct {
+		reach func(*testing.T, *holdDispatch) (string, *http.Client)
+		// login is what a machine login is refused with, 503 where it is 0.
+		login int
+	}{
+		"Dispatch is down": {reach: answers(http.StatusServiceUnavailable, "")},
+		"the certificate is not trusted": {reach: func(t *testing.T, _ *holdDispatch) (string, *http.Client) {
+			server := httptest.NewTLSServer(http.NotFoundHandler())
+			t.Cleanup(server.Close)
+			return server.URL, nil
+		}},
+		"the name is not found": {reach: func(*testing.T, *holdDispatch) (string, *http.Client) {
+			return "http://dispatch.example", &http.Client{Transport: &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+				return nil, &net.DNSError{Err: "no such host", Name: "dispatch.example", IsNotFound: true}
+			}}}
+		}},
+		"the answer is a redirect": {reach: func(t *testing.T, d *holdDispatch) (string, *http.Client) {
+			server := httptest.NewServer(http.RedirectHandler(d.standIn.URL, http.StatusTemporaryRedirect))
+			t.Cleanup(server.Close)
+			return server.URL, nil
+		}},
+		"the answer is a 404 without a code": {reach: answers(http.StatusNotFound, "")},
+		"the answer is a page":               {reach: answers(http.StatusOK, "<html>")},
+		"the answer is empty":                {reach: answers(http.StatusOK, "")},
+		"the answer is too long":             {reach: answers(http.StatusOK, strings.Repeat(" ", 1<<17))},
+		"the answer has no kind":             {reach: answers(http.StatusOK, "{}"), login: http.StatusInternalServerError},
+		"the answer has a kind that nobody knows": {reach: func(_ *testing.T, d *holdDispatch) (string, *http.Client) {
+			d.standIn.SetMemberKind(person, "guest")
+			return d.standIn.URL, nil
+		}, login: http.StatusInternalServerError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			staysOutAfterARestart(t, c.reach, c.login)
+		})
+	}
+}
+
+func staysOutAfterARestart(t *testing.T, reach func(*testing.T, *holdDispatch) (string, *http.Client), login int) {
+	t.Helper()
 	d := newHoldDispatch(t, nil, person)
 	f := newSignInFixtureWith(t, d.configure, listing([]kubernetes.AccountEntry{{Account: account, Person: person}}, nil,
 		google.GoogleEntry{Account: signInMachine, Service: signInFleet}))
@@ -313,17 +433,23 @@ func TestALimitedMemberStaysOutAfterARestart(t *testing.T) {
 
 	f.loses(t, wire.AccessLoss{Person: person, Limited: true})
 	d.standIn.SetMemberKind(person, projectaccess.MemberRestricted)
-	d.standIn.SetDown(true)
-	again := d.restarted().keepsIn(f.fixture)
+	again := d.restarted(reach(t, d)).keepsIn(f.fixture)
 	broker := newFixtureOn(t, f.dsn, func(c *oauth.Config) {
 		c.Exchange = f.config
 		c.Exchange.MachineCredentials, c.Exchange.PersonSignIns = recordCredential, f.record
 		again.configure(c)
 	})
-	for _, c := range trades {
-		status, _, body := broker.post(t, "/token", c.form, c.key)
-		expectTrade(t, c.name+" that names no project, of a limited member, while Dispatch is away", status, body, c.status, c.code, "")
-		f.expectNoGoodToken(t, c.session)
+	for _, when := range []string{"at the first failure", "once Dispatch is down after it"} {
+		for i, c := range trades {
+			if i == 0 && login != 0 {
+				c.status, c.code, login = login, "server_error", 0
+			}
+			status, _, body := broker.post(t, "/token", c.form, c.key)
+			expectTrade(t, c.name+" that names no project, of a limited member, "+when, status, body, c.status, c.code, "")
+			f.expectNoGoodToken(t, c.session)
+		}
+		d.standIn.SetDown(true)
+		again.pastCache()
 	}
 }
 

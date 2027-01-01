@@ -22,7 +22,10 @@ func legionKeyPolicyFrom(getenv func(string) string) (legionKeyPolicy, error) {
 	}
 }
 
-const legionKeyRefusal = "dedupe_key begins legion-, which only the Legion daemon's own broker token may publish under"
+const (
+	legionKeyRefusal      = "dedupe_key begins legion-, which only the Legion daemon's own broker token may publish under"
+	legionRegistryRefusal = "only a Legion daemon's own broker token may write the Legion agent registry"
+)
 
 type legionKeyDecision struct {
 	policy  legionKeyPolicy

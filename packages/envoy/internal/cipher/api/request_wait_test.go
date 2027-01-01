@@ -15,16 +15,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -336,6 +341,117 @@ func TestReadRequestWaitEndsWhenTheRequestMoves(t *testing.T) {
 	if end := arrived.Add(5 * time.Second); !step.Before(end) {
 		t.Fatalf("GET /v1/requests/{id}?wait=5 read again at %s, want the step after the move, before the wait's end at %s", step, end)
 	}
+}
+
+// heldReadRig is the copy of the broker that is not told of a loss. It has Dispatch's answers in its memory,
+// by the clock that its held reads step on. holder and sibling are two sessions of testApprover whose
+// credentials name PRIV, and request is holder's, for a reason of PRIV.
+type heldReadRig struct {
+	ts              *testServer
+	fake            *clocktest.Fake
+	stand           *projectaccesstest.Server
+	holder, sibling enrolled
+	request         string
+}
+
+func newHeldReadRig(t *testing.T) *heldReadRig {
+	t.Helper()
+	r := &heldReadRig{
+		fake:  clocktest.New(time.Now()),
+		stand: projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{"PRIV": privateTo(testApprover, hiddenInsider)}, nil),
+	}
+	r.ts, _ = hiddenServerOn(t, heldReadsOnFake{r.fake}, func(d *api.Deps) {
+		client := projectaccess.New(r.stand.URL, r.stand.Account, nil)
+		client.UseClock(r.fake.Now)
+		client.Keep(d.Machine.Store, nil, nil)
+		d.Machine.Projects = client
+	})
+	r.holder, r.sibling = r.ts.sessionAs(t, "holder", testApprover, "PRIV"), r.ts.sessionAs(t, "sibling", testApprover, "PRIV")
+	r.request = r.ts.askWith(t, r.holder, privReason, "SHARED_KEY", "pending").RequestID
+	return r
+}
+
+func privateTo(people ...string) projectaccesstest.Row {
+	return projectaccesstest.Row{Visibility: "private", Owner: "owner@example.com", Listed: people}
+}
+
+// loses has Dispatch take person off the list of PRIV, and stores the loss as the copy that is told of it
+// does.
+func (r *heldReadRig) loses(t *testing.T, person string) {
+	t.Helper()
+	r.stand.SetRow("PRIV", privateTo(slices.DeleteFunc([]string{testApprover, hiddenInsider}, func(listed string) bool { return listed == person })...))
+	loss := wire.AccessLoss{ID: uuid.NewString(), RecordedAt: time.Now(), Person: person, Project: "PRIV"}
+	if err := oauthstore.New(r.ts.Store.Pool).EndLost(t.Context(), []wire.AccessLoss{loss}); err != nil {
+		t.Fatalf("EndLost at the other copy: %v", err)
+	}
+}
+
+// requireUnknown wants got to be the answer that reader gets for an id no request has.
+func (r *heldReadRig) requireUnknown(t *testing.T, reader enrolled, got heldAnswer) {
+	t.Helper()
+	answers := map[string]answerRead{
+		"the held read":                 answerOf(t, got.status, got.body),
+		"a read of an id of no request": r.ts.as(t, reader, http.MethodGet, "/v1/requests/"+uuid.NewString()),
+	}
+	requireSameAnswers(t, "a read after the loss", answers)
+	requireAnswered(t, "the held read", answers["the held read"], http.StatusNotFound, "NOT_FOUND")
+}
+
+func TestAHeldReadIsCheckedAgainWhenItsWaitEnds(t *testing.T) {
+	t.Parallel()
+	const wait = 12 * time.Second
+	for _, row := range []struct {
+		name   string
+		loses  string
+		holder bool
+		hidden bool
+	}{
+		{name: "the person of a session that does not hold the request loses the project", loses: testApprover, hidden: true},
+		{name: "somebody else loses the project", loses: hiddenInsider},
+		{name: "the person of the session that holds the request loses the project", loses: testApprover, holder: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newHeldReadRig(t)
+			reader := r.sibling
+			if row.holder {
+				reader = r.holder
+			}
+			ends := r.fake.Now().Add(wait)
+			read := r.ts.startRead(t, reader.key, reader.id, "/v1/requests/"+r.request, "wait="+strconv.Itoa(int(wait/time.Second)))
+			heldStep(t, r.fake, read)
+			asked := r.stand.Calls()
+			r.loses(t, row.loses)
+			steps, got := heldToTheEnd(t, r.fake, read)
+			endsAt(t, steps, ends, "the request stays pending, so the read is held for its whole wait")
+			if row.hidden {
+				r.requireUnknown(t, reader, got)
+				return
+			}
+			if status := decode[wireRequestStatus](t, got.body); got.status != http.StatusOK || status.State != "pending" || status.RecordID == nil {
+				t.Errorf("the held read after the loss = %d %s; want 200 with the pending request", got.status, got.body)
+			}
+			if calls := r.stand.Calls(); calls != asked {
+				t.Errorf("Dispatch was asked %d times at the end of the wait; want 0, since the copy remembers the answers", calls-asked)
+			}
+		})
+	}
+}
+
+// TestAHeldReadAfterALossDoesNotSayThatTheRequestMoved is the loss and then the request's move to a session
+// of somebody else, both while the read waits.
+func TestAHeldReadAfterALossDoesNotSayThatTheRequestMoved(t *testing.T) {
+	t.Parallel()
+	r := newHeldReadRig(t)
+	successor := r.ts.sessionAs(t, "successor", hiddenInsider, "PRIV")
+	read := r.ts.startRead(t, r.sibling.key, r.sibling.id, "/v1/requests/"+r.request, "wait=5")
+	step := heldStep(t, r.fake, read)
+	r.loses(t, testApprover)
+	if _, err := r.ts.Store.Pool.Exec(t.Context(), `update requests set enrollment_id=$1 where id=$2`, successor.id, r.request); err != nil {
+		t.Fatalf("move the request to the successor: %v", err)
+	}
+	r.fake.Set(step)
+	r.requireUnknown(t, r.sibling, answerAtStep(t, r.fake, read, "the held read to answer at the step after the move"))
 }
 
 type ownerAndStateTracer struct {

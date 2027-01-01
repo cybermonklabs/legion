@@ -49,6 +49,11 @@ func unavailableBase(ref mergebot.BaseRun) error {
 	return fmt.Errorf("cannot read recorded base run %d attempt %d", ref.Run, ref.Attempt)
 }
 
+func baseFileReads(file *mergebot.FailedTargetsFile) bool {
+	cause := mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.FailedTargetEvidence{File: file}}}, nil)
+	return cause.Unknown == "" && len(cause.NoResult) == 0
+}
+
 func filesForRecordedBase(refs []mergebot.BaseRun, raw []archivedBaseFile) ([]mergebot.BaseFile, error) {
 	var files []mergebot.BaseFile
 	for _, ref := range refs {
@@ -56,7 +61,7 @@ func filesForRecordedBase(refs []mergebot.BaseRun, raw []archivedBaseFile) ([]me
 		for _, archive := range raw {
 			if archive.BaseRun == ref && archive.Job != "" && archive.File != nil && archive.File.Version == mergebot.FailedTargetsVersion &&
 				!archive.File.TargetsOnly && len(archive.File.BazelOptions) > 0 &&
-				mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.FailedTargetEvidence{File: archive.File}}}, nil).Unknown == "" {
+				baseFileReads(archive.File) {
 				files = append(files, mergebot.BaseFile{Run: ref.Run, Attempt: ref.Attempt, Job: archive.Job, File: archive.File})
 			}
 		}
@@ -141,7 +146,7 @@ func goalReplayedBase(e runEvidence, refs []mergebot.BaseRun, archives []archive
 			}
 			if slices.ContainsFunc(base, func(b mergebot.BaseFile) bool {
 				return b.Job == job.Name && slices.Equal(file.BazelOptions, b.File.BazelOptions) &&
-					slices.ContainsFunc(b.File.Targets, func(bt mergebot.FailedTarget) bool { return bt.Label == target.Label })
+					slices.ContainsFunc(b.File.Targets, func(bt mergebot.FailedTarget) bool { return bt.Label == target.Label && !bt.BuildServiceFailure() })
 			}) {
 				if leg.mismatch == nil {
 					leg.mismatch = make(map[string]bool)

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A version read with `task-identities=true` no longer answers 409 `DOC_SCHEMA` when a task run starts after a version whose text does not parse, holds no `plan_task` and stores an empty task run starts value. Such a version ends every task run, as a save treats it, so the read answers 200 and the Legion daemon can register the plan. `envoy-dispatch load-card-corpus` computes the task run starts of every version of each loaded document again, so the versions that an earlier load stored continue the runs of the versions it adds, and a value that this build would not store is removed.
+time: 2026-12-28T22:00:52Z
+custom:
+  Issue: INFRA-7368

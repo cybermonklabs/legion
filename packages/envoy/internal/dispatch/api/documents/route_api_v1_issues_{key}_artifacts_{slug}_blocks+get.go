@@ -1,0 +1,22 @@
+package documents
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+var _ = core.DeclareRoute(core.RouteDecl{
+	Method:       http.MethodGet,
+	Pattern:      "/api/v1/issues/{key}/artifacts/{slug}/blocks",
+	Caller:       core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:        core.SightPathForAPI,
+	Description:  "An issue document's blocks and tokens, by slug or unambiguous filename.",
+	Handler:      func(s *core.Server, w http.ResponseWriter, r *http.Request) { Of(s).GetArtifactBlocks(w, r) },
+	Successor:    core.DeletedFor(http.MethodGet, "/issues/{key}/artifacts?slug={slug}&include=blocks"),
+	Read:         core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: AsOfBlocksAtACut, WriteNote: core.DocsCompactionNote},
+	Shape:        core.RouteShape{Status: http.StatusOK, Response: []model.ArtifactBlock{}, Params: core.AsOfQuery{}},
+	AbsentFields: asof.BlockFields("/*"),
+})

@@ -1,4 +1,5 @@
 import { type BrokerEnvironment, usesTokenFile } from "@legion/cipher-client/environment";
+import { isOfTradeAfter, lastTradeBegun } from "@legion/cipher-client/token-client";
 import {
   type CanonicalScope,
   decodeRoleRequestAuthority,
@@ -23,14 +24,14 @@ import {
   sessionNatsCredential,
   sharedTokenFunctions,
   TRADE_DEADLINE_MS,
+  untilReplaced,
 } from "../nats-credential";
 import { type NativeClock, systemClock } from "./clock";
-import type { SignedIn } from "./role-links";
+import type { SignedIn } from "./mail-connection";
 
 export interface BrokerSignInOptions {
   readonly env: BrokerEnvironment;
   readonly session: BrokerSessionName;
-  /** Those of the package's shared broker client unless the host has a client of its own. */
   readonly tokens?: NatsTokenFunctions;
   readonly servers: readonly string[];
   readonly connectionName: string;
@@ -56,8 +57,12 @@ export function brokerSignIn(
       return;
     }
   };
-  const clock = dialClock(options.clock ?? systemClock);
-  const open = async (broker: SessionNatsCredential, signal: AbortSignal | undefined) => {
+  const { clock = systemClock } = options;
+  const open = async (
+    broker: SessionNatsCredential,
+    signal: AbortSignal | undefined,
+    isReplaced: () => boolean = () => false
+  ) => {
     await broker.ready({ waitForReady: true, ...(signal === undefined ? {} : { life: signal }) });
     const credential = { kind: "broker", broker } as const;
     return connectNats(
@@ -73,7 +78,11 @@ export function brokerSignIn(
       },
       natsConnectionOptions({ servers, name: connectionName, credential }),
       { ...NATS_DIAL_PLAN, budgetMs: TRADE_DEADLINE_MS },
-      { credential, clock, stopped: () => signal?.aborted === true }
+      {
+        credential,
+        clock: dialClock(clock),
+        stopped: () => signal?.aborted === true || isReplaced(),
+      }
     );
   };
   let hasDropped = false;
@@ -85,16 +94,23 @@ export function brokerSignIn(
     for (;;) {
       signal?.throwIfAborted();
       let isOpen = false;
-      const own = tokensOfOneRights(shared, (token) => {
+      const own = tokensOfOneRights(shared, sessionName(session), clock, (token) => {
         if (!isOpen && hasDropped) return;
         if (!isOpen) hasDropped = true;
         shared.drop(token);
       });
       const credential = brokerNatsCredential(env, session, undefined, undefined, own.tokens);
-      const connection = await open(credential, signal);
+      const current = () => own.areStill(shared.held(sessionName(session)));
+      const isReplaced = () => shared.tradeBeforeRedial === true && !current();
+      let connection: NatsConnection;
+      try {
+        connection = await open(credential, signal, isReplaced);
+      } catch (error) {
+        if (signal?.aborted !== true && isReplaced()) continue;
+        throw error;
+      }
       isOpen = true;
       hasDropped = false;
-      const current = () => own.areStill(shared.held(sessionName(session)));
       let isTaken = false;
       try {
         isTaken = current();
@@ -105,7 +121,9 @@ export function brokerSignIn(
       return {
         connection,
         rights: own.rights(),
+        pathChange: own.pathChange,
         current,
+        refresh: own.refresh,
         follow: (changed) => {
           own.onOthers(changed);
           return keepNatsCredential(connection, credential, warn);
@@ -117,26 +135,68 @@ export function brokerSignIn(
 
 function tokensOfOneRights(
   shared: NatsTokenFunctions,
+  session: string,
+  clock: NativeClock,
   drop: NatsTokenFunctions["drop"]
 ): {
   readonly tokens: NatsTokenFunctions;
   readonly rights: () => CanonicalScope | undefined;
+  readonly pathChange: () => bigint | undefined;
   readonly areStill: (token: NatsToken | undefined) => boolean;
   readonly onOthers: (tell: () => void) => void;
+  readonly refresh: (signal: AbortSignal) => Promise<boolean>;
 } {
   let first: { readonly rights: Rights | undefined } | undefined;
   let onOthers: (() => void) | undefined;
+  let pending: Promise<NatsToken> | undefined;
+  let newest: NatsToken | undefined;
+  const trade = async (signal?: AbortSignal, waitForReady?: boolean): Promise<NatsToken> => {
+    const request = shared.trade(signal, waitForReady);
+    pending = request;
+    try {
+      newest = await request;
+      return newest;
+    } finally {
+      if (pending === request) pending = undefined;
+    }
+  };
   const areStill = (token: NatsToken | undefined) =>
     token === undefined || first === undefined || rightsOf(token)?.text === first.rights?.text;
+  const tradeAnew = async (signal: AbortSignal): Promise<boolean> => {
+    const called = lastTradeBegun();
+    if (pending !== undefined) {
+      try {
+        await pending;
+      } catch {
+        signal.throwIfAborted();
+      }
+    }
+    signal.throwIfAborted();
+    const held = shared.held(session);
+    if (held !== undefined) shared.drop(held);
+    let token = await trade(signal, true);
+    if (!isOfTradeAfter(token.token, called)) {
+      shared.drop(token);
+      token = await trade(signal, true);
+    }
+    signal.throwIfAborted();
+    return areStill(token);
+  };
   return {
     tokens: {
+      tradeBeforeRedial: shared.tradeBeforeRedial,
+      stood: (token) => shared.stood?.(token),
+      refused: (token) => shared.refused?.(token),
       trade: async (signal, waitForReady) => {
-        const token = await shared.trade(signal, waitForReady);
+        const token = await trade(signal, waitForReady);
         if (!areStill(token)) {
           const tell = onOthers;
           onOthers = undefined;
           tell?.();
-          return untilReplaced(signal);
+          return untilReplaced(
+            signal,
+            "the session has other rights now, and no connection under them yet"
+          );
         }
         first ??= { rights: rightsOf(token) };
         return token;
@@ -148,20 +208,31 @@ function tokensOfOneRights(
       drop,
     },
     rights: () => first?.rights?.scope,
+    pathChange: () => {
+      const place = (shared.held(session) ?? newest)?.token.pathPlace ?? undefined;
+      return place === undefined ? undefined : BigInt(place);
+    },
     areStill,
+    refresh: async (signal) => {
+      const expired = Promise.withResolvers<never>();
+      const life = new AbortController();
+      const cancel = clock.setTimer(TRADE_DEADLINE_MS, () => {
+        life.abort();
+        expired.reject(new LoggableError(`no new token came within ${TRADE_DEADLINE_MS} ms`));
+      });
+      try {
+        return await Promise.race([
+          tradeAnew(AbortSignal.any([signal, life.signal])),
+          expired.promise,
+        ]);
+      } finally {
+        cancel();
+      }
+    },
     onOthers: (tell) => {
       onOthers = tell;
     },
   };
-}
-
-function untilReplaced(signal: AbortSignal | undefined): Promise<never> {
-  const { promise, reject } = Promise.withResolvers<never>();
-  const end = () =>
-    reject(new LoggableError("the session has other rights now, and no connection under them yet"));
-  if (signal === undefined || signal.aborted) end();
-  else signal.addEventListener("abort", end, { once: true });
-  return promise;
 }
 
 function dialClock(clock: NativeClock): NatsDialClock {

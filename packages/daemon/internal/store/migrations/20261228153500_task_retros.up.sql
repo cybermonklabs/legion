@@ -4,8 +4,7 @@
 -- active plans with several merging tasks finish, and let the open task retros finish: the earlier
 -- daemon cannot resume those plans or serve more than one retro in the same run. After the way
 -- back, the database keeps the completed task retro records, and keeps the explicit merges="false"
--- choices as long as the rollback leaves the plan tables; the earlier daemon reads neither. This
--- migration asks for nothing in step 6 of docs/kubernetes/the-ways-back-a-rollback-runs.md: where
+-- choices as long as the rollback leaves the plan tables; the earlier daemon reads neither. where
 -- the rollback drops the plan tables, give the plans again once a later upgrade has started this
 -- release's daemons again.
 --

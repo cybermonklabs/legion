@@ -18,15 +18,20 @@ import {
   useState,
 } from "react";
 
+import { roomOver } from "../../components/focus-place";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
 import {
+  refusesTyping,
   replaceInTextarea,
   replaceInTextareaOrNote,
   type TextareaEditor,
 } from "../conversation/textarea-edit";
+import { dateInsertion } from "../refs/date-mention";
 import { RefKindIcon } from "../refs/kind-icons";
+import { LazyDateMentionPicker, type OpenDateMention } from "../refs/LazyDateMentionPicker";
+import { showInList } from "../refs/list-under-field";
 import { RefPartsControl, RefPickerNotes, RefRowDetail, RefRowLabel } from "../refs/RefPickerList";
 import {
   insertionText,
@@ -56,6 +61,32 @@ export function writeTriggerPick(
 
 const WRITING = dispatchWritingBox("agent-live-composer", "agent-message");
 
+const EDGE_PX = 8;
+
+function isSeenIn(list: HTMLElement, row: HTMLElement): boolean {
+  const { bottom, top } = list.getBoundingClientRect();
+  const at = row.getBoundingClientRect();
+  return at.bottom > top && at.top < bottom;
+}
+
+function keepInSight(list: HTMLElement | null): (() => void) | undefined {
+  if (list === null) return undefined;
+  const fit = () => {
+    const chosen = list.querySelector<HTMLElement>('[role="option"][aria-selected="true"]');
+    const seen = chosen !== null && isSeenIn(list, chosen);
+    list.style.setProperty("--available-height", `${roomOver(list) - EDGE_PX}px`);
+    if (seen) showInList(chosen);
+  };
+  fit();
+  const sizes = new ResizeObserver(fit);
+  if (list.offsetParent !== null) sizes.observe(list.offsetParent);
+  window.addEventListener("resize", fit);
+  return () => {
+    sizes.disconnect();
+    window.removeEventListener("resize", fit);
+  };
+}
+
 function doorChars(door: RefPickerDoor): string {
   const trigger = REF_PICKER_TRIGGERS.find((candidate) => candidate.door === door);
   if (trigger === undefined) throw new Error(`no trigger opens the ${door} door`);
@@ -73,20 +104,27 @@ interface Doors {
   dismissed: StandingTrigger | undefined;
 }
 
-function doorMatcher(door: RefPickerDoor, doors: RefObject<Doors>): Unstable_TriggerMatcher {
+function doorMatcher(
+  door: RefPickerDoor,
+  doors: RefObject<Doors>,
+  input: RefObject<HTMLTextAreaElement | null>
+): Unstable_TriggerMatcher {
   return (text, _trigger, cursor) => {
-    const found = readTrigger(text, cursor);
+    const box = input.current;
+    const draft = box?.value ?? text;
+    const caret = Math.min(cursor, box?.selectionStart ?? cursor);
+    const found = readTrigger(draft, caret);
     const shut = doors.current.dismissed;
     if (shut !== undefined) {
       const same = found?.start === shut.start && found.chars === shut.chars;
-      const parked = cursor === shut.start && text.startsWith(shut.chars, shut.start);
+      const parked = caret === shut.start && draft.startsWith(shut.chars, shut.start);
       if (same || parked) return null;
       doors.current.dismissed = undefined;
     }
     if (found === undefined || found.door !== door) return null;
     doors.current.inAddress[door] = found.inAddress;
     doors.current.standing[door] = { chars: found.chars, start: found.start };
-    return { endOffset: cursor, offset: found.start, query: found.query };
+    return { endOffset: caret, offset: found.start, query: found.query };
   };
 }
 
@@ -102,23 +140,26 @@ function RefRow({
   row: RefPickerRow;
 }): ReactNode {
   const highlighted = unstable_useTriggerPopoverScopeContext().highlightedIndex === index;
+  const shownAt = highlighted ? index : undefined;
   const element = useRef<HTMLDivElement>(null);
   useEffect(() => {
     // that box, and moves no box the page's place-keeping watches.
-    if (highlighted) element.current?.scrollIntoView?.({ block: "nearest" });
-  }, [highlighted]);
+    if (shownAt !== undefined) element.current?.scrollIntoView?.({ block: "nearest" });
+  }, [shownAt]);
   return (
-    <ComposerPrimitive.Unstable_TriggerPopoverItem asChild index={index} item={item}>
+    <ComposerPrimitive.Unstable_TriggerPopoverItem
+      asChild
+      index={index}
+      item={item}
+      onMouseDown={(event) => event.preventDefault()}
+      tabIndex={-1}
+    >
       <div
-        aria-selected={highlighted}
         className={`flex min-h-11 w-full items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm ${cardHoverBorder} ${
           highlighted ? `${selectedCardBg} ${selectedCardBorder}` : card
         }`}
         data-ref-kind={row.kind}
-        onMouseDown={(event) => event.preventDefault()}
         ref={element}
-        role="option"
-        tabIndex={-1}
         title={row.kind === "agent" ? row.agent?.sessionId : undefined}
       >
         <RefKindIcon kind={row.kind} />
@@ -127,7 +168,9 @@ function RefRow({
           <RefRowDetail className="self-stretch" row={row} />
         </span>
         <RefPartsControl picker={picker} row={row} />
-        <span className="sr-only"> {REF_PICKER_DEFAULT_WORDS.kinds[row.kind]}</span>
+        {row.kind === "date" ? null : (
+          <span className="sr-only"> {REF_PICKER_DEFAULT_WORDS.kinds[row.kind]}</span>
+        )}
       </div>
     </ComposerPrimitive.Unstable_TriggerPopoverItem>
   );
@@ -205,6 +248,7 @@ export function ReferenceTriggers({
   input: RefObject<HTMLTextAreaElement | null>;
   keys: RefObject<ReferenceKeys | null>;
 }): ReactNode {
+  const [dateRequest, setDateRequest] = useState<OpenDateMention>();
   const [opened, setOpened] = useState<{ door: RefPickerDoor; query: string } | undefined>(
     undefined
   );
@@ -220,6 +264,33 @@ export function ReferenceTriggers({
     caret: text.length,
     delivers: WRITING.delivers,
     enabled: opened !== undefined,
+    onDatePick: () => {
+      const box = input.current;
+      if (box === null) return false;
+      const before = box.value;
+      const end = box.selectionStart;
+      const found = readTrigger(before, end);
+      if (found?.door !== "parties" || found.inAddress) return false;
+      const range = { end, start: found.start, trigger: before.slice(found.start, end) };
+      doors.current.dismissed = { chars: found.chars, start: found.start };
+      setDateRequest({
+        anchor: box,
+        focus: box,
+        onPick: (date) => {
+          if (!box.isConnected || box.value !== before || refusesTyping(box)) return false;
+          const { start, text } = dateInsertion(date, range);
+          return writeTriggerPick(
+            box,
+            start,
+            end,
+            text,
+            before.startsWith(" ", end),
+            replaceInTextarea
+          );
+        },
+      });
+      return true;
+    },
     text,
   });
 
@@ -248,11 +319,11 @@ export function ReferenceTriggers({
   });
   const matchers = useMemo<Record<RefPickerDoor, Unstable_TriggerMatcher>>(
     () => ({
-      all: doorMatcher("all", doors),
-      issues: doorMatcher("issues", doors),
-      parties: doorMatcher("parties", doors),
+      all: doorMatcher("all", doors, input),
+      issues: doorMatcher("issues", doors, input),
+      parties: doorMatcher("parties", doors, input),
     }),
-    []
+    [input]
   );
   const onDismiss = useCallback((door: RefPickerDoor) => {
     doors.current.dismissed = doors.current.standing[door];
@@ -277,6 +348,10 @@ export function ReferenceTriggers({
       const { selectionStart: caret, value } = box;
       const found = readTrigger(value, caret);
       if (found?.door !== door) return false;
+      if (rows.get(item.id)?.kind === "date") {
+        pickerNow.current.take(item.id);
+        return true;
+      }
       return writeTriggerPick(
         box,
         found.start,
@@ -286,7 +361,7 @@ export function ReferenceTriggers({
         replaceInTextarea
       );
     },
-    [formatters, input]
+    [formatters, input, rows]
   );
 
   const highlighted = useRef<string | undefined>(undefined);
@@ -343,10 +418,11 @@ export function ReferenceTriggers({
           adapter={adapter}
           aria-label="References"
           char={chars}
-          className={`absolute right-0 bottom-full left-0 z-10 mb-2 flex max-h-72 flex-col gap-1 overflow-y-auto rounded-lg border p-1 shadow-lg ${card}`}
+          className={`absolute right-0 bottom-full left-0 z-(--layer-popup) mb-2 flex max-h-[min(18rem,var(--available-height))] flex-col gap-1 overflow-y-auto rounded-lg border p-1 shadow-lg ${card}`}
           isLoading={picker.state === "loading"}
           key={chars}
           matcher={matchers[door]}
+          ref={keepInSight}
         >
           <ComposerPrimitive.Unstable_TriggerPopover.Directive formatter={formatters[door]} />
           <ComposerPrimitive.Unstable_TriggerPopoverItems className="contents">
@@ -363,6 +439,9 @@ export function ReferenceTriggers({
           />
         </ComposerPrimitive.Unstable_TriggerPopover>
       ))}
+      {dateRequest === undefined ? null : (
+        <LazyDateMentionPicker request={dateRequest} onClose={() => setDateRequest(undefined)} />
+      )}
     </>
   );
 }

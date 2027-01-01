@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
-	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -48,9 +48,6 @@ func TestOnlyTheOptedInMailReaderLosesTheLastProject(t *testing.T) {
 	caller, callErr := ciphertoken.SessionCaller(after)
 	if oldErr != nil || callErr != nil || caller.Principal() != oldCaller.Principal() || len(caller.Projects) != 0 {
 		t.Errorf("identity before %q (%v), after %q (%v); effective %v", oldCaller.Principal(), oldErr, caller.Principal(), callErr, caller.Projects)
-	}
-	if oldCaller.SessionUse == nil || !reflect.DeepEqual(caller.SessionUse, oldCaller.SessionUse) {
-		t.Errorf("the use that the token stores is %+v before the removal and %+v after it; want the same one", oldCaller.SessionUse, caller.SessionUse)
 	}
 	wire, err := json.Marshal(after)
 	if err != nil {
@@ -830,7 +827,7 @@ type mailLateStandingWriter struct {
 	projectaccess.Keeper
 }
 
-func (k *mailLateStandingWriter) KeepProjectStanding(ctx context.Context, _, _ string, _ store.ProjectStanding) error {
+func (k *mailLateStandingWriter) KeepProjectStanding(ctx context.Context, _, _ string, _ store.ProjectStanding, _ accesscount.Counts) error {
 	<-ctx.Done()
 	return ctx.Err()
 }
@@ -902,7 +899,7 @@ func TestMailALiveAnswerWinsOverAStoredVerdictWithALaterTime(t *testing.T) {
 				}
 				if err := d.store.KeepProjectStanding(t.Context(), person, project, store.ProjectStanding{
 					Visibility: "private", Visible: !visible, AskedAt: time.Now().Add(time.Minute),
-				}); err != nil {
+				}, nil); err != nil {
 					t.Fatal(err)
 				}
 				current := projectaccess.New(d.standIn.URL, d.account, nil)

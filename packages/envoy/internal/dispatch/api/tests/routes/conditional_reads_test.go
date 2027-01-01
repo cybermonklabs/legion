@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 )
@@ -33,13 +34,14 @@ var routeCacheControls = map[string]string{
 }
 
 var routesWithTheirOwnValidator = map[string]bool{
-	"GET /api/v2/artifacts/{id}/comments": true,
-	"GET /api/v2/comments/{id}/body":      true,
-	"GET /api/v2/issues/{key}/comments":   true,
-	"GET /api/v2/issues/{key}/events":     true,
-	"GET /api/v2/issues/{key}/references": true,
-	"GET /api/v2/me/inbox":                true,
-	"GET /api/v2/reference-targets":       true,
+	"GET /api/v2/artifacts/{id}/comments":      true,
+	"GET /api/v2/comments/{id}/body":           true,
+	"GET /api/v2/issues/{key}/comments":        true,
+	"GET /api/v2/issues/{key}/comment-threads": true,
+	"GET /api/v2/issues/{key}/events":          true,
+	"GET /api/v2/issues/{key}/references":      true,
+	"GET /api/v2/me/inbox":                     true,
+	"GET /api/v2/reference-targets":            true,
 }
 
 type conditionalRead func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder
@@ -366,7 +368,7 @@ func TestAnAnswerThatCarriesItsOwnETagKeepsIt(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	for _, row := range []core.RouteRowForTest{ownTag, ownCacheControl} {
-		for _, route := range api.MountRowForTest(row) {
+		for _, route := range requestkit.MountRowForTest(row) {
 			if !core.ApiRouteTagsItsAnswersForTest(route) {
 				t.Fatalf("%s %s is no route the conditional-read layer serves, so the test reads no layer", route.Method, route.Pattern)
 			}
@@ -413,7 +415,7 @@ func TestAnErrorThatCarriesItsOwnETagIsNotMadeStorable(t *testing.T) {
 		core.WriteErrorForTest(w, r, apicode.InternalError, "internal server error")
 	}
 	mux := http.NewServeMux()
-	for _, route := range api.MountRowForTest(failing) {
+	for _, route := range requestkit.MountRowForTest(failing) {
 		if !core.ApiRouteTagsItsAnswersForTest(route) {
 			t.Fatalf("%s %s is no route the conditional-read layer serves, so the test reads no layer", route.Method, route.Pattern)
 		}
