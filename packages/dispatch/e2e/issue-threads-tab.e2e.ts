@@ -31,7 +31,9 @@ import {
   resolveComment,
 } from "./api";
 import { apiPath } from "./api-path";
+import { selectWords } from "./ask-card";
 import { expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
+import { pressFaults } from "./design-audits";
 import { threadCard } from "./editor";
 import {
   control,
@@ -738,8 +740,72 @@ const SHELL_POLL = "/api/v1/credential-requests";
 
 const AGENT_POLL = "/api/v1/agents/states";
 
+const ONE_THREAD_READS: readonly string[] = [
+  "/api/v1/asks/:id",
+  "/api/v1/comments/:id",
+  "/api/v1/messages/:id",
+];
+
+// SLOW(>=2s): it seeds 21 threads and loads their Threads tab four times at two widths.
+test("Show more of the Threads tab is the page's shared control, its last page gives the focus to the first new row, by key and by pointer, and on a phone its press area is its own; words selected in that row's open thread go into its reply box by Quote reply", async ({
+  browser,
+}) => {
+  const { key, newest } = await seedMirrors(21);
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1440 },
+  });
+  try {
+    const page = await alice.newPage();
+    const rows = list(page).locator("[data-inbox-row]");
+    const more = list(page).locator("[data-issue-threads-more]");
+    await page.goto(threadsAt(key));
+    await expect(rows).toHaveCount(20);
+    await expect
+      .soft(more, "Show more is the control the page's other lists show")
+      .toHaveAttribute("data-design-inline", "show-more");
+    const firstNew = row(page, nth(newest, 20));
+    for (const by of ["key", "pointer"] as const) {
+      await page.goto(threadsAt(key));
+      await expect(rows).toHaveCount(20);
+      if (by === "pointer") {
+        await more.click();
+      } else {
+        await more.focus();
+        await page.keyboard.press("Enter");
+      }
+      await expect(more, `${by}: the last page takes Show more away`).toHaveCount(0);
+      await expect(rows).toHaveCount(21);
+      await expect.soft(firstNew, `${by}: the first new row has the focus`).toBeFocused();
+    }
+
+    await firstNew.click();
+    const words = "caught up after the restart";
+    await expect(pane(page).getByText(`Mirror 1 ${words}.`)).toBeVisible();
+    await selectWords(pane(page).locator(".dispatch-markdown").first(), words);
+    await page.locator('[data-selection-bar] [data-selection-action="Quote reply"]').click();
+    await expect(pane(page).getByRole("textbox", { name: /^Reply/ })).toHaveValue(
+      new RegExp(`^> ${words}\\n`)
+    );
+
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(threadsAt(key));
+    await expect(rows).toHaveCount(20);
+    expect(
+      await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+      "SETUP: the window has a coarse pointer, so the press areas stand"
+    ).toBe(true);
+    expect(
+      await pressFaults(more, "#issue-threads-panel :is(a[href], button, input)"),
+      "Show more's press area on a phone"
+    ).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): it seeds 101 threads and an ask, and runs the page's clock until it starts no request, then 15 s more.
-test("a first load of the Threads tab reads one page of each kind of thread, no older page and no list of every ask, in at most 40 requests and 2 MB of JSON, and starts nothing later but the shell's poll and the poll of the asking agent's state, which the question the tab shows first names", async ({
+test("a first load of the Threads tab reads one page of each kind of thread, no older page, no list of every ask and no row's own thread but the one it opens, in at most 40 requests and 2 MB of JSON, and starts nothing later but the shell's poll and the poll of the asking agent's state, which the question the tab shows first names", async ({
   browser,
 }, testInfo) => {
   const { key } = await seedMirrors(101);
@@ -803,6 +869,18 @@ test("a first load of the Threads tab reads one page of each kind of thread, no 
           .filter((url) => url.pathname.endsWith("/asks") && url.searchParams.get("thread") !== "1")
           .map(String),
         "the first load reads no list of every ask"
+      )
+      .toEqual([]);
+    expect
+      .soft(
+        traffic.requests
+          .filter(
+            (sent) =>
+              ONE_THREAD_READS.includes(sent.route) &&
+              new URL(sent.path, "http://dispatch").pathname !== `/api/v1/asks/${ask.id}`
+          )
+          .map((sent) => sent.path),
+        "the first load reads no row's own thread but the ask it opens"
       )
       .toEqual([]);
     expect.soft(traffic.total(), `requests under /api/: ${routes}`).toBeLessThanOrEqual(40);
