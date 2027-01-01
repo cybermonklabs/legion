@@ -51,7 +51,7 @@ export function usePropertyFolds(drawerBox: HTMLElement | null): PropertyFolds {
     const openForRow = (event: Event) => {
       if (!(event instanceof CustomEvent)) return;
       const group = GROUP_OF_ROW[event.detail as DetailsRow];
-      if (group === undefined || latest.current.isOpen(group)) return;
+      if (group !== null) return;
       flushSync(() => latest.current.setOpen(group, true));
     };
     drawerBox.addEventListener(DETAILS_ROW_REQUEST_EVENT, openForRow);
