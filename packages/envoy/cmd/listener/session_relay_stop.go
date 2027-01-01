@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// settleAnsweredProbes waits, for wait at most, until each message that a relay paused on and that its session has
-// answered since is confirmed to the server. The loss of ownership ends the relays, and with them a confirmation that
-// still waits for a read of the consumer.
 func (m *sessionRelays) settleAnsweredProbes(ctx context.Context, wait time.Duration) {
 	if m == nil || m.cancel == nil || !m.holdsProbe(func(*relayFrame) bool { return true }) {
 		return

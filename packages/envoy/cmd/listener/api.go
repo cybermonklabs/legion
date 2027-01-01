@@ -3164,6 +3164,7 @@ func (d *listenerDeps) registerSession(
 		deliveryWarnings = append(deliveryWarnings, registered.delivery.warnings...)
 		if answeredPass {
 			if registered.delivery.answer != nil {
+				gap = gap || d.consumers.gaps.owesTopicGap(body.SessionID)
 				registered.delivery.answer.Gap = &gap
 			}
 			registered.delivery.warnings, registered.delivery.wasStopped, registered.delivery.made = deliveryWarnings, wasStopped, made
@@ -3235,7 +3236,7 @@ func (d *listenerDeps) registerPass(
 	if previous, err := d.sessions.Get(body.SessionID); err == nil && !notice.recordedHere(previous.ToldResumeGap) {
 		told = previous.ToldResumeGap
 	}
-	outcome, refusal, unlock := d.consumers.register(ctx, d, body, plan.Topics, plan.WasStopped, told)
+	outcome, refusal, unlock := d.consumers.register(ctx, d, body, plan, told)
 	defer func() { unlock() }()
 	wrote := false
 	defer func() {

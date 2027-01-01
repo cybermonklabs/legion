@@ -73,7 +73,8 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   Before a full rewind at the acknowledgement floor, the relay honors any recorded NAK delay, retires the probe token, and acknowledges a recorded `done` only when the consumer incarnation, stream identity and exact stored message still match.
   Where a listener's stop itself ends the relay, the relay settles a recorded `done` within that stop, with the same checks (`settleProbe`).
   Once the stop has begun, these checks read the consumer by its name (`bus.SessionConsumers.InfoByName`), which leaves a replacement that another listener left open for the next restart to finish.
-  Where the receive term ends before that, as at the clean stop of the pod that holds the lease, the relay settles nothing, and the next listener sends the host the message again.
+  A clean stop gives the relays a share of its time to settle before the receive term ends (`settleAnsweredProbes`).
+  Where the term ends before a relay has settled, as when the lease is lost, the relay settles nothing, and the next listener sends the host the message again.
   If the message owes a take receipt when the probe settles, whatever the probe's own reply owed, the relay publishes the receipt before acknowledging the matching frame.
   Every acknowledgement of a message that the session answered passes `sessionRelays.acknowledgeAnswered` (`cmd/listener/relay_answered.go`).
   The first answer after a notice of missing messages is acknowledged only once the write that removes that notice's mark from the known-session record is stored, since a mark that stayed would keep a later loss untold.
@@ -138,7 +139,8 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   In both cases each later heartbeat takes the full path until one succeeds, and a session whose heartbeats are refused meanwhile can lapse, where the entry write of the unchanged path alone would have kept it live.
   The entry's write keeps the rest of the request's 3.5 seconds (`sendRequestBudget`), and a hub that does not answer is asked for at most one read of the interest row and one of the consumer for each session in a heartbeat's 90 seconds, and for four stream reads a second for all sessions together, which share them.
   So a filter that a late update makes wrong unseen stays wrong for at most 15 minutes and the wait for the next heartbeat (90 seconds, `contracts.SessionHeartbeat`) while the hub answers in that time, whether that update was overtaken, was sent before a take-over, came from a second live listener of the session, or only looked made because the consumer already showed its list.
-  Events published meanwhile on a topic that the filter lacks do not come back to the session, and nothing tells the session.
+  Events published meanwhile on a topic that the filter lacks do not come back to the session.
+  The registration, restart or repair that puts the topic back tells the session a gap for them ("Gap notices").
   A late update can also bring back a topic that the session has left, and then the session's client is sent the events on it until the filter is set right, and answers them `done` without showing them.
   The bound costs each live session one full registration in 10 to 15 minutes: about eleven requests to the hub beyond an unchanged heartbeat's, which are nine reads (two of the stream, three of the consumer and four of the stores) and a write each of its interest row and its known-session record, both past their refresh ages by then (`store.InterestRefreshAge`, `session.KnownSessionRefreshAge`).
   It sends no filter update where the filter is right.
@@ -189,20 +191,20 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   Where it then reads a stream with another identity than at its first read, that start is a sequence of the old stream, and the consumer starts at the new stream's first message.
   A saved start stays in the listener's memory until a create of this listener is answered, a restart or a registration keeps a consumer it finds, or a deregistration records it.
   It knows neither its stream nor what the session confirmed at another listener since.
-  Five orders stay open in the fixed naming mode:
+  In these orders a message can still be lost with nobody told:
 
-  - Another listener makes the consumer again from a later start between the restart's two updates of `AckWait`.
-    The second is refused, the restart fails and saves no start, and the next one keeps that consumer, so the unconfirmed messages before its start are not delivered.
+  - The stream is made again before a create from a saved start, which can then skip the new stream's first messages.
 
-  - The consumer is gone at the first of the two updates, another listener makes it from a later start, and the restart then fails before that consumer is deleted, as where its record cannot be written or the delete is refused.
-    The next one keeps that consumer, with the same loss.
+  - Another process makes the consumer from a later start, between a restart's two updates of `AckWait`, or after the consumer was found gone and before the restart fails.
+    The next restart keeps that consumer, so the unconfirmed messages before its start are not delivered.
 
-  - The restart is to replace the consumer, its delete gets no answer, and the server never makes that delete.
-    Where the session followed a new topic meanwhile, and another process's waiting pull request passed a message on it, the filter's correction puts the topic on the old consumer and the next restart keeps that one, so the message is not delivered.
+  - A restart saves a start and fails, and the session goes on at another listener and comes back.
+    A create from the saved start repeats messages that the session confirmed there, and on a stream made again meanwhile it can skip some that it did not.
 
-  - The restart saves a start and then fails, as where its create fails, and the stream is made again: a create from the saved start can skip the new stream's first messages.
+  - The consumer is gone and no record says where it stood, as where the record could not be written, or where a delete with no answer was made late.
 
-  - The restart saves a start and then fails, and the session goes on at another listener and comes back: a create from the saved start repeats messages that the session confirmed there.
+  - A listener stops, or the session's registration ends, before the session has heard of a gap that it is owed.
+    The gap for a lost topic is known only to the process that found it, so the session is not told either where that process neither relays to it nor answers its next heartbeat.
 
   A restart that cannot write the record deletes nothing.
   The restart's write holds only over the record it read: where another writer's record came first, the restart reads the consumer again, and the record too unless the consumer is gone.
@@ -2260,6 +2262,7 @@ A gap is a notice to a session that messages may be missing, not a count of lost
    A heartbeat on the unchanged path judges the gap by no such read: it tells that gap from the first sequence the listener holds, at the first heartbeat after the read that shows it (below).
    The answer also tells the gap the consumer's start reports, as when the start creates a consumer below the stream's first sequence, and without a resume point it tells only that one; `Ensure` reports no gap for a consumer that exists.
    Where the walk has seen each message after the position, neither of these is a gap (`sessionRelays.frontGap`, "The expiry walk"): a quiet session's resume point falls below the stream's first sequence with nothing lost.
+   The answer also tells a gap where the consumer had lost a topic, in this registration or in a call since the last notice (below).
    The answer also tells a gap where the resume point names another stream than the current one, where the stream is known to have lost the message at the resume point, and where the consumer's start was clamped; the registration records none of these as told, so each full registration that sends such a point is told the gap again, and each such answer counts.
 
 2. A frame.
@@ -2271,6 +2274,7 @@ A gap is a notice to a session that messages may be missing, not a count of lost
    Where such a start and an older gap both wait for that frame, the frame has the key of the start.
    A gap that a start or a create of the relay read waits for that frame too, and each is judged by itself, at the position and first sequence where it was found (`startNotice`).
    It ends with the relay where the relay ends before that frame: `gap` counts the notices sent, and a session that sends a resume point is told by its registration.
+   The next frame tells the gap that a lost topic leaves, where no answer told it first.
    A frame that has no room for its gap, and has room for its message without it, goes out without it: the gap waits for the next frame, and counts there alone (`takeGapOff`).
    The notice a message too large to frame goes out as carries the frame's headers, `Envoy-Gap` among them, and tells its gap as a frame does, counted once at its publish (`gapNotices.frameSent`).
    A pause probe sends the frame again, with the notice it told, and counts that notice no second time (`sendProbe`).
@@ -2285,6 +2289,13 @@ A gap is a notice to a session that messages may be missing, not a count of lost
    A gap that the answer leaves out for a later notice, and one that a frame too large for it goes out without, count nothing.
 
 An answer's gap counts once the answer has left the listener (`writeToldAnswer`): one whose write or flush fails counts nothing, and leaves the next frame's gap to count by itself.
+
+A session's consumer has lost a topic where a registration, a filter write, a restart or a repair finds it past its start and without a topic that the session's stored row held and that the call puts back (`bus.SessionConsumerStep.LostTopics`, `sessionDelivery.noteLostTopics`).
+A filter update that landed late, or one that another listener made from an older row, leaves the consumer so, and a pull can then have passed a message on that topic.
+The listener logs a WARN line that names the topics, keeps the owed gap in its memory, and sends the session's next heartbeat to the full path.
+The next answer or frame that tells a gap settles it.
+The comparison cannot say whether a message was on the topic, so the session can be told where nothing was missed: also where a build adds a subject to what a repository wildcard takes, and where two registrations of one session at the same moment leave a topic off between them.
+A topic that the session follows anew, or that the call drops, is no lost one.
 
 #### Keyed notices
 
