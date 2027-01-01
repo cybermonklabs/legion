@@ -89,9 +89,10 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			}
 			continue
 		}
-		if recorded := records[fact.Key]; recorded != nil {
+		readTask := w.taskSnapshotOnce(fact.Key)
+		if recorded := records[fact.Key]; recorded != nil && (recorded.Behind(fact.Seq) || !rootLostItsLabel(recorded, fact)) {
 			var err error
-			if fact, err = w.readTaskBinding(ctx, fact, *recorded); err != nil {
+			if fact, err = w.readTaskBinding(ctx, readTask, fact, *recorded); err != nil {
 				w.log.Warn("could not read whether a task binds the listed root; the issue reconcile reads it again", "issue", fact.Key, "error", err)
 				w.taskIssues.deferAdmissionRead(fact.Key)
 				continue
@@ -126,7 +127,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		if w.taskIssues != nil && recorded != nil && recorded.Parent != nil && *recorded.Parent == fact.Parent &&
 			recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
-			settled, err := w.recoverListedTaskChildTodo(ctx, fact)
+			settled, err := w.recoverListedTaskChildTodo(ctx, readTask, fact)
 			if err != nil {
 				w.log.Warn("could not settle the child before admitting its listed todo", "issue", fact.Key, "error", err)
 				if recorded.StoppedBy != "" && !claim.IsTreeRoot(recorded.Key, recorded.Tree) {
@@ -206,7 +207,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				}
 				continue
 			}
-			fact.TodoMoveSeq = todo.move
+			fact.TodoMoveSeq, fact.FirstLabelSeq = todo.move, todo.label
 			attributeListedChange(&fact, change)
 			fact.ListedTodoByPerson = change != nil && change.Seq == todo.move && change.Person() != ""
 		} else if recorded != nil && (unprovenTodoChild(*recorded, fact) || staleTodoChild(*recorded, fact)) {
@@ -227,7 +228,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				w.replayListedEvents(ctx, todo.replay, intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}, false)
 				continue
 			}
-			fact.TodoMoveSeq = todo.move
+			fact.TodoMoveSeq, fact.FirstLabelSeq = todo.move, todo.label
 		}
 		if recorded != nil && fact.TodoMoveSeq <= recorded.ReadmittedSeq && w.taskIssues != nil && recorded.Project == w.dispatchProject && (boot || recorded.Behind(fact.Seq)) {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
@@ -513,8 +514,8 @@ func (w *workflowRuntime) readTaskGrantChecks(ctx context.Context) (context.Cont
 	return w.admission.ReadTaskGrantChecks(ctx, reservations)
 }
 
-func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact intake.DispatchIssue) (bool, error) {
-	snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, fact.Key)
+func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, read taskSnapshotRead, fact intake.DispatchIssue) (bool, error) {
+	snapshot, err := read(ctx)
 	if err != nil {
 		return false, err
 	}

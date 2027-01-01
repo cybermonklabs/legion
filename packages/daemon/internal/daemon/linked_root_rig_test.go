@@ -170,6 +170,7 @@ var rootHistories = []rootHistory{
 	{name: "known park and todo, a person's close, todo, edit", known: 2, steps: []rootStep{parkRoot, todoRoot, otherClose, todoRoot, editRoot}, ends: "runs"},
 	{name: "known park and todo, a person's close, a session's todo, edit", known: 2, steps: []rootStep{parkRoot, todoRoot, otherClose, sessionTodo, editRoot}, ends: "runs"},
 	{name: "known park and todo, park, todo, edit", known: 2, steps: []rootStep{parkRoot, todoRoot, parkRoot, todoRoot, editRoot}, ends: "runs"},
+	{name: "known park, edit, todo, a person's close, a session's todo", known: 1, steps: []rootStep{parkRoot, editRoot, todoRoot, otherClose, sessionTodo}, ends: "runs"},
 	{name: "close, a session's todo, edit", steps: []rootStep{provenClose, sessionTodo, editRoot}, ends: "stopped", closeUnreadWhereBound: true},
 	{name: "a person's close, a session's todo, edit", steps: []rootStep{otherClose, sessionTodo, editRoot}, ends: "runs"},
 	{name: "edit, an asked todo, park", steps: []rootStep{editRoot, askedTodo, parkRoot}, ends: "stopped"},
@@ -201,8 +202,9 @@ var rootHistories = []rootHistory{
 
 type historyBoard struct {
 	*xpBoard
-	closes int
-	reads  atomic.Int64
+	closes    int
+	reads     atomic.Int64
+	workflows atomic.Int64
 }
 
 func (b *historyBoard) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
@@ -216,6 +218,9 @@ func (b *historyBoard) EventsAfter(ctx context.Context, key string, after int64)
 }
 
 func (b *historyBoard) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	if key == xpRoot {
+		b.workflows.Add(1)
+	}
 	snapshot, err := b.xpBoard.WorkflowSnapshot(ctx, key)
 	if err != nil {
 		return snapshot, err
@@ -420,6 +425,12 @@ func (h *historyRig) deliver(hints ...intake.IssueHint) {
 
 func (h *historyRig) list(boot bool) {
 	h.t.Helper()
+	h.readListing(boot)
+	h.settle()
+}
+
+func (h *historyRig) readListing(boot bool) {
+	h.t.Helper()
 	rows, err := h.board.ListIssues(h.t.Context(), "LEGION", nil)
 	if err != nil {
 		h.t.Fatal(err)
@@ -430,7 +441,6 @@ func (h *historyRig) list(boot bool) {
 	if boot {
 		h.catchUp()
 	}
-	h.settle()
 }
 
 func (h *historyRig) catchUp() {
@@ -466,12 +476,17 @@ func (h *historyRig) restartOn(client dispatch.TaskIssueClient) {
 
 func (h *historyRig) admit() {
 	h.t.Helper()
+	h.passAdmission()
+	h.settle()
+}
+
+func (h *historyRig) passAdmission() {
+	h.t.Helper()
 	h.passes++
 	if _, err := h.w.applyOwedAdmissionPass(h.t.Context(), fmt.Sprintf("history-%d", h.passes), intake.OwedPass{Since: time.Now()}); err != nil {
 		h.broken = append(h.broken, fmt.Sprintf("admission: %v", err))
 	}
 	drainFixtureRank(h.t, h.pool, h.w.admission, h.served, h.w.handlers...)
-	h.settle()
 }
 
 type rootEnd struct {

@@ -4615,7 +4615,7 @@ func (w *workflowRuntime) reopenedRootCloseWaits(ctx context.Context, snapshot d
 		return false, nil
 	}
 	root, err := w.recordOf(ctx, snapshot.Issue)
-	if err != nil || root == nil || root.Parent != nil || !claim.IsTreeRoot(root.Key, root.Tree) {
+	if err != nil || root == nil || !claim.IsTreeRoot(root.Key, root.Tree) {
 		return false, err
 	}
 	if snapshot.People != nil && snapshot.People.Status.Value == snapshot.Status &&
@@ -4667,6 +4667,10 @@ func (w *workflowRuntime) reopenedRootCloseWaits(ctx context.Context, snapshot d
 }
 
 func (w *workflowRuntime) readAutomaticCloseWait(ctx context.Context, issue dispatch.Issue) (held, recheck bool, err error) {
+	recorded, err := w.recordOf(ctx, issue.Key)
+	if err != nil || recorded == nil || !claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+		return false, false, err
+	}
 	snapshot, err := w.taskIssues.workflowSnapshot(ctx, issue.Key)
 	if err != nil {
 		return false, false, fmt.Errorf("read the workflow of %s before its queued close: %w", issue.Key, err)

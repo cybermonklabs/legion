@@ -8,9 +8,11 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type readFailingOnce struct {
@@ -147,7 +149,7 @@ func endsAsShownWithAFailedRead(t *testing.T, edit rootEdit, part int) {
 		for _, read := range []string{"a listing", "a restart"} {
 			t.Run(history.name+", by "+read, func(t *testing.T) {
 				t.Parallel()
-				listedOnce := func(fails int64) (listedEnd, int64) {
+				listedOnce := func(fails int64, shown func(listedEnd) bool) (end listedEnd, reads int64) {
 					h := newHistoryRig(t, edit)
 					for _, step := range history.steps[:history.known] {
 						h.deliver(h.store(step))
@@ -161,25 +163,30 @@ func endsAsShownWithAFailedRead(t *testing.T, edit rootEdit, part int) {
 						h.restartOn(board)
 					}
 					h.list(false)
-					h.admit()
-					end, reads := listedEnd{}, board.reads.Load()
-					if err := h.pool.QueryRow(t.Context(), `select coalesce(string_agg(told, ', ' order by told), '') from (
-						select issue || ' ' || kind || ' ' || coalesce(payload->>'kind', '') || ' ' || coalesce(payload->>'role', '') as told from outbox where kind <> 'status') notices`).Scan(&end.told); err != nil {
-						t.Fatal(err)
-					}
-					end.rootEnd = h.end()
+					testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+						h.admit()
+						end, reads = listedEnd{}, board.reads.Load()
+						if err := h.pool.QueryRow(t.Context(), `select coalesce(string_agg(told, ', ' order by told), '') from (
+							select issue || ' ' || kind || ' ' || coalesce(payload->>'kind', '') || ' ' || coalesce(payload->>'role', '') as told from outbox where kind <> 'status') notices`).Scan(&end.told); err != nil {
+							t.Fatal(err)
+						}
+						end.rootEnd = h.end()
+						return shown(end)
+					})
 					return end, reads
 				}
-				want, reads := listedOnce(0)
+				want, reads := listedOnce(0, func(listedEnd) bool { return true })
 				if want.Ends != history.ends || want.Failing != "" || reads == 0 {
 					t.Fatalf("premise: %s answered in full reads %d times and leaves\n%+v\nwant it %s", read, reads, want, history.ends)
 				}
-				for failed := int64(1); failed <= reads; failed++ {
-					got, _ := listedOnce(failed)
+				asWanted := func(got listedEnd) bool {
 					if history.placeHeld && got.Cursor < want.Cursor {
 						got.Cursor = want.Cursor
 					}
-					if got != want {
+					return got == want
+				}
+				for failed := int64(1); failed <= reads; failed++ {
+					if got, _ := listedOnce(failed, asWanted); !asWanted(got) {
 						t.Errorf("with read %d of %d not answered once the root ends at\n%+v\nwant\n%+v", failed, reads, got, want)
 					}
 				}

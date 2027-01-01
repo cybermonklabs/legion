@@ -503,15 +503,20 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 		labelledTriageRoot := fact.LabelledTriageRoot()
 		switch {
 		case records[summary.Key] != nil || fact.Status == "todo":
+			if recorded := records[summary.Key]; recorded != nil {
+				if fact, err = w.readTaskBinding(ctx, w.taskSnapshotOnce(fact.Key), fact, *recorded); err != nil {
+					w.log.Warn("could not read whether a task binds the listed root; its status waits for the next read", "issue", fact.Key, "error", err)
+				}
+			}
 			prepared, err := w.prepareListed(ctx, records, walk, fact, boot)
 			if err != nil {
 				return nil, nil, fmt.Errorf("prepare the repository of %s for admission: %w", summary.Key, err)
 			}
 			fact.Ancestry, fact.RepositoryRead = prepared.Ancestry, prepared.RepositoryRead
 			fact.RepositoryRefusal, fact.RepositoryRefusalKind = prepared.RepositoryRefusal, prepared.RepositoryRefusalKind
-			fact.PreparedAgainst, fact.TaskBound = prepared.PreparedAgainst, prepared.TaskBound
+			fact.PreparedAgainst = prepared.PreparedAgainst
 			if recorded := records[summary.Key]; recorded != nil {
-				change, moved, err := w.listingWrite(ctx, recorded, fact)
+				change, todo, err := w.listingWrite(ctx, recorded, fact)
 				if w.listedWriteLeftOut(summary.Key, err, reconcile, reconcile && !issueStale(*recorded, summary)) {
 					leftOut[summary.Key] = listedWriteOwed{seq: summary.LastSeq, inWorkflow: record.InWorkflow(*recorded)}
 					continue
@@ -519,13 +524,13 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 				if err != nil {
 					return nil, nil, fmt.Errorf("prepare the write of the status the listing shows of %s for admission: %w", summary.Key, err)
 				}
-				if moved == 0 && listingReadmits(*recorded, fact) {
+				if todo.move == 0 && listingReadmits(*recorded, fact) {
 					w.log.Info("workflow: a listing re-admits no issue whose Dispatch event log proves no move back to todo; the retry after the boot reads it again",
 						"issue", summary.Key, "listed", summary.LastSeq, "recorded", recorded.LastDispatchSeq)
 					leftOut[summary.Key] = listedWriteOwed{seq: summary.LastSeq, inWorkflow: record.InWorkflow(*recorded)}
 					continue
 				}
-				fact.TodoMoveSeq = moved
+				fact.TodoMoveSeq, fact.FirstLabelSeq = todo.move, todo.label
 				attributeListedChange(&fact, change)
 			}
 		case labelledTriageRoot:

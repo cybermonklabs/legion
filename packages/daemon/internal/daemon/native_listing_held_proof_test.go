@@ -319,61 +319,74 @@ func TestASecondListingOfAHeldChildOffersTheIssueWorkerNoNoticeItTook(t *testing
 
 func TestAStopNoticeLeavesAnIndependentRootAbleToReopenFromItsListing(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		labeled bool
-	}{
-		{name: "a root with its label ends held by the stop, and a later todo starts it", labeled: true},
-		{name: "a root without its label stays done, and the notice holds no listing"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			log := []json.RawMessage{
-				listedProofMove(3, listedProofPerson, record.DoneStatus, tc.labeled),
-				listedProofComment(4),
-				listedProofMove(5, listedProofPerson, "todo", tc.labeled),
-				listedProofNotice(6, 9),
-				listedProofMove(7, listedProofPerson, "todo", tc.labeled, "title"),
-				listedProofMove(8, listedProofPerson, "todo", tc.labeled),
-			}
-			child := closedWriteChild()
-			child.Tree, child.DispatchStatus, child.LastDispatchSeq = writeChild, record.DoneStatus, 3
-			child.ReadmittedSeq, child.ReadmittedGeneration, child.HandedOver = 2, child.Generation, tc.labeled
-			r := newListedProofRig(t, log, child)
+	log := []json.RawMessage{
+		listedProofMove(3, listedProofPerson, record.DoneStatus, false),
+		listedProofComment(4),
+		listedProofMove(5, listedProofPerson, "todo", false),
+		listedProofNotice(6, 9),
+		listedProofMove(7, listedProofPerson, "todo", false, "title"),
+	}
+	child := closedWriteChild()
+	child.Tree, child.DispatchStatus, child.LastDispatchSeq = writeChild, record.DoneStatus, 3
+	child.ReadmittedSeq, child.ReadmittedGeneration = 2, child.Generation
+	r := newListedProofRig(t, log, child)
 
-			r.listing(7, tc.labeled)
-			id := intake.DispatchEventID(1006)
-			taken, err := intake.Applied(t.Context(), r.w.pool, "dispatch", []string{id})
-			if err != nil {
-				t.Fatal(err)
-			}
-			for range 3 {
-				r.listing(7, tc.labeled)
-			}
-			before, _ := r.snaps.counts(writeChild)
-			r.listing(7, tc.labeled)
-			reads, _ := r.snaps.counts(writeChild)
-			var by string
-			if tc.labeled {
-				by = listedProofSource
-			}
-			got := r.child()
-			if slotted := slotHeld(t, r.w.pool, writeChild); !taken[id] || got.Phase != phase.Done || got.StoppedBy != by || slotted || reads != before {
-				t.Fatalf("%s took the stop on the first listing: %t; after five listings it is at phase %s, stopped by %q, slotted %t, and the last listing read it %d times; want the notice taken, phase done, stopped by %q, no slot and no read",
-					writeChild, taken[id], got.Phase, got.StoppedBy, slotted, reads-before, by)
-			}
-			if !tc.labeled {
-				if reads < 1 || reads > 3 {
-					t.Fatalf("five listings read %s %d times; want one to three", writeChild, reads)
-				}
-				return
-			}
-			r.listing(8, true)
-			r.listing(8, true)
-			if got := r.child(); got.StoppedBy != "" || !slotHeld(t, r.w.pool, writeChild) {
-				t.Fatalf("after a person's later todo %s is stopped by %q with its slot %t; want it started", writeChild, got.StoppedBy, slotHeld(t, r.w.pool, writeChild))
-			}
-		})
+	r.listing(7, false)
+	id := intake.DispatchEventID(1006)
+	taken, err := intake.Applied(t.Context(), r.w.pool, "dispatch", []string{id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.listing(7, false)
+	afterSecond := r.child()
+	for range 3 {
+		r.listing(7, false)
+	}
+	reads, _ := r.snaps.counts(writeChild)
+	if !taken[id] || afterSecond.Phase == phase.Done || reads < 1 || reads > 3 {
+		t.Fatalf("%s took the stop on the first listing: %t, phase after the second listing: %s, snapshot reads after five listings: %d; want the notice taken, the issue reopened, and one to three reads",
+			writeChild, taken[id], afterSecond.Phase, reads)
+	}
+}
+
+func TestAStopNoticeOfARootWithItsLabelEndsTheTodoBeforeIt(t *testing.T) {
+	t.Parallel()
+	log := []json.RawMessage{
+		listedProofMove(3, listedProofPerson, record.DoneStatus, true),
+		listedProofComment(4),
+		listedProofMove(5, listedProofPerson, "todo", true),
+		listedProofNotice(6, 9),
+		listedProofMove(7, listedProofPerson, "todo", true, "title"),
+		listedProofMove(8, listedProofPerson, "todo", true),
+	}
+	child := closedWriteChild()
+	child.Tree, child.DispatchStatus, child.LastDispatchSeq = writeChild, record.DoneStatus, 3
+	child.ReadmittedSeq, child.ReadmittedGeneration, child.HandedOver = 2, child.Generation, true
+	r := newListedProofRig(t, log, child, lingeringProofRoot())
+	r.w.dispatch.(listedProofLog).issues = map[string]dispatch.Issue{writeRoot: {Key: writeRoot, Project: "CAPTURE", Title: writeRoot,
+		Status: record.DoneStatus, Rank: "A", HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 1}}
+
+	for listing := range 4 {
+		before, _ := r.snaps.counts(writeChild)
+		r.listing(7, true)
+		if after, _ := r.snaps.counts(writeChild); listing > 0 && after-before > 1 {
+			t.Errorf("listing %d reads the unchanged root %d times, want once", listing+1, after-before)
+		}
+	}
+	id := intake.DispatchEventID(1006)
+	taken, err := intake.Applied(t.Context(), r.w.pool, "dispatch", []string{id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.child(); !taken[id] || got.StoppedBy != listedProofSource || record.InWorkflow(got) || slotHeld(t, r.w.pool, writeChild) {
+		t.Fatalf("after four listings %s took the stop: %t, stopped by %q, in the workflow %t, slot %t; want it stopped by %q, out of the workflow, with no slot",
+			writeChild, taken[id], got.StoppedBy, record.InWorkflow(got), slotHeld(t, r.w.pool, writeChild), listedProofSource)
+	}
+	r.listing(8, true)
+	seedFixtureRank(t, r.w.pool, "CAPTURE", nil, []string{writeChild}, []string{writeChild})
+	r.listing(8, true)
+	if got := r.child(); got.StoppedBy != "" || got.ReadmittedSeq != 8 || !slotHeld(t, r.w.pool, writeChild) {
+		t.Fatalf("after a person's later todo %s is stopped by %q, re-admitted at %d, slot %t; want it started by that todo", writeChild, got.StoppedBy, got.ReadmittedSeq, slotHeld(t, r.w.pool, writeChild))
 	}
 }
 

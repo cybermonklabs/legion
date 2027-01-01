@@ -575,7 +575,7 @@ func TestRecoveredChildReopenCannotResumeAfterCommittedAncestorStop(t *testing.T
 		reopen.Failures[0].Result().ResultID != resultID {
 		t.Fatalf("the snapshot and history must prove a real retained-result reopen: proof=%+v error=%v", reopen, err)
 	}
-	settled, err := r.w.recoverListedTaskChildTodo(t.Context(), intake.DispatchIssue{Key: writeChild, Parent: writeRoot, Seq: 5})
+	settled, err := r.w.recoverListedTaskChildTodo(t.Context(), r.w.taskSnapshotOnce(writeChild), intake.DispatchIssue{Key: writeChild, Parent: writeRoot, Seq: 5})
 	if err != nil || settled {
 		t.Errorf("listing recovered a Todo superseded by an ancestor Stop: settled=%t error=%v", settled, err)
 	}
