@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -48,14 +49,15 @@ const attributeExplicitMergeVersion = "explicit_merge_version"
 const ExplicitMerges = "explicit"
 
 // PlansChannel is the Postgres notification channel a write of a plan signals its issue on, with
-// the issue's key as its payload. A plan is an input of the issue's stored Legion facts, since the
-// metrics' fallback timeline orders the issue's phases by it, and the rows its write appends carry
-// no source event (NoEvent), so the Legion facts consumer listens on this channel to compute the
-// issue's row again (legionfacts.WorkflowSignals); the plan's own event, `plan.recorded`, is the
-// route's (api/plans.go). PutPlan sends it as PutStep sends RunsChannel: inside the write's
-// own transaction, so Postgres delivers it at the commit, to every Dispatch process that listens,
-// and never for a write rolled back; and only where the write appended a tuple, so a write that
-// arrives late, twice or out of order, which changes nothing, sends nothing.
+// the number of the newest tuple the write appended as its payload, as RunsChannel carries it. A
+// plan is an input of the issue's stored Legion facts, since the metrics' fallback timeline orders
+// the issue's phases by it, and the rows its write appends carry no source event (NoEvent), so the
+// Legion facts consumer listens on this channel to compute the issue's row again
+// (legionfacts.WorkflowSignals); the plan's own event, `plan.recorded`, is the route's
+// (api/plans.go). PutPlan sends it as PutStep sends RunsChannel: inside the write's own transaction,
+// so Postgres delivers it at the commit, to every Dispatch process that listens, and never for a
+// write rolled back; and only where the write appended a tuple, so a write that arrives late, twice
+// or out of order, which changes nothing, sends nothing.
 const PlansChannel = "dispatch_workflow_plans"
 
 // PutPlan records one generation's plan inside the caller's transaction and returns it as stored.
@@ -186,7 +188,7 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 		return Plan{}, nil, err
 	}
 	if len(set) > 0 {
-		if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, PlansChannel, write.Issue); err != nil {
+		if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, PlansChannel, strconv.FormatInt(written.newest, 10)); err != nil {
 			return Plan{}, nil, fmt.Errorf("signal the plans of %s: %w", write.Issue, err)
 		}
 	}

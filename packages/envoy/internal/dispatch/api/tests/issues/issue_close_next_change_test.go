@@ -122,9 +122,9 @@ func TestAnIssueClosesOnlyAfterItsNextChangeMergesAndItsChecksPassAtThatMerge(t 
 	if reopened, closed, status := rig.Events(t, "issue.reopened"), rig.Events(t, "issue.closed"), rig.Status(t); reopened != 0 || closed != 1 || status != "done" {
 		t.Fatalf("the fail after the close left %d reopens, %d closes and status %s, want none, one and done", reopened, closed, status)
 	}
-	retained, err := core.RetainedCheckDefectIDs(t.Context(), rig.Database.Pool, rig.Issue, nil, false)
-	if err != nil || !slices.Equal(retained, []string{late}) {
-		t.Fatalf("the closed issue retains defects %v (%v), want the late fail %s", retained, err, late)
+	retained, err := core.RetainedCheckDefects(t.Context(), rig.Database.Pool, rig.Issue, nil, false)
+	if err != nil || len(retained) != 1 || retained[0].Key != late {
+		t.Fatalf("the closed issue retains defects %+v (%v), want the late fail %s", retained, err, late)
 	}
 	apitest.WantStatus(t, "a person reopens the issue", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+rig.Issue,
 		map[string]any{"status": "in_progress"}, "alice"), http.StatusOK)
