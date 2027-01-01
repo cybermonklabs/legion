@@ -9,7 +9,14 @@ export {
 export { LINK_ROW_LOOK } from "./button-look";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
 export type { StatedTone } from "./Chip";
-export { Chip, type ChipProps, ChipText, type ChipTextProps, type ChipTone } from "./Chip";
+export {
+  Chip,
+  type ChipProps,
+  ChipSize,
+  ChipText,
+  type ChipTextProps,
+  type ChipTone,
+} from "./Chip";
 export { ChoiceChips, type ChoiceChipsProps } from "./ChoiceChips";
 export { ChoiceMark, type ChoiceMarkProps } from "./ChoiceMark";
 export { Collapsible, type CollapsibleProps } from "./Collapsible";
@@ -49,14 +56,15 @@ export {
   type BarSize,
   CHOICE,
   CHOICE_ROW,
-  CLEARANCE_FOR_28,
-  CLEARANCE_FOR_32,
   CONTROL_CLEARANCE,
   CONTROL_GAP,
   CONTROL_ROW,
   CONTROL_TARGET,
   CONTROL_WRAP,
+  MD_CLEARANCE_FOR_28,
   NAVIGATION_GAP,
+  XL_CLEARANCE_FOR_28,
+  XL_CLEARANCE_FOR_32,
 } from "./control-size";
 export {
   AlertDialog,
@@ -80,7 +88,7 @@ export {
 } from "./Dialog";
 export { DisclosureButton, type DisclosureButtonProps } from "./DisclosureButton";
 export { DragHandle, type DragHandleProps } from "./DragHandle";
-export type { DialogPlacement } from "./dialog-look";
+export { type DialogPlacement, dialogTitleLook } from "./dialog-look";
 export { EarlyDialogPopup, type EarlyDialogPopupProps } from "./EarlyDialogPopup";
 export {
   Description,

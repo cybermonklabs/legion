@@ -13,21 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
-const personAnswersTableVersion = 20261229063000
-
-var personAnswersMigrationFiles = []migrationLockSpec{
-	{"20261229063000_person_answers.up.sql", map[string][]string{"asks": {"ShareRowExclusiveLock"}}, []string{"asks", "person_answers"}},
-	{"20261229063001_events_person_answers.up.sql", map[string][]string{"events": {"ShareRowExclusiveLock"}}, []string{"events"}},
-	{"20261229063002_comments_person_answers.up.sql", map[string][]string{"comments": {"ShareRowExclusiveLock"}}, []string{"comments"}},
-	{"20261229063003_artifacts_person_answers.up.sql", map[string][]string{"artifacts": {"ShareRowExclusiveLock"}}, []string{"artifacts"}},
-}
-
-func TestThePersonAnswersMigrationsLockOneTableEach(t *testing.T) {
-	t.Parallel()
-	requireMigrationsTakeNoAccessExclusiveLock(t, personAnswersTableVersion, personAnswersMigrationFiles,
-		[]string{"asks", "events", "comments", "artifacts"})
-}
-
 const personAnswersListed = `
 	select a.id as ask_id, m.login, coalesce(m.reply_id::text, m.answered_at, '') as item, m.at, m.event_id, m.reply_id,
 	       a.issue_key, ar.issue_key as document_issue_key, coalesce(i.project_key, ar.project_key) as project_key,

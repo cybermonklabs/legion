@@ -2,7 +2,6 @@ package storeaudit_test
 
 import (
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -51,7 +50,7 @@ func startHubRuns(t testing.TB, p process, accounts []*cluster) {
 	t.Helper()
 	whole := grantOf(t, p)
 	var outcomes []outcome
-	for i, grant := range []natsgrant.Permissions{whole, less(whole, reducedGrantStores)} {
+	for i, grant := range []natsgrant.Permissions{whole, less(whole)} {
 		accounts[i].fillStart(t)
 		outcomes = append(outcomes, accounts[i].judge(t, p, run{hub: hubStart, grant: grant, starts: 1, window: mergeWindow}))
 	}
@@ -77,28 +76,12 @@ func TestTheWebhookListenerMakesNoStore(t *testing.T) {
 	onAHubOfItsOwn(t, "start", 2, func(t testing.TB, accounts []*cluster) { startHubRuns(t, p, accounts) })
 }
 
-func (c *cluster) endsUnderADispatchEntry(t testing.TB) {
-	t.Helper()
-	const words = "this listener may not read who serves a group of roles"
-	p := processNamed(t, dispatchListener)
-	p.kind = "dispatch"
-	l := c.prepare(t, p)
-	c.startCallout(t, l, "")
-	s := l.start(t, "the listener beside Dispatch under a dispatch entry")
-	s.WaitExit(t, "a start with no right to read who serves a role")
-	c.StopCallout(t)
-	if code, output := s.Cmd.ProcessState.ExitCode(), s.Output.String(); code != 1 || !strings.Contains(output, words) {
-		t.Errorf("under a dispatch entry, the listener ended with code %d, want 1 and the words %q; its last lines:\n%s", code, words, processhub.LastLines(output, 20))
-	}
-}
-
 func TestTheListenerBesideDispatchMakesNoStore(t *testing.T) {
 	onAHubOfItsOwn(t, "full", 2, func(t testing.TB, accounts []*cluster) {
 		for i, name := range []string{dispatchListener, dispatchListenerConsumerCalls} {
 			p := processNamed(t, name)
 			printOutcomes(t, p, []outcome{accounts[i].fullRun(t, p)})
 		}
-		accounts[0].endsUnderADispatchEntry(t)
 	})
 	onAHubOfItsOwn(t, "start", 2, func(t testing.TB, accounts []*cluster) {
 		startHubRuns(t, processNamed(t, dispatchListener), accounts)

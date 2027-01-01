@@ -118,7 +118,7 @@ func TestVerdictTimeLiveStopsAtTheRateLimitCap(t *testing.T) {
 	fixture := readFixture[map[string]any](t, "verdict-time", "pass")
 	manifest := readFixture[verdictSourceManifest](t, "verdict-time", "source-manifest")
 	var byEnded atomic.Int64
-	standIn := verdictTimeStandIn(t, fixture, (standInShape{}).withoutLabelJournal(), &byEnded)
+	standIn := verdictTimeStandIn(t, fixture, standInShape{}, &byEnded)
 	defer standIn.Close()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
