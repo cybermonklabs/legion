@@ -87,8 +87,12 @@ A count of the second line is the count of connections that GitHub left without 
 The worker stops with an error when its relay stops, as it does when its own server stops.
 A request that names a proxy of its own, as the merge bot's do, goes through that proxy and has no such bound.
 
+A push time more than `envelopeClockLead` after Dispatch received the push, one at or before the Unix epoch, or none, counts as no push time, and the window then records the push as the branch's newest move.
 A read that finds the default branch at a tip whose push event Dispatch has not applied asks GitHub whether that tip contains the stored one, since a merge a few seconds old looks the same there as a force push whose event was lost.
 Where GitHub cannot say, as for a new tip its comparison does not know yet, the read fails and keeps the stored tip, so the next pass asks again.
+A read that begins less than `windowBaseLag` after Dispatch applied a push to the branch, and finds an older tip that the stored tip descends from, takes it for GitHub's lag: it keeps the stored tip, records no invalidation, and does not count as a complete read.
+A read that begins `windowBaseLag` or more after that push and still finds that tip takes it for a reset to an older commit, and records an invalidation.
+A push that Dispatch applies to the branch while the read compares the tips keeps the stored tip, even where it moves the branch away and back to the same commit, so the read records no invalidation and the next pass compares again.
 The window reads no changed-file list and no CODEOWNERS file.
 It still records each invalidation of a base branch in `merge_window_base_force_pushes`: a repair whose read came before that invalidation stays owed, and an earlier release that reads file lists heeds the record after a roll back.
 A force push whose event Dispatch received but could not record within its delivery bound is kept as owed until a reconcile pass, repair pass or refresh records it.
@@ -100,7 +104,11 @@ Where the comparison finds that the tip does not contain the stored one, the rec
 A push whose body was too large for one message arrives as a marker.
 Where the envelope's own fields, which the listener writes from that same body, name the same repository, branch, and old and new tips, the window takes their `forced` flag, their push time and a deleted branch's zero tip of the old tip's width, so the marker moves the branch as the whole push would: an ordinary push records no invalidation.
 Where its fields name no `forced` flag and the push deletes no branch, or name another push, a new tip that differs from the marker's old tip, or is missing, is a move the window cannot judge if the marker names that old tip, and the window records it as an uncertain invalidation.
-Parked moves of one branch that a repair pass records together count as one confirmed rewrite if any of them is one.
+A push of a tag moves no branch.
+A repair pass records the parked pushes of one branch that name no `forced` flag as one uncertain invalidation at the newest of their push times, and then the parked forced pushes as one confirmed rewrite at the newest of theirs.
+A parked push with no usable push time is recorded as the branch's newest move.
+The repair records a parked push at its own push time, so a later move of the same branch that the window recorded first stays the branch's newest.
+Until the repair pass records a parked move, none of the branch's saved file lists counts as current in `merge_window_current_file_lists`, which only an earlier release that reads file lists uses after a roll back.
 During a roll, a replica of an earlier release still records every parked move as uncertain.
 
 When you add draft or stack fields of a pull request, roll the listener before Dispatch, or Dispatch can judge a new head by a missing or an old value.
@@ -213,6 +221,8 @@ Earlier workers can still publish their original conclusions until they exit dur
 
 Readiness uses GitHub's `reviewDecision` at the current head: `APPROVED` passes, `REVIEW_REQUIRED` and `CHANGES_REQUESTED` do not, and an explicit null passes only where the effective rule requires no general approval.
 A required `Dispatch verification` counts only from Dispatch's own App (`DISPATCH_APP_ID`, or else the App its key authenticates as), beside any App the effective rule pins; a run from another App or a commit status of that name does not pass it.
+A required `merge-window` is no condition of readiness where it comes from Dispatch's own App, which the window posts it with, also while the merge bot is on: a run of that App is skipped, and where the rule pins the check to that App alone the check is skipped.
+So a held pull request's own failed `merge-window` run does not make it unready, and a peer's missing fact keeps its `merge-window:held` label for the 15 minutes below.
 GitHub answers which rules apply to the branch, so Dispatch interprets no ruleset's branch pattern itself, and a ruleset in `evaluate` or `disabled` enforcement applies no rule.
 To have priority outside the queue, a pull request must be ready and belong to no issue in Backlog.
 
@@ -230,7 +240,7 @@ When the last queue read names a pull request whose move still awaits a read, th
 GitHub answers the queue in pages, so a queue that moves between two of them can be read torn: an order that disagrees with GitHub's positions counts as unread.
 
 While each fact that a head's verdict lacks has been missing for less than 15 minutes (`mergewindow.GitHubReadBound`), a pass writes nothing to that head's `merge-window` check run: a posted run stays, and a head with none gets none.
-A posted `Not judged` means a fact it names stayed unread for 15 minutes, or a ruleset requires the check.
+A posted `Not judged` means a fact it names stayed unread for 15 minutes.
 The time counts for each fact, not for each head: a head whose facts go missing one after another can keep its check run for longer than 15 minutes.
 It stands in the repository's pass row (`merge_window_passes.missing_facts`), because replicas take the passes in turn, and a pass that cannot read the merge bot's facts, or the repository, leaves the times of the other facts as they are.
 Times whose last judgement is more than 30 minutes old are dropped, as after a time with the window off.
@@ -240,7 +250,7 @@ That is so where the hold is the same for each value that the missing facts coul
 A missing fact of the holder can still end such a hold, as it can end one whose verdict names no missing fact.
 Any other hold waits with the missing facts.
 A posted nonpassing result stays in that time too, with its old title, so it can name a fact that was read since or a holder that merged.
-Where a ruleset requires the window's check nothing waits, because GitHub could merge on the success that a wait leaves standing; the window reads no branch protection rule, so require the check by a ruleset.
+The wait is the same where a ruleset requires the window's check (`merge-window`, or `Legion merge order`), so for up to 15 minutes GitHub could merge on a success that the wait leaves standing; the merge bot judges from the window's verdict and not from the posted run, so it takes and merges no pull request on a check kept so.
 The label, the decision journal and what the merge bot takes keep their own rules, so the label can differ from the check run in that time.
 The `waits_for` field of a `dispatch: merge window: computed the check-run plan` line names the facts a head waits for.
 A `Not judged` title starts with the pull request that the check covers, the first one Not judged with an unread fact where several pull requests share the head, then names one fact it waits for, a fact of its own before a fact of another pull request, as in `Not judged: #3 waits for its required checks` or `Not judged: #3 waits for whether #1 holds it; the checks of #1 at abcdef0`.

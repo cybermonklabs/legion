@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -72,6 +73,18 @@ func (r *xpRig) labels(change string) {
 		"resolved_repo": gcRepo, "changed": []string{"labels"}, "legion_label_change": change, "parent": xpParent})
 }
 
+type linkedRootLifecycleSnapshots struct {
+	dispatch.TaskIssueClient
+}
+
+func (b linkedRootLifecycleSnapshots) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	snapshot, err := b.TaskIssueClient.WorkflowSnapshot(ctx, key)
+	if err == nil && key == xpRoot {
+		snapshot.Lifecycle = &report.TaskLifecycle{Readmission: &report.TaskReadmission{}}
+	}
+	return snapshot, err
+}
+
 func TestALinkedRootsArchitectStartsAfterItsReadmission(t *testing.T) {
 	t.Parallel()
 	neverClosed := func(r *xpRig) { r.stop(r.notice(), false) }
@@ -104,6 +117,7 @@ func TestALinkedRootsArchitectStartsAfterItsReadmission(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newXPRig(t, xpShape{taskParent: tc.bound})
+			r.w.taskIssues.client = linkedRootLifecycleSnapshots{r.w.taskIssues.client}
 			tc.before(r)
 			before := r.issue()
 			r.read(r.todo())

@@ -1,0 +1,58 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "close": {
+      "$ref": "#/components/schemas/TaskLifecycleEventRef"
+    },
+    "close_clear": {
+      "$ref": "#/components/schemas/TaskLifecycleEventRef"
+    },
+    "close_was_root": {
+      "type": "boolean"
+    },
+    "failures": {
+      "items": {
+        "$ref": "#/components/schemas/TaskLifecycleEventRef"
+      },
+      "type": "array"
+    },
+    "invalid_root_move_seq": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "parent_change_seq": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "previous_verified_root_close_seq": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "reached_stops": {
+      "items": {
+        "$ref": "#/components/schemas/TaskLifecycleEventRef"
+      },
+      "type": "array"
+    },
+    "retractions": {
+      "items": {
+        "$ref": "#/components/schemas/TaskLifecycleEventRef"
+      },
+      "type": "array"
+    },
+    "root_start_fence_seq": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "todo": {
+      "$ref": "#/components/schemas/TaskLifecycleEventRef"
+    },
+    "withdrawn_failures": {
+      "items": {
+        "$ref": "#/components/schemas/TaskLifecycleEventRef"
+      },
+      "type": "array"
+    }
+  },
+  "type": "object"
+}
