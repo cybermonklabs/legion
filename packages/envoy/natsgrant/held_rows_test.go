@@ -79,10 +79,11 @@ func TestTheOperatorReachesOnlyTheSignsOfFanout(t *testing.T) {
 		operator := natsgrant.Operator(phase)
 		for _, subject := range []string{
 			leads + "ENVOY_NOTIFICATIONS", leads + "ENVOY_MAILBOXES", reads + "ENVOY_NOTIFICATIONS", reads + "ENVOY_MAILBOXES",
-			gets + "." + keys + "sign.0", keys + "sign.7",
+			gets + "." + keys + "sign.0",
 		} {
 			require.True(t, serverPublishes(operator, subject), "Operator(%s) does not publish %s", phase, subject)
 		}
+		require.Equal(t, phase != "paused", serverPublishes(operator, keys+"sign.7"), "whether Operator(%s) ends a note of a loss", phase)
 		for _, subject := range []string{
 			keys + "readiness", keys + "wake-key", keys + "slice.0", keys + "place.0", keys + "checkpoint.0", keys + "newest.s1", keys + "sign", keys + "sign.0.1",
 			gets, gets + "." + keys + "readiness", gets + "." + keys + "place.0", gets + "." + keys + "sign.0.1",

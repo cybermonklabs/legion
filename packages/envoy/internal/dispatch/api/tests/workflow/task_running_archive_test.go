@@ -877,7 +877,6 @@ func TestCancellationRequiresArchiveAfterAnIntermediateBoundMerge(t *testing.T) 
 			}
 			joinHead := strings.Repeat("c", 40)
 			apitest.WriteKnownMergeOnBase(t, rig.Database, mergedRepo, pull, head, rig.Issue.Key, base, joinHead)
-			apitest.VerifyFixturePullRepository(t, rig.Database, mergedRepo, pull)
 			repositoryID, pullID := apitest.TestPullIDs(repo, pull)
 			if tc.renamed != "" {
 				apitest.SeedExec(t, rig.Database, "record the original provider IDs under the current name", `
@@ -888,6 +887,7 @@ func TestCancellationRequiresArchiveAfterAnIntermediateBoundMerge(t *testing.T) 
 					update pull_request_heads set pull_repository_id = $3, pull_request_id = $4
 					where repo = $1 and number = $2`, repo, pull, replacement, replacementPull)
 			}
+			apitest.VerifyFixturePullRepository(t, rig.Database, mergedRepo, pull)
 			if tc.pendingJoin {
 				const terminal = pull + 1
 				apitest.WriteHeadOnBase(t, rig.Database, repo, terminal, joinHead, "open", rig.Issue.Key, base)
@@ -968,11 +968,11 @@ func TestCancellationQualifiesJoinedMergeByRepositoryID(t *testing.T) {
 					 values ($1, 'main', $2, '{}', now())`, sourceRepo, strings.Repeat("b", 40))
 			}
 			apitest.WriteKnownMergeOnBase(t, rig.Database, sourceRepo, pull, head, rig.Issue.Key, "main", joinHead)
-			apitest.VerifyFixturePullRepository(t, rig.Database, sourceRepo, pull)
 			sourceRepositoryID, sourcePullID := apitest.TestPullIDs(repo, pull)
 			apitest.SeedExec(t, rig.Database, "record the original pull identity under its current name",
 				`update pull_request_heads set attribution_complete = true, pull_repository_id = $3, pull_request_id = $4
 				 where repo = $1 and number = $2`, sourceRepo, pull, sourceRepositoryID, sourcePullID)
+			apitest.VerifyFixturePullRepository(t, rig.Database, sourceRepo, pull)
 			repositoryID := apitest.TestRepositoryIDOf(repo)
 			if tc.foreign {
 				apitest.WriteHead(t, rig.Database, repo, terminal+1, joinHead, "open", other.Key)

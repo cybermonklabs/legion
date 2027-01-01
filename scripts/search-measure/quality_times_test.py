@@ -628,6 +628,8 @@ class SummaryTest(unittest.TestCase):
         self.assertEqual((whole["difference"]["searches"], whole["difference"]["p95_ms"]), (100, 95.0))
         low, high = whole["difference"]["median_interval"]
         self.assertTrue(38 <= low <= 42 and 59 <= high <= 63, (low, high))
+        first, last = whole["difference"]["p95_interval"]
+        self.assertTrue(87 <= first <= 92 and 97 <= last <= 99, (first, last))
 
     def test_each_failure_and_each_fallback_is_counted_as_its_own_kind(self):
         rows = [line("S1", "off", 1, 1.0, status=500), line("S1", "on", 1, 1.0, status=503),

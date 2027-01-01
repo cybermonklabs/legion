@@ -19,6 +19,10 @@ export const NEXT_SESSION = "ses_next";
 
 export function useNativeRows(): void {
   useRecordedRows();
+  useNativePath();
+}
+
+export function useNativePath(): void {
   beforeEach(() => {
     const tokenFile = join(configDirectory, "projected-token");
     writeFileSync(tokenFile, `${fixtureSecret("machine")}\n`);
