@@ -300,12 +300,7 @@ func callSubscribe(ctx context.Context, c *caller, a arguments) (any, error) {
 	if answer.RegistrationError != "" {
 		return registrationFailed{Added: list(answer.Added), RegistrationError: answer.RegistrationError}, nil
 	}
-	refused := func(topic string) bool {
-		return slices.ContainsFunc(answer.Refused, func(r agentsocket.TopicRefusal) bool { return r.Topic == topic })
-	}
-	row := rowOf(result.Session, answer.Added...)
-	row.Topics = slices.DeleteFunc(row.Topics, refused)
-	return subscribed{interestRow: row, Warnings: answer.Warnings, Refused: answer.Refused}, nil
+	return subscribed{interestRow: rowOf(result.Session, answer.Added...), Warnings: answer.Warnings, Refused: answer.Refused}, nil
 }
 
 func callUnsubscribe(ctx context.Context, c *caller, a arguments) (any, error) {
