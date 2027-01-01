@@ -110,13 +110,6 @@ That list then gives `subagent_mail_before_list` before the first copy.
 The list counts from the first direct message that waited, so the subagent's messages above that one are copied with it, and those below it are not.
 This gap and its row name no log number, so it hides no direct mail that waited longer.
 
-## Sessions that another one replaced
-
-`Handovers` answers whether mail may still wait for the successor of a replaced session, whichever slice owns that session.
-It reads the slice's place before the session's mark, because a mark is stored before the place passes the first message that it owes.
-What the session records say comes through `ReplacedReader`.
-Every error counts as mail that may wait.
-
 ## The two places
 
 The log place is the end of the completed prefix of the log.

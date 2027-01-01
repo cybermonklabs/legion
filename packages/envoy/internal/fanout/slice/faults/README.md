@@ -264,18 +264,6 @@ Each must fail in the case named below; the release source contains no fault swi
 `chain-ends-at-moved-back.patch` ends a chain at a session that moved back.
 `TestEndsLeadDirectMailWhereTheyShould` must fail.
 
-`unfinished-by-slice-place.patch` answers by the slice's place alone, without the session's mark.
-`TestAReplacedSessionIsUnfinishedUntilItsMailIsStoredAndHandled` must fail.
-
-`sign-in-is-no-place.patch` asks only for the handover's number, not for the last sign-in's.
-`TestAReplacedSessionIsUnfinishedUntilItsMailIsStoredAndHandled` must fail.
-
-`name-without-a-handover-counts.patch` counts the mail of a session that has a list again.
-`TestAReplacedSessionIsUnfinishedUntilItsMailIsStoredAndHandled` must fail.
-
-`mark-before-place.patch` reads the mark before the place.
-`TestAMarkThatComesBetweenTheTwoReadsLeavesTheSessionUnfinished` must fail.
-
 `no-project-removed.patch` writes no word for a project that a newer list takes away.
 `TestARemovedProjectIsToldOnceBeforeLaterCopies` must fail.
 

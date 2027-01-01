@@ -168,6 +168,7 @@ func (p *Pass) Join(name string, mark native.FanoutBehind, turn uint64) error {
 		return nil
 	}
 	s := newSession(name, mark, turn, p.cfg.Clock.Now())
+	s.after = p.passes
 	p.sessions[name] = s
 	p.arrived = append(p.arrived, s)
 	p.wakeUp()

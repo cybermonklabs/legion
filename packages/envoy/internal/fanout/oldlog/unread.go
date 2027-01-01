@@ -2,8 +2,12 @@ package oldlog
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/fanout/logread"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -26,6 +30,9 @@ func (p *Pass) tellUnread(ctx context.Context, s *session, unread *UnreadError, 
 		return unread
 	}
 	at, err := p.d.StoredAt(ctx, m.Seq)
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		p.loseOf(s, &logread.Hole{First: m.Seq, Last: m.Seq})
+	}
 	if err != nil {
 		return err
 	}

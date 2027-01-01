@@ -84,17 +84,19 @@ type Config struct {
 	Noted          func(session string, note unanswered.Note)
 }
 
-// Result is the settled result of one queued copy.
+// Result is the settled result of one queued copy. Damaged is the number of the entry behind which the copy
+// went although the leader, which lists it, never gave it out; only the caller can tell the session of it.
 type Result struct {
-	Copy   route.Copy
-	Answer Answer
-	Before uint64
-	At     int64
-	Header native.CopyHeader
-	Gap    native.FanoutGap
-	Cause  Cause
-	Err    error
-	own    bool
+	Copy    route.Copy
+	Answer  Answer
+	Before  uint64
+	At      int64
+	Header  native.CopyHeader
+	Gap     native.FanoutGap
+	Damaged uint64
+	Cause   Cause
+	Err     error
+	own     bool
 }
 
 type request struct {
@@ -587,6 +589,7 @@ func (w *Writer) write(req request, pos position) (Result, position) {
 			if read[0].Answer.Seq >= pos.seq {
 				pos.seq, pos.condition, pos.at = read[0].Answer.Seq, read[0].Answer.Seq, read[0].At
 			}
+			r.Damaged = max(r.Damaged, read[0].Damaged)
 			first := &read[len(read)-1]
 			first.own = first.Before == r.Before && first.stay() == req.stay() && first.Header.MessageID == req.copy.MessageID
 		}
@@ -713,7 +716,7 @@ func (w *Writer) settle(session string, pos *position, failed error) (entries, e
 	if numbered {
 		newest, err = w.refusedBy(at)
 		if errors.Is(err, bus.ErrUnreadableSubject) {
-			return entries{{Answer: Answer{Outcome: Stored, Seq: at}, Before: pos.seq, At: time.Now().UnixNano()}}, nil
+			return entries{{Answer: Answer{Outcome: Stored, Seq: at}, Before: pos.seq, At: time.Now().UnixNano(), Damaged: at}}, nil
 		}
 	} else {
 		newest, err = w.mail.Newest(w.ctx, session)
@@ -745,10 +748,16 @@ func (w *Writer) settle(session string, pos *position, failed error) (entries, e
 }
 
 // refusedBy reads the entry that a refusal names. The mailboxes' leader can list an entry that it cannot give out:
-// it counts as missing once that leader has said so in twenty tries, and the next copy goes behind it.
+// it counts as missing once that leader has said so in twenty tries, and the next copy goes behind it. One whose
+// header cannot be parsed counts so at once, since that answer is final.
 func (w *Writer) refusedBy(seq uint64) (*nats.RawStreamMsg, error) {
 	for try := 1; ; try++ {
 		entry, err := w.mail.At(w.ctx, seq)
+		if err == nil {
+			if _, broken := storedResult(entry); broken != nil {
+				return nil, fmt.Errorf("%w: %w", bus.ErrUnreadableSubject, broken)
+			}
+		}
 		if try == missingTries || !errors.Is(err, bus.ErrUnreadableSubject) {
 			return entry, err
 		}
