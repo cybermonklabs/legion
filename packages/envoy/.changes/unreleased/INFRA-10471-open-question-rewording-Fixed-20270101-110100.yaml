@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `GET /api/v2/issues/{key}/decisions?include=open_questions` keeps an open ask whose stored rewording
+  cannot be read, and shows it without `rewrite`. Before, one such ask made the whole answer a 500. The
+  warnings about open questions on `/api/v1` and `/api/v2` name the ask, the issue and the value that cannot
+  be read, and no longer quote what was stored.
+time: 2027-01-01T11:01:00Z
+custom:
+  Issue: INFRA-10471

@@ -2,7 +2,9 @@ package asks
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -44,6 +47,20 @@ func (k AskKit) LogUnread(r *http.Request, what string, code apicode.Code, err e
 	}
 	k.Log().Warn("dispatch: "+what+" could not be read",
 		append([]any{"operation", core.RouteName(r.Context()), "code", code.Name()}, apirefusal.LogFields(err)...)...)
+}
+
+func (k AskKit) LogLackingAsks(ctx context.Context, shown []asks.Shown) {
+	for _, ask := range shown {
+		if len(ask.Lacking) == 0 {
+			continue
+		}
+		names, faults := make([]string, len(ask.Lacking)), make([]error, len(ask.Lacking))
+		for index, value := range ask.Lacking {
+			names[index], faults[index] = value.Value, value
+		}
+		k.Log().WarnContext(ctx, "dispatch: an ask is shown without a stored value that does not decode",
+			"ask", ask.ID, "issue", core.DerefString(ask.IssueKey), "value", strings.Join(names, ", "), "error", docs.LoggedFault(errors.Join(faults...)))
+	}
 }
 
 func (k AskKit) Caller(r *http.Request) (askroutes.Caller, error) {

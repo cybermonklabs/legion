@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `GET /api/v2/asks?state=open` lists an open ask whose stored author, anchor, answer or rewording cannot
+  be read, as `GET /api/v1/asks/open` does. An author that cannot be read shows as `{"kind": "system",
+  "id": "unknown"}`, and an anchor, an answer or a rewording that cannot be read is left out. Before, one
+  such ask made the whole list a 500. Dispatch logs a warning that names the ask, the issue and the value.
+time: 2027-01-01T11:00:00Z
+custom:
+  Issue: INFRA-10471

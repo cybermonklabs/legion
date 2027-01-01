@@ -89,7 +89,7 @@ func (r *Reads) EndedUnchecked(ctx context.Context, issueKey string) ([]Ask, err
 	if err != nil {
 		return nil, fmt.Errorf("read the issue's asks: %w", err)
 	}
-	ended, err := pgx.CollectRows(found, func(row pgx.CollectableRow) (Ask, error) { return scanPlaced(row) })
+	ended, err := pgx.CollectRows(found, func(row pgx.CollectableRow) (Ask, error) { return scanPlaced(row, nil) })
 	if err != nil {
 		return nil, fmt.Errorf("read the issue's asks: %w", err)
 	}

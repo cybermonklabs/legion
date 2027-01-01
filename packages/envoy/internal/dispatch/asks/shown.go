@@ -161,6 +161,9 @@ type Shown struct {
 	// ScopeDocument is the document that the ask's text belongs to, or nil.
 	ScopeDocument *string
 	SnoozedUntil  *time.Time
+	// Lacking are the stored values that the ask is shown without, since they cannot be read. Only
+	// Across, of the open asks, and OpenInDocument show such an ask.
+	Lacking []*UndecodableError
 }
 
 // OnIssue is the issue that an ask stands on. ResolvedPriority and PriorityFrom are what Waiting
@@ -185,12 +188,13 @@ type Answer struct {
 	// and for the other cases.
 	Viewer *model.Viewer
 	// Undecoded are the asks that OpenQuestions and OpenInDocument leave out, since a stored value of
-	// each cannot be read. Every other case fails on such an ask.
+	// each cannot be read. Every other case fails on such an ask, or shows it with what it is Lacking.
 	Undecoded []*UndecodableError
 
 	ids     []string
 	hangs   hanging
 	planned bool
+	lacking bool
 }
 
 // Page is the part of a list that a request asks for. A nil Page is the whole list, not counted.
@@ -207,6 +211,7 @@ type Case struct {
 	one      bool
 	unscoped bool
 	lenient  bool
+	lacking  bool
 	planned  bool
 	// waits narrows by whom an ask waits on, which a read at a past time may not know.
 	waits bool
@@ -284,7 +289,8 @@ func OfDocument(id, state string, page *Page) Case {
 }
 
 // OpenInDocument reads the open asks on an issue whose blocks a document holds. It leaves out an ask
-// with a stored value that cannot be read, and names it in Undecoded.
+// with a stored value that cannot be read, and names it in Undecoded. An ask whose rewording alone
+// cannot be read is shown without it.
 func OpenInDocument(key, document string) Case {
 	return Case{hangs: reworded, lenient: true, write: func(s *statement) {
 		s.where(`a.issue_key = ` + s.arg(key))
@@ -360,9 +366,10 @@ type Filter struct {
 }
 
 // Across reads the asks of every project that the reader finds in a list. An open one is open by
-// its row and by the graph, on an issue that is open too. credential is the request's.
+// its row and by the graph, on an issue that is open too. credential is the request's. An open ask
+// whose author, anchor, answer or rewording cannot be read is shown without it.
 func Across(credential []byte, filter Filter, page *Page) Case {
-	return Case{page: page, hangs: reworded, write: func(s *statement) {
+	return Case{page: page, hangs: reworded, lacking: filter.State == rows.StateOpen, write: func(s *statement) {
 		s.with = `with ` + s.sees(credential) + `
 	`
 		if filter.State == rows.StateOpen {
@@ -615,7 +622,7 @@ func (r *Reads) AskUnchecked(ctx context.Context, id string) (Ask, error) {
 // batch has closed, and whole once QueueBeside has read what hangs on its asks. Only One fails, with
 // ErrNone, for an ask that was hidden.
 func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) (*Answer, error) {
-	answer := &Answer{Asks: []Shown{}, ids: c.ids, hangs: c.hangs, planned: c.planned}
+	answer := &Answer{Asks: []Shown{}, ids: c.ids, hangs: c.hangs, planned: c.planned, lacking: c.lenient || c.lacking}
 	if c.one && access.HidesID(ctx, c.ids[0]) {
 		return nil, ErrNone
 	}
@@ -630,7 +637,7 @@ func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) 
 		for found.Next() {
 			var holder, scope *string
 			var viewer []byte
-			shown, err := ScanShown(found, &holder, &scope, &viewer)
+			shown, err := scanShown(found, c.lacking, &holder, &scope, &viewer)
 			if undecodable, ok := errors.AsType[*UndecodableError](err); ok && c.lenient {
 				answer.Undecoded = append(answer.Undecoded, undecodable)
 				continue
@@ -671,8 +678,20 @@ func (r *Reads) QueueBeside(ctx context.Context, b *pgx.Batch, who model.Actor, 
 	if answer.ids == nil {
 		answer.ids = distinctIDs(answer.asks())
 	}
-	give := r.hang(ctx, b, who, answer.ids, answer.hangs, answer.planned)
+	var lacks func(*UndecodableError)
+	if answer.lacking {
+		lacks = answer.showWithout
+	}
+	give := r.hang(ctx, b, who, answer.ids, answer.hangs, answer.planned, lacks)
 	return func() error { return give(answer.asks()) }
+}
+
+func (a *Answer) showWithout(value *UndecodableError) {
+	for index := range a.Asks {
+		if a.Asks[index].ID == value.AskID {
+			a.Asks[index].Lacking = append(a.Asks[index].Lacking, value)
+		}
+	}
 }
 
 func (a *Answer) asks() []*Ask {
@@ -685,14 +704,20 @@ func (a *Answer) asks() []*Ask {
 
 // ScanShown reads the columns that rows.WholeOf lists, the priority that the ask's issue resolves to
 // with its source, and until when the ask is put off. Into extra it reads the columns that follow.
-func ScanShown(row pgx.Row, extra ...any) (Shown, error) {
+func ScanShown(row pgx.Row, extra ...any) (Shown, error) { return scanShown(row, false, extra...) }
+
+func scanShown(row pgx.Row, lacking bool, extra ...any) (Shown, error) {
 	var shown Shown
+	var lacks func(*UndecodableError)
+	if lacking {
+		lacks = func(value *UndecodableError) { shown.Lacking = append(shown.Lacking, value) }
+	}
 	var replyAuthor, nodeAnswer []byte
 	var repliedAt *time.Time
 	var turn string
 	var person, title, project, slug, name *string
 	var issue OnIssue
-	ask, err := scanPlaced(row, append([]any{
+	ask, err := scanPlaced(row, lacks, append([]any{
 		&replyAuthor, &repliedAt, &turn, &person, &nodeAnswer,
 		&title, &issue.Status, &issue.Assignee, &issue.Priority, &project, &slug, &name,
 		&issue.ResolvedPriority, &issue.PriorityFrom, &shown.SnoozedUntil,
@@ -702,7 +727,12 @@ func ScanShown(row pgx.Row, extra ...any) (Shown, error) {
 	}
 	node, err := readNodeAnswer(nodeAnswer)
 	if err != nil {
-		return Shown{}, &UndecodableError{AskID: ask.ID, Value: "node's answer", Err: err}
+		undecodable := &UndecodableError{AskID: ask.ID, Value: "node's answer", Err: err}
+		if lacks == nil {
+			return Shown{}, undecodable
+		}
+		lacks(undecodable)
+		node = NodeAnswer{Named: true, State: rows.StateOpen}
 	}
 	node.ApplyTo(&ask)
 	if ask.State == rows.StateOpen {
