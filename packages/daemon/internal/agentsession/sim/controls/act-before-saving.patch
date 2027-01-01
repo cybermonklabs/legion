@@ -1,14 +1,6 @@
 --- a/packages/daemon/internal/agentsession/driver/model.go
 +++ b/packages/daemon/internal/agentsession/driver/model.go
-@@ -14,7 +14,6 @@ import (
- 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
- 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
- 	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
--	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
- 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
- 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
- )
-@@ -290,13 +289,14 @@ func (s *session) commitReplyPlan(e core.CallModel, reply event.Event) error {
+@@ -289,13 +289,14 @@
  			if err != nil {
  				return err
  			}
@@ -16,10 +8,12 @@
 -				if err == nil {
 -					s.planned[id] = plan
 -				}
-+			if _, err = s.commit(ev); err != nil {
- 				return err
- 			}
+-				return err
+-			}
 -			break
++			if _, err = s.commit(ev); err != nil {
++				return err
++			}
 +			_, err = s.commit(reply)
 +			if err == nil {
 +				s.planned[id] = plan
