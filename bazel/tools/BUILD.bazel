@@ -184,6 +184,13 @@ linux_tool(
 )
 
 linux_tool(
+    name = "strace",
+    repository = "alpine_strace",
+    row = False,
+    target = "strace",
+)
+
+linux_tool(
     name = "zig",
     repository = "zig",
     row = False,

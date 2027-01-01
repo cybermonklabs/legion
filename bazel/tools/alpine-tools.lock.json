@@ -1,5 +1,5 @@
 {
-  "comment": "Alpine 3.22 packages for Git and the strace build. Bazel checks each SHA-256 for the chosen architecture.",
+  "comment": "Alpine 3.22 packages for Git and strace. Bazel checks each SHA-256 for the chosen architecture.",
   "release": "v3.22",
   "packages": {
     "brotli-libs": {
@@ -94,20 +94,35 @@
     }
   },
   "strace_packages": {
-    "busybox-static": {
-      "version": "1.37.0-r24",
-      "aarch64": "109b73f1c6cddcc7b4f16daf95fa2c2b907c80fe19287978a30f84c5efdc336c",
-      "x86_64": "df999906665ef6e59baf870715fc8a19bd350788ba016747f726f29ed3040f22"
+    "libbz2": {
+      "version": "1.0.8-r6",
+      "x86_64": "0c98810f9332bf1bb1b0acc64eaac4b101036689bffba9ea621416b4b3c190cd",
+      "aarch64": "1d588037cc45108acafdbb1507e9f683019a8816fb74d9aba9b0a2dc099463c4"
     },
-    "make": {
-      "version": "4.4.1-r3",
-      "aarch64": "5f9be4c947b967b060ea665907b7d0bf159baf78d6972c9e3e617f2061bbe4a7",
-      "x86_64": "5b66eb4c2db0b0452f1c88d19909397f09e72425d1d9769a480d6370d8a9c310"
+    "libdw": {
+      "version": "0.193-r0",
+      "x86_64": "c0b46c47f501c57e02d3c454fddad9f2ada0bf9d58bca1ccd575c428257e3b35",
+      "aarch64": "9a5a7809a65f262efcab0fc40cf7c4f39654313ba586b75e511ef87bdbaf4a51"
     },
-    "patch": {
-      "version": "2.8-r0",
-      "aarch64": "f27c2d1c55950c62f065f3f33c0c6501676ff02f327ab37a345e7fb1ab7c0a8b",
-      "x86_64": "f34098dde672a06d7b601c12d2e585bbf473292dd08d7e0a81e9ad27962196a6"
+    "libelf": {
+      "version": "0.193-r0",
+      "x86_64": "b8df03bd86f172aa1741790592056e6d6588247ddf6473920fa32cd7cc681f6a",
+      "aarch64": "cbc2cbd52e27a381f17892392417fecfbeaba354479d3acd923cf57967d1b25a"
+    },
+    "musl-fts": {
+      "version": "1.2.7-r6",
+      "x86_64": "7e4ed22290aba56fb0f4534164d424e1b7e6d2da576837dd9ef12afee929fd1d",
+      "aarch64": "7b97efd27c2626c05304a8520732966c9b6e0fc746bd39a14918c55da6495676"
+    },
+    "strace": {
+      "version": "6.13-r0",
+      "x86_64": "ccda738aa2e679d5732f61adaec8ee6340c3a2eeb4285c6dde50adcc5856f91c",
+      "aarch64": "5e17811d3f9ab48cd1ff98450b0bf9541a259b6e1e60520b1a1b1ad737dbb559"
+    },
+    "xz-libs": {
+      "version": "5.8.5-r0",
+      "x86_64": "5d71e61b1c413f0395126e77ff78a4fac36751def17f6feb6aba6ac6f76d8d51",
+      "aarch64": "7ada1c654d85dda5a9569defad0d243cf560a127e0211fd6e50a3c95f40e76d6"
     }
   }
 }
