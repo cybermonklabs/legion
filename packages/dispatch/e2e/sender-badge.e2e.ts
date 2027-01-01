@@ -127,7 +127,7 @@ async function seedAuthor(session: FakeSession, title: string, line: string): Pr
 }
 
 function readBadges(root: Element): BadgeReading[] {
-  return [...root.querySelectorAll<HTMLElement>("[data-ask-avatar]")]
+  return [...root.querySelectorAll<HTMLElement>("[data-person-avatar]")]
     .filter((badge) => badge.checkVisibility())
     .map((badge) => {
       const text = document.createRange();

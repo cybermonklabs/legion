@@ -45,10 +45,12 @@ const (
 	BlockSupertag = "block"
 )
 
-// TupleInDocument carries a block's membership of its document: the fact `graph_edges` reads
-// off a document_blocks row, dated that row's own created_at. Beside it graphstore.TuplePartOf
-// carries the block of the same document that holds this one, which document_blocks's
-// parent_block_id projects and which is the document's own artifact address for a block no
+// TupleInDocument carries a block's membership of its document, dated its document_blocks row's own
+// created_at. The server reads the membership elsewhere: `graph_edges` and the backlink count take it from that
+// row, and the other reads from the block's address, so a block without this tuple answers as a block with it.
+// `census --store` reads the tuple: a block that stores its first live state and no join has lost the join.
+// Beside it graphstore.TuplePartOf carries the block of the same document that holds this one, which
+// document_blocks's parent_block_id projects and which is the document's own artifact address for a block no
 // block holds.
 const TupleInDocument = "in_document"
 

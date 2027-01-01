@@ -184,6 +184,7 @@ _PARTS = {
         check = _SKIPS_CHECK,
     )
     for group in [
+        "condition_words",
         "cut_asks_messages",
         "cut_candidate_reads",
         "cut_nearest_items",
@@ -202,6 +203,7 @@ _PARTS = {
         "index_builds",
         "index_missing",
         "joined_meaning_plans",
+        "moving_vectors",
         "one_list_depth",
         "one_list_depth_counts",
         "one_list_equal_scores",
@@ -228,7 +230,6 @@ _PARTS = {
         "one_list_scan_counts",
         "one_list_scores",
         "one_list_settings",
-        "one_list_tied_rows",
         "one_list_ties",
         "one_list_totals",
         "one_list_twins",

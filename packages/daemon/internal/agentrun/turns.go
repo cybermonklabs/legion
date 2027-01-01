@@ -46,6 +46,7 @@ type turn struct {
 	told         bool
 	counted      bool
 	keys         []string
+	notes        []*item
 	compacting   compacting
 	done         chan struct{}
 }

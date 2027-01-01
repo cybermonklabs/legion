@@ -59,6 +59,7 @@ go_test(
         "lost_test.go",
         "messages_test.go",
         "new_try_count_test.go",
+        "newworkspace_test.go",
         "order_test.go",
         "part_test.go",
         "proof_test.go",

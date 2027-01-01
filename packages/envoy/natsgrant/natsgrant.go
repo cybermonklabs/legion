@@ -1014,6 +1014,60 @@ func OSSVFindConsumers() Permissions {
 	})
 }
 
+// SessionWatchInbox is the inbox prefix of theorem-session's watch (SessionWatch): every answer to
+// its JetStream calls and every delivery of its wake durable arrives under it.
+const SessionWatchInbox = ReplyRoot + "._session_watch"
+
+// SessionWatchDurable is the one durable consumer of the notification stream that the session watch
+// creates and reads, with the shared wake subject (bus.LegionWakeTopic) as its one filter. It has one
+// fixed name because one watch serves each hub: two readers of one durable would each take a share
+// of the wakes, and a staging hub and a production hub each have a watch of their own.
+const SessionWatchDurable = "theorem-session-watch-wake"
+
+// SessionWatch is the grant of theorem-session's watch: create and read one named durable that
+// filters notifications.legion.wake, plus a lookup of the private-projects list (STREAM.INFO and
+// STREAM.MSG.GET on KV_envoy_private_projects), and nothing else. The lookup is there because a
+// session whose token lists a private project is not suspended until the watch can read that
+// project's private wakes.
+//
+// The durable's create subject carries the shared wake subject, so nats-server refuses a create of
+// SessionWatchDurable whose one filter is not that subject. The watch creates the durable by the
+// stream's name, so the grant needs no stream call on the notification stream. ProtectedConsumers
+// lists the durable, so the auth service takes each of its calls but the info away from every
+// other grant, and SessionWatchOwner keeps the create, the pull and the acknowledgements.
+//
+// The lookup is KVRead of the bucket: the stream's info, whose subjects filter lists the keys, and
+// a stream message get of a key's last record by last_by_subj. With no consumer call on the
+// bucket, nats.go's KeyValue Get, Keys, ListKeys and Watch fail. The grant holds no publish
+// permission on any bucket subject. How the watch reads a key, and when its list is complete, is
+// in cmd/cipherd/README.md.
+//
+// It subscribes only SessionWatchInbox, which the watch names as its connection's inbox prefix.
+//
+// Known limits, which nats-server does not check: it checks no permission on a consumer's deliver
+// subject, so the create can make the durable a push consumer that delivers the wakes, or idle
+// heartbeats, to a subject that the stream does not carry, as Edge describes; the clustered hub's
+// nats-server 2.15.4 refuses such a create whose deliver subject is under $JS.API. The same create
+// subject takes a request that sets both direct and sourcing: on a stream without interest
+// retention, or on a clustered server, the server then makes an ephemeral push consumer named for
+// the durable with a random suffix (jetstream_api.go, jsConsumerCreateRequest), with the same one
+// filter, as often as the watch asks. Before the first hold, in one account, the server sends the
+// answer to any of these requests to whatever reply subject the request names that the server
+// does not reserve, a stream's subject among them.
+func SessionWatch() Permissions {
+	const durable = bus.Stream + "." + SessionWatchDurable
+	publish := []string{
+		jsAPI + "CONSUMER.CREATE." + durable + "." + bus.LegionWakeTopic,
+		jsAPI + "CONSUMER.INFO." + durable,
+		jsAPI + "CONSUMER.MSG.NEXT." + durable,
+		jsAck + durable + ".>",
+	}
+	return built(Permissions{
+		Publish:   append(publish, KVRead(bus.PrivateProjectsBucket)...),
+		Subscribe: []string{SessionWatchInbox + ".>"},
+	})
+}
+
 const ClickHouseCIDurable = "clickhouse-ci"
 
 type clickHouseDurable struct{ stream, durable string }
@@ -1069,16 +1123,17 @@ const SessionMoveInbox = ReplyRoot + "._session_move"
 // SessionMove is the grant of the tool that moves one session from the old message path to the new
 // one. It writes the records of moves (native.TransfersBucket) and no other store. It reads those
 // records and their keys (TransferReads), the notification stream's info and stored messages, any
-// consumer's info there, a session's selection record (consumernames.SessionBucket), its interests
-// and its known-session record. Each read is the leader's, since a move is decided on what the
-// stream holds now. It holds no consumer create, delete, pull or ack, no mailbox, no direct get and
-// no publish on a notification topic.
+// consumer's info there, a session's selection record with the info of its store
+// (consumernames.SessionBucket), its interests and its known-session record. Each read is the
+// leader's, since a move is decided on what the stream holds now. It holds no consumer create,
+// delete, pull or ack, no mailbox, no direct get and no publish on a notification topic.
 func SessionMove() Permissions {
 	publish := append([]string{kvSubjects + native.TransfersBucket + ".>"}, TransferReads()...)
 	publish = append(publish,
 		jsAPI+"STREAM.INFO."+bus.Stream,
 		jsAPI+"STREAM.MSG.GET."+bus.Stream,
 		jsAPI+"CONSUMER.INFO."+bus.Stream+".*",
+		jsAPI+"STREAM.INFO."+kvStream+consumernames.SessionBucket,
 	)
 	for _, bucket := range []string{consumernames.SessionBucket, bus.InterestBucket, bus.KnownSessionBucket} {
 		publish = append(publish, jsAPI+"STREAM.MSG.GET."+kvStream+bucket)
