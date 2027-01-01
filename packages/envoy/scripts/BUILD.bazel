@@ -245,9 +245,11 @@ filegroup(
     srcs = glob(["fixtures/github/recorded/*"]),
     visibility = [
         "//packages/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/contractshape:__pkg__",
         "//packages/envoy/githubbody:__pkg__",
+        "//packages/envoy/internal/cistore:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
         "//packages/envoy/internal/dispatch/cievents:__pkg__",
         "//packages/envoy/internal/dispatch/delivery:__pkg__",
@@ -895,13 +897,17 @@ exports_files(
 )
 
 exports_files(
-    ["dispatch-build-test.sh"],
+    [
+        "dispatch-build-test.sh",
+        "lib/dispatch-export.sh",
+        "near-copy-replay.sh",
+    ],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 sh_binary(
-    name = "require_one_go_test_pass",
-    srcs = ["require-one-go-test-pass.sh"],
+    name = "require_each_go_test_pass",
+    srcs = ["require-each-go-test-pass.sh"],
     data = ["//bazel/go:test2json"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
@@ -942,11 +948,12 @@ filegroup(
         source = "@dispatch_%s_release_source//:release" % build,
         tags = ["manual"],
         visibility = ["//packages/envoy/cmd/dispatch:__pkg__"] + (
-            ["//packages/dispatch:__pkg__"] if build == "previous" else []
+            ["//packages/dispatch:__pkg__"] if build in ("earlier_page", "previous") else []
         ),
     )
     for build, pin in [
         ("base", "BASE_COMMIT"),
+        ("earlier_page", "EARLIER_PAGE_COMMIT"),
         ("previous", "PREVIOUS_RELEASE_COMMIT"),
         ("rollback_floor", "ROLLBACK_FLOOR_COMMIT"),
     ]
@@ -1004,6 +1011,7 @@ sh_binary(
         "//packages/envoy/internal/cipher:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
+        "//packages/envoy/internal/dispatch/github:__pkg__",
         "//packages/envoy/internal/dispatch/githubapi:__pkg__",
         "//packages/envoy/internal/dispatch/githubreads:__pkg__",
         "//packages/envoy/internal/dispatch/inbox/integration:__pkg__",

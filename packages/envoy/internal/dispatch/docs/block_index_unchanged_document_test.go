@@ -6,8 +6,12 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -70,6 +74,57 @@ func TestTheWindowsTakeTheLiveBlocksOfADocumentWithNoChangeOfContentSinceItsVers
 			}
 		})
 	}
+}
+
+type beforeTheOwnerLock struct{ act func() }
+
+func (b beforeTheOwnerLock) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, store.OwnerLockStatement) {
+		b.act()
+	}
+	return ctx
+}
+
+func (beforeTheOwnerLock) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (b beforeTheOwnerLock) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, queued := range data.Batch.QueuedQueries {
+		b.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: queued.SQL})
+	}
+	return ctx
+}
+
+func (beforeTheOwnerLock) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (beforeTheOwnerLock) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+// TestTheWindowPassReadsAnUnchangedDocumentAgainThatAnEditReachesBeforeItsLock: the pass judges the document before it
+// takes the lock of its owner, so only the stamp under the lock shows an edit that came in between.
+func TestTheWindowPassReadsAnUnchangedDocumentAgainThatAnEditReachesBeforeItsLock(t *testing.T) {
+	t.Parallel()
+	database, writer := blockIndexService(t)
+	document := writeIndexedDocument(t, database, writer, "edited-before-the-lock", spacedToday)
+	settle(t, database, document)
+	passWindows(t, writer, document, "before the older version")
+	storeSpacedOlder(t, database, document)
+	if _, err := database.Pool.Exec(t.Context(), `update document_block_versions set windows_owed_at = now() where artifact_id = $1`, document); err != nil {
+		t.Fatal(err)
+	}
+	var edits int
+	edit := beforeTheOwnerLock{act: func() {
+		if edits++; edits > 1 {
+			return
+		}
+		if _, err := database.Pool.Exec(t.Context(), laterChangeOfContent, document); err != nil {
+			t.Errorf("store the edit: %v", err)
+		}
+	}}
+	reader := blockIndexProcess(t, storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = edit }), "edited-reader")
+	windowed, err := reader.windowDocument(t.Context(), document)
+	if owed := owesWindows(t, database, document); edits != 1 || err != nil || windowed || !owed {
+		t.Errorf("after %d edits before its lock the pass answered %t, %v and left the document owed %t, want one edit and the document owed", edits, windowed, err, owed)
+	}
+	requireEveryBlockCovered(t, writer, document, spacedBlocks)
 }
 
 func TestTheBlockIndexTakesADocumentWithNoChangeOfContentSinceItsVersion(t *testing.T) {
@@ -162,5 +217,52 @@ func TestTheBlockIndexTakesADocumentWithNoChangeOfContentSinceItsVersion(t *test
 				t.Errorf("the newest version is %d with %q, want version %d with the stored text", versions, stored, version)
 			}
 		})
+	}
+}
+
+func TestAPassEndsBeforeTheBatchAfterAnEditOfADocumentThatAnOlderBuildWrote(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, service := batchService(t)
+	d := newBatchedDocument(t, database, service, "older-text", ":::callout{#way kind=\"note\" title=\"The way&#xA;C:\\temp\"}\nTake it.\n:::\n\nAnother paragraph.\n")
+	service.blockBatchSize = 1
+	if err := service.Evict(ctx, d.id); err != nil {
+		t.Fatalf("close the document's room: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		update artifact_versions set markdown = $2, renderer_version = 10,
+			doc_update_version = (select max(version) from doc_updates where artifact_id = $1)
+		where artifact_id = $1`,
+		d.id, ":::callout{#way kind=\"note\" title=\"The way\\nC:\\\\temp\"}\nTake it.\n:::\n\nAnother paragraph.\n"); err != nil {
+		t.Fatalf("store the version's text as an older build wrote it: %v", err)
+	}
+	indexed := func() []indexedBlock {
+		blocks, err := indexedBlocks(ctx, database.Pool, d.id)
+		if err != nil {
+			t.Fatalf("read the indexed blocks: %v", err)
+		}
+		slices.SortFunc(blocks, func(a, b indexedBlock) int { return strings.Compare(a.id, b.id) })
+		return blocks
+	}
+	var before []indexedBlock
+	d.between = func() error {
+		before = indexed()
+		_, err := database.Pool.Exec(ctx, `
+			insert into doc_updates (artifact_id, version, update, content_changed)
+			select artifact_id, version + 1, update, true from doc_updates where artifact_id = $1 order by version desc limit 1
+		`, d.id)
+		return err
+	}
+	if ended, err := d.run(ctx, time.Minute); err != nil || ended || d.batches != 1 {
+		t.Fatalf("the pass answered indexed=%t (%v) after %d batches, want it to end after the first, since an edit changed the document", ended, err, d.batches)
+	}
+	if len(before) == 0 {
+		t.Fatal("the first batch wrote no block: this test proves nothing")
+	}
+	if after := indexed(); !slices.Equal(after, before) {
+		t.Errorf("the pass left the blocks %v, want those of its first batch, %v", after, before)
+	}
+	if at := blockIndexAt(t, database, d.id); at != nil && *at == d.newest().number {
+		t.Errorf("the index stands at version %d, want the document still owed", *at)
 	}
 }
