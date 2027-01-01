@@ -1419,6 +1419,16 @@ func TestGitHubReadinessRecoversAfterApproval(t *testing.T) {
 
 func TestNativeReviewCheckPolicySurvivesMissingApprovalAndMerge(t *testing.T) {
 	t.Parallel()
+	for _, mergeable := range []string{"UNKNOWN", "CONFLICTING"} {
+		t.Run(mergeable, func(t *testing.T) {
+			t.Parallel()
+			testNativeReviewCheckPolicySurvivesMissingApprovalAndMerge(t, mergeable)
+		})
+	}
+}
+
+func testNativeReviewCheckPolicySurvivesMissingApprovalAndMerge(t *testing.T, mergeable string) {
+	t.Helper()
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t)
 	seedWindowRepository(t, ctx, r.pool)
@@ -1430,7 +1440,8 @@ func TestNativeReviewCheckPolicySurvivesMissingApprovalAndMerge(t *testing.T) {
 	scope := windowReadinessRepo{windowRepo: repo, trunk: "main", taskSubjects: map[int]windowReadinessTaskSubject{
 		7: {head: "head-7", base: "main", repositoryID: repositoryID, pullID: pullID},
 	}}
-	p := readinessTestPull("UNKNOWN", "base")
+	p := readinessTestPull(mergeable, "base")
+	p["baseRefOid"] = "base"
 	p["reviewDecision"], p["fullDatabaseId"] = "REVIEW_REQUIRED", pullID
 	p["repository"] = map[string]any{"fullDatabaseId": repositoryID}
 	fake.direct[7] = p
