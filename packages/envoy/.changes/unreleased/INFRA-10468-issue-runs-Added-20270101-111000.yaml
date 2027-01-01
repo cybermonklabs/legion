@@ -5,7 +5,6 @@ body: |-
   - `runs` is one list, in the order in which the runs were made. Today's reads group the runs by task and put a task's older kind of run before its newer kind. In this list they stand in one order.
   - `include=conversation_sessions` adds the sessions whose conversation the reader can open. Without it, the read asks Envoy nothing.
   - `as_of` reads the runs, the plan and the attestations at a past time. Dispatch keeps no history of who held a role, so a past answer has no `holders`.
-  - The issue page reads its steps from this route.
 time: 2027-01-01T11:10:00Z
 custom:
   Issue: INFRA-10468
