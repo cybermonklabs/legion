@@ -269,6 +269,15 @@ export function dropTradedToken(
   dropHeld(keyOf(env, traded.session), traded.token.accessToken);
 }
 
+export function discardTradedToken(
+  env: BrokerEnvironment,
+  traded: Pick<TradedToken, "session" | "token">
+): void {
+  if (usesTokenFile(env)) return;
+  const key = keyOf(env, traded.session);
+  CLIENTS.get(key.session)?.get(key.variables)?.made?.client?.discard(traded.token.accessToken);
+}
+
 export function brokerCredential(
   env: BrokerEnvironment,
   session?: BrokerSessionName | undefined,
