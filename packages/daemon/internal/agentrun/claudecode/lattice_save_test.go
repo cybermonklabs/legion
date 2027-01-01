@@ -329,7 +329,7 @@ func (p liveProgram) run(t *testing.T, tool string, input func(work string) map[
 		t.Fatalf("connect to the adapter: %v", err)
 	}
 	defer func() { _ = conn.Close() }()
-	session, err := claude.Open(ctx, conn, "", false)
+	session, err := claude.Open(ctx, conn, "")
 	if err != nil {
 		t.Fatalf("open the conversation: %v", err)
 	}
@@ -392,7 +392,8 @@ func TestTheAgentProgramRunsThePluginsLatticeSaveHook(t *testing.T) {
 	})
 
 	// The control: the same Bash call with the Lattice plugin and the hook's own guard off (no
-	// LEGION_LATTICE_SERVER). The tool writes, the launcher gets nothing, and the receipt check fails.
+	// LEGION_LATTICE_SERVER and no LEGION_LATTICE_WORKSPACE). The tool writes, the launcher gets
+	// nothing, and the receipt check fails.
 	t.Run("the control: with no Lattice server the same Bash call sends nothing and the receipt check fails", func(t *testing.T) {
 		run := program.run(t, "Bash", bash, nil, true, false)
 		wantWritten(t, run.work)
@@ -405,8 +406,8 @@ func TestTheAgentProgramRunsThePluginsLatticeSaveHook(t *testing.T) {
 	})
 
 	// A pod whose workspace uses no Lattice gets no Lattice plugin, so no save hook starts, even
-	// where the pod's environment names a Lattice server and a save socket.
-	t.Run("with Lattice off the adapter loads no save hook: a Bash call sends nothing even with both Lattice variables set", func(t *testing.T) {
+	// where the pod's environment names a Lattice server, a Lattice workspace and a save socket.
+	t.Run("with Lattice off the adapter loads no save hook: a Bash call sends nothing even with the Lattice variables set", func(t *testing.T) {
 		run := program.run(t, "Bash", bash, nil, false, true)
 		wantWritten(t, run.work)
 		if len(run.saves) != 0 {
