@@ -84,9 +84,11 @@ FROM events.ci_runs;
 -- is the inserting user and recorded_at the server's clock at the insert: both are MATERIALIZED,
 -- so an insert that names either is refused, and the constraints refuse a login other than the
 -- inserting user and a recorded_at ahead of the clock where a setting lets an insert name them. A
--- reader therefore cannot record a read as another reader's. The same read, the same read_id and
--- started_at inserted again by the same login, is one row. Rows sort by repository and the day the
--- read started, so a read of the records a reader started from a time skips the days before it.
+-- reader therefore cannot record a read as another reader's. The same read inserted again by the
+-- same login, with the same read_id, started_at and content, is one row; a read with the same
+-- read_id and started_at but other content is a row of its own, so it cannot erase what an earlier
+-- one listed. Rows sort by repository and the day the read started, so a read of the records a
+-- reader started from a time skips the days before it.
 CREATE TABLE IF NOT EXISTS events.authoritative_reads (
     repository String,
     kind LowCardinality(String),
@@ -109,7 +111,8 @@ CREATE TABLE IF NOT EXISTS events.authoritative_reads (
     CONSTRAINT recorded_at_is_not_ahead CHECK recorded_at <= now64(3, 'UTC') + INTERVAL 1 MINUTE,
     CONSTRAINT repository_is_lower_case CHECK repository = lower(repository)
 ) ENGINE = ReplicatedReplacingMergeTree
-ORDER BY (repository, toDate(started_at), kind, login, read_id, started_at)
+ORDER BY (repository, toDate(started_at), kind, login, read_id, started_at,
+    cityHash64((request, created_from, created_to, run_id, run_attempt, attempt_status, per_page, total_count, finished_at, pages, objects)))
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, replicated_deduplication_window = 0, index_granularity = 256;
 
 -- The repositories and kinds each reader's records count for and its coverage view holds, from the
@@ -283,16 +286,16 @@ FROM events.delivery_record_objects(repository = {repository:String}, since = {s
 WHERE o.stored_rank < o.listed_rank
 GROUP BY repository, kind, run_id, run_attempt, job_id;
 
--- Each 15-minute UTC window of the repository from the first, from the one that holds since on,
--- that an in-scope runs record of authoritative_read_checks or an absent listed run touches, up to
--- the last closed window: matched where a complete record covers the whole window and the store
--- holds, at any status, each run attempt that a record of delivery_record_objects lists as created
--- in it. Otherwise reason says why, the first that applies: absent objects (a complete record
--- covers it, and a run attempt listed there is absent), the reason of the newest incomplete record
--- that overlaps it (short record, refused page, ...), partly covered (a complete record covers a
--- part of it alone), absent objects, or no record yet. The windows are read in one pass: the
--- windows a record or an absent listed run touches, then each window between them by its slot in
--- that sorted list.
+-- Each 15-minute UTC window of the repository, from the first window that an in-scope runs record
+-- of authoritative_read_checks or an absent listed run touches (never one before the window that
+-- holds since) to the last closed window: matched where a complete record covers the whole window
+-- and the store holds, at any status, each run attempt that a record of delivery_record_objects
+-- lists as created in it. Otherwise reason says why, the first that applies: absent objects (a
+-- complete record covers it, and a run attempt listed there is absent), the reason of the newest
+-- incomplete record that overlaps it (short record, refused page, ...), partly covered (a complete
+-- record covers a part of it alone), absent objects, or no record yet. The windows are read in one
+-- pass: the windows a record or an absent listed run touches, then each window between them by its
+-- slot in that sorted list.
 CREATE OR REPLACE VIEW events.delivery_windows
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH

@@ -4470,7 +4470,7 @@ A consumer trusts the store only inside `[origin, reconciled_through)` of a repo
 What a row certifies (`certifies`), by kind:
 
 - `workflow_run` (`created runs`): which runs were created in each window, including that a workflow had none. Not the newest attempt or current status of any run: a rerun keeps the run's `created_at`, and GitHub can send no delivery for it.
-- `workflow_job` (`job set`): the job set of that completed attempt. Not that no newer attempt exists. A rerun of failed jobs copies each passed job into the new attempt under a new job id, and GitHub sends no delivery for a copy, so only a recorded jobs listing of that attempt finds the copies.
+- `workflow_job` (`job set`): the job set of that completed attempt. Not that no newer attempt exists, and not each job's conclusion: deliveries of one job can disagree, and `events.ci_job_deliveries` keeps each. A rerun of failed jobs copies each passed job into the new attempt under a new job id, and GitHub sends no delivery for a copy, so only a recorded jobs listing of that attempt finds the copies.
 - Every other kind (`nothing`): no recorded read covers it.
 
 ### events.ci_job_deliveries
@@ -4484,7 +4484,7 @@ Each `workflow_run` delivery, one row per GUID, as `events.ci_job_deliveries` ke
 
 ### events.authoritative_reads
 
-One row per authoritative read a reader sends: the whole runs listing of a `created` range (`workflow_run`), or the whole jobs listing of one run attempt (`workflow_job`). A read that a refused page ended is recorded as it ended, or not at all; the checks cover nothing with it. Read it with `FINAL`: the same read (`read_id` and `started_at`) recorded again by the same login is one row. Rows sort by repository and the day the read started, and no row expires.
+One row per authoritative read a reader sends: the whole runs listing of a `created` range (`workflow_run`), or the whole jobs listing of one run attempt (`workflow_job`). A read that a refused page ended is recorded as it ended, or not at all; the checks cover nothing with it. Read it with `FINAL`: the same read (the same `read_id`, `started_at` and content) recorded again by the same login is one row, and a read with the same `read_id` and `started_at` but other content is a row of its own, so it cannot erase what an earlier one listed. Rows sort by repository and the day the read started, and no row expires.
 `login` and `recorded_at` are the store's: an insert that names either is refused (`ILLEGAL_COLUMN`, 44), and where the setting `insert_allow_materialized_columns = 1` lets it name them, the constraints refuse a `login` other than the inserting user, a `recorded_at` more than a minute ahead of the store's clock and a `repository` not in lower case (`VIOLATED_CONSTRAINT`, 469). So no login records a read as another's.
 
 | Column | Type | Meaning |
@@ -4540,7 +4540,7 @@ Each object of `events.delivery_record_objects` whose `stored_rank` is below its
 
 ### events.delivery_windows
 
-Each 15-minute UTC window of the repository from the first, from the one that holds `since` on, that an in-scope `workflow_run` record or an absent listed run touches, up to the last closed one: `repository`, `window_start`, `window_end`, `matched` and `reason`.
+Each 15-minute UTC window of the repository, from the first window that an in-scope `workflow_run` record or an absent listed run touches (never one before the window that holds `since`) to the last closed one: `repository`, `window_start`, `window_end`, `matched` and `reason`.
 A window is matched where a complete record's range holds the whole window, and the store holds, at any status, each run attempt that any record of `events.delivery_record_objects` lists as created in it, whoever recorded it and whether it is complete or not; a window in which no record lists a run is matched too.
 Otherwise `reason` is the first that applies: `absent objects` (a complete record covers it and a run attempt listed there is absent), the reason of the newest in-scope record whose range overlaps it (`short record`, `refused page`, and the others above), `partly covered` (a complete record holds a part of it alone), `absent objects`, or `no record yet`.
 
