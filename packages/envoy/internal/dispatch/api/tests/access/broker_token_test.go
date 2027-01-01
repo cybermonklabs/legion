@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -2022,7 +2021,7 @@ func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T
 					if err := hold.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&holder); err != nil {
 						t.Fatalf("read the holding backend: %v", err)
 					}
-					if err := accessrule.RecordReachedProjects(t.Context(), hold, []string{apitest.BrokerTestProject}, []string{apitest.BrokerTestPerson}); err != nil {
+					if err := store.ExecLockWait(t.Context(), hold, store.SessionOwnersLock, []string{apitest.BrokerTestPerson}); err != nil {
 						t.Fatalf("take the person's session-owner lock: %v", err)
 					}
 

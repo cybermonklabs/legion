@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -195,22 +196,17 @@ func TestPlanDependencyRefusesUnavailableTaskEndpoints(t *testing.T) {
 			consumer.AssertSelected(t, consumer.Plan)
 		})
 	}
-	tx, err := tour.Database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(t.Context())
-	actor := model.Actor{Kind: "user", ID: "alice"}
 	project := core.LegionProjectOfForTest(target.Issue.Key)
-	if _, _, err := access.SetOwner(t.Context(), tx, api.ServerDepsForTest(tour.Served).Events, project, "alice", actor); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := access.SetVisibility(t.Context(), tx, api.ServerDepsForTest(tour.Served).Events, project, model.ProjectPrivate, actor); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	apitest.AccessWrite(t, tour.Database, "make "+project+" private", func(tx pgx.Tx) error {
+		actor := model.Actor{Kind: "user", ID: "alice"}
+		if _, _, err := access.SetOwner(t.Context(), tx, api.ServerDepsForTest(tour.Served).Events, project, "alice", actor); err != nil {
+			return err
+		}
+		if _, _, err := access.SetVisibility(t.Context(), tx, api.ServerDepsForTest(tour.Served).Events, project, model.ProjectPrivate, actor); err != nil {
+			return err
+		}
+		return nil
+	})
 	ref := target.Need("work")
 	apitest.AssertPlanDependencyRefusal(t, tour.Serve(consumer.Selection(t, uuid.NewString(), 2, apitest.GraphTask("work", ref))), ref)
 	consumer.AssertSelected(t, consumer.Plan)
@@ -800,10 +796,12 @@ func TestAnArchitectWithoutIssueCreateBindsOnlyAnExistingChild(t *testing.T) {
 		return f
 	}
 	before, selected, childBefore := measure(), testserver.ReadDependencyWorkflow(t, parent), testserver.ReadDependencyWorkflow(t, child.TaskWorkflowRig)
+	wait := apitest.GraphTask("wait", "delegate")
+	check := apitest.GraphTester("check", "wait")
 	unfiled := project + "-9999"
 	newChild := apitest.GraphTask("delegate")
 	newChild["child_issue"] = unfiled
-	apitest.AssertPlanDependencyRefusal(t, selectPlan(newChild, apitest.GraphTask("wait", "delegate")), unfiled)
+	apitest.AssertPlanDependencyRefusal(t, selectPlan(newChild, wait, check), unfiled)
 	if kept := testserver.ReadDependencyWorkflow(t, parent); kept.Plan == nil || kept.Plan.ID != selected.Plan.ID ||
 		len(kept.Plan.Tasks) != 1 || kept.Plan.Tasks[0].ID != "work" {
 		t.Fatalf("the refused new-child selection changed the selected plan from %+v to %+v", selected.Plan, kept.Plan)
@@ -814,9 +812,9 @@ func TestAnArchitectWithoutIssueCreateBindsOnlyAnExistingChild(t *testing.T) {
 
 	delegate := apitest.GraphTask("delegate")
 	delegate["child_issue"] = child.Issue.Key
-	apitest.WantStatus(t, "the same architect binds the existing child", selectPlan(delegate, apitest.GraphTask("wait", "delegate")), http.StatusOK)
+	apitest.WantStatus(t, "the same architect binds the existing child", selectPlan(delegate, wait, check), http.StatusOK)
 	bound := testserver.ReadDependencyWorkflow(t, parent)
-	if bound.Plan == nil || len(bound.Plan.Tasks) != 2 || bound.Plan.Tasks[0].ChildIssue != child.Issue.Key {
+	if bound.Plan == nil || len(bound.Plan.Tasks) != 3 || bound.Plan.Tasks[0].ChildIssue != child.Issue.Key {
 		t.Fatalf("the selected plan does not bind the original child %s: %+v", child.Issue.Key, bound.Plan)
 	}
 	if slot := apitest.TaskSlotIn(t, *bound.TaskWorkflow, "delegate"); slot.Child == nil || slot.Child.Issue != child.Issue.Key || slot.Attempt != "" {
