@@ -2,6 +2,7 @@
  *  go with the run, and a run stopped at its level's step limit offers Continue at the level
  *  chosen when it is pressed. The rows answer the run's own routes at the HTTP boundary. */
 import { createIssue, createProject } from "./api";
+import { setDecisions } from "./fake-decider-helpers";
 import { pressOnceTheShellListens } from "./keyboard";
 import { modKey } from "./keyboard-palette";
 import { expect, type Locator, type Page, test } from "./test";
@@ -91,6 +92,7 @@ test("the level and Approvals chosen in the bar go with the run, and Continue af
   await createProject({ key: "CORE", name: "Core" });
   const hull = (await createIssue({ project: "CORE", title: "Hull plating survey" })).key;
   const words = `set ${hull} to P1`;
+  await setDecisions({ picks: {}, yes: ["op:priority"] });
   const sent = await answerRuns(page, words);
 
   await page.goto("/projects/CORE/issues");
