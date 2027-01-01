@@ -177,7 +177,9 @@ for (const source of ["browser", "tab"] as const) {
     test(`only a user edit acknowledged after recovery reports that a later edit saved: ${source}, ${answer}`, async () => {
       const artifact = artifactId();
       const server = serverWith("shared", 100);
-      const recovery = changeOf(browserDoc(200, server), (doc) => typeInto(doc, " recovered"));
+      const recovered = browserDoc(200, server);
+      typeInto(recovered, " recovered");
+      const recovery = Y.encodeStateAsUpdate(recovered);
       if (source === "browser") {
         await storedRecovery(artifact, 200, recovery);
       } else {
