@@ -29,6 +29,8 @@ interface OwedRead {
 export interface GivenAgain {
   readonly unfinished: ReadonlyMap<string, InMemory | Dropped>;
   readonly done: ReadonlySet<string>;
+  /** @internal Those of `done` that no answered receipt covers. They outlive their stretches: a restored mailbox brings them again. */
+  readonly unconfirmed: ReadonlySet<string>;
   readonly stretches: ReadonlyMap<string, Stretch>;
   /** @internal The call of the newest read whose page was taken. */
   readonly pagedBy: number;
@@ -38,6 +40,7 @@ export interface GivenAgain {
 export const NONE_GIVEN: GivenAgain = {
   unfinished: new Map(),
   done: new Set(),
+  unconfirmed: new Set(),
   stretches: new Map(),
   pagedBy: 0,
 };
@@ -67,11 +70,12 @@ function change(state: GivenAgain, pair: string, one: InMemory | Dropped): Given
   return { ...state, unfinished: new Map(state.unfinished).set(pair, one) };
 }
 
+const namedIn = (stretches: GivenAgain["stretches"]): ReadonlySet<string> =>
+  new Set([...stretches.values()].flatMap(({ copies }) => copies.map(({ pair }) => pair)));
+
 /** @internal A dropped message that no stretch names any more is not waited for. */
 function prune(state: GivenAgain): GivenAgain {
-  const named = new Set(
-    [...state.stretches.values()].flatMap(({ copies }) => copies.map(({ pair }) => pair))
-  );
+  const named = namedIn(state.stretches);
   const unfinished = [...state.unfinished].filter(
     ([pair, one]) => isInMemory(one) || named.has(pair)
   );
@@ -195,7 +199,12 @@ export function openGiven(
 export function finishGiven(state: GivenAgain, pair: string): GivenAgain {
   const unfinished = new Map(state.unfinished);
   unfinished.delete(pair);
-  return { ...state, unfinished, done: new Set(state.done).add(pair) };
+  return {
+    ...state,
+    unfinished,
+    done: new Set(state.done).add(pair),
+    unconfirmed: new Set(state.unconfirmed).add(pair),
+  };
 }
 
 const ofCall = (state: GivenAgain, call: number): InMemory | undefined =>
@@ -234,15 +243,16 @@ export const finishedGiven = ({ stretches, done }: GivenAgain): readonly Session
   });
 
 /** @internal What is finished and no answered receipt covers, in the words that `knowGiven` takes in the session after this one. */
-export function uncoveredGiven({ stretches, done }: GivenAgain): readonly string[] {
-  const named = [...stretches.values()].flatMap(({ copies }) => copies.map(({ pair }) => pair));
-  return [...new Set(named)].filter((pair) => done.has(pair));
-}
+export const uncoveredGiven = ({ unconfirmed }: GivenAgain): readonly string[] => [...unconfirmed];
 
-/** @internal An earlier session has finished these. The ids of ordinary messages among them name nothing here. */
+/** @internal Whether an id that the session before has handed on is one of `uncoveredGiven`, and not that of an ordinary message. */
+export const isOfGiven = (id: string): boolean => id.includes(" ");
+
+/** @internal An earlier session has finished these. */
 export const knowGiven = (state: GivenAgain, ids: readonly string[]): GivenAgain => ({
   ...state,
   done: new Set([...state.done, ...ids]),
+  unconfirmed: new Set([...state.unconfirmed, ...ids]),
 });
 
 /** @internal A receipt that named these is answered. A read after that answer brings what the service still has. */
@@ -254,17 +264,25 @@ export function confirmGiven(
   if (named.length === 0) return state;
   const stretches = new Map(state.stretches);
   const confirmed = new Map(state.owed?.confirmed);
+  const covered = new Set<string>();
   for (const id of named) {
     const name = stretchOf(id);
     const before = confirmed.get(name) ?? 0n;
     confirmed.set(name, id.seq > before ? id.seq : before);
     const stretch = stretches.get(name);
     if (stretch === undefined) continue;
-    const copies = stretch.copies.filter(({ seq, pair }) => seq > id.seq || !state.done.has(pair));
+    const isCovered = ({ seq, pair }: Stretch["copies"][number]): boolean =>
+      seq <= id.seq && state.done.has(pair);
+    for (const { pair } of stretch.copies.filter(isCovered)) covered.add(pair);
+    const copies = stretch.copies.filter((copy) => !isCovered(copy));
     if (copies.length === 0) stretches.delete(name);
     else stretches.set(name, { ...stretch, copies });
   }
-  return { ...state, stretches, owed: { after: calls, confirmed } };
+  const left = namedIn(stretches);
+  const unconfirmed = new Set(
+    [...state.unconfirmed].filter((pair) => !covered.has(pair) || left.has(pair))
+  );
+  return { ...state, stretches, unconfirmed, owed: { after: calls, confirmed } };
 }
 
 /** @internal A heartbeat says that something given again is not confirmed. That needs a read only where nothing of it is known, or

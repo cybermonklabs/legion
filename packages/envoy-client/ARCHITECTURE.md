@@ -1286,7 +1286,8 @@ Only these entries decide who reads what: the names that a session has stated sa
 A page (`page.ts`) takes the newest predecessor first, an order that the calls leave open.
 The stand-in looks at each call whether a predecessor is gone, and not once a minute as the service does.
 `predecessor` in `service.ts` puts a session into the situation in which its successor finds it.
-Neither the gap for a copy that a reader passed unseen nor mail that an operator gives again is modelled, so a test puts these into an answer by hand.
+The gap for a copy that a reader passed unseen is not modelled, so a test puts it into an answer by hand.
+Mail that is given again is (`session-mail/given-again.ts`).
 `serviceView` adds what is still owed to a session: the number that a list has to be above, each loss that no gap has named, and each topic in `taken_off`.
 Each of these ends only by its own end, so a new store identity or a whole list ends none of the others.
 Both views only look.
@@ -1387,6 +1388,7 @@ Both wait for what each read waits for: a free call of the host, the sign-in, an
 A receipt for such mail goes at once, but after an answer with a lower place it waits with that place.
 A stretch ends where its mailbox is no longer read, and with another `mailbox_id`: then no receipt names it, and a page can begin it again.
 The ids that a replaced session passes on at its end name what was given again too, as the message's id, a space and its time, where no answered receipt covers it.
+They stay until such a receipt, also where the mailbox was restored in between and no page has named them since.
 The next host saves them as they are, and answers `handled-before` to a message with that id and time, also in a later program.
 For the bound of the calls a page counts as progress where a stretch has gone further, and not where each page names a new time.
 
