@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
@@ -96,6 +97,29 @@ func (rig heldRig) stored(t *testing.T) (held string, version int64) {
 	return heldText(count, reason), version
 }
 
+func (rig heldRig) storedTurn(t *testing.T) (held string, version int64) {
+	t.Helper()
+	var count *int
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select held_turn_count, xmin::text::bigint from agent_sessions where id = $1`, heldSession).
+		Scan(&count, &version); err != nil {
+		t.Fatalf("read what the session holds in a turn: %v", err)
+	}
+	if count == nil {
+		return "nothing", version
+	}
+	return strconv.Itoa(*count), version
+}
+
+func (rig heldRig) requireHeld(t *testing.T, what, unsaved, turn string) {
+	t.Helper()
+	if held, _ := rig.stored(t); held != unsaved {
+		t.Errorf("%s: the session holds %s for its unsaved record, want %s", what, held, unsaved)
+	}
+	if held, _ := rig.storedTurn(t); held != turn {
+		t.Errorf("%s: the session holds %s in a turn, want %s", what, held, turn)
+	}
+}
+
 var heldReads = []string{
 	"/api/v1/agents/states?id=" + heldSession + "&id=" + heldIdle,
 	"/api/v2/agents/states?id=" + heldSession + "&id=" + heldIdle,
@@ -125,9 +149,17 @@ func (rig heldRig) read(t *testing.T, target string) (*httptest.ResponseRecorder
 
 func (rig heldRig) requireShown(t *testing.T, what string, count int) {
 	t.Helper()
+	rig.requireShownAs(t, what, count, model.HeldRecordUnsaved)
+}
+
+func (rig heldRig) requireShownAs(t *testing.T, what string, count int, reason string) {
+	t.Helper()
 	for _, target := range heldReads {
 		_, items := rig.read(t, target)
-		want := map[string]any{"count": float64(count), "reason": model.HeldRecordUnsaved}
+		var want any
+		if count > 0 {
+			want = map[string]any{"count": float64(count), "reason": reason}
+		}
 		if got := items[heldSession]["held_messages"]; !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: GET %s shows held_messages %v for the reporter, want %v", what, target, got, want)
 		}
@@ -190,13 +222,50 @@ func TestASessionReportsTheMessagesItHoldsAndTheListsShowThem(t *testing.T) {
 	}
 }
 
+func TestTheTwoReasonsAreCountedApartAndTheListsShowTheUnsavedRecordFirst(t *testing.T) {
+	t.Parallel()
+	rig := newHeldRig(t)
+
+	reported := rig.report(t, "the bridge's report", rig.reporter, 3, model.HeldTurnRunning)
+	if want := (heldAnswer{Outcome: "set", HeldMessages: &core.HeldMessages{Count: 3, Reason: model.HeldTurnRunning}}); !reflect.DeepEqual(reported, want) {
+		t.Errorf("the bridge's report answered %+v, want %+v", reported, want)
+	}
+	rig.requireHeld(t, "after the bridge's report", "nothing", "3")
+	rig.requireShownAs(t, "after the bridge's report", 3, model.HeldTurnRunning)
+
+	turn, version := rig.storedTurn(t)
+	rig.report(t, "the bridge's report again", rig.reporter, 3, model.HeldTurnRunning)
+	if again, repeated := rig.storedTurn(t); again != turn || repeated != version {
+		t.Errorf("the bridge's report again left %s at version %d, want %s at version %d: it wrote the row", again, repeated, turn, version)
+	}
+
+	rig.report(t, "the plugin's report", rig.reporter, 2, model.HeldRecordUnsaved)
+	rig.requireHeld(t, "after both reports", "2 "+model.HeldRecordUnsaved, "3")
+	rig.requireShownAs(t, "after both reports", 2, model.HeldRecordUnsaved)
+
+	rig.report(t, "the plugin's clear, which names no reason", rig.reporter, 0, "")
+	rig.requireHeld(t, "after the plugin's clear", "nothing", "3")
+	rig.requireShownAs(t, "after the plugin's clear", 3, model.HeldTurnRunning)
+
+	rig.report(t, "the plugin's report once more", rig.reporter, 2, model.HeldRecordUnsaved)
+	cleared := rig.report(t, "the bridge's clear", rig.reporter, 0, model.HeldTurnRunning)
+	if want := (heldAnswer{Outcome: "set", HeldMessages: &core.HeldMessages{Reason: model.HeldTurnRunning}}); !reflect.DeepEqual(cleared, want) {
+		t.Errorf("the bridge's clear answered %+v, want %+v", cleared, want)
+	}
+	rig.requireHeld(t, "after the bridge's clear", "2 "+model.HeldRecordUnsaved, "nothing")
+	rig.requireShownAs(t, "after the bridge's clear", 2, model.HeldRecordUnsaved)
+
+	rig.report(t, "the plugin's clear that names its reason", rig.reporter, 0, model.HeldRecordUnsaved)
+	rig.requireHeld(t, "after both clears", "nothing", "nothing")
+	rig.requireShownAs(t, "after both clears", 0, "")
+}
+
 func TestTheListsShowNoHeldMessagesOfASessionThatIsNotLive(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRigWith(t, envoy.StateUnresponsive)
 	rig.report(t, "the report", rig.reporter, 2, model.HeldRecordUnsaved)
-	if held, _ := rig.stored(t); held != "2 "+model.HeldRecordUnsaved {
-		t.Fatalf("the session holds %s after the report, want 2 %s", held, model.HeldRecordUnsaved)
-	}
+	rig.report(t, "the bridge's report", rig.reporter, 3, model.HeldTurnRunning)
+	rig.requireHeld(t, "after both reports", "2 "+model.HeldRecordUnsaved, "3")
 	for _, target := range heldReads {
 		if _, items := rig.read(t, target); items[heldSession]["held_messages"] != nil {
 			t.Errorf("GET %s shows held_messages %v for the reporter, which is %s", target, items[heldSession]["held_messages"], envoy.StateUnresponsive)
@@ -246,6 +315,13 @@ func TestOnlyTheSessionItselfReportsWhatItHolds(t *testing.T) {
 		if after, _ := rig.stored(t); after != held {
 			t.Errorf("%s: the refused report left the session holding %s, want %s", refused.name, after, held)
 		}
+		response = refused.as(http.MethodPatch, heldPath, heldReport(5, model.HeldTurnRunning))
+		if code := apitest.DecodeBody[apitest.RefusedWrite](t, response).Code; response.Code != http.StatusForbidden || code != "SESSION_SCOPE" {
+			t.Errorf("%s: the bridge's report answered %d %s, want 403 SESSION_SCOPE", refused.name, response.Code, response.Body.String())
+		}
+		if after, _ := rig.storedTurn(t); after != "nothing" {
+			t.Errorf("%s: the refused report of the bridge left the session holding %s in a turn, want nothing", refused.name, after)
+		}
 	}
 
 	rig.report(t, "a credential that proves no session, where the project does not require proof", unproven, 5, model.HeldRecordUnsaved)
@@ -268,10 +344,11 @@ func TestAHeldReportOfAnUnknownValueIsRefused(t *testing.T) {
 		{"a member the route does not take", map[string]any{"held_messages": map[string]any{"count": 0}, "zz_unknown": 1}},
 		{"a member held_messages does not take", map[string]any{"held_messages": map[string]any{"count": 0, "since": 1}}},
 		{"an unknown reason", map[string]any{"held_messages": map[string]any{"count": 1, "reason": "full_disk"}}},
+		{"an unknown reason for nothing held", map[string]any{"held_messages": map[string]any{"count": 0, "reason": "full_disk"}}},
+		{"an empty reason", map[string]any{"held_messages": map[string]any{"count": 1, "reason": ""}}},
 		{"a count without a reason", map[string]any{"held_messages": map[string]any{"count": 1}}},
 		{"a reason without a count", map[string]any{"held_messages": map[string]any{"reason": model.HeldRecordUnsaved}}},
 		{"a null count", map[string]any{"held_messages": map[string]any{"count": nil}}},
-		{"a reason for nothing held", map[string]any{"held_messages": map[string]any{"count": 0, "reason": model.HeldRecordUnsaved}}},
 		{"a negative count", map[string]any{"held_messages": map[string]any{"count": -1, "reason": model.HeldRecordUnsaved}}},
 		{"a count too large for the column", map[string]any{"held_messages": map[string]any{"count": int64(1) << 31, "reason": model.HeldRecordUnsaved}}},
 	} {
@@ -311,6 +388,17 @@ func TestTheHeldColumnsHoldACountAboveZeroWithAReasonOrNeither(t *testing.T) {
 		_, err := rig.Database.Pool.Exec(t.Context(), `update agent_sessions set held_count = $2, held_reason = $3 where id = $1`, heldSession, broken.count, broken.reason)
 		if state := store.ReadSQLState(err); !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "agent_sessions_held_check" {
 			t.Errorf("%s: the write answered %v, want SQLSTATE %s naming agent_sessions_held_check", broken.name, err, pgerrcode.CheckViolation)
+		}
+	}
+}
+
+func TestTheTurnCountHoldsACountAboveZeroOrNothing(t *testing.T) {
+	t.Parallel()
+	rig := newHeldRig(t)
+	for _, broken := range []int{0, -1} {
+		_, err := rig.Database.Pool.Exec(t.Context(), `update agent_sessions set held_turn_count = $2 where id = $1`, heldSession, broken)
+		if state := store.ReadSQLState(err); !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "agent_sessions_held_turn_check" {
+			t.Errorf("a count of %d: the write answered %v, want SQLSTATE %s naming agent_sessions_held_turn_check", broken, err, pgerrcode.CheckViolation)
 		}
 	}
 }

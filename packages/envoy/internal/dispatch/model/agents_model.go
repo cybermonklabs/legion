@@ -8,6 +8,9 @@ import (
 // answer.
 const HeldRecordUnsaved = "record_unsaved"
 
+// HeldTurnRunning is the reason a session holds messages while its agent is busy in a turn.
+const HeldTurnRunning = "turn_running"
+
 // HeldMessageReasons is each reason that a session reports the messages it holds with (held_messages
 // of PATCH /api/v2/agents/{session_id}), and that the lists of agents and their states show.
 var HeldMessageReasons = []string{HeldRecordUnsaved}

@@ -396,3 +396,102 @@ test.each([
     expect(sendStatusTimes(send, SESSION)).toEqual(after.map((ms) => Date.parse(SENT) + ms));
   }
 );
+
+const BUSY = { held: { count: 3, reason: "turn_running" } } as const;
+const BUSY_LINE = "3 messages held: the agent is busy in a turn";
+const UNSAVED = { held: { count: 2, reason: "record_unsaved" } } as const;
+const UNSAVED_LINE = "2 messages held: the session's record cannot be saved";
+
+test.each([
+  [
+    "an attempt no session accepted yet",
+    [attempt()],
+    BUSY,
+    { sendStatus: `${UNACCEPTED}. ${BUSY_LINE}` },
+  ],
+  [
+    "an attempt no session accepted for 30 seconds",
+    [attempt()],
+    { ...BUSY, ...WAITED },
+    { sendStatus: `${UNACCEPTED}. ${BUSY_LINE}` },
+  ],
+  [
+    "a queued attempt while the session is listed",
+    [attempt({ state: "queued" })],
+    BUSY,
+    { sendStatus: `${UNACCEPTED}. ${BUSY_LINE}` },
+  ],
+  [
+    "an accept not yet confirmed",
+    [attempt(accepted)],
+    BUSY,
+    { sendStatus: `${ACCEPTED}. ${BUSY_LINE}` },
+  ],
+  [
+    "an attempt no session accepted yet, whose session's record cannot be saved",
+    [attempt()],
+    UNSAVED,
+    { sendStatus: `${UNACCEPTED}. ${UNSAVED_LINE}` },
+  ],
+  [
+    "an accept, whose session holds messages for a reason this page does not know",
+    [attempt(accepted)],
+    { held: { count: 2, reason: "a_later_reason" as never } },
+    { sendStatus: `${ACCEPTED}. 2 messages held` },
+  ],
+] as const)(
+  "while the session holds messages, a Send with %s says why it waits",
+  (_, deliveries, context, expected) => {
+    expect(line([...deliveries], context)).toEqual(expected);
+  }
+);
+
+test.each([
+  [
+    "an attempt still on its way to Envoy",
+    [attempt({ envelope_id: null, state: "pending" })],
+    {},
+    {},
+  ],
+  [
+    "an attempt that failed",
+    [attempt({ envelope_id: null, error: "no receipt", state: "failed" })],
+    {},
+    { sendStatus: "Failed: no receipt" },
+  ],
+  [
+    "an accept the session then refused",
+    [attempt({ ...accepted, error: "The session refused the turn", state: "failed" })],
+    {},
+    { sendStatus: REFUSED },
+  ],
+  ["a Stop's withdrawal", [attempt({ ...accepted, withdrawn_at: SENT })], {}, {}],
+  ["an accept the session answered", [attempt({ ...accepted, reply_id: ordinary.id })], {}, {}],
+  ["an unaccepted attempt the session answered", [attempt({ reply_id: ordinary.id })], {}, {}],
+  ["a side question", [attempt({ delivery: "btw" })], {}, {}],
+  ["a repeat of an attempt Envoy already held", [attempt({ duplicate: true })], {}, {}],
+  ["an accept on a page with no loaded rows", [attempt(accepted)], notSending, {}],
+  ["an attempt on a page with no loaded rows", [attempt()], notSending, {}],
+  [
+    "an attempt past Envoy's window for it",
+    [attempt()],
+    { now: Date.parse(SENT) + DELIVERY_DUPLICATE_WINDOW_MS },
+    {},
+  ],
+  [
+    "an attempt once the session is not listed",
+    [attempt({ state: "queued" })],
+    ended,
+    { sendStatus: QUEUED },
+  ],
+] as const)(
+  "while the session holds messages, a Send with %s claims no reason",
+  (_, deliveries, context, expected) => {
+    expect(line([...deliveries], { ...BUSY, ...context })).toEqual(expected);
+  }
+);
+
+test("while the session holds messages, another agent's message claims no reason", () => {
+  const author = { id: "reviewer-session", kind: "session" } as const;
+  expect(line([attempt()], BUSY, { author })).toEqual({});
+});

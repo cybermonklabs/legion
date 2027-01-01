@@ -1491,10 +1491,66 @@ test("the live view says how many messages the session reports as held and why, 
     await nextRegistryPoll(page);
     await expect(line).toHaveText("2 messages held: the session's record cannot be saved");
 
+    await reportHeldMessages(session, 3, "turn_running");
+    await nextRegistryPoll(page);
+    await expect(line).toHaveText("2 messages held: the session's record cannot be saved");
+
     await reportHeldMessages(session, 0);
+    await nextRegistryPoll(page);
+    await expect(line).toHaveText("3 messages held: the agent is busy in a turn");
+
+    await reportHeldMessages(session, 0, "turn_running");
     await nextRegistryPoll(page);
     await expect(line).toHaveCount(0);
   } finally {
+    await reportHeldMessages(session, 0);
+    await reportHeldMessages(session, 0, "turn_running");
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a Send sent, accepted and taken while the session reports messages held in a turn
+test("while the session is busy in a turn, the page that sent a Send says at once why it waits, and no longer once a row carries it", async ({
+  browser,
+}) => {
+  await publishAgentStreamFrame(planner.session_id, replay, "replay");
+  const session = { id: planner.session_id, kind: "session" } as const;
+  const held = "2 messages held: the agent is busy in a turn";
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const body = `Start an agent on the cache costs ${crypto.randomUUID()}`;
+  try {
+    await reportHeldMessages(session, 2, "turn_running");
+    await page.clock.install();
+    await page.goto(`/agents/${planner.session_id}/live`);
+    const view = frontLiveView(page);
+    await expect(view.getByTestId("agent-message-assistant").first()).toContainText(
+      "Checking the notes."
+    );
+    await expect(view.getByTestId("agent-holds-messages")).toHaveText(held);
+
+    await view.getByTestId("agent-composer").locator("textarea").fill(body);
+    await view.getByRole("button", { exact: true, name: "Send" }).click();
+    await expect.poll(async () => (await attemptOf(planner.session_id, body))?.state).toBe("sent");
+    const stored = (await listAgentMessages(planner.session_id))
+      .map((read) => read.message)
+      .find((message) => message.body === body);
+    if (stored === undefined) throw new Error("Dispatch stored the Send");
+    const row = sendRow(page, body);
+    await expect(row).toContainText(`${NOT_YET_ACCEPTED}. ${held}`);
+    await expect(row.getByRole("button", { name: "Send again" })).toHaveCount(0);
+
+    await acceptAgentDelivery(stored.id, 1, session);
+    await expect(row).toContainText(`${ACCEPTED_BY_THIS_SESSION}. ${held}`);
+
+    await publishAgentStreamFrame(
+      planner.session_id,
+      turnFrame(4, "take", Date.parse(stored.created_at) + 1_000, "user", body, stored.id)
+    );
+    await expect(row).not.toContainText(ACCEPTED_BY_THIS_SESSION);
+    await expect(row).not.toContainText(held);
+  } finally {
+    await reportHeldMessages(session, 0, "turn_running");
     await context.close();
   }
 });

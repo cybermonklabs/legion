@@ -3961,6 +3961,52 @@ test("a Send its session accepted says it is not yet confirmed until a row of th
   expect(screen.queryByText(ACCEPTED_SEND)).not.toBeInTheDocument();
 });
 
+const TURN_HELD = { count: 3, reason: "turn_running" } as const;
+const TURN_HELD_LINE = "3 messages held: the agent is busy in a turn";
+
+test("while the session holds messages in a turn, a Send it accepted says why it waits, until a row of the conversation carries it", async () => {
+  const id = "held-accepted-send";
+  const body = "Start an agent on the cache costs";
+  const { row, stored, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
+  await within(row).findByText(ACCEPTED_SEND);
+
+  await nextRegistryRead(view, [{ ...agent, held_messages: TURN_HELD }]);
+  const waits = await within(row).findByText(`${ACCEPTED_SEND}. ${TURN_HELD_LINE}`);
+  expect(within(row).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  expect(within(row).queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+
+  view.frame(userFrame(2, stored + 2_000, body, id));
+  await waitFor(() => expect(waits).not.toBeInTheDocument());
+  expect(screen.queryByText(new RegExp(`${ACCEPTED_SEND}`))).not.toBeInTheDocument();
+  expect(screen.getByTestId("agent-holds-messages")).toHaveTextContent(TURN_HELD_LINE);
+});
+
+test("a Send's reason goes when the session no longer holds messages, and its accepted line stays", async () => {
+  const id = "held-then-free-send";
+  const body = "Start an agent on the cache costs";
+  const { row, view } = await steerBeforeLater(id, body, ACCEPTED_FIELDS);
+  await nextRegistryRead(view, [{ ...agent, held_messages: TURN_HELD }]);
+  await within(row).findByText(`${ACCEPTED_SEND}. ${TURN_HELD_LINE}`);
+
+  await nextRegistryRead(view, [agent]);
+  expect(await within(row).findByText(ACCEPTED_SEND)).toBeInTheDocument();
+  expect(within(row).queryByText(new RegExp(TURN_HELD_LINE))).not.toBeInTheDocument();
+});
+
+test("while the session holds messages in a turn, a Send it has not accepted says why at once, not 30 seconds after it was sent", async () => {
+  const id = "held-unaccepted-send";
+  const body = "Start an agent on the cache costs";
+  const storedAt = Date.parse("2026-09-27T21:16:16.100Z");
+  const { row, view } = await steerBeforeLater(id, body);
+  await nextRegistryRead(view, [{ ...agent, held_messages: TURN_HELD }]);
+  await onFakeClock(async () => {
+    await view.storeThread([sendRead(id, body, storedAt, {})], storedAt + 1_000);
+    await tick(0);
+    expect(within(row).getByText(`${UNACCEPTED_SEND}. ${TURN_HELD_LINE}`)).toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+  });
+});
+
 test("a row that carries a Send's id in other words ends the Send's accepted line", async () => {
   const id = "carried-send";
   const body = "Start an agent on the cache costs";
@@ -5284,6 +5330,8 @@ test("the live view says how many messages the session holds and why, until it h
   const reads = [
     [1, "record_unsaved", "1 message held: the session's record cannot be saved"],
     [3, "record_unsaved", "3 messages held: the session's record cannot be saved"],
+    [1, "turn_running", "1 message held: the agent is busy in a turn"],
+    [3, "turn_running", "3 messages held: the agent is busy in a turn"],
     [3, "a_later_reason" as never, "3 messages held"],
   ] as const;
   for (const [count, reason, words] of reads) {
