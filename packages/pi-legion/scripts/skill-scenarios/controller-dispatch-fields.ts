@@ -185,10 +185,6 @@ const SCOPED_BODY = [
       ["PUT", "/api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
       [
         "PUT",
-        "/api/v1/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
-      ],
-      [
-        "PUT",
         "/api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
       ],
     ]),
@@ -342,10 +338,7 @@ const SCOPED_BODY = [
     ),
   },
   {
-    match: routes([
-      ["POST", "/api/v1/issues/{key}/status-writes"],
-      ["POST", "/api/v2/issues/{key}/status-writes"],
-    ]),
+    match: routes([["POST", "/api/v2/issues/{key}/status-writes"]]),
     fields: exclusions([
       "write_id",
       "the marked status write's machine UUID, not person-written prose",
@@ -379,10 +372,16 @@ const SCOPED_BODY = [
       ["POST", "/api/v1/deploys"],
       ["POST", "/api/v2/deploys"],
     ]),
-    fields: exclusions([
-      "config_fingerprint image_digest",
-      "the deployed build's image and configuration identifiers",
-    ]),
+    fields: exclusions(
+      [
+        "config_fingerprint image_digest",
+        "the deployed build's image and configuration identifiers",
+      ],
+      [
+        "apply_receipt.adopts apply_receipt.archive_digest apply_receipt.origin_repository_id apply_receipt.record_key apply_receipt.run_attempt apply_receipt.run_id",
+        "the Apply receipt's workflow run identifiers, record key, archive digest and adopted deploy id, not person-written prose",
+      ]
+    ),
   },
   {
     match: routes([["PATCH", "/api/v2/me/marks"]]),
@@ -707,10 +706,7 @@ const SCOPED_BODY = [
     ]),
   },
   {
-    match: routes([
-      ["PUT", "/api/v1/projects/{key}/privacy-state/acks/{store}"],
-      ["PUT", "/api/v2/projects/{key}/privacy-state/acks/{store}"],
-    ]),
+    match: routes([["PUT", "/api/v2/projects/{key}/privacy-state/acks/{store}"]]),
     fields: exclusions(["held", "state or routing tags (held or none)"]),
   },
 ];

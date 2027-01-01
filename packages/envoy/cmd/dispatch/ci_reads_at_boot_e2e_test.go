@@ -43,7 +43,7 @@ var bootReadsActivationReasons = []string{cievents.GapBeforeActivation, cievents
 
 const bootReadsGapReadsLine = "dispatch ci repair: the reads after a gap "
 const bootReadsGapCounter = "envoy_dispatch_ci_intake_gap_messages_total"
-const bootReadsDeliveryInterval = time.Second
+const bootReadsDeliveryInterval = 500 * time.Millisecond
 
 var (
 	bootReadsGapLine          = logLine("dispatch ci intake: messages left the stream before Dispatch read them")
@@ -774,9 +774,13 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		bootReadsOnlyTestSettings(t, s.process, bootReadsTestSettings())
 	})
 
-	t.Run("the server that serves CI from events runs no CI verify, which starts and stops with the CI reconcile", func(t *testing.T) {
-		if lines := s.process.linesMatching(bootReadsVerifyPassLine); len(lines) != 0 {
-			t.Errorf("CI verify ended %d passes, want none:\n%s", len(lines), rawLines(lines))
+	t.Run("the server that serves CI from events runs the CI verify and no CI reconcile", func(t *testing.T) {
+		if !s.process.loggedLine(bootReadsVerifyPassLine) {
+			t.Errorf("CI verify ended no pass: no line %s", bootReadsVerifyPassLine)
+		}
+		var passes int
+		if err := s.database.Pool.QueryRow(t.Context(), `select count(*) from ci_reconcile_passes`).Scan(&passes); err != nil || passes != 0 {
+			t.Errorf("the CI reconcile recorded %d passes (%v), want none", passes, err)
 		}
 	})
 
