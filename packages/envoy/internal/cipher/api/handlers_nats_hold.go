@@ -73,6 +73,18 @@ func (s *server) operatorCaller(w http.ResponseWriter, r *http.Request) (caller,
 	return s.admitOperator(w, r, verified)
 }
 
+func (s *server) accountOrOperatorCaller(w http.ResponseWriter, r *http.Request, route apiRoute) (caller, bool) {
+	operator, err := s.verifyHoldOperator(r)
+	switch {
+	case err == nil:
+		return s.admitOperator(w, r, operator)
+	case errors.Is(err, oidc.ErrIssuerUnavailable):
+		refuseIssuerUnavailable(w, "verify the operator's platform token", err)
+		return caller{}, false
+	}
+	return s.accountWithPower(w, r, route)
+}
+
 func (h NATSHold) namesOperator(c identity.Caller) bool {
 	return h.OperatorAccount.Address != "" && c.Account == h.OperatorAccount && oidc.NamesIssuer(h.OperatorIssuers, c.Issuer)
 }
