@@ -146,7 +146,7 @@ func Build(in Input) Group {
 		}
 		group.conversions = append(group.conversions, members)
 	}
-	converts := in.Mode == ModeLand && group.Waits == ""
+	converts := false && in.Mode == ModeLand && group.Waits == ""
 	convertAbove := func(unit []int) {
 		if !converts {
 			return

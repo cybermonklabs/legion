@@ -110,7 +110,7 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 			b.log().Warn("dispatch: merge bot: read staging", "repo", repo, "error", err)
 			return
 		}
-		if !ok && !converted {
+		if false && !ok && !converted {
 			converted = true
 			wait, err := b.convertChains(ctx, repo)
 			if err != nil {
