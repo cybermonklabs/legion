@@ -207,7 +207,7 @@ func TestMergeBotFirstReadinessBackfillAllowsReaders(t *testing.T) {
 	if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock(672253567)`); err != nil {
 		t.Fatal(err)
 	}
-	gatePID := int32(gate.Conn().PgConn().PID())
+	gatePID := int32(BackendPID(gate))
 	migrated := make(chan error, 1)
 	running.Go(func() { migrated <- db.migrate(ctx, migrations) })
 	migrationPID := testwait.Until(t, "the backfill to insert the seeded readiness row and wait on the advisory lock", func() (uint32, bool) {
