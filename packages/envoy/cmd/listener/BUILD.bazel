@@ -1,5 +1,5 @@
 load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load(":listener_variant.bzl", "listener_variant")
 load(":test_groups.bzl", "ARCHITECTURE_DOC_READERS", "GROUPS", "ORDER_NORACE_TESTS", "ORDER_TESTS", "RESTART_WALKS", "listener_notice_previous", "listener_order_norace_test_parts", "listener_order_test_parts", "listener_test_parts")  # keep
 
