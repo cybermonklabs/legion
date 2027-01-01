@@ -89,6 +89,7 @@ filegroup(
         "//packages/envoy-client:srcs",
         "//packages/envoy/going:reads_dispatch",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
+        "//packages/envoy/internal/dispatch/checkinreport:reads_dispatch",
         "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
         "//packages/envoy/internal/dispatch/refs:reads_dispatch",
         "//packages/envoy/internal/dispatch/text:reads_dispatch",

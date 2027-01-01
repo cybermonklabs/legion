@@ -1,0 +1,2148 @@
+[
+  {
+    "name": "usual",
+    "text": "On time for 3 Jan. The export is the last big part.\n\n**Finished:** The person can download each customer's usage as a CSV file.\n\n**Doing:** Sending each file by email; my next step is a test with a real mailbox.\n\n**Blocked:** nothing\n\n**From you:** nothing\n\n- [Export usage as CSV](dispatch://ACME-1/tasks/default/export): Works for all customers. Left: files over 10 MB.\n- [Email each customer their file](dispatch://ACME-1/tasks/default/mailer): Sends to one test address. Left: the real list.",
+    "shown": [
+      "On time for 3 Jan. The export is the last big part.",
+      "Finished: The person can download each customer's usage as a CSV file.",
+      "Doing: Sending each file by email; my next step is a test with a real mailbox.",
+      "Blocked: nothing",
+      "From you: nothing",
+      "Export usage as CSV: Works for all customers. Left: files over 10 MB.",
+      "Email each customer their file: Sends to one test address. Left: the real list."
+    ],
+    "body_tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "On time for 3 Jan. The export is the last big part."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Finished:",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " The person can download each customer's usage as a CSV file."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Doing:",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " Sending each file by email; my next step is a test with a real mailbox."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Blocked:",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " nothing"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "From you:",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " nothing"
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Export usage as CSV",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "dispatch://ACME-1/tasks/default/export"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": ": Works for all customers. Left: files over 10 MB."
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Email each customer their file",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "dispatch://ACME-1/tasks/default/mailer"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": ": Sends to one test address. Left: the real list."
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "blocked",
+    "text": "Late by about a day: the mail provider has not opened our account.\n\n**Finished:** nothing new\n\n**Doing:** The export; I test the mail with a stand-in until the account opens.\n\n**Blocked:**\n\n- [Email each customer their file](dispatch://ACME-1/tasks/default/mailer): Waits for the provider to open the account. I asked their support on 31 Dec at 16:00Z.\n- **Billing data**: The finance team has not said which month to use.\n\n**From you:** Ask finance which month to bill; I recommend December.\n\n- [Export usage as CSV](dispatch://ACME-1/tasks/default/export): Works for all customers.",
+    "shown": [
+      "Late by about a day: the mail provider has not opened our account.",
+      "Finished: nothing new",
+      "Doing: The export; I test the mail with a stand-in until the account opens.",
+      "Blocked:",
+      "Email each customer their file: Waits for the provider to open the account. I asked their support on 31 Dec at 16:00Z.",
+      "Billing data: The finance team has not said which month to use.",
+      "From you: Ask finance which month to bill; I recommend December.",
+      "Export usage as CSV: Works for all customers."
+    ],
+    "body_tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Late by about a day: the mail provider has not opened our account."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Finished:",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " nothing new"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Doing:",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " The export; I test the mail with a stand-in until the account opens."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Blocked:",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Email each customer their file",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "dispatch://ACME-1/tasks/default/mailer"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": ": Waits for the provider to open the account. I asked their support on 31 Dec at 16:00Z."
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Billing data",
+                      "marks": [
+                        {
+                          "type": "strong",
+                          "attrs": {
+                            "marker": "*"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": ": The finance team has not said which month to use."
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "From you:",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " Ask finance which month to bill; I recommend December."
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Export usage as CSV",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "dispatch://ACME-1/tasks/default/export"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": ": Works for all customers."
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "hostile",
+    "text": "\\# Done! - all of it \\\u003cscript\u003ealert(1)\\\u003c/script\u003e \\*\\*really\\*\\*\n\n**Finished:** \\[a link\\](https\\://example.com) and \\`code\\` and \\`\\`\\` fence \\`\\`\\`\n\n**Doing:** 1\\. first 2. second | a | b |\n\n**Blocked:**\n\n- **\\*x\\***: \\:::ask Ship? :::\n\n**From you:** \\@alice 🚀 שלום \\\u0026amp; \\\\\n\n- [a b](dispatch://ACME-1/tasks/default/a%20b): \\\u003e quoted line",
+    "shown": [
+      "# Done! - all of it \u003cscript\u003ealert(1)\u003c/script\u003e **really**",
+      "Finished: [a link](https://example.com) and `code` and ``` fence ```",
+      "Doing: 1. first 2. second | a | b |",
+      "Blocked:",
+      "*x*: :::ask Ship? :::",
+      "From you: @alice 🚀 שלום \u0026amp; \\",
+      "a b: \u003e quoted line"
+    ],
+    "body_tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "# Done! - all of it \u003cscript\u003ealert(1)\u003c/script\u003e **really**"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Finished:",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " [a link]("
+            },
+            {
+              "type": "text",
+              "text": "https://example.com",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://example.com"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ") and `code` and ``` fence ```"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Doing:",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " 1. first 2. second | a | b |"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Blocked:",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "*x*",
+                      "marks": [
+                        {
+                          "type": "strong",
+                          "attrs": {
+                            "marker": "*"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": ": :::ask Ship? :::"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "From you:",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " @alice 🚀 שלום \u0026amp; \\"
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "spread": false
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a b",
+                      "marks": [
+                        {
+                          "type": "link",
+                          "attrs": {
+                            "href": "dispatch://ACME-1/tasks/default/a%20b"
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "text": ": \u003e quoted line"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "hostile text 0 in each field",
+    "text": "\\-\n\n**Finished:** nothing new\n\n**Doing:** nothing\n\n**Blocked:**\n\n- [impl-a](dispatch://ACME-1/tasks/default/impl-a): \\-\n\n**From you:** nothing",
+    "shown": [
+      "-",
+      "Finished: nothing new",
+      "Doing: nothing",
+      "Blocked:",
+      "impl-a: -",
+      "From you: nothing"
+    ]
+  },
+  {
+    "name": "hostile text 1 in each field",
+    "text": "\\-\n\n**Finished:** nothing new\n\n**Doing:** nothing\n\n**Blocked:**\n\n- [impl-a](dispatch://ACME-1/tasks/default/impl-a): \\-\n\n**From you:** nothing",
+    "shown": [
+      "-",
+      "Finished: nothing new",
+      "Doing: nothing",
+      "Blocked:",
+      "impl-a: -",
+      "From you: nothing"
+    ]
+  },
+  {
+    "name": "hostile text 2 in each field",
+    "text": "\\-\n\n**Finished:** nothing new\n\n**Doing:** nothing\n\n**Blocked:**\n\n- [impl-a](dispatch://ACME-1/tasks/default/impl-a): \\-\n\n**From you:** nothing",
+    "shown": [
+      "-",
+      "Finished: nothing new",
+      "Doing: nothing",
+      "Blocked:",
+      "impl-a: -",
+      "From you: nothing"
+    ]
+  },
+  {
+    "name": "hostile text 3 in each field",
+    "text": "\\--\n\n**Finished:** nothing new\n\n**Doing:** nothing\n\n**Blocked:**\n\n- **\\--**: \\--\n- [\\--](dispatch://ACME-1/tasks/default/impl-a): \\--\n\n**From you:** nothing\n\n- [\\--](dispatch://ACME-1/tasks/default/impl-a): \\--\n- [\\--](dispatch://ACME-1/tasks/default/--): \\--",
+    "shown": [
+      "--",
+      "Finished: nothing new",
+      "Doing: nothing",
+      "Blocked:",
+      "--: --",
+      "--: --",
+      "From you: nothing",
+      "--: --",
+      "--: --"
+    ]
+  },
+  {
+    "name": "hostile text 4 in each field",
+    "text": "nothing\n\n**Finished:** nothing new\n\n**Doing:** nothing\n\n**Blocked:**\n\n- **nothing**: nothing\n- [nothing](dispatch://ACME-1/tasks/default/impl-a): nothing\n\n**From you:** nothing\n\n- [nothing](dispatch://ACME-1/tasks/default/impl-a): nothing\n- [nothing](dispatch://ACME-1/tasks/default/nothing): nothing",
+    "shown": [
+      "nothing",
+      "Finished: nothing new",
+      "Doing: nothing",
+      "Blocked:",
+      "nothing: nothing",
+      "nothing: nothing",
+      "From you: nothing",
+      "nothing: nothing",
+      "nothing: nothing"
+    ]
+  },
+  {
+    "name": "hostile text 5 in each field",
+    "text": "none.\n\n**Finished:** nothing new\n\n**Doing:** nothing\n\n**Blocked:**\n\n- **none.**: none.\n- [none.](dispatch://ACME-1/tasks/default/impl-a): none.\n\n**From you:** nothing\n\n- [none.](dispatch://ACME-1/tasks/default/impl-a): none.\n- [none.](dispatch://ACME-1/tasks/default/none.): none.",
+    "shown": [
+      "none.",
+      "Finished: nothing new",
+      "Doing: nothing",
+      "Blocked:",
+      "none.: none.",
+      "none.: none.",
+      "From you: nothing",
+      "none.: none.",
+      "none.: none."
+    ]
+  },
+  {
+    "name": "hostile text 6 in each field",
+    "text": "?\n\n**Finished:** nothing new\n\n**Doing:** nothing\n\n**Blocked:**\n\n- **?**: ?\n- [?](dispatch://ACME-1/tasks/default/impl-a): ?\n\n**From you:** nothing\n\n- [?](dispatch://ACME-1/tasks/default/impl-a): ?\n- [?](dispatch://ACME-1/tasks/default/%3F): ?",
+    "shown": [
+      "?",
+      "Finished: nothing new",
+      "Doing: nothing",
+      "Blocked:",
+      "?: ?",
+      "?: ?",
+      "From you: nothing",
+      "?: ?",
+      "?: ?"
+    ]
+  },
+  {
+    "name": "hostile text 7 in each field",
+    "text": "a: b\n\n**Finished:** a: b\n\n**Doing:** a: b\n\n**Blocked:**\n\n- **a: b**: a: b\n- [a: b](dispatch://ACME-1/tasks/default/impl-a): a: b\n- a: b\n\n**From you:** a: b\n\n- [a: b](dispatch://ACME-1/tasks/default/impl-a): a: b\n- [a: b](dispatch://ACME-1/tasks/default/a:%20b): a: b",
+    "shown": [
+      "a: b",
+      "Finished: a: b",
+      "Doing: a: b",
+      "Blocked:",
+      "a: b: a: b",
+      "a: b: a: b",
+      "a: b",
+      "From you: a: b",
+      "a: b: a: b",
+      "a: b: a: b"
+    ]
+  },
+  {
+    "name": "hostile text 8 in each field",
+    "text": "\\:\n\n**Finished:** \\:\n\n**Doing:** \\:\n\n**Blocked:**\n\n- **\\:**: \\:\n- [\\:](dispatch://ACME-1/tasks/default/impl-a): \\:\n- \\:\n\n**From you:** \\:\n\n- [\\:](dispatch://ACME-1/tasks/default/impl-a): \\:\n- [\\:](dispatch://ACME-1/tasks/default/:): \\:",
+    "shown": [
+      ":",
+      "Finished: :",
+      "Doing: :",
+      "Blocked:",
+      ":: :",
+      ":: :",
+      ":",
+      "From you: :",
+      ":: :",
+      ":: :"
+    ]
+  },
+  {
+    "name": "hostile text 9 in each field",
+    "text": "Finished:\n\n**Finished:** Finished:\n\n**Doing:** Finished:\n\n**Blocked:**\n\n- **Finished:**: Finished:\n- [Finished:](dispatch://ACME-1/tasks/default/impl-a): Finished:\n- Finished:\n\n**From you:** Finished:\n\n- [Finished:](dispatch://ACME-1/tasks/default/impl-a): Finished:\n- [Finished:](dispatch://ACME-1/tasks/default/Finished:): Finished:",
+    "shown": [
+      "Finished:",
+      "Finished: Finished:",
+      "Doing: Finished:",
+      "Blocked:",
+      "Finished:: Finished:",
+      "Finished:: Finished:",
+      "Finished:",
+      "From you: Finished:",
+      "Finished:: Finished:",
+      "Finished:: Finished:"
+    ]
+  },
+  {
+    "name": "hostile text 10 in each field",
+    "text": "\\*\\*Finished:\\*\\* x\n\n**Finished:** \\*\\*Finished:\\*\\* x\n\n**Doing:** \\*\\*Finished:\\*\\* x\n\n**Blocked:**\n\n- **\\*\\*Finished:\\*\\* x**: \\*\\*Finished:\\*\\* x\n- [\\*\\*Finished:\\*\\* x](dispatch://ACME-1/tasks/default/impl-a): \\*\\*Finished:\\*\\* x\n- \\*\\*Finished:\\*\\* x\n\n**From you:** \\*\\*Finished:\\*\\* x\n\n- [\\*\\*Finished:\\*\\* x](dispatch://ACME-1/tasks/default/impl-a): \\*\\*Finished:\\*\\* x\n- [\\*\\*Finished:\\*\\* x](dispatch://ACME-1/tasks/default/%2A%2AFinished:%2A%2A%20x): \\*\\*Finished:\\*\\* x",
+    "shown": [
+      "**Finished:** x",
+      "Finished: **Finished:** x",
+      "Doing: **Finished:** x",
+      "Blocked:",
+      "**Finished:** x: **Finished:** x",
+      "**Finished:** x: **Finished:** x",
+      "**Finished:** x",
+      "From you: **Finished:** x",
+      "**Finished:** x: **Finished:** x",
+      "**Finished:** x: **Finished:** x"
+    ]
+  },
+  {
+    "name": "hostile text 11 in each field",
+    "text": "Blocked: nothing\n\n**Finished:** Blocked: nothing\n\n**Doing:** Blocked: nothing\n\n**Blocked:**\n\n- **Blocked: nothing**: Blocked: nothing\n- [Blocked: nothing](dispatch://ACME-1/tasks/default/impl-a): Blocked: nothing\n- Blocked: nothing\n\n**From you:** Blocked: nothing\n\n- [Blocked: nothing](dispatch://ACME-1/tasks/default/impl-a): Blocked: nothing\n- [Blocked: nothing](dispatch://ACME-1/tasks/default/Blocked:%20nothing): Blocked: nothing",
+    "shown": [
+      "Blocked: nothing",
+      "Finished: Blocked: nothing",
+      "Doing: Blocked: nothing",
+      "Blocked:",
+      "Blocked: nothing: Blocked: nothing",
+      "Blocked: nothing: Blocked: nothing",
+      "Blocked: nothing",
+      "From you: Blocked: nothing",
+      "Blocked: nothing: Blocked: nothing",
+      "Blocked: nothing: Blocked: nothing"
+    ]
+  },
+  {
+    "name": "hostile text 12 in each field",
+    "text": "🚀 emoji 👩🏽‍💻 and flags 🇫🇷\n\n**Finished:** 🚀 emoji 👩🏽‍💻 and flags 🇫🇷\n\n**Doing:** 🚀 emoji 👩🏽‍💻 and flags 🇫🇷\n\n**Blocked:**\n\n- **🚀 emoji 👩🏽‍💻 and flags 🇫🇷**: 🚀 emoji 👩🏽‍💻 and flags 🇫🇷\n- [🚀 emoji 👩🏽‍💻 and flags 🇫🇷](dispatch://ACME-1/tasks/default/impl-a): 🚀 emoji 👩🏽‍💻 and flags 🇫🇷\n- 🚀 emoji 👩🏽‍💻 and flags 🇫🇷\n\n**From you:** 🚀 emoji 👩🏽‍💻 and flags 🇫🇷\n\n- [🚀 emoji 👩🏽‍💻 and flags 🇫🇷](dispatch://ACME-1/tasks/default/impl-a): 🚀 emoji 👩🏽‍💻 and flags 🇫🇷\n- [🚀 emoji 👩🏽‍💻 and flags 🇫🇷](dispatch://ACME-1/tasks/default/%F0%9F%9A%80%20emoji%20%F0%9F%91%A9%F0%9F%8F%BD%E2%80%8D%F0%9F%92%BB%20and%20flags%20%F0%9F%87%AB%F0%9F%87%B7): 🚀 emoji 👩🏽‍💻 and flags 🇫🇷",
+    "shown": [
+      "🚀 emoji 👩🏽‍💻 and flags 🇫🇷",
+      "Finished: 🚀 emoji 👩🏽‍💻 and flags 🇫🇷",
+      "Doing: 🚀 emoji 👩🏽‍💻 and flags 🇫🇷",
+      "Blocked:",
+      "🚀 emoji 👩🏽‍💻 and flags 🇫🇷: 🚀 emoji 👩🏽‍💻 and flags 🇫🇷",
+      "🚀 emoji 👩🏽‍💻 and flags 🇫🇷: 🚀 emoji 👩🏽‍💻 and flags 🇫🇷",
+      "🚀 emoji 👩🏽‍💻 and flags 🇫🇷",
+      "From you: 🚀 emoji 👩🏽‍💻 and flags 🇫🇷",
+      "🚀 emoji 👩🏽‍💻 and flags 🇫🇷: 🚀 emoji 👩🏽‍💻 and flags 🇫🇷",
+      "🚀 emoji 👩🏽‍💻 and flags 🇫🇷: 🚀 emoji 👩🏽‍💻 and flags 🇫🇷"
+    ]
+  },
+  {
+    "name": "hostile text 13 in each field",
+    "text": "שלום עולם مرحبا بالعالم\n\n**Finished:** שלום עולם مرحبا بالعالم\n\n**Doing:** שלום עולם مرحبا بالعالم\n\n**Blocked:**\n\n- **שלום עולם مرحبا بالعالم**: שלום עולם مرحبا بالعالم\n- [שלום עולם مرحبا بالعالم](dispatch://ACME-1/tasks/default/impl-a): שלום עולם مرحبا بالعالم\n- שלום עולם مرحبا بالعالم\n\n**From you:** שלום עולם مرحبا بالعالم\n\n- [שלום עולם مرحبا بالعالم](dispatch://ACME-1/tasks/default/impl-a): שלום עולם مرحبا بالعالم\n- [שלום עולם مرحبا بالعالم](dispatch://ACME-1/tasks/default/%D7%A9%D7%9C%D7%95%D7%9D%20%D7%A2%D7%95%D7%9C%D7%9D%20%D9%85%D8%B1%D8%AD%D8%A8%D8%A7%20%D8%A8%D8%A7%D9%84%D8%B9%D8%A7%D9%84%D9%85): שלום עולם مرحبا بالعالم",
+    "shown": [
+      "שלום עולם مرحبا بالعالم",
+      "Finished: שלום עולם مرحبا بالعالم",
+      "Doing: שלום עולם مرحبا بالعالم",
+      "Blocked:",
+      "שלום עולם مرحبا بالعالم: שלום עולם مرحبا بالعالم",
+      "שלום עולם مرحبا بالعالم: שלום עולם مرحبا بالعالم",
+      "שלום עולם مرحبا بالعالم",
+      "From you: שלום עולם مرحبا بالعالم",
+      "שלום עולם مرحبا بالعالم: שלום עולם مرحبا بالعالم",
+      "שלום עולם مرحبا بالعالم: שלום עולם مرحبا بالعالم"
+    ]
+  },
+  {
+    "name": "hostile text 14 in each field",
+    "text": "‮right to left override‬\n\n**Finished:** ‮right to left override‬\n\n**Doing:** ‮right to left override‬\n\n**Blocked:**\n\n- **‮right to left override‬**: ‮right to left override‬\n- [‮right to left override‬](dispatch://ACME-1/tasks/default/impl-a): ‮right to left override‬\n- ‮right to left override‬\n\n**From you:** ‮right to left override‬\n\n- [‮right to left override‬](dispatch://ACME-1/tasks/default/impl-a): ‮right to left override‬\n- [‮right to left override‬](dispatch://ACME-1/tasks/default/%E2%80%AEright%20to%20left%20override%E2%80%AC): ‮right to left override‬",
+    "shown": [
+      "‮right to left override‬",
+      "Finished: ‮right to left override‬",
+      "Doing: ‮right to left override‬",
+      "Blocked:",
+      "‮right to left override‬: ‮right to left override‬",
+      "‮right to left override‬: ‮right to left override‬",
+      "‮right to left override‬",
+      "From you: ‮right to left override‬",
+      "‮right to left override‬: ‮right to left override‬",
+      "‮right to left override‬: ‮right to left override‬"
+    ]
+  },
+  {
+    "name": "hostile text 15 in each field",
+    "text": "zero​width‍join\n\n**Finished:** zero​width‍join\n\n**Doing:** zero​width‍join\n\n**Blocked:**\n\n- **zero​width‍join**: zero​width‍join\n- [zero​width‍join](dispatch://ACME-1/tasks/default/impl-a): zero​width‍join\n- zero​width‍join\n\n**From you:** zero​width‍join\n\n- [zero​width‍join](dispatch://ACME-1/tasks/default/impl-a): zero​width‍join\n- [zero​width‍join](dispatch://ACME-1/tasks/default/zero%E2%80%8Bwidth%E2%80%8Djoin): zero​width‍join",
+    "shown": [
+      "zero​width‍join",
+      "Finished: zero​width‍join",
+      "Doing: zero​width‍join",
+      "Blocked:",
+      "zero​width‍join: zero​width‍join",
+      "zero​width‍join: zero​width‍join",
+      "zero​width‍join",
+      "From you: zero​width‍join",
+      "zero​width‍join: zero​width‍join",
+      "zero​width‍join: zero​width‍join"
+    ]
+  },
+  {
+    "name": "hostile text 16 in each field",
+    "text": "byte order mark\n\n**Finished:** byte order mark\n\n**Doing:** byte order mark\n\n**Blocked:**\n\n- **byte order mark**: byte order mark\n- [byte order mark](dispatch://ACME-1/tasks/default/impl-a): byte order mark\n- byte order mark\n\n**From you:** byte order mark\n\n- [byte order mark](dispatch://ACME-1/tasks/default/impl-a): byte order mark\n- [byte order mark](dispatch://ACME-1/tasks/default/byte%20order%20mark): byte order mark",
+    "shown": [
+      "byte order mark",
+      "Finished: byte order mark",
+      "Doing: byte order mark",
+      "Blocked:",
+      "byte order mark: byte order mark",
+      "byte order mark: byte order mark",
+      "byte order mark",
+      "From you: byte order mark",
+      "byte order mark: byte order mark",
+      "byte order mark: byte order mark"
+    ]
+  },
+  {
+    "name": "hostile text 17 in each field",
+    "text": "é combining\n\n**Finished:** é combining\n\n**Doing:** é combining\n\n**Blocked:**\n\n- **é combining**: é combining\n- [é combining](dispatch://ACME-1/tasks/default/impl-a): é combining\n- é combining\n\n**From you:** é combining\n\n- [é combining](dispatch://ACME-1/tasks/default/impl-a): é combining\n- [é combining](dispatch://ACME-1/tasks/default/e%CC%81%20combining): é combining",
+    "shown": [
+      "é combining",
+      "Finished: é combining",
+      "Doing: é combining",
+      "Blocked:",
+      "é combining: é combining",
+      "é combining: é combining",
+      "é combining",
+      "From you: é combining",
+      "é combining: é combining",
+      "é combining: é combining"
+    ]
+  },
+  {
+    "name": "hostile text 18 in each field",
+    "text": "\\`\\`\\`go func main() {} \\`\\`\\`\n\n**Finished:** \\`\\`\\`go func main() {} \\`\\`\\`\n\n**Doing:** \\`\\`\\`go func main() {} \\`\\`\\`\n\n**Blocked:**\n\n- **\\`\\`\\`go func main() {} \\`\\`\\`**: \\`\\`\\`go func main() {} \\`\\`\\`\n- [\\`\\`\\`go func main() {} \\`\\`\\`](dispatch://ACME-1/tasks/default/impl-a): \\`\\`\\`go func main() {} \\`\\`\\`\n- \\`\\`\\`go func main() {} \\`\\`\\`\n\n**From you:** \\`\\`\\`go func main() {} \\`\\`\\`\n\n- [\\`\\`\\`go func main() {} \\`\\`\\`](dispatch://ACME-1/tasks/default/impl-a): \\`\\`\\`go func main() {} \\`\\`\\`\n- [\\`\\`\\`go func main() {} \\`\\`\\`](dispatch://ACME-1/tasks/default/%60%60%60go%20func%20main%28%29%20%7B%7D%20%60%60%60): \\`\\`\\`go func main() {} \\`\\`\\`",
+    "shown": [
+      "```go func main() {} ```",
+      "Finished: ```go func main() {} ```",
+      "Doing: ```go func main() {} ```",
+      "Blocked:",
+      "```go func main() {} ```: ```go func main() {} ```",
+      "```go func main() {} ```: ```go func main() {} ```",
+      "```go func main() {} ```",
+      "From you: ```go func main() {} ```",
+      "```go func main() {} ```: ```go func main() {} ```",
+      "```go func main() {} ```: ```go func main() {} ```"
+    ]
+  },
+  {
+    "name": "hostile text 19 in each field",
+    "text": "\\~\\~\\~ fence \\~\\~\\~\n\n**Finished:** \\~\\~\\~ fence \\~\\~\\~\n\n**Doing:** \\~\\~\\~ fence \\~\\~\\~\n\n**Blocked:**\n\n- **\\~\\~\\~ fence \\~\\~\\~**: \\~\\~\\~ fence \\~\\~\\~\n- [\\~\\~\\~ fence \\~\\~\\~](dispatch://ACME-1/tasks/default/impl-a): \\~\\~\\~ fence \\~\\~\\~\n- \\~\\~\\~ fence \\~\\~\\~\n\n**From you:** \\~\\~\\~ fence \\~\\~\\~\n\n- [\\~\\~\\~ fence \\~\\~\\~](dispatch://ACME-1/tasks/default/impl-a): \\~\\~\\~ fence \\~\\~\\~\n- [\\~\\~\\~ fence \\~\\~\\~](dispatch://ACME-1/tasks/default/~~~%20fence%20~~~): \\~\\~\\~ fence \\~\\~\\~",
+    "shown": [
+      "~~~ fence ~~~",
+      "Finished: ~~~ fence ~~~",
+      "Doing: ~~~ fence ~~~",
+      "Blocked:",
+      "~~~ fence ~~~: ~~~ fence ~~~",
+      "~~~ fence ~~~: ~~~ fence ~~~",
+      "~~~ fence ~~~",
+      "From you: ~~~ fence ~~~",
+      "~~~ fence ~~~: ~~~ fence ~~~",
+      "~~~ fence ~~~: ~~~ fence ~~~"
+    ]
+  },
+  {
+    "name": "hostile text 20 in each field",
+    "text": "\\`code\\` and \\`\\`double\\`\\`\n\n**Finished:** \\`code\\` and \\`\\`double\\`\\`\n\n**Doing:** \\`code\\` and \\`\\`double\\`\\`\n\n**Blocked:**\n\n- **\\`code\\` and \\`\\`double\\`\\`**: \\`code\\` and \\`\\`double\\`\\`\n- [\\`code\\` and \\`\\`double\\`\\`](dispatch://ACME-1/tasks/default/impl-a): \\`code\\` and \\`\\`double\\`\\`\n- \\`code\\` and \\`\\`double\\`\\`\n\n**From you:** \\`code\\` and \\`\\`double\\`\\`\n\n- [\\`code\\` and \\`\\`double\\`\\`](dispatch://ACME-1/tasks/default/impl-a): \\`code\\` and \\`\\`double\\`\\`\n- [\\`code\\` and \\`\\`double\\`\\`](dispatch://ACME-1/tasks/default/%60code%60%20and%20%60%60double%60%60): \\`code\\` and \\`\\`double\\`\\`",
+    "shown": [
+      "`code` and ``double``",
+      "Finished: `code` and ``double``",
+      "Doing: `code` and ``double``",
+      "Blocked:",
+      "`code` and ``double``: `code` and ``double``",
+      "`code` and ``double``: `code` and ``double``",
+      "`code` and ``double``",
+      "From you: `code` and ``double``",
+      "`code` and ``double``: `code` and ``double``",
+      "`code` and ``double``: `code` and ``double``"
+    ]
+  },
+  {
+    "name": "hostile text 21 in each field",
+    "text": "\\[a link\\](https\\://example.com/x)\n\n**Finished:** \\[a link\\](https\\://example.com/x)\n\n**Doing:** \\[a link\\](https\\://example.com/x)\n\n**Blocked:**\n\n- **\\[a link\\](https\\://example.com/x)**: \\[a link\\](https\\://example.com/x)\n- [\\[a link\\](https\\://example.com/x)](dispatch://ACME-1/tasks/default/impl-a): \\[a link\\](https\\://example.com/x)\n- \\[a link\\](https\\://example.com/x)\n\n**From you:** \\[a link\\](https\\://example.com/x)\n\n- [\\[a link\\](https\\://example.com/x)](dispatch://ACME-1/tasks/default/impl-a): \\[a link\\](https\\://example.com/x)\n- [\\[a link\\](https\\://example.com/x)](dispatch://ACME-1/tasks/default/%5Ba%20link%5D%28https:%2F%2Fexample.com%2Fx%29): \\[a link\\](https\\://example.com/x)",
+    "shown": [
+      "[a link](https://example.com/x)",
+      "Finished: [a link](https://example.com/x)",
+      "Doing: [a link](https://example.com/x)",
+      "Blocked:",
+      "[a link](https://example.com/x): [a link](https://example.com/x)",
+      "[a link](https://example.com/x): [a link](https://example.com/x)",
+      "[a link](https://example.com/x)",
+      "From you: [a link](https://example.com/x)",
+      "[a link](https://example.com/x): [a link](https://example.com/x)",
+      "[a link](https://example.com/x): [a link](https://example.com/x)"
+    ]
+  },
+  {
+    "name": "hostile text 22 in each field",
+    "text": "\\\u003chttps\\://example.com/y\u003e\n\n**Finished:** \\\u003chttps\\://example.com/y\u003e\n\n**Doing:** \\\u003chttps\\://example.com/y\u003e\n\n**Blocked:**\n\n- **\\\u003chttps\\://example.com/y\u003e**: \\\u003chttps\\://example.com/y\u003e\n- [\\\u003chttps\\://example.com/y\u003e](dispatch://ACME-1/tasks/default/impl-a): \\\u003chttps\\://example.com/y\u003e\n- \\\u003chttps\\://example.com/y\u003e\n\n**From you:** \\\u003chttps\\://example.com/y\u003e\n\n- [\\\u003chttps\\://example.com/y\u003e](dispatch://ACME-1/tasks/default/impl-a): \\\u003chttps\\://example.com/y\u003e\n- [\\\u003chttps\\://example.com/y\u003e](dispatch://ACME-1/tasks/default/%3Chttps:%2F%2Fexample.com%2Fy%3E): \\\u003chttps\\://example.com/y\u003e",
+    "shown": [
+      "\u003chttps://example.com/y\u003e",
+      "Finished: \u003chttps://example.com/y\u003e",
+      "Doing: \u003chttps://example.com/y\u003e",
+      "Blocked:",
+      "\u003chttps://example.com/y\u003e: \u003chttps://example.com/y\u003e",
+      "\u003chttps://example.com/y\u003e: \u003chttps://example.com/y\u003e",
+      "\u003chttps://example.com/y\u003e",
+      "From you: \u003chttps://example.com/y\u003e",
+      "\u003chttps://example.com/y\u003e: \u003chttps://example.com/y\u003e",
+      "\u003chttps://example.com/y\u003e: \u003chttps://example.com/y\u003e"
+    ]
+  },
+  {
+    "name": "hostile text 23 in each field",
+    "text": "see https\\://example.com/z.\n\n**Finished:** see https\\://example.com/z.\n\n**Doing:** see https\\://example.com/z.\n\n**Blocked:**\n\n- **see https\\://example.com/z.**: see https\\://example.com/z.\n- [see https\\://example.com/z.](dispatch://ACME-1/tasks/default/impl-a): see https\\://example.com/z.\n- see https\\://example.com/z.\n\n**From you:** see https\\://example.com/z.\n\n- [see https\\://example.com/z.](dispatch://ACME-1/tasks/default/impl-a): see https\\://example.com/z.\n- [see https\\://example.com/z.](dispatch://ACME-1/tasks/default/see%20https:%2F%2Fexample.com%2Fz.): see https\\://example.com/z.",
+    "shown": [
+      "see https://example.com/z.",
+      "Finished: see https://example.com/z.",
+      "Doing: see https://example.com/z.",
+      "Blocked:",
+      "see https://example.com/z.: see https://example.com/z.",
+      "see https://example.com/z.: see https://example.com/z.",
+      "see https://example.com/z.",
+      "From you: see https://example.com/z.",
+      "see https://example.com/z.: see https://example.com/z.",
+      "see https://example.com/z.: see https://example.com/z."
+    ]
+  },
+  {
+    "name": "hostile text 24 in each field",
+    "text": "www\\.example.com\n\n**Finished:** www\\.example.com\n\n**Doing:** www\\.example.com\n\n**Blocked:**\n\n- **www\\.example.com**: www\\.example.com\n- [www\\.example.com](dispatch://ACME-1/tasks/default/impl-a): www\\.example.com\n- www\\.example.com\n\n**From you:** www\\.example.com\n\n- [www\\.example.com](dispatch://ACME-1/tasks/default/impl-a): www\\.example.com\n- [www\\.example.com](dispatch://ACME-1/tasks/default/www.example.com): www\\.example.com",
+    "shown": [
+      "www.example.com",
+      "Finished: www.example.com",
+      "Doing: www.example.com",
+      "Blocked:",
+      "www.example.com: www.example.com",
+      "www.example.com: www.example.com",
+      "www.example.com",
+      "From you: www.example.com",
+      "www.example.com: www.example.com",
+      "www.example.com: www.example.com"
+    ]
+  },
+  {
+    "name": "hostile text 25 in each field",
+    "text": "mail a\\@example.com\n\n**Finished:** mail a\\@example.com\n\n**Doing:** mail a\\@example.com\n\n**Blocked:**\n\n- **mail a\\@example.com**: mail a\\@example.com\n- [mail a\\@example.com](dispatch://ACME-1/tasks/default/impl-a): mail a\\@example.com\n- mail a\\@example.com\n\n**From you:** mail a\\@example.com\n\n- [mail a\\@example.com](dispatch://ACME-1/tasks/default/impl-a): mail a\\@example.com\n- [mail a\\@example.com](dispatch://ACME-1/tasks/default/mail%20a@example.com): mail a\\@example.com",
+    "shown": [
+      "mail a@example.com",
+      "Finished: mail a@example.com",
+      "Doing: mail a@example.com",
+      "Blocked:",
+      "mail a@example.com: mail a@example.com",
+      "mail a@example.com: mail a@example.com",
+      "mail a@example.com",
+      "From you: mail a@example.com",
+      "mail a@example.com: mail a@example.com",
+      "mail a@example.com: mail a@example.com"
+    ]
+  },
+  {
+    "name": "hostile text 26 in each field",
+    "text": "!\\[image\\](https\\://example.com/i.png)\n\n**Finished:** !\\[image\\](https\\://example.com/i.png)\n\n**Doing:** !\\[image\\](https\\://example.com/i.png)\n\n**Blocked:**\n\n- **!\\[image\\](https\\://example.com/i.png)**: !\\[image\\](https\\://example.com/i.png)\n- [!\\[image\\](https\\://example.com/i.png)](dispatch://ACME-1/tasks/default/impl-a): !\\[image\\](https\\://example.com/i.png)\n- !\\[image\\](https\\://example.com/i.png)\n\n**From you:** !\\[image\\](https\\://example.com/i.png)\n\n- [!\\[image\\](https\\://example.com/i.png)](dispatch://ACME-1/tasks/default/impl-a): !\\[image\\](https\\://example.com/i.png)\n- [!\\[image\\](https\\://example.com/i.png)](dispatch://ACME-1/tasks/default/%21%5Bimage%5D%28https:%2F%2Fexample.com%2Fi.png%29): !\\[image\\](https\\://example.com/i.png)",
+    "shown": [
+      "![image](https://example.com/i.png)",
+      "Finished: ![image](https://example.com/i.png)",
+      "Doing: ![image](https://example.com/i.png)",
+      "Blocked:",
+      "![image](https://example.com/i.png): ![image](https://example.com/i.png)",
+      "![image](https://example.com/i.png): ![image](https://example.com/i.png)",
+      "![image](https://example.com/i.png)",
+      "From you: ![image](https://example.com/i.png)",
+      "![image](https://example.com/i.png): ![image](https://example.com/i.png)",
+      "![image](https://example.com/i.png): ![image](https://example.com/i.png)"
+    ]
+  },
+  {
+    "name": "hostile text 27 in each field",
+    "text": "\\[ref\\]: https\\://example.com/def\n\n**Finished:** \\[ref\\]: https\\://example.com/def\n\n**Doing:** \\[ref\\]: https\\://example.com/def\n\n**Blocked:**\n\n- **\\[ref\\]: https\\://example.com/def**: \\[ref\\]: https\\://example.com/def\n- [\\[ref\\]: https\\://example.com/def](dispatch://ACME-1/tasks/default/impl-a): \\[ref\\]: https\\://example.com/def\n- \\[ref\\]: https\\://example.com/def\n\n**From you:** \\[ref\\]: https\\://example.com/def\n\n- [\\[ref\\]: https\\://example.com/def](dispatch://ACME-1/tasks/default/impl-a): \\[ref\\]: https\\://example.com/def\n- [\\[ref\\]: https\\://example.com/def](dispatch://ACME-1/tasks/default/%5Bref%5D:%20https:%2F%2Fexample.com%2Fdef): \\[ref\\]: https\\://example.com/def",
+    "shown": [
+      "[ref]: https://example.com/def",
+      "Finished: [ref]: https://example.com/def",
+      "Doing: [ref]: https://example.com/def",
+      "Blocked:",
+      "[ref]: https://example.com/def: [ref]: https://example.com/def",
+      "[ref]: https://example.com/def: [ref]: https://example.com/def",
+      "[ref]: https://example.com/def",
+      "From you: [ref]: https://example.com/def",
+      "[ref]: https://example.com/def: [ref]: https://example.com/def",
+      "[ref]: https://example.com/def: [ref]: https://example.com/def"
+    ]
+  },
+  {
+    "name": "hostile text 28 in each field",
+    "text": "\\[ref\\]\n\n**Finished:** \\[ref\\]\n\n**Doing:** \\[ref\\]\n\n**Blocked:**\n\n- **\\[ref\\]**: \\[ref\\]\n- [\\[ref\\]](dispatch://ACME-1/tasks/default/impl-a): \\[ref\\]\n- \\[ref\\]\n\n**From you:** \\[ref\\]\n\n- [\\[ref\\]](dispatch://ACME-1/tasks/default/impl-a): \\[ref\\]\n- [\\[ref\\]](dispatch://ACME-1/tasks/default/%5Bref%5D): \\[ref\\]",
+    "shown": [
+      "[ref]",
+      "Finished: [ref]",
+      "Doing: [ref]",
+      "Blocked:",
+      "[ref]: [ref]",
+      "[ref]: [ref]",
+      "[ref]",
+      "From you: [ref]",
+      "[ref]: [ref]",
+      "[ref]: [ref]"
+    ]
+  },
+  {
+    "name": "hostile text 29 in each field",
+    "text": "\\[\\^note\\]\n\n**Finished:** \\[\\^note\\]\n\n**Doing:** \\[\\^note\\]\n\n**Blocked:**\n\n- **\\[\\^note\\]**: \\[\\^note\\]\n- [\\[\\^note\\]](dispatch://ACME-1/tasks/default/impl-a): \\[\\^note\\]\n- \\[\\^note\\]\n\n**From you:** \\[\\^note\\]\n\n- [\\[\\^note\\]](dispatch://ACME-1/tasks/default/impl-a): \\[\\^note\\]\n- [\\[\\^note\\]](dispatch://ACME-1/tasks/default/%5B%5Enote%5D): \\[\\^note\\]",
+    "shown": [
+      "[^note]",
+      "Finished: [^note]",
+      "Doing: [^note]",
+      "Blocked:",
+      "[^note]: [^note]",
+      "[^note]: [^note]",
+      "[^note]",
+      "From you: [^note]",
+      "[^note]: [^note]",
+      "[^note]: [^note]"
+    ]
+  },
+  {
+    "name": "hostile text 30 in each field",
+    "text": "\\[\\^note\\]: text\n\n**Finished:** \\[\\^note\\]: text\n\n**Doing:** \\[\\^note\\]: text\n\n**Blocked:**\n\n- **\\[\\^note\\]: text**: \\[\\^note\\]: text\n- [\\[\\^note\\]: text](dispatch://ACME-1/tasks/default/impl-a): \\[\\^note\\]: text\n- \\[\\^note\\]: text\n\n**From you:** \\[\\^note\\]: text\n\n- [\\[\\^note\\]: text](dispatch://ACME-1/tasks/default/impl-a): \\[\\^note\\]: text\n- [\\[\\^note\\]: text](dispatch://ACME-1/tasks/default/%5B%5Enote%5D:%20text): \\[\\^note\\]: text",
+    "shown": [
+      "[^note]: text",
+      "Finished: [^note]: text",
+      "Doing: [^note]: text",
+      "Blocked:",
+      "[^note]: text: [^note]: text",
+      "[^note]: text: [^note]: text",
+      "[^note]: text",
+      "From you: [^note]: text",
+      "[^note]: text: [^note]: text",
+      "[^note]: text: [^note]: text"
+    ]
+  },
+  {
+    "name": "hostile text 31 in each field",
+    "text": "\\\u003cb\u003ebold\\\u003c/b\u003e \\\u003cscript\u003ealert(1)\\\u003c/script\u003e\n\n**Finished:** \\\u003cb\u003ebold\\\u003c/b\u003e \\\u003cscript\u003ealert(1)\\\u003c/script\u003e\n\n**Doing:** \\\u003cb\u003ebold\\\u003c/b\u003e \\\u003cscript\u003ealert(1)\\\u003c/script\u003e\n\n**Blocked:**\n\n- **\\\u003cb\u003ebold\\\u003c/b\u003e \\\u003cscript\u003ealert(1)\\\u003c/script\u003e**: \\\u003cb\u003ebold\\\u003c/b\u003e \\\u003cscript\u003ealert(1)\\\u003c/script\u003e\n- [\\\u003cb\u003ebold\\\u003c/b\u003e \\\u003cscript\u003ealert(1)\\\u003c/script\u003e](dispatch://ACME-1/tasks/default/impl-a): \\\u003cb\u003ebold\\\u003c/b\u003e \\\u003cscript\u003ealert(1)\\\u003c/script\u003e\n- \\\u003cb\u003ebold\\\u003c/b\u003e \\\u003cscript\u003ealert(1)\\\u003c/script\u003e\n\n**From you:** \\\u003cb\u003ebold\\\u003c/b\u003e \\\u003cscript\u003ealert(1)\\\u003c/script\u003e\n\n- [\\\u003cb\u003ebold\\\u003c/b\u003e \\\u003cscript\u003ealert(1)\\\u003c/script\u003e](dispatch://ACME-1/tasks/default/impl-a): \\\u003cb\u003ebold\\\u003c/b\u003e \\\u003cscript\u003ealert(1)\\\u003c/script\u003e\n- [\\\u003cb\u003ebold\\\u003c/b\u003e \\\u003cscript\u003ealert(1)\\\u003c/script\u003e](dispatch://ACME-1/tasks/default/%3Cb%3Ebold%3C%2Fb%3E%20%3Cscript%3Ealert%281%29%3C%2Fscript%3E): \\\u003cb\u003ebold\\\u003c/b\u003e \\\u003cscript\u003ealert(1)\\\u003c/script\u003e",
+    "shown": [
+      "\u003cb\u003ebold\u003c/b\u003e \u003cscript\u003ealert(1)\u003c/script\u003e",
+      "Finished: \u003cb\u003ebold\u003c/b\u003e \u003cscript\u003ealert(1)\u003c/script\u003e",
+      "Doing: \u003cb\u003ebold\u003c/b\u003e \u003cscript\u003ealert(1)\u003c/script\u003e",
+      "Blocked:",
+      "\u003cb\u003ebold\u003c/b\u003e \u003cscript\u003ealert(1)\u003c/script\u003e: \u003cb\u003ebold\u003c/b\u003e \u003cscript\u003ealert(1)\u003c/script\u003e",
+      "\u003cb\u003ebold\u003c/b\u003e \u003cscript\u003ealert(1)\u003c/script\u003e: \u003cb\u003ebold\u003c/b\u003e \u003cscript\u003ealert(1)\u003c/script\u003e",
+      "\u003cb\u003ebold\u003c/b\u003e \u003cscript\u003ealert(1)\u003c/script\u003e",
+      "From you: \u003cb\u003ebold\u003c/b\u003e \u003cscript\u003ealert(1)\u003c/script\u003e",
+      "\u003cb\u003ebold\u003c/b\u003e \u003cscript\u003ealert(1)\u003c/script\u003e: \u003cb\u003ebold\u003c/b\u003e \u003cscript\u003ealert(1)\u003c/script\u003e",
+      "\u003cb\u003ebold\u003c/b\u003e \u003cscript\u003ealert(1)\u003c/script\u003e: \u003cb\u003ebold\u003c/b\u003e \u003cscript\u003ealert(1)\u003c/script\u003e"
+    ]
+  },
+  {
+    "name": "hostile text 32 in each field",
+    "text": "\\\u003c!-- comment --\u003e\n\n**Finished:** \\\u003c!-- comment --\u003e\n\n**Doing:** \\\u003c!-- comment --\u003e\n\n**Blocked:**\n\n- **\\\u003c!-- comment --\u003e**: \\\u003c!-- comment --\u003e\n- [\\\u003c!-- comment --\u003e](dispatch://ACME-1/tasks/default/impl-a): \\\u003c!-- comment --\u003e\n- \\\u003c!-- comment --\u003e\n\n**From you:** \\\u003c!-- comment --\u003e\n\n- [\\\u003c!-- comment --\u003e](dispatch://ACME-1/tasks/default/impl-a): \\\u003c!-- comment --\u003e\n- [\\\u003c!-- comment --\u003e](dispatch://ACME-1/tasks/default/%3C%21--%20comment%20--%3E): \\\u003c!-- comment --\u003e",
+    "shown": [
+      "\u003c!-- comment --\u003e",
+      "Finished: \u003c!-- comment --\u003e",
+      "Doing: \u003c!-- comment --\u003e",
+      "Blocked:",
+      "\u003c!-- comment --\u003e: \u003c!-- comment --\u003e",
+      "\u003c!-- comment --\u003e: \u003c!-- comment --\u003e",
+      "\u003c!-- comment --\u003e",
+      "From you: \u003c!-- comment --\u003e",
+      "\u003c!-- comment --\u003e: \u003c!-- comment --\u003e",
+      "\u003c!-- comment --\u003e: \u003c!-- comment --\u003e"
+    ]
+  },
+  {
+    "name": "hostile text 33 in each field",
+    "text": "\\\u0026amp; \\\u0026lt; \\\u0026#35; \\\u0026#0;\n\n**Finished:** \\\u0026amp; \\\u0026lt; \\\u0026#35; \\\u0026#0;\n\n**Doing:** \\\u0026amp; \\\u0026lt; \\\u0026#35; \\\u0026#0;\n\n**Blocked:**\n\n- **\\\u0026amp; \\\u0026lt; \\\u0026#35; \\\u0026#0;**: \\\u0026amp; \\\u0026lt; \\\u0026#35; \\\u0026#0;\n- [\\\u0026amp; \\\u0026lt; \\\u0026#35; \\\u0026#0;](dispatch://ACME-1/tasks/default/impl-a): \\\u0026amp; \\\u0026lt; \\\u0026#35; \\\u0026#0;\n- \\\u0026amp; \\\u0026lt; \\\u0026#35; \\\u0026#0;\n\n**From you:** \\\u0026amp; \\\u0026lt; \\\u0026#35; \\\u0026#0;\n\n- [\\\u0026amp; \\\u0026lt; \\\u0026#35; \\\u0026#0;](dispatch://ACME-1/tasks/default/impl-a): \\\u0026amp; \\\u0026lt; \\\u0026#35; \\\u0026#0;\n- [\\\u0026amp; \\\u0026lt; \\\u0026#35; \\\u0026#0;](dispatch://ACME-1/tasks/default/\u0026amp%3B%20\u0026lt%3B%20\u0026%2335%3B%20\u0026%230%3B): \\\u0026amp; \\\u0026lt; \\\u0026#35; \\\u0026#0;",
+    "shown": [
+      "\u0026amp; \u0026lt; \u0026#35; \u0026#0;",
+      "Finished: \u0026amp; \u0026lt; \u0026#35; \u0026#0;",
+      "Doing: \u0026amp; \u0026lt; \u0026#35; \u0026#0;",
+      "Blocked:",
+      "\u0026amp; \u0026lt; \u0026#35; \u0026#0;: \u0026amp; \u0026lt; \u0026#35; \u0026#0;",
+      "\u0026amp; \u0026lt; \u0026#35; \u0026#0;: \u0026amp; \u0026lt; \u0026#35; \u0026#0;",
+      "\u0026amp; \u0026lt; \u0026#35; \u0026#0;",
+      "From you: \u0026amp; \u0026lt; \u0026#35; \u0026#0;",
+      "\u0026amp; \u0026lt; \u0026#35; \u0026#0;: \u0026amp; \u0026lt; \u0026#35; \u0026#0;",
+      "\u0026amp; \u0026lt; \u0026#35; \u0026#0;: \u0026amp; \u0026lt; \u0026#35; \u0026#0;"
+    ]
+  },
+  {
+    "name": "hostile text 34 in each field",
+    "text": "\\# heading\n\n**Finished:** \\# heading\n\n**Doing:** \\# heading\n\n**Blocked:**\n\n- **\\# heading**: \\# heading\n- [\\# heading](dispatch://ACME-1/tasks/default/impl-a): \\# heading\n- \\# heading\n\n**From you:** \\# heading\n\n- [\\# heading](dispatch://ACME-1/tasks/default/impl-a): \\# heading\n- [\\# heading](dispatch://ACME-1/tasks/default/%23%20heading): \\# heading",
+    "shown": [
+      "# heading",
+      "Finished: # heading",
+      "Doing: # heading",
+      "Blocked:",
+      "# heading: # heading",
+      "# heading: # heading",
+      "# heading",
+      "From you: # heading",
+      "# heading: # heading",
+      "# heading: # heading"
+    ]
+  },
+  {
+    "name": "hostile text 35 in each field",
+    "text": "\\## heading ##\n\n**Finished:** \\## heading ##\n\n**Doing:** \\## heading ##\n\n**Blocked:**\n\n- **\\## heading ##**: \\## heading ##\n- [\\## heading ##](dispatch://ACME-1/tasks/default/impl-a): \\## heading ##\n- \\## heading ##\n\n**From you:** \\## heading ##\n\n- [\\## heading ##](dispatch://ACME-1/tasks/default/impl-a): \\## heading ##\n- [\\## heading ##](dispatch://ACME-1/tasks/default/%23%23%20heading%20%23%23): \\## heading ##",
+    "shown": [
+      "## heading ##",
+      "Finished: ## heading ##",
+      "Doing: ## heading ##",
+      "Blocked:",
+      "## heading ##: ## heading ##",
+      "## heading ##: ## heading ##",
+      "## heading ##",
+      "From you: ## heading ##",
+      "## heading ##: ## heading ##",
+      "## heading ##: ## heading ##"
+    ]
+  },
+  {
+    "name": "hostile text 36 in each field",
+    "text": "\\\u003e quote\n\n**Finished:** \\\u003e quote\n\n**Doing:** \\\u003e quote\n\n**Blocked:**\n\n- **\\\u003e quote**: \\\u003e quote\n- [\\\u003e quote](dispatch://ACME-1/tasks/default/impl-a): \\\u003e quote\n- \\\u003e quote\n\n**From you:** \\\u003e quote\n\n- [\\\u003e quote](dispatch://ACME-1/tasks/default/impl-a): \\\u003e quote\n- [\\\u003e quote](dispatch://ACME-1/tasks/default/%3E%20quote): \\\u003e quote",
+    "shown": [
+      "\u003e quote",
+      "Finished: \u003e quote",
+      "Doing: \u003e quote",
+      "Blocked:",
+      "\u003e quote: \u003e quote",
+      "\u003e quote: \u003e quote",
+      "\u003e quote",
+      "From you: \u003e quote",
+      "\u003e quote: \u003e quote",
+      "\u003e quote: \u003e quote"
+    ]
+  },
+  {
+    "name": "hostile text 37 in each field",
+    "text": "\\\u003e\u003e nested\n\n**Finished:** \\\u003e\u003e nested\n\n**Doing:** \\\u003e\u003e nested\n\n**Blocked:**\n\n- **\\\u003e\u003e nested**: \\\u003e\u003e nested\n- [\\\u003e\u003e nested](dispatch://ACME-1/tasks/default/impl-a): \\\u003e\u003e nested\n- \\\u003e\u003e nested\n\n**From you:** \\\u003e\u003e nested\n\n- [\\\u003e\u003e nested](dispatch://ACME-1/tasks/default/impl-a): \\\u003e\u003e nested\n- [\\\u003e\u003e nested](dispatch://ACME-1/tasks/default/%3E%3E%20nested): \\\u003e\u003e nested",
+    "shown": [
+      "\u003e\u003e nested",
+      "Finished: \u003e\u003e nested",
+      "Doing: \u003e\u003e nested",
+      "Blocked:",
+      "\u003e\u003e nested: \u003e\u003e nested",
+      "\u003e\u003e nested: \u003e\u003e nested",
+      "\u003e\u003e nested",
+      "From you: \u003e\u003e nested",
+      "\u003e\u003e nested: \u003e\u003e nested",
+      "\u003e\u003e nested: \u003e\u003e nested"
+    ]
+  },
+  {
+    "name": "hostile text 38 in each field",
+    "text": "\\- item\n\n**Finished:** \\- item\n\n**Doing:** \\- item\n\n**Blocked:**\n\n- **\\- item**: \\- item\n- [\\- item](dispatch://ACME-1/tasks/default/impl-a): \\- item\n- \\- item\n\n**From you:** \\- item\n\n- [\\- item](dispatch://ACME-1/tasks/default/impl-a): \\- item\n- [\\- item](dispatch://ACME-1/tasks/default/-%20item): \\- item",
+    "shown": [
+      "- item",
+      "Finished: - item",
+      "Doing: - item",
+      "Blocked:",
+      "- item: - item",
+      "- item: - item",
+      "- item",
+      "From you: - item",
+      "- item: - item",
+      "- item: - item"
+    ]
+  },
+  {
+    "name": "hostile text 39 in each field",
+    "text": "\\* item\n\n**Finished:** \\* item\n\n**Doing:** \\* item\n\n**Blocked:**\n\n- **\\* item**: \\* item\n- [\\* item](dispatch://ACME-1/tasks/default/impl-a): \\* item\n- \\* item\n\n**From you:** \\* item\n\n- [\\* item](dispatch://ACME-1/tasks/default/impl-a): \\* item\n- [\\* item](dispatch://ACME-1/tasks/default/%2A%20item): \\* item",
+    "shown": [
+      "* item",
+      "Finished: * item",
+      "Doing: * item",
+      "Blocked:",
+      "* item: * item",
+      "* item: * item",
+      "* item",
+      "From you: * item",
+      "* item: * item",
+      "* item: * item"
+    ]
+  },
+  {
+    "name": "hostile text 40 in each field",
+    "text": "\\+ item\n\n**Finished:** \\+ item\n\n**Doing:** \\+ item\n\n**Blocked:**\n\n- **\\+ item**: \\+ item\n- [\\+ item](dispatch://ACME-1/tasks/default/impl-a): \\+ item\n- \\+ item\n\n**From you:** \\+ item\n\n- [\\+ item](dispatch://ACME-1/tasks/default/impl-a): \\+ item\n- [\\+ item](dispatch://ACME-1/tasks/default/+%20item): \\+ item",
+    "shown": [
+      "+ item",
+      "Finished: + item",
+      "Doing: + item",
+      "Blocked:",
+      "+ item: + item",
+      "+ item: + item",
+      "+ item",
+      "From you: + item",
+      "+ item: + item",
+      "+ item: + item"
+    ]
+  },
+  {
+    "name": "hostile text 41 in each field",
+    "text": "1\\. item\n\n**Finished:** 1\\. item\n\n**Doing:** 1\\. item\n\n**Blocked:**\n\n- **1\\. item**: 1\\. item\n- [1\\. item](dispatch://ACME-1/tasks/default/impl-a): 1\\. item\n- 1\\. item\n\n**From you:** 1\\. item\n\n- [1\\. item](dispatch://ACME-1/tasks/default/impl-a): 1\\. item\n- [1\\. item](dispatch://ACME-1/tasks/default/1.%20item): 1\\. item",
+    "shown": [
+      "1. item",
+      "Finished: 1. item",
+      "Doing: 1. item",
+      "Blocked:",
+      "1. item: 1. item",
+      "1. item: 1. item",
+      "1. item",
+      "From you: 1. item",
+      "1. item: 1. item",
+      "1. item: 1. item"
+    ]
+  },
+  {
+    "name": "hostile text 42 in each field",
+    "text": "1\\) item\n\n**Finished:** 1\\) item\n\n**Doing:** 1\\) item\n\n**Blocked:**\n\n- **1\\) item**: 1\\) item\n- [1\\) item](dispatch://ACME-1/tasks/default/impl-a): 1\\) item\n- 1\\) item\n\n**From you:** 1\\) item\n\n- [1\\) item](dispatch://ACME-1/tasks/default/impl-a): 1\\) item\n- [1\\) item](dispatch://ACME-1/tasks/default/1%29%20item): 1\\) item",
+    "shown": [
+      "1) item",
+      "Finished: 1) item",
+      "Doing: 1) item",
+      "Blocked:",
+      "1) item: 1) item",
+      "1) item: 1) item",
+      "1) item",
+      "From you: 1) item",
+      "1) item: 1) item",
+      "1) item: 1) item"
+    ]
+  },
+  {
+    "name": "hostile text 43 in each field",
+    "text": "\\- \\[ \\] task\n\n**Finished:** \\- \\[ \\] task\n\n**Doing:** \\- \\[ \\] task\n\n**Blocked:**\n\n- **\\- \\[ \\] task**: \\- \\[ \\] task\n- [\\- \\[ \\] task](dispatch://ACME-1/tasks/default/impl-a): \\- \\[ \\] task\n- \\- \\[ \\] task\n\n**From you:** \\- \\[ \\] task\n\n- [\\- \\[ \\] task](dispatch://ACME-1/tasks/default/impl-a): \\- \\[ \\] task\n- [\\- \\[ \\] task](dispatch://ACME-1/tasks/default/-%20%5B%20%5D%20task): \\- \\[ \\] task",
+    "shown": [
+      "- [ ] task",
+      "Finished: - [ ] task",
+      "Doing: - [ ] task",
+      "Blocked:",
+      "- [ ] task: - [ ] task",
+      "- [ ] task: - [ ] task",
+      "- [ ] task",
+      "From you: - [ ] task",
+      "- [ ] task: - [ ] task",
+      "- [ ] task: - [ ] task"
+    ]
+  },
+  {
+    "name": "hostile text 44 in each field",
+    "text": "\\---\n\n**Finished:** \\---\n\n**Doing:** \\---\n\n**Blocked:**\n\n- **\\---**: \\---\n- [\\---](dispatch://ACME-1/tasks/default/impl-a): \\---\n- \\---\n\n**From you:** \\---\n\n- [\\---](dispatch://ACME-1/tasks/default/impl-a): \\---\n- [\\---](dispatch://ACME-1/tasks/default/---): \\---",
+    "shown": [
+      "---",
+      "Finished: ---",
+      "Doing: ---",
+      "Blocked:",
+      "---: ---",
+      "---: ---",
+      "---",
+      "From you: ---",
+      "---: ---",
+      "---: ---"
+    ]
+  },
+  {
+    "name": "hostile text 45 in each field",
+    "text": "\\*\\*\\*\n\n**Finished:** nothing new\n\n**Doing:** nothing\n\n**Blocked:**\n\n- **\\*\\*\\***: \\*\\*\\*\n- [\\*\\*\\*](dispatch://ACME-1/tasks/default/impl-a): \\*\\*\\*\n\n**From you:** nothing\n\n- [\\*\\*\\*](dispatch://ACME-1/tasks/default/impl-a): \\*\\*\\*\n- [\\*\\*\\*](dispatch://ACME-1/tasks/default/%2A%2A%2A): \\*\\*\\*",
+    "shown": [
+      "***",
+      "Finished: nothing new",
+      "Doing: nothing",
+      "Blocked:",
+      "***: ***",
+      "***: ***",
+      "From you: nothing",
+      "***: ***",
+      "***: ***"
+    ]
+  },
+  {
+    "name": "hostile text 46 in each field",
+    "text": "\\_\\_\\_\n\n**Finished:** nothing new\n\n**Doing:** nothing\n\n**Blocked:**\n\n- **\\_\\_\\_**: \\_\\_\\_\n- [\\_\\_\\_](dispatch://ACME-1/tasks/default/impl-a): \\_\\_\\_\n\n**From you:** nothing\n\n- [\\_\\_\\_](dispatch://ACME-1/tasks/default/impl-a): \\_\\_\\_\n- [\\_\\_\\_](dispatch://ACME-1/tasks/default/___): \\_\\_\\_",
+    "shown": [
+      "___",
+      "Finished: nothing new",
+      "Doing: nothing",
+      "Blocked:",
+      "___: ___",
+      "___: ___",
+      "From you: nothing",
+      "___: ___",
+      "___: ___"
+    ]
+  },
+  {
+    "name": "hostile text 47 in each field",
+    "text": "\\===\n\n**Finished:** \\===\n\n**Doing:** \\===\n\n**Blocked:**\n\n- **\\===**: \\===\n- [\\===](dispatch://ACME-1/tasks/default/impl-a): \\===\n- \\===\n\n**From you:** \\===\n\n- [\\===](dispatch://ACME-1/tasks/default/impl-a): \\===\n- [\\===](dispatch://ACME-1/tasks/default/===): \\===",
+    "shown": [
+      "===",
+      "Finished: ===",
+      "Doing: ===",
+      "Blocked:",
+      "===: ===",
+      "===: ===",
+      "===",
+      "From you: ===",
+      "===: ===",
+      "===: ==="
+    ]
+  },
+  {
+    "name": "hostile text 48 in each field",
+    "text": "\\| a | b | |---|---| | 1 | 2 |\n\n**Finished:** \\| a | b | |---|---| | 1 | 2 |\n\n**Doing:** \\| a | b | |---|---| | 1 | 2 |\n\n**Blocked:**\n\n- **\\| a | b | |---|---| | 1 | 2 |**: \\| a | b | |---|---| | 1 | 2 |\n- [\\| a | b | |---|---| | 1 | 2 |](dispatch://ACME-1/tasks/default/impl-a): \\| a | b | |---|---| | 1 | 2 |\n- \\| a | b | |---|---| | 1 | 2 |\n\n**From you:** \\| a | b | |---|---| | 1 | 2 |\n\n- [\\| a | b | |---|---| | 1 | 2 |](dispatch://ACME-1/tasks/default/impl-a): \\| a | b | |---|---| | 1 | 2 |\n- [\\| a | b | |---|---| | 1 | 2 |](dispatch://ACME-1/tasks/default/%7C%20a%20%7C%20b%20%7C%20%7C---%7C---%7C%20%7C%201%20%7C%202%20%7C): \\| a | b | |---|---| | 1 | 2 |",
+    "shown": [
+      "| a | b | |---|---| | 1 | 2 |",
+      "Finished: | a | b | |---|---| | 1 | 2 |",
+      "Doing: | a | b | |---|---| | 1 | 2 |",
+      "Blocked:",
+      "| a | b | |---|---| | 1 | 2 |: | a | b | |---|---| | 1 | 2 |",
+      "| a | b | |---|---| | 1 | 2 |: | a | b | |---|---| | 1 | 2 |",
+      "| a | b | |---|---| | 1 | 2 |",
+      "From you: | a | b | |---|---| | 1 | 2 |",
+      "| a | b | |---|---| | 1 | 2 |: | a | b | |---|---| | 1 | 2 |",
+      "| a | b | |---|---| | 1 | 2 |: | a | b | |---|---| | 1 | 2 |"
+    ]
+  },
+  {
+    "name": "hostile text 49 in each field",
+    "text": "\\*\\*bold\\*\\* \\_\\_bold\\_\\_ \\*em\\* \\_em\\_ \\~\\~struck\\~\\~\n\n**Finished:** \\*\\*bold\\*\\* \\_\\_bold\\_\\_ \\*em\\* \\_em\\_ \\~\\~struck\\~\\~\n\n**Doing:** \\*\\*bold\\*\\* \\_\\_bold\\_\\_ \\*em\\* \\_em\\_ \\~\\~struck\\~\\~\n\n**Blocked:**\n\n- **\\*\\*bold\\*\\* \\_\\_bold\\_\\_ \\*em\\* \\_em\\_ \\~\\~struck\\~\\~**: \\*\\*bold\\*\\* \\_\\_bold\\_\\_ \\*em\\* \\_em\\_ \\~\\~struck\\~\\~\n- [\\*\\*bold\\*\\* \\_\\_bold\\_\\_ \\*em\\* \\_em\\_ \\~\\~struck\\~\\~](dispatch://ACME-1/tasks/default/impl-a): \\*\\*bold\\*\\* \\_\\_bold\\_\\_ \\*em\\* \\_em\\_ \\~\\~struck\\~\\~\n- \\*\\*bold\\*\\* \\_\\_bold\\_\\_ \\*em\\* \\_em\\_ \\~\\~struck\\~\\~\n\n**From you:** \\*\\*bold\\*\\* \\_\\_bold\\_\\_ \\*em\\* \\_em\\_ \\~\\~struck\\~\\~\n\n- [\\*\\*bold\\*\\* \\_\\_bold\\_\\_ \\*em\\* \\_em\\_ \\~\\~struck\\~\\~](dispatch://ACME-1/tasks/default/impl-a): \\*\\*bold\\*\\* \\_\\_bold\\_\\_ \\*em\\* \\_em\\_ \\~\\~struck\\~\\~\n- [\\*\\*bold\\*\\* \\_\\_bold\\_\\_ \\*em\\* \\_em\\_ \\~\\~struck\\~\\~](dispatch://ACME-1/tasks/default/%2A%2Abold%2A%2A%20__bold__%20%2Aem%2A%20_em_%20~~struck~~): \\*\\*bold\\*\\* \\_\\_bold\\_\\_ \\*em\\* \\_em\\_ \\~\\~struck\\~\\~",
+    "shown": [
+      "**bold** __bold__ *em* _em_ ~~struck~~",
+      "Finished: **bold** __bold__ *em* _em_ ~~struck~~",
+      "Doing: **bold** __bold__ *em* _em_ ~~struck~~",
+      "Blocked:",
+      "**bold** __bold__ *em* _em_ ~~struck~~: **bold** __bold__ *em* _em_ ~~struck~~",
+      "**bold** __bold__ *em* _em_ ~~struck~~: **bold** __bold__ *em* _em_ ~~struck~~",
+      "**bold** __bold__ *em* _em_ ~~struck~~",
+      "From you: **bold** __bold__ *em* _em_ ~~struck~~",
+      "**bold** __bold__ *em* _em_ ~~struck~~: **bold** __bold__ *em* _em_ ~~struck~~",
+      "**bold** __bold__ *em* _em_ ~~struck~~: **bold** __bold__ *em* _em_ ~~struck~~"
+    ]
+  },
+  {
+    "name": "hostile text 50 in each field",
+    "text": "snake\\_case\\_name and \\*a\\* b\\*\n\n**Finished:** snake\\_case\\_name and \\*a\\* b\\*\n\n**Doing:** snake\\_case\\_name and \\*a\\* b\\*\n\n**Blocked:**\n\n- **snake\\_case\\_name and \\*a\\* b\\***: snake\\_case\\_name and \\*a\\* b\\*\n- [snake\\_case\\_name and \\*a\\* b\\*](dispatch://ACME-1/tasks/default/impl-a): snake\\_case\\_name and \\*a\\* b\\*\n- snake\\_case\\_name and \\*a\\* b\\*\n\n**From you:** snake\\_case\\_name and \\*a\\* b\\*\n\n- [snake\\_case\\_name and \\*a\\* b\\*](dispatch://ACME-1/tasks/default/impl-a): snake\\_case\\_name and \\*a\\* b\\*\n- [snake\\_case\\_name and \\*a\\* b\\*](dispatch://ACME-1/tasks/default/snake_case_name%20and%20%2Aa%2A%20b%2A): snake\\_case\\_name and \\*a\\* b\\*",
+    "shown": [
+      "snake_case_name and *a* b*",
+      "Finished: snake_case_name and *a* b*",
+      "Doing: snake_case_name and *a* b*",
+      "Blocked:",
+      "snake_case_name and *a* b*: snake_case_name and *a* b*",
+      "snake_case_name and *a* b*: snake_case_name and *a* b*",
+      "snake_case_name and *a* b*",
+      "From you: snake_case_name and *a* b*",
+      "snake_case_name and *a* b*: snake_case_name and *a* b*",
+      "snake_case_name and *a* b*: snake_case_name and *a* b*"
+    ]
+  },
+  {
+    "name": "hostile text 51 in each field",
+    "text": "\\\\\n\n**Finished:** \\\\\n\n**Doing:** \\\\\n\n**Blocked:**\n\n- **\\\\**: \\\\\n- [\\\\](dispatch://ACME-1/tasks/default/impl-a): \\\\\n- \\\\\n\n**From you:** \\\\\n\n- [\\\\](dispatch://ACME-1/tasks/default/impl-a): \\\\\n- [\\\\](dispatch://ACME-1/tasks/default/%5C): \\\\",
+    "shown": [
+      "\\",
+      "Finished: \\",
+      "Doing: \\",
+      "Blocked:",
+      "\\: \\",
+      "\\: \\",
+      "\\",
+      "From you: \\",
+      "\\: \\",
+      "\\: \\"
+    ]
+  },
+  {
+    "name": "hostile text 52 in each field",
+    "text": "back\\\\slash\\\\\n\n**Finished:** back\\\\slash\\\\\n\n**Doing:** back\\\\slash\\\\\n\n**Blocked:**\n\n- **back\\\\slash\\\\**: back\\\\slash\\\\\n- [back\\\\slash\\\\](dispatch://ACME-1/tasks/default/impl-a): back\\\\slash\\\\\n- back\\\\slash\\\\\n\n**From you:** back\\\\slash\\\\\n\n- [back\\\\slash\\\\](dispatch://ACME-1/tasks/default/impl-a): back\\\\slash\\\\\n- [back\\\\slash\\\\](dispatch://ACME-1/tasks/default/back%5Cslash%5C): back\\\\slash\\\\",
+    "shown": [
+      "back\\slash\\",
+      "Finished: back\\slash\\",
+      "Doing: back\\slash\\",
+      "Blocked:",
+      "back\\slash\\: back\\slash\\",
+      "back\\slash\\: back\\slash\\",
+      "back\\slash\\",
+      "From you: back\\slash\\",
+      "back\\slash\\: back\\slash\\",
+      "back\\slash\\: back\\slash\\"
+    ]
+  },
+  {
+    "name": "hostile text 53 in each field",
+    "text": "trailing two spaces\n\n**Finished:** trailing two spaces\n\n**Doing:** trailing two spaces\n\n**Blocked:**\n\n- **trailing two spaces**: trailing two spaces\n- [trailing two spaces](dispatch://ACME-1/tasks/default/impl-a): trailing two spaces\n- trailing two spaces\n\n**From you:** trailing two spaces\n\n- [trailing two spaces](dispatch://ACME-1/tasks/default/impl-a): trailing two spaces\n- [trailing two spaces](dispatch://ACME-1/tasks/default/trailing%20two%20spaces): trailing two spaces",
+    "shown": [
+      "trailing two spaces",
+      "Finished: trailing two spaces",
+      "Doing: trailing two spaces",
+      "Blocked:",
+      "trailing two spaces: trailing two spaces",
+      "trailing two spaces: trailing two spaces",
+      "trailing two spaces",
+      "From you: trailing two spaces",
+      "trailing two spaces: trailing two spaces",
+      "trailing two spaces: trailing two spaces"
+    ]
+  },
+  {
+    "name": "hostile text 54 in each field",
+    "text": "line one line two\n\n**Finished:** line one line two\n\n**Doing:** line one line two\n\n**Blocked:**\n\n- **line one line two**: line one line two\n- [line one line two](dispatch://ACME-1/tasks/default/impl-a): line one line two\n- line one line two\n\n**From you:** line one line two\n\n- [line one line two](dispatch://ACME-1/tasks/default/impl-a): line one line two\n- [line one line two](dispatch://ACME-1/tasks/default/line%20one%20line%20two): line one line two",
+    "shown": [
+      "line one line two",
+      "Finished: line one line two",
+      "Doing: line one line two",
+      "Blocked:",
+      "line one line two: line one line two",
+      "line one line two: line one line two",
+      "line one line two",
+      "From you: line one line two",
+      "line one line two: line one line two",
+      "line one line two: line one line two"
+    ]
+  },
+  {
+    "name": "hostile text 55 in each field",
+    "text": "crlf line\n\n**Finished:** crlf line\n\n**Doing:** crlf line\n\n**Blocked:**\n\n- **crlf line**: crlf line\n- [crlf line](dispatch://ACME-1/tasks/default/impl-a): crlf line\n- crlf line\n\n**From you:** crlf line\n\n- [crlf line](dispatch://ACME-1/tasks/default/impl-a): crlf line\n- [crlf line](dispatch://ACME-1/tasks/default/crlf%20line): crlf line",
+    "shown": [
+      "crlf line",
+      "Finished: crlf line",
+      "Doing: crlf line",
+      "Blocked:",
+      "crlf line: crlf line",
+      "crlf line: crlf line",
+      "crlf line",
+      "From you: crlf line",
+      "crlf line: crlf line",
+      "crlf line: crlf line"
+    ]
+  },
+  {
+    "name": "hostile text 56 in each field",
+    "text": "cr only\n\n**Finished:** cr only\n\n**Doing:** cr only\n\n**Blocked:**\n\n- **cr only**: cr only\n- [cr only](dispatch://ACME-1/tasks/default/impl-a): cr only\n- cr only\n\n**From you:** cr only\n\n- [cr only](dispatch://ACME-1/tasks/default/impl-a): cr only\n- [cr only](dispatch://ACME-1/tasks/default/cr%20only): cr only",
+    "shown": [
+      "cr only",
+      "Finished: cr only",
+      "Doing: cr only",
+      "Blocked:",
+      "cr only: cr only",
+      "cr only: cr only",
+      "cr only",
+      "From you: cr only",
+      "cr only: cr only",
+      "cr only: cr only"
+    ]
+  },
+  {
+    "name": "hostile text 57 in each field",
+    "text": "sep line para next\n\n**Finished:** sep line para next\n\n**Doing:** sep line para next\n\n**Blocked:**\n\n- **sep line para next**: sep line para next\n- [sep line para next](dispatch://ACME-1/tasks/default/impl-a): sep line para next\n- sep line para next\n\n**From you:** sep line para next\n\n- [sep line para next](dispatch://ACME-1/tasks/default/impl-a): sep line para next\n- [sep line para next](dispatch://ACME-1/tasks/default/sep%20line%20para%20next): sep line para next",
+    "shown": [
+      "sep line para next",
+      "Finished: sep line para next",
+      "Doing: sep line para next",
+      "Blocked:",
+      "sep line para next: sep line para next",
+      "sep line para next: sep line para next",
+      "sep line para next",
+      "From you: sep line para next",
+      "sep line para next: sep line para next",
+      "sep line para next: sep line para next"
+    ]
+  },
+  {
+    "name": "hostile text 58 in each field",
+    "text": "tab here\n\n**Finished:** tab here\n\n**Doing:** tab here\n\n**Blocked:**\n\n- **tab here**: tab here\n- [tab here](dispatch://ACME-1/tasks/default/impl-a): tab here\n- tab here\n\n**From you:** tab here\n\n- [tab here](dispatch://ACME-1/tasks/default/impl-a): tab here\n- [tab here](dispatch://ACME-1/tasks/default/tab%20here): tab here",
+    "shown": [
+      "tab here",
+      "Finished: tab here",
+      "Doing: tab here",
+      "Blocked:",
+      "tab here: tab here",
+      "tab here: tab here",
+      "tab here",
+      "From you: tab here",
+      "tab here: tab here",
+      "tab here: tab here"
+    ]
+  },
+  {
+    "name": "hostile text 59 in each field",
+    "text": "nul byte\n\n**Finished:** nul byte\n\n**Doing:** nul byte\n\n**Blocked:**\n\n- **nul byte**: nul byte\n- [nul byte](dispatch://ACME-1/tasks/default/impl-a): nul byte\n- nul byte\n\n**From you:** nul byte\n\n- [nul byte](dispatch://ACME-1/tasks/default/impl-a): nul byte\n- [nul byte](dispatch://ACME-1/tasks/default/nul%20byte): nul byte",
+    "shown": [
+      "nul byte",
+      "Finished: nul byte",
+      "Doing: nul byte",
+      "Blocked:",
+      "nul byte: nul byte",
+      "nul byte: nul byte",
+      "nul byte",
+      "From you: nul byte",
+      "nul byte: nul byte",
+      "nul byte: nul byte"
+    ]
+  },
+  {
+    "name": "hostile text 60 in each field",
+    "text": "del char\n\n**Finished:** del char\n\n**Doing:** del char\n\n**Blocked:**\n\n- **del char**: del char\n- [del char](dispatch://ACME-1/tasks/default/impl-a): del char\n- del char\n\n**From you:** del char\n\n- [del char](dispatch://ACME-1/tasks/default/impl-a): del char\n- [del char](dispatch://ACME-1/tasks/default/del%20char): del char",
+    "shown": [
+      "del char",
+      "Finished: del char",
+      "Doing: del char",
+      "Blocked:",
+      "del char: del char",
+      "del char: del char",
+      "del char",
+      "From you: del char",
+      "del char: del char",
+      "del char: del char"
+    ]
+  },
+  {
+    "name": "hostile text 61 in each field",
+    "text": "bell\n\n**Finished:** bell\n\n**Doing:** bell\n\n**Blocked:**\n\n- **bell**: bell\n- [bell](dispatch://ACME-1/tasks/default/impl-a): bell\n- bell\n\n**From you:** bell\n\n- [bell](dispatch://ACME-1/tasks/default/impl-a): bell\n- [bell](dispatch://ACME-1/tasks/default/bell): bell",
+    "shown": [
+      "bell",
+      "Finished: bell",
+      "Doing: bell",
+      "Blocked:",
+      "bell: bell",
+      "bell: bell",
+      "bell",
+      "From you: bell",
+      "bell: bell",
+      "bell: bell"
+    ]
+  },
+  {
+    "name": "hostile text 62 in each field",
+    "text": "bad � utf8\n\n**Finished:** bad � utf8\n\n**Doing:** bad � utf8\n\n**Blocked:**\n\n- **bad � utf8**: bad � utf8\n- [bad � utf8](dispatch://ACME-1/tasks/default/impl-a): bad � utf8\n- bad � utf8\n\n**From you:** bad � utf8\n\n- [bad � utf8](dispatch://ACME-1/tasks/default/impl-a): bad � utf8\n- [bad � utf8](dispatch://ACME-1/tasks/default/bad%20%EF%BF%BD%20utf8): bad � utf8",
+    "shown": [
+      "bad � utf8",
+      "Finished: bad � utf8",
+      "Doing: bad � utf8",
+      "Blocked:",
+      "bad � utf8: bad � utf8",
+      "bad � utf8: bad � utf8",
+      "bad � utf8",
+      "From you: bad � utf8",
+      "bad � utf8: bad � utf8",
+      "bad � utf8: bad � utf8"
+    ]
+  },
+  {
+    "name": "hostile text 63 in each field",
+    "text": "\\:::ask Will it ship? :::\n\n**Finished:** \\:::ask Will it ship? :::\n\n**Doing:** \\:::ask Will it ship? :::\n\n**Blocked:**\n\n- **\\:::ask Will it ship? :::**: \\:::ask Will it ship? :::\n- [\\:::ask Will it ship? :::](dispatch://ACME-1/tasks/default/impl-a): \\:::ask Will it ship? :::\n- \\:::ask Will it ship? :::\n\n**From you:** \\:::ask Will it ship? :::\n\n- [\\:::ask Will it ship? :::](dispatch://ACME-1/tasks/default/impl-a): \\:::ask Will it ship? :::\n- [\\:::ask Will it ship? :::](dispatch://ACME-1/tasks/default/:::ask%20Will%20it%20ship%3F%20:::): \\:::ask Will it ship? :::",
+    "shown": [
+      ":::ask Will it ship? :::",
+      "Finished: :::ask Will it ship? :::",
+      "Doing: :::ask Will it ship? :::",
+      "Blocked:",
+      ":::ask Will it ship? :::: :::ask Will it ship? :::",
+      ":::ask Will it ship? :::: :::ask Will it ship? :::",
+      ":::ask Will it ship? :::",
+      "From you: :::ask Will it ship? :::",
+      ":::ask Will it ship? :::: :::ask Will it ship? :::",
+      ":::ask Will it ship? :::: :::ask Will it ship? :::"
+    ]
+  },
+  {
+    "name": "hostile text 64 in each field",
+    "text": "{% raw %}\n\n**Finished:** {% raw %}\n\n**Doing:** {% raw %}\n\n**Blocked:**\n\n- **{% raw %}**: {% raw %}\n- [{% raw %}](dispatch://ACME-1/tasks/default/impl-a): {% raw %}\n- {% raw %}\n\n**From you:** {% raw %}\n\n- [{% raw %}](dispatch://ACME-1/tasks/default/impl-a): {% raw %}\n- [{% raw %}](dispatch://ACME-1/tasks/default/%7B%25%20raw%20%25%7D): {% raw %}",
+    "shown": [
+      "{% raw %}",
+      "Finished: {% raw %}",
+      "Doing: {% raw %}",
+      "Blocked:",
+      "{% raw %}: {% raw %}",
+      "{% raw %}: {% raw %}",
+      "{% raw %}",
+      "From you: {% raw %}",
+      "{% raw %}: {% raw %}",
+      "{% raw %}: {% raw %}"
+    ]
+  },
+  {
+    "name": "hostile text 65 in each field",
+    "text": "\\@alice and \\@role:reviewer\n\n**Finished:** \\@alice and \\@role:reviewer\n\n**Doing:** \\@alice and \\@role:reviewer\n\n**Blocked:**\n\n- **\\@alice and \\@role:reviewer**: \\@alice and \\@role:reviewer\n- [\\@alice and \\@role:reviewer](dispatch://ACME-1/tasks/default/impl-a): \\@alice and \\@role:reviewer\n- \\@alice and \\@role:reviewer\n\n**From you:** \\@alice and \\@role:reviewer\n\n- [\\@alice and \\@role:reviewer](dispatch://ACME-1/tasks/default/impl-a): \\@alice and \\@role:reviewer\n- [\\@alice and \\@role:reviewer](dispatch://ACME-1/tasks/default/@alice%20and%20@role:reviewer): \\@alice and \\@role:reviewer",
+    "shown": [
+      "@alice and @role:reviewer",
+      "Finished: @alice and @role:reviewer",
+      "Doing: @alice and @role:reviewer",
+      "Blocked:",
+      "@alice and @role:reviewer: @alice and @role:reviewer",
+      "@alice and @role:reviewer: @alice and @role:reviewer",
+      "@alice and @role:reviewer",
+      "From you: @alice and @role:reviewer",
+      "@alice and @role:reviewer: @alice and @role:reviewer",
+      "@alice and @role:reviewer: @alice and @role:reviewer"
+    ]
+  },
+  {
+    "name": "hostile text 66 in each field",
+    "text": "dispatch\\://ACME-1/tasks/default/impl-a\n\n**Finished:** dispatch\\://ACME-1/tasks/default/impl-a\n\n**Doing:** dispatch\\://ACME-1/tasks/default/impl-a\n\n**Blocked:**\n\n- **dispatch\\://ACME-1/tasks/default/impl-a**: dispatch\\://ACME-1/tasks/default/impl-a\n- [dispatch\\://ACME-1/tasks/default/impl-a](dispatch://ACME-1/tasks/default/impl-a): dispatch\\://ACME-1/tasks/default/impl-a\n- dispatch\\://ACME-1/tasks/default/impl-a\n\n**From you:** dispatch\\://ACME-1/tasks/default/impl-a\n\n- [dispatch\\://ACME-1/tasks/default/impl-a](dispatch://ACME-1/tasks/default/impl-a): dispatch\\://ACME-1/tasks/default/impl-a\n- [dispatch\\://ACME-1/tasks/default/impl-a](dispatch://ACME-1/tasks/default/dispatch:%2F%2FACME-1%2Ftasks%2Fdefault%2Fimpl-a): dispatch\\://ACME-1/tasks/default/impl-a",
+    "shown": [
+      "dispatch://ACME-1/tasks/default/impl-a",
+      "Finished: dispatch://ACME-1/tasks/default/impl-a",
+      "Doing: dispatch://ACME-1/tasks/default/impl-a",
+      "Blocked:",
+      "dispatch://ACME-1/tasks/default/impl-a: dispatch://ACME-1/tasks/default/impl-a",
+      "dispatch://ACME-1/tasks/default/impl-a: dispatch://ACME-1/tasks/default/impl-a",
+      "dispatch://ACME-1/tasks/default/impl-a",
+      "From you: dispatch://ACME-1/tasks/default/impl-a",
+      "dispatch://ACME-1/tasks/default/impl-a: dispatch://ACME-1/tasks/default/impl-a",
+      "dispatch://ACME-1/tasks/default/impl-a: dispatch://ACME-1/tasks/default/impl-a"
+    ]
+  },
+  {
+    "name": "hostile text 67 in each field",
+    "text": "ACME-1 and ACME-2/spec\n\n**Finished:** ACME-1 and ACME-2/spec\n\n**Doing:** ACME-1 and ACME-2/spec\n\n**Blocked:**\n\n- **ACME-1 and ACME-2/spec**: ACME-1 and ACME-2/spec\n- [ACME-1 and ACME-2/spec](dispatch://ACME-1/tasks/default/impl-a): ACME-1 and ACME-2/spec\n- ACME-1 and ACME-2/spec\n\n**From you:** ACME-1 and ACME-2/spec\n\n- [ACME-1 and ACME-2/spec](dispatch://ACME-1/tasks/default/impl-a): ACME-1 and ACME-2/spec\n- [ACME-1 and ACME-2/spec](dispatch://ACME-1/tasks/default/ACME-1%20and%20ACME-2%2Fspec): ACME-1 and ACME-2/spec",
+    "shown": [
+      "ACME-1 and ACME-2/spec",
+      "Finished: ACME-1 and ACME-2/spec",
+      "Doing: ACME-1 and ACME-2/spec",
+      "Blocked:",
+      "ACME-1 and ACME-2/spec: ACME-1 and ACME-2/spec",
+      "ACME-1 and ACME-2/spec: ACME-1 and ACME-2/spec",
+      "ACME-1 and ACME-2/spec",
+      "From you: ACME-1 and ACME-2/spec",
+      "ACME-1 and ACME-2/spec: ACME-1 and ACME-2/spec",
+      "ACME-1 and ACME-2/spec: ACME-1 and ACME-2/spec"
+    ]
+  },
+  {
+    "name": "hostile text 68 in each field",
+    "text": "\\[\\[wiki\\]\\]\n\n**Finished:** \\[\\[wiki\\]\\]\n\n**Doing:** \\[\\[wiki\\]\\]\n\n**Blocked:**\n\n- **\\[\\[wiki\\]\\]**: \\[\\[wiki\\]\\]\n- [\\[\\[wiki\\]\\]](dispatch://ACME-1/tasks/default/impl-a): \\[\\[wiki\\]\\]\n- \\[\\[wiki\\]\\]\n\n**From you:** \\[\\[wiki\\]\\]\n\n- [\\[\\[wiki\\]\\]](dispatch://ACME-1/tasks/default/impl-a): \\[\\[wiki\\]\\]\n- [\\[\\[wiki\\]\\]](dispatch://ACME-1/tasks/default/%5B%5Bwiki%5D%5D): \\[\\[wiki\\]\\]",
+    "shown": [
+      "[[wiki]]",
+      "Finished: [[wiki]]",
+      "Doing: [[wiki]]",
+      "Blocked:",
+      "[[wiki]]: [[wiki]]",
+      "[[wiki]]: [[wiki]]",
+      "[[wiki]]",
+      "From you: [[wiki]]",
+      "[[wiki]]: [[wiki]]",
+      "[[wiki]]: [[wiki]]"
+    ]
+  },
+  {
+    "name": "hostile text 69 in each field",
+    "text": "$$x\\^2$$\n\n**Finished:** $$x\\^2$$\n\n**Doing:** $$x\\^2$$\n\n**Blocked:**\n\n- **$$x\\^2$$**: $$x\\^2$$\n- [$$x\\^2$$](dispatch://ACME-1/tasks/default/impl-a): $$x\\^2$$\n- $$x\\^2$$\n\n**From you:** $$x\\^2$$\n\n- [$$x\\^2$$](dispatch://ACME-1/tasks/default/impl-a): $$x\\^2$$\n- [$$x\\^2$$](dispatch://ACME-1/tasks/default/$$x%5E2$$): $$x\\^2$$",
+    "shown": [
+      "$$x^2$$",
+      "Finished: $$x^2$$",
+      "Doing: $$x^2$$",
+      "Blocked:",
+      "$$x^2$$: $$x^2$$",
+      "$$x^2$$: $$x^2$$",
+      "$$x^2$$",
+      "From you: $$x^2$$",
+      "$$x^2$$: $$x^2$$",
+      "$$x^2$$: $$x^2$$"
+    ]
+  },
+  {
+    "name": "hostile text 70 in each field",
+    "text": "indented code\n\n**Finished:** indented code\n\n**Doing:** indented code\n\n**Blocked:**\n\n- **indented code**: indented code\n- [indented code](dispatch://ACME-1/tasks/default/impl-a): indented code\n- indented code\n\n**From you:** indented code\n\n- [indented code](dispatch://ACME-1/tasks/default/impl-a): indented code\n- [indented code](dispatch://ACME-1/tasks/default/indented%20code): indented code",
+    "shown": [
+      "indented code",
+      "Finished: indented code",
+      "Doing: indented code",
+      "Blocked:",
+      "indented code: indented code",
+      "indented code: indented code",
+      "indented code",
+      "From you: indented code",
+      "indented code: indented code",
+      "indented code: indented code"
+    ]
+  },
+  {
+    "name": "hostile text 71 in each field",
+    "text": "indented with a tab\n\n**Finished:** indented with a tab\n\n**Doing:** indented with a tab\n\n**Blocked:**\n\n- **indented with a tab**: indented with a tab\n- [indented with a tab](dispatch://ACME-1/tasks/default/impl-a): indented with a tab\n- indented with a tab\n\n**From you:** indented with a tab\n\n- [indented with a tab](dispatch://ACME-1/tasks/default/impl-a): indented with a tab\n- [indented with a tab](dispatch://ACME-1/tasks/default/indented%20with%20a%20tab): indented with a tab",
+    "shown": [
+      "indented with a tab",
+      "Finished: indented with a tab",
+      "Doing: indented with a tab",
+      "Blocked:",
+      "indented with a tab: indented with a tab",
+      "indented with a tab: indented with a tab",
+      "indented with a tab",
+      "From you: indented with a tab",
+      "indented with a tab: indented with a tab",
+      "indented with a tab: indented with a tab"
+    ]
+  },
+  {
+    "name": "hostile text 72 in each field",
+    "text": "term : definition\n\n**Finished:** term : definition\n\n**Doing:** term : definition\n\n**Blocked:**\n\n- **term : definition**: term : definition\n- [term : definition](dispatch://ACME-1/tasks/default/impl-a): term : definition\n- term : definition\n\n**From you:** term : definition\n\n- [term : definition](dispatch://ACME-1/tasks/default/impl-a): term : definition\n- [term : definition](dispatch://ACME-1/tasks/default/term%20:%20definition): term : definition",
+    "shown": [
+      "term : definition",
+      "Finished: term : definition",
+      "Doing: term : definition",
+      "Blocked:",
+      "term : definition: term : definition",
+      "term : definition: term : definition",
+      "term : definition",
+      "From you: term : definition",
+      "term : definition: term : definition",
+      "term : definition: term : definition"
+    ]
+  },
+  {
+    "name": "hostile text 73 in each field",
+    "text": "a\\\\ b\n\n**Finished:** a\\\\ b\n\n**Doing:** a\\\\ b\n\n**Blocked:**\n\n- **a\\\\ b**: a\\\\ b\n- [a\\\\ b](dispatch://ACME-1/tasks/default/impl-a): a\\\\ b\n- a\\\\ b\n\n**From you:** a\\\\ b\n\n- [a\\\\ b](dispatch://ACME-1/tasks/default/impl-a): a\\\\ b\n- [a\\\\ b](dispatch://ACME-1/tasks/default/a%5C%20b): a\\\\ b",
+    "shown": [
+      "a\\ b",
+      "Finished: a\\ b",
+      "Doing: a\\ b",
+      "Blocked:",
+      "a\\ b: a\\ b",
+      "a\\ b: a\\ b",
+      "a\\ b",
+      "From you: a\\ b",
+      "a\\ b: a\\ b",
+      "a\\ b: a\\ b"
+    ]
+  },
+  {
+    "name": "hostile text 74 in each field",
+    "text": "\\*\n\n**Finished:** nothing new\n\n**Doing:** nothing\n\n**Blocked:**\n\n- **\\***: \\*\n- [\\*](dispatch://ACME-1/tasks/default/impl-a): \\*\n\n**From you:** nothing\n\n- [\\*](dispatch://ACME-1/tasks/default/impl-a): \\*\n- [\\*](dispatch://ACME-1/tasks/default/%2A): \\*",
+    "shown": [
+      "*",
+      "Finished: nothing new",
+      "Doing: nothing",
+      "Blocked:",
+      "*: *",
+      "*: *",
+      "From you: nothing",
+      "*: *",
+      "*: *"
+    ]
+  },
+  {
+    "name": "hostile text 75 in each field",
+    "text": "\\_\n\n**Finished:** nothing new\n\n**Doing:** nothing\n\n**Blocked:**\n\n- **\\_**: \\_\n- [\\_](dispatch://ACME-1/tasks/default/impl-a): \\_\n\n**From you:** nothing\n\n- [\\_](dispatch://ACME-1/tasks/default/impl-a): \\_\n- [\\_](dispatch://ACME-1/tasks/default/_): \\_",
+    "shown": [
+      "_",
+      "Finished: nothing new",
+      "Doing: nothing",
+      "Blocked:",
+      "_: _",
+      "_: _",
+      "From you: nothing",
+      "_: _",
+      "_: _"
+    ]
+  },
+  {
+    "name": "hostile text 76 in each field",
+    "text": "\\`\n\n**Finished:** nothing new\n\n**Doing:** nothing\n\n**Blocked:**\n\n- **\\`**: \\`\n- [\\`](dispatch://ACME-1/tasks/default/impl-a): \\`\n\n**From you:** nothing\n\n- [\\`](dispatch://ACME-1/tasks/default/impl-a): \\`\n- [\\`](dispatch://ACME-1/tasks/default/%60): \\`",
+    "shown": [
+      "`",
+      "Finished: nothing new",
+      "Doing: nothing",
+      "Blocked:",
+      "`: `",
+      "`: `",
+      "From you: nothing",
+      "`: `",
+      "`: `"
+    ]
+  },
+  {
+    "name": "hostile text 77 in each field",
+    "text": "\\~\n\n**Finished:** \\~\n\n**Doing:** \\~\n\n**Blocked:**\n\n- **\\~**: \\~\n- [\\~](dispatch://ACME-1/tasks/default/impl-a): \\~\n- \\~\n\n**From you:** \\~\n\n- [\\~](dispatch://ACME-1/tasks/default/impl-a): \\~\n- [\\~](dispatch://ACME-1/tasks/default/~): \\~",
+    "shown": [
+      "~",
+      "Finished: ~",
+      "Doing: ~",
+      "Blocked:",
+      "~: ~",
+      "~: ~",
+      "~",
+      "From you: ~",
+      "~: ~",
+      "~: ~"
+    ]
+  },
+  {
+    "name": "hostile text 78 in each field",
+    "text": "\\[\n\n**Finished:** \\[\n\n**Doing:** \\[\n\n**Blocked:**\n\n- **\\[**: \\[\n- [\\[](dispatch://ACME-1/tasks/default/impl-a): \\[\n- \\[\n\n**From you:** \\[\n\n- [\\[](dispatch://ACME-1/tasks/default/impl-a): \\[\n- [\\[](dispatch://ACME-1/tasks/default/%5B): \\[",
+    "shown": [
+      "[",
+      "Finished: [",
+      "Doing: [",
+      "Blocked:",
+      "[: [",
+      "[: [",
+      "[",
+      "From you: [",
+      "[: [",
+      "[: ["
+    ]
+  },
+  {
+    "name": "hostile text 79 in each field",
+    "text": "\\]\n\n**Finished:** \\]\n\n**Doing:** \\]\n\n**Blocked:**\n\n- **\\]**: \\]\n- [\\]](dispatch://ACME-1/tasks/default/impl-a): \\]\n- \\]\n\n**From you:** \\]\n\n- [\\]](dispatch://ACME-1/tasks/default/impl-a): \\]\n- [\\]](dispatch://ACME-1/tasks/default/%5D): \\]",
+    "shown": [
+      "]",
+      "Finished: ]",
+      "Doing: ]",
+      "Blocked:",
+      "]: ]",
+      "]: ]",
+      "]",
+      "From you: ]",
+      "]: ]",
+      "]: ]"
+    ]
+  },
+  {
+    "name": "hostile text 80 in each field",
+    "text": "(\n\n**Finished:** (\n\n**Doing:** (\n\n**Blocked:**\n\n- **(**: (\n- [(](dispatch://ACME-1/tasks/default/impl-a): (\n- (\n\n**From you:** (\n\n- [(](dispatch://ACME-1/tasks/default/impl-a): (\n- [(](dispatch://ACME-1/tasks/default/%28): (",
+    "shown": [
+      "(",
+      "Finished: (",
+      "Doing: (",
+      "Blocked:",
+      "(: (",
+      "(: (",
+      "(",
+      "From you: (",
+      "(: (",
+      "(: ("
+    ]
+  },
+  {
+    "name": "hostile text 81 in each field",
+    "text": ")\n\n**Finished:** )\n\n**Doing:** )\n\n**Blocked:**\n\n- **)**: )\n- [)](dispatch://ACME-1/tasks/default/impl-a): )\n- )\n\n**From you:** )\n\n- [)](dispatch://ACME-1/tasks/default/impl-a): )\n- [)](dispatch://ACME-1/tasks/default/%29): )",
+    "shown": [
+      ")",
+      "Finished: )",
+      "Doing: )",
+      "Blocked:",
+      "): )",
+      "): )",
+      ")",
+      "From you: )",
+      "): )",
+      "): )"
+    ]
+  },
+  {
+    "name": "hostile text 82 in each field",
+    "text": "!\n\n**Finished:** nothing new\n\n**Doing:** nothing\n\n**Blocked:**\n\n- **!**: !\n- [!](dispatch://ACME-1/tasks/default/impl-a): !\n\n**From you:** nothing\n\n- [!](dispatch://ACME-1/tasks/default/impl-a): !\n- [!](dispatch://ACME-1/tasks/default/%21): !",
+    "shown": [
+      "!",
+      "Finished: nothing new",
+      "Doing: nothing",
+      "Blocked:",
+      "!: !",
+      "!: !",
+      "From you: nothing",
+      "!: !",
+      "!: !"
+    ]
+  },
+  {
+    "name": "hostile text 83 in each field",
+    "text": "\\\u003c\n\n**Finished:** \\\u003c\n\n**Doing:** \\\u003c\n\n**Blocked:**\n\n- **\\\u003c**: \\\u003c\n- [\\\u003c](dispatch://ACME-1/tasks/default/impl-a): \\\u003c\n- \\\u003c\n\n**From you:** \\\u003c\n\n- [\\\u003c](dispatch://ACME-1/tasks/default/impl-a): \\\u003c\n- [\\\u003c](dispatch://ACME-1/tasks/default/%3C): \\\u003c",
+    "shown": [
+      "\u003c",
+      "Finished: \u003c",
+      "Doing: \u003c",
+      "Blocked:",
+      "\u003c: \u003c",
+      "\u003c: \u003c",
+      "\u003c",
+      "From you: \u003c",
+      "\u003c: \u003c",
+      "\u003c: \u003c"
+    ]
+  },
+  {
+    "name": "hostile text 84 in each field",
+    "text": "\\\u003e\n\n**Finished:** \\\u003e\n\n**Doing:** \\\u003e\n\n**Blocked:**\n\n- **\\\u003e**: \\\u003e\n- [\\\u003e](dispatch://ACME-1/tasks/default/impl-a): \\\u003e\n- \\\u003e\n\n**From you:** \\\u003e\n\n- [\\\u003e](dispatch://ACME-1/tasks/default/impl-a): \\\u003e\n- [\\\u003e](dispatch://ACME-1/tasks/default/%3E): \\\u003e",
+    "shown": [
+      "\u003e",
+      "Finished: \u003e",
+      "Doing: \u003e",
+      "Blocked:",
+      "\u003e: \u003e",
+      "\u003e: \u003e",
+      "\u003e",
+      "From you: \u003e",
+      "\u003e: \u003e",
+      "\u003e: \u003e"
+    ]
+  },
+  {
+    "name": "hostile text 85 in each field",
+    "text": "\u0026\n\n**Finished:** \u0026\n\n**Doing:** \u0026\n\n**Blocked:**\n\n- **\u0026**: \u0026\n- [\u0026](dispatch://ACME-1/tasks/default/impl-a): \u0026\n- \u0026\n\n**From you:** \u0026\n\n- [\u0026](dispatch://ACME-1/tasks/default/impl-a): \u0026\n- [\u0026](dispatch://ACME-1/tasks/default/\u0026): \u0026",
+    "shown": [
+      "\u0026",
+      "Finished: \u0026",
+      "Doing: \u0026",
+      "Blocked:",
+      "\u0026: \u0026",
+      "\u0026: \u0026",
+      "\u0026",
+      "From you: \u0026",
+      "\u0026: \u0026",
+      "\u0026: \u0026"
+    ]
+  },
+  {
+    "name": "hostile text 86 in each field",
+    "text": "\\#\n\n**Finished:** \\#\n\n**Doing:** \\#\n\n**Blocked:**\n\n- **\\#**: \\#\n- [\\#](dispatch://ACME-1/tasks/default/impl-a): \\#\n- \\#\n\n**From you:** \\#\n\n- [\\#](dispatch://ACME-1/tasks/default/impl-a): \\#\n- [\\#](dispatch://ACME-1/tasks/default/%23): \\#",
+    "shown": [
+      "#",
+      "Finished: #",
+      "Doing: #",
+      "Blocked:",
+      "#: #",
+      "#: #",
+      "#",
+      "From you: #",
+      "#: #",
+      "#: #"
+    ]
+  },
+  {
+    "name": "hostile text 87 in each field",
+    "text": "\\|\n\n**Finished:** \\|\n\n**Doing:** \\|\n\n**Blocked:**\n\n- **\\|**: \\|\n- [\\|](dispatch://ACME-1/tasks/default/impl-a): \\|\n- \\|\n\n**From you:** \\|\n\n- [\\|](dispatch://ACME-1/tasks/default/impl-a): \\|\n- [\\|](dispatch://ACME-1/tasks/default/%7C): \\|",
+    "shown": [
+      "|",
+      "Finished: |",
+      "Doing: |",
+      "Blocked:",
+      "|: |",
+      "|: |",
+      "|",
+      "From you: |",
+      "|: |",
+      "|: |"
+    ]
+  },
+  {
+    "name": "hostile text 88 in each field",
+    "text": "\\:\n\n**Finished:** \\:\n\n**Doing:** \\:\n\n**Blocked:**\n\n- **\\:**: \\:\n- [\\:](dispatch://ACME-1/tasks/default/impl-a): \\:\n- \\:\n\n**From you:** \\:\n\n- [\\:](dispatch://ACME-1/tasks/default/impl-a): \\:\n- [\\:](dispatch://ACME-1/tasks/default/:): \\:",
+    "shown": [
+      ":",
+      "Finished: :",
+      "Doing: :",
+      "Blocked:",
+      ":: :",
+      ":: :",
+      ":",
+      "From you: :",
+      ":: :",
+      ":: :"
+    ]
+  },
+  {
+    "name": "hostile text 89 in each field",
+    "text": "\"\n\n**Finished:** nothing new\n\n**Doing:** nothing\n\n**Blocked:**\n\n- **\"**: \"\n- [\"](dispatch://ACME-1/tasks/default/impl-a): \"\n\n**From you:** nothing\n\n- [\"](dispatch://ACME-1/tasks/default/impl-a): \"\n- [\"](dispatch://ACME-1/tasks/default/%22): \"",
+    "shown": [
+      "\"",
+      "Finished: nothing new",
+      "Doing: nothing",
+      "Blocked:",
+      "\": \"",
+      "\": \"",
+      "From you: nothing",
+      "\": \"",
+      "\": \""
+    ]
+  },
+  {
+    "name": "hostile text 90 in each field",
+    "text": "'\n\n**Finished:** nothing new\n\n**Doing:** nothing\n\n**Blocked:**\n\n- **'**: '\n- ['](dispatch://ACME-1/tasks/default/impl-a): '\n\n**From you:** nothing\n\n- ['](dispatch://ACME-1/tasks/default/impl-a): '\n- ['](dispatch://ACME-1/tasks/default/%27): '",
+    "shown": [
+      "'",
+      "Finished: nothing new",
+      "Doing: nothing",
+      "Blocked:",
+      "': '",
+      "': '",
+      "From you: nothing",
+      "': '",
+      "': '"
+    ]
+  },
+  {
+    "name": "hostile text 91 in each field",
+    "text": "%\n\n**Finished:** %\n\n**Doing:** %\n\n**Blocked:**\n\n- **%**: %\n- [%](dispatch://ACME-1/tasks/default/impl-a): %\n- %\n\n**From you:** %\n\n- [%](dispatch://ACME-1/tasks/default/impl-a): %\n- [%](dispatch://ACME-1/tasks/default/%25): %",
+    "shown": [
+      "%",
+      "Finished: %",
+      "Doing: %",
+      "Blocked:",
+      "%: %",
+      "%: %",
+      "%",
+      "From you: %",
+      "%: %",
+      "%: %"
+    ]
+  },
+  {
+    "name": "hostile text 92 in each field",
+    "text": "%20\n\n**Finished:** %20\n\n**Doing:** %20\n\n**Blocked:**\n\n- **%20**: %20\n- [%20](dispatch://ACME-1/tasks/default/impl-a): %20\n- %20\n\n**From you:** %20\n\n- [%20](dispatch://ACME-1/tasks/default/impl-a): %20\n- [%20](dispatch://ACME-1/tasks/default/%2520): %20",
+    "shown": [
+      "%20",
+      "Finished: %20",
+      "Doing: %20",
+      "Blocked:",
+      "%20: %20",
+      "%20: %20",
+      "%20",
+      "From you: %20",
+      "%20: %20",
+      "%20: %20"
+    ]
+  },
+  {
+    "name": "hostile text 93 in each field",
+    "text": "1\\.\n\n**Finished:** 1\\.\n\n**Doing:** 1\\.\n\n**Blocked:**\n\n- **1\\.**: 1\\.\n- [1\\.](dispatch://ACME-1/tasks/default/impl-a): 1\\.\n- 1\\.\n\n**From you:** 1\\.\n\n- [1\\.](dispatch://ACME-1/tasks/default/impl-a): 1\\.\n- [1\\.](dispatch://ACME-1/tasks/default/1.): 1\\.",
+    "shown": [
+      "1.",
+      "Finished: 1.",
+      "Doing: 1.",
+      "Blocked:",
+      "1.: 1.",
+      "1.: 1.",
+      "1.",
+      "From you: 1.",
+      "1.: 1.",
+      "1.: 1."
+    ]
+  },
+  {
+    "name": "hostile text 94 in each field",
+    "text": "\\-1\n\n**Finished:** \\-1\n\n**Doing:** \\-1\n\n**Blocked:**\n\n- **\\-1**: \\-1\n- [\\-1](dispatch://ACME-1/tasks/default/impl-a): \\-1\n- \\-1\n\n**From you:** \\-1\n\n- [\\-1](dispatch://ACME-1/tasks/default/impl-a): \\-1\n- [\\-1](dispatch://ACME-1/tasks/default/-1): \\-1",
+    "shown": [
+      "-1",
+      "Finished: -1",
+      "Doing: -1",
+      "Blocked:",
+      "-1: -1",
+      "-1: -1",
+      "-1",
+      "From you: -1",
+      "-1: -1",
+      "-1: -1"
+    ]
+  },
+  {
+    "name": "hostile text 95 in each field",
+    "text": "\\+\n\n**Finished:** \\+\n\n**Doing:** \\+\n\n**Blocked:**\n\n- **\\+**: \\+\n- [\\+](dispatch://ACME-1/tasks/default/impl-a): \\+\n- \\+\n\n**From you:** \\+\n\n- [\\+](dispatch://ACME-1/tasks/default/impl-a): \\+\n- [\\+](dispatch://ACME-1/tasks/default/+): \\+",
+    "shown": [
+      "+",
+      "Finished: +",
+      "Doing: +",
+      "Blocked:",
+      "+: +",
+      "+: +",
+      "+",
+      "From you: +",
+      "+: +",
+      "+: +"
+    ]
+  },
+  {
+    "name": "hostile text 96 in each field",
+    "text": "\\=\n\n**Finished:** \\=\n\n**Doing:** \\=\n\n**Blocked:**\n\n- **\\=**: \\=\n- [\\=](dispatch://ACME-1/tasks/default/impl-a): \\=\n- \\=\n\n**From you:** \\=\n\n- [\\=](dispatch://ACME-1/tasks/default/impl-a): \\=\n- [\\=](dispatch://ACME-1/tasks/default/=): \\=",
+    "shown": [
+      "=",
+      "Finished: =",
+      "Doing: =",
+      "Blocked:",
+      "=: =",
+      "=: =",
+      "=",
+      "From you: =",
+      "=: =",
+      "=: ="
+    ]
+  },
+  {
+    "name": "hostile text 97 in each field",
+    "text": "\\\u003cbr\u003e\n\n**Finished:** \\\u003cbr\u003e\n\n**Doing:** \\\u003cbr\u003e\n\n**Blocked:**\n\n- **\\\u003cbr\u003e**: \\\u003cbr\u003e\n- [\\\u003cbr\u003e](dispatch://ACME-1/tasks/default/impl-a): \\\u003cbr\u003e\n- \\\u003cbr\u003e\n\n**From you:** \\\u003cbr\u003e\n\n- [\\\u003cbr\u003e](dispatch://ACME-1/tasks/default/impl-a): \\\u003cbr\u003e\n- [\\\u003cbr\u003e](dispatch://ACME-1/tasks/default/%3Cbr%3E): \\\u003cbr\u003e",
+    "shown": [
+      "\u003cbr\u003e",
+      "Finished: \u003cbr\u003e",
+      "Doing: \u003cbr\u003e",
+      "Blocked:",
+      "\u003cbr\u003e: \u003cbr\u003e",
+      "\u003cbr\u003e: \u003cbr\u003e",
+      "\u003cbr\u003e",
+      "From you: \u003cbr\u003e",
+      "\u003cbr\u003e: \u003cbr\u003e",
+      "\u003cbr\u003e: \u003cbr\u003e"
+    ]
+  },
+  {
+    "name": "hostile text 98 in each field",
+    "text": "\\\u003c/p\u003e\n\n**Finished:** \\\u003c/p\u003e\n\n**Doing:** \\\u003c/p\u003e\n\n**Blocked:**\n\n- **\\\u003c/p\u003e**: \\\u003c/p\u003e\n- [\\\u003c/p\u003e](dispatch://ACME-1/tasks/default/impl-a): \\\u003c/p\u003e\n- \\\u003c/p\u003e\n\n**From you:** \\\u003c/p\u003e\n\n- [\\\u003c/p\u003e](dispatch://ACME-1/tasks/default/impl-a): \\\u003c/p\u003e\n- [\\\u003c/p\u003e](dispatch://ACME-1/tasks/default/%3C%2Fp%3E): \\\u003c/p\u003e",
+    "shown": [
+      "\u003c/p\u003e",
+      "Finished: \u003c/p\u003e",
+      "Doing: \u003c/p\u003e",
+      "Blocked:",
+      "\u003c/p\u003e: \u003c/p\u003e",
+      "\u003c/p\u003e: \u003c/p\u003e",
+      "\u003c/p\u003e",
+      "From you: \u003c/p\u003e",
+      "\u003c/p\u003e: \u003c/p\u003e",
+      "\u003c/p\u003e: \u003c/p\u003e"
+    ]
+  },
+  {
+    "name": "hostile text 99 in each field",
+    "text": "\\\u003cx a='1'\u003e\n\n**Finished:** \\\u003cx a='1'\u003e\n\n**Doing:** \\\u003cx a='1'\u003e\n\n**Blocked:**\n\n- **\\\u003cx a='1'\u003e**: \\\u003cx a='1'\u003e\n- [\\\u003cx a='1'\u003e](dispatch://ACME-1/tasks/default/impl-a): \\\u003cx a='1'\u003e\n- \\\u003cx a='1'\u003e\n\n**From you:** \\\u003cx a='1'\u003e\n\n- [\\\u003cx a='1'\u003e](dispatch://ACME-1/tasks/default/impl-a): \\\u003cx a='1'\u003e\n- [\\\u003cx a='1'\u003e](dispatch://ACME-1/tasks/default/%3Cx%20a=%271%27%3E): \\\u003cx a='1'\u003e",
+    "shown": [
+      "\u003cx a='1'\u003e",
+      "Finished: \u003cx a='1'\u003e",
+      "Doing: \u003cx a='1'\u003e",
+      "Blocked:",
+      "\u003cx a='1'\u003e: \u003cx a='1'\u003e",
+      "\u003cx a='1'\u003e: \u003cx a='1'\u003e",
+      "\u003cx a='1'\u003e",
+      "From you: \u003cx a='1'\u003e",
+      "\u003cx a='1'\u003e: \u003cx a='1'\u003e",
+      "\u003cx a='1'\u003e: \u003cx a='1'\u003e"
+    ]
+  }
+]
