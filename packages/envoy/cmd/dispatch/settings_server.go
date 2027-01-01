@@ -57,17 +57,17 @@ var _ = declareSettingGroup(settingGroup{
 				"served origin with the sign-in client. Dispatch uses the canonical origin to build its own links " +
 				"even when browser sign-in is off."},
 		{Name: "DISPATCH_SERVED_ORIGINS", Required: "no",
-			Description: "The other addresses Dispatch serves beside `DISPATCH_SERVER_URL`, which stays the canonical one: comma-separated origins, each an absolute `http` or `https` URL with no path, user, query or fragment, written as a browser writes an origin (a lowercase scheme and host, no default port); an entry refused is named by its position. A dashboard URL of one is read as a reference, wherever the server reads a Dispatch link; `rebuild-refs`, `backfill-block-ids` and `backfill-anchor-blocks` read it too. Refused when two addresses share a host name at any port, `DISPATCH_SERVER_URL`'s included (the names compared without case or a trailing dot), and with `DISPATCH_DEV_SIGNIN=1`." +
+			Description: "The other addresses Dispatch serves beside `DISPATCH_SERVER_URL`, which stays the canonical one: comma-separated origins, each an absolute `http` or `https` URL with no path, user, query or fragment, written as a browser writes an origin (a lowercase scheme and host, no default port); an entry refused is named by its position. A dashboard URL of one is read as a reference, wherever the server reads a Dispatch link; `rebuild-refs` reads it too. Refused when two addresses share a host name at any port, `DISPATCH_SERVER_URL`'s included (the names compared without case or a trailing dot), and with `DISPATCH_DEV_SIGNIN=1`." +
 				" The router selects the request's origin using `Host`, not a forwarded header. It compares host " +
 				"names without case or a final dot. It compares ports as numbers and treats an explicit scheme " +
 				"default port as an omitted port. For a browser write with a session cookie or IAP assertion and no " +
 				"authorization header, send the selected address as `Origin`. With no `Origin`, send `Sec-Fetch-Site: " +
 				"same-origin`. Dispatch trims one trailing slash. Otherwise each entry must use the exact spelling a " +
 				"browser sends in `Origin`. This list requires a canonical origin from `DISPATCH_SERVER_URL` or " +
-				"`dispatch.serverUrl` in `envoy.json`. `rebuild-refs`, `backfill-block-ids` and " +
-				"`backfill-anchor-blocks` apply the same checks to this list before opening the database."},
+				"`dispatch.serverUrl` in `envoy.json`. `rebuild-refs` applies " +
+				"the same checks to this list before opening the database."},
 		{Name: "DISPATCH_FORMER_ORIGINS", Required: "no",
-			Description: "Addresses Dispatch served before and serves no more: comma-separated origins, written as `DISPATCH_SERVED_ORIGINS` writes them; an entry refused is named by its position. A dashboard URL of one is read as a reference, wherever the server reads a Dispatch link, so a link written there keeps its target; `rebuild-refs`, `backfill-block-ids` and `backfill-anchor-blocks` read it too. Refused when one shares the host name, at any port, of `DISPATCH_SERVER_URL`, of a served address, of another former address or of a `DISPATCH_PROOF_ORIGINS` entry, and with `DISPATCH_DEV_SIGNIN=1`." +
+			Description: "Addresses Dispatch served before and serves no more: comma-separated origins, written as `DISPATCH_SERVED_ORIGINS` writes them; an entry refused is named by its position. A dashboard URL of one is read as a reference, wherever the server reads a Dispatch link, so a link written there keeps its target; `rebuild-refs` reads it too. Refused when one shares the host name, at any port, of `DISPATCH_SERVER_URL`, of a served address, of another former address or of a `DISPATCH_PROOF_ORIGINS` entry, and with `DISPATCH_DEV_SIGNIN=1`." +
 				" A former origin matches its host name at any port. Dispatch does not serve it for sign-in or " +
 				"browser writes. A former host returns `403 ORIGIN_REFUSED` on an unsafe request with a session " +
 				"cookie or IAP assertion and no `Authorization` header. The `Origin` and `Sec-Fetch-Site` values " +
@@ -83,7 +83,7 @@ var _ = declareSettingGroup(settingGroup{
 				"Link matching ignores case in the scheme and host and treats the default port as an omitted port. Dispatch trims " +
 				"one trailing slash. Otherwise each entry must use the exact spelling a browser sends in `Origin`. " +
 				"This list requires a canonical origin from `DISPATCH_SERVER_URL` or `dispatch.serverUrl` in " +
-				"`envoy.json`. `rebuild-refs`, `backfill-block-ids` and `backfill-anchor-blocks` apply the same " +
+				"`envoy.json`. `rebuild-refs` applies the same " +
 				"checks to this list before opening the database."},
 		{Name: "DISPATCH_CONVERSATION_FRAME_ORIGINS", Required: "no",
 			Description: "The sites that may frame an issue's conversation page (`/issues/<key>/conversation`): comma-separated origins, written as `DISPATCH_SERVED_ORIGINS` writes them, each `https`; an entry refused is named by its position. That page's `Content-Security-Policy` holds `frame-ancestors` with these origins alone, and it sends no `X-Frame-Options`, which cannot name a site; unset or empty, it refuses every frame. Every other page answers `frame-ancestors 'none'` and `X-Frame-Options: DENY` whatever this holds. Refused when an entry is not `https`, and when one shares the host name, at any port, of `DISPATCH_SERVER_URL`, of a served or a former address or of a `DISPATCH_PROOF_ORIGINS` entry. A page on Dispatch's own host name is Dispatch's, and framing Dispatch inside Dispatch needs no setting. The `gcp:Dispatch` input `conversationFrameOrigins` renders this setting."},

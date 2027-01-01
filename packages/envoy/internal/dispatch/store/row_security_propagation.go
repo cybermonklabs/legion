@@ -207,7 +207,11 @@ func (l RowSecurityList) propagationSteps(parent string, installed []string) []p
 		steps = append(steps, step)
 	}
 	for _, changed := range changes {
-		steps = append(steps, propagationStep{table: changed.Table, on: changed.On, edges: from{changed}, above: true, inserted: changed.On})
+		step := propagationStep{table: changed.Table, on: changed.On, edges: from{changed}, above: true}
+		if l[parent].passesAtInsert(changed) {
+			step.inserted = changed.On
+		}
+		steps = append(steps, step)
 	}
 	slices.SortStableFunc(steps, func(a, b propagationStep) int { return cmp.Compare(l[a.table].place(), l[b.table].place()) })
 	return steps
@@ -546,20 +550,25 @@ revoke all on function public.%s_row_security_propagate() from public;
 create or replace trigger zz_row_security_propagate after insert on public.%s for each row execute function public.%s_row_security_propagate();
 `, parent, planCache, declarations, inserted.String(), parent, parent, parent), nil
 	}
+	writes, insertTrigger := "insert or update", ""
+	onInsert, end := "if tg_op = 'INSERT' then\n"+inserted.String()+"else\n", "end if;\n"
+	if l[parent].NarrowInsert {
+		writes, insertTrigger = "update", insertTriggerSQL(parent, steps)
+		if insertTrigger == "" {
+			onInsert, end = "", ""
+		}
+	}
 	return fmt.Sprintf(`create or replace function public.%s_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$
 declare started text[]; passed bigint;%s
 begin
-if tg_op = 'INSERT' then
-%selse
-  if not %s then return null; end if;
-%s%send if;
-return null;
+%s  if not %s then return null; end if;
+%s%s%sreturn null;
 end
 $$;
 revoke all on function public.%s_row_security_propagate() from public;
-create or replace trigger zz_row_security_propagate after insert or update on public.%s for each row execute function public.%s_row_security_propagate();
-`, parent, planCache, declarations, inserted.String(), changedColumns(passed), held, updated.String(), parent, parent, parent), nil
+create or replace trigger zz_row_security_propagate after %s on public.%s for each row execute function public.%s_row_security_propagate();
+%s`, parent, planCache, declarations, onInsert, changedColumns(passed), held, updated.String(), end, parent, writes, parent, parent, insertTrigger), nil
 }
 
 func sessionTuplesPrepareSQL() string {

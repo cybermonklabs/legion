@@ -436,7 +436,7 @@ func (s *laneScene) successorOffTheProxy(t *testing.T) (*laneScene, *duty.Hold) 
 
 func TestABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 	t.Parallel()
-	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+	scene := newLaneScene(t)
 	allow := scene.refuseMarks(t)
 	held := scene.proxy.WithholdFrom(laneSubjects()[1], "lane-event-005-only")
 	defer held.Drop()

@@ -604,9 +604,13 @@ func TestWhoamiDoesNotSendAPageToReplayTheWholeLogWhileAWriteFromBeforeBootIsOpe
 	database := storetest.Open(t)
 	ctx := t.Context()
 	if _, err := database.Pool.Exec(ctx, `
-		insert into events (seq, type, actor, payload, notify, published_at)
-		select 0, 'test.filler', '{"kind":"system","id":"test"}', '{}', false, now()
-		from generate_series(1, $1)
+		with written as (
+			insert into events (seq, type, actor, payload, notify)
+			select 0, 'test.filler', '{"kind":"system","id":"test"}', '{}', false
+			from generate_series(1, $1)
+			returning id
+		)
+		insert into event_delivery_state (id, published_at) select id, now() from written
 	`, committed); err != nil {
 		t.Fatalf("fill the event log: %v", err)
 	}
@@ -641,8 +645,12 @@ func TestWhoamiAnswersThePersistedHorizonWhileAnEventInsertFromBeforeBootIsOpen(
 	ctx := t.Context()
 	for _, key := range []string{"ONE", "TWO"} {
 		if _, err := database.Pool.Exec(ctx, `
-			insert into events (seq, type, actor, payload, notify, published_at)
-			values (0, 'test.filler', '{"kind":"system","id":"test"}', jsonb_build_object('key', $1::text), false, now())
+			with written as (
+				insert into events (seq, type, actor, payload, notify)
+				values (0, 'test.filler', '{"kind":"system","id":"test"}', jsonb_build_object('key', $1::text), false)
+				returning id
+			)
+			insert into event_delivery_state (id, published_at) select id, now() from written
 		`, key); err != nil {
 			t.Fatalf("seed an event: %v", err)
 		}
