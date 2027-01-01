@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -38,11 +39,36 @@ type DocumentSearchFixture struct {
 
 func SeedDocumentSearchFixture(t *testing.T, sheetMarkdown string) DocumentSearchFixture {
 	t.Helper()
-	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
+	return SeedDocumentSearchFixtureWithTiming(t, sheetMarkdown, nil)
+}
+
+func SeedDocumentSearchFixtureWithTiming(t *testing.T, sheetMarkdown string, elapsed func(string, time.Duration)) DocumentSearchFixture {
+	t.Helper()
+	started := time.Now()
+	embedder := documentSearchFixtureEmbedder()
+	handler, database, _ := NewTestServer(t, TestServerOptions{Embedder: embedder})
+	if elapsed != nil {
+		elapsed("open-stock-server", time.Since(started))
+	}
+	return seedDocumentSearchFixture(t, handler, database, embedder, sheetMarkdown, elapsed)
+}
+
+func documentSearchFixtureEmbedder() *apitest.FakeEmbedder {
+	return &apitest.FakeEmbedder{Vectors: map[string][]float32{
 		apitest.IssueEmbeddingText(apitest.DocumentSearchTitle, apitest.DocumentSearchSpec): apitest.AngledVector(0.9, 2),
 		apitest.DocumentSearchNotesNew: apitest.AngledVector(0.8, 3),
 	}}
-	handler, database, _ := NewTestServer(t, TestServerOptions{Embedder: embedder})
+}
+
+func seedDocumentSearchFixture(t *testing.T, handler http.Handler, database *store.Store, embedder *apitest.FakeEmbedder, sheetMarkdown string, elapsed func(string, time.Duration)) DocumentSearchFixture {
+	t.Helper()
+	started := time.Now()
+	phase := func(name string) {
+		if elapsed != nil {
+			elapsed(name, time.Since(started))
+			started = time.Now()
+		}
+	}
 	issue := apitest.CreateInteractionIssue(t, handler, "DOCS", apitest.DocumentSearchTitle, apitest.DocumentSearchSpec)
 	UploadIssueDocument(t, handler, issue.Key, "field-notes.md", apitest.DocumentSearchNotesOld)
 	UploadIssueDocument(t, handler, issue.Key, "field-notes.md", apitest.DocumentSearchNotesNew)
@@ -69,6 +95,7 @@ func SeedDocumentSearchFixture(t *testing.T, sheetMarkdown string) DocumentSearc
 	}
 	CreateProjectDocument(t, handler, "OPS", "range-log.md", "# Range log\n\nZebra sightings on the plateau.\n")
 
+	phase("seed-routed-history")
 	ctx := t.Context()
 	const sheets = 2000
 	if _, err := database.Pool.Exec(ctx, `
@@ -77,6 +104,7 @@ func SeedDocumentSearchFixture(t *testing.T, sheetMarkdown string) DocumentSearc
 		from generate_series(1, $1::integer) n`, sheets); err != nil {
 		t.Fatalf("seed the other documents: %v", err)
 	}
+	phase("seed-sheet-artifacts")
 	const sheetsPerStatement = 250
 	for first := 1; first <= sheets; first += sheetsPerStatement {
 		last := min(sheets, first+sheetsPerStatement-1)
@@ -94,6 +122,8 @@ func SeedDocumentSearchFixture(t *testing.T, sheetMarkdown string) DocumentSearc
 		}
 	}
 
+	phase("seed-sheet-versions")
 	apitest.ProcessAllPending(t, database, embedder)
+	phase("seed-drain-pending")
 	return DocumentSearchFixture{Database: database, Embedder: embedder, Project: "DOCS"}
 }

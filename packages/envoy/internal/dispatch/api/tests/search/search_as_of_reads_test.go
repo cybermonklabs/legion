@@ -1056,13 +1056,30 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 
 func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, warmups, countedRuns int, inputsHeld bool) (json.RawMessage, []int64) {
 	t.Helper()
+	return explainSearchSamplesWithTiming(t, database, statement, scan, options, what, warmups, countedRuns, inputsHeld, false)
+}
+
+func explainSearchSamplesWithTiming(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, warmups, countedRuns int, inputsHeld, timed bool) (json.RawMessage, []int64) {
+	t.Helper()
+	var began time.Time
+	if timed {
+		began = time.Now()
+	}
+	phase := func(name string) {
+		if timed {
+			t.Logf("row709 phase=%s group=%q elapsed=%s", name, what, time.Since(began))
+			began = time.Now()
+		}
+	}
 	ctx := t.Context()
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire the connection the %s is explained on: %v", what, err)
 	}
 	defer connection.Release()
+	phase("plan-acquire")
 	types, literals := apitest.StatementLiterals(t, connection, statement.SQL, statement.Args)
+	phase("plan-bind-literals")
 	tx, err := connection.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction the %s is explained in: %v", what, err)
@@ -1084,6 +1101,7 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
+	phase("plan-transaction-settings")
 	if countedRuns > 1 && !inputsHeld {
 		explainHoldPlannerInputs(t, tx, what)
 	}
@@ -1091,6 +1109,7 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 	if fenced {
 		fence = newExplainFence(t, tx, what)
 	}
+	phase("plan-catalog-setup")
 	prepare, execute := "prepare "+explainSearchStatement, "execute "+explainSearchStatement
 	if len(types) > 0 {
 		prepare += "(" + strings.Join(types, ", ") + ")"
@@ -1099,6 +1118,7 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 	if _, err := tx.Exec(ctx, prepare+" as "+statement.SQL); err != nil {
 		t.Fatalf("prepare the %s: %v", what, err)
 	}
+	phase("plan-prepare")
 	explain := "explain (" + options + ", format json) " + execute
 	var message []string
 	send := func(statement string) int {
@@ -1106,14 +1126,17 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 		return len(message) - 1
 	}
 	var checkAt int
-	var explained, reads []int
+	var warmed, explained, reads []int
 	if fenced {
 		send(fence.lock)
 		checkAt = send(fence.check)
 		send(fence.catalogBlocks)
 	}
 	for range warmups {
-		send(explain)
+		at := send(explain)
+		if timed {
+			warmed = append(warmed, at)
+		}
 	}
 	if fenced {
 		reads = append(reads, send(fence.catalogBlocks))
@@ -1124,7 +1147,9 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 			reads = append(reads, send(fence.catalogBlocks))
 		}
 	}
+	phase("plan-build-message")
 	results, err := store.ConnForTest(tx).PgConn().Exec(ctx, strings.Join(message, ";\n")).ReadAll()
+	phase("plan-execute-message")
 	if err != nil {
 		t.Fatalf("run the message the %s is explained in: %v", what, err)
 	}
@@ -1173,7 +1198,29 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 	if fenced {
 		t.Logf("the counted runs of the %s read %v blocks of the catalogs", what, catalogReads)
 	}
+	phase("plan-check-counts")
+	if timed {
+		logSearchExplainSamples(t, what, "warm", results, warmed)
+		logSearchExplainSamples(t, what, "counted", results, explained)
+	}
 	return chosen, catalogReads
+}
+
+func logSearchExplainSamples(t *testing.T, group, kind string, results []*pgconn.Result, indexes []int) {
+	t.Helper()
+	for i, at := range indexes {
+		var sample []struct {
+			Planning  *float64 `json:"Planning Time"`
+			Execution *float64 `json:"Execution Time"`
+		}
+		if err := json.Unmarshal(explainMessageValue(t, results[at], group), &sample); err != nil {
+			t.Fatalf("read row709 %s %s sample %d clocks: %v", group, kind, i+1, err)
+		}
+		if len(sample) != 1 || sample[0].Planning == nil || sample[0].Execution == nil {
+			t.Fatalf("row709 %s %s sample %d has no unique planning and execution clocks", group, kind, i+1)
+		}
+		t.Logf("row709 phase=plan-sample group=%q kind=%s run=%d planning_ms=%.3f execution_ms=%.3f", group, kind, i+1, *sample[0].Planning, *sample[0].Execution)
+	}
 }
 
 func explainCountsBuffers(options string) bool {

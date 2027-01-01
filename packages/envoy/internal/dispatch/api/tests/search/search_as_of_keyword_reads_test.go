@@ -27,9 +27,13 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	t.Parallel()
 	const boundBlocks = 4 * contracts.SearchKindDepth
 	// The cut reads keyword versions, so this fixture needs no present-only index drain.
-	fixture := testserver.SeedDocumentSearchFixture(t, "# Survey\n"+strings.Repeat("survey notes ", 600))
+	started := time.Now()
+	fixture := row709Fixture(t, "# Survey\n"+strings.Repeat("survey notes ", 600))
+	t.Logf("row709 phase=fixture-total elapsed=%s", time.Since(started))
 	database := fixture.Database
+	started = time.Now()
 	cut := cutReadsCutNow(t, database)
+	t.Logf("row709 phase=cut-fill-vacuum elapsed=%s", time.Since(started))
 	statements := &apitest.StatementCounter{}
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store: database, Tracer: statements, Embedder: fixture.Embedder,
@@ -46,7 +50,9 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	}
 	artifactReads := func(statement explaintest.Statement, scan []string, label string) (float64, float64) {
 		t.Helper()
-		plan, _ := explainSearchSamples(t, database, statement, scan, "analyze, buffers", label, 1, 2)
+		began := time.Now()
+		plan, _ := explainSearchSamplesWithTiming(t, database, statement, scan, "analyze, buffers", label, 1, 2, false, true)
+		t.Logf("row709 phase=plan-total group=%q elapsed=%s", label, time.Since(began))
 		tree := apitest.NewSearchPlanTree(t, plan)
 		arms := map[int]struct{}{}
 		for at, node := range tree.Nodes {
@@ -130,8 +136,12 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 						t.Fatalf("the control reads %.0f artifact buffers, not more than main full's %.0f; the corpus does not expose repeated candidate probes", oldArtifacts, mainArtifacts)
 					}
 				}
+				began := time.Now()
 				want := apitest.ReadStatementAnswer(t, context.Background(), database, oldKeyword.SQL, oldKeyword.Args, searchkit.SearchScanSettingsForTest((*searchkit.SearchKeywordScanForTest), time.Minute))
+				t.Logf("row709 phase=read-frozen-answer target=%q elapsed=%s", target, time.Since(began))
+				began = time.Now()
 				got := apitest.ReadStatementAnswer(t, context.Background(), database, live.SQL, live.Args, searchkit.SearchScanSettingsForTest((*searchkit.SearchKeywordScanForTest), time.Minute))
+				t.Logf("row709 phase=read-live-answer target=%q elapsed=%s", target, time.Since(began))
 				if !slices.Equal(got.Rows, want.Rows) {
 					t.Errorf("%s changed ordered rows, scores or totals from main's keyword answer", target)
 				}
@@ -150,6 +160,13 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 			}
 		})
 	}
+}
+
+func row709Fixture(t *testing.T, markdown string) testserver.DocumentSearchFixture {
+	t.Helper()
+	return testserver.SeedDocumentSearchFixtureWithTiming(t, markdown, func(phase string, elapsed time.Duration) {
+		t.Logf("row709 phase=%s elapsed=%s", phase, elapsed)
+	})
 }
 
 const (
