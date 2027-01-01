@@ -938,13 +938,18 @@ func TestABlockedStandardOutputHoldsNoCallOfAnotherPullRequest(t *testing.T) {
 		held <- b.plan(call{kind: callPullRead, repo: scratchRepo, number: 7}, http.MethodGet, "/repos/"+scratchRepo+"/pulls/7", false)
 	}()
 	fake.AwaitArmed(t, "the window's end", 1)
-	fake.Advance(time.Minute)
+	advanced := make(chan struct{})
+	go func() {
+		defer close(advanced)
+		fake.Advance(time.Minute)
+	}()
 	select {
 	case <-s.ended:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the withhold window did not end while standard output was blocked")
 	}
 	release()
+	receive(t, "the move past the window's end", advanced)
 	if refused := receive(t, "the arming", armed); refused != nil {
 		t.Fatal(refused.reason)
 	}
