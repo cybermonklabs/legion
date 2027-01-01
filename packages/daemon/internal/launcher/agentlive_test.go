@@ -23,6 +23,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// writersStopWithin is INFRA-3570's limit for the writers of stopped work (R45).
+const writersStopWithin = 10 * time.Second
+
 const agentProgramArgument = "--legion-test-agent-program"
 
 const trueCommand = "/bin/true"
