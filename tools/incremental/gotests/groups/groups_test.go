@@ -137,7 +137,7 @@ func build(t *testing.T, dir string, b *analysis.Binary, race bool) (string, *fl
 		t.Fatal(err)
 	}
 	program := filepath.Join(out, "m.test")
-	args := []string{"test", "-c", "-overlay=" + overlay, "-o", program}
+	args := []string{"test", "-c", "-vet=off", "-overlay=" + overlay, "-o", program}
 	if race {
 		args = append(args, "-race")
 	}

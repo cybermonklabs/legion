@@ -1,0 +1,373 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/sjawhar/legion/tools/incremental/gotests/groups"
+	"github.com/sjawhar/legion/tools/incremental/gotests/testkeys/analysis"
+)
+
+// program is a test program as the source says it.
+type program struct {
+	source *analysis.Binary
+	code   *groups.Program
+	// settings are those of the go command that builds it, and dir the directory in which the tests run.
+	settings map[string]string
+	dir      string
+	// rests is what the analysis looked at, and complete is true, or says what may be missing there.
+	rests    []any
+	complete any
+}
+
+// tick is more than the step in which a file's time moves on.
+const tick = 20 * time.Millisecond
+
+// analyse says what the test program of a package is made of, in the tree as it is now.
+func (p *plugin) analyse(ctx context.Context, of listed) (*program, error) {
+	began := time.Now()
+	o := p.options.analysis(filepath.Join(p.keep, "analysis"))
+	// The analysis keeps the go command from changing to another version, unless it is told how to choose
+	// one. The build chooses as go test does, so the analysis has to choose the same. The installed go command answers this
+	// question itself only where it is asked nothing else: the one that go.mod chooses answers the rest.
+	chosen, err := command(ctx, p.root, "go", "env", "GOTOOLCHAIN")
+	if err != nil {
+		return nil, err
+	}
+	o.Env = []string{"GOTOOLCHAIN=" + chosen}
+	out, err := command(ctx, p.root, "go", "env", "-json")
+	if err != nil {
+		return nil, err
+	}
+	a := &program{dir: of.Dir}
+	if err := json.Unmarshal([]byte(out), &a.settings); err != nil {
+		return nil, err
+	}
+	if err := givesToTests(a.settings["GOFLAGS"]); err != nil {
+		return nil, err
+	}
+	if a.source, err = analysis.Load(ctx, p.root, of.Path, o); err != nil {
+		return nil, err
+	}
+	if a.code, err = groups.Of(a.source); err != nil {
+		return nil, err
+	}
+	rests, complete := restsOn(p.root, a.source, a.settings)
+	a.complete = complete
+	for _, q := range rests {
+		if q.kind != "own" {
+			a.rests = append(a.rests, q)
+			continue
+		}
+		a.rests = append(a.rests, fact{q, heads(p.root, q.name).Answer})
+	}
+	if why := changedSince(a.source, began); why != "" {
+		a.complete = why
+	}
+	fmt.Fprintf(os.Stderr, "gotests: analysed %s: %d of its %d packages from their source, in %.1f s\n", of.Name, a.source.Stats.Analysed, a.source.Stats.Packages, time.Since(began).Seconds())
+	return a, nil
+}
+
+// changedSince says which file of the program's own packages is another one since a time or came since, and nothing where none is. The
+// kernel sets the time of the last change, and no program can set it back.
+func changedSince(b *analysis.Binary, at time.Time) string {
+	for _, p := range b.Packages {
+		if !p.Own {
+			continue
+		}
+		files := slices.Concat(p.GoFiles, p.Others)
+		for _, name := range slices.Concat(p.Ignored, p.Embeds) {
+			files = append(files, filepath.Join(p.Dir, filepath.FromSlash(name)))
+		}
+		entries, err := os.ReadDir(p.Dir)
+		if err != nil {
+			return err.Error()
+		}
+		for _, e := range entries {
+			if e.Type().IsRegular() && strings.HasSuffix(e.Name(), ".go") {
+				files = append(files, filepath.Join(p.Dir, e.Name()))
+			}
+		}
+		for _, file := range files {
+			info, err := os.Stat(file)
+			if err != nil {
+				return err.Error()
+			}
+			st, ok := info.Sys().(*syscall.Stat_t)
+			if !ok {
+				return "the file system does not say when a file changed"
+			}
+			if !time.Unix(st.Ctim.Unix()).Before(at.Add(-tick)) {
+				return file + " changed since the plug-in read it, or just before"
+			}
+		}
+	}
+	return ""
+}
+
+// ofTests finds a flag that go test gives to the test binary or changes the run by. The plug-in starts the binary itself.
+var ofTests = regexp.MustCompile(`(^|[\s'"])--?(bench\w*|cover\w*|cpu|exec|failfast|fuzz\w*|overlay|parallel|run|short|shuffle|skip|timeout)(=\S*|[\s'"]|$)`)
+
+// givesToTests refuses such a flag among those that a variable gives to each go command.
+func givesToTests(given string) error {
+	if flag := ofTests.FindString(given); flag != "" {
+		return fmt.Errorf("GOFLAGS holds %s, which go test gives to the tests and this plug-in does not", strings.TrimSpace(flag))
+	}
+	return nil
+}
+
+// within is a path as seen from root, where it is below that.
+func within(root, name string) string {
+	if rel, err := filepath.Rel(root, name); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
+		return rel
+	}
+	return name
+}
+
+// searched are the directories in which a pattern of //go:embed, relative to dir, looks for a file or could
+// find one later: those that match each part of it but the last, and, where a directory matches the whole, that
+// one with all below it.
+func searched(dir, pattern string) []string {
+	out, level := []string{}, []string{dir}
+	for _, part := range strings.Split(path.Clean(strings.TrimPrefix(pattern, "all:")), "/") {
+		out = append(out, level...)
+		var next []string
+		for _, at := range level {
+			found, _ := filepath.Glob(filepath.Join(escape(at), part))
+			for _, one := range found {
+				if info, err := os.Stat(one); err == nil && info.IsDir() {
+					next = append(next, one)
+				}
+			}
+		}
+		level = next
+	}
+	for _, at := range level {
+		_ = filepath.WalkDir(at, func(name string, d os.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				out = append(out, name)
+			}
+			return nil
+		})
+	}
+	return out
+}
+
+// escape makes a pattern that matches this path alone.
+func escape(name string) string {
+	return strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`).Replace(name)
+}
+
+// elsewhere are the variables through which the go command finds its settings, and which it does not list
+// among them.
+var elsewhere = []string{"HOME", "XDG_CONFIG_HOME"}
+
+// restsOn lists what the analysis of a program looked at, and says why the list is not complete, where it is
+// not. A file that a build constraint leaves out is on it, because an edit can bring it in, and so is
+// the directory of each package, because a new file can. Of the test files that the build does not compile it rests on their
+// heads alone (heads). What comes from outside is fixed by its version: an edit in place in the module cache or in Go's own tree goes
+// unnoticed, as with go test (go mod verify finds the first).
+func restsOn(root string, b *analysis.Binary, settings map[string]string) (rests []question, complete any) {
+	seen := map[question]bool{}
+	rest := func(q question) {
+		if !seen[q] {
+			seen[q] = true
+			rests = append(rests, q)
+		}
+	}
+	add := func(kind, name string) { rest(question{kind: kind, of: within(root, name)}) }
+	complete = true
+	for _, p := range b.Packages {
+		if !p.Own {
+			continue
+		}
+		// A go.mod in any directory up to the module's root takes the package out of the module.
+		for dir := p.Dir; ; dir = filepath.Dir(dir) {
+			add("file", filepath.Join(dir, "go.mod"))
+			if dir == p.Root || dir == filepath.Dir(dir) {
+				break
+			}
+		}
+		add("dir", p.Dir)
+		rest(own(kindHeads, within(root, p.Dir)))
+		for _, file := range slices.Concat(p.GoFiles, p.Others) {
+			add("file", file)
+		}
+		for _, name := range p.Ignored {
+			add("file", filepath.Join(p.Dir, name))
+		}
+		for _, name := range p.Embeds {
+			add("file", filepath.Join(p.Dir, filepath.FromSlash(name)))
+		}
+		for _, pattern := range p.Patterns {
+			for _, dir := range searched(p.Dir, pattern) {
+				add("dir", dir)
+			}
+		}
+	}
+	for _, file := range b.Versions {
+		add("file", file)
+		if filepath.Base(file) == "modules.txt" {
+			// Without that file too, the go command takes all modules from a vendor directory once there is one.
+			add("file", filepath.Dir(file))
+		}
+	}
+	// The go command looks for a module and for a workspace in the directory it runs in and in each one above it, up to
+	// the first that it finds.
+	upwards := func(name string) {
+		for dir := root; ; dir = filepath.Dir(dir) {
+			add("file", filepath.Join(dir, name))
+			if _, err := os.Stat(filepath.Join(dir, name)); err == nil || dir == filepath.Dir(dir) {
+				return
+			}
+		}
+	}
+	upwards("go.mod")
+	if os.Getenv("GOWORK") == "" {
+		upwards("go.work")
+	}
+	if strings.Contains(settings["GOFLAGS"], "-modfile") {
+		complete = "GOFLAGS names a module file of its own, which is not listed"
+		if _, file, ok := strings.Cut(settings["GOFLAGS"], "-modfile="); ok {
+			if file, _, _ = strings.Cut(file, " "); !filepath.IsAbs(file) {
+				file = filepath.Join(root, file)
+			}
+			add("file", file)
+		}
+	}
+	add("file", filepath.Join(settings["GOROOT"], "VERSION"))
+	add("file", filepath.Join(settings["GOROOT"], "go.env"))
+	if file := settings["GOENV"]; file != "" && file != "off" {
+		add("file", file)
+	}
+	variables := slices.Concat(elsewhere, analysis.Unlisted)
+	for name := range settings {
+		variables = append(variables, name)
+	}
+	for _, name := range variables {
+		rests = append(rests, question{kind: "variable", of: name})
+	}
+	slices.SortFunc(rests, func(x, y question) int { return strings.Compare(x.kind+" "+x.of, y.kind+" "+y.of) })
+	rests = append(rests, question{kind: "program", of: "go"})
+	// Where this program is not there, the go command leaves out all files with C.
+	if cc := strings.Fields(settings["CC"]); len(cc) > 0 {
+		rests = append(rests, question{kind: "program", of: cc[0]})
+	}
+	if b.Repository != "" {
+		complete = "it holds C or assembly that includes files, and which ones the compiler finds is not followed"
+	}
+	return rests, complete
+}
+
+// The two kinds of keys under which a program's table says something: what a declaration is made of, and which functions run for the name of
+// a test.
+const (
+	keyCode = 1
+	keyTest = 2
+)
+
+// key is a kind and a name as a number. Two names with one number have one line in the table, which says both.
+type key struct {
+	kind   int
+	number uint64
+}
+
+func numberOf(name string) uint64 {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(name))
+	return uint64(h.Sum32())
+}
+
+// table says under each key what a process that used it rests on, one key a line.
+func table(p *groups.Program) string {
+	all := map[key][]string{}
+	for id, code := range p.Code {
+		k := key{keyCode, numberOf(id)}
+		all[k] = append(all[k], id+" "+code)
+	}
+	for test, runs := range p.Tests {
+		k := key{keyTest, numberOf(test)}
+		all[k] = append(all[k], test+" "+strings.Join(runs, " "))
+	}
+	lines := make([]string, 0, len(all))
+	for k, says := range all {
+		slices.Sort(says)
+		lines = append(lines, fmt.Sprintf("%d %d %.16s\n", k.kind, k.number, digest(says...)))
+	}
+	slices.Sort(lines)
+	return strings.Join(lines, "")
+}
+
+func readTable(text string) (map[key]string, error) {
+	out := map[key]string{}
+	for line := range strings.Lines(text) {
+		words := strings.Fields(line)
+		if len(words) != 3 {
+			return nil, fmt.Errorf("a table of a program holds the line %q", line)
+		}
+		kind, err := strconv.Atoi(words[0])
+		number, err2 := strconv.ParseUint(words[1], 10, 64)
+		if err := errors.Join(err, err2); err != nil {
+			return nil, err
+		}
+		out[key{kind, number}] = words[2]
+	}
+	return out, nil
+}
+
+// differ gives the keys under which two tables say something else, or nil where nobody can tell.
+func differ(then, now side) (any, error) {
+	var tables [2]map[key]string
+	for i, one := range []side{then, now} {
+		if one.Answer == false {
+			continue
+		}
+		if one.File == "" {
+			return nil, nil
+		}
+		text, err := os.ReadFile(one.File)
+		if err != nil {
+			return nil, err
+		}
+		if tables[i], err = readTable(string(text)); err != nil {
+			return nil, err
+		}
+	}
+	changed := map[int][]uint64{}
+	for k, says := range tables[0] {
+		if tables[1][k] != says {
+			changed[k.kind] = append(changed[k.kind], k.number)
+		}
+	}
+	for k := range tables[1] {
+		if _, was := tables[0][k]; !was {
+			changed[k.kind] = append(changed[k.kind], k.number)
+		}
+	}
+	return keysOf(changed), nil
+}
+
+// keysOf writes keys as the engine reads them: each group stands for every pair of one of its kinds and one of its names.
+func keysOf(all map[int][]uint64) [][2][]uint64 {
+	out := [][2][]uint64{}
+	for _, kind := range []int{keyCode, keyTest} {
+		if numbers := all[kind]; len(numbers) > 0 {
+			slices.Sort(numbers)
+			out = append(out, [2][]uint64{{uint64(kind)}, slices.Compact(numbers)})
+		}
+	}
+	return out
+}

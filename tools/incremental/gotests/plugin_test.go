@@ -1,0 +1,238 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// TestMain is the plug-in itself where the engine starts this program.
+func TestMain(m *testing.M) {
+	if os.Getenv("GOTESTS_PLUGIN") != "" {
+		main()
+		return
+	}
+	os.Exit(m.Run())
+}
+
+// host is a small module, with a store for what the engine keeps of it.
+type host struct {
+	t           *testing.T
+	root, store string
+	args, env   []string
+}
+
+func newHost(t *testing.T, files map[string]string, args ...string) *host {
+	t.Helper()
+	if os.Getenv("INCREMENTAL_ENGINE") == "" {
+		t.Skip("INCREMENTAL_ENGINE names no program of the engine")
+	}
+	h := &host{t: t, root: t.TempDir(), store: t.TempDir(), args: append([]string{"-size=1", "-keep=" + t.TempDir()}, args...), env: []string{"GOWORK=off", "WORD=one"}}
+	for name, text := range files {
+		h.write(name, text)
+	}
+	return h
+}
+
+func (h *host) write(name, text string) {
+	h.t.Helper()
+	at := filepath.Join(h.root, name)
+	if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := os.WriteFile(at, []byte(text), 0o644); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// run lets the engine decide and run, and gives the units that ran. One that failed has "failed " before its name.
+func (h *host) run() (ran []string) {
+	h.t.Helper()
+	args := slices.Concat([]string{"run", "--store", h.store, "--root", h.root, "--", os.Args[0]}, h.args, []string{"."})
+	cmd := exec.Command(os.Getenv("INCREMENTAL_ENGINE"), args...)
+	cmd.Env = append(append(os.Environ(), "GOTESTS_PLUGIN=1"), h.env...)
+	var said strings.Builder
+	cmd.Stderr = &said
+	out, err := cmd.Output()
+	units := 0
+	for line := range strings.Lines(string(out)) {
+		how, rest, _ := strings.Cut(line, " ")
+		unit, _, ok := strings.Cut(strings.TrimSpace(rest), ": ")
+		if !ok || !slices.Contains([]string{"kept", "ran", "failed"}, how) {
+			continue
+		}
+		units++
+		unit, _, _ = strings.Cut(strings.ReplaceAll(unit, "example.com/", ""), " (")
+		if how == "failed" {
+			unit = "failed " + unit
+		}
+		if how != "kept" {
+			ran = append(ran, unit)
+		}
+	}
+	if units == 0 {
+		h.t.Fatalf("the engine said nothing of any unit: %v\n%s%s", err, out, said.String())
+	}
+	h.t.Logf("%s%s", out, said.String())
+	slices.Sort(ran)
+	return ran
+}
+
+func (h *host) expect(what string, units ...string) {
+	h.t.Helper()
+	slices.Sort(units)
+	if ran := h.run(); !slices.Equal(ran, units) {
+		h.t.Errorf("after %s these ran: %q, want %q", what, ran, units)
+	}
+}
+
+var project = map[string]string{
+	"go.mod": "module example.com/m\n\ngo 1.26\n",
+	"low/low.go": `package low
+
+import "errors"
+
+var ErrOne = errors.New("one")
+var ErrTwo = errors.New("two")
+
+func One() error { return ErrOne }
+`,
+	"m.go": `package m
+
+import "example.com/m/low"
+
+func One() string { return low.One().Error() }
+func Two() string { return "two" }
+`,
+	"m_test.go": `package m
+
+import (
+	"os"
+	"os/exec"
+	"testing"
+)
+
+func TestOne(t *testing.T) {
+	if One() != "one" {
+		t.Fatal(One())
+	}
+}
+func TestTwo(t *testing.T) { t.Log(Two()) }
+func TestReads(t *testing.T) {
+	if _, err := os.ReadFile("testdata/words.txt"); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestLists(t *testing.T) {
+	if _, err := os.ReadDir("testdata"); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestVariable(t *testing.T) { t.Log(os.Getenv("WORD")) }
+func TestStarts(t *testing.T) {
+	if err := exec.Command("true").Run(); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestSkips(t *testing.T) { t.Skip("not here") }
+`,
+	"testdata/words.txt": "one",
+}
+
+func TestTheEngineRunsWhatUsedAChange(t *testing.T) {
+	const made = "program m"
+	all := []string{"m TestOne", "m TestTwo", "m TestReads", "m TestLists", "m TestVariable", "m TestStarts", "m TestSkips", made}
+	h := newHost(t, project)
+	h.expect("nothing was there", all...)
+	h.expect("no edit")
+	for _, c := range []struct {
+		name, file, old, new string
+		ran                  []string
+	}{
+		{"a comment", "m.go", "func Two", "// Two is two.\nfunc Two", []string{made}},
+		// Nobody hears what a program does that a test started, so that test rests on all of the code.
+		{"a function", "m.go", `return "two"`, `return "deux"`, []string{made, "m TestTwo", "m TestStarts"}},
+		{"a function that now fails", "low/low.go", "return ErrOne", "return ErrTwo", []string{made, "failed m TestOne", "m TestStarts"}},
+		{"a start-up variable", "low/low.go", `New("two")`, `New("2")`, all},
+		{"a file", "testdata/words.txt", "one", "two", []string{"m TestReads"}},
+		{"another name for a test", "m_test.go", "func TestTwo", "func TestDeux", []string{made, "m TestDeux", "m TestStarts"}},
+		{"a program that no longer compiles", "m.go", `return "two"`, `return 2`, []string{"failed " + made}},
+	} {
+		text := project[c.file]
+		if strings.Count(text, c.old) != 1 {
+			t.Fatalf("%s: %q is %d times in %s", c.name, c.old, strings.Count(text, c.old), c.file)
+		}
+		h.write(c.file, strings.Replace(text, c.old, c.new, 1))
+		h.expect(c.name, c.ran...)
+		h.write(c.file, text)
+		h.expect("the edit was taken back: " + c.name)
+	}
+	h.write("testdata/more.txt", "more")
+	h.expect("a new file in a directory", "m TestLists")
+	h.write("low/low_test.go", "package low\n\nfunc helper() {}\n")
+	h.expect("a new test file of a package that the program imports", made)
+	h.write("low/low_test.go", "package low\n\nfunc helper() { helper() }\n")
+	h.expect("an edit of that file")
+	h.env = append(h.env, "WORD=two")
+	h.expect("another value of a variable", "m TestVariable")
+}
+
+func TestAStartUpVariableCountsForItsUsersWhereThatIsSaid(t *testing.T) {
+	h := newHost(t, project, "-start-by-use")
+	h.run()
+	h.expect("no edit")
+	h.write("low/low.go", strings.Replace(project["low/low.go"], `New("two")`, `New("2")`, 1))
+	h.expect("a first value that no test uses", "program m", "start m", "m TestStarts")
+	h.write("low/low.go", strings.Replace(project["low/low.go"], `"errors"`, "\"errors\"\n\t\"os\"", 1)+"\nfunc init() { os.Exit(3) }\n")
+	h.expect("a program that ends before its first test", "program m", "failed start m", "failed m TestOne", "failed m TestTwo", "failed m TestReads", "failed m TestLists", "failed m TestVariable", "failed m TestStarts", "failed m TestSkips")
+}
+
+func TestWhatTheMakerRanCountsForAll(t *testing.T) {
+	files := map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.26\n",
+		"m.go": `package m
+
+import "os"
+
+// Made gives what the first process made and the others find.
+func Made(at string) string {
+	if text, err := os.ReadFile(at); err == nil {
+		return string(text)
+	}
+	return build(at)
+}
+
+func build(at string) string {
+	_ = os.WriteFile(at, []byte("made"), 0o644)
+	return "made"
+}
+
+func Other() {}
+`,
+		"m_test.go": `package m
+
+import "testing"
+
+func TestMakes(t *testing.T) { t.Log(Made("/dev/shm/PLACE")) }
+func TestUses(t *testing.T)  { t.Log(Made("/dev/shm/PLACE")) }
+func TestOther(t *testing.T) { Other() }
+`,
+	}
+	place := filepath.Base(t.TempDir()) + "-made"
+	files["m_test.go"] = strings.ReplaceAll(files["m_test.go"], "PLACE", place)
+	t.Cleanup(func() { _ = os.Remove("/dev/shm/" + place) })
+	h := newHost(t, files, "-maker=example.com/m=TestMakes,example.com/m.build")
+	h.run()
+	h.expect("no edit")
+	_ = os.Remove("/dev/shm/" + place)
+	h.write("m.go", strings.ReplaceAll(files["m.go"], `"made"`, `"made anew"`))
+	h.expect("an edit of what only the maker ran", "program m", "maker m", "m TestUses", "m TestOther")
+	h.expect("no edit, once more")
+	// What is there already was made by nobody knows what, so this maker's record is not used.
+	h.write("m.go", strings.ReplaceAll(files["m.go"], `"made"`, `"made once more"`))
+	h.expect("an edit while the thing is there", "program m", "maker m", "m TestUses", "m TestOther")
+	h.expect("no edit, where the maker made nothing", "maker m", "m TestUses", "m TestOther")
+}

@@ -1,0 +1,416 @@
+// Command gotests is the engine's plug-in for Go tests (tools/incremental/engine). It runs about ten neighbouring tests of a package in
+// one process, and leaves a process out where nothing that it used is another one now.
+//
+//	incremental-engine run --store <dir> -- gotests [-tags <list>] [-race] [-keep <dir>] [-p <n>] [-timeout <duration>] [<package>...]
+//
+// It asks nothing of the project but that go test works in it. Each function of the project's own code begins with a look at one byte,
+// so the process itself says which of them ran (package flags). Go's own test log says which files and variables it asked for. What a
+// process has to run again for is in package groups.
+//
+// For each package there is a unit "program <package>", which says what the test program is made of, and one for each process of tests, by
+// the package and the first test in it. So an edit that changes nothing in a program but a comment ends there.
+//
+// What nobody here hears is what go test doesn't hear either: what code reads before the first test, what a server answers, and a
+// variable that code asks for by other ways than os.Getenv. A process that started another program counts as one that used all of
+// the test program's code, as under go test. The result is that of the tests and not that of go vet, which go test runs first.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/sjawhar/legion/tools/incremental/gotests/groups"
+	"github.com/sjawhar/legion/tools/incremental/gotests/testkeys/analysis"
+)
+
+// options are how the go command builds.
+type options struct {
+	tags string
+	race bool
+}
+
+func (o options) args() []string {
+	var out []string
+	if o.tags != "" {
+		out = append(out, "-tags="+o.tags)
+	}
+	if o.race {
+		out = append(out, "-race")
+	}
+	return out
+}
+
+func (o options) analysis(keep string) analysis.Options {
+	out := analysis.Options{Store: keep, Race: o.race}
+	if o.tags != "" {
+		out.Tags = strings.Split(o.tags, ",")
+	}
+	return out
+}
+
+type plugin struct {
+	root     string
+	keep     string
+	patterns []string
+	options  options
+	// size is how many tests share a process, more or less, parallel how many of them run at the same time, and time how long
+	// one process may take.
+	size, parallel int
+	time           time.Duration
+	// byUse lets a start-up variable whose first value does nothing else count only for its users (groups.Rule).
+	byUse bool
+	// makers are the tests that run first and alone, by package, and what each has to have run for its record to be whole.
+	makers map[string]maker
+	// where are the variables that only say where a server is.
+	where []string
+	began time.Time
+	say   *speaker
+	// processes holds a place for each process of tests, and builds one for each package that is analysed or built.
+	processes, builds chan struct{}
+
+	mu sync.Mutex
+	// units are those of the newest list, by name.
+	units map[string]work
+	// programs and binaries are of each package, for as long as this program lives or until its unit runs again.
+	programs map[string]func() (*program, error)
+	binaries map[string]func() (*binary, error)
+	// unmade says of a package why nobody knows what made the thing that its tests copy. An entry is of this run.
+	unmade map[string]string
+	shown  sync.Mutex
+}
+
+// maker is a test that makes something which the others of its package copy, such as a database: what it ran counts for all of them. It has
+// done so only where the declaration ran too. Else the thing was there already, and nobody knows what made it.
+type maker struct{ test, ran string }
+
+// The kinds of units.
+const (
+	aProgram = iota
+	aGroup
+	aMaker
+	// aStart runs no test: it shows that the program starts.
+	aStart
+)
+
+type work struct {
+	kind  int
+	of    listed
+	tests []string
+}
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "gotests:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	processors := runtime.GOMAXPROCS(0)
+	p := &plugin{
+		say: &speaker{to: bufio.NewWriter(os.Stdout)}, began: time.Now(), makers: map[string]maker{},
+		programs: map[string]func() (*program, error){}, binaries: map[string]func() (*binary, error){}, unmade: map[string]string{},
+	}
+	flag.StringVar(&p.options.tags, "tags", "", "comma-separated build tags")
+	flag.BoolVar(&p.options.race, "race", false, "build with the race detector")
+	flag.StringVar(&p.keep, "keep", ".incremental/gotests", "a directory that keeps the analysis of each package and its program")
+	flag.IntVar(&p.size, "size", 10, "how many tests share a process, more or less")
+	flag.IntVar(&p.parallel, "parallel", 4, "how many tests of a process that call t.Parallel run at the same time")
+	flag.DurationVar(&p.time, "timeout", 10*time.Minute, "how long one process may take")
+	flag.BoolVar(&p.byUse, "start-by-use", false, "let a start-up variable whose first value does nothing else count only for a process that uses it")
+	at := flag.Int("p", max(1, processors/4), "how many processes of tests run at the same time")
+	flag.Func("maker", "<package>=<test>[,<declaration>]: a test that makes what the others of its package copy, such as a database, and what it runs only then", func(text string) error {
+		of, rest, ok := strings.Cut(text, "=")
+		if !ok {
+			return errors.New("it names no test")
+		}
+		test, ran, _ := strings.Cut(rest, ",")
+		p.makers[of] = maker{test, ran}
+		return nil
+	})
+	flag.Func("where", "comma-separated variables that only say where a server is, so that another value starts nothing", func(text string) error {
+		p.where = append(p.where, strings.Split(text, ",")...)
+		return nil
+	})
+	flag.Parse()
+	if p.size < 1 || p.parallel < 1 || *at < 1 {
+		return errors.New("-size, -parallel and -p take a number from 1 on")
+	}
+	p.processes, p.builds = make(chan struct{}, *at), make(chan struct{}, max(1, processors/4))
+	if p.patterns = flag.Args(); len(p.patterns) == 0 {
+		p.patterns = []string{"./..."}
+	}
+	var err error
+	if p.root, err = os.Getwd(); err != nil {
+		return err
+	}
+	if p.root, err = filepath.EvalSymlinks(p.root); err != nil {
+		return err
+	}
+	if p.keep, err = filepath.Abs(p.keep); err != nil {
+		return err
+	}
+	version, err := analysis.Version()
+	if err != nil {
+		return err
+	}
+	// Where the input ends, the engine is gone, and the next one works in the same tree.
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	if err := p.say.tell("plugin", map[string]any{"speaks": 3, "name": "gotests", "version": version[:min(16, len(version))], "takes": 64}); err != nil {
+		return err
+	}
+	var running sync.WaitGroup
+	defer running.Wait()
+	defer stop() // first of these, so that what still runs ends
+	return requests(os.Stdin, func(r request) error {
+		switch {
+		case r.Answer != nil:
+			answers, err := p.answer(ctx, r.Answer.Questions)
+			if err != nil {
+				return p.say.tell("failed", err.Error())
+			}
+			return p.say.tell("answers", answers)
+		case r.Differs != nil:
+			out := make([]any, len(r.Differs))
+			for i, one := range r.Differs {
+				var err error
+				if out[i], err = differ(one.Then, one.Now); err != nil {
+					fmt.Fprintln(os.Stderr, "gotests:", err)
+					out[i] = nil
+				}
+			}
+			return p.say.tell("differs", out)
+		case r.Run != nil:
+			running.Go(func() {
+				var units sync.WaitGroup
+				for _, u := range r.Run.Units {
+					units.Go(func() {
+						if err := p.say.tell("ran", p.one(ctx, u.Unit)); err != nil {
+							fmt.Fprintln(os.Stderr, "gotests:", err)
+						}
+					})
+				}
+				units.Wait()
+				if err := p.say.tell("done", r.Run.ID); err != nil {
+					fmt.Fprintln(os.Stderr, "gotests:", err)
+				}
+			})
+		}
+		return nil
+	})
+}
+
+// The plug-in's own questions.
+const (
+	kindHeads   = "heads"
+	kindMembers = "members"
+	kindLimits  = "limits"
+)
+
+func (p *plugin) answer(ctx context.Context, questions []question) ([]any, error) {
+	answers := make([]any, len(questions))
+	for i, q := range questions {
+		switch {
+		case q.kind == "units" && q.of == "":
+			units, err := p.list(ctx)
+			if err != nil {
+				return nil, err
+			}
+			answers[i] = full{Value: units}
+		case q.kind == "asks":
+			answers[i] = full{Value: asks{Asks: []question{}, Complete: "what a process uses shows only as it runs"}, Complete: true}
+		case q.kind == "may_keep":
+			answers[i] = full{Answer: "yes", Complete: true}
+		case q.kind == "own" && q.of == kindHeads:
+			answers[i] = heads(p.root, q.name)
+		case q.kind == "own" && q.of == kindMembers:
+			p.mu.Lock()
+			w, ok := p.units[q.name]
+			p.mu.Unlock()
+			if answers[i] = false; ok {
+				answers[i] = membersOf(w)
+			}
+		case q.kind == "own" && q.of == kindLimits:
+			answers[i] = p.limits()
+		}
+	}
+	return answers, nil
+}
+
+func membersOf(w work) string { return strings.Join(w.tests, " ") }
+
+// limits is what the plug-in's own options change for a test.
+func (p *plugin) limits() string { return fmt.Sprintf("%v, %d beside each other", p.time, p.parallel) }
+
+// list gives the units as the test files are now.
+func (p *plugin) list(ctx context.Context) ([]unit, error) {
+	all, err := listAll(ctx, p.root, p.options, p.patterns)
+	if err != nil {
+		return nil, err
+	}
+	units, found := []unit{}, map[string]work{}
+	add := func(u unit, w work) {
+		u.Asker = w.of.Name
+		units, found[u.Unit] = append(units, u), w
+	}
+	for _, of := range all {
+		made := "program " + of.Name
+		code := []question{{"output", made, "code"}}
+		add(unit{Unit: made}, work{kind: aProgram, of: of})
+		if of.broken != "" {
+			continue
+		}
+		if p.byUse {
+			add(unit{Unit: "start " + of.Name, Needs: []string{made}, Sees: code}, work{kind: aStart, of: of})
+		}
+		tests, needs := of.Tests, []string{made}
+		if m, ok := p.makers[of.Path]; ok {
+			if !slices.Contains(tests, m.test) {
+				return nil, fmt.Errorf("%s has no test %s, which is to run first", of.Path, m.test)
+			}
+			first := "maker " + of.Name
+			add(unit{Unit: first, Needs: needs, Sees: code}, work{kind: aMaker, of: of, tests: []string{m.test}})
+			tests, needs = slices.DeleteFunc(slices.Clone(tests), func(t string) bool { return t == m.test }), []string{made, first}
+		}
+		for _, group := range groups.Cut(tests, p.size) {
+			add(unit{Unit: of.Name + " " + group[0], Needs: needs, Sees: code}, work{kind: aGroup, of: of, tests: group})
+		}
+	}
+	p.mu.Lock()
+	p.units = found
+	p.mu.Unlock()
+	return units, nil
+}
+
+// one does the work of a unit. What goes wrong with it is its end, and the others go on.
+func (p *plugin) one(ctx context.Context, name string) ran {
+	began := time.Now()
+	p.mu.Lock()
+	w, ok := p.units[name]
+	p.mu.Unlock()
+	r := ran{Ended: "done", Complete: true}
+	err := errors.New("there is no such unit in the newest list")
+	if ok {
+		if w.kind == aProgram {
+			err = p.runProgram(ctx, w, &r)
+		} else {
+			err = p.runTests(ctx, w, &r)
+		}
+	}
+	if err != nil {
+		r.Ended, r.Complete = "failed", "it did not end well"
+		r.Word, _, _ = strings.Cut(err.Error(), "\n")
+		p.show(name, err.Error())
+	}
+	r.Unit, r.ObservedBy, r.TookMS = name, "plug-in", time.Since(began).Milliseconds()
+	return r
+}
+
+// show writes what somebody wants to read of a failure, in one piece.
+func (p *plugin) show(of, text string) {
+	p.shown.Lock()
+	defer p.shown.Unlock()
+	fmt.Fprintf(os.Stderr, "--- %s\n%s\n", of, strings.TrimRight(text, "\n"))
+}
+
+// The outputs of a program's unit beside its table of keys.
+const (
+	outCode   = "code"
+	outBuild  = "build"
+	outStart  = "start"
+	outStarts = "every start"
+	outRan    = "ran"
+)
+
+// runProgram says what the program is made of. Whatever keeps its tests from being kept is in the output about the build.
+func (p *plugin) runProgram(ctx context.Context, w work, r *ran) error {
+	if w.of.broken != "" {
+		return errors.New(w.of.broken + "\n" + setupFailed)
+	}
+	p.mu.Lock()
+	delete(p.programs, w.of.Name)
+	delete(p.binaries, w.of.Name)
+	p.mu.Unlock()
+	a, err := p.program(ctx, w.of)
+	if err != nil {
+		return err
+	}
+	r.Asked, r.Complete = a.rests, a.complete
+	r.Outputs = map[string]inline{outCode: {table(a.code)}, outBuild: {a.code.Build + " " + a.code.Unknown}, outStart: {a.code.Start}}
+	if p.byUse {
+		r.Outputs[outStart], r.Outputs[outStarts] = inline{a.code.StartByUse}, inline{a.code.Start}
+	}
+	return nil
+}
+
+func (p *plugin) program(ctx context.Context, of listed) (*program, error) {
+	p.mu.Lock()
+	get := p.programs[of.Name]
+	if get == nil {
+		get = sync.OnceValues(func() (*program, error) {
+			p.builds <- struct{}{}
+			defer func() { <-p.builds }()
+			return p.analyse(ctx, of)
+		})
+		p.programs[of.Name] = get
+	}
+	p.mu.Unlock()
+	return get()
+}
+
+func (p *plugin) binary(ctx context.Context, of listed) (*binary, error) {
+	p.mu.Lock()
+	get := p.binaries[of.Name]
+	if get == nil {
+		get = sync.OnceValues(func() (*binary, error) {
+			a, err := p.program(ctx, of)
+			if err != nil {
+				return nil, err
+			}
+			p.builds <- struct{}{}
+			defer func() { <-p.builds }()
+			return p.build(ctx, of, a)
+		})
+		p.binaries[of.Name] = get
+	}
+	p.mu.Unlock()
+	return get()
+}
+
+func command(ctx context.Context, dir, name string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = dir
+	endsWithAll(cmd)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("%s %s: %w\n%s%s", name, args[0], err, out, stderr.String())
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// endsWithAll gives a program a process group of its own, so that what it started ends with it.
+func endsWithAll(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+}
+
+func digest(parts ...string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(parts, "\x00"))))
+}
