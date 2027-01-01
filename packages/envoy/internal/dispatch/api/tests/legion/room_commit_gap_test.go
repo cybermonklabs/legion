@@ -860,7 +860,7 @@ func TestServedAnchorsOnAnUnsavedMarkBehindTheStoredHeadAreStoredWithTheMarksTex
 				}
 			}
 			repeat := send()
-			if repeat.Code != http.StatusCreated || repeat.Body.String() != first.Body.String() {
+			if repeat.Code != http.StatusCreated || !apitest.SameJSON(t, repeat.Body.Bytes(), first.Body.Bytes()) {
 				t.Errorf("the same %s under the same key: status=%d body=%s, want the first answer %s", kind, repeat.Code, repeat.Body.String(), first.Body.String())
 			}
 			requireGapRecords(t, rig, issue, artifact, kind, repeat)
