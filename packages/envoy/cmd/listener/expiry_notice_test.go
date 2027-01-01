@@ -1190,8 +1190,8 @@ func (r *expiryRig) deleteThrough(t *testing.T, through uint64) {
 
 func (r *expiryRig) comeBackBeforeItsRelay(t *testing.T, back expiryReturn) expiryAnswer {
 	t.Helper()
-	r.relays.setOwned(false)
-	defer r.relays.setOwned(true)
+	r.relays.clearOwned(nil)
+	defer r.relays.setOwned(endlessTerm())
 	return r.comeBack(t, back)
 }
 
@@ -1283,10 +1283,10 @@ func TestAFrontGapBehindTheOneThatTheRelayToldIsNotToldAfterIt(t *testing.T) {
 	found, told := rig.storeBeside(t), rig.storeBeside(t)
 	rig.storeBeside(t)
 	rig.deleteThrough(t, found)
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	answer := rig.comeBackBehindItsRelay(t, back, func() {
 		rig.deleteThrough(t, told)
-		rig.relays.setOwned(true)
+		rig.relays.setOwned(endlessTerm())
 	}, func() {})
 	rig.store(t, rig.inbox())
 	frame := standIn.receive(t, 1)[0]
