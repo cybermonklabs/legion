@@ -5327,7 +5327,7 @@ test("with rows of the project List marked, a landing of the Inbox drawer's sele
 });
 
 // If this test fails because it is brittle, delete it.
-test("a column filter is visible and removable from the row even while its column is hidden", async ({
+test("a column filter stays a row of the Filter panel, and is taken off there, even while its column is hidden", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -5342,27 +5342,33 @@ test("a column filter is visible and removable from the row even while its colum
   const row = controlRow(main);
   const trigger = control(row, CONTROL.panelTrigger);
   const rows = page.locator("[data-issue-row]");
-  const chip = row.getByRole("button", { exact: true, name: "Remove Label: frontend filter" });
+  const labelRow = (panel: Locator) =>
+    panel.getByRole("button", { exact: true, name: "Remove Label: frontend filter" });
 
   await openIssuesTab(page, "CORE", "List");
   await page.goto("/projects/CORE/issues?label=frontend");
   await expect(rows).toHaveCount(1);
-  await expect(chip).toBeVisible();
-  await expect(trigger).toHaveText("Filter · 1");
+  await expect(trigger).toHaveAccessibleName("Filter · 1");
+  await expect(labelRow(await openFilterPanel(page, main))).toBeVisible();
+  await closeControlPanel(main);
 
   await control(row, CONTROL.columnsMenu).click();
   await page.getByRole("checkbox", { exact: true, name: "Labels" }).click();
   await page.keyboard.press("Escape");
   await expect(main.getByRole("button", { name: /^Filter Labels/ })).toHaveCount(0);
   await expect(rows).toHaveCount(1);
+  await expect(trigger).toHaveAccessibleName("Filter · 1");
 
-  await expect(chip, "no chip is left for a filter whose column is hidden").toBeVisible();
-  await expect(trigger).toHaveText("Filter · 1");
-  await chip.click();
+  const panel = await openFilterPanel(page, main);
+  await expect(
+    labelRow(panel),
+    "the Filter panel keeps no row for a filter whose column is hidden"
+  ).toBeVisible();
+  await labelRow(panel).click();
   await expect(rows).toHaveCount(2);
   await expect(page).not.toHaveURL(/[?&]label=/);
-  await expect(trigger).toHaveText("Filter");
-  await expect(chip).toHaveCount(0);
+  await expect(trigger).toHaveAccessibleName("Filter");
+  await expect(labelRow(panel)).toHaveCount(0);
 });
 
 // SLOW(>=2s): the search bar and its Filter panel opened twice, for a typed date and a set one.
