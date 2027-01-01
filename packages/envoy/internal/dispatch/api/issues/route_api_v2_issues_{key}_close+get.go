@@ -10,6 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -38,7 +40,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler: (&Server{Server: s}).readIssueClose, Resource: "close", Kind: core.KindSingletonForAPI, Key: "{key}",
 		Shape:     core.RouteShape{Status: http.StatusOK, Response: issueCloseState{}},
 		NoCommand: "program-only:verified-close",
-		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal,
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal,
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged})...),
 	}
 })
@@ -62,12 +64,12 @@ func (s *Server) verifiedCloseState(ctx context.Context, key string) (issueClose
 		return issueCloseState{}, err
 	}
 	sees := core.CloseSight(ctx)
-	for range core.CloseCheckAttempts {
-		read, err := s.ReadVerifiedCloseChecks(ctx, key)
+	for range issuekit.CloseCheckAttempts {
+		read, err := issuekit.Of(s.Server).ReadVerifiedCloseChecks(ctx, key)
 		if err != nil {
 			return issueCloseState{}, err
 		}
-		answer := issueCloseState{Issue: key, Blockers: []core.IssueCloseBlocker{}}
+		answer := issueCloseState{Issue: key, Blockers: []issuekit.IssueCloseBlocker{}}
 		err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			issue := model.Issue{Key: key}
 			if err := tx.QueryRow(ctx, `select project_key, status, last_seq from issues where key = $1`, key).
@@ -90,7 +92,7 @@ func (s *Server) verifiedCloseState(ctx context.Context, key string) (issueClose
 				}
 			} else {
 				answer.State = "open"
-				blocks, err := s.VerifiedCloseBlockers(ctx, tx, issue, read, sees, nil)
+				blocks, err := issuekit.Of(s.Server).VerifiedCloseBlockers(ctx, tx, issue, read, sees, nil)
 				if err != nil {
 					return err
 				}
@@ -110,5 +112,5 @@ func (s *Server) verifiedCloseState(ctx context.Context, key string) (issueClose
 			return answer, err
 		}
 	}
-	return issueCloseState{}, core.CloseCheckInputsChanged(key)
+	return issueCloseState{}, issuekit.CloseCheckInputsChanged(key)
 }

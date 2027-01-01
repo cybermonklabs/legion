@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -309,5 +311,30 @@ func TestReplayTable(t *testing.T) {
 	}
 	if strings.Contains(renderTables(steps[:1]), "## Replay") {
 		t.Fatal("a Replay table without a replay step")
+	}
+}
+
+func TestReplayEndStateReadsTheBlocksOfADocument(t *testing.T) {
+	t.Parallel()
+	read := func(answer string) (string, error) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.RequestURI() != "/api/v2/artifacts/local-D1?include=blocks" {
+				w.WriteHeader(http.StatusGone)
+				return
+			}
+			_, _ = w.Write([]byte(answer))
+		}))
+		defer srv.Close()
+		docs := []replayEndDoc{{ArtifactID: "D1", Anchors: []replayEndAnchor{{BlockID: "b2"}}}}
+		err := readEndStateBlocks(t.Context(), newAPI(srv.URL, "tok", 1), docs, map[string]string{"D1": "local-D1"})
+		return docs[0].Anchors[0].BlockIndex, err
+	}
+	if index, err := read(`{"id":"local-D1","kind":"doc","latest_version":2,"blocks":[{"id":"b1"},{"id":"b2"}]}`); err != nil || index == "" || index == endStateBlockUnknown {
+		t.Errorf("the anchor's block has the index %q: %v", index, err)
+	}
+	for _, answer := range []string{`[{"id":"b1"},{"id":"b2"}]`, `{"id":"local-D1","kind":"doc","latest_version":2}`} {
+		if index, err := read(answer); err == nil {
+			t.Errorf("%s was read as the index %q", answer, index)
+		}
 	}
 }

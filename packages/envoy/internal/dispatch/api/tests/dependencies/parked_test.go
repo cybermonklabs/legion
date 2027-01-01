@@ -46,7 +46,7 @@ func (sent *statements) add(ctx context.Context, pid uint32, sql string) {
 	if strings.HasPrefix(sql, "begin") {
 		sent.open[pid] = nil
 	}
-	sent.open[pid] = append(sent.open[pid], sentStatement{sql, core.IsDependencyWriteForTest(ctx)})
+	sent.open[pid] = append(sent.open[pid], sentStatement{sql, core.IsDependencyWrite(ctx)})
 	if takesATree(sql) {
 		sent.beforeTrees = append(sent.beforeTrees, sent.open[pid]...)
 		sent.open[pid] = nil

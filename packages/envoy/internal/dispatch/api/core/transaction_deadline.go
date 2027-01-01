@@ -29,11 +29,6 @@ func BoundedTransaction(ctx context.Context) (context.Context, context.CancelFun
 	return context.WithValue(bounded, TransactionBoundKey{}, struct{}{}), cancel
 }
 
-var (
-	TransactionPastBoundRefusal = apicode.Refusal{Condition: apicode.TransactionPastBound, Code: apicode.TransactionTimeout}
-	CommitPastBoundRefusal      = apicode.Refusal{Condition: apicode.CommitPastBound, Code: apicode.TransactionOutcomeUnknown}
-)
-
 // TransactionBound is ServerTransactionBound for the transaction of one write. A write that waits for
 // its turn opens more than one transaction, and each has the whole bound from its start.
 type TransactionBound struct {
@@ -86,10 +81,6 @@ func setTransactionLimits(ctx context.Context, tx pgx.Tx, left time.Duration) er
 	return err
 }
 
-type Committer interface {
-	Commit(ctx context.Context) error
-}
-
 type CommitPastBoundError struct {
 	Err error `json:"-" dispatch:"private"`
 }
@@ -99,24 +90,6 @@ func (e *CommitPastBoundError) Error() string {
 }
 
 func (e *CommitPastBoundError) Unwrap() error { return e.Err }
-
-type CommitUnknownError struct {
-	Err error `json:"-" dispatch:"private"`
-}
-
-func (e *CommitUnknownError) Error() string {
-	return "the commit was sent and may have been applied: " + e.Err.Error()
-}
-
-func (e *CommitUnknownError) Unwrap() error { return e.Err }
-
-func CommitMarkingUnknown(ctx context.Context, tx Committer) error {
-	err := tx.Commit(ctx)
-	if err == nil || store.CommitStoredNothing(err) {
-		return err
-	}
-	return &CommitUnknownError{Err: err}
-}
 
 func EndedAtBound(ctx context.Context, err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) &&
@@ -128,15 +101,6 @@ func stoppedBeforeCommit(ctx context.Context, err error) bool {
 		return state.Is(pgerrcode.LockNotAvailable, sqlstate.TransactionTimeout) || store.ReadCancellation(ctx, err) == store.TimedOut
 	}
 	return EndedAtBound(ctx, err)
-}
-
-func valueLockRefusal(err error) error {
-	if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		return err
-	}
-	return Errorf(apicode.TransactionTimeout,
-		"a pull request that names what the request stores was being written for longer than %s, so the request was stopped before its commit, nothing was written, and sending it again is safe",
-		store.SaveLockWait)
 }
 
 func transactionTimeoutError(r *http.Request, err error) error {

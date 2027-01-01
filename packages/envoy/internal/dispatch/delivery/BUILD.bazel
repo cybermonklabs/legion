@@ -415,6 +415,7 @@ go_test(
         "waits_backoff_test.go",
         "window_acceptance_test.go",
         "window_approval_check_test.go",
+        "window_base_rewrite_test.go",
         "window_boot_test.go",
         "window_bot_facts_test.go",
         "window_branch_rules_test.go",
