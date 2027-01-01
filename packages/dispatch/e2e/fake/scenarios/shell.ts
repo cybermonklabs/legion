@@ -5,7 +5,7 @@
 import type { Actor } from "../../../web/src/api/types";
 import { agentEndpoints, agentStates } from "../endpoints/agents";
 import { shellEndpoints } from "../endpoints/shell";
-import { threadEndpoints } from "../endpoints/threads";
+import { threadEndpoints, threadReadMark } from "../endpoints/threads";
 import { agentSession, askThread, person, project, world } from "../world";
 import type { Scenario } from "./scenario";
 
@@ -39,7 +39,13 @@ export function shellScenario(): Scenario {
   const now = Date.now();
   return {
     description: "the shell and the Inbox with three agent questions",
-    endpoints: [...shellEndpoints, ...threadEndpoints, ...agentEndpoints, agentStates],
+    endpoints: [
+      ...shellEndpoints,
+      ...threadEndpoints,
+      threadReadMark,
+      ...agentEndpoints,
+      agentStates,
+    ],
     start: "/",
     world: world({
       agentSessions: [RELEASE, REVIEW],

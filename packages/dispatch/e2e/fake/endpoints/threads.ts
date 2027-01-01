@@ -52,7 +52,17 @@ function previewLine(body: string): string {
   return characters.length > 160 ? `${characters.slice(0, 159).join("")}…` : preview;
 }
 
-function row(thread: AskThread, login: string) {
+/** Each world's read marks by thread id: the `read_through` a person's `PUT
+ *  /api/v1/me/threads/{id}/read` last set, which the Inbox and the reply rows read after it. */
+const readMarks = new WeakMap<World, Map<string, string>>();
+
+function laterOf(left: string | null, right: string | undefined): string | null {
+  if (right === undefined) return left;
+  if (left === null) return right;
+  return Date.parse(right) > Date.parse(left) ? right : left;
+}
+
+function row(thread: AskThread, login: string, marked?: string) {
   if (thread.answer === null) return undefined;
   const answer = {
     at: answeredAt(thread),
@@ -86,7 +96,7 @@ function row(thread: AskThread, login: string) {
     return undefined;
   }
 
-  let through = thread.readThrough ?? joined.at;
+  let through = laterOf(thread.readThrough, marked) ?? joined.at;
   for (const { at, author } of [joined, ...later]) {
     if (isOwnWrite(author, login) && Date.parse(at) > Date.parse(through)) through = at;
   }
@@ -125,7 +135,7 @@ function replyRows(world: World, issue?: string) {
   const login = canonicalLogin(world.signedInAs.login);
   return world.threads
     .filter((thread) => issue === undefined || thread.issue.key === issue)
-    .map((thread) => row(thread, login))
+    .map((thread) => row(thread, login, readMarks.get(world)?.get(thread.id)))
     .filter((row) => row !== undefined)
     .sort((left, right) => Date.parse(right.reply.created_at) - Date.parse(left.reply.created_at));
 }
@@ -378,3 +388,30 @@ export const threadEndpoints: readonly Endpoint[] = [
   issueDetail,
   issueSubscribers,
 ];
+
+/** A person's read mark on a thread they joined: `{ "read_through": <time> }`, kept for the
+ *  world, so the Inbox and the reply rows count the thread read through that time. */
+export const threadReadMark: Endpoint = {
+  answer: (world, ask) => {
+    const { id } = named(threadReadMark, ask);
+    if (id === undefined || !world.threads.some((thread) => thread.id === id)) {
+      throw new UnmodelledRequest(`no thread ${id ?? ""} in this world`);
+    }
+    let through: unknown;
+    try {
+      through = (JSON.parse(ask.body?.toString("utf8") ?? "") as { read_through?: unknown })
+        .read_through;
+    } catch {
+      throw new UnmodelledRequest("expected a JSON body");
+    }
+    if (typeof through !== "string" || Number.isNaN(Date.parse(through))) {
+      throw new UnmodelledRequest("expected read_through as a time");
+    }
+    const marks = readMarks.get(world) ?? new Map<string, string>();
+    readMarks.set(world, marks);
+    marks.set(id, laterOf(marks.get(id) ?? null, through) ?? through);
+    return answers(undefined, 204);
+  },
+  method: "PUT",
+  path: "/api/v1/me/threads/{id}/read",
+};

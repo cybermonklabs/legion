@@ -182,6 +182,9 @@ export function startFake(options: FakeOptions): Fake {
       }
       const off = offContract(request.method, url.pathname, answer.status, answer.body);
       if (off !== undefined) note(offContractAnswers, "off contract", off);
+      if (answer.body === undefined || answer.status === 204 || answer.status === 304) {
+        return new Response(null, { headers: answer.headers, status: answer.status });
+      }
       return Response.json(answer.body, { headers: answer.headers, status: answer.status });
     },
     hostname,

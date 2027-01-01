@@ -4,6 +4,7 @@ import { DISPATCH_WEB_BUILD_HEADER } from "@legion/contracts/dispatch-api-limits
 import { getEndpoint } from "./endpoint";
 import { shellEndpoints } from "./endpoints/shell";
 import { openLive } from "./live-client";
+import { shellScenario } from "./scenarios/shell";
 import { type Fake, startFake } from "./server";
 import { person, world } from "./world";
 
@@ -258,4 +259,39 @@ test("the build poll reports the running build as the one serving", async () => 
     total: 1,
   });
   expect(running.unanswered).toEqual([]);
+});
+
+test("the shell scenario keeps a thread's read mark, and the Inbox counts it read", async () => {
+  const scenario = shellScenario();
+  const running = fake(scenario.endpoints, scenario.world);
+  const thread = scenario.world.threads[0];
+  const lastReply = thread?.replies.at(-1)?.at ?? "";
+  const counts = async () =>
+    (
+      (await (await fetch(`${running.url}/api/v2/me/inbox?shape=counts`)).json()) as {
+        counts: { threads_unread: number };
+      }
+    ).counts.threads_unread;
+
+  const before = await counts();
+  const marked = await fetch(`${running.url}/api/v1/me/threads/${thread?.id}/read`, {
+    body: JSON.stringify({ read_through: lastReply }),
+    method: "PUT",
+  });
+  const control = await fetch(`${running.url}/api/v1/me/threads/${thread?.id}/unread`, {
+    method: "PUT",
+  });
+
+  expect(before).toBe(3);
+  expect(marked.status).toBe(204);
+  expect(await counts()).toBe(2);
+  expect(control.status).toBe(501);
+  const report = (await (await fetch(`${running.url}/__fake/report`)).json()) as Record<
+    string,
+    unknown
+  >;
+  expect(report).toEqual({
+    offContract: [],
+    unanswered: [`PUT /api/v1/me/threads/${thread?.id}/unread: no endpoint takes this request`],
+  });
 });
