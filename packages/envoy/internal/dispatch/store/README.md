@@ -323,7 +323,7 @@ If the tests of the migrations that are made from that list then find a differen
 
 **A migration drops a table that the key fill walks only while no row of `key_fills` has a `started_at`, or once the table's own row has a `done_at`.**
 `select table_name from key_fills` in production and `keyFills()` (`key_fill.go`) in the release that runs name the tables that it walks; read both again right before the merge.
-Leave the rows of `embedding_issue_sources` and `search_coverage_issues` out of the first condition: [the removal of the older search upkeep](#removing-the-older-search-upkeep) gives both a `started_at`, also where the fill has not begun.
+Leave the rows of `check_ins`, `embedding_issue_sources` and `search_coverage_issues` out of the first condition, because each has a `started_at` also where the fill has not begun: the migration of `check_ins` writes its row, and [the removal of the older search upkeep](#removing-the-older-search-upkeep) writes the other two.
 In the first case the migration also ends the table's row there: it sets `done_at`, inserts the row where there is none, and leaves `started_at` empty.
 It does not delete the row, because an older server adds a missing one again at each start (`NameKeyFillSteps`), and a row without a `done_at` keeps the fill from being done.
 From the merge until every server runs the new build, start no fill and let no paused one go on: a server of the release before still lists the table, and its fill would stop with SQLSTATE 42P01.
@@ -541,7 +541,7 @@ Start the release again once they have ended. End one that does not end by itsel
 
 ### The policies and the look-ups
 
-- Each table of content has the policy that its class in `RowSecurityClasses` says (`rowSecurityPolicies`). The files `*_content_policy_*`, `*_search_records_policies` and `*_other_policies` are rendered from the list, and `TestContentRowSecurityMigrationMatchesRegistry` compares them with it.
+- Each table of content has the policy that its class in `RowSecurityClasses` says (`rowSecurityPolicies`). The files `*_content_policy_*`, `*_search_records_policies` and `*_other_policies` are rendered from the list, and `TestContentRowSecurityMigrationMatchesRegistry` compares them with it, of `*_search_records_policies` only the newest file.
 - A table that no request may use has the policy `false`, and its file takes the rights of `dispatch_app` away too, so a request that names it fails instead of reading nothing.
 - A table whose entry says `ClosedLater` still has a handler that reads or writes it in a request. Close it in the change that moves the last such handler, and take its line out of [`row_security_closed_later.go`](row_security_closed_later.go) there. The switch refuses until then (`tablesLeftOpen`).
 - PostgreSQL applies the policies of a partitioned table only to a statement that names that table, so each partition carries them too, from the transaction that makes it (`protectPartition`). A server closes a partition that a server of the release before made (`protectPartitions`).
@@ -569,6 +569,15 @@ These rules hold in the generator (`row_security_*.go`), and a change of it has 
 
 - An insert of a link has a short way, for a row whose sources each stand once with one project and nothing else. At any doubt the full way judges the row from the start, and only the full way sets up its many variables (`plainStampSQL`).
 - A link whose source has no keys is left to the key fill while the fill of its table has not begun. The source stays locked until the commit, so either the source's first keys reach the row or the fill still has to come (`withoutKeysSQL`).
+
+- The insert of an event, a document, a comment or a message passes its keys on along `Late` edges alone (`NarrowInsert`).
+  In the tables whose rules are installed, every other row that names the item is written after it, and its own trigger reads the keys.
+  Only a broadcast is written before the row whose keys it takes, a message.
+  So a message with a `broadcast_id` passes its keys on at its insert, by a trigger of its own (`insertTriggerSQL`).
+  A node of the graph is written before its item too, and its edges are `Late`, but the rules of the relationships are not installed yet.
+  An edge of these four tables that is not `Late`, also one of `Changes`, needs a foreign key or a reason in `judgedEdges`
+  (`TestALateParentsInsertReachesItsRowsAlone`).
+
 - An update that only completes a row's keys passes nothing on, and takes no stronger lock on the row, while no fill of the tables below has begun: a row below that reads those keys waits for them itself, and its fill reads them. Such an update gives a row its first home or owner, or its first list of second projects while its home, its owner, its parties and the columns by which other rows find it stay as they are. Every other change of keys passes on at once (`firstKeys`).
 - From the start of a table's fill on, such an update passes the keys on at once, because the fill may have walked past the rows below. So while the fill of `messages` has not reached a message, the deletion of that message and the relay of its delivery can meet in a deadlock. The delete runs its whole transaction again after `40P01`, at most five attempts, and writes no error response before deciding whether to retry. If PostgreSQL ends the relay, the relay tries again by itself. The tables below `messages` are filled after it, and not while it is unfinished (`holdDependents`), so they bring no such case of their own.
 - While `dispatch.key_fill` is set and `JudgedTriggers` names a trigger of the table, the propagation also counts the rows in which more than the keys changed. It reads each row as it stood before with a query in `returning` (`storedRow`): PostgreSQL 17 has no `old` there.
@@ -779,11 +788,14 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
    No migration makes those checks yet, so it refuses always.
    If the command ends before it says since when row security is on, run it again: it finishes what the first run left.
 
-4. Before the first limited person, read the status until Dispatch finds nothing open but the time that step 6 sets.
+4. Before the first limited person, read the status until Dispatch finds nothing open.
    An older transaction that it names has to end first.
    End one that does not end by itself with `select pg_terminate_backend(<process>);`.
    With row security on, one complete pass of the check that reads every table with rules as a request has to report in production the row that was planted for it, and no other.
    The times of one busy hour have to stand beside those of the same hour before.
+
+   Every pod of Dispatch that ran when row security went on has to have ended, in each of its deployments, which no command checks.
+   A rollout of all of them does that.
 
 5. Before the first limited person, and before the first private project too, whether or not row security is on, make sure of what must be live by then:
 
@@ -793,29 +805,15 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
    - Every message server (the listener) runs a release that asks Dispatch's stored privacy answer whether anything is hidden.
      An older one knows only the list of private projects, which says nothing of a limited person or of a project that is being made private.
 
-6. Before the first limited person, say from when every use of a session is known, whichever credential brought it:
-   `insert into session_history_complete (complete_from) values (now() + interval '1 minute')`.
-   Without this row a new session does not count its person among its readers, so a limited person could not read their own agent.
-   Inserted too early, it makes the one person that Dispatch knows of a reader of a session that somebody else used as well.
-   So insert it only when all of this holds:
+   - Every server runs a release that asks `dispatch_session_recorded` whether an agent ever used Dispatch, and no image rollback goes back past it.
+     An older one takes each row in `agent_sessions` as the proof, also a row that a migration made, and shows an agent of a private project that never used Dispatch to everybody.
 
-   - Every server records each use of a session.
-     The database refuses the row while a session that it covers names one person although it was used before its row was made, and names that session (`session_history_complete_check`).
-     Choose a later time then.
+   - Each row of `agent_sessions` that is older than migration `20261229080512` says `seen_before` where somebody used the agent before its row was made.
+     That migration marks only the rows that it makes itself and later ones, and Dispatch would count the one person of an unmarked row among the readers of what somebody else did with the agent.
+     `session_history_complete_check` holds the query that finds these rows.
 
-   - Every broker keeps for which session and person it issued a token, and each token from before has expired.
-
-   - The hub admits clients through the auth service alone, and every message server checks its callers with the broker.
-
-   - Dispatch reads the broker's record before it shows a session.
-
-   A time still to come leaves out no session that begins before the row is there.
-   Limit nobody before that time has passed: until then `envoy-dispatch row-security status` names it.
-
-7. To turn it off, run `envoy-dispatch row-security off`.
+6. To turn it off, run `envoy-dispatch row-security off`.
    It refuses, changes nothing and exits 1 while a person is limited, and names each.
-   While row security is off, a use of a session can go unrecorded, so the time of step 6 holds no longer: run `delete from session_history_complete` afterwards, and do step 6 again after the next `on`.
-   A session's stored readers (`agent_sessions.parties`, and the rows that take them from there) then have to be worked out again too, before anybody is limited: a new time changes no row, and no command does this yet.
 
 Once a project is private, a person is limited or row security is on, no rollback goes back past the last release that protects rows.
 An older server can name a hidden project in an event and keeps copies in the command bar without their sources, and under the policies it answers 500 for the lists of agents.
