@@ -156,8 +156,12 @@ func TestSetAskBlockTextWritesAPlainQuestionAsText(t *testing.T) {
 func TestAnUnchangedRewriteAnswersWithTheStoredDocumentBesideAMisplacedMark(t *testing.T) {
 	t.Parallel()
 	service := newOnePlaceService(t)
-	d := newOnePlaceDocument(t, service, "Intro.\n\nA blue sky.\n\n"+flipDecision, "blue", onePlaceOpenComment)
-	d.peerEdits(t, copyWords(1, "blue", 1, "sky"))
+	d := newOnePlaceDocument(t, service, onePlaceText+"\n"+flipDecision, "blue", onePlaceOpenComment)
+	d.peerEdits(t, copyWords(1, "blue", 2, "Other."))
+	owes, err := service.roomOwesPlaces(context.Background(), d.artifactID, service.srv.GetDoc(d.artifactID))
+	if err != nil || !owes {
+		t.Fatalf("the premise: the document owes a move of its comment's mark: %v, %v", owes, err)
+	}
 	question, err := AskBlockQuestionMarkdown(liveMarkdownOf(t, service, d.artifactID), "flip")
 	if err != nil {
 		t.Fatal(err)
