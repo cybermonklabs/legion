@@ -809,6 +809,12 @@ func (s *Store) BindTaskProcessAt(ctx context.Context, saved SavedTaskLaunch, lo
 	return s.bindTaskProcess(ctx, saved, loc.Sandbox.Generation, &loc)
 }
 
+// bindTaskProcess binds the launch to the claim's process of generation. A launch takes the process of
+// its own generation, or of any generation while it holds none. A launch the task workflow import wrote
+// for a run the release before left open carries that release's process generation (LiveTaskLaunches),
+// and the new daemon resumes the run's session at a later one: that launch binds too, only while its
+// session is the claim's live session and it holds no process of its own, so the resumed run goes on
+// under its original attempt.
 func (s *Store) bindTaskProcess(ctx context.Context, saved SavedTaskLaunch, generation uint64, loc *runtime.Locator) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := lockTaskClaim(ctx, tx, saved.Claim); err != nil {
@@ -837,7 +843,12 @@ func bindTaskProcess(ctx context.Context, tx pgx.Tx, saved SavedTaskLaunch, gene
 		    and exists (select 1 from slots where issue = i.key)))
 		  and l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid
 		  and l.task_key = $6 and l.team_run = $7::uuid and l.claim_token = $8
-		  and l.ended_at is null and l.process_generation in (0, $5)
+		  and l.ended_at is null and (l.process_generation in (0, $5) or (l.process_generation < $5
+		    and l.process_locator is null and l.session <> '' and l.session = c.session
+		    and exists (select 1 from task_workflow_recovery m where m.issue = l.issue and m.imported_at is not null
+		      and m.payload->'attempts' @> jsonb_build_array(jsonb_build_object('id', l.attempt::text,
+		        'launches', jsonb_build_array(jsonb_build_object('number', l.launch, 'binding_id', l.binding_id::text,
+		          'session', l.session, 'retired', false)))))))
 		  and ($9::jsonb is null or l.process_locator is null or l.process_locator = $9::jsonb)
 		  and not exists (select 1 from task_agent_launches held where held.claim_token = l.claim_token
 		    and held.binding_id <> l.binding_id and held.ended_at is null and held.process_generation > 0
