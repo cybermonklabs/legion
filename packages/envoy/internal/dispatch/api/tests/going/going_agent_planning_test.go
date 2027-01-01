@@ -185,6 +185,67 @@ func TestARenewalRefusesARunWhosePersonLostSightOfASourceItRead(t *testing.T) {
 	}
 }
 
+func TestARenewalAfterATakeoverRefusesARunWhosePersonLostSightOfASourceTheFirstOwnerRead(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
+	vault := testserver.CreateTestIssue(t, w.Alice, "VAULT", "Harbour code "+apitest.HarbourCode+" opens the east gate")
+	first, run := w.PlannerLease(t, w.Bob, "what is "+vault+" about")
+	plannerRead(t, first, run, 1, "/api/v2/issues/"+vault)
+	plannerModelStep(t, first, run, 2, `{}`)
+	w.ExpireLease(t, run.ID)
+	_, second := testserver.AgentOf(w.Server, t.Context())
+	const owner = "second-owner"
+	if _, refusal := core.AgentListenerHelloForTest(second, t.Context(), agentwire.HelloRequest{Instance: owner}); refusal != nil {
+		t.Fatalf("the second owner says hello: %v", refusal)
+	}
+	claim, refusal := core.AgentListenerClaimForTest(second, t.Context(), agentwire.ClaimRequest{Instance: owner})
+	if refusal != nil || claim.Run == nil || claim.Run.ID != run.ID || claim.Run.LeaseToken == run.LeaseToken {
+		t.Fatalf("the second owner takes the run: %+v, %v", claim.Run, refusal)
+	}
+	taken := *claim.Run
+	renew := func(wait time.Duration) agentwire.RenewAnswer {
+		t.Helper()
+		waiting, cancel := context.WithTimeout(t.Context(), wait)
+		defer cancel()
+		answer, refusal := core.AgentListenerRenewForTest(second, waiting, agentwire.RenewRequest{Instance: owner,
+			Leases: []agentwire.Lease{{Run: taken.ID, LeaseToken: taken.LeaseToken}}})
+		if refusal != nil && waiting.Err() == nil {
+			t.Fatalf("renew the second owner's lease: %v", refusal)
+		}
+		return answer
+	}
+	if answer := renew(time.Second); len(answer.Refused) != 0 || len(answer.Renewed) != 1 {
+		t.Fatalf("while bob sees %s the second owner's renewal answers %+v, want the lease renewed", vault, answer)
+	}
+	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
+	refused := testwait.Until(t, "the second owner's renewal to refuse the run", func() ([]agentwire.RefusedRun, bool) {
+		answer := renew(core.GoingRenewWaitForTest)
+		return answer.Refused, len(answer.Refused) != 0
+	})
+	if len(refused) != 1 || refused[0].Run != run.ID || refused[0].Error == nil ||
+		refused[0].Error.Code != apicode.AgentGrantEnded.FrameName() || refused[0].Error.Reason != core.GoingGrantSourceLostForTest {
+		t.Fatalf("after bob lost VAULT, which the first owner read, the second owner's renewal refuses %+v, want run %s refused %s for %s",
+			refused, run.ID, apicode.AgentGrantEnded.FrameName(), core.GoingGrantSourceLostForTest)
+	}
+}
+
+func TestAReadOnAListenerThatHoldsNoLeaseOfItsRunIsRefusedAsStale(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
+	listener, run := w.PlannerLease(t, w.Alice, "what is "+issue+" about")
+	plannerRead(t, listener, run, 1, "/api/v2/issues/"+issue)
+	_, unleased := testserver.AgentOf(w.Server, t.Context())
+	answer, refusal := core.AgentListenerCallForTest(unleased, t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: 2, Call: 1,
+		Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch, Arguments: apitest.ReadCall(t, "/api/v2/issues/"+issue)})
+	if refusal == nil || refusal.Code != apicode.AgentStaleLease.FrameName() || answer.Status != 0 || len(answer.Body) != 0 {
+		t.Fatalf("while the run's lease is current, a listener that holds no lease of it answers a read %d %s, %v; want %s and no answer",
+			answer.Status, answer.Body, refusal, apicode.AgentStaleLease.FrameName())
+	}
+	plannerRead(t, listener, run, 3, "/api/v2/issues/"+issue)
+}
+
 func TestTheStopsOfARunAgreeThatTheThirdEndsIt(t *testing.T) {
 	t.Parallel()
 	for _, stop := range []struct {
