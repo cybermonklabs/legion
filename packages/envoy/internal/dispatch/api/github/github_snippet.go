@@ -88,7 +88,7 @@ func gitHubSnippetOwnerRules() []ownerrule.Rule {
 }
 
 var gitHubSnippetReadClass = routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory,
-	WriteNote: "Writes only GitHub file/ref caches, visibility decisions, reader proofs and finite read claims, which cache GitHub state and change no Dispatch project or document, " +
+	WriteNote: "Writes only GitHub file/ref caches, visibility decisions, repository generations, reader proofs and finite read claims, which cache GitHub state and change no Dispatch project or document, " +
 		"and, for a verified browser person whose linked GitHub account's access token has expired, that token's refresh in github_connections (github.Connections.Refresh): " +
 		"the claim of the connection, then the rotated sealed token pair, reconnect_required with both tokens removed, or the claim's release where GitHub spent nothing. " +
 		"No read-only token reaches the refresh: snippetReader links a verified browser person's account alone."}
@@ -234,11 +234,11 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request, query 
 			generation, checks = authority.Generation, 0
 		}
 		verdict, evidence := dispatchgithub.Judge(authority.State)
-		if verdict == dispatchgithub.Serve {
+		if verdict == dispatchgithub.Serve && file.RepositoryID == authority.RepositoryID {
 			grant = evidence
 			break
 		}
-		if verdict == dispatchgithub.Deny || checks >= 2 {
+		if verdict == dispatchgithub.Serve || verdict == dispatchgithub.Deny || checks >= 2 {
 			routing.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 			return
 		}
