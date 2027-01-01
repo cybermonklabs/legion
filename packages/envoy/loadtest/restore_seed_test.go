@@ -11,17 +11,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func writeRestoreTestSeed(t *testing.T) restoreTestSeed {
+func writeRestoreTestSeed(t *testing.T, statements ...string) restoreTestSeed {
 	t.Helper()
 	ctx := context.Background()
 	source := storetest.Open(t)
 	writeSmallCopySource(t, source, "LINUX", 3)
+	for _, s := range statements {
+		if _, err := source.Pool.Exec(ctx, s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
 	var name string
 	if err := source.Pool.QueryRow(ctx, `select current_database()`).Scan(&name); err != nil {
 		t.Fatal(err)
@@ -139,6 +146,55 @@ func TestTheSeedRestoreWaitsForTheCarriedPartsThenLoadsThemAndRecordsTheSeed(t *
 	if !slices.Equal(left, []string{seedReadyFile, seedWaitingFile}) {
 		t.Errorf("the restore left %v in its directory; want only the two markers, every part and the joined dump removed", left)
 	}
+}
+
+func TestTheRestoresEmptyTheirSourcesUnwrittenRows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const table = `create sequence public.search_items_moved;
+		select nextval('public.search_items_moved');
+		create table public.search_items_unwritten (kind text not null, id text not null, written xid8 not null, primary key (kind, id));
+		insert into public.search_items_unwritten (kind, id, written) select 'issue', 'OLD-' || n, '18000000000000000000' from generate_series(1, 3) n`
+	holdsNone := func(t *testing.T, target string) {
+		t.Helper()
+		conn, err := pgx.Connect(ctx, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close(ctx) }()
+		var rows int
+		if err := conn.QueryRow(ctx, `select count(*) from public.search_items_unwritten`).Scan(&rows); err != nil || rows != 0 {
+			t.Errorf("the restored search_items_unwritten holds %d of its source's 3 rows (%v), want none", rows, err)
+		}
+		var moved bool
+		if err := conn.QueryRow(ctx, `select is_called from public.search_items_moved`).Scan(&moved); err != nil || !moved {
+			t.Errorf("the restored search_items_moved stands where it was made (%v), want it moved on as its source's is", err)
+		}
+	}
+	t.Run("a dump", func(t *testing.T) {
+		t.Parallel()
+		source := storetest.Open(t)
+		seedRestoreTestSource(t, source)
+		if _, err := source.Pool.Exec(ctx, table); err != nil {
+			t.Fatal(err)
+		}
+		dump := dumpRestoreTestSource(t, source, restoreRecentSnapshot())
+		target := restoreTestTarget(t)
+		if _, err := restoreDump(ctx, target, restoreOptions{Dir: dump.dir, DumpPrefix: "dumps/test/", Start: time.Now(), Jobs: 2}, newLogger("restore")); err != nil {
+			t.Fatal(err)
+		}
+		holdsNone(t, target)
+	})
+	t.Run("a seed", func(t *testing.T) {
+		t.Parallel()
+		seed := writeRestoreTestSeed(t, table)
+		target, dir := restoreTestTarget(t), t.TempDir()
+		carryRestoreTestSeed(t, seed, dir, seed.parts)
+		if _, err := restoreSeed(ctx, target, restoreTestSeedOptions(seed, dir, time.Minute, time.Now().UTC()), newLogger("restore")); err != nil {
+			t.Fatal(err)
+		}
+		holdsNone(t, target)
+	})
 }
 
 func restoreSeedRefusal(t *testing.T, seed restoreTestSeed, parts [][]byte, want ...string) {

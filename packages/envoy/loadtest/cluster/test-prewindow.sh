@@ -274,6 +274,7 @@ steps=(
   "the fixed calculation before any load|$(rline '# fixed-calculation')"
   "Legion stand-in's settings|$(rline 'loadgen legion-settings')"
   "the pull request subscribers|$(rline2 "secrets='/work/secrets/pr-subscribers-pw." 'sh -c name=')"
+  "the count of the tables that the server starts from|$(rline 'sh start-tables-pw sh -c')"
   "step 0's count|$(rline2 "secrets='/work/secrets/background-before-pw." 'sh -c name=')"
   "step 1's drain|$(rline2 "secrets='/work/secrets/background-drain-pw." 'sh -c name=')"
   "step 2's hold of the Legion stand-in's publishing|$(rline "/loadgen/publishing?mode=hold")"
