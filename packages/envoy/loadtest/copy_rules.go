@@ -327,8 +327,8 @@ var copyRules = map[string]copyTableRule{
 		IssueKeyCol:  "issue_key",
 		KeyCols:      []string{"issue_key"},
 		UUIDCols:     []string{"id", "run_id", "after_receipt", "handoff_id"},
-		IDCols:       []string{"commit_id", "failed_tasks", "result_pull_request", "protected_test_evidence"},
-		TextCols:     []string{"summary", "rating_reason", "reason", "historical_body"},
+		IDCols:       []string{"commit_id", "failed_tasks", "result_pull_request", "protected_test_evidence", "tested_commit", "checks_not_passed"},
+		TextCols:     []string{"summary", "rating_reason", "reason", "historical_body", "notice"},
 		MetaTextCols: []string{"verdict", "state", "task_decision"},
 		PKCols:       []string{"id"},
 		NoEventIDCols: map[string]string{
@@ -658,6 +658,14 @@ var copyRules = map[string]copyTableRule{
 	"refs_forms_owed": {
 		Table: copyRuleOwed,
 		Why:   "the texts owed an index under the reference forms, which every write of a text and every delete of its edges owes through the triggers, and the forms duty drains" + copyOwedWhy,
+	},
+	"search_items_unwritten": {
+		Table: copyRuleOmit,
+		Why:   "the rows of search_items whose text an index still holds in memory, which triggers note and the server's worker clears; search_items is emptied and written again by the copy, whose writes note their own rows",
+	},
+	"access_losses": {
+		Table: copyRuleOmit,
+		Why:   "the losses of access that the server has still to tell production's secrets broker (package lossnotes); the copy has a stand-in for the broker, which holds no grant of production's people",
 	},
 	"refs_grammar_owed": {
 		Table: copyRuleOwed,
@@ -1372,6 +1380,38 @@ var copyRules = map[string]copyTableRule{
 		PKCols:        []string{"key"},
 		KeptBy:        "events_issue_last_event_insert",
 	},
+	"event_delivery_state": {
+		Table:             copyRuleReplicate,
+		KeyCols:           []string{"owed_keys"},
+		EventIDCols:       []string{"id"},
+		TopicCols:         []string{"published_destinations", "refused_destinations"},
+		TextCols:          []string{"publish_error"},
+		PKCols:            []string{"id"},
+		KeptBy:            "event_delivery_insert",
+		PrivateScrubWhere: `exists (select 1 from events e where e.id = t.id and ` + privateEventWhere("e") + `)`,
+		Why:               "where each event's delivery stands, which the insert of a replica's event writes from that event's own columns",
+	},
+	"event_delivery_queue": {
+		Table:       copyRuleReplicate,
+		KeyCols:     []string{"owner"},
+		EventIDCols: []string{"id"},
+		PKCols:      []string{"id"},
+		KeptBy:      "event_delivery_insert",
+		Why:         "the events that the outbox still owes, which the insert of a replica's event writes",
+	},
+	"event_delivery_publications": {
+		Table:       copyRuleReplicate,
+		EventIDCols: []string{"id"},
+		PKCols:      []string{"id"},
+		KeptBy:      "event_delivery_changed",
+		Why:         "when each event that a person wrote was published, which the insert of its event_delivery_state row writes",
+	},
+	"event_delivery_rollout": {
+		Table:             copyRuleGlobal,
+		EventBoundaryCols: []string{"cursor_id", "through_id"},
+		PKCols:            []string{"one"},
+		Why:               "how far the server has given stored events their event_delivery_state rows, and whether it still writes the events' own delivery columns; one row",
+	},
 	"issue_folds": {
 		Table:         copyRuleReplicate,
 		ProjectKeyCol: "project_key",
@@ -1638,7 +1678,7 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"version_id"},
 		IDCols:       []string{"task_run_starts"},
 		TextCols:     []string{"delta"},
-		MetaTextCols: []string{"text_sha256"},
+		MetaTextCols: []string{"text_sha256", "schema_digest"},
 		PKCols:       []string{"version_id"},
 		PrivateScrubWhere: `exists (
 			select 1 from artifact_versions v join artifacts a on a.id = v.artifact_id left join issues i on i.key = a.issue_key
@@ -1710,6 +1750,13 @@ var copyRules = map[string]copyTableRule{
 		PKCols:       []string{"artifact_id", "block_id"},
 		Why: "a person's keep of a decision; kept_by is the keeper's login as model.CanonicalLogin writes it from the actor's id, kept as written: " +
 			"no other column of the row names a session and no read joins kept_by to one",
+	},
+	"document_scope_questions": {
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"artifact_id"},
+		IDCols:   []string{"questions"},
+		PKCols:   []string{"artifact_id"},
+		Why:      "the questions that each document's scope was last indexed against: block ids, and the ids of their asks",
 	},
 	"document_blocks": {
 		OwnTimes:     true,
@@ -2068,18 +2115,7 @@ var copyRules = map[string]copyTableRule{
 			"issue.role_holders_changed and step.recorded (columnExpr): the answers read and issue_sessions take a session from the actor " +
 			"and the topics alone, and graphcensus' recordedSessions, which reads ask.opened's author and the session_id of " +
 			"ask.follower_added and comment.delivery, is a store census no replay read runs",
-		PrivateScrubWhere: `(
-			t.project_key = any($1::text[])
-			or exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[]))
-			or exists (select 1 from artifacts a where a.id = t.artifact_id and (a.project_key = any($1::text[]) or ` + hiddenFileWhere("a") + `))
-			or exists (select 1 from issues i where i.key = t.payload->>'issue' and (
-				i.project_key = any($1::text[])
-				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = i.key and gn.visibility = 'author')))
-			or (t.issue_key is null and starts_with(t.type, 'message.') and exists (select 1 from messages m where m.id::text = coalesce(t.payload->>'message_id', t.payload->>'id') and ` + hiddenMessageWhere("m") + `))
-			or (t.type = 'user_agent_state.updated' and ` + hiddenPartiesWhere(`array['session:' || (t.payload->>'session_id')]`) + `)
-			or exists (select 1 from graph_nodes gn where gn.source_event = t.id and gn.visibility = 'author')
-			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author')
-		)`,
+		PrivateScrubWhere: privateEventWhere("t"),
 		KeptJSONFields: map[string]copyKeptField{
 			"kind":       {Why: "an actor's (model.Actor), a document's (model.Artifact) or an item's kind, each one of the server's"},
 			"type":       {Why: "a block's type (model.ArtifactBlock), one of the block schema's"},
@@ -2108,7 +2144,7 @@ var copyRules = map[string]copyTableRule{
 		IssueKeyCol:  "issue_key",
 		KeyCols:      []string{"issue_key", "check_issue_key"},
 		UUIDCols:     []string{"id", "check_artifact_id"},
-		IDCols:       []string{"check_block_id", "session"},
+		IDCols:       []string{"check_block_id", "session", "request_id", "attempt_id"},
 		TextCols:     []string{"run", "observed", "negative_control", "screenshots", "check_subject", "check_program", "run_branch"},
 		RepoCols:     []string{"commit_repo"},
 		ActorCols:    []string{"actor"},

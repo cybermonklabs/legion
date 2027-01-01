@@ -230,6 +230,21 @@ func hiddenNodeWhere(alias string) string {
 	return "(" + alias + ".project_key is null and cardinality(" + alias + ".parties) > 0 and " + hiddenPartiesWhere(alias+".parties") + ")"
 }
 
+func privateEventWhere(alias string) string {
+	return `(
+		` + alias + `.project_key = any($1::text[])
+		or exists (select 1 from issues i where i.key = ` + alias + `.issue_key and i.project_key = any($1::text[]))
+		or exists (select 1 from artifacts a where a.id = ` + alias + `.artifact_id and (a.project_key = any($1::text[]) or ` + hiddenFileWhere("a") + `))
+		or exists (select 1 from issues i where i.key = ` + alias + `.payload->>'issue' and (
+			i.project_key = any($1::text[])
+			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = i.key and gn.visibility = 'author')))
+		or (` + alias + `.issue_key is null and starts_with(` + alias + `.type, 'message.') and exists (select 1 from messages m where m.id::text = coalesce(` + alias + `.payload->>'message_id', ` + alias + `.payload->>'id') and ` + hiddenMessageWhere("m") + `))
+		or (` + alias + `.type = 'user_agent_state.updated' and ` + hiddenPartiesWhere(`array['session:' || (`+alias+`.payload->>'session_id')]`) + `)
+		or exists (select 1 from graph_nodes gn where gn.source_event = ` + alias + `.id and gn.visibility = 'author')
+		or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = ` + alias + `.issue_key and gn.visibility = 'author')
+	)`
+}
+
 func privateNodeWhere(tuples string, hasProjectKey bool) string {
 	clauses := []string{`n.visibility = 'author'`}
 	if hasProjectKey {
