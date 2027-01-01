@@ -569,9 +569,7 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		}},
 		{name: "deployed cutover late", test: TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaAfterALateCutover, open: func(t *testing.T) *Store {
 			st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
-			if _, err := st.Pool.Exec(t.Context(), ensureReaderRoleSQL); err != nil {
-				t.Fatal(err)
-			}
+			execScript(t, t.Context(), st, "create the read role", ensureReaderRoleSQL)
 			execFixture(t, t.Context(), st, "add the columns of the replaced texts", `
 				alter table server_processes add column keyword_spec_vectors integer not null default 0;
 				alter table server_processes add column excerpts_owed_by_document boolean;

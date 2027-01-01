@@ -561,7 +561,7 @@ func TestAPassingVerdictWakesTheReadinessRepair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Release()
+	defer store.ReleaseAsNew(t.Context(), conn)
 	if _, err := conn.Exec(t.Context(), "listen "+delivery.MergeWindowRefreshChannel); err != nil {
 		t.Fatal(err)
 	}
