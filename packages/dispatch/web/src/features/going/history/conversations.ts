@@ -6,7 +6,9 @@ import type {
 import { queryOptions } from "@tanstack/react-query";
 
 import { api } from "../../../api/client";
+import { CHIP_WORDS } from "../page/going-words";
 import { BOUND_CODES } from "../plan-card/useRun";
+import { LEVEL_BOUNDS } from "../RunControls";
 import { endWords, failureWords, reasonCode } from "../run-states";
 
 export const HISTORY_PAGE = 50;
@@ -42,12 +44,12 @@ export type ConversationState =
   | "failed";
 
 export const STATE_WORDS: Readonly<Record<ConversationState, string>> = {
-  done: "Done",
-  failed: "Failed",
-  running: "Working",
-  stopped: "Stopped",
-  stopped_bound: "Stopped",
-  waits: "Needs you",
+  done: CHIP_WORDS.done,
+  failed: CHIP_WORDS.failed,
+  running: CHIP_WORDS.working,
+  stopped: CHIP_WORDS.stopped,
+  stopped_bound: CHIP_WORDS.stopped,
+  waits: CHIP_WORDS.approval,
 };
 
 export type DayGroup = "Today" | "Yesterday" | "This week" | "Earlier";
@@ -79,11 +81,9 @@ export function conversationState(conversation: GoingConversation): Conversation
   }
 }
 
-export const LEVEL_WORDS: Readonly<Record<string, string>> = {
-  deep: "Deep",
-  fast: "Fast",
-  standard: "Standard",
-};
+export function levelWords(level: string): string {
+  return LEVEL_BOUNDS.find((bound) => bound.level === level)?.label ?? level;
+}
 
 function planWords(conversation: GoingConversation): string | undefined {
   const plan = conversation.plan;
