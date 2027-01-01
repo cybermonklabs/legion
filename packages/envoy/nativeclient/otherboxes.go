@@ -65,7 +65,7 @@ func (b *inbox) isBehind() bool {
 
 func (b *inbox) holdsOwn() {
 	b.mailbox.again()
-	b.items = slices.DeleteFunc(b.items, func(i *boxItem) bool { return i.state != open && i.copy != nil && i.session() == b.session })
+	b.drops(func(i *boxItem) bool { return i.state != open && i.copy != nil && i.session() == b.session })
 }
 
 func (b *inbox) beginOthers() {
