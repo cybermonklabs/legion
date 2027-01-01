@@ -322,11 +322,19 @@ async function threadsHoldTheLargestIssue(
     await row.scrollIntoViewIfNeeded();
     const openedAt = Date.now();
     await row.locator("time").first().click();
-    const turns = page.locator(
-      "#issue-threads-panel [data-testid='inbox-pane'] [data-inbox-thread-turn]"
+    const pane = page.locator("#issue-threads-panel [data-testid='inbox-pane']");
+    const conversation = pane.locator("[data-foot-conversation]");
+    await expect(conversation, "the largest thread's replies stand open or folded").toHaveAttribute(
+      "data-foot-conversation",
+      /^(?:open|line)$/u,
+      { timeout: OPEN_MS }
     );
+    const form = await conversation.getAttribute("data-foot-conversation");
+    if (form === "line") await pane.locator("[data-foot-line]").click();
     await expect
-      .poll(() => turns.count(), { timeout: OPEN_MS })
+      .poll(() => pane.locator("[data-inbox-thread-turn]").count(), {
+        timeout: Math.max(1, OPEN_MS - (Date.now() - openedAt)),
+      })
       .toBeGreaterThanOrEqual(largest.replies);
     const opened = Date.now() - openedAt;
     const tasks = await longTasks(page, pressedAt);
@@ -363,7 +371,10 @@ async function threadsHoldTheLargestIssue(
       },
       { description: `${heldFrames}`, type: "frames that showed a held row" },
       { description: `${movedFrames}`, type: "frames where the list moved with no scroll" },
-      { description: `${opened} ms`, type: "the largest thread open" },
+      {
+        description: `${opened} ms, its replies ${form === "line" ? "folded, opened by their line" : "open"}`,
+        type: "the largest thread open",
+      },
       {
         description: `${tasks.length} long tasks, the longest ${Math.round(longest)} ms`,
         type: "long tasks",
