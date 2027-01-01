@@ -823,9 +823,32 @@ func (m *projectMove) handDeletion(t *testing.T) {
 	}
 }
 
+// TestAProjectMovesBackToTheFirstCluster: the implementers of tree and worker and the root architect of lead,
+// whose task its owner runs, each hold an imported native task in the second cluster, and a project release
+// moves the project back to the first cluster. Each claim starts exactly once there, on the session the release
+// printed, and the root architect keeps its task in the same team run.
+//
+// A release waits with no bound while a started agent of a pod has begun a task that has not ended
+// (projectrelease_pod.go:59-63, unfinishedTask in podupdate.go:480-489, Delivery.Begun in supervise/delivery.go:641-643).
+// So once the release is recorded, the case's Dispatch takes the reports of the implementers' tasks, as the rig's
+// reportOnceRecorded and reportRunningTasks do (project_release_rig_test.go:43-54, idle_rig_test.go:1010-1038,
+// idle_rig_task_test.go:149-172), and a task whose report Dispatch took has ended (taskEnds.read in
+// task_launch_delivery.go:156-158), so it holds no pod. The root architect's task is not reported: the case
+// holds the architect's process from saying it is ready, as the unsent-task case does, so the release finds
+// its task not yet sent, which holds no pod. Three kinds of assertion change for that architect alone:
+// before the release its claim is registered, not running, and its launch is bound to its process with no
+// session, since the daemon binds a launch's session only for a ready process (task_launch.go:1162-1163); its
+// new launch after the move carries the claim's kept session in place of that first launch's; and its first
+// launch may keep no session. The daemon gives an attempt with a report no launch
+// (selectedTaskAttempt in task_launch.go:155-158, used at task_launch.go:106-108), so the implementers'
+// new launches after the move belong to the attempts the reopened tasks take after the reported ones.
 func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 	t.Parallel()
+	legion := buildLegion(t)
+	hold := &readyHold{bound: unsentTaskReadyHold, end: make(chan struct{})}
+	defer hold.release()
 	var initialRequests *startWatcher
+	var tasks *moveBackTasks
 	rig := newIdleRigWith(t, idleRigOptions{
 		Clock: supervise.RealClock{}, secondCluster: true, aimSecond: true,
 		configure: moveConfiguration, podLoadSettle: idleRigFastPodLoadSettle, noWakeJitter: true,
@@ -836,14 +859,19 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 		},
 		BeforeBoot: func(rig *idleWakeRig) {
 			initialRequests = rig.watchStarts()
-			seedMoveBackWorkflows(rig)
+			tasks = seedMoveBackWorkflows(rig)
+			hold.serve(rig, rig.issue("lead").key, string(claim.RoleArchitect))
 		},
 	},
 		idleRigSeed{name: "tree", roles: []claim.Role{claim.RoleImplementer, claim.RoleArchitect}},
 		idleRigSeed{name: "worker", roles: []claim.Role{claim.RoleImplementer}},
 		idleRigSeed{name: "lead", roles: []claim.Role{claim.RoleArchitect}},
 	)
-	legion := buildLegion(t)
+	lead := rig.issue("lead")
+	leadToken := rig.token(lead)
+	if !claim.IsTreeArchitect(lead.role, lead.key, lead.tree) {
+		t.Fatalf("the seed %s is the %s of tree %q, want the root architect whose task its owner runs", lead.key, lead.role, lead.tree)
+	}
 	m := &projectMove{rig: rig}
 	want := map[claim.Token]string{m.controllerToken(): idleRigKey(idleRigControllerPod, string(claim.RoleController))}
 	for _, issue := range rig.issues {
@@ -870,7 +898,11 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 				return false
 			}
 			start, c := launches[0], claims[token]
-			if !moveBackLaunchMatches(start, token, c) {
+			if token == leadToken {
+				if !hold.holding() || !moveBackUnsentLaunch(start, token, c) {
+					return false
+				}
+			} else if !moveBackLaunchMatches(start, token, c) {
 				return false
 			}
 			initialLaunches[token] = start
@@ -882,10 +914,10 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 		t.Fatalf("read positional start requests before release: %v", err)
 	}
 	if !ready {
-		t.Fatalf("before release, both implementations must have live native launches for their imported tasks: launches=%+v, claims=%+v, positional requests=%+v",
+		t.Fatalf("before release, both implementations must have live native launches for their imported tasks, and the root architect's launch must be bound to its registered process that the rig holds from saying it is ready, with no session since its task is not sent (task_launch.go:1162-1163): launches=%+v, claims=%+v, positional requests=%+v",
 			firstLaunchReads, m.claimsNow(), firstRequests)
 	}
-	rig.launchIssues(rig.issues...)
+	rig.launchIssues(slices.DeleteFunc(slices.Clone(rig.issues), func(issue idleRigIssue) bool { return issue.key == lead.key })...)
 	m.awaitController(t)
 	before := m.claimsNow()
 	firstRequests, err = initialRequests.seen()
@@ -896,9 +928,34 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 		t.Fatalf("before release, claims = %+v, want roster %v", before, want)
 	}
 	for token := range want {
-		if c, found := before[token]; !found || !idleRigRunningWord(c.state) || c.registered == 0 || c.session == "" {
+		c, found := before[token]
+		if token == leadToken {
+			if !found || c.state != string(api.ClaimStarting) || c.registered == 0 || c.session == "" {
+				t.Fatalf("before release, the root architect %s = %+v (listed=%t), want a registered claim with a session, not yet running, so that the release finds its task unsent and no begun task holds its pod (projectrelease_pod.go:59-63)", token, c, found)
+			}
+			continue
+		}
+		if !found || !idleRigRunningWord(c.state) || c.registered == 0 || c.session == "" {
 			t.Fatalf("before release, %s = %+v (listed=%t), want a running, registered claim with a session", token, c, found)
 		}
+	}
+	leadClaim, listed, err := st.ReadClaim(t.Context(), leadToken)
+	if err != nil || !listed {
+		t.Fatalf("read the root architect %s as the release starts: found=%t, error=%v", leadToken, listed, err)
+	}
+	t.Logf("as the release starts, %s after the rig began to hold the root architect's readiness, it is %s at generation %d with the delivery %+v",
+		hold.heldFor().Round(time.Millisecond), leadClaim.State, leadClaim.Generation, leadClaim.Pending)
+	if leadClaim.State != supervise.StateRegistered {
+		t.Errorf("premise: as the release starts the root architect %s is %s, want registered and not yet ready", leadToken, leadClaim.State)
+	}
+	if leadClaim.Pending.Begun() {
+		t.Errorf("premise: as the release starts the root architect's delivery %+v has Prompted, DeliveredAt or ConfirmedAt set, want the task not yet sent", leadClaim.Pending)
+	}
+	if sent := rig.agents.prompts(lead.key, string(claim.RoleArchitect)); len(sent) != 0 {
+		t.Errorf("premise: as the release starts the root architect's process was sent %+v, want nothing sent", sent)
+	}
+	if !hold.holding() {
+		t.Errorf("premise: the rig had let the root architect's process say it is ready before the release started, %s after it began to hold it", hold.heldFor())
 	}
 	initialStarts := rig.agents.processStarts()
 	checkMoveBackStarts(t, initialStarts, want, before, rig.second.prefix)
@@ -923,9 +980,17 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 		}
 	}
 
-	ran, release := rig.projectRelease(legion)
+	ran, release := tasks.projectRelease(legion, func() {
+		if hold.lapsedBound() {
+			t.Fatalf("premise: the rig's hold of the root architect's readiness reached its bound of %s before the release was recorded, so the process could say it was ready first", hold.bound)
+		}
+		hold.release()
+	}, lead)
 	if ran.code != 0 || release.FinishedAt == nil {
 		t.Fatalf("legion project release exited %d with %+v (stderr %q), want 0 and the release finished", ran.code, release, ran.stderr)
+	}
+	if sent := rig.agents.prompts(lead.key, string(claim.RoleArchitect)); len(sent) != 0 {
+		t.Fatalf("premise: the root architect's process was sent %+v before the release finished, want its task never sent to it", sent)
 	}
 	if names := rig.second.sandboxNames(); len(names) != 0 {
 		t.Fatalf("the second cluster holds %v after the release, want no Sandbox of the project", names)
@@ -970,9 +1035,13 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 				t.Fatal(err)
 			}
 			secondLaunchReads[token] = launches
+			session := first.Session
+			if token == leadToken {
+				session = before[token].session
+			}
 			if !slices.ContainsFunc(launches, func(start store.SavedTaskLaunch) bool {
 				return moveBackLaunchMatches(start, token, now[token]) && start.TeamRun == first.TeamRun &&
-					start.BindingID != first.BindingID && start.ProcessGeneration > first.ProcessGeneration && start.Session == first.Session
+					start.BindingID != first.BindingID && start.ProcessGeneration > first.ProcessGeneration && start.Session == session
 			}) {
 				all = false
 			}
@@ -1024,6 +1093,14 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 	if !nativeReturned(now) {
 		t.Errorf("after boot 2, native launches = %+v, want new live bindings for the original claims and sessions: %+v", secondLaunchReads, initialLaunches)
 	}
+	for token, first := range initialLaunches {
+		for _, launch := range secondLaunchReads[token] {
+			if launch.EndedAt == nil {
+				t.Logf("after the move back %s holds launch %d of attempt %s (its first launch was in attempt %s), binding %s, generation %d, session %q",
+					token, launch.Launch, launch.Attempt, first.Attempt, launch.BindingID, launch.ProcessGeneration, launch.Session)
+			}
+		}
+	}
 	dispatchAPI := dispatch.New(rig.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
 	movedStarts := rig.agents.processStarts()[len(beforeMove):]
 	owners := 0
@@ -1056,10 +1133,12 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 		launches, err := st.TaskLaunches(t.Context(), issue.key, moveBackTaskKey)
 		snapshot, snapErr := dispatchAPI.WorkflowSnapshot(t.Context(), issue.key)
 		var live []store.SavedTaskLaunch
+		kept := before[token].session
 		for _, launch := range launches {
-			if launch.TeamRun != first.TeamRun || launch.Claim != token || launch.Session != first.Session {
-				t.Errorf("after the move back the task of %s has the launch %+v, want each launch in team %s on its claim and session %q",
-					token, launch, first.TeamRun, first.Session)
+			if launch.TeamRun != first.TeamRun || launch.Claim != token ||
+				launch.Session != kept && (launch.BindingID != first.BindingID || launch.Session != "") {
+				t.Errorf("after the move back the task of %s has the launch %+v, want each launch in team %s on its claim and kept session %q, where only the first, whose task the release found unsent (task_launch.go:1162-1163), may carry none",
+					token, launch, first.TeamRun, kept)
 			}
 			if launch.EndedAt == nil {
 				live = append(live, launch)
@@ -1107,6 +1186,11 @@ func TestAProjectMovesBackToTheFirstCluster(t *testing.T) {
 
 func moveBackLaunchMatches(start store.SavedTaskLaunch, token claim.Token, c moveClaim) bool {
 	return start.Claim == token && start.Session != "" && start.Session == c.session && start.ProcessGeneration == c.generation &&
+		start.EndedAt == nil && start.ProcessLocator != nil && podOf(start.ProcessLocator) == c.pod
+}
+
+func moveBackUnsentLaunch(start store.SavedTaskLaunch, token claim.Token, c moveClaim) bool {
+	return start.Claim == token && start.Session == "" && c.session != "" && c.generation != 0 && start.ProcessGeneration == c.generation &&
 		start.EndedAt == nil && start.ProcessLocator != nil && podOf(start.ProcessLocator) == c.pod
 }
 

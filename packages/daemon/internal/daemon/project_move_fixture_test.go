@@ -221,16 +221,24 @@ const moveBackTaskKey = "default/" + moveBackTask
 type moveBackTaskWorkflow struct {
 	team, attempt, importID string
 	agentKey                string
+	role                    claim.Role
 	snapshot                dispatch.WorkflowSnapshot
 	take                    dispatch.TaskTake
+	reportsRead             map[string]int
 }
 
-func seedMoveBackWorkflows(r *idleWakeRig) {
+type moveBackTasks struct {
+	rig       *idleWakeRig
+	mu        sync.Mutex
+	workflows map[string]*moveBackTaskWorkflow
+}
+
+func seedMoveBackWorkflows(r *idleWakeRig) *moveBackTasks {
 	t := r.t
 	t.Helper()
 	ctx := t.Context()
 	st := openOutboxStore(t, r.pool)
-	workflows := make(map[string]*moveBackTaskWorkflow, len(r.issues))
+	seeded := &moveBackTasks{rig: r, workflows: make(map[string]*moveBackTaskWorkflow, len(r.issues))}
 	for _, issue := range r.issues {
 		key, worker := issue.key, r.token(issue)
 		r.board.feed(key, 1)
@@ -269,7 +277,7 @@ func seedMoveBackWorkflows(r *idleWakeRig) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fixture := &moveBackTaskWorkflow{attempt: run.Kept.ID, agentKey: bindingAgent}
+		fixture := &moveBackTaskWorkflow{attempt: run.Kept.ID, agentKey: bindingAgent, role: issue.role}
 		if err := r.pool.QueryRow(ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
 			values ($1, $2, gen_random_uuid(), $3, $4, '{}') returning import_id::text`,
 			key, r.cfg.Project, generation, tasks).Scan(&fixture.importID); err != nil {
@@ -287,15 +295,14 @@ func seedMoveBackWorkflows(r *idleWakeRig) {
 		if err != nil || fixture.team == "" {
 			t.Fatalf("seed native custody for admitted issue %s: team=%q, error=%v", key, fixture.team, err)
 		}
-		workflows[key] = fixture
+		seeded.workflows[key] = fixture
 	}
-	var mu sync.Mutex
 	server := httptest.NewServer(sharedScratchBroker().answersWhoami(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		key := issueOfDispatchPath(req.URL.Path)
-		if task := workflows[key]; task != nil {
-			mu.Lock()
+		if task := seeded.workflows[key]; task != nil {
+			seeded.mu.Lock()
 			served := task.serve(w, req, r.board, key)
-			mu.Unlock()
+			seeded.mu.Unlock()
 			if served {
 				return
 			}
@@ -304,6 +311,7 @@ func seedMoveBackWorkflows(r *idleWakeRig) {
 	})))
 	t.Cleanup(server.Close)
 	r.cfg.DispatchURL = server.URL
+	return seeded
 }
 
 func (f *moveBackTaskWorkflow) serve(w http.ResponseWriter, req *http.Request, board *liveDispatch, issue string) bool {
@@ -357,6 +365,9 @@ func (f *moveBackTaskWorkflow) serve(w http.ResponseWriter, req *http.Request, b
 		board.mu.Unlock()
 		view.Repository, view.Plan, view.Tasks, view.Attempts = new(liveRepo), f.snapshot.Plan, f.snapshot.Tasks, f.snapshot.Attempts
 		writeIdleRigJSON(w, view)
+		if attempt.Current && attempt.Report != nil {
+			f.reportsRead[attempt.ID]++
+		}
 	case req.Method == http.MethodPost && path == task+"/take":
 		var input dispatch.TaskTake
 		if err := json.NewDecoder(req.Body).Decode(&input); err != nil || input.TeamRun != f.team ||
@@ -479,6 +490,110 @@ func (f *moveBackTaskWorkflow) serve(w http.ResponseWriter, req *http.Request, b
 		return false
 	}
 	return true
+}
+
+func (b *moveBackTasks) reportOnceRecorded(previous int64, ended func() bool, recorded func(), leave ...idleRigIssue) {
+	r := b.rig
+	r.t.Helper()
+	held := false
+	idleRigEventually(r.t, "the release recorded, or the release command's end", func() bool {
+		release, ok := r.releaseNow()
+		held = ok && release.ID != previous && !release.DryRun && release.FinishedAt == nil && release.EndedAt == nil
+		return held || ended()
+	})
+	if held {
+		recorded()
+		b.reportRunningTasks(leave...)
+	}
+}
+
+func (b *moveBackTasks) reportRunningTasks(leave ...idleRigIssue) {
+	r := b.rig
+	r.t.Helper()
+	claims := r.claimsByToken()
+	for _, issue := range r.issues {
+		if slices.ContainsFunc(leave, func(left idleRigIssue) bool { return left.key == issue.key }) {
+			continue
+		}
+		for _, role := range issue.roles {
+			if c, ok := claims[r.roleToken(issue, role)]; !ok || !idleRigRunningWord(c.State) {
+				continue
+			}
+			if none := b.reportRoleTask(issue, role); none != "" {
+				r.t.Logf("no report of the %s task of %s: %s", role, issue.key, none)
+			}
+		}
+	}
+}
+
+func (b *moveBackTasks) reportRoleTask(issue idleRigIssue, role claim.Role) string {
+	r := b.rig
+	r.t.Helper()
+	attempt, none := b.reportTask(issue.key, role)
+	if none != "" {
+		return none
+	}
+	idleRigEventually(r.t, "the daemon's read of the report of the "+string(role)+" task of "+issue.key, func() bool {
+		return b.reportReadsOf(issue.key, attempt) > 0
+	})
+	return ""
+}
+
+func (b *moveBackTasks) reportTask(issue string, role claim.Role) (attempt, none string) {
+	r := b.rig
+	b.mu.Lock()
+	f := b.workflows[issue]
+	if f == nil || f.role != role || len(f.snapshot.Attempts) == 0 || !f.snapshot.Attempts[len(f.snapshot.Attempts)-1].Current {
+		b.mu.Unlock()
+		return "", fmt.Sprintf("the move-back Dispatch holds no current attempt of the %s task of %s", role, issue)
+	}
+	current := &f.snapshot.Attempts[len(f.snapshot.Attempts)-1]
+	attempt = current.ID
+	if len(current.Launches) == 0 {
+		b.mu.Unlock()
+		return "", fmt.Sprintf("the daemon bound no launch of attempt %s of the %s task of %s", attempt, role, issue)
+	}
+	last := current.Launches[len(current.Launches)-1]
+	current.Report = &report.Receipt{ID: "report-" + attempt, Issue: issue, Run: attempt, Launch: last.Number,
+		Session: last.Session, Status: report.Accepted}
+	if f.reportsRead == nil {
+		f.reportsRead = map[string]int{}
+	}
+	_, stored, eventID := r.board.storeNextOf(issue, func(seq int64) map[string]any {
+		return idleRigTaskChanged(r.cfg.Project, issue, seq, moveBackTask)
+	})
+	b.mu.Unlock()
+	r.tasks.publishChanged(issue, eventID, stored)
+	return attempt, ""
+}
+
+func (b *moveBackTasks) reportReadsOf(issue, attempt string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if f := b.workflows[issue]; f != nil {
+		return f.reportsRead[attempt]
+	}
+	return 0
+}
+
+func (b *moveBackTasks) projectRelease(binary string, recorded func(), leave ...idleRigIssue) (idleRigCommand, api.ProjectReleaseResponse) {
+	r := b.rig
+	r.t.Helper()
+	r.awaitReportsSinceLastTurn()
+	args := r.releaseArgs()
+	before, _ := r.releaseNow()
+	done := make(chan idleRigCommand, 1)
+	go func() { done <- legionRun(binary, args...) }()
+	b.reportOnceRecorded(before.ID, func() bool { return len(done) > 0 }, recorded, leave...)
+	ran := <-done
+	if ran.err != nil {
+		r.t.Fatalf("run legion %s: %v", strings.Join(args, " "), ran.err)
+	}
+	var release api.ProjectReleaseResponse
+	if err := json.Unmarshal([]byte(ran.stdout), &release); err != nil {
+		r.t.Fatalf("legion project release exited %d printing %q (stderr %q), which is no release: %v", ran.code, ran.stdout, ran.stderr, err)
+	}
+	return ran, release
 }
 
 func (m *projectMove) leaveWork(t *testing.T, move string) {
