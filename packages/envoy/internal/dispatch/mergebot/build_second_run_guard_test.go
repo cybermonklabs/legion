@@ -3,6 +3,7 @@ package mergebot
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 type supersededCauses struct{ *memJournal }
@@ -16,8 +17,8 @@ func (j supersededCauses) RecordBuildCause(ctx context.Context, e BuildEvent) (C
 
 // TestBuildLeavesASupersededInterimCauseToTheSecondRun: a pod that finds the interim cause with no
 // second run due, after another pod started the second run, leaves the run to that push. The store
-// refuses the final cause, and the step ends with no verdict, no push and no error, so the next
-// step follows the second run.
+// refuses the final cause, and the step ends with no verdict, no push and no error, and says the
+// staging moved, so the bot reads the staging again at once and follows the second run.
 func TestBuildLeavesASupersededInterimCauseToTheSecondRun(t *testing.T) {
 	t.Parallel()
 	r := newBuildRig(t)
@@ -33,8 +34,32 @@ func TestBuildLeavesASupersededInterimCauseToTheSecondRun(t *testing.T) {
 	r.tester.Journal = supersededCauses{r.jr}
 	off, stale := r.bot()
 	off.StagingGitHub = changes
-	if err := r.stepBotErr(off); err != nil || len(stale.pushes) != 0 || len(stale.ended)+len(stale.unknown)+len(stale.stalled) != 0 {
-		t.Fatalf("step: %v, pushes %+v, ends %v %v %v; want the run left to the second run", err, stale.pushes, stale.ended, stale.unknown, stale.stalled)
+	r.now = r.now.Add(time.Second)
+	r.s.Pushes = []StagingPush{r.s.Pushes[0]}
+	moved, err := off.stepTester(context.Background(), r.s, r.push, r.now, &causeCache{})
+	if err != nil || !moved || len(stale.pushes) != 0 || len(stale.ended)+len(stale.unknown)+len(stale.stalled) != 0 {
+		t.Fatalf("step: moved %t, %v, pushes %+v, ends %v %v %v; want the run left to the second run and the staging read again",
+			moved, err, stale.pushes, stale.ended, stale.unknown, stale.stalled)
+	}
+}
+
+// TestBuildFlakyTestsNeedTheSecondRunsTargetReports: a second run whose accepted pass has no
+// recorded target reports is no result for the tester, so it writes no flaky test either.
+func TestBuildFlakyTestsNeedTheSecondRunsTargetReports(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.recordRun(r.push, map[int]jobRun{1: {objects: r.partObjects(1, 3, map[string]string{"//a:a_test": "failed"})}}, BuildFailed)
+	second := namedSecondRun("//a:a_test")
+	r.recordRun(second, nil, BuildPassed)
+	r.jr.mu.Lock()
+	for i, e := range r.jr.events {
+		if e.Push == second.N && e.Kind == BuildResult {
+			r.jr.events[i].TargetReportsDigest = ""
+		}
+	}
+	r.jr.mu.Unlock()
+	if flaky := r.writeFlakyTests(second); len(flaky) != 0 {
+		t.Fatalf("flaky tests = %v; want none from a pass with no recorded target reports", flaky)
 	}
 }
 

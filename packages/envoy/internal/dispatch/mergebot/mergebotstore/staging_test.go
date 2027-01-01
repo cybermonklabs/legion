@@ -2,6 +2,7 @@ package mergebotstore_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -245,6 +247,87 @@ func TestSecondRunAndFinalCauseExcludeEachOther(t *testing.T) {
 		}
 		if n := pushes(t, p, g); n != 2 {
 			t.Fatalf("push rows = %d; want the first push and the second run", n)
+		}
+	})
+	holdRow := func(t *testing.T, p *store.Pool, g mergebot.Staging) pgx.Tx {
+		t.Helper()
+		tx, err := p.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		if _, err := tx.Exec(t.Context(), `select 1 from merge_bot_stagings where repo=$1 and id=$2 for update`, g.Repo, g.ID); err != nil {
+			t.Fatal(err)
+		}
+		return tx
+	}
+	waitsOnTheRow := func(t *testing.T, p *store.Pool, done <-chan error, what string) {
+		t.Helper()
+		testwait.Eventually(t, what+" waits on the staging row", func() bool {
+			if len(done) > 0 {
+				return true
+			}
+			var n int
+			return p.QueryRow(t.Context(), `select count(*) from pg_stat_activity where datname=current_database() and wait_event_type='Lock'`).Scan(&n) == nil && n > 0
+		})
+		if len(done) > 0 {
+			t.Fatalf("%s ended without waiting on the staging row: %v", what, <-done)
+		}
+	}
+	t.Run("second_run_commits_while_finalize_waits", func(t *testing.T) {
+		t.Parallel()
+		s, p, g := interimAfterFailure(t)
+		tx := holdRow(t, p, g)
+		push := second(g)
+		if _, err := tx.Exec(t.Context(), `insert into merge_bot_staging_pushes(repo,staging,n,ref,reason,named,named_of) values($1,$2,$3,$4,$5,$6,$7)`,
+			g.Repo, g.ID, push.N, push.Ref, push.Reason, push.Named, push.NamedOf); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := finalize(t, s, g)
+			done <- err
+		}()
+		waitsOnTheRow(t, p, done, "the finalization")
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := testwait.Receive(t, "the finalization", done); !errors.Is(err, mergebot.ErrBuildCauseSuperseded) {
+			t.Fatalf("finalize after the second run committed = %v; want %v", err, mergebot.ErrBuildCauseSuperseded)
+		}
+	})
+	t.Run("final_cause_commits_while_intent_waits", func(t *testing.T) {
+		t.Parallel()
+		s, p, g := interimAfterFailure(t)
+		tx := holdRow(t, p, g)
+		payload, err := json.Marshal(mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Kind: mergebot.BuildEvidence, Cause: &final, FinalizesCause: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(t.Context(), `insert into merge_bot_build_journal(repo,staging,push,kind,job,payload) values($1,$2,1,$3,'',$4)`,
+			g.Repo, g.ID, mergebot.BuildEvidence, payload); err != nil {
+			t.Fatal(err)
+		}
+		type intent struct {
+			ok  bool
+			err error
+		}
+		answered := make(chan intent, 1)
+		done := make(chan error, 1)
+		go func() {
+			ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, 1, 101, second(g))
+			answered <- intent{ok, err}
+			done <- err
+		}()
+		waitsOnTheRow(t, p, done, "the second run's intent")
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := testwait.Receive(t, "the second run's intent", answered); got.ok || got.err != nil {
+			t.Fatalf("second run after the final cause committed = %t, %v; want a stale intent", got.ok, got.err)
+		}
+		if n := pushes(t, p, g); n != 1 {
+			t.Fatalf("push rows = %d; want the first push alone", n)
 		}
 	})
 }
