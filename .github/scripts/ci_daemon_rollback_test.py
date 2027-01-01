@@ -1688,6 +1688,13 @@ class ReplayClosureTest(unittest.TestCase):
         for path in (STORE + "BUILD.bazel", PG + "BUILD.bazel"):
             with self.subTest(path=path):
                 self.assertSelectsNothing(self.base, {path: GO_TREE[path] + "# edited\n"})
+        # A file that only pg's tests embed, from a directory of no closure package.
+        embedded = PG + "assets/x.sql"
+        base = self.tree_edit({PG + "assets/assets.go": "package assets\n", embedded: "select 1;\n",
+                               PG + "embed_test.go": 'package pg\n\nimport _ "embed"\n\n//go:embed assets/x.sql\nvar x string\n'})
+        with self.subTest(path=embedded):
+            self.assertNotIn(embedded, self.replay_build(base))
+            self.assertSelectsNothing(base, {embedded: "select 2;\n"})
         # Control: a test file of a replayed package, and a file its tests read, select.
         for path in (STORE + "store_test.go", STORE + "testdata/golden.txt"):
             with self.subTest(path=path):
