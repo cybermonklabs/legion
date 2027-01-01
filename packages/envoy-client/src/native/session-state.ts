@@ -243,7 +243,7 @@ export interface Session extends Mailboxes {
   readonly gapDemand?: number | undefined;
   readonly full: FullRecord;
   /** @internal A sign-in of this connection is stored. */
-  readonly hasSignedIn?: true;
+  readonly hasSignedIn?: true | undefined;
   readonly unknownSince?: number | undefined;
   readonly offSince?: number | undefined;
   readonly whole?: { readonly until?: number } | undefined;
