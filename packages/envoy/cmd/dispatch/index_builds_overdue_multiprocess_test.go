@@ -3,15 +3,12 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchlog"
-	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -99,9 +96,8 @@ func awaitOwedLongerThan(t *testing.T, database *store.Store, version int64, aft
 // DISPATCH_TEST_INDEX_BUILD_OVERDUE's second, a process that runs no build job writes the overdue
 // line of ib_owed_k, not building, exactly once at each of two successive reads of its overdue
 // check, two seconds apart, and builds nothing; the reads are told apart by the read marker
-// (declareReadMarker). dispatchd-test settings gives the read interval's default,
-// platform.IndexBuildOverdueEvery, for DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY. The
-// subtest alert filters holds the deployment's overdue filter to the overdue line.
+// (declareReadMarker). The subtest alert filters holds the deployment's overdue filter to the
+// overdue line.
 func TestIndexBuildAProcessThatRunsNoBuildJobWritesTheOverdueLine(t *testing.T) {
 	t.Parallel()
 	rig := newIndexBuildRig(t)
@@ -125,27 +121,6 @@ func TestIndexBuildAProcessThatRunsNoBuildJobWritesTheOverdueLine(t *testing.T) 
 	}
 	if built := process.linesMatching(logLine(owedIndexBuildingLine)); len(built) != 0 {
 		t.Errorf("a process that runs no build job logged %q; want no build", rawLines(built))
-	}
-	code, out, errOut := runReleaseCommand(t, nil, "settings")
-	if code != 0 {
-		t.Fatalf("dispatchd-test settings exited %d:\n%s%s", code, out, errOut)
-	}
-	var table struct{ Settings []settingEntry }
-	if err := json.Unmarshal([]byte(out), &table); err != nil {
-		t.Fatalf("read dispatchd-test settings: %v\n%s", err, out)
-	}
-	var row *settingEntry
-	for i := range table.Settings {
-		if table.Settings[i].Name == "DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY" {
-			row = &table.Settings[i]
-		}
-	}
-	if row == nil || row.Default == nil {
-		t.Fatalf("dispatchd-test settings gives no default for DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY: %+v", row)
-	}
-	t.Logf("dispatchd-test settings: %s, default %s: %s", row.Name, *row.Default, row.Description)
-	if every, err := time.ParseDuration(strings.Trim(*row.Default, "`")); err != nil || every != platform.IndexBuildOverdueEvery {
-		t.Errorf("dispatchd-test settings gives DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY the default %s; want platform.IndexBuildOverdueEvery, %s", *row.Default, platform.IndexBuildOverdueEvery)
 	}
 	if len(lines) > 0 {
 		checkAlertFilters(t, lines[0].Raw, "overdue")

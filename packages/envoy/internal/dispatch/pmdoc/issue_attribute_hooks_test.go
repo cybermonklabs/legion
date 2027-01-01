@@ -3,6 +3,7 @@
 package pmdoc
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -37,9 +38,30 @@ func TestTheIssueAttributeIsUnknownToABuildOneVersionBack(t *testing.T) {
 func taskIssueVersions(t *testing.T) (Element, BlockElementVersions) {
 	t.Helper()
 	issue := Element{Kind: AttributeElement, Block: "plan_task", Name: "issue"}
-	versions, declared := issue.Versions()
-	if !declared || versions.CreatableSince <= versions.Since {
-		t.Fatalf("%s = %+v, %t; want a version that reads it before the one that creates it", issue, versions, declared)
+	var file struct {
+		Types []struct {
+			Name       string `json:"name"`
+			Attributes map[string]struct {
+				Since          int `json:"since"`
+				CreatableSince int `json:"creatable_since"`
+			} `json:"attributes"`
+		} `json:"types"`
 	}
-	return issue, versions
+	if err := json.Unmarshal(blockSchemaJSON, &file); err != nil {
+		t.Fatalf("decode schema/blocks.json: %v", err)
+	}
+	for _, typ := range file.Types {
+		declared, held := typ.Attributes[issue.Name]
+		if typ.Name != issue.Block || !held {
+			continue
+		}
+		versions := BlockElementVersions{Since: declared.Since, CreatableSince: declared.CreatableSince}
+		if versions.Since == 0 || versions.CreatableSince <= versions.Since {
+			t.Fatalf("schema/blocks.json gives %s since %d and creatable_since %d; want a version that reads it before the one that creates it",
+				issue, versions.Since, versions.CreatableSince)
+		}
+		return issue, versions
+	}
+	t.Fatalf("schema/blocks.json declares no %s", issue)
+	return issue, BlockElementVersions{}
 }

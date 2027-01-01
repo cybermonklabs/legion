@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -24,14 +25,16 @@ func TestDeliveryAuditAnswersHelpAndRefusesBadArguments(t *testing.T) {
 		comment = "03207432-749f-4211-9607-e378dc636807"
 	)
 
+	help := ""
 	for _, args := range [][]string{{"--help"}, {"-h"}, {"comments", "--help"}, {"trace", "-h"}} {
 		code, stdout, stderr := run(unreachable, args...)
 		if code != 2 || stdout != "" || stderr != deliveryAuditUsage {
 			t.Errorf("delivery-audit %v: exit %d, stdout %q, stderr %q, want exit 2, nothing on stdout and the usage on stderr", args, code, stdout, stderr)
 		}
+		help = stderr
 	}
 
-	for _, refusal := range []struct {
+	refusals := []struct {
 		args   []string
 		naming string
 	}{
@@ -47,11 +50,34 @@ func TestDeliveryAuditAnswersHelpAndRefusesBadArguments(t *testing.T) {
 		{[]string{"trace", "--comment", "not-a-uuid"}, `delivery-audit trace: --comment "not-a-uuid" is not a uuid`},
 		{[]string{"trace", "--comment", comment, "extra"}, `delivery-audit trace: unexpected argument "extra"`},
 		{[]string{"trace", "--since", "1h"}, "flag provided but not defined: -since"},
-	} {
+	}
+	for _, refusal := range refusals {
 		code, stdout, stderr := run(unreachable, refusal.args...)
 		if code != 2 || stdout != "" || !strings.Contains(stderr, refusal.naming) {
 			t.Errorf("delivery-audit %v: exit %d, stdout %q, stderr %q, want exit 2 and a refusal naming %q", refusal.args, code, stdout, stderr, refusal.naming)
 		}
+	}
+
+	demanded := regexp.MustCompile(`^delivery-audit ([a-z]+): (--[a-z]+) is required$`)
+	held := 0
+	for _, refusal := range refusals {
+		mode := demanded.FindStringSubmatch(refusal.naming)
+		if mode == nil {
+			continue
+		}
+		held++
+		line := ""
+		for _, text := range strings.Split(help, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(text), "envoy-dispatch delivery-audit "+mode[1]+" ") {
+				line = text
+			}
+		}
+		if !strings.Contains(line+" ", " "+mode[2]+" ") {
+			t.Errorf("delivery-audit %v refuses with %q, and the usage --help prints has no line for mode %s that names %s:\n%s", refusal.args, refusal.naming, mode[1], mode[2], help)
+		}
+	}
+	if held == 0 {
+		t.Fatal("no refusal names a flag that a mode requires, so the usage was held to no mode")
 	}
 
 	modes := [][]string{{"comments", "--from", from, "--to", to}, {"trace", "--comment", comment}}

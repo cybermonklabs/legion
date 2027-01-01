@@ -39,14 +39,7 @@ func loadStoreMigrations(t *testing.T) []pgmigrate.Migration {
 
 const blockSchemaFile = "../../internal/dispatch/pmdoc/schema/blocks.json"
 
-var closedSupertags = []string{
-	"issue", "document", "document version", "block", "callout", "ask", "requirement",
-	"plan_task", "plan_role", "check", "result", "decision", "reading", "criterion",
-	"constraint", "lens", "lens_kind", "risk", "comment", "message", "person", "session", "role",
-	"page", "interaction", "delivery_attempt", "component", "conclusion", "supersession", "supertag", "attribute",
-}
-
-func requireClosedSupertagList(t *testing.T, ctx context.Context, pool *store.Pool) {
+func requireClosedSupertagList(t *testing.T, ctx context.Context, pool, reference *store.Pool) {
 	t.Helper()
 	nodes, err := graphstore.NodesOfKind[schemanodes.SupertagAttributes](ctx, pool, schemanodes.KindSupertag)
 	if err != nil {
@@ -60,15 +53,25 @@ func requireClosedSupertagList(t *testing.T, ctx context.Context, pool *store.Po
 		}
 		requireBaseAttributes(t, ctx, pool, node)
 	}
-	want := slices.Clone(closedSupertags)
+	held, err := graphstore.NodesOfKind[schemanodes.SupertagAttributes](ctx, reference, schemanodes.KindSupertag)
+	if err != nil {
+		t.Fatalf("read the reference store's supertag nodes: %v", err)
+	}
+	var want []string
+	for _, node := range held {
+		want = append(want, node.ID)
+	}
+	if len(want) == 0 {
+		t.Fatal("the reference store holds no supertag node, so the store under test has no set to be held to")
+	}
 	slices.Sort(want)
 	got := slices.Clone(names)
 	slices.Sort(got)
 	for _, name := range missing(got, want) {
-		t.Errorf("the store holds supertag node %q, which the closed list does not name", name)
+		t.Errorf("the store holds supertag node %q, which the reference store does not hold", name)
 	}
 	if !slices.Equal(got, want) {
-		t.Errorf("the store holds supertag nodes %v, want the closed list %v\nonly in the store: %v\nonly in the list: %v",
+		t.Errorf("the store holds supertag nodes %v, want the reference store's %v\nonly in the store: %v\nonly in the reference store: %v",
 			got, want, missing(got, want), missing(want, got))
 	}
 }

@@ -24,8 +24,9 @@ import (
 // TestRouteDeclarationsMarkWhatEachRouteAnswers serves each route api.RouteDeclarations lists through its
 // own chain and reads each mark from the answers: every limited token is let through on a
 // caller-introspection route, a malformed as_of is refused as malformed only where the route
-// answers as_of, and a limited token's refusal of a write names the invocation's steps only where
-// the write takes a request key.
+// answers as_of, a limited token's refusal of a write names the invocation's steps only where
+// the write takes a request key, and a person's repeat of a keyed write that its handler refused
+// runs the handler again only where the route releases refusals.
 func TestRouteDeclarationsMarkWhatEachRouteAnswers(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
@@ -69,9 +70,30 @@ func TestRouteDeclarationsMarkWhatEachRouteAnswers(t *testing.T) {
 		return response.Code == status && slices.ContainsFunc(codes, func(want apicode.Code) bool { return apitest.AnswersCode(code, want) })
 	}
 	asOf := "?" + url.Values{core.AsOfParameterForTest: {apitest.MalformedAsOf}}.Encode()
+	repeatRefused := func(route core.ApiRouteForTest, index int) (runs int) {
+		t.Helper()
+		route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+			runs++
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{"error":"refused by the route-declarations probe"}`))
+		}
+		key := fmt.Sprintf("route-declarations-repeat-%d", index)
+		for range 2 {
+			request := caller.Presenting(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern), "person", testserver.RouteProbePayload(route))
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+			mux := http.NewServeMux()
+			mux.Handle(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(rig.Served, route))
+			mux.ServeHTTP(httptest.NewRecorder(), request)
+			if runs == 0 {
+				return 0
+			}
+		}
+		return runs
+	}
 
 	declarations := api.RouteDeclarations()
-	var introspecting, answering, gateAlone, keyed, unkeyed int
+	var introspecting, answering, gateAlone, keyed, unkeyed, releasing, keeping, unreached int
 	for index, row := range declarations {
 		name := row.Method + " " + row.Path
 		route, held := served[name]
@@ -133,8 +155,8 @@ func TestRouteDeclarationsMarkWhatEachRouteAnswers(t *testing.T) {
 		}
 
 		if !write {
-			if row.NoRequestKey {
-				t.Errorf("%s is no write, and api.RouteDeclarations marks no_request_key=true", name)
+			if row.NoRequestKey || row.ReleasesRefusals {
+				t.Errorf("%s is no write, and api.RouteDeclarations marks no_request_key=%t and releases_refusals=%t", name, row.NoRequestKey, row.ReleasesRefusals)
 			}
 			continue
 		}
@@ -159,11 +181,29 @@ func TestRouteDeclarationsMarkWhatEachRouteAnswers(t *testing.T) {
 		} else {
 			unkeyed++
 		}
+		if !takesKey {
+			if row.ReleasesRefusals {
+				t.Errorf("%s takes no request key, and api.RouteDeclarations marks releases_refusals=true", name)
+			}
+			continue
+		}
+		switch runs := repeatRefused(route, index); {
+		case runs == 0 && row.ReleasesRefusals:
+			t.Errorf("%s did not run its handler for a person's keyed request, so nothing says whether its key keeps a refusal, and api.RouteDeclarations marks releases_refusals=true", name)
+		case runs == 0:
+			unreached++
+		case (runs == 2) != row.ReleasesRefusals:
+			t.Errorf("%s ran its handler %d times for a refused keyed request and its repeat, and api.RouteDeclarations marks releases_refusals=%t", name, runs, row.ReleasesRefusals)
+		case runs == 2:
+			releasing++
+		default:
+			keeping++
+		}
 	}
-	if introspecting == 0 || answering == 0 || keyed == 0 || unkeyed == 0 {
-		t.Fatalf("of %d declared routes, %d let every limited token through, %d answer as_of, %d writes take a key and %d take none; want some of each",
-			len(declarations), introspecting, answering, keyed, unkeyed)
+	if introspecting == 0 || answering == 0 || keyed == 0 || unkeyed == 0 || releasing == 0 || keeping == 0 {
+		t.Fatalf("of %d declared routes, %d let every limited token through, %d answer as_of, %d writes take a key and %d take none, %d keyed writes run a repeat of a refusal again and %d replay it; want some of each",
+			len(declarations), introspecting, answering, keyed, unkeyed, releasing, keeping)
 	}
-	t.Logf("%d declared routes: %d caller-introspection, %d answering as_of, %d whose chain refused the person before its as_of gate read as_of, %d keyed and %d unkeyed writes",
-		len(declarations), introspecting, answering, gateAlone, keyed, unkeyed)
+	t.Logf("%d declared routes: %d caller-introspection, %d answering as_of, %d whose chain refused the person before its as_of gate read as_of, %d keyed and %d unkeyed writes; of the keyed writes %d ran a repeat of a refusal again, %d replayed it and %d did not run the person's request",
+		len(declarations), introspecting, answering, gateAlone, keyed, unkeyed, releasing, keeping, unreached)
 }

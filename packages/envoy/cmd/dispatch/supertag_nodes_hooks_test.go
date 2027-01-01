@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -34,6 +35,7 @@ func TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt(t *testing.T) {
 	file := readBlockSchemaFile(t)
 	drift := &schemaDrift{}
 
+	requireClosedSupertagList(t, ctx, pool, openThroughTheUpgradePath(t, ctx).Pool)
 	requireAttributeNodesMatchTheFile(t, ctx, pool, file, drift)
 	requireTheStoreBuildsTheFilesSchema(t, ctx, pool, file, drift)
 	drift.report(t)
@@ -43,6 +45,23 @@ func TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt(t *testing.T) {
 	requireTheServedSchemaFollowsTheNodes(t, ctx, pool)
 	requireAPointerReadsItsTargetsTypeAtEachRead(t, ctx, pool)
 	requireAnUnknownKindIsSkipped(t, ctx, pool, file)
+}
+
+func openThroughTheUpgradePath(t *testing.T, ctx context.Context) *store.Store {
+	t.Helper()
+	migrations, err := store.EmbeddedMigrations()
+	if err != nil {
+		t.Fatalf("load the store's migrations: %v", err)
+	}
+	newest, ok := pgmigrate.NewestBaseline(migrations)
+	if !ok {
+		t.Fatal("the store's migrations hold no baseline, so a new store and an upgraded one take one path")
+	}
+	database := storetest.OpenThrough(t, storetest.MigrationBefore(t, newest.Version))
+	if err := storetest.MigrateThrough(ctx, database, migrations[len(migrations)-1].Version); err != nil {
+		t.Fatalf("migrate a store that stood before %s through each later migration: %v", newest.Name, err)
+	}
+	return database
 }
 
 func requireNoRouteOrCommandWritesAType(t *testing.T) {
