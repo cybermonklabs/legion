@@ -37,6 +37,7 @@ func connectPresenceStandIn(t *testing.T, url string) *nats.Conn {
 func presencePage(subjects map[string]uint64, last uint64) []byte {
 	body, _ := json.Marshal(map[string]any{
 		"type": "io.nats.jetstream.api.v1.stream_info_response", "total": len(subjects), "offset": 0, "limit": max(1, len(subjects)),
+		"config":  map[string]any{"name": presenceStreamName},
 		"cluster": map[string]any{"leader": "example-server"}, "state": map[string]any{"subjects": subjects, "messages": len(subjects), "last_seq": last},
 	})
 	return body
