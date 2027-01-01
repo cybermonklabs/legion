@@ -105,10 +105,27 @@ func backingStage(stage, backing string) {
 	}
 }
 
+// resolveAttempts bounds the checks of one entry: an upgrade that renames a new omp.real over the
+// old one while it is checked makes the check start again.
+const resolveAttempts = 3
+
 // ResolveSessionAgent returns the program that runs for the Oh My Pi entry at path.
 // Behind a marked wrapper it is a compiled omp.real: the one beside the wrapper, or, where an
 // image wraps Oh My Pi twice and that one is a script, the one beside path.
+// A file replaced while it is checked is checked again; when it is replaced during each of
+// resolveAttempts checks, the error wraps ErrReplaced.
 func ResolveSessionAgent(path string) (string, error) {
+	var err error
+	for range resolveAttempts {
+		var agent string
+		if agent, err = resolveSessionAgentOnce(path); !errors.Is(err, ErrReplaced) {
+			return agent, err
+		}
+	}
+	return "", err
+}
+
+func resolveSessionAgentOnce(path string) (string, error) {
 	if _, err := os.Stat(path); err != nil {
 		return "", err
 	}
@@ -147,11 +164,7 @@ func ResolveSessionAgent(path string) (string, error) {
 		return runs, nil
 	}
 	parent, _ := filepath.Split(path)
-	dirArg := cmp.Or(parent, ".")
-	if _, err := os.Stat(dirArg); err != nil {
-		return "", err
-	}
-	dir, err := filepath.EvalSymlinks(dirArg)
+	dir, err := filepath.EvalSymlinks(cmp.Or(parent, "."))
 	if err != nil {
 		return "", err
 	}

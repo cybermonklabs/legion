@@ -393,6 +393,7 @@ func TestResolveSessionAgentResolvesALinkInTheEntryPathBeforeTheDotDotAfterIt(t 
 }
 
 // Not parallel: the backing hooks are shared by the resolver.
+// A mutation runs during the first check only, unless the row sets every: then it runs during each.
 func TestResolveSessionAgentRepair(t *testing.T) {
 	binary := compiledOMP(t)
 	fullRead := []string{"lstat", "held", "read", "final"}
@@ -401,19 +402,25 @@ func TestResolveSessionAgentRepair(t *testing.T) {
 		name       string
 		mode       fs.FileMode
 		mutation   string
+		every      bool
 		wantErr    error
+		refused    string
 		wantStages []string
 	}{
 		{name: "execute-only", mode: 0o111, wantStages: noRead},
-		{name: "execute-only-swap-after-hold", mode: 0o111, mutation: "held-binary", wantErr: ErrReplaced, wantStages: noRead},
+		{name: "execute-only-swap-after-hold", mode: 0o111, mutation: "held-binary", every: true, wantErr: ErrReplaced,
+			wantStages: slices.Repeat(noRead, resolveAttempts)},
 		{name: "readable", mode: 0o755, mutation: "chmod", wantStages: fullRead},
 		{name: "stable", mode: 0o755, wantStages: fullRead},
 		{name: "double-wrapper", mode: 0o755, mutation: "fallback", wantStages: fullRead},
-		{name: "replace-link", mode: 0o755, mutation: "link", wantErr: ErrReplaced, wantStages: []string{"lstat"}},
-		{name: "replace-file", mode: 0o755, mutation: "binary", wantErr: ErrReplaced, wantStages: []string{"lstat"}},
-		{name: "execute-only-replaced", mode: 0o111, mutation: "binary", wantErr: ErrReplaced, wantStages: []string{"lstat"}},
-		{name: "replace-fifo", mode: 0o755, mutation: "fifo", wantErr: ErrReplaced, wantStages: []string{"lstat"}},
-		{name: "swap-after-hold", mode: 0o755, mutation: "held-script", wantErr: ErrReplaced, wantStages: fullRead},
+		{name: "replace-link", mode: 0o755, mutation: "link", refused: unsafeInstallation, wantStages: []string{"lstat", "lstat"}},
+		{name: "replace-file", mode: 0o755, mutation: "binary", wantStages: append([]string{"lstat"}, fullRead...)},
+		{name: "replace-file-every-attempt", mode: 0o755, mutation: "binary", every: true, wantErr: ErrReplaced,
+			wantStages: slices.Repeat([]string{"lstat"}, resolveAttempts)},
+		{name: "execute-only-replaced", mode: 0o111, mutation: "binary", wantStages: append([]string{"lstat"}, noRead...)},
+		{name: "replace-fifo", mode: 0o755, mutation: "fifo", refused: unsafeInstallation, wantStages: []string{"lstat", "lstat"}},
+		{name: "swap-after-hold", mode: 0o755, mutation: "held-script", every: true, wantErr: ErrReplaced,
+			wantStages: slices.Repeat(fullRead, resolveAttempts)},
 		{name: "swap-back-after-hold", mode: 0o755, mutation: "restore", wantStages: fullRead},
 		{name: "denied-readable", mode: 0o755, mutation: "deny", wantErr: syscall.EACCES, wantStages: []string{"lstat", "held"}},
 		{name: "unreadable-second", mode: 0o755, mutation: "unreadable-fallback", wantErr: syscall.EACCES},
@@ -424,7 +431,8 @@ func TestResolveSessionAgentRepair(t *testing.T) {
 			wrapper := filepath.Join(t.TempDir(), "omp")
 			entry := filepath.Join(t.TempDir(), "omp")
 			backing, fallback := wrapper+".real", entry+".real"
-			original, replacement := backing+".original", backing+".replacement"
+			var original string
+			replacement := backing + ".replacement"
 			write := func(path string, body []byte, mode fs.FileMode) {
 				t.Helper()
 				if err := testexec.WriteFile(path, body, mode); err != nil {
@@ -474,8 +482,9 @@ func TestResolveSessionAgentRepair(t *testing.T) {
 			snapshot, err := os.Lstat(backing)
 			check(err)
 			var stages, fallbackStages []string
-			var replaced os.FileInfo
+			var planted []os.FileInfo
 			var dataErr error
+			attempt := 0
 			switch tc.mutation {
 			case "deny":
 				openHeldData = func(*os.File) (*os.File, error) {
@@ -498,6 +507,14 @@ func TestResolveSessionAgentRepair(t *testing.T) {
 					return
 				}
 				stages = append(stages, stage)
+				if stage == "lstat" {
+					attempt++
+					// A new name each check keeps every file it moves aside, so no inode number is reused.
+					original = backing + ".original" + strconv.Itoa(attempt)
+				}
+				if attempt > 1 && !tc.every {
+					return
+				}
 				switch {
 				case stage == "lstat" && tc.mutation == "link":
 					check(os.Rename(backing, original))
@@ -520,11 +537,12 @@ func TestResolveSessionAgentRepair(t *testing.T) {
 				case stage == "lstat" && tc.mutation == "binary" || stage == "held" && tc.mutation == "held-binary":
 					check(os.Rename(backing, original))
 					write(backing, binary, tc.mode)
-					replaced, err = os.Lstat(backing)
+					replaced, err := os.Lstat(backing)
 					check(err)
 					if os.SameFile(snapshot, replaced) {
 						t.Error("the planted file reused the snapshot inode")
 					}
+					planted = append(planted, replaced)
 				case stage == "lstat" && tc.mutation == "fifo":
 					check(os.Rename(backing, original))
 					check(syscall.Mkfifo(backing, 0o755))
@@ -564,11 +582,17 @@ func TestResolveSessionAgentRepair(t *testing.T) {
 			if tc.mutation == "fallback" {
 				wantPath = fallback
 			}
-			if tc.wantErr != nil {
-				wantPath = ""
-			}
-			if !errors.Is(got.err, tc.wantErr) || got.path != wantPath {
-				t.Errorf("resolve = (%q, %v), want (%q, %v)", got.path, got.err, wantPath, tc.wantErr)
+			switch {
+			case tc.refused != "":
+				if got.path != "" || got.err == nil || !strings.Contains(got.err.Error(), tc.refused) {
+					t.Errorf("resolve = (%q, %v), want a refusal that says %q", got.path, got.err, tc.refused)
+				}
+			case tc.wantErr != nil:
+				if got.path != "" || !errors.Is(got.err, tc.wantErr) {
+					t.Errorf("resolve = (%q, %v), want (\"\", %v)", got.path, got.err, tc.wantErr)
+				}
+			case got.path != wantPath || got.err != nil:
+				t.Errorf("resolve = (%q, %v), want (%q, <nil>)", got.path, got.err, wantPath)
 			}
 			if tc.wantStages != nil && !slices.Equal(stages, tc.wantStages) {
 				t.Errorf("backing stages = %v, want %v", stages, tc.wantStages)
@@ -579,12 +603,27 @@ func TestResolveSessionAgentRepair(t *testing.T) {
 			if tc.mutation == "held-binary" && !errors.Is(dataErr, syscall.EACCES) {
 				t.Errorf("reopening original inode = %v, want EACCES", dataErr)
 			}
-			if tc.name == "replace-file" && got.err != nil {
-				for _, info := range []os.FileInfo{snapshot, replaced} {
+			if tc.mutation == "binary" || tc.mutation == "held-binary" {
+				want := 1
+				if tc.every {
+					want = resolveAttempts
+				}
+				if len(planted) != want {
+					t.Fatalf("planted %d replacements, want %d", len(planted), want)
+				}
+			}
+			if tc.name == "replace-file-every-attempt" {
+				// The last check saw the file the check before it planted, and held the one it planted itself.
+				for _, info := range planted[len(planted)-2:] {
 					inode := strconv.FormatUint(uint64(info.Sys().(*syscall.Stat_t).Ino), 10)
-					if !strings.Contains(got.err.Error(), "inode "+inode) {
+					if got.err == nil || !strings.Contains(got.err.Error(), "inode "+inode) {
 						t.Errorf("refusal omitted inode %s: %v", inode, got.err)
 					}
+				}
+			}
+			if tc.mutation == "unreadable-fallback" {
+				if got.err == nil || !strings.Contains(got.err.Error(), fallback) || strings.Contains(got.err.Error(), "/proc/self/fd/") {
+					t.Errorf("refusal = %v, want it to name %s and no /proc/self/fd path", got.err, fallback)
 				}
 			}
 		})
