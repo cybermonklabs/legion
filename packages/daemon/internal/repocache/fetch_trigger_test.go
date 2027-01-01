@@ -52,7 +52,9 @@ func (c *running) askTip(t *testing.T, tip string) (int, Health) {
 func (c *running) settled(t *testing.T) Health {
 	t.Helper()
 	health := c.ready(t)
-	testwait.Eventually(t, "the first fill's check of the whole history to end", func() bool { return checkedLine(c.log.all(), c.dir(), "the whole history") })
+	testwait.Eventually(t, "the first fetch's turn of the schedule to end", func() bool {
+		return logged(c.log.all(), "the first fetch and the check after it ended: ")
+	})
 	return health
 }
 
