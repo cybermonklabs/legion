@@ -402,6 +402,7 @@ func (s *server) background() Background {
 		Undelivered:               undeliveredWriter{server: s},
 		RelayIntent:               (&conversations.Server{Server: s.Server}).RelayIntent,
 		TimeAuth:                  requestkit.Of(s.Server).TimeAuth,
+		SourceMap:                 s.routeHandler(platform.SourceMapRoute(s.Server)),
 		AskAtCommit:               apiusecases.Of(s.Server).AskAtLinkCommit,
 		RunGitHubSnippetEvictions: (&github.Server{Server: s.Server}).RunGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.prepareOpenAPI,
@@ -488,7 +489,9 @@ type Background struct {
 	// returns, on the server's envoy_dispatch_auth_duration_seconds histogram (TimeAuth). A
 	// request whose handler neither resolves a credential (TimeSignIn) nor names the one it
 	// refuses (NameCredential) records nothing.
-	TimeAuth    func(http.HandlerFunc) http.HandlerFunc
+	TimeAuth func(http.HandlerFunc) http.HandlerFunc
+	// SourceMap answers the requests that platform.NamesSourceMap accepts, behind the gates of an API read.
+	SourceMap   http.HandlerFunc
 	AskAtCommit func(ctx context.Context, w http.ResponseWriter, aboutToResolve *http.Request) context.Context
 	// RunGitHubSnippetEvictions removes the GitHub snippet route's hot copies of each repository
 	// whose durable invalidation generation moved, on each signal of wake, until ctx ends

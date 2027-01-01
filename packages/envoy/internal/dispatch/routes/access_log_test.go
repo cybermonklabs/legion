@@ -148,3 +148,24 @@ func TestARequestTheRouterRefusesForItsForwardedForWritesOneLine(t *testing.T) {
 		t.Errorf("the refused request's line %q names the entry its X-Forwarded-For wrote", lines[0])
 	}
 }
+
+//nolint:paralleltest // captureAccessLog replaces the default logger and accesslog output.
+func TestASourceMapsLineNamesItsRouteAndNoFile(t *testing.T) {
+	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
+		options.AssetStore = &fakeAssetStore{assets: map[string]string{"source-maps/index-a1b2c3.js.map": "{}"}}
+	})
+	logged := captureAccessLog(t)
+	for _, tc := range []struct{ login, file, status, kind string }{
+		{"sami@d.example", "index-a1b2c3.js.map", "200", "user"},
+		{"sami@d.example", "index-ffffff.js.map", "404", "user"},
+		{"", "index-a1b2c3.js.map", "401", "anonymous"},
+	} {
+		before := len(accesslogtest.Lines(logged.String()))
+		serveAs(handler, tc.login, http.MethodGet, "/assets/"+tc.file)
+		lines := accesslogtest.Lines(logged.String())[before:]
+		if len(lines) != 1 {
+			t.Fatalf("GET /assets/%s as %q wrote %d access-log lines, want one", tc.file, tc.login, len(lines))
+		}
+		carries(t, lines[0], "route=/assets/{chunk}.js.map", "path=/assets/"+tc.file, "status="+tc.status, "caller_kind="+tc.kind)
+	}
+}

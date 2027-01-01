@@ -53,8 +53,8 @@ var (
 	//carry:part legion_conditions.go
 	//carry:part architecture_conditions.go
 	//carry:part search_conditions.go
-	// SourceMapMissing is the {file} of GET /api/v2/source-maps/{file} that names no source map
-	// a build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
+	// SourceMapMissing is the {chunk} of GET /assets/{chunk}.js.map that names no source map a
+	// build stored: a name that no chunk can have, or one whose map no build stored.
 	SourceMapMissing = Condition{"source map missing"}
 	//carry:part agents_conditions.go
 )
@@ -250,7 +250,7 @@ var (
 	// refills it.
 	EnvoyListRefilling = Condition{"envoy listener refilling"}
 	//carry:part documents_conditions.go
-	// SourceMapReadsAtCapacity is a source map read (GET /api/v2/source-maps/{file}) that took none
+	// SourceMapReadsAtCapacity is a source map read (GET /assets/{chunk}.js.map) that took none
 	// of the slots of the reads one process runs at once within its wait, or whose read of the
 	// store, in a slot, did not end within its bound while its caller still waited.
 	SourceMapReadsAtCapacity = Condition{"source map reads at capacity"}

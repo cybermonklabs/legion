@@ -375,6 +375,7 @@ type router struct {
 	pageScripts   pageScripts
 	pageLogin     func(http.ResponseWriter, *http.Request, []string) (login string, signIn, ok bool)
 	askAtCommit   func(context.Context, http.ResponseWriter, *http.Request) context.Context
+	sourceMap     http.HandlerFunc
 	cspReportRate *rate.Limiter
 }
 
@@ -451,6 +452,7 @@ func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (
 	}
 	r.pageLogin = background.PageLogin
 	r.askAtCommit = background.AskAtCommit
+	r.sourceMap = background.SourceMap
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
 	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares))
 	authLogoutPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares))))
@@ -755,6 +757,10 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 	normalized := filepath.Clean("/" + requestedPath)
 	if underAPIV1(req) || underAPI(req, apiV2Roots) || isReservedPath(normalized, serverRoots) {
 		accesslog.HandlerFunc(unmatchedRoute, r.writeNoRoute, r.ctx.apiDeps.Shares)(w, req)
+		return
+	}
+	if platform.NamesSourceMap(req) {
+		r.sourceMap(w, req)
 		return
 	}
 	if isReservedPath(normalized, sourceMapRoots) ||

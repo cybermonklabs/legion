@@ -1672,13 +1672,6 @@ func TestStaticHandlerServesBuiltAssets(t *testing.T) {
 	}
 }
 
-// The web build writes each chunk's hidden source map into dist/source-maps, beside dist/assets,
-// and no path the static handler serves answers one, to a signed-in person or to anyone else:
-// /source-maps and every path below it are a 404 before any file is looked for, and so is every
-// path whose last element ends in .map, in any case, before any file or the asset store is looked
-// at. A map left in dist/assets or at the dist's root, or published under assets/ by another build,
-// would otherwise be served to anyone as a file of the build. A map is read at
-// GET /api/v2/source-maps/{file} alone.
 func TestNoFileUnderSourceMapsIsServed(t *testing.T) {
 	t.Parallel()
 	const sourceMap = `{"version":3,"sources":["packages/dispatch/web/src/main.tsx"]}`
@@ -1726,10 +1719,19 @@ func TestNoFileUnderSourceMapsIsServed(t *testing.T) {
 	if chunk := get("/assets/index-a1b2c3.js", false); chunk.Code != http.StatusOK || chunk.Body.String() != "console.log(1)" {
 		t.Fatalf("the chunk itself: status %d body %q, want 200 and the chunk: the rig serves its dist", chunk.Code, chunk.Body.String())
 	}
+	if stored := get("/assets/index-a1b2c3.js.map", true); stored.Code != http.StatusOK || stored.Body.String() != sourceMap {
+		t.Errorf("the chunk's map, signed in: status %d body %q, want 200 and the map that the store holds under source-maps/", stored.Code, stored.Body.String())
+	}
+	for _, leaked := range []string{"/assets/leaked.js.map", "/assets/leaked-store.js.map"} {
+		requireCodedRefusal(t, leaked+", signed in", get(leaked, true), http.StatusNotFound, "SOURCE_MAP_NOT_FOUND")
+	}
+	readSignedIn := len(store.calls)
+	for _, path := range []string{"/assets/index-a1b2c3.js.map", "/assets/leaked.js.map", "/assets/leaked-store.js.map"} {
+		requireCodedRefusal(t, path+", signed out", get(path, false), http.StatusUnauthorized, "NO_IDENTITY")
+	}
 	const notFound = "{\"code\":\"STATIC_NOT_FOUND\",\"error\":\"not found\"}\n"
 	for _, path := range []string{
-		"/source-maps/index-a1b2c3.js.map", "/source-maps", "/source-maps/", "/assets/index-a1b2c3.js.map",
-		"/assets/leaked.js.map", "/assets/leaked-case.js.MAP", "/assets/leaked-store.js.map", "/leaked.js.map",
+		"/source-maps/index-a1b2c3.js.map", "/source-maps", "/source-maps/", "/assets/leaked-case.js.MAP", "/leaked.js.map",
 	} {
 		for _, signedIn := range []bool{true, false} {
 			if response := get(path, signedIn); response.Code != http.StatusNotFound || response.Body.String() != notFound {
@@ -1737,19 +1739,47 @@ func TestNoFileUnderSourceMapsIsServed(t *testing.T) {
 			}
 		}
 	}
-	// A page of the app whose last element ends in .map is still the app's page: a person's login
-	// is an email, and .map is a domain.
 	for _, path := range []string{"/people/someone@example.map", "/issues/ACME-1/artifact/route.map"} {
 		if response := get(path, true); response.Code != http.StatusOK || response.Body.String() != "<!doctype html>" {
 			t.Errorf("%s: status %d body %q, want 200 and the app's page", path, response.Code, response.Body.String())
 		}
 	}
-	for _, keys := range store.calls {
-		if slices.ContainsFunc(keys, func(key string) bool {
-			return strings.HasPrefix(key, "source-maps/") || strings.EqualFold(filepath.Ext(key), ".map")
-		}) {
-			t.Errorf("the static handler asked the store for %q, a map's key", keys)
+	for _, keys := range store.calls[:readSignedIn] {
+		if len(keys) != 1 || !strings.HasPrefix(keys[0], "source-maps/") {
+			t.Errorf("a signed-in read asked the store for %q, want the map's own key alone", keys)
 		}
+	}
+	if after := store.calls[readSignedIn:]; len(after) != 0 {
+		t.Errorf("the reads that were refused asked the store for %q, want nothing", after)
+	}
+}
+
+func TestTheEndedSourceMapRouteAnswers410AndReadsNothing(t *testing.T) {
+	t.Parallel()
+	const oldAddress = "/api/v2/source-maps/index-a1b2c3.js.map"
+	store := &fakeAssetStore{assets: map[string]string{"source-maps/index-a1b2c3.js.map": "{}"}}
+	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) { options.AssetStore = store })
+	for _, login := range []string{"sami@d.example", ""} {
+		what := fmt.Sprintf("GET %s as %q", oldAddress, login)
+		ended := requireCodedRefusal(t, what, serveAs(handler, login, http.MethodGet, oldAddress), http.StatusGone, "API_ROUTE_ENDED")
+		if want := "Dispatch no longer serves GET " + oldAddress + ", and no route takes its place. "; !strings.HasPrefix(ended.Error, want) {
+			t.Errorf("%s says %q, want words that start with %q", what, ended.Error, want)
+		}
+		if head := serveAs(handler, login, http.MethodHead, oldAddress); head.Code != http.StatusGone {
+			t.Errorf("HEAD %s as %q answered %d, want 410", oldAddress, login, head.Code)
+		}
+	}
+	answered := serveAPage(handler, http.MethodGet, oldAddress)
+	if page := requireCodedRefusal(t, "a page opened before the deploy", answered, http.StatusGone, "API_ROUTE_ENDED"); page.Error != endedPageMessage {
+		t.Errorf("a page opened before the deploy is told %q, want %q", page.Error, endedPageMessage)
+	}
+	for _, header := range []string{"Set-Cookie", "Clear-Site-Data", "Location"} {
+		if sent := answered.Header().Values(header); len(sent) != 0 {
+			t.Errorf("a page opened before the deploy is sent %s %q, want the refusal alone", header, sent)
+		}
+	}
+	if len(store.calls) != 0 {
+		t.Errorf("the ended route asked the store for %q, want nothing", store.calls)
 	}
 }
 

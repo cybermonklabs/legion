@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -18,7 +19,12 @@ var ErrDashboardAssetNotFound = errors.New("no dashboard build stored the asset"
 
 var sourceMapName = regexp.MustCompile(`^[A-Za-z0-9._-]+\.js\.map$`)
 
-const sourceMapKeyPrefix = "source-maps/"
+const (
+	sourceMapKeyPrefix = "source-maps/"
+	sourceMapPath      = "/assets/"
+	sourceMapSuffix    = ".js.map"
+	sourceMapWildcard  = "chunk"
+)
 
 const (
 	MaxSourceMapReads               = 4
@@ -34,8 +40,37 @@ var (
 
 const sourceMapCacheControl = "private, no-cache"
 
+// SourceMapRoute answers GET /assets/<chunk>.js.map, the source map of the dashboard script
+// /assets/<chunk>.js. The router serves it among the files of the dashboard, so it is no row of the
+// API's table, and it stands behind every gate that holds an API read: the script is public, its map is not.
+func SourceMapRoute(s *core.Server) core.ApiRoute {
+	return core.ApiRoute{
+		RouteRow: core.RouteRow{
+			Method: http.MethodGet, Pattern: sourceMapPath + "{" + sourceMapWildcard + "}" + sourceMapSuffix,
+			Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Sight: core.SightDeploymentForAPI, Read: core.ReadNoHistory,
+			Handler: (&Server{Server: s}).getSourceMap,
+			Shape: core.RouteShape{
+				Opaque: "a source map is the JSON the web build wrote (Source Map Revision 3), stored and written as it stands",
+			},
+			Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, sourceMapMissingRefusal, sourceMapsBusyRefusal},
+		},
+		Version: core.ApiV2, Columns: true,
+	}
+}
+
+// NamesSourceMap says whether r reads SourceMapRoute, and sets the path value that the route takes.
+func NamesSourceMap(r *http.Request) bool {
+	name, below := strings.CutPrefix(r.URL.Path, sourceMapPath)
+	chunk, named := strings.CutSuffix(name, sourceMapSuffix)
+	if !below || !named || strings.Contains(chunk, "/") || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+		return false
+	}
+	r.SetPathValue(sourceMapWildcard, chunk)
+	return true
+}
+
 func (s *Server) getSourceMap(w http.ResponseWriter, r *http.Request) {
-	file := r.PathValue("file")
+	file := r.PathValue(sourceMapWildcard) + sourceMapSuffix
 	if !sourceMapName.MatchString(file) {
 		core.WriteError(w, r, apicode.SourceMapNotFound, fmt.Sprintf("%q names no chunk's source map: a map is named <chunk>.js.map", file))
 		return
@@ -81,7 +116,6 @@ func (s *Server) getSourceMap(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(content)
 }
 
-// another build's asset with one (refuseRetainedAssetAtCap in routes/router.go).
 func (s *Server) writeSourceMapsBusy(w http.ResponseWriter, r *http.Request, why string) {
 	busy := core.Errorf(apicode.SourceMapsBusy, "%s; try again in %d second", why, sourceMapsBusyRetryAfterSeconds)
 	busy.RetryAfter = sourceMapsBusyRetryAfterSeconds
