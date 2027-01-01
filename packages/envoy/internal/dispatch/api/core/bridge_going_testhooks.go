@@ -72,6 +72,24 @@ const GoingClaimWaitForTest = goingClaimWait
 
 var GoingAutoReviewAskedForTest = goingAutoReviewAsked
 
+// GoingPlanAsReadForTest is plan with the titles and the names that NameRows reads for its rows,
+// taken from titles and people in place of the database.
+func GoingPlanAsReadForTest(plan goingplan.Plan, titles, people map[string]string) goingplan.Plan {
+	keys, logins := goingPlanNamed(plan)
+	plan.Titles, plan.People = map[string]string{}, map[string]string{}
+	for _, key := range keys {
+		if title, found := titles[key]; found {
+			plan.Titles[key] = title
+		}
+	}
+	for _, login := range logins {
+		if name, found := people[login]; found {
+			plan.People[login] = name
+		}
+	}
+	return plan
+}
+
 func GoingRowEventsForTest(ctx context.Context, s *Server, q store.Queryer, row goingplan.Row, login string) ([]model.Event, error) {
 	call, _, err := s.goingRowCall(row)
 	if err != nil {

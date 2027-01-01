@@ -598,12 +598,9 @@ func (b *PlanBackend) VisibleTitles(ctx context.Context, keys []string) (map[str
 // (plan.Titles) and the names of the people that its rows name (NamePeople): the words that a key
 // and a login of a row are shown with.
 func (b *PlanBackend) NameRows(ctx context.Context, plan *goingplan.Plan, keys ...string) error {
-	for _, row := range plan.Rows {
-		named, _ := goingRowNamed(row)
-		keys = append(keys, named...)
-	}
+	named, _ := goingPlanNamed(*plan)
 	var err error
-	if plan.Titles, err = b.VisibleTitles(ctx, keys); err != nil {
+	if plan.Titles, err = b.VisibleTitles(ctx, append(keys, named...)); err != nil {
 		return err
 	}
 	return b.NamePeople(ctx, plan)
@@ -611,11 +608,7 @@ func (b *PlanBackend) NameRows(ctx context.Context, plan *goingplan.Plan, keys .
 
 // NamePeople reads the name that each person the plan's rows name goes by into plan.People.
 func (b *PlanBackend) NamePeople(ctx context.Context, plan *goingplan.Plan) error {
-	var logins []string
-	for _, row := range plan.Rows {
-		_, people := goingRowNamed(row)
-		logins = append(logins, people...)
-	}
+	_, logins := goingPlanNamed(*plan)
 	plan.People = nil
 	if len(logins) == 0 {
 		return nil
@@ -634,6 +627,14 @@ func (b *PlanBackend) NamePeople(ctx context.Context, plan *goingplan.Plan) erro
 		plan.People[login] = name
 	}
 	return rows.Err()
+}
+
+func goingPlanNamed(plan goingplan.Plan) (keys, logins []string) {
+	for _, row := range plan.Rows {
+		named, people := goingRowNamed(row)
+		keys, logins = append(keys, named...), append(logins, people...)
+	}
+	return keys, logins
 }
 
 func goingRowNamed(row goingplan.Row) (keys, logins []string) {

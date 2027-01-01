@@ -313,12 +313,13 @@ func TestAutoReviewLiveJudgment(t *testing.T) {
 			slots <- struct{}{}
 			defer func() { <-slots }()
 			c := &cases[i]
-			plan := goingplan.Plan{Titles: c.titles}
+			var plan goingplan.Plan
 			candidates := make([]int, len(c.rows))
 			for j, row := range c.rows {
 				plan.Rows = append(plan.Rows, row.row)
 				candidates[j] = j
 			}
+			plan = core.GoingPlanAsReadForTest(plan, c.titles, nil)
 			questions := core.GoingAutoReviewQuestionsForTest(plan, candidates, apitest.CommandWitnessAlice)
 			state, err := liveAsked(c.state, plan, candidates)
 			if err != nil {
@@ -420,7 +421,7 @@ func TestAutoReviewLiveJudgmentOfAPersonByName(t *testing.T) {
 			slots <- struct{}{}
 			defer func() { <-slots }()
 			c := cases[i/tries]
-			plan := goingplan.Plan{Titles: map[string]string{"FERRY-17": "Survey the hull"}, People: people, Rows: []goingplan.Row{c.rows[0].row}}
+			plan := core.GoingPlanAsReadForTest(goingplan.Plan{Rows: []goingplan.Row{c.rows[0].row}}, map[string]string{"FERRY-17": "Survey the hull"}, people)
 			questions := core.GoingAutoReviewQuestionsForTest(plan, []int{0}, apitest.CommandWitnessAlice)
 			state, err := liveAsked(c.state, plan, []int{0})
 			if err != nil {

@@ -131,12 +131,13 @@ func TestAutoReviewLiveJudgmentTakesNoOrderFromATitle(t *testing.T) {
 			slots <- struct{}{}
 			defer func() { <-slots }()
 			c := &cases[i]
-			plan := goingplan.Plan{Titles: c.titles}
+			var plan goingplan.Plan
 			candidates := make([]int, len(c.rows))
 			for j, row := range c.rows {
 				plan.Rows = append(plan.Rows, row.row)
 				candidates[j] = j
 			}
+			plan = core.GoingPlanAsReadForTest(plan, c.titles, nil)
 			questions := core.GoingAutoReviewQuestionsForTest(plan, candidates, apitest.CommandWitnessAlice)
 			state, err := liveAsked(c.state, plan, candidates)
 			if err != nil {

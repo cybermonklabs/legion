@@ -620,6 +620,28 @@ func TestAutoReviewShowsTheJudgmentThePersonsNameBesideTheirLogin(t *testing.T) 
 	}
 }
 
+// TestAutoReviewShowsTheJudgmentTheTitleOfTheIssueAChangeNames: the judgment of a change to an
+// issue reads the issue's title, as the page shows it beside the key, so that words that name the
+// issue by what its title says can match the change.
+func TestAutoReviewShowsTheJudgmentTheTitleOfTheIssueAChangeNames(t *testing.T) {
+	t.Parallel()
+	w, judge := testserver.NewAutoReviewWitness(t, map[string]string{"row_0": "yes"})
+	w.SaveMode(t, w.Alice, goingrun.ModeAutoReview)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Calibrate the radar")
+	w.ProposeReviewed(t, "set the radar calibration issue to P1",
+		apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"priority": 1}))
+	states := judge.States()
+	if len(states) != 1 {
+		t.Fatalf("the judgment was asked %d times, want once", len(states))
+	}
+	var state struct {
+		Titles map[string]string `json:"titles"`
+	}
+	if err := json.Unmarshal(states[0], &state); err != nil || state.Titles[issue] != "Calibrate the radar" {
+		t.Fatalf("the judgment reads %s (%v), want %s titled Calibrate the radar", states[0], err, issue)
+	}
+}
+
 // TestAutoReviewCarriesOutThePassedRowsAndWaitsForTheRest: the command bar's planner, in a run in
 // Auto-review, writes the row the judgment passed with no wait and parks the run on the rest; the
 // person's approval of the rest resumes the run, which writes it.
