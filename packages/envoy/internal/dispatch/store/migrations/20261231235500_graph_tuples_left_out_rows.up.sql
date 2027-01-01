@@ -1,22 +1,24 @@
 -- A row of graph_tuples can hold no writer: it is then the actor of the row's event (dispatch_event_actor).
 --
--- dispatch_block_live_placement answers the first part_of of a block, by its seq, where the block's first state, live, is
--- read from that row, and null where it is not. The writers of graph_tuples and the reads of a block's state and of its
--- join of its document ask it, so that both keep one rule. "First" is the order of seq, never of the times. It runs as
--- the tables' owner, because whoever sees the block gets its state, also where the reader does not see the block that
--- holds it. It answers for any block, so the statement that calls it must have checked that the reader sees the block. It
--- is closed to PUBLIC and open to the request role alone.
+-- dispatch_visible_block_live_placement answers the first part_of of a block, by its seq, where the block's first state,
+-- live, is read from that row, and null where it is not. "First" is the order of seq, never of the times. It reads with
+-- its caller's rights, so the store census can ask it, which a login that holds dispatch_reader alone may run.
+--
+-- dispatch_block_live_placement gives the same answer with the rights of the tables' owner, because whoever sees the
+-- block gets its state, also where the reader does not see the block that holds it. The writers of graph_tuples and the
+-- reads of a block's state and of its join of its document ask it. It answers for any block, so the statement that calls
+-- it must have checked that the reader sees the block. It is closed to PUBLIC and open to the request role alone.
 --
 -- The file changes no stored row. The release before reads a row without a writer and writes each row with one, so it
 -- serves beside this schema, and a rollback is an image rollback to it. An earlier release fails on such a row.
 --
 -- Dropping the constraint writes the catalog alone, but it waits for the open reads and writes of graph_tuples, and later
 -- ones wait behind it. So a try gives up after half a second, with nothing applied, and the runner tries again. The
--- function comes first, so that the table is not locked while it is made.
+-- functions come first, so that the table is not locked while they are made.
 set local lock_timeout = '500ms';
 
-create function public.dispatch_block_live_placement(block text) returns bigint
-language sql stable parallel safe security definer
+create function public.dispatch_visible_block_live_placement(block text) returns bigint
+language sql stable parallel safe
 set search_path = pg_catalog, public, pg_temp
 as $$
   select placed.seq
@@ -36,6 +38,13 @@ as $$
     limit 1
   ), true)
 $$;
+revoke execute on function public.dispatch_visible_block_live_placement(text) from public;
+grant execute on function public.dispatch_visible_block_live_placement(text) to dispatch_app, dispatch_reader;
+
+create function public.dispatch_block_live_placement(block text) returns bigint
+language sql stable parallel safe security definer
+set search_path = pg_catalog, public, pg_temp
+as $$ select public.dispatch_visible_block_live_placement(block) $$;
 revoke execute on function public.dispatch_block_live_placement(text) from public;
 grant execute on function public.dispatch_block_live_placement(text) to dispatch_app;
 
