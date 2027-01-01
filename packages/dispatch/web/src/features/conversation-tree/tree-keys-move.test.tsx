@@ -1,23 +1,38 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
-import { isMac } from "@legion/proof-editor/outliner-keys";
 import { act, screen, waitFor, within } from "@testing-library/react";
-import { ApiError, NetworkError, type WriteRequest } from "../../api/client";
+import { ApiError, NetworkError } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import "../writes/kinds";
 import type { ConversationNode } from "./conversation-wire";
 import { answered, KEY, READER, treeNode } from "./tree-fixtures";
 import { resetTreeLineStores } from "./tree-line-store";
 import {
-  editRow,
-  leavePage,
-  openTree,
-  rest,
-  rowOf,
-  type Server,
-  stores,
-  type Tree,
-  withServer,
-} from "./tree-row-edit-fixtures";
+  caret,
+  caretIn,
+  drawn,
+  FIRST,
+  gated,
+  HELD,
+  ISSUE,
+  ids,
+  isCreate,
+  isMove,
+  moveKeys,
+  movesOf,
+  moving,
+  NOT_HELD,
+  ONE,
+  OTHER_READER,
+  SECOND,
+  selectRow,
+  serverOrder,
+  THIRD,
+  THREE,
+  TWO,
+  threeRows,
+  watchOrder,
+} from "./tree-move-fixtures";
+import { leavePage, openTree, rest, withServer } from "./tree-row-edit-fixtures";
 import { TREE_WORDS } from "./tree-words";
 
 beforeAll(async () => {
@@ -29,204 +44,6 @@ afterEach(() => {
   window.sessionStorage.clear();
   resetTreeLineStores();
 });
-
-const ONE = "comment/c-one";
-const TWO = "comment/c-two";
-const THREE = "comment/c-three";
-const FIRST = "The first row.";
-const SECOND = "The second row.";
-const THIRD = "The third row.";
-const ISSUE = `dispatch://${KEY}`;
-const OTHER_READER = "second-reader";
-
-const HELD = isMac() ? "Meta" : "Alt";
-const NOT_HELD = isMac() ? "Alt" : "Meta";
-
-const moveKeys = (way: "up" | "down", held: string = HELD) =>
-  `{${held}>}{Shift>}{${way === "up" ? "ArrowUp" : "ArrowDown"}}{/Shift}{/${held}}`;
-
-const own = (id: string, text: string, parent: ConversationNode | null = null) =>
-  treeNode(
-    { author: [READER], id, kind: "comment", revision: "1", text, words_revision: "1" },
-    parent
-  );
-
-function threeRows(): ConversationNode[] {
-  return [own("c-one", FIRST), own("c-two", SECOND), own("c-three", THIRD)];
-}
-
-interface MoveOp {
-  readonly node: string;
-  readonly op: string;
-  readonly under: string;
-  readonly after?: string;
-  readonly revision?: string;
-}
-
-const addressOf = (node: ConversationNode) =>
-  node.kind === "comment" || node.kind === "ask"
-    ? `dispatch://${KEY}/${rowOf(node)}`
-    : `dispatch://${rowOf(node)}`;
-
-const isMove = (request: WriteRequest) => request.path.endsWith("/node-operations");
-const isCreate = (request: WriteRequest) =>
-  request.method === "POST" && /^\/api\/v2\/issues\/[^/]+\/comments$/u.test(request.path);
-
-const movesOf = (server: Server): MoveOp[] =>
-  server.sent.flatMap(({ request }) =>
-    isMove(request) ? ((request.body as { readonly ops: readonly MoveOp[] }).ops ?? []) : []
-  );
-
-function movedOn(nodes: readonly ConversationNode[], op: MoveOp): ConversationNode[] {
-  const node = nodes.find((each) => addressOf(each) === op.node);
-  if (node === undefined) throw new ApiError(404, { code: "NOT_FOUND", error: "No such node." });
-  if (op.revision !== undefined && op.revision !== node.revision) {
-    throw new ApiError(409, {
-      code: "NODE_CHANGED",
-      error: "The node changed.",
-      ...({ current_revision: node.revision, node: op.node } as object),
-    });
-  }
-  const parent =
-    op.under === ISSUE ? null : (nodes.find((each) => addressOf(each) === op.under) ?? null);
-  const { parent: _before, ...rest } = node;
-  const moved = treeNode({ ...rest, revision: String(Number(node.revision) + 1) }, parent);
-  const others = nodes.filter((each) => each !== node);
-  const sameParent = (each: ConversationNode) =>
-    parent === null
-      ? each.parent === null || each.parent.kind === "issue"
-      : each.parent?.id === parent.id && each.parent.kind === parent.kind;
-  const first = op.after === undefined || op.after === op.under;
-  const at = first
-    ? others.findIndex(sameParent)
-    : others.findIndex((each) => addressOf(each) === op.after) + 1;
-  if (!first && at === 0) throw new ApiError(404, { code: "NOT_FOUND", error: "No such row." });
-  const to = at === -1 ? others.length : at;
-  return [...others.slice(0, to), moved, ...others.slice(to)];
-}
-
-function created(server: Server, body: unknown, id: string): unknown {
-  const {
-    after,
-    under,
-    body: text,
-  } = body as {
-    readonly after?: string;
-    readonly under: string;
-    readonly body: string;
-  };
-  const parent =
-    under === ISSUE ? null : (server.nodes.find((node) => addressOf(node) === under) ?? null);
-  const made = own(id, text, parent);
-  const at = server.nodes.findIndex((node) => addressOf(node) === after);
-  server.nodes =
-    at === -1
-      ? [...server.nodes, made]
-      : [...server.nodes.slice(0, at + 1), made, ...server.nodes.slice(at + 1)];
-  return { id, words_revision: "1" };
-}
-
-type Turn = (request: WriteRequest) => Promise<void> | undefined;
-
-function moving(turn: Turn = () => undefined): Server["reply"] {
-  const made = new Map<string, unknown>();
-  return async (server, request) => {
-    const key = server.sent.at(-1)?.key ?? "";
-    await turn(request);
-    if (isMove(request)) {
-      const ops = (request.body as { readonly ops: readonly MoveOp[] }).ops;
-      let nodes = server.nodes;
-      for (const op of ops) nodes = movedOn(nodes, op);
-      server.nodes = nodes;
-      return {
-        nodes: ops.map((op) => {
-          const node = nodes.find((each) => addressOf(each) === op.node);
-          return { address: op.node, revision: node?.revision ?? "", state: node?.state ?? "live" };
-        }),
-      };
-    }
-    if (isCreate(request)) {
-      if (!made.has(key)) made.set(key, created(server, request.body, `c-made-${made.size + 1}`));
-      return made.get(key);
-    }
-    return stores(server, request);
-  };
-}
-
-function gated(server: Server): {
-  readonly land: () => Promise<void>;
-  readonly refuse: (error: Error) => Promise<void>;
-} {
-  const gates: { readonly resolve: () => void; readonly reject: (error: Error) => void }[] = [];
-  server.reply = moving((request) => {
-    if (!isMove(request)) return undefined;
-    const { promise, reject, resolve } = Promise.withResolvers<void>();
-    gates.push({ reject, resolve });
-    return promise;
-  });
-  let ended = 0;
-  const next = async () => {
-    await waitFor(() => expect(gates.length).toBeGreaterThan(ended));
-    ended += 1;
-    return gates[ended - 1];
-  };
-  return {
-    land: async () => (await next())?.resolve(),
-    refuse: async (error) => (await next())?.reject(error),
-  };
-}
-
-const ids = (tree: Tree): string[] =>
-  [...tree.view.container.querySelectorAll<HTMLElement>('[role="treeitem"][data-tree-row]')].map(
-    (row) => row.getAttribute("data-tree-row") ?? ""
-  );
-
-function drawn(tree: Tree): string[] {
-  const rows = tree.view.container.querySelectorAll<HTMLElement>(
-    '[role="treeitem"][data-tree-row]'
-  );
-  return [...rows].map((row) => {
-    const box = row.querySelector<HTMLTextAreaElement>("textarea:not([data-tree-negative])");
-    return box?.value ?? row.querySelector("[data-tree-words]")?.textContent?.trim() ?? "";
-  });
-}
-
-const serverOrder = (server: Server) => server.nodes.map(rowOf);
-
-function watchOrder(tree: Tree): { readonly orders: string[][]; readonly stop: () => void } {
-  const orders: string[][] = [];
-  const take = () => {
-    const now = ids(tree);
-    if (orders.at(-1)?.join() !== now.join()) orders.push(now);
-  };
-  take();
-  const observer = new MutationObserver(take);
-  observer.observe(tree.view.container, { childList: true, subtree: true });
-  return { orders, stop: () => observer.disconnect() };
-}
-
-function caret(): {
-  readonly row: string | null;
-  readonly at: number | null;
-  readonly to: number | null;
-} {
-  const box = document.activeElement;
-  if (!(box instanceof HTMLTextAreaElement)) return { at: null, row: null, to: null };
-  const row = box.closest("[data-tree-row]")?.getAttribute("data-tree-row") ?? null;
-  return { at: box.selectionStart, row, to: box.selectionEnd };
-}
-
-async function caretIn(tree: Tree, id: string, start: number, end = start) {
-  const field = await editRow(tree, id);
-  act(() => field.setSelectionRange(start, end));
-  return field;
-}
-
-async function selectRow(tree: Tree, id: string) {
-  const row = tree.row(id);
-  act(() => row.focus());
-  await waitFor(() => expect(row.getAttribute("aria-selected")).toBe("true"));
-}
 
 const MOVES = new Set(["up", "down", "indent", "outdent"]);
 const menuMoves = () =>

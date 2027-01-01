@@ -1,15 +1,11 @@
 import { type AssembledTree, isRemoved, type TreeRow, wroteBy } from "./assemble";
 import { kindsUnder, placeAmong, underAddress } from "./tree-lines";
+import type { NodeMove, NodePlace } from "./tree-node-acts";
 import { TREE_WORDS } from "./tree-words";
-import type { NodePlace } from "./useNodeActs";
 
 export type MoveWay = "indent" | "outdent" | "up" | "down";
 
-export interface MovePlaces {
-  readonly address: string;
-  readonly to: NodePlace;
-  readonly back: NodePlace;
-}
+export type MovePlaces = NodeMove;
 
 export interface MoveGround {
   readonly issueKey: string;
@@ -19,11 +15,17 @@ export interface MoveGround {
   readonly zoom: string | null;
 }
 
-export function movePlaces(
-  { issueKey, mayWrite, reader, tree, zoom }: MoveGround,
-  row: TreeRow,
-  way: MoveWay
-): MovePlaces | string {
+function nodeAbove(tree: AssembledTree, id: string | null): string | null {
+  const found = id === null ? null : tree.rows.get(id);
+  return found?.kind === "answer" ? found.parent : id;
+}
+
+interface Mover {
+  readonly address: string;
+  readonly takes: (parent: TreeRow | undefined) => boolean;
+}
+
+function moverOf({ issueKey, mayWrite, reader, tree }: MoveGround, row: TreeRow): Mover | string {
   const kind = row.kind;
   const writes = kind === "requirement" || kind === "check";
   if (!writes && kind !== "post" && kind !== "question") {
@@ -34,10 +36,6 @@ export function movePlaces(
     return TREE_WORDS.reports.notYours;
   }
   if (!writes && !wroteBy(row, reader)) return TREE_WORDS.reports.notYours;
-  const nodeAbove = (id: string | null): string | null => {
-    const found = id === null ? null : tree.rows.get(id);
-    return found?.kind === "answer" ? found.parent : id;
-  };
   const takes = (parent: TreeRow | undefined): boolean => {
     if (kind !== "post") return kindsUnder(parent).includes(kind);
     if (parent === undefined) return true;
@@ -47,11 +45,27 @@ export function movePlaces(
     }
     return parent.state !== "deleted";
   };
+  return { address, takes };
+}
+
+export function mayStandUnder(ground: MoveGround, row: TreeRow, parent: string | null): boolean {
+  const mover = moverOf(ground, row);
+  return (
+    typeof mover !== "string" &&
+    mover.takes(parent === null ? undefined : ground.tree.rows.get(parent))
+  );
+}
+
+export function movePlaces(ground: MoveGround, row: TreeRow, way: MoveWay): MovePlaces | string {
+  const { issueKey, tree, zoom } = ground;
+  const mover = moverOf(ground, row);
+  if (typeof mover === "string") return mover;
+  const { address, takes } = mover;
   const siblingsOf = (parent: string | null): readonly string[] =>
     parent === null ? tree.roots : (tree.rows.get(parent)?.children ?? []);
   const placeIn = (parent: string | null, above: string | null): NodePlace | undefined =>
     placeAmong(issueKey, tree, parent, above);
-  const standing = nodeAbove(row.parent);
+  const standing = nodeAbove(tree, row.parent);
   if (!takes(standing === null ? undefined : tree.rows.get(standing))) {
     return TREE_WORDS.reports.standsNowhere;
   }
@@ -73,10 +87,10 @@ export function movePlaces(
     return to === undefined ? TREE_WORDS.reports.standsNowhere : { address, back, to };
   }
   const held = standing;
-  if (held === null || held === nodeAbove(zoom)) return TREE_WORDS.reports.topLevel;
+  if (held === null || held === nodeAbove(tree, zoom)) return TREE_WORDS.reports.topLevel;
   const parent = tree.rows.get(held);
   if (parent === undefined) return TREE_WORDS.reports.standsNowhere;
-  const out = nodeAbove(parent.parent);
+  const out = nodeAbove(tree, parent.parent);
   const over = out === null ? undefined : tree.rows.get(out);
   if (out !== null && over === undefined) return TREE_WORDS.reports.standsNowhere;
   if (!takes(over)) return TREE_WORDS.reports.standsNowhere;
