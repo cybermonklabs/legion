@@ -89,6 +89,7 @@ export function IssueClaimControl({
   }
   return (
     <div className="contents" ref={claimLeft}>
+      <span>Claimed by</span>
       <ClaimChip author claim={issue.claim} inRow liveness={issue} />
       <PaletteScope name="page">
         <TextButton
