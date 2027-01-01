@@ -186,7 +186,7 @@ type TestServerOptions struct {
 	Store               *store.Store
 	Telemetry           *telemetry.Reader
 	Settle              time.Duration
-	// recipientsAtCommit is DISPATCH_RECIPIENTS_AT_COMMIT=on.
+	// RecipientsAtCommit is DISPATCH_RECIPIENTS_AT_COMMIT=on.
 	RecipientsAtCommit     bool
 	DocumentClock          clock.Clock
 	Identity               identity.Identity
