@@ -158,6 +158,9 @@ func TestPermanentRefusalTellsAConflictByItsCode(t *testing.T) {
 	if _, permanent := PermanentRefusal(&Error{Status: 409, Code: ParentContended, Message: "retry"}); permanent {
 		t.Fatal("409 PARENT_CONTENDED read as permanent")
 	}
+	if _, permanent := PermanentRefusal(&Error{Status: 428, Code: "PRECONDITION_REQUIRED", Message: "name the version"}); !permanent {
+		t.Error("an upload that names no version of the document it replaces is asked again, want its refusal final")
+	}
 	if _, permanent := PermanentRefusal(&Error{Status: 409, Code: "ISSUE_CLOSED", Message: "issue is closed"}); !permanent {
 		t.Fatal("409 ISSUE_CLOSED read as an outage to ride out")
 	}

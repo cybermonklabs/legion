@@ -124,6 +124,9 @@ func (c *tokenComparison) same(left, right *Node) (bool, error) {
 }
 
 func (c *tokenComparison) sameOutsideChildren(left, right *Node) (bool, error) {
+	if left.Text != right.Text && utf8.ValidString(left.Text) && utf8.ValidString(right.Text) {
+		return false, nil
+	}
 	var err error
 	if c.left, err = c.encoder.node(c.left[:0], withoutChildren(left)); err != nil {
 		return false, err

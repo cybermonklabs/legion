@@ -52,7 +52,7 @@ func plantFilterUnconfirmed(t *testing.T) {
 		}
 	})
 	unjudged = b.logCount(causeFilterUnjudged, s.id)
-	if err := c.a.consumers.UpdateFilter(testwait.Context(t), s.id, []string{contracts.LegacyAgentSubject(s.id)}); err != nil {
+	if _, err := c.a.consumers.UpdateFilter(testwait.Context(t), s.id, []string{contracts.LegacyAgentSubject(s.id)}); err != nil {
 		t.Fatalf("set the consumer's filter before B's refollow: %v", err)
 	}
 	if err := b.deps.consumers.refollow(testwait.Context(t), b.deps, s.id); err != nil {
