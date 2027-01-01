@@ -197,9 +197,15 @@ func withEndedPod(obs observation, s *sandbox, loc runtime.Locator) observation 
 	if end := endedPod(s, loc); end != "" {
 		obs.PodEnd = end
 		obs.Detail += fmt.Sprintf("; pod %s had ended before a launch replaced it: %s", loc.Sandbox.PodUID, end)
-		if s.Annotations[frozenPodAnnotation] == loc.Sandbox.PodUID {
-			obs.Cause.Kind = runtime.DeathPodFroze
-		}
+	}
+	return withFrozenPod(obs, s, loc)
+}
+
+// withFrozenPod gives the end of a pod that the daemon ended for its silence that cause, whatever the pod became
+// meanwhile, since the daemon counted it for the pod.
+func withFrozenPod(obs observation, s *sandbox, loc runtime.Locator) observation {
+	if s != nil && s.Annotations[frozenPodAnnotation] == loc.Sandbox.PodUID {
+		obs.Cause.Kind = runtime.DeathPodFroze
 	}
 	return obs
 }
@@ -234,7 +240,7 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		ended.initFailed = initExit != nil && pod.DeletionTimestamp == nil
 		ended.markOutOfMemory(pod, ranOutOfMemory)
 		ended.PodEnd = runtime.PodEnd(pod.Status.Reason, pod.Status.Message)
-		return ended
+		return withFrozenPod(ended, v.sandbox, loc)
 	}
 	if endAskedFor(v.sandbox, loc) {
 		return withEndedPod(observe(runtime.Gone, "the daemon asked for the end of pod %s (uid %s)", name, pod.UID), v.sandbox, loc)

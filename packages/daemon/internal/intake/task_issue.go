@@ -1158,7 +1158,24 @@ func TaskParentSuperseded(ctx context.Context, read func(context.Context, string
 	return superseded, err
 }
 
+func ReadNewestStatusChangeThrough(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (*StatusChangeTo, error) {
+	var events []json.RawMessage
+	if err := walkTaskIssueRawRange(ctx, read, issue, after, through, func(raw json.RawMessage, _ dispatchEvent) error {
+		events = append(events, raw)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return NewestStatusChangeUpTo(events, through)
+}
+
 func walkTaskIssueRange(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, observe func(dispatchEvent) error) error {
+	return walkTaskIssueRawRange(ctx, read, issue, after, through, func(_ json.RawMessage, event dispatchEvent) error {
+		return observe(event)
+	})
+}
+
+func walkTaskIssueRawRange(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, observe func(json.RawMessage, dispatchEvent) error) error {
 	for after < through {
 		start := after
 		page, err := read(ctx, issue, after)
@@ -1177,7 +1194,7 @@ func walkTaskIssueRange(ctx context.Context, read func(context.Context, string, 
 				return fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
 			}
 			after = event.Seq
-			if err := observe(event); err != nil {
+			if err := observe(raw, event); err != nil {
 				return err
 			}
 		}

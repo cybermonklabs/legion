@@ -187,6 +187,37 @@ func TestAPodThatAnEarlierDaemonEndedForItsSilenceIsNoEndFromOutside(t *testing.
 	}
 }
 
+func TestAFrozenPodThatEndedBeforeTheNextLookIsStillTheCauseOfItsAgentsEnd(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, froze string
+		phase       corev1.PodPhase
+		want        bool
+	}{
+		{"its containers failed", recorded, corev1.PodFailed, true},
+		{"its containers succeeded", recorded, corev1.PodSucceeded, true},
+		{"an earlier pod froze, and this one failed", "uid-pod-earlier", corev1.PodFailed, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			labels, name := claimLabels(claim.RoleTester), SandboxName(workerToken)
+			s := sandboxObject(t, name, sandboxUID, modeSuspended, labels)
+			s.SetAnnotations(map[string]string{endedPodAnnotation: tc.froze, frozenPodAnnotation: tc.froze,
+				endedPodEndAnnotation: "the launcher of pod p on node n did not answer" + endedForSilence})
+			pod, deleted := podObject(name, recorded, sandboxUID, labels, runningStatus()), metav1.NewTime(rigNow)
+			pod.DeletionTimestamp, pod.Status.Phase = &deleted, tc.phase
+			g := newRig(t, []k8sruntime.Object{s, pod}, withoutController())
+			g.awaitEndReading(recorded)
+
+			obs := g.observed(rolesLocator(workerToken, recorded))
+
+			if froze := obs.Cause.Kind == runtime.DeathPodFroze; obs.Kind != runtime.Gone || froze != tc.want {
+				t.Errorf("observed %+v, want Gone, and as the end of a frozen pod: %t", obs, tc.want)
+			}
+		})
+	}
+}
+
 func TestAReportThatWaitsKeepsNoFrozenPodAndALostConnectionEndsNone(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(takesReports))

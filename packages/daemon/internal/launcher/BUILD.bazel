@@ -258,6 +258,7 @@ go_test(
         "session_store_test.go",
         "sessionpeer_linux_test.go",
         "sessionpeer_test.go",
+        "testpg_collision_linux_test.go",
         "testpg_disk_test.go",
         "testpg_recovery_test.go",
         "testpg_reset_line_test.go",

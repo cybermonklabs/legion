@@ -197,6 +197,18 @@ func TestThreeFailuresOfAPodInARowStopItsIssueAndTellTheController(t *testing.T)
 			r.freezes("uid-1")
 			r.startFailsIn("uid-1", tester)
 		}, false},
+		{"two failed starts of one agent, and a pod that froze while only another agent waited in it", func(r *failedPodRig) {
+			r.startFailsIn("uid-1", architect)
+			r.startFailsIn("uid-2", architect)
+			r.startFailsIn("uid-3", tester)
+			r.freezes("uid-3")
+		}, true},
+		{"two failed starts of one agent, the second in a pod that froze while another agent waited in it too", func(r *failedPodRig) {
+			r.startFailsIn("uid-1", architect)
+			r.startFailsIn("uid-2", architect)
+			r.startFailsIn("uid-2", tester)
+			r.freezes("uid-2")
+		}, false},
 		{"a finished turn between the second and the third failed start", func(r *failedPodRig) {
 			r.startFails(tester)
 			r.startFails(tester)
@@ -307,6 +319,10 @@ func TestAStoppedPodGoesOnWhenSomebodyLetsItOrAnAgentIsReady(t *testing.T) {
 			if r.stopped("LEGION-2") {
 				t.Fatal("the starts of LEGION-2 are stopped too")
 			}
+			// A start that was on its way at the stop fails after it.
+			r.startFails(claim.RoleImplementer)
+			r.startFails(claim.RoleTester)
+			r.want(1, true, "after two late failed starts")
 
 			tc.ends(r)
 
@@ -318,6 +334,22 @@ func TestAStoppedPodGoesOnWhenSomebodyLetsItOrAnAgentIsReady(t *testing.T) {
 			r.want(2, true, "after a third more failed start")
 		})
 	}
+}
+
+func TestAFailureFromBeforeAnAgentWasReadyAgainIsNotInTheNewCount(t *testing.T) {
+	t.Parallel()
+	r := newFailedPodRig(t)
+	for range 3 {
+		r.startFails(claim.RoleTester)
+	}
+	late := runtime.PodFailure{Issue: "LEGION-1", Claim: mustClaimToken(t, "LEGION-1", claim.RoleImplementer), WaitedIn: "uid-stuck", At: r.now.Add(time.Second)}
+	r.ready(claim.RoleArchitect)
+	r.record(late)
+	r.startFails(claim.RoleImplementer)
+	r.startFails(claim.RoleImplementer)
+	r.want(1, false, "after one late failure and two new ones")
+	r.startFails(claim.RoleImplementer)
+	r.want(2, true, "after a third new failure")
 }
 
 func TestAFailedStartThatTheStoreRefusesIsCountedLater(t *testing.T) {

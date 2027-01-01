@@ -46,8 +46,10 @@ When the pod itself fails, no agent of the issue can act, so no agent is charged
 The daemon counts the failure for the pod, and tells the project's controller after `launch_failure_limit` failures of one of these kinds:
 
 - Failures in a row: the old pod did not go, no new pod came, the pod ended before its launcher ran, its launcher did not answer in time, or the pod stopped answering before one of its agents finished a turn.
+
 - Updates in a row whose old pod did not go.
-- Pods of the issue that stopped answering within a day. The daemon ends each such pod.
+
+- Pods of the issue that stopped answering within a day, each of which the daemon ends.
 
 Each agent of the issue waits for the same pod, so only the failed starts of the agent with the most count.
 A start that waited in a pod and the end of that pod are one failure.
@@ -58,8 +60,11 @@ The other issues go on.
 The issue goes on when one of these happens:
 
 - The controller or a person retries one agent of the issue.
+
 - The controller asks for the issue, or for each stopped issue of the project (`POST /legion/v1/issues/retry`, with `issue` or `all`).
+
 - An agent of the issue was ready after all.
+
 - The issue is stopped, closed or moved out of the workflow, and starts again later.
 
 The architect and each worker then go on with the tasks and conversations that they had, and the count starts at zero.

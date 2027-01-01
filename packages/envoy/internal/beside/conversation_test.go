@@ -87,6 +87,51 @@ func TestAMessageWhileIdleStartsATurn(t *testing.T) {
 	require.Equal(t, 2, h.turns)
 }
 
+func TestAQuietMessageIsTakenBackBeforeTheLauncherHasIt(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	r := join(t, h)
+	r.Put(Message{ID: "news", Blocks: textBlocks("text of news"), Quiet: true}, func(string) { r.settled.Add("news") })
+	testwait.Eventually(t, "the launcher to say that it has no turn for it", func() bool { return r.TakeBack("news") })
+	r.put("m1")
+	h.waitFor("m1")
+	h.save()
+	r.wantSettled("m1")
+	h.end(acp.StopReasonEndTurn)
+	require.Equal(t, []string{"m1"}, h.said())
+	require.False(t, r.TakeBack("news"), "it is gone")
+}
+
+func TestAMessageOnItsWayIsNotTakenBack(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.fates["news"] = "silent"
+	r := join(t, h)
+	r.Put(Message{ID: "news", Blocks: textBlocks("text of news"), Quiet: true}, func(string) {})
+	h.awaitAsked(1)
+	require.False(t, r.TakeBack("news"))
+}
+
+// The model may have read it, although the launcher holds it back now.
+func TestAMessageThatTheLauncherHadIsNotTakenBack(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.begin()
+	r := join(t, h)
+	r.Put(Message{ID: "news", Blocks: textBlocks("text of news"), Quiet: true}, func(string) { r.settled.Add("news") })
+	h.waitFor("news")
+	require.False(t, r.TakeBack("news"))
+	h.end(acp.StopReasonCancelled)
+	testwait.Eventually(t, "the message to wait for the next turn", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return !r.runs && r.entry("news").state == held
+	})
+	require.False(t, r.TakeBack("news"))
+	h.begin()
+	h.waitFor("news")
+}
+
 func TestATurnThatBeginsInBetween(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
@@ -743,6 +788,24 @@ func TestARefusedMessageComesAgainLaterAndHoldsUpNoOther(t *testing.T) {
 	require.GreaterOrEqual(t, time.Since(began), longestWait, "a refused message must not come again at once")
 	h.save()
 	r.wantSettled("m1")
+}
+
+// The second can say that the first is over.
+func TestQuietMessagesKeepTheirOrderAlsoAfterARefusal(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.begin()
+	h.refuses["loss"] = true
+	r := join(t, h)
+	for _, id := range []string{"loss", "again"} {
+		r.Put(Message{ID: id, Blocks: textBlocks("text of " + id), Quiet: true}, func(string) {})
+	}
+	r.put("m1")
+	h.waitFor("m1")
+	h.mu.Lock()
+	delete(h.refuses, "loss")
+	h.mu.Unlock()
+	h.waitFor("m1", "loss", "again")
 }
 
 func TestMessagesWaitShortlyWhileAdmissionIsClosed(t *testing.T) {

@@ -363,10 +363,6 @@
                       {
                         "key": "github-renames",
                         "path": "architect/gh/renames.txt"
-                      },
-                      {
-                        "key": "prepush-repositories",
-                        "path": "architect/gh/prepush-repositories.txt"
                       }
                     ],
                     "name": "legion-legion-legion-208-architect-boot"
@@ -398,10 +394,6 @@
                       {
                         "key": "github-renames",
                         "path": "planner/gh/renames.txt"
-                      },
-                      {
-                        "key": "prepush-repositories",
-                        "path": "planner/gh/prepush-repositories.txt"
                       }
                     ],
                     "name": "legion-legion-legion-208-planner-boot"
@@ -433,10 +425,6 @@
                       {
                         "key": "github-renames",
                         "path": "implementer/gh/renames.txt"
-                      },
-                      {
-                        "key": "prepush-repositories",
-                        "path": "implementer/gh/prepush-repositories.txt"
                       }
                     ],
                     "name": "legion-legion-legion-208-implementer-boot"
@@ -468,10 +456,6 @@
                       {
                         "key": "github-renames",
                         "path": "tester/gh/renames.txt"
-                      },
-                      {
-                        "key": "prepush-repositories",
-                        "path": "tester/gh/prepush-repositories.txt"
                       }
                     ],
                     "name": "legion-legion-legion-208-tester-boot"
@@ -503,10 +487,6 @@
                       {
                         "key": "github-renames",
                         "path": "reviewer/gh/renames.txt"
-                      },
-                      {
-                        "key": "prepush-repositories",
-                        "path": "reviewer/gh/prepush-repositories.txt"
                       }
                     ],
                     "name": "legion-legion-legion-208-reviewer-boot"
@@ -538,10 +518,6 @@
                       {
                         "key": "github-renames",
                         "path": "merger/gh/renames.txt"
-                      },
-                      {
-                        "key": "prepush-repositories",
-                        "path": "merger/gh/prepush-repositories.txt"
                       }
                     ],
                     "name": "legion-legion-legion-208-merger-boot"

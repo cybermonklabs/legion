@@ -80,6 +80,16 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 		Scan(&ready, &turn, &stopped, &told); err != nil {
 		return fmt.Errorf("read what the agents of %s did since its pod failed: %w", f.Issue, err)
 	}
+	if stopped.Unix() > 0 && ready.After(stopped) {
+		// That agent ended the stop, so the count starts at zero there, and the stop is forgotten with it.
+		if err := record.ForgetPodFailures(ctx, tx, f.Issue); err != nil {
+			return err
+		}
+		if !f.At.After(ready) {
+			return nil
+		}
+		stopped = ready
+	}
 	at := f.At.UTC().Format(time.RFC3339Nano)
 	source, key := record.PodStartFailedSource, strings.Join([]string{string(f.Claim), f.WaitedIn, at}, "/")
 	switch {
@@ -139,8 +149,8 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 
 // countPodFailures counts the failures in a row since inRow, the tries of an update since updates and the
 // frozen pods since freezes, and forgets the older ones. Each agent of the pod fails its own start, so the
-// failed starts of one agent count, those of the agent with the most. A pod that a start waited in and that
-// was found frozen too is one failure.
+// failed starts of one agent count, with each frozen pod that this agent did not wait in: a pod that its start
+// waited in and that was found frozen too is one failure. The agent with the most gives the number.
 func countPodFailures(ctx context.Context, tx pgx.Tx, issue string, inRow, updates, freezes time.Time) (count podCount, err error) {
 	if _, err := tx.Exec(ctx, `delete from processed_events where starts_with(event_id, $1 || '/') and (
 		source = $2 and processed_at <= $6 or source = $3 and processed_at <= least($6, $8) or
@@ -152,9 +162,11 @@ func countPodFailures(ctx context.Context, tx pgx.Tx, issue string, inRow, updat
 	if err := tx.QueryRow(ctx, `with failed as (
 			select source, processed_at, string_to_array(event_id, '/') as part from processed_events
 			where source in ($2, $3, $4, $5) and starts_with(event_id, $1 || '/')),
-		starts as (select part[2] as agent, part[3] as pod from failed where source = $2 and processed_at > $6)
-		select coalesce((select max(n) from (select count(*) as n from starts group by agent) agents), 0)
-				+ (select count(*) from failed where source = $3 and processed_at > $6 and part[2] not in (select pod from starts)),
+		starts as (select part[2] as agent, part[3] as pod from failed where source = $2 and processed_at > $6),
+		froze as (select part[2] as pod from failed where source = $3 and processed_at > $6),
+		agents as (select agent, count(*) as n from starts group by agent)
+		select greatest((select count(*) from froze), (select max(n + (select count(*) from froze
+				where not exists (select 1 from starts where starts.agent = agents.agent and starts.pod = froze.pod))) from agents)),
 			(select count(*) from failed where source = $5 and processed_at > $7),
 			(select count(*) from failed where source in ($3, $4) and processed_at > $8)`, issue,
 		record.PodStartFailedSource, record.PodFrozeSource, record.PodFrozeLaterSource, record.PodUpdateFailedSource,
