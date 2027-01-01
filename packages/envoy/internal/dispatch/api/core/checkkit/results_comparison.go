@@ -252,9 +252,9 @@ func (c *ComparisonReader) Answer(ctx context.Context, check *displaymodel.Check
 // what CI says of the checks that CI proves. CI goes last, because choosing a comparison can learn
 // that a merged pull request is another issue's, which moves the heads that CI is read at. That
 // holds for a check without a result too, so it is chosen for like the others. Where two
-// merges or more were compared, the choices of the checks after the merge are then forgotten, and each
-// of those checks is chosen for again when it is answered: an answer can learn that one merge of the
-// issue holds another, and the choice for the next check depends on that.
+// merges or more were compared, the choices of the checks after the merge are then forgotten and made
+// again as those checks are answered, one for all that share a `when` and a repository: an answer can
+// learn that one merge of the issue holds another, and a later choice depends on that.
 func (c *ComparisonReader) PrepareAnswers(ctx context.Context, issueKey string, checks []displaymodel.CheckBlock, gate *CiGate) error {
 	c.settleComparisons(ctx, checks)
 	c.prefetchBranchComparisons(ctx, checks)

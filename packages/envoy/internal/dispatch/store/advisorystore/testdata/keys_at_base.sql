@@ -747,6 +747,19 @@ select pg_advisory_xact_lock(hashtextextended('interaction:' || :'item', 0)) \g 
 select 'command-bar-item', 'exclusive', 'transaction', 'item=' || :'item', * from fixture_advisory_locks;
 rollback;
 
+-- c67bbc91ab6a, the lock of one session and of one person that person_nodes_lock takes
+-- (internal/dispatch/store/migrations/20261231213000_person_nodes.up.sql), which that commit's code
+-- does not take
+begin;
+select pg_advisory_xact_lock(hashtext('person-nodes-session'), hashtext(:'session') & 255) \g /dev/null
+\echo '# captured at c67bbc91ab6a (standalone SQL capture on an isolated database)'
+select 'person-nodes-session', 'exclusive', 'transaction', 'value=' || :'session', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_advisory_xact_lock(hashtext('person-nodes-person'), hashtext(:'login') & 255) \g /dev/null
+select 'person-nodes-person', 'exclusive', 'transaction', 'value=' || :'login', * from fixture_advisory_locks;
+rollback;
+
 -- 9add27a3 internal/dispatch/api/test_reports.go:520,538, the lock of a repository's test reports,
 -- which a report's write takes as its turn opens (store.LockAdvisory), before the owner locks of the
 -- issues it can append to; a repository spelled in mixed case, which the key spells in lower case

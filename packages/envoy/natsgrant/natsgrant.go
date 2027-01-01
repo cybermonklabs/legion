@@ -703,18 +703,19 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // of its own kind (KindDispatchListener): of the grant that every listener starts from (listenerGrant),
 // what this listener uses. It receives no webhook, takes no broker token and holds no session's
 // consumer, so of the CI state, merge state and spent-proof buckets it holds only what raises their
-// copies and makes the last of them, and nothing of the refusal history or the last-seen records. It
+// copies and makes the last of them, and nothing of the refusal history. Of the last-seen bucket it
+// leaves out the create alone: it answers Dispatch from the records, and a role claim sent to it
+// refreshes the claimant's entry and its last-seen record. It
 // keeps listenerGrant's denies but that of Dispatch's whole lane, and denies the resume lane too, since
 // a listener writes that lane only where it deletes a session's consumer.
 //
 // Of Dispatch's lane it writes the copies that its send route stores for Dispatch, each for one
 // session, on the subject that native.DispatchAgentSubject makes: Dispatch names a project in the send,
 // or none (contracts.NoProject). Nothing else of that lane is its to write, since Dispatch's outbox
-// publishes the events there. A deny beats an allow in NATS, so in place of the lane's one deny it has
-// several: one for each number of tokens after bus.DispatchTopicPrefix but those copies' three, one for
-// each other family that contracts.SubjectProjectFamilies names, and one for DaemonEngineSubjects. They
-// leave open a subject with three tokens there whose family neither of the two names. The publish route
-// refuses every topic of the lanes of Dispatch, GitHub and CI itself, those copies' subjects too.
+// publishes the events there. A deny beats an allow in NATS, so it denies each other family of the lane
+// by name, and each subject of the lane with fewer or more tokens than those copies have. That leaves
+// open one with as many, in a family that contracts.SubjectProjectFamilies does not name. The publish
+// route refuses every topic of the lanes of Dispatch, GitHub and CI itself, those copies' subjects too.
 //
 // It adds the origin record of a direct send, which Dispatch makes through this listener, the read of
 // the stream's consumer names, which a start that owns the stream makes (migrationNames), the two
@@ -729,7 +730,7 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // in Dispatch cannot take a role from an agent at work.
 func DispatchListener(machineID string, storeWords []string) Permissions {
 	grant := publishing(listenerGrant(machineID), dispatchLane)
-	unused := slices.Concat(Refusals(machineID), LastSeen())
+	unused := append(Refusals(machineID), jsAPI+"STREAM.CREATE."+kvStream+bus.LastSeenBucket)
 	copied := []string{jsAPI + "STREAM.CREATE." + kvStream + bus.DPoPProofBucket}
 	for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.DPoPProofBucket} {
 		unused = append(unused, KVWrite(bucket)...)
