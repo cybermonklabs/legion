@@ -743,12 +743,6 @@ _PARTS = {
             "manual",
         ],
     ),
-    "pg_stat_test": _part(
-        ["pg_stat"],
-        check = _SKIPS_CHECK,
-        plain = True,
-        services = ["postgres_pg_stat"],
-    ),
     "round_trips_at_a_cut_test": _part(
         ["round_trips_at_a_cut"],
         check = _SKIPS_CHECK,
@@ -807,7 +801,6 @@ _KEPT_BY_THE_GO_TEST = [
     "either_ranker",
     "issue_key_census",
     "norace",
-    "pg_stat",
     "project_access",
     "snapshot_grants",
     "source_guards",

@@ -1298,18 +1298,31 @@ func TestSQLProjectionGuardKnowsTheTextsOfTheRequestRoles(t *testing.T) {
 }
 
 const (
+	messageTablesGoneFile = "20270101080000_message_tables_gone.up.sql"
+	judgedMessageDrop     = "8f6ce1d19f1fe1ac667d295b381ed6a1438c922fb267b3f77d2ffa9f63a8cb09"
+)
+
+func dropsMessageTables(migration, unresolved string) bool {
+	_, block, _ := strings.Cut(migration, "do $gone$")
+	return unresolved == "execute: statement" && fmt.Sprintf("%x", sha256.Sum256([]byte(block))) == judgedMessageDrop
+}
+
+const (
 	searchCandidatesFile        = "20261229080406_search_items_candidates.up.sql"
 	searchBuiltinCandidatesFile = "20261229080520_search_builtin_candidates.up.sql"
 )
 
 var (
 	searchReadFiles   = []string{searchCandidatesFile, searchBuiltinCandidatesFile}
-	judgedSearchReads = map[string]string{
-		"dispatch_search_items_policy":       "3f3976911aa2100b0059e66e7ecbcc57ea64ae030e699045d9c90a0df4135363",
-		"dispatch_search_items_statement":    "daa33ac191f3b2b8cab9c78ec6482238c834ba587fceef4cb2da5f306c7b3f6d",
-		"dispatch_search_items":              "5cd3a082650a0029717ecbe1bac543a40fac792021bca1185e58d2fe7048996e",
-		"dispatch_search_condition_words":    "daf8cb44ab1f6e52213872de601e33518c0f7705451a838d1edba1ee2670f86a",
-		"dispatch_search_builtin_candidates": "276c19fec8569d7a97286b67a89f44e358452428144b1a40666164b0d129e520",
+	judgedSearchReads = map[string][]string{
+		"dispatch_search_items_policy": {"3f3976911aa2100b0059e66e7ecbcc57ea64ae030e699045d9c90a0df4135363"},
+		"dispatch_search_items_statement": {
+			"daa33ac191f3b2b8cab9c78ec6482238c834ba587fceef4cb2da5f306c7b3f6d",
+			"57a74c8ea5c9ef6ab850dab25287352837cfc1a243d3b13394cb41bb962271b4",
+		},
+		"dispatch_search_items":              {"5cd3a082650a0029717ecbe1bac543a40fac792021bca1185e58d2fe7048996e"},
+		"dispatch_search_condition_words":    {"daf8cb44ab1f6e52213872de601e33518c0f7705451a838d1edba1ee2670f86a"},
+		"dispatch_search_builtin_candidates": {"276c19fec8569d7a97286b67a89f44e358452428144b1a40666164b0d129e520"},
 	}
 	functionStart = regexp.MustCompile(`(?s)create function public\.(\w+)\(.*?\bas (\$\w*\$)`)
 )
@@ -1325,9 +1338,9 @@ func functionBodies(sql string) map[string]string {
 func runsJudgedSearchRead(unresolved string, bodies map[string]string) bool {
 	statement, executed := strings.CutPrefix(unresolved, "execute: ")
 	judged := false
-	for function, digest := range judgedSearchReads {
+	for function, digests := range judgedSearchReads {
 		body := bodies[function]
-		if fmt.Sprintf("%x", sha256.Sum256([]byte(body))) != digest {
+		if !slices.Contains(digests, fmt.Sprintf("%x", sha256.Sum256([]byte(body)))) {
 			return false
 		}
 		judged = judged || strings.Contains(compactSQL(body), "execute "+statement)

@@ -274,7 +274,6 @@ go_library(
         "related_terms.go",
         "related_terms_refresh.go",
         "release_one_capture.go",
-        "release_one_statements.go",
         "removed_in_batch.go",
         "reply_quote.go",
         "request_keys.go",

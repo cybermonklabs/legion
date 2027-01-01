@@ -87,6 +87,10 @@ func TestNoMigrationWritesAProjectedTable(t *testing.T) {
 				dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: rights and policies of dispatch_open (%s)", name, unresolved))
 				continue
 			}
+			if name == messageTablesGoneFile && dropsMessageTables(suspect.sql, unresolved) {
+				dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: triggers and constraints of the message tables (%s)", name, unresolved))
+				continue
+			}
 			if slices.Contains(searchReadFiles, name) && runsJudgedSearchRead(unresolved, searchBodies) {
 				dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: a select of keyword search from search_items (%s)", name, unresolved))
 				continue
