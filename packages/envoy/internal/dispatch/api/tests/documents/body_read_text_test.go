@@ -89,7 +89,7 @@ func TestAProblemFormRouteRefusesAnUnreadableBodyInFixedWords(t *testing.T) {
 
 // A multipart upload whose body read fails partway, or whose body the client cuts short, is refused
 // 400 REQUEST_BODY_UNREADABLE on a route in the problem form, in fixed words, as a problem, not as
-// an invalid multipart body.
+// an invalid multipart body, wherever in the body the read ends.
 // Neither the answer nor the API's log names the failed read's words, and the log records the code
 // and the operation.
 //
@@ -104,21 +104,26 @@ func TestAProblemFormUploadRefusesAnInterruptedMultipartBodyInFixedWords(t *test
 		t.Fatalf("create project: status=%d body=%s", created.Code, created.Body.String())
 	}
 	const boundary = "interrupted-upload"
-	start := "--" + boundary + "\r\n" +
+	fields := "--" + boundary + "\r\n" +
 		"Content-Disposition: form-data; name=\"name\"\r\n\r\nnotes.md\r\n" +
-		"--" + boundary + "\r\n" +
-		"Content-Disposition: form-data; name=\"file\"; filename=\"notes.md\"\r\n" +
-		"Content-Type: text/markdown\r\n\r\n# Notes\n"
-	for name, cause := range map[string]error{
-		"the read fails":           errors.New("read tcp 10.0.0.7:443->10.0.0.9:51234: connection reset by peer " + canary),
-		"the client cuts it short": io.ErrUnexpectedEOF,
+		"--" + boundary + "\r\n"
+	for place, start := range map[string]string{
+		"inside the name of a part's header":  "--" + boundary + "\r\nContent-Dispo",
+		"inside the value of a part's header": fields + "Content-Disposition: form-data; na",
+		"inside the file": fields + "Content-Disposition: form-data; name=\"file\"; filename=\"notes.md\"\r\n" +
+			"Content-Type: text/markdown\r\n\r\n# Notes\n",
 	} {
-		t.Run(name, func(t *testing.T) {
-			request := httptest.NewRequest(http.MethodPost, "/api/v2/projects/UPLD/artifacts", &bodyCutMidway{start: start, cause: cause})
-			request.Header = apitest.AsUser("alice")
-			request.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
-			holdUnreadableBody(t, logged, handler, request, canary, "POST /api/v2/projects/{key}/artifacts")
-		})
+		for name, cause := range map[string]error{
+			"the read fails":           errors.New("read tcp 10.0.0.7:443->10.0.0.9:51234: connection reset by peer " + canary),
+			"the client cuts it short": io.ErrUnexpectedEOF,
+		} {
+			t.Run(name+" "+place, func(t *testing.T) {
+				request := httptest.NewRequest(http.MethodPost, "/api/v2/projects/UPLD/artifacts", &bodyCutMidway{start: start, cause: cause})
+				request.Header = apitest.AsUser("alice")
+				request.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
+				holdUnreadableBody(t, logged, handler, request, canary, "POST /api/v2/projects/{key}/artifacts")
+			})
+		}
 	}
 }
 
