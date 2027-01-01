@@ -34,7 +34,14 @@ async function startsBack(host: PiHost, services: Services): Promise<{ readonly 
   console.log(`native-way-back-check ${JSON.stringify(checked).slice(0, 2_500)}`);
   assert.equal(checked.code, 0, `The session could not go back: ${JSON.stringify(checked).slice(0, 2_500)}`);
   const from = Date.now();
-  const going = goesBack(services, host.id, [], LONGEST_MOVE_MS + 20 * 60_000).then((end) => ({ ...end, tookMs: Date.now() - from }));
+  const begun = async (): Promise<Ran> => {
+    for (let tries = 1; ; tries += 1) {
+      const end = await goesBack(services, host.id, [], LONGEST_MOVE_MS + 20 * 60_000);
+      if (tries === 6 || end.code === 0 || !`${end.out}${end.err}`.includes("is changing its consumer at this moment")) return end;
+      await Bun.sleep(5_000);
+    }
+  };
+  const going = begun().then((end) => ({ ...end, tookMs: Date.now() - from }));
   going.catch(() => undefined);
   return { going };
 }
@@ -58,7 +65,8 @@ async function liveView(scenarios: PiScenarios, host: PiHost, path: string): Pro
   const { relay, model } = scenarios;
   const from = relay.turns.length;
   const unwatch = relay.watchTurns(host.id);
-  const mine = (): readonly Json[] => relay.turns.slice(from).filter(({ session }) => session === host.id).map(({ frame }) => frame);
+  const isOnNative = path === "native" && servicesOf(scenarios).nativeServers !== undefined;
+  const mine = (): readonly Json[] => relay.turns.slice(from).filter((row) => row.session === host.id && row.isOnNative === isOnNative).map(({ frame }) => frame);
   try {
     const { busy } = await scenarios.busyTurn(host).catch((error: unknown) => {
       throw new Error(`The live view on ${path} shows no running turn: ${String(error).slice(0, 600)}; frames: ${JSON.stringify(mine()).slice(0, 600)}`);
@@ -89,10 +97,12 @@ async function byTheRelayAlone(scenarios: PiScenarios, host: PiHost, stores: Sto
   record(join(host.dir, "relay-arrivals.jsonl"), { at: Date.now(), ...came });
   console.log(`native-relay-arrival ${JSON.stringify(came)}`);
   assert(came.relayFrames > 0, `The relay did not carry ${words} after the way back`);
+  await scenarios.relay.settled(host.id, words);
+  assert.equal(came.copies ?? 0, 0, `A mailbox of native also holds ${words} after the way back`);
 }
 
 async function rowsOf(scenarios: PiScenarios, host: PiHost, all: readonly string[]): Promise<Record<string, number>> {
-  return Object.fromEntries(await Promise.all(all.map(async (words) => [words, (await scenarios.rows(host, words)).length] as const)));
+  return Object.fromEntries(await Promise.all(all.map(async (words) => [words, (await scenarios.rows(host, words)).flatMap((row) => JSON.stringify(row).split("envoy:\\n")).filter((card) => card.includes(words)).length] as const)));
 }
 
 /**
@@ -228,7 +238,7 @@ export async function piStopsAfterTheWayBack(scenarios: PiScenarios, dir: string
     assert.deepEqual(stopped.withdrawn, [id], "The Stop does not name exactly the person's waiting message as taken back");
     assert.deepEqual(found.rows, { [first]: 1, [taken]: 0, [onTheRelay]: 1, [late]: 1 }, "The message that the person took back shows, or another one does not show once");
     assert.equal(found.asked, 0, "The model read the message that the person took back");
-    assert(told.attempts.every(({ withdrawn }) => withdrawn === true), `Dispatch does not say that the message was taken back: ${JSON.stringify(told)}`);
+    assert(told.attempts.length > 0 && told.attempts.every(({ withdrawn }) => withdrawn === true), `Dispatch does not say that the message was taken back: ${JSON.stringify(told)}`);
   } finally {
     unwatch();
   }
@@ -251,66 +261,6 @@ async function podsKeep(services: Services, projects: string): Promise<void> {
   rmSync(has, { force: true });
   writeFileSync(join(services.tokens, "broker-projects"), `${projects}\n`, { mode: 0o600 });
   await until("the broker to start with the other projects", () => (existsSync(has) && readFileSync(has, "utf8").trim() === projects ? true : undefined), 120_000);
-}
-
-/** A private project is taken from the agent while one of its messages waits behind a running turn. The message never shows, also not after a start. */
-export async function piLosesAProject(scenarios: PiScenarios, dir: string): Promise<void> {
-  const services = servicesOf(scenarios);
-  const { relay, model, door } = scenarios;
-  const issue = await relay.ensureIssue(PRIVATE, "An issue of a private project");
-  await asThePerson(scenarios, "PUT", `/api/v2/projects/${PRIVATE}/access`, { visibility: "private" });
-  const host = scenarios.pi(dir, { environment: UNHURRIED });
-  const stores = await startNative(scenarios, host);
-  const log = (): string => host.programLog().slice(-3_000);
-  const isShown = (words: string, ms: number): Promise<true> => until(`the conversation to show ${words}`, async () => ((await scenarios.rows(host, words)).length > 0 ? true : undefined), ms, log);
-  await host.prompt(`HOST-RECORDS-FOLLOW:notifications.dispatch.issue.${PRIVATE}.${issue}.comment.created`);
-  await until("the list to name the private topic", async () => ((await stores.list())?.includes(issue) ? true : undefined), 120_000, log);
-  const allowed = marker("private-while-allowed");
-  await relay.commentIssue(issue, allowed);
-  await isShown(allowed, 180_000).catch((error: unknown) => {
-    throw new Refusal(`The agent gets no message of the private project while it has it, so its absence later proves nothing: ${String(error).slice(0, 900)}`);
-  });
-
-  const unwatch = relay.watchTurns(host.id);
-  const { busy } = await scenarios.busyTurn(host).finally(unwatch);
-  const waits = marker("private-and-waiting");
-  await relay.commentIssue(issue, waits);
-  await until("the mailbox to hold the private message", async () => ((await stores.copies(waits)).length > 0 ? true : undefined), 120_000);
-  const open = marker("open-and-waiting");
-  await relay.publish(host.id, open);
-  await until("the mailbox to hold the other message", async () => ((await stores.copies(open)).length > 0 ? true : undefined), 120_000);
-  await Bun.sleep(REACHES_MS);
-  const before = { rows: await rowsOf(scenarios, host, [waits, open]), asked: door.requests(waits).length };
-  if (Object.values(before.rows).some((count) => count > 0)) throw new Refusal(`A message does not wait behind the turn: ${JSON.stringify(before)}`);
-  const takenAt = Date.now();
-  await podsKeep(services, "NAT");
-  const isTold = async (): Promise<number | undefined> => (/can no longer see project PRIV/.test(`${await host.stored("records")}${await host.stored("transcript")}`) ? Date.now() - takenAt : undefined);
-  const toldMs = await until("the host to hear that the project is gone", isTold, NEXT_LOGIN_MS, log).catch(() => null);
-  console.log(`native-project-taken ${JSON.stringify({ toldMs })}`);
-  if (toldMs === null) throw new Refusal("The host never heard that the project is gone, while the turn still held the message back");
-  model.release(busy);
-  await isShown(open, 300_000);
-  const late = marker("private-and-late");
-  await relay.commentIssue(issue, late);
-  const later = marker("open-and-later");
-  await relay.publish(host.id, later);
-  await isShown(later, 300_000);
-  await Bun.sleep(LATE_COPY_MS);
-  await host.capture("after-the-loss");
-  await host.kill();
-  await startNative(scenarios, host, true);
-  const last = marker("open-after-one-more-start");
-  await relay.publish(host.id, last);
-  await isShown(last, 13 * 60_000);
-  await Bun.sleep(LATE_COPY_MS);
-  await host.capture("final-native");
-  const told = (await scenarios.rows(host, "can no longer see project PRIV")).length;
-  const found = { toldMs, told, rows: await rowsOf(scenarios, host, [allowed, waits, open, late, later, last]), asked: { waits: door.requests(waits).length, late: door.requests(late).length } };
-  record(join(host.dir, "lost-project.jsonl"), { at: Date.now(), ...found });
-  console.log(`native-lost-project ${JSON.stringify(found)}`);
-  assert.deepEqual(found.rows, { [allowed]: 1, [waits]: 0, [open]: 1, [late]: 0, [later]: 1, [last]: 1 }, "A private message shows after the project was taken away, or another one does not show once");
-  assert.deepEqual(found.asked, { waits: 0, late: 0 }, "The model read a private message after the project was taken away");
-  assert.equal(told, 1, `The agent reads ${told} times that the project is gone`);
 }
 
 export interface LostProject {

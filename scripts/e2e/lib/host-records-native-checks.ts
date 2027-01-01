@@ -29,6 +29,8 @@ export interface NativeSession {
   readonly kill: () => Promise<void>;
   /** Whether the next start leaves the native servers out of the program's setting, so that the session works on the relay. */
   readonly onRelay: (isOnRelay: boolean) => void;
+  /** What the program itself holds behind the running turn, where the host says it. */
+  readonly held?: (words: string) => Promise<unknown>;
   /** Ends the program by SIGTERM, and waits until the plugin has ended by itself, so that it can save and sign off. Refuses where one of them does not. */
   readonly stopInOrder: () => Promise<Json>;
   /** A turn that the model holds open, and how it goes on. */

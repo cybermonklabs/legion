@@ -36,10 +36,10 @@ async function stopsInOrder(host: PiHost, log: () => string): Promise<Json> {
 }
 
 /** Oh My Pi's program behind its RPC, with its journal in a file. */
-function piNative(scenarios: PiScenarios, dir: string): NativeSession {
+function piNative(scenarios: PiScenarios, dir: string, environment?: Readonly<Record<string, string>>): NativeSession {
   servicesOf(scenarios);
   const { rig, relay, model, door } = scenarios;
-  const host = scenarios.pi(dir);
+  const host = scenarios.pi(dir, environment === undefined ? undefined : { environment });
   let now = host.id;
   const log = (): string => host.programLog().slice(-3_000);
   const journalOf = (session: string): Promise<string> => (session === host.id ? host.journal() : host.journal(session).catch(() => ""));
@@ -95,6 +95,7 @@ function piNative(scenarios: PiScenarios, dir: string): NativeSession {
       now = host.id;
       await host.start(true, undefined, false);
     },
+    held: async () => (await host.state()).queued,
     oldMayTakeIt: false,
     rows: async (session) =>
       piEntries(await journalOf(session))
@@ -115,3 +116,5 @@ export const piGapsOnNative = (scenarios: PiScenarios, dir: string): Promise<voi
 export const piEndsWithUnreadMail = (scenarios: PiScenarios, dir: string): Promise<void> => endsUnreadOnNative(piNative(scenarios, dir));
 export const piOriginOnNative = (scenarios: PiScenarios, dir: string): Promise<void> => originOnNative(piNative(scenarios, dir));
 export const piMovesThereAndBack = (scenarios: PiScenarios, dir: string): Promise<void> => movesThereAndBack(piNative(scenarios, dir));
+/** The turn stands until the next login names the smaller list of projects, and Oh My Pi must not give it up. */
+export const piLosesAProject = (scenarios: PiScenarios, dir: string): Promise<void> => losesAProject(piNative(scenarios, dir, { PI_STREAM_IDLE_TIMEOUT_MS: "0", PI_STREAM_FIRST_EVENT_TIMEOUT_MS: "0" }));

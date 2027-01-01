@@ -85,8 +85,8 @@ import {
   piRetryKilledAtTheRow,
 } from "./host-records-retry-in-the-other-mode";
 import { piBeginsOnNative, piClearsAgainOnNative, piClearsOnNative, piClearsRegisteredLate, piKilledOnNative, piMovesToNative } from "./host-records-pi-real-native";
-import { piGoesBackToTheRelay, piLosesAProject, piStopsAfterTheWayBack } from "./host-records-pi-way-back";
-import { piEndsWithUnreadMail, piGapsOnNative, piOriginOnNative, piMovesThereAndBack } from "./host-records-pi-native-checks";
+import { piGoesBackToTheRelay, piStopsAfterTheWayBack } from "./host-records-pi-way-back";
+import { piEndsWithUnreadMail, piGapsOnNative, piOriginOnNative, piLosesAProject, piMovesThereAndBack } from "./host-records-pi-native-checks";
 import { roleMessage } from "./host-records-role";
 
 export type PiSchedule = Schedule & { readonly host: "pi" };

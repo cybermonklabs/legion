@@ -107,7 +107,7 @@ export class Relay {
           record(evidence, { kind: "reply", ...row });
         },
       });
-    const followsTurns = (of: NatsConnection): void => void of.subscribe("agentstream.*.frames", {
+    const followsTurns = (of: NatsConnection, isOnNative: boolean): void => void of.subscribe("agentstream.*.frames", {
       callback(error, message) {
         if (error) {
           relay.failure = error;
@@ -117,6 +117,7 @@ export class Relay {
           at: Date.now(),
           session: message.subject.split(".")[1],
           frame: message.json<Json>(),
+          isOnNative,
         };
         if (relay.receiptObserver) {
           relay.receiptObserver.turn(row);
@@ -126,13 +127,13 @@ export class Relay {
         record(evidence, { kind: "host-frame", ...row });
       },
     });
-    followsTurns(relay.connection);
+    followsTurns(relay.connection, false);
     const services: Json = rig.realServices ? JSON.parse(readFileSync(rig.realServices, "utf8")) : {};
     if (services.nativeServers && services.clientsSeedFile) {
       // A session on native shows its turns on the native servers alone.
       relay.ofNativeTurns = await connectAs(services.nativeServers, services.clientsSeedFile);
       relay.further.push(relay.ofNativeTurns);
-      followsTurns(relay.ofNativeTurns);
+      followsTurns(relay.ofNativeTurns, true);
       await relay.ofNativeTurns.flush();
     }
     await relay.connection.flush();

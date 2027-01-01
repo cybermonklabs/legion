@@ -58,6 +58,8 @@ export class PiModelDoor {
       headers: { "content-type": "application/json" },
       body,
       signal: request.signal,
+      // Bun ends a silent answer after five minutes, and the model can hold a turn for longer.
+      timeout: false,
     });
   }
   private asked(messages: readonly Json[]): AskedCall | undefined {
