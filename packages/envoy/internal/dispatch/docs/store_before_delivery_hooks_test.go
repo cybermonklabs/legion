@@ -818,8 +818,8 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 			_ = connection.Close()
 			t.Fatal("a socket that came to the failed instance joined it: the close of its room would end it with no close frame")
 		}
-		if response == nil || response.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("a socket that came to the failed instance was answered %v (%v), want the refused upgrade's 401", response, err)
+		if response == nil || response.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("a socket that came to the failed instance was answered %v (%v), want 503", response, err)
 		}
 		_ = response.Body.Close()
 	})

@@ -4,6 +4,7 @@ import {
   type ListboxSearchProps,
   PaletteEnd,
   PaletteScope,
+  type RestoreFocus,
   scrollToShow,
   shownSpan,
   ToolbarButton,
@@ -21,6 +22,7 @@ import {
   useState,
 } from "react";
 
+import { appKeymap } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { pageHairBorder, pagePaperBg } from "../theme/classes";
 import {
@@ -33,7 +35,7 @@ import {
 import { type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
 import { FieldChoice, FieldClear, FieldEmpty, FieldFailure, FieldSearch } from "./field-list";
-import { armHeldControl, armPickFrom, focusLost } from "./focus-place";
+import { armHeldControl, armPickFrom, focusLost, keepRepeatsAway } from "./focus-place";
 import { PanelPopover } from "./PanelPopover";
 import type { PanelDismissal } from "./PanelPopoverBody";
 import { TruncatedText } from "./TruncatedText";
@@ -61,6 +63,32 @@ type Awaiting =
   | { readonly cleared: true };
 
 export type ListClosing = PanelDismissal | "pick" | "trigger";
+
+export type MenuControl = { readonly restoreFocusTo?: RestoreFocus } & (
+  | { readonly onOpenChange: (open: boolean) => void; readonly open: boolean }
+  | { readonly onOpenChange?: (open: boolean) => void; readonly open?: undefined }
+);
+
+export function useMenuOpen(
+  { onOpenChange, open: asked }: MenuControl,
+  held: boolean
+): readonly [boolean, (open: boolean) => void] {
+  const [open, setOpen] = useState(false);
+  const refused = asked === true && !open && held;
+  if (asked !== undefined && asked !== open && !refused) setOpen(asked);
+  const refuse = useEffectEvent(() => onOpenChange?.(false));
+  useEffect(() => {
+    if (refused) refuse();
+  }, [refused]);
+  return [
+    open,
+    (next) => {
+      if (next && held) return;
+      if (asked === undefined) setOpen(next);
+      onOpenChange?.(next);
+    },
+  ];
+}
 
 export interface ListMarks {
   readonly search?: Readonly<Record<`data-${string}`, string>>;
@@ -108,6 +136,7 @@ interface SharedProps {
   readonly triggerAriaLabel?: string;
   readonly triggerClassName?: string;
   readonly triggerDescribedBy?: string;
+  readonly triggerRef?: RefObject<HTMLButtonElement | null> | undefined;
   readonly triggerTextClassName?: string;
   readonly triggerTitle?: string;
   readonly wholeWords?: boolean;
@@ -123,8 +152,11 @@ interface MultipleProps extends SharedProps {
 
 interface SingleProps extends SharedProps {
   readonly mode: "single";
+  readonly menuKeys?: boolean;
   readonly onCreate?: (value: string) => boolean;
   readonly onPick: (value: string) => void;
+  readonly optionShortcut?: (value: string) => string | undefined;
+  readonly restoreFocusTo?: RestoreFocus;
   readonly value?: string;
 }
 
@@ -178,6 +210,12 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     wholeWords,
   } = props;
   const single = props.mode === "single";
+  const { menuKeys, optionShortcut, restoreFocusTo }: Partial<SingleProps> =
+    props.mode === "single" ? props : {};
+  const optionOfKey = (key: string) =>
+    optionShortcut === undefined
+      ? undefined
+      : options.find((option) => optionShortcut(option) === key);
   const clearable = props.mode !== "single" && (props.clearable ?? true);
   const selected =
     props.mode !== "single" ? props.selected : props.value === undefined ? [] : [props.value];
@@ -199,12 +237,15 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const optionId = (value: string) => `${id}-option-${encodeURIComponent(value)}`;
   const [query, setQuery] = useState("");
   const [activeValue, setActiveValue] = useState<string | null | undefined>(undefined);
-  const triggerRef = useRef<HTMLButtonElement>(null);
+  const ownTriggerRef = useRef<HTMLButtonElement>(null);
+  const triggerRef = props.triggerRef ?? ownTriggerRef;
   const openerRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const wasOpen = useRef(false);
   const opensOn = useRef<string | undefined>(undefined);
+  const opensAt = useRef<string | undefined>(undefined);
   const opensWith = useRef("");
+  const backTo = useRef<{ readonly named: ReturnType<RestoreFocus> } | null>(null);
   const opening = useRef<Opening | null>(null);
   const awaiting = useRef<Awaiting | null>(null);
 
@@ -247,7 +288,12 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       : (loadingMessage ??
         (rows.length === 0 && visibleDisabledOption === undefined ? emptyMessage : undefined));
 
-  const giveBack = () => {
+  const giveBack = (): HTMLElement | null => {
+    backTo.current ??= { named: restoreFocusTo?.() };
+    const { named } = backTo.current;
+    if (named === false) return null;
+    named?.focus({ preventScroll: true });
+    if (named != null && document.activeElement === named) return named;
     const opener = anchorRef === undefined ? triggerRef.current : openerRef.current;
     opener?.focus({ preventScroll: true });
     return opener;
@@ -255,9 +301,11 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const isPicked = (value: string) =>
     selected.some((current) => normalizeValue(current) === normalizeValue(value));
   const armPick = (opener: HTMLElement | null) => {
-    if (opener === null) return;
-    if (anchorRef === undefined) armPickFrom(opener);
-    else {
+    if (anchorRef === undefined) {
+      for (const held of new Set([opener, triggerRef.current])) {
+        if (held !== null) armPickFrom(held);
+      }
+    } else if (opener !== null) {
       const panel = inputRef.current?.closest<HTMLElement>('[role="dialog"]') ?? null;
       if (panel !== null) armHeldControl(opener, panel);
       armHeldControl(opener);
@@ -304,21 +352,22 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       openerRef.current = null;
       return;
     }
+    backTo.current = null;
     if (openerRef.current === null) {
       openerRef.current =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
     }
-    const value = opensOn.current;
+    const value = opensAt.current ?? opensOn.current;
+    opensAt.current = undefined;
     setQuery(opensWith.current);
     setActiveValue(value);
     opening.current =
       value === undefined ? null : { among: null, query: opensWith.current, resized: null, value };
     opensWith.current = "";
   }, [open]);
+  const returnLost = useEffectEvent(giveBack);
   useEffect(() => {
-    if (!open && wasOpen.current && focusLost()) {
-      triggerRef.current?.focus({ preventScroll: true });
-    }
+    if (!open && wasOpen.current && focusLost()) returnLost();
     wasOpen.current = open;
   }, [open]);
 
@@ -335,8 +384,12 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     const arrow = event.key === "ArrowDown" || event.key === "ArrowUp";
     const typed = !event.altKey && event.key.length === 1 && event.key !== " ";
     if (open || (!arrow && !typed)) return;
+    if (menuKeys && typed && appKeymap.effectOf(event.nativeEvent) !== undefined) return;
     event.preventDefault();
-    if (typed) {
+    const keyed = typed ? optionOfKey(event.key) : undefined;
+    if (keyed !== undefined) {
+      opensAt.current = keyed;
+    } else if (typed) {
       opensWith.current = event.key;
       onQueryChange?.(event.key);
     }
@@ -458,6 +511,23 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (inputMethodKey(event)) return;
+    const modified = event.altKey || event.ctrlKey || event.metaKey;
+    const keyed = modified ? undefined : optionOfKey(event.key);
+    if (keyed !== undefined) {
+      event.preventDefault();
+      const row = document.getElementById(optionId(keyed));
+      if (row === null || event.repeat) return;
+      keepRepeatsAway(event.nativeEvent);
+      row.click();
+      return;
+    }
+    const toEnd = event.key === "End";
+    if (menuKeys && (toEnd || event.key === "Home") && !modified && !event.shiftKey) {
+      event.preventDefault();
+      const row = toEnd ? rows.at(-1) : rows[0];
+      if (row !== undefined) markActive(row);
+      return;
+    }
     if (event.key === "ArrowDown" && rows.length > 0) {
       event.preventDefault();
       const index = activeRow === undefined ? -1 : rows.indexOf(activeRow);
@@ -524,8 +594,12 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     ...(single ? { [CONTROL_NAME_ATTRIBUTE]: triggerName } : {}),
     ...marks?.trigger,
     onClick: () => {
-      if (open) onOpenChange(false, "trigger");
-      else onOpenChange(true);
+      if (!open) {
+        onOpenChange(true);
+        return;
+      }
+      onOpenChange(false, "trigger");
+      if (restoreFocusTo !== undefined) giveBack();
     },
     onFocus: (event: FocusEvent<HTMLButtonElement>) => {
       if (!wasOpen.current) onTriggerFocus?.(event.relatedTarget);
@@ -596,6 +670,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
             childrenAtOnce
             dialog={anchorRef !== undefined}
             focusOnOpen={focusOnOpen}
+            giveBack={restoreFocusTo === undefined ? undefined : giveBack}
             id={panelId}
             label={anchorRef === undefined ? undefined : label}
             onOpenChange={onOpenChange}
@@ -640,6 +715,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                       onClickCapture={(event) => noteFocusedRow(event, option)}
                       onMouseDown={(event) => event.preventDefault()}
                       selected={isPicked(option)}
+                      shortcut={optionShortcut?.(option)}
                       whole={wholeWords}
                       words={words}
                     />

@@ -45,9 +45,29 @@ claude-envoy is the same design for Claude Code.
   The session's follows have one queue; its unfollows, a person's unsubscribe and each change of a task subagent share the other.
   A person's unsubscribe and the registrations wait for each other at the listener, since a registration that was sent first can still name the topic.
   A task subagent whose follow it ends gets a notice in its own conversation, since only the process knows that follow.
+  What it ends there is decided by the names that the subagent asked for, not by those of the session.
   A task subagent's topics and private address and the topics that a resume or Dispatch takes away wait under the same limit, since each wait keeps the next change of its topic waiting.
   What a tool takes back after a failed registration has only what is left of that tool's limit.
   A session this process left keeps its role topics at the listener, where the posts stored for it wait until it runs again and learns who holds the role, and the session the process moved to is owed none of them.
+
+- The start of a session, and a switch of the host to another session, wait for their reconcile pass only until the pass releases them (`releaseStart` of the pass's handle, `src/registration-state.ts`).
+  Oh My Pi runs the next plugin's `session_start` and takes no Enter until this one returns, and it awaits `session_switch` the same way.
+  The pass releases them when the read of the session's records first yields (`RecordLoopSlice`, `src/host-records.ts`), and when its own first NATS dial fails and is dialed again.
+  A journal small enough to be read in one slice never yields, so its start still waits for the whole pass.
+  The extension tests' harness gives that slice no spent time unless a test paces the read, so a slow machine does not end a start early or hold a read on the test's clock.
+  A redial of another dial, such as the one that opens the relay subject again, does not end that wait.
+  The redials of a refused connection can take the pass's whole dial budget, 25 s.
+  The pass goes on after the start: it registers once a redial connects, and each later pass, such as the Legion plugin's claim, waits behind it in the queue, so a start that waits for that claim still waits for the redials.
+  Where the start's session is open when the pass ends, also after the host left it and came back, the pass tells it when it gave up and tries again every 15 s; where another session is open then, the pass tells neither session anything and does not try again.
+  A pass whose own first dial opens keeps the start waiting for the whole pass.
+  A switch of the host that keeps the session id waits behind a pass that still reads the records, since the queue runs one pass at a time.
+  A switch to another session id closes the records that are still read for the session it leaves, so its pass does not wait behind that read.
+
+- While the records of a session are read, the plugin takes in no mail for it: the relay is made only after the read.
+  An Envoy tool called once the read has released a start or a switch waits for the read, ends with the call's abort signal, and refuses where the read fails or has not ended after 30 s, since a tool can change the follows that the takeover writes.
+  A tool called before that release, or during a read of another pass, such as the heartbeat's after the relay closed, does not wait for it.
+  A run that starts meanwhile writes its first entry after the read, and every other read or write of these records waits for it too.
+  A session switch or a closed record runtime ends the read and its takeover at the next slice, and a write checks both directly before the host appends its entry.
 
 - Before `envoy_role_set` asks the listener for a role, the plugin saves a note of the role, the time and the role that the session leaves for it in the session file (`envoy-role-asked`, `src/asked-role.ts`), and it does not ask while Oh My Pi has not saved the note.
   Any answer settles the note with an entry that asks for no role, and a granted role does so only after its topics are registered; a Stop does not settle it, and neither does a move to another session, whose file is not the note's.
@@ -129,11 +149,15 @@ claude-envoy is the same design for Claude Code.
   That covers a comment too, since a repeat of a person's words is found by id, recipient and attempt, not by their kind.
   Each imported record gets a new id, since a later takeover can compute the same content again and the records refuse a used id on another record.
   The follow times are saved with a relay position only when they changed, so a position without them leaves the times saved before it as they are.
-  A fork inherits the newest follows and unfollows in the copied journal, whether a replay-state entry or host records hold them.
+  A fork inherits the newest follows, the names that the agent asked for and the unfollows in the copied journal, whether a replay-state entry or host records hold them.
   It inherits no relay position, handled-message records or native consumer identity from the original session.
   A later release's entries that name the fork still belong to it; the copied prefix does not erase them.
   An older plugin's note of an attempt names no session, so it counts as the parent's where it is older than the fork or a later entry of the older plugin names another session, and otherwise as the fork's own.
   A card in the copied conversation counts as shown in the fork, whichever session wrote it.
+  Takeover writes its completions in parts of at most 200 records, and writes the follows, relay position, attempts, commands and initialization last, in one part.
+  Only that last part holds an initialization, so a session whose process ended between parts still needs its takeover at the next start, and a fork still takes its follows from the copied journal.
+  The next takeover counts the completions written since the last initialization as its own: it leaves them out when it decides what was handled, and skips a card only where its whole set of names was written, so it ends where one takeover that was not stopped ends.
+  A walk of the journal yields between slices, one walk runs at a time, and a move of the branch during a walk makes the next read list the journal again.
   A returned command whose refusal is already in flight shares that answer without waiting for its old acceptance continuation, so later messages can reach the resumed session while the refusal and earlier save are held.
 
 - A person's message stays where a Stop finds it from its arrival until Oh My Pi queues it, or until the start of a shell command is saved, whatever it waits for: the records, a read of Dispatch, the accept, or another message's picture.
@@ -271,6 +295,8 @@ claude-envoy is the same design for Claude Code.
 
 - The agent stream's history source hands the same array of the active branch's messages, and only appends to it, while the branch only grows at its tip, as the publisher's page index needs; a branch move, a cut, or a runtime note that goes after a message it names hands a new array.
   The first watch's projection of the branch is made as the stream's walk of the whole transcript reads it, so the walk's slices of the event loop hold its work too.
+  The stream records the entries a turn adds from the host's live branch view (`getBranchView`), not a copy, because it records after every message and a copy of a long branch takes milliseconds; it copies the branch before a first projection or a rebuild of the stream, whose writes into the session would grow the view under them.
+  The look at what a transcript comes from reads the host's live list of entries (`getEntriesView`) for the same reason and keeps it no longer than the call; a host without that view gives a copy (`getEntries`).
 
 - What a transcript comes from is `incomplete` until a proof makes it `none` or `sessions` (`src/transcript-sources.ts`).
   A wrong `none` shows somebody a conversation that is hidden from them, and nobody can take it back; an `incomplete` too many costs a reader one session.

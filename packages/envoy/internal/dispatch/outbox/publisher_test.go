@@ -60,7 +60,7 @@ type deadlineWindow struct {
 	deadline func() time.Time
 }
 
-func (w deadlineWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) envoybustest.BatchSends {
+func (w deadlineWindow) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
 	if w.passed() {
 		answer := make(chan envoybustest.BatchOutcome, 1)
 		answer <- envoybustest.BatchOutcome{Err: fmt.Errorf("test window: %w", envoybustest.ErrWindowDeadline)}
@@ -94,6 +94,15 @@ func (w deadlineWindow) PublishStoredAsync(subject string, item contracts.Envelo
 		return answered(fmt.Errorf("test window: %w", envoybustest.ErrWindowDeadline))
 	}
 	return w.Sender.PublishStoredAsync(subject, item, msgID, identity)
+}
+
+func storedEnvelopes(items []envoybustest.BatchItem) []contracts.Envelope {
+	stored := make([]contracts.Envelope, len(items))
+	for i, item := range items {
+		stored[i] = item.Item
+		stored[i].Topic = item.Subject
+	}
+	return stored
 }
 
 func relayBatch(sends envoybustest.BatchSends, act func(envoybustest.BatchOutcome)) envoybustest.BatchSends {
@@ -2225,7 +2234,7 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(outboxTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	os.Exit(storetest.Main(m))
+	os.Exit(holdKeptCopiesFixture(storetest.Main(m)))
 }
 
 func waitFor(t testing.TB, what string, condition func() bool) {

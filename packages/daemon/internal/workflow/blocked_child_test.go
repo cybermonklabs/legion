@@ -97,7 +97,7 @@ func TestAChildReleasedWhileABlockerIsUnfinishedStaysAdmitted(t *testing.T) {
 	if got := phaseOf(t, pool, "LEGION-210"); got != phase.Planning {
 		t.Fatalf("the unblocked child = %s once the line reached it, want planning", got)
 	}
-	assertOutboxKinds(t, pool, []string{"supervise", "dispatch_status", "notice", "supervise"})
+	assertOutboxKinds(t, pool, []string{"supervise", "dispatch_status", "supervise"})
 }
 
 func TestAHeldChildStartsWhenItsLastBlockerCloses(t *testing.T) {
@@ -123,12 +123,10 @@ func TestAHeldChildStartsWhenItsLastBlockerCloses(t *testing.T) {
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Planning {
 		t.Fatalf("the child = %s once every issue it waited on is done, want planning", got)
 	}
-	assertOutboxKinds(t, pool, []string{"supervise", "dispatch_status", "notice", "supervise"})
+	assertOutboxKinds(t, pool, []string{"supervise", "dispatch_status", "supervise"})
 	assertPlannerStart(t, pool, "LEGION-209", 4)
-	want := "LEGION-209 starts planning under LEGION-208: it no longer waits on LEGION-300, LEGION-301: " +
-		"each is done or has its required merges on the default branch" + childStartedOwnership
-	if got := childStatusNotices(t, pool); len(got) != 1 || got[0] != want {
-		t.Fatalf("child-status notices = %#v, want one reading %q", got, want)
+	if got := childStatusNotices(t, pool); len(got) != 0 {
+		t.Fatalf("child-status notices = %#v, want none: the start asks nothing of the architect above", got)
 	}
 }
 
@@ -161,9 +159,8 @@ func TestAHeldChildWhoseLinksAreTakenOffStarts(t *testing.T) {
 		t.Fatalf("the child = %s once it names no blocker, want planning", got)
 	}
 	assertPlannerStart(t, pool, "LEGION-209", 4)
-	want := "LEGION-209 starts planning under LEGION-208: it reached the front of the waiting line and took an admission slot" + childStartedOwnership
-	if got := childStatusNotices(t, pool); len(got) != 1 || got[0] != want {
-		t.Fatalf("child-status notices = %#v, want one reading %q", got, want)
+	if got := childStatusNotices(t, pool); len(got) != 0 {
+		t.Fatalf("child-status notices = %#v, want none: the start asks nothing of the architect above", got)
 	}
 }
 
@@ -206,7 +203,7 @@ func TestTheGateOpeningDoesNotStartAHeldChild(t *testing.T) {
 	if got := phaseOf(t, pool, "LEGION-210"); got != phase.Planning {
 		t.Fatalf("the child that waits on nothing = %s once the line reached it, want planning", got)
 	}
-	assertOutboxKinds(t, pool, []string{"design_changes", "role_message", "design_gates_publish", "design_gates_publish", "design_gates_publish", "notice", "supervise", "dispatch_status", "notice", "supervise"})
+	assertOutboxKinds(t, pool, []string{"design_changes", "role_message", "design_gates_publish", "design_gates_publish", "design_gates_publish", "notice", "supervise", "dispatch_status", "supervise"})
 }
 
 func TestAnUnblockedChildWaitsForItsTreesGate(t *testing.T) {
@@ -381,11 +378,6 @@ func assertPlannerStart(t *testing.T, pool *pgxpool.Pool, issue string, generati
 		t.Fatalf("supervise row = %s %s %s at generation %d, want a planner start for %s at generation %d", gotIssue, op, role, gotGeneration, issue, generation)
 	}
 }
-
-const childStartedOwnership = ". Its own architect starts with it and owns it while that architect holds its role: its " +
-	"decomposition, its children and its acceptance. You hear its child-status and child-closed notices, a worker-died or " +
-	"worker-stalled of its architect, and its other notices while its architect does not hold its role, which the daemon's " +
-	"holdsRole decides"
 
 func childStatusNotices(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()

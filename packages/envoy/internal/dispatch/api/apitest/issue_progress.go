@@ -11,7 +11,7 @@ import (
 
 func ProgressOf(t *testing.T, handler http.Handler, key string) model.IssueProgress {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
+	response := DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"?include=children,progress", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read issue %s: status=%d body=%s", key, response.Code, response.Body.String())
 	}
