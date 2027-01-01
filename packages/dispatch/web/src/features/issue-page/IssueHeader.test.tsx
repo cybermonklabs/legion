@@ -809,10 +809,13 @@ test("Review keeps the primary document's chip when no gated step reviews it, wh
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["criteria"]);
+    ).toEqual(["spec", "criteria"]);
     expect(within(steps).getAllByText("Not requested").length).toBe(1);
-    expect(within(steps).queryByRole("button", { name: "Awaiting approval" })).toBeNull();
-    expect(await within(review).findByRole("button", { name: "Awaiting approval" })).not.toBeNull();
+    const spec = steps.querySelector<HTMLElement>('[data-approval-step="spec"]');
+    expect(spec, "Review draws no spec step").not.toBeNull();
+    expect(
+      await within(spec as HTMLElement).findByRole("button", { name: "Awaiting approval" })
+    ).not.toBeNull();
     expect(await within(review).findByRole("button", { name: "Approve" })).not.toBeNull();
     expect(within(review).getByRole("button", { name: "Request changes" })).not.toBeNull();
     expect(view.listProjects, "Details did not ask for the project list").toHaveBeenCalled();
