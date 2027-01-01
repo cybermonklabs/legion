@@ -158,6 +158,7 @@ import {
   type HandledIdentity,
   heldAs,
   isSameAttempt,
+  isSameMessage,
   MAY_BE_A_REPEAT,
   mayRepeat,
   repeats,
@@ -2894,35 +2895,41 @@ function installPersonTurns(
     return answer;
   };
 
-  const typedCommands = new Map<string, Promise<HandledOutcome>>();
+  const typedCommands = new Map<
+    string,
+    { readonly identity: HandledIdentity; readonly outcome: Promise<HandledOutcome> }
+  >();
+  const keyOf = ({ sessionId, person }: HandledIdentity): string | undefined =>
+    person && answerKey({ session_id: sessionId, message_id: person.id, attempt: person.attempt });
   const rememberTyped = (
     owner: Relay,
-    address: CommandAddress,
+    identity: HandledIdentity,
     typed: Promise<HandledOutcome | undefined>
   ): void => {
-    const key = answerKey(address);
+    const key = keyOf(identity);
+    if (key === undefined) return;
     const outcome = typed.then((ended) => {
       if (ended === undefined) throw new Error("the command has no outcome of its own");
       return ended;
     });
-    typedCommands.set(key, outcome);
+    typedCommands.set(key, { identity, outcome });
     const forget = (): void => {
-      if (typedCommands.get(key) === outcome) typedCommands.delete(key);
+      if (typedCommands.get(key)?.outcome === outcome) typedCommands.delete(key);
     };
     outcome.then(() => {
       if (relayOpen(owner)) forget();
     }, forget);
   };
   const keepTypedCommands = (owner: Relay): void => {
-    const { sessionID } = owner;
-    for (const { delivery, end } of unwritten.takeCommands(sessionID)) {
-      const { id, attempt } = delivery;
-      rememberTyped(owner, { session_id: sessionID, message_id: id, attempt }, end);
-    }
+    for (const { identity, end } of unwritten.takeCommands(owner.sessionID))
+      rememberTyped(owner, identity, end);
   };
-  const stillHandling = (address: CommandAddress): Promise<HandledOutcome> | undefined => {
-    const key = answerKey(address);
-    return answers.get(key) ?? typedCommands.get(key);
+  const stillHandling = (identity: HandledIdentity): Promise<HandledOutcome> | undefined => {
+    const key = keyOf(identity);
+    if (key === undefined) return undefined;
+    const typed = typedCommands.get(key);
+    const isItsText = typed !== undefined && isSameMessage(typed.identity, identity);
+    return answers.get(key) ?? (isItsText ? typed.outcome : undefined);
   };
 
   const refuseCommand = (
@@ -3241,6 +3248,7 @@ function installPersonTurns(
   const runTypedInput = (
     owner: Relay,
     sendUserInput: NonNullable<PiApi["sendUserInput"]>,
+    identity: HandledIdentity,
     delivery: DispatchDelivery,
     turn: AcceptedUserTurn,
     prepared: PreparedContent,
@@ -3301,7 +3309,7 @@ function installPersonTurns(
       await unwritten.turnEnded(turn.messageId, outcome);
       return outcome;
     });
-    if (command) rememberTyped(owner, address, typed);
+    if (command) rememberTyped(owner, identity, typed);
   };
 
   const isHumanDispatchCard = (rendered: RenderInboundResult): boolean => {
@@ -4850,6 +4858,7 @@ function* handPersonTurn(
     runTypedInput(
       owner,
       sendUserInput,
+      identity,
       accepted.delivery,
       isRepeat ? { ...turn, body: said } : turn,
       { content, pictures: delivery.shown },
@@ -5017,6 +5026,11 @@ function installDelivery(
       : undefined;
     if (movedBtw !== undefined) return movedBtw.result;
     const identity = frameIdentity(session, rendered, relayed);
+    const onNative = vars.way?.transport.untilEnded(identity);
+    if (onNative !== undefined) {
+      relayed.release();
+      await onNative;
+    }
     const placed = Promise.withResolvers<void>();
     const admitted = Promise.withResolvers<void>();
     const effect = Promise.withResolvers<HandledOutcome>();
@@ -9187,9 +9201,7 @@ function installMailHarness(
       },
       post: (delivery, result, client) =>
         underWay(session, () => postReply(delivery, result, session, client)),
-      stillHandling: ({ person }) =>
-        person &&
-        stillHandling({ session_id: session, message_id: person.id, attempt: person.attempt }),
+      stillHandling,
       commandKind,
       dispatch,
       controllerWord: (rendered) => controllerWord(session, rendered),
