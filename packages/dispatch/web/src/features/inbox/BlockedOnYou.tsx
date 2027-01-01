@@ -2,11 +2,11 @@ import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
 import type { CredentialRequests } from "../../api/credential-pending";
 import { readsOnePerson } from "../../api/inbox-one-read";
 import type { CredentialPendingRow, InboxRow } from "../../api/types";
+import type { WaitingPlan } from "../../api/waiting-plans";
 import { compactAgeWords } from "../../components/list/relative-time";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { isMine } from "./sections";
 import { isSnoozed } from "./snooze";
-import type { WaitingPlan } from "./waiting-plans";
 
 export function waitingOnHuman<
   T extends Pick<InboxRow, "waiting_on"> & Partial<Pick<InboxRow, "snoozed_until">>,

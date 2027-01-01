@@ -1,11 +1,11 @@
 import { useRef, useState } from "react";
 
 import { refusedOutright } from "../../api/client";
+import { planSizeWords } from "../../api/waiting-plans";
 import { newSendKey } from "../../lib/send-key";
 import type { RunContext } from "../going/plan-card/run-api";
 import { type ChangeRun, startChangeRun } from "../going/plan-card/run-api";
 import type { ApprovalMode } from "../going/RunControls";
-import { planSizeWords } from "../inbox/waiting-plans";
 
 export interface NewIssueWrite {
   readonly context: RunContext;

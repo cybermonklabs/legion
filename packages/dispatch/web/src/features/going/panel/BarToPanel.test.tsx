@@ -2,10 +2,8 @@ import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
 import { act, screen, within } from "@testing-library/react";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
-import { userPreferenceStorageKey } from "../../../hooks/userPreference";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
-  ASKER,
   answered,
   box,
   flush,
@@ -24,8 +22,6 @@ import { changePlan, planRow } from "../plan-card/plan-fixture";
 
 const QUESTION = "what is open on DEMO-1";
 
-const CARD_KEY = userPreferenceStorageKey(ASKER, "search.answer-card");
-
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -36,7 +32,6 @@ beforeEach(() => {
 
 afterEach(() => {
   realClock();
-  window.localStorage.removeItem(CARD_KEY);
 });
 
 function bar(): HTMLElement | null {
@@ -142,7 +137,6 @@ test("a run whose end the bar showed leaves no chip once the bar closes", async 
 });
 
 test("Open in panel on the answer card closes the bar and runs the question at the side", async () => {
-  window.localStorage.setItem(CARD_KEY, "on");
   const shell = openShell();
   try {
     await typeInBar(shell, QUESTION);

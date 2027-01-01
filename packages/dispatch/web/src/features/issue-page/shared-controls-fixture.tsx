@@ -20,6 +20,7 @@ import type {
   Definition,
   PriorityRow,
 } from "../../api/types";
+import { issuePriority } from "../../components/list/issue-priority";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import {
   focusBorder,
@@ -38,7 +39,6 @@ import { ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { DefinePopover } from "../inbox/DefinePopover";
 import { RewriteBadge } from "../inbox/RewriteBadge";
-import { issuePriority } from "../issue/issue-priority";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { MarginProvider } from "../margin/margin-context";
 import { NoTooltips } from "./NoTooltips";

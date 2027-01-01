@@ -4,7 +4,6 @@ import { type CSSProperties, type ReactNode, useCallback } from "react";
 import { Link } from "react-router-dom";
 
 import type { IssueSummary } from "../../api/types";
-import { issuePriority } from "../../features/issue/issue-priority";
 import { ProgressChips } from "../../features/issue/ProgressChips";
 import { UnreachableRouteMarker } from "../../features/issue/RouteReach";
 import { PlannedChanges } from "../../features/refs/Planned";
@@ -13,6 +12,7 @@ import { referenceTriggerProps } from "../../features/refs/reference-trigger";
 import { cardHoverBorder, textPrimaryOnSurface } from "../../theme/classes";
 import { card, linkHoverText, linkText, listFocusRing } from "../../theme/shell-classes";
 import { ClaimChip } from "./holder";
+import { issuePriority } from "./issue-priority";
 import { LabelsGroup } from "./labels";
 import { PriorityControl } from "./priority";
 import { UnreadDot } from "./UnreadDot";

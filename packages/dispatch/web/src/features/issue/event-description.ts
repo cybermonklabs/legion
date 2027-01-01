@@ -10,6 +10,7 @@ import type {
 } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
 import type { DispatchEvent } from "../../api/types";
+import { inheritedPriorityWords, issuePriority } from "../../components/list/issue-priority";
 import {
   askQuestionProse,
   askResolvedParts,
@@ -22,7 +23,6 @@ import { type DeletablePost, postDeletion } from "../refs/post-marks";
 import { parseDispatchReference } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
-import { inheritedPriorityWords, issuePriority } from "./issue-priority";
 import { unsubscribeEventLine } from "./unsubscribe-words";
 
 function inheritedPriorityLine(payload: IssueEventPayload): string | undefined {

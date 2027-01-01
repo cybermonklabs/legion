@@ -3,6 +3,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
+import {
+  planSizeWords,
+  type WaitingPlan,
+  waitingPlansKey,
+  waitingPlansQuery,
+} from "../../api/waiting-plans";
 import { Timestamp } from "../../components/list/age";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -12,12 +18,6 @@ import { planTitle } from "../going/plan-card/plan-rows";
 import { loadRunView, useRunView } from "../going/plan-card/run-view-store";
 import { restingModel, usePlanGate } from "../going/plan-card/usePlanBar";
 import { useRun, useRunRead } from "../going/plan-card/useRun";
-import {
-  planSizeWords,
-  type WaitingPlan,
-  waitingPlansKey,
-  waitingPlansQuery,
-} from "./waiting-plans";
 
 export const WAITING_PLANS_NOT_LOADED = "Couldn't load the command bar's plans that wait for you.";
 

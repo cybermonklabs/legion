@@ -53,6 +53,7 @@ import type {
   UpdateIssueInput,
 } from "../../api/types";
 import { armHeldControl, pressLive, pressOfWrite } from "../../components/focus-place";
+import { issuePriority } from "../../components/list/issue-priority";
 import { PriorityControl } from "../../components/list/priority";
 import { useBoardMoves } from "../project/board-moves";
 import {
@@ -67,7 +68,6 @@ import { plainWrite, type Writes, writesOf } from "../writes/write-store";
 import { AssigneeControl } from "./AssigneeControl";
 import { cachedLook } from "./issue-field-looks";
 import { pickLabel } from "./issue-field-writes";
-import { issuePriority } from "./issue-priority";
 import { RepoControl } from "./RepoControl";
 import { useIssueDueDate } from "./useIssueDueDate";
 import { useIssueFieldWrite } from "./useIssueFieldWrite";
