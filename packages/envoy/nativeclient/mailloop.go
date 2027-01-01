@@ -62,7 +62,7 @@ func newOwnMail(s *Session, mail SessionMail, host SessionMailHost) *ownMail {
 		lists: map[uint64]context.CancelFunc{}, calls: map[string]context.CancelFunc{}, ids: map[uint64]string{}, judged: map[string]*mailFault{},
 		watched: newMailWatch(), pace: newMailPace(),
 	}
-	saved := followRecord{followed: followed{path: mail.PathChangeSaved}, wasAsked: mail.ListWasAsked}
+	saved := followRecord{followed: followed{path: mail.PathChangeSaved}, wasAsked: mail.ListWasAsked, replaced: mail.Replaced, toldLeftOut: mail.LeftOut}
 	if l := mail.List; l != nil {
 		saved.topics, saved.leaves, saved.takenOff, saved.cameBy = slices.Clone(l.Topics), maps.Clone(l.LeavesOut), maps.Clone(l.TakenOff), l.At.CameBy
 		saved.untold = slices.Clone(l.Untold)
