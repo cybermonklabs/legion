@@ -262,8 +262,6 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.ConnectionCut()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
-	case config.NATSCutoverOperator:
-		return natsgrant.ControllerCutoverOperator()
 	}
 	return natsgrant.Permissions{}
 }

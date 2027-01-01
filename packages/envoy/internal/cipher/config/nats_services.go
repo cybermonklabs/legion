@@ -79,7 +79,7 @@ func (kind NATSServiceKind) RequiresKubernetes() bool {
 }
 
 func onlyOne(kind NATSServiceKind) bool {
-	return kind == NATSOperator || kind == NATSProbe || kind == NATSProofFrontier || kind == NATSConsumerDrill || kind == NATSCutoverOperator
+	return kind == NATSOperator || kind == NATSProbe || kind == NATSProofFrontier || kind == NATSConsumerDrill
 }
 
 type NATSService struct {
