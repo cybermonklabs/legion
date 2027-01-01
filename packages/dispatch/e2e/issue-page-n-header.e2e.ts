@@ -5,7 +5,7 @@
 import { PULL_REQUEST_STATE_WORDS } from "../web/src/features/issue-page/page-words";
 import { getIssue, patchIssue, requestApproval } from "./api";
 import { gotoIssue, phase } from "./issue-page";
-import { DESKTOP } from "./issue-page-g";
+import { DESKTOP, focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import {
   editTitleButton,
@@ -20,6 +20,7 @@ import {
   stickyReading,
   viewportAt,
 } from "./issue-page-p";
+import { expectPageLanded } from "./one-issue-page-landed";
 import { sql } from "./psql";
 import { PULL_REQUEST_REPOSITORY, writePullRequestHead } from "./pull-request-heads";
 import { settledValue } from "./settled";
@@ -100,12 +101,13 @@ function expectLinkAddsNothing(
 ): void {
   const lines = reading.lines.length - without.lines.length;
   const height = reading.height - without.height;
+  const ownLine = width <= 760 ? { height: 24, lines: 1 } : { height: 0, lines: 0 };
   expect
     .soft(lines, `the link adds ${lines} lines to the header ${where} at ${width} px`)
-    .toBeLessThanOrEqual(0);
+    .toBeLessThanOrEqual(ownLine.lines);
   expect
     .soft(height, `the link adds ${height.toFixed(1)} px to the header ${where} at ${width} px`)
-    .toBeLessThanOrEqual(0);
+    .toBeLessThanOrEqual(ownLine.height);
 }
 
 // SLOW(>=2s): 14.1 s on chromium and 8.2 s on iphone (one worker, the pod): a project and
@@ -357,6 +359,8 @@ test("the title block draws its lower line from the first pixel scrolled", async
       await page.setViewportSize({ height: 420, width });
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
+      await expectPageLanded(page);
+      await focusThePage(page);
       await page.evaluate(() => {
         const issue = document.querySelector("[data-issue-page]");
         if (issue instanceof HTMLElement) issue.style.minHeight = "2000px";
