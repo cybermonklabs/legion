@@ -242,7 +242,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A request ends a follow only where the topic was not followed again since that removal, and an answer of the listener ends a saved unfollow only where it was not followed again since the call was sent.
   The check and the change are one step.
   A topic that is taken over from another process of the session takes no number, since only its follow time can say whether a removal or an unsubscribe is the later word (`takeOver`).
-  It stays where that one was asked for no more than `FOLLOW_CLOCK_ALLOWANCE_MS` after it, since a topic too many is better than a lost one.
+  It stays where a removal was asked for no more than `FOLLOW_CLOCK_ALLOWANCE_MS` after it, since a topic too many is better than a lost one.
+  An unsubscribe of the agent is compared without that allowance (`isFollowedSince`), since a removal has the time of Dispatch's machine and two processes of one session share the clock of theirs.
   A call of the agent is counted from when it is asked for, not from when its turn comes.
   In Oh My Pi a follow that was carried out keeps the number of its ask beside the one of its landing, the agent's unfollow compares with the former at its turn, and what it ends gets a new number then.
   A follow that the program makes for a role, a notice or a start is no ask of the agent, so an unfollow that waits does not leave the topic to it.

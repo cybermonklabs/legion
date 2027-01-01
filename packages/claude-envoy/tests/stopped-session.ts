@@ -7,6 +7,7 @@ import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
+import { savedFollows } from "@legion/envoy-client/host/saved-follows"
 import { sessionConfigFile } from "@legion/envoy-client/session-settings"
 import { EnvoyApiError } from "@legion/envoy-client/transport"
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
@@ -202,6 +203,11 @@ export class Machine {
 
   async owed() {
     return (await this.#view())?.owed ?? []
+  }
+
+  async followedAt(topic: string): Promise<number> {
+    const view = await this.#view()
+    return (view && savedFollows(view).addedAt.get(topic)) ?? Number.NaN
   }
 
   async notices(): Promise<readonly string[]> {

@@ -5952,16 +5952,19 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       const changes: Promise<readonly [boolean, string | undefined]>[] = []
       const end = (
         ended: readonly string[],
+        named: readonly string[],
         exactShortKeys: readonly string[] = [],
         isStoreSilent = false,
       ): void => {
-        if (ended.length === 0 && exactShortKeys.length === 0) return
-        const unregistered = ended.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX))
+        if (ended.length === 0 && named.length === 0 && exactShortKeys.length === 0) return
+        const isUnregistered = (topic: string) => !topic.startsWith(ROLE_TOPIC_PREFIX)
+        const unregistered = ended.filter(isUnregistered)
         vars.native?.changed(unregistered, "unfollow")
-        const unsubscribing = dropFromTopicsAndRegistry(ended, unregistered, exactShortKeys).then(
-          () => undefined,
-          messageFor,
-        )
+        const unsubscribing = dropFromTopicsAndRegistry(
+          ended,
+          named.filter(isUnregistered),
+          exactShortKeys,
+        ).then(() => undefined, messageFor)
         const saving = ledger.followedChanged(unregistered, exactShortKeys)
         changes.push(Promise.all([isStoreSilent ? false : saving, unsubscribing]))
       }
@@ -5970,10 +5973,13 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       const coversNoOther =
         !isReadingFollows() &&
         exact?.every((topic) => userTopics.has(topic) && !topic.endsWith(".>")) === true
+      const endsUnnamed =
+        topics !== undefined &&
+        userTopics.endedBy(topics).some((topic) => userTopics.has(topic) && !held.includes(topic))
       const removed = topicTurns
         .unfollow(held, topics ?? held, asked)
         .filter((topic) => userTopics.delete(topic))
-      end(removed)
+      end(removed, endsUnnamed ? [] : removed)
 
       const before = new Set(userTopics)
       const isListRead =
@@ -5986,7 +5992,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       }
       const isHere = identity.id === sessionID && !vars.shuttingDown
       const stays = (topic: string): boolean =>
-        !before.has(topic) && topicTurns.isFollowedAfter(topic, askedAt)
+        !before.has(topic) && topicTurns.isFollowedSince(topic, askedAt)
       let named = exact
       if (isHere) {
         const ending = topics === undefined ? [...userTopics] : userTopics.endedBy(topics)
@@ -5997,9 +6003,11 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         )
         const taken = requested.filter((topic) => userTopics.delete(topic))
         removed.push(...taken)
+        if (topics !== undefined)
+          removed.sort((a, b) => requested.indexOf(a) - requested.indexOf(b))
         named = topics && requested
         const registryOnly = namedShortRegistryRemovals(named, removed, vars.shortRegistryKeys)
-        end(taken, [...(registryOnly?.values() ?? [])], !isListRead)
+        end(taken, endsUnnamed ? removed : taken, [...(registryOnly?.values() ?? [])], !isListRead)
         removed.push(...(registryOnly?.keys() ?? []))
       }
       const answers = await Promise.all(changes)

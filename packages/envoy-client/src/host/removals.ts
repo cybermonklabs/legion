@@ -107,6 +107,7 @@ export interface TopicTurns {
   forgetFollowTimes(): void;
   isFollowedAgain(topic: string, turn: number): boolean;
   isFollowedAfter(topic: string, askedAt: number): boolean;
+  isFollowedSince(topic: string, askedAt: number): boolean;
   expectLateCall(sessionID: string, topics: readonly string[]): void;
   awaited(): readonly string[];
   isAwaited(topic: string): boolean;
@@ -392,6 +393,8 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
         ? askedAt <= followedAt + FOLLOW_CLOCK_ALLOWANCE_MS
         : askedAt < followedAt - FOLLOW_CLOCK_ALLOWANCE_MS;
     },
+    isFollowedSince: (topic, askedAt) =>
+      (wishFor(topic).followedAt ?? Number.NEGATIVE_INFINITY) >= askedAt,
     expectLateCall(sessionID, topics) {
       const { lateCallsUntil } = turnsOf(sessionID);
       for (const topic of topics) lateCallsUntil.set(interestOf(topic), now() + CALL_MAX_MS);

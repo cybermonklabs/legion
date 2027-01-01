@@ -8,7 +8,6 @@ import {
   uncapturedTopicWarning,
 } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
-import { FOLLOW_CLOCK_ALLOWANCE_MS } from "@legion/envoy-client/host/follows"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { type PlacedWork, place } from "@legion/envoy-client/host/placed"
 import { CaseService } from "@legion/envoy-client/test/role-service"
@@ -133,11 +132,8 @@ const firstList = (...topics: readonly string[]) => ({
   list: { topics, leavesOut: [], at: { logId: "log-a", listSeq: 1n, write: "a" } },
 })
 
-const PAST_THE_ALLOWANCE_MS = FOLLOW_CLOCK_ALLOWANCE_MS + 1_000
-
-async function atClock<T>(aheadMs: number, act: () => Promise<T>): Promise<T> {
-  const real = Date.now
-  const clock = spyOn(Date, "now").mockImplementation(() => real() + aheadMs)
+async function atClock<T>(now: number, act: () => Promise<T>): Promise<T> {
+  const clock = spyOn(Date, "now").mockReturnValue(now)
   try {
     return await act()
   } finally {
@@ -653,8 +649,10 @@ test.each([
     await second.process.kill()
   }
   const run = row.isRestarted ? await startNative({ machine: first.machine }) : second
-  const answer = await atClock(PAST_THE_ALLOWANCE_MS, () => tool(run, "envoy_unsubscribe", { topics: [wide] }))
-  expect(answer).toEqual({ removed: [wide], kept: [] })
+  expect(await tool(run, "envoy_unsubscribe", { topics: [wide] })).toEqual({
+    removed: [wide],
+    kept: [],
+  })
 })
 
 test.each([
@@ -665,26 +663,33 @@ test.each([
   const second = await startNative({ machine: first.machine })
   await tool(second, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
   await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
-  const { removed } = await atClock(PAST_THE_ALLOWANCE_MS, () => second.process.session.unfollow(row.topics))
+  const { removed } = await second.process.session.unfollow(row.topics)
   expect(removed.toSorted()).toEqual([TEAM_TOPIC, OTHER_TEAM_TOPIC])
   expect(asksOf(second)).toContain(`unfollow ${TEAM_TOPIC}`)
   await tool(first, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
   expect(await isListedBy(first, TEAM_TOPIC)).toBe(false)
 })
 
-test("a topic that another process follows on the native path after an unsubscribe of it was asked for stays for both", async () => {
+test.each([
+  { how: "a second before an unsubscribe of it ends", askedAfterMs: 1_000, stays: false },
+  { how: "a millisecond after an unsubscribe of it stays", askedAfterMs: -1, stays: true },
+])("a topic that another process follows on the native path $how for both", async (row) => {
   const first = await startNative()
   const second = await startNative({ machine: first.machine })
   await tool(second, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
   await tool(first, "envoy_subscribe", { topics: [TEAM_TOPIC] })
-  const answer = await atClock(-3_000, () =>
-    tool(second, "envoy_unsubscribe", { topics: [OTHER_TEAM_TOPIC, TEAM_TOPIC] }),
+  const followedAt = await first.machine.followedAt(TEAM_TOPIC)
+  const { removed } = await atClock(followedAt + row.askedAfterMs, () =>
+    second.process.session.unfollow([OTHER_TEAM_TOPIC, TEAM_TOPIC]),
   )
   await tool(first, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
   expect({
-    answer,
+    removed: removed.toSorted(),
     listed: [await isListedBy(first, TEAM_TOPIC), await isListedBy(second, TEAM_TOPIC)],
-  }).toEqual({ answer: { removed: [OTHER_TEAM_TOPIC], kept: [] }, listed: [true, true] })
+  }).toEqual({
+    removed: row.stays ? [OTHER_TEAM_TOPIC] : [TEAM_TOPIC, OTHER_TEAM_TOPIC],
+    listed: [row.stays, row.stays],
+  })
 })
 
 describe("a topic that one process is asked for while another one signs in", () => {

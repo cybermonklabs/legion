@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test"
 import { FOLLOW_NOT_SAVED, SAVED_TOPICS_NOT_READ } from "@legion/envoy-client/delivery-ledger"
-import { FOLLOW_CLOCK_ALLOWANCE_MS } from "@legion/envoy-client/host/follows"
 import {
   mockScheduledFileSystem,
   mockScheduledFileWatch,
@@ -209,7 +208,6 @@ describe("the topics of a session with two live processes", () => {
   test("an unsubscribe in one process ends a topic that only the other one was asked for", async () => {
     const { scheduler, first, one, second, two, pass, follow, isOnRow } = await twoProcesses()
     await follow(TEAM)
-    await scheduler.advance(FOLLOW_CLOCK_ALLOWANCE_MS)
     const answer = await acted(scheduler, second, "unfollow", () => two.unfollow([TEAM]))
     await pass(HEARTBEAT_MS, first, second)
     expect({ answer, row: isOnRow(TEAM), followed: one.topics().includes(TEAM) }).toEqual({
@@ -341,7 +339,6 @@ describe("the topics of a session with two live processes", () => {
       const { scheduler, first, one, second, two, pass, follow, isOnRow } = await twoProcesses()
       await acted(scheduler, second, "follow", () => two.follow([OTHER_TEAM]))
       await follow(TEAM)
-      await scheduler.advance(FOLLOW_CLOCK_ALLOWANCE_MS)
       const { removed } = await acted(scheduler, second, "unfollow", () => two.unfollow(named))
       await pass(HEARTBEAT_MS, first, second)
       expect({
@@ -392,13 +389,14 @@ describe("the topics of a session with two live processes", () => {
     })
   })
 
-  test("a topic that the other process follows while an unsubscribe of it reads the saved list stays for both", async () => {
+  test("a topic that the other process follows a millisecond after an unsubscribe of it was asked for stays for both, and the answer does not name it", async () => {
     const world = await twoProcesses()
     const { scheduler, first, one, second, two, begin, pass, follow, holdReads, isOnRow } = world
     await acted(scheduler, second, "follow", () => two.follow([OTHER_TEAM]))
     const release = holdReads(second)
+    const askedAt = second.process.now()
     const unfollowed = await begin(second, "unfollow", () => two.unfollow([OTHER_TEAM, TEAM]))
-    await scheduler.advance(3_000)
+    await scheduler.advance(askedAt + 1 - first.process.now())
     await follow(TEAM)
     release()
     const answer = await unfollowed()
@@ -414,16 +412,18 @@ describe("the topics of a session with two live processes", () => {
     })
   })
 
-  test("a topic that the other process followed less than two seconds before an unsubscribe stays, and the answer does not name it", async () => {
+  test("a topic that the other process followed a second before an unsubscribe ends for both, and the answer names it", async () => {
     const { scheduler, first, one, second, two, pass, follow, isOnRow } = await twoProcesses()
+    const followedAt = first.process.now()
     await follow(TEAM)
+    await scheduler.advance(Math.max(0, followedAt + 1_000 - second.process.now()))
     const answer = await acted(scheduler, second, "unfollow", () => two.unfollow([TEAM]))
     await pass(HEARTBEAT_MS, first, second)
     expect({
       answer,
       row: isOnRow(TEAM),
       followed: [one, two].map((session) => session.topics().includes(TEAM)),
-    }).toEqual({ answer: { removed: [], kept: [] }, row: true, followed: [true, true] })
+    }).toEqual({ answer: { removed: [TEAM], kept: [] }, row: false, followed: [false, false] })
   })
 
   test.each([
@@ -488,7 +488,6 @@ describe("the topics of a session with two live processes", () => {
       const { scheduler, first, one, second, two, pass, follow, isOnRow } = await twoProcesses()
       await acted(scheduler, second, "follow", () => two.follow(own))
       for (const topic of others) await follow(topic)
-      await scheduler.advance(FOLLOW_CLOCK_ALLOWANCE_MS)
       const { removed } = await acted(scheduler, second, "unfollow", () => two.unfollow([WIDE]))
       for (let beat = 0; beat < 2; beat += 1) await pass(HEARTBEAT_MS, first, second)
       const inTeam = (topics: readonly string[]) => topics.filter((each) => each.startsWith(TEAM))
@@ -532,7 +531,6 @@ describe("the topics of a session with two live processes", () => {
     const { first, one, second, two, begin, pass, follow, holdReads, isOnRow } =
       await twoProcesses()
     await follow(TEAM)
-    await pass(FOLLOW_CLOCK_ALLOWANCE_MS)
     const release = holdReads()
     const followed = await begin(second, "follow", () => two.follow([TEAM]))
     const unfollowed = await begin(second, "unfollow", () => two.unfollow([TEAM]))

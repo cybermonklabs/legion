@@ -526,7 +526,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   It does so before each registration, at a follow, at an unsubscribe, and before it answers `done` for a message on a topic that it does not follow.
   An unsubscribe first ends and saves what it names and the process holds, so a stop, a move or a follow that comes during the read finds that done.
   Then it ends what the read brings and the request covers, so a topic that only the other process was asked for ends too.
-  A topic that the other process followed after the unsubscribe was asked for stays, and so does one that it followed up to `FOLLOW_CLOCK_ALLOWANCE_MS` before: the answer does not name it.
+  A topic that the other process followed since the unsubscribe was asked for stays, and the answer does not name it (`isFollowedSince`).
+  Where the process holds a topic that ends only with a wide one, the call to the listener waits for the read, so that it names both at once.
   An unsubscribe reads nothing where it names no wide topic, the process holds each topic that it names, and no other read is open, since it can then cover no topic of the other process.
   A start and a heartbeat read the list once more after the listener's row, so a topic that the other process followed in between is not taken off.
   A topic that is taken over has the follow time of the process that was asked for it first, or a message from between the two follows would be answered and not shown.
