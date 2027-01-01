@@ -294,6 +294,35 @@ func TestTextEditionsOfATextWithoutAnOwner(t *testing.T) {
 	w.requireEqual("after the writes that waited in vain")
 }
 
+// TestTextEditionsFillStopsNoSaveOfTwoTextsWithoutAnOwner: a save that writes two direct comments marks
+// both at its commit, in the order of its writes. A step of the fill that held the mark of one while it
+// waits for the mark of the other would stop that save with a deadlock.
+func TestTextEditionsFillStopsNoSaveOfTwoTextsWithoutAnOwner(t *testing.T) {
+	t.Parallel()
+	w := newEditionsWorld(t)
+	w.before(func() { w.save(func(s *editionsSave) { s.direct("A"); s.direct("B") }) })
+	ids := w.read(`select id::text from comments order by id`)
+	filled := make(chan error, 1)
+	w.beside(func(s *editionsSave) {
+		s.correct(ids[0])
+		s.reword(ids[1], "B!")
+		s.index(ids[1])
+		s.exec(`set constraints all immediate`)
+		go func() {
+			_, err := w.fill()
+			filled <- err
+		}()
+		storetest.WaitForLockWaiters(t, s.tx, 1)
+		s.reword(ids[0], "A!")
+		s.index(ids[0])
+	}, func() {})
+	if err := testwait.Receive(t, "the fill beside the save", filled); err != nil {
+		t.Errorf("the fill beside a save of two texts: %v", err)
+	}
+	w.again()
+	w.requireEqual("after the save and the fill")
+}
+
 // TestTextEditionsFillReadsTheIndexInSlices: most texts have their editions when the last walk of the
 // fill begins, and no statement of it reads all of them to find the few that have none.
 func TestTextEditionsFillReadsTheIndexInSlices(t *testing.T) {

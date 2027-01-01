@@ -51,6 +51,8 @@ type textEditionsFillPlace struct {
 	ID     string         `json:"id,omitempty"`
 	Size   int            `json:"size,omitempty"`
 	Counts map[string]int `json:"counts"`
+
+	Left *store.OpenTableCopyItem `json:"left,omitempty"`
 }
 
 // Fill copies the next batch of texts after place. It walks the issues, then the documents of no issue,
@@ -58,8 +60,10 @@ type textEditionsFillPlace struct {
 // There it copies those that have no owner, and leaves to Again each one that moved meanwhile from an
 // owner still to come to one already done. Few texts are left by then, so it looks for them in slices of
 // the index. No lock of an owner orders the writes of a text that has none. So it locks the text itself,
-// for which each new row of a part, a wording or an index has to wait, and the row of its index. It counts
-// what the old tables do not say in place.
+// for which each new row of a part, a wording or an index has to wait, and the row of its index. A step
+// ends before a text that it does not copy, and the next one marks that text and nothing else. A save
+// marks its texts in its own order, so a step that holds one mark and waits for another could stop it.
+// Fill counts what the old tables do not say in place.
 func (c *TextEditions) Fill(ctx context.Context, tx pgx.Tx, place json.RawMessage) (next json.RawMessage, texts int, done bool, err error) {
 	at := textEditionsFillPlace{Walk: walkIssues, Counts: map[string]int{}}
 	if len(place) > 0 {
@@ -140,6 +144,10 @@ func (c *TextEditions) fillUnowned(ctx context.Context, tx pgx.Tx, at *textEditi
 	if err != nil {
 		return 0, false, err
 	}
+	if left := at.Left; left != nil {
+		at.ID, at.Left = left.ID, nil
+		return 0, false, store.MarkTableCopyOpen(ctx, tx, TextEditionsCopy, []store.OpenTableCopyItem{*left})
+	}
 	current := `true`
 	if at.Kind == string(ItemComment) {
 		current = `coalesce((select public.text_edition_sum(c.body) = s.body_sha256 from comments c where c.id = s.comment_id), false)`
@@ -170,42 +178,22 @@ func (c *TextEditions) fillUnowned(ctx context.Context, tx pgx.Tx, at *textEditi
 		end = missing[len(missing)-1].ID
 	}
 	started, texts := clock.Real().Now(), 0
-	var open []store.OpenTableCopyItem
 	for _, text := range missing {
 		if clock.Real().Now().Sub(started) > textEditionsBatchTarget {
-			end = at.ID
-			break
+			return texts, false, nil
 		}
-		at.ID = text.ID
-		if !text.Current {
-			continue
-		}
-		id := text.ID
-		owner, _, err := sourceOwner(ctx, tx, at.Kind, id)
-		if err != nil {
-			return 0, false, err
-		}
-		left := "moved"
-		if owner == nil {
-			held, err := holdUnownedEditions(ctx, tx, tables, id)
+		if text.Current {
+			left, err := copyUnowned(ctx, tx, tables, editedText{Kind: at.Kind, ID: text.ID}, at.Counts)
 			if err != nil {
 				return 0, false, err
 			}
-			if held {
-				if err := copyEditions(ctx, tx, []editedText{{Kind: at.Kind, ID: id}}, at.Counts); err != nil {
-					return 0, false, err
-				}
-				texts++
-				continue
+			if left != "" {
+				at.Left = &store.OpenTableCopyItem{Kind: at.Kind, ID: text.ID, Why: store.TableCopyToBuild, Detail: left}
+				return texts, false, nil
 			}
-			left = "locked"
+			texts++
 		}
-		open = append(open, store.OpenTableCopyItem{Kind: at.Kind, ID: id, Why: store.TableCopyToBuild, Detail: left})
-	}
-	if len(open) > 0 {
-		if err := store.MarkTableCopyOpen(ctx, tx, TextEditionsCopy, open); err != nil {
-			return 0, false, err
-		}
+		at.ID = text.ID
 	}
 	switch {
 	case end != everyIDUpTo:
@@ -216,6 +204,22 @@ func (c *TextEditions) fillUnowned(ctx context.Context, tx pgx.Tx, at *textEditi
 		return texts, true, nil
 	}
 	return texts, false, nil
+}
+
+func copyUnowned(ctx context.Context, tx pgx.Tx, tables itemTables, text editedText, counts map[string]int) (left string, err error) {
+	owner, _, err := sourceOwner(ctx, tx, text.Kind, text.ID)
+	if err != nil {
+		return "", err
+	}
+	if owner != nil {
+		return "moved", nil
+	}
+	if held, err := holdUnownedEditions(ctx, tx, tables, text.ID); err != nil {
+		return "", err
+	} else if !held {
+		return "locked", nil
+	}
+	return "", copyEditions(ctx, tx, []editedText{text}, counts)
 }
 
 func holdUnownedEditions(ctx context.Context, tx pgx.Tx, tables itemTables, id string) (bool, error) {
