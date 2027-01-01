@@ -9,7 +9,7 @@ import { parseIssuePath } from "../refs/page-routes";
 import { addressPreset } from "./address-preset";
 
 const INSET = "px-3 min-[761px]:px-6";
-const TABS = ["w-20", "w-24", "w-16", "w-20", "w-16", "w-24", "w-16"] as const;
+const TABS = [1, 2, 3, 4, 5, 6, 7] as const;
 const ENTRIES = ["w-2/3", "w-1/2", "w-3/4", "w-1/3", "w-1/2"] as const;
 const ROWS = [
   ["w-1/3", "w-2/3"],
@@ -57,10 +57,9 @@ function FrameBars(): ReactNode {
         className={`flex h-13 items-center justify-between gap-2 border-b md:h-11 lg:h-8.5 ${INSET} ${pageLineBorder}`}
       >
         <Skeleton className="flex-1 md:max-w-36 lg:hidden" line="title" />
-        <div className="flex min-w-0 gap-8 pl-3 max-lg:hidden">
-          {TABS.map((width, tab) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: the frame's tabs never change
-            <Skeleton className={`shrink-0 ${width}`} key={tab} />
+        <div className="flex min-w-0 gap-6 overflow-hidden pl-3 max-lg:hidden">
+          {TABS.map((tab) => (
+            <Skeleton className="w-20 shrink-0" key={tab} />
           ))}
         </div>
         <Skeleton className="w-16 md:hidden" line="title" />
