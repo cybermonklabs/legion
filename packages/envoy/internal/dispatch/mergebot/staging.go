@@ -21,6 +21,12 @@ const (
 	StagingTransitionsPerStep = 8
 )
 
+// noticeBudget is the time that the notice work of one stage step can take, in both of its
+// finishStagings calls together: comparing merges with the trees that their stagings tested, and
+// telling departures and merges. A notice that does not fit waits for the next step, so a slow
+// GitHub or git worker delays no landing.
+const noticeBudget = landUnitBudget
+
 // CancelledInFailedTargetsWork is the lost work of a run that runs again because its failed
 // targets name a cancelled job, when the jobs read shows no job cancelled: the run is counted
 // once all the same, toward the third loss of that work.
@@ -93,7 +99,8 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 			}
 		}()
 	}
-	if err := b.finishStagings(ctx, repo); err != nil {
+	noticesBy := time.Now().Add(noticeBudget)
+	if err := b.finishStagings(ctx, repo, noticesBy); err != nil {
 		b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)
 	}
 	// The sweep settles recorded merges and takes back successes no merge holds, whatever the
@@ -133,7 +140,7 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 				if ended.Tester == TesterBuild && b.BuildTester != nil {
 					b.BuildTester.retire(ended)
 				}
-				if err := b.finishStagings(ctx, repo); err != nil {
+				if err := b.finishStagings(ctx, repo, noticesBy); err != nil {
 					b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)
 				}
 				return
@@ -824,21 +831,35 @@ func (b *Bot) mergedPastGroupBase(ctx context.Context, repo string, seen evaluat
 	return head != group.BaseSHA, nil
 }
 
-func (b *Bot) finishStagings(ctx context.Context, repo string) error {
-	pending := b.compareMerges(ctx, repo)
-	if b.Teller != nil {
-		left, err := b.Stagings.UntoldLeft(ctx, repo, 100)
+// finishStagings compares merges with the trees that their stagings tested, tells the owed notices
+// of repo, and deletes the refs of ended stagings. Its notice work, the comparison and the notices,
+// ends at noticesBy; what does not fit waits for the next call.
+func (b *Bot) finishStagings(ctx context.Context, repo string, noticesBy time.Time) error {
+	notices, cancel := context.WithDeadline(ctx, noticesBy)
+	defer cancel()
+	var pending error
+	if notices.Err() == nil {
+		pending = b.compareMerges(notices, repo)
+	}
+	if b.Teller != nil && notices.Err() == nil {
+		left, err := b.Stagings.UntoldLeft(notices, repo, 100)
 		pending = errors.Join(pending, err)
 		for _, l := range left {
-			if _, err := b.Teller.Tell(ctx, l); err != nil {
+			if notices.Err() != nil {
+				break
+			}
+			if _, err := b.Teller.Tell(notices, l); err != nil {
 				pending = errors.Join(pending, fmt.Errorf("tell #%d in staging %s: %w", l.Number, l.Staging, err))
 			}
 		}
-		if records, ok := b.Stagings.(LandStore); ok {
-			owed, err := records.UntoldMerges(ctx, repo, 100)
+		if records, ok := b.Stagings.(LandStore); ok && notices.Err() == nil {
+			owed, err := records.UntoldMerges(notices, repo, 100)
 			pending = errors.Join(pending, err)
 			for _, n := range owed {
-				if _, err := b.Teller.TellMerge(ctx, n); err != nil {
+				if notices.Err() != nil {
+					break
+				}
+				if _, err := b.Teller.TellMerge(notices, n); err != nil {
 					pending = errors.Join(pending, fmt.Errorf("tell #%d about merge %d: %w", n.Number, n.Merge, err))
 				}
 			}
