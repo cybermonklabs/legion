@@ -143,6 +143,8 @@ type mailWorld struct {
 	turns         int
 	wordOfOther   *uint64
 	owesStart     bool
+	isSignedIn    bool
+	openedWith    uint64
 	isCause       bool
 	isSent        func(verb string, c airCall)
 	isGiven       func(key string, seq uint64)
@@ -616,13 +618,18 @@ func (w *mailWorld) connects() {
 	w.older = nil
 	w.air, w.mail, w.receipt, w.refusal, w.beat = nil, nil, nil, nil, nil
 	w.readBy, w.more, w.proven, w.past, w.isReading = time.Time{}, false, false, 0, false
-	w.owesStart = false
+	w.owesStart, w.isSignedIn = false, false
 	w.box.connect(w.now)
 	w.keepsOnlyWhatIsOpen("on a new connection")
 	if !w.shut {
-		w.box.opens(w.sign, listNumber{w.log, 1})
+		w.opensMail()
 	}
 	w.pump()
+}
+
+func (w *mailWorld) opensMail() {
+	w.isSignedIn, w.openedWith = w.isSignedIn || w.sign != w.openedWith, w.sign
+	w.box.opens(w.sign, listNumber{w.log, 1})
 }
 
 func (w *mailWorld) keepsOnlyWhatIsOpen(when string) {
@@ -929,10 +936,11 @@ func (w *mailWorld) waitsForLater(i *boxItem) (later string) {
 		return ""
 	}
 	at := slices.Index(w.box.items, i)
+	number := func(i *boxItem) uint64 { return cmp.Or(w.lowestHere(i.key), i.copy.Seq) }
 	for n, other := range w.box.items {
 		isLater := n > at
 		if i.gap == nil && other.gap == nil {
-			isLater = w.lowestHere(other.key) > w.lowestHere(i.key)
+			isLater = number(other) > number(i)
 		}
 		if _, isOpen := w.open[other.key]; isLater && isOpen && w.openIn[other.key] == w.box.store {
 			return other.key
@@ -955,7 +963,7 @@ func (w *mailWorld) givesAtOnce() {
 }
 
 func (w *mailWorld) checksReceipt(r *native.SessionReceiptRequest) {
-	if w.box.reading == noReading {
+	if makesRoom := len(r.Places) == 0 && r.Handled == nil && len(r.Gaps) > 0; w.box.reading == noReading && !makesRoom {
 		w.fails("a receipt goes before the first normal page of this connection")
 	}
 	if w.answerGap != nil && slices.Contains(r.Gaps, idsOf(*w.answerGap)[0]) && !w.saved[gapKey(w.answerGap.GapID)] {
@@ -1199,7 +1207,7 @@ func (w *mailWorld) happens(event string) (happened bool) {
 		}
 		w.shut, w.readBy, w.recovers = false, time.Time{}, true
 		w.sign, w.owesFirst = w.sign+1, true
-		w.box.opens(w.sign, listNumber{w.log, 1})
+		w.opensMail()
 	case "a list answer brings a gap":
 		if w.answerGap != nil {
 			return false
@@ -1414,7 +1422,7 @@ func (w *mailWorld) happens(event string) (happened bool) {
 		w.isNarrow = !w.isNarrow
 	case "the host changes a topic":
 		if !w.shut {
-			w.box.opens(w.sign, listNumber{w.log, 1})
+			w.opensMail()
 		}
 	case "the receipt is told to wait":
 		if w.receipt == nil {
@@ -1814,7 +1822,7 @@ func (w *mailWorld) takesPage(p native.SessionMailPage) {
 		w.fails("a page after copy %d takes the number from %d back to %d", *asked.after, number, b.number.Seq)
 	}
 	for _, i := range b.items[min(items, len(b.items)):] {
-		if i.gap != nil && (i.slept != (w.mark && isOwnLoss(*i.gap)) || b.knows(i.gap.GapID)) {
+		if i.gap != nil && (i.slept != ((w.mark || p.GapsFull && !w.isSignedIn) && isOwnLoss(*i.gap)) || b.knows(i.gap.GapID)) {
 			w.fails("the host is told of %s, and that the follows slept %t", i.key, i.slept)
 		}
 		if w.unread[i.key] && !i.slept {
@@ -2108,7 +2116,7 @@ func (w *mailWorld) answersReceipt() {
 		return
 	}
 	w.takesReceipt()
-	if !w.receipt.isLeft {
+	if !w.receipt.isLeft && w.box.store != "" {
 		w.counts(w.place)
 	}
 	w.receiptAfter = time.Time{}
@@ -2366,8 +2374,9 @@ func (w *mailWorld) key() string {
 			fmt.Fprint(&s, c.store, c.Seq, c.isPassed, c.isShown, c.isDoubted, c.isOthers, c.heardWith < b.read.number, c.heardWith < b.began)
 		}
 	}
+	fmt.Fprint(&s, w.isSignedIn, w.sign == w.openedWith)
 	for _, i := range b.kept {
-		fmt.Fprint(&s, ";kept", i.key)
+		fmt.Fprint(&s, ";kept", i.key, i.given != 0, i.copy.Seq)
 	}
 	for _, i := range b.items {
 		fmt.Fprint(&s, ";", i.key, i.page, i.state, i.old, i.slept, i.store == b.store, i.link == b.links, w.isAgain[i.key], w.openIn[i.key] == b.store)
