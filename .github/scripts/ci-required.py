@@ -139,7 +139,6 @@ GRAPH_KEY_NAMES = frozenset({
 })
 GRAPH_KEY_SUFFIXES = ('.bzl', '.scl', '.MODULE.bazel', '.bazelrc')
 VET_TAGS_REPOSITORY = 'legion_vet_tags'
-GO_WALKERS = frozenset({VET_TAGS_REPOSITORY, 'legion_workspace_packages'})
 VET_TAG_MATRIX = 'bazel/go/vet_tag_matrix.py'
 NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
 FENCE = DISPATCH + '/legion/fencemodel'
@@ -671,7 +670,7 @@ def blob_texts(objects):
 def graph_inputs(commit):
     """The mode and object of each path of commit's tree, the key of commit's inputs of the graph, and the files that
     Bazel reads outside the packages of the graph: the module and Bazel files and each file that the module files or a
-    module extension name."""
+    module extension name, also by a label relative to the extension's package."""
     entries = {}
     for row in git('ls-tree', '-rz', '--full-tree', commit).split('\0')[:-1]:
         metadata, _, path = row.partition('\t')
@@ -686,6 +685,7 @@ def graph_inputs(commit):
         if path in modules or 'module_extension(' in text:
             named.update(f'{package}/{name}'.lstrip('/')
                          for package, name in re.findall(r'"(?:@@|@)?//([^":\s]*):([^"\s]+)"', text))
+            named.update(f'{path.rpartition("/")[0]}/{name}'.lstrip('/') for name in re.findall(r'":([^":\s]+)"', text))
         if path in modules:
             named.update(re.findall(r'"([^"\s:@]+)"', text))
     digest, declared = hashlib.sha256(), set()
@@ -702,9 +702,9 @@ def graph_inputs(commit):
 
 
 def repository_reads(workspace, entries):
-    """Each file of this repository that a repository rule read while Bazel read the graph, of them the Go files that
-    only VET_TAGS_REPOSITORY read, and those that a repository other than GO_WALKERS read. Bazel records these reads in
-    the marker file of each repository that it fetched."""
+    """Each file of this repository that a repository rule read while Bazel read the graph, and of them the Go files
+    that only VET_TAGS_REPOSITORY read. Bazel records these reads in the marker file of each repository that it
+    fetched."""
     bazel = os.environ.get('LEGION_TARGET_BAZEL') or os.environ.get('BAZEL') or 'bazel'
     external = Path(subprocess.check_output([bazel, 'info', 'output_base'], cwd=workspace, text=True).strip(),
                     'external')
@@ -712,19 +712,17 @@ def repository_reads(workspace, entries):
     if not markers:
         sys.exit(f'Bazel left no repository marker in {external}, so the graph cannot name the files that repository '
                  'rules read')
-    reads, whole, outside = set(), set(), set()
+    reads, whole = set(), set()
     for marker in markers:
-        repository = marker.name.removesuffix('.marker').rpartition('+')[2].lstrip('@')
+        vet_tags = marker.name.removesuffix('.marker').rpartition('+')[2].lstrip('@') == VET_TAGS_REPOSITORY
         for line in marker.read_text(encoding='utf-8', errors='surrogateescape').splitlines():
             if line.startswith('FILE:@@//'):
                 path = line.removeprefix('FILE:@@//').rpartition(' ')[0]
                 if path in entries:
                     reads.add(path)
-                    if not (repository == VET_TAGS_REPOSITORY and path.endswith('.go')):
+                    if not (vet_tags and path.endswith('.go')):
                         whole.add(path)
-                    if repository not in GO_WALKERS:
-                        outside.add(path)
-    return reads, reads - whole, outside
+    return reads, reads - whole
 
 
 class GoSource:
@@ -830,37 +828,18 @@ def saved_dispatch_graph(entries, key):
 def own_readers(readers):
     """For each target of this repository, the targets of this repository that read it, directly or through targets of
     other repositories."""
-    through, visiting = {}, set()
-
-    def outer(start):
-        stack = [start]
-        while stack:
-            label = stack[-1]
-            if label in through:
-                stack.pop()
-                continue
-            visiting.add(label)
-            pending = [reader for reader in readers.get(label, ())
-                       if not reader.startswith('//') and reader not in through and reader not in visiting]
-            if pending:
-                stack.extend(pending)
-                continue
-            stack.pop()
-            visiting.discard(label)
-            found = set()
-            for reader in readers.get(label, ()):
-                if reader.startswith('//'):
-                    found.add(reader)
-                else:
-                    found |= through.get(reader, set())
-            through[label] = found
-        return through[start]
-
     own = {}
     for label, names in readers.items():
         if label.startswith('//'):
-            own[label] = {reader for reader in names if reader.startswith('//')}.union(
-                *(outer(reader) for reader in names if not reader.startswith('//')))
+            found, seen, queue = set(), set(), list(names)
+            while queue:
+                reader = queue.pop()
+                if reader.startswith('//'):
+                    found.add(reader)
+                elif reader not in seen:
+                    seen.add(reader)
+                    queue.extend(readers.get(reader, ()))
+            own[label] = found
     return own
 
 
@@ -901,9 +880,9 @@ def dispatch_graph(base):
         sys.exit(f'Bazel named no small test of //{DISPATCH_WEB} in the comparison base')
     if not loads & targets:
         sys.exit('Bazel named no .bzl file that the packages of the graph load in the comparison base')
-    reads, constraints, outside = repository_reads(workspace, entries)
+    reads, constraints = repository_reads(workspace, entries)
     graph = {'key': key, 'base': base, 'reads': pack_reads(reads, constraints, entries),
-             'outside': sorted(outside | declared),
+             'outside': sorted((reads - constraints) | declared),
              'tests': sorted(tests), 'targets': sorted(targets), 'loads': sorted(loads & targets),
              'readers': {name: sorted(labels) for name, labels in sorted(own_readers(readers).items())
                          if name in targets and labels}}
