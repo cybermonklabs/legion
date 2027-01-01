@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"time"
@@ -65,7 +66,7 @@ func (m *Machine) restartFailureRanOut(why string) string {
 		return why
 	}
 	m.forgiveLaunchFailures()
-	if !spentAt(m.claim.Budgets.LaunchFailures, m.deps.Limits.LaunchFailures) {
+	if !spentAt(m.claim.Budgets.LaunchFailures, m.deps.Limits.LaunchFailures) || !m.launchExhausted(context.Background(), true) {
 		return why
 	}
 	return LaunchFailuresRanOut + ": " + why
