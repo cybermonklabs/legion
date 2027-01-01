@@ -946,18 +946,30 @@ func ProofFrontier(projects []string) (Permissions, error) {
 const StepDownInbox = "_INBOX_envoy_stepdown"
 
 // StepDown moves a leader and does nothing else, for a person who repairs a hub on which a stream or a
-// reader stands still. Fan-out's liveness store has no reader of its own.
+// reader stands still: the leader of the notification stream, of each store of the native message path, and of
+// the readers of those that have durable ones. Fan-out's liveness store has no reader of its own. It is one
+// grant for every server: where a store does not stand, its entry reaches nothing.
 func StepDown() Permissions {
-	return built(Permissions{
-		Publish: []string{
-			jsAPI + "STREAM.LEADER.STEPDOWN." + bus.Stream,
-			jsAPI + "CONSUMER.LEADER.STEPDOWN." + bus.Stream + ".>",
-			jsAPI + "STREAM.LEADER.STEPDOWN." + kvStream + native.FanoutBucket,
-			jsAPI + "CONSUMER.LEADER.STEPDOWN." + kvStream + native.FanoutBucket + ".>",
-			jsAPI + "STREAM.LEADER.STEPDOWN." + kvStream + topology.FanoutLivenessBucket,
-		},
-		Subscribe: []string{StepDownInbox + ".>"},
-	})
+	publish := []string{
+		jsAPI + "STREAM.LEADER.STEPDOWN." + bus.Stream,
+		jsAPI + "CONSUMER.LEADER.STEPDOWN." + bus.Stream + ".>",
+		jsAPI + "CONSUMER.LEADER.STEPDOWN." + native.MailboxStream + ".>",
+		jsAPI + "CONSUMER.LEADER.STEPDOWN." + kvStream + native.FanoutBucket + ".>",
+	}
+	streams := []string{native.MailboxStream, native.RoleMailboxStream}
+	for n := range topology.RoleMailStreams {
+		streams = append(streams, n.Name())
+	}
+	for _, bucket := range []string{
+		bus.RoleLeasesBucket, bus.RoleSuccessionBucket, topology.SessionRecordsBucket, bus.RoleOutcomesBucket,
+		native.FanoutBucket, topology.FanoutLivenessBucket,
+	} {
+		streams = append(streams, kvStream+bucket)
+	}
+	for _, stream := range streams {
+		publish = append(publish, jsAPI+"STREAM.LEADER.STEPDOWN."+stream)
+	}
+	return built(Permissions{Publish: publish, Subscribe: []string{StepDownInbox + ".>"}})
 }
 
 const OSSVFindInbox = "_INBOX_ossv_find"
@@ -1136,6 +1148,16 @@ const CalloutUserLife = natscred.LoginLife
 // account that serves the request.
 const AuditSubject = "$JS.EVENT.ADVISORY.API"
 
+// AuditAccountSubjects are the names under which the audit events reach their reader where several accounts
+// have stores, one for each of them (AuditAccountSubject). An account may take one name from one other account
+// alone, and each account with stores publishes AuditSubject.
+const AuditAccountSubjects = "envoy.audit.*"
+
+// AuditAccountSubject is the name of the events of the store account with this word.
+func AuditAccountSubject(word string) string {
+	return strings.TrimSuffix(AuditAccountSubjects, "*") + word
+}
+
 const AuditReadInbox = ReplyRoot + "._audit_read"
 
 // AccountInfo is the subject of the request for an account's JetStream usage. It changes nothing, and
@@ -1147,7 +1169,7 @@ const AccountInfo = jsAPI + "INFO"
 // project. The one request that it may make is AccountInfo, which has a hub that nobody else asks
 // publish an audit event. The reader names no reply subject with it, and may subscribe to none.
 func AuditRead() Permissions {
-	return Permissions{Publish: []string{AccountInfo, AuditReadInbox + ".>"}, Subscribe: []string{AuditSubject}}
+	return Permissions{Publish: []string{AccountInfo, AuditReadInbox + ".>"}, Subscribe: []string{AuditSubject, AuditAccountSubjects}}
 }
 
 // AuditDrillStream is the stream each audit drill deletes. nats-server refuses the name at a create

@@ -4,7 +4,7 @@
 # must fail: TestALateCopyThatNoServerHasLeavesWithoutAWord/the_mailboxes_are_empty
 --- a/packages/envoy/internal/catchup/calls/page.go
 +++ b/packages/envoy/internal/catchup/calls/page.go
-@@ -280,7 +280,7 @@
+@@ -261,7 +261,7 @@
  	if b.replay != next.GivenAgain {
  		next.GivenAgain, changed = b.replay, true
  	}
@@ -12,4 +12,4 @@
 +	if late := mailrules.StillLate(next.Late, nil, now); len(late) != len(next.Late) {
  		next.Late, changed = late, true
  	}
- 	return next, changed, false
+ 	if came, gone := b.old.late(b.numbers.MayComeLate(!b.own, now)); len(came)+len(gone) != 0 {
