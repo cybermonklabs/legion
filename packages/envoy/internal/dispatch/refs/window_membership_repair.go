@@ -155,7 +155,7 @@ func SeedWindowMembershipBatch(ctx context.Context, pool *store.Pool, limit int)
 }
 
 // kept for one release: window-membership-repair
-const windowMembershipUndecided = `(o.reason is null or o.reason in (
+const windowMembershipUndecided = `(o.reason is null or o.reason <> '' or o.reason in (
 	'a block of the index is not found in the text of its version',
 	'a block of the latest version has no ID in the live text or in the index',
 	'the live text is not the latest version, and no settlement will bring it into one'))`
