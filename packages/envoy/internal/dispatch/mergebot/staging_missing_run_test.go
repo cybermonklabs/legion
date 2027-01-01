@@ -153,13 +153,14 @@ func TestStagingChecksDecideWithoutItsPushRun(t *testing.T) {
 		requireRed(t, r.steps(t, 4))
 	})
 	t.Run("a_later_push_does_not_read_an_earlier_pushs_end", func(t *testing.T) {
-		// ci-ok was cancelled at the commit: the first push has no result, and the second push,
-		// of the same commit, finds that cancelled check there still. It waits for its own.
+		// ci-ok was cancelled at the commit, in the check suite of the first push's run (100): the
+		// first push has no result, and the second push, of the same commit, finds that cancelled
+		// check there still. It is not the second push's, which waits for its own.
 		t.Parallel()
 		r := newStagingRig(t)
 		r.b.StagingGitHub = &unreadableRunListing{StagingReads: r.g, listingErr: runListingNotFound}
 		checks := passingChecks()
-		checks[0].Conclusion = "cancelled"
+		checks[0].Conclusion, checks[0].Suite = "cancelled", 100
 		r.atStagingCommit(checks, verdictStatus)
 		if s := r.steps(t, 4); s.Verdict != "" || len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushOutsideCancel || s.Cancels[mergebot.CIOKCheck] != 1 {
 			t.Fatalf("staging = %+v; want the first push with no result, and the second push waiting, not ended on the first push's cancelled check", s)
@@ -177,7 +178,7 @@ func TestStagingChecksDecideWithoutItsPushRun(t *testing.T) {
 		r := newStagingRig(t)
 		r.b.StagingGitHub = &unreadableRunListing{StagingReads: r.g, listingErr: runListingNotFound}
 		checks := passingChecks()
-		checks[0].Conclusion = "cancelled"
+		checks[0].Conclusion, checks[0].Suite = "cancelled", 100
 		r.atStagingCommit(checks, verdictStatus)
 		if s := r.steps(t, 4); s.Verdict != "" || len(s.Pushes) != 2 {
 			t.Fatalf("control: staging = %+v; want the first push with no result, and a second push", s)
