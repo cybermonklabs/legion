@@ -112,6 +112,11 @@ func publicSnapshot(target string, lastSeen int64) session.KnownSession {
 
 func holdSnapshotProbe(t *testing.T, rig *privateRig) (probing <-chan struct{}, release func()) {
 	t.Helper()
+	return holdSnapshotProbeFor(t, rig, rig.harness.client.RequestCore)
+}
+
+func holdSnapshotProbeFor(t *testing.T, rig *privateRig, probe func(ctx context.Context, subject, reply string, header natsgo.Header) (*natsgo.Msg, error)) (probing <-chan struct{}, release func()) {
+	t.Helper()
 	held, answer := make(chan struct{}), make(chan struct{})
 	probed, release := sync.OnceFunc(func() { close(held) }), sync.OnceFunc(func() { close(answer) })
 	t.Cleanup(release)
@@ -121,7 +126,7 @@ func holdSnapshotProbe(t *testing.T, rig *privateRig) (probing <-chan struct{}, 
 		case <-answer:
 		case <-ctx.Done():
 		}
-		return rig.harness.client.RequestCore(ctx, subject, reply, header)
+		return probe(ctx, subject, reply, header)
 	}
 	return held, release
 }
@@ -798,6 +803,98 @@ func TestAListThatCannotLookAtARecordAgainShowsNoRowOfIt(t *testing.T) {
 			requireStatus(t, answer, row.status, "GET "+path)
 			if named := strings.Contains(answer.Body.String(), target); named != row.namesPRIV {
 				t.Errorf("GET %s names %s %t, want %t: %s", path, target, named, row.namesPRIV, answer.Body.String())
+			}
+		})
+	}
+}
+
+func TestAFailedProbeNamesNoSessionThatRegistersUnderAPrivateProjectMeanwhile(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, project string
+		namesPRIV     bool
+		status        int
+	}{
+		{"private_project", "PRIV", false, http.StatusOK},
+		{"control_public_project", "PUB", false, http.StatusServiceUnavailable},
+		{"control_token_names_PRIV", "PRIV", true, http.StatusServiceUnavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, token := newSnapshotRig(t, row.namesPRIV)
+			for _, asked := range []struct{ target, query string }{
+				{"ses_unprobed_in_the_whole_list", "?include=unresponsive"},
+				{"ses_unprobed_in_a_list_by_id", "?include=unresponsive&ids=ses_unprobed_in_a_list_by_id"},
+			} {
+				stopUnderPUB(t, rig, asked.target)
+				probing, release := holdSnapshotProbeFor(t, rig, func(context.Context, string, string, natsgo.Header) (*natsgo.Msg, error) {
+					return nil, bus.ErrReconnecting
+				})
+				answers := serveInBackground(rig.handler, brokerTokenRequest(t, rig.caller, http.MethodGet, "/v1/sessions"+asked.query, token, ""))
+				testwait.Receive(t, "the list to probe "+asked.target+" once it looked at the public record", probing)
+				requireStatus(t, oneRegistrations[row.project].register(t, rig, asked.target), http.StatusOK, "the registration of "+asked.target+" under "+row.project)
+				awaitRecordUnder(t, rig, asked.target, row.project)
+				release()
+				answer := testwait.Receive(t, "the list to answer once its probe failed", answers)
+				requireStatus(t, answer, row.status, "GET /v1/sessions"+asked.query)
+				if named, want := strings.Contains(answer.Body.String(), asked.target), row.status != http.StatusOK; named != want {
+					t.Errorf("GET /v1/sessions%s names %s %t, want %t: %s", asked.query, asked.target, named, want, answer.Body.String())
+				}
+			}
+		})
+	}
+}
+
+func TestAListShowsNoTopicAndNoRoleOfAProjectThatTurnsPrivateWhileItProbes(t *testing.T) {
+	t.Parallel()
+	const (
+		target            = "ses_follows_what_turns_private"
+		privTopic         = "notifications.dispatch.issue.PRIV.PRIV-7.comment.created"
+		pubRole, privRole = "legion-pub-pub-7-tester", "legion-priv-priv-7-tester"
+	)
+	pub := oneRegistrations["PUB"]
+	for _, row := range []struct {
+		name                     string
+		namesPRIV, turns, filter bool
+	}{
+		{"turns_private", false, true, true},
+		{"control_stays_public", false, false, false},
+		{"control_token_names_PRIV", true, true, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			token := rig.namedToken(privIntruder, "INFRA")
+			if row.namesPRIV {
+				token = rig.personToken(privIntruder, "INFRA", "PRIV")
+			}
+			requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the caller's registration")
+			requireStatus(t, pub.register(t, rig, target, pub.topic, privTopic), http.StatusOK, "the registration of "+target+" under PUB")
+			requireStatus(t, rig.call(t, http.MethodDelete, pub.token(rig, target), "/v1/sessions/"+target, ""), http.StatusOK, "the clean stop of "+target)
+			awaitRecordUnder(t, rig, target, "PUB")
+			for _, role := range []string{pubRole, privRole} {
+				if _, _, err := rig.deps.registry.SetRole(target, "test-machine", role, false); err != nil {
+					t.Fatalf("claim %s for %s: %v", role, target, err)
+				}
+			}
+			testwait.Eventually(t, "the role claim copy to name both claims", func() bool {
+				held, err := rig.deps.registry.RolesHeldBy(target)
+				return err == nil && len(held) == 2
+			})
+			startSessionStandIn(t, rig.url, target, answerDone)
+			probing, release := holdSnapshotProbe(t, rig)
+			answers := serveInBackground(rig.handler, brokerTokenRequest(t, rig.caller, http.MethodGet, "/v1/sessions?include=unresponsive", token, ""))
+			testwait.Receive(t, "the list to probe "+target, probing)
+			if row.turns {
+				rig.makePrivate(t, "PRIV")
+			}
+			release()
+			info, shown := listed(t, testwait.Receive(t, "the list to answer once its probe did", answers))[target]
+			if !shown || !slices.Contains(info.Topics, pub.topic) || !slices.Contains(info.Roles, pubRole) {
+				t.Fatalf("the list shows %s %t as %+v, want it with the topic and the role of PUB", target, shown, info)
+			}
+			if topic, role := slices.Contains(info.Topics, privTopic), slices.Contains(info.Roles, privRole); topic == row.filter || role == row.filter {
+				t.Errorf("the list shows the topic of PRIV %t and its role %t, want both %t: %+v", topic, role, !row.filter, info)
 			}
 		})
 	}
