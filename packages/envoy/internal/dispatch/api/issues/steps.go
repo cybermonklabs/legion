@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -197,7 +198,7 @@ func (s *Server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 			}
 			index := slices.IndexFunc(steps, func(step workflowstore.StepRead) bool { return step.ID == id.String() })
 			if index >= 0 && unchanged(steps[index]) {
-				core.WriteJSON(w, http.StatusOK, shown(steps, steps[index].Record()))
+				routing.WriteJSON(w, http.StatusOK, shown(steps, steps[index].Record()))
 				return
 			}
 		}
@@ -266,7 +267,7 @@ func (s *Server) commitRecordWrite(w http.ResponseWriter, r *http.Request, tx pg
 		return
 	}
 	s.Publish(r.Context(), appended...)
-	core.WriteJSON(w, http.StatusOK, record)
+	routing.WriteJSON(w, http.StatusOK, record)
 }
 
 const stepAssigneeText = "A credential that acts for a person, a sign-in, a personal agent token or a broker token " +
@@ -349,14 +350,14 @@ func (s *Server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	caller, _, admitted := core.AdmittedCallerOf(r)
-	if admitted && core.RouteScopeRefusal(caller.Credential, core.RouteScopeSet{model.ScopePerson}) == nil {
+	if admitted && core.RouteScopeRefusal(caller.Credential, routing.Scopes{model.ScopePerson}) == nil {
 		read.ConversationSessions, err = s.stepConversationSessions(r.Context(), w, key, read.Tasks)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 func (s *Server) stepConversationSessions(ctx context.Context, w http.ResponseWriter, key string, tasks []model.StepTask) ([]string, error) {
@@ -423,7 +424,7 @@ func (s *Server) stepConversationSessions(ctx context.Context, w http.ResponseWr
 			}
 		}
 	}
-	visible, err := s.AgentRosterVisibility(ctx, w, listed, false)
+	visible, err := s.AgentRosterVisibility(ctx, w, listed, nil)
 	if err != nil {
 		return nil, err
 	}

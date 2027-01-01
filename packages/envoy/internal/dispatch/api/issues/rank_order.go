@@ -63,7 +63,7 @@ func (s *Server) publishPendingRankOrder(ctx context.Context) (bool, error) {
 			if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
 				return err
 			}
-			_, err := store.LockRows(ctx, tx, `select revision from delivery_rank_project_revisions where project_key = $1 for update`, project)
+			_, err := store.LockRows(ctx, tx, issuekit.RankRevisionQuery+` for update`, project)
 			return err
 		},
 		Work: func(ctx context.Context, tx pgx.Tx) error {

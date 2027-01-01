@@ -1,17 +1,17 @@
+import type { AuthenticatedUser, DispatchEvent } from "@legion/contracts";
 import { isEventType } from "@legion/contracts/dispatch-api-constants";
 import { focusManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
-
-import { reaskHeldCredentialList } from "../features/credentials/pending";
+import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
 import {
   markPendingAskThreadInvalidation,
   markPendingAskThreadsOnIssue,
-} from "../features/inbox/ask-thread-freshness";
-import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
-
+} from "./ask-thread-freshness";
 import { markCorrectedPost } from "./corrected-post";
+import { reaskHeldCredentialList } from "./credential-pending";
 import { requireEventReload } from "./event-compatibility";
 import {
+  accessChangeReads,
   accessSensitiveReads,
   askThreadsIssue,
   eventRefreshTargets,
@@ -28,7 +28,6 @@ import {
   trackQueryFetches,
 } from "./query-refresh";
 import { backgroundRead, readingAs } from "./read-purpose";
-import type { AuthenticatedUser, DispatchEvent } from "./types";
 
 export interface EventPages {
   pageParams: unknown[];
@@ -202,7 +201,7 @@ export function useEventFeed({
         const missedReplay = !replayComplete && (resumed || afterGap);
         if (!replayComplete) invalidateGitHubSnippets();
         if (missedReplay) {
-          refreshQueries(queryClient, accessSensitiveReads);
+          refreshQueries(queryClient, accessChangeReads);
           refreshEverything();
         } else if (afterGap) {
           // `onGap` dropped these answers and read them again while Dispatch may have been out of

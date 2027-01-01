@@ -1,4 +1,4 @@
-import { Button, CLEARANCE_FOR_32, TextButton } from "@legion/design/ui";
+import { Button, Chip, TextButton, XL_CLEARANCE_FOR_32 } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -11,7 +11,7 @@ import type {
   ArchitectureTreeComponent,
   ArchitectureTreeSource,
 } from "../../api/types";
-import { Chip } from "../../components/Chip";
+import { CONTROL } from "../../components/control-names";
 import { armHeldClick } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
@@ -63,7 +63,12 @@ import { closestMatching, roveFocus } from "../shell/roving";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AttachmentLists, type AttachmentView } from "./AttachmentLists";
-import { ComponentDetails, type ComponentLinkProps } from "./ComponentDetails";
+import { ComponentDetails } from "./ComponentDetails";
+import {
+  type ComponentLinkProps,
+  type DependencyDirection,
+  dependencyLinkKey,
+} from "./DependencyDiagram";
 import {
   type ComponentIndex,
   type ComponentTone,
@@ -170,6 +175,7 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
   if (tree.isError) {
     return (
       <QueryError
+        error={tree.error}
         message="Could not load the architecture."
         onRetry={() => tree.refetch()}
         retrying={tree.isFetching}
@@ -226,9 +232,9 @@ function ArchitectureTreeView({
   const { key: entryKey, navigationType } = useHistoryEntry();
   const detailsHeading = useRef<HTMLHeadingElement>(null);
   const previousEntry = useRef(entryKey);
-  const keyboardDestination = useRef<string | null>(null);
-  const dependencyReturns = useRef(new Map<string, { entryKey: string; dependencyId: string }>());
-  const dependencyLink = (id: string): ComponentLinkProps => {
+  const keyboardDestination = useRef<{ id: string; link: string } | null>(null);
+  const dependencyReturns = useRef(new Map<string, { entryKey: string; link: string }>());
+  const dependencyLink = (id: string, direction: DependencyDirection): ComponentLinkProps => {
     const link = componentLink(id);
     return {
       ...link,
@@ -239,7 +245,7 @@ function ArchitectureTreeView({
           event.detail === 0 &&
           id !== selectedId
         ) {
-          keyboardDestination.current = id;
+          keyboardDestination.current = { id, link: dependencyLinkKey(direction, id) };
         }
         link.onClick(event);
       },
@@ -252,11 +258,8 @@ function ArchitectureTreeView({
     const destination = keyboardDestination.current;
     keyboardDestination.current = null;
     const heading = detailsHeading.current;
-    if (navigationType === "PUSH" && destination !== null && destination === selectedId) {
-      dependencyReturns.current.set(entryKey, {
-        entryKey: departedEntry,
-        dependencyId: destination,
-      });
+    if (navigationType === "PUSH" && destination !== null && destination.id === selectedId) {
+      dependencyReturns.current.set(entryKey, { entryKey: departedEntry, link: destination.link });
       heading?.focus();
       return;
     }
@@ -265,9 +268,9 @@ function ArchitectureTreeView({
     if (origin?.entryKey !== entryKey) return;
     const links = heading
       ?.closest("section")
-      ?.querySelectorAll<HTMLAnchorElement>("[data-dependency-target]");
+      ?.querySelectorAll<HTMLAnchorElement>("[data-dependency-link]");
     const link = Array.from(links ?? []).find(
-      (anchor) => anchor.dataset.dependencyTarget === origin.dependencyId
+      (anchor) => anchor.dataset.dependencyLink === origin.link
     );
     (link ?? heading)?.focus();
   }, [entryKey, navigationType, selectedId]);
@@ -394,7 +397,7 @@ function ArchitectureTreeView({
   return (
     <div className="space-y-4" data-testid="architecture-pane">
       <header
-        className={`flex flex-col gap-y-1 text-sm ${CLEARANCE_FOR_32} ${textSecondaryOnCanvas}`}
+        className={`flex flex-col gap-y-1 text-sm ${XL_CLEARANCE_FOR_32} ${textSecondaryOnCanvas}`}
       >
         {sources.map((source) => (
           <SourceLine
@@ -406,7 +409,7 @@ function ArchitectureTreeView({
           />
         ))}
         <p
-          className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${CLEARANCE_FOR_32}`}
+          className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${XL_CLEARANCE_FOR_32}`}
           data-testid="architecture-scope"
         >
           <span>
@@ -441,15 +444,13 @@ function ArchitectureTreeView({
             <>
               <span aria-hidden="true">·</span>
               <Chip
+                data-control={CONTROL.chip}
+                label={`${tree.totals.retired_links} ${tree.totals.retired_links === 1 ? "issue points" : "issues point"} at retired components`}
                 onClick={() => setView(view === "retired" ? null : "retired")}
                 selected={view === "retired"}
                 size="compact"
-                tone="high"
-              >
-                {tree.totals.retired_links}{" "}
-                {tree.totals.retired_links === 1 ? "issue points" : "issues point"} at retired
-                components
-              </Chip>
+                tone="muted"
+              />
             </>
           )}
         </p>

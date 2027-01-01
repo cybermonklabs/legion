@@ -131,8 +131,8 @@ func TestCheckEditsRefusesTheRemovalOfACoveredFile(t *testing.T) {
 	if want := "the base holds 0003_c.up.sql sha256:" + sha256Hex(craftedC) + " and this head has no migration of version 3"; len(check.Refusals) != 1 || !strings.Contains(report.String(), want) {
 		t.Errorf("report = %q; want one refusal saying %q", report.String(), want)
 	}
-	if _, err := Load(mapFS(withFile(files, "0003_c.up.sql", "")), "migrations"); err == nil || !strings.Contains(err.Error(), "the set holds no file of version 3") {
-		t.Errorf("Load of the head = %v, want the refusal of the baseline's missing covered file", err)
+	if _, err := Load(mapFS(withFile(files, "0003_c.up.sql", "")), "migrations"); err != nil {
+		t.Errorf("Load of the head = %v, want it to take the set: this check alone keeps a covered file", err)
 	}
 }
 

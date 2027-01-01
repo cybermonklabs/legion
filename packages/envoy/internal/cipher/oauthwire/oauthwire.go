@@ -62,9 +62,12 @@ const (
 	// token; the exchange admits its trade only under a live registration the daemon wrote, with
 	// that machine token, for that machine, session and key. Broker-defined for the reason
 	// SubjectTokenTypeKubernetes is.
-	SubjectTokenTypePaneSession  = "urn:envoy:params:oauth:token-type:pane-session"
-	ActorTokenTypeMachine        = "urn:envoy:params:oauth:token-type:machine-google-identity"
-	SubjectTokenTypeAccessToken  = tokenTypeURN + "access_token" //nolint:gosec // a token type's name, not a token
+	SubjectTokenTypePaneSession = "urn:envoy:params:oauth:token-type:pane-session"
+	ActorTokenTypeMachine       = "urn:envoy:params:oauth:token-type:machine-google-identity"
+	SubjectTokenTypeAccessToken = tokenTypeURN + "access_token" //nolint:gosec // a token type's name, not a token
+	// SubjectTokenTypeJWT is RFC 8693's type for a JWT, the subject_token_type of a token that a
+	// provider of kind oidc verifies against one of its configured issuers.
+	SubjectTokenTypeJWT          = tokenTypeURN + "jwt" //nolint:gosec // a token type's name, not a token
 	PodSessionNotRegistered      = "pod_session_not_registered"
 	SessionNameNotThisRegistrars = "session_name_not_this_registrars"
 	MembershipHeld               = "membership_held"
@@ -386,7 +389,7 @@ const ValidForSkew = time.Second
 // PriorRegistration identifies the stopped Envoy registration that a reviewed Sandbox may replace.
 type PriorRegistration struct {
 	// Principal is the stopped registration's Envoy principal, service:<subject> of the legacy
-	// account BROKER_SESSION_MOVE_LEGACY_ACCOUNT names.
+	// account BROKER_LEGACY_SESSION_MOVE_ACCOUNT names.
 	Principal string `json:"principal"`
 	// KeyThumbprint is the thumbprint of the key the stopped registration holds.
 	KeyThumbprint string `json:"key_thumbprint"`
@@ -414,11 +417,10 @@ type Introspection struct {
 	Act *Actor `json:"act,omitempty"`
 	// Session is the session the token's writes are recorded as.
 	Session string `json:"session,omitempty"`
-	// ActorUID identifies the actor that holds the binding, absent for other credentials.
-	ActorUID string `json:"actor_uid,omitempty"`
-	// Owner is the configured name of the service that registered the actor's key.
+	// Owner is the owner the token's claims name (Claims.Owner), absent for other credentials.
 	Owner string `json:"owner,omitempty"`
-	// BindingGeneration identifies which key registration for the session minted the token.
+	// BindingGeneration is the generation the token's claims name beside Owner
+	// (Claims.BindingGeneration).
 	BindingGeneration int64 `json:"binding_generation,omitempty"`
 	// Person is the person the session acts for.
 	Person string `json:"person,omitempty"`
@@ -432,6 +434,10 @@ type Introspection struct {
 	// SandboxUID is the attested controller Sandbox of the reviewed pod, set only on a pod token
 	// under the session the session watch recorded on that Sandbox.
 	SandboxUID string `json:"sandbox_uid,omitempty"`
+	// Instance is the instance a token of an issuer of BROKER_OIDC_ISSUERS named, set only on such
+	// a token: the session was registered for that instance, and a reader holds the session's
+	// current workload to it as it holds a person's pod to SandboxUID.
+	Instance string `json:"instance,omitempty"`
 	// PriorRegistration is scoped to Session and SandboxUID, not to the person or pod account.
 	PriorRegistration *PriorRegistration `json:"prior_registration,omitempty"`
 	// Service is the service a token that names no person was minted for: the fleet its machine
@@ -631,9 +637,9 @@ type SessionPath struct {
 // rests on none. Request is the token's own. Credential is the machine login's, the Dispatch
 // sign-in's or the Google machine's. SignIn is a person's sign-in on a machine. Registration is a
 // session's registration for its pod, by the pod's uid and the session, or for its pane, by the
-// machine and the session. Binding is an actor's.
+// machine and the session.
 type TokenRecords struct {
-	Request, Credential, SignIn, Registration, Binding string
+	Request, Credential, SignIn, Registration string
 }
 
 // MaxIntrospectionBatchTokens is the most tokens one batch introspection (POST

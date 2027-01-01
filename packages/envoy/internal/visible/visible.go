@@ -46,6 +46,9 @@ type Verdict struct {
 	Answer Answer
 	// Data is the text to give out with Whole and Cut. It is nil with every other answer.
 	Data []byte
+	// SourceProjects are the projects that Data speaks of and does not name, and none where one of them is not
+	// known. A caller that stores Data keeps them beside it for Copy.SourceProjects.
+	SourceProjects []string
 	// Err says why the text cannot be placed in a project, or why nothing can be cut out of it. It is a
 	// *frameprojects.Failure where the code that cuts failed, which the caller logs. A notice that an event
 	// reached no session has frameprojects.ErrDispatchProjectUnread where the session may not see each
@@ -189,6 +192,8 @@ type Copy struct {
 	ProjectsKnown bool
 	// TopicClosed is true where the deployment does not let this program follow the copy's topic.
 	TopicClosed bool
+	// SourceProjects are Verdict.SourceProjects of a text that a caller stored after an earlier verdict.
+	SourceProjects []string
 }
 
 // CopyOf returns the copy that an admitted frame is. A frame that was not admitted makes a copy that is
@@ -282,14 +287,14 @@ func judgeCopy(reader Reader, private PrivateList, copied Copy, origin sight) Ve
 	if verdict.Data == nil {
 		return verdict
 	}
-	shown, err := frameprojects.WithoutListenerFields(verdict.Data)
+	shown, sources, err := frameprojects.WithoutListenerFields(verdict.Data)
 	if err != nil {
 		return Verdict{Answer: Withheld, Err: err}
 	}
 	if verdict.Answer == Whole && !bytes.Equal(shown, verdict.Data) {
 		verdict.Answer = Cut
 	}
-	verdict.Data = shown
+	verdict.Data, verdict.SourceProjects = shown, sources
 	return verdict
 }
 
@@ -328,6 +333,7 @@ func judgeStored(reader Reader, private PrivateList, copied Copy, origin sight) 
 	var event *eventFacts
 	if text.Event != nil {
 		event = &eventFacts{owner: text.Owner, undelivered: text.UndeliveredProjects(frameprojects.Reader{Session: reader.Session, Replaced: reader.Replaced}), cut: func(by frameprojects.Reader) ([]byte, bool, error) {
+			by.SourceProjects = copied.SourceProjects
 			shown, err := copyrules.Cut(text, by)
 			if shown == nil {
 				return text.Data, false, err
@@ -628,6 +634,16 @@ func (c Copy) isInputTo(sessions []string) bool {
 	})
 }
 
+// Addressee returns the session that a message on subject is for: the one that an agent subject or a
+// per-session form names, and for the topic of a subagent the session that the subagent belongs to. It is
+// empty for every other subject, also for that of an instruction of the daemon.
+func Addressee(subject string) string {
+	if owner, ofSubagent := contracts.TaskSubagentTopicOwner(subject); ofSubagent {
+		return owner
+	}
+	return contracts.SubjectSession(subject)
+}
+
 // InputSession returns the session that an instruction of the daemon on subject is for. It is empty for
 // every other subject.
 func InputSession(subject string) string {
@@ -637,11 +653,7 @@ func InputSession(subject string) string {
 // IsAddressedBy reports whether a message on subject is mail for the reader: to its session, to one whose
 // direct mail comes to it, to a subagent of either, or to a role. An instruction of the daemon is none.
 func (r Reader) IsAddressedBy(subject string) bool {
-	session := contracts.SubjectSession(subject)
-	if owner, ofSubagent := contracts.TaskSubagentTopicOwner(subject); ofSubagent {
-		session = owner
-	}
-	return r.Is(session) || strings.HasPrefix(subject, contracts.RoleTopicPrefix)
+	return r.Is(Addressee(subject)) || strings.HasPrefix(subject, contracts.RoleTopicPrefix)
 }
 
 // Is reports whether mail to session is mail to r.

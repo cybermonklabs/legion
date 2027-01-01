@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -36,9 +35,14 @@ func admitReceipts(t *testing.T, ctx context.Context, pool *store.Pool) {
 	}
 }
 
+func deployByPointer(ctx context.Context, pool *store.Pool, program string) (model.Deploy, error) {
+	return scanCurrent(pool.QueryRow(ctx, `select `+deployColumns+` from deploys
+		where repo = 'acme/widgets' and program = $1 and current`, program))
+}
+
 func pointerOf(t *testing.T, ctx context.Context, pool *store.Pool, program string) int64 {
 	t.Helper()
-	deploy, err := CurrentDeployByPointer(ctx, pool, "acme/widgets", program)
+	deploy, err := deployByPointer(ctx, pool, program)
 	if err != nil {
 		t.Fatalf("read the pointer of %s: %v", program, err)
 	}
@@ -182,7 +186,7 @@ func TestAnOldServersWriteIsReconciledBeforeTheSwitch(t *testing.T) {
 	if err != nil || !done.Switched || len(done.Reconciled) != 1 || done.Reconciled[0].Latest != plantedID {
 		t.Fatalf("the switch with a reconcile answered %+v, %v; want the planted pair corrected and the switch thrown", done, err)
 	}
-	byPointer, err := CurrentDeployByPointer(ctx, pool, "acme/widgets", "renderer")
+	byPointer, err := deployByPointer(ctx, pool, "renderer")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,8 +418,7 @@ const deploysCurrentMigration = "20270101022739_deploys_current_and_receipts"
 
 func wantConstraint(t *testing.T, what string, err error, code, constraint string) {
 	t.Helper()
-	refused := (*pgconn.PgError)(nil)
-	if !errors.As(err, &refused) || refused.Code != code || refused.ConstraintName != constraint {
+	if state := store.ReadSQLState(err); !state.Is(code) || state.PgError().ConstraintName != constraint {
 		t.Fatalf("%s answered %v; want SQLSTATE %s from %s", what, err, code, constraint)
 	}
 }

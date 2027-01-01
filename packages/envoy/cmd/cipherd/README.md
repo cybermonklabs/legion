@@ -59,8 +59,6 @@ It takes no machine ID and only the scope `*`, and its account must be a Kuberne
 A deployment lists one entry: two readers of the one durable would each take a share of the wakes.
 The durable is a protected consumer, so no other grant that the auth service issues,
 and no static user a hub builds from `natsgrant`, can take it over.
-The watch signs in only in `CLIENTS`, where each account-layout step places it.
-A hub with no layout step would place it in the shared account, so there the auth service refuses it as `session_watch_unplaced`.
 
 The watch reads the private projects bucket with two raw requests, and makes no consumer of it:
 
@@ -78,20 +76,28 @@ The list is complete only while the key `synced` holds a time in RFC 3339 form w
 `bus.PrivateProjectsMarkerCounts` (`internal/bus/private_projects_writer.go`) is the code that enforces this rule: the listener and the role service count the marker only through it, and Dispatch's writer writes the marker again where it does not count.
 nats.go's key-value `Get`, `Keys`, `ListKeys` and `Watch` send a direct get or create a consumer, so they fail under this grant.
 
-The watch goes live in this order:
+The watch goes live in this order.
+It needs no account-layout step: where the hub has accounts, the watch stands in `CLIENTS` by itself, and on a hub with no step it stands in the account that `BROKER_NATS_ACCOUNT` names.
 
 1. Deploy an auth service that knows this kind on every deployment that answers the hub's sign-ins, since an older one refuses the entry.
-2. Move the hub to an account-layout step (`infra/docs/nats-hub.md`), so that the watch has `CLIENTS` to sign in to.
-3. Raise the hub's login level to the session watch's level (`infra/docs/nats-hub.md`, "To raise the level").
+   legion-envoy 89.0.0 knows the kind but refuses the watch on a hub with no account-layout step, so such a hub needs a later release.
+2. Protect the durable.
+   Every login that an auth service of legion-envoy 89.0.0 or later signs carries the denies that protect the durable, whatever the hub's login level.
+   On a hub that is to run at the session watch's level, raise the hub's login level to it (`infra/docs/nats-hub.md`, "To raise the level").
    The denies need no entry, so with the level raised first no listener can take the durable from the watch's first day.
-4. Check once whether ENVOY_NOTIFICATIONS holds a consumer named `theorem-session-watch-wake`.
-   If it holds one that the watch did not make, such as one that another client made before the raise, delete it as below.
-5. Add the `session-watch` entry.
-6. Start the watch.
+   On every other hub, the denies protect the durable on these terms:
+   - every auth service that answers the hub is legion-envoy 89.0.0 or later;
+   - none of them goes back to an older release while the watch runs;
+   - a client that signed in before every auth service had such a release keeps its old rights until it signs in again.
+3. Check once whether ENVOY_NOTIFICATIONS holds a consumer named `theorem-session-watch-wake`.
+   If it holds one that the watch did not make, such as one that another client made before every auth service that answers the hub had legion-envoy 89.0.0 or later, delete it as below.
+4. Add the `session-watch` entry.
+5. Start the watch.
 
 The way back is the other order.
-Stop the watch and remove the `session-watch` entry before you lower the hub's login level below the session watch's level, where the durable loses its protection (`infra/docs/nats-hub.md`, "To lower the level"),
-and before you take the auth service back to a release without the kind, which refuses the whole of `BROKER_NATS_SERVICES` and does not start.
+The durable loses its protection only where an auth service without the kind, a release before legion-envoy 89.0.0, answers the hub.
+So stop the watch and remove the `session-watch` entry before you take an auth service back to such a release, which also refuses the whole of `BROKER_NATS_SERVICES` and does not start,
+and before you lower the hub's login level below the session watch's level, which lets such an auth service sign in to the hub (`infra/docs/nats-hub.md`, "To lower the level").
 
 No grant that the auth service issues can delete the durable, the held operator's included,
 and nats-server keeps some of its settings, such as its start and its storage, after the first create.
@@ -104,8 +110,8 @@ Both name one machine ID, Dispatch's.
 An older broker refuses this entry too: `packages/envoy/infra/docs/gcp-dispatch-inputs.md`, "NATS workload identity", gives the order of the change.
 
 The `session-move/-/*=<account>` kind admits the tool that moves a session from one message path to the other, which may also call `/v1/nats/sessions`.
-It takes no machine ID and only the scope `*`, and its grant (`natsgrant.SessionMove`) writes the records of moves and reads what a move is decided on, with replies under `_INBOX_envoy._session_move`.
-What runs under this account can write the record of any session and read every message of the notification stream, so let only an administrator start it, and run nothing else under it.
+It takes no machine ID and only the scope `*`, and its grant (`natsgrant.SessionMove`) writes the records of moves, reads what a move is decided on and asks the read service to end the list of a session, with replies under `_INBOX_envoy._session_move`.
+What runs under this account can write the record of any session, end the list of any session and read every message of the notification stream, so let only an administrator start it, and run nothing else under it.
 The auth service sees only the account, so the deployment keeps that rule.
 A broker that gives the kind no rights admits no login of the tool, and one that does not know it refuses to start, so deploy this release before adding the entry.
 
@@ -124,6 +130,11 @@ With the auth service off, it reads neither list.
 The existing partial-configuration refusals still apply: seed files set without hub URLs do not leave the service off.
 Its `NATS auth service` start record names both lists as `legion_projects` and `listener_machine_ids`.
 Render both variables before deploying a release that requires them; an older release ignores them.
+
+With `BROKER_NATIVE_NATS_URLS` set beside `BROKER_NATS_URLS`, the same process also answers a second set of hub servers, those with `accountLayout: native`.
+It has a connection and a login level of its own for them, and the series of these servers carry the label `hub="native"`.
+Nothing of the second set holds up the start, `GET /healthz` or a rollout.
+`packages/envoy/infra/docs/nats-hub.md`, "Two sets of servers", gives the order of a rollout and the way back.
 
 **Introspection and strict readers**
 

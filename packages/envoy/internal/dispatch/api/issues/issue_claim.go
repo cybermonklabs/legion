@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -47,6 +48,9 @@ func (s *Server) judgeHolder(
 	judged := issuekit.Judgement{Holder: holder}
 	if !errors.Is(issuekit.ClaimBlockedBy(holder, actor, rule, judged, time.Now()), issuekit.ErrHolderUnjudged) {
 		return judged, nil
+	}
+	if held, asked := issuekit.HeldJudgement(ctx); asked {
+		return held, nil
 	}
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil {
@@ -101,8 +105,7 @@ type claimApplied struct {
 const claimWalkTimeout = 500 * time.Millisecond
 
 func (s *Server) boundClaimWalk() string {
-	bound := cmp.Or(s.ClaimWalkBound, claimWalkTimeout)
-	return fmt.Sprintf("set local statement_timeout = '%dms'", store.AtLeastMilliseconds(bound))
+	return store.StatementTimeoutSetting(cmp.Or(s.ClaimWalkBound, claimWalkTimeout))
 }
 
 func (s *Server) claimLegionManagedStatus(ctx context.Context, tx pgx.Tx, key string) *bool {
@@ -250,7 +253,7 @@ func (s *Server) claimCycle(
 		s.Publish(r.Context(), append([]model.Event{applied.event}, applied.checkInEvents...)...)
 	}
 	issuekit.ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &applied.issue)
-	core.WriteJSON(w, http.StatusOK, core.ClaimAnswer{Issue: applied.issue, LegionManagedStatus: applied.legionManagedStatus})
+	routing.WriteJSON(w, http.StatusOK, core.ClaimAnswer{Issue: applied.issue, LegionManagedStatus: applied.legionManagedStatus})
 }
 
 type ClaimIssueInput struct {

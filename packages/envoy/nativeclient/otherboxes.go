@@ -65,7 +65,7 @@ func (b *inbox) isBehind() bool {
 
 func (b *inbox) holdsOwn() {
 	b.mailbox.again()
-	b.items = slices.DeleteFunc(b.items, func(i *boxItem) bool { return i.state != open && i.copy != nil && i.session() == b.session })
+	b.drops(func(i *boxItem) bool { return i.state != open && i.copy != nil && i.session() == b.session })
 }
 
 func (b *inbox) awaitsOthers() {
@@ -148,7 +148,9 @@ func (b *inbox) nowRead(sessions iter.Seq[string], words uint64, isWhole bool) (
 
 func (b *inbox) leaves(session string) {
 	delete(b.others, session)
-	b.items = slices.DeleteFunc(b.items, func(i *boxItem) bool { return i.state != open && i.copy != nil && i.session() == session })
+	b.regiven.endsStretches(b.calls, func(of string) bool { return of == session })
+	isIts := func(i *boxItem) bool { return i.state != open && i.copy != nil && i.session() == session }
+	b.items, b.kept = slices.DeleteFunc(b.items, isIts), slices.DeleteFunc(b.kept, func(i *boxItem) bool { return i.session() == session })
 }
 
 func partOf(p native.SessionMailPage, m *mailbox) native.SessionMailPage {
@@ -217,10 +219,11 @@ func (b *inbox) slotsTaken() (n int) {
 	for _, m := range b.others {
 		first := uint64(0)
 		for _, i := range b.items {
-			if seq := uint64(0); i.copy != nil && i.state != open && i.session() == m.session {
-				if seq = m.numberOf(i.key); first == 0 || seq < first {
-					first = seq
-				}
+			if i.copy == nil || i.state == open {
+				continue
+			}
+			if seq := m.numberOf(i.key); seq != 0 && (first == 0 || seq < first) {
+				first = seq
 			}
 		}
 		for _, k := range m.known {
@@ -231,4 +234,18 @@ func (b *inbox) slotsTaken() (n int) {
 		}
 	}
 	return n
+}
+
+func (b *inbox) unconfirmed() (ids []string) {
+	isOpen := func(c messageCopy) bool {
+		return !b.anyBox(func(m *mailbox) bool { return m.store == c.store && c.Seq <= m.stands.Seq })
+	}
+	for id, k := range b.known {
+		if !b.isOwnRead() && b.mayLieInTheOwn(k) || k.isHandedOver && len(k.copies) == 0 || (k.end == endHandled || k.isHandedOver) && slices.ContainsFunc(k.copies, isOpen) {
+			ids = append(ids, id)
+		}
+	}
+	ids = append(ids, b.regiven.unconfirmed()...)
+	slices.Sort(ids)
+	return ids
 }

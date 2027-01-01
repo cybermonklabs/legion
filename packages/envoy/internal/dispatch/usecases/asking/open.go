@@ -43,15 +43,20 @@ type Quoted struct {
 	VersionEvent         func() (*model.Event, error)
 }
 
-// Open opens an ask of an issue or a document. Without a read back, the ask that it returns says whom
+// KeepOpened keeps what the answer to an opened ask holds beside the ask's row, for a repeat of a
+// request whose answer was lost. It writes in b, after the other writes of the ask.
+type KeepOpened func(ctx context.Context, b *store.WriteBatch, opened Written) error
+
+// Open opens an ask of an issue or a document. It fails with asks.Unread where the ask would wait on a person who does not
+// read its project. Without a read back, the ask that it returns says whom
 // it waits on.
-func (a *Asks) Open(ctx context.Context, ask NewAsk, who model.Actor, read ReadBack) (Written, error) {
+func (a *Asks) Open(ctx context.Context, ask NewAsk, who model.Actor, read ReadBack, keep KeepOpened) (Written, error) {
 	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (Written, error) {
-		return a.open(ctx, ask, who, read)
+		return a.open(ctx, ask, who, read, keep)
 	})
 }
 
-func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadBack) (Written, error) {
+func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadBack, keep KeepOpened) (Written, error) {
 	var written Written
 	var waitsOn string
 	var openedEvent *model.Event
@@ -59,7 +64,7 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 	named := threads.PeopleIn(ask.Question, a.Origins)
 	var lock store.OwnerLock
 	var status *string
-	if err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) (err error) {
+	committed, err := a.withDocuments(ctx, func(ctx context.Context, tx store.Tx) (err error) {
 		if lock, status, err = a.Server.HoldOwner(ctx, tx, ask.Owner); err != nil {
 			return err
 		}
@@ -74,6 +79,11 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 				return err
 			}
 		}
+		opening.Author, opening.Kind, opening.Question = who, ask.Kind, ask.Question
+		opening.Options, opening.Multiple, opening.Urgency, opening.AskedOf = ask.Options, ask.Multiple, ask.Urgency, ask.AskedOf
+		if err := opening.RefuseUnread(ctx, tx); err != nil {
+			return err
+		}
 		if read == nil {
 			waiting := asks.Ask{IssueKey: ask.Owner.IssueKey, ArtifactID: ask.Owner.ArtifactID, AskedOf: ask.AskedOf}
 			if waitsOn, err = asks.WaitsOn(ctx, tx, waiting); err != nil {
@@ -87,9 +97,7 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 		if err != nil {
 			return err
 		}
-		opening.Author, opening.Kind, opening.Question = who, ask.Kind, ask.Question
-		opening.Options, opening.Multiple, opening.Urgency = ask.Options, ask.Multiple, ask.Urgency
-		opening.AskedOf, opening.Anchor, opening.AnchorBefore = ask.AskedOf, quoted.Anchor, quoted.AnchorBefore
+		opening.Anchor, opening.AnchorBefore = quoted.Anchor, quoted.AnchorBefore
 		opening.Beside = func(opened asks.Ask) error {
 			return a.Server.Mention(ctx, tx, ledger, threads.Write{
 				ThreadID: opened.ID, Kind: "ask", ItemKind: "ask", IssueKey: opened.IssueKey, ArtifactID: opened.ArtifactID,
@@ -104,7 +112,7 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 		if opening.Under != nil {
 			written.Under = opening.Under.Address
 		}
-		if err := ledger.AfterWrites(func(b *store.WriteBatch) error { return a.Server.KeepOpened(ctx, b, written) }); err != nil {
+		if err := ledger.AfterWrites(func(b *store.WriteBatch) error { return keep(ctx, b, written) }); err != nil {
 			return err
 		}
 		if quoted.VersionEvent != nil {
@@ -126,10 +134,11 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 			appended = append(appended, refreshed)
 		}
 		return nil
-	}); err != nil {
+	})
+	if err != nil {
 		return Written{}, err
 	}
-	written.Events = stored(appended)
+	written.Events, written.CommittedAt = stored(appended), committed
 	written.Ask.OpenedEventID = &openedEvent.ID
 	written.Ask.WaitingOnPerson = waitsOn
 	return written, nil

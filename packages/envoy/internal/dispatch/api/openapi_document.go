@@ -112,11 +112,25 @@ func renderServedOpenAPI(emitter *openAPIEmitter, spec *openapi31.Spec, invocati
 func internalOpenAPIDocument(routes []core.ApiRoute) (*openAPIEmitter, *openapi31.Spec, error) {
 	var codes []apicode.Code
 	for _, route := range routes {
-		codes = append(codes, operationCodes(mountedPolicy(route), routeFactsOf(route))...)
+		codes = append(codes, codesOf(route, operationCodes)...)
+	}
+	for _, mount := range internalMounts() {
+		codes = append(codes, mount.Refusals...)
 	}
 	emitter, spec, err := emitOpenAPIDocument(core.ApiV2, routes, internalOpenAPIInfo(), codes)
 	if err != nil {
 		return nil, nil, err
+	}
+	for _, mount := range internalMounts() {
+		operation, err := mount.operation(emitter)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s %s: %w", mount.Method, mount.Pattern, err)
+		}
+		item := openapi31.PathItem{}
+		if err := item.SetOperation(strings.ToLower(mount.Method), operation); err != nil {
+			return nil, nil, fmt.Errorf("%s %s: %w", mount.Method, mount.Pattern, err)
+		}
+		spec.PathsEns().WithMapOfPathItemValuesItem(mount.Pattern, item)
 	}
 	spec.WithMapOfAnythingItem("x-dispatch-invocations", false)
 	return emitter, spec, nil
@@ -130,8 +144,8 @@ func internalOpenAPIInfo() openapi31.Info {
 			"programs, so build no other client on them: the public API is /api/v2. Each operation names the " +
 			"programs that it is for (x-programs). A name gives no right: the operation's x-auth says who may call. " +
 			"Requests, answers, refusals and Idempotency-Key work as at /api/v2. " +
-			"Generated from the rows of Dispatch's route declarations that state an internal address, by " +
-			"`envoy-dispatch openapi`. Edit those, never this document: it is assembled from the entries committed " +
+			"Generated from the rows of Dispatch's route declarations that state an internal address, and from " +
+			"the calls that no row declares (internal_mounts.go), by `envoy-dispatch openapi`. Edit those, never this document: it is assembled from the entries committed " +
 			"under packages/contracts/schemas, and `envoy-dispatch openapi --check` refuses a tree where the entries are stale.")
 	return info
 }
@@ -168,8 +182,8 @@ func openAPIInfo(version core.ApiVersion) openapi31.Info {
 				"guards in front of every route (ORIGIN_REFUSED, HOST_MISMATCH, FORWARDED_FOR_INVALID) and a " +
 				"server built with no store (DATABASE_UNAVAILABLE). " +
 				"The delivery and Legion rows of the INFRA-979 tree are the exception: they keep their " +
-				"/api/v1 shape, so their operations list no x-refusal-codes, a query key they do not " +
-				"declare is not refused, and their PUT and DELETE take no Idempotency-Key. " +
+				"/api/v1 shape, so their reads list no x-refusal-codes and their writes WRITE_CONFLICT alone, a " +
+				"query key they do not declare is not refused, and their PUT and DELETE take no Idempotency-Key. " +
 				"components.x-refusal-codes lists every code /api/v2 can answer, once; every object a " +
 				"Go struct answers declares each member it can hold and, unless its type writes its own " +
 				"JSON (such as AskApproval), no other.")

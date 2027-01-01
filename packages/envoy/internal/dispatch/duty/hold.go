@@ -114,6 +114,7 @@ const (
 	// taken since is written all the same: its token is what the next holder reads.
 	setHoldToken = `update duty_holds set token = $3, token_write = $5
 		where name = $1 and holder = $2 and token_write = any($4::uuid[])`
+	deleteHold = `delete from duty_holds where name = $1 and holder = $2 and token_write <= $3 returning name`
 	// releaseHold deletes the row only while it is this holder's and records no write made after
 	// this hold's newest ($3, Hold.newest), and notifies only when it deleted one, in one statement
 	// and so in one transaction: a standby is woken exactly when the name is free, and never by a
@@ -123,8 +124,7 @@ const (
 	// the holder, given up on and run late, took once this hold had lapsed. A null token_write is
 	// <= no id, so its row is left alone: no row of this holder's has one, since each take records
 	// its id and a build from before the column takes under a holder of its own.
-	releaseHold = `with released as (
-			delete from duty_holds where name = $1 and holder = $2 and token_write <= $3 returning name)
+	releaseHold = `with released as (` + deleteHold + `)
 		select pg_notify('` + HoldReleasedChannel + `', split_part(name, ':', 1)) from released`
 	// lapseHold ends the row's hold now, keeping the row and its token, only while releaseHold would
 	// delete it, and notifies as releaseHold does. now() is this statement's transaction's start,

@@ -2,6 +2,7 @@ package store
 
 import (
 	"math/rand/v2"
+	"slices"
 	"time"
 )
 
@@ -12,7 +13,7 @@ func elsewherePause() time.Duration { return 10*time.Millisecond + rand.N(20*tim
 func (q *turnQueue) pauseBeforeNextTry(t *turn, mayStand bool) time.Duration {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	t.wantsPlace = mayStand && !t.yields()
+	t.wantsPlace = mayStand && !t.yieldsSomewhere()
 	if !t.wantsPlace {
 		return elsewherePause()
 	}
@@ -24,7 +25,7 @@ func (q *turnQueue) mayStand(t *turn) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	free := q.limits.Places - q.places
-	if len(t.known) == 0 || t.yields() || free <= 0 && !t.outside {
+	if len(t.known) == 0 || t.yieldsSomewhere() || free <= 0 && !t.outside {
 		return false
 	}
 	order := q.order()
@@ -35,7 +36,7 @@ func (q *turnQueue) mayStand(t *turn) bool {
 		return true
 	}
 	for _, other := range q.turns {
-		if other.wantsPlace && other.number < t.number && !other.yields() && (other.state == turnTrying || order.mayGo(other)) {
+		if other.wantsPlace && other.number < t.number && !other.yieldsSomewhere() && (other.state == turnTrying || order.mayGo(other)) {
 			free--
 		}
 	}
@@ -43,3 +44,5 @@ func (q *turnQueue) mayStand(t *turn) bool {
 }
 
 func (t *turn) leavesPause() { t.wantsPlace, t.pause = false, 0 }
+
+func (t *turn) yieldsSomewhere() bool { return slices.ContainsFunc(t.order, t.yieldsAt) }

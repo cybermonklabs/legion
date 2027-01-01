@@ -5,6 +5,8 @@ package treelocks
 import (
 	"context"
 	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 type sharedTreesKey struct{}
@@ -16,7 +18,9 @@ func WithTreeShared(ctx context.Context, issue string) context.Context {
 	return context.WithValue(ctx, sharedTreesKey{}, append(slices.Clone(before), issue))
 }
 
-func sharedByFault(ctx context.Context, issue string) bool {
-	faulty, _ := ctx.Value(sharedTreesKey{}).([]string)
-	return slices.Contains(faulty, issue)
+func modeUnderFault(ctx context.Context, issue string, mode advisorystore.Mode) advisorystore.Mode {
+	if faulty, _ := ctx.Value(sharedTreesKey{}).([]string); slices.Contains(faulty, issue) {
+		return advisorystore.Shared
+	}
+	return mode
 }

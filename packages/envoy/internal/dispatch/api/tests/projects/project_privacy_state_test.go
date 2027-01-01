@@ -177,6 +177,25 @@ func TestAnAcknowledgementRecordsOnlyItsOwnStoreAtTheOpenRevision(t *testing.T) 
 	wantRows(2)
 }
 
+func TestAnAcknowledgementAtEachAddressWritesTheStoresOneRecord(t *testing.T) {
+	t.Parallel()
+	issuer := apitest.NewServiceTokenIssuer(t)
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t), PrivacyStores: testserver.PrivacyTestStores()})
+	f.Project(t, "OPEN")
+	testserver.SeedPrivacyPreparation(t, f, "OPEN", "preparing", 8)
+	listed := privacyTestToken(t, issuer, apitest.PrivacyTestStoreSubject)
+	const public, internal = "/api/v2/projects/OPEN/privacy-state/acks/archive", "/api/internal/projects/OPEN/privacy/acks/archive"
+	for _, sent := range []struct{ path, held string }{{public, "held"}, {internal, "none"}, {public, "held"}} {
+		apitest.WantAccess(t, sent.held+" at "+sent.path, apitest.AgentRequest(t, f.Handler, http.MethodPut, sent.path,
+			map[string]any{"revision": 8, "held": sent.held}, listed), http.StatusOK, apicode.Code{})
+		var stored string
+		if err := f.Database.Pool.QueryRow(t.Context(), `
+			SELECT string_agg(held, ' ') FROM project_privacy_acks WHERE project_key = 'OPEN'`).Scan(&stored); err != nil || stored != sent.held {
+			t.Errorf("after %s at %s the project's acknowledgements hold %q (%v), want one record that holds %s", sent.held, sent.path, stored, err, sent.held)
+		}
+	}
+}
+
 func TestNoRouteWritesAPreparationBeforeTheSwitch(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)

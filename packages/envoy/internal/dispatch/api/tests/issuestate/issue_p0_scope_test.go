@@ -307,7 +307,7 @@ func TestTheP0RefusalOfAWriteUnderAParentNotYetCreatedComesAtOnce(t *testing.T) 
 
 func TestACloseUnderAParentNotYetCreatedKeepsItsRefusalsAndSettlementBeforeTheParent(t *testing.T) {
 	t.Parallel()
-	rig := childStatusRig(t)
+	rig := testserver.ChildStatusRig(t)
 	root := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	rig.PublishRoles(t, root, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 	for _, closing := range []struct {

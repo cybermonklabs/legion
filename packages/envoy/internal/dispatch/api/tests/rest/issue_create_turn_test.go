@@ -170,8 +170,9 @@ func TestANewIssueWaitsForItsProjectWithoutTheLockOfItsOwnKey(t *testing.T) {
 		waiting, _ := storetest.OwnerLockWaiters(t, process.seen)
 		return waiting == 1
 	})
-	if err := store.LockOwner(ctx, older, store.IssueOwner(fmt.Sprintf("TEST-%d", next))); err != nil {
-		t.Fatalf("a create of another process, which holds the project, cannot lock its new issue: %v", err)
+	created := store.IssueOwner(fmt.Sprintf("TEST-%d", next))
+	if held, err := store.TryLockOwners(ctx, older, created); err != nil || len(held) != 1 {
+		t.Fatalf("a create of another process, which holds the project, locks %v of its new issue (%v), want %v: the create that waits for the project holds it", held, err, created)
 	}
 	if err := older.Commit(ctx); err != nil {
 		t.Fatal(err)

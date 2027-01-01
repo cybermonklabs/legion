@@ -1,4 +1,4 @@
-import { expect, jest, test } from "bun:test";
+import { expect, jest, mock, test } from "bun:test";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient } from "@tanstack/react-query";
 
@@ -8,8 +8,10 @@ import {
   ApiError,
   apiErrorMessage,
   askSnoozeRequest,
+  canReadAgain,
   commentBodyRequest,
   createApiClient,
+  errorWorthRetry,
   type FetchImplementation,
   isArtifactDeleted,
   isCredentialFeatureOff,
@@ -23,11 +25,13 @@ import {
   isSearchTimeout,
   isUnauthorized,
   NetworkError,
+  notOfferedYetError,
   REQUEST_DEADLINE_MS,
   RequestTimeoutError,
   UnreadableAnswerError,
   type UploadImplementation,
   type WriteBounds,
+  type WriteRequest,
 } from "../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import type { BroadcastRead, BroadcastSummary } from "../api/types";
@@ -438,7 +442,7 @@ test("an upload that streams for 60 s lands, and one silent for 16 s is cut off"
   });
 });
 
-const RECEIVED_PATH = "/api/v1/request-keys/upload-3/received";
+const RECEIVED_PATH = "/api/v2/request-keys/upload-3/received";
 
 async function step(ms: number): Promise<void> {
   const until = performance.now() + ms;
@@ -523,18 +527,30 @@ test("an upload whose count stops growing is given up 15 s after the ask before 
   });
 });
 
+function notFoundProblem(refusal: { code: string; error: string; received?: number }): Response {
+  return Response.json(
+    { detail: refusal.error, status: 404, title: "Not Found", type: "about:blank", ...refusal },
+    { headers: { "Content-Type": "application/problem+json" }, status: 404 }
+  );
+}
+
 for (const [how, answer] of [
   [
     "answered 404 for no route",
-    () =>
-      Response.json(
-        { code: "NOT_FOUND", error: `no route for GET ${RECEIVED_PATH}` },
-        { status: 404 }
-      ),
+    () => notFoundProblem({ code: "NO_ROUTE", error: `no route for GET ${RECEIVED_PATH}` }),
   ],
   [
     "answered 404 KEY_NOT_RECEIVING",
-    () => Response.json({ code: "KEY_NOT_RECEIVING", error: "not receiving" }, { status: 404 }),
+    () => notFoundProblem({ code: "KEY_NOT_RECEIVING", error: "not receiving" }),
+  ],
+  [
+    "answered 404 with a growing count in the refusal",
+    () =>
+      notFoundProblem({
+        code: "KEY_NOT_RECEIVING",
+        error: "not receiving",
+        received: performance.now(),
+      }),
   ],
   [
     "failed at the connection",
@@ -609,6 +625,26 @@ test("a 4xx refuses a read, but for the 408 and the 429 of a slow or busy server
   const refuses = (status: number) => isReadRefusal(new ApiError(status, { error: "no" }));
   expect([400, 403, 404, 408, 409, 429, 500, 503].filter(refuses)).toEqual([400, 403, 404, 409]);
   expect(isReadRefusal(new NetworkError("/", new Error("lost")))).toBe(false);
+});
+
+test("a second try can help after a lost answer, a busy server, a sign-in that ended and a release in progress", () => {
+  const helps = (status: number) => canReadAgain(new ApiError(status, { error: "no" }));
+  expect([400, 401, 403, 404, 408, 409, 422, 429, 500, 503].filter(helps)).toEqual([
+    401, 408, 429, 500, 503,
+  ]);
+  expect(canReadAgain(new NetworkError("/", new Error("lost")))).toBe(true);
+  expect(canReadAgain(notOfferedYetError())).toBe(true);
+});
+
+test("of several failed reads, one that a second try can help decides", () => {
+  const missing = new ApiError(404, { error: "no" });
+  const forbidden = new ApiError(403, { error: "no" });
+  const busy = new ApiError(503, { error: "no" });
+  expect(errorWorthRetry([missing, busy])).toBe(busy);
+  expect(errorWorthRetry([missing, forbidden])).toBe(missing);
+  const rolling = notOfferedYetError();
+  expect(errorWorthRetry([missing, rolling])).toBe(rolling);
+  expect(errorWorthRetry([])).toBeUndefined();
 });
 
 test("a read whose body breaks off, or is a page and not JSON, is no refusal", async () => {
@@ -916,6 +952,7 @@ test("a stream read carries every read's headers and its last id, and no deadlin
     const sent = stub.requests[0];
     expect(sent?.path).toBe("/api/v1/asks/a/rewrite/stream");
     expect(sent?.init?.credentials).toBe("same-origin");
+    expect(sent?.init?.cache).toBe("no-store");
     const headers = new Headers(sent?.init?.headers);
     expect(headers.get("Dispatch-Trees")).toBe("1");
     expect(headers.get("Accept")).toBe("text/event-stream");
@@ -1151,7 +1188,7 @@ test("a version download carries no deadline, and a file saved as JSON stays its
     const stub = heldFetch();
     const api = createApiClient(stub.fetch);
 
-    const download = api.getArtifactVersion("artifact-1", 1);
+    const download = api.getArtifactVersionBytes("artifact-1", 1);
     jest.advanceTimersByTime(10 * 60_000);
     expect(stub.requests[0]?.init?.signal).toBeUndefined();
     stub.answer(
@@ -1164,7 +1201,6 @@ test("a version download carries no deadline, and a file saved as JSON stays its
     );
 
     const file = await download;
-    if (isText(file)) throw new Error(`a file saved as JSON read as text: ${JSON.stringify(file)}`);
     expect(file).toMatchObject({ mime: "application/json", version: 1 });
     expect(await file.blob.text()).toBe(storedFile);
   });
@@ -1317,7 +1353,7 @@ test("API client saves a comment's body held to its ETag, and sends the reopen w
   expect(stub.requests[1]?.init?.headers).not.toHaveProperty("Content-Type");
 });
 
-test("API client sends a Rewrite's instructions to their own route, and a Rewrite without them with no body", async () => {
+test("API client puts a Rewrite with its instructions, and a Rewrite without them with no body", async () => {
   const stub = stubFetch();
   const api = createApiClient(stub.fetch);
 
@@ -1325,8 +1361,8 @@ test("API client sends a Rewrite's instructions to their own route, and a Rewrit
   await api.rewriteAsk("ask-1", keyed("write-2"));
 
   expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
-    ["POST", "/api/v2/asks/ask-1/instructed-rewrites"],
-    ["POST", "/api/v2/asks/ask-1/rewrites"],
+    ["PUT", "/api/v2/asks/ask-1/rewrite"],
+    ["PUT", "/api/v2/asks/ask-1/rewrite"],
   ]);
   expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
     instructions: "Make it shorter.",
@@ -1417,6 +1453,16 @@ test("API client patches a project's default repository and default assignee und
       path: "/api/v2/projects/CORE",
     },
   ]);
+});
+
+test("a sign-out reports its request before it goes out, so that a lost one counts as sent", async () => {
+  const stub = stubFetch(() => Response.json({ ok: true }));
+  const sent = mock((_request: WriteRequest) => expect(stub.requests).toEqual([]));
+
+  await createApiClient(stub.fetch).logout({ sent });
+
+  expect(sent.mock.calls).toEqual([[{ method: "POST", path: "/auth/logout" }]]);
+  expect(stub.requests).toHaveLength(1);
 });
 
 test("API client sends architecture source requests to their routes", async () => {
@@ -2296,6 +2342,7 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.getArtifactWithVersions("artifact-1");
   await api.getArtifactText("artifact-1");
   await api.getArtifactVersion("artifact-1", 3);
+  await api.getArtifactVersionBytes("artifact-1", 3);
   await api.createArtifactVersion("artifact-1", { summary: "Save" }, keyed("write-9"));
   await api.listArtifactReviews("artifact-1");
   await api.createArtifactReview(
@@ -2353,7 +2400,8 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/artifacts/artifact-1"],
     ["GET", "/api/v1/artifacts/artifact-1/text"],
     ["GET", "/api/v1/artifacts/artifact-1/versions/3"],
-    ["POST", "/api/v1/artifacts/artifact-1/versions"],
+    ["GET", "/api/v2/artifacts/artifact-1/versions/3"],
+    ["POST", "/api/v2/artifacts/artifact-1/versions"],
     ["GET", "/api/v1/artifacts/artifact-1/reviews"],
     ["POST", "/api/v1/artifacts/artifact-1/versions/3/reviews"],
     ["GET", "/api/v1/me/state"],
@@ -2400,6 +2448,7 @@ test("listAgentStates against a Dispatch with no states route answers the same r
     {
       capabilities: ["btw"],
       dir: "/work/review",
+      from_record: true,
       host: "box-r",
       last_activity: "2026-12-01T00:00:00Z",
       last_seen: 1_700_000_000_900,
@@ -2471,6 +2520,7 @@ test("listAgentStates against a Dispatch with no states route answers the same r
     {
       capabilities: ["btw"],
       dir: "/work/review",
+      from_record: true,
       host: "box-r",
       last_seen: 1_700_000_000_900,
       machine_id: "listener-r",

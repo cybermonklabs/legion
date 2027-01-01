@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var declaredMembers sync.Map
@@ -49,7 +49,7 @@ func EachDeclaredMember(t reflect.Type, visit func(name string, field reflect.Ty
 				continue
 			}
 		}
-		if !apiform.OnWire(field) {
+		if !routing.OnWire(field) {
 			continue
 		}
 		if name == "" {

@@ -1,6 +1,7 @@
 // Command baseline makes, judges and proves the baseline of Dispatch's migration set: the file
-// from which an empty database builds the schema and rows of the files it covers, which stay in
-// the set (pgmigrate.Baseline).
+// from which an empty database builds the schema and rows of the files it covers
+// (pgmigrate.Baseline). The set can lack those files: cut then reads them from Git history, and
+// stops at any other migration that main deleted.
 //
 //	baseline cut [--database-url <server> --recorded <name>=<file> ...] [--calibrate] [--calibration <directory>]
 //	baseline inventory --recorded <file> [--migrations <dir>] [--label <name>]
@@ -142,7 +143,7 @@
 // name of such an object, in capitals or not, and the words DROP, RENAME or SET SCHEMA, the cut
 // refuses and asks for a decision: guards if the object still has that name after the block, else
 // dumpedBlocks, with a new migration that repeats the REVOKE where the block only gave the object
-// another name or schema. The proof refuses a baseline that lacks one of these statements.
+// another name or schema.
 //
 // It does not follow SET SCHEMA or DROP SCHEMA outside a block, or an object that goes with another
 // one through CASCADE: the first replay of the baseline then fails, or, where a later file makes an
@@ -153,6 +154,12 @@
 // not in guards, which would repeat it too, also if the command names guards. Then add its file to
 // the list in TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt, and to the names after roles
 // in that test's call of declaredForNothing, because the cut does not ask for this declaration.
+//
+// The proof finds a lost REVOKE on a table or a sequence from the rights in two databases, one built
+// by the source commit's set and one by the baseline, where new tables and sequences are open to
+// PUBLIC and to each role that the baseline makes: the baseline may give no right that the set does
+// not. It refuses a lost one on a function too, but where a newer file names the function, it only
+// prints the REVOKE for the reviewer of the cut.
 //
 // refuseWhatNoBaselineCarries refuses a replay that made what no baseline carries: each line that
 // lostWithRunnerTables found (lost), a change of schema public's owner or comment, and what

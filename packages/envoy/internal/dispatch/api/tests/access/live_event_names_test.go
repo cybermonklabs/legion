@@ -45,6 +45,29 @@ func (socket eventSocket) next(t *testing.T, event namingEvent) string {
 	return string(frame.Event)
 }
 
+func (socket eventSocket) through(t *testing.T, last plantedEvent) map[int64]bool {
+	t.Helper()
+	given := map[int64]bool{}
+	for id := range socket.rowsThrough(t, last) {
+		given[id] = true
+	}
+	return given
+}
+
+func (socket eventSocket) rowsThrough(t *testing.T, last plantedEvent) map[int64]string {
+	t.Helper()
+	rows := map[int64]string{}
+	for rows[last.id] == "" {
+		frame := testserver.EventFeedEvent(t, socket.SocketClient, "events")
+		id, err := strconv.ParseInt(frame.ID, 10, 64)
+		if err != nil {
+			t.Fatalf("%s gives an event with the id %q: %v", socket.reader, frame.ID, err)
+		}
+		rows[id] = string(frame.Event)
+	}
+	return rows
+}
+
 // TestAnOpenSocketNamesNothingOfAHiddenProject reads the planted events of TestEventListsNameNothingOfAHiddenProject from an open
 // socket, as a page gets them. An outsider gets each event without what it holds of the hidden project, and so does an agent whose
 // token names only another project, though its person is on the list. What the event says of the visible project stays, and so do its
@@ -84,7 +107,7 @@ func TestAnOpenSocketNamesNothingOfAHiddenProject(t *testing.T) {
 
 // TestAnEventWrittenUnderAnOpenSocketNamesNothingOfAHiddenProject has the page of an outsider and the page of the member on the list
 // open before the events of TestEventListsNameNothingOfAHiddenProject are planted, so that each socket gets every event as it happens
-// and replays none. A planted row wakes the event relay as a real write does, by the table's trigger.
+// and replays none. A planted row wakes the event relay as a real write does, by the server's read of the log (events.LogWaker).
 func TestAnEventWrittenUnderAnOpenSocketNamesNothingOfAHiddenProject(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewSightFixture(t)

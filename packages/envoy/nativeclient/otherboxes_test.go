@@ -612,3 +612,97 @@ func TestInbox_SU29_ARefusalNamesTheMailboxThatTheHostGotItFrom(t *testing.T) {
 		t.Fatalf("the refusals are %+v, want one of A's 1", w.refusals)
 	}
 }
+
+func TestInbox_SU20_AWaitingMessageOfTwoReplacedMailboxesGetsASlot(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageFor(map[string]uint64{sessionA: 17}).with(sessionA, seqs(2, 17)...).waits())
+	for _, n := range seqs(2, 17) {
+		w.answers(inheritedName(sessionA, n))
+	}
+	w.receipt = nil
+	w.reconnect()
+	w.after(2 * time.Second)
+	p := pageFor(map[string]uint64{sessionB: 1, sessionA: 17}).with(sessionB, 1).with(sessionA, seqs(1, 17)...)
+	p.Copies[1].MessageID = p.Copies[0].MessageID
+	w.page(p.waits())
+	if last := w.heard[len(w.heard)-1]; last != "B 1" {
+		t.Fatalf("the host got %q last, want the message that lies in both mailboxes", last)
+	}
+	w.answers("B 1")
+	w.settles(map[string]spot{sessionB: spotOf(1), sessionA: spotOf(17)})
+}
+
+func TestInbox_SU32_AMessageThatWasOpenAtAClearGetsASlotBesideTheHandledOnes(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	var handled []string
+	for _, n := range seqs(2, 17) {
+		handled = append(handled, inheritedName(sessionA, n))
+	}
+	w.b.takesOver(handled)
+	p := pageFor(map[string]uint64{sessionB: 1, sessionA: 17}).with(sessionB, 1).with(sessionA, seqs(1, 17)...)
+	p.Copies[1].MessageID = p.Copies[0].MessageID
+	w.page(p.waits())
+	w.hears("B 1")
+	w.answers("B 1")
+	w.settles(map[string]spot{sessionB: spotOf(1), sessionA: spotOf(17)})
+}
+
+func TestInbox_SU29_ARefusalAfterItsMailboxHasGoneNamesTheOtherCopy(t *testing.T) {
+	t.Parallel()
+	for _, other := range []string{sessionB, me} {
+		for _, isShown := range []bool{true, false} {
+			t.Run(fmt.Sprintf("the other copy lies with %s, and a page has shown it before %t", shortSessions(other)[0], isShown), func(t *testing.T) {
+				const newest = 20
+				w := newInboxCase(t, 16)
+				w.page(pageFor(map[string]uint64{sessionA: 1}).with(sessionA, 1).waits())
+				w.beatNames(map[string]uint64{me: 0, other: newest})
+				answered := 1
+				turns := func(n int) {
+					for range n {
+						if w.mail != nil {
+							after := w.mail.After[other]
+							through := min(after+17, newest)
+							p := pageFor(map[string]uint64{other: through})
+							for seq := after + 1; seq <= through; seq++ {
+								p.with(other, seq)
+							}
+							if after == 0 {
+								p.Copies[0].MessageID = "A 1"
+							}
+							if p.More = through < newest; other != me {
+								p.RetryAfterMs = 1000
+							}
+							w.page(p.SessionMailPage)
+						}
+						for ; answered < len(w.heard); answered++ {
+							w.saysKey(w.heard[answered], boxHandled)
+						}
+						if r := w.b.refusals["A 1"]; r != nil && r.number != 0 {
+							w.refusalIsTaken("A 1")
+						}
+						w.settles(nil)
+						w.after(time.Second)
+					}
+				}
+				if isShown {
+					turns(10)
+				}
+				w.saysKey("A 1", boxNever)
+				turns(120)
+				if len(w.refusals) != 1 || w.refusals[0].Session != other || w.refusals[0].Seq != 1 {
+					t.Fatalf("the refusals are %+v, want one of the first copy of %s", w.refusals, other)
+				}
+				want := []string{"A 1"}
+				for seq := uint64(2); seq <= newest; seq++ {
+					want = append(want, inheritedName(other, seq))
+				}
+				w.hears(strings.Join(want, "; "))
+				if at := w.b.boxOf(other).stands.Seq; at != newest {
+					t.Errorf("the service has the place %d, want %d", at, newest)
+				}
+			})
+		}
+	}
+}

@@ -25,17 +25,18 @@ import (
 
 var errSettleJoined = errors.New("docs: an issue's documents settle outside every transaction")
 
+var errStillOwesSettlement = errors.New("the document still owes a settlement")
+
 const (
 	liveIssueDocuments = `from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)`
 	notRetired         = ` and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
 	owesSettlement     = `exists (select from doc_settlements_pending p where p.artifact_id = a.id)`
 	namedOrOwing       = ` and (a.id = any($2::uuid[]) or ` + owesSettlement + `)`
 
-	issueDocumentIDs     = `select a.id::text ` + liveIssueDocuments + notRetired + ` order by a.id`
-	issueDocumentRooms   = `select a.id::text ` + liveIssueDocuments + ` order by a.id`
-	owingIssueDocuments  = `select a.id::text ` + liveIssueDocuments + notRetired + namedOrOwing + ` order by a.id`
-	owingIssueRooms      = `select a.id::text ` + liveIssueDocuments + namedOrOwing + ` order by a.id`
-	issueOwesASettlement = `select exists (select ` + liveIssueDocuments + ` and ` + owesSettlement + `)`
+	issueDocumentIDs    = `select a.id::text ` + liveIssueDocuments + notRetired + ` order by a.id`
+	issueDocumentRooms  = `select a.id::text ` + liveIssueDocuments + ` order by a.id`
+	owingIssueDocuments = `select a.id::text ` + liveIssueDocuments + notRetired + namedOrOwing + ` order by a.id`
+	owingIssueRooms     = `select a.id::text ` + liveIssueDocuments + namedOrOwing + ` order by a.id`
 )
 
 var issueDocumentsToShow = `select a.id::text ` + liveIssueDocuments + notRetired + `
@@ -406,57 +407,6 @@ var versionsAReopenFollows = `
 	from moved left join doc_closed_edit_sources kept on kept.artifact_id = moved.id
 	order by moved.id`
 
-// versionsAReopenReads is one row for each stored version that a reopen may read: the latest one of
-// each live document that stands approved at an earlier version, by the rule of NewestReview, or
-// that a restored request names, and the versions that the approval and the request name.
-const versionsAReopenReads = `
-	with followed as (` + followedDocuments + `
-	), named as (
-		select id, number from followed
-		union select id, approved from followed
-		union select f.id, r.version from followed f join unnest($2::text[], $3::integer[]) r(artifact_id, version) on r.artifact_id = f.id::text
-	)
-	select v.artifact_id::text, v.number
-	from named n join artifact_versions v on v.artifact_id = n.id and v.number = n.number
-	order by v.artifact_id, v.number desc`
-
-// ReopenReadsNewerContent says whether a reopen of issueKey, which restores requests that name the
-// documents of requested, may read a version that holds what this build does not know, and so be
-// refused (followVersion).
-func ReopenReadsNewerContent(ctx context.Context, q store.Queryer, issueKey string, requested []model.AskApprovalDocument) (bool, error) {
-	ids, numbers := make([]string, len(requested)), make([]int, len(requested))
-	for index, document := range requested {
-		ids[index], numbers[index] = document.ArtifactID, document.Version
-	}
-	rows, err := q.Query(ctx, versionsAReopenReads, issueKey, ids, numbers)
-	if err != nil {
-		return false, fmt.Errorf("list the document versions a reopen reads: %w", err)
-	}
-	type storedVersion struct {
-		ArtifactID string
-		Number     int
-	}
-	read, err := pgx.CollectRows(rows, pgx.RowToStructByPos[storedVersion])
-	if err != nil {
-		return false, fmt.Errorf("list the document versions a reopen reads: %w", err)
-	}
-	for _, version := range read {
-		stored, err := versions.Text(ctx, q, version.ArtifactID, version.Number)
-		if err != nil {
-			return false, fmt.Errorf("read version %d of document %s: %w", version.Number, version.ArtifactID, err)
-		}
-		if stored.File {
-			continue
-		}
-		if _, err := stored.Tree(); holdsNewerContent(err) {
-			return true, nil
-		} else if err != nil && !errors.Is(err, pmdoc.ErrSchema) {
-			return false, fmt.Errorf("read version %d of document %s: %w", version.Number, version.ArtifactID, err)
-		}
-	}
-	return false, nil
-}
-
 type closedEditSource struct {
 	artifactID string
 	lastActor  []byte
@@ -482,7 +432,7 @@ func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIss
 	if err := latest.stored.Admit(); err != nil {
 		return skipUnreadableVersion(s.logger, latest.artifactID, latest.version.Number, err)
 	}
-	return s.carryStandingApproval(ctx, tx, latest.artifactID, latest.version.Number, renderedTree{markdown: latest.stored.Text}, *newest, eventSink(ctx))
+	return s.carryStandingApproval(ctx, tx, latest.artifactID, latest.version, renderedTree{markdown: latest.stored.Text}, *newest, eventSink(ctx))
 }
 
 func readIssueAskStateWrites(
@@ -566,16 +516,6 @@ const (
 	issueSettleRetryPause = 20 * time.Millisecond
 )
 
-// IssueOwesSettlement reports whether a stored row holds a settlement that SettleIssueDocuments would
-// run for the issue. An edit that its room has not yet appended has no row.
-func IssueOwesSettlement(ctx context.Context, q store.Queryer, issueKey string) (bool, error) {
-	var owes bool
-	if err := q.QueryRow(ctx, issueOwesASettlement, issueKey).Scan(&owes); err != nil {
-		return false, fmt.Errorf("read whether the issue owes a settlement: %w", err)
-	}
-	return owes, nil
-}
-
 // SettleIssueDocuments settles each document of the issue that owes a settlement, trying one that
 // stopped short again. The Legion fence's refusal ends it: the fence only rises, so the caller's next
 // settlement would be refused too, and each one reloads a room.
@@ -609,6 +549,24 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 		}
 	}
 	return errors.Join(failures...)
+}
+
+// SettleDocument runs the settlement that the document owes now, one time, before a write takes
+// text out of it. What it still owes afterwards, because of a failure or an edit made meanwhile,
+// waits for the document's timer. Only a failure is an error.
+func (s *Service) SettleDocument(ctx context.Context, artifactID string) error {
+	if ledgerFrom(ctx).inTransaction() {
+		return errSettleJoined
+	}
+	err := s.settleOwedNow(ctx, artifactID, s.clock.Now().Add(s.issueSettleBudget))
+	if err == nil {
+		return nil
+	}
+	s.scheduleSettle(artifactID)
+	if errors.Is(err, errStillOwesSettlement) {
+		return nil
+	}
+	return err
 }
 
 func (s *Service) nextOwingRoom(ctx context.Context, issueKey string, rooms []string, last string) string {
@@ -662,7 +620,7 @@ func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.
 		return err
 	}
 	if owes {
-		return errors.New("the document still owes a settlement")
+		return errStillOwesSettlement
 	}
 	return nil
 }

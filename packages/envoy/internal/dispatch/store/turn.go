@@ -417,7 +417,7 @@ func (w *turnWriter) await(ctx context.Context, elsewhere turnLock) (inLine bool
 		}
 		return false, err
 	}
-	if elsewhere == (turnLock{}) && !w.queue.yields(w.turn) {
+	if elsewhere == (turnLock{}) {
 		return false, nil
 	}
 	if !elsewhere.rows && w.queue.mayStand(w.turn) {

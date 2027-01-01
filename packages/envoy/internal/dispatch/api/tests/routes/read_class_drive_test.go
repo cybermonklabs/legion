@@ -175,8 +175,9 @@ const driveWorlds = 2
 // TestEveryGETThatWritesMakesItsWrite: every GET row of the table that writes (readWritesState),
 // sent with a writing token, the golden machine-login answer with the project scope person and no
 // read, makes the write its WriteNote names: the going stream stores the end frame of a run past
-// its deadline in going_events. It runs on the drive rig (newDriveRig) with
-// only the state those writes read (driveWorld.seedWrites), not the whole seeded store. Each is
+// its deadline in going_events, and a worker's read of its task stores when it read the text. It runs on
+// the drive rig (newDriveRig) with only the state those writes read (driveWorld.seedWrites) and the
+// project it lies in, not the whole seeded store. Each is
 // sent in a window as the reads are, which must hold that write, and the store must hold none of
 // the row's rows before it and one after.
 func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
@@ -196,6 +197,7 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 		world := worlds[version]
 		if world == nil {
 			world = testserver.NewDriveRigServing(t, apptest.RegisterModules)
+			apitest.CreateTestProject(t, world.Rig.Handler, apitest.DriveProject)
 			world.SeedWrites(t)
 			api.ServerDepsForTest(world.Rig.Served).PodView = testserver.AgentPodDemandReader(t, world.Rig.Database.Pool)
 			worlds[version] = world

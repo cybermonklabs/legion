@@ -1,11 +1,10 @@
+import type { Definition } from "@legion/contracts/dispatch-api-v2";
 import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { api } from "../../api/client";
 import { sameRead } from "../../api/read-purpose";
-import type { Definition } from "../../api/types";
 import { floatLayer } from "../../components/float-layer";
 import { boxInSight } from "../../components/focus-place";
 import { PanelCard } from "../../components/PanelCard";
@@ -72,12 +71,18 @@ export interface SelectedWords {
   column: { left: number; right: number };
 }
 
-export function selectedWordsIn(root: HTMLElement | null): SelectedWords | null {
+/** The words selected in `root`, or in its question's words where the page draws them outside it
+ *  (`question`), or from those words on into `root`; the popover keeps to `root`'s column. */
+export function selectedWordsIn(
+  root: HTMLElement | null,
+  question: HTMLElement | null = null
+): SelectedWords | null {
   const selection = window.getSelection();
   if (root === null || selection === null || selection.rangeCount === 0 || selection.isCollapsed)
     return null;
   const range = selection.getRangeAt(0);
-  if (!root.contains(range.commonAncestorContainer)) return null;
+  const inside = (node: Node) => root.contains(node) || question?.contains(node) === true;
+  if (!inside(range.startContainer) || !inside(range.endContainer)) return null;
   const words = selection.toString().replace(/\s+/g, " ").trim();
   if (words === "") return null;
   const box = root.getBoundingClientRect();

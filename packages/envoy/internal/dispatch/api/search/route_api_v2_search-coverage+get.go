@@ -6,13 +6,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/search-coverage", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightFilteredForAPI,
-		Read:  s.DeclaredRead("GET /api/v1/search/coverage"),
+		Method: http.MethodGet, Pattern: "/search-coverage", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightFiltered,
+		Read:  core.ReadNoHistory,
 		Description: "Meaning search's coverage: the configured " +
 			"embedder's identity, its place (bedrock, azure, or dev for a local harness) and model, all three null " +
 			"with none configured; then, in total and for each kind (issue, document_block, comment_block, " +
@@ -32,7 +33,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The report counts the items of every project, so it is answered only to a caller that may read every " +
 			"project; any other caller is answered 404 NOT_FOUND, as a read nobody holds, and counts nothing.",
 		Handler:  (&Server{Server: s}).searchCoverage,
-		Resource: "search-coverage", Kind: core.KindReportForAPI,
+		Resource: "search-coverage", Kind: routing.KindReport,
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: model.SearchCoverage{},
 			NoETag: "Its oldest_lacking_seconds, in total and in each kind, is the seconds from the oldest item that " +

@@ -14,15 +14,6 @@ var searchRecordKeyColumns = []RowSecurityColumn{
 	{Name: "maker_project_key", Type: "text"},
 }
 
-var contentMigrationRegistry RowSecurityList
-
-var contentInstalledRegistry RowSecurityList
-
-var droppedTables = RowSecurityList{
-	"search_builtin_ranking": {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
-	"word_records_cursor":    {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
-}
-
 var ownerlessEventTypes = []string{
 	"access_group.changed", "check_in.reminded", "github_repository.invalidated", "message.accepted", "message.answered",
 	"message.created", "message.deleted", "message.delivery", "message.edited", "message.withdrawn", "plan.recorded",
@@ -36,16 +27,6 @@ func recordParent(types []string) RowSecurityParent {
 }
 
 const recordIssueOn = " and p.key = t.payload ->> 'issue'"
-
-func withRecordParent(parents from, types []string) from {
-	parents = slices.Clone(parents)
-	for index, parent := range parents {
-		if parent.Table == "issues" && strings.HasSuffix(parent.On, recordIssueOn) {
-			parents[index].On = recordParent(types).On
-		}
-	}
-	return parents
-}
 
 var judgedEventTypes = []string{
 	"access_group.changed", "architecture.sync_failed", "architecture.synced", "artifact.approved",
@@ -69,64 +50,6 @@ var judgedEventTypes = []string{
 	"subscription.removed", "suggestion.accepted", "suggestion.rejected", "thread.follower_added",
 	"thread.follower_removed", "user_agent_state.updated", "user_state.updated", "user_thread_state.updated",
 	"workflow.report.accepted", "workflow.task.changed", "workflow.wait.acknowledged", "workflow.wait.declared",
-}
-
-var checkInEventTypes = []string{"check_in.changed", "check_in.reminded"}
-
-func beforeCheckIns(classes RowSecurityList) RowSecurityList {
-	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(withoutCheckInEvents(judgedEventTypes), withoutCheckInEvents(ownerlessEventTypes))
-	events.Parents = withRecordParent(events.Parents, withoutCheckInEvents(recordEventTypes))
-	classes["events"] = events
-	return classes
-}
-
-func withoutCheckInEvents(types []string) []string {
-	return slices.DeleteFunc(slices.Clone(types), func(kind string) bool { return slices.Contains(checkInEventTypes, kind) })
-}
-
-const checkInTableMigration = "20270101114856_check_ins"
-
-func checkInRowSecuritySQL() (string, error) {
-	const name = "check_ins"
-	classes := RowSecurityList{name: RowSecurityClasses[name], "issues": RowSecurityClasses["issues"]}
-	statements, err := rowSecuritySQL(classes, []string{name})
-	if err != nil {
-		return "", err
-	}
-	policies, err := rowSecurityPolicySQL(classes, name)
-	if err != nil {
-		return "", err
-	}
-	return statements.Columns[name] + statements.Grants + statements.Stamps + policies, nil
-}
-
-const checkInRowSecurityStart = "-- The stored project of a check-in comes from its issue.\n"
-
-const checkInKeyFillDone = `
--- Every row is stamped from the first insert, so there is no earlier row for the key fill.
-insert into public.key_fills (table_name, started_at, done_at) values ('check_ins', now(), now());
-`
-
-const checkInEventsMigration = "20270101114857_events_check_in_judged"
-
-// RowSecurityCheckInEventsSQL renders the stamp that judges both check-in events.
-func RowSecurityCheckInEventsSQL() (string, error) {
-	const head = "-- " + checkInEventsMigration + ".up.sql: the stamp of events judges check_in.changed and check_in.reminded,\n" +
-		"-- so that an event of these types takes the project of its issue: check_in.changed by its issue_key, and\n" +
-		"-- check_in.reminded, a record that no issue owns, by the issue that its payload names. The stamp before\n" +
-		"-- gave each type that nobody judged to the readers of every project.\n" +
-		"--\n" +
-		"-- Locks: none on a table. The function reads the same columns as before, so the triggers that the\n" +
-		"-- content stages made stay as they are.\n"
-	return eventsStampSQL(head, RowSecurityClasses)
-}
-
-// RowSecurityCheckInEventsDownSQL restores the stamp installed by the role-failure migration.
-func RowSecurityCheckInEventsDownSQL() (string, error) {
-	const head = "-- Restores events_row_security_stamp as 20261231093547 made it, including issue.role_failed.\n" +
-		"-- Run it only once no process serves a build that writes check-in events.\n"
-	return eventsStampSQL(head, beforeCheckIns(cloneRowSecurityClasses(RowSecurityClasses)))
 }
 
 var contentRelations = []string{
@@ -193,22 +116,10 @@ func claimantOf() from {
 	}
 }
 
-const unnamedHolderStep = `if new.kind = 'issue' and (was_unfilled or copy_replacing or copy_pending) and new.target_project_keys is not null
-  and (exists (select from public.issues held where held.key = new.item_id and held.claimed_by ->> 'kind' = 'session')
-    or tg_op = 'UPDATE' and not copy_replacing and old.target_project_keys is null and old.copied_project_keys is not null)
-  and not exists (select from public.going_request_sources agent where agent.request_id = new.request_id and agent.kind = 'session') then
-  new.target_project_keys := null;
-end if;
-`
-
-const unnamedHolderWaits = `t.kind = 'issue' and t.target_project_keys is null and t.copied_project_keys is not null
-  and (t.project_key is not null or t.owner is not null)
-  and not exists (select from public.going_request_sources agent where agent.request_id = t.request_id and agent.kind = 'session')`
-
 // GoingRunShapeWithSources is the first shape of a stored run (goingrun.Shape) whose run row names the projects of
 // everything that the run has read, before the run stores what it made from it. Nothing says where the steps, frames and
-// plans of an earlier shape come from, so their keys stay unfinished. No server works on a run of a later shape than its
-// own, so none adds such rows to a run of this shape.
+// plans of an earlier shape come from, so they are closed. No server works on a run of a later shape than its own, so none
+// adds such rows to a run of this shape.
 const GoingRunShapeWithSources = 2
 
 var goingRunRecords = []string{"going_run_steps", "going_run_events", "going_plans"}
@@ -379,152 +290,20 @@ func init() {
 	event.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes, ownerlessEventTypes)
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
-	contentMigrationRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(beforeIssueNames(RowSecurityClasses))))
-	delete(contentMigrationRegistry, "check_ins")
-	maps.Copy(contentMigrationRegistry, droppedTables)
-	contentMigrationRegistry[documentRoomState] = RowSecurityTable{Class: RowSecurityOpen}
-	contentMigrationRegistry["check_result_supersessions"] = RowSecurityTable{Class: RowSecurityOpen}
-	contentMigrationRegistry[roleHolderRevisions] = RowSecurityTable{Class: RowSecurityOpen}
 	documentRevisionSources(RowSecurityClasses)
-	for _, name := range []string{"issue_sessions", "search_coverage_issues"} {
-		table := RowSecurityClasses[name]
-		table.ParentGuard = true
-		RowSecurityClasses[name] = table
-	}
-	contentInstalledRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(RowSecurityClasses)))
-	maps.Copy(contentInstalledRegistry, droppedTables)
-	markOnePlan(RowSecurityClasses, true)
+	placeDirectPosts(RowSecurityClasses)
+	closeUnplacedRows(RowSecurityClasses)
+	judgeReplyPreviews(RowSecurityClasses)
 	addressed := RowSecurityClasses["messages"]
 	addressed.reachesUnseen = true
 	RowSecurityClasses["messages"] = addressed
-	markPrimaryKeyRead(RowSecurityClasses)
-}
-
-func beforeJoinedStage(source RowSecurityList) RowSecurityList {
-	classes := cloneRowSecurityClasses(source)
-	components, versions, suggestions := classes["components"], classes["artifact_versions"], classes["write_suggestions"]
-	components.FixedKeys, components.StoredAgain, suggestions.OneArtifactSearch = "", false, true
-	classes["components"], classes["artifact_versions"], classes["write_suggestions"] = components, versions, suggestions
-	for name, table := range classes {
-		for _, edges := range []from{table.Parents, table.Targets} {
-			for index := range edges {
-				if edges[index].Table == "issues" && edges[index].Required != "" {
-					edges[index].Late = false
-				}
-			}
-		}
-		classes[name] = table
-	}
-	return classes
-}
-
-func contentSQLTables() []string {
-	names := slices.Clone(contentRelations)
-	for name, table := range droppedTables {
-		if table.Surface == "content" {
-			names = append(names, name)
-		}
-	}
-	return slices.DeleteFunc(names, func(name string) bool {
-		return len(RowSecurityClasses[name].CustomKeyColumns) != 0
-	})
-}
-
-// RowSecurityRelations lists the canonical relations owned by a work surface.
-func RowSecurityRelations(surface string) []string {
-	var names []string
-	for name, table := range RowSecurityClasses {
-		if table.Surface == surface {
-			names = append(names, name)
-		}
-	}
-	slices.Sort(names)
-	return names
-}
-
-var rowSecurityInitialActivation = func() map[string]bool {
-	initial := make(map[string]bool, len(RowSecurityClasses))
-	for name, table := range RowSecurityClasses {
-		initial[name] = table.Unkeyed
-	}
-	return initial
-}()
-
-// RegisterRowSecuritySurface activates the relations annotated with surface after its migration is included.
-func RegisterRowSecuritySurface(classes RowSecurityList, surface string) {
-	for name, table := range classes {
-		if table.Surface == surface {
-			table.Unkeyed, table.Activated = table.TargetOnly, true
-			classes[name] = table
-		}
-	}
-}
-
-// RowSecuritySurfaceActive reports whether a migration registered the surface's stored-row contract.
-func RowSecuritySurfaceActive(surface string) bool {
-	for _, table := range RowSecurityClasses {
-		if table.Surface == surface && table.Activated {
-			return true
-		}
-	}
-	return false
-}
-
-func contentOnlyRegistry(source RowSecurityList) RowSecurityList {
-	classes := cloneRowSecurityClasses(source)
-	for name, table := range classes {
-		surface := RowSecurityClasses[name].Surface
-		if surface != "" && surface != "content" {
-			table.Activated, table.TargetOnly = false, false
-			if initial, ok := rowSecurityInitialActivation[name]; ok {
-				table.Unkeyed = initial
-			} else {
-				table.Unkeyed = true
-			}
-			classes[name] = table
-		}
-	}
-	return classes
-}
-
-func contentSQLRegistry() RowSecurityList {
-	return contentOnlyRegistry(contentMigrationRegistry)
-}
-
-func contentFinalRegistry() RowSecurityList {
-	return contentOnlyRegistry(contentInstalledRegistry)
-}
-
-func activePropagationTables(classes RowSecurityList) []string {
-	var active []string
-	for _, name := range slices.Sorted(maps.Keys(classes)) {
-		table := classes[name]
-		if table.installed() && len(table.CustomKeyColumns) == 0 {
-			active = append(active, name)
-		}
-	}
-	return active
-}
-
-func cloneRowSecurityClasses(source RowSecurityList) RowSecurityList {
-	classes := maps.Clone(source)
-	for name, table := range classes {
-		table.Parents = slices.Clone(table.Parents)
-		table.Targets = slices.Clone(table.Targets)
-		table.Changes = slices.Clone(table.Changes)
-		table.CustomKeyColumns = slices.Clone(table.CustomKeyColumns)
-		table.CopyChanges = slices.Clone(table.CopyChanges)
-		table.KeyOrder = slices.Clone(table.KeyOrder)
-		classes[name] = table
-	}
-	return classes
 }
 
 func visibleToWriter(column string) string {
 	return "(" + viewerAbsent + " or " + column + " = any((select public.dispatch_viewer_projects())::text[]))"
 }
 
-func goingEvidenceSourcePresent(classes RowSecurityList, name string, read *stampSourceCache) string {
+func goingEvidenceSourcePresent(classes RowSecurityList, name string, read stampReader) string {
 	var sources []string
 	for _, parent := range classes[name].Targets {
 		claimant := name == "going_request_sources" && (parent.Table == "agent_sessions" || parent.Table == "projects")

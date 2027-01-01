@@ -1045,6 +1045,12 @@
           },
           "type": "array"
         },
+        "native_nats_urls": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "nats_urls": {
           "items": {
             "type": "string"

@@ -22,14 +22,8 @@ func (r *workerAloneRig) seedKeywordFill() {
 	writeKeywordFillComments(r.t, r.db, 2)
 }
 
-func (r *workerAloneRig) seedStoredDocument() {
-	r.exec(`
-		with document as (
-			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-			values ('ACME-1', 'ACME', 'stored-document', 'stored-document.md', 'doc', false, ` + workerAloneActor + `)
-			returning id
-		)
-		insert into artifact_versions (artifact_id, number, markdown) select id, 1, 'The stored document.' from document`)
+func (r *workerAloneRig) seedDeliveryState() {
+	r.exec(`update event_delivery_rollout set seeded = false`)
 }
 
 func (r *workerAloneRig) checkTableSizes() {
@@ -64,7 +58,7 @@ func (r *workerAloneRig) seedSearchSegments() {
 }
 
 func (r *workerAloneRig) seedOwedIndex() {
-	r.exec(`drop index issue_task_progress_rules_rule`)
+	r.exec(`drop index graph_tuples_person_nodes_in`)
 }
 
 func (r *workerAloneRig) seedKeyFill() {
@@ -177,6 +171,13 @@ func (r *workerAloneRig) checkCompaction() {
 func (r *workerAloneRig) seedVersionPass() {
 	id := r.seedDocument("version-pass", "The older version.")
 	r.exec(`insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, 'The newest version.', '[]')`, id)
+}
+
+func (r *workerAloneRig) seedVersionWords() {
+	id := r.seedDocument("version-words", "A text that waits for its words.")
+	for _, table := range []string{"artifact_versions", "document_search"} {
+		r.exec(`update `+table+` set search = null where artifact_id = $1`, id)
+	}
 }
 
 func (r *workerAloneRig) seedEditNotice() {

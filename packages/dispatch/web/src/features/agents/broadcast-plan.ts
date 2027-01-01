@@ -5,9 +5,10 @@ import {
 
 import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { Agent, MessageDeliveryMode } from "../../api/types";
-import { MODE_LABELS } from "../conversation/delivery";
+import { ownWords } from "../../lib/own-words";
+import { deliveryCapabilities, MODE_LABELS } from "../conversation/delivery";
 import type { AgentPart } from "../refs/AgentName";
-import { ownWords } from "../threads/quote-reply";
+import type { Unseen } from "../writes/keyed-write";
 
 export interface BroadcastExclusionPlan {
   readonly agent: Agent | undefined;
@@ -57,7 +58,7 @@ function liveExclusion(
   delivery: MessageDeliveryMode,
   current: boolean
 ): BroadcastExclusionPlan | typeof UNCHECKED | undefined {
-  if (agent !== undefined && (agent.capabilities ?? []).includes(delivery)) return undefined;
+  if (agent !== undefined && deliveryCapabilities(agent).includes(delivery)) return undefined;
   if (!current) return UNCHECKED;
   if (agent === undefined) return undefined;
   return { agent, reason: `does not advertise ${MODE_LABELS[delivery]}`, sessionID };
@@ -120,15 +121,14 @@ function restoredBroadcastPlan(
   return { excluded, recipients: [...restored.session_ids], unchecked };
 }
 
-export interface ComposedBroadcast {
-  readonly input: BroadcastRequest;
-  readonly key: string;
-  readonly plan: BroadcastPlan;
-}
-
 export interface RestoredBroadcast {
   readonly input: BroadcastRequest;
   readonly key: string;
+  readonly unseen?: Unseen | undefined;
+}
+
+export interface ComposedBroadcast extends RestoredBroadcast {
+  readonly plan: BroadcastPlan;
 }
 
 export function composedBroadcast(
@@ -143,11 +143,7 @@ export function composedBroadcast(
 ): ComposedBroadcast {
   const { delivery, draft, restored, selected, sendKey } = composition;
   if (restored !== null) {
-    return {
-      input: restored.input,
-      key: restored.key,
-      plan: restoredBroadcastPlan(restored.input, selected, roster),
-    };
+    return { ...restored, plan: restoredBroadcastPlan(restored.input, selected, roster) };
   }
   const plan = broadcastPlan(selected, roster, delivery);
   return {
@@ -227,7 +223,7 @@ export function broadcastSendState(
   let best: { count: number; mode: MessageDeliveryMode } | undefined;
   for (const mode of DELIVERY_CAPABILITIES) {
     if (mode === delivery) continue;
-    const count = lacking.filter((agent) => (agent.capabilities ?? []).includes(mode)).length;
+    const count = lacking.filter((agent) => deliveryCapabilities(agent).includes(mode)).length;
     if (count > (best?.count ?? 0)) best = { count, mode };
   }
   const hint =

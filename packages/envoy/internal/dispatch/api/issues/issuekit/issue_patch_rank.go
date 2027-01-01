@@ -21,7 +21,7 @@ const rankMoveAttempts = 3
 const CloseCheckAttempts = 3
 
 func (s *Server) WriteIssue(ctx context.Context, call core.IssueWriteCall) (IssueWriteResult, error) {
-	ctx, ended := core.MarkDependencyWrites(ctx)
+	ctx, ended := core.CountTreesOfIssue(ctx, call.Key)
 	defer ended()
 	call.FirstRead = &core.FirstIssueRead{}
 	var noConnection time.Time
@@ -57,7 +57,7 @@ func (s *Server) WriteIssue(ctx context.Context, call core.IssueWriteCall) (Issu
 func (s *Server) writeIssueWithRank(ctx context.Context, call core.IssueWriteCall) (IssueWriteResult, error) {
 	move := call.Fields.Rank
 	if move == nil {
-		return s.writeIssueAttemptOrDeadlockRetry(ctx, call)
+		return s.writeIssueAttempt(ctx, call)
 	}
 	TrimRankNeighbours(move)
 	if move.After != nil || move.Before != nil {
@@ -68,7 +68,7 @@ func (s *Server) writeIssueWithRank(ctx context.Context, call core.IssueWriteCal
 		call.RankVisibility = access.VisibilityArgument(viewer)
 	}
 	for range rankMoveAttempts {
-		written, err := s.writeIssueAttemptOrDeadlockRetry(ctx, call)
+		written, err := s.writeIssueAttempt(ctx, call)
 		if !errors.Is(err, boardrank.ErrPlanChanged) {
 			return written, err
 		}

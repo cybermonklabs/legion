@@ -21,7 +21,11 @@ const rowText = (row: Row): unknown => ({
   least: Math.min(row.least, 5),
 });
 
-const inRowText = ({ answers, rests, since = Infinity }: ListsInRow, now: number): unknown => ({
+const inRowText = (
+  { asked, answers, rests, since = Infinity }: ListsInRow,
+  now: number
+): unknown => ({
+  asked: [...asked].sort(),
   answers: Math.min(answers, 3),
   rests: Math.min(rests, 3),
   since: since + LONGEST_PAUSE_MS * 1.25 <= now ? 0 : since,
@@ -240,6 +244,7 @@ export function textOf(
       after: facts.slept.after !== undefined && newerThan(facts.slept.after),
       from: facts.slept.from !== undefined && newerThan(facts.slept.from),
       gaps: [...facts.slept.gaps].filter(([name, word]) => word === "has to" || isGapOpen(name)),
+      early: [...facts.slept.early].filter(isGapOpen).sort(),
     },
     refusals: { due: facts.refusals.due, settled: [...facts.refusals.settled].sort() },
     removals: {
@@ -266,6 +271,7 @@ export function textOf(
     broughtGaps: [...facts.broughtGaps].filter(isGapOpen).sort(),
     fullGaps: [...facts.fullGaps].sort(),
     fullOn: facts.fullOn === undefined ? undefined : facts.fullOn === facts.link,
+    signedInOn: facts.signedInOn === facts.link,
     confirming: {
       tries: Math.min(facts.confirming.tries, 4),
       at: Math.max(facts.confirming.at, now - LONGEST_PAUSE_MS),

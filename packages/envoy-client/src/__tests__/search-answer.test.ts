@@ -570,3 +570,43 @@ describe("searchAnswer: a broadened answer", () => {
     expect(details).not.toHaveProperty("broadened");
   });
 });
+
+describe("searchAnswer: an answer whose keyword half left words out", () => {
+  const leftOut = (words_left_out: number): SearchResponse => ({
+    ...fakeSearchResponse([hit], { took_ms: 9 }),
+    query: { operators: [], broadened: false, words_left_out },
+  });
+
+  test.each([
+    [
+      50,
+      "This search has too many different words, so 50 words were left out of the keyword search. Items that match only what was left out can be missing from the results and the count.",
+    ],
+    [
+      1,
+      "This search has too many different words, so 1 word was left out of the keyword search. Items that match only what was left out can be missing from the results and the count.",
+    ],
+  ])("says how many, %d, under the count, and carries it in the details", (count, line) => {
+    const { text, details } = searchAnswer(
+      leftOut(count),
+      "astrolabe",
+      undefined,
+      "http://dispatch.test"
+    );
+
+    expect(text.split("\n").slice(0, 2)).toEqual(['1 result for "astrolabe" (9 ms)', line]);
+    expect(details["words_left_out"]).toBe(count);
+  });
+
+  test("an answer that used every word has no such line and no such detail", () => {
+    const { text, details } = searchAnswer(
+      fakeSearchResponse([hit], { took_ms: 9 }),
+      "astrolabe",
+      undefined,
+      "http://dispatch.test"
+    );
+
+    expect(text).not.toContain("left out");
+    expect(details).not.toHaveProperty("words_left_out");
+  });
+});

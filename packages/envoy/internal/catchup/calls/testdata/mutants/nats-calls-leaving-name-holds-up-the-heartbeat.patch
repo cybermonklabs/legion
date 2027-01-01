@@ -3,12 +3,12 @@
 # must fail: TestAFinishedNameHoldsUpNothingInItsMinute
 --- a/packages/envoy/internal/catchup/calls/inherited.go
 +++ b/packages/envoy/internal/catchup/calls/inherited.go
-@@ -27,7 +27,7 @@
+@@ -28,7 +28,7 @@
+ 		return out, err
  	}
- 	out.leaves = c.mayLeave(ctx, store, at.Session, read, look)
  	for _, each := range read {
--		if look[each.Session] {
-+		if look[each.Session] && at.Record.Leaving == nil {
+-		if out.look[each.Session] {
++		if out.look[each.Session] && at.Record.Leaving == nil {
  			continue
  		}
  		numbers, err := forms.Numbers(each.Session, each.At.Record)

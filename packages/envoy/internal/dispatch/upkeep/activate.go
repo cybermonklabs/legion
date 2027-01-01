@@ -139,10 +139,11 @@ var reconcilePending = `select next_attempt_at, kind, id from embeddings
 	  and embedded_hash is distinct from content_hash and not dead
 	order by next_attempt_at, kind, id limit $4`
 
+var windowsAfter = `select kind, id from embeddings
+	where (kind, id) > ($1, $2) and kind ~ '^(` + windowKindAlternation + `)$'`
+
 var reconcileItems = `with dead_windows as (
-	select kind, id from embeddings
-	where (kind, id) > ($1, $2)
-	  and kind ~ '^(` + windowKindAlternation + `)$'
+	` + windowsAfter + `
 	  and text_snapshot ~ '[^[:space:]]' and (embedding is null or embedded_hash is distinct from content_hash) and dead
 	order by kind, id limit $3
 ), dead_issues as (
@@ -176,7 +177,7 @@ func (r *runner) reconcile(ctx context.Context) error {
 			slices.SortFunc(items, compareItems)
 			return items, nil
 		})
-		if err != nil {
+		if err = r.runAfterPendingBatch(ctx, last, page, err); err != nil {
 			return err
 		}
 		if len(page) == 0 {
@@ -184,9 +185,6 @@ func (r *runner) reconcile(ctx context.Context) error {
 		}
 		pending = last
 		held.settle(page, left)
-		if err := r.runAfterPendingBatch(ctx, pending.at, pending.kind, pending.id); err != nil {
-			return err
-		}
 	}
 	for cursor := (item{}); ; {
 		var last item
@@ -269,7 +267,7 @@ func (r *runner) waitForHeld(ctx context.Context) error {
 
 func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, error)) (page, left []item, err error) {
 	err = r.write(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, PlanByKey); err != nil {
+		if _, err := tx.Exec(ctx, store.PlanByKey); err != nil {
 			return err
 		}
 		if err := r.requireActivation(ctx, tx, false); err != nil {
@@ -299,10 +297,7 @@ func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, 
 			return nil
 		}
 		kinds, ids = pick(kinds, taken), pick(ids, taken)
-		if err := lockReconcileVectors(ctx, tx, kinds, ids); err != nil {
-			return err
-		}
-		if err := r.runBeforeReconcileWrite(ctx); err != nil {
+		if err := r.runBeforeReconcileWrite(ctx, lockReconcileVectors(ctx, tx, kinds, ids)); err != nil {
 			return err
 		}
 		if err := r.requireActivation(ctx, tx, true); err != nil {
@@ -377,13 +372,11 @@ func itemInputs(items []item) (kinds, ids []string) {
 	return kinds, ids
 }
 
-var ageFillBatch = `select kind, id from embeddings
-	where (kind, id) > ($1, $2) and kind ~ '^(` + windowKindAlternation + `)$'
-	order by kind, id limit $3`
+var ageFillBatch = windowsAfter + ` order by kind, id limit $3`
 
 func (r *runner) fillAges(ctx context.Context) (done, held bool, err error) {
 	err = r.write(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, PlanByKey); err != nil {
+		if _, err := tx.Exec(ctx, store.PlanByKey); err != nil {
 			return err
 		}
 		if err := r.requireActivation(ctx, tx, false); err != nil {
@@ -471,11 +464,6 @@ const WholeInputTimeout = 30 * time.Minute
 // activation waits for that transaction (awaitWriters).
 const EndWithClient = `set local client_connection_check_interval = '1s'`
 
-// PlanByKey keeps a statement that takes its rows by key from reading a whole table. PostgreSQL keeps
-// one plan of a statement for each connection, and a plan made while a table was empty reads all of
-// it, however large it grows, until the table is analyzed.
-const PlanByKey = `set local enable_seqscan = off; set local enable_bitmapscan = off`
-
 const hasText = `case when left(text_snapshot, 64) ~ '[^[:space:]]' then true else text_snapshot ~ '[^[:space:]]' end`
 
 func (r *runner) fillCounts(ctx context.Context) error {
@@ -508,10 +496,8 @@ func (r *runner) fillCounts(ctx context.Context) error {
 			return err
 		}
 	}
-	if _, err := tx.Exec(ctx, `delete from search_upkeep_marks where source = any($1) and source in ('count', 'window')`, OwnSources); err != nil {
-		return err
-	}
-	if err := r.runBeforeActivationFill(ctx, tx); err != nil {
+	_, err = tx.Exec(ctx, `delete from search_upkeep_marks where source = any($1) and source in ('count', 'window')`, OwnSources)
+	if err = r.runBeforeActivationFill(ctx, tx, err); err != nil {
 		return err
 	}
 	tag, err := tx.Exec(ctx, `update search_upkeep_state set activated_at = clock_timestamp()

@@ -6,7 +6,7 @@ listener serves `127.0.0.1:9020` for local session registration and webhook ingr
 serves `127.0.0.1:8766` by default for the SPA, Google sign-in through a Cognito sign-in pool or
 with Google directly, and the native Dispatch API.
 
-[Session mail](session-mail.md) gives the operator's report and give-again commands, the response to each session-mail alarm and the steps after a restore.
+[Session mail](session-mail.md) gives the operator's report, give-again and set-place commands, the response to each session-mail alarm and the steps after a restore.
 
 [Session move](session-move.md) gives the operator's command that moves a session to the native path, each way it can end and what to do then.
 
@@ -145,40 +145,23 @@ If only `envoy_known_sessions` is missing, the listener starts, names it under `
 Once the bucket exists, a rolling update of a listener reads it at once, and a release that changes what a producer writes into an envelope keeps one order: roll the listener Deployment, then the plugin pair, then the Dispatch Deployment, and expect the loss the middle step leaves.
 A plugin pair from before the change keeps every live delivery, because its card renderer drops a value it does not know, and loses from its 72-hour replay window every message the new value marks, so the window between the listener and the plugin pair is the window to keep short.
 
-### Stored privacy answer
-
-`envoy-infra topology apply` also creates `envoy_privacy_answer`, a bucket with no expiry.
-It holds `answer` (`open` while nothing in Dispatch is private and `restricted` otherwise) and reserves the key `session_use_floor` (`bus.SessionUseFloorKey`), which the grants let Dispatch's user alone write.
-No server of this release reads or writes either key.
-A listener that reads `answer` must hold Dispatch's messages while the hub refuses that read, so give every hub the bucket and the grants before you deploy such a listener:
-
-1. Update every hub configuration and the NATS auth service to a build with the grants of the [session-access service](../ARCHITECTURE.md#session-access).
-   A listener that connects as a static NATS user reads the answer too, and its grant comes from the hub configuration.
-
-2. Run `envoy-infra topology apply`.
-
-3. Reconnect each listener whose grant comes from the auth service, since a connection keeps the grant it opened with.
-
-Rely on the answer for a private project only once the hub is split into accounts ([The account layout](../infra/docs/nats-hub.md#the-account-layout)).
-Before that split, a listener or a host user can have the server store a value of its choice under the key ([Who can change the stored answer](../ARCHITECTURE.md#session-access)).
-Keep no project private while a listener of the hub runs under a host's user: give each listener a user of its own first.
-
 ### Fan-out's stores
 
 Fan-out keeps two stores and has 24 readers, and `--set` says which of them a run of `envoy-infra topology apply` makes:
 
 - `--set native` creates `envoy_fanout`, which keeps fan-out's rows, places, owners and behind marks, its eight readers, and `envoy_fanout_liveness`, whose keys end 7 seconds after their last write.
-- `--set today`, which is the default, makes the sixteen readers of `ENVOY_NOTIFICATIONS` and leaves that stream's configuration as it is.
+- `--set today`, which is the default, makes the sixteen readers of `ENVOY_NOTIFICATIONS` and leaves that stream's configuration as it is, but for [the lanes that `ENVOY_TOPOLOGY_ADD_LANES` names](../infra/docs/nats-hub.md#the-auth-service).
 - `--set one` makes all of these, for a deployment with one set of servers.
 
 A run with `--stores` makes the sixteen readers only where `--set` is given too.
 `envoy-infra topology check` looks for the same readers as `apply` with the same flags.
 `envoy-infra topology list --json`, which takes `--set` too, names the readers of a declared store in its entry of `stores`, under `consumers`.
 It names the others under the top-level key `readers`, one entry `{"stream": …, "consumers": […]}` for each stream that the table does not declare and on which `apply` makes readers.
-A login that runs `apply` needs the create of each of these consumers, and no create or update of a stream that only `readers` names.
+A login that runs `apply` needs the create of each of these consumers, and no create of a stream that only `readers` names.
+It needs the update of `ENVOY_NOTIFICATIONS` where `ENVOY_TOPOLOGY_ADD_LANES` is set.
 No program of this release uses the two stores or the readers, so making them changes no delivery.
 
-`envoy_fanout` has a limit of 16,558 MiB on each of three servers.
+`envoy_fanout` has a limit of 16,563 MiB on each of three servers.
 At the limit it refuses new writes and drops nothing.
 Update the hub configuration and the NATS auth service first, since the hub refuses the new stores and readers without their grants.
 Then make room on three servers: `fileStore` in the output of `envoy-infra topology list --json --set one` is what the declared stores need on each.

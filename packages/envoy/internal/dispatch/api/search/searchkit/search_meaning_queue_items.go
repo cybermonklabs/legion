@@ -60,11 +60,11 @@ func (q *meaningQueue) build(read []meaningSlice, failed bool) {
 	if failed {
 		q.causes = append(q.causes, SearchCauseReachFailed)
 	}
-	filtered := q.filteredSearch()
+	filtered := q.parameters.filtered()
 	passes := map[*meaningVectorArmKind]*meaningFilteredPassState{}
 	exact := map[*meaningVectorArmKind][]meaningSlice{}
 	for _, slice := range read {
-		if slice.reach.State == store.MeaningReachMoving && q.cutItems == nil {
+		if slice.reach.State == store.MeaningReachMoving {
 			q.causes = append(q.causes, SearchCauseGraphMissing)
 		}
 		if filtered && meaningFilteredArm(slice.arm) && slice.reach.State != store.MeaningReachExact {
@@ -206,9 +206,6 @@ func (q *meaningQueue) statement(item *meaningItem) meaningItemStatement {
 	if item.kind == meaningPassItem || item.kind == meaningCodeItem || item.kind == meaningKeptItem {
 		return meaningFilteredSQL(item.arm, item.kind, q.window, q.form, meaningFiltersOf(q.parameters))
 	}
-	if q.cutItems != nil {
-		return q.cutItems[item.arm][item.kind]
-	}
 	return meaningItemSQL(item.arm, item.kind, q.window, q.form)
 }
 
@@ -233,7 +230,7 @@ func (q *meaningQueue) itemArguments(statement meaningItemStatement, item *meani
 		arguments = append(arguments, item.project, meaningWalkVector(item.arm.graph, vector),
 			slices.Sorted(maps.Keys(item.filtered.counted)), q.walkDepth(item.arm))
 	case meaningKeptItem:
-		arguments = append(arguments, item.project, core.MeaningWalkBreakEvenVectors(q.walkDepth(item.arm), item.copies))
+		arguments = append(arguments, item.project, MeaningWalkBreakEvenVectors(q.walkDepth(item.arm), item.copies))
 	}
 	for _, unread := range statement.unread {
 		if unread <= len(arguments) {

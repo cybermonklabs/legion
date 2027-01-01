@@ -560,22 +560,27 @@ describe("readEnvoyConfig", () => {
     expect(existsSync(runs)).toBe(false);
   });
 
-  test("reads envoy.natsUrls trimmed, and refuses an empty one", async () => {
-    const file = writeFile(path.join(tempDir(), "envoy.json"), {
-      envoy: {
-        natsUrls: [" nats://one.internal.example:4222 ", "nats://two.internal.example:4222\n"],
-      },
-    });
-    expect(await readEnvoyConfig(file, { HOME: tempDir() }, { cwd: tempDir() })).toMatchObject({
-      envoy: { natsUrls: ["nats://one.internal.example:4222", "nats://two.internal.example:4222"] },
-    });
-    const empty = writeFile(path.join(tempDir(), "envoy.json"), {
-      envoy: { natsUrls: ["nats://one.internal.example:4222", "  "] },
-    });
-    expect(errorOf(await readEnvoyConfig(empty, { HOME: tempDir() }, { cwd: tempDir() }))).toBe(
-      `${empty}: envoy.natsUrls.1: must not be empty`
-    );
-  });
+  test.each(["natsUrls", "nativeNatsUrls"])(
+    "reads envoy.%s trimmed, and refuses an empty one",
+    async (field) => {
+      const file = writeFile(path.join(tempDir(), "envoy.json"), {
+        envoy: {
+          [field]: [" nats://one.internal.example:4222 ", "nats://two.internal.example:4222\n"],
+        },
+      });
+      expect(await readEnvoyConfig(file, { HOME: tempDir() }, { cwd: tempDir() })).toMatchObject({
+        envoy: {
+          [field]: ["nats://one.internal.example:4222", "nats://two.internal.example:4222"],
+        },
+      });
+      const empty = writeFile(path.join(tempDir(), "envoy.json"), {
+        envoy: { [field]: ["nats://one.internal.example:4222", "  "] },
+      });
+      expect(errorOf(await readEnvoyConfig(empty, { HOME: tempDir() }, { cwd: tempDir() }))).toBe(
+        `${empty}: envoy.${field}.1: must not be empty`
+      );
+    }
+  );
 
   // If this test fails because it is brittle, delete it.
   test("refuses an address that is not an http or https URL", async () => {
@@ -873,7 +878,7 @@ describe("each section of envoy.json", () => {
     });
     expect(await envoySettings(env, config)).toEqual({
       enabled: false,
-      notice: `${tokensOnly} names no Envoy listener or NATS server, and neither ENVOY_URL nor ENVOY_NATS_URL is set: Envoy is off`,
+      notice: `${tokensOnly} names no Envoy listener or NATS server, and none of ENVOY_URL, ENVOY_NATS_URL and ENVOY_NATIVE_NATS_URL is set: Envoy is off`,
       error: null,
     });
     const defaults = {

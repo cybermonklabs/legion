@@ -166,7 +166,7 @@ func laneEvents(issue, label string, count int) []model.Event {
 func unsentEvents(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var count int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from events where published_at is null`).Scan(&count); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from event_delivery where published_at is null`).Scan(&count); err != nil {
 		t.Fatalf("count the unsent events: %v", err)
 	}
 	return count
@@ -178,11 +178,9 @@ func requireStoredOnceInOrder(t *testing.T, adminURL, issue string, written []mo
 	for i, event := range written {
 		want[i] = fmt.Sprint(event.ID)
 	}
-	stored := streamBySubject(t, adminURL)
-	for _, subject := range issueSubjectsOf(issue) {
-		if !slices.Equal(stored[subject], want) {
-			t.Fatalf("%s holds events %v, want each once in order %v", subject, stored[subject], want)
-		}
+	subject := issueSubjectOf(issue)
+	if stored := streamBySubject(t, adminURL)[subject]; !slices.Equal(stored, want) {
+		t.Fatalf("%s holds events %v, want each once in order %v", subject, stored, want)
 	}
 }
 

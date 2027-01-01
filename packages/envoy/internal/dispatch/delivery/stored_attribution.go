@@ -56,9 +56,7 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 	if err != nil {
 		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
-	for _, event := range append(moved, finalized...) {
-		broker.Publish(event)
-	}
+	broker.Publish(append(moved, finalized...)...)
 	return writes.changed, nil
 }
 
@@ -486,7 +484,8 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 	if err := lockHeadLinkReadOf(ctx, tx, pr.Repo, pr.Number); err != nil {
 		return false, fmt.Errorf("lock %s#%d: %w", pr.Repo, pr.Number, err)
 	}
-	if claimed, err := claimEffect(ctx, tx, effectPullRequest); err != nil || !claimed {
+	// A receipt records an earlier write. The current classification can restore or update the row.
+	if _, err := claimEffect(ctx, tx, effectPullRequest); err != nil {
 		return false, err
 	}
 	orderedAt := mergeEventAt

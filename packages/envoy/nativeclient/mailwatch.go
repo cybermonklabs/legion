@@ -108,9 +108,7 @@ func (m *ownMail) watch(now time.Time) {
 		return isRefusal && b.refusals[id] == nil
 	})
 	if b.reading == readingStands && !b.isMore() {
-		maps.DeleteFunc(w.delayed, func(key string, _ time.Time) bool {
-			return !slices.ContainsFunc(b.items, func(i *boxItem) bool { return i.key == key })
-		})
+		maps.DeleteFunc(w.delayed, func(key string, _ time.Time) bool { return b.itemAt(key) == nil })
 	}
 
 	what, since := oldest(w.silent)
@@ -162,6 +160,8 @@ func (m *ownMail) waitsFor(what string, now time.Time) (string, slog.Level) {
 		switch {
 		case m.link == nil:
 			return "a connection", slog.LevelError
+		case m.core.list.awaitsIDs:
+			return "what the session before this one has handled", slog.LevelError
 		case m.core.list.tokenAsked && !m.core.list.mail().reads:
 			return "new rights", slog.LevelError
 		case !m.core.list.mail().reads:
@@ -247,6 +247,12 @@ func (m *ownMail) publish() {
 			openSince[i.session()] = at
 		}
 	}
+	for _, i := range b.regiven.items {
+		at, isOpen := m.watched.opened[i.key]
+		if was := openSince[i.copy.Session]; isOpen && (was.IsZero() || at.Before(was)) {
+			openSince[i.copy.Session] = at
+		}
+	}
 	for box := range b.boxes() {
 		if n := box.atHost(); n != 0 && len(r.atHost) <= mostOtherBoxes {
 			r.atHost[box.session] = n
@@ -279,7 +285,7 @@ func (m *ownMail) status() SessionMailStatus {
 	maps.Copy(s.Mailboxes, r.boxes)
 	own := s.Mailboxes[m.s.cfg.Session]
 	own.Reads = map[ReadReason]uint64{}
-	for why, name := range []ReadReason{ReadFirstPage, ReadHigherNumber, ReadMore, ReadGap, ReadPutOff, ReadAgain} {
+	for why, name := range []ReadReason{ReadFirstPage, ReadHigherNumber, ReadMore, ReadGap, ReadPutOff, ReadGivenAgain, ReadAgain} {
 		if n := r.reads[why]; n != 0 {
 			own.Reads[name] = n
 		}

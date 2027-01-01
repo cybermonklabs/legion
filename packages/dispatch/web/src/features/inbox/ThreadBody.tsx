@@ -1,21 +1,3 @@
-import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
-import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
-import { type QueryClient, type UseQueryResult, useQuery } from "@tanstack/react-query";
-import {
-  type ComponentProps,
-  createContext,
-  memo,
-  type ReactNode,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
-
-import { api } from "../../api/client";
-import { agentMessagesQuery, issueQuery } from "../../api/queries";
-import { useFailedRead } from "../../api/query-client";
 import type {
   Actor,
   Artifact,
@@ -27,7 +9,30 @@ import type {
   MyReplyRow,
   MyReplyThreadRow,
   OpenAskOwner,
-} from "../../api/types";
+} from "@legion/contracts";
+import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
+import {
+  type QueryClient,
+  type UseQueryResult,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import {
+  type ComponentProps,
+  createContext,
+  memo,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { askRefusals } from "../../api/ask-refusals";
+import { api } from "../../api/client";
+import { agentMessagesQuery, issueQuery } from "../../api/queries";
+import { useFailedRead } from "../../api/query-client";
 import { afterComponents } from "../../components/after-components";
 import { dsMinHeight } from "../../components/design-controls";
 import { ownStopOf } from "../../components/focus-place";
@@ -59,7 +64,7 @@ import {
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import { AgentMessageComposer } from "../agents/AgentMessageComposer";
-import { withdrawnFromSession } from "../agents/attempts";
+import { failedSend, latestAttempt, withdrawnFromSession } from "../agents/attempts";
 import { agentReplyTo, newestAttempt, unreadAgentReplyTo } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
 import type { AskFrame } from "../ask-body/AskCompletionCard";
@@ -69,9 +74,9 @@ import { HeadingQuestion, SUBJECT_HEADING } from "../ask-body/question-heading";
 import type { ComposerOwner, ReplyParent } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import {
-  acceptedAttemptFailure,
   acceptedTurnText,
   answeredTurnText,
+  deliveryCapabilities,
   deliveryMode,
   noDeliveryLine,
 } from "../conversation/delivery";
@@ -109,6 +114,7 @@ import {
   type RepliesOwner,
   useMarkThreadRead,
 } from "../threads/useMarkThreadRead";
+import { ReadHoldContext, ReadLandingContext } from "../writes/read-hold";
 import { AskCard, type AskCardHead } from "./AskCard";
 import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import { answerDraft } from "./answer-drafts";
@@ -116,6 +122,7 @@ import { type FirstRead, firstRead, firstReadOfItem } from "./first-read";
 import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
 import { rowApprovalGate, threadDocument, threadOwner } from "./list-row";
+import { ListedReadContext } from "./listed-read";
 import { PaneCardColumn } from "./pane-card-column";
 import { PANE_FILL, usePaneScroll } from "./pane-scroll";
 import { ApprovalLines } from "./ReadingPaneHead";
@@ -457,6 +464,7 @@ function FirstReadNote({ noun, read }: { noun: string; read: FirstRead }): React
     <ReadNote>
       {read.failed ? (
         <QueryError
+          error={read.error}
           message={`Could not load this ${noun}.`}
           onRetry={read.retry}
           retrying={read.retrying}
@@ -469,6 +477,7 @@ function FirstReadNote({ noun, read }: { noun: string; read: FirstRead }): React
 }
 
 interface StaleRead {
+  readonly error: unknown;
   readonly retry: () => unknown;
   readonly retrying: boolean;
 }
@@ -587,6 +596,7 @@ function ThreadTurns({
         <div ref={readNoteLeft}>
           <ReadNote>
             <QueryError
+              error={stale.error}
               message="Could not refresh this thread. Showing what was last loaded."
               onRetry={stale.retry}
               retryName="Retry loading this thread"
@@ -771,7 +781,7 @@ function CommentThreadBody({
   const gone = failed?.gone === true;
   const refetch = () => comments.refetch();
   const opening = gone
-    ? { failed: true, retry: refetch, retrying: comments.isFetching }
+    ? { error: failed.error, failed: true, retry: refetch, retrying: comments.isFetching }
     : owner === undefined
       ? firstRead(comments, document)
       : firstRead(comments);
@@ -794,7 +804,7 @@ function CommentThreadBody({
       stale={
         failed === undefined || opening !== undefined
           ? undefined
-          : { retry: refetch, retrying: comments.isFetching }
+          : { error: failed.error, retry: refetch, retrying: comments.isFetching }
       }
       thread={thread}
       turnActions={turnActions}
@@ -1002,9 +1012,16 @@ function AskThreadBody({
   head: AskCardHead | undefined;
   thread: MyReplyThreadRow;
 }): ReactNode {
-  const { open, thread: read } = useInboxAskRead(thread.thread_id);
+  const refused = askRefusals(useQueryClient()).has(thread.thread_id);
+  const { open, thread: read } = useInboxAskRead(thread.thread_id, !refused);
+  const listed = useContext(ListedReadContext) ?? {
+    data: read.data,
+    hold: undefined,
+    landing: 0,
+  };
+  const drawn = listed.data;
   const newestWrite =
-    read.data === undefined ? undefined : newestAskWrite(read.data.ask, read.data.replies ?? []);
+    drawn === undefined ? undefined : newestAskWrite(drawn.ask, drawn.replies ?? []);
   const newestDrawnAt = newestWrite?.at;
   const markQuestion = useThreadRead(
     thread,
@@ -1019,7 +1036,7 @@ function AskThreadBody({
     read.isSuccess && read.data.ask.id === thread.thread_id ? read.data : undefined,
     thread.thread_id
   );
-  const opening = firstRead(read);
+  const opening = drawn === undefined ? firstRead(read) : undefined;
   if (opening?.failed) {
     return (
       <ThreadTurns
@@ -1033,7 +1050,7 @@ function AskThreadBody({
       />
     );
   }
-  if (read.data === undefined) {
+  if (drawn === undefined) {
     return (
       <div className="relative">
         <SubjectHeading />
@@ -1041,33 +1058,50 @@ function AskThreadBody({
       </div>
     );
   }
+  const provisional = listed.hold !== undefined;
   return (
     <div
       className={pane === null ? "mt-2" : PANE_FILL}
       data-inbox-thread={thread.thread_id}
       ref={markQuestion}
     >
-      <HeadedQuestion question={read.data.ask.question} threadId={thread.thread_id}>
-        {}
-        <AskCard
-          approvalState={
-            head === undefined ? undefined : (
-              <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
-            )
-          }
-          ask={document === undefined ? read.data.ask : { ...read.data.ask, document }}
-          frame={frame}
-          headFrame={AskCardHeadFrame}
-          head={head ?? issueHead}
-          initialThread={read.data}
-          key={read.data.ask.id}
-          markRead={drawsUnread(thread, newestDrawnAt)}
-          owner={document}
-          thread="inline"
-          threadOn={threadOwner(thread)}
-          unread={unreadWrites(thread, read.data.replies ?? [])}
-          variant="full"
+      {provisional && read.isError ? (
+        <FirstReadNote
+          noun="thread"
+          read={{
+            error: read.error,
+            failed: true,
+            retry: read.refetch,
+            retrying: read.isFetching,
+          }}
         />
+      ) : null}
+      <HeadedQuestion question={drawn.ask.question} threadId={thread.thread_id}>
+        {}
+        <ReadLandingContext value={listed.landing}>
+          <ReadHoldContext value={listed.hold}>
+            <AskCard
+              approvalState={
+                head === undefined ? undefined : (
+                  <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
+                )
+              }
+              ask={document === undefined ? drawn.ask : { ...drawn.ask, document }}
+              frame={frame}
+              headFrame={AskCardHeadFrame}
+              head={head ?? issueHead}
+              initialThread={read.data}
+              key={drawn.ask.id}
+              listedThread={provisional ? drawn : undefined}
+              markRead={!provisional && drawsUnread(thread, newestDrawnAt)}
+              owner={document}
+              thread="inline"
+              threadOn={threadOwner(thread)}
+              unread={unreadWrites(thread, drawn.replies ?? [])}
+              variant="full"
+            />
+          </ReadHoldContext>
+        </ReadLandingContext>
       </HeadedQuestion>
     </div>
   );
@@ -1150,12 +1184,17 @@ function AgentThreadBody({
           : undefined;
   const turn = (message: MessageWithTrees): ThreadTurn => {
     const withdrawn = withdrawnFromSession(message.deliveries, sessionId);
-    const taken = message.deliveries?.filter((attempt) => attempt.accepted_as === "user_turn");
-    const accepted = taken !== undefined && taken.length > 0;
-    const latest = taken?.at(-1);
-    const refused = latest === undefined ? undefined : acceptedAttemptFailure(latest);
+    const taken = message.deliveries
+      ?.filter((tried) => tried.accepted_as === "user_turn" && tried.session_id === sessionId)
+      .at(-1);
+    const latest = latestAttempt(message, sessionId);
+    const ended = latest?.state === "failed" ? latest : taken;
+    const refused = ended === undefined ? undefined : failedSend(message, ended);
+    const noted = withdrawn || taken !== undefined || refused !== undefined;
     const answered =
-      message.deliveries?.some((attempt) => attempt.reply_id != null) === true ||
+      message.deliveries?.some(
+        (tried) => tried.session_id === sessionId && tried.reply_id != null
+      ) === true ||
       replies.some(
         (reply) =>
           reply.in_reply_to === message.id &&
@@ -1164,11 +1203,11 @@ function AgentThreadBody({
       );
     return messageTurn(
       message,
-      withdrawn || accepted ? { live: { answered, refused, sessionId, withdrawn } } : undefined
+      noted ? { live: { answered, refused, sessionId, withdrawn } } : undefined
     );
   };
   const turns = read === undefined ? [] : [read.message, ...(read.replies ?? [])].map(turn);
-  const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
+  const noDelivery = noDeliveryLine(agent === undefined ? [] : deliveryCapabilities(agent));
   return (
     <>
       <QuotableText

@@ -125,6 +125,20 @@ func TestAPageOfCopiesCountsOnlyBetweenTwoReadings(t *testing.T) {
 	}
 
 	page = opened(t, store)
+	testnats.PublishHeaderBlock(t, h.cluster.URLs()[0], "", "mailbox.ses_a", []byte("NATS/1.0\r\nName value\r\n\r\n"), []byte("copy"))
+	testwait.Eventually(t, "the entry with the broken header", func() bool {
+		info, err := h.js.StreamInfo(native.MailboxStream)
+		return err == nil && info.State.LastSeq == 5
+	})
+	broken, err := page.Read(testnats.Context(t), 5)
+	require.ErrorIs(t, err, bus.ErrBrokenHeader)
+	require.Equal(t, "mailbox.ses_a", broken.Subject)
+	require.Equal(t, uint64(5), broken.Seq)
+	_, err = page.Close(testnats.Context(t))
+	require.NoError(t, err)
+	h.recreate(t, 4)
+
+	page = opened(t, store)
 	h.put(t, 1)
 	_, err = page.Read(testnats.Context(t), 5)
 	require.NoError(t, err)

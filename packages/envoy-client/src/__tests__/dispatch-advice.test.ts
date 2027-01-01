@@ -20,7 +20,8 @@ import { executeDispatchTool, resetAdviceMemory } from "../dispatch-execute";
 
 type AdviceFixture = WriteAdvice | DocumentWriteAdvice;
 
-const decisionSupportLine = "Before asking a person, run skill://dispatch-decision-support.";
+const decisionSupportLine =
+  "Before asking a person, run skill://dispatch-decision-support; post none of its list, nor a summary, in an ask, reply, comment, message or document.";
 
 const config = {
   enabled: true,
@@ -508,7 +509,7 @@ describe("Dispatch write advice", () => {
     );
 
     expect(result.text).toEndWith(
-      "Posted. You've sent 6 messages on DSP-42 with no human response. Stop posting here until a human replies. Their reply ends this: post then what you held back. See the `using-dispatch` skill."
+      "Posted. You've sent 6 messages on DSP-42 with no human response. Stop posting here until a human replies or your next check-in reminder comes. Then post what you held back. See the `using-dispatch` skill."
     );
     expect(result.details["advice"]).toEqual(rawAdvice);
   });
@@ -525,7 +526,7 @@ describe("Dispatch write advice", () => {
     );
 
     expect(result.text).toEndWith(
-      `Posted. You've sent ${sent} on DSP-42 with no human response. Stop posting here until a human replies. Their reply ends this: post then what you held back. See the \`using-dispatch\` skill.`
+      `Posted. You've sent ${sent} on DSP-42 with no human response. Stop posting here until a human replies or your next check-in reminder comes. Then post what you held back. See the \`using-dispatch\` skill.`
     );
   });
 
@@ -918,13 +919,9 @@ describe("the related-item check", () => {
         advice({ suggestions: { outcome: "none", related: [] } }),
       ]) {
         const result = await executeWrite(tool, args, serverAdvice);
-        expect(
-          result.text
-            .split("\n")
-            .filter(
-              (line) => line === "Before asking a person, run skill://dispatch-decision-support."
-            )
-        ).toHaveLength(1);
+        expect(result.text.split("\n").filter((line) => line === decisionSupportLine)).toHaveLength(
+          1
+        );
       }
     }
   });

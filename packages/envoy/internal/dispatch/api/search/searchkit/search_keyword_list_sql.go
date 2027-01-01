@@ -126,10 +126,6 @@ type SearchKeywordListGate struct {
 	Source, Holds string `json:"-" dispatch:"private"`
 }
 
-func SearchKeywordListHoldsAll(matches string, cutoff int) string {
-	return "(select count(*) from " + matches + ") <= " + strconv.Itoa(cutoff)
-}
-
 const SearchKeywordListRowsKept = `select coalesce(sum(items), 0) >= $2, coalesce(bool_or(listed), false)
   from search_word_projects where project_key = any($1::text[])`
 

@@ -16,6 +16,7 @@ import { sendCall } from "./world-wire";
 export function carriesOut(world: World, act: SessionAct): (() => SessionEvent) | undefined {
   switch (act.kind) {
     case "call":
+      if (act.request.verb === "read") throw new Error("no order brings a CI event");
       if (openCalls(world.state).has(act.call)) sendCall(world, act.call, act.request);
       return undefined;
     case "give": {

@@ -1,6 +1,5 @@
+import type { CheckBlock, CheckResult } from "@legion/contracts";
 import { derivedResult } from "@legion/contracts/check-results-words";
-
-import type { CheckBlock, CheckResult } from "../../api/types";
 import { resultRoleWords } from "./check-facts";
 import type { NodeFact } from "./issue-tree";
 import {

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -95,8 +96,8 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 			return err
 		}
 		placement, err := taskLaunchPlacement(ctx, tx, workflow, a, input, turn, opening, write.defaultHead,
-			func(repository string, pull int) (workflowstore.TaskPullHead, error) {
-				return workflowstore.ReadTaskPullHead(ctx, tx, repository, pull)
+			func(pull report.ResultPullRequest) (workflowstore.TaskPullHead, error) {
+				return workflowstore.ReadTaskPullHeadForPull(ctx, tx, pull)
 			})
 		if err != nil {
 			return err
@@ -197,6 +198,9 @@ func (s *Server) proveReviewLaunch(ctx context.Context, asked reviewLaunchQuesti
 	})
 	if err != nil {
 		proof.comparisonSupported = !errors.Is(err, conflicts.ErrReviewComparisonUnsupported)
+		if errors.Is(err, conflicts.ErrUnanswered) {
+			store.AttemptFrom(ctx).RecordDurable("the conflict worker may still run the comparison of the review")
+		}
 		return proof
 	}
 	if answer.Ambiguous {

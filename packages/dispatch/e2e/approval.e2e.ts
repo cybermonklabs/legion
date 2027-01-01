@@ -47,6 +47,7 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { withIssuePage } from "./issue-page-option";
 import { expectView, viewPanel } from "./issue-views";
 import { pressOnceTheShellListens } from "./keyboard";
 import { isLiveSocketUrl } from "./live-socket-watch";
@@ -1863,6 +1864,40 @@ test("a change recorded while the Inbox is open", async ({ browser }) => {
     const latest = (await getArtifact(spec, { login: "alice" })).approval?.latest_version;
     await reviewArtifact(spec, { state: "approved" }, { login: "alice" });
     await expect(markOf(page, dismissed)).toHaveText(`Approved v${latest}`);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): an approval is requested, and two dialogs are opened and closed.
+test("a screen reader reaches only Reviews or Request changes while it is open, a press on its title keeps the focus in it, and Escape gives the focus back", async ({
+  browser,
+}) => {
+  await createProject({ key: "GATE", name: "Gate" });
+  const issue = await createIssue({ project: "GATE", spec: "The plan.", title: "Design gate" });
+  await requestApproval(issue.primary_artifact_id, {}, session);
+  const alice = await asUser(browser, "alice");
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}`);
+    const chip = page.getByRole("button", { name: /^Awaiting approval/ }).first();
+    for (const [name, opener] of [
+      ["Reviews", chip],
+      ["Request changes", page.getByRole("button", { name: /^Request changes/ }).first()],
+    ] as const) {
+      await opener.click();
+      const dialog = page.getByRole("dialog", { exact: true, name });
+      await expect(dialog.locator(":focus")).toHaveCount(1);
+      await expect(chip, `${name} leaves the page to a screen reader`).toHaveCount(0);
+      await dialog.getByRole("heading", { exact: true, name }).click();
+      await expect(dialog).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(dialog.locator(":focus")).toHaveCount(1);
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(opener).toBeFocused();
+    }
   } finally {
     await alice.close();
   }

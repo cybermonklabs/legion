@@ -32,7 +32,7 @@ var measuredContext = strings.Repeat("0", sha256.Size*2)
 const measuredID = "measured"
 
 var measuredLogin = oauthwire.Introspection{Service: measuredID, Records: oauthwire.TokenRecords{
-	Request: measuredID, Credential: measuredID, SignIn: measuredID, Registration: measuredID, Binding: measuredID,
+	Request: measuredID, Credential: measuredID, SignIn: measuredID, Registration: measuredID,
 }}
 
 type answerSubject struct {
@@ -48,7 +48,10 @@ func (s answerSubject) String() string {
 		details = append(details, "path "+string(s.path))
 	}
 	if s.user != "" {
-		details = append(details, "user "+s.user, "hold phase "+string(s.phase))
+		details = append(details, "user "+s.user)
+	}
+	if s.phase != "" {
+		details = append(details, "hold phase "+string(s.phase))
 	}
 	if s.step != natslayout.StepNone {
 		details = append(details, "layout step "+string(s.step))
@@ -180,17 +183,24 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 	}
 	if deps.ClickHouseIssuer != "" {
 		clients = append(clients, admittedClient{answerSubject{kind: credentialClickHouse}, labels(clickHouseRecord), func(layout natslayout.Layout) (Decision, bool, error) {
-			return clickHouseDecision(userKey, layout), true, nil
+			decision, placed := clickHouseDecision(userKey, layout)
+			return decision, placed, nil
 		}})
 	}
 	for _, entry := range settings.Services {
 		service := labels(serviceRecords(entry.Account.Address, measuredID)...)
 		if entry.Kind != config.NATSOperator {
 			if grant, admitted := longestGrant(deps, entry); admitted {
-				clients = append(clients, admittedClient{answerSubject{kind: string(entry.Kind)}, service, func(layout natslayout.Layout) (Decision, bool, error) {
-					decision := serviceDecision(entry, entry.User(), grant, layout)
-					return decision, !watchUnplaced(entry.Kind, decision), nil
-				}})
+				for _, user := range entry.Users() {
+					subject := answerSubject{kind: string(entry.Kind)}
+					if user != entry.User() {
+						subject.user = user
+					}
+					clients = append(clients, admittedClient{subject, service, func(layout natslayout.Layout) (Decision, bool, error) {
+						decision, placed := serviceDecision(entry, user, grant, layout)
+						return decision, placed, nil
+					}})
+				}
 			}
 			continue
 		}

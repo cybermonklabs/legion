@@ -5,7 +5,6 @@ package api
 import (
 	"context"
 	apicontext "context"
-	"encoding/json"
 	"net/http"
 	apihttp "net/http"
 	"time"
@@ -29,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
@@ -54,8 +54,6 @@ func NewTestHookFanoutForTest(f TestHookFanoutFieldsForTest) *core.TestHookFanou
 }
 
 var OpenAPIDocumentForForTest = openAPIDocumentFor
-
-type RequestPartForTest = core.RequestPart
 
 func RouteLayerJudgeForTest(v *routeLayer) layerJudge { return v.judge }
 
@@ -122,6 +120,10 @@ var ServerJudgeSightForTest = func(s *server, ctx apicontext.Context, q apicore.
 	return usecases.Of(s.Server).JudgeSight(ctx, q, caller, step, arg4)
 }
 
+var ServerJudgeStepTargetsForTest = func(s *server, ctx apicontext.Context, q apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (apirequestkit.LayerJudgement, error) {
+	return usecases.Of(s.Server).JudgeStepTargets(ctx, q, caller, step, arg4)
+}
+
 var ServerKeptRoleHolderForTest = func(s *server, arg0 apicontext.Context, arg1 string) (conversations.KeptRoleReplier, error) {
 	return (&conversations.Server{Server: s.Server}).KeptRoleHolder(arg0, arg1)
 }
@@ -150,7 +152,7 @@ var ServerRefuseKeyedForTest = (*server).RefuseKeyed
 
 var ServerRefuseOwnerlessCommentAfterDecoderForTest = (*server).refuseOwnerlessCommentAfterDecoder
 
-var ServerRefuseStatusChangeKeyForTest = func(s *server, arg0 apihttp.ResponseWriter, arg1 *apihttp.Request, arg2 error, arg3 json.RawMessage) {
+var ServerRefuseStatusChangeKeyForTest = func(s *server, arg0 apihttp.ResponseWriter, arg1 *apihttp.Request, arg2 error, arg3 *apicore.StatusChangeRecovery) {
 	(&apiissues.Server{Server: s.Server}).RefuseStatusChangeKey(arg0, arg1, arg2, arg3)
 }
 
@@ -166,7 +168,7 @@ var ServerResolveIDPrefixesForTest = func(s *server, route apicore.ApiRoute, han
 	return apirequestkit.Of(s.Server).ResolveIDPrefixes(route, handler)
 }
 
-var ServerResolverOfForTest = func(s *server, of apicore.ProjectPathForAPI) (apicore.ProjectResolver, bool) {
+var ServerResolverOfForTest = func(s *server, of routing.ProjectPath) (apicore.ProjectResolver, bool) {
 	return usecases.Of(s.Server).ResolverOf(of)
 }
 
@@ -196,10 +198,6 @@ func ServerSignInRequiredFuncForTest(v *server) func(r *http.Request) (string, b
 
 var ServerSocketCheckRefusalForTest = func(s *server, arg0 *apihttp.Request, arg1 error) error {
 	return (&apiaccess.Server{Server: s.Server}).SocketCheckRefusal(arg0, arg1)
-}
-
-var ServerStatusChangeKeyedRouteForTest = func(s *server) apicore.KeyedRoute {
-	return (&apiissues.Server{Server: s.Server}).StatusChangeKeyedRoute()
 }
 
 func ServerTestHooksForTest(v *server) **core.TestHookFanout { return &v.Hooks.Fanout }

@@ -20,6 +20,7 @@ import { armHeldClick, heldField, useHeldThroughAnswer } from "../../components/
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -31,7 +32,6 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
-import { resetTextareaHistory } from "../conversation/textarea-history";
 import { useProjectHere } from "../conversation-tree/tree-here";
 import { buildIssuePath } from "../refs/page-routes";
 import { type EarlyWords, useTakeCaret } from "../shell/early-words";
@@ -203,6 +203,7 @@ export function CreateIssueDialog({
           ) : null}
           {projects.isError ? (
             <QueryError
+              error={projects.error}
               message="Could not load projects."
               onRetry={() => projects.refetch()}
               retrying={projects.isFetching}

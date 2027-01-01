@@ -448,7 +448,7 @@ func (l *Listener) publishOne(r Record) error {
 		return err
 	}
 	_, _, err = update(l.Bucket, r.PullRequest, false, func(current *Record) error {
-		if !current.Published(event.Head, nil) {
+		if !current.Published(event.Head) {
 			return ErrUnchanged
 		}
 		return nil
@@ -626,7 +626,7 @@ func NamesPullRequest(pattern string) (PullRequest, bool) {
 		return PullRequest{}, false
 	}
 	for _, t := range tokens[2:4] {
-		if t == "" || t == "*" || t == ">" {
+		if !native.ValidSubjectToken(t) {
 			return PullRequest{}, false
 		}
 	}

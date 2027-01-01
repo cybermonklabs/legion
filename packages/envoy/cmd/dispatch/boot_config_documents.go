@@ -18,8 +18,8 @@ func collectBootDocumentsCore(env settingValues, boot bootConfig, problems *sett
 	return boot
 }
 
-// specRootsSetting is DISPATCH_SPEC_ROOTS as the server and the backfill commands read it: the
-// issue keys of the roots of The Spec, trimmed, which documents.NewSpecForm parses.
+// specRootsSetting is DISPATCH_SPEC_ROOTS as the server reads it: the issue keys of
+// the roots of The Spec, trimmed, which documents.NewSpecForm parses.
 func specRootsSetting(env settingValues) string {
 	return strings.TrimSpace(env.get("DISPATCH_SPEC_ROOTS"))
 }

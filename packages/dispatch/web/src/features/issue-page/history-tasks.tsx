@@ -1,7 +1,6 @@
+import type { HandoffSummary, IssueSteps } from "@legion/contracts";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useMemo } from "react";
-
-import type { HandoffSummary, IssueSteps } from "../../api/types";
 import {
   pageInkText,
   pageLineBorder,

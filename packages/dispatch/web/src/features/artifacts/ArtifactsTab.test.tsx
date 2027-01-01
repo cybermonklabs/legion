@@ -22,7 +22,9 @@ import {
   type IssueReferenceShape,
   REQUEST_DEADLINE_MS,
 } from "../../api/client";
+import { accessChangeReads } from "../../api/event-refresh";
 import { DispatchQueryClient } from "../../api/query-client";
+import { refreshQueries } from "../../api/query-refresh";
 import type {
   Artifact,
   ArtifactUploadResponse,
@@ -204,6 +206,60 @@ test("opening References reads its first page and leaves Referenced by closed", 
       expect.any(AbortSignal)
     );
     expect(getIssueReferences).toHaveBeenCalledTimes(3);
+  } finally {
+    view.unmount();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+  }
+});
+
+test("a change of the reader's access drops the references read before and their number, names the new one, and keeps the focus in the tab", async () => {
+  const user = userEvent.setup();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let linked = 2;
+  const { getIssueReferences, listArtifacts, view } = renderTab(
+    [artifact],
+    async (shape) => {
+      if (shape.counts === "only") {
+        return { references_count: 0, referenced_by_count: linked, truncated: false };
+      }
+      return {
+        items: [
+          {
+            also_references: false,
+            row: {
+              node: graphNode({
+                id: "CORE-2",
+                issue_key: "CORE-2",
+                kind: "issue",
+                ref: "dispatch://CORE-2",
+              }),
+              name: "Linked issue",
+              kinds: ["mentions"],
+              via: { id: "CORE-1", kind: "issue" },
+            },
+          },
+        ],
+        limit: 50,
+        offset: 0,
+        total: linked,
+      };
+    },
+    { queryClient }
+  );
+
+  try {
+    await user.click(await screen.findByText("Referenced by (2)"));
+    const row = await screen.findByRole("link", { name: "Linked issue" });
+    act(() => row.focus());
+
+    linked = 1;
+    act(() => refreshQueries(queryClient, accessChangeReads));
+    await waitFor(() => expect(row.isConnected, "the old row stayed").toBe(false));
+    expect(screen.queryByText("Referenced by (2)"), "the old number stayed").toBeNull();
+    expect(document.activeElement, "the focus fell to the page's body").not.toBe(document.body);
+    expect(view.container.contains(document.activeElement)).toBe(true);
+    await screen.findByText("Referenced by (1)", undefined, { timeout: 5_000 });
   } finally {
     view.unmount();
     listArtifacts.mockRestore();

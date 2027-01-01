@@ -4,6 +4,7 @@ package rest_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 
@@ -26,13 +27,13 @@ func TestARequestManagesPushSubscriptionsAsTheOwner(t *testing.T) {
 		"POST "+apitest.PushSubscriptionsPath, "DELETE "+apitest.PushSubscriptionsPath+"/{id}")
 	register := func(login string) {
 		t.Helper()
-		apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath,
-			login, apitest.TestServerURL, apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")), http.StatusOK, "")
+		apitest.WantStatus(t, "push response", apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath,
+			login, apitest.TestServerURL, apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")), http.StatusOK)
 	}
-	remove := func(login string, status int, code string) {
+	remove := func(login string) *httptest.ResponseRecorder {
 		t.Helper()
-		apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodDelete, apitest.PushSubscriptionsPath+"/"+apitest.PushTestEndpointID,
-			login, apitest.TestServerURL, nil), status, code)
+		return apitest.PushTestRequest(t, handler, http.MethodDelete, apitest.PushSubscriptionsPath+"/"+apitest.PushTestEndpointID,
+			login, apitest.TestServerURL, nil)
 	}
 
 	register("alice")
@@ -46,11 +47,11 @@ func TestARequestManagesPushSubscriptionsAsTheOwner(t *testing.T) {
 	if left := apitest.CountRows(t, database, `select count(*) from push_deliveries`); left != 0 {
 		t.Errorf("the endpoint that Bob took over keeps %d of Alice's deliveries, want none", left)
 	}
-	remove("alice", http.StatusNotFound, "PUSH_SUBSCRIPTION_NOT_FOUND")
+	apitest.RequireRefused(t, remove("alice"), http.StatusNotFound, "PUSH_SUBSCRIPTION_NOT_FOUND")
 	if got := pushEndpoints(t, database, "bob"); !slices.Equal(got, []string{apitest.PushTestEndpoint}) {
 		t.Errorf("Bob's endpoints after Alice's delete are %v, want the one he registered", got)
 	}
-	remove("bob", http.StatusNoContent, "")
+	apitest.WantStatus(t, "push response", remove("bob"), http.StatusNoContent)
 	if left := apitest.CountRows(t, database, `select count(*) from push_subscriptions`); left != 0 {
 		t.Errorf("Bob's delete left %d subscriptions, want none", left)
 	}

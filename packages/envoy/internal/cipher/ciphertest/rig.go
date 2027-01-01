@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
@@ -37,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
@@ -113,6 +113,8 @@ type Rig struct {
 	podKey          *oidctest.Key
 	secondIssuer    *oidctest.Issuer
 	secondKey       *oidctest.Key
+	oidcIssuer      *oidctest.Issuer
+	oidcKey         *oidctest.Key
 	serviceLogins   map[string]enroll.ServiceLogin
 	podOperators    map[string]string
 	deps            api.Deps
@@ -146,6 +148,7 @@ type rigConfig struct {
 	edgeDeviceLimit      *ratelimit.Limit
 	edgeDeviceLogin      func(api.DeviceLoginFunc) api.DeviceLoginFunc
 	dispatchSignInOff    bool
+	oidcIssuer           bool
 	secretStore          secretstore.Store
 	storeName            string
 	storeFields          map[string]string
@@ -155,6 +158,7 @@ type rigConfig struct {
 	storeCheck           func(ctx context.Context) error
 	observe              func(*http.Request)
 	renewalAnswer        time.Duration
+	directory            record.Directory
 }
 
 const (
@@ -178,6 +182,13 @@ func WithSecondPodIssuer() Option {
 	return func(c *rigConfig) { c.secondPodIssuer = true }
 }
 
+// WithDirectory gives the broker directory as its group reader (BROKER_DIRECTORY_URL's
+// groups.Reader in production): the policy's sets and the request machine ask it who is a member
+// of a group. Without it the broker has none, and admits nobody to a group.
+func WithDirectory(directory record.Directory) Option {
+	return func(c *rigConfig) { c.directory = directory }
+}
+
 type ProviderOption func(*providerConfig)
 
 type providerConfig struct {
@@ -190,7 +201,6 @@ type providerConfig struct {
 	google         *oidctest.Issuer
 	secondCluster  *oidctest.Issuer
 	keysWaitArm    oidc.WaitArm
-	actorPilot     *exchange.ActorPilot
 	paneAccounts   []string
 	paneEntries    []string
 	jobAccounts    string
@@ -208,12 +218,6 @@ func WithSecondCluster(second *oidctest.Issuer) ProviderOption {
 
 func WithGoogleIssuer(google *oidctest.Issuer) ProviderOption {
 	return func(c *providerConfig) { c.google = google }
-}
-
-// WithActorPilot sets the provider's BROKER_ACTOR_PILOT. Beside WithGoogleIssuer the Google
-// provider also boots the setting, so the pilot's Google token trades at GoogleMachineAudience.
-func WithActorPilot(pilot exchange.ActorPilot) ProviderOption {
-	return func(c *providerConfig) { c.actorPilot = &pilot }
 }
 
 // WithPaneRegistrar lists one more machine identity, the cluster account account, in
@@ -381,6 +385,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	loader := policytest.Loader(secretStore)
 	loader.Configuration.Prefix = prefix
 	loader.Configuration.ProjectChecks = config.projectAccess != nil
+	loader.Groups = config.directory
 	if config.profiles != "" {
 		loader.Profiles = policytest.Profiles(t, config.profiles)
 	}
@@ -418,6 +423,22 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		secondKey = second.PublishKey(t, "second-signing-key")
 		loginIssuers = []string{"first"}
 	}
+	// WithOIDCIssuer: a third issuer, an OIDC workload issuer BROKER_OIDC_ISSUERS lists, which
+	// signs with an ES256 key of its own, and the registrar pairs of its accounts (oidcRegistrars).
+	var oidcIssuer *oidctest.Issuer
+	var oidcKey *oidctest.Key
+	var oidcListing map[string]string
+	if config.oidcIssuer {
+		oidcIssuer, oidcKey = oidctest.New(t), oidctest.NewES256Key(t, "oidc-signing-key")
+		oidcIssuer.Publish(oidcKey)
+		oidcListing = oidcSettings(oidcIssuer.URL())
+		if config.podRegistrars == nil {
+			config.podRegistrars = api.PodRegistrars{}
+		}
+		for pair := range oidcRegistrars() {
+			config.podRegistrars[pair] = struct{}{}
+		}
+	}
 
 	serviceLogins := map[string]enroll.ServiceLogin{DaemonAccount: {Service: "legion-daemon", Issuers: loginIssuers}}
 	// BROKER_POD_OPERATORS: one map, empty unless WithPersonPod names an account. An empty map
@@ -450,7 +471,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	booted := newIdentities(t, issuer, nil, second, arm, map[string]string{
 		"BROKER_EXCHANGE_ACCOUNTS":     config.exchangeAccounts,
 		"BROKER_EXCHANGE_JOB_ACCOUNTS": config.exchangeJobAccounts,
-	})
+	}, oidcListing)
 	identities := booted.Registry
 	enr, err := enroll.New(&enroll.Service{
 		Store: st, Lease: config.lease, Pod: booted.Pods, Issuers: booted.Issuers,
@@ -470,7 +491,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	reqMachine := &requests.Machine{
 		Store: st, Policy: cur, Secrets: secretStore, PendingTTL: 12 * time.Hour,
 		Audience: srv.URL, EdgeAudience: edgeURL, Skew: time.Minute, Replay: enr.Replay, Minters: config.minters,
-		Persons: enr, Subjects: identities, Issuers: booted.Issuers,
+		Persons: enr, Subjects: identities, Issuers: booted.Issuers, Groups: config.directory,
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
 	if config.startAirlock != nil {
@@ -556,7 +577,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		Secrets:   local,
 		Registry:  registry,
 		Policy:    cur,
-		podIssuer: issuer, podKey: podKey, secondIssuer: second, secondKey: secondKey,
+		podIssuer: issuer, podKey: podKey, secondIssuer: second, secondKey: secondKey, oidcIssuer: oidcIssuer, oidcKey: oidcKey,
 		serviceLogins: serviceLogins, podOperators: podOperators,
 		deps: deps, providerOptions: providerOptions,
 	}
@@ -709,17 +730,11 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	}
 	identities := config.identities
 	if identities == nil {
-		var pilot map[string]string
-		if config.google != nil && config.actorPilot != nil {
-			p := config.actorPilot
-			pilot = map[string]string{"BROKER_ACTOR_PILOT": strings.Join([]string{p.Account, p.Subject, p.ActorUID, p.Registrar,
-				p.Owner, p.Project, p.Person, p.Session, GoogleMachineAudience}, "=")}
-		}
 		var panes map[string]string
 		if len(config.paneEntries) > 0 {
 			panes = map[string]string{"BROKER_EXCHANGE_ACCOUNTS": exchangeAccounts + " " + strings.Join(config.paneEntries, " ")}
 		}
-		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm, pilot, panes,
+		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm, panes,
 			map[string]string{"BROKER_EXCHANGE_JOB_ACCOUNTS": config.jobAccounts}).Registry
 	}
 	enrollments, err := enroll.New(&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}, requests.PendingEnder{})
@@ -742,7 +757,6 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		Projects:    config.projectAccess,
 		Hold:        config.hold,
 		KeysWaitArm: config.keysWaitArm,
-		ActorPilot:  config.actorPilot,
 
 		DispatchReadLimit: config.dispatchReadLimit,
 		PaneRegistrars: []identity.Account{

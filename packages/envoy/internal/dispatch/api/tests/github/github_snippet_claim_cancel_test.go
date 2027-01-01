@@ -53,7 +53,7 @@ func TestASnippetReadTheExitDeadlineCutsWhileItTakesItsClaimLeavesNoClaim(t *tes
 			claims := func() int {
 				t.Helper()
 				var count int
-				if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from github_read_claims`).Scan(&count); err != nil {
+				if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from duty_holds where name like 'github-read:%'`).Scan(&count); err != nil {
 					t.Fatalf("count the GitHub read claims: %v", err)
 				}
 				return count
@@ -124,7 +124,7 @@ type claimHeldConn struct {
 }
 
 func (c *claimHeldConn) Write(b []byte) (int, error) {
-	if bytes.Contains(b, []byte("insert into github_read_claims")) {
+	if bytes.Contains(b, []byte("insert into duty_holds")) {
 		c.parsed.Store(true)
 	}
 	n, err := c.Conn.Write(b)

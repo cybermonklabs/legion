@@ -460,30 +460,30 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		if trigger == "" {
 			trigger = "@legion"
 		}
-		ordinary := len(obs) == 0 && event != "status" && event != "repository_ruleset"
+		// A repository_ruleset delivery from the readiness App only starts the merge window's decisions
+		// (contracts.GithubReadinessEnvelope): Dispatch reads a branch's rules from GitHub where it
+		// decides on them, so no envelope carries the ruleset or GitHub's body of it.
+		ruleset := event == "repository_ruleset"
+		ordinary := len(obs) == 0 && event != "status" && !ruleset
 		if ordinary || readiness {
 			input.EventID, input.TraceID = id.New(), id.New()
-			if options.bodies {
-				if readiness && event == "repository_ruleset" {
-					input.BodyProjection = string(body)
-				} else {
-					projection, err := githubbody.Project(event, body)
-					var slim string
-					if err == nil {
-						slim, err = githubbody.ProjectSlim(event, body)
-					}
-					// A body that lacks a field ctx-memory needs goes as the marker, whose readers read the
-					// delivery's object from GitHub, rather than as a body they would take for whole.
-					if errors.Is(err, githubbody.ErrIncomplete) {
-						input.BodyOmitted, input.BodyBytes, err = err.Error(), len(body), nil
-						projection, slim = "", ""
-					}
-					if err != nil {
-						failures.deliveryFailed(w, githubPublishAction, fmt.Errorf("project GitHub body: %w", err), failedOn{delivery: delivery, event: event})
-						return
-					}
-					input.BodyProjection, input.SlimBody = projection, slim
+			if options.bodies && !ruleset {
+				projection, err := githubbody.Project(event, body)
+				var slim string
+				if err == nil {
+					slim, err = githubbody.ProjectSlim(event, body)
 				}
+				// A body that lacks a field ctx-memory needs goes as the marker, whose readers read the
+				// delivery's object from GitHub, rather than as a body they would take for whole.
+				if errors.Is(err, githubbody.ErrIncomplete) {
+					input.BodyOmitted, input.BodyBytes, err = err.Error(), len(body), nil
+					projection, slim = "", ""
+				}
+				if err != nil {
+					failures.deliveryFailed(w, githubPublishAction, fmt.Errorf("project GitHub body: %w", err), failedOn{delivery: delivery, event: event})
+					return
+				}
+				input.BodyProjection, input.SlimBody = projection, slim
 			}
 		}
 		var items []contracts.Envelope

@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/fanout/oldlog/history.go b/packages/envoy/internal/fanout/oldlog/history.go
+--- a/packages/envoy/internal/fanout/oldlog/history.go
++++ b/packages/envoy/internal/fanout/oldlog/history.go
+@@ -99,10 +99,11 @@
+ 	for _, name := range append([]string{session}, names...) {
+ 		v := &walk{stores: w.stores, ancestry: ancestry, name: name, at: mark.LogSeq, logID: mark.LogID}
+ 		if name == session && len(mark.List) > 0 && mark.ListLogSeq != mark.LogSeq && mark.ListCountFrom <= mark.LogSeq && v.applies(mark.ListLogID, mark.ListLogSeq) {
+-			entry, err := w.stores.Marked(session, mark)
++			recorded, err := w.stores.Recorded(ctx, session)
+ 			if err != nil {
+ 				return nil, err
+ 			}
++			entry := recorded[0].Entry
+ 			entry.FirstSeq, entry.Seq = cmp.Or(entry.FirstSeq, mark.ListLogSeq), mark.ListCountFrom
+ 			entries = append(entries, entry)
+ 			continue

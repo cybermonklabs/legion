@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type RouteRoster struct {
@@ -38,7 +40,7 @@ type RouteRoster struct {
 
 // SessionIDsIn answers the ids of every listed session in order, in a slice of the caller's own: every
 // read until the next fetch shares the roster.
-func (r RouteRoster) SessionIDsIn(order QuerySort) []string {
+func (r RouteRoster) SessionIDsIn(order routing.QuerySort) []string {
 	ids, reversed := r.newest, !order.Descending
 	if order.Field == "session_id" {
 		ids, reversed = r.byID, order.Descending
@@ -59,6 +61,11 @@ func (r RouteRoster) SessionsOf(ids []string) []envoy.Session {
 		}
 	}
 	return sessions
+}
+
+func (r RouteRoster) Lists(sessionID string) bool {
+	_, held := r.entries[sessionID]
+	return held
 }
 
 func (r RouteRoster) state(sessionID string) string {
@@ -257,7 +264,7 @@ func (s *Server) startRouteRosterFetch(now, ahead time.Time) *rosterFetch {
 		ahead:         ahead,
 		answered:      make(chan struct{}),
 	}
-	if s.GoReadWorker(func() { s.fetchRouteRoster(s.Lifetime, fetch, now) }) {
+	if s.GoReadWorker(s.Lifetime, func() { s.fetchRouteRoster(store.WithSystemWork(s.Lifetime), fetch, now) }) {
 		s.Rosters.fetch = fetch
 		return fetch
 	}
