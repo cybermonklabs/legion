@@ -818,7 +818,7 @@ export class Host {
       method: body === undefined ? "GET" : "POST",
       headers: { "x-host-records-run": this.run, "content-type": "application/json" },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(90_000),
+      signal: AbortSignal.timeout((body as Json | undefined)?.type === "new_session" ? 310_000 : 90_000),
     });
   }
   async state(): Promise<Json> {

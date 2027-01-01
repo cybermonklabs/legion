@@ -188,9 +188,10 @@ async function rpc(command: Json): Promise<Json> {
   pending.set(id, answer);
   child.stdin.write(`${JSON.stringify({ ...command, id })}\n`);
   child.stdin.flush();
+  const waitsMs = command.type === "new_session" ? 300_000 : 80_000;
   const timer = setTimeout(
-    () => answer.reject(new Error(`omp did not answer ${command.type} in 80 seconds`)),
-    80_000
+    () => answer.reject(new Error(`omp did not answer ${command.type} in ${waitsMs / 1_000} seconds`)),
+    waitsMs
   );
   try {
     return await answer.promise;

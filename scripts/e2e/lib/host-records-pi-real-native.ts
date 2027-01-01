@@ -790,7 +790,7 @@ async function clearsRegisteredLate(scenarios: PiScenarios, host: PiHost, path: 
     const sentAlready = sent.slice();
     const shownAlready = await Promise.all(sentAlready.map(async ({ words }) => (await rowsIn(session, words).catch(() => 0)) > 0));
     const first = sentAlready.find((_each, index) => shownAlready[index])?.words;
-    const firstCame = first === undefined ? null : { relayFrames: framesOf(first), mailboxCopies: await copiesOf(first).catch((reason: unknown) => String(reason).slice(0, 300)) };
+    const firstCame = first === undefined ? null : { relayFrames: framesOf(first), mailboxCopies: await until(`the copies of ${first} to be read`, () => copiesOf(first).then((count): number | undefined => count, () => undefined), 60_000) };
     const times = {
       path,
       afterMs,
@@ -821,10 +821,9 @@ async function clearsRegisteredLate(scenarios: PiScenarios, host: PiHost, path: 
     found.map(async ({ sent, ...line }) => {
       const counts = await Promise.all(
         (sent as { readonly words: string; readonly error?: string }[])
-          .filter(({ error }) => error === undefined)
-          .map(async ({ words }) => ({ number: words.slice(-3), rows: (await Promise.all(sessions.map((each) => rowsIn(each, words)))).reduce((sum, rows) => sum + rows, 0) }))
+          .map(async ({ words, error }) => ({ number: words.slice(-3), isSent: error === undefined, rows: (await Promise.all(sessions.map((each) => rowsIn(each, words)))).reduce((sum, rows) => sum + rows, 0) }))
       );
-      const judged = { ...line, notShown: counts.filter(({ rows }) => rows === 0).map(({ number }) => number), shownTwice: counts.filter(({ rows }) => rows > 1).map(({ number }) => number) };
+      const judged = { ...line, notShown: counts.filter(({ rows, isSent }) => isSent && rows === 0).map(({ number }) => number), shownTwice: counts.filter(({ rows }) => rows > 1).map(({ number }) => number) };
       console.log(`clear-registered-late-counts ${JSON.stringify(judged)}`);
       return judged;
     })
@@ -853,7 +852,7 @@ export async function piClearsRegisteredLate(scenarios: PiScenarios, dir: string
   for (const line of lines) {
     assert(line.firstShownSinceRegisteredMs !== null, `No message came into the new conversation: ${JSON.stringify(line)}`);
     assert.equal(line.shownTwice.length, 0, `A message shows twice: ${JSON.stringify(line)}`);
-    assert(line.path === "relay" ? line.firstCame.relayFrames > 0 && line.firstCame.mailboxCopies === 0 : line.firstCame.relayFrames === 0 && line.firstCame.mailboxCopies > 0, `The conversation is not on the path that it names: ${JSON.stringify(line)}`);
+    assert(line.path === "relay" ? line.firstCame.relayFrames > 0 && line.firstCame.mailboxCopies === 0 : line.relayFrames === 0 && line.firstCame.mailboxCopies > 0, `The conversation is not on the path that it names: ${JSON.stringify(line)}`);
   }
 }
 
