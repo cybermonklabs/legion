@@ -104,6 +104,7 @@ func TestReduceFilterSubjects(t *testing.T) {
 		})
 	}
 }
+
 func TestReducingTheLargestRegistrationInProductionWeighsEachPairOnce(t *testing.T) {
 	t.Parallel()
 	topics := shapetest.Planned("legion-controller", "ses_largest_holder")
@@ -136,6 +137,7 @@ func TestReducingTheLargestRegistrationInProductionWeighsEachPairOnce(t *testing
 			subjects, weighed, float64(weighed)/float64(pairs), pairs)
 	}
 }
+
 func TestAPassOverTheLargestValidListWeighsFewerPairsThanItHoldsFilters(t *testing.T) {
 	t.Parallel()
 	follows := []string{contracts.LegacyAgentSubject("ses_largest_list")}
@@ -163,6 +165,7 @@ func TestAPassOverTheLargestValidListWeighsFewerPairsThanItHoldsFilters(t *testi
 		t.Fatalf("the pass over %d filters of which no two overlap weighed %d pairs, want fewer than it holds filters", subjects, weighed)
 	}
 }
+
 func TestSessionConsumerName(t *testing.T) {
 	t.Parallel()
 	if name, ok := SessionConsumerName("ses_abc-123"); !ok || name != "s-ses_abc-123" {
@@ -174,6 +177,7 @@ func TestSessionConsumerName(t *testing.T) {
 		}
 	}
 }
+
 func TestDeliverSubjectIsNotStored(t *testing.T) {
 	t.Parallel()
 	for _, subject := range []string{DeliverSubject("ses_abc"), RelayReplyPrefix + "n1.t1"} {
@@ -182,6 +186,7 @@ func TestDeliverSubjectIsNotStored(t *testing.T) {
 		}
 	}
 }
+
 func TestPublishNamesAFramePastTheMaxPayloadTooLarge(t *testing.T) {
 	t.Parallel()
 	_, consumers := sessionConsumersOnStream(t)
@@ -208,14 +213,17 @@ func TestPublishNamesAFramePastTheMaxPayloadTooLarge(t *testing.T) {
 		t.Fatalf("publish of a frame at the max payload: %v", err)
 	}
 }
+
 func sessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers) {
 	t.Helper()
 	return sessionConsumersAt(t, testnats.URL(t))
 }
+
 func sessionConsumersAt(t *testing.T, uri string) (*Client, *SessionConsumers) {
 	t.Helper()
 	return sessionConsumersThrough(t, uri, uri)
 }
+
 func sessionConsumersThrough(t *testing.T, uri, through string, options ...ConnectOption) (*Client, *SessionConsumers) {
 	t.Helper()
 	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
@@ -231,6 +239,7 @@ func sessionConsumersThrough(t *testing.T, uri, through string, options ...Conne
 	consumers.ackWait = pastTheDeadline(t)
 	return owner, consumers
 }
+
 func publishStored(t *testing.T, owner *Client, subject, body string) uint64 {
 	t.Helper()
 	ack, err := owner.JS().Publish(subject, []byte(body))
@@ -239,6 +248,7 @@ func publishStored(t *testing.T, owner *Client, subject, body string) uint64 {
 	}
 	return ack.Sequence
 }
+
 func streamIDOf(t *testing.T, consumers *SessionConsumers) string {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -251,6 +261,7 @@ func streamIDOf(t *testing.T, consumers *SessionConsumers) string {
 	}
 	return id
 }
+
 func pullSession(t *testing.T, consumers *SessionConsumers, sessionID string, options ...PullOption) *SessionPull {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -264,6 +275,7 @@ func pullSession(t *testing.T, consumers *SessionConsumers, sessionID string, op
 	t.Cleanup(pull.Stop)
 	return pull
 }
+
 func fixedName(t *testing.T, sessionID string) string {
 	t.Helper()
 	name, ok := SessionConsumerName(sessionID)
@@ -272,6 +284,7 @@ func fixedName(t *testing.T, sessionID string) string {
 	}
 	return name
 }
+
 func next(t *testing.T, pull *SessionPull) SessionMessage {
 	t.Helper()
 	msg, err := pull.Next(testwait.Context(t))
@@ -280,6 +293,7 @@ func next(t *testing.T, pull *SessionPull) SessionMessage {
 	}
 	return msg
 }
+
 func pastTheDeadline(t *testing.T) time.Duration {
 	t.Helper()
 	deadline, bounded := t.Deadline()
@@ -288,6 +302,7 @@ func pastTheDeadline(t *testing.T) time.Duration {
 	}
 	return time.Until(deadline) + time.Hour
 }
+
 func consumerInfo(t *testing.T, consumers *SessionConsumers, sessionID string) *jetstream.ConsumerInfo {
 	t.Helper()
 	ctx := rowWait(t)
@@ -300,6 +315,7 @@ func consumerInfo(t *testing.T, consumers *SessionConsumers, sessionID string) *
 	}
 	return info
 }
+
 func requireAckWait(t *testing.T, consumers *SessionConsumers, sessionID string, want time.Duration) {
 	t.Helper()
 	info := consumerInfo(t, consumers, sessionID)
@@ -333,6 +349,7 @@ func nextUntilCancelled(t *testing.T, pull *SessionPull, during func(answered <-
 	}
 	return SessionMessage{}, false
 }
+
 func requireMarkerNext(t *testing.T, owner *Client, pull *SessionPull, subject string) SessionMessage {
 	t.Helper()
 	marker := publishStored(t, owner, subject, "marker")
@@ -343,6 +360,7 @@ func requireMarkerNext(t *testing.T, owner *Client, pull *SessionPull, subject s
 	}
 	return got
 }
+
 func requireDeliveredOnce(t *testing.T, consumers *SessionConsumers, sessionID string, want uint64) {
 	t.Helper()
 	info := consumerInfo(t, consumers, sessionID)
@@ -428,6 +446,7 @@ func TestEnsureCreatesTheConsumerWithTheSessionSettings(t *testing.T) {
 		t.Fatalf("Ensure of a consumer as it stands = %+v, %v; want %+v, nothing done and its start %d", again, againErr, want, config.OptStartSeq)
 	}
 }
+
 func TestRestartAtFloorNeverDeliversWhatTheStreamHeldBeforeTheConsumer(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -519,6 +538,7 @@ func TestRestartAtFloorNeverDeliversWhatTheStreamHeldBeforeTheConsumer(t *testin
 		t.Fatalf("RestartAtFloor with everything acked = %+v, %v; want a start at %d, right after the marker, the last delivery", start, err, marker.StreamSeq+1)
 	}
 }
+
 func TestRestartAtFloorRedeliversTheUnackedInStreamOrder(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -587,6 +607,7 @@ func TestRestartAtFloorRedeliversTheUnackedInStreamOrder(t *testing.T) {
 	}
 	requireMarkerNext(t, owner, again, agent)
 }
+
 func awaitWaiting(t *testing.T, consumers *SessionConsumers, id string, want int) {
 	t.Helper()
 	waitUntil(t, fmt.Sprintf("the consumer of %s to hold %d waiting pull requests", id, want), func() (bool, string) {
@@ -594,6 +615,7 @@ func awaitWaiting(t *testing.T, consumers *SessionConsumers, id string, want int
 		return waiting == want, fmt.Sprintf("it holds %d", waiting)
 	})
 }
+
 func TestRestartAtFloorWithAMessageAwaitingAnAckKeepsTheConsumerAndDeliversItAgain(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -656,6 +678,7 @@ func TestRestartAtFloorWithAMessageAwaitingAnAckKeepsTheConsumerAndDeliversItAga
 	}
 	requireMarkerNext(t, owner, again, agent)
 }
+
 func TestARestartPutsUnackedMessagesBackAfterAnotherStoppedBetweenItsTwoUpdates(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"fixed", "fresh"} {
@@ -711,6 +734,7 @@ func TestARestartPutsUnackedMessagesBackAfterAnotherStoppedBetweenItsTwoUpdates(
 		})
 	}
 }
+
 func leaveOneUnconfirmed(t *testing.T, owner *Client, consumers *SessionConsumers, session string, filters []string) uint64 {
 	t.Helper()
 	if _, err := consumers.Ensure(testwait.Context(t), session, filters, 0); err != nil {
@@ -766,6 +790,7 @@ func giveUpUpdate(t *testing.T, fake *clocktest.Fake, sent func(), update func(c
 		t.Fatalf("the update that got no answer = %v, want the end of its call", err)
 	}
 }
+
 func TestAReadThatFindsNoConsumerForgetsItsUnansweredFilterUpdate(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -806,6 +831,7 @@ func TestAReadThatFindsNoConsumerForgetsItsUnansweredFilterUpdate(t *testing.T) 
 		}
 	}
 }
+
 func TestAnUpdateOverAnUnansweredOneIsInPlaceOnceTheConsumerShowsIt(t *testing.T) {
 	t.Parallel()
 	const session = "ses_late_update_over"
@@ -864,6 +890,7 @@ func TestAReadByNameKeepsTheMarkOfAnUnansweredUpdate(t *testing.T) {
 		t.Errorf("after the read the update marked as unanswered has the filters %q, want %q", left, sent)
 	}
 }
+
 func TestAFilterUpdateIsSentOnceForAChangeAndNeverForARepeat(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"fixed", "fresh"} {
@@ -916,6 +943,7 @@ func TestAFilterUpdateIsSentOnceForAChangeAndNeverForARepeat(t *testing.T) {
 		})
 	}
 }
+
 func TestAPullHandsOnReturnedMessagesInStreamOrderWhateverOrderTheyReachedTheQueue(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -954,6 +982,7 @@ func TestAPullHandsOnReturnedMessagesInStreamOrderWhateverOrderTheyReachedTheQue
 		requireNext(t, again, want, "in stream order, although two reached the server's queue before the others")
 	}
 }
+
 func TestAConsumerMadeAgainKnowsWhatTheOneBeforeItHandedOut(t *testing.T) {
 	t.Parallel()
 	restart := func(ctx context.Context, consumers *SessionConsumers, session string, filters []string) (SessionConsumerStart, error) {
@@ -1031,6 +1060,7 @@ func TestAConsumerMadeAgainKnowsWhatTheOneBeforeItHandedOut(t *testing.T) {
 		})
 	}
 }
+
 func TestARestartKeepsNoConsumerThatDeliveredPastTheStreamsEnd(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -1061,6 +1091,7 @@ func waitUntil(t *testing.T, want string, ready func() (bool, string)) {
 		return got, done
 	})
 }
+
 func waitForAckFloor(t *testing.T, consumers *SessionConsumers, sessionID string, floor uint64) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -1075,6 +1106,7 @@ func waitForAckFloor(t *testing.T, consumers *SessionConsumers, sessionID string
 		return info.AckFloor.Stream == floor, fmt.Sprintf("it stayed %d", info.AckFloor.Stream)
 	})
 }
+
 func waitForStoredState(t *testing.T, owner *Client, sessionID string) {
 	t.Helper()
 	name, ok := SessionConsumerName(sessionID)
@@ -1083,6 +1115,7 @@ func waitForStoredState(t *testing.T, owner *Client, sessionID string) {
 	}
 	testnats.AwaitConsumerStored(t, owner.Connection(), Stream, name)
 }
+
 func streamStateAfterCut(t *testing.T, consumers *SessionConsumers) sessionStreamState {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -1094,6 +1127,7 @@ func streamStateAfterCut(t *testing.T, consumers *SessionConsumers) sessionStrea
 	})
 	return state
 }
+
 func TestAStartBelowTheStreamsFirstSequenceIsAGap(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -1149,6 +1183,7 @@ func TestAStartBelowTheStreamsFirstSequenceIsAGap(t *testing.T) {
 		t.Fatalf("Ensure seeded at the stream's next sequence = %+v, want no gap", held)
 	}
 }
+
 func TestRestartsAtOnceReportEachGap(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -1196,6 +1231,7 @@ func TestRestartsAtOnceReportEachGap(t *testing.T) {
 		}
 	}
 }
+
 func TestAPullRequestsAgainAfterABatchAndAnExpiry(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -1334,6 +1370,7 @@ func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 		t.Fatalf("the pull on the held clock was handed a message, want nothing until its Next was cancelled")
 	}
 }
+
 func TestASetPullStallHoldsAPullPastTwiceItsHeartbeat(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
@@ -1383,6 +1420,7 @@ func TestASetPullStallHoldsAPullPastTwiceItsHeartbeat(t *testing.T) {
 		t.Fatalf("the pull was handed a message, want nothing until its Next was cancelled")
 	}
 }
+
 func TestEnsureAddsAFilterAtTheConsumersPosition(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -1438,6 +1476,7 @@ func TestEnsureAddsAFilterAtTheConsumersPosition(t *testing.T) {
 		t.Fatalf("UpdateFilter of a missing consumer = %v, want ErrSessionConsumerNotFound", err)
 	}
 }
+
 func TestAFilterChangeReportsPatternsThatLoseCoverage(t *testing.T) {
 	t.Parallel()
 	const session = "ses_passed_over_once"
@@ -1474,6 +1513,7 @@ func TestAFilterChangeReportsPatternsThatLoseCoverage(t *testing.T) {
 }
 
 const controlDeliveries = 3
+
 const inProgressRounds = 24
 
 func TestAConsumerCreatedAgainAtTheRecordedFloorHandsBackNothingTheSessionAcked(t *testing.T) {
@@ -1536,6 +1576,7 @@ func TestAConsumerCreatedAgainAtTheRecordedFloorHandsBackNothingTheSessionAcked(
 	}
 	requireMarkerNext(t, owner, pullSession(t, consumers, session), agent)
 }
+
 func waitForAckPending(t *testing.T, consumers *SessionConsumers, sessionID string, want int) *jetstream.ConsumerInfo {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -1551,6 +1592,7 @@ func waitForAckPending(t *testing.T, consumers *SessionConsumers, sessionID stri
 	})
 	return info
 }
+
 func TestReleaseReturnsTheMessagesThePullHoldsUnread(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -1597,6 +1639,7 @@ func TestReleaseReturnsTheMessagesThePullHoldsUnread(t *testing.T) {
 	released := waitForAckPending(t, consumers, session, 0)
 	t.Logf("once the next pull has acked both, the consumer has NumWaiting %d (that pull's own request) and NumAckPending %d", released.NumWaiting, released.NumAckPending)
 }
+
 func waitForQueued(t *testing.T, pull *SessionPull, want int) {
 	t.Helper()
 	waitUntil(t, fmt.Sprintf("the pull of consumer %s to hold %d messages unread", pull.name, want), func() (bool, string) {
@@ -1759,6 +1802,7 @@ func TestAPullThatNoServerTookAsksAgainWhileTheServerHoldsTheConsumer(t *testing
 	stored := publishStored(t, owner, agent, "stored once the server holds the consumer")
 	requireNext(t, pull, stored, "a 503 says that no server took the request, and the server holds the consumer the pull asks again")
 }
+
 func awaitUntaken(t *testing.T, pull *SessionPull, what string) {
 	t.Helper()
 	if answer := testwait.Until(t, what, func() (string, bool) {
@@ -1843,6 +1887,7 @@ func clusterSessionConsumers(t *testing.T, cluster *testnats.Cluster) (*Client, 
 	consumers.ackWait = pastTheDeadline(t)
 	return owner, consumers
 }
+
 func pullTakers(t *testing.T, member *testnats.Server, subject string) ([]string, error) {
 	t.Helper()
 	var subs natsserver.Subsz
@@ -1867,6 +1912,7 @@ func pullTakers(t *testing.T, member *testnats.Server, subject string) ([]string
 	}
 	return takers, nil
 }
+
 func readMonitor(t *testing.T, member *testnats.Server, path string, into any) error {
 	t.Helper()
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, member.MonitorURL()+path, nil)
@@ -1883,6 +1929,7 @@ func readMonitor(t *testing.T, member *testnats.Server, path string, into any) e
 	}
 	return json.NewDecoder(response.Body).Decode(into)
 }
+
 func TestSessionConsumersStreamID(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -1917,6 +1964,7 @@ func TestSessionConsumersStreamID(t *testing.T) {
 		t.Fatalf("StreamIDAndFirstSequence = %q, %d, %v; want %q and the stream's first sequence %d", id, first, err, want, info.State.FirstSeq)
 	}
 }
+
 func TestEnsureWithoutTheCreateGrantIsErrConsumerNotGranted(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
@@ -1954,6 +2002,7 @@ func TestEnsureWithoutTheCreateGrantIsErrConsumerNotGranted(t *testing.T) {
 		t.Fatalf("ListSessionConsumers without the list grant = %v, want ErrConsumerNotGranted", err)
 	}
 }
+
 func TestAnAdoptionReadWithoutTheInfoGrantIsErrConsumerNotGranted(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv
 	for _, tc := range []struct {
@@ -1998,6 +2047,7 @@ func TestAnAdoptionReadWithoutTheInfoGrantIsErrConsumerNotGranted(t *testing.T) 
 		})
 	}
 }
+
 func TestListedConsumersAreKeptWhenARestartWouldChangeNothing(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -2090,6 +2140,7 @@ func TestListedConsumersAreKeptWhenARestartWouldChangeNothing(t *testing.T) {
 		t.Fatalf("KeepListed with a new filter = %t, %v; want it left to RestartAtFloor", ok, err)
 	}
 }
+
 func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testing.T) {
 	t.Parallel()
 	shapes := loadConsumerListShapes(t)
@@ -2226,6 +2277,7 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 		})
 	}
 }
+
 func TestTheConsumerListIsReadAgainFromItsStartUntilItsPagesAddUp(t *testing.T) {
 	t.Parallel()
 	shapes := loadConsumerListShapes(t)
@@ -2423,6 +2475,7 @@ type consumerListShapes struct {
 	standInRecord  map[string]json.RawMessage
 	reason         string
 }
+
 type listPosition struct {
 	name       string
 	record     json.RawMessage
@@ -2473,6 +2526,7 @@ func loadConsumerListShapes(t *testing.T) consumerListShapes {
 	}
 	return shapes
 }
+
 func consumerListFixtureAnswer(t *testing.T, name string) (map[string]json.RawMessage, []map[string]json.RawMessage) {
 	t.Helper()
 	answer := loadConsumerListFixture(t, name).Answer
@@ -2486,53 +2540,64 @@ func consumerListFixtureAnswer(t *testing.T, name string) (map[string]json.RawMe
 	}
 	return fields, records
 }
+
 func listedSessionID(i int) string { return fmt.Sprintf("ses_%03d", i) }
+
 func (s consumerListShapes) session(t *testing.T, i int) listPosition {
 	t.Helper()
 	id := listedSessionID(i)
 	name := fixedName(t, id)
 	return listPosition{name: name, record: renamedRecord(t, s.sessionRecord, name, false), recordName: name, listed: id}
 }
+
 func (s consumerListShapes) listener(t *testing.T, i int) listPosition {
 	t.Helper()
 	name := ListenerDurable(fmt.Sprintf("machine-%03d", i))
 	return listPosition{name: name, record: renamedRecord(t, s.listenerRecord, name, false), recordName: name}
 }
+
 func (s consumerListShapes) standIn(t *testing.T, i int) listPosition {
 	t.Helper()
 	name := fixedName(t, listedSessionID(i))
 	return listPosition{name: name, record: renamedRecord(t, s.standInRecord, name, true), missing: true}
 }
+
 func (s consumerListShapes) missing(t *testing.T, i int) listPosition {
 	t.Helper()
 	return listPosition{name: fixedName(t, listedSessionID(i)), missing: true}
 }
+
 func (s consumerListShapes) closed(t *testing.T, i int) listPosition {
 	t.Helper()
 	return listPosition{name: fixedName(t, listedSessionID(i))}
 }
+
 func (s consumerListShapes) offline(t *testing.T, i int) listPosition {
 	t.Helper()
 	return listPosition{name: fixedName(t, listedSessionID(i)), missing: true, offline: true}
 }
+
 func (s consumerListShapes) answeredMissing(t *testing.T, i int) listPosition {
 	t.Helper()
 	p := s.session(t, i)
 	p.missing, p.listed = true, ""
 	return p
 }
+
 func (s consumerListShapes) answeredOffline(t *testing.T, i int) listPosition {
 	t.Helper()
 	p := s.answeredMissing(t, i)
 	p.offline = true
 	return p
 }
+
 func (s consumerListShapes) answeredTwice(t *testing.T, i int) listPosition {
 	t.Helper()
 	p := s.session(t, i)
 	p.twice = true
 	return p
 }
+
 func renamedRecord(t *testing.T, record map[string]json.RawMessage, name string, keepName bool) json.RawMessage {
 	t.Helper()
 	var config map[string]json.RawMessage
@@ -2658,6 +2723,7 @@ func serveConsumerList(t *testing.T, uri string, shapes consumerListShapes, sing
 		return slices.Clone(offsets)
 	}
 }
+
 func TestDeleteRemovesTheConsumerAndIsNoErrorWithoutOne(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -2716,6 +2782,7 @@ func newUnansweredRead(t *testing.T, sessionID string, fake *clocktest.Fake) *un
 	r.client = relayedClient(t, r.relay, WithClock(r.fake), withLossAtOnce(), WithLogger(slog.New(slog.NewJSONHandler(r.logs, nil))))
 	return r
 }
+
 func (r *unansweredRead) create(t *testing.T) {
 	t.Helper()
 	config := jetstream.ConsumerConfig{Durable: r.name, AckPolicy: jetstream.AckExplicitPolicy, FilterSubject: "notifications.agent." + r.name}
@@ -2723,12 +2790,14 @@ func (r *unansweredRead) create(t *testing.T) {
 		t.Fatalf("create the consumer the read is of: %v", err)
 	}
 }
+
 func (r *unansweredRead) begin(t *testing.T) *running[*jetstream.ConsumerInfo] {
 	t.Helper()
 	ctx, cancel := clock.WithShownTimeout(r.fake, testwait.Context(t), 5*time.Second)
 	t.Cleanup(cancel)
 	return runCall(func() (*jetstream.ConsumerInfo, error) { return r.client.consumerInfo(ctx, r.name) })
 }
+
 func (r *unansweredRead) requireLine(t *testing.T, requests int, answered bool) {
 	t.Helper()
 	var lines []map[string]any
@@ -2879,6 +2948,7 @@ func TestAConsumerReadThatFailsIsNotAskedAgain(t *testing.T) {
 		})
 	}
 }
+
 func untilNoRepeatIsOpen(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "every repeat to end and give its place back (the last read is how many are open)", func() (int, bool) {
@@ -2960,6 +3030,7 @@ func TestABurstOfUnansweredConsumerReadsTakesTurnsForTheTwoRepeats(t *testing.T)
 		rows[i].requireLine(t, 2, true)
 	}
 }
+
 func TestOnlyAConsumerRequestTheServerAnsweredIsRecorded(t *testing.T) {
 	t.Parallel()
 	t.Run("fixed mode: an id that names no consumer", func(t *testing.T) {
@@ -3029,6 +3100,7 @@ func TestOnlyAConsumerRequestTheServerAnsweredIsRecorded(t *testing.T) {
 		}
 	})
 }
+
 func deleteAnsweredOnceBack(ctx context.Context, consumers *SessionConsumers, sessionID string, listed *jetstream.ConsumerInfo) (deleted SessionConsumerDelete, answered, earlier bool, err error) {
 	err = madeAgainOnceBack(ctx, func() error {
 		earlier = earlier || answered || differ(deleted, SessionConsumerDelete{})
@@ -3038,6 +3110,7 @@ func deleteAnsweredOnceBack(ctx context.Context, consumers *SessionConsumers, se
 	})
 	return deleted, answered, earlier, err
 }
+
 func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 	t.Parallel()
 	t.Run("fixed mode: not-found reply then no-call cleanup", func(t *testing.T) {
@@ -3171,6 +3244,7 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 		}
 	})
 }
+
 func TestAConsumerCreatedAgainStartsAtTheRecordedResumeFloor(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -3219,6 +3293,7 @@ func TestAConsumerCreatedAgainStartsAtTheRecordedResumeFloor(t *testing.T) {
 	}
 	requireMarkerNext(t, owner, again, agent)
 }
+
 func TestAResumeRecordOfAnotherStreamIsIgnored(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -3239,6 +3314,7 @@ func TestAResumeRecordOfAnotherStreamIsIgnored(t *testing.T) {
 		t.Fatalf("Ensure with a resume record of another stream = %+v, %v; want the consumer created at %d, the first message the stream holds on the session's agent subject", start, err, stored)
 	}
 }
+
 func TestAResumeRecordOfAnotherStreamWithNothingStoredStartsAtTheStreamsEnd(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -3290,6 +3366,7 @@ func TestTheResumeLaneIsTheListenersOwn(t *testing.T) {
 		t.Errorf("the stream does not capture %s, so no resume floor would survive a delete", SessionResumeSubject("ses_abc"))
 	}
 }
+
 func TestADeleteFromListedInfoRecordsAndAnswersThatInfosFloor(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -3360,6 +3437,7 @@ func TestADeleteFromListedInfoRecordsAndAnswersThatInfosFloor(t *testing.T) {
 		t.Fatalf("the resume record after the delete = %d, %t, %v; want the floor %d the delete answered", recordedFloor, recorded, err, deleted.Floor)
 	}
 }
+
 func TestInactiveThresholdForStandsAboveTheSweepsBound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -3384,6 +3462,7 @@ func TestInactiveThresholdForStandsAboveTheSweepsBound(t *testing.T) {
 		})
 	}
 }
+
 func TestInactiveThresholdForIsNeverBelowItsFloor(t *testing.T) {
 	t.Parallel()
 	if got := InactiveThresholdFor(0, 0, 0); got != SessionConsumerInactiveThreshold {
@@ -3402,6 +3481,7 @@ func TestInactiveThresholdForIsNeverBelowItsFloor(t *testing.T) {
 		}
 	}
 }
+
 func TestAConsumerCarriesTheInactiveThresholdItsHandleWasOpenedWith(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -3447,6 +3527,7 @@ func TestAConsumerCarriesTheInactiveThresholdItsHandleWasOpenedWith(t *testing.T
 		})
 	}
 }
+
 func deleteOnceBack(ctx context.Context, consumers *SessionConsumers, sessionID string, listed *jetstream.ConsumerInfo) (deleted SessionConsumerDelete, err error) {
 	err = madeAgainOnceBack(ctx, func() (err error) {
 		deleted, err = consumers.Delete(ctx, sessionID, listed)
@@ -3454,6 +3535,7 @@ func deleteOnceBack(ctx context.Context, consumers *SessionConsumers, sessionID 
 	})
 	return deleted, err
 }
+
 func TestGitHubWildcardNarrowingNamesPatternsThatLoseCoverage(t *testing.T) {
 	t.Parallel()
 	consumers := SessionConsumers{narrowed: func(string, []string, bool) {}}

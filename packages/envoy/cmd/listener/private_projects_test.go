@@ -52,6 +52,7 @@ type privateRig struct {
 	met              *metrics.Registry
 	wakes            *natsgo.Subscription
 }
+
 type privateRigOptions struct {
 	now          func() time.Time
 	unread       bool
@@ -69,6 +70,7 @@ func newPrivateRig(t *testing.T) *privateRig {
 	t.Helper()
 	return newPrivateRigWith(t, privateRigOptions{})
 }
+
 func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	t.Helper()
 	var conn func() *natsgo.Conn
@@ -135,10 +137,12 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	}
 	return p
 }
+
 func (p *privateRig) createBucket(t *testing.T) {
 	t.Helper()
 	p.bucket = createSyncedBucket(t, p.harness.client.JS())
 }
+
 func createUnsyncedBucket(t *testing.T, js natsgo.JetStreamContext) natsgo.KeyValue {
 	t.Helper()
 	bucket, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.PrivateProjectsBucket, Storage: natsgo.MemoryStorage})
@@ -147,6 +151,7 @@ func createUnsyncedBucket(t *testing.T, js natsgo.JetStreamContext) natsgo.KeyVa
 	}
 	return bucket
 }
+
 func createSyncedBucket(t *testing.T, js natsgo.JetStreamContext) natsgo.KeyValue {
 	t.Helper()
 	bucket := createUnsyncedBucket(t, js)
@@ -155,6 +160,7 @@ func createSyncedBucket(t *testing.T, js natsgo.JetStreamContext) natsgo.KeyValu
 	}
 	return bucket
 }
+
 func (p *privateRig) rebuildRoutes() {
 	logger := p.harness.config.logger
 	p.mux = http.NewServeMux()
@@ -163,12 +169,14 @@ func (p *privateRig) rebuildRoutes() {
 	p.shared = apiAuth(listenerAPIAuth{token: privShared, brokers: p.brokers, logger: logger}, p.mux)
 	p.identity = apiAuth(listenerAPIAuth{verifier: p.issuer.verifier, brokers: p.brokers, logger: logger}, p.mux)
 }
+
 func (p *privateRig) withheld(t *testing.T, reason string) int64 {
 	t.Helper()
 	recorder := httptest.NewRecorder()
 	p.met.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	return counterValue(t, recorder.Body.String(), `envoy_private_frames_withheld_total{reason="`+reason+`"}`)
 }
+
 func (p *privateRig) awaitWithheld(t *testing.T, reason string, want int64, what string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("envoy_private_frames_withheld_total{reason=%q} to read %d: %s", reason, want, what), func() (int64, bool) {
@@ -176,6 +184,7 @@ func (p *privateRig) awaitWithheld(t *testing.T, reason string, want int64, what
 		return got, got == want
 	})
 }
+
 func (p *privateRig) makePrivate(t *testing.T, project string) {
 	t.Helper()
 	if _, err := p.bucket.Put(project, []byte("private")); err != nil {
@@ -186,6 +195,7 @@ func (p *privateRig) makePrivate(t *testing.T, project string) {
 		t.Fatalf("the copy reads %v after %s was made private", projects, project)
 	}
 }
+
 func (p *privateRig) makePublic(t *testing.T, project string) {
 	t.Helper()
 	if err := p.bucket.Delete(project); err != nil {
@@ -196,6 +206,7 @@ func (p *privateRig) makePublic(t *testing.T, project string) {
 		t.Fatalf("the copy reads %v after %s was made public", projects, project)
 	}
 }
+
 func (p *privateRig) read(t *testing.T) {
 	t.Helper()
 	p.private.refresh(t.Context())
@@ -203,6 +214,7 @@ func (p *privateRig) read(t *testing.T) {
 		t.Fatal("the copy of the private projects holds no list it may act on after a read")
 	}
 }
+
 func (p *privateRig) services(t *testing.T) map[string]func(method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	send := func(handler http.Handler, authorization string) func(method, path, body string) *httptest.ResponseRecorder {
@@ -227,6 +239,7 @@ func (p *privateRig) services(t *testing.T) map[string]func(method, path, body s
 		"open loopback":     send(p.handler, ""),
 	}
 }
+
 func (p *privateRig) callShared(t *testing.T, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -237,6 +250,7 @@ func (p *privateRig) callShared(t *testing.T, method, path, body string) *httpte
 	p.shared.ServeHTTP(recorder, request)
 	return recorder
 }
+
 func (p *privateRig) callDispatch(t *testing.T, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -256,10 +270,12 @@ func leaderEntry(t *testing.T, rig *privateRig, sessionID string) session.Sessio
 	}
 	return entry
 }
+
 func (p *privateRig) claimAs(t *testing.T, token, session, role string) *httptest.ResponseRecorder {
 	t.Helper()
 	return p.call(t, http.MethodPost, token, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, session, role))
 }
+
 func requirePrivateProjectsUnknown(t *testing.T, answer *httptest.ResponseRecorder, what string) {
 	t.Helper()
 	requireStatus(t, answer, http.StatusServiceUnavailable, what)
@@ -268,11 +284,13 @@ func requirePrivateProjectsUnknown(t *testing.T, answer *httptest.ResponseRecord
 		t.Errorf("%s answered %s (Retry-After %q), want code and reason private_projects_unknown and Retry-After 1", what, answer.Body.String(), answer.Header().Get("Retry-After"))
 	}
 }
+
 func (p *privateRig) sendTo(t *testing.T, token, target string) *httptest.ResponseRecorder {
 	t.Helper()
 	return p.call(t, http.MethodPost, token, "/v1/messages/send",
 		fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"for PRIV's session"}`, target, privIntruder))
 }
+
 func listed(t *testing.T, recorder *httptest.ResponseRecorder) map[string]listenerwire.SessionInfo {
 	t.Helper()
 	requireStatus(t, recorder, http.StatusOK, "GET /v1/sessions")
@@ -286,11 +304,13 @@ func listed(t *testing.T, recorder *httptest.ResponseRecorder) map[string]listen
 	}
 	return byID
 }
+
 func (p *privateRig) serviceSession(t *testing.T, sessionID string) {
 	t.Helper()
 	requireStatus(t, p.callDispatch(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1", privTopic)), http.StatusOK, "the session's registration by Dispatch")
 	requireStatus(t, p.callDispatch(t, http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, sessionID, privRole)), http.StatusOK, "the session's claim by Dispatch")
 }
+
 func (p *privateRig) holder(t *testing.T, role string) string {
 	t.Helper()
 	held, err := p.deps.registry.RoleClaim(t.Context(), role)
@@ -299,6 +319,7 @@ func (p *privateRig) holder(t *testing.T, role string) string {
 	}
 	return held.HolderSessionID
 }
+
 func (p *privateRig) ownedPrivRole(t *testing.T) (owner, intruder string) {
 	t.Helper()
 	owner, intruder = p.namedToken(privOwner, "PRIV"), p.namedToken(privIntruder, "INFRA")
@@ -308,6 +329,7 @@ func (p *privateRig) ownedPrivRole(t *testing.T) (owner, intruder string) {
 		fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true}`, privOwner, privRole)), http.StatusOK, "PRIV's claim of its own role")
 	return owner, intruder
 }
+
 func TestAPrivateProjectsRoleIsNeitherClaimedNorReadByATokenThatDoesNotNameIt(t *testing.T) {
 	t.Parallel()
 	t.Run("private", func(t *testing.T) {
@@ -362,6 +384,7 @@ func TestAPrivateProjectsRoleIsNeitherClaimedNorReadByATokenThatDoesNotNameIt(t 
 		requireStatus(t, rig.callDispatch(t, http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, privIntruder, privRole)), http.StatusOK, "Dispatch's claim")
 	})
 }
+
 func TestATopicOfAPrivateProjectIsNotFollowedByATokenThatDoesNotNameIt(t *testing.T) {
 	t.Parallel()
 	const wildcard = "notifications.dispatch.issue.>"
@@ -400,6 +423,7 @@ func TestATopicOfAPrivateProjectIsNotFollowedByATokenThatDoesNotNameIt(t *testin
 		requireStatus(t, rig.callDispatch(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration("ses_dispatch_registered", "epoch-1", topics...)), http.StatusOK, "Dispatch's registration")
 	})
 }
+
 func TestARefusedPublishToABareRoleNameNamesNoPrivateProjectsRole(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
@@ -418,6 +442,7 @@ func TestARefusedPublishToABareRoleNameNamesNoPrivateProjectsRole(t *testing.T) 
 	rig.makePrivate(t, "PRIV")
 	requireBareRoleRefusal(t, publish(), "; a role of this name is held as notifications.role.INFRA.reviewer")
 }
+
 func TestAPublishToAPrivateProjectsRoleLaneIsRefusedToATokenThatDoesNotNameIt(t *testing.T) {
 	t.Parallel()
 	lanes := []string{contracts.RoleSubject("PRIV", privRole), contracts.RoleTopicPrefix + privRole}
@@ -490,6 +515,7 @@ func TestAPublishToAPrivateProjectsRoleLaneIsRefusedToATokenThatDoesNotNameIt(t 
 		}
 	})
 }
+
 func TestARegistrationReleasesTheRoleAndDropsTheTopicsOfAProjectMadePrivate(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
@@ -523,6 +549,7 @@ func TestARegistrationReleasesTheRoleAndDropsTheTopicsOfAProjectMadePrivate(t *t
 		t.Errorf("the INFRA session's row still follows %s once PRIV is private: %v", privTopic, row.Topics)
 	}
 }
+
 func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t *testing.T) {
 	t.Parallel()
 	var offset atomic.Int64
@@ -587,6 +614,7 @@ func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t
 		})
 	}
 }
+
 func TestAPrivateProjectsSessionsRolesAndTopicsAreHiddenFromATokenThatDoesNotNameIt(t *testing.T) {
 	t.Parallel()
 	const service = "ses_service_for_priv"
@@ -670,6 +698,7 @@ func TestAPrivateProjectsSessionsRolesAndTopicsAreHiddenFromATokenThatDoesNotNam
 		})
 	}
 }
+
 func TestASendToAPrivateProjectsSessionIsRefusedToATokenThatDoesNotNameIt(t *testing.T) {
 	t.Parallel()
 	message := fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"for PRIV's session"}`, privOwner, privIntruder)
@@ -728,6 +757,7 @@ func TestASendToAPrivateProjectsSessionIsRefusedToATokenThatDoesNotNameIt(t *tes
 		reaches(t, standIn, rig.callDispatch(t, http.MethodPost, sendRoute, message), "Dispatch's send")
 	})
 }
+
 func TestWhatTheCopyReadsFromEachBucketAHubCanHold(t *testing.T) {
 	t.Parallel()
 	writerSeed, writerPublic := testnats.User(t)
@@ -798,6 +828,7 @@ func TestWhatTheCopyReadsFromEachBucketAHubCanHold(t *testing.T) {
 		t.Errorf("the bucket whose one key was deleted reads as private projects %v (a list: %t), want none private", projects, ok)
 	}
 }
+
 func TestTheListenerListsAgainAfterARewindWithEqualCounters(t *testing.T) {
 	t.Parallel()
 	const stream = "KV_" + bus.PrivateProjectsBucket
@@ -856,6 +887,7 @@ func TestTheListenerListsAgainAfterARewindWithEqualCounters(t *testing.T) {
 	}
 	requireRead("AA", "CC")
 }
+
 func TestAListenerNamesAMissingPrivateProjectsBucketAgainEachMinute(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -897,6 +929,7 @@ func TestAListenerNamesAMissingPrivateProjectsBucketAgainEachMinute(t *testing.T
 		})
 	}
 }
+
 func TestThePrivateProjectsReaderTakesTheOperatorMadeSetting(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -925,6 +958,7 @@ func TestThePrivateProjectsReaderTakesTheOperatorMadeSetting(t *testing.T) {
 		})
 	}
 }
+
 func TestAColdListenerOnAnOperatorMadeHubKnowsNoListBeforeTheFirstSyncedListing(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRigWith(t, privateRigOptions{noBucket: true, operatorMade: true})
@@ -951,6 +985,7 @@ func TestAColdListenerOnAnOperatorMadeHubKnowsNoListBeforeTheFirstSyncedListing(
 	rig.read(t)
 	requireStatus(t, rig.claimAs(t, token, claimant, "legion-pub-pub-3-architect"), http.StatusOK, "the INFRA token's claim of a PUB role once the bucket is finished")
 }
+
 func TestAColdListenerActsAsBeforeUntilTheFirstSyncedListing(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRigWith(t, privateRigOptions{noBucket: true})
@@ -1024,6 +1059,7 @@ func TestAColdListenerActsAsBeforeUntilTheFirstSyncedListing(t *testing.T) {
 	requireGauges("a missing bucket after a synced listing", 0, 1)
 	requirePrivateProjectsUnknown(t, rig.claimAs(t, token, claimant, "legion-pub-pub-7-architect"), "a claim after the synced bucket disappears")
 }
+
 func TestAPurgedCompletionMarkerMakesThePrivateProjectsUnknown(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
@@ -1060,6 +1096,7 @@ func TestAPurgedCompletionMarkerMakesThePrivateProjectsUnknown(t *testing.T) {
 		t.Errorf("claim after purge answered %s, want private_projects_unknown", answer.Body.String())
 	}
 }
+
 func TestThePrivateTopicRuleOfATokenNamingINFRA(t *testing.T) {
 	t.Parallel()
 	private := newPrivateProjects(nil, nil)
@@ -1110,6 +1147,7 @@ func TestThePrivateTopicRuleOfATokenNamingINFRA(t *testing.T) {
 		}
 	}
 }
+
 func TestAPrivateHoldRechecksTheListBeforeEachDecision(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -1144,6 +1182,7 @@ func TestAPrivateHoldRechecksTheListBeforeEachDecision(t *testing.T) {
 		t.Errorf("a hold whose list recovered still refused a public project's role: %+v", refusal)
 	}
 }
+
 func TestARoleHeldByAPrivateProjectsSessionReadsAsUnclaimed(t *testing.T) {
 	t.Parallel()
 	const role = "lead-reviewer"
@@ -1200,6 +1239,7 @@ func TestARoleHeldByAPrivateProjectsSessionReadsAsUnclaimed(t *testing.T) {
 		holds(t, rig.callDispatch(t, http.MethodGet, "/v1/roles/"+role, ""), "Dispatch's read")
 	})
 }
+
 func readInterestRows(t *testing.T, answer *httptest.ResponseRecorder, path string) map[string]listenerwire.InterestRow {
 	t.Helper()
 	requireStatus(t, answer, http.StatusOK, path)
@@ -1213,6 +1253,7 @@ func readInterestRows(t *testing.T, answer *httptest.ResponseRecorder, path stri
 	}
 	return byID
 }
+
 func TestAPrivateProjectsInterestsAreHiddenFromATokenThatDoesNotNameIt(t *testing.T) {
 	t.Parallel()
 	const service = "ses_service_interests"
@@ -1301,6 +1342,7 @@ func TestAPrivateProjectsInterestsAreHiddenFromATokenThatDoesNotNameIt(t *testin
 		shows(t, func(path string) *httptest.ResponseRecorder { return rig.callDispatch(t, http.MethodGet, path, "") })
 	})
 }
+
 func TestARunningCopyFollowsTheBucketItsLoopReads(t *testing.T) {
 	t.Parallel()
 	const secretRole = "legion-secret-secret-1-architect"

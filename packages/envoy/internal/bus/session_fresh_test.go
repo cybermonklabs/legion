@@ -23,15 +23,18 @@ func freshSessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers, *c
 	t.Helper()
 	return freshSessionConsumersCutOverAt(t, 1)
 }
+
 func freshSessionConsumersCutOverAt(t *testing.T, boundary uint64) (*Client, *SessionConsumers, *consumernames.KVStore) {
 	t.Helper()
 	owner, consumers, conn := freshSessionConsumersWithoutBucket(t)
 	return owner, consumers, selectionStoreCutOverAt(t, conn, boundary)
 }
+
 func selectionStore(t *testing.T, conn *natsgo.Conn) *consumernames.KVStore {
 	t.Helper()
 	return selectionStoreCutOverAt(t, conn, 1)
 }
+
 func selectionStoreCutOverAt(t *testing.T, conn *natsgo.Conn, boundary uint64) *consumernames.KVStore {
 	t.Helper()
 	store, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: boundary})
@@ -40,11 +43,13 @@ func selectionStoreCutOverAt(t *testing.T, conn *natsgo.Conn, boundary uint64) *
 	}
 	return store
 }
+
 func freshSessionConsumersWithoutBucket(t *testing.T) (*Client, *SessionConsumers, *natsgo.Conn) {
 	t.Helper()
 	uri := testnats.URL(t)
 	return namedConsumersThrough(t, uri, uri, consumernames.ModeFresh)
 }
+
 func namedConsumersThrough(t *testing.T, uri, relayed string, mode consumernames.Mode) (*Client, *SessionConsumers, *natsgo.Conn) {
 	t.Helper()
 	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
@@ -61,6 +66,7 @@ func namedConsumersThrough(t *testing.T, uri, relayed string, mode consumernames
 	t.Cleanup(conn.Close)
 	return owner, consumers, conn
 }
+
 func streamConsumers(t *testing.T, owner *Client) []string {
 	t.Helper()
 	var names []string
@@ -69,6 +75,7 @@ func streamConsumers(t *testing.T, owner *Client) []string {
 	}
 	return names
 }
+
 func selectionRecord(t *testing.T, store *consumernames.KVStore, sessionID string) consumernames.Record {
 	t.Helper()
 	record, _, err := store.Read(testwait.Context(t), sessionID)
@@ -77,6 +84,7 @@ func selectionRecord(t *testing.T, store *consumernames.KVStore, sessionID strin
 	}
 	return record
 }
+
 func TestSessionConsumerListingsKeepUsableRecordsFromAnIncompleteScan(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
@@ -143,6 +151,7 @@ func TestSessionConsumerListingsKeepUsableRecordsFromAnIncompleteScan(t *testing
 		})
 	}
 }
+
 func TestTheFixedModeIsTheDefaultAndReadsNoSelectionBucket(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -167,6 +176,7 @@ func TestTheFixedModeIsTheDefaultAndReadsNoSelectionBucket(t *testing.T) {
 		t.Fatalf("the fixed mode's selection check = %v, health %v; want nothing read", err, consumers.SelectionHealth(ctx))
 	}
 }
+
 func TestTheFreshModeRefusesWithoutItsSelectionStateAndNeverUsesTheFixedName(t *testing.T) {
 	t.Parallel()
 	const session = "ses_fresh_refused"
@@ -233,6 +243,7 @@ func TestTheFreshModeRefusesWithoutItsSelectionStateAndNeverUsesTheFixedName(t *
 		})
 	}
 }
+
 func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 	t.Parallel()
 	owner, consumers, store := freshSessionConsumersOnStream(t)
@@ -318,6 +329,7 @@ func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 		t.Fatalf("the consumer after the delete first delivered %d, want %d", msg.StreamSeq, second)
 	}
 }
+
 func TestAFreshRestartThatNarrowsTheFilterReportsTheDroppedSubject(t *testing.T) {
 	t.Parallel()
 	owner, consumers, store := freshSessionConsumersOnStream(t)
@@ -402,6 +414,7 @@ func TestAFreshRestartThatNarrowsTheFilterReportsTheDroppedSubject(t *testing.T)
 		t.Fatalf("the narrowed hook heard %+v, want %+v", got, want)
 	}
 }
+
 func pullSessionNamed(t *testing.T, consumers *SessionConsumers, sessionID, name string, options ...PullOption) *SessionPull {
 	t.Helper()
 	var pull *SessionPull
@@ -449,6 +462,7 @@ func spyOnConsumerCalls(t *testing.T, conn *natsgo.Conn) *consumerCreateSpy {
 	}
 	return spy
 }
+
 func (s *consumerCreateSpy) settle(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
@@ -459,6 +473,7 @@ func (s *consumerCreateSpy) settle(t *testing.T, conn *natsgo.Conn) {
 		return fmt.Sprintf("%d messages pending, %v", pending, err), err == nil && pending == 0
 	})
 }
+
 func (s *consumerCreateSpy) sawTwice() (string, []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -476,6 +491,7 @@ func (s *consumerCreateSpy) sawTwice() (string, []string) {
 	}
 	return repeated, fixed
 }
+
 func (s *consumerCreateSpy) reset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -590,6 +606,7 @@ func TestTheFixedModeRefusesAStoreTheCutoverConverted(t *testing.T) {
 		})
 	}
 }
+
 func awaitSentinelValue(t *testing.T, conn *natsgo.Conn) []byte {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -612,6 +629,7 @@ func awaitSentinelValue(t *testing.T, conn *natsgo.Conn) []byte {
 	})
 	return value
 }
+
 func TestTheSelectionHealthClearsOnceTheBucketIsMade(t *testing.T) {
 	t.Parallel()
 	_, consumers, conn := freshSessionConsumersWithoutBucket(t)
@@ -626,6 +644,7 @@ func TestTheSelectionHealthClearsOnceTheBucketIsMade(t *testing.T) {
 		t.Fatalf("SelectionHealth once the bucket is made = %v, want nil with no session call", err)
 	}
 }
+
 func TestASessionsLostKeyStaysNamedAfterAnotherSessionsSuccess(t *testing.T) {
 	t.Parallel()
 	owner, consumers, _ := freshSessionConsumersOnStream(t)
@@ -661,6 +680,7 @@ func TestASessionsLostKeyStaysNamedAfterAnotherSessionsSuccess(t *testing.T) {
 		t.Fatalf("SelectionHealth after another session's success = %v, want the lost key of %s named", err, lost)
 	}
 }
+
 func TestAFixedModeStartRefusedTheBucketsReadIsNoConversion(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
@@ -698,6 +718,7 @@ func TestAFixedModeStartRefusedTheBucketsReadIsNoConversion(t *testing.T) {
 		t.Fatalf("a read the grant refuses = %v, want ErrConsumerNotGranted, on which the listener warns and starts", err)
 	}
 }
+
 func TestAFixedModeReconnectReadsTheMarkerAgainAndStopsOnAConversion(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
@@ -744,6 +765,7 @@ func TestAFixedModeReconnectReadsTheMarkerAgainAndStopsOnAConversion(t *testing.
 		t.Fatal("a reconnect over a converted bucket did not stop the process")
 	}
 }
+
 func TestAFreshSessionWhoseConsumerTheServerRemovedComesBackAtItsResumePoint(t *testing.T) {
 	t.Parallel()
 	removed := func(t *testing.T, session string) (*SessionConsumers, []string, []uint64, string) {

@@ -22,6 +22,7 @@ func newReceiptRelayRig(t *testing.T, seam func(next func(context.Context, strin
 	t.Helper()
 	return newReceiptRelayRigAs(t, nil, seam)
 }
+
 func newReceiptRelayRigAs(t *testing.T, edge *edgeGrant, seam func(next func(context.Context, string, contracts.Envelope, string) error) func(context.Context, string, contracts.Envelope, string) error) *relayRig {
 	t.Helper()
 	rig := newRelayRigUnownedAsWith(t, relayPauseFirst, relayPauseMax, edge, bus.WithEnvironment(func(string) (string, bool) { return "", false }))
@@ -31,10 +32,12 @@ func newReceiptRelayRigAs(t *testing.T, edge *edgeGrant, seam func(next func(con
 	rig.relays.setOwned(true)
 	return rig
 }
+
 func storeOwed(t *testing.T, rig *relayRig, sessionID string, item contracts.Envelope, header natsgo.Header) uint64 {
 	t.Helper()
 	return storeOwedBody(t, rig, sessionID, item, marshalListenerEnvelope(t, item), header)
 }
+
 func storeOwedBody(t *testing.T, rig *relayRig, sessionID string, item contracts.Envelope, data []byte, header natsgo.Header) uint64 {
 	t.Helper()
 	if role, ok := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); ok {
@@ -48,6 +51,7 @@ func storeOwedBody(t *testing.T, rig *relayRig, sessionID string, item contracts
 	}
 	return ack.Sequence
 }
+
 func requireReceipt(t *testing.T, rig *relayRig, item contracts.Envelope, id, key, holder, role string) {
 	t.Helper()
 	if onAgent := sentTo(t, rig.harness.client, receiptDaemon); len(onAgent) != 0 {
@@ -65,6 +69,7 @@ func requireReceipt(t *testing.T, rig *relayRig, item contracts.Envelope, id, ke
 		t.Fatalf("the receipt's text %q names neither the session that took the message and its role, nor when the stream stored it for that session", receipt.Payload)
 	}
 }
+
 func TestADoneForARetainedProbeSendsTheRoleReceipt(t *testing.T) {
 	t.Parallel()
 	const holder, role, key = "ses_relay_receipt_probe", "relay-receipt-probe", "legion-outbox:26"
@@ -90,10 +95,12 @@ func TestADoneForARetainedProbeSendsTheRoleReceipt(t *testing.T) {
 	requireReceipt(t, rig, item, id, key, holder, role)
 	requireCounts(t, met, outcomeCounts{outcomeSeries(outcomeDone): 1, outcomeSeries(outcomeDeadLetter): 0})
 }
+
 func TestARetainedProbeWaitsForTheReceiptRetryDelayBeforeRewind(t *testing.T) {
 	t.Parallel()
 	checkRetainedProbeReceiptRetry(t, 0)
 }
+
 func TestARetainedProbeWaitsForTheFullReceiptRetryDelayAfterNAK(t *testing.T) {
 	t.Parallel()
 	checkRetainedProbeReceiptRetry(t, 300*time.Millisecond)
@@ -119,6 +126,7 @@ func (a heldReceiptNAK) NakWithDelay(delay time.Duration) error {
 	}
 	return err
 }
+
 func checkRetainedProbeReceiptRetry(t *testing.T, nakLag time.Duration) {
 	const holder, role, key = "ses_relay_probe_retry", "relay-probe-retry", "legion-outbox:27"
 	const firstDelay = 137 * time.Millisecond
@@ -208,6 +216,7 @@ func checkRetainedProbeReceiptRetry(t *testing.T, nakLag time.Duration) {
 	awaitAcked(t, rig.consumers, holder, seq)
 	requireReceipt(t, rig, item, id, key, holder, role)
 }
+
 func TestARelaySendsTheReceiptAFrameOwesWhenItsSessionAnswersDone(t *testing.T) {
 	t.Parallel()
 	t.Run("a frame its session answers done sends one receipt", func(t *testing.T) {
@@ -462,6 +471,7 @@ func TestAWithheldRoleMessageCountsItsRefusalAndSendsNoReceipt(t *testing.T) {
 			relayHeaderAnswer, relayAnswerWithheld, relayHeaderAnswerReason, withheldProjectNotHeld, relayHeaderWithheld)
 	}
 }
+
 func TestADoneDuringTheProbesClaimReadKeepsTheReceiptRetry(t *testing.T) {
 	t.Parallel()
 	const holder, next, role, key = "ses_probe_claim", "ses_probe_next", "probe-claim", "legion-outbox:28"

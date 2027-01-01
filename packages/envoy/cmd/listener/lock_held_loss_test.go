@@ -29,6 +29,7 @@ func mainHeldRig(t *testing.T, options ...bus.ConnectOption) (*sessionConsumerRi
 	client := setupPublishTestClientOn(t, hold.URL(), options...)
 	return newSessionConsumerRigWithConnections(t, client, url, url, nil, nil), hold, client
 }
+
 func cutMainConnection(t *testing.T, hold *testnats.ReplyHold, client *bus.Client) {
 	t.Helper()
 	hold.Cut()
@@ -38,6 +39,7 @@ func cutMainConnection(t *testing.T, hold *testnats.ReplyHold, client *bus.Clien
 		return up, !up
 	})
 }
+
 func sessionLockLetGo(t *testing.T, locks *sessionLocks, client *bus.Client, sessionID string, path func()) <-chan struct{} {
 	t.Helper()
 	unlock := locks.lock(sessionID)
@@ -154,6 +156,7 @@ func TestARoleKeepGuardIsReleasedBeforeWaitingForReconnect(t *testing.T) {
 		})
 	}
 }
+
 func TestTheSweepLetsARoleKeepGuardGoWhileTheMainConnectionIsDown(t *testing.T) {
 	t.Parallel()
 	t.Run("handOverSweptRole", func(t *testing.T) {
@@ -255,6 +258,7 @@ func newSweptGuardRig(t *testing.T, upstream, role, holder string) *sweptGuardRi
 	})
 	return rig
 }
+
 func (r *sweptGuardRig) keep(t *testing.T, keep bus.Keep, name string) contracts.Envelope {
 	t.Helper()
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+r.role, r.role+"-"+name)
@@ -263,6 +267,7 @@ func (r *sweptGuardRig) keep(t *testing.T, keep bus.Keep, name string) contracts
 	}
 	return item
 }
+
 func (r *sweptGuardRig) takeGuardWhileDown(t *testing.T, holder string) func() {
 	t.Helper()
 	guardCtx, cancel := context.WithTimeout(testwait.Context(t), lockLetGoBound)
@@ -277,6 +282,7 @@ func (r *sweptGuardRig) takeGuardWhileDown(t *testing.T, holder string) func() {
 	}
 	return release
 }
+
 func (r *sweptGuardRig) requireHanded(t *testing.T, keys ...string) {
 	t.Helper()
 	r.mu.Lock()
@@ -287,6 +293,7 @@ func (r *sweptGuardRig) requireHanded(t *testing.T, keys ...string) {
 		}
 	}
 }
+
 func registerThroughALostWrite(t *testing.T, rig *sessionConsumerRig, hold *testnats.ReplyHold, bucket, body string, lost func()) *httptest.ResponseRecorder {
 	t.Helper()
 	held := hold.Hold("$KV." + bucket + ".")

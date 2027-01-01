@@ -32,6 +32,7 @@ func (r *landedCreateRig) gain(evidence *bindEvidence) {
 	r.relays.bindings.mu.Unlock()
 	r.relays.setOwned(true)
 }
+
 func (r *landedCreateRig) awaitNoRelay(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "the session's relay on this process to end", func() (relayView, bool) {
@@ -39,6 +40,7 @@ func (r *landedCreateRig) awaitNoRelay(t *testing.T) {
 		return view, !ok
 	})
 }
+
 func (r *landedCreateRig) otherProcess(t *testing.T, mode consumernames.Mode) *bus.SessionConsumers {
 	t.Helper()
 	threshold := inactiveThresholdFor(r.harness.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval)
@@ -49,6 +51,7 @@ func (r *landedCreateRig) otherProcess(t *testing.T, mode consumernames.Mode) *b
 	t.Cleanup(other.Close)
 	return other
 }
+
 func (r *leftReplacement) restartElsewhere(t *testing.T) int {
 	t.Helper()
 	other := r.otherProcess(t, r.mode)
@@ -71,6 +74,7 @@ func (r *leftReplacement) restartElsewhere(t *testing.T) int {
 	t.Fatal("the other process's restarts never gave it a start")
 	return reported
 }
+
 func (r *landedCreateRig) endSession(t *testing.T) {
 	t.Helper()
 	if err := r.harness.sessions.Delete(testwait.Context(t), landedCreateSession); err != nil {
@@ -78,6 +82,7 @@ func (r *landedCreateRig) endSession(t *testing.T) {
 	}
 	r.awaitNoRelay(t)
 }
+
 func (r *landedCreateRig) deleteConsumer(t *testing.T) consumerDelete {
 	t.Helper()
 	return r.deps.consumers.tryDelete(testwait.Context(t), r.deps, landedCreateSession, nil)
@@ -102,12 +107,14 @@ func (r *landedCreateRig) runsThatLooked() func(runID string) bool {
 		return has
 	}
 }
+
 func requireRecreation(t *testing.T, got map[string]any, by relayView, reading, boundary uint64) {
 	t.Helper()
 	if got["relay_id"] != by.id || got["run_id"] != by.owner || got["last_seq"] != float64(reading) || got["boundary"] != float64(boundary) {
 		t.Errorf("the record of the recreation is %v, want relay %s, run %s, last_seq %d and boundary %d", got, by.id, by.owner, reading, boundary)
 	}
 }
+
 func (r *landedCreateRig) requireForgottenAtTheEnd(t *testing.T) {
 	t.Helper()
 	r.endSession(t)
@@ -136,6 +143,7 @@ func (r *landedCreateRig) holdLoop(t *testing.T) (release func()) {
 	testwait.Receive(t, "the relay loop to stop at the other session", reached)
 	return release
 }
+
 func (r *landedCreateRig) replaceElsewhere(t *testing.T, mode consumernames.Mode) {
 	t.Helper()
 	r.leavesRequest(t)
@@ -170,6 +178,7 @@ func loopRows() []loopRow {
 		{name: "another process held the binding, and this one binds again and finds no other holder", window: windowSameBinding, event: loopHeldUnseen},
 	}
 }
+
 func TestTheRestartCountBetweenTwoPassesOfTheLoop(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
@@ -261,6 +270,7 @@ func TestTheRestartCountBetweenTwoPassesOfTheLoop(t *testing.T) {
 		}
 	}
 }
+
 func TestARegistrationWhoseEntryWriteFailsMakesNoLook(t *testing.T) {
 	t.Parallel()
 	r, _ := newLandedCreateRig(t, consumernames.ModeFixed)
@@ -422,6 +432,7 @@ func TestAStartOnTheGainsListStandsAfterACall(t *testing.T) {
 		})
 	}
 }
+
 func (r *landedCreateRig) remake(t *testing.T, name string) {
 	t.Helper()
 	if err := r.harness.client.JS().DeleteConsumer(bus.Stream, name); err != nil {
@@ -429,6 +440,7 @@ func (r *landedCreateRig) remake(t *testing.T, name string) {
 	}
 	r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1"))
 }
+
 func TestABacklogBehindAConsumerARegistrationMadeIsNoHandOver(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
@@ -455,6 +467,7 @@ func TestABacklogBehindAConsumerARegistrationMadeIsNoHandOver(t *testing.T) {
 		})
 	}
 }
+
 func (r *restartRig) registersSlowly(t *testing.T, plant func(hold func())) (let func(), landed <-chan struct{}) {
 	t.Helper()
 	held := clocktest.New(time.Now())

@@ -38,6 +38,7 @@ func detachedGate(t *testing.T) (reached chan struct{}, wait, release func()) {
 	t.Cleanup(release)
 	return reached, sync.OnceFunc(func() { close(reached); <-resume }), release
 }
+
 func (r *detachedRig) storeRoleMessage(t *testing.T, role string) {
 	t.Helper()
 	item, header, receipt := owedFrame(role, receiptDaemon, detachedHolder, detachedKey, true)
@@ -50,6 +51,7 @@ func (r *detachedRig) storeRoleMessage(t *testing.T, role string) {
 	}
 	r.item, r.receipt, r.seq = item, receipt, storeOwed(t, r.relayRig, detachedHolder, item, header)
 }
+
 func (r *detachedRig) remove(t *testing.T) {
 	t.Helper()
 	streamID, err := r.relays.cfg.client.StreamID(testwait.Context(t))
@@ -58,6 +60,7 @@ func (r *detachedRig) remove(t *testing.T) {
 	}
 	r.relays.presenceSweep(streamID, r.seq+1, r.relays.presenceReadStarts())
 }
+
 func (r *detachedRig) withholdFromHolder(t *testing.T) {
 	t.Helper()
 	entry, err := r.deps.sessions.Get(detachedHolder)
@@ -454,6 +457,7 @@ func TestARunTheLoopKeepsAfterItsSessionCameBackKeepsNothingOfItsEndedRelay(t *t
 		t.Errorf("the run the loop keeps still holds its ended relay %s", record.id)
 	}
 }
+
 func deliveryNamed(t *testing.T, answers *natsgo.Subscription, subject string) *natsgo.MsgMetadata {
 	t.Helper()
 	meta, err := (&natsgo.Msg{Sub: answers, Reply: subject}).Metadata()
@@ -462,6 +466,7 @@ func deliveryNamed(t *testing.T, answers *natsgo.Subscription, subject string) *
 	}
 	return meta
 }
+
 func (r *detachedRig) awaitGivenBack(t *testing.T, answers *natsgo.Subscription) {
 	t.Helper()
 	for {
@@ -479,6 +484,7 @@ func (r *detachedRig) awaitGivenBack(t *testing.T, answers *natsgo.Subscription)
 		}
 	}
 }
+
 func acknowledgementsOf(t *testing.T, acks *natsgo.Subscription, seq, last uint64) []string {
 	t.Helper()
 	var taken []string

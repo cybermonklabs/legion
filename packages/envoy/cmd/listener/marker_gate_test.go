@@ -101,6 +101,7 @@ func TestAFixedSessionMarkerNeverGatesTheListenersDurable(t *testing.T) {
 		})
 	}
 }
+
 func TestAListenerReadsNoSessionsPlaceBeforeItsConnectionReadsTheMarker(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_place"
@@ -167,6 +168,7 @@ func TestAListenerReadsNoSessionsPlaceBeforeItsConnectionReadsTheMarker(t *testi
 		t.Fatalf("the place of a session once the sessions' connection is back is refused with %v, want %v", err, bus.ErrMarkerUnread)
 	}
 }
+
 func TestARegistrationTheMarkerGateRefusesNamesTheMarker(t *testing.T) {
 	t.Parallel()
 	delivery := &sessionDelivery{logger: logging.NewWithWriter("test", io.Discard), now: time.Now}
@@ -180,6 +182,7 @@ func TestARegistrationTheMarkerGateRefusesNamesTheMarker(t *testing.T) {
 		t.Fatalf("control: another failed call = %s %q; want %s naming no marker", control.Reason, control.Error, refusal.ConsumerError)
 	}
 }
+
 func storeStreamInfoOverTheSentinel(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	if err := conn.PublishRequest("$JS.API.STREAM.INFO.KV_"+consumernames.SessionBucket, "$KV."+consumernames.SessionBucket+"."+consumernames.SentinelKey, nil); err != nil {
@@ -192,6 +195,7 @@ func storeStreamInfoOverTheSentinel(t *testing.T, conn *natsgo.Conn) {
 		return fmt.Sprintf("the read answered %v", err), errors.Is(err, consumernames.ErrMalformedSentinel) && strings.Contains(err.Error(), "unknown field")
 	})
 }
+
 func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -217,6 +221,7 @@ func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 		t.Fatal(err)
 	}
 }
+
 func awaitClientConnected(t *testing.T, client *bus.Client, cut *natsgo.Conn, reconnects uint64) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)

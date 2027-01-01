@@ -18,7 +18,9 @@ const (
 	capturedServerVersion = "2.15.1"
 	capturedServer        = "nats-server v" + capturedServerVersion
 )
+
 const bindingFixtureFile = "binding-consumer-info-v" + capturedServerVersion + ".json"
+
 const (
 	replyBeforeFirstDelivery = "session consumer before its first delivery"
 	replyAfterDelivery       = "session consumer after its first delivery"
@@ -33,11 +35,13 @@ type capturedReply struct {
 	Subject string          `json:"subject"`
 	Reply   json.RawMessage `json:"reply"`
 }
+
 type bindingFixture struct {
 	Capture string          `json:"capture"`
 	Server  string          `json:"server"`
 	Replies []capturedReply `json:"replies"`
 }
+
 type bindingReplies struct {
 	conn    *nats.Conn
 	replies []capturedReply
@@ -68,6 +72,7 @@ func (b *bindingReplies) write(t *testing.T) {
 		Replies: b.replies,
 	})
 }
+
 func writeFixture(t *testing.T, conn *nats.Conn, name string, fixture any) {
 	t.Helper()
 	if version := conn.ConnectedServerVersion(); version != capturedServerVersion {
@@ -82,6 +87,7 @@ func writeFixture(t *testing.T, conn *nats.Conn, name string, fixture any) {
 	}
 	t.Logf("wrote testdata/%s", name)
 }
+
 func lastSeqRead(t *testing.T, owner *Client) uint64 {
 	t.Helper()
 	info, err := owner.JS().StreamInfo(Stream, nats.Context(rowWait(t)))
@@ -90,6 +96,7 @@ func lastSeqRead(t *testing.T, owner *Client) uint64 {
 	}
 	return info.State.LastSeq
 }
+
 func streamReadsUnder(t *testing.T, consumers *SessionConsumers, uri, prefix string) func() int {
 	t.Helper()
 	watcher, err := nats.Connect(uri, nats.Name("stream-read-watcher"))
@@ -136,12 +143,14 @@ func streamReadsUnder(t *testing.T, consumers *SessionConsumers, uri, prefix str
 		return counted
 	}
 }
+
 func differ[T SessionConsumerStart | SessionConsumerDelete](got, want T) bool {
 	for _, answer := range []*T{&got, &want} {
 		reflect.ValueOf(answer).Elem().FieldByName("Steps").SetZero()
 	}
 	return !reflect.DeepEqual(got, want)
 }
+
 func requirePrior(t *testing.T, start SessionConsumerStart, before *jetstream.ConsumerInfo, delivered, sent uint64) {
 	t.Helper()
 	if before.Delivered.Stream != delivered || before.Delivered.Consumer != sent || before.Created.IsZero() {
@@ -156,10 +165,12 @@ func requirePrior(t *testing.T, start SessionConsumerStart, before *jetstream.Co
 		t.Errorf("the start's position is %+v, want the prior consumer's: begun at %d, delivered to %d by %d deliveries, at a time from %s on", at, before.Config.OptStartSeq, delivered, sent, before.TimeStamp)
 	}
 }
+
 func withoutPosition(start SessionConsumerStart) SessionConsumerStart {
 	start.Position = SessionPosition{}
 	return start
 }
+
 func requireNoPrior(t *testing.T, start SessionConsumerStart) {
 	t.Helper()
 	if start.PriorDelivered != 0 || !start.PriorCreated.IsZero() || start.PriorSent != 0 {
@@ -167,6 +178,7 @@ func requireNoPrior(t *testing.T, start SessionConsumerStart) {
 			start.PriorDelivered, start.PriorCreated, start.PriorSent)
 	}
 }
+
 func requireConsumerCreated(t *testing.T, consumers *SessionConsumers, session string, start SessionConsumerStart, found bool) {
 	t.Helper()
 	after := consumerInfo(t, consumers, session)
@@ -179,6 +191,7 @@ func requireConsumerCreated(t *testing.T, consumers *SessionConsumers, session s
 			start.CreatedAt, start.PriorCreated, found)
 	}
 }
+
 func captureDurableBinding(t *testing.T, owner *Client, capture *bindingReplies) {
 	t.Helper()
 	conn := owner.Connection()

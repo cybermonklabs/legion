@@ -33,6 +33,7 @@ const (
 	windowUnknownBegin     = "unknown-begin"
 	windowMadeBetweenReads = "made-between-reads"
 )
+
 const (
 	restartWindowsBegin = "<!-- restart-count-windows:begin -->"
 	restartWindowsEnd   = "<!-- restart-count-windows:end -->"
@@ -45,12 +46,14 @@ type restartRow struct {
 	play   func(t *testing.T, r *restartRig)
 	want   []countedRestart
 }
+
 type countedRestart struct {
 	reason  string
 	from    restartStep
 	raises  bool
 	noRelay bool
 }
+
 type restartStep int
 
 const (
@@ -82,18 +85,22 @@ func newRestartRig(t *testing.T, mode consumernames.Mode) *restartRig {
 	r.boundary, r.relayID = view.boundary, view.id
 	return r
 }
+
 func (r *restartRig) reads(t *testing.T, step restartStep) {
 	t.Helper()
 	_, r.read[step] = storeAs(t, r.relayRig, "ses_restart_reading", "reading-")
 }
+
 func (r *restartRig) restarted(t *testing.T, step restartStep) {
 	t.Helper()
 	r.read[step] = r.createRead(t, r.read[step])
 }
+
 func (r *restartRig) reasons(t *testing.T) map[string]float64 {
 	t.Helper()
 	return seriesOf(t, chainMetrics(r.met)(t), consumerRestartsMetric)
 }
+
 func (r *restartRig) since(t *testing.T) map[string]float64 {
 	t.Helper()
 	since := map[string]float64{}
@@ -104,9 +111,11 @@ func (r *restartRig) since(t *testing.T) map[string]float64 {
 	}
 	return since
 }
+
 func (r *restartRig) recreatedRecords() []map[string]any {
 	return relayRecordsIn(r.lines.String(), relayEventConsumerRecreated, map[string]any{"session_id": landedCreateSession})
 }
+
 func (r *restartRig) requireRaised(t *testing.T, before int) {
 	t.Helper()
 	wrote := relayRecordsIn(r.lines.String(), relayEventBoundaryRaised, map[string]any{"session_id": landedCreateSession})[before:]
@@ -115,6 +124,7 @@ func (r *restartRig) requireRaised(t *testing.T, before int) {
 		t.Errorf("the start that had a message put back wrote the raises %v, want one of relay %s and run %s with last_seq and boundary %v", wrote, r.relayID, r.run.id, want)
 	}
 }
+
 func (r *restartRig) raises() int {
 	return len(relayRecordsIn(r.lines.String(), relayEventBoundaryRaised, map[string]any{"session_id": landedCreateSession}))
 }
@@ -132,6 +142,7 @@ func (r *restartRig) createsAfterFloor(t *testing.T, gone *jetstream.ConsumerInf
 	}
 	r.takes(t, again.pull)
 }
+
 func (r *restartRig) follows(t *testing.T, topic string) {
 	t.Helper()
 	if _, err := r.harness.registry.Upsert(store.Interest{SessionID: landedCreateSession}, []string{topic}); err != nil {
@@ -145,6 +156,7 @@ func (r *restartRig) madeAgainElsewhere(t *testing.T, later uint64) time.Time {
 	r.vanishes(t)
 	return r.makesElsewhere(t, before, later)
 }
+
 func (r *restartRig) makesElsewhere(t *testing.T, before *jetstream.ConsumerInfo, later uint64) time.Time {
 	t.Helper()
 	from := before.Config.OptStartSeq + later
@@ -153,6 +165,7 @@ func (r *restartRig) makesElsewhere(t *testing.T, before *jetstream.ConsumerInfo
 	}
 	return r.info(t).Created
 }
+
 func (r *restartRig) requireCounted(t *testing.T, what string, want []countedRestart, readings []uint64) {
 	t.Helper()
 	counts := map[string]float64{}
@@ -184,6 +197,7 @@ func (r *restartRig) requireCounted(t *testing.T, what string, want []countedRes
 		}
 	}
 }
+
 func (r *restartRig) readings(want []countedRestart) []uint64 {
 	readings := make([]uint64, len(want))
 	for i, restart := range want {
@@ -191,6 +205,7 @@ func (r *restartRig) readings(want []countedRestart) []uint64 {
 	}
 	return readings
 }
+
 func (r *restartRig) starts(t *testing.T) landedRestart {
 	t.Helper()
 	r.reads(t, byStart)
@@ -205,6 +220,7 @@ func (r *restartRig) starts(t *testing.T) landedRestart {
 	r.takes(t, next.pull)
 	return next
 }
+
 func (r *restartRig) takes(t *testing.T, pull *bus.SessionPull) {
 	t.Helper()
 	taking, stop := context.WithCancel(testwait.Context(t))
@@ -236,11 +252,13 @@ func (r *restartRig) takes(t *testing.T, pull *bus.SessionPull) {
 	pull.Stop()
 	testwait.Until(t, "the start's pull request to end", func() (int, bool) { waiting := r.info(t).NumWaiting; return waiting, waiting == 0 })
 }
+
 func (r *restartRig) holdsMessage(t *testing.T) {
 	t.Helper()
 	r.leavesMessage(t)
 	r.leavesRequest(t)
 }
+
 func (r *restartRig) leavesMessage(t *testing.T) uint64 {
 	t.Helper()
 	_, held := storeAs(t, r.relayRig, landedCreateSession, "held-")
@@ -259,11 +277,13 @@ func (r *restartRig) leavesMessage(t *testing.T) uint64 {
 	})
 	return held
 }
+
 func (r *restartRig) registers(t *testing.T) {
 	t.Helper()
 	r.reads(t, byRegistration)
 	r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1"))
 }
+
 func (r *restartRig) replacedElsewhere(t *testing.T) {
 	t.Helper()
 	r.holdsMessage(t)
@@ -294,6 +314,7 @@ func (r *restartRig) takesOver() {
 	r.relays.relayFor(landedCreateSession, nil, r.run, relayStartRegistration)
 	r.relayID, r.taken = r.run.relay.id, true
 }
+
 func (r *restartRig) nextRun(t *testing.T, sameRelay bool) *relayRun {
 	t.Helper()
 	next := &relayRun{id: "run-next", sessionID: landedCreateSession, done: make(chan struct{}), resume: make(chan uint64, 1), gain: &bindEvidence{heldBefore: true}}
@@ -302,6 +323,7 @@ func (r *restartRig) nextRun(t *testing.T, sameRelay bool) *relayRun {
 	}
 	return next
 }
+
 func requestUnsent(t *testing.T, r *restartRig) error {
 	t.Helper()
 	proxy := testnats.StartProxy(t, r.url)
@@ -321,6 +343,7 @@ func requestUnsent(t *testing.T, r *restartRig) error {
 	}
 	return unsent
 }
+
 func requestPastItsWindow(t *testing.T, r *restartRig) error {
 	t.Helper()
 	ctx, cancel := context.WithDeadline(testwait.Context(t), time.Now().Add(-time.Second))
@@ -347,6 +370,7 @@ func (r *restartRig) losesTheSessionBucket(t *testing.T) {
 	})
 	r.awaitEnded(t)
 }
+
 func (r *restartRig) recordNow(t *testing.T) session.SessionEntry {
 	t.Helper()
 	entry, err := r.harness.sessions.Get(landedCreateSession)
@@ -355,12 +379,14 @@ func (r *restartRig) recordNow(t *testing.T) session.SessionEntry {
 	}
 	return entry
 }
+
 func (r *restartRig) ends(t *testing.T) {
 	t.Helper()
 	if err := r.harness.sessions.Delete(testwait.Context(t), landedCreateSession); err != nil {
 		t.Fatalf("delete the session's record: %v", err)
 	}
 }
+
 func (r *restartRig) awaitEnded(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "the listener to mark the session ended", func() (ended time.Time, marked bool) {
@@ -372,18 +398,21 @@ func (r *restartRig) awaitEnded(t *testing.T) {
 		return ended, !ended.IsZero()
 	})
 }
+
 func (r *restartRig) deletes(t *testing.T) {
 	t.Helper()
 	if done := r.deps.consumers.tryDelete(testwait.Context(t), r.deps, landedCreateSession, nil); done != consumerDeleted {
 		t.Fatalf("the delete ended %v, want the consumer deleted", done)
 	}
 }
+
 func (r *restartRig) returnsElsewhere(t *testing.T, entry session.SessionEntry) {
 	t.Helper()
 	if err := r.harness.sessions.Put(landedCreateSession, entry); err != nil {
 		t.Fatalf("register the session through another process of the machine: %v", err)
 	}
 }
+
 func (r *restartRig) sweeps(t *testing.T, sweep *sessionConsumerSweep) {
 	t.Helper()
 	r.awaitEnded(t)
@@ -403,6 +432,7 @@ func (r *restartRig) sweeps(t *testing.T, sweep *sessionConsumerSweep) {
 	}
 	r.passes(t, interval, 2, 1)
 }
+
 func (r *restartRig) passes(t *testing.T, interval time.Duration, timers, n int) {
 	t.Helper()
 	at := r.fake.Now().Truncate(interval)
@@ -413,6 +443,7 @@ func (r *restartRig) passes(t *testing.T, interval time.Duration, timers, n int)
 	}
 	r.fake.AwaitArmedCountAt(t, "the timers to wait again once their last pass returned", at.Add(interval), timers)
 }
+
 func (r *restartRig) endsAndReturnsUnderItsDelete(t *testing.T, beforeRepair func()) {
 	t.Helper()
 	entry := r.recordNow(t)
@@ -428,7 +459,9 @@ func (r *restartRig) endsAndReturnsUnderItsDelete(t *testing.T, beforeRepair fun
 		r.reads(t, byRepair)
 	}
 }
+
 func (r *restartRig) pruneLate() { r.relays.looks.prune(r.fake.Now().Add(24 * time.Hour)) }
+
 func (r *restartRig) forgetsTheEnded(t *testing.T) {
 	t.Helper()
 	r.awaitEnded(t)
@@ -446,6 +479,7 @@ func (r *restartRig) losesTheLease(t *testing.T) {
 		t.Fatalf("the plant did not take: the listener relays the session %t, %v, want the term ended", ours, why)
 	}
 }
+
 func (r *restartRig) prunesAlone(t *testing.T) {
 	t.Helper()
 	r.awaitEnded(t)
@@ -466,6 +500,7 @@ func (r *restartRig) prunesAlone(t *testing.T) {
 		t.Errorf("the prune wrote %d consumer_recreated records two to three intervals after the session's end, want the one it owed", got)
 	}
 }
+
 func (r *restartRig) filtersOn(t *testing.T, filters []string) {
 	t.Helper()
 	before := r.info(t)
@@ -504,6 +539,7 @@ func TestALossThatEndsBeforeTheRelayLooksAgainCountsOnce(t *testing.T) {
 		})
 	}
 }
+
 func docsRestartWindows(t *testing.T) []string {
 	t.Helper()
 	raw, err := os.ReadFile(architectureDoc)
@@ -524,6 +560,7 @@ func docsRestartWindows(t *testing.T) []string {
 	}
 	return windows
 }
+
 func TestABatchOfRepeatedDeletesForgetsNoSessionThatWaitsForItsTurn(t *testing.T) {
 	t.Parallel()
 	r := newRestartRig(t, consumernames.ModeFixed)

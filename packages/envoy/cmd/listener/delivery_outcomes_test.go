@@ -42,15 +42,19 @@ import (
 func outcomeSeries(outcome string) string {
 	return deliveryOutcomesMetric + `{outcome="` + outcome + `"}`
 }
+
 func refusalSeries(reason string) string {
 	return deliveryRefusalsMetric + `{reason="` + reason + `"}`
 }
+
 func expirySeries[R ~string](reason R) string {
 	return deliveryExpiriesMetric + `{reason="` + string(reason) + `"}`
 }
+
 func owedSeries(state string) string {
 	return owedOldestMetric + `{recipient_state="` + state + `"}`
 }
+
 func seriesValue(t *testing.T, met *metrics.Registry, series string) float64 {
 	t.Helper()
 	name, _, _ := strings.Cut(series, "{")
@@ -61,6 +65,7 @@ func seriesValue(t *testing.T, met *metrics.Registry, series string) float64 {
 	t.Fatalf("%s is not served:\n%s", series, text)
 	return 0
 }
+
 func bodySeriesValue(body, series string) (float64, bool) {
 	for line := range strings.Lines(body) {
 		key, value, ok := strings.Cut(strings.TrimSpace(line), " ")
@@ -91,12 +96,14 @@ func (want outcomeCounts) mismatches(t *testing.T, met *metrics.Registry) string
 	}
 	return strings.Join(wrong, "; ")
 }
+
 func requireCounts(t *testing.T, met *metrics.Registry, want outcomeCounts) {
 	t.Helper()
 	if wrong := want.mismatches(t, met); wrong != "" {
 		t.Fatal(wrong)
 	}
 }
+
 func awaitCounts(t *testing.T, met *metrics.Registry, want outcomeCounts) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the delivery series to read %v", want), func() (string, bool) {
@@ -104,6 +111,7 @@ func awaitCounts(t *testing.T, met *metrics.Registry, want outcomeCounts) {
 		return wrong, wrong == ""
 	})
 }
+
 func countOutcomes(rig *relayRig) *metrics.Registry {
 	met := metrics.New()
 	outcomes := newDeliveryOutcomes(met)
@@ -123,31 +131,37 @@ func newOutcomeRig(t *testing.T, sessionOptions ...session.SessionRegistryOption
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax, sessionOptions...)
 	return outcomeRigOver(rig)
 }
+
 func newEdgeOutcomeRig(t *testing.T) *outcomeRig {
 	t.Helper()
 	return outcomeRigOver(newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, testEdgeGrant(t, metrics.New())))
 }
+
 func outcomeRigOver(rig *relayRig) *outcomeRig {
 	met := countOutcomes(rig)
 	fake := clocktest.New(time.Now())
 	rig.relays.clock = fake
 	return &outcomeRig{relayRig: rig, met: met, fake: fake}
 }
+
 func newOutcomeRigOnAStillBus(t *testing.T, url, deliveryURL string) *outcomeRig {
 	t.Helper()
 	still := []bus.ConnectOption{bus.WithClock(heldToTheGiveUpOn(t, clocktest.Held()))}
 	return outcomeRigOver(startUnownedRelayRig(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, deliveryURL, nil, still), url, nil))
 }
+
 func startOutcomeRig(t *testing.T) *outcomeRig {
 	t.Helper()
 	rig := newOutcomeRig(t)
 	rig.relays.setOwned(true)
 	return rig
 }
+
 func (r *outcomeRig) register(t *testing.T, sessionID string) {
 	t.Helper()
 	r.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 }
+
 func storeAs(t *testing.T, rig *relayRig, sessionID, prefix string) (contracts.Envelope, uint64) {
 	t.Helper()
 	subject := contracts.LegacyAgentSubject(sessionID)
@@ -159,6 +173,7 @@ func storeAs(t *testing.T, rig *relayRig, sessionID, prefix string) (contracts.E
 	}
 	return item, ack.Sequence
 }
+
 func storePRIVEvent(t *testing.T, rig *relayRig, sessionID, prefix string) contracts.Envelope {
 	t.Helper()
 	own := contracts.LegacyAgentSubject(sessionID)
@@ -169,10 +184,12 @@ func storePRIVEvent(t *testing.T, rig *relayRig, sessionID, prefix string) contr
 	}
 	return item
 }
+
 func ownerRouteFrame(t *testing.T, project, sessionID string) []byte {
 	t.Helper()
 	return marshalListenerEnvelope(t, readdressed(t, "owner route: "+project+"'s issue event", sessionID))
 }
+
 func answerByPrefix(frame relayedFrame) []string {
 	switch {
 	case strings.HasPrefix(frame.item.EventID, "done-"):
@@ -198,6 +215,7 @@ type relayView struct {
 }
 
 func (v relayView) empty() bool { return len(v.identities) == 0 && len(v.kept) == 0 }
+
 func viewOf(record *relayRecord) relayView {
 	view := relayView{id: record.id, started: record.started, reading: record.endFloorRead != nil,
 		open: record.open, pending: record.pending, generation: record.consumer.created}
@@ -223,6 +241,7 @@ func viewOf(record *relayRecord) relayView {
 	}
 	return view
 }
+
 func (r *outcomeRig) relayOf(sessionID string) (relayView, bool) {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
@@ -233,6 +252,7 @@ func (r *outcomeRig) relayOf(sessionID string) (relayView, bool) {
 	}
 	return relayView{}, false
 }
+
 func (r *outcomeRig) relayIDs(sessionID string) []string {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
@@ -244,6 +264,7 @@ func (r *outcomeRig) relayIDs(sessionID string) []string {
 	}
 	return ids
 }
+
 func (r *outcomeRig) awaitRelay(t *testing.T, sessionID, what string, holds func(relayView) bool) relayView {
 	t.Helper()
 	return testwait.Until(t, "the relay of "+sessionID+" to "+what, func() (relayView, bool) {
@@ -251,10 +272,12 @@ func (r *outcomeRig) awaitRelay(t *testing.T, sessionID, what string, holds func
 		return view, ok && holds(view)
 	})
 }
+
 func (r *outcomeRig) awaitStarted(t *testing.T, sessionID string) relayView {
 	t.Helper()
 	return r.awaitRelay(t, sessionID, "start its consumer", func(view relayView) bool { return view.started })
 }
+
 func (r *outcomeRig) restartedView(t *testing.T, standIn *sessionStandIn, sessionID, registration string) relayView {
 	t.Helper()
 	before, _ := r.relayOf(sessionID)
@@ -265,6 +288,7 @@ func (r *outcomeRig) restartedView(t *testing.T, standIn *sessionStandIn, sessio
 	view, _ := r.relayOf(sessionID)
 	return view
 }
+
 func (r *outcomeRig) streamRemoved(t *testing.T, seq uint64) {
 	t.Helper()
 	streamID, err := r.relays.cfg.client.StreamID(testwait.Context(t))
@@ -273,6 +297,7 @@ func (r *outcomeRig) streamRemoved(t *testing.T, seq uint64) {
 	}
 	r.relays.presenceRemoved(streamID, seq)
 }
+
 func relayPassedTo(t *testing.T, rig *relayRig, standIn *sessionStandIn, sessionID string) {
 	t.Helper()
 	item, seq := storeAs(t, rig, sessionID, "passed-")
@@ -281,6 +306,7 @@ func relayPassedTo(t *testing.T, rig *relayRig, standIn *sessionStandIn, session
 	standIn.reply(frame, bus.RelayReplyDone)
 	awaitAcked(t, rig.consumers, sessionID, seq)
 }
+
 func (r *relayRig) runOf(t *testing.T, frame relayedFrame) *relayRun {
 	t.Helper()
 	token := frame.msg.Reply[strings.LastIndexByte(frame.msg.Reply, '.')+1:]
@@ -292,6 +318,7 @@ func (r *relayRig) runOf(t *testing.T, frame relayedFrame) *relayRun {
 	t.Fatalf("the relay holds no frame of token %s", token)
 	return nil
 }
+
 func (r *relayRig) ownerOf(t *testing.T, sessionID string) *relayRun {
 	t.Helper()
 	r.relays.framesMu.Lock()
@@ -304,15 +331,18 @@ func (r *relayRig) ownerOf(t *testing.T, sessionID string) *relayRun {
 	t.Fatalf("no relay of %s holds a run", sessionID)
 	return nil
 }
+
 func (r *outcomeRig) relayIDOf(run *relayRun) string {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
 	return run.relay.id
 }
+
 func awaitEnded(t *testing.T, run *relayRun) {
 	t.Helper()
 	testwait.Receive(t, "the run of "+run.sessionID+" to return", run.done)
 }
+
 func (r *outcomeRig) openReceipt(t *testing.T, sessionID string) (*sessionStandIn, relayedFrame) {
 	t.Helper()
 	standIn := startSessionStandIn(t, r.url, sessionID, answerByPrefix)
@@ -324,6 +354,7 @@ func (r *outcomeRig) openReceipt(t *testing.T, sessionID string) (*sessionStandI
 	r.awaitRelay(t, sessionID, "hold one open receipt of a message it counted sent once", func(view relayView) bool { return view.open == 1 && view.sends == 1 })
 	return standIn, frames[0]
 }
+
 func (r *outcomeRig) pauseOn(t *testing.T, standIn *sessionStandIn, sessionID string) (relayedFrame, time.Time) {
 	t.Helper()
 	standIn.silent.Store(true)
@@ -341,6 +372,7 @@ func (r *outcomeRig) followDuringPause(t *testing.T, sessionID string, topics ..
 	t.Helper()
 	r.subscribe(t, consumerRegistration(sessionID, "epoch-1", topics...))
 }
+
 func (r *outcomeRig) tokenHeld(frame relayedFrame) (live, kept bool) {
 	token := frame.msg.Reply[strings.LastIndexByte(frame.msg.Reply, '.')+1:]
 	r.relays.framesMu.Lock()
@@ -581,11 +613,13 @@ func TestAPausedRelayCountsASecondDeliveryNumberedOneWithoutASecondReceipt(t *te
 	}
 	requireRewinds(t, rig.relayRig, sessionID, relayRewindWakeFilterChanged.String())
 }
+
 func sessionClockRig(t *testing.T) (*outcomeRig, *stateClock) {
 	t.Helper()
 	clock := &stateClock{}
 	return newOutcomeRig(t, session.WithSessionTTL(2*session.GoneHorizon), session.WithSessionClock(clock.Now)), clock
 }
+
 func lapse(rig *outcomeRig, clock *stateClock) {
 	clock.advance(3 * session.GoneHorizon)
 	rig.harness.sessions.PruneLapsed()
@@ -616,7 +650,9 @@ func TestANewRelayCountsAnEarlierRelaysReceiptApart(t *testing.T) {
 }
 
 var leaderlessStreamAnswer = []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)
+
 var leaderlessConsumerAnswer = []byte(`{"type":"io.nats.jetstream.api.v1.consumer_info_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)
+
 var anotherStreamAnswer = []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","created":"2001-01-01T00:00:00Z","config":{"metadata":{"` + bus.StreamIDMetadataKey + `":"another-stream"}},"state":{"first_seq":1,"last_seq":1}}`)
 
 func answerDropped(t *testing.T, admin *natsgo.Conn, dropped droppedRequest, answer []byte) {
@@ -705,6 +741,7 @@ type relayEndCase struct {
 	standIn   *sessionStandIn
 	open      relayedFrame
 }
+
 type relayEndRow struct {
 	name   string
 	ends   bool
@@ -724,6 +761,7 @@ func returnRun(t *testing.T, c relayEndCase) {
 	outlastMissingConsumer(t, c.rig.fake, deadline)
 	awaitEnded(t, run)
 }
+
 func ownCheckAfterPause(t *testing.T, c relayEndCase, change func()) {
 	t.Helper()
 	run := c.rig.runOf(t, c.open)
@@ -732,6 +770,7 @@ func ownCheckAfterPause(t *testing.T, c relayEndCase, change func()) {
 	c.rig.fake.Set(deadline)
 	awaitEnded(t, run)
 }
+
 func moveElsewhere(t *testing.T, rig *outcomeRig, sessionID string) {
 	t.Helper()
 	entry, _ := rig.harness.sessions.Lookup(sessionID)
@@ -740,6 +779,7 @@ func moveElsewhere(t *testing.T, rig *outcomeRig, sessionID string) {
 		t.Fatalf("move %s to another machine: %v", sessionID, err)
 	}
 }
+
 func stopOutcomeRelays(t *testing.T, rig *outcomeRig) {
 	t.Helper()
 	stopRelays(t, rig.relayRig)
@@ -776,6 +816,7 @@ func TestARelayEndCountsItsOpenReceiptsAndARunEndDoesNot(t *testing.T) {
 	}
 	relayEndRowsBeyondTheTable(t)
 }
+
 func relayEndRows() []relayEndRow {
 	return []relayEndRow{
 		{name: "not_ours: the session moved to another machine while the run pulled", ends: true,
@@ -846,6 +887,7 @@ func relayEndRows() []relayEndRow {
 			}},
 	}
 }
+
 func relayEndRowsBeyondTheTable(t *testing.T) {
 	t.Run("restartFailed's relayEnded: the grant refused", func(t *testing.T) {
 		t.Parallel()
@@ -933,6 +975,7 @@ func relayEndRowsBeyondTheTable(t *testing.T) {
 		requireCounts(t, rig.met, outcomeCounts{openReceiptsTotalMetric: 0, openReceiptsMetric: 1})
 	})
 }
+
 func requireRelayEnd(t *testing.T, rig *outcomeRig, sessionID, relayID string, ends bool) {
 	t.Helper()
 	if ends {
@@ -1336,11 +1379,13 @@ func (o *endOrder) replaced(t *testing.T) string {
 		return "", false
 	})
 }
+
 func (o *endOrder) beginProbe(t *testing.T) {
 	t.Helper()
 	o.rig.fake.Set(o.backoff)
 	testwait.Receive(t, "the probe to begin", o.probing)
 }
+
 func (o *endOrder) stopped(t *testing.T) {
 	t.Helper()
 	testwait.Eventually(t, "the loop to stop the run of "+o.sessionID, func() bool {
@@ -1348,18 +1393,21 @@ func (o *endOrder) stopped(t *testing.T) {
 		return !live
 	})
 }
+
 func (o *endOrder) requireLookup(t *testing.T, want relayCancelReason) {
 	t.Helper()
 	if ours, why, _ := o.rig.relays.wanted(o.sessionID); ours || why != want {
 		t.Fatalf("a lookup of %s answers ours %t for %s, want %s", o.sessionID, ours, why, want)
 	}
 }
+
 func (o *endOrder) requireAnswer(t *testing.T, want relayCancelReason) {
 	t.Helper()
 	if why := testwait.Receive(t, "the run's own lookup to answer", o.lost); why != want {
 		t.Fatalf("the run answered %s, want %s", why, want)
 	}
 }
+
 func (o *endOrder) stopListener(t *testing.T) {
 	t.Helper()
 	o.stopping = make(chan struct{})
@@ -1559,6 +1607,7 @@ func TestAWithheldAnswerForAReasonOutsideTheListCountsAsOther(t *testing.T) {
 		t.Fatalf("after a refusal under %q the relay serves %v, want the series it served before, %v", unlisted, after, before)
 	}
 }
+
 func socketOver(t *testing.T, rig *relayRig, sessionID string, projects []string) *relaySocket {
 	t.Helper()
 	logger := rig.harness.config.logger
@@ -1567,6 +1616,7 @@ func socketOver(t *testing.T, rig *relayRig, sessionID string, projects []string
 		repositories: newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), projects,
 			newEdgeWithheldCounter(metrics.New()), logger)}
 }
+
 func forwardToSocket(t *testing.T, rig *relayRig, sessionID string, socket *relaySocket) <-chan *natsgo.Msg {
 	t.Helper()
 	copies := make(chan *natsgo.Msg, 64)
@@ -1666,10 +1716,12 @@ func TestAnUnfinishedIdentityBelowTheFloorWaitsForThePresenceObserver(t *testing
 		t.Fatalf("after a start at a floor past it the relay holds unsettled messages %v, want %d", view.identities, unanswered.seq)
 	}
 }
+
 func consumerInfoReads(t *testing.T, rig *outcomeRig, sessionID string) func() int {
 	t.Helper()
 	return requestsOn(t, rig, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+fixedConsumerName(t, sessionID))
 }
+
 func requestsOn(t *testing.T, rig *outcomeRig, subject string) func() int {
 	t.Helper()
 	watcher := testnats.Connect(t, rig.url)
@@ -1975,6 +2027,7 @@ func TestRecordsKeptAfterWithheldDonesStartAFloorReadPastTheBound(t *testing.T) 
 		t.Fatalf("once the next frame applied the ack floor %d its read offered, the relay of %s keeps the records %v, want none at or below the floor", floor, sessionID, view.kept)
 	}
 }
+
 func holdFloorReads(relays *sessionRelays, record *relayRecord) (release func()) {
 	setReadAt := func(at time.Time) {
 		relays.framesMu.Lock()
@@ -1984,6 +2037,7 @@ func holdFloorReads(relays *sessionRelays, record *relayRecord) (release func())
 	setReadAt(relays.clk().Now().Add(relays.floorReadInterval))
 	return func() { setReadAt(time.Time{}) }
 }
+
 func TestTheAnsweredRangesBetweenRemovedMessagesAreHeldToTheBound(t *testing.T) {
 	t.Parallel()
 	const (
@@ -2032,6 +2086,7 @@ func TestTheAnsweredRangesBetweenRemovedMessagesAreHeldToTheBound(t *testing.T) 
 		}
 	}
 }
+
 func TestTheRangesThatNoFrameSettlesAreHeldToTheBound(t *testing.T) {
 	t.Parallel()
 	const bound, rounds = 2, 4
@@ -2215,15 +2270,18 @@ func newFloorRig(created time.Time) *floorRig {
 	rig.start(created)
 	return rig
 }
+
 func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerStart) bus.SessionConsumerStart {
 	started, publish := m.recordRelayStart(run, start)
 	publish()
 	return started
 }
+
 func makes(m *sessionRelays, run *relayRun, start bus.SessionConsumerStart) bus.SessionConsumerStart {
 	createsOwn(m, run, start)
 	return m.relayStarted(run, start)
 }
+
 func createsOwn(m *sessionRelays, run *relayRun, start bus.SessionConsumerStart) {
 	create := &bus.SentCreate{Plan: start}
 	create.Sends()
@@ -2231,9 +2289,11 @@ func createsOwn(m *sessionRelays, run *relayRun, start bus.SessionConsumerStart)
 	m.looks.look(run.sessionID, consumerLook{by: lookRestart, relay: run.relay.looks, runID: run.id, start: start,
 		steps: []bus.SessionConsumerStep{{Kind: bus.ConsumerCreateSent, Create: create}}})
 }
+
 func (r *floorRig) start(created time.Time) {
 	r.relays.relayStarted(r.run, bus.SessionConsumerStart{StreamID: floorStream, CreatedAt: created})
 }
+
 func (r *floorRig) frame(streamID string, seq uint64) *relayFrame {
 	frame := &relayFrame{run: r.run, streamID: streamID, streamSeq: seq, relay: r.run.relay, whole: &relayToken{}}
 	r.relays.framesMu.Lock()
@@ -2242,6 +2302,7 @@ func (r *floorRig) frame(streamID string, seq uint64) *relayFrame {
 	r.relays.framePublished(frame, true)
 	return frame
 }
+
 func (r *floorRig) reply(frame *relayFrame, replies ...string) {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
@@ -2249,12 +2310,15 @@ func (r *floorRig) reply(frame *relayFrame, replies ...string) {
 		r.relays.replyCountedLocked(frame.whole, frame.relay, frame.identity, reply, true, false, false, "")
 	}
 }
+
 func (r *floorRig) complete(streamID string, seqs ...uint64) {
 	for _, seq := range seqs {
 		r.reply(r.frame(streamID, seq), bus.RelayReplyReceived, bus.RelayReplyDone)
 	}
 }
+
 func (r *floorRig) offer(floor relayConsumerFloor) { r.relays.floorOffered(r.run, floor) }
+
 func (r *floorRig) done(streamID string) []seqRange {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
@@ -2263,11 +2327,13 @@ func (r *floorRig) done(streamID string) []seqRange {
 	}
 	return nil
 }
+
 func (r *floorRig) view() relayView {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
 	return viewOf(r.run.relay)
 }
+
 func (r *floorRig) requireDone(t *testing.T, what, streamID string, want ...seqRange) {
 	t.Helper()
 	if done := r.done(streamID); !slices.Equal(done, want) {
@@ -2900,6 +2966,7 @@ func TestEveryConsumerDeleteCountsWhatItsConsumerOwed(t *testing.T) {
 		})
 	}
 }
+
 func httptestDelete(t *testing.T, mux http.Handler, path string) int {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -3066,10 +3133,12 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 		})
 	}
 }
+
 func sentFrame(t *testing.T) (*outcomeRig, *sessionStandIn, relayedFrame) {
 	t.Helper()
 	return sentFrameOver(t, newOutcomeRig(t))
 }
+
 func sentFrameOver(t *testing.T, rig *outcomeRig) (*outcomeRig, *sessionStandIn, relayedFrame) {
 	t.Helper()
 	rig.relays.setOwned(true)
@@ -3083,6 +3152,7 @@ func sentFrameOver(t *testing.T, rig *outcomeRig) (*outcomeRig, *sessionStandIn,
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 1})
 	return rig, standIn, frames[0]
 }
+
 func tooLargeRow(t *testing.T) {
 	rig := newTooLargeOutcomeRig(t, "ses_outcome_too_large")
 	notice := rig.notice(t)
@@ -3092,6 +3162,7 @@ func tooLargeRow(t *testing.T) {
 	awaitCounts(t, rig.counted.met, want.of(sentOutcome))
 	requireCounts(t, rig.counted.met, want)
 }
+
 func sessionGoneRow(t *testing.T) *metrics.Registry {
 	t.Helper()
 	rig := newSweepRig(t)
@@ -3115,6 +3186,7 @@ func sessionGoneRow(t *testing.T) *metrics.Registry {
 	awaitCounts(t, met, outcomeCounts{expirySeries(expirySessionGone): 2})
 	return met
 }
+
 func keptHourRow(t *testing.T) *metrics.Registry {
 	t.Helper()
 	rig := newHourRig(t)
@@ -3132,6 +3204,7 @@ func keptHourRow(t *testing.T) *metrics.Registry {
 	awaitCounts(t, met, outcomeCounts{outcomeSeries(outcomeDeadLetter): 1, expirySeries(expiryKeptHour): 1})
 	return met
 }
+
 func edgeRefusalRow(reason string) func(t *testing.T) {
 	return func(t *testing.T) {
 		var met *metrics.Registry
@@ -3187,6 +3260,7 @@ func edgeRefusalRow(reason string) func(t *testing.T) {
 		awaitCounts(t, met, outcomeCounts{outcomeSeries(outcomeSent): 1})
 	}
 }
+
 func privateRefusalRow(reason string) func(t *testing.T) {
 	return func(t *testing.T) {
 		rig := newPrivateRig(t)
@@ -3211,6 +3285,7 @@ func privateRefusalRow(reason string) func(t *testing.T) {
 		awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 1})
 	}
 }
+
 func ownSubjectRefusalRow(reason string) func(t *testing.T) {
 	return func(t *testing.T) {
 		rig := startOutcomeRig(t)
@@ -3248,6 +3323,7 @@ func ownSubjectRefusalRow(reason string) func(t *testing.T) {
 		requireCounts(t, rig.met, outcomeCounts{refusalSeries("other"): 0})
 	}
 }
+
 func sourceRefusalRow(reason string) func(t *testing.T) {
 	return func(t *testing.T) {
 		rig := sourceRuleRig(t, true)
@@ -3269,6 +3345,7 @@ func sourceRefusalRow(reason string) func(t *testing.T) {
 		awaitCounts(t, rig.harness.metrics, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(reason): 1})
 	}
 }
+
 func socketRefusal(t *testing.T) (*outcomeRig, <-chan *natsgo.Msg) {
 	t.Helper()
 	rig := newEdgeOutcomeRig(t)
@@ -3329,6 +3406,7 @@ func newLoopGate(t *testing.T, relays *sessionRelays) *loopGate {
 	t.Cleanup(gate.release)
 	return gate
 }
+
 func (g *loopGate) hold() {
 	if !g.armed.CompareAndSwap(true, false) {
 		return
@@ -3339,13 +3417,16 @@ func (g *loopGate) hold() {
 	case <-g.released:
 	}
 }
+
 func (g *loopGate) release() { g.once.Do(func() { close(g.released) }) }
+
 func (g *loopGate) holdLoop(t *testing.T, relays *sessionRelays) {
 	t.Helper()
 	g.armed.Store(true)
 	relays.enqueue("ses_outcome_loop_wake_"+id.New(), relayCheck, 0, relayConsumerFloor{})
 	testwait.Receive(t, "the relay loop to hold before its ownership drain", g.reached)
 }
+
 func ownershipLines(rig *outcomeRig, relaying bool) int {
 	return len(linesIn(rig.harness.logs.String(), "session relays follow the receive-term election", map[string]any{"relaying": relaying}))
 }
@@ -3782,6 +3863,7 @@ func TestAProgramsMessageThatNamesARoleIsTheFollowersOutcome(t *testing.T) {
 		})
 	}
 }
+
 func stopRelays(t *testing.T, rig *relayRig) {
 	t.Helper()
 	testwait.Returns(t, "the relays' stop to return", func() { rig.relays.stop(context.Background()) })

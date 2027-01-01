@@ -125,6 +125,7 @@ func (rows *refusalRows) on(t *testing.T, read func(t *testing.T) string) {
 		}
 	}
 }
+
 func (rows *refusalRows) row(t *testing.T, cause refusal.Cause, refuse func(t *testing.T) map[refusal.Cause]int) {
 	t.Helper()
 	before := refusalCounts(t, rows.read(t))
@@ -167,9 +168,11 @@ func (rows *refusalRows) requireCode(t *testing.T, what, body string) {
 		t.Errorf("%s (the row of %s) answered %s (%v), want code %q", what, rows.cause, body, err, want)
 	}
 }
+
 func oneRefusal(cause refusal.Cause) map[refusal.Cause]int {
 	return map[refusal.Cause]int{cause: 1}
 }
+
 func refusalCounts(t *testing.T, text string) map[string]int64 {
 	t.Helper()
 	counts := map[string]int64{}
@@ -182,6 +185,7 @@ func refusalCounts(t *testing.T, text string) map[string]int64 {
 	}
 	return counts
 }
+
 func seriesOf(t *testing.T, text, metric string) map[string]float64 {
 	t.Helper()
 	samples := map[string]float64{}
@@ -217,6 +221,7 @@ func liveRequestContext(t *testing.T) (context.Context, context.CancelFunc) {
 		cancel()
 	}
 }
+
 func dialLive(t *testing.T, address string) net.Conn {
 	t.Helper()
 	conn := dialProxyTest(t, address)
@@ -225,12 +230,14 @@ func dialLive(t *testing.T, address string) net.Conn {
 	}
 	return conn
 }
+
 func newListenerTestHTTPClient(t *testing.T) *http.Client {
 	t.Helper()
 	transport := &http.Transport{}
 	t.Cleanup(transport.CloseIdleConnections)
 	return &http.Client{Transport: transport}
 }
+
 func processMetrics(port int) func(t *testing.T) string {
 	return func(t *testing.T) string {
 		t.Helper()
@@ -243,6 +250,7 @@ func processMetrics(port int) func(t *testing.T) string {
 		return body
 	}
 }
+
 func readMetrics(ctx context.Context, port int) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, liveRequestBound)
 	defer cancel()
@@ -259,6 +267,7 @@ func readMetrics(ctx context.Context, port int) (string, error) {
 	}
 	return body, nil
 }
+
 func countsRefusals(deps *listenerDeps) func(t *testing.T, cause refusal.Cause, times int64) {
 	met := metrics.New()
 	deps.registrationRefusals = newRegistrationRefusals(met)
@@ -276,6 +285,7 @@ func countsRefusals(deps *listenerDeps) func(t *testing.T, cause refusal.Cause, 
 		}
 	}
 }
+
 func chainMetrics(met *metrics.Registry) func(t *testing.T) string {
 	return func(t *testing.T) string {
 		recorder := httptest.NewRecorder()
@@ -283,7 +293,9 @@ func chainMetrics(met *metrics.Registry) func(t *testing.T) string {
 		return recorder.Body.String()
 	}
 }
+
 func listenerOrigin(port int) string { return "http://127.0.0.1:" + strconv.Itoa(port) }
+
 func postRegistration(t *testing.T, origin, method, body string, edits ...func(*http.Request)) (int, string) {
 	t.Helper()
 	status, answer, err := sendRegistration(t, origin, method, body, edits...)
@@ -292,6 +304,7 @@ func postRegistration(t *testing.T, origin, method, body string, edits ...func(*
 	}
 	return status, answer
 }
+
 func sendRegistration(t *testing.T, origin, method, body string, edits ...func(*http.Request)) (int, string, error) {
 	t.Helper()
 	ctx, cancel := liveRequestContext(t)
@@ -308,6 +321,7 @@ func sendRegistration(t *testing.T, origin, method, body string, edits ...func(*
 	}
 	return listenerTestRequest(request)
 }
+
 func listenerTestRequest(request *http.Request) (int, string, error) {
 	transport := &http.Transport{}
 	defer transport.CloseIdleConnections()
@@ -323,9 +337,11 @@ func listenerTestRequest(request *http.Request) (int, string, error) {
 	}
 	return response.StatusCode, string(answer), nil
 }
+
 func bearer(token string) func(*http.Request) {
 	return func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+token) }
 }
+
 func dpop(t *testing.T, caller *ciphertokentest.Caller, origin, token string) func(*http.Request) {
 	return func(r *http.Request) {
 		signed := caller.Signed(t, r.Method, origin+subscribeRoute, token)
@@ -333,16 +349,19 @@ func dpop(t *testing.T, caller *ciphertokentest.Caller, origin, token string) fu
 		r.Header.Set("DPoP", signed.Header.Get("DPoP"))
 	}
 }
+
 func requireAnswer(t *testing.T, what string, status int, body string, wantStatus int, text string) {
 	t.Helper()
 	if status != wantStatus || !strings.Contains(body, text) {
 		t.Fatalf("%s answered %d %s, want %d naming %q", what, status, body, wantStatus, text)
 	}
 }
+
 func requireRecorded(t *testing.T, what string, recorder *httptest.ResponseRecorder, wantStatus int, text string) {
 	t.Helper()
 	requireAnswer(t, what, recorder.Code, recorder.Body.String(), wantStatus, text)
 }
+
 func notReadyRefusals(t *testing.T, binary string, rows *refusalRows) {
 	started := listenertest.Start(t, listenertest.Options{Binary: binary, NATSURL: "nats://" + testport.Refused(t), MachineID: "refusals-not-ready", Token: listenerTestToken, Unprovisioned: true})
 	listeningAddr(t, started.Process)
@@ -354,6 +373,7 @@ func notReadyRefusals(t *testing.T, binary string, rows *refusalRows) {
 		return oneRefusal(refusal.NotReady)
 	})
 }
+
 func openAndEdgeRefusals(t *testing.T, binary string, rows *refusalRows) {
 	uri := testnats.URL(t)
 	started := listenertest.Start(t, listenertest.Options{Binary: binary, NATSURL: uri, MachineID: "refusals-open"})
@@ -511,6 +531,7 @@ func openAndEdgeRefusals(t *testing.T, binary string, rows *refusalRows) {
 		return oneRefusal(refusal.EdgeReleaseFailed)
 	})
 }
+
 func brokerRefusals(t *testing.T, binary string, rows *refusalRows) {
 	server, _ := testnats.Start(t)
 	gate := testnats.StartGate(t, server)
@@ -672,6 +693,7 @@ func brokerRefusals(t *testing.T, binary string, rows *refusalRows) {
 		return made
 	})
 }
+
 func identityRefusals(t *testing.T, binary string, rows *refusalRows) {
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "refusals-key")
@@ -713,6 +735,7 @@ func identityRefusals(t *testing.T, binary string, rows *refusalRows) {
 		return made
 	})
 }
+
 func brokerRequiredRefusals(t *testing.T, binary string, rows *refusalRows) {
 	uri := testnats.URL(t)
 	listenertest.Provision(t, uri, nil)
@@ -762,6 +785,7 @@ func brokerRequiredRefusals(t *testing.T, binary string, rows *refusalRows) {
 		return map[refusal.Cause]int{refusal.BrokerTokenRequired: 2}
 	})
 }
+
 func grantRefusals(t *testing.T, binary string, rows *refusalRows) {
 	const machineID = "refusals-granted"
 	seed, public := testnats.User(t)
@@ -784,6 +808,7 @@ func grantRefusals(t *testing.T, binary string, rows *refusalRows) {
 		return oneRefusal(refusal.NoGrant)
 	})
 }
+
 func payloadRefusals(t *testing.T, binary string, rows *refusalRows) {
 	const maxPayload = 64 << 10
 	_, uri := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\n", maxPayload), []string{"-js"}, true)
@@ -801,6 +826,7 @@ func payloadRefusals(t *testing.T, binary string, rows *refusalRows) {
 		return oneRefusal(refusal.TooLarge)
 	})
 }
+
 func refusedThrough(t *testing.T, handler http.Handler, body string) subscribeRefusal {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -851,6 +877,7 @@ func TestAPrivateRoleReleaseThatFailsCountsItsCause(t *testing.T) {
 		return oneRefusal(refusal.EdgeReleaseFailed)
 	})
 }
+
 func privateRoleHolder(t *testing.T, refusals *registrationRefusals, sessionID string) (*privateRig, string) {
 	t.Helper()
 	rig := newPrivateRig(t)
@@ -881,14 +908,17 @@ func startRelayedSession(t *testing.T, machineID, sessionID string, rule listene
 	relayed.register(t)
 	return relayed
 }
+
 func (s *relayedSession) register(t *testing.T) {
 	t.Helper()
 	registerAsTheClientDoes(t, s.listener.port, consumerRegistration(s.sessionID, "epoch-1"))
 }
+
 func (s *relayedSession) store(t *testing.T, text string) {
 	t.Helper()
 	publish(t, s.publisher, newEnvelope("agent", contracts.LegacyAgentSubject(s.sessionID), text))
 }
+
 func (s *relayedSession) requireRelayed(t *testing.T, when string) {
 	t.Helper()
 	requireFrameOf(t, s.standIn, s.publisher, s.sessionID, "relayed "+when)
@@ -903,6 +933,7 @@ func readConsumerSeries(t *testing.T, port int) consumerSeries {
 	t.Helper()
 	return consumerSeriesIn(t, processMetrics(port)(t))
 }
+
 func consumerSeriesIn(t *testing.T, text string) consumerSeries {
 	t.Helper()
 	series := consumerSeries{
@@ -920,6 +951,7 @@ func consumerSeriesIn(t *testing.T, text string) consumerSeries {
 	}
 	return series
 }
+
 func requireRestarts(t *testing.T, what string, series consumerSeries, want map[string]float64) {
 	t.Helper()
 	for reason, count := range series.restarts {
@@ -928,6 +960,7 @@ func requireRestarts(t *testing.T, what string, series consumerSeries, want map[
 		}
 	}
 }
+
 func (s *relayedSession) loseConsumer(t *testing.T) consumerSeries {
 	t.Helper()
 	s.requireRelayed(t, "before its consumer is deleted")
@@ -1009,6 +1042,7 @@ func TestARelayRestartWithAnUnacknowledgedFrameCountsOnlyAConsumerItMakesAgain(t
 		})
 	}
 }
+
 func restartWithAnUnacknowledgedFrame(t *testing.T, name string, again bool, want map[string]float64) {
 	var answerCopies atomic.Bool
 	s := startRelayedSession(t, "consumer-"+name, "ses_consumer_"+name, func(frame listenertest.Frame) []string {
@@ -1073,6 +1107,7 @@ func TestARelayStartThatKeepsItsConsumerIsNoRestart(t *testing.T) {
 		t.Fatalf("the kept consumer counted %g finds of no consumer and %g sessions without one, want none", series.missing, series.without)
 	}
 }
+
 func moveAnswer(sessionID, priorPrincipal, priorKey string, mover *ciphertokentest.Caller) ciphertoken.Introspection {
 	answer := sessionAnswer(sessionID, "outside-person@example.test", mover.JKT())
 	answer.PersonPod, answer.SandboxUID = true, "019a0000-0000-7000-8000-00000000ca0b"

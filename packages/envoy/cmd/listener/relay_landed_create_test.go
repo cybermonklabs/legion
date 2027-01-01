@@ -38,6 +38,7 @@ type landedCreateRig struct {
 	held  atomic.Pointer[testnats.HeldReplies]
 	lines *cmdtest.LockedBuffer
 }
+
 type landedRestart struct {
 	start   bus.SessionConsumerStart
 	pull    *bus.SessionPull
@@ -79,6 +80,7 @@ func newLandedCreateRig(t *testing.T, mode consumernames.Mode) (*landedCreateRig
 	r.playsWhatTheWalkPlays(t, mode)
 	return r, r.info(t)
 }
+
 func (r *landedCreateRig) info(t *testing.T) *jetstream.ConsumerInfo {
 	t.Helper()
 	info, err := r.deps.consumers.consumers.Info(testwait.Context(t), landedCreateSession)
@@ -87,6 +89,7 @@ func (r *landedCreateRig) info(t *testing.T) *jetstream.ConsumerInfo {
 	}
 	return info
 }
+
 func (r *landedCreateRig) pullNow(t *testing.T) *bus.SessionPull {
 	t.Helper()
 	pull, err := r.deps.consumers.consumers.Pull(testwait.Context(t), landedCreateSession, r.info(t).Name)
@@ -95,6 +98,7 @@ func (r *landedCreateRig) pullNow(t *testing.T) *bus.SessionPull {
 	}
 	return pull
 }
+
 func (r *landedCreateRig) takeHeld(t *testing.T, pull *bus.SessionPull) {
 	t.Helper()
 	if _, err := pull.Next(testwait.Context(t)); err != nil {
@@ -107,15 +111,18 @@ func (r *landedCreateRig) takeHeld(t *testing.T, pull *bus.SessionPull) {
 	})
 	r.leavesRequest(t)
 }
+
 func (r *landedCreateRig) leavesRequest(t *testing.T) {
 	t.Helper()
 	leavePullWaitingOn(t, r.admin, r.info(t).Name)
 }
+
 func (l *consumerLooks) relaysBy(relays func(sessionID string) (bool, relayCancelReason, uint64)) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.relays = relays
 }
+
 func (m *sessionRelays) looksAsHolder() {
 	m.looks.relaysBy(func(sessionID string) (bool, relayCancelReason, uint64) {
 		entry, order, err := m.sessions.GetOrdered(sessionID)
@@ -128,11 +135,13 @@ func (m *sessionRelays) looksAsHolder() {
 		return true, relayCancelUnknown, order
 	})
 }
+
 func (r *landedCreateRig) relayFoundNone(t *testing.T) {
 	t.Helper()
 	r.deps.consumers.consumerCounts.foundNone(testwait.Context(t), landedCreateSession)
 	r.relays.looks.look(landedCreateSession, consumerLook{by: lookRestart, pauses: true})
 }
+
 func (r *landedCreateRig) restart(t *testing.T) landedRestart {
 	t.Helper()
 	start, pull, outcome := r.relays.restart(testwait.Context(t), r.run)
@@ -141,6 +150,7 @@ func (r *landedCreateRig) restart(t *testing.T) landedRestart {
 	}
 	return landedRestart{start: start, pull: pull, outcome: outcome}
 }
+
 func (r *landedCreateRig) restartWithheld(t *testing.T, stall *subjectStallRelay, request string, during func() (answer []byte)) landedRestart {
 	t.Helper()
 	stall.pass(`"subjects_filter"`)
@@ -156,14 +166,17 @@ func (r *landedCreateRig) restartWithheld(t *testing.T, stall *subjectStallRelay
 	}
 	return testwait.Receive(t, "the restart to end", restarted)
 }
+
 func (r *landedCreateRig) restartReading(t *testing.T, during func() (answer []byte)) landedRestart {
 	t.Helper()
 	return r.restartWithheld(t, r.reads, "$JS.API.STREAM.INFO."+bus.Stream, during)
 }
+
 func (r *landedCreateRig) restartMisread(t *testing.T) landedRestart {
 	t.Helper()
 	return r.restartReading(t, func() []byte { return anotherStreamAnswer })
 }
+
 func (r *landedCreateRig) requireReadings(t *testing.T, wrote []map[string]any, run string, boundary uint64, readings ...uint64) {
 	t.Helper()
 	for i, reading := range readings {
@@ -177,6 +190,7 @@ func (r *landedCreateRig) createsConsumer(t *testing.T, name string, config jets
 	t.Helper()
 	return createConsumerOn(t, r.admin, name, config, start, filters)
 }
+
 func createConsumerOn(t *testing.T, conn *natsgo.Conn, name string, config jetstream.ConsumerConfig, start uint64, filters []string) error {
 	t.Helper()
 	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
@@ -212,6 +226,7 @@ func (r *landedCreateRig) createRead(t *testing.T, since uint64) uint64 {
 	}
 	return stored.Sequence
 }
+
 func answerLost() error { return errors.New("the create's answer was lost") }
 
 var errCreateRefused = &jetstream.APIError{Code: http.StatusBadRequest, ErrorCode: 10026, Description: "maximum consumers limit reached"}
@@ -219,6 +234,7 @@ var errCreateRefused = &jetstream.APIError{Code: http.StatusBadRequest, ErrorCod
 func (r *landedCreateRig) holdRecordWrites() {
 	r.held.Store(r.hold.Hold("$KV." + consumernames.SessionBucket + "."))
 }
+
 func (r *landedCreateRig) restartUnanswered(t *testing.T, replaced *jetstream.ConsumerInfo) {
 	t.Helper()
 	restarted := make(chan landedRestart, 1)
@@ -259,6 +275,7 @@ func (r *landedCreateRig) requireRestarts(t *testing.T, what string, want map[st
 	}
 	return wrote
 }
+
 func (r *landedCreateRig) nameStream(t *testing.T, id string) {
 	t.Helper()
 	info, err := r.harness.client.JS().StreamInfo(bus.Stream)
@@ -314,6 +331,7 @@ func TestALandedCreateRaisesTheBoundaryOfTheStreamItsConsumerIsFoundOn(t *testin
 		})
 	}
 }
+
 func (r *floorRig) boundary(streamID string) uint64 {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()

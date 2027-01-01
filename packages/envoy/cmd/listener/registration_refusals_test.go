@@ -83,6 +83,7 @@ func TestTheRefusalCausesAreTheDocsList(t *testing.T) {
 		}
 	})
 }
+
 func refusalCausesDiffer(listed, labels map[string]bool) []string {
 	var differs []string
 	for cause, faultOnly := range labels {
@@ -119,6 +120,7 @@ func TestOnlyTheRegistrationRoutesRefusalsAreCounted(t *testing.T) {
 		}
 	}
 }
+
 func (rig *sessionConsumerRig) relaysItsSessions() {
 	relayed := func(entry session.SessionEntry) bool { return entry.MachineID == rig.harness.config.machineID }
 	looks := &consumerLooks{relayed: relayed, write: func([]relayRecreation) {}}
@@ -179,6 +181,7 @@ func (c *errReadContext) Err() error {
 	c.once.Do(c.afterRead)
 	return err
 }
+
 func TestAMissingConsumerDiscoveryCannotRestoreAStoppedRelaysGauge(t *testing.T) {
 	t.Parallel()
 	met := metrics.New()

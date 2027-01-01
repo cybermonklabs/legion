@@ -106,6 +106,7 @@ func TestARecreationIsReportedByOneProcess(t *testing.T) {
 		}
 	}
 }
+
 func TestADeleteReportsTheRecreationItFinds(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
@@ -144,6 +145,7 @@ func TestADeleteReportsTheRecreationItFinds(t *testing.T) {
 		}
 	}
 }
+
 func TestADeleteLooksAtEachConsumerThatItReads(t *testing.T) {
 	t.Parallel()
 	const (

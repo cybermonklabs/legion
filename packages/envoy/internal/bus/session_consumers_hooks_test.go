@@ -50,6 +50,7 @@ func TestAPullWaitsForNoReturnedMessageBehindANewerOne(t *testing.T) {
 	}
 	requireNext(t, again, later, "the newer message, kept for the first Next")
 }
+
 func TestARestartWhoseConsumerIsRemovedUnderItLosesNoMessage(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -469,6 +470,7 @@ func TestARestartThatReplacesAConsumerMadeAgainStartsAfterTheFloorItReadFirst(t 
 		})
 	}
 }
+
 func startAgain(t *testing.T, server *testnats.Server, config string, clients ...*Client) {
 	t.Helper()
 	reconnects := make([]uint64, len(clients))
@@ -483,6 +485,7 @@ func startAgain(t *testing.T, server *testnats.Server, config string, clients ..
 		})
 	}
 }
+
 func foundSteps(start SessionConsumerStart) int {
 	reads := 0
 	for _, step := range start.Steps {
@@ -492,6 +495,7 @@ func foundSteps(start SessionConsumerStart) int {
 	}
 	return reads
 }
+
 func TestARestartLeavesNoShortAckWaitUnderAnotherRelaysPull(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -543,6 +547,7 @@ func TestARestartLeavesNoShortAckWaitUnderAnotherRelaysPull(t *testing.T) {
 	}
 	requireAckWait(t, consumers, session, consumers.ackWait)
 }
+
 func TestARestartWaitsForASecondUpdateThatTakesTheServerThreeSeconds(t *testing.T) {
 	t.Parallel()
 	const session, took = "ses_slow_second_update", 3100 * time.Millisecond
@@ -586,6 +591,7 @@ func TestARestartWaitsForASecondUpdateThatTakesTheServerThreeSeconds(t *testing.
 	requireAckWait(t, consumers, session, consumers.ackWait)
 	requirePutBack(t, consumers, session, filters, start, held)
 }
+
 func TestARestartAfterOneWhoseFirstUpdateIsStillUnderWayPutsTheAckWaitBack(t *testing.T) {
 	t.Parallel()
 	const session = "ses_late_first_update"
@@ -1519,6 +1525,7 @@ func newMadeAgainRig(t *testing.T, mode consumernames.Mode) *madeAgainRig {
 	r.consumers = consumers
 	return r
 }
+
 func (r *madeAgainRig) makeStream(t *testing.T) *Client {
 	t.Helper()
 	client, err := ConnectOwningStream([]string{r.uri}, answered(t)...)
@@ -1529,6 +1536,7 @@ func (r *madeAgainRig) makeStream(t *testing.T) *Client {
 	t.Cleanup(client.Close)
 	return client
 }
+
 func (r *madeAgainRig) replaceStream(t *testing.T) {
 	t.Helper()
 	if err := r.owner.JS().DeleteStream(Stream); err != nil {
@@ -1536,6 +1544,7 @@ func (r *madeAgainRig) replaceStream(t *testing.T) {
 	}
 	r.owner = r.makeStream(t)
 }
+
 func (r *madeAgainRig) onceBeforeCreate(do func()) {
 	r.consumers.SetCreateFault(func(string) error {
 		r.consumers.SetCreateFault(nil)
@@ -1543,12 +1552,14 @@ func (r *madeAgainRig) onceBeforeCreate(do func()) {
 		return nil
 	})
 }
+
 func (r *madeAgainRig) afterCreate(do func()) {
 	r.onceBeforeCreate(func() {
 		r.onSend = do
 		r.armed.Store(true)
 	})
 }
+
 func (r *madeAgainRig) restarts(ctx context.Context, session string, filters []string, between func()) (SessionConsumerStart, error) {
 	start, err := r.consumers.RestartAtFloor(ctx, session, filters)
 	if err != nil {
@@ -1559,6 +1570,7 @@ func (r *madeAgainRig) restarts(ctx context.Context, session string, filters []s
 	}
 	return r.consumers.client.OnItsStream(ctx, start)
 }
+
 func (r *madeAgainRig) nameStream(t *testing.T, id string) {
 	t.Helper()
 	info, err := r.owner.JS().StreamInfo(Stream)
@@ -1575,6 +1587,7 @@ func (r *madeAgainRig) nameStream(t *testing.T, id string) {
 		t.Fatalf("name the stream %q: %v", id, err)
 	}
 }
+
 func (r *madeAgainRig) awaiting(t *testing.T, session string, acked int) (name string, held uint64) {
 	t.Helper()
 	agent := contracts.LegacyAgentSubject(session)
@@ -1769,6 +1782,7 @@ func TestACreatedConsumerLostWithItsStreamLeavesNoStartForTheNewStream(t *testin
 		t.Fatalf("the registration's consumer = %+v, %v; want a start at the new stream's first message, %d", start, err, first)
 	}
 }
+
 func TestOnlyARestartsCreateReadsTheStreamAgain(t *testing.T) {
 	t.Parallel()
 	const session = "ses_stream_reads"

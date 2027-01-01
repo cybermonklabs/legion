@@ -25,6 +25,7 @@ func (r *landedCreateRig) createThen(t *testing.T, config jetstream.ConsumerConf
 	t.Helper()
 	r.createThrough(t, r.deps.consumers.consumers, config, start, filters, then)
 }
+
 func (r *landedCreateRig) createThrough(t *testing.T, consumers *bus.SessionConsumers, config jetstream.ConsumerConfig, start uint64, filters []string, then func() error) {
 	t.Helper()
 	consumers.SetCreateFault(func(name string) error {
@@ -337,6 +338,7 @@ func TestTheReadOfTheStreamAfterACreateLeavesTheRelayItsStart(t *testing.T) {
 		}
 	}
 }
+
 func TestARecreationARestartLeftUnfinishedIsReportedOnce(t *testing.T) {
 	t.Parallel()
 	const (
@@ -516,6 +518,7 @@ func TestARecreationThatVanishedCountsOnce(t *testing.T) {
 		})
 	}
 }
+
 func TestARegistrationsUnansweredCreateCountsOnce(t *testing.T) {
 	t.Parallel()
 	const (

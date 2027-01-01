@@ -89,6 +89,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		}
 	})
 }
+
 func TestAFreshRestartCreatesAnOpenReplacesCandidateAtItsSavedStartAfterTheServerRemovedTheCurrent(t *testing.T) {
 	t.Parallel()
 	owner, consumers, store := freshSessionConsumersOnStream(t)
