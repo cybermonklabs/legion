@@ -188,6 +188,17 @@ func TestThePrivateCopyIsMadeUnderTheRolesOwnDirectory(t *testing.T) {
 	}
 }
 
+func TestAGuardToldNoCopyBaseCopiesUnderTheRolesPrivateDirectoryOrElseTmp(t *testing.T) {
+	t.Parallel()
+	if g := New(Options{}); g.privateBase != PrivateCopyBase || g.privateFallback != "/tmp" {
+		t.Fatalf("a guard told no copy base copies under %q or else %q, want %s or else /tmp, never the caller's TMPDIR", g.privateBase, g.privateFallback, PrivateCopyBase)
+	}
+	own := t.TempDir()
+	if g := New(Options{PrivateCopyBase: own}); g.privateBase != own || g.privateFallback != own {
+		t.Fatalf("a guard told the copy base %s copies under %q or else %q, want only %s", own, g.privateBase, g.privateFallback, own)
+	}
+}
+
 //nolint:paralleltest // syscall.Umask in its umask row, which takes the owner's read off every file the process and its children make while it is set.
 func TestACopyFileIsWrittenOnlyWhereNothingIsAndOfItsModeExactly(t *testing.T) {
 	held := aHeldCheck()

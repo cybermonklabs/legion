@@ -403,7 +403,7 @@ test("tree-ask-rewrite-once: one press of Rewrite in the question's menu sends o
   const sent: string[] = [];
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname;
-    if (request.method() === "POST" && path.startsWith(`/api/v2/asks/${id}/`)) sent.push(path);
+    if (request.method() === "PUT" && path.startsWith(`/api/v2/asks/${id}/`)) sent.push(path);
   });
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
   const question = rowOf(page, `ask/${id}`);
@@ -411,8 +411,8 @@ test("tree-ask-rewrite-once: one press of Rewrite in the question's menu sends o
   await question.locator("[data-ask-menu-button]").click();
   const answered = page.waitForResponse(
     (response) =>
-      response.request().method() === "POST" &&
-      new URL(response.url()).pathname === `/api/v2/asks/${id}/rewrites`
+      response.request().method() === "PUT" &&
+      new URL(response.url()).pathname === `/api/v2/asks/${id}/rewrite`
   );
   await page.locator('[data-ask-menu] [data-ask-menu-item="rewrite"]').click();
   expect((await answered).status()).toBe(202);
@@ -420,5 +420,5 @@ test("tree-ask-rewrite-once: one press of Rewrite in the question's menu sends o
     .poll(async () => (await askNow(id)).rewrite?.state, { timeout: 30_000 })
     .toBe("rewritten");
   await page.waitForTimeout(1_000);
-  expect(sent, "one press, one request").toEqual([`/api/v2/asks/${id}/rewrites`]);
+  expect(sent, "one press, one request").toEqual([`/api/v2/asks/${id}/rewrite`]);
 });
