@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -226,11 +227,17 @@ func nativeStopRunQueued(t *testing.T, r *priorityWakeRig, c supervise.Claim) {
 	nativeStopRun(t, r, rows)
 }
 
+// stopEnded says that a start's run is done because a stop of its claim ended it.
+func stopEnded(err error) bool {
+	var done *finishedWith
+	return errors.As(err, &done) && done.stopped != ""
+}
+
 // nativeStopRun runs each row as the outbox does and then deletes it, as the outbox finishes a row it ran.
 func nativeStopRun(t *testing.T, r *priorityWakeRig, rows []record.OutboxRow) {
 	t.Helper()
 	for _, row := range rows {
-		if err := r.runner.execute(t.Context(), row); err != nil {
+		if err := r.runner.execute(t.Context(), row); err != nil && !stopEnded(err) {
 			t.Fatalf("execute the start row %d: %v", row.ID, err)
 		}
 		if _, err := r.pool.Exec(t.Context(), `delete from outbox where id = $1`, row.ID); err != nil {
