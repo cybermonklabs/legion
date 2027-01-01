@@ -180,15 +180,20 @@ func (l RowSecurityList) ownSources(name string) (waits, follows []string) {
 	}
 	for _, changed := range l[name].Changes {
 		if changed.Table == name {
-			follows = append(follows, rowAlias.ReplaceAllStringFunc(changed.On, func(alias string) string {
-				return map[string]string{"p.": "t.", "t.": "p."}[alias]
-			}))
+			follows = append(follows, turned(changed.On))
 		}
 	}
 	return waits, follows
 }
 
 var rowAlias = regexp.MustCompile(`\b[pt]\.`)
+
+// turned is a condition of an edge of Changes read from the other row: t is the row that takes the keys.
+func turned(condition string) string {
+	return rowAlias.ReplaceAllStringFunc(condition, func(alias string) string {
+		return map[string]string{"p.": "t.", "t.": "p."}[alias]
+	})
+}
 
 type followerStatements struct {
 	walk, fill string
@@ -443,7 +448,7 @@ func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retai
 			if read != nil {
 				thread = read.rows(rowOf("messages", "p.id = t.in_reply_to"), "unnest(p.parties)", "person", "p.project_key is null", stampPeople)
 			}
-			parties = "array(select distinct person from (select unnest(home.parties) as person union all " + thread + ") thread where person like 'person:%' order by person)"
+			parties = "array(select distinct person from (select unnest(home.parties) as person union all " + thread + table.unseenRecipientReaders() + ") thread where " + table.threadReader("person") + " order by person)"
 		}
 		selected = append(selected, "case when home.project is null then home.owner end as key_"+table.OwnerColumn(), "case when home.project is null then "+parties+" end as key_"+table.PartiesColumn())
 	}
@@ -557,7 +562,7 @@ func (l RowSecurityList) writerKeys(name string) string {
 	}
 	keys := "public." + function + "((" + table.writerActor() + ")::jsonb, t.writer_project, t.writer_person, coalesce(t.writer_recorded, false), (" + owner + ")::text, (" + recipient + ")::text"
 	if table.Recipient != "" {
-		keys += ", t.recipient_decided is not null, t.recipient_project, t.recipient_person"
+		keys += ", t.recipient_decided is not null, " + table.decidedRecipient("t.recipient_project") + ", " + table.decidedRecipient("t.recipient_person")
 	}
 	keys += ", t.writer_origin"
 	return keys + ")"

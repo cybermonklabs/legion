@@ -353,14 +353,9 @@ func callerWrites() map[string]callerRequest {
 		func(record string) any {
 			return map[string]any{"record_id": record, "dismissed_by": "alice", "dismissed_at": "2026-11-19T00:00:00Z"}
 		}))
-	revoke := func(path string) callerWrite {
-		return func(*testing.T, *testserver.RouteTour) callerSend {
-			return callerSend{target: path + uuid.NewString() + "/revoke"}
-		}
-	}
-	add("POST /api/v1/credential-grants/{id}/revoke", revoke("/api/v1/credential-grants/"))
-	add("POST /api/v1/machine-logins/{id}/revoke", revoke("/api/v1/machine-logins/"))
-	add("POST /api/v1/signins/{id}/revoke", revoke("/api/v1/signins/"))
+	add("POST /api/v1/credential-grants/{id}/revoke", func(*testing.T, *testserver.RouteTour) callerSend {
+		return callerSend{target: "/api/v1/credential-grants/" + uuid.NewString() + "/revoke"}
+	})
 
 	daemon := map[string]any{"state_url": "http://legion-tour.example:13370"}
 	settings := map[string]any{
@@ -449,6 +444,13 @@ func callerWrites() map[string]callerRequest {
 	plain("PUT /api/v1/artifacts/_test/safe-delete", map[string]any{})
 	plain("PUT /api/v1/artifacts/_test/room-faults", map[string]any{})
 	plain("PUT /api/v1/artifacts/_test/room-limit", map[string]any{"full": false})
+	add("POST /api/v2/issues/{key}/check-in/reminders", func(t *testing.T, tour *testserver.RouteTour) callerSend {
+		issueKey, id := testserver.TourDueCheckInOf(t, tour, apitest.TourSession)
+		return callerSend{target: "/api/v2/issues/" + issueKey + "/check-in/reminders", body: map[string]any{"check_in_id": id}}
+	})
+	hook("POST /api/v1/check-ins/_test/clock", func(_ *testing.T, _ *testserver.RouteTour, pattern string) callerSend {
+		return callerSend{target: pattern, body: map[string]any{"offset_seconds": 0}}
+	})
 	hook("POST /api/v1/issues/{key}/_test/events", func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend {
 		return callerSend{target: strings.ReplaceAll(pattern, "{key}", tour.Issue(t).Key),
 			body: map[string]any{"type": "artifact.restored", "payload": map[string]any{}}}

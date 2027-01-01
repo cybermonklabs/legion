@@ -2178,7 +2178,7 @@ test("the live thread keeps the transcript's order when it merges stored message
   ).toEqual(["Context first", "Card written after the context", "Stored earlier", "Stored later"]);
 });
 
-test("the first live turn shows a disabled earlier-turn control until the replay settles it", async () => {
+test("the first live turn shows an earlier-turn control that waits, out of the Tab order, until the replay settles it", async () => {
   const read = spyOn(api, "getAgentStreamHistory").mockRejectedValue(
     new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER" })
   );
@@ -2195,7 +2195,9 @@ test("the first live turn shows a disabled earlier-turn control until the replay
   const live = userFrame(3, 3, "A turn before the replay");
   view.frame(live);
   const control = await thread.findByRole("button", { name: "Load earlier turns" });
-  expect(control).toHaveProperty("disabled", true);
+  expect(control).toHaveAttribute("aria-disabled", "true");
+  expect(control).toHaveAttribute("tabindex", "-1");
+  await userEvent.setup().click(control);
   expect(read).not.toHaveBeenCalled();
 
   answer(sockets.latest(), [live]);
@@ -5269,6 +5271,18 @@ test("the live view says a session advertising no delivery mode takes no message
   });
   await screen.findByRole("combobox", { name: "Delivery mode" });
   expect(screen.queryByTestId("agent-takes-no-messages")).not.toBeInTheDocument();
+
+  cleanup();
+  for (const spy of spies.splice(0)) spy.mockRestore();
+  const recorded = renderLiveView({
+    agentState: {},
+    agents: [{ ...agent, capabilities: [], from_record: true }],
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+  });
+  await statesRead(recorded);
+  await modeSettled("steer");
+  expect(screen.queryByTestId("agent-takes-no-messages")).not.toBeInTheDocument();
 });
 
 test("the live view says the session may have ended only from a current agent list", async () => {
@@ -7152,6 +7166,15 @@ function sendButton(name = "Send"): HTMLButtonElement {
 
 function sendHeld(): boolean {
   return heldNotDisabled(sendButton(), "Send");
+}
+
+async function statesRead(client: QueryClient): Promise<void> {
+  await waitFor(() =>
+    expect(
+      client.getQueriesData({ queryKey: ["agent-states"] }).flatMap(([, rows]) => rows)
+    ).toEqual([expect.objectContaining({ session_id: SESSION })])
+  );
+  await act(async () => {});
 }
 
 async function modeSettled(expected: MessageDeliveryMode): Promise<HTMLTextAreaElement> {

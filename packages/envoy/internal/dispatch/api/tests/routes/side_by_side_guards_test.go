@@ -195,14 +195,13 @@ func TestTheRecorderGuardsAWriteByWhatItJustRead(t *testing.T) {
 func TestTheRecorderReadsTheGuardsOfAPlanAndADeploy(t *testing.T) {
 	t.Parallel()
 	const (
-		plans, plansV1     = "PUT /api/v2/issues/{key}/plans/{id}", "PUT /api/v1/issues/{key}/plans/{id}"
-		deploys, deploysV1 = "POST /api/v2/deploys", "POST /api/v1/deploys"
-		prepared           = "POST /api/v2/issues/{key}/workflow/prepared-pull-check"
+		plans, plansV1 = "PUT /api/v2/issues/{key}/plans/{id}", "PUT /api/v1/issues/{key}/plans/{id}"
+		deploys        = "POST /api/v2/deploys"
+		prepared       = "POST /api/v2/issues/{key}/workflow/prepared-pull-check"
 	)
-	requireWriteGuards(t, []string{plans, plansV1, deploys, deploysV1, prepared}, map[string]string{
+	requireWriteGuards(t, []string{plans, plansV1, deploys, prepared}, map[string]string{
 		plans + ": previous_version": "RUN_REPORT_CONFLICT",
 		deploys + ": generation":     "DEPLOY_NOT_NEWEST",
-		deploysV1 + ": generation":   "DEPLOY_NOT_NEWEST",
 	}, map[string]standing{
 		plans + ": generation":            {"source", "owner"},
 		plansV1 + ": generation":          {"source", "owner"},

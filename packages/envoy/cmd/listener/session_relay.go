@@ -983,6 +983,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 	if err := delivery.consumers.SubscribeReplies(inbox+".>", m.onReply); err != nil {
 		return nil, err
 	}
+	delivery.consumers.SetPromised(m.owedSince)
 	m.ctx, m.cancel = context.WithCancelCause(context.Background())
 	m.handOverCtx, m.handOverEnd = context.WithCancelCause(context.Background())
 	m.entries = &storedEntries{sessions: cfg.sessions, stream: delivery.consumers, clock: m.clk, logger: cfg.logger, ctx: m.ctx, runs: &m.runs}
@@ -1729,7 +1730,12 @@ func (m *sessionRelays) relayReturned(ctx context.Context, run *relayRun) {
 // another listener's restart, which creates it again: the relay looks again (lookAgain) and pauses
 // until the next registration only once the consumer has been missing for relayMissingBound. While a
 // create of it is unanswered (bus.SessionConsumers.CreateUnderWay), the relay looks without that
-// bound.
+// bound, and a consumer that it finds is used only where it starts no later than that create.
+//
+// Between its delete and its create the restart asks owedSince for the start that a registration
+// made meanwhile was promised, and creates the consumer no later than that. It asks too where it
+// finds a consumer after a create that brought no answer, since a registration can have been answered
+// an earlier start than the consumer's while that create was under way (startNoLater).
 //
 // While it is not known which path serves the session, the restart changes nothing and pulls from the
 // consumer as it stands. It waits where that consumer lacks a stored topic: the place that a pull
@@ -1994,17 +2000,28 @@ func (m *sessionRelays) createSettled(ctx context.Context, run *relayRun) (settl
 	defer unlock()
 	look, cancel := clock.WithShownTimeout(m.clk(), ctx, relayCreateLookWait)
 	defer cancel()
-	_, err := consumers.Info(bus.WithLockHeld(look), run.sessionID)
+	info, err := consumers.Info(bus.WithLockHeld(look), run.sessionID)
 	if consumerGrantRefused(err) {
 		return false, err
 	}
-	if consumers.CreateUnderWay(run.sessionID) {
-		return false, nil
+	if start, underWay := consumers.StartUnderWay(run.sessionID); underWay {
+		return err == nil && info.Config.OptStartSeq <= start.StartSeq, nil
 	}
 	if errors.Is(err, bus.ErrSessionConsumerNotFound) {
 		m.looked(ctx, run, bus.SessionConsumerStart{Steps: []bus.SessionConsumerStep{{Kind: bus.ConsumerMissing, Open: true}}}, nil)
 	}
 	return true, nil
+}
+
+func (m *sessionRelays) owedSince(ctx context.Context, sessionID string, read bus.ConsumerRead) (uint64, error) {
+	entry, err := m.sessions.RefreshFromLeader(ctx, sessionID)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return entry.OwedSince(read), nil
 }
 
 func (m *sessionRelays) consumerStands(ctx context.Context, run *relayRun, start bus.SessionConsumerStart) *standingConsumer {
@@ -2324,7 +2341,7 @@ func newSessionConsumerCounts(met *metrics.Registry) *sessionConsumerCounts {
 		missing: met.NewFixedCounter(consumerMissingMetric,
 			"Restarts of a session's relay on this listener that found no consumer for the session, one for each time it went missing"),
 		restarts: met.NewFixedCounter(consumerRestartsMetric,
-			"Restarts of a session's consumer: how often this listener, while it relayed the session, found another consumer there than it last found, by reason: redeliver (its relay's restart replaced one with messages awaiting an acknowledgement), lost (its relay or its registration found none), repair (its repair after a registration or a delete made the consumer the entry promised), other",
+			"Restarts of a session's consumer: how often this listener, while it relayed the session, found another consumer there than it last found, by reason: redeliver (its relay's restart replaced one with messages awaiting an acknowledgement), lost (its relay or its registration found none), repair (its repair after a registration or a delete made the consumer the entry promised, or a registration made again one that started later than the session asks), other",
 			metrics.Label{Name: "reason", Values: []string{consumerRestartRedeliver, consumerRestartLost, consumerRestartRepair}}),
 		lacking: map[string]struct{}{},
 	}

@@ -248,6 +248,10 @@ type follows struct {
 	settled uint64
 
 	ending, closing, ended bool
+	awaitsIDs, handsOver   bool
+	outAtEnd               []followSent
+	lateMade               int
+	lingers                bool
 }
 
 func newFollows(session string, limits followLimits, fresh bool, saved followRecord, changes []followChange) *follows {
@@ -477,9 +481,25 @@ func (f *follows) closes(now time.Time, isHeld bool) {
 	if f.state() != listWaitsToEnd || now.Before(f.endsBy) && (isHeld || f.isASignInOut()) {
 		return
 	}
+	if f.handsOver {
+		f.outAtEnd = slices.DeleteFunc(f.tries, func(s followSent) bool { return !s.start })
+	}
 	f.callEnds(now)
 	f.call = boxCall{at: now}
 	f.closing, f.ended = true, f.listID == ""
+}
+
+func (f *follows) comesLate(number uint64, a *native.SessionCallAnswer[native.SessionListResult], now time.Time) {
+	at := slices.IndexFunc(f.outAtEnd, func(s followSent) bool { return s.number == number })
+	if at < 0 {
+		return
+	}
+	f.outAtEnd = slices.Delete(f.outAtEnd, at, at+1)
+	if a == nil || a.Result == nil || a.Result.Status != native.SessionListStatusStored || a.Result.List == nil || a.Result.List.ListID == f.listID {
+		return
+	}
+	f.listID, f.ended, f.lateMade = a.Result.List.ListID, false, f.lateMade+1
+	f.tries, f.call = nil, boxCall{at: now}
 }
 
 func (f *follows) next(now time.Time, isHeld bool) (due followDue) {
@@ -537,13 +557,16 @@ func (f *follows) request(now time.Time) *native.SessionListRequest {
 	}
 	f.call.goes(f.calls, now, f.limits.repeat, f.limits.repeatMost, f.limits.spread)
 	r := &native.SessionListRequest{RequestID: callID(f.calls)}
+	hadNames := f.sent.request.Replaces != nil && !f.sent.start
 	f.sent = followSent{saves: f.saves, base: f.base(), context: f.context, at: now, passive: f.isPassive()}
 	if f.foreignRights() {
 		f.sent.other = f.rights.context
 	}
 	state := f.state()
 	if state == listEnds {
-		f.call.at = now.Add(f.endPause)
+		if !f.lingers {
+			f.call.at = now.Add(f.endPause)
+		}
 		r.End = f.listID
 		return r
 	}
@@ -562,7 +585,7 @@ func (f *follows) request(now time.Time) *native.SessionListRequest {
 				f.sent.changes = append(f.sent.changes, c.countsTry(c.follows(), 1)...)
 			}
 		}
-	case state == listRests && !f.restate.is && f.names.isDue:
+	case state == listRests && !f.restate.is && f.names.isDue && !(hadNames && f.hasDueChange(now)):
 		r.Replaces = f.names.due(now)
 	case state == listRests && !f.restate.is:
 		f.carries(r, now)
@@ -601,6 +624,7 @@ func (f *follows) carries(r *native.SessionListRequest, now time.Time) {
 }
 
 func (f *follows) answered(number uint64, a *native.SessionCallAnswer[native.SessionListResult], now time.Time) {
+	f.comesLate(number, a, now)
 	at := slices.IndexFunc(f.tries, func(s followSent) bool { return s.number == number })
 	if at < 0 || a != nil && a.RequestID != "" && a.RequestID != callID(number) {
 		return
@@ -623,6 +647,9 @@ func (f *follows) answered(number uint64, a *native.SessionCallAnswer[native.Ses
 	state := f.state()
 	switch {
 	case a == nil || a.Result == nil && a.Refusal == nil, state == listEnds && a.Refusal != nil && a.Refusal.Code == native.SessionCallRefusalUnavailable:
+		if f.lingers && a != nil && a.Refusal != nil {
+			f.call.refused(*a.Refusal, now, f.limits.spread)
+		}
 		return
 	case state == listWaitsToEnd && (a.Refusal == nil || a.Refusal.Code == native.SessionCallRefusalListTooLarge):
 		if r := a.Result; r != nil && !f.sent.stale {
@@ -1259,10 +1286,8 @@ func (f *follows) wake(now time.Time) (at time.Time) {
 	if f.online && len(f.savedTopics()) > 0 {
 		soon(f.savedPause.until)
 	}
-	for _, at := range f.names.waits {
-		if f.online {
-			soon(at)
-		}
+	if f.online && f.names.lacksOne() {
+		soon(f.names.until)
 	}
 	if f.online && !f.call.beat && f.goes(now) {
 		if at := f.pausedUntil(); at.After(f.call.at) {

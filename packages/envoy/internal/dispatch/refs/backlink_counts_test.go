@@ -279,7 +279,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		`, partedAsk, part)
 	}
 
-	for _, block := range []string{"b2", "b3"} {
+	for block, state := range map[string]string{"b2": graphstore.StateLive, "b3": graphstore.StateLive, "b4": graphstore.StateGone} {
 		node := specRef + "#" + block
 		execFixture(t, tx, "index spec block "+block, `
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
@@ -287,8 +287,8 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		`, specID, block, node)
 		execFixture(t, tx, "store spec block "+block+"'s node", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ('block', $1, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)
-		`, node)
+			values ('block', $1, 'paragraph', 'project', $2, now(), '{"kind":"user","id":"alice"}', 0)
+		`, node, state)
 	}
 	for _, link := range []struct {
 		block, toKind, toID string
@@ -311,9 +311,9 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 			values ($1::uuid, $2, $3, $4, $5, 'mentions', 1, 'block', $3)
 		`, specID, link.block, node, link.toKind, link.toID)
 	}
-	execFixture(t, tx, "name spec block b2's node on its row", `
+	execFixture(t, tx, "name the nodes of spec blocks b2 and b4 on their rows", `
 		update document_blocks set node_kind = 'block', node_address = node_id
-		where artifact_id = $1::uuid and block_id = 'b2'
+		where artifact_id = $1::uuid and block_id in ('b2', 'b4')
 	`, specID)
 	for _, asserted := range []bool{true, true} {
 		execFixture(t, tx, "state spec block b2's membership of the spec", `
@@ -528,6 +528,27 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 	if !maps.Equal(counts, want) {
 		t.Errorf("block-held issue backlink counts = %v; want %v: each link counted once where a current block holds it, and none for the removed block", counts, want)
 	}
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the count without memberships: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	documents := viewBacklinkTargets(t, tx, "artifact")
+	stated, err := BacklinkCounts(ctx, tx, model.Actor{}, "artifact", documents, nil)
+	if err != nil {
+		t.Fatalf("count the documents' backlinks: %v", err)
+	}
+	if tag, err := tx.Exec(ctx, `delete from graph_tuples where kind = $1`, TupleInDocument); err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("take the in_document tuples away: %d rows, %v", tag.RowsAffected(), err)
+	}
+	unstated, err := BacklinkCounts(ctx, tx, model.Actor{}, "artifact", documents, nil)
+	if err != nil {
+		t.Fatalf("count the documents' backlinks without the in_document tuples: %v", err)
+	}
+	if !maps.Equal(stated, unstated) {
+		t.Errorf("document backlink counts = %v without the in_document tuples; want %v, as with them", unstated, stated)
+	}
 }
 
 func TestBacklinkCountsRefuseANodeKindWithNoDeclaredArms(t *testing.T) {
@@ -700,6 +721,7 @@ var graphViewArms = []graphViewArm{
 	{table: "graph_tuples"},
 	{table: "graph_tuples", fromKind: "lens_block"},
 	{table: "document_blocks", fromKind: "block", kind: "part_of", toKind: "artifact"},
+	{table: "document_blocks", fromKind: "block", kind: "part_of", toKind: "artifact"},
 	{table: "comment_blocks", fromKind: "comment_block", kind: "part_of", toKind: "comment"},
 	{table: "message_blocks", fromKind: "message_block", kind: "part_of", toKind: "message"},
 	{table: "ask_blocks", fromKind: "ask_block", kind: "part_of", toKind: "ask"},
@@ -736,6 +758,9 @@ func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 				continue
 			}
 			declared = append(declared, kind+"/"+arm.kind)
+			if arm.named != "" {
+				declared = append(declared, kind+"/"+arm.kind)
+			}
 		}
 	}
 	mentionTables := map[string]bool{}

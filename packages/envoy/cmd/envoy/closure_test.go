@@ -4,7 +4,10 @@ import (
 	"debug/buildinfo"
 	"debug/elf"
 	"debug/gosym"
+	"io/fs"
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
@@ -188,43 +191,144 @@ func TestEnvoyLinksOnlyTheListedModules(t *testing.T) {
 	}
 }
 
-var newPackages = []string{
-	"packages/envoy/cmd/envoy",
-	"packages/envoy/clikit",
-	"packages/envoy/clikit/compat",
-	"packages/envoy/clikit/problem",
-	"packages/envoy/agentsession",
-	"packages/envoy/agentsession/agentsessiontest",
-	"packages/envoy/agentsocket",
-	"packages/envoy/agentsocket/agentsockettest",
-	"packages/envoy/envoyops",
-	"packages/envoy/envoyops/envoyopstest",
-	"packages/envoy/envoyops/envoyopstest/seam",
-	"packages/envoy/envoysettings",
-	"packages/envoy/listenerclient/listenerclienttest",
-	"packages/envoy/slackpost",
-}
+const envoyModule = "packages/envoy"
 
-func TestNewPackagesNameTheirArchitectureComponent(t *testing.T) {
-	dir := testcheckout.In(t, "../../../../.dispatch/architecture")
-	named := architecturePaths(t, dir)
-	if !named["packages/envoy/cmd/listener"] {
-		t.Fatalf("control: the notes in %s name %d paths and not packages/envoy/cmd/listener, which envoy-listener.md names: UNKNOWN", dir, len(named))
+// TestEachEnvoyPackageFallsUnderAnArchitectureComponent is c-types part (6): each Go package
+// directory under packages/envoy, found by walking the tree (testdata and the directories that Go
+// ignores left out), falls under an entry of the paths of a note in .dispatch/architecture. An entry
+// names its directory and everything under it, but packages/envoy, the module's root, names only its
+// own directory; an entry with *, ? or [ is a glob, in which ** stands for any number of directories,
+// and names what it matches and everything under that. Under Bazel the test reads the notes and the
+// Go files of the target's data (//:dispatch_architecture, //packages/envoy:go_import_tree) and no
+// other file, so a walk of a tree that the target does not declare finds nothing and fails UNKNOWN.
+func TestEachEnvoyPackageFallsUnderAnArchitectureComponent(t *testing.T) {
+	root := testcheckout.RepositoryRoot(t)
+	dir := filepath.Join(root, ".dispatch", "architecture")
+	entries := architecturePaths(t, dir)
+	if !slices.Contains(entries, "packages/envoy/cmd/listener") {
+		t.Fatalf("control: the notes in %s name %d paths and not packages/envoy/cmd/listener, which envoy-listener.md names: UNKNOWN", dir, len(entries))
 	}
-	for _, path := range newPackages {
-		if !named[path] {
-			t.Errorf("no component note in %s names %s in its paths", dir, path)
+	packages := goPackageDirs(t, root, envoyModule)
+	for _, want := range []string{"packages/envoy/cmd/envoy", "packages/envoy/cmd/listener"} {
+		if !slices.Contains(packages, want) {
+			t.Fatalf("control: the walk of %s found %d Go package directories and not %s: UNKNOWN", filepath.Join(root, envoyModule), len(packages), want)
+		}
+	}
+	for _, pkg := range packages {
+		if !slices.ContainsFunc(entries, func(entry string) bool { return entryCovers(entry, pkg) }) {
+			t.Errorf("no note in .dispatch/architecture names %s, or a directory above it other than %s, in its paths", pkg, envoyModule)
 		}
 	}
 }
 
-func architecturePaths(t *testing.T, dir string) map[string]bool {
+// TestAnArchitectureEntryCoversItsSubtreeOrWhatItsGlobMatches holds entryCovers to the rule of
+// TestEachEnvoyPackageFallsUnderAnArchitectureComponent, with the known false positive: a package
+// under a glob such as packages/envoy/cmd/envoy/** is covered.
+func TestAnArchitectureEntryCoversItsSubtreeOrWhatItsGlobMatches(t *testing.T) {
+	for _, tc := range []struct {
+		entry, dir string
+		want       bool
+	}{
+		{"packages/envoy/cmd/envoy", "packages/envoy/cmd/envoy", true},
+		{"packages/envoy/cmd/envoy", "packages/envoy/cmd/envoy/internal/refpages", true},
+		{"packages/envoy/cmd/envoy", "packages/envoy/cmd/envoyx", false},
+		{"packages/envoy", "packages/envoy", true},
+		{"packages/envoy", "packages/envoy/cmd/agent-host", false},
+		{"packages/envoy/cmd/envoy/**", "packages/envoy/cmd/envoy", true},
+		{"packages/envoy/cmd/envoy/**", "packages/envoy/cmd/envoy/internal/refpages", true},
+		{"packages/envoy/cmd/envoy/**", "packages/envoy/cmd/agent-host", false},
+		{"packages/envoy/**/refpages", "packages/envoy/cmd/envoy/internal/refpages", true},
+		{"packages/envoy/cmd/cipher*", "packages/envoy/cmd/cipherd", true},
+		{"packages/envoy/cmd/cipher*", "packages/envoy/cmd/cipherd/internal/x", true},
+		{"packages/envoy/cmd/cipher*", "packages/envoy/cmd/agent-host", false},
+		{"packages/envoy/**", "packages/envoy/cmd/agent-host", true},
+		{"", "packages/envoy/cmd/agent-host", false},
+	} {
+		if got := entryCovers(tc.entry, tc.dir); got != tc.want {
+			t.Errorf("entryCovers(%q, %q) = %t, want %t", tc.entry, tc.dir, got, tc.want)
+		}
+	}
+}
+
+func entryCovers(entry, dir string) bool {
+	if entry == "" {
+		return false
+	}
+	if !strings.ContainsAny(entry, "*?[") {
+		return dir == entry || entry != envoyModule && strings.HasPrefix(dir, entry+"/")
+	}
+	pattern, parts := strings.Split(entry, "/"), strings.Split(dir, "/")
+	for n := len(parts); n > 0; n-- {
+		if globMatch(pattern, parts[:n]) {
+			return true
+		}
+	}
+	return false
+}
+
+func globMatch(pattern, parts []string) bool {
+	if len(pattern) == 0 {
+		return len(parts) == 0
+	}
+	if pattern[0] == "**" {
+		for i := 0; i <= len(parts); i++ {
+			if globMatch(pattern[1:], parts[i:]) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(parts) == 0 {
+		return false
+	}
+	matched, err := path.Match(pattern[0], parts[0])
+	return err == nil && matched && globMatch(pattern[1:], parts[1:])
+}
+
+func goPackageDirs(t *testing.T, root, module string) []string {
+	t.Helper()
+	found := map[string]bool{}
+	err := filepath.WalkDir(filepath.Join(root, module), func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		base := entry.Name()
+		if entry.IsDir() {
+			if name != filepath.Join(root, module) && (base == "testdata" || strings.HasPrefix(base, ".") || strings.HasPrefix(base, "_")) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(base, ".go") {
+			rel, err := filepath.Rel(root, filepath.Dir(name))
+			if err != nil {
+				return err
+			}
+			found[filepath.ToSlash(rel)] = true
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v: UNKNOWN", filepath.Join(root, module), err)
+	}
+	if len(found) == 0 {
+		t.Fatalf("the walk of %s found no Go package directory: UNKNOWN", filepath.Join(root, module))
+	}
+	return slices.Sorted(maps.Keys(found))
+}
+
+func architecturePaths(t *testing.T, dir string) []string {
 	t.Helper()
 	notes, err := filepath.Glob(filepath.Join(dir, "*.md"))
 	if err != nil || len(notes) == 0 {
 		t.Fatalf("%s holds no note (%v): UNKNOWN", dir, err)
 	}
-	named := map[string]bool{}
+	var entries []string
+	add := func(entry string) {
+		if entry = strings.Trim(strings.TrimSpace(entry), `"'`); entry != "" {
+			entries = append(entries, entry)
+		}
+	}
 	for _, note := range notes {
 		data, err := os.ReadFile(note)
 		if err != nil {
@@ -240,15 +344,15 @@ func architecturePaths(t *testing.T, dir string) map[string]bool {
 			case strings.HasPrefix(line, "paths:"):
 				inline := strings.TrimSpace(strings.TrimPrefix(line, "paths:"))
 				inPaths = inline == ""
-				for _, path := range strings.Split(strings.Trim(inline, "[]"), ",") {
-					named[strings.TrimSpace(path)] = true
+				for _, entry := range strings.Split(strings.Trim(inline, "[]"), ",") {
+					add(entry)
 				}
 			case inPaths && strings.HasPrefix(strings.TrimSpace(line), "- "):
-				named[strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "- "))] = true
+				add(strings.TrimPrefix(strings.TrimSpace(line), "- "))
 			default:
 				inPaths = false
 			}
 		}
 	}
-	return named
+	return entries
 }

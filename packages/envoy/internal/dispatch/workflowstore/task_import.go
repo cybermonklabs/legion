@@ -259,7 +259,7 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 				return answer, false, err
 			}
 		}
-		if err := importTaskLaunches(ctx, tx, w.Issue, attempt, completed[attempt.Task] && attempt.Result); err != nil {
+		if err := importTaskLaunches(ctx, tx, w.Issue, actor.ID, attempt); err != nil {
 			return answer, false, err
 		}
 		if completed[attempt.Task] {
@@ -410,7 +410,7 @@ func putImportedPlan(ctx context.Context, tx pgx.Tx, w *TaskWorkflow, input Task
 	return written, err
 }
 
-func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue string, attempt TaskImportAttempt, replacingCarriedCompletion bool) error {
+func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue, writer string, attempt TaskImportAttempt) error {
 	for _, launch := range attempt.Launches {
 		if launch.Number <= 0 || launch.BindingID == "" || launch.Placement == nil {
 			return ErrTaskStale
@@ -436,6 +436,10 @@ func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue string, attempt Ta
 		return nil
 	}
 	receipt := attempt.Report
+	if attempt.Result && (receipt.Status != report.Applied || receipt.Verdict != "pass" ||
+		receipt.ReturnTo != nil || len(receipt.FailedTasks) != 0) {
+		return ErrTaskStale
+	}
 	if receipt.ID == "" || receipt.Issue != issue || receipt.Run != attempt.ID || receipt.Launch <= 0 {
 		return ErrTaskStale
 	}
@@ -449,7 +453,10 @@ func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue string, attempt Ta
 	if launch.Session != receipt.Session {
 		return ErrTaskStale
 	}
-	if replacingCarriedCompletion && !importedResultPullMatches(receipt.PullRequest, launch.Placement) {
+	// An unselected historical report can name a pull its launch never recorded.
+	hasPlacedPull := launch.Placement != nil && launch.Placement.PullRequest > 0
+	if (attempt.Result || !attempt.Current && receipt.PullRequest != nil && hasPlacedPull) &&
+		!importedResultPullMatches(receipt.PullRequest, launch.Placement) {
 		return ErrTaskStale
 	}
 	if receipt.HandoffID != "" {
@@ -463,6 +470,15 @@ func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue string, attempt Ta
 			return ErrTaskStale
 		}
 	}
+	positional := receipt.Status == report.Applied && receipt.Summary == ""
+	if positional && (attempt.Decision == "pass" || attempt.Decision == "fail") && attempt.Decision != receipt.Verdict {
+		return ErrTaskStale
+	}
+	if positional || attempt.Result {
+		if err := checkImportedStep(ctx, tx, writer, attempt); err != nil {
+			return err
+		}
+	}
 	existing, err := ReadRunReport(ctx, tx, issue, attempt.ID, receipt.ID)
 	switch {
 	case err == nil:
@@ -470,29 +486,20 @@ func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue string, attempt Ta
 			existing.HandoffID != receipt.HandoffID || !existing.Facts.SameAs(receipt.Facts) {
 			return ErrTaskStale
 		}
-		_, err = tx.Exec(ctx, `update workflow_run_reports set task_decision = $4, check_serial = nullif($5, 0)
-			where issue_key = $1 and run_id = $2::uuid and id = $3::uuid`, issue, attempt.ID, receipt.ID, attempt.Decision, attempt.CheckSerial)
-		return err
+		return updateImportedReportDecision(ctx, tx, existing.ID, attempt, false)
 	case !errors.Is(err, pgx.ErrNoRows):
 		return err
 	case receipt.HandoffID == "" && receipt.Body != "" && receipt.Status != report.Historical:
 		return fmt.Errorf("%w: the converted report names no handoff", ErrTaskStale)
 	}
-	if receipt.Status == report.Applied && receipt.Summary == "" {
+	if positional {
 		standing, err := StandingRunReport(ctx, tx, issue, attempt.ID)
 		switch {
 		case err == nil:
-			if standing.HandoffID != receipt.HandoffID || standing.Commit != receipt.Commit ||
-				(receipt.Session != "" && standing.Session != receipt.Session) {
-				return ErrTaskStale
+			if err := checkImportedStandingReport(attempt, standing, launch); err != nil {
+				return err
 			}
-			if replacingCarriedCompletion && (standing.Launch != receipt.Launch ||
-				standing.PullRequest != nil && !importedResultPullMatches(standing.PullRequest, launch.Placement)) {
-				return ErrTaskStale
-			}
-			_, err = tx.Exec(ctx, `update workflow_run_reports set task_decision = $2, check_serial = nullif($3, 0), state = 'applied'
-				where id = $1::uuid`, standing.ID, attempt.Decision, attempt.CheckSerial)
-			return err
+			return updateImportedReportDecision(ctx, tx, standing.ID, attempt, true)
 		case !errors.Is(err, pgx.ErrNoRows):
 			return err
 		}
@@ -507,14 +514,94 @@ func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue string, attempt Ta
 	return err
 }
 
+func checkImportedStandingReport(attempt TaskImportAttempt, standing report.Receipt, launch RunLaunch) error {
+	receipt := attempt.Report
+	if standing.Launch != receipt.Launch || standing.HandoffID != receipt.HandoffID || standing.Commit != receipt.Commit ||
+		standing.Session != receipt.Session {
+		return ErrTaskStale
+	}
+	// The old report could omit a verdict or a return that the positional Step decided.
+	// Compare facts that both sources state, and never adopt a known failure as a pass.
+	if standing.Verdict != "" && standing.Verdict != receipt.Verdict ||
+		standing.ReturnTo != nil && receipt.ReturnTo != nil && *standing.ReturnTo != *receipt.ReturnTo {
+		return ErrTaskStale
+	}
+	if receipt.Verdict == "pass" && (standing.ReturnTo != nil || receipt.ReturnTo != nil || len(standing.FailedTasks) != 0) {
+		return ErrTaskStale
+	}
+	if saved, supplied := standing.PullRequest, receipt.PullRequest; saved != nil {
+		if supplied != nil && (saved.Number != supplied.Number || !strings.EqualFold(saved.Repository, supplied.Repository) ||
+			!importedPullIDsAgree(saved, supplied.RepositoryID, supplied.PullID)) {
+			return ErrTaskStale
+		}
+		if !attempt.Current && launch.Placement != nil && launch.Placement.PullRequest > 0 && !importedResultPullMatches(saved, launch.Placement) {
+			return ErrTaskStale
+		}
+	}
+	return nil
+}
+
+func checkImportedStep(ctx context.Context, tx pgx.Tx, writer string, attempt TaskImportAttempt) error {
+	receipt := attempt.Report
+	// The original daemon could commit its completion and apply the receipt before
+	// its terminal Step reached Dispatch. Use that independent evidence when held.
+	run, err := ReadReportRun(ctx, tx, receipt.Issue, receipt.Run)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if run.Writer != writer || !run.Ended {
+		return nil
+	}
+	if run.Session != "" && run.Session != receipt.Session ||
+		run.Report != "" && run.Report != receipt.HandoffID ||
+		run.EndCommit != "" && run.EndCommit != receipt.Commit ||
+		run.ReturnedTo != nil && receipt.ReturnTo != nil && *run.ReturnedTo != *receipt.ReturnTo {
+		return ErrTaskStale
+	}
+	if saved, supplied := run.PullRequest, receipt.PullRequest; saved != nil && supplied != nil &&
+		(saved.Number != supplied.Number || !strings.EqualFold(saved.Repo, supplied.Repository)) {
+		return ErrTaskStale
+	}
+	if run.Result != "" && (receipt.Verdict == "pass" && run.Result != "passed" ||
+		receipt.Verdict == "fail" && run.Result != "failed") {
+		return ErrTaskStale
+	}
+	if attempt.Result && (run.ReturnedTo != nil || run.Role != "implementer" && run.Role != "joiner") {
+		return ErrTaskStale
+	}
+	return nil
+}
+
+func updateImportedReportDecision(ctx context.Context, tx pgx.Tx, id string, attempt TaskImportAttempt, adopt bool) error {
+	written, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = $2, check_serial = nullif($3, 0),
+		state = case when $4 then 'applied' else state end
+		where id = $1::uuid and (task_decision is null or task_decision not in ('pass', 'fail') or task_decision = $2)`,
+		id, attempt.Decision, attempt.CheckSerial, adopt)
+	if err != nil {
+		return err
+	}
+	if written.RowsAffected() != 1 {
+		return ErrTaskStale
+	}
+	return nil
+}
+
 func importedResultPullMatches(pull *report.ResultPullRequest, place *report.Placement) bool {
 	if pull == nil || place == nil || pull.Number <= 0 || pull.Number != place.PullRequest ||
-		!strings.EqualFold(pull.Repository, place.Repository) {
+		!strings.EqualFold(pull.Repository, place.Repository) || !importedPullIDsAgree(pull, place.RepositoryID, place.PullID) {
 		return false
 	}
 	_, name, reportErr := refs.SplitGitHubRepo(pull.Repository)
 	_, _, launchErr := refs.SplitGitHubRepo(place.Repository)
 	return reportErr == nil && launchErr == nil && !strings.HasSuffix(strings.ToLower(name), ".git")
+}
+
+func importedPullIDsAgree(pull *report.ResultPullRequest, repositoryID, pullID int64) bool {
+	return (pull.RepositoryID == 0 || repositoryID == 0 || pull.RepositoryID == repositoryID) &&
+		(pull.PullID == 0 || pullID == 0 || pull.PullID == pullID)
 }
 
 type TaskImportContinuation struct {
@@ -613,7 +700,7 @@ func (w *TaskWorkflow) ContinueImport(ctx context.Context, tx pgx.Tx, input Task
 			return answer, false, err
 		}
 	}
-	if err := importTaskLaunches(ctx, tx, w.Issue, a, false); err != nil {
+	if err := importTaskLaunches(ctx, tx, w.Issue, writer, a); err != nil {
 		return answer, false, err
 	}
 	updated, err := tx.Exec(ctx, `update workflow_task_slots set attempt = $3::uuid

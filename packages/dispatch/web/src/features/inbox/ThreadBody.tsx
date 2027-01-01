@@ -59,19 +59,19 @@ import {
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import { AgentMessageComposer } from "../agents/AgentMessageComposer";
-import { withdrawnFromSession } from "../agents/attempts";
+import { failedSend, latestAttempt, withdrawnFromSession } from "../agents/attempts";
 import { agentReplyTo, newestAttempt, unreadAgentReplyTo } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
 import type { AskFrame } from "../ask-body/AskCompletionCard";
-import { AskAvatar, BYLINE_NAME } from "../ask-body/ask-agent";
+import { BYLINE_NAME } from "../ask-body/ask-agent";
 import { HeldFoot, usePaneHoldsFoot } from "../ask-body/held-foot";
 import { HeadingQuestion, SUBJECT_HEADING } from "../ask-body/question-heading";
 import type { ComposerOwner, ReplyParent } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import {
-  acceptedAttemptFailure,
   acceptedTurnText,
   answeredTurnText,
+  deliveryCapabilities,
   deliveryMode,
   noDeliveryLine,
 } from "../conversation/delivery";
@@ -85,7 +85,7 @@ import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
 import { placeInView } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { TurnSuggestion } from "../margin/SuggestionDiff";
-import { AgentName } from "../refs/AgentName";
+import { AgentName, Avatar } from "../refs/AgentName";
 import { registeredAgent, useAgentStates } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -336,7 +336,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
         <p
           className={`col-span-2 flex min-h-7 min-w-0 items-center gap-2 text-xs ${pageQuietText}`}
         >
-          {turn.author === undefined ? null : <AskAvatar actor={turn.author} />}
+          {turn.author === undefined ? null : <Avatar actor={turn.author} size="small" />}
           <span className="flex min-w-0 items-center whitespace-nowrap" data-reply-byline="">
             {name(BYLINE_NAME)}
             <span className="shrink-0 whitespace-pre">{facts}</span>
@@ -1150,12 +1150,17 @@ function AgentThreadBody({
           : undefined;
   const turn = (message: MessageWithTrees): ThreadTurn => {
     const withdrawn = withdrawnFromSession(message.deliveries, sessionId);
-    const taken = message.deliveries?.filter((attempt) => attempt.accepted_as === "user_turn");
-    const accepted = taken !== undefined && taken.length > 0;
-    const latest = taken?.at(-1);
-    const refused = latest === undefined ? undefined : acceptedAttemptFailure(latest);
+    const taken = message.deliveries
+      ?.filter((tried) => tried.accepted_as === "user_turn" && tried.session_id === sessionId)
+      .at(-1);
+    const latest = latestAttempt(message, sessionId);
+    const ended = latest?.state === "failed" ? latest : taken;
+    const refused = ended === undefined ? undefined : failedSend(message, ended);
+    const noted = withdrawn || taken !== undefined || refused !== undefined;
     const answered =
-      message.deliveries?.some((attempt) => attempt.reply_id != null) === true ||
+      message.deliveries?.some(
+        (tried) => tried.session_id === sessionId && tried.reply_id != null
+      ) === true ||
       replies.some(
         (reply) =>
           reply.in_reply_to === message.id &&
@@ -1164,11 +1169,11 @@ function AgentThreadBody({
       );
     return messageTurn(
       message,
-      withdrawn || accepted ? { live: { answered, refused, sessionId, withdrawn } } : undefined
+      noted ? { live: { answered, refused, sessionId, withdrawn } } : undefined
     );
   };
   const turns = read === undefined ? [] : [read.message, ...(read.replies ?? [])].map(turn);
-  const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
+  const noDelivery = noDeliveryLine(agent === undefined ? [] : deliveryCapabilities(agent));
   return (
     <>
       <QuotableText

@@ -5,7 +5,7 @@ import type { SessionMail } from "../../src/native/mail-options";
 import type { NatsToken } from "../../src/nats-credential";
 import { rightsTo, SESSION } from "./hub-bench";
 import { Bench } from "./mail-bench";
-import { pathToken } from "./path-token";
+import { PATH_SERVERS, pathToken } from "./path-token";
 import type { RecordedHost } from "./recorded-host";
 
 interface Answer {
@@ -33,7 +33,7 @@ export class MoveBench extends Bench {
     const signIn = brokerSignIn({
       env: {},
       session: SESSION,
-      servers: ["nats://unused"],
+      servers: PATH_SERVERS.native,
       connectionName: "host",
       warn: (text) => this.logs.push(text),
       clock: this.clock,

@@ -9,6 +9,6 @@
      "notifications.envoy.takeover.>",
      "notifications.envoy.github_rate.>",
 -    "$KV.envoy_presence.>",
-     "$KV.envoy_private_projects.>",
-     "$KV.envoy_privacy_answer.>"
+     "$KV.envoy_private_projects.>"
    ],
+   "legion_lanes": [

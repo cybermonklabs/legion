@@ -48,18 +48,21 @@ call dynamic help help topic list
 stdout '^dynamic envoy help topic list: exit 0, marker true, '
 
 # Part (5): with a person's rights rightsprog lists every command with no last line; after the marker
-# its help opens the file of held rights, which the test wrote into a fresh state directory, and no
-# other path beyond the baseline.
+# its help opens the file of held rights, which the test wrote into a fresh state directory, reads
+# the descriptor that open returned (strace -e trace=%file,%network,read,close), and opens no other
+# path beyond the baseline.
 helpcall static rightsprog none person.json help
-stdout '^static rightsprog help: exit 0, marker true, '
+stdout '^static rightsprog help: exit 0, marker true, .*, rights file read true$'
 stdout '^  rightsprog note delete +\S'
 ! stdout 'more commands? needs?'
 # With an agent's rights it leaves note delete out, and its last line counts it.
 helpcall static rightsprog none agent.json help
+stdout '^static rightsprog help: exit 0, marker true, .*, rights file read true$'
 ! stdout '^  rightsprog note delete'
 stdout '^1 more command needs the right person: rightsprog help --all$'
 # With no file its help tries that one path, lists every command and has no last line.
 helpcall static rightsprog none - help
+stdout '^static rightsprog help: exit 0, marker true, .*, rights file read false$'
 stdout '^  rightsprog note delete +\S'
 ! stdout 'more commands? needs?'
 

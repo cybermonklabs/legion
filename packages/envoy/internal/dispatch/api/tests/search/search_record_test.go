@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -1430,7 +1431,7 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 		{"a search at a cut", "codex-envoy/1.4.0 (steps-at-a-cut)", url.Values{"q": {"keeper"}, "keywords_only": {"true"}, core.AsOfParameter: {cut.String()}},
 			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepPageForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"a search by meaning at a cut", "dispatch/1.4.0 (steps-meaning-at-a-cut)", url.Values{"q": {"lighthouse"}, core.AsOfParameter: {cut.String()}},
-			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepEmbedForTest, core.SearchStepSecondConnForTest, core.SearchStepWordsReadForTest, searchkit.SearchStepEmbedWaitForTest,
+			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepEmbedForTest, searchkit.SearchStepSecondConnForTest, searchkit.SearchStepWordsReadForTest, searchkit.SearchStepEmbedWaitForTest,
 				searchkit.SearchStepPageForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"comments alone at a cut", "dispatch/1.4.0 (steps-comments-at-a-cut)", url.Values{"q": {"keeper"}, "kind": {"comment"}, core.AsOfParameter: {cut.String()}},
 			[]string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, searchkit.SearchStepPageForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
@@ -1466,7 +1467,7 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 			}
 			for _, step := range record.Steps {
 				want := core.SearchOutcomeOKForTest
-				if step.Name == core.SearchStepSecondConnForTest {
+				if step.Name == searchkit.SearchStepSecondConnForTest {
 					want = core.SearchOutcomeTimedOutForTest
 				}
 				if step.Outcome != want {
@@ -1761,7 +1762,7 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 		ended := apitest.ServeSearch(handler, apitest.SearchAs(keywords("lighthouse tide"), "alice", agent))
 		after := time.Now()
 		release()
-		if ended.Code != http.StatusServiceUnavailable || !strings.Contains(ended.Body.String(), "SEARCH_TIMEOUT") {
+		if code, _ := testserver.RefusalOf(t, ended); ended.Code != http.StatusServiceUnavailable || code != apicode.SearchTimeout.V1Name() {
 			t.Fatalf("the search its bound ended answered %d %s, want 503 SEARCH_TIMEOUT", ended.Code, ended.Body.String())
 		}
 		record := requireRecord(t, "lighthouse tide", core.SearchOutcomeTimedOutForTest, http.StatusServiceUnavailable)

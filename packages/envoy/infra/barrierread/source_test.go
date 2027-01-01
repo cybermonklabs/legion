@@ -9,6 +9,7 @@ import (
 )
 
 func TestTheReadsMakeNoKubernetesWrite(t *testing.T) {
+	t.Parallel()
 	for name, read := range both {
 		t.Run(name, func(t *testing.T) {
 			s := releaseStack(t)
@@ -45,6 +46,7 @@ func TestTheReadsMakeNoKubernetesWrite(t *testing.T) {
 }
 
 func TestAReadThatNoServerAnswersDoesNotPrintTheAddress(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(nil)
 	source, err := OpenKubernetes(kubeconfig(server.URL + "/access/example-token"))
 	require.NoError(t, err)

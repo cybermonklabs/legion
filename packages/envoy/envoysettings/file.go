@@ -40,7 +40,7 @@ func (v fileValue) kind() string {
 
 var (
 	dispatchKeys = []string{"enabled", "serverUrl", "token"}
-	envoyKeys    = []string{"enabled", "url", "natsUrls", "token", "natsSeed", "natsAuth", "inbound"}
+	envoyKeys    = []string{"enabled", "url", "natsUrls", "nativeNatsUrls", "token", "natsSeed", "natsAuth", "inbound"}
 )
 
 func decodeFile(data []byte) (fileSettings, []Problem) {
@@ -124,12 +124,20 @@ func checkEnvoy(raw json.RawMessage, file *fileSettings) []Problem {
 		file.url, urlProblems = fileURL("envoy.url", v)
 		problems = append(problems, urlProblems...)
 	}
-	if v, ok := members["natsUrls"]; ok {
-		problems = append(problems, typed("envoy.natsUrls", "string array", v, &file.natsURLs)...)
-		for i, natsURL := range file.natsURLs {
-			file.natsURLs[i] = trimJSWhitespace(natsURL)
-			if file.natsURLs[i] == "" {
-				problems = append(problems, Problem{fmt.Sprintf("envoy.natsUrls.%d", i), "must not be empty"})
+	var nativeNatsURLs []string
+	for _, list := range []struct {
+		key  string
+		urls *[]string
+	}{{"natsUrls", &file.natsURLs}, {"nativeNatsUrls", &nativeNatsURLs}} {
+		v, ok := members[list.key]
+		if !ok {
+			continue
+		}
+		problems = append(problems, typed("envoy."+list.key, "string array", v, list.urls)...)
+		for i, natsURL := range *list.urls {
+			(*list.urls)[i] = trimJSWhitespace(natsURL)
+			if (*list.urls)[i] == "" {
+				problems = append(problems, Problem{fmt.Sprintf("envoy.%s.%d", list.key, i), "must not be empty"})
 			}
 		}
 	}
