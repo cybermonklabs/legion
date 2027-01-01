@@ -131,7 +131,7 @@ func TestKeyAnnotationsRefuseAnEtagAnotherWriteFollowed(t *testing.T) {
 	if held, err = store.Annotations(ctx, name); err != nil || !maps.Equal(held.Values, second) {
 		t.Fatalf("annotations after the second write: %v, %v", held.Values, err)
 	}
-	if _, err := store.First(ctx, name); !errors.Is(err, seed.ErrNotServed) {
-		t.Fatalf("a record alone reads as version 1: %v", err)
+	if _, _, err := store.Current(ctx, name); !errors.Is(err, seed.ErrNotServed) {
+		t.Fatalf("a record alone reads as a version: %v", err)
 	}
 }

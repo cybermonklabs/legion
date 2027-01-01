@@ -84,6 +84,7 @@ also need:
 
 `hold keygen` records the key's public half as the secret's annotation `envoy-hold-public-key`, in the
 form `BROKER_NATS_HOLD_SIGNING_KEYS` takes, and then adds the private half as the secret's version 1.
+The hold signs with the version that the secret serves, the newest one, so keygen judges that version.
 An identity that may read the secret but not its versions reads the public half there. The write
 keeps every other annotation, and is refused when the secret changed since keygen read it.
 
@@ -91,9 +92,9 @@ Run it again after any stop:
 
 | What the secret holds | What `hold keygen` does |
 |---|---|
-| no version 1 | records a new public half, over any an earlier run left, and adds its key |
-| a version 1 that is the recorded half's key | writes nothing, prints that half and exits 0 |
-| a version 1 with no recorded half, or with another key's, or one it cannot read | writes nothing and exits 1 |
+| no version | records a new public half, over any an earlier run left, and adds its key |
+| a served version that is the recorded half's key | writes nothing, prints that half and exits 0 |
+| a served version with no recorded half, or with another key's, or one it cannot read | writes nothing and exits 1 |
 
 Commit a recorded half only after `hold keygen` has exited 0, and only where the secret's Admin
 Activity audit log names the key's own signer as the writer of both the annotation and the version:
@@ -107,9 +108,16 @@ at once on any other refusal, and at a refusal of any later call. From the call 
 from one that gets no answer, it has 60 seconds, and then exits 1. So a Job that runs it needs an
 `activeDeadlineSeconds` above 660 by the time its pod takes to start.
 
-Two runs at once are not kept apart. A run that finds another's half recorded after its own add, or
-whose key became version 2, exits 1; one that added version 2 names both versions. Repair the secret
-by hand before anything is signed with it.
+Two runs at once are not kept apart. Each can record its half or add its key after the other has
+exited 0, so then no exit code of those two runs counts. A run that finds another's half recorded
+after its own add, or whose key became version 2, exits 1. When both have ended, run `hold keygen`
+again: only the exit 0 of a run that began after both ended says that the served key is the recorded
+one. Where that run exits 1, nothing may be signed yet. As the key's own signer, record the half that
+the run which added the served version printed, and run `hold keygen` again:
+
+```sh
+gcloud secrets update <secret> --project <project> --update-annotations=envoy-hold-public-key=<half>
+```
 
 ### How the hold reaches the hub
 
@@ -381,9 +389,9 @@ The residuals of this check:
 - It proves the same probe identity signed by its issuer, not that the hub would admit it now. An
   operator entry dropped from the services the auth service lists between the admission and a later
   dial keeps the identity, so the probe's refusal reads as the hold's. So does each refusal that the
-  auth service makes before it reads the hold row: of a token whose pod the operator has ended
-  (`service_ended`), and of every user but the operator's while it cannot read that
-  (`login_database_unread`).
+  auth service makes before it reads the hold row: of a rewritten token that lives longer than an
+  hour (`token_too_long`), of a token whose pod the operator has ended (`service_ended`), and of
+  every user but the operator's while it cannot read that (`login_database_unread`).
 - The issuer's discovery document and key set must be readable at every `hold set`'s first run,
   which verifies the probe's token against them before it dials, and at each later command that
   dials with a rewritten token. With either unreachable (or silent past its 10 s bound), the first

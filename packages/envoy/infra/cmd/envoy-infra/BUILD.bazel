@@ -2,13 +2,18 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "envoy-infra_lib",
-    srcs = ["main.go"],
+    srcs = [
+        "main.go",
+        "role_token.go",
+    ],
     importpath = "github.com/sjawhar/envoy/infra/cmd/envoy-infra",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/barrierread",
         "//packages/envoy/infra/census",
-        "//packages/envoy/infra/fanoutcmd",
+        "//packages/envoy/infra/core",
+        "//packages/envoy/infra/internal/kubeclient",
         "//packages/envoy/infra/render",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
@@ -16,6 +21,13 @@ go_library(
         "//packages/envoy/infra/waitingmetrics",
         "//packages/envoy/infra/writerhold",
         "//packages/envoy/infra/writerhold/heldcmd",
+        "//packages/envoy/internal/redact",
+        "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2//aws/transport/http",
+        "@com_github_aws_aws_sdk_go_v2_config//:config",
+        "@com_github_aws_aws_sdk_go_v2_credentials//endpointcreds",
+        "@com_github_aws_aws_sdk_go_v2_service_sts//:sts",
+        "@com_github_aws_smithy_go//:smithy-go",
     ],
 )
 
@@ -40,6 +52,7 @@ go_test(
         "keygen_test.go",
         "main_test.go",
         "reads_test.go",
+        "role_token_test.go",
     ],
     data = [
         ":envoy-infra",  # keep
@@ -74,6 +87,7 @@ go_test(
         },
     ])},  # keep
     deps = [
+        "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/barrierread",
         "//packages/envoy/infra/census",
         "//packages/envoy/infra/core",
@@ -82,14 +96,20 @@ go_test(
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/infra/writerhold",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/secretstore/gcp/gcptest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testgrpc",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/natscred",
         "//packages/envoy/natslayout",
+        "//packages/envoy/natslevel",
+        "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2_service_sts//types",
         "@com_github_stretchr_testify//require",
         "@com_google_cloud_go_secretmanager//apiv1/secretmanagerpb",
+        "@io_k8s_client_go//kubernetes",
         "@org_golang_google_grpc//:grpc",
         "@org_golang_google_grpc//credentials",
     ],

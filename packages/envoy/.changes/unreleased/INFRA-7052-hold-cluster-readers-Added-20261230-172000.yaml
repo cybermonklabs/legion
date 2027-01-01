@@ -6,7 +6,11 @@ body: |-
   `GET /v1/nats-hold` with its token for `BROKER_NATS_K8S_AUDIENCE`, from the one issuer that its
   entry names, and is answered only a row that the hold's signing keys verify. It gets no other
   route, no write and no NATS login. Unset, nothing changes. The scheduled
-  `envoy-infra topology check` needs the entry before it can read how long a hold stands.
+  `envoy-infra topology check` needs the entry before it can read how long a hold stands. The broker
+  refuses to start where an entry names an account that people's own pods run as, and now also where
+  `BROKER_PANE_REGISTRARS` names the account that a role's person pods run as. Each setting that
+  names a Kubernetes account now also refuses a name with an empty part, such as `check..one`, which
+  no account can have.
 time: 2026-12-30T17:20:00Z
 custom:
   Issue: INFRA-7052

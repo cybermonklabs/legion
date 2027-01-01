@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When a heartbeat finds that another session has taken the role of an Oh My Pi
+  session, the agent is now told once which session holds it. Until now only the
+  person at the terminal saw a warning.
+time: 2026-12-31T23:11:00Z
+custom:
+    Issue: INFRA-8612

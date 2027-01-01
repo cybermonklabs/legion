@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
-	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 )
@@ -198,7 +197,7 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 			continue
 		}
 		for _, user := range entry.Users() {
-			if user == natscred.HoldProbeUser {
+			if !decidedByPhase(entry, user) {
 				clients = append(clients, admittedClient{answerSubject{kind: string(entry.Kind), user: user}, service, func(layout natslayout.Layout) (Decision, bool, error) {
 					grant, err := entryGrant(deps, entry, "", user)
 					return serviceDecision(entry, user, grant, layout), true, err

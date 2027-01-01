@@ -430,7 +430,8 @@ export function legionToolDescription(host: {
     "If the task has no identity line, omit `task_report`. The daemon then processes the handoff.\n\n" +
     "For a bound task, give `verdict: pass` or `verdict: fail` if the task requires a verdict. " +
     "Review and acceptance tasks require a verdict. " +
-    "For an ordinary bound test task, Dispatch uses the check evidence at the reported revision. " +
+    "For a bound test task, the recorded checks decide the result and Dispatch does not use a verdict. " +
+    "It reads the checks at the commit you report, or else at the head of the task's pull request when your report arrives. " +
     "For a failed task with multiple attested inputs, give each failed input's task slug in `failed_tasks`. " +
     "Do not use `return_to` in a task-form plan.\n\n" +
     "For a bound production task, send `summary`, the copied `task_report` and `verdict: pass` or `verdict: fail`. " +

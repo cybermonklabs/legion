@@ -23,6 +23,7 @@ type NATSServiceKind string
 
 const (
 	NATSDispatch          NATSServiceKind = natsgrant.KindDispatch
+	NATSDispatchListener  NATSServiceKind = natsgrant.KindDispatchListener
 	NATSListener          NATSServiceKind = natsgrant.KindListener
 	NATSWebhookListener   NATSServiceKind = natsgrant.KindWebhookListener
 	NATSIntakeReceiver    NATSServiceKind = natsgrant.KindIntakeReceiver
@@ -52,7 +53,7 @@ const (
 )
 
 var natsServiceMachines = map[NATSServiceKind]bool{
-	NATSDispatch: true, NATSListener: true, NATSWebhookListener: true, NATSEdgeListener: true,
+	NATSDispatch: true, NATSDispatchListener: true, NATSListener: true, NATSWebhookListener: true, NATSEdgeListener: true,
 	NATSIntakeReceiver: false, NATSDaemon: false, NATSMeasure: false, NATSJSRead: false,
 	NATSCatchupStore: false, NATSCatchupAnswer: false,
 	NATSProofFrontier: false, NATSStepDown: false, NATSOSSVFind: false, NATSOSSVFindConsumers: false,
@@ -122,12 +123,7 @@ func (s NATSService) Users() []string {
 	return []string{s.User()}
 }
 
-func (s NATSService) HasUser(user string) bool {
-	if s.Kind == NATSOperator {
-		return user == natscred.ServiceUser || user == natscred.HoldCensusUser || user == natscred.HoldProbeUser || natslayout.IsOperatorUser(user)
-	}
-	return user == s.User()
-}
+func (s NATSService) HasUser(user string) bool { return slices.Contains(s.Users(), user) }
 
 const (
 	noMachineID      = "-"

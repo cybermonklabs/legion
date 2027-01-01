@@ -178,8 +178,9 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 		} else if apiVersion == "v2" {
 			replayed := apitest.DecodeBody[core.AcceptedDeliveryForTest](t, repeat)
 			if replayed.AcceptedAt == nil || !replayed.AcceptedAt.Equal(*delivery.AcceptedAt) ||
-				replayed.MessageID != root.ID || replayed.Body != body {
-				t.Errorf("the v2 no-op must return the original accepted attempt and body")
+				replayed.MessageID != root.ID || replayed.Body != body ||
+				!apitest.DecodeBody[apitest.AcceptedAttempt](t, repeat).AlreadyAccepted {
+				t.Errorf("the v2 no-op must return the original accepted attempt and body, and say already_accepted")
 			}
 		}
 	}

@@ -479,11 +479,6 @@ go_test(
     size = "small",
     srcs = ["forced_order_run_fixture_test.go"],
     data = [],  # keep
-    fixture_binary = True,
-    tags = [
-        "ci-inner",
-        "manual",
-    ],
     deps = ["//packages/envoy/testwait"],
 )
 
@@ -492,14 +487,14 @@ with_tools_test(
     name = "forced_order_run_test",
     size = "small",
     args = [
-        "$(rlocationpath :scripts_test)",
+        "$(rlocationpath :scripts_test_inner)",
         "$(rlocationpath //bazel/go:test2json)",
         "-test.paniconexit0",
     ],
     data = [
         "forced-order-run.sh",
         "go-test-report.sh",
-        ":scripts_test",
+        ":scripts_test_inner",
         "//bazel/go:test2json",
         "//bazel/sh:deadline.sh",
     ],
@@ -649,6 +644,23 @@ _FORCED_ORDER_WRITER_HOLD_SOURCES = [
         "v2_10_29",
     ]
 ]
+
+# keep
+tool_harness_test(
+    name = "sign_in_files_test",
+    size = "small",
+    src = "sign-in-files.test.sh",
+    data = [
+        "airlock-check.sh",
+        "airlock/k7-consumers.sh",
+        "lib/dispatch-export.sh",
+        "listener-deploy-probe.sh",
+        "//bazel/sh:load-function.sh",
+        "//bazel/sh:sign-in-watch.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tools = ["jq"],
+)
 
 # keep
 tool_harness_test(
@@ -1094,7 +1106,9 @@ sh_binary(
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/apirefusal:__pkg__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
+        "//packages/envoy/internal/dispatch/docs/roombus:__pkg__",
         "//packages/envoy/internal/dispatch/embedqueue:__pkg__",
         "//packages/envoy/internal/dispatch/legion:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",

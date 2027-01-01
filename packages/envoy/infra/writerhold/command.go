@@ -50,7 +50,7 @@ const usage = `usage: envoy-infra hold status|prepare|set|abort|release|restore|
                 secrets broker no request
 
   keygen records the key's public half as the secret's annotation envoy-hold-public-key, then adds
-  the key as version 1. Where version 1 is already the recorded half's key it writes nothing and
+  the key as version 1. Where the served version is the recorded half's key it writes nothing and
   exits 0; where it is another key, or no half is recorded, it writes nothing and exits 1. It asks
   again every 15 seconds, for at most 10 minutes, while the store does not admit its identity.
 
@@ -94,7 +94,6 @@ type options struct {
 type KeyStore interface {
 	Put(ctx context.Context, name string, value []byte) (version string, err error)
 	Current(ctx context.Context, name string) (version string, value []byte, err error)
-	First(ctx context.Context, name string) (value []byte, err error)
 	Annotations(ctx context.Context, name string) (seed.Annotations, error)
 	SetAnnotations(ctx context.Context, name string, a seed.Annotations) error
 }

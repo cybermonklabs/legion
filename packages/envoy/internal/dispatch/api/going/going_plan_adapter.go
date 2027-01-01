@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -15,8 +16,9 @@ import (
 
 type goingRunWithPlan struct {
 	goingrun.Run
-	Plan     *goingplan.Plan `json:"plan,omitempty"`
-	Undoable bool            `json:"undoable"`
+	WordsTree displaymodel.DisplayTree `json:"words_tree,omitempty"`
+	Plan      *goingplan.Plan          `json:"plan,omitempty"`
+	Undoable  bool                     `json:"undoable"`
 }
 
 func (s *Server) getGoingPlan(w http.ResponseWriter, r *http.Request) {

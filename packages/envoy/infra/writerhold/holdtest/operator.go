@@ -22,7 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // Disks are compute.disks.get over the Kube's volumes: each claim's disk by its volume handle's
@@ -189,7 +191,7 @@ func (s *Stack[B, I]) SeedProtectedStreams(t testing.TB) {
 	seedCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	// The copied buckets first, with their own configuration, as `envoy-infra buckets create`
-	// makes them: streamset.EnsureStreams makes no copied bucket.
+	// makes them: streamset.EnsureStreams makes no copied bucket, and gives no store an identity.
 	legacy, err := nc.JetStream(nats.MaxWait(time.Minute))
 	if err != nil {
 		t.Fatal(err)
@@ -197,6 +199,16 @@ func (s *Stack[B, I]) SeedProtectedStreams(t testing.TB) {
 	for _, bucket := range bus.CopiedBuckets() {
 		if _, err := bus.CreateCopiedBucket(seedCtx, nc, legacy, bucket, 3); err != nil {
 			t.Fatalf("holdtest: create copied bucket %s: %v", bucket, err)
+		}
+	}
+	for _, stream := range streamset.Declared(streamset.Settings{Replicas: 3}) {
+		if stream.Row == nil || !stream.Row.CarriesStreamID() {
+			continue
+		}
+		row := *stream.Row
+		row.Consumers = nil
+		if _, err := reconcile.Apply(seedCtx, nc, []topology.Store{row}); err != nil {
+			t.Fatalf("holdtest: make %s with its identity: %v", stream.Name, err)
 		}
 	}
 	if err := streamset.EnsureStreams(seedCtx, nc, streamset.Settings{Replicas: 3}); err != nil {

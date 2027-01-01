@@ -225,8 +225,6 @@
 ["TestTheDefinitionsRoutesServeNoOtherPerson"]	300
 ["TestTheHistoricalApprovalReadKeepsItsAnswer"]	300
 ["TestTheHistoricalApprovalReadReadsOnlyMatchingAsks"]	300
-["TestTheIndexRetirementLogsEachDeferredOrFailedTryAndTriesAgain"]	300
-["TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree"]	300
 ["TestTheLiveSocketUpgradesForACallerThatTakesGzip"]	300
 ["TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners"]	300
 ["TestTheNewTypesAreWrittenWithTheirNodesInOneWrite"]	300

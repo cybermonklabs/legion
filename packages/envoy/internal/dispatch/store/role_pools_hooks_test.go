@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
@@ -17,9 +18,15 @@ func TestTheTestHooksListenerNamesItsConnection(t *testing.T) {
 		t.Fatal("the test database URL does not parse")
 	}
 	t.Setenv("PGAPPNAME", "")
-	for _, row := range []struct{ name, base, want string }{
-		{"bare", "", "dispatch-test-hooks"},
-		{"prefixed", "x", "x/dispatch-test-hooks"},
+	identity := uuid.New()
+	for _, row := range []struct {
+		name, base string
+		identity   uuid.UUID
+		want       string
+	}{
+		{"bare", "", uuid.Nil, "dispatch-test-hooks"},
+		{"prefixed", "x", uuid.Nil, "x/dispatch-test-hooks"},
+		{"of a named process", "x", identity, "x/dispatch-test-hooks " + identity.String()},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			q := dsn.Query()
@@ -29,7 +36,7 @@ func TestTheTestHooksListenerNamesItsConnection(t *testing.T) {
 			}
 			configured := *dsn
 			configured.RawQuery = q.Encode()
-			conn, err := openRolePoolStore(t, configured.String()).Pool.TestHooksListener(t.Context())
+			conn, err := openRolePoolStore(t, configured.String(), WithIdentity(row.identity)).Pool.TestHooksListener(t.Context())
 			if err != nil {
 				t.Fatalf("TestHooksListener: %v", err)
 			}

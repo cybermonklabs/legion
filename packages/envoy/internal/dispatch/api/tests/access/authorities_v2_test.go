@@ -166,7 +166,7 @@ func TestRegisterRefusesSessionAddressingBeforeItsBodyCanBeRead(t *testing.T) {
 		rows := append(slices.Clone(core.RouteRegistryRowBuildersForTest(core.ApiRegistryForTest)), func(*core.Server) core.RouteRow {
 			row := testserver.MadeUpRow()
 			row.Method, row.Pattern = http.MethodPost, "/widget-session-writes"
-			row.Scope, row.Sight = core.ScopeDeploymentForTest, core.SightUntilPrivateForTest
+			row.Scope, row.Sight = core.ScopeDeploymentForTest, core.SightDeploymentForTest
 			row.Body, row.OfINFRA979 = body, unread
 			return row
 		})

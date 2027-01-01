@@ -411,6 +411,32 @@ func TestLoadMarksIssueCreatePods(t *testing.T) {
 	}
 }
 
+func TestAnAccountsNameIsADNSSubdomain(t *testing.T) {
+	t.Parallel()
+	const named, noPart = "system:serviceaccount:example-ns:topology.check", "system:serviceaccount:example-ns:topology..check"
+	for reader, reads := range map[string]func(account string) bool{
+		"ParseAccount": func(account string) bool {
+			_, claimed, err := kubernetes.ParseAccount("SETTING", account, account)
+			return claimed && err == nil
+		},
+		"ParseServiceAccount": func(account string) bool {
+			_, err := kubernetes.ParseServiceAccount("SETTING", account, account)
+			return err == nil
+		},
+		"ParsePodAccount": func(account string) bool {
+			_, err := kubernetes.ParsePodAccount("SETTING", account, account)
+			return err == nil
+		},
+	} {
+		if !reads(named) {
+			t.Errorf("%s refused %s, a name that a ServiceAccount can have", reader, named)
+		}
+		if reads(noPart) {
+			t.Errorf("%s read %s, a name that no ServiceAccount can have", reader, noPart)
+		}
+	}
+}
+
 func TestPodNameFormIsADNSSubdomain(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("a", 253)

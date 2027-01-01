@@ -121,7 +121,7 @@ type Decision struct {
 	// same, on natsgrant.Operator's grant of no phase, for the log.
 	HoldUnknown error
 	// The operator keeps its own limit, and topology's tool does not reconnect.
-	// Neither gets a drawn length.
+	// Neither gets a drawn length, but the operator's hold probe gets one, as every other service.
 	Drawn bool
 	// Account is the account the user is placed in: the one the layout step of the request's server
 	// places it in, the system account for the hold's census user and the connection-cut login, and ""
@@ -211,21 +211,15 @@ func credentialKind(req Request) string {
 
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
-	case config.NATSDispatch:
-		return dispatchGrant(entry.MachineID)
-	case config.NATSListener:
-		return publishListenerGrant(entry, natsgrant.Listener(entry.MachineID, natslayout.StoreAccountWords()))
-	case config.NATSWebhookListener:
-		return publishListenerGrant(entry, natsgrant.WebhookListener(entry.MachineID, natslayout.StoreAccountWords()))
+	case config.NATSDispatch, config.NATSDispatchListener, config.NATSListener, config.NATSWebhookListener, config.NATSEdgeListener:
+		grant, _ := natsgrant.ListenerEntry(string(entry.Kind), entry.MachineID, natslayout.StoreAccountWords(), entry.AllProjects, entry.Projects)
+		return grant
 	case config.NATSIntakeReceiver:
 		return natsgrant.IntakeReceiver()
 	case config.NATSRoleService:
 		return natsgrant.RoleService()
 	case config.NATSBrokerWake:
 		return natsgrant.BrokerWake()
-	case config.NATSEdgeListener:
-		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
-		return grant
 	case config.NATSDaemon:
 		return natsgrant.Daemon()
 	case config.NATSMeasure:
@@ -272,23 +266,6 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	return natsgrant.Permissions{}
 }
 
-func dispatchGrant(machineID string) natsgrant.Permissions {
-	grant := withPublish(natsgrant.Dispatch(machineID, natslayout.StoreAccountWords()), natsgrant.PrivateProjectsWrite())
-	sends, err := natsgrant.RoleDispatch(machineID)
-	if err != nil {
-		return grant
-	}
-	return joined(grant, sends)
-}
-
-func publishListenerGrant(entry config.NATSService, static natsgrant.Permissions) natsgrant.Permissions {
-	grant := withPublish(static, natsgrant.PrivateProjectsRead())
-	if entry.AllProjects {
-		grant = joined(grant, natsgrant.RolePassListener())
-	}
-	return grant
-}
-
 func joined(grant, added natsgrant.Permissions) natsgrant.Permissions {
 	return natsgrant.Permissions{
 		Publish:       slices.Concat(grant.Publish, added.Publish),
@@ -304,7 +281,7 @@ func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
 		return natsgrant.SessionListenerOwner(entry.MachineID)
 	case config.NATSWebhookListener:
 		return natsgrant.WebhookListenerOwner(entry.MachineID)
-	case config.NATSEdgeListener:
+	case config.NATSEdgeListener, config.NATSDispatchListener:
 		return natsgrant.ListenerPairOwner(entry.MachineID)
 	case config.NATSDispatch:
 		return natsgrant.DispatchOwner(entry.MachineID)
@@ -325,8 +302,20 @@ func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
 
 func familiesOf(kind config.NATSServiceKind) natsgrant.FamilyGrant {
 	switch kind {
-	case config.NATSListener, config.NATSWebhookListener, config.NATSDispatch:
+	case config.NATSDispatch:
+		return natsgrant.FamilyGrantDispatch
+	case config.NATSDispatchListener:
+		return natsgrant.FamilyGrantDispatchListener
+	case config.NATSEdgeListener:
+		return natsgrant.FamilyGrantEdge
+	case config.NATSListener, config.NATSWebhookListener:
 		return natsgrant.FamilyGrantListener
+	case config.NATSRoleStorage:
+		return natsgrant.FamilyGrantRoleStorage
+	case config.NATSCatchupStore:
+		return natsgrant.FamilyGrantCatchupStore
+	case config.NATSSessionMove:
+		return natsgrant.FamilyGrantSessionMove
 	default:
 		return natsgrant.FamilyGrantNone
 	}
@@ -765,9 +754,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		return Decision{}, refuse(labelServiceEnded, "service ended: the operator has ended this pod, or the tokens of this account up to this one")
 	}
 	records := serviceRecords(caller.Account.Address, caller.Pod)
-	// The probe signs in with the operator's token, and its refusal in a hold is the hold's evidence
-	// that every other client is refused, so it is decided as they are.
-	if entry.Kind == config.NATSOperator && req.User != natscred.HoldProbeUser {
+	if decidedByPhase(*entry, req.User) {
 		decision, err := decideOperator(ctx, deps, *entry, req.User, layout, caller.Expiry, req.Received)
 		if err != nil {
 			return Decision{}, err
@@ -801,6 +788,12 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	decision := serviceDecision(*entry, req.User, grant, layout)
 	decision.Expires, decision.Labels = caller.Expiry, labels
 	return outsideTheHold(ctx, deps, decision)
+}
+
+func decidedByPhase(entry config.NATSService, user string) bool {
+	// The probe signs in with the operator's token, and its refusal in a hold is the hold's evidence
+	// that every other client is refused, so it is decided as they are.
+	return entry.Kind == config.NATSOperator && user != natscred.HoldProbeUser
 }
 
 const endLimit = 200 * time.Millisecond
