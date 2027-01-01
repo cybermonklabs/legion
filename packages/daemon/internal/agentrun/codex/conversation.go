@@ -171,7 +171,7 @@ func (r row) is(sought agentrun.Sought) bool {
 }
 
 func (r row) noted() bool {
-	return len(r.Payload.Content) > 0 && strings.HasPrefix(r.Payload.Content[0].Text, agentrun.StoppedNote)
+	return len(r.Payload.Content) > 0 && agentrun.IsNote(r.Payload.Content[0].Text)
 }
 
 func (r row) place(sought agentrun.Sought) agentrun.Place {

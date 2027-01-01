@@ -120,6 +120,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The launcher can send it before the program began the turn, and the program then answers that no turn runs; so the launcher sends it into that turn again, at most five times.
   When the launcher dies before it finds that end in the conversation, the next one cannot tell whether the agent has the result.
   So its one turn says both: that something is unread, and that the result may be lost.
+  The journal also keeps what an agent still has to hear of a workspace that was made anew, until the conversation shows it, because the program writes lines of its own before the first prompt, and a later start then cannot see that the workspace is the newer one.
 
 - A command of the program, such as `/compact`, never stands in the conversation as a message, and a program runs it only as a prompt.
   So it does not go into a turn that runs, and it is saved when its own turn ended, unless the program died in that turn.
