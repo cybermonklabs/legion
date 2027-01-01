@@ -96,6 +96,17 @@ _LISTENER_BINARY = {
     "command": "envoy-listener",
 }
 
+_CIPHERD_BINARY = {
+    "binaries": [{
+        "flags": [
+            "-tags",
+            "cipher_test_time_unit",
+        ],
+        "path": "$(rlocationpath //packages/envoy/cmd/cipherd:cipherd_test_time_unit)",
+    }],
+    "command": "cipherd-test-time-unit",
+}
+
 def _limit(size, timeout, deadline):
     return struct(size = size, timeout = timeout, deadline = deadline)
 
@@ -205,6 +216,14 @@ _PARTS = {
         limit = _SHORT,
         check = _SKIPS_CHECK,
     ),
+    # A change of cmd/cipherd runs this part and no shard.
+    "broker_program_test": _part(
+        ["broker_program"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+        data = ["//packages/envoy/cmd/cipherd:cipherd_test_time_unit"],
+        env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARY)},
+    ),
     "capability_checks_test": _part(
         ["capability_checks"],
         check = _SKIPS_CHECK,
@@ -296,6 +315,19 @@ _PARTS = {
             "bun",
             "git",
         ],
+    ),
+    "hidden_targets_test": _part(
+        ["hidden_targets"],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:9600",
+        ],
+    ),
+    "issue_key_census_test": _part(
+        ["issue_key_census"],
+        check = _CASES_CHECK,
+        env = {"REQUIRED_CASES": "TestTheIssueKeyCensusPartsHoldEveryRow"},
     ),
     "issue_create_scope_test": _part(
         ["issue_create_scope"],
@@ -722,8 +754,9 @@ _PARTS = {
     for part in range(1, 13)
 }
 
-# These parts add a build, a server or a setting to a test, or hold one that the race build leaves
-# out, so the package's go_test keeps the test. A test of every other group leaves it.
+# These parts add a build, a server or a setting to a test, hold one that the race build leaves
+# out, or hold a small part's test that Full CI's larger selection must run too, so the package's
+# go_test keeps the test. A test of every other group leaves it.
 _KEPT_BY_THE_GO_TEST = [
     "alone",
     "bm25_project_access",
@@ -733,6 +766,7 @@ _KEPT_BY_THE_GO_TEST = [
     "edit_time_rig",
     "edit_time_rows",
     "either_ranker",
+    "issue_key_census",
     "norace",
     "project_access",
     "snapshot_grants",
