@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  When a person reopens a child and Dispatch reopens its closed ancestors in the same write, the daemon admits eligible ancestors at their active statuses before deciding the child's todo. This works when the child's event or listing arrives first. A root is eligible while Dispatch shows its legion label and no parent. A labelled child of an ineligible root is admitted as a separate tree if its previous tree has ended. A label removal after the daemon has readmitted the root stops it and its open descendants. A later parent change follows the usual rules for an admitted root. Completed tasks stay complete, and the design gate still holds the child before it takes a slot.
+  When a person reopens a child and Dispatch reopens its closed ancestors in the same write, the daemon admits eligible ancestors at their active statuses before deciding the child's todo. This works when the child's event or listing arrives first. A root is eligible while Dispatch shows its legion label and no parent. A labelled child of an ineligible root is admitted as a separate tree if its previous tree has ended. If a person removes the label after the daemon reads the eligible root, the daemon applies that stop to the readmitted root and its open descendants. A later parent change follows the usual rules for an admitted root. Completed tasks stay complete, and the design gate still holds the child before it takes a slot.
 time: 2026-12-31T10:29:06Z
 custom:
     Issue: INFRA-9179

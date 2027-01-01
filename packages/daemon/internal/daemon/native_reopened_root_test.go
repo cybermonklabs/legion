@@ -395,7 +395,7 @@ func checkKeyedReopenListing(t *testing.T, ancestors []string, leaf string) {
 	slices.Reverse(leafAncestors)
 	payload["ancestors"] = leafAncestors
 	todo := reopenEvent(1003, leaf, 3, "issue.updated", person, payload)
-	w, board, logs := writeBoard(t, "todo", 3, nil, nil)
+	w, board, logs := newWriteBoard(t, "todo", 3, nil, nil)
 	closedRoot := *readIssue(t, w.pool, root)
 	closedRoot.Status, closedRoot.DispatchStatus, closedRoot.Phase = record.DoneStatus, record.DoneStatus, phase.Done
 	closedRoot.LastDispatchSeq, closedRoot.LingerUntil = 2, new(time.Now().Add(time.Hour))
