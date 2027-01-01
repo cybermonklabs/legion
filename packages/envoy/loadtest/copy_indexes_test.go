@@ -384,9 +384,10 @@ func TestAWorkersCompactionIsNoChangeOfAKeywordIndex(t *testing.T) {
 	}
 }
 
-// TestACopyRecordsTheWorkersOfAKeywordIndexBuild builds a keyword index of a table that is large enough
-// for parallel workers on a server that has them free.
-func TestACopyRecordsTheWorkersOfAKeywordIndexBuild(t *testing.T) {
+// TestAKeywordIndexIsBuiltWithoutWorkersWhereNoneStarts builds a keyword index of a table that is large
+// enough for parallel workers, once where the server has them free and once where it can start none. The
+// second build fails at each start with workers, and the copy ends with the index all the same.
+func TestAKeywordIndexIsBuiltWithoutWorkersWhereNoneStarts(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -408,7 +409,7 @@ func TestACopyRecordsTheWorkersOfAKeywordIndexBuild(t *testing.T) {
 		}
 		defer quiet.Pool.Close()
 		set := copyIndexSet{table: "loadtest_words", step: copyStepDropIndex + " loadtest_words", kept: copyScratchSchema + ".words_indexes", where: "not x.indisprimary",
-			memoryGiB: 1, workers: 2}
+			memoryGiB: 1, workers: 2, workerPause: time.Millisecond}
 		mp := multiplierWithIndexesDropped(t, ctx, quiet, copyID, set)
 		if err := mp.buildIndexes(ctx, newLogger("copy"), time.Time{}, set); err != nil {
 			t.Fatalf("the builds of %s: %v", copyID, err)
@@ -422,8 +423,14 @@ func TestACopyRecordsTheWorkersOfAKeywordIndexBuild(t *testing.T) {
 		}
 		return built[0]
 	}
-	if got := build("workers-free"); got.Workers == "none" {
-		t.Errorf("with workers free the build is recorded as %+v, want the workers it started", got)
+	if got := build("workers-free"); got.Workers == "none" || got.FailedStarts != 0 || got.WithoutWorkers {
+		t.Errorf("with workers free the build is recorded as %+v, want the workers it started at its first start", got)
+	}
+	if _, err := database.Pool.Exec(ctx, `do $$ begin execute format('alter database %I set max_parallel_workers = 0', current_database()); end $$`); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := build("no-worker"), (copyIndexWorkers{Index: "loadtest_words_bm25", Workers: "none", FailedStarts: copyWorkerStarts, WithoutWorkers: true}); got != want {
+		t.Errorf("with no worker to start the build is recorded as %+v, want %+v", got, want)
 	}
 }
 
