@@ -118,7 +118,7 @@ export async function hostRecordsProof(
       throw error
     }
     if (
-      control.operation !== operation ||
+      ![control.operation].flat().includes(operation) ||
       (control.eventId !== undefined && control.eventId !== identity?.eventId)
     )
       return undefined
