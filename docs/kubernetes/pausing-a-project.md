@@ -21,9 +21,8 @@ The daemon's store keeps one row for each pause (`project_pauses`): when it bega
 Who is the controller, with the session it acted from, or the operator.
 A project has at most one open pause, and either caller may end a pause that the other made.
 The record is in the store, so a pause holds across a daemon restart, and only a resume ends it.
-When the operator pauses or resumes the project, the daemon tells the controller, where one is registered: a `project-paused` notice says who paused, when and why, and a `project-resumed` notice says who resumed and when.
-An operator's pause stops the controller too, so its `project-paused` notice reaches the controller when the resume starts it again.
-The controller's own pause or resume sends it no notice.
+The daemon sends no notice of a pause or a resume to any role, the controller included.
+The caller learns of it from the daemon's answer, and everyone else from the state and the log, as **What the state and the log show** below says: `GET /legion/v1/state` carries the pause while it stands and the last pause once it has ended, `legion state` and the controller's `read_state` print it, and the daemon logs each pause and each resume.
 
 **What the pause holds.**
 Four gates hold the project's work:
@@ -42,7 +41,7 @@ Four gates hold the project's work:
 **What still runs.**
 A person stops the controller by pausing its project: an operator's pause stops the controller as it stops every other role (`store.Pause.HoldsController`).
 Its stop waits for the end of the turn the controller is in, since a pause cuts no running turn, and the pause holds the controller's launches and tasks until the resume.
-The controller's own pause never stops the controller, and holds none of its tasks, notices or ticks:
+The controller's own pause never stops the controller, and holds none of its tasks or notices:
 the controller is the session that resumes that pause and answers people meanwhile (`supervise.Deps.PausedController`).
 Under `controller: operator` the daemon holds no controller claim, so nothing of this changes there.
 Every outbox row outside the list above runs as before:

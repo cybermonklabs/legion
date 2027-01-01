@@ -402,7 +402,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "controller_wake_interval_seconds", RequiredBy: "no",
-			Description: "How often the daemon wakes the project's controller.",
+			Description: "How often the daemon runs its periodic pass, the first a minute after it starts or after this interval where that is sooner. The pass re-reads from Dispatch the issues this project waits on, runs one admission pass, queues a seed for each step that rests on an issue of another project, and re-reads the project's task issue roster. It wakes no controller; the key's name comes from a release whose pass did.",
 			Positive:    &positiveKey{Value: 3600, Duration: func(c *Config) *time.Duration { return &c.ControllerWakeInterval }},
 		},
 		{
