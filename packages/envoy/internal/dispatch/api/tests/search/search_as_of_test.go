@@ -779,8 +779,9 @@ func TestAPastTimeSearchFindsAChangedDocumentByItsWordsAndItsIssuesStatusThen(t 
 
 // TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch also holds what the message arm of a search
 // at a cut rests on: editMessageAs in api/conversations writes a message's text and its edited_at in one
-// statement, and the version of the new text starts at that same time. An earlier edited_at would let the
-// new text answer for a time when the old one stood. cutReadsChangeEvery marks its changes as this edit does.
+// statement, and the version of a new text starts at that same time. An edit to the text that stands already
+// has no version, and can have begun before the edit that wrote the text, so the arm asks for the time of the
+// newest version too. cutReadsChangeEvery marks its changes as this edit does.
 func TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASCP", "Rig the schooner", "The rigging plan.")

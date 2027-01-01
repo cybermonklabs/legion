@@ -291,7 +291,8 @@ func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kind
                 from public.messages m, q
                where m.id = `+windowItemUUID+` and m.deleted_at is null and m.created_at <= `+cut+`
                  and (case when coalesce(m.edited_at, m.created_at) <= `+cut+`
-                           then exists (select from public.search_text_versions n where n.kind = 'message' and n.id = m.id::text and n.started_at <= `+cut+`)
+                            and (select max(n.started_at) from public.search_text_versions n where n.kind = 'message' and n.id = m.id::text) <= `+cut+`
+                           then true
                            else (select v.body = m.body from `+searchAsOfVersionThen("message", "m", cut)+`) end)
                  `+project(searchAsOfIssueProject("m.issue_key"))+" and "+searchAsOfReadable("(select v.project_key from "+searchAsOfVersionThen("message", "m", cut)+")")+searchAuthorFilter("m.author")+searchAsOfPostFilters("messages", "m", cut),
 			searchAsOfEntryIssueAtCut(cut))) + `,

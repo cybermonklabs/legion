@@ -364,8 +364,8 @@ func TestASearchAtACutOfManyTextsOfOneRankAnswersAsMainDoes(t *testing.T) {
 // it requires that the ask arm keeps the ask of no issue on both sides (cutKeepsDocumentAsk) and
 // plants the two controls of rule 6 on the search of the project searched
 // (cutControlReadsMainAsHead, cutControlReadsExtraScan). In one_message_crosses_cap, one extra
-// scan of embeddings leaves the head's message arm below main's read count, so that control
-// plants three scans in the head's message arm. In original it also requires that each side keeps
+// scan of embeddings leaves the head's ask and message arms below main's read count, so that
+// control plants three scans in each of the two. In original it also requires that each side keeps
 // of the eventless issues' posts what main's test keeps (cutKeepsEventlessIssuePosts),
 // and plants the control of the ask and message arms' test that a post's issue exists at the cut
 // (cutControlEventlessIssue) and, on each of the two filtered searches, the control of those arms'

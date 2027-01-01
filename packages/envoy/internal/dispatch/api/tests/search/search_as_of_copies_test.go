@@ -218,7 +218,7 @@ func TestASearchAtACutTellsTheOrderThatTheCopiesCannot(t *testing.T) {
 
 // TestASearchAtACutByTheCopiesAnswersNoTextWithoutADistance: of each kind the 50 nearest texts keep their vectors and
 // every other text has the zero vector, which has no distance. The function leaves those texts out, and none would pass
-// the floor, since no comparison with a distance that is not a number holds. The control has neither rule.
+// the floor, since PostgreSQL ranks a distance that is not a number above every number. The control has neither rule.
 func TestASearchAtACutByTheCopiesAnswersNoTextWithoutADistance(t *testing.T) {
 	t.Parallel()
 	s := newCopiedSearch(t)
@@ -315,8 +315,8 @@ func TestASearchAtACutCountsItsBestAmongTheItemsThatItsReaderMaySee(t *testing.T
 
 // TestASearchAtACutReadsFewExactDistancesAndLooksAtNoTextUnderTheFloor: the exact distance is read for the
 // nearest items, and for the texts near the last one and near the floor. The first control reads it for every
-// text that the search keeps. An issue has one text, so each issue that is kept is one of the nearest items. Where few texts stand over the floor, the search looks at those alone, and the
-// second control looks past them.
+// text that the search keeps. An issue has one text, so each issue that is kept is one of the nearest items.
+// Where few texts stand over the floor, the search looks at those alone, and the second control looks past them.
 func TestASearchAtACutReadsFewExactDistancesAndLooksAtNoTextUnderTheFloor(t *testing.T) {
 	t.Parallel()
 	s := newCopiedSearch(t)
@@ -357,6 +357,7 @@ func TestASearchAtACutReadsFewExactDistancesAndLooksAtNoTextUnderTheFloor(t *tes
 	}
 
 	const few = 40
+	past, _ := work(replacedInEachArm(t, s.sql, "where t.distance <= (select copies.floor", "where t.distance <= 2 + (select copies.floor"), arguments)
 	for _, kind := range copiedKinds {
 		var floor, over float64
 		if err := s.database.Pool.QueryRow(t.Context(), `
@@ -369,7 +370,6 @@ func TestASearchAtACutReadsFewExactDistancesAndLooksAtNoTextUnderTheFloor(t *tes
 		arguments := slices.Clone(arguments)
 		arguments[9] = floor
 		looks, _ := work(s.sql, arguments)
-		past, _ := work(replacedInEachArm(t, s.sql, "where t.distance <= (select copies.floor", "where t.distance <= 2 + (select copies.floor"), arguments)
 		if looks[kind] < few || looks[kind] > over {
 			t.Errorf("the search looks at %.0f texts of %s, want the %d over the floor and at most the %.0f near it", looks[kind], kind, few, over)
 		}
@@ -450,8 +450,10 @@ func TestASearchAtACutReadsTheCopiesOfTheKindsThatTheFillLeft(t *testing.T) {
 }
 
 // TestASearchAtACutReadsTheStoredTextsOfTheMessagesEditedSinceAlone: a search by meaning finds a message whose
-// text is the one of the cut. The row of a message that was not edited since says so, and no stored text is
-// read for it. No reader finds a message with no stored version.
+// text is the one of the cut. Where neither an edit nor a stored version is later than the cut, no stored text
+// is read for it. The second of two edits to one text can have begun before the first: it is the message's
+// edit, and no version is stored for it, so the version of the text starts later than the edit. A later edit
+// can have no version yet. No reader finds a message with no stored version.
 func TestASearchAtACutReadsTheStoredTextsOfTheMessagesEditedSinceAlone(t *testing.T) {
 	t.Parallel()
 	s := newCopiedSearch(t)
@@ -472,26 +474,28 @@ func TestASearchAtACutReadsTheStoredTextsOfTheMessagesEditedSinceAlone(t *testin
 		return found
 	}
 	nearest := messages(s.sql, oneProject)
-	if len(nearest) < 5 {
-		t.Fatalf("the reader of %s finds %d messages, want five to change", s.project, len(nearest))
+	if len(nearest) < 7 {
+		t.Fatalf("the reader of %s finds %d messages, want seven to change", s.project, len(nearest))
 	}
-	changed, restored, earlier, unstored, untouched := nearest[0], nearest[1], nearest[2], nearest[3], nearest[4]
+	changed, restored, earlier, crossed, unread, unstored, untouched := nearest[0], nearest[1], nearest[2], nearest[3], nearest[4], nearest[5], nearest[6]
 	const edit = `with edited as (
 			update public.messages set body = body || $2, edited_at = $3 where id = $1::uuid returning id::text as id, body, edited_at)
 		insert into public.search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
-		select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq + 1, edited.edited_at, edited.body, v.body_from, v.search
+		select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq + 1, $4, edited.body, v.body_from, v.search
 		  from edited join lateral (select * from public.search_text_versions v where v.kind = 'message' and v.id = edited.id order by v.event_seq desc limit 1) v on true`
 	after := s.cut.Time().Add(time.Hour)
-	apitest.SeedExec(t, s.database, "another text since", edit, changed, " again", after)
-	apitest.SeedExec(t, s.database, "an edit since that left the text", edit, restored, "", after)
-	apitest.SeedExec(t, s.database, "an edit at the cut", edit, earlier, "", s.cut.Time())
+	apitest.SeedExec(t, s.database, "another text since", edit, changed, " again", after, after)
+	apitest.SeedExec(t, s.database, "an edit since that left the text", edit, restored, "", after, after)
+	apitest.SeedExec(t, s.database, "an edit at the cut", edit, earlier, "", s.cut.Time(), s.cut.Time())
+	apitest.SeedExec(t, s.database, "two edits to one text, of which the second began at the cut and the first since", edit, crossed, " again", s.cut.Time(), after)
+	apitest.SeedExec(t, s.database, "another text since, with no version yet", `update public.messages set body = body || ' again', edited_at = $2 where id = $1::uuid`, unread, after)
 	apitest.SeedExec(t, s.database, "no stored version", `delete from public.search_text_versions where kind = 'message' and id = $1`, unstored)
 
 	finds := func(sql string, viewer model.Viewer) string {
 		t.Helper()
 		found := messages(sql, viewer)
 		var names []string
-		for _, message := range []struct{ name, id string }{{"changed", changed}, {"restored", restored}, {"earlier", earlier}, {"unstored", unstored}, {"untouched", untouched}} {
+		for _, message := range []struct{ name, id string }{{"changed", changed}, {"restored", restored}, {"earlier", earlier}, {"crossed", crossed}, {"unread", unread}, {"unstored", unstored}, {"untouched", untouched}} {
 			if slices.Contains(found, message.id) {
 				names = append(names, message.name)
 			}
@@ -506,9 +510,11 @@ func TestASearchAtACutReadsTheStoredTextsOfTheMessagesEditedSinceAlone(t *testin
 			t.Errorf("a reader %s finds the messages %q, want those whose stored text at the cut is today's", reader.name, found)
 		}
 	}
+	const newest = "(select max(n.started_at) from public.search_text_versions n where n.kind = 'message' and n.id = m.id::text) <="
 	for _, control := range []struct{ old, by, want string }{
-		{"case when coalesce(m.edited_at, m.created_at) <=", "case when m.created_at <=", "changed restored earlier untouched"},
-		{"then exists (select from public.search_text_versions n where n.kind = 'message'", "then true or exists (select from public.search_text_versions n where n.kind = 'message'", "restored earlier unstored untouched"},
+		{"case when coalesce(m.edited_at, m.created_at) <=", "case when m.created_at <=", "restored earlier unread untouched"},
+		{newest, strings.Replace(newest, "max", "min", 1), "restored earlier crossed untouched"},
+		{newest, "coalesce(" + strings.Replace(newest, ") <=", "), '-infinity') <=", 1), "restored earlier unstored untouched"},
 	} {
 		if found := finds(replacedOnce(t, s.sql, control.old, control.by), everyProject); found != control.want {
 			t.Errorf("with %q in place of %q the search finds the messages %q, want %q", control.by, control.old, found, control.want)
@@ -517,7 +523,7 @@ func TestASearchAtACutReadsTheStoredTextsOfTheMessagesEditedSinceAlone(t *testin
 
 	var texts float64
 	if err := s.database.Pool.QueryRow(t.Context(), `select count(*) from public.embeddings where kind = 'message_block' and split_part(split_part(id, '#', 1), '/', 2) = any($1)`,
-		[]string{changed, restored}).Scan(&texts); err != nil {
+		[]string{changed, restored, crossed, unread, unstored}).Scan(&texts); err != nil {
 		t.Fatal(err)
 	}
 	stored := func(sql string) (read float64) {
@@ -529,8 +535,8 @@ func TestASearchAtACutReadsTheStoredTextsOfTheMessagesEditedSinceAlone(t *testin
 		}
 		return read
 	}
-	if read := stored(s.sql); read < 2 || read > texts {
-		t.Errorf("the search reads the stored text for %.0f texts of messages, want it for the two that were edited since and for no more than their %.0f", read, texts)
+	if read := stored(s.sql); read < 5 || read > texts {
+		t.Errorf("the search reads the stored text for %.0f texts of messages, want it for the five whose row does not tell it and for no more than their %.0f", read, texts)
 	}
 	const since = "case when coalesce(m.edited_at, m.created_at) <="
 	if read := stored(replacedOnce(t, s.sql, since, strings.Replace(since, "when", "when false and", 1))); read <= texts {
