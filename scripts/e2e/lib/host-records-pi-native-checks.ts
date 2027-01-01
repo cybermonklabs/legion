@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { endsUnreadOnNative, gapsOnNative, type NativeSession, originOnNative } from "./host-records-native-checks";
+import { quietCardsOnNative } from "./host-records-native-quiet";
 import { losesAProject, movesThereAndBack, stopsOnNative } from "./host-records-native-moves";
 import type { PiHost } from "./host-records-pi-host";
 import { clearsAndRegisters, marker, servicesOf } from "./host-records-pi-real-native";
@@ -120,3 +121,4 @@ export const piOriginOnNative = (scenarios: PiScenarios, dir: string): Promise<v
 export const piMovesThereAndBack = (scenarios: PiScenarios, dir: string): Promise<void> => movesThereAndBack(piNative(scenarios, dir, UNHURRIED));
 export const piLosesAProject = (scenarios: PiScenarios, dir: string): Promise<void> => losesAProject(piNative(scenarios, dir, UNHURRIED));
 export const piStopsOnNative = (movesBack: boolean, sendsAgain: boolean) => (scenarios: PiScenarios, dir: string): Promise<void> => stopsOnNative(piNative(scenarios, dir, UNHURRIED), { movesBack, sendsAgain });
+export const piQuietCards = (isKilled: boolean) => (scenarios: PiScenarios, dir: string): Promise<void> => quietCardsOnNative(piNative(scenarios, dir, UNHURRIED), isKilled);

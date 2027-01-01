@@ -5,6 +5,7 @@ import { freeze, inspect, signal } from "./host-records-codex-process";
 import { shownRows } from "./host-records-codex-rollout";
 import type { CodexScenarios } from "./host-records-codex-scenarios";
 import { endsUnreadOnNative, gapsOnNative, type NativeSession, originOnNative } from "./host-records-native-checks";
+import { quietCardsOnNative } from "./host-records-native-quiet";
 import { losesAProject, movesThereAndBack } from "./host-records-native-moves";
 import { marker, registersForThePodOf, servicesOf } from "./host-records-pi-real-native";
 import { type Json, Refusal, until } from "./host-records-runtime";
@@ -110,3 +111,4 @@ export const codexEndsWithUnreadMail = (scenarios: CodexScenarios, dir: string):
 export const codexOriginOnNative = (scenarios: CodexScenarios, dir: string): Promise<void> => originOnNative(codexNative(scenarios, dir));
 export const codexMovesThereAndBack = (scenarios: CodexScenarios, dir: string): Promise<void> => movesThereAndBack(codexNative(scenarios, dir));
 export const codexLosesAProject = (scenarios: CodexScenarios, dir: string): Promise<void> => losesAProject(codexNative(scenarios, dir));
+export const codexQuietCards = (scenarios: CodexScenarios, dir: string, isKilled: boolean): Promise<void> => quietCardsOnNative(codexNative(scenarios, dir), isKilled);

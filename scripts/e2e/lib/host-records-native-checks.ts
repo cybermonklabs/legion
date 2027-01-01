@@ -60,18 +60,18 @@ const PROJECT = "NAT";
 const MAY_BE_MISSING = /may be missing|mail can be missing|stream recreated|list was lost/i;
 /** The same, with the words for an outage and for lines that the conversation lost. A session that nothing happened to reads none of them. */
 /** What a card says of a message that another session has handled, or may have handled. */
-const HANDLED_ELSEWHERE = "Another session has handled this message already.";
-const MAY_BE_A_REPEAT = "This may be a repeat:";
+export const HANDLED_ELSEWHERE = "Another session has handled this message already.";
+export const MAY_BE_A_REPEAT = "This may be a repeat:";
 export const ANY_LOSS = new RegExp(`${MAY_BE_MISSING.source}|are missing in this conversation|may not have reached this session|were not kept|handled was lost`, "i");
 /** A loss of mail or of the conversation's own lines. An outage that the host also tells of is not one. */
 const A_LOSS = new RegExp(`${MAY_BE_MISSING.source}|are missing in this conversation|were not kept|handled was lost`, "i");
 const timesIn = (words: RegExp, said: readonly string[]): number => said.reduce((count, each) => count + [...each.matchAll(new RegExp(words.source, "gi"))].length, 0);
 /** The host's words for a gap in the direct messages, with the time that they name. */
 const A_GAP = /Messages to this session since (\S+?)( or earlier)? may be missing/;
-const QUIET_MS = 30_000;
-const MAIL_MS = 180_000;
+export const QUIET_MS = 30_000;
+export const MAIL_MS = 180_000;
 /** After a kill another connection of the session can stand for up to 12 minutes. */
-const AFTER_A_KILL_MS = 13 * 60_000;
+export const AFTER_A_KILL_MS = 13 * 60_000;
 /** Long enough for a stored message to reach the program behind its running turn. */
 const REACHES_MS = 10_000;
 /** How much older the message that expires is than the one that stays, and how long the younger one stands before the expiry. */
@@ -153,7 +153,7 @@ export async function follows(session: NativeSession): Promise<string> {
   return issue;
 }
 
-function judged(session: NativeSession, file: string, name: string, found: Json): void {
+export function judged(session: NativeSession, file: string, name: string, found: Json): void {
   record(join(session.dir, file), { at: Date.now(), ...found });
   console.log(`${name} ${JSON.stringify(found)}`);
   if (session.relay.failure) throw session.relay.failure;
@@ -265,7 +265,7 @@ export async function gapsOnNative(session: NativeSession, another: () => Native
 }
 
 /** A message that waits behind a running turn, with what the host did with it so far. */
-async function waitsUnread(session: NativeSession, stores: Stores, words: string): Promise<Json> {
+export async function waitsUnread(session: NativeSession, stores: Stores, words: string): Promise<Json> {
   await session.relay.publish(session.id(), words);
   const place = await inTheMailbox(stores, words);
   await Bun.sleep(REACHES_MS);

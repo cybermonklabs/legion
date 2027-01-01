@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { codexEndsWithUnreadMail, codexGapsOnNative, codexLosesAProject, codexMovesThereAndBack, codexOriginOnNative } from "./host-records-codex-native-checks";
+import { codexEndsWithUnreadMail, codexGapsOnNative, codexLosesAProject, codexMovesThereAndBack, codexOriginOnNative, codexQuietCards } from "./host-records-codex-native-checks";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -1308,6 +1308,10 @@ export class CodexScenarios {
           break;
         case "follows/native-there-and-back":
           await codexMovesThereAndBack(this, dir);
+          break;
+        case "follows/native-quiet-cards":
+        case "follows/native-quiet-cards-after-a-kill":
+          await codexQuietCards(this, dir, schedule.name.endsWith("-after-a-kill"));
           break;
         case "follows/native-loses-a-project":
           await codexLosesAProject(this, dir);
