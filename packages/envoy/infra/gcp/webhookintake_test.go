@@ -153,6 +153,28 @@ func webhookIntakeDeclaredQueueGrants(t *testing.T, m *pulumitest.Mocks) map[str
 	return grants
 }
 
+func TestWebhookIntakeCloudRunKeepsReceiverCapacityWarm(t *testing.T) {
+	t.Parallel()
+	m, _, err := constructWebhookIntake(t, nil)
+	require.NoError(t, err)
+	receiver := m.Named(t, webhookIntakeTestService, "example-receiver")
+
+	require.True(t, receiver.Inputs["scaling"].IsObject(), "the receiver must not scale to zero")
+	scaling := receiver.Inputs["scaling"].ObjectValue()
+	require.Equal(t, "AUTOMATIC", scaling["scalingMode"].StringValue())
+	require.GreaterOrEqual(t, scaling["minInstanceCount"].NumberValue(), float64(4),
+		"four instances at Cloud Run's default concurrency can admit the 110/s offer through the observed startup delay")
+
+	container := receiver.Inputs["template"].ObjectValue()["containers"].ArrayValue()[0].ObjectValue()
+	probe := container["startupProbe"].ObjectValue()
+	require.Equal(t, "/readyz", probe["httpGet"].ObjectValue()["path"].StringValue())
+	require.Equal(t, float64(1), probe["periodSeconds"].NumberValue(),
+		"a second startup probe must not wait out the Slack reply allowance")
+	require.Equal(t, float64(1), probe["timeoutSeconds"].NumberValue())
+	require.Equal(t, float64(60), probe["periodSeconds"].NumberValue()*probe["failureThreshold"].NumberValue(),
+		"the receiver still has one minute to become ready")
+}
+
 func TestWebhookIntakeConstructLinksEachLaneToItsOwnTopicAndSubscription(t *testing.T) {
 	t.Parallel()
 	identity := resource.URN("urn:pulumi:stack::project::kubernetes:core/v1:ServiceAccount::example-listener")

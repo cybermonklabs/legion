@@ -202,6 +202,8 @@ They restrict publishing to the receiver and resend roles on the work queues and
 For a signing secret encrypted with a customer-managed key, supply its exact key ARN in `githubWebhookSecretKeyArn` or `slackSigningSecretKeyArn`. The key policy must permit the receiver execution role to decrypt through Secrets Manager.
 The Amazon backlog alarm adds visible and in-flight messages from CloudWatch. The listener's long polls keep empty work queues active. Amazon can take up to 15 minutes to resume these metrics when an empty queue has had no requests for six hours. [Amazon SQS metrics](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/monitoring-using-cloudwatch.html)
 
+The managed Cloud Run receiver keeps four instances warm and can scale up under load.
+
 For a listener running on Google Kubernetes Engine (GKE) with a Cloud Run receiver, set `listenerMember` to its service account's `kubernetes.serviceaccount.uid` principal in the workload identity pool.
 Set `listenerCluster`, `listenerLocation`, `listenerNamespace` and `listenerContainer` to scope the listener alarms to its workload.
 Set `ENVOY_INTAKE_PUBSUB_REGION` to the Google region the listener uses for both work subscriptions. All listener replicas use that same location endpoint for pull, lease changes and acknowledgment. The work subscriptions enable exactly-once delivery so an expired acknowledgment cannot subtract a second count for one stored copy.

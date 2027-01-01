@@ -170,6 +170,10 @@ func newWebhookIntakeCloudRunReceiver(ctx *pulumi.Context, name, receiverName st
 		Ingress:            pulumi.String("INGRESS_TRAFFIC_ALL"),
 		InvokerIamDisabled: pulumi.Bool(true),
 		DeletionProtection: pulumi.Bool(false),
+		Scaling: &cloudrunv2.ServiceScalingArgs{
+			ScalingMode:      pulumi.String("AUTOMATIC"),
+			MinInstanceCount: pulumi.Int(4),
+		},
 		Template: &cloudrunv2.ServiceTemplateArgs{
 			ServiceAccount: receiverEmail,
 			Timeout:        pulumi.String("10s"),
@@ -179,9 +183,9 @@ func newWebhookIntakeCloudRunReceiver(ctx *pulumi.Context, name, receiverName st
 				Ports: &cloudrunv2.ServiceTemplateContainerPortsArgs{ContainerPort: pulumi.Int(core.IntakeReceiverPort)},
 				StartupProbe: &cloudrunv2.ServiceTemplateContainerStartupProbeArgs{
 					HttpGet:          &cloudrunv2.ServiceTemplateContainerStartupProbeHttpGetArgs{Path: pulumi.String(core.IntakeReceiverReadyPath)},
-					PeriodSeconds:    pulumi.Int(2),
+					PeriodSeconds:    pulumi.Int(1),
 					TimeoutSeconds:   pulumi.Int(1),
-					FailureThreshold: pulumi.Int(30),
+					FailureThreshold: pulumi.Int(60),
 				},
 			}},
 		},

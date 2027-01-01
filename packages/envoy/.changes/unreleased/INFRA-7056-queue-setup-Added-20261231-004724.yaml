@@ -10,6 +10,8 @@ body: |-
   for the two exactly-once Pub/Sub work subscriptions. Set
   `kubernetesReceiver.member` and `kubernetesReceiver.container` to use a
   receiver you run on Google Kubernetes Engine.
+  The managed Cloud Run receiver keeps four instances warm and checks
+  readiness every second during startup.
 
   The release publishes `envoy-intake-backlog` for `linux/amd64` and `linux/arm64`.
   Set the required `gcp:WebhookIntake` input `backlogImage` to that image
@@ -24,6 +26,8 @@ body: |-
   read, verify, and store a request. Envoy's end-to-end answer limits of
   8 seconds and 2.5 seconds include transport. The receiver retries a slow
   definite refusal when there is time for another attempt and reply.
+  The public receiver keeps idle HTTP connections open for 90 seconds,
+  beyond the Amazon Application Load Balancer's default of 60 seconds.
   The receiver queues response and Pub/Sub diagnostics so writes to standard
   error cannot delay the HTTP reply. The listener queues its Pub/Sub
   diagnostics through the same event log. The receiver counts each refusal.

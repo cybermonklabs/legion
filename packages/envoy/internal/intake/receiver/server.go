@@ -50,7 +50,7 @@ func NewServer(public, observations string, registry *metrics.Registry, logger *
 		registry = metrics.New()
 	}
 	s := &Server{clock: c, logger: logger, registry: registry, health: listenerwire.Health{Status: listenerwire.HealthStarting, Error: "opening intake queues"}, stopHeartbeat: make(chan struct{}), heartbeatDone: make(chan struct{}), errors: make(chan error, 2)}
-	s.public = &http.Server{Addr: public, Handler: http.HandlerFunc(s.serve), ReadHeaderTimeout: 7 * time.Second, WriteTimeout: 9 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: maxRequestHeaderBytes}
+	s.public = &http.Server{Addr: public, Handler: http.HandlerFunc(s.serve), ReadHeaderTimeout: 7 * time.Second, WriteTimeout: 9 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: maxRequestHeaderBytes}
 	s.public.Protocols = new(http.Protocols)
 	s.public.Protocols.SetHTTP1(true)
 	s.public.Protocols.SetUnencryptedHTTP2(true)
