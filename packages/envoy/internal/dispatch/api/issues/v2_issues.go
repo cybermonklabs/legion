@@ -860,7 +860,9 @@ func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	routing.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, position, func(row conversationkit.Subscriber) string { return row.SessionID }))
+	routing.WriteJSON(w, http.StatusOK, conversationkit.SubscriberPage{
+		Page: core.SessionPage(subscribers, position, func(row conversationkit.Subscriber) string { return row.SessionID }),
+	})
 }
 
 func (s *Server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Request) {
