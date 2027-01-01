@@ -54,7 +54,7 @@ func (r *Runtime) viewOf(name string, s *sandbox) view {
 
 // FindTaskProcess looks for the process of a launch that the claim does not name. A launcher that does not
 // answer proves nothing, except in a pod that the daemon ends: no process of that pod goes on, and the next
-// start waits until the pod is gone. So a frozen pod is ended here too, because nothing else looks at it.
+// start waits until the pod is gone. So a pod that does not answer is ended here too: nothing else looks at it.
 func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
 	name := r.sandboxOf(token)
 	s, err := r.readSandbox(ctx, name)
@@ -78,9 +78,9 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 	case connected:
 	case endAskedFor(s, loc):
 		return runtime.Locator{}, false, nil
-	case frozen(pod):
-		r.endIfFrozen(ctx, loc)
-		return runtime.Locator{}, false, fmt.Errorf("the launcher of %s no longer answers in pod %s, and the daemon is ending the pod", token, pod.UID)
+	case r.lostToAStart(pod):
+		r.endIf(ctx, r.lostToAStart, loc)
+		return runtime.Locator{}, false, fmt.Errorf("the launcher of %s does not answer in pod %s, and the daemon is ending the pod", token, pod.UID)
 	default:
 		return runtime.Locator{}, false, fmt.Errorf("the launcher of %s has not reported its process in pod %s", token, pod.UID)
 	}
@@ -235,7 +235,7 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		return withEndedPod(observe(runtime.Gone, "the daemon asked for the end of pod %s (uid %s)", name, pod.UID), v.sandbox, loc)
 	}
 	if frozen(pod) {
-		r.endIfFrozen(ctx, loc)
+		r.endIf(ctx, frozen, loc)
 		return observe(runtime.Uncertain, "the launcher of pod %s (uid %s) no longer answers, and the daemon is ending the pod", name, pod.UID)
 	}
 	if blocked := r.keptPodBlocked(pod); blocked != "" {

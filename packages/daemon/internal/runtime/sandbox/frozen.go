@@ -56,9 +56,9 @@ func (r *Runtime) endFrozenPod(ctx context.Context, s *sandbox, pod *corev1.Pod)
 	return ended, nil
 }
 
-// endIfFrozen ends the pod of loc when the API server too shows it as frozen. A launch that holds the
-// pod's turn ends it itself, and the next look at the pod tries again after a failure.
-func (r *Runtime) endIfFrozen(ctx context.Context, loc runtime.Locator) {
+// endIf ends the pod of loc when the API server too shows it as lost. A launch that holds the pod's turn
+// ends it itself, and the next look at the pod tries again after a failure.
+func (r *Runtime) endIf(ctx context.Context, lost func(*corev1.Pod) bool, loc runtime.Locator) {
 	release, free := r.tryLockPod(loc.Sandbox.Name)
 	if !free {
 		return
@@ -67,21 +67,24 @@ func (r *Runtime) endIfFrozen(ctx context.Context, loc runtime.Locator) {
 		defer release()
 		ctx, cancel := call(context.WithoutCancel(ctx))
 		defer cancel()
-		if err := r.endPodThatIs(ctx, frozen, loc); err != nil {
+		if err := r.endPodThatIs(ctx, lost, loc); err != nil {
 			r.log.Warn("sandbox runtime: end a pod whose launcher does not answer", "sandbox", loc.Sandbox.Name, "pod", loc.Sandbox.PodUID, "error", err)
 		}
 	}()
 }
 
-// endAfterFailedStart ends the pod that a start waited for in vain when its launcher does not answer:
-// it is frozen, or never answered in the time that a start has.
+// lostToAStart says that the launcher of a pod does not answer and no start needs to wait for it: it is
+// frozen, or it never answered in the time that a start has.
+func (r *Runtime) lostToAStart(pod *corev1.Pod) bool {
+	return frozen(pod) || unanswered(pod) &&
+		r.now().Sub(containerStatus(pod, runtime.IssuePodContainer).State.Running.StartedAt.Time) >= r.bootTimeout
+}
+
+// endAfterFailedStart ends the pod that a start waited for in vain when its launcher does not answer.
 func (r *Runtime) endAfterFailedStart(ctx context.Context, loc runtime.Locator) error {
 	ctx, cancel := call(context.WithoutCancel(ctx))
 	defer cancel()
-	return r.endPodThatIs(ctx, func(pod *corev1.Pod) bool {
-		return frozen(pod) || unanswered(pod) &&
-			r.now().Sub(containerStatus(pod, runtime.IssuePodContainer).State.Running.StartedAt.Time) >= r.bootTimeout
-	}, loc)
+	return r.endPodThatIs(ctx, r.lostToAStart, loc)
 }
 
 func (r *Runtime) endPodThatIs(ctx context.Context, lost func(*corev1.Pod) bool, loc runtime.Locator) error {
