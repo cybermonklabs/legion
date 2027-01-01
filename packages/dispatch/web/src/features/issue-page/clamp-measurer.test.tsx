@@ -1,9 +1,10 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { act, render } from "@testing-library/react";
+import { type ReactNode, useRef } from "react";
 
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { CutWords } from "./CutWords";
+import { MoreWords, useClamp } from "./NodeRow";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -18,6 +19,25 @@ const restores: (() => void)[] = [];
 afterEach(() => {
   for (const restore of restores.splice(0).reverse()) restore();
 });
+
+function CutRow({ children }: { children: ReactNode }): ReactNode {
+  const words = useRef<HTMLDivElement | null>(null);
+  const clamp = useClamp(words, true);
+  return (
+    <>
+      <div
+        data-node-words=""
+        ref={words}
+        style={clamp === undefined ? undefined : { maxHeight: clamp.height }}
+      >
+        {children}
+      </div>
+      {clamp === undefined ? null : (
+        <MoreWords hidden={clamp.hidden} onToggle={() => {}} opened={false} tabStops={false} />
+      )}
+    </>
+  );
+}
 
 function installResizeObserver() {
   const live: { callback: ResizeObserverCallback; targets: Set<Element> }[] = [];
@@ -112,9 +132,9 @@ function drawRows({
       {Array.from({ length: ROWS }, (_unused, at) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: the rows never move.
         <li data-node-row="" key={at}>
-          <CutWords className="" whole={false}>
+          <CutRow>
             <p>{WORDS}</p>
-          </CutWords>
+          </CutRow>
         </li>
       ))}
     </ol>

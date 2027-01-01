@@ -31,7 +31,6 @@ const NOT_ON_TODAY: readonly string[] = [
   "tree-drafts.ts",
   "issue-tree.ts",
   "useIssueTree.ts",
-  "verification-filter/statement-state.ts",
 ];
 const PAGE_WORDS_PART = /^page-words-[^/]+\.ts$/;
 

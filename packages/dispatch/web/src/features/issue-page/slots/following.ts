@@ -8,16 +8,6 @@ export function useFollowing(): string {
   return `${key} ${pathname}${search}${hash}`;
 }
 
-const actsFollowings = new WeakMap<AbortController, string>();
-
-export function noteActsFollowing(acts: AbortController, following: string): void {
-  actsFollowings.set(acts, following);
-}
-
-export function actsFollowing(acts: AbortController | undefined): string | undefined {
-  return acts === undefined ? undefined : actsFollowings.get(acts);
-}
-
 export interface ContinuedFollowing {
   readonly continuedFrom: {
     readonly address: string;

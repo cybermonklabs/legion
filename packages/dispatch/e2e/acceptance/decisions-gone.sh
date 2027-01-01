@@ -289,15 +289,6 @@ step_admission() {
     packages/dispatch/web/src/features/issue-page/slots/stage.test.tsx | packages/dispatch/web/src/features/issue-page/decisions-filter/view-decisions-slot.test.tsx)
       [[ "$text" != *"presetPath(KEY, ${quoted_word})"* ]] ||
         printf 'test material: the Decisions filter of the issue page'"'"'s address' ;;
-    packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsFilterBody.drawn.test.tsx)
-      if [[ "$text" =~ presetView\(.*,\ ${dq}decisions${dq}, ]]; then
-        printf 'test material: the Decisions filter of the issue page'
-      elif [[ "$bare" == "[${quoted_word}, KEY]," ]]; then
-        printf 'test material: the query key of the Decisions view'
-      elif [[ "$bare" == "const queryKey = read === ${dq}issue-decisions${dq} ? [${quoted_word}, KEY] : [${dq}asks${dq}, KEY];" ]]; then
-        printf 'test material: the query key of the Decisions view'
-      fi
-      ;;
     packages/dispatch/e2e/issue-page-q.e2e.ts)
       ! word_only_in "$text" "openPreset(page, seeded.key, ${quoted_word})" \
         "presetPath(seeded.key, ${quoted_word})" "presetPath(issue.key, ${quoted_word})" \
@@ -351,7 +342,7 @@ step_admission() {
     packages/dispatch/web/src/features/issue-page/IssuePresets.test.tsx)
       [[ ! "$bare" =~ ^\[${dq}\{[A-Za-z]+\}${dq},\ ${dq}decisions${dq}\],$ ]] ||
         printf 'test material: the Decisions tab of the filter row' ;;
-    packages/dispatch/web/src/features/issue-page/presets.test.ts | packages/dispatch/web/src/features/issue-page/decisions-filter/decisions-parts.test.ts | packages/dispatch/web/src/features/issue-page/decisions-filter/decisions-entries.test.tsx)
+    packages/dispatch/web/src/features/issue-page/presets.test.ts | packages/dispatch/web/src/features/issue-page/decisions-filter/decisions-parts.test.ts)
       [[ ! "$text" =~ presetView\(.*,\ ${dq}decisions${dq}, && "$text" != *"drawn(root, ${quoted_word})"* &&
         "$text" != *"[${dq}spec${dq}, ${dq}verification${dq}, ${dq}plan${dq}, ${quoted_word}]"* ]] ||
         printf 'test material: the Decisions filter of the issue page' ;;
@@ -365,10 +356,6 @@ step_admission() {
         printf 'test material: an issue label in TWENTY_LABELS'
       fi
       ;;
-    packages/dispatch/web/src/features/issue-page/spec-filter/SpecFilterBody.drawn.test.tsx)
-      [[ "$text" != *"getQueryState([${quoted_word}, KEY])"* &&
-        "$text" != *"setQueryDefaults([${quoted_word}, KEY],"* ]] ||
-        printf 'test material: the query key of the Decisions view' ;;
     packages/dispatch/web/src/features/dashboard/waiting-timing.test.tsx)
       [[ "$bare" != "await refresh(client, [${quoted_word}, KEY]);" ]] ||
         printf 'test material: the query key of the Decisions view' ;;

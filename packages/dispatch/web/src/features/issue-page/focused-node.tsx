@@ -1,4 +1,4 @@
-import { createContext, type ReactNode, useCallback, useContext, useState } from "react";
+import { createContext, type ReactNode, useContext, useState } from "react";
 
 import type { Actor, DisplayTree } from "../../api/types";
 import type { TextSource } from "../refs/text-references";
@@ -20,30 +20,17 @@ const FocusedNodeContext = createContext<FocusedNode | undefined>(undefined);
 
 const SetFocusedNodeContext = createContext<(node: FocusedNode | undefined) => void>(() => {});
 
-const LastFocusedIdContext = createContext<string | undefined>(undefined);
-
 export function FocusedNodeProvider({ children }: { children: ReactNode }): ReactNode {
   const [focused, setFocused] = useState<FocusedNode | undefined>(undefined);
-  const [lastId, setLastId] = useState<string | undefined>(undefined);
-  const setFocusedNode = useCallback((node: FocusedNode | undefined) => {
-    setFocused(node);
-    if (node !== undefined) setLastId(node.id);
-  }, []);
   return (
-    <SetFocusedNodeContext.Provider value={setFocusedNode}>
-      <FocusedNodeContext.Provider value={focused}>
-        <LastFocusedIdContext.Provider value={lastId}>{children}</LastFocusedIdContext.Provider>
-      </FocusedNodeContext.Provider>
+    <SetFocusedNodeContext.Provider value={setFocused}>
+      <FocusedNodeContext.Provider value={focused}>{children}</FocusedNodeContext.Provider>
     </SetFocusedNodeContext.Provider>
   );
 }
 
 export function useFocusedNode(): FocusedNode | undefined {
   return useContext(FocusedNodeContext);
-}
-
-export function useLastFocusedNodeId(): string | undefined {
-  return useContext(LastFocusedIdContext);
 }
 
 export function useSetFocusedNode(): (node: FocusedNode | undefined) => void {

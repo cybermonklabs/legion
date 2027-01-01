@@ -663,12 +663,9 @@ export const pagePaperBg = "bg-page-paper";
 export const pageHairBorder = "border-page-hair";
 export const pagePaneBg = "bg-page-pane";
 export const pageMarkBg = "bg-page-mark";
-export const pageGuideBg = "bg-page-guide";
 export const pageInkBg = "bg-page-ink";
 export const pageInkBorder = "border-page-ink";
 export const pageHairBg = "bg-page-hair";
-export const pageQuestionBg = "bg-page-question";
-export const pagePersonBg = "bg-page-person";
 export const pageIssueBg = "bg-page-issue";
 export const pageWaitingBg = "bg-page-waiting";
 

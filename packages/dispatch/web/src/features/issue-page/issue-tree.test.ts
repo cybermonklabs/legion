@@ -51,11 +51,6 @@ import { blockNodeId, checkStanding, nodeIdOf } from "./statement-rules";
 import { targetNaming, treeContext } from "./target-naming";
 import { treeRows } from "./tree-fold";
 import { decisionBehind, nodesInOrder } from "./tree-keys";
-import {
-  statementCounts,
-  statementStandings,
-  verificationReading,
-} from "./verification-filter/statement-state";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -2961,15 +2956,6 @@ test("a requirement block outside the spec is no statement, and the spec's are, 
       read
     ).toEqual([statement]);
     expect(filterSignals(root, "").spec, read).toEqual({ count: 1 });
-    const body = verificationReading({
-      checks: [],
-      view: presetView(root, "verification", "").root,
-    });
-    expect(
-      body.statements.map((held) => held.node.id),
-      read
-    ).toEqual([statement]);
-    expect(statementCounts(body.statements), read).toEqual({ met: 0, not_met: 0, unknown: 1 });
     expect(
       placementsOf(root, blockNodeId(VERIFICATION, "c1")).map((one) => one.parent),
       read
@@ -3025,16 +3011,6 @@ test("a check block outside the Verification document draws no state and is coun
     [verified],
   ]);
   expect(filterSignals(root, "").verification).toEqual({ count: 1 });
-  const answered = results.checks ?? [];
-  expect(
-    verificationReading({ checks: answered, view: view.root }).statements.map((held) =>
-      held.checks.map((one) => one.node.id)
-    )
-  ).toEqual([[verified]]);
-  expect(statementStandings(root, answered).get(statement)).toEqual({
-    covered: true,
-    state: "met",
-  });
   expect(treeRows(root).some((row) => row.kind === "node" && row.node.id === planned)).toBe(false);
   expect(
     treeRows(root).find((row) => row.kind === "node" && row.node.id === statement)

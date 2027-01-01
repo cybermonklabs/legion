@@ -25,7 +25,7 @@ import {
 } from "../../../theme/shell-classes";
 import { useReleaseFocus } from "../IssueTree";
 import { useRowOnScreen } from "../NodeRow";
-import { authorText, pageChrome } from "../page-structure";
+import { authorText, CAP, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, PLAN_WORDS } from "../page-words";
 import { AxisGrid, AxisHead, iso, spanStyle, TimeMarks } from "./GanttTimeMarks";
 import { CHART_ROW, type DrawnPlace, useGanttKeys } from "./gantt-keys";
@@ -160,8 +160,6 @@ const CHART_COLUMNS =
 /** The chart's columns where the caller gives no third. */
 const CHART_COLUMNS_TWO =
   "grid min-w-0 grid-cols-[330px_minmax(0,1fr)] max-[1241px]:grid-cols-[260px_minmax(0,1fr)]";
-
-const CAP = `text-xs font-semibold ${pageQuietText}`;
 
 const FOCUSED =
   "bg-page-step-tint shadow-[inset_3px_0_0_var(--color-page-step)] max-[761px]:bg-page-paper max-[761px]:shadow-[0_0_0_2px_var(--color-page-paper),0_0_0_4px_var(--color-page-ink)]";

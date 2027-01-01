@@ -242,12 +242,6 @@ const TINT_CONSUMERS: readonly (readonly [
     () => readFileSync(join(WEB_SRC_ROOT, "features/margin/Margin.tsx"), "utf8"),
   ],
   [
-    "features/issue-page/contents-frame.tsx",
-    "contents-shadow",
-    "var(--color-contents-shadow)",
-    () => readFileSync(join(WEB_SRC_ROOT, "features/issue-page/contents-frame.tsx"), "utf8"),
-  ],
-  [
     "features/margin/MarginSheet.tsx",
     "sheet-shadow",
     "var(--color-sheet-shadow)",
@@ -513,7 +507,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
     "bg=page-waiting/orange-400",
     "forced-colors:bg=Highlight/Highlight",
   ],
-  "classes.ts › pageGuideBg": ["bg=page-guide/slate-800"],
   "classes.ts › pageGuideLineBg": ["bg=page-line/slate-800"],
   "classes.ts › pageHairBg": ["bg=page-hair/slate-700"],
   "classes.ts › pageHairBorder": ["border=page-hair/slate-700"],
@@ -551,10 +544,8 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › pagePaperBg": ["bg=page-paper/slate-950"],
   "classes.ts › pagePathRing": ["outline=page-bullet/slate-500"],
   "classes.ts › pagePathRingFolded": ["outline=page-bullet/slate-500"],
-  "classes.ts › pagePersonBg": ["bg=page-ink/slate-100"],
   "classes.ts › pagePointRing": ["outline=page-quiet/slate-400"],
   "classes.ts › pagePointRingFolded": ["outline=page-quiet/slate-400"],
-  "classes.ts › pageQuestionBg": ["bg=page-question/blue-400"],
   "classes.ts › pageRowAct": ["hover:text=page-ink/slate-100"],
   "classes.ts › pageRowActs": ["text=page-muted/slate-300"],
   "classes.ts › pageRowBorder": ["border=page-line/slate-800"],
@@ -1093,7 +1084,7 @@ describe("the colour tokens of the web app's classes", () => {
   });
 
   test("each tint consumer draws its assigned tint token", () => {
-    expect(TINT_CONSUMERS).toHaveLength(13);
+    expect(TINT_CONSUMERS).toHaveLength(12);
     const problems: string[] = [];
     for (const [consumer, token, mark, source] of TINT_CONSUMERS) {
       const text = typeof source === "string" ? source : stripComments(source(), consumer);

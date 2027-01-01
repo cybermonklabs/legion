@@ -11,7 +11,7 @@ import { isCheck, type TreeNode } from "./issue-tree";
 import { LineAct } from "./LineAct";
 import { NodeGlyph } from "./NodeGlyph";
 import { type LineNames, referenceStandIns } from "./one-line";
-import { authorText, pageChrome } from "./page-structure";
+import { authorText, CAP, pageChrome } from "./page-structure";
 import {
   type CheckState,
   CONTROL_LABELS,
@@ -23,7 +23,6 @@ import {
   VERIFICATION_WORDS,
 } from "./page-words";
 import { filterSignals, type PresetSignal, presetView } from "./presets";
-import { CAP, queryTyped } from "./verification-filter/VerificationFilterBody";
 
 const LABELS = [
   CONTROL_LABELS.in_short_what,
@@ -48,7 +47,7 @@ export function briefCounts(
   query: string
 ): BriefCounts | undefined {
   const { namesHeld, readsHeld, root } = reads;
-  const filtered = queryTyped(query);
+  const filtered = query.trim() !== "";
   if (!readsHeld || (filtered && !namesHeld)) return undefined;
   const inState = new Map<NodeState, number>();
   const seen = new Set<string>();
@@ -220,7 +219,7 @@ function CheckCounts({ checks }: { checks: BriefCounts["checks"] }): ReactNode {
   );
 }
 
-export function ChecksNumber({ count }: { count: number }): ReactNode {
+function ChecksNumber({ count }: { count: number }): ReactNode {
   return (
     <>
       <span {...authorText}>{count}</span>

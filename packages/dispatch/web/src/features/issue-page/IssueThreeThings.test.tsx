@@ -21,7 +21,6 @@ import { briefCounts, IssueThreeThings } from "./IssueThreeThings";
 import { presetPath } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
 import { type LineNames, useIssueNames } from "./one-line";
-import * as outlineReads from "./outline-reads";
 import {
   type CheckState,
   CONTROL_LABELS,
@@ -35,7 +34,7 @@ import {
 import { filterSignals } from "./presets";
 import { Publisher, publishedTree } from "./projection-fixture";
 import { SENTENCE_TABLE } from "./sentence-table";
-import { ContentsSlot } from "./slots/contents";
+import { InShortSlot } from "./slots/in-short";
 import { ProvidersSlot } from "./slots/providers";
 import { blockNodeId } from "./statement-rules";
 
@@ -824,7 +823,7 @@ function seededClient(): QueryClient {
   return client;
 }
 
-function drawContents(client: QueryClient, issue: IssueDetails, address = "/"): RenderResult {
+function drawInShort(client: QueryClient, issue: IssueDetails, address = "/"): RenderResult {
   const route = { key: KEY, kind: "issue" } as const;
   return render(
     <MemoryRouter initialEntries={[address]}>
@@ -832,7 +831,7 @@ function drawContents(client: QueryClient, issue: IssueDetails, address = "/"): 
         <KeymapProvider>
           <MarginProvider>
             <ProvidersSlot issue={issue} route={route}>
-              <ContentsSlot issue={issue} route={route} />
+              <InShortSlot issue={issue} route={route} />
             </ProvidersSlot>
           </MarginProvider>
         </KeymapProvider>
@@ -845,7 +844,7 @@ function rowTexts(view: RenderResult): (string | null)[] {
   return [...view.container.querySelectorAll("[data-brief-row]")].map((row) => row.textContent);
 }
 
-test("the Contents pane draws the three sentences though the plan's blocks could not be read", async () => {
+test("In short draws the three sentences though the plan's blocks could not be read", async () => {
   const plan: Artifact = {
     ...specDocument,
     id: "artifact-plan",
@@ -864,7 +863,7 @@ test("the Contents pane draws the three sentences though the plan's blocks could
     targets: [summaryTarget()],
   } as never);
   try {
-    const view = drawContents(client, issue);
+    const view = drawInShort(client, issue);
     try {
       await waitFor(() =>
         expect(client.getQueryState(artifactBlocksQuery(plan.id).queryKey)?.status).toBe("error")
@@ -888,7 +887,7 @@ test("the Contents pane draws the three sentences though the plan's blocks could
   }
 });
 
-test("the Contents pane's rows draw their labels alone while a read of the tree is out, and count once it answers", async () => {
+test("In short's rows draw their labels alone while a read of the tree is out, and count once it answers", async () => {
   const client = seededClient();
   const outKey = artifactBlocksQuery(specDocument.id).queryKey;
   client.removeQueries({ queryKey: outKey });
@@ -898,7 +897,7 @@ test("the Contents pane's rows draw their labels alone while a read of the tree 
     targets: [summaryTarget()],
   } as never);
   try {
-    const view = drawContents(client, issueDetails());
+    const view = drawInShort(client, issueDetails());
     try {
       await waitFor(() => expect(client.isFetching({ queryKey: outKey })).toBe(1));
       expect(rowTexts(view)).toEqual([CONTROL_LABELS.in_short_how, CONTROL_LABELS.in_short_shown]);
@@ -918,13 +917,13 @@ test("the Contents pane's rows draw their labels alone while a read of the tree 
   }
 });
 
-test("under a words filter the Contents pane's rows wait for the names, and count once they answer", async () => {
+test("under a words filter In short's rows wait for the names, and count once they answer", async () => {
   const client = seededClient();
   const named = Promise.withResolvers<unknown>();
   const names = spyOn(api, "getReferenceTargets").mockReturnValue(named.promise as never);
   const blocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([] as never);
   try {
-    const plain = drawContents(client, issueDetails());
+    const plain = drawInShort(client, issueDetails());
     try {
       expect(rowTexts(plain)).toEqual([
         `${CONTROL_LABELS.in_short_how}${EMPTY_STATE_LINES.plan}`,
@@ -933,7 +932,7 @@ test("under a words filter the Contents pane's rows wait for the names, and coun
     } finally {
       plain.unmount();
     }
-    const filtered = drawContents(client, issueDetails(), "/?q=alpha");
+    const filtered = drawInShort(client, issueDetails(), "/?q=alpha");
     try {
       expect(rowTexts(filtered)).toEqual([
         CONTROL_LABELS.in_short_how,
@@ -955,40 +954,6 @@ test("under a words filter the Contents pane's rows wait for the names, and coun
   }
 });
 
-const useOutlineReadsItself = outlineReads.useOutlineReads;
-
-test("the Contents slot under a words filter keeps a message the reader wrote that produced a node", () => {
-  const statement = treeNode("spec#b-r1", "requirement", { text: "The page draws the list." });
-  const message = treeNode("message-mine", "message", {
-    author: { id: "alice", kind: "user" },
-    children: [statement],
-    held: 1,
-    text: "Please add a quokka statement.",
-  });
-  const root = treeNode(KEY, "issue", { children: [message], held: 2 });
-  const reads = spyOn(outlineReads, "useOutlineReads").mockImplementation((issue) => ({
-    ...useOutlineReadsItself(issue),
-    root,
-  }));
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
-  try {
-    const view = drawContents(seededClient(), issueDetails(), "/?q=quokka");
-    try {
-      expect(
-        [...view.container.querySelectorAll("[data-contents-entry]")].map((entry) =>
-          entry.getAttribute("data-contents-entry")
-        ),
-        "the Contents list under the words filter does not hold the reader's message"
-      ).toEqual([message.id]);
-    } finally {
-      view.unmount();
-    }
-  } finally {
-    reads.mockRestore();
-    names.mockRestore();
-  }
-});
-
 test("an issue with no spec still draws the two rows", async () => {
   const noSpec: IssueDetails = {
     ...issueDetails(),
@@ -998,7 +963,7 @@ test("an issue with no spec still draws the two rows", async () => {
   };
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   try {
-    const view = drawContents(seededClient(), noSpec);
+    const view = drawInShort(seededClient(), noSpec);
     try {
       await waitFor(() =>
         expect(rowTexts(view)).toEqual([

@@ -8,7 +8,6 @@ export default {
     },
     STATE_LINES: {
       statements_unreadable: "Could not load the statements.",
-      spec_results_unreadable: "Could not load the results.",
     },
     CONTROL_LABELS: {
       in_short_how: "How it gets done",

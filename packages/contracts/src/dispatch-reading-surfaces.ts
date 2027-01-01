@@ -99,7 +99,6 @@ export type DispatchReadingSurface =
   | "issue-page-history-handoff-data"
   | "issue-page-history-block"
   | "plan-task-line"
-  | "spec-decision-line"
   | "document-page-title"
   | "agent-artifact-page-title"
   | "write-label"
@@ -443,22 +442,9 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     },
     files: [
       "packages/dispatch/web/src/features/issue-page/RowText.tsx",
-      "packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsRow.tsx",
       "packages/dispatch/web/src/features/issue-page/threads/RecordEntry.tsx",
     ],
     proof: [
-      {
-        file: "packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsFilterBody.drawn.test.tsx",
-        test: "a Change's body is drawn through the renderer, its marks gone",
-      },
-      {
-        file: "packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsFilterBody.drawn.test.tsx",
-        test: "a declined ask's note is drawn through the renderer, a reference in it read as its target",
-      },
-      {
-        file: "packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsFilterBody.drawn.test.tsx",
-        test: "a declined ask's note is drawn from the reading the asks read sends",
-      },
       {
         file: "packages/dispatch/web/src/features/issue-page/threads/ThreadRecord.test.tsx",
         test: "an opened record draws an entry through the outline's renderer, a reference in it read as its target's name",
@@ -501,18 +487,11 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   },
   {
     cannotCarry: NODE_LINE_NO_QUESTION_ID,
-    files: [
-      "packages/dispatch/web/src/features/issue-page/node-line.tsx",
-      "packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsRow.tsx",
-    ],
+    files: ["packages/dispatch/web/src/features/issue-page/node-line.tsx"],
     proof: [
       {
         file: "packages/dispatch/web/src/features/issue-page/NodeRow.drawn.test.tsx",
         test: "a parent line is its parent's projected first line, a reference in it read by its target's name",
-      },
-      {
-        file: "packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsFilterBody.drawn.test.tsx",
-        test: "an entry's parent line reads a reference in its parent's words by its target's name",
       },
     ],
     reach:
@@ -525,9 +504,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   {
     files: [
       "packages/dispatch/web/src/features/issue-page/NodeRow.tsx",
-      "packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsFilterBody.tsx",
       "packages/dispatch/web/src/features/issue-page/plan-filter/PlanFilterBody.tsx",
-      "packages/dispatch/web/src/features/issue-page/verification-filter/VerificationFilterBody.tsx",
     ],
     proof: [
       {
@@ -535,21 +512,13 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
         test: "a numbered step keeps its number in a chip and in a folded line",
       },
       {
-        file: "packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsFilterBody.drawn.test.tsx",
-        test: "each statement on the informs line is named within 32 characters",
-      },
-      {
         file: "packages/dispatch/web/src/features/issue-page/plan-filter/PlanFilterBody.test.tsx",
         test: "a step's needs and serves chips name each block by its first worded block, cut to a chip's room",
       },
-      {
-        file: "packages/dispatch/web/src/features/issue-page/verification-filter/VerificationFilterBody.drawn.test.tsx",
-        test: "a check under two statements names the other by its words with no mark of markdown",
-      },
     ],
     reach:
-      "/issues/<ISSUE> with the new issue page on, a plan task's needs chip; /issues/<ISSUE>/plan with it on, a step's needs and serves chips in the chart; /issues/<ISSUE>/verification with it on, a check's \"Also under\" line; /issues/<ISSUE>/decisions with it on, a decision's informs line",
-    reason: `A chip is a link to a tie's target, worded with the target's name cut to a chip's room: the chip's address as the projection reads it standing alone, which names its target by the name the page published from its batched read (\`refs/reference-names.tsx\`), itself projected from the target's own words as a title over one record, and a block by the line the store projects beside that name, the first block of its words (\`KnownReferences.lines\`). The Plan chart's chips - the tasks a step needs and the statements it serves - and the Verification view's "Also under" line, which names the other statements a check is drawn under, name each block as a tie's chip does, by that line cut to a chip's room (\`chipName\`), read off the store with no projection of their own: a serves chip as a link to its statement, and a need and an "Also under" name as words alone. The address is no record a \`#id\` could name a question of. ${PLAIN_WORDS_REASON}`,
+      "/issues/<ISSUE> with the new issue page on, a plan task's needs chip; /issues/<ISSUE>/plan with it on, a step's needs and serves chips in the chart",
+    reason: `A chip is a link to a tie's target, worded with the target's name cut to a chip's room: the chip's address as the projection reads it standing alone, which names its target by the name the page published from its batched read (\`refs/reference-names.tsx\`), itself projected from the target's own words as a title over one record, and a block by the line the store projects beside that name, the first block of its words (\`KnownReferences.lines\`). The Plan chart's chips - the tasks a step needs and the statements it serves - name each block as a tie's chip does, by that line cut to a chip's room (\`chipName\`), read off the store with no projection of their own: a serves chip as a link to its statement, and a need as words alone. The address is no record a \`#id\` could name a question of. ${PLAIN_WORDS_REASON}`,
     record: false,
     rendered: false,
     surface: "node-row-chip",
@@ -635,15 +604,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: true,
     rendered: false,
     surface: "plan-task-line",
-  },
-  {
-    files: ["packages/dispatch/web/src/features/issue-page/spec-filter/SpecFilterBody.tsx"],
-    reach: "/issues/<ISSUE>/spec with the new issue page on, a decision cell or because line",
-    reason:
-      "The Spec view draws what decided a statement as one line of plain text with no markup: a decision's quote, the first sentence of the answer's or the decision's words, and the question an answer answers, each cut to one line by `specDecidedBy` (`spec-filter/spec-decided-by.ts`), which names each reference from the page's published names via `one-line.ts`'s `referenceStandIns` before the view draws the string, rather than mounting `PlainText` or `usePlainHeadline`. It passes no source record: the plain string reads no per-record question map for `#id` references and makes no per-record reads, drawing only from the page's published names.",
-    record: false,
-    rendered: false,
-    surface: "spec-decision-line",
   },
   {
     files: [
