@@ -155,7 +155,7 @@ func TestLosingAProjectThePlannerOnlyListedLeavesThePlansAndTheUndo(t *testing.T
 				t.Helper()
 				path, run, work := claimPlanned(t, w, planner, says, instance)
 				if tc.lists {
-					if projects, err := work.Projects(ctx); err != nil || !slices.ContainsFunc(projects, func(project string) bool { return strings.HasPrefix(project, "VAULT ") }) {
+					if projects, _, err := work.Projects(ctx); err != nil || !slices.ContainsFunc(projects, func(project string) bool { return strings.HasPrefix(project, "VAULT ") }) {
 						t.Fatalf("control: the planner lists the projects %q, %v, without VAULT", projects, err)
 					}
 				}

@@ -26,12 +26,12 @@ func TestThePlannerReadsEveryPageOfProjects(t *testing.T) {
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}
-	projects, err := goingagent.NewWork(agent, *claim.Run).Projects(ctx)
+	projects, whole, err := goingagent.NewWork(agent, *claim.Run).Projects(ctx)
 	var stored int
 	if err := w.Db.Pool.QueryRow(ctx, `select count(*) from projects`).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
-	if err != nil || len(projects) != stored || !slices.Contains(projects, "P230 Pier 230") {
-		t.Fatalf("the planner reads %d of %d projects, %v, with P230 among them: %t", len(projects), stored, err, slices.Contains(projects, "P230 Pier 230"))
+	if err != nil || !whole || len(projects) != stored || !slices.Contains(projects, "P230 Pier 230") {
+		t.Fatalf("the planner reads %d of %d projects, whole %t, %v, with P230 among them: %t", len(projects), stored, whole, err, slices.Contains(projects, "P230 Pier 230"))
 	}
 }

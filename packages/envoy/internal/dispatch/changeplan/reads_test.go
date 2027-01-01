@@ -83,7 +83,9 @@ func (s *readsSource) Known(collection, member string) map[string]string {
 
 func (s *readsSource) Issue(context.Context, string) (string, bool, error) { return "", false, nil }
 
-func (s *readsSource) Projects() []string { return []string{"DEMO Demo app", "OPS Operations"} }
+func (s *readsSource) Projects() ([]string, bool) {
+	return []string{"DEMO Demo app", "OPS Operations"}, true
+}
 
 var _ question.ReadSource = (*readsSource)(nil)
 

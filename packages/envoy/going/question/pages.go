@@ -47,10 +47,38 @@ func ofAll(counted bool, total int) string {
 	return " " + strconv.Itoa(total)
 }
 
-func readPages[T any](ctx context.Context, a *answer, l pageList[T], from paged[T]) (paged[T], error) {
+type pageReader func(ctx context.Context, label, path string, into any) (Read, bool, error)
+
+// PagedList is a list that a plan reads page by page, as an answer reads one: at Path with Values,
+// Limit rows a page and Pages pages at most, each row known by Key.
+type PagedList[T any] struct {
+	Path   string
+	Values url.Values
+	Limit  int
+	Pages  int
+	Key    func(T) string
+}
+
+// ReadList reads each page of l through read, and whether it read every row of the list. Each page
+// after the first starts at the last row of the page before it, and a list that moved while it was
+// read is read again, three times at most. It read not every row where a page could not be read, the
+// list moved in each reading, the list says neither its total nor whether more rows follow, or l.Pages
+// pages do not reach its end.
+func ReadList[T any](ctx context.Context, read func(ctx context.Context, path string, into any) (bool, error), l PagedList[T]) ([]T, bool, error) {
+	got, err := readPages(ctx, func(ctx context.Context, _, path string, into any) (Read, bool, error) {
+		found, err := read(ctx, path, into)
+		return Read{}, found, err
+	}, pageList[T]{path: l.Path, values: l.Values, key: l.Key, limit: l.Limit, pages: l.Pages}, paged[T]{})
+	if err != nil {
+		return nil, false, err
+	}
+	return got.rows, got.whole && !got.moved && !got.unread, nil
+}
+
+func readPages[T any](ctx context.Context, read pageReader, l pageList[T], from paged[T]) (paged[T], error) {
 	out := from
 	for reading := 1; ; reading++ {
-		next, err := l.reading(ctx, a, out, reading)
+		next, err := l.reading(ctx, read, out, reading)
 		if err != nil || !next.moved || reading == listReads {
 			return next, err
 		}
@@ -58,7 +86,7 @@ func readPages[T any](ctx context.Context, a *answer, l pageList[T], from paged[
 	}
 }
 
-func (l pageList[T]) reading(ctx context.Context, a *answer, out paged[T], reading int) (paged[T], error) {
+func (l pageList[T]) reading(ctx context.Context, get pageReader, out paged[T], reading int) (paged[T], error) {
 	seen := make(map[string]bool, len(out.rows))
 	for _, row := range out.rows {
 		seen[l.key(row)] = true
@@ -93,7 +121,7 @@ func (l pageList[T]) reading(ctx context.Context, a *answer, out paged[T], readi
 			label += ", after " + last
 		}
 		var page servedPage[T]
-		read, found, err := a.get(ctx, label, l.path+"?"+values.Encode(), &page)
+		read, found, err := get(ctx, label, l.path+"?"+values.Encode(), &page)
 		if err != nil {
 			return out, err
 		}

@@ -64,13 +64,14 @@ type Reads interface {
 // whether it found what path names; a read past the answer's bound finds nothing. Known gives the
 // records the reads so far hold of a collection, such as "broadcasts", by the value of member, such
 // as "id", each with its name. Issue gives an issue's title, and whether the person may read it.
-// Projects are the projects the person may read, each as its key, a space and its name.
+// Projects are the projects the person may read, each as its key, a space and its name, and whether
+// they are every one of them.
 type ReadSource interface {
 	Read(ctx context.Context, path string, query url.Values) (json.RawMessage, bool, error)
 	Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error)
 	Known(collection, member string) map[string]string
 	Issue(ctx context.Context, key string) (title string, found bool, err error)
-	Projects() []string
+	Projects() (projects []string, whole bool)
 }
 
 const readGroupAsk = "Which group of Dispatch's records holds what `request` asks for, where the reads Dispatch makes first do not give it? " +
@@ -271,13 +272,14 @@ func (r *catalogueReader) Issue(ctx context.Context, key string) (string, bool, 
 	return issue.Title, found && err == nil, err
 }
 
-// Projects are the projects the answer read, each as its key, a space and its name.
-func (r *catalogueReader) Projects() []string {
+// Projects are the projects the answer read, each as its key, a space and its name, and whether it
+// read every project that the person may list.
+func (r *catalogueReader) Projects() ([]string, bool) {
 	projects := make([]string, len(r.a.projects))
 	for at, project := range r.a.projects {
 		projects[at] = strings.TrimSpace(project.Key + " " + project.Name)
 	}
-	return projects
+	return projects, r.a.projectsRead.whole && !r.a.projectsRead.moved && !r.a.projectsRead.unread
 }
 
 // Read makes a read that settles a value of the read chosen, and keeps one read of the bound for

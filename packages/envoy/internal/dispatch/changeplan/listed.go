@@ -5,7 +5,6 @@ import (
 	"net/url"
 	"path"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode"
 
@@ -26,6 +25,7 @@ type finding struct {
 	noun    string
 	parents []string
 	read    bool
+	more    bool
 	entries []entry
 }
 
@@ -137,7 +137,11 @@ func (f *filler) parentValues(name, noun string) ([]string, int, error) {
 		if err != nil {
 			return nil, 0, err
 		}
-		for _, key := range knownKeys(issueKeys(f.said), f.projects) {
+		keys, err := f.ofKnownProjects(issueKeys(f.said))
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, key := range keys {
 			if project, _, _ := strings.Cut(key, "-"); !slices.Contains(named, project) {
 				named = append(named, project)
 			}
@@ -179,20 +183,16 @@ func (f *filler) readList(found *finding, read listRead) error {
 	if err != nil {
 		return nil
 	}
-	var query url.Values
-	if slices.ContainsFunc(read.list.Query, func(parameter goingapi.Parameter) bool { return parameter.Name == "limit" }) {
-		query = url.Values{"limit": {strconv.Itoa(recordsRead)}}
-	}
-	raw, held, err := f.source.Read(f.ctx, at, query)
+	items, held, whole, err := f.pagedRecords(at, read.list)
 	if err != nil || !held {
 		return err
 	}
-	found.read = true
+	found.read, found.more = true, found.more || !whole
 	if read.parent != "" && !slices.Contains(found.parents, read.parent) {
 		found.parents = append(found.parents, read.parent)
 	}
 	idName := lastPlaceholder(read.list.Of)
-	for _, item := range recordsOf(raw) {
+	for _, item := range items {
 		if deleted, marked := item["deleted_at"]; marked && deleted != nil && deleted != "" {
 			continue
 		}
@@ -201,9 +201,6 @@ func (f *filler) readList(found *finding, read listRead) error {
 			continue
 		}
 		found.entries = append(found.entries, describedEntry(id, item, read.list, read.parent))
-		if len(found.entries) == recordsRead {
-			break
-		}
 	}
 	return f.note("Read " + at)
 }
@@ -351,6 +348,9 @@ func (f *filler) ofKnownProjects(keys []string) ([]string, error) {
 	}
 	if err := f.loadProjects(); err != nil {
 		return nil, err
+	}
+	if !f.projectsWhole {
+		return keys, nil
 	}
 	return knownKeys(keys, f.projects), nil
 }

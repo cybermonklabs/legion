@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The command bar's planner and its answers read each page of the people, of the projects and of a list of records, not only the first page. Before, a person, project or record after the first 200 people, 200 projects or 50 records could not be chosen. Where a list is longer than the planner reads, the question that the run asks says that there are more.
+time: 2027-01-01T06:12:14.000000Z
+custom:
+  Issue: INFRA-1588
