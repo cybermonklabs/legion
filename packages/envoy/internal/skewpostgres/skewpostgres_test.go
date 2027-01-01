@@ -1138,7 +1138,9 @@ func TestTheStartAndTheRemovalRefuseADockerOtherThanTheOneDockerHostNames(t *tes
 			"DOCKER_HOST is empty: skew-postgres starts and removes its container only on the Docker that DOCKER_HOST names"},
 		{"Testcontainers on another Docker", func(f *fixture) { f.change(func(d *fakeDocker) { d.daemonAt = other }) },
 			"Testcontainers would use the Docker at " + other + ", not " + fixtureDocker + ", which DOCKER_HOST names: the tc.host of ~/.testcontainers.properties comes before DOCKER_HOST, and Testcontainers moves on to another Docker when one does not answer"},
-		{"a Docker client that fails", func(f *fixture) { f.change(func(d *fakeDocker) { d.fail["daemon"] = errors.New("no Docker answered") }) },
+		{"a Docker client that fails", func(f *fixture) {
+			f.change(func(d *fakeDocker) { d.fail["daemon"] = errors.New("no Docker answered") })
+		},
 			"cannot tell which Docker Testcontainers would use: no Docker answered"},
 		{"a Docker client that hangs", func(f *fixture) { f.change(func(d *fakeDocker) { d.hang["daemon"] = true }) },
 			"cannot tell which Docker Testcontainers would use: timed out after 0.3 s"},
