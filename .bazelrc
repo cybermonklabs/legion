@@ -37,10 +37,6 @@ build:ci --rewind_lost_inputs
 build:ci --nobuild_runfile_links
 build:ci --keep_going
 build:ci --jobs=HOST_CPUS
-# Each analysis thread waits for the repository it fetches. With the default of one thread a
-# processor, a 4-processor runner fetches 4 repositories at a time. Twice that measured faster than
-# both 4 and 16, where parallel extractions slowed each other down.
-build:ci --loading_phase_threads=HOST_CPUS*2
 # gazelle's go_repository_tools puts GOCACHE and GOPATH in the key of its repo contents cache entry,
 # but uses neither unless GO_REPOSITORY_USE_HOST_CACHE is 1. Fixed values let a ci job use the entry
 # that repository-cache.yaml wrote.
