@@ -303,7 +303,6 @@ var plainTextFields = []plainTextField{
 	{delivery.MergeBotShadowDifferenceV2ForTest{}, "Reason", plainProgramWords},
 	{delivery.MergeBotJournalEntryV2ForTest{}, "RefusedReason", plainProgramWords},
 	{delivery.MergeBotStagingV2ForTest{}, "Verdict", plainFixedWord},
-	{delivery.MergeBotTreeCheckV2ForTest{}, "Verdict", plainFixedWord},
 	{core.NewIssueSettings{}, "Label", "it is the name of the label that a new issue gets"},
 	{core.RouteIndexEntry{}, "Description", plainProgramWords},
 	{core.RouteIndexV2Entry{}, "Description", plainProgramWords},

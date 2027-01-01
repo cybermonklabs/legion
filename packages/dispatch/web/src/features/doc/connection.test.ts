@@ -1652,6 +1652,69 @@ test("focus recovery leaves a silent socket alone while an edit still leaves it"
   }
 });
 
+function hidePage(): void {
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+  document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+}
+
+function showPage(): void {
+  Reflect.deleteProperty(document, "visibilityState");
+  document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+}
+
+async function withHiddenPage(
+  body: (artifact: string, socket: HandshakeSocket, closes: () => number) => Promise<void>
+): Promise<void> {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  try {
+    await withSilenceWatched(artifact, async () => {
+      const socket = await admit(0, artifact);
+      socket.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
+      const closed = spyOn(socket, "close");
+      hidePage();
+      await body(artifact, socket, () => closed.mock.calls.length);
+    });
+  } finally {
+    Reflect.deleteProperty(document, "visibilityState");
+    server.destroy();
+  }
+}
+
+test("a hidden page gives up its connection after three silent minutes, not after 30 seconds", async () => {
+  await withHiddenPage(async (_artifact, _socket, closes) => {
+    await tick(177_000);
+    expect(closes()).toBe(0);
+    await tick(9_000);
+    expect(closes()).toBeGreaterThan(0);
+  });
+});
+
+test("a hidden page that comes to the front asks its silent connection at once, and keeps it when it answers", async () => {
+  await withHiddenPage(async (artifact, socket, closes) => {
+    await tick(101_500);
+    expect(socket.sent).not.toContainEqual(frame(artifact, [3]));
+    showPage();
+    expect(socket.sent).toContainEqual(frame(artifact, [3]));
+    await tick(1_500);
+    socket.receive(awarenessFrame(artifact));
+    await tick(25_000);
+    expect(closes(), "no timer that was due while the page was hidden closes it").toBe(0);
+    expect(OpenSocket.opened).toHaveLength(1);
+  });
+});
+
+test("a hidden page that comes to the front replaces a connection that leaves its question unanswered", async () => {
+  await withHiddenPage(async () => {
+    await tick(101_500);
+    showPage();
+    await tick(1_500);
+    expect(OpenSocket.opened).toHaveLength(1);
+    await tick(500);
+    expect(OpenSocket.opened).toHaveLength(2);
+  });
+});
+
 test("a replaced handshake that opens, answers and closes late moves nothing of the handshake after it", async () => {
   const artifact = artifactId();
   await withFreshDial(artifact, async ({ admissions, connection, refused }) => {
