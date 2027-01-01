@@ -31,9 +31,9 @@ func (u uploadAnchors) compare(stand, live *pmdoc.Node) standInText {
 }
 
 type uploadPlace struct {
-	attrs     pmdoc.MarkAttrs
-	parts     []uploadPart
-	undecided bool
+	attrs           pmdoc.MarkAttrs
+	parts           []uploadPart
+	undecided, torn bool
 }
 
 type uploadPart struct {
@@ -153,7 +153,7 @@ func (u uploadAnchors) choose(rows []anchoredMark) (map[pmdoc.PlaceRow]uploadPla
 		}
 		own := uploadPlace{attrs: attrs}
 		if found {
-			own = uploadPlace{attrs: live.Attrs, undecided: live.Undecided, parts: uploadPartsOf(live, place.Quote)}
+			own = uploadPlace{attrs: live.Attrs, undecided: live.Undecided, torn: live.TornParts != "", parts: uploadPartsOf(live, place.Quote)}
 		}
 		chosen[place] = own
 	}
@@ -235,7 +235,7 @@ func (u uploadAnchors) decide(rows []anchoredMark, chosen map[pmdoc.PlaceRow]upl
 					break
 				}
 			}
-			grew = grew || refused && !stood[index] && (part.kind == placePart || part.kind == placePiece)
+			grew = grew || refused && !stood[index] && part.kind != insertedPart && (part.kind != partBeside || own.torn)
 		}
 		lacksFirst := false
 		for index, part := range own.parts {

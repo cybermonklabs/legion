@@ -363,7 +363,8 @@ func anchorMarkIDs(tree *pmdoc.Node) []string {
 }
 
 type anchorPlace struct {
-	marked, found, left    bool
+	marked, found          bool
+	textStands             bool
 	blockStays, quoteStays bool
 	quote, tornParts       string
 	at                     pmdoc.RangeBlock
@@ -384,11 +385,11 @@ func placesOfAnchors(tree *pmdoc.Node, marks []anchoredMark, settled *settledPla
 	for index, row := range rows {
 		if _, marked := finder.Marked(row.Mark); !marked || marks[index].decided {
 			if marks[index].closed && !marks[index].decided && !marks[index].anchor.Orphaned {
-				left, err := finder.HoldsQuote(row)
+				stands, err := finder.HoldsQuote(row)
 				if err != nil {
 					return nil, nil, documentSchemaError(err)
 				}
-				places[index].left = left
+				places[index].textStands = stands
 			}
 			continue
 		}
@@ -480,7 +481,7 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 				}
 			}
 		}
-		if lostText := !place.marked && !place.left && mark.markType != string(MarkSuggestion); mark.closed && (doubtful || lostText || place.found) {
+		if lostText := !place.marked && !place.textStands && mark.markType != string(MarkSuggestion); mark.closed && (doubtful || lostText || place.found) {
 			refreshed.Orphaned = !place.found
 		}
 		if record.kind == markRemoved && record.quote != mark.anchor.Quote {

@@ -274,6 +274,32 @@ func TestAnUploadLeavesNoSuggestionOnAPartOfItsWords(t *testing.T) {
 	}
 }
 
+func TestAnUploadLeavesNoTornSuggestionOnItsOtherWord(t *testing.T) {
+	t.Parallel()
+	for _, kind := range placesOpen {
+		for _, row := range []struct{ upload, marked string }{
+			{"bluest|separator|sky", "[blue]st|separator|[sky]"},
+			{"blue|separator|skyline", "[blue]|separator|[sky]line"},
+			{"blue|separator|that sky", "[blue]|separator|that [sky]"},
+		} {
+			t.Run(kind.name+"/"+row.upload, func(t *testing.T) {
+				t.Parallel()
+				document := newPlacesDocument(t, kind, true)
+				document.settles("own:[blue sky]|tail:tail")
+				document.settles("red:[blue]|separator:separator|own:[sky]|tail:tail")
+				document.uploads(row.upload + "|tail")
+				want, orphaned := row.marked, kind.mark == MarkSuggestion && !strings.Contains(row.upload, "that")
+				if orphaned {
+					want = row.upload
+				}
+				if got := document.reads(); got.marked != want+"|tail" || got.orphaned != orphaned {
+					t.Errorf("after the upload the text reads %q, orphaned %t; want %q, %t", got.marked, got.orphaned, want+"|tail", orphaned)
+				}
+			})
+		}
+	}
+}
+
 func TestAnUploadLeavesNoSuggestionOnItsOldWordsBesideTheAddedOnes(t *testing.T) {
 	t.Parallel()
 	for _, kind := range placesOpen {
