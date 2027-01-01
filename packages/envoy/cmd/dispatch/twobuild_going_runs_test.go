@@ -277,7 +277,8 @@ func errorFrames(t *testing.T, pool *store.Pool, id string) int {
 // both are still there as the head saved them, a third run that works while the release sweeps gets
 // no error frame, the waiting plan runs on the head when it is approved, and a run saved at a
 // going_run_shape above the head's stays unclaimed. Then, on the head alone, a saved plan row that
-// names a write the head does not know is refused before it runs, with a reason that names it.
+// names a write the head does not know is refused before it runs (GOING_PLAN_FROM_EARLIER), and its
+// plan still waits.
 func TestARunSurvivesTheReleaseBeforeIt(t *testing.T) {
 	builds := newTwoBuilds(t)
 	previous := builds.startPrevious(t, map[string]string{
@@ -355,8 +356,8 @@ func TestARunSurvivesTheReleaseBeforeIt(t *testing.T) {
 		t.Fatalf("name a write no build knows in the saved plan of run %s: %v", unknown, err)
 	}
 	answer := approveFirstRow(t, head, unknown, plan)
-	if answer.status < 400 || answer.status >= 500 || !strings.Contains(string(answer.body), unknownWrite) {
-		t.Fatalf("approve a saved row that names %s: %s; want a refusal that names it", unknownWrite, answer)
+	if answer.status != http.StatusConflict || !strings.Contains(string(answer.body), `"code":"GOING_PLAN_FROM_EARLIER"`) {
+		t.Fatalf("approve a saved row that names %s: %s; want 409 GOING_PLAN_FROM_EARLIER", unknownWrite, answer)
 	}
 	if state, _ := goingRunState(t, head, unknown); state != "waiting" {
 		t.Fatalf("the run whose saved row names %s is %s after the refusal; want its plan still waiting", unknownWrite, state)
