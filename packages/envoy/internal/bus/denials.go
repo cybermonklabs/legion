@@ -518,7 +518,8 @@ func refusedReadAfter[T any](owner *Client, conn *nats.Conn, subjects func() []s
 		default:
 		}
 		var none T
-		return none, p.uncertain()
+		heard := p.uncertain().(*publishUncertain)
+		return none, deniedPublishError(heard.subject, heard.violation)
 	}
 }
 
