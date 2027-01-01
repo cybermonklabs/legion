@@ -197,6 +197,25 @@ func TestTheControllerReadsTheStateAndEndsItsOwnPause(t *testing.T) {
 	}
 }
 
+// The daemon refuses the state also when it cannot read the controller's record.
+func TestAStateThatTheDaemonCannotGiveEndsNoControllersWork(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/legion/v1/grants" {
+			_ = json.NewEncoder(w).Encode(api.GrantResponse{GrantID: "grant-1"})
+			return
+		}
+		http.Error(w, "the state needs a credential", http.StatusForbidden)
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("LEGION_DAEMON_URL", server.URL)
+	t.Setenv("LEGION_PROJECT", claimsProject)
+	t.Setenv("LEGION_CONTROLLER_SECRET_FILE", writeFile(t, "controller-secret", "started"))
+
+	if code, out, errb := runController(t, "state"); code != 1 || out != "" || !strings.Contains(errb, "403") || strings.Contains(errb, "Stop its work") {
+		t.Errorf("legion controller state = %d, stdout %q, stderr %q; want 1 and the daemon's refusal alone", code, out, errb)
+	}
+}
+
 // newAnsweringDaemon gives each order the answer that order makes.
 func newAnsweringDaemon(t *testing.T, order func() any) {
 	t.Helper()

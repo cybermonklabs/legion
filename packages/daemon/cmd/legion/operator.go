@@ -173,7 +173,7 @@ func (c *operatorCall) requestCut(ctx context.Context, op clicmd.Operator, metho
 		if refused := (api.Failure{}); status >= 500 && (json.Unmarshal(answer, &refused) != nil || refused.Code == "") {
 			c.mayBeDone(method, path)
 		}
-		return status, nil, false, false
+		return status, answer, false, false
 	}
 	return status, answer, false, true
 }

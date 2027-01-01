@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -61,34 +62,39 @@ func (c *controllerCall) agent() *string {
 	return c.flags.String("claim", "", "the agent's token, from `legion controller state --json` (required)")
 }
 
-// give logs in and sends the order that body makes of the login's grant.
-func (c *controllerCall) give(ctx context.Context, path string, body func(grant string) any, print func(io.Writer, []byte) error) int {
+// login gives the grant that the secret of this controller's start buys.
+func (c *controllerCall) login(ctx context.Context) (daemon clicmd.Operator, secret, grant string, ok bool) {
 	secret, err := controllerStartSecret()
 	if err != nil {
 		redact.PrintRefusal(c.stderr, c.name(), err)
-		return 1
+		return daemon, "", "", false
 	}
-	daemon, ok := c.connect()
-	if !ok {
-		return 1
+	if daemon, ok = c.connect(); !ok {
+		return daemon, "", "", false
 	}
-	status, answer, ok := c.request(ctx, daemon, http.MethodPost, grantsRoute, map[string]string{"secret": secret})
+	_, answer, ok := c.request(ctx, daemon, http.MethodPost, grantsRoute, map[string]string{"secret": secret})
 	if !ok {
-		return c.notTheController(status)
+		var refused api.Failure
+		if json.Unmarshal(answer, &refused) == nil && refused.Code == "INVALID_CONTROLLER_CAPABILITY" {
+			fmt.Fprintf(c.stderr, "%s: this session is not the project's controller now. Stop its work: the controller that was started last does it. Where none runs, a person starts one with `legion controller start`\n", c.name())
+		}
+		return daemon, "", "", false
 	}
 	var login api.GrantResponse
 	if err := decodeAnswer(answer, &login); err != nil {
-		return c.printAnswer(daemon, grantsRoute, answer, func(io.Writer, []byte) error { return err })
+		c.printAnswer(daemon, grantsRoute, answer, func(io.Writer, []byte) error { return err })
+		return daemon, "", "", false
 	}
-	return c.send(ctx, daemon, http.MethodPost, path, body(login.GrantID), print)
+	return daemon, secret, login.GrantID, true
 }
 
-// notTheController adds to the refusal of a login what the session that gets it does next.
-func (c *controllerCall) notTheController(status int) int {
-	if status == http.StatusForbidden {
-		fmt.Fprintf(c.stderr, "%s: this session is not the project's controller now. Stop its work: the controller that was started last does it. Where none runs, a person starts one with `legion controller start`\n", c.name())
+// give sends the order that body makes of the login's grant.
+func (c *controllerCall) give(ctx context.Context, path string, body func(grant string) any, print func(io.Writer, []byte) error) int {
+	daemon, _, grant, ok := c.login(ctx)
+	if !ok {
+		return 1
 	}
-	return 1
+	return c.send(ctx, daemon, http.MethodPost, path, body(grant), print)
 }
 
 func controllersState(c *controllerCall) clicmd.Action {
@@ -97,23 +103,20 @@ func controllersState(c *controllerCall) clicmd.Action {
 		if code, ok := c.check(); !ok {
 			return code
 		}
-		secret, err := controllerStartSecret()
 		project := os.Getenv("LEGION_PROJECT")
-		if err == nil && project == "" {
-			err = errors.New("LEGION_PROJECT is not set: this command runs in the controller's own session")
-		}
-		if err != nil {
-			redact.PrintRefusal(c.stderr, c.name(), err)
+		if project == "" {
+			redact.PrintRefusal(c.stderr, c.name(), errors.New("LEGION_PROJECT is not set: this command runs in the controller's own session"))
 			return 1
 		}
-		daemon, ok := c.connect()
+		// The login alone says whether a later start replaced this controller: the state's own refusal has other causes too.
+		daemon, secret, _, ok := c.login(ctx)
 		if !ok {
 			return 1
 		}
 		daemon.Bearer, daemon.Claim = secret, legionclaim.ControllerToken(project)
-		status, answer, ok := c.request(ctx, daemon, http.MethodGet, "/legion/v1/state", nil)
+		_, answer, ok := c.request(ctx, daemon, http.MethodGet, "/legion/v1/state", nil)
 		if !ok {
-			return c.notTheController(status)
+			return 1
 		}
 		return printState(c.name(), daemon.Base, answer, *asJSON, c.stdout, c.stderr)
 	}
