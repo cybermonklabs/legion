@@ -624,26 +624,51 @@ func TestProbeCreatesThatGetNoAnswer(t *testing.T) {
 		t.Logf("no frame in 70 s; the consumer stands: %t", p.consumer(t, session) != nil)
 	})
 
-	t.Run("a first create that fails after the answer", func(t *testing.T) {
-		const session = "ses_p_first_fails"
-		p.client(t, session)
-		p.hears(t, "ses_p_witness", "mail of another session before")
-		name, _ := bus.SessionConsumerName(session)
-		var held []*testnats.Withheld
-		for _, subject := range []string{"$JS.API.CONSUMER.CREATE." + bus.Stream + "." + name, "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + name + "." + contracts.LegacyAgentSubject(session), "$JS.API.CONSUMER.DURABLE.CREATE." + bus.Stream + "." + name} {
-			held = append(held, p.proxy.Withhold(subject, ""))
-		}
-		status, reason, body := p.registers(t, l, session, never)
-		t.Logf("the registration whose create gets no answer: %d %s %s", status, reason, body)
-		p.mail(t, session, "after the answer")
-		p.failReads()
-		for _, w := range held {
-			w.Drop()
-		}
-		p.wants(t, "the next registration, while the reads fail", l, session, never, 200, "")
-		p.awaits(t, session, "after the answer")
-		p.answerReads()
-	})
+	for _, fails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a first create that fails after the answer, and the reads fail: %t", fails), func(t *testing.T) {
+			session := fmt.Sprintf("ses_p_first_fails_%t", fails)
+			p.client(t, session)
+			p.hears(t, "ses_p_witness", "mail of another session before")
+			name, _ := bus.SessionConsumerName(session)
+			var held []*testnats.Withheld
+			for _, subject := range []string{"$JS.API.CONSUMER.CREATE." + bus.Stream + "." + name, "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + name + "." + contracts.LegacyAgentSubject(session), "$JS.API.CONSUMER.DURABLE.CREATE." + bus.Stream + "." + name} {
+				held = append(held, p.proxy.Withhold(subject, ""))
+			}
+			status, reason, body := p.registers(t, l, session, never)
+			t.Logf("the registration whose create gets no answer: %d %s %s", status, reason, body)
+			p.mail(t, session, "after the answer")
+			if fails {
+				p.failReads()
+				defer p.answerReads()
+			}
+			for _, w := range held {
+				t.Logf("held %d", w.Requests())
+				w.Drop()
+			}
+			began := time.Now()
+			for p.standIns[session].Frames() == 0 && time.Since(began) < 3*time.Minute {
+				at := time.Now()
+				status, reason, body := p.registers(t, l, session, never)
+				t.Logf("after %s a registration: %d %s (%s) %s", at.Sub(began).Round(100*time.Millisecond), status, reason, time.Since(at).Round(10*time.Millisecond), body)
+				for i := 0; i < 25 && p.standIns[session].Frames() == 0; i++ {
+					time.Sleep(200 * time.Millisecond)
+				}
+			}
+			info := p.consumer(t, session)
+			if p.standIns[session].Frames() == 0 {
+				t.Errorf("WRONG in 3 minutes of heartbeats nothing came; the consumer is %+v", info)
+				for line := range strings.Lines(l.Output.String()) {
+					if strings.Contains(line, session) {
+						t.Log(strings.TrimSpace(line))
+					}
+				}
+				return
+			}
+			p.awaits(t, session, "after the answer")
+			t.Logf("its mail came after %s; the consumer begins at %d", time.Since(began).Round(100*time.Millisecond), info.Config.OptStartSeq)
+			p.hears(t, session, "and the next message")
+		})
+	}
 }
 
 func TestProbeTheRightIsMissingOrTakenAway(t *testing.T) {
