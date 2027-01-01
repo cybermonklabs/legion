@@ -48,6 +48,7 @@ type prewarmReport struct {
 	ToPrewarmEnd            *prewarmToEnd          `json:"to_prewarm_end,omitempty"`
 	SearchCheck             prewarmSearchCheck     `json:"search_check"`
 	SearchRead              *searchRead            `json:"search_read,omitempty"`
+	SearchesByRead          *searchesByRead        `json:"searches_by_read,omitempty"`
 	BaseBuild               bool                   `json:"base_build"`
 	Offered                 []prewarmOfferedMinute `json:"offered"`
 	Unmeasured              string                 `json:"unmeasured,omitempty"`
@@ -170,6 +171,7 @@ func prewarmReportCommand(ctx context.Context, args []string, tokenSource func(c
 	baseBuild := fs.Bool("base-build", false, "the run's build is the base's control build: "+baseBuildNote+"; the return waits on no meaning graph, and -walkable and -prewarm-rate are refused")
 	prewarmRateFlag := fs.String("prewarm-rate", "", "loadgen prewarm-rate's output for the step, whose last_pass_end, the prewarm's last pass line, ends to_prewarm_end (default: none, to_prewarm_end unmeasured)")
 	searchReadLine := fs.String("search-read-line", "", "the message a server logs once it has read search_items into the database machine's memory after a start of the database; search_read gives its seconds from -walkable's server_started, or no read_at where the step's logs hold none since (default: no search_read)")
+	searchReadBefore := fs.String("search-read-before", "", "replay-mix's record of that read before the step, whose relations and effective_cache_size the restart's read is judged by (required with -search-read-line)")
 	fs.Usage = func() {
 		w := fs.Output()
 		_, _ = fmt.Fprintln(w, "usage: loadgen prewarm-report -step <dir> -name <name> -restart-at <t> -accepting-at <t> (-ready-at <t> | -ready-from-log -project <p> -instance <name>) (-walkable <graph-walkable.json> [-prewarm-rate <file>] | -base-build)")
@@ -239,7 +241,10 @@ JSON fields:
   ended; unmeasured, saying why,
   where the prewarm's end is not known), search_check (the search's own check: count_5xx from
   -accepting-at, limit_s, passed and why), search_read (with -search-read-line: line,
-  database_started_at, read_at, pod, said, the server's whole line, and since_database_start_s), and base_build (whether
+  database_started_at, read_at, pod, said, the server's whole line, since_database_start_s, bytes,
+  expected_bytes, left_out and, where that read does not count, refused), searches_by_read (the
+  searches that ended from the database's start until that read and after it, and those over limit_s),
+  and base_build (whether
   -base-build was given).`)
 		fs.PrintDefaults()
 	}
@@ -273,6 +278,8 @@ JSON fields:
 		return fmt.Errorf("-recover-within must be above 0, not %s", *recoverWithin)
 	case *baseBuild && *prewarmRateFlag != "":
 		return errors.New("-prewarm-rate goes with a build that prewarms its meaning graphs; -base-build's has none")
+	case (*searchReadLine == "") != (*searchReadBefore == ""):
+		return errors.New("-search-read-line and -search-read-before go together")
 	case *baseBuild && *searchReadLine != "":
 		return errors.New("-search-read-line goes with a build that reads search_items into memory; -base-build's is held to none")
 	case *baseBuild && *walkableFlag != "":
@@ -330,8 +337,16 @@ JSON fields:
 			}
 		}
 		if *searchReadLine != "" {
+			before, _, err := readStepFile[searchRead](*searchReadBefore, "servers' read of search_items", "replay-mix's record of it", false)
+			if err != nil {
+				return err
+			}
 			if report.SearchRead, err = searchReadInStep(*step, *searchReadLine, walkable.ServerStarted); err != nil {
 				return err
+			}
+			if report.SearchRead.ReadAt != nil {
+				report.SearchRead.Relations, report.SearchRead.CacheBytes = before.Relations, before.CacheBytes
+				report.SearchRead.judge()
 			}
 		}
 	}
@@ -360,6 +375,9 @@ JSON fields:
 	lines, err := readStepFamilyLines(*step, familySearch, reportWindow{From: acceptingAt, To: we})
 	if err != nil {
 		return err
+	}
+	if report.SearchRead != nil {
+		report.SearchesByRead = report.SearchRead.searches(lines, we)
 	}
 	report.Windows = prewarmWindows(lines, acceptingAt, we, *window, report.LimitS)
 	if !*baseBuild {
