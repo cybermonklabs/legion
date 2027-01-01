@@ -2,10 +2,6 @@
 
 package requestkit
 
-import (
-	"github.com/sjawhar/envoy/clock"
-)
-
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
@@ -31,10 +27,6 @@ func HandlerRefusalStatusForTest(v *HandlerRefusal) int { return v.Status }
 
 var HoldsForForTest = HoldsFor
 
-type HubClockOfFieldsForTest struct {
-	Clock clock.Clock
-}
-
 const KeyedBodyInMemoryForTest = keyedBodyInMemory
 
 type LayerJudgementForTest = LayerJudgement
@@ -47,10 +39,6 @@ var MountRowForTest = MountRow
 
 func NewHandlerRefusalForTest(f HandlerRefusalFieldsForTest) *HandlerRefusal {
 	return &HandlerRefusal{Code: f.Code, Message: f.Message, Status: f.Status}
-}
-
-func NewHubClockOfForTest(f HubClockOfFieldsForTest) *HubClockOf {
-	return &HubClockOf{Clock: f.Clock}
 }
 
 var NewListAnswerCacheForTest = NewListAnswerCache
