@@ -3,6 +3,7 @@
 package main
 
 import (
+	"net/http"
 	"time"
 
 	"github.com/sjawhar/envoy/agentsession"
@@ -16,3 +17,5 @@ func socketTimeout() time.Duration { return seam.SocketTimeout(settings.Lookup) 
 func detect() func(agentsession.Lookup, agentsession.Ancestry) agentsession.Detection {
 	return seam.Detect(settings.Lookup)
 }
+
+func listenerTransport() http.RoundTripper { return seam.ListenerTransport(settings.Lookup) }

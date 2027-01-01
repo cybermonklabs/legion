@@ -1,12 +1,18 @@
 // Package seam reads the test seams of an envoy command built with the testhooks tag: a fake
-// process ancestry, a fake outcome of the session predicate and a bound on each socket call. Each
-// is named by a variable that the command reads through its own lookup, so a production build
-// reads none.
+// process ancestry, a fake outcome of the session predicate, a bound on each socket call and
+// refused dials of the listener. Each is named by a variable that the command reads through its
+// own lookup, so a production build reads none.
 package seam
 
 import (
+	"context"
 	"fmt"
+	"net"
+	"net/http"
 	"slices"
+	"strconv"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/agentsession"
@@ -24,6 +30,10 @@ const SocketTimeoutVar = "ENVOY_TEST_SOCKET_TIMEOUT"
 // DetectionVar names a fake outcome of the session predicate: unknown-identity is UnknownIdentity.
 // Empty means agentsession.Detect.
 const DetectionVar = "ENVOY_TEST_DETECTION"
+
+// ListenerRefusedDialsVar holds N, a whole number: the first N dials of the listener transport
+// are refused. Empty, unreadable or below 1 means none.
+const ListenerRefusedDialsVar = "ENVOY_TEST_LISTENER_REFUSED_DIALS"
 
 var ancestries = map[string][]agentsession.Process{
 	"omp":      agentsessiontest.UnderOhMyPi,
@@ -60,6 +70,33 @@ func SocketTimeout(lookup func(string) (string, bool)) time.Duration {
 		return 0
 	}
 	return bound
+}
+
+// ListenerTransport is the listener transport that ListenerRefusedDialsVar names through lookup,
+// or nil for http.DefaultTransport. Each of its first N dials connects to the listener, so a fake
+// listener counts the connection and its time, closes it before any byte goes out, and fails as a
+// refused connection (ECONNREFUSED) does; each later dial is a plain one. It is a fault of the
+// client, since a real TCP fake cannot refuse one dial and take the next on one address: the
+// kernel completes each handshake that a listening socket is there for before the fake can refuse
+// it, and with no listening socket it refuses every dial.
+func ListenerTransport(lookup func(string) (string, bool)) http.RoundTripper {
+	value, _ := lookup(ListenerRefusedDialsVar)
+	refused, err := strconv.Atoi(value)
+	if err != nil || refused < 1 {
+		return nil
+	}
+	var dials atomic.Int64
+	var dialer net.Dialer
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dialer.DialContext(ctx, network, address)
+		if err != nil || dials.Add(1) > int64(refused) {
+			return conn, err
+		}
+		_ = conn.Close()
+		return nil, &net.OpError{Op: "dial", Net: network, Err: syscall.ECONNREFUSED}
+	}
+	return transport
 }
 
 // Detect is the session predicate that DetectionVar names through lookup, or nil for

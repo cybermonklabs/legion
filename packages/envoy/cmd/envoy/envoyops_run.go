@@ -26,6 +26,7 @@ func newOps(cmd *cobra.Command) (*envoyops.Ops, error) {
 		UserAgent:     clikit.UserAgent(cmd, cmd.Root().Version),
 		SocketTimeout: socketTimeout(),
 		Detect:        detect(),
+		Transport:     listenerTransport(),
 	})
 	if err != nil {
 		return nil, opsFailure(err)

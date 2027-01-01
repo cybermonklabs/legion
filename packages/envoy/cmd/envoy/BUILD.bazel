@@ -183,6 +183,7 @@ go_test(
         "messaging_test.go",
         "messaging_wait_test.go",
         "migration_test.go",
+        "seam_release_test.go",
         "session_broadcast_test.go",
         "session_list_test.go",
         "socket_refusals_test.go",
