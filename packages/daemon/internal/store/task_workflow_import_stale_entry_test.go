@@ -13,6 +13,8 @@ import (
 // old entry e while its place runs again at e+1 in the same generation, and the later round completes
 // the row. The row is the later round's: the import gives that round the pass, the head the row
 // handed off, and, for a tester, the row as its archived report, and gives the replaced round none.
+// A row kept at a later entry than a round is never that round's: an open round with no report takes
+// no archived report from it, also where no later round is left in the runs.
 func TestAPhaseRowKeptAtAnOlderEntryIsTheRoundThatCompletedIt(t *testing.T) {
 	t.Parallel()
 	t1, t2, t3 := time.Unix(1, 0), time.Unix(2, 0), time.Unix(3, 0)
@@ -52,6 +54,18 @@ func TestAPhaseRowKeptAtAnOlderEntryIsTheRoundThatCompletedIt(t *testing.T) {
 		kept := src.ArchivedPhaseReport("LEGION-1", src.Runs[1], LegacyTaskBinding{Run: "run2", Number: 2, Claim: "check", Session: "ses-2"})
 		if kept == nil || kept.Handoff != "rec-2" {
 			t.Fatalf("the archived report of round 2 (entry 3, ended at h2 with rec-2) is %+v, want the row rec-2 that kept entry 2", kept)
+		}
+	})
+	t.Run("an open round and a row kept at a later entry", func(t *testing.T) {
+		t.Parallel()
+		run := LegacyTaskRun{Generation: 1, Task: "a", Kind: "step", Place: 2, Starts: 1, Entry: 2,
+			Claim: "check", Role: "tester", State: "open", StartedAt: &t1}
+		run.Record.ID = "run1"
+		src := LegacyTaskSource{Tasks: tasks, Runs: []LegacyTaskRun{run},
+			Phases: []LegacyTaskPhaseReport{{Task: "a", Place: 2, Entry: 3, Role: "tester", Claim: "check", Session: "ses-1", Commit: "h3",
+				Verdict: "pass", Handoff: "rec-3", Version: 1, CompletedAt: &t3}}}
+		if kept := src.ArchivedPhaseReport("LEGION-1", run, LegacyTaskBinding{Run: "run1", Number: 1, Claim: "check", Session: "ses-1"}); kept != nil {
+			t.Fatalf("the archived report of the open round 1 (entry 2, no report) is %+v, want none: the row kept entry 3, a later round's", kept)
 		}
 	})
 }
