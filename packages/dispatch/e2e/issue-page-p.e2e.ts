@@ -1143,7 +1143,7 @@ async function expectThePagesColours(
     button.evaluate((element) => {
       const probe = document.createElement("span");
       probe.style.cssText =
-        "color: var(--color-page-muted); background: var(--color-page-paper); border: 1px solid var(--color-page-line)";
+        "color: var(--color-page-ink); background: var(--color-page-paper); border: 1px solid var(--color-page-hair)";
       document.body.append(probe);
       const look = (one: Element) => {
         const { backgroundColor, borderTopColor, color } = getComputedStyle(one);
