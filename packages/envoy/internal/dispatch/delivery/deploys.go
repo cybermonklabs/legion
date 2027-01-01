@@ -131,6 +131,13 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, 
 	if err := lockDeployProgram(ctx, tx, deploy.Repo, deploy.Program); err != nil {
 		return model.Deploy{}, false, err
 	}
+	if pointed, err := pointedDeploy(ctx, tx, deploy.Repo, deploy.Program); err != nil {
+		return model.Deploy{}, false, err
+	} else if pointed == 0 {
+		if _, err := pointLatestDeploy(ctx, tx, deploy.Repo, deploy.Program); err != nil {
+			return model.Deploy{}, false, err
+		}
+	}
 	stored, repeated, err := RepeatedDeploy(ctx, tx, deploy)
 	if err != nil {
 		return model.Deploy{}, false, err

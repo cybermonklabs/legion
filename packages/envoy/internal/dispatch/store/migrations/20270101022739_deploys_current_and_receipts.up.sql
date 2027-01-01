@@ -35,10 +35,11 @@
 --
 -- One table, as 20261221052957 says why. The alter takes ACCESS EXCLUSIVE on deploys, which no
 -- long read holds, and the two unique indexes are built in this transaction. The ids of deploys
--- come from one sequence, so it holds no more rows than its highest id; the highest id that
--- dispatch deploys answered on 2027-01-01 at 05:10Z was 10,223 (theorem-labs/agent-infra;
--- cybermonklabs/legion's was 10,051). Each row is under 1 KiB, so deploys stays below
--- store.LargeTableBytes (64 MiB) up to 65,536 rows, six times that count. The inline checks of
+-- come from one sequence, so it holds no more rows than the sequence has given. dispatch deploys
+-- answers only the rows its caller can see, so its highest id on 2027-01-01 at 05:10Z, 10,223
+-- (theorem-labs/agent-infra; cybermonklabs/legion's was 10,051), shows the sequence had given at
+-- least that many. Each row is under 1 KiB, so deploys stays below store.LargeTableBytes (64 MiB)
+-- up to 65,536 rows, six times that count, and this rests on that margin. The inline checks of
 -- the new columns scan the stored rows under that lock, which every row passes with nulls, in
 -- about the time of the index builds. deploys_receipt_whole is declared not valid, as
 -- store/README.md asks of a constraint added in the release whose code depends on it.

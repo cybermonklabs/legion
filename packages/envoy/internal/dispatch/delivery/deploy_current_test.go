@@ -751,14 +751,39 @@ func TestAPairWithNoCurrentRowIsGivenItsLatestBeforeAWriteCompares(t *testing.T)
 			earlier, err, pointerOf(t, ctx, pool, "mapper"), planted.ID)
 	}
 
+	// A server of the release before wrote the pair's latest row after the switch and left it with no
+	// current row. A five-field post then compares with that row, as main compares with it: an earlier
+	// post is refused and a repeat of its commit stores no row. Neither commits, so the pair still has
+	// no current row for the next post.
 	if _, err := pool.Exec(ctx, `update deploys set current = false where repo = 'acme/widgets' and program = 'mapper'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := RecordDeploy(ctx, pool, broker, routeDeploy("mapper", 7)); err != nil {
+	mapperRows := func() int {
+		t.Helper()
+		var rows int
+		if err := pool.QueryRow(ctx, `select count(*) from deploys where repo = 'acme/widgets' and program = 'mapper'`).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	before := mapperRows()
+	var notNewest *DeployNotNewest
+	if stored, created, err := RecordDeploy(ctx, pool, broker, routeDeploy("mapper", 7)); !errors.As(err, &notNewest) || notNewest.Current.ID != planted.ID {
+		t.Fatalf("a plain post earlier than the latest row of a pair with no current row answered %+v, created %v, %v; want DeployNotNewest naming row %d",
+			stored, created, err, planted.ID)
+	}
+	if stored, created, err := RecordDeploy(ctx, pool, broker, routeDeploy("mapper", 8)); err != nil || created || stored.ID != planted.ID {
+		t.Fatalf("a repeat of the latest row's commit at a pair with no current row answered %+v, created %v, %v; want row %d and no new row",
+			stored, created, err, planted.ID)
+	}
+	if rows := mapperRows(); rows != before {
+		t.Fatalf("the refused post and the repeat left %d rows of mapper; want %d", rows, before)
+	}
+	if _, _, err := RecordDeploy(ctx, pool, broker, routeDeploy("mapper", 9)); err != nil {
 		t.Fatal(err)
 	}
 	if rows := currentRowsOf(t, ctx, pool, "mapper"); rows != 1 || pointerOf(t, ctx, pool, "mapper") != planted.ID {
-		t.Fatalf("a plain write at a pair that holds a receipt and no current row left %d current rows and the pointer at %d; want row %d alone",
+		t.Fatalf("a later plain write at a pair that holds a receipt and no current row left %d current rows and the pointer at %d; want row %d alone",
 			rows, pointerOf(t, ctx, pool, "mapper"), planted.ID)
 	}
 }
