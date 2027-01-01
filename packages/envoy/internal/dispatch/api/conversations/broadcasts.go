@@ -20,6 +20,7 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -116,7 +117,7 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		core.WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 		return
 	}
-	sessions, err := s.ResolveBroadcastSessions(r.Context(), requested)
+	sessions, err := conversationkit.Of(s.Server).ResolveBroadcastSessions(r.Context(), requested)
 	if err != nil {
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
 			s.Log().Warn("dispatch: the Envoy listener did not answer for every session a broadcast names",
@@ -167,7 +168,7 @@ func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]strin
 	if err := core.BlockBoundError(itemblocks.Check("body", body)); err != nil {
 		return nil, err
 	}
-	if !core.ValidDelivery(delivery) {
+	if !conversationkit.ValidDelivery(delivery) {
 		return nil, core.Errorf(apicode.BroadcastInput, "delivery must be one of btw, aside, steer")
 	}
 	seen := make(map[string]struct{}, len(sessionIDs))
@@ -269,7 +270,7 @@ func (s *Server) laterBuildBroadcast(ctx context.Context, id string) error {
 		return fmt.Errorf("read the comment copies of broadcast %s: %w", id, err)
 	}
 	if copied {
-		return core.LaterBuildRecovery()
+		return LaterBuildRecovery()
 	}
 	return nil
 }
@@ -322,7 +323,7 @@ func (s *Server) WriteBroadcast(
 		return BroadcastRead{}, nil, err
 	}
 	defer tx.Rollback(ctx)
-	if err := core.HoldRequestKeyUntilBound(ctx, tx); err != nil {
+	if err := HoldRequestKeyUntilBound(ctx, tx); err != nil {
 		return BroadcastRead{}, nil, err
 	}
 	sent := BroadcastRead{broadcast: broadcast{Author: actor, Body: body, Delivery: delivery}}
@@ -339,7 +340,7 @@ func (s *Server) WriteBroadcast(
 	for position, recipient := range recipients {
 		target := "session:" + recipient.sessionID
 		messageID := uuid.NewString()
-		messageNode, err := core.PlanMessageNode(ctx, tx, messageID, nil, nil, actor, &target, sent.CreatedAt)
+		messageNode, err := conversationkit.PlanMessageNode(ctx, tx, messageID, nil, nil, actor, &target, sent.CreatedAt)
 		if err != nil {
 			return BroadcastRead{}, nil, err
 		}
@@ -349,10 +350,10 @@ func (s *Server) WriteBroadcast(
 		}); err != nil {
 			return BroadcastRead{}, nil, err
 		}
-		message, err := core.ScanMessage(tx.QueryRow(ctx, `
+		message, err := conversationkit.ScanMessage(tx.QueryRow(ctx, `
 			insert into messages (id, issue_key, author, body, target, broadcast_id, broadcast_position)
 			values ($1, null, $2, $3, $4, $5, $6)
-			returning `+core.MessageColumns+`
+			returning `+conversationkit.MessageColumns+`
 		`, messageID, author, body, target, sent.ID, position))
 		if err != nil {
 			return BroadcastRead{}, nil, err
@@ -360,15 +361,15 @@ func (s *Server) WriteBroadcast(
 		if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message.ID, message.Body, s.Deps.Origins, message.CreatedAt, nil, nil); err != nil {
 			return BroadcastRead{}, nil, err
 		}
-		payload := core.MessageReplyThread{}.Payload(message, model.ReferenceChanges{})
-		payload.ThreadLogins, err = core.MessageThreadLogins(ctx, tx, message)
+		payload := conversationkit.MessageReplyThread{}.Payload(message, model.ReferenceChanges{})
+		payload.ThreadLogins, err = MessageThreadLogins(ctx, tx, message)
 		if err != nil {
 			return BroadcastRead{}, nil, err
 		}
 		var event model.Event
 		var attempt model.MessageDelivery
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			if err := s.Deps.Events.QueueAppend(b, core.MessageEvent(message, model.MessageCreated, actor, payload), func(written model.Event) {
+			if err := s.Deps.Events.QueueAppend(b, conversationkit.MessageEvent(message, model.MessageCreated, actor, payload), func(written model.Event) {
 				event = written
 			}); err != nil {
 				return err
@@ -377,19 +378,19 @@ func (s *Server) WriteBroadcast(
 			b.Queue("", `
 				insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by)
 				values ($1, 1, $2, $3, 'pending', now(), $4)
-				returning `+core.MessageDeliveryColumns,
+				returning `+conversationkit.MessageDeliveryColumns,
 				message.ID, delivery, recipient.sessionID, author,
 			).QueryRow(func(row pgx.Row) error {
 				var err error
-				attempt, err = core.ScanMessageDelivery(row)
+				attempt, err = conversationkit.ScanMessageDelivery(row)
 				return err
 			})
-			core.QueueLatestEventDeliveryIntent(b, core.DeliveryIntentInsert{
+			conversationkit.QueueLatestEventDeliveryIntent(b, conversationkit.DeliveryIntentInsert{
 				PostKind:      model.IntentPostBroadcast,
 				PostID:        message.ID,
 				Target:        target,
 				Attempt:       1,
-				EventOwner:    core.MessageEventOwnerKey(message, target),
+				EventOwner:    conversationkit.MessageEventOwnerKey(message, target),
 				Addressee:     recipient.sessionID,
 				Reason:        model.IntentReasonBroadcast,
 				Delivery:      delivery,
@@ -403,7 +404,7 @@ func (s *Server) WriteBroadcast(
 		events = append(events, event)
 		message.Deliveries = []model.MessageDelivery{attempt}
 		sent.Recipients = append(sent.Recipients, broadcastRecipient{
-			SessionID: recipient.sessionID, Message: core.NewShapedMessage(message, false), Replies: []core.ShapedMessage{},
+			SessionID: recipient.sessionID, Message: NewShapedMessage(message, false), Replies: []core.ShapedMessage{},
 		})
 	}
 	if err := core.BindRequestKeyRecovery(ctx, tx, core.BroadcastRecovery{BroadcastID: sent.ID, Excluded: excluded}); err != nil {
@@ -419,7 +420,7 @@ func (s *Server) WriteBroadcast(
 	if err := tx.Commit(ctx); err != nil {
 		return BroadcastRead{}, nil, err
 	}
-	s.StoreBodyDisplayTrees(ctx, sent.ID, body)
+	conversationkit.Of(s.Server).StoreBodyDisplayTrees(ctx, sent.ID, body)
 	return sent, events, nil
 }
 
@@ -573,7 +574,7 @@ func (s *Server) readBroadcast(ctx context.Context, who model.Actor, id string, 
 
 func broadcastCopiesStatement(seen string) string {
 	return `
-		select ` + core.MessageColumns + `
+		select ` + conversationkit.MessageColumns + `
 		from messages
 		where broadcast_id = $1` + seen + `
 		order by broadcast_position nulls last, created_at, id
@@ -594,7 +595,7 @@ func (s *Server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 	defer rows.Close()
 	messages := []model.Message{}
 	for rows.Next() {
-		message, err := core.ScanMessage(rows)
+		message, err := conversationkit.ScanMessage(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -616,19 +617,19 @@ func (s *Server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 	if err != nil {
 		return nil, err
 	}
-	if err := core.HydrateThreadReplyBlocks(ctx, s.Deps.Store.Pool, who, messages, replies); err != nil {
+	if err := HydrateThreadReplyBlocks(ctx, s.Deps.Store.Pool, who, messages, replies); err != nil {
 		return nil, err
 	}
 	if scopeFor != nil {
-		core.NameMessageScopes(messages, replies, scopes)
+		NameMessageScopes(messages, replies, scopes)
 	}
 	recipients := make([]broadcastRecipient, len(messages))
 	for index, message := range messages {
 		message.Deliveries = deliveries[message.ID]
-		recipients[index].SessionID = strings.TrimPrefix(core.MessageTarget(message.Target), "session:")
+		recipients[index].SessionID = strings.TrimPrefix(conversationkit.MessageTarget(message.Target), "session:")
 		recipients[index].Message.Message = message
 		recipients[index].Message.Shape(reader)
-		recipients[index].Replies = core.ShapedMessages(replies[message.ID], reader)
+		recipients[index].Replies = ShapedMessages(replies[message.ID], reader)
 	}
 	return recipients, nil
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -257,11 +258,11 @@ func TestClonedActorsOwnEveryNestedReference(t *testing.T) {
 	t.Parallel()
 	var source model.Actor
 	fillIssueSummaryJSONValue(t, reflect.ValueOf(&source).Elem(), "actor", 0)
-	cloned := core.CloneActorForTest(&source)
+	cloned := issuekit.CloneActorForTest(&source)
 	if !reflect.DeepEqual(cloned, &source) {
 		t.Fatalf("cloneActor = %#v, want a deep-equal copy of %#v", cloned, &source)
 	}
-	if core.CloneActorForTest(nil) != nil {
+	if issuekit.CloneActorForTest(nil) != nil {
 		t.Error("cloneActor(nil) is nonnil")
 	}
 

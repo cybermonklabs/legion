@@ -5,9 +5,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 )
 
 func TestARefusalThatNamesItsCallerIsCachedByItsMethod(t *testing.T) {
@@ -30,7 +30,7 @@ func TestARefusalThatNamesItsCallerIsCachedByItsMethod(t *testing.T) {
 		t.Run(row.method+" "+http.StatusText(row.status)+" "+row.own, func(t *testing.T) {
 			t.Parallel()
 			answer := httptest.NewRecorder()
-			api.NameCaller(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			usecases.NameCaller(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				core.HoldSignedInPerson(r.Context(), "alice")
 				if row.own != "" {
 					w.Header().Set("Cache-Control", row.own)
