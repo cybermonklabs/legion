@@ -2919,7 +2919,7 @@ func (r *outbox) finishRanOutRootStart(ctx context.Context, row record.OutboxRow
 	r.log.Info("outbox start finished without launching: its claim is a tree root architect's that spent a failure budget, "+
 		"and only a person's retry or re-admission, or the controller's retry, starts it again",
 		"row", row.ID, "issue", issue, "role", payload.Role, "claim", token, "failure", c.Failure, "entry", payload.Entry)
-	return r.owedRowDropped(ctx, issue, payload)
+	return nil
 }
 
 func checkerWakeEnded(payload record.SuperviseRequest, state supervise.ClaimState) bool {
