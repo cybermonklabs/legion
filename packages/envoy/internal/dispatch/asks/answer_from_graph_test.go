@@ -15,7 +15,6 @@ import (
 )
 
 const clearAnswersOfRows = `
-	alter table asks drop constraint asks_answer_state_check, drop constraint asks_resolution_state_check;
 	alter table asks disable trigger user;
 	update asks set answer = null, resolution = null;
 	alter table asks enable trigger user`

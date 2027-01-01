@@ -38,10 +38,8 @@ import (
 //     request back, which follows after its event and states the node under it in the follow's
 //     own statement;
 //   - a run of the command bar, its record (RecordGoingRequest) and one frame of it
-//     (appendGoingEvent), which takes no owner lock, and a frame of a run a pod of the release
-//     before recorded with no node, which writes that node from the run's row first
-//     (lockGoingRun, through graphstore.WriteRun), each in a transaction of its own that writes
-//     through graphstore.Write; and the sweep's end of a run an hour after it was asked
+//     (appendGoingEvent), which takes no owner lock, each in a transaction of its own; and the
+//     sweep's end of a run an hour after it was asked
 //     (goRunGone), which takes the frame's order and states the run's node gone through
 //     graphstore.WriteState before it deletes the run's rows;
 //   - an issue's own field write made for a run (writeIssue, the write core the PATCH and
@@ -95,7 +93,7 @@ func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 		rig.CommentCreate("createCommentFor on a project document", "/api/v1/artifacts/"+rig.Document+"/comments",
 			apitest.OwnerLockStep(store.ArtifactOwner(rig.Document))),
 		rig.MentionReply(), rig.RelayIntentSettle(),
-		rig.GoingRecord(), rig.GoingFrame(), rig.GoingFrameOfARunWithNoNode(), rig.GoingRunGone(),
+		rig.GoingRecord(), rig.GoingFrame(), rig.GoingRunGone(),
 		rig.IssuePatchForRun(), rig.AskEditForRun(), rig.CommentEditForRun(),
 		rig.MessageEditForRun(), rig.CommentDeleteForRun(), rig.MessageDeleteForRun(),
 		rig.AskFollow(), rig.AskCreate(), rig.ApprovalRetry(), rig.ApprovalFollowerRetry(), rig.ApprovalHandBack(),

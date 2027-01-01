@@ -134,23 +134,18 @@ func planSettle(askID string, change Change, held heldAnswer) (settlement, error
 	if change.KeepResolution {
 		settled.Ask.Resolution = held.resolution
 	}
-	var tuples []graphstore.Tuple
-	if held.marked {
-		var nodes []graphstore.Node
-		var err error
-		if nodes, tuples, err = answerFacts(askID, change, held); err != nil {
-			return settlement{}, err
-		}
-		for index := range tuples {
-			tuples[index].Changes = true
-		}
-		settled.Held = graphstore.PlanUncaused(nodes, tuples)
+	nodes, tuples, err := answerFacts(askID, change, held)
+	if err != nil {
+		return settlement{}, err
 	}
+	for index := range tuples {
+		tuples[index].Changes = true
+	}
+	settled.Held = graphstore.PlanUncaused(nodes, tuples)
 	settled.leaves = leftBy(held, settled.Ask, tuples)
 	if change.Held != nil {
 		*change.Held = settled.Held
 	}
-	var err error
 	if settled.answer, err = encodeAnswer(change.Answer); err != nil {
 		return settlement{}, err
 	}
@@ -166,7 +161,7 @@ func planSettle(askID string, change Change, held heldAnswer) (settlement, error
 
 func leftBy(held heldAnswer, ask Ask, tuples []graphstore.Tuple) heldAnswer {
 	left := heldAnswer{
-		marked: held.marked, state: ask.State, answer: ask.Answer, resolution: ask.Resolution,
+		state: ask.State, answer: ask.Answer, resolution: ask.Resolution,
 		values:    make(map[string]string, len(held.values)),
 		relations: make(map[string][]string, len(held.relations)),
 	}
@@ -231,7 +226,6 @@ func encodeAnswer(answer *model.AskAnswer) (any, error) {
 }
 
 type heldAnswer struct {
-	marked     bool
 	state      string
 	answer     *model.AskAnswer
 	resolution *model.AskResolution
@@ -249,7 +243,7 @@ func heldAnswerStatement(lock bool) string {
 		locking = "for no key update of k"
 	}
 	return `
-		select k.node_kind is not null, k.state,
+		select k.state,
 		       coalesce((select jsonb_object_agg(v.kind, v.to_id) from (
 		           select distinct on (t.kind) t.kind, t.to_id, t.asserted
 		           from graph_tuples t
@@ -273,7 +267,7 @@ func heldAnswerArguments(askID string) []any {
 func scanHeldAnswer(row pgx.Row, askID string) (heldAnswer, error) {
 	held := heldAnswer{values: map[string]string{}, relations: map[string][]string{}}
 	var values, relations []byte
-	err := row.Scan(&held.marked, &held.state, &values, &relations)
+	err := row.Scan(&held.state, &values, &relations)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return heldAnswer{}, fmt.Errorf("settle ask %s: no such ask", askID)
 	}
@@ -413,6 +407,8 @@ func AnswererOf(answer model.AskAnswer) string {
 	return login
 }
 
+// NodeAnswer is what the node of an ask holds of its answer. Named is false in a read at a past time,
+// which takes the answer from ask_answers and no fact from the node.
 type NodeAnswer struct {
 	Named      bool
 	State      string

@@ -218,9 +218,10 @@ end $$;
 create trigger hand_written_statement before insert on public.comments for each statement execute function by_hand.read_statement();
 create trigger hand_written_statement before insert on public.asks for each statement execute function by_hand.read_statement();
 create trigger hand_written_statement before insert on public.ask_followers for each statement execute function by_hand.read_statement();
-create trigger hand_written_facts before insert on public.comments for each row when (new.node_kind is null) execute function by_hand.give_facts();
-create trigger hand_written_facts before insert on public.asks for each row when (new.node_kind is null) execute function by_hand.give_facts();
-create trigger hand_written_facts before insert on public.ask_followers for each row when (new.node_kind is null) execute function by_hand.give_facts();
+-- The facts come before asks_search, which reads the answer from them. Triggers run in the order of their names.
+create trigger a_hand_written_facts before insert on public.comments for each row when (new.node_kind is null) execute function by_hand.give_facts();
+create trigger a_hand_written_facts before insert on public.asks for each row when (new.node_kind is null) execute function by_hand.give_facts();
+create trigger a_hand_written_facts before insert on public.ask_followers for each row when (new.node_kind is null) execute function by_hand.give_facts();
 
 -- What a test or a seed calls to change a row that has its facts. Each writes the facts and the row.
 create function by_hand.settle(p_ask uuid, p_state text, p_answer jsonb default null, p_resolution jsonb default null) returns void language plpgsql as $$

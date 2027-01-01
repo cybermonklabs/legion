@@ -48,8 +48,8 @@ func TestAPassStoppedAtItsCutoffStillAnswersARunsStatementFailure(t *testing.T) 
 			begin
 				raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
 			end $$;
-			create trigger going_sweep_test_time_out before insert on going_events for each row
-				when (new.request_id = '%s') execute function going_sweep_test_time_out()`, failing)); err != nil {
+			create trigger going_sweep_test_time_out before insert on graph_tuples for each row
+				when (new.from_id = '%s' and new.kind = 'frame') execute function going_sweep_test_time_out()`, failing)); err != nil {
 			t.Fatalf("make the first run's frame write time out: %v", err)
 		}
 		ticks := clocktest.New(time.Now())
@@ -65,7 +65,7 @@ func TestAPassStoppedAtItsCutoffStillAnswersARunsStatementFailure(t *testing.T) 
 			t.Errorf("the pass answered %v of the sweep's %q; want the run's statement failure (%s) without the pass's stop", err, swept, pgerrcode.QueryCanceled)
 		}
 		var frames int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from going_events where request_id = $1::uuid`, next).Scan(&frames); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select count(*) from going_request_parts where request_id = $1`, next).Scan(&frames); err != nil {
 			t.Fatalf("read the frames of the run after the failed one: %v", err)
 		}
 		if frames != 0 {

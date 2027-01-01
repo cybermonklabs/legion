@@ -26,7 +26,7 @@ func PlanInvalidReasons(ctx context.Context, q store.Queryer, invalid map[string
 			where t.from_kind = $2 and t.from_id = k.id::text and t.kind = $3 and t.to_kind = $4
 			order by t.seq desc limit 1
 		) held on true
-		where k.id = any($1::uuid[]) and k.node_kind is not null
+		where k.id = any($1::uuid[])
 		order by k.id
 	`, slices.Concat(slices.Sorted(maps.Keys(invalid)), readable), graphstore.KindAsk, kind, graphstore.KindValue)
 	if err != nil {

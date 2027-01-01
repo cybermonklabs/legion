@@ -55,7 +55,7 @@ func Follow(ctx context.Context, u *Unsent, lock store.OwnerLock, id, session st
 	}
 	plan := plannedFollow{
 		askID: row.ask.ID, sessionID: session, who: who, at: at,
-		marks: row.named && !row.held && graphstore.AddressFits(session), since: row.since,
+		marks: !row.held && graphstore.AddressFits(session), since: row.since,
 	}
 	following := row.following(u, session, who, true)
 	following.Changed = !row.held
@@ -90,10 +90,10 @@ func Unfollow(ctx context.Context, u *Unsent, lock store.OwnerLock, id, session 
 }
 
 type followerRow struct {
-	ask         Ask
-	scope       *string
-	named, held bool
-	since       time.Time
+	ask   Ask
+	scope *string
+	held  bool
+	since time.Time
 }
 
 func (r followerRow) following(u *Unsent, session string, who model.Actor, follows bool) Following {
@@ -111,13 +111,12 @@ func (u *Unsent) follower(ctx context.Context, lock store.OwnerLock, id, session
 	var row followerRow
 	if err := u.writes.Tx().QueryRow(ctx, `
 		select a.id::text, a.issue_key, a.artifact_id::text, `+refs.AskScopeColumn("a", "sp")+`::text,
-		       exists (select 1 from graph_nodes node where node.kind = $3 and node.id = a.id::text),
 		       f.ask_id is not null, coalesce(f.since, now())
 		from asks a
 		`+refs.AskScopeJoin("a", "sp")+`
 		left join ask_follows f on f.ask_id = a.id and f.session_id = $2
 		where a.id = $1::uuid
-	`, id, session, graphstore.KindAsk).Scan(&row.ask.ID, &row.ask.IssueKey, &row.ask.ArtifactID, &row.scope, &row.named, &row.held, &row.since); err != nil {
+	`, id, session).Scan(&row.ask.ID, &row.ask.IssueKey, &row.ask.ArtifactID, &row.scope, &row.held, &row.since); err != nil {
 		return followerRow{}, fmt.Errorf("read the follow of ask %q: %w", id, err)
 	}
 	if err := lock.Covers(u.writes.Tx(), ownerOf(row.ask)); err != nil {

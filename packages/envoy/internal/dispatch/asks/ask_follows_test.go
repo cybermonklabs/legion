@@ -117,11 +117,6 @@ func TestOneSourceFactsAskFollowsFollowTheGraphWhereTheTableDiffers(t *testing.T
 	seedIssues(t, database)
 	facts.LetRowsDiffer(t, database.Pool)
 	ask := seedAsk(t, database, question("Who follows?"))
-	const withoutNode = "00000000-0000-4000-8000-000000000001"
-	if _, err := database.Pool.Exec(ctx, `
-		insert into asks (id, issue_key, author, question) values ($1, 'FLOCK-1', '{"kind":"user","id":"alice"}', 'Who?')`, withoutNode); err != nil {
-		t.Fatal(err)
-	}
 	follow := func(ask, session string) func(*testing.T) {
 		return func(t *testing.T) {
 			changeFollow(t, database, "a follow", func(ctx context.Context, x transaction) (Following, error) {
@@ -148,7 +143,6 @@ func TestOneSourceFactsAskFollowsFollowTheGraphWhereTheTableDiffers(t *testing.T
 		{"a session whose node is missing", byHand(`delete from graph_nodes where kind = 'session' and id = $1`, worker.ID),
 			ask, worker.ID, true, true},
 		{"a session whose id is too long for a node", follow(ask, long), ask, long, true, false},
-		{"a question that has no node", follow(withoutNode, "reader"), withoutNode, "reader", true, false},
 		{"a follow that the graph has ended", byHand(`
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			select from_kind, from_id, kind, to_kind, to_id, at, who, source_event, false

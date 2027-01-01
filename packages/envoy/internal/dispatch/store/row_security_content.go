@@ -401,6 +401,7 @@ func init() {
 	RowSecurityClasses["messages"] = addressed
 	markPrimaryKeyRead(RowSecurityClasses)
 	contentNewestInstalled = beforeJoinedStage(RowSecurityClasses)
+	markLeaving(RowSecurityClasses)
 }
 
 func beforeJoinedStage(source RowSecurityList) RowSecurityList {
@@ -499,7 +500,7 @@ func contentFinalRegistry() RowSecurityList {
 	return contentOnlyRegistry(contentInstalledRegistry)
 }
 
-// contentNewestRegistry is what every file together installs. The joined stage has no file yet.
+// contentNewestRegistry is what the files up to 20270101125500_insert_pass install. The joined stage has no file yet.
 func contentNewestRegistry() RowSecurityList {
 	return contentOnlyRegistry(contentNewestInstalled)
 }
