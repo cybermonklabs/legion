@@ -567,16 +567,6 @@
     },
     "body": "{\"code\":\"STREAM_UNAVAILABLE\",\"error\":\"this deployment's relay takes frames from sessions, not from a test hook\"}\n"
   },
-  "v1/unsubscribe-earlier-page": {
-    "status": 409,
-    "content_type": "application/json",
-    "headers": {
-      "Link": [
-        "\u003c/api/v2/issues/TEST-1/subscribers/planner\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"EARLIER_PAGE_REFUSED\",\"error\":\"This page is out of date: it would say \\\"unsubscribed\\\" for what is only a request to the agent. Nothing was written. Reload the page, then unsubscribe the agent again.\"}\n"
-  },
   "v1/upload-issue-closed": {
     "status": 409,
     "content_type": "application/json",
@@ -846,6 +836,12 @@
     "content_type": "application/json",
     "headers": {},
     "body": "{\"code\":\"TEST_HOOK_UNAVAILABLE\",\"error\":\"this process's test-hook listener did not take its lock\"}"
+  },
+  "v2/unsubscribe-earlier-page": {
+    "status": 409,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#earlier_page_refused\",\"title\":\"Conflict\",\"status\":409,\"detail\":\"This page is out of date: it would say \\\"unsubscribed\\\" for what is only a request to the agent. Nothing was written. Reload the page, then unsubscribe the agent again.\",\"code\":\"EARLIER_PAGE_REFUSED\",\"error\":\"This page is out of date: it would say \\\"unsubscribed\\\" for what is only a request to the agent. Nothing was written. Reload the page, then unsubscribe the agent again.\"}\n"
   },
   "v2/upload-issue-closed": {
     "status": 409,

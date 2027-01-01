@@ -346,7 +346,7 @@ func TestAResultPinUsesFreshProjectGrantsOnInitialRead(t *testing.T) {
 	owner := "/api/v1/issues/" + parent
 	document := apitest.UploadDocument(t, rig.Handler, owner, "verification.md", siblingChecks).Artifact.ID
 	rig.MakePrivate(t)
-	grantPath := "/api/v1/projects/" + apitest.PrivateTestProject + "/access/persons/" + apitest.SnapshotReader
+	grantPath := "/api/v2/projects/" + apitest.PrivateTestProject + "/access/persons/" + apitest.SnapshotReader
 	apitest.RequireTaken(t, "grant access to the check's project", rig.AsPerson(t, http.MethodPut, grantPath, nil), http.StatusOK)
 
 	path := "/api/v1/issues/" + child + "/results/dry-run"

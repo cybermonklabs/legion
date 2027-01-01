@@ -45,21 +45,25 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 				answerMethod, answerPath = http.MethodPut, prefix+"/asks/"+own.Ask+"/state"
 				answerBody["state"] = "answered"
 			}
-			for index, request := range []struct {
+			type closedRequest struct {
 				name, method, path string
 				body               any
-			}{
+			}
+			requests := []closedRequest{
 				{"issue edit", http.MethodPatch, prefix + "/issues/" + own.Issue, map[string]any{"title": "Forbidden edit"}},
 				{"issue document upload", http.MethodPost, prefix + "/issues/" + own.Issue + "/artifacts", map[string]any{"name": "forbidden.md", "content": "Not text alone."}},
 				{"project document upload", http.MethodPost, prefix + "/projects/ACME/artifacts", map[string]any{"name": "forbidden.md", "content": "Not text alone."}},
 				{"send to agent", http.MethodPost, prefix + "/agents/" + rig.Subject + "/messages", map[string]any{"body": "Not a permitted send.", "delivery": "btw"}},
-				{"status", http.MethodPost, prefix + "/issues/" + own.Issue + "/status-writes", map[string]any{
-					"status": "done", "expected_sequence": 0, "write_id": "d3206e49-f94a-4d45-8bc2-3f10a122c7e7",
-				}},
 				{"ask answer", answerMethod, answerPath, answerBody},
 				{"document approval", http.MethodPost, prefix + "/artifacts/" + own.Document + "/reviews", map[string]any{"state": "approved"}},
 				{"credential mint", http.MethodPost, prefix + "/me/agent-tokens", map[string]any{"name": "must-not-exist"}},
-			} {
+			}
+			if prefix == "/api/v2" {
+				requests = append(requests, closedRequest{"status", http.MethodPost, prefix + "/issues/" + own.Issue + "/status-writes", map[string]any{
+					"status": "done", "expected_sequence": 0, "write_id": "d3206e49-f94a-4d45-8bc2-3f10a122c7e7",
+				}})
+			}
+			for index, request := range requests {
 				t.Run(prefix+" "+request.name, func(t *testing.T) {
 					testserver.SettlePendingDocuments(t, rig.Database, rig.Served)
 					before := delegationEffectSnapshot(t, rig)

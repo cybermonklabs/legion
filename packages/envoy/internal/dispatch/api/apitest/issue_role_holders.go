@@ -16,7 +16,7 @@ import (
 
 func PutRoleHoldersAs(t *testing.T, handler http.Handler, issueKey string, body any) *httptest.ResponseRecorder {
 	t.Helper()
-	return BearerRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issueKey+"/role-holders", body)
+	return BearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issueKey+"/role-holder-set", body)
 }
 
 func DaemonSessionOf(project string) map[string]any {

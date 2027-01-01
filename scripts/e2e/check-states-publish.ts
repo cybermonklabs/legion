@@ -749,7 +749,7 @@ note(`the project holds ${repo} by repository ID ${recordedRepository}`);
   }).catch((error: unknown) => setupFailed(`${issue}'s Verification document`, error));
   await call(
     "PUT",
-    issuePath("/role-holders"),
+    `/api/v2/issues/${encodeURIComponent(issue)}/role-holder-set`,
     { Authorization: `Bearer ${agentToken}` },
     {
       actor: { id: `legion-daemon:${project}`, kind: "session" },

@@ -56,7 +56,7 @@ body: |-
   each other write that changes a pair of either table, which does not set this build's
   `legion.role_holder_revision` (0 before any pair changes; this build's repair of a drifted
   `issue_role_holders` that keeps the fold leaves it).
-  `GET` and `PUT` of `/api/v1/issues/{key}/role-holders` and `/api/v2/issues/{key}/role-holder-set`
+  `GET /api/v1/issues/{key}/role-holders` and `GET` and `PUT` of `/api/v2/issues/{key}/role-holder-set`
   return `revision`, and `PUT` accepts optional
   `expected_revision` (a named exception to the two-builds unknown-member rule, since no client
   sends it before this build serves everywhere), answering `409 ROLE_HOLDERS_CHANGED` with nothing

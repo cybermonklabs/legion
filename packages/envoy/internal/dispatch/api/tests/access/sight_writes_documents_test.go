@@ -252,9 +252,11 @@ func (w *sightWalk) documents(writer sightCaller) {
 			rank([]string{visible, w.f.SeenWaiting}, []string{w.f.Seen.Issue}, []string{visible}, []string{w.f.Seen.Issue, w.f.SeenWaiting}))
 		pair("the rank order of visible and hidden issues", post, v+"/projects/{key}/delivery-rank", v+"/projects/"+apitest.SightSeen+"/delivery-rank",
 			rank([]string{visible, w.routed.above.Key, w.routed.below.Key}, []string{w.routed.waiting.Key}, []string{visible}, []string{w.routed.below.Key}))
-		w.try(writer, "", sightWrite{step: "a hidden follower's end on the visible issue", method: remove, pattern: v + "/issues/{key}/subscribers/{session_id}",
-			path: on + "/subscribers/" + sightVisibleIssueFollower, twin: on + "/subscribers/" + sightNobodysFollower, headers: trees, sent: []string{cited, hidden}})
-		pair("a hidden agent's end on the visible issue", remove, v+"/issues/{key}/subscribers/{session_id}", on+"/subscribers/"+hidden, nil)
+		if !first {
+			w.try(writer, "", sightWrite{step: "a hidden follower's end on the visible issue", method: remove, pattern: v + "/issues/{key}/subscribers/{session_id}",
+				path: on + "/subscribers/" + sightVisibleIssueFollower, twin: on + "/subscribers/" + sightNobodysFollower, headers: trees, sent: []string{cited, hidden}})
+			pair("a hidden agent's end on the visible issue", remove, v+"/issues/{key}/subscribers/{session_id}", on+"/subscribers/"+hidden, nil)
+		}
 	}
 	w.reset()
 }
