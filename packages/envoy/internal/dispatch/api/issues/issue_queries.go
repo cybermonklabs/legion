@@ -1153,7 +1153,11 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 			return IssueRead{}, err
 		}
 	}
-	if err := s.Deps.Store.Pool.SendBatch(asof.WithLiteralBatchPlanProbe(ctx), first).Close(); err != nil {
+	firstCtx := ctx
+	if ctx.Value(issueReadPlanningBaselineProbe{}) == nil {
+		firstCtx = asof.WithLiteralBatchPlanProbe(ctx)
+	}
+	if err := s.Deps.Store.Pool.SendBatch(firstCtx, first).Close(); err != nil {
 		return IssueRead{}, err
 	}
 	if missing {
@@ -1738,4 +1742,11 @@ type IssuePullRequest struct {
 type IssueOpenAsk struct {
 	displaymodel.ShapedAsk
 	LastReply *model.AskLastReply `json:"last_reply"`
+}
+
+type issueReadPlanningBaselineProbe struct{}
+
+// WithIssueReadPlanningBaselineProbe lets the scratch fixture read the stock path.
+func WithIssueReadPlanningBaselineProbe(ctx context.Context) context.Context {
+	return context.WithValue(ctx, issueReadPlanningBaselineProbe{}, struct{}{})
 }
