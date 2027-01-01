@@ -33,7 +33,8 @@ pub struct Compiled {
     /// Why it failed: Lean's errors, joined by `; `.
     pub failed: Option<String>,
     /// Its files by part (`olean`, `ilean`, `c`, `olean.server`, `olean.private`, `ir.sig`, `ir`, `qcontrib`, `log`), each
-    /// as the engine names it. With the full record of the compile (`qtrace`) its key record (`qkeys`) is one too.
+    /// as the engine names it. With the full record of the compile (`qtrace`) its key record (`qkeys`) is one too. Where files of
+    /// it stayed on a build service, `there` says which ([`away`]).
     pub outputs: BTreeMap<String, Output>,
     /// What its read record says that it used besides its imports, its source and its own directory.
     pub asked: Vec<Asked>,
@@ -77,6 +78,8 @@ pub(crate) struct Ready<'a> {
     /// The text that it compiles.
     pub(crate) source: Vec<u8>,
     setup: Setup,
+    /// The files that stay where it compiles: the part of each, and its digest as the build service names it.
+    away: Vec<(&'static str, String)>,
     /// What its key record has to name.
     pub(crate) identity: String,
     files: Files,
@@ -120,8 +123,25 @@ impl<'a> Ready<'a> {
         let files = Files::of(lib, module);
         let stage = Stage::new(lib, &module.name)?;
         let setup_file = stage.file(&files.setup);
-        std::fs::write(&setup_file, setup.text()).map_err(|error| on(&setup_file, error))?;
-        Ok(Ok(Self { project, graph, node, module, lib, source, setup, identity, files, stage, setup_file, start }))
+        // One that compiles elsewhere gets another text ([`Ready::setup_there`]), and then this file is there for its time alone.
+        let text = if project.is_elsewhere { String::new() } else { setup.text() };
+        std::fs::write(&setup_file, text).map_err(|error| on(&setup_file, error))?;
+        let away = Vec::new();
+        Ok(Ok(Self {
+            project,
+            graph,
+            node,
+            module,
+            lib,
+            source,
+            setup,
+            away,
+            identity,
+            files,
+            stage,
+            setup_file,
+            start,
+        }))
     }
 
     /// Whether its code is left for later, as Lake does for some modules with the `module` header.
@@ -164,17 +184,17 @@ impl<'a> Ready<'a> {
         self.setup.entries.iter().map(|entry| entry.there.package.as_str()).collect()
     }
 
-    /// A line for each file of a module below it: its name there, and what `digest` says of the file here. Most of these files are
-    /// of many compiles, so the lines of each module are kept.
-    pub(crate) fn inputs_there(&self, digest: impl Fn(&Path) -> Result<String>) -> Result<String> {
+    /// A line for each file of a module below it: its name there, and the digest that `digests` gives for it, in their order. Most
+    /// of these files are of many compiles, so the lines of each module are kept.
+    pub(crate) fn inputs_there(&self, digests: impl Fn(&There) -> Result<Vec<String>>) -> Result<String> {
         let mut text = String::new();
         for there in self.setup.entries.iter().map(|entry| &entry.there) {
             // Who holds it asks, and the others wait for that.
             let mut lines = there.lines.lock().unwrap_or_else(PoisonError::into_inner);
             if lines.is_none() {
                 let mut of = String::new();
-                for (name, file) in &there.files {
-                    let _ = writeln!(of, "{name}\t{}", digest(file)?);
+                for ((name, _), digest) in there.files.iter().zip(digests(there)?) {
+                    let _ = writeln!(of, "{name}\t{digest}");
                 }
                 *lines = Some(of.into());
             }
@@ -183,9 +203,14 @@ impl<'a> Ready<'a> {
         Ok(text)
     }
 
-    /// Each file of a module below it: its name there, and the file here.
-    pub(crate) fn files_there(&self) -> impl Iterator<Item = &(String, PathBuf)> {
-        self.setup.entries.iter().flat_map(|entry| &entry.there.files)
+    /// Each module below it.
+    pub(crate) fn modules_there(&self) -> impl Iterator<Item = (&str, &There)> {
+        self.setup.entries.iter().map(|entry| (entry.name.as_str(), &entry.there))
+    }
+
+    /// Says which of its files stay where it compiles, each with its digest.
+    pub(crate) fn leaves(&mut self, away: Vec<(&'static str, String)>) {
+        self.away = away;
     }
 
     /// Where the file of this part goes at the end.
@@ -232,7 +257,9 @@ impl<'a> Ready<'a> {
             None => missing.push("it wrote no key record".to_owned()),
         }
         // Each part that the compile wrote. Lean writes the `.olean` and the `.ilean` of each.
-        if let Some(part) = ["olean", "ilean"].iter().find(|part| !staged(&files.part(part)).exists()) {
+        let is_away = |part: &str| self.away.iter().any(|(away, _)| *away == part);
+        if let Some(part) = ["olean", "ilean"].iter().find(|part| !staged(&files.part(part)).exists() && !is_away(part))
+        {
             return Ok(self.fails(format!("it wrote no .{part}")));
         }
         let all = ["olean", "ilean", "c", "olean.server", "olean.private", "ir.sig", "ir", "qcontrib"];
@@ -243,6 +270,11 @@ impl<'a> Ready<'a> {
         let log = Log::of(ran, &self.module.source_name);
         std::fs::write(staged(&files.part("log")), log.text()).map_err(|error| on(&stage.dir, error))?;
         parts.push("log");
+        if !self.away.is_empty() {
+            let text: String = self.away.iter().map(|(part, digest)| format!("{part}\t{digest}\n")).collect();
+            std::fs::write(staged(&files.part(THERE)), text).map_err(|error| on(&stage.dir, error))?;
+            parts.push(THERE);
+        }
         if is_full {
             parts.extend(["qkeys", "qtrace"].into_iter().filter(|part| staged(&files.part(part)).exists()));
         }
@@ -251,15 +283,19 @@ impl<'a> Ready<'a> {
             outputs.insert((*part).to_owned(), output_of(project, lib, part, &files.part(part))?);
         }
         files.clear()?;
+        if project.is_elsewhere {
+            gone(&files.setup)?;
+        }
         let mut placed = Vec::new();
         for part in &parts {
             let file = files.part(part);
             publish(&staged(&file), &file)?;
             placed.push(file);
         }
-        // Lake keeps these beside the outputs, which no build reads
+        // Lake keeps these beside the outputs, which no build reads. A setup file names the files of here, and what compiled
+        // elsewhere read none of them.
         for file in [&files.setup, &files.qtimes] {
-            if staged(file).exists() {
+            if staged(file).exists() && !(project.is_elsewhere && file == &files.setup) {
                 publish(&staged(file), file)?;
             }
         }
@@ -315,6 +351,24 @@ pub fn compile(project: &Project, graph: &Graph, node: usize, is_full: bool) -> 
         Err(why) => Reads::unknown(why),
     };
     ready.take(&ran, used, is_full)
+}
+
+/// The part of a module that says which of its files stayed on the build service that compiled it: a line for each with its
+/// part, and its digest as the service names it.
+pub const THERE: &str = "there";
+
+/// The files that stayed on the build service which compiled this module, each where it would be here, with its digest there. The
+/// result that the module has now says so: one of another result can lie at such a place.
+pub fn away(lib: &Lib, module: &Module) -> Vec<(PathBuf, String)> {
+    let files = Files::of(lib, module);
+    let text = std::fs::read_to_string(files.part(THERE)).unwrap_or_default();
+    let of = |line: &str| line.split_once('\t').map(|(part, digest)| (files.part(part), digest.to_owned()));
+    text.lines().filter_map(of).collect()
+}
+
+/// The file that says which ones stayed there ([`THERE`]).
+pub fn there_file(lib: &Lib, module: &Module) -> PathBuf {
+    Files::of(lib, module).part(THERE)
 }
 
 /// Where Lake keeps the setup file of the module at `node`: the one file that [`write_setup`] writes.
@@ -444,22 +498,26 @@ impl Files {
     /// Lake keeps their hashes and the trace that describes them, so that nothing describes the files that come now.
     /// Lake's record of the outputs' stamps stays: it no longer fits their files, and the trace is gone.
     fn clear(&self) -> Result<()> {
-        let gone = |file: PathBuf| match std::fs::remove_file(&file) {
-            Err(error) if error.kind() != ErrorKind::NotFound => Err(on(&file, error)),
-            _ => Ok(()),
-        };
-        gone(self.part("trace"))?;
+        gone(&self.part("trace"))?;
         let hashed =
             ["ltar", "olean", "olean.server", "olean.private", "ilean", "ir.sig", "ir", "c", "bc", "reads.json"];
         for part in hashed.into_iter().chain(["qcontrib"]) {
-            gone(self.part(part))?;
-            gone(PathBuf::from(format!("{}.hash", self.part(part).display())))?;
+            gone(&self.part(part))?;
+            gone(Path::new(&format!("{}.hash", self.part(part).display())))?;
         }
-        gone(PathBuf::from(format!("{}.commit", self.part("ltar").display())))?;
-        for part in ["qkeys", "qtrace", "qtimes"] {
-            gone(self.part(part))?;
+        gone(Path::new(&format!("{}.commit", self.part("ltar").display())))?;
+        for part in ["qkeys", "qtrace", "qtimes", THERE] {
+            gone(&self.part(part))?;
         }
         Ok(())
+    }
+}
+
+/// Removes a file, if it is there.
+fn gone(file: &Path) -> Result<()> {
+    match std::fs::remove_file(file) {
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(on(file, error)),
+        _ => Ok(()),
     }
 }
 
@@ -1090,13 +1148,15 @@ struct Entry {
 
 /// A module that a compile elsewhere is given: its files lie in one directory there with those of all others.
 #[derive(Default)]
-struct There {
+pub(crate) struct There {
     /// What stands for it in the setup: its name and its value, on one line.
     text: String,
     /// The first part of the names of its files, which says of which package it is.
     package: String,
     /// The name of each of its files there, and the file here.
-    files: Vec<(String, PathBuf)>,
+    pub(crate) files: Vec<(String, PathBuf)>,
+    /// What these names have before the part, and the file that says which parts stayed there ([`THERE`]).
+    of: (String, PathBuf),
     /// What [`Ready::inputs_there`] says of these files, until the module compiles again.
     lines: Mutex<Option<Arc<str>>>,
 }
@@ -1182,6 +1242,16 @@ impl Entry {
 }
 
 impl There {
+    /// The digest of each of its files that stayed there.
+    pub(crate) fn away(&self) -> Vec<Option<String>> {
+        let text = std::fs::read_to_string(&self.of.1).unwrap_or_default();
+        let digest = |(name, _): &(String, PathBuf)| {
+            let part = name.strip_prefix(&self.of.0)?;
+            text.lines().find_map(|line| line.strip_prefix(part)?.strip_prefix('\t')).map(str::to_owned)
+        };
+        self.files.iter().map(digest).collect()
+    }
+
     /// Lake does not say there where the contribution record is, which the compile does not read.
     fn of(project: &Project, node: &Node, rows: Rows) -> Self {
         let module = &project.modules[node.module.expect("a module of the project")];
@@ -1200,7 +1270,8 @@ impl There {
         compress(&Json::Obj(value.map(|(key, value)| (key.to_owned(), value)).into()), &mut text);
         let file = |part: &&str| (name(part), PathBuf::from(format!("{}.{part}", here.display())));
         let files = rows.parts().iter().flat_map(|row| row.iter().map(file)).collect();
-        Self { text, package, files, lines: Mutex::default() }
+        let of = (format!("{base}."), PathBuf::from(format!("{}.{THERE}", here.display())));
+        Self { text, package, files, of, lines: Mutex::default() }
     }
 }
 

@@ -10,6 +10,7 @@ pub mod check;
 pub mod compile;
 pub mod contrib;
 pub mod dec;
+pub mod decisions;
 mod digests;
 pub mod graph;
 pub mod heads;

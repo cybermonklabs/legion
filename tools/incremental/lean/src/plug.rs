@@ -17,7 +17,7 @@ use crate::heads::{Below, Heads, record_of};
 use crate::hold;
 use crate::keys::{self, wrong};
 use crate::lists::{self, RECORD};
-use crate::native::{self, Input, Load, Step};
+use crate::native::{self, Input, Load, Made, Step};
 use crate::opens;
 use crate::project::{Lib, Project, sha256};
 use crate::rule::{self, Uses};
@@ -31,6 +31,7 @@ use incremental::{Error, On as _, Result};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Instant;
@@ -38,6 +39,9 @@ use std::time::Instant;
 /// Goes up with each change of what a key means, of what a module's compile gets, or of what is recorded of it. It is
 /// public because the maker of the records is known before the project is loaded ([`incremental::engine::Ready`]).
 pub const VERSION: &str = "6";
+
+/// For how many modules files come here at once from where they compiled. Each file has a process of Lake's client.
+const BRINGS: usize = 64;
 
 /// How a module compiles: by the compiler, or in a test by taking the files that another build made ([`crate::taken`]).
 pub trait Compiler: Send + Sync {
@@ -52,6 +56,16 @@ pub trait Compiler: Send + Sync {
     /// Whether its compiles load the native code of the project, which then has to be made.
     fn loads(&self) -> bool {
         true
+    }
+
+    /// Brings the files of a module here that stayed where it compiled, and says how many came, or why one did not.
+    fn bring(&self, _: &Project, _: &Graph, _node: usize) -> Result<std::result::Result<usize, String>> {
+        Ok(Ok(0))
+    }
+
+    /// The modules whose results no later build may use, since their compiles do something else now.
+    fn unlike(&self) -> Vec<String> {
+        Vec::new()
     }
 
     /// Ends what runs beside this program for the compiles, once there are no more. Says what there is to say of them.
@@ -343,6 +357,10 @@ impl Shared {
         if self.is_precompiled(node_at) {
             of.push(json!("precompiled"));
         }
+        // A result of a build service has the C code only where a step of that build needed it.
+        if self.project.is_elsewhere && self.project.code_here.contains(&node.module?) {
+            of.push(json!("code here"));
+        }
         let of = if of.len() == 1 { of.remove(0) } else { json!(of) };
         Some(sha256(of.to_string().as_bytes()))
     }
@@ -580,7 +598,7 @@ impl Shared {
 
 impl Lake {
     /// The plug-in for this project, which compiles so many modules at once.
-    pub fn new(project: Project, graph: Graph, compiler: Box<dyn Compiler>, jobs: usize) -> Result<Self> {
+    pub fn new(mut project: Project, graph: Graph, compiler: Box<dyn Compiler>, jobs: usize) -> Result<Self> {
         let (is_led, heads) = (lists::led_by_meta(&graph.nodes), Mutex::new(Heads::new(&graph)));
         let (mut steps, mut loads) = (Vec::new(), HashMap::new());
         if compiler.loads() {
@@ -589,6 +607,8 @@ impl Lake {
             loads.extend((0..graph.nodes.len()).filter(|node| graph.nodes[*node].module.is_some()).filter_map(of));
         }
         let step_of = steps.iter().map(|step| step.name.clone()).zip(0..).collect();
+        let objects = steps.iter().filter(|step| step.made == Made::Object);
+        project.code_here = objects.filter_map(|step| step.module).collect();
 
         // Modules that compile elsewhere are many more at once than this machine has processors, and each step runs here.
         let here =
@@ -699,6 +719,49 @@ impl Lake {
     /// Ends what compiled the modules ([`Compiler::end`]).
     pub fn end_compiler(&self) -> Option<String> {
         self.shared.compiler.end()
+    }
+
+    /// The files of this module that are not its outputs, where its result left them on a build service.
+    fn brought(&self, node: usize) -> Vec<PathBuf> {
+        let project = &self.shared.project;
+        let Some(module) = self.shared.graph.nodes[node].module.map(|module| &project.modules[module]) else {
+            return Vec::new();
+        };
+        crate::compile::away(project.lib(module), module).into_iter().map(|(file, _)| file).collect()
+    }
+
+    /// Brings the files of these units here that stayed where they compiled ([`Compiler::bring`]). Says how many came, and why one
+    /// did not.
+    pub fn bring(&self, units: &[&str]) -> (usize, Vec<String>) {
+        let nodes: Vec<usize> = units.iter().filter_map(|unit| self.shared.node(unit)).collect();
+        let (next, came, failed) = (AtomicUsize::new(0), AtomicUsize::new(0), Mutex::new(Vec::new()));
+        let shared = &*self.shared;
+        let brings = || {
+            while let Some(node) = nodes.get(next.fetch_add(1, Ordering::Relaxed)) {
+                match shared.compiler.bring(&shared.project, &shared.graph, *node) {
+                    Ok(Ok(count)) => drop(came.fetch_add(count, Ordering::Relaxed)),
+                    Ok(Err(why)) => locked(&failed).push(why),
+                    Err(error) => locked(&failed).push(error.to_string()),
+                }
+            }
+        };
+        std::thread::scope(|scope| {
+            for _ in 1..BRINGS.min(self.jobs).min(nodes.len()) {
+                // The system gives no more threads: those that are there do all.
+                if std::thread::Builder::new().spawn_scoped(scope, brings).is_err() {
+                    break;
+                }
+            }
+            brings();
+        });
+        let mut failed = failed.into_inner().unwrap_or_else(PoisonError::into_inner);
+        failed.sort();
+        (came.into_inner(), failed)
+    }
+
+    /// The modules whose results no later build may use ([`Compiler::unlike`]).
+    pub fn unlike(&self) -> Vec<String> {
+        self.shared.compiler.unlike()
     }
 
     /// The modules that the project's own targets name.
@@ -848,6 +911,13 @@ impl Plugin for Lake {
             let mut heads = locked(&self.shared.heads);
             nodes.iter().for_each(|(_, node)| heads.made_anew(*node));
         }
+        // What somebody brought here of the result that goes ([`Compiler::bring`]) is no file of the one that comes.
+        for (_, node) in &nodes {
+            self.brought(*node).iter().for_each(|file| drop(std::fs::remove_file(file)));
+        }
+        if self.shared.project.is_elsewhere {
+            return Ok(());
+        }
         let write = |at: usize| crate::compile::write_setup(&self.shared.project, &self.shared.graph, nodes[at].1);
         for ((unit, _), wrote) in nodes.iter().zip(few_side_by_side(nodes.len(), write)) {
             if let Err(why) = wrote {
@@ -859,7 +929,8 @@ impl Plugin for Lake {
 
     fn writes_beside(&self, units: &[&str]) -> Vec<PathBuf> {
         let file = |node| crate::compile::setup_file(&self.shared.project, &self.shared.graph, node);
-        units.iter().filter_map(|unit| self.shared.node(unit).and_then(file)).collect()
+        let nodes = units.iter().filter_map(|unit| self.shared.node(unit));
+        nodes.flat_map(|node| file(node).into_iter().chain(self.brought(node))).collect()
     }
 
     fn answer(&mut self, _: Option<&str>, questions: Vec<Question>, _: Vec<Handed>) -> Result<Vec<Given>> {

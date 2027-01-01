@@ -20,6 +20,8 @@ order in which they end. Any number of them run at once. Of a request:
   its file here where it is sent by its file. They are as many as the modules below the one that compiles.
 - `put`: the outputs that are fetched, each with the path where it goes.
 
+Another request has only an `id` and `bring`: files that the service has, each with its digest and the path where it goes.
+
 An answer has the run's `exit`, `stdout` and `stderr`, whether it was `cached`, and the digest of each output (`outputs`), or an
 `error`, with the digests of the inputs that the service does not have (`missing`).
 
@@ -156,6 +158,7 @@ def describe (service : Service) (runtime : String) : Json :=
     ("launcher", service.launcher.toString), ("launcher_sha256", service.launcherDigest.hash),
     ("launcher_size", toJson service.launcherDigest.size), ("large", toJson service.cfg.largeModules),
     ("timeout_secs", toJson service.cfg.timeoutSecs), ("most_at_once", toJson service.cfg.maxRequests),
+    ("lazy", service.cfg.lazy),
     ("runtime", runtime)])]
 
 /-- What stands behind the line of a request. -/
@@ -174,6 +177,7 @@ def read (from_ : IO.FS.Stream) (size : Nat) : IO String := do
   return text
 
 def readBehind (from_ : IO.FS.Stream) (request : Json) : IO Behind := do
+  if (request.getObjVal? "bring").isOk then return {texts := #[], listed := ""}
   let texts ← IO.ofExcept <| request.getObjValAs? (Array (String × Nat × Bool)) "texts"
   return {
     texts := ← texts.mapM fun (_, size, _) => read from_ size
@@ -226,7 +230,18 @@ def perform (service : Service) (run : Json) (put : Array (String × FilePath)) 
       result ← send service (pastTheCache run)
   return result
 
+def failed (error : RemoteExec.Error) : Json :=
+  Json.mkObj [("error", s!"{error.codeText}: {error.message.trimAscii}"), ("missing", toJson error.missing)]
+
+/-- Brings files here. Lake's client checks each one before it gets its name. -/
+def bring (service : Service) (files : Array (RemoteExec.Digest × String)) : IO Json := do
+  match ← RemoteExec.materialize service.client (files.map fun (digest, path) => (digest, FilePath.mk path, false)) with
+  | .ok _ => return Json.mkObj []
+  | .error error => return failed error
+
 def answer (service : Service) (request : Json) (behind : Behind) : IO Json := do
+  if let .ok files := request.getObjValAs? (Array (RemoteExec.Digest × String)) "bring" then
+    return ← bring service files
   let run ← IO.ofExcept (actionOf request behind)
   let put ← IO.ofExcept <| request.getObjValAs? (Array (String × String)) "put"
   match ← perform service run (put.map fun (name, path) => (name, FilePath.mk path)) with
@@ -239,8 +254,7 @@ def answer (service : Service) (request : Json) (behind : Behind) : IO Json := d
     return Json.mkObj [
       ("exit", toJson done.exitCode), ("cached", done.cached), ("stdout", done.stdout), ("stderr", done.stderr),
       ("other", toJson other), ("outputs", Json.arr (done.outputs.map fun o => Json.arr #[o.rel, toJson o.digest]))]
-  | .error error =>
-    return Json.mkObj [("error", s!"{error.codeText}: {error.message.trimAscii}"), ("missing", toJson error.missing)]
+  | .error error => return failed error
 
 end FarSide
 

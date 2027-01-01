@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read as _, Write};
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 use std::path::{Path, PathBuf};
@@ -242,6 +242,8 @@ pub struct Project {
     pub runtime_stamps: Option<PathBuf>,
     /// Whether its modules compile elsewhere ([`Project::compiles_elsewhere`]).
     pub is_elsewhere: bool,
+    /// The modules, by their places in [`Project::modules`], whose C code a step of this build compiles here.
+    pub code_here: HashSet<usize>,
     /// The digest of all that the toolchain has ([`Files::name`]).
     pub toolchain_digest: String,
     /// Its files.
@@ -441,6 +443,7 @@ impl Project {
             runtime_digest: of.runtime_digest,
             runtime_stamps: of.runtime_stamps,
             is_elsewhere: false,
+            code_here: HashSet::new(),
             places: of.places,
             targets: of.targets,
             others: of.others,

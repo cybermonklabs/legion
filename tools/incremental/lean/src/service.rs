@@ -8,9 +8,12 @@
 //! The service keeps each file by its digest, so an import goes there by digest alone. Where the service does not have it, the
 //! request goes once more, with the file itself.
 //!
+//! Where Lake leaves the files there (`LAKE_REMOTE_EXEC_LAZY=1`), only those come that this program reads, and a small file says what
+//! stayed there ([`compile::away`]). When the service has lost such a file, the module that made it compiles there once more.
+//!
 //! Native code is compiled and linked here, and a compile that loads it gets the file.
 
-use crate::compile::{Compiled, Ran, Reads, Ready, Record, Stands};
+use crate::compile::{self, Compiled, Ran, Reads, Ready, Record, Stands, There as Import};
 use crate::graph::Graph;
 use crate::native::Load;
 use crate::plug::Compiler;
@@ -18,7 +21,8 @@ use crate::project::{Lib, Project};
 use incremental::{Error, On as _, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::cell::LazyCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::MetadataExt as _;
@@ -37,6 +41,9 @@ const LAUNCHER: &str = "tools/lake-launch";
 
 /// The parts of a module that the compile of an importer can load.
 const IMPORTED: [&str; 5] = ["olean", "olean.server", "olean.private", "ir.sig", "ir"];
+
+/// The parts that this program reads: what it used, and what an importer can use of it.
+const READ: [&str; 3] = ["qcontrib", "qkeys", "reads"];
 
 /// Whether the environment names a build service, as Lake reads it.
 pub fn is_named() -> bool {
@@ -63,6 +70,8 @@ struct There {
     timeout_secs: u64,
     /// How many requests may be out at once.
     most_at_once: usize,
+    /// Whether files stay there that this program does not read.
+    lazy: bool,
     /// The runtime that a compile has there now.
     runtime: String,
 }
@@ -104,9 +113,17 @@ pub struct Service {
     made: Mutex<HashMap<PathBuf, String>>,
     /// The digests of what the service got or made in this run.
     has: Mutex<HashSet<String>>,
+    /// Each module that compiled there once more for files that the service had lost, by its place in the graph, and why that did not
+    /// bring them back.
+    again: Mutex<HashMap<usize, Arc<Again>>>,
+    /// Those of them whose compile did something else than the one that their result is from.
+    unlike: Mutex<Vec<String>>,
     cached: AtomicU64,
     compiled: AtomicU64,
 }
+
+/// A compile whose files the service had lost, once it ended: why it did not bring them back.
+type Again = Mutex<Option<std::result::Result<(), String>>>;
 
 /// A service that was asked for its runtime.
 pub struct Opening {
@@ -158,13 +175,26 @@ impl Service {
         said.recv().map_err(|_| gone())
     }
 
-    /// The digest of a file as the service names it: its SHA-256 and its size.
-    fn digest(&self, project: &Project, file: &Path) -> Result<String> {
-        if let Some(digest) = locked(&self.made).get(file) {
-            return Ok(digest.clone());
-        }
+    /// Whether files stay there that this program does not read.
+    pub fn is_lazy(&self) -> bool {
+        self.there.lazy
+    }
+
+    /// The digest of a file here as the service names it: its SHA-256 and its size.
+    fn digest(project: &Project, file: &Path) -> Result<String> {
         let digest = project.digests.of(file).on(file.display())?;
         Ok(format!("{digest}/{}", file.metadata().on(file.display())?.len()))
+    }
+
+    /// The digest of each file of a module that others import. What its result says of a file that stayed there counts, whatever lies
+    /// here at its place.
+    fn digests(&self, project: &Project, import: &Import) -> Result<Vec<String>> {
+        let away = LazyCell::new(|| import.away());
+        let digest = |(at, (_, file)): (usize, &(String, PathBuf))| {
+            let made = locked(&self.made).get(file).cloned();
+            made.or_else(|| away[at].clone()).map_or_else(|| Self::digest(project, file), Ok)
+        };
+        import.files.iter().enumerate().map(digest).collect()
     }
 
     /// The name there of a library that a compile loads (`Lake.remoteModulePluginPath`, `Lake.remoteLibraryPath`).
@@ -211,8 +241,14 @@ impl Service {
         (argv, outputs)
     }
 
-    /// Runs one compile, and puts its files where they go first. `is_new` asks for a run where the service has a result.
-    fn run(&self, ready: &Ready, out: &Names, is_new: bool) -> Result<std::result::Result<Said, String>> {
+    /// Runs one compile, and puts the files of these parts where they go first. `is_new` asks for a run where the service has a result.
+    fn run(
+        &self,
+        ready: &Ready,
+        out: &Names,
+        parts: &[(&str, String)],
+        is_new: bool,
+    ) -> Result<std::result::Result<Said, String>> {
         let project = ready.project;
         let source = out.source();
         let (argv, outputs) = self.command(ready, out);
@@ -229,16 +265,15 @@ impl Service {
         for (file, _) in &ready.lib.needs {
             let name = file.strip_prefix(&ready.lib.package_dir).unwrap_or(file).display().to_string();
             if name != as_written && name != source {
-                let digest = self.digest(project, file)?;
+                let digest = Self::digest(project, file)?;
                 inputs.push(json!({"rel": name, "path": file, "expectedDigest": digest}));
             }
         }
         for load in ready.loads() {
-            let digest = self.digest(project, &load.file)?;
+            let digest = Self::digest(project, &load.file)?;
             let file = json!({"rel": name_of(load), "path": load.file, "executable": false, "expectedDigest": digest});
             inputs.push(file);
         }
-        let parts = out.parts(ready.graph.nodes[ready.node].is_module, ready.is_postponed());
         let (names, files): (Vec<&String>, Vec<PathBuf>) =
             parts.iter().map(|(part, name)| (name, ready.staged(part))).unzip();
         let put: Vec<(&String, PathBuf)> = names.iter().copied().zip(files).collect();
@@ -265,42 +300,112 @@ impl Service {
             "texts": [[source, [text.len(), can_run]], [out.setup(), [setup.len(), false]]],
             "put": put,
         });
-        let mut listed = ready.inputs_there(|file| self.digest(project, file))?;
-        let mut is_by_file = false;
+        let mut listed = ready.inputs_there(|import| self.digests(project, import))?;
+        let (mut is_by_file, mut lost) = (false, HashSet::new());
         loop {
             let mut head = head.clone();
             head["listed"] = json!(listed.len());
             let said = self.ask(head, &[text, &setup, &listed])?;
-            match &said.error {
-                // Each file of which nobody knows that the service has it goes there itself. Those that other compiles sent
-                // meanwhile are known.
-                Some(_) if !said.missing.is_empty() && !is_by_file => {
-                    is_by_file = true;
-                    listed = self.by_file(ready)?;
-                }
-                Some(error) => return Ok(Err(error.trim().to_owned())),
-                None => {
-                    if is_by_file {
-                        let digests = ready.files_there().map(|(_, file)| self.digest(project, file));
-                        let digests: Vec<String> = digests.collect::<Result<_>>()?;
+            let Some(error) = &said.error else {
+                if is_by_file {
+                    for (_, import) in ready.modules_there() {
+                        let digests = self.digests(project, import)?;
                         locked(&self.has).extend(digests);
                     }
-                    return Ok(Ok(said));
+                }
+                return Ok(Ok(said));
+            };
+            // It names the first one that it did not find, and can name another one the next time.
+            if said.missing.is_empty() || !said.missing.iter().all(|digest| lost.insert(digest.clone())) {
+                return Ok(Err(error.trim().to_owned()));
+            }
+            locked(&self.has).retain(|digest| !said.missing.contains(digest));
+            is_by_file = true;
+            let away;
+            (listed, away) = self.by_file(ready)?;
+            let of: BTreeSet<&str> = said.missing.iter().filter_map(|digest| away.get(digest).copied()).collect();
+            for name in of {
+                if let Err(why) = self.make_again(project, ready.graph, name)? {
+                    return Ok(Err(why));
                 }
             }
         }
     }
 
-    /// The lines of all files of the modules below this one, with the file itself where the service may not have it.
-    fn by_file(&self, ready: &Ready) -> Result<String> {
-        let mut text = String::new();
-        for (name, file) in ready.files_there() {
-            let digest = self.digest(ready.project, file)?;
-            let has_it = locked(&self.has).contains(&digest);
-            let path = if has_it { String::new() } else { format!("\t{}", file.display()) };
-            let _ = writeln!(text, "{name}\t{digest}{path}");
+    /// The lines of all files of the modules below this one, with the file itself where nobody knows in this run that the service has
+    /// it. Gives the digest of each such file that is not here too, with the module that made it.
+    fn by_file<'r>(&self, ready: &'r Ready) -> Result<(String, HashMap<String, &'r str>)> {
+        let (mut text, mut away) = (String::new(), HashMap::new());
+        for (module, import) in ready.modules_there() {
+            for ((name, file), digest) in import.files.iter().zip(self.digests(ready.project, import)?) {
+                let _ = write!(text, "{name}\t{digest}");
+                if !locked(&self.has).contains(&digest) {
+                    if Self::is_here(ready.project, file, &digest) {
+                        let _ = write!(text, "\t{}", file.display());
+                    } else {
+                        away.insert(digest, module);
+                    }
+                }
+                text.push('\n');
+            }
         }
-        Ok(text)
+        Ok((text, away))
+    }
+
+    /// Whether the file with this digest lies here.
+    fn is_here(project: &Project, file: &Path, digest: &str) -> bool {
+        Self::digest(project, file).is_ok_and(|here| here == digest)
+    }
+
+    /// Compiles a module there once more, past the results that the service keeps, since it lost files of it: once in a run,
+    /// whoever needs them. Says why they are not there again.
+    fn make_again(&self, project: &Project, graph: &Graph, name: &str) -> Result<std::result::Result<(), String>> {
+        let node = graph.node(name).ok_or_else(|| Error::new(format!("there is no module {name}")))?;
+        let again = locked(&self.again).entry(node).or_default().clone();
+        // The first one compiles it, and the others wait for that. No module is below itself.
+        let mut again = locked(&again);
+        if again.is_none() {
+            *again = Some(self.makes_again(project, graph, node)?);
+        }
+        Ok(again.clone().expect("it is there"))
+    }
+
+    fn makes_again(&self, project: &Project, graph: &Graph, node: usize) -> Result<std::result::Result<(), String>> {
+        let name = &graph.nodes[node].name;
+        let lost = |why: String| Ok(Err(format!("the build service lost files of {name}, and {why}")));
+        let ready = match Ready::of(project, graph, node)? {
+            Ok(ready) => ready,
+            Err(why) => return lost(why.failed.unwrap_or_default()),
+        };
+        let out = Names::of(&ready);
+        let said = match self.run(&ready, &out, &[], true)? {
+            Ok(said) => said,
+            Err(why) => return lost(format!("did not compile it again: {why}")),
+        };
+        if let Some(why) = said.other {
+            return lost(format!("did not compile it again: {why}"));
+        }
+        let unlike = || locked(&self.unlike).push(name.clone());
+        if let Some(failed) = ready.failed(&Ran { stdout: said.stdout, stderr: said.stderr, code: said.exit }) {
+            unlike();
+            return lost(format!("its compile fails now: {}", failed.failed.unwrap_or_default()));
+        }
+        // All that its result says of them, since importers have that in their requests.
+        let now: HashMap<&String, &String> = said.outputs.iter().map(|(name, digest)| (name, digest)).collect();
+        let parts = out.parts(graph.nodes[node].is_module, ready.is_postponed());
+        let names = parts.iter().map(|(part, name)| (ready.place(part), name));
+        let is_same = |(file, digest): &(PathBuf, String)| {
+            let name = names.clone().find(|(of, _)| of == file).map(|(_, name)| name);
+            name.and_then(|name| now.get(name)).is_some_and(|now| *now == digest)
+        };
+        let away = compile::away(ready.lib, ready.module);
+        if let Some((file, _)) = away.iter().find(|away| !is_same(away)) {
+            unlike();
+            let file = project.name(file).display().to_string();
+            return lost(format!("its compile gives another {file} now; the next build takes that one"));
+        }
+        locked(&self.has).extend(away.into_iter().map(|(_, digest)| digest));
+        Ok(Ok(()))
     }
 }
 
@@ -346,6 +451,8 @@ impl Opening {
             asked: AtomicU64::new(0),
             made: Mutex::default(),
             has: Mutex::default(),
+            again: Mutex::default(),
+            unlike: Mutex::default(),
             cached: AtomicU64::new(0),
             compiled: AtomicU64::new(0),
         })
@@ -385,7 +492,7 @@ impl Names {
         ["messages", "digests.json", "hashes"].map(|part| self.lib(part))
     }
 
-    /// Each output that is fetched: the part, and its name.
+    /// Each output that counts: the part, and its name.
     fn parts(&self, is_module: bool, is_postponed: bool) -> Vec<(&'static str, String)> {
         let mut parts = vec!["olean", "ilean", "qcontrib", "qkeys", "qtimes"];
         if is_module {
@@ -421,15 +528,21 @@ impl Compiler for Service {
     }
 
     fn compile(&self, project: &Project, graph: &Graph, node: usize) -> Result<Compiled> {
-        let ready = match Ready::of(project, graph, node)? {
+        let mut ready = match Ready::of(project, graph, node)? {
             Ok(ready) => ready,
             Err(why) => return Ok(why),
         };
         let out = Names::of(&ready);
+        let parts = out.parts(graph.nodes[node].is_module, ready.is_postponed());
+        let has_step = graph.nodes[node].module.is_some_and(|module| project.code_here.contains(&module));
+        let comes = |part: &str| !self.there.lazy || READ.contains(&part) || part == "c" && has_step;
+        let (come, mut stay): (Vec<_>, Vec<_>) = parts.iter().cloned().partition(|(part, _)| comes(part));
+        // How long the parts of a compile took is another text each time, and no build reads it.
+        stay.retain(|(part, _)| *part != "qtimes");
         let mut is_new = false;
         loop {
             let began = ready.begins()?;
-            let said = match self.run(&ready, &out, is_new)? {
+            let said = match self.run(&ready, &out, &come, is_new)? {
                 Ok(said) => said,
                 Err(why) => return Ok(ready.fails(format!("the build service did not compile it: {why}"))),
             };
@@ -461,11 +574,11 @@ impl Compiler for Service {
             }
             let count = if said.cached { &self.cached } else { &self.compiled };
             count.fetch_add(1, Ordering::Relaxed);
-            let parts = out.parts(graph.nodes[node].is_module, ready.is_postponed());
             let digests: HashMap<&String, &String> = said.outputs.iter().map(|(name, digest)| (name, digest)).collect();
-            let parts = parts.iter().filter(|(part, _)| IMPORTED.contains(part));
+            let imported = parts.iter().filter(|(part, _)| IMPORTED.contains(part));
             let of = |(part, name): &(&str, String)| Some((ready.place(part), (*digests.get(name)?).clone()));
-            let made: Vec<(PathBuf, String)> = parts.filter_map(of).collect();
+            let made: Vec<(PathBuf, String)> = imported.filter_map(of).collect();
+            ready.leaves(stay.iter().filter_map(|(part, name)| Some((*part, (*digests.get(name)?).clone()))).collect());
             let compiled = ready.take(&ran, used, false)?;
             if compiled.failed.is_none() {
                 locked(&self.has).extend(made.iter().map(|(_, digest)| digest.clone()));
@@ -480,9 +593,38 @@ impl Compiler for Service {
         far.to = None;
         let _ = far.child.wait();
         let of = |count: &AtomicU64| count.load(Ordering::Relaxed);
-        let (compiled, cached) = (of(&self.compiled), of(&self.cached));
-        (compiled + cached > 0)
-            .then(|| format!("the build service compiled {compiled} modules, and had the results of {cached} more"))
+        let (compiled, cached, again) = (of(&self.compiled), of(&self.cached), locked(&self.again).len());
+        let mut text = format!("the build service compiled {compiled} modules, and had the results of {cached} more");
+        if again > 0 {
+            let _ = write!(text, "; it had lost files of {again} modules, which compiled there again");
+        }
+        (compiled + cached + again as u64 > 0).then_some(text)
+    }
+
+    fn bring(&self, project: &Project, graph: &Graph, node: usize) -> Result<std::result::Result<usize, String>> {
+        let Some(module) = graph.nodes[node].module.map(|module| &project.modules[module]) else { return Ok(Ok(0)) };
+        let away = compile::away(project.lib(module), module);
+        let mut is_last = false;
+        loop {
+            let files: Vec<&(PathBuf, String)> =
+                away.iter().filter(|(file, digest)| !Self::is_here(project, file, digest)).collect();
+            let Some((first, _)) = files.first() else { return Ok(Ok(0)) };
+            let said =
+                self.ask(json!({"bring": files.iter().map(|(file, digest)| (digest, file)).collect::<Vec<_>>()}), &[])?;
+            let Some(error) = said.error else { return Ok(Ok(files.len())) };
+            if said.missing.is_empty() || is_last {
+                let first = project.name(first).display().to_string();
+                return Ok(Err(format!("{first} did not come from the build service: {}", error.trim())));
+            }
+            if let Err(why) = self.make_again(project, graph, &module.name)? {
+                return Ok(Err(why));
+            }
+            is_last = true;
+        }
+    }
+
+    fn unlike(&self) -> Vec<String> {
+        locked(&self.unlike).clone()
     }
 }
 
@@ -497,7 +639,7 @@ impl Service {
         // What it is given lies in these, and so does what it writes: each file that an import has, and its own.
         if ["lib/", "ir/", "native/"].iter().any(|dir| name.starts_with(dir)) {
             let is_own = name.starts_with(&format!("lib/{}/{}.", out.package, out.path)) || name.starts_with(&out.c());
-            let is_given = || ready.files_there().any(|(given, _)| given == name);
+            let is_given = || ready.modules_there().any(|(_, of)| of.files.iter().any(|(given, _)| given == name));
             let is_loaded = || ready.loads().iter().any(|load| Self::name_of(ready.project, load) == name);
             if is_own || is_given() || is_loaded() {
                 return Stands::ForItself;

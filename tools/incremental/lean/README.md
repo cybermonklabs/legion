@@ -40,6 +40,7 @@ LAKESIDE="$PWD/.lake/build/bin/lakeside" PATH="$TOOLCHAIN/bin:$PATH" \
 - Keep `STORE` the same each time: with another one everything compiles again.
 - Without the name of a module it builds all modules that `lake build` builds. `target/release/leanplug` alone names the options.
 - It prints one line for each module, and for each file of native code: `ran` with the reason, `kept`, `restored` (put back from the store) or `failed` with the error.
+- With `--decisions FILE` it writes the same into that file as JSON, one line for each: what became of it, why, and for a kept one the run that made its result, by the name that this run has in the store and its time. The head of `src/decisions.rs` lists the fields.
 - It does not print warnings and other messages of a module that compiled well, such as what `#eval` gives. They are in `.lake/build/lib/lean`, in `NAME.log.json`.
 - A line such as `4 modules compile again whenever something below them changes` counts modules that compiled in this run and for which the two records are not enough. They compile again also after an edit below them that changes no more than a proof. The reason stands at its end: the module has the `module` header, its library has `precompileModules`, or its compile ran out of heartbeats somewhere, for example.
 - It ends with 0 if every module has a result, with 1 if one has none, and with 2 if it could not do its work.
@@ -146,7 +147,10 @@ A line at the end says how many modules the service compiled and how many result
 Without `--jobs`, as many modules compile at once as Lake has requests out (`LAKE_REMOTE_EXEC_MAX_REQUESTS`, 256).
 
 - C code and shared libraries are still made on your machine, at most as many at once as it has processors.
-- Every file of a module comes to your machine, also with `LAKE_REMOTE_EXEC_LAZY`, with which Lake leaves them on the service.
+- With `LAKE_REMOTE_EXEC_LAZY=1` the files of a module stay on the service, as with Lake. Only what the next build reads comes to your machine: what the compile used and what its importers can use, and the C code of a module whose native code is made here. Any build with `--files`, or without that variable, brings the other files too: `leanplug run --store … --files` for the modules that you name and all that they import. Each file is checked by its SHA-256 before it gets its name.
+- Such a build keeps a module without asking the service whether it still has the files. When it has lost one that somebody needs, the module that made it compiles there again, and a line at the end says of how many modules that was so. If that compile gives other files than before, the build fails and says so, and the next one compiles the module anew.
+- No module ever compiles on your machine because the service does not answer. With `LAKE_REMOTE_EXEC_FALLBACK=fail`, the default, the build fails and says why, and with `wait` it waits.
+- A compile that runs out of memory there runs again on a larger worker, up to the class in `LAKE_REMOTE_EXEC_MAX_MEMORY`. `leanplug` does not remember which one a module needed, and Lake does. Name such a module in `LAKE_REMOTE_EXEC_LARGE_MODULES`.
 - A module that looks at a file that nobody handed over, one that its library does not name in `needs`, does not find it there. It compiles in every build, and a line names the file. So it is with Lake.
 - A library whose `needs` names a directory, or a file outside of its package, fails with the reason.
 - The first build after you go from your machine to the service compiles everything, and so does the first one back: the Lean there runs with other system libraries, and that counts as another compiler. Both results are kept, so later changes between the two compile nothing.

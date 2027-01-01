@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Opens files of a small project as an editor does, after `leanplug` built it, with `editor/lake` in the place of `lake`.
 
-    editor.py --work DIR --toolchain DIR --program LEANPLUG
+    editor.py --work DIR --toolchain DIR --program LEANPLUG [--with NAME=VALUE]...
 
 `lakeside` has to lie where the README builds it. The server of Lean gets the messages that an editor sends for an opened file,
 once without leave to build the imports (`never`, as an editor does first) and once with it (`once`, "Restart File"). Each case says
 what the editor shows and which modules were compiled meanwhile. This is no real editor. The control does the first case with the
-`lake` of the toolchain: there the editor has to say that the imports are out of date. Exit status 0: every case holds, and the
-control fails.
+`lake` of the toolchain: there the editor has to say that the imports are out of date. The variables `LAKE_REMOTE_EXEC...` of this
+script, and those that --with gives, are in each build: then the modules compile on a build service. Exit status 0: every case holds,
+and the control fails.
 """
 
 import argparse
@@ -46,7 +47,8 @@ class Editor:
             "STORE": str(self.store),
             "LEANPLUG": str(options.program),
             "LAKESIDE": str(HERE / ".lake/build/bin/lakeside"),
-        }
+            "FARSIDE": str(HERE / ".lake/build/bin/farside"),
+        } | options.service
         for file, text in FILES.items():
             self.write(file, text)
 
@@ -116,7 +118,10 @@ def main():
     options = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for name in ("--work", "--toolchain", "--program"):
         options.add_argument(name, type=lambda path: pathlib.Path(path).resolve(), required=True)
+    options.add_argument("--with", action="append", default=[], dest="more")
     options = options.parse_args()
+    options.service = {name: value for name, value in os.environ.items() if name.startswith("LAKE_REMOTE_EXEC")}
+    options.service |= dict(pair.split("=", 1) for pair in options.more)
     shutil.rmtree(options.work, ignore_errors=True)
     failed = []
 
@@ -127,6 +132,11 @@ def main():
     one = Editor(options, "stand-in", HERE / "editor/lake")
     got = one.build()
     case("leanplug builds the project", got == ["Fast", "Look", "Look.A", "Look.B", "Look.C"], got)
+    if options.service.get("LAKE_REMOTE_EXEC_LAZY") == "1":
+        got = one.open("Look/C.lean", "never")
+        case("the files of the build stayed on the service, so the editor says that the imports are out of date", OUT_OF_DATE in got[0] and not got[1], got)
+        got = one.open("Look/C.lean", "once")
+        case("with leave to build, those come that the file needs", got == ("3", ["Fast", "Look.A", "Look.B"]), got)
     got = one.open("Look/C.lean", "never")
     case("after a build the file shows its own result and nothing compiles", got == ("3", []), got)
 
