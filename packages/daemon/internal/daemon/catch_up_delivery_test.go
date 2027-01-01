@@ -276,44 +276,117 @@ func TestACatchUpPublishesAndSettlesTheKeptDecisionsItNamedWhenItWasQueued(t *te
 	}
 }
 
-func TestACatchUpDoesNotPublishAnAnswerTakenBackAfterItWasQueued(t *testing.T) {
-	t.Parallel()
+const (
+	takeBackRoot = "LEGION-1"
+	takenBackRef = "dispatch://LEGION-1/ask/ask-withdrawn"
+	standingRef  = "dispatch://LEGION-1/ask/ask-stands"
+)
+
+func queuedCatchUpBeforeTakeBack(t *testing.T, relaunch string) (*catchUpDelivery, intake.Fact) {
+	t.Helper()
 	d := newCatchUpDelivery(t)
-	const root, ask = "LEGION-1", "ask-withdrawn"
-	const withdrawn, stands = "dispatch://LEGION-1/ask/ask-withdrawn", "dispatch://LEGION-1/ask/ask-stands"
 	answeredAt := time.Date(2026, 10, 23, 17, 0, 4, 0, time.UTC)
 	d.write(t, "keep the person's answer", func(ctx context.Context, tx pgx.Tx) error {
-		return d.records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: root, Ref: withdrawn,
+		return d.records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: takeBackRoot, Ref: takenBackRef,
 			Decision: record.DecisionAskAnswered, Actor: "user:alice", At: answeredAt, Seq: 4})
 	})
-	keepDecision(t, d.pool, d.records, root, stands, answeredAt)
-	keptCatchUp(t, d.pool, d.records, root, 1, d.now)
-	rows := catchUpRows(t, d.pool, root)
-	before := keptDecisions(t, d.pool, d.records, root)
+	keepDecision(t, d.pool, d.records, takeBackRoot, standingRef, answeredAt)
+	d.write(t, "queue the catch-up", func(ctx context.Context, tx pgx.Tx) error {
+		root, err := d.records.Issue(ctx, tx, takeBackRoot)
+		if err != nil {
+			return err
+		}
+		return workflow.QueueCatchUp(ctx, tx, d.records, config.DesignGateRootIssues.Steps(), *root, 1, relaunch, d.now)
+	})
+	rows := catchUpRows(t, d.pool, takeBackRoot)
+	before := keptDecisions(t, d.pool, d.records, takeBackRoot)
 	if len(rows) != 1 || len(before) != 2 || !slices.ContainsFunc(before, func(decision record.ParkedDecision) bool {
-		return decision.Ref == withdrawn && decision.ClaimedBy == rows[0].ID
+		return decision.Ref == takenBackRef && decision.ClaimedBy == rows[0].ID
 	}) {
 		t.Fatalf("the queued catch-up did not claim the answer: rows=%+v, decisions=%+v", rows, before)
 	}
 
-	raw := issueEvent(root, 5, "ask.opened", alice, map[string]any{"id": ask, "kind": "question", "state": "open",
-		"withdrawn_answer": map[string]any{"actor": alice, "at": answeredAt, "text": "Earlier answer"}})
-	fact, unread, err := intake.DecodeDispatchEvent("LEGION", root, raw)
+	raw := issueEvent(takeBackRoot, 5, "ask.opened", alice, map[string]any{"id": "ask-withdrawn", "kind": "question", "state": "open",
+		"withdrawn_answer": map[string]any{"user": alice.ID, "at": answeredAt, "text": "Earlier answer"}})
+	fact, unread, err := intake.DecodeDispatchEvent("LEGION", takeBackRoot, raw)
 	if err != nil || fact == nil || len(unread) != 0 {
 		t.Fatalf("decode the take-back: fact=%+v, unread=%q, err=%v", fact, unread, err)
 	}
+	return d, fact
+}
+
+func TestACatchUpDoesNotPublishAnAnswerTakenBackAfterItWasQueued(t *testing.T) {
+	t.Parallel()
+	d, fact := queuedCatchUpBeforeTakeBack(t, "")
 	applyFact(t, d.pool, "dispatch", "late-take-back", fact, d.runner.engine)
-	after := keptDecisions(t, d.pool, d.records, root)
+	after := keptDecisions(t, d.pool, d.records, takeBackRoot)
 	_, published := d.deliver(t)
 	if len(published) != 1 || published[0].CatchUp == nil {
 		t.Fatalf("published %+v, want one catch-up", published)
 	}
 	decided := published[0].CatchUp.Decided
-	if strings.Contains(decided, withdrawn) || !strings.Contains(decided, stands) {
-		t.Errorf("published catch-up names %q, want only %s", decided, stands)
+	if strings.Contains(decided, takenBackRef) || !strings.Contains(decided, standingRef) {
+		t.Errorf("published catch-up names %q, want only %s", decided, standingRef)
 	}
-	if len(after) != 1 || after[0].Ref != stands {
-		t.Errorf("kept after the take-back = %+v, want only %s", after, stands)
+	if len(after) != 1 || after[0].Ref != standingRef {
+		t.Errorf("kept after the take-back = %+v, want only %s", after, standingRef)
+	}
+}
+
+func TestACatchUpRetryDoesNotPublishAnAnswerTakenBackAfterItsFailedSend(t *testing.T) {
+	t.Parallel()
+	const relaunch = "Your previous process ended before it completed its turn."
+	d, fact := queuedCatchUpBeforeTakeBack(t, relaunch)
+	row, queued := leaseCatchUp(t, d.pool, d.records, takeBackRoot, d.now)
+	refused := errors.New("connection refused before Envoy received the notice")
+	d.publisher.answer = refused
+	if err := d.runner.notice(t.Context(), row, queued); !errors.Is(err, refused) {
+		t.Fatalf("first publish = %v, want the transport refusal", err)
+	}
+	d.publisher.answer = nil
+	d.write(t, "retry the frozen catch-up", func(ctx context.Context, tx pgx.Tx) error {
+		return d.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, d.now, refused.Error(), nil)
+	})
+	applyFact(t, d.pool, "dispatch", "late-take-back", fact, d.runner.engine)
+
+	row, queued = leaseCatchUp(t, d.pool, d.records, takeBackRoot, d.now)
+	if row.FirstPublish == nil {
+		t.Fatal("the retry does not hold the first send's bytes")
+	}
+	if err := d.runner.notice(t.Context(), row, queued); err != nil {
+		t.Fatalf("retry the catch-up: %v", err)
+	}
+	if len(d.publisher.published()) == 0 {
+		d.deliver(t)
+	}
+	sent := d.publisher.published()
+	if len(sent) != 1 {
+		t.Fatalf("published %d notices after the refusal, want one", len(sent))
+	}
+	notice := sent[0].payload.(record.Notice)
+	if decided := notice.CatchUp.Decided; strings.Contains(decided, takenBackRef) || !strings.Contains(decided, standingRef) {
+		t.Errorf("published catch-up names %q after retry, want only %s", decided, standingRef)
+	}
+	if !strings.Contains(notice.Reason, relaunch) {
+		t.Errorf("published catch-up reason = %q, want it to include %q", notice.Reason, relaunch)
+	}
+}
+
+func TestAnUnreadCatchUpDoesNotBringBackAnAnswerTakenBackAfterItSettled(t *testing.T) {
+	t.Parallel()
+	c := queuePublishedCatchUp(t)
+	c.sends(notify.Published{}, nil)
+	if left := keptDecisions(t, c.pool, c.runner.records, c.answer.Issue); len(left) != 0 {
+		t.Fatalf("the first catch-up left %+v, want both decisions settled", left)
+	}
+	applyFact(t, c.pool, "dispatch", "take-back-after-telling", intake.DispatchAskOpened{
+		Key: c.answer.Issue, Ask: "ask-1", Kind: record.AskQuestion,
+		Mark: record.EventMark{Seq: 9, At: c.answer.At.Add(time.Second)},
+	}, c.runner.engine)
+	c.ends(listenerwire.ReasonExpired)
+	left := keptDecisions(t, c.pool, c.runner.records, c.answer.Issue)
+	if len(left) != 1 || left[0].Ref != c.review.Ref {
+		t.Errorf("kept after the unread catch-up = %+v, want only %s", left, c.review.Ref)
 	}
 }
 
