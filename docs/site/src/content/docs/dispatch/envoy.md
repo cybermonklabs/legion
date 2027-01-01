@@ -418,7 +418,9 @@ Nothing delivers a mention it stores to a session until the intake processor run
 A session gets a mention only while the listener holds the list of private projects that Dispatch writes, since a
 Slack message names no project. Until that list stands, the mention waits. After 72 hours the stream drops it, and the session is not told.
 So a listener without Dispatch gives no session a mention, and `envoy_private_projects_absent` reads 1 there.
-The exception is a listener that connects as a static NATS user: its list is always empty, so it passes each mention on.
+The exception is a listener that connects as a static NATS user: its list is always empty, so it passes each mention on, and the gauge reads 0.
+Each waiting mention keeps one of the 1,024 places that a session has for messages it has not settled. A session with 1,024 mentions
+waiting gets no other mail until some of them expire.
 
 The two history scopes are what a thread read needs: Slack's `conversations.replies`, which an
 agent calls to read the thread of a mention posted inside one, needs
@@ -1047,7 +1049,8 @@ copy for the role's first holder. Dispatch chooses no stopped session itself, an
 session the listener returns by its own record of session titles. When the listener's expiry
 notice of a kept copy reaches Dispatch, Dispatch records each attempt the copy carried that no
 session answered as `failed`, with no envelope, so a person can retry it. When the notice says
-`forward_unconfirmed`, the attempt's error says the holder may already have the message, and the
+`forward_unconfirmed`, or an earlier try of the attempt got no answer, the attempt's error says that
+a session may already have the message, and the
 targeted message's card warns beside its Retry that sending it in a different mode delivers it
 again. A notice that reaches Dispatch before it has recorded the attempt settles it all the same:
 Dispatch records the end of the copy (`kept_delivery_expiries`), and records the attempt `failed`
@@ -1062,6 +1065,7 @@ instead. If the third keep also ends with no session taking it, Dispatch stops a
 comment that says so, at once. The comment names the event and the role, says when Dispatch first
 kept the event, when it stopped and why, and what to do. Where Envoy did not confirm whether the
 last copy arrived, the comment says that Dispatch does not know whether the event reached the role.
+With `DISPATCH_ROLE_DELIVERY=service` it says so too where an earlier try of the event failed.
 It is on the event's issue, or on the issue of the document the event is about, or on the project
 document. An event whose project document is deleted gets no comment, only a line in the server's
 log. Dispatch writes the comment itself, so the comment notifies no route and is not sent to the
@@ -1317,13 +1321,17 @@ a semicolon that is not escaped joins to another pair (`title=a;limit=5` is `400
 is `400` naming the key, and so is an empty `machine` (`machine=`). A query of more than 10,000
 parameters, Go's default bound for a query (`net/url`), is `400`. `machine`, `subagents`,
 `untitled` and `exclude_ids` apply after the caller's own view and the hold on private projects, so
-what they keep or leave out tells nothing of a session the caller may not see; `ids`, `dir` and
-`title` apply before that hold.
+what they keep or leave out tells nothing of a session the caller may not see. `ids` applies before
+that hold, and `dir` and `title` once it has judged the session's own projects, before its roles and
+topics.
 `listenerwire.SessionsQuery` holds these keys for a Go client.
 
 Without `limit`, the answer is one array of every session the selectors keep, in the order of the
-session's id, cut from one read of the listener's session copy: each session comes once, however
-sessions register, leave or change meanwhile. `limit=<n>`, from 1 to 1000
+session's id, from one read of the listener's session copy: each session comes once, however
+sessions register, leave or change meanwhile. `include=unresponsive` adds the sessions that run with
+no entry in the copy. The listener reads those from their records after it has read the copy, so a
+session that registers again during the request can be missing. They name no directory and no
+machine, so a `dir` or a `machine` leaves them out. `limit=<n>`, from 1 to 1000
 (`listenerwire.MaxSessionPageLimit`), answers the first n of those sessions, cut after every
 selector, the caller's own view and the hold on private projects have applied, in the same array,
 and the header `Envoy-Total`: how many sessions those kept. An answer holds every session the
@@ -1578,7 +1586,12 @@ not decode.
 Each listener counts each no-project wake it decides, whether or not the publish succeeds.
 `listener_ready` names no project and goes on `notifications.legion.wake` alone at the listener's
 start and every five minutes, except while its last one still waits for NATS.
-The shared subject carries every wake and `listener_ready`.
+The shared subject carries every wake that a listener reports, and `listener_ready`.
+The stream also keeps a private project's own wake subject,
+`private.<project>.notifications.legion.wake`, which `-private-wake` reads. A listener stores nothing
+there: it reports the wakes of a private project on the same subjects as those of a public one. The
+role service, where it holds the project's roles, stores the wake of a private project's role there
+and on no other subject.
 The listener keeps these reports until NATS has them, however long NATS is away: the exceptions of
 messages it could not deliver, `listener_ready`, and the wakes that a send through its HTTP API
 raises.
@@ -1592,6 +1605,8 @@ It then logs one line that names the report and counts it on `envoy_listener_rep
 by `kind` and by `cause` (`refused`, `full` or `stopped`).
 The listener's publish route refuses every wake subject, the shared one and each
 `notifications.legion.<token>.wake` for any one token, with `400` naming the subject.
+It also refuses each topic that does not begin with `notifications.`, a private project's wake subject
+among them.
 An edge listener's earlier `403` can refuse it first.
 Neither refusal stores a message or raises a wake.
 

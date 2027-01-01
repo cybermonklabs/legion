@@ -23,9 +23,26 @@ env LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE="$model_key_fi
 # → "tree-stop: PASS (evidence: <dir>)", exit 0; with the control, "tree-stop: FAIL …", exit 1
 ```
 
+On the proxy route, omit both review inputs.
+In a build-service pod set `SINGLE_NODE_PROXY_TRANSPORT=release` and use a `gh` that acts as the proof human.
+
+```sh
+env SINGLE_NODE_PROXY_TRANSPORT=release LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE="$model_key_file" \
+  LEGION_E2E_MODEL_BASE_URL="$model_base_url" \
+  bash scripts/e2e/single-node-acceptance.sh --scenario two-merges --expect refused --source "$baseline"
+
+env SINGLE_NODE_PROXY_TRANSPORT=release LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE="$model_key_file" \
+  LEGION_E2E_MODEL_BASE_URL="$model_base_url" \
+  bash scripts/e2e/single-node-acceptance.sh --scenario two-merges --expect two-merges --source "$candidate"
+```
+
 **CI does not run this script.**
-It runs on a devbox from the operator's own Oh My Pi session, whose `gh` is the proof human (`require_proof_human`, [`lib/workflow.sh`](lib/workflow.md#libworkflowsh)).
+The broker route runs on a devbox from the operator's own Oh My Pi session, whose `gh` is the proof human (`require_proof_human`, [`lib/workflow.sh`](lib/workflow.md#libworkflowsh)).
 Run it in the foreground of that session, or as a service the session holds: each App's `token_command` asks the secrets broker as that session, and a run detached from it (`setsid nohup … &`) loses that identity and is refused.
+The proxy route runs from an agent session with broker access or from a build-service pod with direct installation token releases ([The GitHub route](#the-github-route)).
+Supply a `gh` that acts as the proof human, which `require_proof_human` checks.
+Every run, on either route, also needs the NATS CLI for `--expect two-merges`, and native `gh`, `jj`, `tmux` and `bun` on `PATH` or pinned by mise (`real_bin_path`, [`lib/rig.sh`](lib/rig.md)).
+An operator's session keeps its broker session in the Envoy and Dispatch variables the daemon starts without, so there the airlock would refuse the daemon's GitHub calls.
 
 ## What is the run's own
 
@@ -35,7 +52,7 @@ Every branch the run touches is one the shared runner's manifest owns for one of
 The run starts NATS as a process on a loopback address reserved by [`claim_nats_host`](../../../packages/envoy/scripts/lib/nats-host.sh).
 It builds the version of `nats-server` pinned by `--source`, lets the server choose its own port, and provisions the operator-managed buckets with the checkout's `fixturebuckets` command.
 The run builds the listener from `--source` with `go build ./cmd/listener`, records its revision and digest, and passes it a held socket on the same loopback address.
-It enables GitHub webhooks and configures the listener to recognize the review App's verdict check runs.
+The listener enables GitHub webhooks and recognizes verdict check runs from the review App on the broker route or the implement App on the proxy route.
 It refuses `--source` when the checkout has changes outside its current commit.
 
 [`legion-testpg`](../../../packages/daemon/docker/legion-testpg) starts a private PostgreSQL cluster containing the `legion` and `dispatch` databases.
@@ -121,6 +138,49 @@ Any other verdict under the control means the run did not show that its read of 
 The scenario's control as a whole is a scratch build: a commit on the head, on a branch of its own since `--source` must hold no uncommitted change, whose daemon puts C back under P when the late `issue.updated` comes, though it already applied C's move to Q.
 `--scenario tree-stop --source <checkout of that commit>` must print `tree-stop: FAIL C stopped after P's stop: …`.
 
+## The GitHub route
+
+The run takes the broker route where `SINGLE_NODE_REVIEW_APP_ID` and `SINGLE_NODE_REVIEW_APP_SECRET` are both set, and the proxy route where neither is (`read_github_route`).
+On the broker route the review role acts as a second App, through the broker's release of that App's `github-app` secret, as on a devbox.
+The proxy route is for a pod whose secrets broker serves no review App, such as an agent session's: both roles act as the implement App, and `legion.yaml`'s `github_apps` names that App alone with `one_app_for_both_roles: true`.
+
+The proxy route defaults to the Airlock transport.
+Each role's `token_command` ([`write_github_apps --proxy`](lib/github-apps.md#libgithub-appssh)) runs `agent-secrets GITHUB_WRITE`, or `GITHUB_READ` for a read-only request, narrowed to the test repository.
+The daemon and its panes hold placeholders, which the secrets broker's Airlock proxy replaces with a token.
+The daemon runs inside one `agent-secrets GITHUB_WRITE --target <repository>` run of just under six hours ([`lib/airlock.sh`](lib/airlock.md#libairlocksh)).
+Inside that run the run's certificate bundle is copied to `airlock-bundle.pem` in the work directory, which every pane gets as `GIT_SSL_CAINFO`.
+The daemon's trade with the Dispatch broker stand-in is set inside that run too, so the airlock run itself asks the real broker.
+The project's settings carry `review_on_github: comment`, since GitHub refuses an App's approval of its own pull request, so each review the daemon posts to GitHub is a comment.
+The listener's verdict App is the implement App, which writes the `legion-verdict` check run on this route.
+Scratch Dispatch's adapter reads GitHub inside an `agent-secrets GITHUB_READ --target <repository>` run of its own.
+Each time the daemon serves, at its start and after each restart, the run reads the end of the daemon's grant (`airlock_grant_end`) and starts a guard (`airlock_guard`).
+The guard ends the daemon and its tmux server five minutes before that end, or at the first airlock refusal in the daemon's log, and writes why to `pane-endpoint-violation.txt` in the evidence directory.
+A refusal is any proxy answer `airlock: <reason> (answer <id>)`, the words `placeholder after the swap`, or a refused `CONNECT`, which Go's HTTP client reports as `Proxy Authentication Required` and curl, and so `git`, as `CONNECT tunnel failed, response 407`; an `airlock:` answer without an answer id asks the caller to make the call again and is no refusal.
+The next runner call or wait of the run then ends it with `ABORT`, naming why; so does a runner call that ends after the guard wrote why, and a run that reaches its end with that file not empty ends with `ABORT`, not `PASS`.
+A `tree-stop` verdict after the guard fired is `UNKNOWN`.
+Before each deliberate stop of the daemon the run ends the guard, and the guard of each new daemon watches the earliest end of all the daemons' grants, since a pane that a new daemon adopts keeps the proxy settings it started with.
+The run's notes name each role's App by its login and id, and the route's broker profiles (`note_github_route`).
+
+Set `SINGLE_NODE_PROXY_TRANSPORT=release` when a build-service pod can read installation token releases from `agent-secrets` and reach GitHub directly.
+The device running the rehearsal must have no HTTPS or all-protocol proxy configured for this transport.
+The daemon reads `LEGION_IMPLEMENT_APP` for writes and `LEGION_IMPLEMENT_APP_READ` for reads, each scoped to the test repository.
+Each command returns the installation's token and expiry, which the daemon uses to renew its lease.
+Scratch Dispatch uses the same read profile and renews its own lease through the loopback adapter.
+In the pod, the driver's `gh` uses the proof human's credential, and mise's `gh` path resolves to the native client that the daemon and its workers use with their own App tokens.
+Both transports use the implement App for both roles and set `review_on_github: comment` for runs that may reach a review.
+
+The historical `--expect refused` control uses the same App but leaves `review_on_github` at the source release's default.
+The releases that refuse two separately merging tasks also refuse `review_on_github: comment` at startup.
+The control requires `register_plan` to refuse the plan, Dispatch to leave it unselected, and GitHub to show no pull requests for the run's branches.
+
+With `--expect two-merges`, the driver judges Dispatch's steps, the merges and the required checks.
+On the proxy route no GitHub review decides a round, so a run there also fails unless GitHub shows a `COMMENT` review by the review role's App with a body that is not blank on each of the two merged pull requests (`proxy_comment_reviews`); a reply in a review thread is a `COMMENT` review with an empty body, so it does not count.
+The counter's controls attribute each review write by its records, and both of their reviews are comments.
+`tree-stop` writes nothing to GitHub, and `relay-control` starts no daemon.
+
+What the proxy route does not prove: the reviewer acts under the implementer's identity, so no check of this run shows a separate reviewer identity on GitHub.
+A run that must show the review App acting as itself takes the broker route.
+
 ## Inputs
 
 - `--source` names the checkout used to build the daemon, Dispatch, the listener, NATS and the Oh My Pi plugins, and supplies the Oh My Pi pin.
@@ -141,16 +201,22 @@ The scenario's control as a whole is a scratch build: a commit on the head, on a
 - The model route of the Oh My Pi agents, as [claude-backend-tmux.sh](claude-backend-tmux.md) takes it: `LEGION_E2E_MODEL_ROUTE` (`key-file`, or `gateway` with `LEGION_E2E_MODEL_GATEWAY_URL`), `LEGION_E2E_ANTHROPIC_KEY_FILE` and `LEGION_E2E_MODEL_BASE_URL`.
   The key reaches no argv and no pane's environment.
 
-- The role Apps: both take their installation tokens from the secrets broker's `github-app` secrets through `token_command`, as a deployed daemon does ([docs/deployment.md](../../../docs/deployment.md)).
+- The role Apps, by one of two routes ([The GitHub route](#the-github-route)).
+  On the broker route, where `SINGLE_NODE_REVIEW_APP_ID` and `SINGLE_NODE_REVIEW_APP_SECRET` are both set, both Apps take their installation tokens from the secrets broker's `github-app` secrets through `token_command`, as a deployed daemon does ([docs/deployment.md](../../../docs/deployment.md)).
   The implement App defaults to the deployment's own (`lib/github-apps.sh`), or `SINGLE_NODE_IMPLEMENT_APP_ID` and `SINGLE_NODE_IMPLEMENT_APP_SECRET`.
-  `SINGLE_NODE_REVIEW_APP_ID` and `SINGLE_NODE_REVIEW_APP_SECRET` name the review App, which must be another App: GitHub refuses an App's approval of a pull request that App opened.
+  The two review inputs name the review App, which must be another App: GitHub refuses an App's approval of a pull request that App opened.
+  On the proxy route, where neither review input is set, both roles act as the implement App, the deployment's own or `SINGLE_NODE_IMPLEMENT_APP_ID`.
+  The Airlock transport uses the broker's proxy profiles, and the release transport uses the default implement App release profiles.
+  One review input without the other is refused by name, and no value is printed.
   Each App is proved against GitHub before the run writes anything (`read_app_logins`).
 
-- Green only: OpenSSL and the implement App's direct broker read profile (`SINGLE_NODE_IMPLEMENT_APP_SECRET` with `_READ` appended), narrowed to the test repository.
-  The [loopback App adapter](lib/single-node-dispatch-github.md) uses that token for real GitHub reads for scratch Dispatch's delivery intake and check comparisons.
-  It does not require a live App private key, and it forwards no write.
+- With `--expect two-merges` and in `relay-control`: OpenSSL and a read of the test repository for the [loopback App adapter](lib/single-node-dispatch-github.md), which uses it for real GitHub reads for scratch Dispatch's delivery intake and check comparisons.
+  On the broker route that read is the implement App's direct broker read profile (`SINGLE_NODE_IMPLEMENT_APP_SECRET` with `_READ` appended), narrowed to the test repository.
+  On the proxy route the adapter takes `GITHUB_READ` through the Airlock transport or `LEGION_IMPLEMENT_APP_READ` through the release transport.
+  The adapter does not require a live App private key, and it forwards no write.
 
-- `SINGLE_NODE_REPOSITORY`, the test repository (`sjawhar/legion-smoke` by default), and `SINGLE_NODE_EVIDENCE_DIR`, the evidence directory (a fresh one under `TMPDIR` by default).
+- `SINGLE_NODE_REPOSITORY`, the test repository, which must be `sjawhar/legion-smoke` (the default): the run opens, merges and deletes GitHub objects there and refuses any other repository (`check_repository`).
+  `SINGLE_NODE_EVIDENCE_DIR` is the evidence directory (a fresh one under `TMPDIR` by default).
 
 ## What the run does
 
@@ -175,6 +241,7 @@ The evidence directory holds `transcript.log` (every check and note), `build-inf
 the runner's manifest, its capture under `snapshots/end/` (Dispatch's issue, events, steps, handoffs, the selected plan, the pull requests with their reviews and checks), `register-plan-answer.txt`, `agent-turns.txt` (each session's assistant turns), `judge.txt` and `judge-one-merge-control.txt`, `started-at`, `ended-at` and `cleanup.json`.
 The positive `two-merges` run also holds `daemon-restart.json`, with the first pull request's GitHub merge time, the old and new process IDs, the kept port, and the times the daemon stopped, started and answered `/healthz`.
 The final pull request capture supplies both GitHub merge timestamps; `judge.txt` shows both alongside the restart.
+On the proxy route a run whose airlock guard fired also holds `pane-endpoint-violation.txt`, which says why.
 
 `tree-stop` keeps its three issues under `runs/tree-stop-p/`, `runs/tree-stop-q/` and `runs/tree-stop-c/`, and what it read under `tree-stop/`:
 `issues.txt` (the keys of P, Q and C), `patches.jsonl` (Dispatch's answer to each of the person's writes), `reparent-event.json` and `move-event.json` (Dispatch's `issue.updated` putting C under P and under Q, as `tree-stop-events.ts events` reads them), `withheld-event.json` (the `withhold` answer, which `deliver` reads back), `c-sessions-before-move.tsv`, `late-event.json` (the `deliver` answer), `consumers-after-late-event.json`, `claims-before-stop.json` and `sessions-before-stop.tsv`, `p-stop.txt` (when P was moved and the status Dispatch then showed), `after-stop.log` (each read after the stop), `claims-after-stop.json`, `agent-turns.txt` and `verdict.txt`.
@@ -183,7 +250,7 @@ Keep the transcripts private; share reviewed excerpts.
 ## Teardown
 
 One teardown runs once, from the run's last step or its `EXIT` trap, and a stop signal (`TERM`, `INT`, `HUP`) reaches it at once, also during the runner's 90-minute watch, which runs in the background while the script waits on it.
-It stops what can write to the test repository first: the relay, the daemon, and every pane by its process group, so an agent's `git push` in flight ends before the GitHub read-back.
+It stops the airlock guard of the proxy route, then what can write to the test repository: the relay, the daemon, and every pane by its process group, so an agent's `git push` in flight ends before the GitHub read-back.
 A pane list that fails while the run's tmux server still answers, or a pane group that survives `KILL`, fails the teardown.
 If the run stopped while it waited on a runner command, it ends that runner and takes the lock the runner held in its run directory, which a runner ended by a signal leaves behind; a runner that survives `KILL` fails the teardown.
 It then runs the shared runner's cleanup of each issue, which closes the pull requests and deletes the branches that issue's manifest owns and refuses any other, and reads back that GitHub holds none of the issue's branches and that each of its pull requests is closed.
