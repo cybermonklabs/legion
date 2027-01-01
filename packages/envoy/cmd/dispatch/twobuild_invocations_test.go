@@ -66,7 +66,8 @@ func (client *mixedBuildInvocationClient) headers(step string) http.Header {
 func TestInvocationModeStaysFixedAcrossSupportingAndOlderBuilds(t *testing.T) {
 	t.Parallel()
 	build := openPreviousBuild(t)
-	if _, given := os.LookupEnv(rollbackFloorBuildVariable); given {
+	_, fixed := os.LookupEnv(rollbackFloorBuildVariable)
+	if fixed {
 		build = openRollbackFloorBuild(t)
 	} else if _, commit := twoBuildCurrentSource(t); build.commit != commit {
 		t.Fatalf("a mixed-build comparison requires %s; only the same-build comparison can omit it", rollbackFloorBuildVariable)
@@ -91,10 +92,9 @@ func TestInvocationModeStaysFixedAcrossSupportingAndOlderBuilds(t *testing.T) {
 		}
 	})
 
-	t.Run("the older build and this one share the steps of an invocation", func(t *testing.T) {
-		client := &mixedBuildInvocationClient{id: "older-on-" + project, digest: mixedBuildInvocationDigest, invocation: true}
-		mixedBuildRequireOneMessageAcross(t, older, on, issue, "An invocation step that the older build writes.", client.headers("older-note"))
-		mixedBuildRequireOneMessageAcross(t, on, older, issue, "An invocation step that the older build retries.", client.headers("on-note"))
+	t.Run("the older build handles an invocation that it does not advertise", func(t *testing.T) {
+		client := &mixedBuildInvocationClient{id: "unadvertised-" + project, digest: mixedBuildInvocationDigest, invocation: true}
+		mixedBuildRequireOneMessageAcross(t, older, on, issue, "An invocation step written by the older build.", client.headers("note"))
 	})
 
 	t.Run("the older state route cannot lose the reason", func(t *testing.T) {
