@@ -56,10 +56,18 @@ func isSame(newest *Change, change *native.TransferChange) bool {
 	return newest.TransferID == change.TransferID && newest.Place == change.Place && newest.Side == change.Side
 }
 
+func isNextToLegacy(path Path, change *native.TransferChange) bool {
+	newest := path.newest()
+	before, _ := stayOf(change)
+	return path.Path == string(native.SideLegacy) && newest != nil && newest.Side == native.SideLegacy && newest.Place == before+1
+}
+
 func (b *back) begin(ctx context.Context, path Path, entry Entry) Result {
 	newest, change := path.newest(), dated(entry.Record)
 	isBack := change != nil && change.Side == native.SideLegacy
+	isSet := change != nil && isNextToLegacy(path, change)
 	switch {
+	case isSet:
 	case !isSame(newest, change):
 		return b.disagree(ctx, path, change)
 	case isOldPath(path.Path) && isBack:
@@ -95,11 +103,15 @@ func (b *back) begin(ctx context.Context, path Path, entry Entry) Result {
 	if end := b.checkTheRight(ctx); end != nil {
 		return *end
 	}
+	serves, link := fmt.Sprintf("%s serves %s", path.Path, b.Session), path.Link
+	if isSet {
+		serves, link = "another request has set the path of "+b.Session+" to legacy", change.Link
+	}
 	if b.Check {
-		return Result{ExitDone, fmt.Sprintf("could go back: %s serves %s. Nothing was written.\n%s", path.Path, b.Session, leftWords(left)+lines(unread))}
+		return Result{ExitDone, fmt.Sprintf("could go back: %s. Nothing was written.\n%s", serves, leftWords(left)+lines(unread))}
 	}
 	b.revision = entry.Revision
-	if end := b.write(ctx, openedBack(change, b.Session, b.NewID(), log.stream(), path.Link, b.Clock.Now())); end != nil {
+	if end := b.write(ctx, openedBack(change, b.Session, b.NewID(), log.stream(), link, b.Clock.Now())); end != nil {
 		return *end
 	}
 	b.say("opened", fmt.Sprintf("move %s. %s Its mail is kept.", b.record.TransferID, servedWords(b.record)))
@@ -259,9 +271,8 @@ func (b *back) refusedChange(ctx context.Context, code string) *Result {
 		return end
 	}
 	newest, earlier := path.newest(), b.record.Change
-	before, _ := stayOf(earlier)
 	switch {
-	case path.Path == string(native.SideLegacy) && newest != nil && newest.Side == native.SideLegacy && newest.Place == before+1:
+	case isNextToLegacy(*path, earlier):
 		b.say("other", fmt.Sprintf("another request has set the path to legacy. This move goes on as that one, %s.", newest.TransferID))
 		return b.changed(ctx, *newest)
 	case path.Path != string(native.SideLegacy) && isSame(newest, earlier):

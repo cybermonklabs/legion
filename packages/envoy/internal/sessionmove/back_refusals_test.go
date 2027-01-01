@@ -49,7 +49,11 @@ func TestAWayBackThatCannotStartWritesNothing(t *testing.T) {
 		{name: "the mailboxes were replaced", set: func(n *nativeSide) { n.mailbox = "box.c1" }, text: onIt + "  stores_unread: the stores of the native side cannot be read: its stores name another state of the log or of the mailboxes than the present one. To go back all the same, use --without-stores\n"},
 		{name: "its program is too old", set: func(n *nativeSide) { n.Programs = []native.Side{native.SideNative} }, text: onIt + "  program_too_old: its program has not said that it can run legacy. Start or update the program\n"},
 		{name: "it has no path", set: func(n *nativeSide) { n.Path, n.Link = sessionmove.PathNone, "" }, text: "refused: the sign-in service stores no path for ses_moved, the record of ses_moved says native. Nothing was written.\n  no_path: the sign-in service stores no path for it\n"},
-		{name: "another request has set legacy", set: func(n *nativeSide) { n.Move(strings.Repeat("d", 32), native.SideLegacy) }, text: "refused: the sign-in service says legacy, the record of ses_moved says native. Nothing was written.\n  record_disagrees: the sign-in service names change 2 to legacy, and the record change 1 to native\n"},
+		{name: "other requests have set legacy, native and legacy", set: func(n *nativeSide) {
+			for i, side := range []native.Side{native.SideLegacy, native.SideNative, native.SideLegacy} {
+				n.Move(strings.Repeat(string("cde"[i]), 32), side)
+			}
+		}, text: "refused: the sign-in service says legacy, the record of ses_moved says native. Nothing was written.\n  record_disagrees: the sign-in service names change 4 to legacy, and the record change 1 to native\n"},
 		{name: "it has never moved and is on legacy", begun: true, set: func(n *nativeSide) { n.Path = "legacy" }, text: "refused: legacy serves ses_moved. Nothing was written.\n  no_recorded_move: it is on legacy, and no recorded move brought it there\n"},
 		{name: "it has moved back, and has begun anew on native", set: func(n *nativeSide) {
 			n.raw, n.revision, n.Changes = nil, 0, nil
@@ -204,23 +208,32 @@ func TestARefusedChangeLeavesTheSessionOnNative(t *testing.T) {
 func TestAnotherRequestForLegacyIsTakenOver(t *testing.T) {
 	t.Parallel()
 	other := strings.Repeat("d", 32)
-	n := onNative(t)
-	n.on(n.asks(native.SideLegacy), func() { n.Move(other, native.SideLegacy) })
-	died := false
-	n.on(n.step(native.TransferStepLogins), func() {
-		record := n.record()
-		if record.TransferID != other || record.Change.TransferID != other || record.Change.Place != 2 || record.Before == nil || record.Before.Place != 1 {
-			t.Errorf("the record is\n%s", n.raw)
+	for when, set := range map[string]func(n *nativeSide, move func()){
+		"before the command starts":    func(_ *nativeSide, move func()) { move() },
+		"before the command's request": func(n *nativeSide, move func()) { n.on(n.asks(native.SideLegacy), move) },
+	} {
+		n := onNative(t)
+		set(n, func() { n.Move(other, native.SideLegacy) })
+		raw := string(n.raw)
+		if out := n.run(context.Background(), sessionmove.Command{To: native.SideLegacy, Check: true}); out.Code != sessionmove.ExitDone || !strings.HasPrefix(out.Text, "could go back: ") || string(n.raw) != raw {
+			t.Errorf("%s: the dry run ended with %d and\n%s", when, out.Code, out.Text)
 		}
-		died = true
-	})
-	out := n.goBack()
-	if !died || out.Code != sessionmove.ExitDone || !strings.Contains(out.progress, "another request has set the path to legacy. This move goes on as that one, "+other+".") {
-		t.Errorf("it ended with %d and\n%s%s", out.Code, out.progress, out.Text)
-	}
-	n.requireStart(t, begins{seq: 610, unread: "02 09:12:22"})
-	if n.asked[len(n.asked)-1].Move != 2 {
-		t.Errorf("the end was asked for as %+v", n.asked)
+		died := false
+		n.on(n.step(native.TransferStepLogins), func() {
+			record := n.record()
+			if record.TransferID != other || record.Change.TransferID != other || record.Change.Place != 2 || record.Before == nil || record.Before.Place != 1 {
+				t.Errorf("%s: the record is\n%s", when, n.raw)
+			}
+			died = true
+		})
+		out := n.goBack()
+		if !died || out.Code != sessionmove.ExitDone || !strings.Contains(out.progress, "another request has set the path to legacy. This move goes on as that one, "+other+".") {
+			t.Errorf("%s: it ended with %d and\n%s%s", when, out.Code, out.progress, out.Text)
+		}
+		n.requireStart(t, begins{seq: 610, unread: "02 09:12:22"})
+		if n.asked[len(n.asked)-1].Move != 2 {
+			t.Errorf("%s: the end was asked for as %+v", when, n.asked)
+		}
 	}
 
 	for _, tc := range []struct {
