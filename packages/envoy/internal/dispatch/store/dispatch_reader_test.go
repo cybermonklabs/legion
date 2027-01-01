@@ -684,6 +684,9 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		}
 		t.Run(history.name, func(t *testing.T) {
 			tx := readerTx(t, history.open(t))
+			if history.name == "deployed cutover late" {
+				readerSQL(t, tx, "revoke select (task_run_starts) on artifact_version_forms from dispatch_reader")
+			}
 			columns := readColumnCensus(t, tx)
 			if unread := unreadColumns(columns); len(unread) > 0 {
 				t.Errorf("reader cannot read %v on the newest schema", unread)
