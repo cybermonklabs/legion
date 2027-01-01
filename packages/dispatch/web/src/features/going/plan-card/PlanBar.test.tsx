@@ -1352,7 +1352,7 @@ test("after the run a write whose route has no Undo says it was sent and not und
   const bar = openBar();
   const done = [
     { ...comment, state: "done" as const },
-    { ...message, state: "done" as const },
+    { ...message, delivered: [{ count: 1, outcome: "sent" as const }], state: "done" as const },
   ];
   try {
     await startRun(bar);
@@ -1375,7 +1375,7 @@ test("rows Undo reversed wear the undo mark, a sent message says it stays sent, 
   const bar = openBar();
   const done = [
     { ...comment, state: "done" as const },
-    { ...message, state: "done" as const },
+    { ...message, delivered: [{ count: 1, outcome: "sent" as const }], state: "done" as const },
   ];
   bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => {
     bar.runs.set("run-1", { ...runOf(bar, "run-1"), undoable: false });
@@ -1764,10 +1764,10 @@ test("a request cut at four lines opens in full with a tap on its words, and clo
     await bar.user.click(open);
     expect(heading.className).toContain("line-clamp-4");
   } finally {
-    if (scrollHeight !== undefined)
-      Object.defineProperty(HTMLElement.prototype, "scrollHeight", scrollHeight);
-    if (clientHeight !== undefined)
-      Object.defineProperty(HTMLElement.prototype, "clientHeight", clientHeight);
+    if (scrollHeight === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
+    else Object.defineProperty(HTMLElement.prototype, "scrollHeight", scrollHeight);
+    if (clientHeight === undefined) Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+    else Object.defineProperty(HTMLElement.prototype, "clientHeight", clientHeight);
     bar.restore();
   }
 });
