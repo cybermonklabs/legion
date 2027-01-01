@@ -565,7 +565,7 @@
     "test:stall:nats": "bun test --timeout 60000 src/__tests__/nats-stall.test.ts",
     "test:stall:session": "bun test --timeout 60000 ./test/session-stall.ts",
     "test:newer-subject": "bun test --timeout 60000 src/__tests__/newer-subject-delivery.test.ts",
-    "lint": "bunx biome check src/ bin/ test/"
+    "lint": "bunx biome check --diagnostic-level=error --max-diagnostics=none src/ bin/ test/"
   },
   "dependencies": {
     "@legion/cipher-client": "workspace:*",
