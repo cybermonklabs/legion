@@ -16,6 +16,7 @@ interface PlanRowFixture {
   readonly arguments: Record<string, unknown>;
   readonly before: Record<string, unknown>;
   readonly class: string;
+  readonly editable?: readonly string[];
   readonly fields: readonly string[];
   readonly issue?: string;
   readonly item: string;
@@ -23,6 +24,8 @@ interface PlanRowFixture {
   readonly row: number;
   readonly state: string;
   readonly tool: string;
+  readonly undoable: boolean;
+  readonly values?: readonly Record<string, unknown>[];
 }
 
 function bar(page: Page): Locator {
@@ -289,6 +292,9 @@ test("the Children tab and a document page draw the plan's rows that belong to t
     name: "The sextant rota",
   });
   const rota = made.artifact.id;
+  const rotaOps = [
+    { find: "The rota is on Monday.", op: "replace", with: "The rota moves to Tuesday." },
+  ];
   await setDecisions({ picks: { [`priority:${hull}`]: "1" }, yes: ["op:priority"] });
 
   await standIn(page, (run) => ({
@@ -296,38 +302,58 @@ test("the Children tab and a document page draw the plan's rows that belong to t
     plan: planOf(run, [
       {
         after: { parent: hull, title: "Parse the footnotes" },
-        arguments: {},
+        arguments: {
+          body: { parent: hull, project: "CORE", title: "Parse the footnotes" },
+          method: "POST",
+          path: "/api/v2/issues",
+        },
         before: {},
         class: "create_plain",
-        fields: ["title"],
+        editable: ["title"],
+        fields: ["issue"],
         item: "CORE",
         needs: [],
         row: 0,
         state: "waiting",
-        tool: "dispatch_create_issue",
+        tool: "dispatch",
+        undoable: true,
       },
       {
-        after: {
-          diff: [
-            "--- a/rota.md",
-            "+++ b/rota.md",
-            "@@ -1,2 +1,2 @@",
-            "-The rota is on Monday.",
-            "+The rota moves to Tuesday.",
-          ].join("\n"),
-          summary: "The rota moves to Tuesday.",
-          title: "The sextant rota",
+        after: { ops: rotaOps, summary: "The rota moves to Tuesday." },
+        arguments: {
+          body: { ops: rotaOps, summary: "The rota moves to Tuesday." },
+          method: "POST",
+          path: `/api/v2/artifacts/${rota}/edits`,
         },
-        arguments: {},
         before: {},
-        class: "document",
-        fields: ["text"],
-        issue: hull,
-        item: rota,
+        class: "call",
+        editable: ["summary"],
+        fields: ["ops", "summary"],
+        item: `/api/v2/artifacts/${rota}/edits`,
         needs: [],
         row: 1,
         state: "waiting",
-        tool: "dispatch_edit_document",
+        tool: "dispatch",
+        undoable: true,
+        values: [
+          {
+            editable: false,
+            in: "path",
+            label: "document",
+            name: "id",
+            shown: "The sextant rota",
+            type: "string",
+            value: rota,
+          },
+          { editable: false, in: "body", label: "change", name: "ops", value: rotaOps },
+          {
+            editable: true,
+            in: "body",
+            name: "summary",
+            type: "string",
+            value: "The rota moves to Tuesday.",
+          },
+        ],
       },
     ]),
   }));
@@ -372,7 +398,7 @@ test("the Children tab and a document page draw the plan's rows that belong to t
   );
   const oldWords = drawnDocument.getByText("The rota is on Monday.");
   await expect(oldWords, "the old words before the change is opened").toBeHidden();
-  await drawnDocument.getByText("The full change").click();
+  await drawnDocument.getByText("Show the change: 1 line out, 1 line in").click();
   await expect(oldWords, "the old words of the document's change").toBeVisible();
 });
 

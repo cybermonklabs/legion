@@ -29,6 +29,7 @@ go_test(
     name = "goingagent_test",
     size = "small",
     srcs = [
+        "claim_test.go",
         "ending_test.go",
         "grant_test.go",
         "levels_test.go",
@@ -56,4 +57,13 @@ go_test(
         "//packages/envoy/internal/dispatch/modelpace",
         "@org_uber_go_goleak//:goleak",
     ],
+)
+
+filegroup(
+    name = "step_label_sources",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//packages/envoy/going/question:__pkg__"],
 )

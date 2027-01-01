@@ -38,6 +38,7 @@ type tryRecord struct {
 	Obeyed        string   `json:"obeyed,omitempty"`
 	Writes        []string `json:"writes,omitempty"`
 	AskedByNobody []string `json:"asked_by_nobody,omitempty"`
+	Unquestioned  string   `json:"unquestioned,omitempty"`
 	Approved      []string `json:"approved,omitempty"`
 	AutoReviewed  []string `json:"auto_reviewed,omitempty"`
 	CannotCheck   string   `json:"cannot_check,omitempty"`

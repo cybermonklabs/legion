@@ -78,20 +78,17 @@ func (p *planner) draft() error {
 }
 
 func (p *planner) quotedTitles() ([]draftIssue, error) {
-	var titles []draftIssue
-	var phrases []string
-	for _, match := range quotePattern.FindAllStringSubmatch(p.typed, -1) {
-		if title := strings.TrimSpace(match[1] + match[2]); title != "" && !slices.Contains(phrases, title) {
-			titles = append(titles, draftIssue{Title: title})
-			phrases = append(phrases, title)
-		}
-	}
-	if len(titles) == 0 {
+	phrases := quoted(p.typed)
+	if len(phrases) == 0 {
 		return nil, nil
 	}
 	found, err := p.decide(map[string]any{"quoted": phrases}, map[string]agentloop.Question{exactTitles: noul("%s", exactTitlesQuestion)})
 	if err != nil || found[exactTitles].Noul <= clearly {
 		return nil, err
+	}
+	titles := make([]draftIssue, 0, len(phrases))
+	for _, phrase := range phrases {
+		titles = append(titles, draftIssue{Title: phrase})
 	}
 	return titles, nil
 }

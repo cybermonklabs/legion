@@ -70,6 +70,33 @@ func TestAnEndNamesOnlyACodeTheServerHasWordsFor(t *testing.T) {
 	}
 }
 
+func TestALogLineNamesARefusalByItsCodeAndNoneOfItsWords(t *testing.T) {
+	t.Parallel()
+	refusal := &agentwire.Error{Code: apicode.AgentCallRefused.FrameName(),
+		Message: `Dispatch cannot say what the answer of "/api/v2/search-results?q=quasar+rainfall+tuesday" is made from, so a run may not read it`}
+	own := "read /api/v2/projects: unexpected end of JSON input"
+	for _, tc := range []struct {
+		name       string
+		err        error
+		key, value string
+	}{
+		{"a refusal", refusal, "refusal_code", refusal.Code},
+		{"a refusal inside another error", fmt.Errorf("plan the change: %w", refusal), "refusal_code", refusal.Code},
+		{"an error of the agent's own", errors.New(own), "error", own},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			logged := loggedError(tc.err)
+			if logged.Key != tc.key || logged.Value.String() != tc.value {
+				t.Errorf("the log says %s=%s, want %s=%s", logged.Key, logged.Value, tc.key, tc.value)
+			}
+			if strings.Contains(logged.Value.String(), "quasar") {
+				t.Errorf("the log says %s, which holds the words of a read's query", logged.Value)
+			}
+		})
+	}
+}
+
 func TestADecisionPastTheBytesACallMaySendIsNeverSentAndEndsTheRunAsTooLarge(t *testing.T) {
 	t.Parallel()
 	limit := agentwire.RequestLimit(agentwire.CallCall)

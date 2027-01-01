@@ -60,12 +60,11 @@ import { QueuedWords } from "../going/plan-card/QueuedWords";
 import { RunHead } from "../going/plan-card/RunHead";
 import { loadRunView, useRunView } from "../going/plan-card/run-view-store";
 import { ASK_OPTION_ID, DO_OPTION_ID, usePlanBar } from "../going/plan-card/usePlanBar";
-import { RunControls } from "../going/RunControls";
 import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
-import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { buildIssuePath, buildProjectPath, issueKeyPattern } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { referenceTriggerProps } from "../refs/reference-trigger";
@@ -89,7 +88,7 @@ import {
 } from "../shell/useDialog";
 import { signedInLogin } from "../writes/write-store";
 import { AskHitStatus } from "./AskHitStatus";
-import { BarBox } from "./BarBox";
+import { BarBox, BoxFoot } from "./BarBox";
 import { NEW_ISSUE_GROUP_ID, NEW_ISSUE_OPTION_ID, useNewIssueOffer } from "./NewIssueOffer";
 import { nextStep } from "./next-step";
 import { barNoteClassName, type Offer, type OfferRow } from "./offer";
@@ -135,7 +134,7 @@ const SECOND_ROW_NAMES: Readonly<Record<string, string>> = {
   [ASK_OPTION_ID]: "Ask",
   [NEW_ISSUE_OPTION_ID]: "New issue",
 };
-const ISSUE_KEY_LEAD = /^([A-Z][A-Z0-9]*-[1-9][0-9]*) (.+)$/u;
+const ISSUE_KEY_LEAD = new RegExp(`^(${issueKeyPattern}) (.+)$`, "u");
 const BAND = `flex min-w-0 items-center border-y px-3 py-1 text-xs font-semibold first:border-t-0 ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnSurfaceMuted}`;
 
 interface ActionRow {
@@ -1043,7 +1042,13 @@ function PaletteDialog({
   useCloseOnNavigation(true, onClose);
 
   const toPanel = (words: string) => {
-    askInPanel({ level: changeBar.controls?.level, line: "ask", place: scope.place, words });
+    askInPanel({
+      level: changeBar.controls?.level,
+      line: "ask",
+      mode: changeBar.controls?.mode.sent,
+      place: scope.place,
+      words,
+    });
     onClose();
   };
   const keepAtTheSide = () => {
@@ -1257,36 +1262,7 @@ function PaletteDialog({
         }
         value={changeBar.box?.value ?? query}
       />
-      {changeBar.controls === undefined ? (
-        runOpen ? (
-          <p className={`mt-1 min-h-4 text-right text-xs ${textMutedOnSurface}`} data-bar-hint="">
-            {changeBar.box?.hint.enter === false ? (
-              changeBar.box.hint.words
-            ) : (
-              <>
-                <Kbd>Enter</Kbd> {changeBar.box?.hint.words}
-              </>
-            )}
-          </p>
-        ) : null
-      ) : (
-        <RunControls
-          controls={changeBar.controls}
-          end={
-            runOpen ? (
-              <span className={`text-xs ${textMutedOnSurface}`} data-bar-hint="">
-                {changeBar.box?.hint.enter === false ? (
-                  changeBar.box.hint.words
-                ) : (
-                  <>
-                    <Kbd>Enter</Kbd> {changeBar.box?.hint.words}
-                  </>
-                )}
-              </span>
-            ) : undefined
-          }
-        />
-      )}
+      <BoxFoot controls={changeBar.controls} hint={changeBar.box?.hint} />
     </div>
   );
   return (
@@ -1326,7 +1302,7 @@ function PaletteDialog({
           {changeBar.view === undefined || runView === undefined ? null : (
             <div className="relative flex min-h-0 flex-1 flex-col">
               <runView.RunView {...changeBar.view} />
-              <NewReply onClick={changeBar.newReply} />
+              <NewReply reply={changeBar.newReply} />
             </div>
           )}
           {changeBar.view === undefined ? null : <QueuedWords queued={changeBar.queued} />}

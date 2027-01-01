@@ -16,7 +16,11 @@ func FilledForTest(t *testing.T, catalogue goingapi.Catalogue, operation goingap
 	for _, key := range issueKeys(request.Words) {
 		issues[key] = Issue{Key: key, Project: request.Project}
 	}
-	source := scripted{reads: reads, choices: choices, yes: yes, titles: written, issues: issues}
+	return filledBy(t, scripted{reads: reads, choices: choices, yes: yes, titles: written, issues: issues}, catalogue, operation, request)
+}
+
+func filledBy(t *testing.T, source scripted, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request) []string {
+	t.Helper()
 	changes, _, err := fillOperations(t.Context(), source, catalogue, operation, request)
 	var asked askError
 	switch {
@@ -104,4 +108,10 @@ func CriteriaForTest(t *testing.T, catalogue goingapi.Catalogue, operation going
 		t.Fatal(err)
 	}
 	return source.asked
+}
+
+func FilledAnsweredForTest(t *testing.T, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request, reads map[string]string, odds map[string]map[string]float64, scores map[string]float64) []string {
+	t.Helper()
+	source := scripted{reads: reads, odds: odds, scores: scores, issues: map[string]Issue{request.Issue: {Key: request.Issue, Project: request.Project}}}
+	return filledBy(t, source, catalogue, operation, request)
 }

@@ -13,10 +13,11 @@ import { SearchPalette } from "../../search/SearchPalette";
 import { searchAnswer } from "../../search/search-fixture";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { GoingOnPage } from "../page/GoingOnPage";
+import { levelOf, modeOf, wordsOf } from "../plan-card/plan-bar-fixture";
 import { changeRun } from "../plan-card/plan-fixture";
 import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
 import { resetKeptRun } from "../plan-card/run-store";
-import type { RunLevel } from "../RunControls";
+import type { ApprovalMode } from "../RunControls";
 import { resetPanel } from "./panel-store";
 import { SidePanel } from "./SidePanel";
 import { usePanelOpen } from "./side-panel-loader";
@@ -43,16 +44,6 @@ export interface Shell {
   readonly sent: Sent[];
   readonly streams: readonly HeldStream[];
   readonly user: UserEvent;
-}
-
-function levelOf(body: unknown): RunLevel {
-  const level = typeof body === "object" && body !== null ? Reflect.get(body, "level") : undefined;
-  return level === "fast" || level === "deep" ? level : "standard";
-}
-
-function wordsOf(body: unknown): string {
-  const words = typeof body === "object" && body !== null ? Reflect.get(body, "words") : "";
-  return typeof words === "string" ? words : "";
 }
 
 function Page(): ReactNode {
@@ -101,6 +92,7 @@ export function openShell({
   canChange = true,
   path = PAGE,
   saved = [],
+  savedMode = "ask",
   signedIn = true,
   tab = new Map(),
 }: {
@@ -109,6 +101,8 @@ export function openShell({
   readonly canChange?: boolean;
   readonly path?: string;
   readonly saved?: readonly ChangeRun[];
+  // The approval mode the person saved: a run whose start names none takes it.
+  readonly savedMode?: ApprovalMode;
   readonly signedIn?: boolean;
   readonly tab?: ReadonlyMap<string, string>;
 } = {}): Shell {
@@ -124,6 +118,7 @@ export function openShell({
         issues: ["DEMO-7", "DEMO-10"],
         level: levelOf(body),
         line: "ask",
+        mode: modeOf(body, savedMode),
         words: wordsOf(body),
       });
       runs.set(id, made);
@@ -149,6 +144,7 @@ export function openShell({
     spyOn(api, "search").mockResolvedValue(searchAnswer([])),
     spyOn(api, "getGoingCapability").mockResolvedValue(capability),
     spyOn(api, "getNewIssueSettings").mockResolvedValue({ label: "", session: "" }),
+    spyOn(api, "getApprovalMode").mockResolvedValue({ mode: savedMode }),
     spyOn(api, "getIssue").mockRejectedValue(
       new ApiError(404, { code: "ISSUE_NOT_FOUND", error: "no such issue" })
     ),

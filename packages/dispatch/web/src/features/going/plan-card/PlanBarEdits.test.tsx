@@ -44,13 +44,17 @@ const raised: PlanRow = planRow(0, {
     status: "in_progress",
   },
   arguments: {
-    due_date: "2027-01-09",
-    expected_sequence: 4,
-    issue: "DEMO-15",
-    labels_add: ["sextant"],
-    priority: 1,
-    status: "in_progress",
+    body: {
+      due_date: "2027-01-09",
+      expected_sequence: 4,
+      labels_add: ["sextant"],
+      priority: 1,
+      status: "in_progress",
+    },
+    method: "PATCH",
+    path: "/api/v2/issues/DEMO-15",
   },
+  editable: ["due_date", "labels_add", "priority", "status"],
   before: {
     due_date: null,
     labels: ["rota"],
@@ -60,15 +64,20 @@ const raised: PlanRow = planRow(0, {
     status: "todo",
   },
   fields: ["due_date", "labels", "priority", "status"],
-  tool: "dispatch_issue_update",
+  tool: "dispatch",
 });
 
 const assigned: PlanRow = planRow(1, {
   after: { assignee: "ada@example.com" },
-  arguments: { assignee: "ada@example.com", issue: "DEMO-15" },
+  arguments: {
+    body: { assignee: "ada@example.com" },
+    method: "PATCH",
+    path: "/api/v2/issues/DEMO-15",
+  },
+  editable: ["assignee"],
   before: { assignee: null },
   fields: ["assignee"],
-  tool: "dispatch_issue_update",
+  tool: "dispatch",
 });
 
 function reviewed(bar: Bar): readonly unknown[] {
@@ -88,6 +97,13 @@ async function pick(bar: Bar, at: number, field: string, choice: string): Promis
   await bar.user.click(row(at).getByRole("combobox", { name: field }));
   await flush();
   await bar.user.click(await screen.findByRole("option", { name: choice }));
+  await flush();
+}
+
+async function pickPerson(bar: Bar, at: number, person: string): Promise<void> {
+  await bar.user.click(row(at).getByRole("button", { name: /^Assignee /u }));
+  await screen.findByRole("combobox", { name: "Search people" });
+  await bar.user.click(await screen.findByRole("option", { name: person }));
   await flush();
 }
 
@@ -249,10 +265,15 @@ test("arrows, Enter and Esc in the label picker work the picker, and do not send
 test("a labels row opens the label picker with the labels the row sets", async () => {
   const set = planRow(0, {
     after: { labels: ["rota", "compass"] },
-    arguments: { issue: "DEMO-15", labels: ["rota", "compass"] },
+    arguments: {
+      body: { labels: ["rota", "compass"] },
+      method: "PATCH",
+      path: "/api/v2/issues/DEMO-15",
+    },
+    editable: ["labels"],
     before: { labels: ["rota"] },
     fields: ["labels"],
-    tool: "dispatch_issue_update",
+    tool: "dispatch",
   });
   const bar = openBar();
   const labels = projectLabels();
@@ -274,6 +295,42 @@ test("a labels row opens the label picker with the labels the row sets", async (
   }
 });
 
+test("a label whose name holds a comma stays one label, proposed or picked", async () => {
+  const set = planRow(0, {
+    after: { labels: ["needs, review"] },
+    arguments: {
+      body: { labels: ["needs, review"] },
+      method: "PATCH",
+      path: "/api/v2/issues/DEMO-15",
+    },
+    editable: ["labels"],
+    before: { labels: [] },
+    fields: ["labels"],
+    tool: "dispatch",
+  });
+  const bar = openBar();
+  const labels = spyOn(api, "getProjectLabels").mockResolvedValue({
+    labels: ["needs, review", "rota", "wait, then ship"],
+  });
+  try {
+    await planSeen(bar, changePlan([set]));
+    await openEditors(bar, 0);
+    const group = within(row(0).getByRole("group", { name: "Labels" }));
+    expect(group.getByText("needs, review")).toBeTruthy();
+    await pickLabel(bar, 0, "Labels", "wait, then ship");
+    await bar.user.click(within(runView()).getByRole("button", { name: /^Approve/u }));
+    await flush();
+    expect(reviewed(bar)).toEqual([
+      expect.objectContaining({
+        rows: [{ row: 0, tick: true, values: { labels: ["needs, review", "wait, then ship"] } }],
+      }),
+    ]);
+  } finally {
+    labels.mockRestore();
+    bar.restore();
+  }
+});
+
 test("a row the person edited says Edited, a row they did not edit does not, and a value put back takes the mark away", async () => {
   const people = spyOn(api, "listUsers").mockResolvedValue([
     { login: "ada@example.com" },
@@ -288,7 +345,7 @@ test("a row the person edited says Edited, a row they did not edit does not, and
     expect(row(0).getByText("Edited")).toBeTruthy();
     expect(row(1).queryByText("Edited")).toBeNull();
     await openEditors(bar, 1);
-    await pick(bar, 1, "Assignee", "grace@example.com");
+    await pickPerson(bar, 1, "grace@example.com");
     expect(row(1).getByText("Edited")).toBeTruthy();
     await pick(bar, 0, "Status", "In progress");
     expect(row(0).queryByText("Edited")).toBeNull();
@@ -301,10 +358,15 @@ test("a row the person edited says Edited, a row they did not edit does not, and
 test("a components row picks where its components come from, and asks for the ids or the reason that needs", async () => {
   const unattached = planRow(0, {
     after: { components: { mode: "none", reason: "Process work" } },
-    arguments: { components: { mode: "none", reason: "Process work" }, issue: "DEMO-15" },
+    arguments: {
+      body: { components: { mode: "none", reason: "Process work" } },
+      method: "PATCH",
+      path: "/api/v2/issues/DEMO-15",
+    },
+    editable: ["components"],
     before: { components: { ids: ["web"], mode: "explicit" } },
     fields: ["components"],
-    tool: "dispatch_issue_update",
+    tool: "dispatch",
   });
   const bar = openBar();
   try {
@@ -337,10 +399,11 @@ test("a components row picks where its components come from, and asks for the id
 test("a value the server would refuse says what to write and holds Approve", async () => {
   const moved = planRow(0, {
     after: { parent: "DEMO-1" },
-    arguments: { issue: "DEMO-15", parent: "DEMO-1" },
+    arguments: { body: { parent: "DEMO-1" }, method: "PATCH", path: "/api/v2/issues/DEMO-15" },
+    editable: ["parent"],
     before: { parent: null },
     fields: ["parent"],
-    tool: "dispatch_issue_update",
+    tool: "dispatch",
   });
   const bar = openBar();
   try {
@@ -369,9 +432,9 @@ test("the assignee picker lists the people of Dispatch, and Unassigned clears th
   try {
     await planSeen(bar, changePlan([assigned]));
     await openEditors(bar, 1);
-    await pick(bar, 1, "Assignee", "grace@example.com");
+    await pickPerson(bar, 1, "grace@example.com");
     expect(planRowElement(1).textContent).toContain("grace@example.com");
-    await pick(bar, 1, "Assignee", "Unassigned");
+    await pickPerson(bar, 1, "Unassigned");
     await bar.user.click(within(runView()).getByRole("button", { name: /^Approve/u }));
     await flush();
     expect(reviewed(bar)).toEqual([
@@ -386,13 +449,18 @@ test("the assignee picker lists the people of Dispatch, and Unassigned clears th
 test("a value of a new issue opens beside its title, and goes with the title", async () => {
   const filed = planRow(0, {
     after: { priority: 2, title: "Parse footnotes" },
-    arguments: { priority: 2, project: "DEMO", title: "Parse footnotes" },
+    arguments: {
+      body: { priority: 2, project: "DEMO", title: "Parse footnotes" },
+      method: "POST",
+      path: "/api/v2/issues",
+    },
+    editable: ["priority", "project", "title"],
     before: null,
     class: "create_plain",
     fields: ["issue"],
     issue: undefined,
     item: "DEMO",
-    tool: "dispatch_issue",
+    tool: "dispatch",
   });
   const bar = openBar();
   try {
@@ -514,10 +582,11 @@ test("a letter on a row's tick puts the focus in the box with that letter", asyn
 test("E and letters with a modifier key on a tick, or typed inside an open editor, neither open an editor nor move the focus", async () => {
   const moved = planRow(0, {
     after: { parent: "DEMO-1" },
-    arguments: { issue: "DEMO-15", parent: "DEMO-1" },
+    arguments: { body: { parent: "DEMO-1" }, method: "PATCH", path: "/api/v2/issues/DEMO-15" },
+    editable: ["parent"],
     before: { parent: null },
     fields: ["parent"],
-    tool: "dispatch_issue_update",
+    tool: "dispatch",
   });
   const bar = openBar();
   try {

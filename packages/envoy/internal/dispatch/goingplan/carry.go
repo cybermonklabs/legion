@@ -100,7 +100,7 @@ func MarkCarried(built *Plan, plan Plan, from []int, landings []Landing) error {
 		}
 		row := &built.Rows[at]
 		row.OutcomeUnknown = approved.State == "unknown"
-		row.ChangedSinceApproval = len(callRefs(call)) == 0 && !SameSinceShown(approved, row.Observation, plan, landings)
+		row.ChangedSinceApproval = len(callRefs(call, approved.Needs)) == 0 && !SameSinceShown(approved, row.Observation, plan, landings)
 	}
 	built.Version = ""
 	var err error
