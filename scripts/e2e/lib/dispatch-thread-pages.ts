@@ -345,7 +345,11 @@ function commentOnPersonPage(row: CommentRow): "on" | "off" | "either" {
   ) {
     return "on";
   }
-  return entries.some((entry) => typeof entry.reply_block?.deleted_at === "string")
+  return entries.some(
+    (entry) =>
+      typeof entry.reply_block?.deleted_at === "string" ||
+      (typeof entry.body === "string" && entry.body.includes("dispatch://person/"))
+  )
     ? "either"
     : "off";
 }
@@ -382,15 +386,21 @@ function commentPage(person: "in" | "none"): PageRead {
     list: "comments",
     page: `comments?order=activity&person=${person}`,
     rows: (lists) => commentThreads(listOf(lists, "comments")),
-    select: (lists) =>
-      [...commentThreads(listOf(lists, "comments"))]
+    select: (lists, issue) => {
+      const daemon = `legion-daemon:${issueProject(issue)}`;
+      return [...commentThreads(listOf(lists, "comments"))]
         .flatMap(([id, row]): Selected[] => {
+          const root = row.comment;
+          if (root.anchor === null && root.author.kind === "session" && root.author.id === daemon) {
+            return [];
+          }
           const on = commentOnPersonPage(row);
           if (on === off) return [];
           const at = newest([row.comment, ...row.replies].map((entry) => entry.created_at));
           return [{ at, either: on === "either", id }];
         })
-        .sort(byActivity),
+        .sort(byActivity);
+    },
   };
 }
 

@@ -261,11 +261,35 @@ func TestCommentThreadPagesOfPeopleAndOfNoPersonSplitTheThreads(t *testing.T) {
 	for i := range 25 {
 		agents = append([]string{create(fmt.Sprintf("New agent comment %d", i), "", nil, 11+i)}, agents...)
 	}
-	people := []string{quoted, anchored, answered, person}
-	agents = append(agents, ownedID, unanchored, block)
+	apitest.SeedPeople(t, db, "alice")
+	named := create("An agent's root that a reply names a person in", "", nil, 36)
+	naming := create("[@Alice](dispatch://person/alice), the replay reads the last checkpoint.", "",
+		map[string]any{"reply_to": named, "actor": replier}, 37)
+	var recorded bool
+	if err := db.Pool.QueryRow(t.Context(), `select exists (select from item_person_mentions where comment_id = $1::uuid and login = 'alice')`,
+		naming).Scan(&recorded); err != nil || !recorded {
+		t.Fatalf("the fixture decides nothing: the agent's reply names alice, recorded %t (%v)", recorded, err)
+	}
+	mentioning := create("An agent's root that a reply mentions an agent in", "", nil, 38)
+	mention := create("@agent-replier, is the replay done?", "", map[string]any{
+		"reply_to": mentioning, "mentions": []map[string]any{{"target": "session:agent-replier"}},
+	}, 39)
+	var agentMentions, personMentions int
+	if err := db.Pool.QueryRow(t.Context(), `select (select count(*) from comment_mentions where comment_id = $1::uuid),
+		(select count(*) from item_person_mentions where comment_id = $1::uuid)`, mention).Scan(&agentMentions, &personMentions); err != nil ||
+		agentMentions != 1 || personMentions != 0 {
+		t.Fatalf("the fixture decides nothing: the reply mentions %d agents and %d people (%v), want 1 and 0", agentMentions, personMentions, err)
+	}
+	daemon := model.Actor{Kind: "session", ID: core.LegionDaemonSessionOf(issue.Key)}
+	notices := []string{}
+	for i := range 21 {
+		notices = append([]string{create(fmt.Sprintf("The nightly sweep's notice %d", i), "", map[string]any{"actor": daemon}, 40+i)}, notices...)
+	}
+	people := []string{named, quoted, anchored, answered, person}
+	agents = append(append([]string{mentioning}, agents...), ownedID, unanchored, block)
 	requirePageIDs(t, h, target, "comments", "&person=in", 2, people...)
 	requirePageIDs(t, h, target, "comments", "&person=none", 20, agents...)
-	requirePageIDs(t, h, target, "comments", "", 20, append(slices.Clone(agents), people...)...)
+	requirePageIDs(t, h, target, "comments", "", 20, slices.Concat(notices, []string{mentioning, named}, agents[1:], people[1:])...)
 	apitest.DeleteThreadComment(t, h, quoted, "")
 	requirePageIDs(t, h, target, "comments", "&person=in", 2, people...)
 	requirePageIDs(t, h, target, "comments", "&person=none", 20, agents...)

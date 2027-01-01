@@ -2842,6 +2842,7 @@ test("Agents lists the issue's handoffs among its agent threads by time, opens o
 async function seedAgentThreads(count: number): Promise<{
   readonly key: string;
   readonly messages: readonly string[];
+  readonly named: string;
   readonly newest: readonly string[];
   readonly person: string;
 }> {
@@ -2851,6 +2852,11 @@ async function seedAgentThreads(count: number): Promise<{
   const person = await createComment(issue.key, {
     body: "The mirror's clock setting needs a better name.",
   });
+  const named = await createComment(
+    issue.key,
+    { body: "[@Alice](dispatch://person/alice), the replay reads the last checkpoint." },
+    asSession()
+  );
   const created: string[] = [];
   const messages: string[] = [];
   for (let index = 1; index <= count; index += 1) {
@@ -2875,9 +2881,17 @@ async function seedAgentThreads(count: number): Promise<{
       messages.push(message.id);
     }
   }
+  const daemon = {
+    actor: { id: "legion-daemon:CORE", kind: "session" as const },
+    as: "agent" as const,
+  };
+  for (let index = 1; index <= 21; index += 1) {
+    await createComment(issue.key, { body: `The nightly sweep's notice ${index}.` }, daemon);
+  }
   return {
     key: issue.key,
     messages: [...messages].reverse(),
+    named: named.id,
     newest: [...created].reverse(),
     person: person.id,
   };
@@ -2944,21 +2958,24 @@ async function expectAgentsListBothKinds(
 
     await page.goto(threadsAt(seeded.key));
     await expect
-      .poll(() => rowKeys(page), `All holds the person's comment and no agent's thread ${at}`)
-      .toEqual([replyRowId(seeded.person)]);
+      .poll(
+        () => rowKeys(page),
+        `All holds the person's comment and the agent's comment that names a person, and no other agent's thread ${at}`
+      )
+      .toEqual([replyRowId(seeded.named), replyRowId(seeded.person)]);
   } finally {
     await alice.close();
   }
 }
 
-// SLOW(>=2s): it seeds 43 agent threads and reads every page of Agents.
+// SLOW(>=2s): it seeds 43 agent threads and 21 notices of the daemon, and reads every page of Agents.
 test("Agents lists the agents' comments beside their messages, 20 at a time across both, with the unread mark and a Retry for a refused read, and All holds none of them, at 1440 px", async ({
   browser,
 }) => {
   await expectAgentsListBothKinds(browser, { height: 900, width: 1440 });
 });
 
-// SLOW(>=2s): it seeds 43 agent threads and reads every page of Agents.
+// SLOW(>=2s): it seeds 43 agent threads and 21 notices of the daemon, and reads every page of Agents.
 test("Agents lists the agents' comments beside their messages, 20 at a time across both, with the unread mark and a Retry for a refused read, and All holds none of them, at 390 px", async ({
   browser,
 }) => {
