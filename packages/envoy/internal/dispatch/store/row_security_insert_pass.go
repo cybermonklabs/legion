@@ -3,7 +3,6 @@
 package store
 
 import (
-	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -88,9 +87,7 @@ func insertPassSQL(classes RowSecurityList) (string, error) {
 
 // RowSecurityInsertPassSQL renders the propagations of insertPassTables, whose inserts look for no earlier row.
 func RowSecurityInsertPassSQL() (string, error) {
-	classes := contentNewestRegistry()
-	maps.Copy(classes, droppedTables)
-	sql, err := insertPassSQL(classes)
+	sql, err := insertPassSQL(contentBeforeDirectPosts())
 	return triggersAtOnce(insertPassHead + sql), err
 }
 

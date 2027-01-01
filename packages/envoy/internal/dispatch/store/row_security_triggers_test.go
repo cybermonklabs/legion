@@ -117,7 +117,7 @@ func TestAFunctionWithOnePlanLooksUpNoKeyThatALooserIndexServes(t *testing.T) {
 	}
 }
 
-const lastWithTheEditQueue = 20270101125500
+const lastWithTheEditQueue = 20270101140943
 
 func TestTheOnePlanFilesPassOverAStampThatAServerDropped(t *testing.T) {
 	t.Parallel()
@@ -452,7 +452,7 @@ func TestEachKeyFunctionHasOnePlanOrAReason(t *testing.T) {
 	}
 
 	for _, function := range onePlanFunctions {
-		name, stamp := strings.CutSuffix(function, "_row_security_stamp()")
+		name, stamp := tableOfStamp(function)
 		if !stamp {
 			continue
 		}
@@ -460,7 +460,7 @@ func TestEachKeyFunctionHasOnePlanOrAReason(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(rendered, onePlanSettings+" as $$") {
+		if strings.Count(rendered, onePlanSettings+" as $$") != strings.Count(rendered, "_row_security_stamp() returns trigger") {
 			t.Errorf("the generator renders %s without its settings, so a migration that replaces it would lose them", function)
 		}
 	}

@@ -615,6 +615,7 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
+  `pass moved-post-writers-copy` (while this build's receipt is missing and the pass has left nothing open),
   `pass workflow-step-order-fill` (until the fill is done),
   `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
   `pass parent-status-repair` (with a project in
@@ -1853,7 +1854,8 @@ files and configuration that its servers will use:
    It refuses a `text_trees` that a rollback left a plain
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
-   release passes in this order: the workflow step order fill, the workflow task attempt keys fill,
+   release passes in this order: the copy of what messages say about their writers,
+   the workflow step order fill, the workflow task attempt keys fill,
    the parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
    project owners pass, and the dashboard assets' publication and pruning. It logs how many asks
    are outside the anchor artifact index, zero included. After the release passes, it builds the
@@ -2183,6 +2185,16 @@ the step off only logs a warning for that count.
 
 What most of the release passes leave, and how some of them fail:
 
+- The copy of what messages say about their writers gives each comment that was made from a message, and each delivery attempt of one,
+  what the message says about who wrote it.
+  It commits up to 50 rows at a time, looks again at each release, and records a receipt in `release_pass_receipts` for this build.
+  It does not wait for the key fill.
+  The row `moved_post_writers` in `key_fills` has its `done_at` once the comments and attempts that stand lack nothing,
+  and the last step of the key fill waits for it.
+  A batch that meets the statement's time limit is tried again at half its size.
+  Where one post alone meets it, `migrate` logs that post as `stopped_at` and goes on, the row stays open,
+  and there is no receipt until a later release has brought the rest.
+  With the receipt, `migrate` logs "the pass has its receipt" and `"pass":"moved-post-writers-copy"`.
 - The workflow step order fill indexes runs stored before the triggers were installed. It commits
   each batch of up to 128 runs with the cursor. If `migrate` stops before the fill is done, run it
   again with the same database. The triggers index writes from serving versions while the fill runs.

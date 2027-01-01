@@ -99,7 +99,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261231202300_graph_edges_block_membership": {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
-		"20270101133004_drop_repo_projects": {
+		"20270101142004_drop_repo_projects": {
 			"projects":      {"AccessExclusiveLock"},
 			"repo_projects": {"AccessExclusiveLock"},
 		},

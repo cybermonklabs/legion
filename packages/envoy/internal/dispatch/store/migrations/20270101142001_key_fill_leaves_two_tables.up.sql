@@ -1,4 +1,4 @@
--- 20270101133001_key_fill_leaves_two_tables.up.sql
+-- 20270101142001_key_fill_leaves_two_tables.up.sql
 --
 -- The key fill walks doc_conditional_edit_queue and project_role_holder_marks no more, and an update of a document passes
 -- its keys on to doc_conditional_edit_queue no more. The files after this one drop both tables. This file comes first,
@@ -71,7 +71,7 @@ end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'comments' = any(started)) then
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then
-  perform 1 from public.comments t, (select (new).*) p where p.id = t.artifact_id order by t.id for update of t;
+  perform 1 from public.comments t, (select (new).*) p where p.id = t.artifact_id order by t.created_at, t.id for update of t;
 end if;
 update public.comments t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
 get diagnostics passed = row_count;
@@ -81,7 +81,7 @@ end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'comments' = any(started)) then
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then
-  perform 1 from public.comments t, (select (old).*) p where p.id = t.artifact_id order by t.id for update of t;
+  perform 1 from public.comments t, (select (old).*) p where p.id = t.artifact_id order by t.created_at, t.id for update of t;
 end if;
 update public.comments t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
 get diagnostics passed = row_count;
