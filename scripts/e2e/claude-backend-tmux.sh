@@ -118,6 +118,24 @@
 
 set -Eeuo pipefail
 
+usage() {
+  echo "usage: claude-backend-tmux.sh [--kit DIR] [--case restart|stop [--control]], see scripts/e2e/docs/claude-backend-tmux.md" >&2
+  exit 2
+}
+launcher_case='' control='' kit='' case_quiet=600
+for ((i = 1; i <= $#; i++)); do
+  case ${!i} in
+    --control) control=yes ;;
+    --case | --kit)
+      name=${!i#--} i=$((i + 1))
+      [ "$i" -le $# ] || usage
+      if [ "$name" = kit ]; then kit=${!i}; else launcher_case=${!i}; fi
+      ;;
+    *) usage ;;
+  esac
+done
+case $launcher_case:$control in : | restart: | restart:yes | stop: | stop:yes) ;; *) usage ;; esac
+[ -z "$kit" ] || kit=$(cd "$kit" && pwd)
 
 # shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
 . "$(dirname "$0")/lib/subreaper.sh"
@@ -220,6 +238,8 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/leftovers.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/claude-transcript.sh
 . "$root/scripts/e2e/lib/claude-transcript.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/launcher-cases.sh
+. "$root/scripts/e2e/lib/launcher-cases.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/model-endpoint.sh
 . "$root/scripts/e2e/lib/model-endpoint.sh"
 # shellcheck source-path=SCRIPTDIR source=../../packages/envoy/scripts/lib/nats-host.sh
@@ -357,10 +377,12 @@ resolve_claude_code() {
 write_legion_config() {
   local -a pane_env=()
   [ -z "$model_base_url" ] || pane_env+=("ANTHROPIC_BASE_URL=$model_base_url")
+  [ -z "$launcher_case" ] || pane_env+=("ANTHROPIC_MODEL=$claude_model")
   [ "$github_route" != proxy ] || pane_env+=("GIT_SSL_CAINFO=$airlock_bundle")
   {
     scratch_legion_config
     printf 'worker_backends:\n  implementer: claude\n'
+    [ -z "$launcher_case" ] || launcher_case_config
     cat "$work/github-apps.yaml"
     scratch_pane_env "${pane_env[@]}"
   } >"$work/legion.yaml"
@@ -391,9 +413,12 @@ write_claude_route() {
 
 agent_descendant() {
   local shim agent
+  local -a args=()
   shim=$(pane_shim "$1") || { printf '%s\n' "$shim"; return 1; }
   if child_running "$shim" "$work/legion" >/dev/null; then
     agent=$(claude_pid "$1") || { printf '%s\n' "$agent"; return 1; }
+  elif process_args "$shim" args && [ "${args[2]-}" = launcher ]; then
+    agent=$(launcher_agent "$shim") || { printf '%s\n' "$agent"; return 1; }
   else
     agent=$(launched "$shim" "$omp_exe") || { printf '%s\n' "$agent"; return 1; }
   fi
@@ -754,11 +779,13 @@ begin rig
   printf 'X-Dispatch-User: %s\n' "$proof_human_user" >"$work/dispatch-human-header" &&
   head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/operator-token")
 chmod 0600 "$work"/*token "$work"/*-header
-(cd "$root/packages/daemon" && go build -o "$work/legion" ./cmd/legion && go build -o "$work/legiond" ./cmd/legiond)
-(cd "$root/packages/envoy" && go build -o "$work/envoy-listener" ./cmd/listener && go build -tags testhooks -o "$work/envoy-dispatch" ./cmd/dispatch &&
-  go build $(scripts/nats-server-stamp.sh) -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
-built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" "$work/legiond" "$work/envoy-listener" "$work/envoy-dispatch") || fail "lib/built-from.sh could not say what the run built"
-while IFS= read -r line; do note "$line"; done <<<"$built"
+if [ -n "$kit" ]; then
+  take_kit "$kit"
+else
+  bash "$root/scripts/e2e/lib/claude-backend-kit.sh" "$work" || fail "the run's Go programs did not build (above)"
+  built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" "$work/legiond" "$work/envoy-listener" "$work/envoy-dispatch") || fail "lib/built-from.sh could not say what the run built"
+  while IFS= read -r line; do note "$line"; done <<<"$built"
+fi
 start_postgres
 start_nats
 note "Postgres: $rig_postgres; NATS: $rig_nats, on $nats_host:$port_nats"
@@ -811,10 +838,13 @@ until a Dispatch message from the proof asks you to. A reminder that your phase 
 answered the same way, with one line and no tool, until that message comes.
 EOF
 
+launcher_env=()
+if [ -n "$launcher_case" ]; then
+  launcher_case_instructions
+  launcher_programs
+fi
 
-
-
-start_daemon LEGION_CLAUDE_PATH="$claude_bin" LEGION_CLAUDE_PLUGIN_DIR="$work/claude-envoy"
+start_daemon LEGION_CLAUDE_PATH="$claude_bin" LEGION_CLAUDE_PLUGIN_DIR="$work/claude-envoy" "${launcher_env[@]}"
 note "project $project, profile $profile, plugins $(jq -r '.name + "@" + .version' "$envoy_manifest") and $(jq -r '.name + "@" + .version' "$manifest"), NATS/Dispatch/daemon ports $port_nats/$port_dispatch/$port_daemon"
 
 
@@ -825,6 +855,13 @@ pane_watcher </dev/null &
 watcher_pid=$!
 set +m
 pass
+
+if [ -n "$launcher_case" ]; then
+  run_launcher_case
+  ok=1
+  echo "claude backend e2e: PASS (case $launcher_case${control:+, its control})"
+  exit 0
+fi
 
 begin admission
 issue=$(new_issue "Claude Code implementer proof")

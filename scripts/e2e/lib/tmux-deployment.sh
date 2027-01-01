@@ -50,11 +50,16 @@ start_postgres() {
 start_nats() {
   local nats_version
   claim_nats_host "$work" || fail "no loopback address could be claimed for NATS (above)"
-  nats_version=$(GOWORK=off go -C "$root/packages/envoy" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) ||
-    fail "go list could not read the nats-server version packages/envoy/go.mod pins"
-  [ -n "$nats_version" ] || fail "go list read no nats-server version from packages/envoy/go.mod"
-  build_nats_server "$root/packages/envoy" "$nats_version" "$work/nats-server" ||
-    fail "nats-server $nats_version, the version packages/envoy pins, did not build (above)"
+  if [ -x "$work/nats-server" ]; then
+    nats_version=$("$work/nats-server" --version) || fail "$work/nats-server does not run"
+    nats_version=v${nats_version##*v}
+  else
+    nats_version=$(GOWORK=off go -C "$root/packages/envoy" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) ||
+      fail "go list could not read the nats-server version packages/envoy/go.mod pins"
+    [ -n "$nats_version" ] || fail "go list read no nats-server version from packages/envoy/go.mod"
+    build_nats_server "$root/packages/envoy" "$nats_version" "$work/nats-server" ||
+      fail "nats-server $nats_version, the version packages/envoy pins, did not build (above)"
+  fi
   mkdir -p "$work/nats-store"
   start_process nats "$work/nats-server" -js -a "$nats_host" -p -1 -sd "$work/nats-store"
   await_start nats "$nats_pid" 60 "NATS (nats-server $nats_version) to be ready" grep -q 'Server is ready' "$evidence/logs/nats.log"
@@ -161,7 +166,7 @@ start_dispatch() {
 
 start_daemon() {
   local -a daemon=(env "${dispatch_broker_daemon_env[@]}" "$work/legion" start --config "$work/legion.yaml")
-  keep_port daemon_keeper port_daemon
+  [ -n "${rig_keeper_socket[daemon_keeper]:-}" ] || keep_port daemon_keeper port_daemon
   write_legion_config
   if [ "$github_route" = proxy ]; then
     airlock_daemon_run "${role_issue:+$role_issue: }$deployment_label runs its Legion daemon as the implement App on $repo through the airlock proxy"
