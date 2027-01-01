@@ -333,8 +333,7 @@ func TestAKeptPlanNamesNoHiddenIssue(t *testing.T) {
 			t.Fatalf("while every project is public, the repeat answers %d %s, want the kept plan with %s, %s", again.Code, again.Body.String(), plant.name, plant.held)
 		}
 	}
-	apitest.SeedExec(t, tour.Database, "the other project is a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'
-		where key = split_part($1, '-', 1)`, hidden)
+	hideProjectOf(t, tour.Database, hidden)
 	for _, plant := range plants {
 		if again := tour.Send(t, route, request, plant.key); !isKeptAnswer(again, http.StatusOK) || again.Body.String() != plant.want {
 			t.Errorf("the repeat answers %d %q, want the kept plan without %s of %s and with every other byte, %q", again.Code, again.Body.String(), plant.name, hidden, plant.want)
@@ -430,8 +429,7 @@ func TestAKeptPlanHoldsNoInputThatAHiddenIssueDelivered(t *testing.T) {
 	if again := tour.Send(t, route, request, key); !isKeptAnswer(again, http.StatusOK) || !strings.Contains(again.Body.String(), `"evidence":"`+evidence+`"`) {
 		t.Fatalf("while every project is public, the repeat answers %d %s, want the kept plan with the input %s", again.Code, again.Body.String(), input)
 	}
-	apitest.SeedExec(t, tour.Database, "the other project is a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'
-		where key = split_part($1, '-', 1)`, hidden)
+	hideProjectOf(t, tour.Database, hidden)
 	again, read := tour.Send(t, route, request, key), workflow()
 	if !isKeptAnswer(again, http.StatusOK) {
 		t.Fatalf("the repeat answers %d %s, want the kept plan", again.Code, again.Body.String())

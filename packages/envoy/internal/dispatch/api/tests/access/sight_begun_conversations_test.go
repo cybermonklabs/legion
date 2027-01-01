@@ -539,6 +539,9 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 		if response.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" || !reflect.DeepEqual(again, committed) {
 			t.Errorf("HIDDEN is private again: the repeat by %s answers %s, want the attempt as it was committed and no recipient", path, response.Body.String())
 		}
+		if !strings.HasSuffix(response.Body.String(), "}\n") {
+			t.Errorf("HIDDEN is private again: the repeat by %s ends with %q, want the kept answer's end, %q", path, response.Body.String()[max(0, response.Body.Len()-2):], "}\n")
+		}
 		turn(model.ProjectPublic)
 	}
 }

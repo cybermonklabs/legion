@@ -7,7 +7,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -20,6 +19,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -31,8 +31,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 var requestWords = regexp.MustCompile(`[A-Za-z0-9][A-Za-z0-9_-]*`)
@@ -249,6 +251,90 @@ func firstRowReason(t *testing.T, body []byte) string {
 	return row.Reason
 }
 
+const hideProjectOfIssue = `update projects set owner = 'stranger@example.com', visibility = 'private' where key = split_part($1, '-', 1)`
+
+func hideProjectOf(t *testing.T, database *store.Store, issue string) {
+	t.Helper()
+	apitest.SeedExec(t, database, "the project of "+issue+" is a stranger's", hideProjectOfIssue, issue)
+}
+
+type keyedReview struct {
+	w      testserver.CommandWitness
+	path   string
+	plan   goingplan.Plan
+	review []byte
+	key    string
+	first  *httptest.ResponseRecorder
+}
+
+func rejectUnderKey(t *testing.T, w testserver.CommandWitness, path string) keyedReview {
+	t.Helper()
+	plan := w.ReadPlan(t, path)
+	review, err := json.Marshal(map[string]any{"decision": "reject", "plan": plan.Number, "version": plan.Version})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := keyedReview{w: w, path: path, plan: plan, review: review, key: uuid.NewString()}
+	kept.first = kept.send(false)
+	requireWritten(t, "reject the plan", kept.first, http.StatusOK)
+	return kept
+}
+
+func (k keyedReview) send(prefer bool) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(http.MethodPut, k.path+"/plan-review", bytes.NewReader(k.review))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set(contracts.IdempotencyKeyHeader, k.key)
+	if prefer {
+		request.Header.Set("Prefer", core.RecipientPreference)
+	}
+	answer := httptest.NewRecorder()
+	k.w.Alice.ServeHTTP(answer, request)
+	return answer
+}
+
+func (k keyedReview) again() *httptest.ResponseRecorder {
+	return k.send(false)
+}
+
+func (k keyedReview) read(t *testing.T) *httptest.ResponseRecorder {
+	t.Helper()
+	return apitest.DispatchRequest(t, k.w.Alice, http.MethodGet, k.path+"/plan", nil, "")
+}
+
+func proposeParentMove(t *testing.T, w testserver.CommandWitness, issue, parent string) string {
+	t.Helper()
+	apitest.RequireCommandStatus(t, "put "+issue+" under "+parent, apitest.DispatchRequest(t, w.Alice, http.MethodPatch,
+		"/api/v2/issues/"+issue, map[string]string{"parent": parent}, ""), http.StatusOK)
+	harbour := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v2/issues", map[string]string{
+		"project": apitest.CommandWitnessProject, "title": "Harbour route",
+	}, "")
+	apitest.RequireCommandStatus(t, "file the harbour route", harbour, http.StatusCreated)
+	change := agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: apitest.CommandJSON(t, map[string]string{
+		"issue": issue, "parent": apitest.DecodeBody[struct{ Key string }](t, harbour).Key,
+	})}
+	path, _ := w.Propose(t, "Move the ferry route under the harbour route", change)
+	return path
+}
+
+func changeAtTheRunRead(t *testing.T, gate *storetest.StatementGate, database *store.Store, sql string, args ...any) (ran func()) {
+	var err error
+	read := false
+	gate.Arm(func(data pgx.TraceQueryStartData) bool { return strings.Contains(data.SQL, "from going_runs r where") },
+		func(context.Context, *pgx.Conn) {
+			read = true
+			_, err = database.Pool.Exec(t.Context(), sql, args...)
+		})
+	return func() {
+		t.Helper()
+		if !read {
+			t.Fatal("the repeat read no run")
+		}
+		if err != nil {
+			t.Fatalf("change what the person sees as the repeat reads the run: %v", err)
+		}
+	}
+}
+
 // TestARepeatNamesNoOtherProjectThatItsCallerNoLongerSees1 and the three tests after it each walk a quarter of the
 // tour's keyed writes as TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden does, but hide only the projects that a
 // request does not name. Its own project stays in its caller's sight, so the repeat passes every check of that project,
@@ -284,17 +370,11 @@ func TestARepeatedReviewNamesNoIssueThatItsPersonNoLongerSees(t *testing.T) {
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original chart")
 	other := testserver.CreateTestIssue(t, w.Bob, "VAULT", "Private chart")
 	path, _ := w.Propose(t, "Rename the chart", apitest.E4Rename(t, issue, "Renamed chart"))
-	plan := w.ReadPlan(t, path)
-	review, key := map[string]any{"decision": "reject", "plan": plan.Number, "version": plan.Version}, uuid.NewString()
-	send := func() *httptest.ResponseRecorder {
-		return apitest.KeyedRequest(t, w.Alice, http.MethodPut, path+"/plan-review", review, "", key)
-	}
+	review := rejectUnderKey(t, w, path)
 	read := func() []byte {
-		return apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, "").Body.Bytes()
+		return review.read(t).Body.Bytes()
 	}
-	first := send()
-	requireWritten(t, "reject the plan", first, http.StatusOK)
-	whole, needs := first.Body.String(), `"needs":[]`
+	whole, needs := review.first.Body.String(), `"needs":[]`
 	if !strings.Contains(whole, `"write_recipients"`) || !strings.Contains(whole, `"titles":{`) || !strings.Contains(whole, needs) {
 		t.Fatalf("the review answers no recipients, titles or row needs: %s", whole)
 	}
@@ -305,19 +385,19 @@ func TestARepeatedReviewNamesNoIssueThatItsPersonNoLongerSees(t *testing.T) {
 	}
 	apitest.SeedExec(t, w.Db, "the row's landing, refused in words that name an issue of another project",
 		`insert into going_plan_landings (run_id, plan, row, step, call, answer) values ($1::uuid, $2, $3, 1, 1, $4::jsonb)`,
-		plan.Run, plan.Number, plan.Rows[0].Number, string(landed))
+		review.plan.Run, review.plan.Number, review.plan.Rows[0].Number, string(landed))
 	if told := firstRowReason(t, read()); told != reason {
 		t.Fatalf("while the other project is public, a fresh read of the plan tells the row's reason %q, want the landing's %q", told, reason)
 	}
 	held := strings.Replace(strings.Replace(whole, `"titles":{`, fmt.Sprintf(`"titles":{%q:"Private chart",`, other), 1),
 		needs, needs+fmt.Sprintf(`,"reason":%q`, reason), 1)
 	apitest.SeedExec(t, w.Db, "the kept review names an issue of another project and its title",
-		`update request_keys set response = convert_to($2, 'UTF8') where idempotency_key like '%' || $1`, key, held)
-	if again := send(); !isKeptAnswer(again, http.StatusOK) || !apitest.JsonEqual(t, again.Body.Bytes(), held) {
+		`update request_keys set response = convert_to($2, 'UTF8') where idempotency_key like '%' || $1`, review.key, held)
+	if again := review.again(); !isKeptAnswer(again, http.StatusOK) || !apitest.JsonEqual(t, again.Body.Bytes(), held) {
 		t.Fatalf("while the other project is public, the repeat answers %d %s, want the kept review %s", again.Code, again.Body.String(), held)
 	}
 	var shown []byte
-	again := repeatSeeingOnly(t, w.Db, []string{apitest.CommandWitnessProject}, "", send, func() []byte {
+	again := repeatSeeingOnly(t, w.Db, []string{apitest.CommandWitnessProject}, "", review.again, func() []byte {
 		shown = read()
 		return shown
 	})
@@ -332,7 +412,7 @@ func TestARepeatedReviewNamesNoIssueThatItsPersonNoLongerSees(t *testing.T) {
 		t.Errorf("the repeat tells the row's reason %q, want the fresh read's %q", got, told)
 	}
 	if want := strings.Replace(whole, needs, needs+fmt.Sprintf(`,"reason":%q`, told), 1); again.Body.String() != want {
-		t.Errorf("the repeat answers %s\nwant the kept review without the other project's issue, in the kept answer's order: %s", again.Body.String(), want)
+		t.Errorf("the repeat answers %q\nwant the kept review without the other project's issue, in the kept answer's order and with its end: %q", again.Body.String(), want)
 	}
 }
 
@@ -347,26 +427,8 @@ func TestACutRepeatedReviewCarriesWhatEveryRepeatCarries(t *testing.T) {
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original chart")
 	other := testserver.CreateTestIssue(t, w.Bob, "VAULT", "Private chart")
 	path, _ := w.Propose(t, "Rename the chart", apitest.E4Rename(t, issue, "Renamed chart"))
-	plan := w.ReadPlan(t, path)
-	review, err := json.Marshal(map[string]any{"decision": "reject", "plan": plan.Number, "version": plan.Version})
-	if err != nil {
-		t.Fatal(err)
-	}
-	key := uuid.NewString()
-	send := func(prefer bool) *httptest.ResponseRecorder {
-		request := httptest.NewRequest(http.MethodPut, path+"/plan-review", bytes.NewReader(review))
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set(contracts.IdempotencyKeyHeader, key)
-		if prefer {
-			request.Header.Set("Prefer", core.RecipientPreference)
-		}
-		answer := httptest.NewRecorder()
-		w.Alice.ServeHTTP(answer, request)
-		return answer
-	}
-	first := send(false)
-	requireWritten(t, "reject the plan", first, http.StatusOK)
-	whole, needs := first.Body.String(), `"needs":[]`
+	review := rejectUnderKey(t, w, path)
+	whole, needs := review.first.Body.String(), `"needs":[]`
 	if !strings.Contains(whole, `"titles":{`) || !strings.Contains(whole, needs) {
 		t.Fatalf("the review answers no titles or row needs: %s", whole)
 	}
@@ -374,20 +436,19 @@ func TestACutRepeatedReviewCarriesWhatEveryRepeatCarries(t *testing.T) {
 		needs, needs+fmt.Sprintf(`,"reason":"would create a cycle: %s, %s, %s"`, issue, other, issue), 1)
 	apitest.SeedExec(t, w.Db, "the kept review names an issue of another project and holds headers of its own",
 		`update request_keys set response = convert_to($2, 'UTF8'), headers = headers || $3::jsonb where idempotency_key like '%' || $1`,
-		key, held, http.Header{"Cache-Control": {"no-store"}, "Content-Length": {strconv.Itoa(len(held))}})
+		review.key, held, http.Header{"Cache-Control": {"no-store"}, "Content-Length": {strconv.Itoa(len(held))}})
 	uncut := map[bool]*httptest.ResponseRecorder{}
 	for _, prefer := range []bool{false, true} {
-		again := send(prefer)
+		again := review.send(prefer)
 		if !isKeptAnswer(again, http.StatusOK) || !apitest.JsonEqual(t, again.Body.Bytes(), held) || again.Result().Header.Get("Cache-Control") != "no-store" {
 			t.Fatalf("while the other project is public, the repeat with the preference %t answers %d %v %s, want the kept review and its headers %s",
 				prefer, again.Code, again.Result().Header, again.Body.String(), held)
 		}
 		uncut[prefer] = again
 	}
-	apitest.SeedExec(t, w.Db, "the other project is a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'
-		where key = split_part($1, '-', 1)`, other)
+	hideProjectOf(t, w.Db, other)
 	for _, prefer := range []bool{false, true} {
-		kept, again := uncut[prefer], send(prefer)
+		kept, again := uncut[prefer], review.send(prefer)
 		if !isKeptAnswer(again, http.StatusOK) || holdsName(again.Body.Bytes(), other) {
 			t.Errorf("the repeat with the preference %t answers %d %s, want the kept review without %s", prefer, again.Code, again.Body.String(), other)
 			continue
@@ -416,36 +477,44 @@ func TestACutRepeatedReviewCarriesWhatEveryRepeatCarries(t *testing.T) {
 	}
 }
 
-// TestAKeptReviewWhoseTargetIsHiddenProjectsToItsRefusal projects a kept review for its person once the target of its
-// row is a stranger's: the projection refuses it as the route's judge does, and gives back none of the kept bytes.
-func TestAKeptReviewWhoseTargetIsHiddenProjectsToItsRefusal(t *testing.T) {
+// TestARepeatedReviewWhoseTargetIsHiddenAnswersAsAFreshRead reviews a rename of an issue by a run asked on no page.
+// Once the issue's project is a stranger's, the run still stands and a fresh read of the plan answers that the run has
+// no plan, and so must the repeat, with nothing of the kept review.
+func TestARepeatedReviewWhoseTargetIsHiddenAnswersAsAFreshRead(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original chart")
 	path, _ := w.Propose(t, "Rename the chart", apitest.E4Rename(t, issue, "Renamed chart"))
-	plan := w.ReadPlan(t, path)
-	first := apitest.KeyedRequest(t, w.Alice, http.MethodPut, path+"/plan-review",
-		map[string]any{"decision": "reject", "plan": plan.Number, "version": plan.Version}, "", uuid.NewString())
-	requireWritten(t, "reject the plan", first, http.StatusOK)
-	stored := first.Body.Bytes()
-	project := func() ([]byte, error) {
-		request := core.AdmitCaller(httptest.NewRequest(http.MethodPut, path+"/plan-review", nil), core.ResolvedCaller{
-			Actor: model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice, Credential: &model.Credential{Scopes: []string{model.ScopePerson}}},
-			Human: true,
-		})
-		request.SetPathValue("id", plan.Run)
-		request = request.WithContext(context.WithValue(request.Context(), core.RunGrantKey{}, core.GoingGrant{}))
-		return (&going.Server{Server: w.Server.Server}).ProjectKeptReview(request, stored)
+	review := rejectUnderKey(t, w, path)
+	hideProjectOf(t, w.Db, issue)
+	fresh := review.read(t)
+	read, _ := testserver.RefusalOf(t, fresh)
+	if fresh.Code != http.StatusNotFound || read != apicode.GoingPlanNotFound.Name() {
+		t.Fatalf("once the review's target is hidden, a fresh read of the plan answers %d %s, want 404 %s", fresh.Code, fresh.Body.String(), apicode.GoingPlanNotFound.Name())
 	}
-	if answer, err := project(); err != nil || !bytes.Equal(answer, stored) {
-		t.Fatalf("while its target is in sight, the kept review projects to %s, %v; want the kept bytes %s", answer, err, stored)
+	again := review.again()
+	if repeated, _ := testserver.RefusalOf(t, again); again.Code != fresh.Code || repeated != read || holdsName(again.Body.Bytes(), issue) {
+		t.Errorf("the repeat answers %d %s, want what a fresh read of the plan answers: %d %s", again.Code, again.Body.String(), fresh.Code, fresh.Body.String())
 	}
-	apitest.SeedExec(t, w.Db, "the review's project is a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'
-		where key = split_part($1, '-', 1)`, issue)
-	answer, err := project()
-	var refused *apicode.Refused
-	if !errors.As(err, &refused) || refused.Code != apicode.GoingPlanNotFound || answer != nil {
-		t.Errorf("once its target is hidden, the kept review projects to %s, %v; want no bytes and the refusal %s", answer, err, apicode.GoingPlanNotFound.Name())
+}
+
+// TestARepeatedReviewRefusesAnEndedSignInBeforeAHiddenTarget repeats a review, and as the repeat reads the run, its
+// person signs in again elsewhere and the project of the review's target becomes a stranger's. The route's judge checks
+// the sign-in before the rows, so the repeat answers that the sign-in no longer stands, not that the plan is missing.
+func TestARepeatedReviewRefusesAnEndedSignInBeforeAHiddenTarget(t *testing.T) {
+	t.Parallel()
+	gate, database := storetest.NewStatementGate(), storetest.Open(t)
+	w := testserver.NewCookieCommandWitnessOn(t, testserver.TestServerOptions{Store: storetest.TracedStore(t, database, gate)})
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original chart")
+	path, _ := w.Propose(t, "Rename the chart", apitest.E4Rename(t, issue, "Renamed chart"))
+	review := rejectUnderKey(t, w, path)
+	ran := changeAtTheRunRead(t, gate, database, `with signed_in_again as (
+			update user_sessions set generation = generation + 1 where login = $2
+		) `+hideProjectOfIssue, issue, apitest.CommandWitnessAlice)
+	again := review.again()
+	ran()
+	if refused, _ := testserver.RefusalOf(t, again); again.Code != http.StatusForbidden || refused != apicode.OAuthScopeRequired.Name() {
+		t.Errorf("the repeat answers %d %s, want 403 %s", again.Code, again.Body.String(), apicode.OAuthScopeRequired.Name())
 	}
 }
 
@@ -458,24 +527,18 @@ func TestARepeatedReviewOfARunItsPersonNoLongerSeesAnswersAsAFreshRead(t *testin
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original chart")
 	path, _ := w.ProposeAsked(t, going.GoingRunInputForTest{Words: "Rename the chart", Context: &going.GoingContextInputForTest{Issue: issue}},
 		apitest.E4Rename(t, issue, "Renamed chart"))
-	plan := w.ReadPlan(t, path)
-	review, key := map[string]any{"decision": "reject", "plan": plan.Number, "version": plan.Version}, uuid.NewString()
-	send := func() *httptest.ResponseRecorder {
-		return apitest.KeyedRequest(t, w.Alice, http.MethodPut, path+"/plan-review", review, "", key)
-	}
-	first := send()
-	requireWritten(t, "reject the plan", first, http.StatusOK)
-	if again := send(); !isKeptAnswer(again, http.StatusOK) || !apitest.JsonEqual(t, again.Body.Bytes(), first.Body.String()) {
+	review := rejectUnderKey(t, w, path)
+	first := review.first
+	if again := review.again(); !isKeptAnswer(again, http.StatusOK) || !apitest.JsonEqual(t, again.Body.Bytes(), first.Body.String()) {
 		t.Fatalf("while the run's issue is in sight, the repeat answers %d %s, want the kept review %s", again.Code, again.Body.String(), first.Body.String())
 	}
-	apitest.SeedExec(t, w.Db, "the run's project is a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'
-		where key = split_part($1, '-', 1)`, issue)
-	fresh := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, "")
+	hideProjectOf(t, w.Db, issue)
+	fresh := review.read(t)
 	read, _ := testserver.RefusalOf(t, fresh)
 	if fresh.Code != http.StatusNotFound || read != apicode.GoingRunNotFound.Name() {
 		t.Fatalf("once the run's issue is hidden, a fresh read of the plan answers %d %s, want 404 %s", fresh.Code, fresh.Body.String(), apicode.GoingRunNotFound.Name())
 	}
-	again := send()
+	again := review.again()
 	if repeated, _ := testserver.RefusalOf(t, again); again.Code != fresh.Code || repeated != read {
 		t.Errorf("the repeat answers %d %s, want what a fresh read of the plan answers: %d %s", again.Code, again.Body.String(), fresh.Code, fresh.Body.String())
 	}
@@ -526,32 +589,18 @@ func TestARepeatedReviewAnswersAsAFreshReadOnceAShownParentIsHidden(t *testing.T
 	w := testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry route")
 	hidden := testserver.CreateTestIssue(t, w.Bob, "VAULT", "Private route")
-	apitest.RequireCommandStatus(t, "put the ferry route under the private one", apitest.DispatchRequest(t, w.Alice, http.MethodPatch,
-		"/api/v2/issues/"+issue, map[string]string{"parent": hidden}, ""), http.StatusOK)
-	harbour := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v2/issues", map[string]string{
-		"project": apitest.CommandWitnessProject, "title": "Harbour route",
-	}, "")
-	apitest.RequireCommandStatus(t, "file the harbour route", harbour, http.StatusCreated)
-	change := agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: apitest.CommandJSON(t, map[string]string{
-		"issue": issue, "parent": apitest.DecodeBody[struct{ Key string }](t, harbour).Key,
-	})}
-	path, _ := w.Propose(t, "Move the ferry route under the harbour route", change)
-	plan := w.ReadPlan(t, path)
-	review, key := map[string]any{"decision": "reject", "plan": plan.Number, "version": plan.Version}, uuid.NewString()
-	send := func() *httptest.ResponseRecorder {
-		return apitest.KeyedRequest(t, w.Alice, http.MethodPut, path+"/plan-review", review, "", key)
-	}
-	first := send()
-	requireWritten(t, "reject the plan", first, http.StatusOK)
+	path := proposeParentMove(t, w, issue, hidden)
+	review := rejectUnderKey(t, w, path)
+	first := review.first
 	if !strings.Contains(first.Body.String(), `"parent":"`+hidden+`"`) {
 		t.Fatalf("the review shows no parent %s before the change: %s", hidden, first.Body.String())
 	}
-	if again := send(); !isKeptAnswer(again, http.StatusOK) || !apitest.JsonEqual(t, again.Body.Bytes(), first.Body.String()) {
+	if again := review.again(); !isKeptAnswer(again, http.StatusOK) || !apitest.JsonEqual(t, again.Body.Bytes(), first.Body.String()) {
 		t.Fatalf("while the other project is public, the repeat answers %d %s, want the kept review %s", again.Code, again.Body.String(), first.Body.String())
 	}
 	var shown []byte
-	again := repeatSeeingOnly(t, w.Db, []string{apitest.CommandWitnessProject}, "", send, func() []byte {
-		shown = apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, "").Body.Bytes()
+	again := repeatSeeingOnly(t, w.Db, []string{apitest.CommandWitnessProject}, "", review.again, func() []byte {
+		shown = review.read(t).Body.Bytes()
 		return shown
 	})
 	differing := slices.DeleteFunc(membersThatDiffer(t, shown, again.Body.Bytes()), func(member string) bool { return member == "write_recipients" })
@@ -563,6 +612,40 @@ func TestARepeatedReviewAnswersAsAFreshReadOnceAShownParentIsHidden(t *testing.T
 	}
 	if got, want := firstRowOrder(t, again.Body.Bytes()), firstRowOrder(t, first.Body.Bytes()); !slices.Equal(got, want) {
 		t.Errorf("the repeat's row members stand in the order %q, want the kept answer's %q", got, want)
+	}
+}
+
+// TestARepeatedReviewReadsWhatItsPersonSeesOnceItHasReadTheRun reviews a change of an issue's parent away from an issue
+// of VAULT, which the row shows as its value before with its title, while its person sees VAULT and not ANNEX. As the
+// repeat reads the run, she loses VAULT and gains ANNEX. The route's judge reads what she sees after it reads the run,
+// as a fresh read of the plan does, so the repeat names neither that parent nor its title.
+func TestARepeatedReviewReadsWhatItsPersonSeesOnceItHasReadTheRun(t *testing.T) {
+	t.Parallel()
+	gate, database := storetest.NewStatementGate(), storetest.Open(t)
+	w := testserver.NewCookieCommandWitnessOn(t, testserver.TestServerOptions{Store: storetest.TracedStore(t, database, gate)})
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry route")
+	lost := testserver.CreateTestIssue(t, w.Bob, "VAULT", "Private route")
+	hideProjectOf(t, w.Db, testserver.CreateTestIssue(t, w.Bob, "ANNEX", "Annex route"))
+	const title = "Private route"
+	review := rejectUnderKey(t, w, proposeParentMove(t, w, issue, lost))
+	if first := review.first.Body.Bytes(); !holdsName(first, lost) || !bytes.Contains(first, []byte(title)) {
+		t.Fatalf("the review shows no parent %s with its title before the change: %s", lost, first)
+	}
+	ran := changeAtTheRunRead(t, gate, database, `update projects
+		set owner = case key when 'VAULT' then 'stranger@example.com' else $1 end, visibility = 'private'
+		where key in ('VAULT', 'ANNEX')`, apitest.CommandWitnessAlice)
+	again := review.again()
+	ran()
+	shown := review.read(t).Body.Bytes()
+	if holdsName(shown, lost) || bytes.Contains(shown, []byte(title)) {
+		t.Fatalf("once she sees ANNEX and not VAULT, a fresh read of the plan still names %s or its title: %s", lost, shown)
+	}
+	if !isKeptAnswer(again, http.StatusOK) || holdsName(again.Body.Bytes(), lost) || bytes.Contains(again.Body.Bytes(), []byte(title)) {
+		t.Errorf("the repeat answers %d %s, want the kept review without %s and its title, as a fresh read of the plan answers: %s",
+			again.Code, again.Body.String(), lost, shown)
+	}
+	if differing := slices.DeleteFunc(membersThatDiffer(t, shown, again.Body.Bytes()), func(member string) bool { return member == "write_recipients" }); len(differing) != 0 {
+		t.Errorf("the repeat differs from a fresh read of the plan in %q: %s\n%s", differing, again.Body.String(), shown)
 	}
 }
 
@@ -595,8 +678,7 @@ func TestARepeatedDefinitionAnswersAsAFreshReadOnceItsAskIsHidden(t *testing.T) 
 		apitest.WithoutMembers(t, again.Body.Bytes(), steps[at].ReplayMoves), string(apitest.WithoutMembers(t, first.Body.Bytes(), steps[at].ReplayMoves))) {
 		t.Fatalf("while the ask's project is public, the repeat answers %d %s, want the kept definition %s", again.Code, again.Body.String(), first.Body.String())
 	}
-	apitest.SeedExec(t, tour.Database, "the ask's project is a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'
-		where key = split_part($1, '-', 1)`, issue)
+	hideProjectOf(t, tour.Database, issue)
 	again := tour.Send(t, route, request, key)
 	fresh := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/definitions/"+defined.ID, nil, request.As.Login)
 	repeated, _ := testserver.RefusalOf(t, again)
