@@ -1,5 +1,5 @@
 import { Button, PaletteScope } from "@legion/design/ui";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import type { IssueDetails, UserIssueState } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
@@ -16,9 +16,11 @@ import {
 import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { buildDispatchReference } from "../refs/routes";
+import { isEditableTarget } from "../shell/keymap";
 import { useMediaQuery } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote, writeFailure } from "../writes/keyed-write";
 import { standingDetailsControl } from "./DetailsControl";
+import { useSaidFailure } from "./details-error";
 import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
 import { CLOSE_CONTROL, HeaderActs, PIN_CONTROL } from "./HeaderActs";
 import { HeaderStateLine } from "./HeaderStateLine";
@@ -31,7 +33,7 @@ import { HEADER_SCROLLS_QUERY, useIdentityBlock, useTitleGone } from "./identity
 import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { SubscribersList } from "./subscribers-list";
-import { type IssueHeaderWrites, statusPickOnly } from "./useIssueHeaderWrites";
+import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 import { useIssuePalette } from "./useIssuePalette";
 import { useIssueSubscribers } from "./useIssueSubscribers";
 
@@ -74,7 +76,31 @@ export function IssueHeader({
   const menuButton = useRef<HTMLElement | null>(null);
   const [followingAsked, setFollowingAsked] = useState(false);
   const [followingOpen, setFollowingOpen] = useState(false);
+  const [followingMarked, setFollowingMarked] = useState(false);
   const subscribers = useIssueSubscribers(issue.key, followingAsked);
+  const unsubscribeRefusal = useSaidFailure(subscribers.unsubscribe);
+  const followingFailure =
+    subscribers.error || unsubscribeRefusal !== null
+      ? `${subscribers.error ? subscribers.errorUpdateCount : 0}:${unsubscribeRefusal?.count ?? 0}`
+      : null;
+  const followingFailureSeen = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const before = followingFailureSeen.current;
+    followingFailureSeen.current = followingFailure;
+    if (
+      !followingAsked ||
+      followingFailure === null ||
+      followingFailure === before ||
+      followingOpen
+    )
+      return;
+    if (isEditableTarget(document.activeElement)) {
+      setFollowingMarked(true);
+      return;
+    }
+    setFollowingOpen(true);
+    requestAnimationFrame(() => followingBox.current?.scrollIntoView({ block: "nearest" }));
+  }, [followingAsked, followingFailure, followingOpen]);
   const ancestors = useHeaderAncestors(issue.key, issue.parent);
   const copy = useCopyFeedback();
   useFocusKeeper(header, HEADER_FOCUS_FALLBACKS);
@@ -99,10 +125,12 @@ export function IssueHeader({
     },
     {
       id: "agents",
+      marked: followingMarked,
       run: () => {
         menuButton.current =
           header.current?.querySelector<HTMLElement>(ISSUE_ACTIONS_BUTTON) ?? null;
         setFollowingAsked(true);
+        setFollowingMarked(false);
         setFollowingOpen((open) => !open);
         requestAnimationFrame(() => followingBox.current?.scrollIntoView({ block: "nearest" }));
       },
@@ -117,10 +145,12 @@ export function IssueHeader({
     },
   ];
 
-  const issueRefused =
-    updateIssue.isError &&
-    !statusPickOnly(updateIssue.variables?.input) &&
-    !writes.parentSaveFailed;
+  const { route: routeWrite, title: titleWrite } = writes.fieldWrites;
+  const fieldRefused = titleWrite.isError ? titleWrite : routeWrite.isError ? routeWrite : null;
+  const retryRefused = () => {
+    if (titleWrite.isError) drafts.requestTitleSubmit();
+    else if (routeWrite.isError) drafts.requestRouteSubmit();
+  };
   const pinFailure = writeFailure(
     writes.pin,
     "the pin status",
@@ -186,10 +216,11 @@ export function IssueHeader({
         </IssueIdentityRow>
       </div>
       <div className="flex min-w-0 flex-col px-3 min-[761px]:px-6" data-issue-head-body="">
-        {followingOpen ? (
+        {followingAsked ? (
           <div
             className="flex min-w-0 flex-col gap-2 pb-2"
             data-testid="issue-following"
+            hidden={!followingOpen}
             ref={followingBox}
           >
             <SubscribersList
@@ -265,15 +296,15 @@ export function IssueHeader({
           </p>
         ) : null}
         <RefusalLine
-          failed={issueRefused && writes.titleRefusal === null}
+          failed={fieldRefused !== null && writes.titleRefusal === null}
           message={
-            updateIssue.error instanceof SendStoppedError
+            fieldRefused?.error instanceof SendStoppedError
               ? stoppedWriteNote("this change to the issue", "saved", {
                   anew: "Retry sends what the field holds now as a new write.",
                 })
               : "Could not update this issue."
           }
-          onRetry={drafts.retry}
+          onRetry={retryRefused}
           pending={updateIssue.isPending}
         />
         <IssueStatusNotes

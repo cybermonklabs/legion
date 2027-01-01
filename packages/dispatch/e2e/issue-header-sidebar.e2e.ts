@@ -363,6 +363,17 @@ async function expectFirstLineInPlace(
     await expect(closeControl(page), `Close issue has no words ${at}`).toHaveText(
       CONTROL_LABELS.close_issue
     );
+    for (const [name, part] of [
+      ["Pin", pinControl(page)],
+      ["Close issue", closeControl(page)],
+      ["Details", headDetails(page)],
+    ] as const) {
+      expect(
+        await part.evaluate((control) => getComputedStyle(control).fontSize),
+        `${name}'s words are not 14 px ${at}`
+      ).toBe("14px");
+    }
+    await expectOpenGrounds(page, at);
   }
   await expect(pinControl(page)).toHaveAccessibleName(CONTROL_LABELS.pin_issue);
   await expect(closeControl(page)).toHaveAccessibleName(CONTROL_LABELS.close_issue);
@@ -372,19 +383,51 @@ async function expectFirstLineInPlace(
   ).toBe(phone ? "static" : "sticky");
 }
 
-function lineParts(key: string) {
-  return [
-    { name: "status", selector: '[data-list-part="status"]' },
-    { name: "priority", selector: '[data-list-part="priority"]' },
-    { name: "pull request", selector: '[data-testid="issue-pull-request"]' },
-    { name: "count", selector: '[data-testid="issue-whose-turn"]' },
-    { name: "assignee", selector: "span[hidden]", words: assigneeControlName(key) },
-    { name: "children", selector: '[data-testid="issue-progress-children"]' },
-    { name: "labels", selector: '[data-testid="issue-header-labels"]' },
-  ];
+const LINE_PARTS = [
+  { name: "status", selector: '[data-list-part="status"]' },
+  { name: "priority", selector: '[data-list-part="priority"]' },
+  { name: "pull request", selector: '[data-testid="issue-pull-request"]' },
+  { name: "count", selector: '[data-testid="issue-whose-turn"]' },
+];
+
+const NO_GROUND = "rgba(0, 0, 0, 0)";
+
+function groundOf(control: Locator): Promise<string> {
+  return control.evaluate((element) => getComputedStyle(element).backgroundColor);
 }
 
-async function expectUnderTheLine(page: Page, seeded: HeaderSeed, width: number): Promise<void> {
+async function expectOpenGrounds(page: Page, at: string): Promise<void> {
+  await page.mouse.move(0, 0);
+  await openDetails(page);
+  await expect(headDetails(page), `Details does not read open ${at}`).toHaveAttribute(
+    "aria-expanded",
+    "true"
+  );
+  await expect
+    .poll(() => groundOf(headDetails(page)), {
+      message: `Details draws no ground while Details is open ${at}`,
+    })
+    .not.toBe(NO_GROUND);
+  await closeDetails(page);
+  await actionsControl(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(actionsControl(page), `"⋯" does not read open ${at}`).toHaveAttribute(
+    "aria-expanded",
+    "true"
+  );
+  await expect
+    .poll(() => groundOf(actionsControl(page)), {
+      message: `"⋯" draws no ground while its menu is open ${at}`,
+    })
+    .not.toBe(NO_GROUND);
+  await page.keyboard.press("Escape");
+  await expect(actionsControl(page), `"⋯" stays open after Escape ${at}`).toHaveAttribute(
+    "aria-expanded",
+    "false"
+  );
+}
+
+async function expectUnderTheLine(page: Page, width: number): Promise<void> {
   const at = `at ${width} px`;
   const line = await boxOf(identityBand(page), `the first line ${at}`);
   const title = await boxOf(heading(page), `the title ${at}`);
@@ -406,18 +449,18 @@ async function expectUnderTheLine(page: Page, seeded: HeaderSeed, width: number)
       title.top + 1
     );
     expect(
-      await lineOrder(page, lineParts(seeded.key)),
-      `the properties row does not begin with the pull request ${at}`
-    ).toEqual(["pull request", "assignee", "children", "labels"]);
+      await lineOrder(page, LINE_PARTS),
+      `the properties row holds more than the pull request ${at}`
+    ).toEqual(["pull request"]);
   } else {
     await expect(stateRow(page), `a state row above the title ${at}`).toHaveCount(0);
     expect(title.top, `the title is not under the first line ${at}`).toBeGreaterThanOrEqual(
       line.bottom - 2
     );
     expect(
-      await lineOrder(page, lineParts(seeded.key)),
+      await lineOrder(page, LINE_PARTS),
       `the properties row's parts are out of order ${at}`
-    ).toEqual(["status", "priority", "pull request", "count", "assignee", "children", "labels"]);
+    ).toEqual(["status", "priority", "pull request", "count"]);
   }
   expect(properties.top, `the properties row is not under the title ${at}`).toBeGreaterThanOrEqual(
     title.bottom - 1
@@ -437,7 +480,7 @@ test("every part of the head stands where the design puts it, and the title is w
     for (const width of [1440, 1280, 390]) {
       await openSettled(page, seeded, width);
       await expectFirstLineInPlace(page, seeded, width);
-      await expectUnderTheLine(page, seeded, width);
+      await expectUnderTheLine(page, width);
     }
 
     for (const [name, css] of [
@@ -1116,8 +1159,8 @@ async function seedManyLabels(): Promise<HeaderSeed> {
   return seeded;
 }
 
-// SLOW(>=2s): a load of the head with 20 labels and Details open, a control put in and taken out, and two moves of the focus
-test("with Details open at 1440 px each field has one editor on the page, l reaches the drawer's labels editor, and the labels' +N opens Details at it", async ({
+// SLOW(>=2s): a load of the head with 20 labels and Details open, a control put in and taken out, and one move of the focus
+test("with Details open at 1440 px each field has one editor on the page, and l reaches the drawer's labels editor", async ({
   browser,
 }) => {
   await phase(browser, seedManyLabels, async (page, seeded) => {
@@ -1158,16 +1201,5 @@ test("with Details open at 1440 px each field has one editor on the page, l reac
       })
       .toBe(true);
     await page.keyboard.press("Escape");
-
-    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-    await closeDetails(page);
-    const more = issueHeader(page).getByTestId("issue-labels-left").getByRole("button");
-    await expect(more, "the head draws no +N over its labels").toBeVisible();
-    await more.click();
-    await expect
-      .poll(() => labelsEditorHoldsFocus(labelsEditor), {
-        message: "the labels' +N did not move the focus to the drawer's labels editor",
-      })
-      .toBe(true);
   });
 });

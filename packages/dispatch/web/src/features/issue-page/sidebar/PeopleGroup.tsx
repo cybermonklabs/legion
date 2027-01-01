@@ -39,7 +39,7 @@ export function PeopleGroup({
   writes: IssueHeaderWrites;
 }): ReactNode {
   const routeValue = useRef<HTMLDivElement>(null);
-  const fieldFailure = useSaidFailure(writes.updateIssue);
+  const fieldFailure = useSaidFailure(writes.fieldWrites.route);
   const routeStopped = fieldFailure?.error instanceof SendStoppedError;
   const routeFailureShown =
     fieldFailure !== null &&
@@ -111,7 +111,7 @@ export function PeopleGroup({
                     })
                   : apiErrorMessage(fieldFailure.error, "Could not update this issue."))
               }
-              onRetry={isClosed ? undefined : writes.drafts.retry}
+              onRetry={isClosed ? undefined : writes.drafts.requestRouteSubmit}
               refused={writes.updateIssue.isPending ? ANSWER_LINES.saving_field : undefined}
               {...routeRetry}
             />

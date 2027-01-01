@@ -4,8 +4,8 @@
 import { setInterests, setLiveSessions } from "./agents";
 import { createIssue, createProject } from "./api";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
-import { gotoIssue, marginShell, openDetails, phase } from "./issue-page";
-import { countControl, countedName } from "./issue-page-h";
+import { gotoIssue, phase } from "./issue-page";
+import { openAgentsFollowing } from "./issue-page-h";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -33,12 +33,7 @@ test("tester probe replacing a subscriber in one live read leaves the lost Unsub
     },
     async (page, seeded) => {
       await gotoIssue(page, `/issues/${seeded.key}`);
-      await openDetails(page);
-      const details = marginShell(page);
-      const subscribers = countControl(page, "subscribers");
-      await expect(subscribers).toHaveAccessibleName(countedName("subscribers", 1));
-      await subscribers.click();
-      const list = details.getByRole("region", { exact: true, name: "Subscribed agents" });
+      const list = await openAgentsFollowing(page);
       const firstRow = list.locator("li").filter({ hasText: "Subscriber First" });
       const nextRow = list.locator("li").filter({ hasText: "Subscriber Next" });
       await expect(firstRow).toHaveCount(1);

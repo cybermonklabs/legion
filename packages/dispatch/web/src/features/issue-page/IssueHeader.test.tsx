@@ -1,6 +1,4 @@
 import { beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { deadlineFor } from "@legion/test-fixtures/deadline";
-import { timeLeft } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for the events the title's and the actions group's cases send: a blur of the window and its focus as the reader comes back.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -10,7 +8,7 @@ import { type ReactNode, useRef } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import {
   COMPOSING,
   KEY_CODE_229,
@@ -25,7 +23,6 @@ import {
   artifactRecordHandler,
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
-import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerArtifactReviews, answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -411,6 +408,32 @@ test("the header follows issue and user-state cache updates after a preset-only 
     expect(
       await screen.findByRole("button", { name: CONTROL_LABELS.unpin_issue })
     ).not.toHaveAttribute("aria-pressed");
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("Review follows an issue cache update that drops the primary document, and its Not requested goes", async () => {
+  const restore = stubHeader(issue);
+  const queryClient = pageClient();
+  const view = renderPage("/issues/CORE-1/spec", queryClient);
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    expect(
+      await within(await reviewGroup()).findByText(CONTROL_LABELS.not_requested)
+    ).toBeInTheDocument();
+    act(() => {
+      queryClient.setQueryData(issueQuery(issue.key).queryKey, {
+        ...issue,
+        primary_artifact_id: "",
+        title: "Review the updated spec",
+      });
+    });
+    await screen.findByRole("heading", { level: 1, name: "Review the updated spec" });
+    await waitFor(() =>
+      expect(screen.queryByText(CONTROL_LABELS.not_requested)).not.toBeInTheDocument()
+    );
   } finally {
     view.unmount();
     restore();
@@ -3230,6 +3253,125 @@ test("Agents following in Issue actions reads the issue's agents only once press
     restore();
   }
 });
+
+test.each([
+  { name: "outside a writing box, the box opens again", writing: false },
+  { name: "in a writing box, Issue actions is marked until the box opens", writing: true },
+])(
+  "a failed read of the agents that lands after Agents following was shut reaches the reader: $name",
+  async ({ writing }) => {
+    const user = userEvent.setup();
+    const restore = stubHeader(issue);
+    let refuse: (error: Error) => void = () => undefined;
+    const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
+      () =>
+        new Promise<Subscriber[]>((_resolve, reject) => {
+          refuse = reject;
+        })
+    );
+    const queryClient = headerClient();
+    const view = renderHeader("/issues/CORE-1", queryClient, <input aria-label="Draft" />);
+
+    try {
+      await screen.findByRole("heading", { level: 1, name: issue.title });
+      await openIssueActions();
+      await user.click(screen.getByRole("menuitem", { name: CONTROL_LABELS.agents_following }));
+      const following = await screen.findByTestId("issue-following");
+      await waitFor(() => expect(getIssueSubscribers).toHaveBeenCalledTimes(1));
+      await openIssueActions();
+      await user.click(
+        await screen.findByRole("menuitem", { name: CONTROL_LABELS.agents_following })
+      );
+      await waitFor(() => expect(following).not.toBeVisible());
+      if (writing) act(() => screen.getByRole("textbox", { name: "Draft" }).focus());
+
+      await act(async () => {
+        refuse(new ApiError(500, { code: "unavailable", error: "unavailable" }));
+      });
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+      if (writing) {
+        expect(following, "the box opened over the reader's writing").not.toBeVisible();
+        expect(
+          screen.getByRole("button", { name: "Issue actions" }),
+          "Issue actions does not say that something failed"
+        ).toHaveAttribute("aria-description", "1 failed");
+        expect(screen.getByRole("textbox", { name: "Draft" })).toHaveFocus();
+        await openIssueActions();
+        await user.click(
+          await screen.findByRole("menuitem", { name: CONTROL_LABELS.agents_following })
+        );
+      }
+      await waitFor(() =>
+        expect(following, "the failed read did not reach the reader").toBeVisible()
+      );
+      expect(
+        within(following).getByText(STATE_LINES.subscribers_unreadable, { exact: false })
+      ).toBeVisible();
+      expect(screen.getByRole("button", { name: "Issue actions" })).not.toHaveAttribute(
+        "aria-description",
+        "1 failed"
+      );
+    } finally {
+      view.unmount();
+      getIssueSubscribers.mockRestore();
+      restore();
+    }
+  }
+);
+
+test.each([
+  { name: "outside a writing box", writing: false },
+  { name: "in a writing box", writing: true },
+])(
+  "a failed read of the agents that nobody asked for here neither opens nor marks Agents following: $name",
+  async ({ writing }) => {
+    const user = userEvent.setup();
+    const restore = stubHeader(issue);
+    const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+    const queryClient = headerClient();
+    const view = renderHeader("/issues/CORE-1", queryClient, <input aria-label="Draft" />);
+
+    try {
+      await screen.findByRole("heading", { level: 1, name: issue.title });
+      if (writing) act(() => screen.getByRole("textbox", { name: "Draft" }).focus());
+      await act(async () => {
+        await queryClient.prefetchQuery({
+          queryFn: () =>
+            Promise.reject(new ApiError(503, { code: "unavailable", error: "unavailable" })),
+          queryKey: ["subscribers", "CORE-1"],
+          retry: false,
+        });
+      });
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+      expect(
+        screen.queryByTestId("issue-following"),
+        "a read nobody asked for put Agents following on the page"
+      ).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Issue actions" }),
+        "a read nobody asked for marked Issue actions"
+      ).not.toHaveAttribute("aria-description", "1 failed");
+      expect(getIssueSubscribers).not.toHaveBeenCalled();
+
+      await openIssueActions();
+      await user.click(
+        await screen.findByRole("menuitem", { name: CONTROL_LABELS.agents_following })
+      );
+      await waitFor(() =>
+        expect(
+          screen.getByTestId("issue-following"),
+          "the first press on Agents following did not open it"
+        ).toBeVisible()
+      );
+    } finally {
+      view.unmount();
+      getIssueSubscribers.mockRestore();
+      restore();
+    }
+  }
+);
 
 test("Copy reference in Issue actions copies the issue's reference and says it did", async () => {
   const user = userEvent.setup();

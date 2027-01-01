@@ -151,7 +151,7 @@ export function WhereItSitsGroup({
           {writes.parentSaveFailed ? (
             <p className={`w-full text-sm ${pageFailedText}`} id={PARENT_ERROR_ID} role="alert">
               {closedStoppedNote(
-                { isClosed, stopped: writes.updateIssue.error instanceof SendStoppedError },
+                { isClosed, stopped: writes.fieldWrites.parent.error instanceof SendStoppedError },
                 "the new parent",
                 "parent"
               ) ?? writes.parentError}

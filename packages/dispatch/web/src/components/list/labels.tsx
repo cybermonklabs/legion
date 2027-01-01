@@ -6,7 +6,7 @@ import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { CappedGroup, type CappedGroupOpenState, type OpenedGroups } from "../CappedGroup";
 import { LabelPill } from "../Pill";
 import { TruncatedText } from "../TruncatedText";
-import { type PageWords, usePageWords } from "../tooltips";
+import { usePageWords } from "../tooltips";
 
 export const OpenedLabelsContext = createContext<OpenedGroups | undefined>(undefined);
 
@@ -51,7 +51,7 @@ export function LabelsInline({ labels }: { labels: readonly string[] }): ReactNo
 
 export type LabelChipShape = "default" | "details";
 
-const detailsChip = `min-h-5 rounded-md border px-1 text-xs font-medium ${pageLabelChip}`;
+const _detailsChip = `min-h-5 rounded-md border px-1 text-xs font-medium ${pageLabelChip}`;
 
 const quietChip = `min-h-5 rounded-full px-2 text-xs font-medium ${pageLabelChip}`;
 
@@ -88,25 +88,5 @@ export function EditorLabels({
     </CappedGroup>
   ) : (
     chips
-  );
-}
-
-export function HeaderLabelChip({
-  label,
-  words,
-}: {
-  label: string;
-  words: Pick<PageWords, "authorText">;
-}): ReactNode {
-  return (
-    <span
-      className={`inline-flex shrink-0 items-center whitespace-nowrap ${detailsChip}`}
-      data-header-label=""
-      data-list-part="labels"
-      data-list-form="header"
-      {...words.authorText}
-    >
-      {label}
-    </span>
   );
 }
