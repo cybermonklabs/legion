@@ -560,9 +560,6 @@ func codegraphLockHeldByLiveProcess(dir string) bool {
 // comparison: after a step forward, the lock of a CodeGraph that runs can seem to be older than its holder.
 const codegraphHolderSlack = time.Second
 
-// procTicksPerSecond is USER_HZ, the unit of the start times in /proc, which Linux fixes at 100.
-const procTicksPerSecond = 100
-
 // codegraphLockHolds says whether a lock that another process wrote can still be held. A lock that names a process
 // holds while that process runs and started before the lock was written. A process that started later only has the
 // number again, as the first processes of each new role do. A lock that names no process holds while it is younger
@@ -577,19 +574,6 @@ func codegraphLockHolds(written time.Time, pid int) bool {
 	}
 	age, known := processAge(pid)
 	return !known || age+codegraphHolderSlack >= time.Since(written)
-}
-
-// processAge says how long ago the process pid started, if /proc and the clock tell it.
-func processAge(pid int) (time.Duration, bool) {
-	ticks, err := memoryguard.ReadStartTime("/proc", pid)
-	if err != nil {
-		return 0, false
-	}
-	var now unix.Timespec
-	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &now); err != nil {
-		return 0, false
-	}
-	return time.Duration(now.Nano()) - time.Duration(ticks)*(time.Second/procTicksPerSecond), true
 }
 
 type codegraphResult struct {
