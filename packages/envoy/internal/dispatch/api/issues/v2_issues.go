@@ -809,14 +809,22 @@ func (s *Server) recordIssueResultV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.recordCheckResultFrom(w, r, checkkit.ResultWrite{CheckResultInput: core.V2Body[checkkit.CheckResultInput](r)})
+	input := core.V2Body[checkkit.CheckResultInput](r)
+	if s.RefuseResultRole(w, r, core.V2BodyBytes(r), input.Actor, "issue") {
+		return
+	}
+	s.recordCheckResultFrom(w, r, checkkit.ResultWrite{CheckResultInput: input})
 }
 
 func (s *Server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.dryRunCheckResultFrom(w, r, checkkit.ResultWrite{CheckResultInput: core.V2Body[checkkit.CheckResultInput](r)})
+	input := core.V2Body[checkkit.CheckResultInput](r)
+	if s.RefuseResultRole(w, r, core.V2BodyBytes(r), input.Actor, "issue") {
+		return
+	}
+	s.dryRunCheckResultFrom(w, r, checkkit.ResultWrite{CheckResultInput: input})
 }
 
 func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
