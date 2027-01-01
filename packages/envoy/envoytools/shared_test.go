@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/sjawhar/envoy/agentsession"
 	"github.com/sjawhar/envoy/agentsocket/agentsockettest"
 	"github.com/sjawhar/envoy/envoyops/envoyopstest"
 	"github.com/sjawhar/envoy/envoytools"
@@ -58,124 +59,162 @@ func refusedAs(t *testing.T, text, code, detail string) {
 	}
 }
 
+type socketKind struct {
+	name   string
+	kind   string
+	member func(session string) string
+}
+
+func socketKinds() []socketKind {
+	return []socketKind{
+		{"the socket of Envoy's program", "", func(string) string { return "" }},
+		{"the terminal plugin's socket", "", func(session string) string {
+			return `,"reply_address":"` + listenerclienttest.TaskAlias(session, "task") + `"`
+		}},
+		{"the socket of the Go harness", agentsession.GoHarnessKind, func(string) string { return `,"turn_mode":"assigned"` }},
+	}
+}
+
+func (k socketKind) session(session string) agentsockettest.Answer {
+	return agentsockettest.Session(session, k.member(session))
+}
+
+func (k socketKind) reconnectCase(t *testing.T) *agentsockettest.Server {
+	t.Helper()
+	socket := agentsockettest.NewReconnectCase(t)
+	socket.Script(http.MethodGet, "/session", k.session(sessionA), k.session(sessionB), k.session(sessionA))
+	return socket
+}
+
 func TestASessionChangeRefusesThatCallAndEveryLaterCallOfTheProcess(t *testing.T) {
-	r := envoyopstest.New(t).WithServer(agentsockettest.NewReconnectCase(t), "")
-	r.Socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: followed})
-	session := open(t, r)
-	succeed(t, session, "envoy_subscribe", followArgs)
-	if n := len(r.Socket.Effects()); n != 1 {
-		t.Fatalf("the write under the first A applied %d times, want once", n)
-	}
-	r.Socket.Stop()
-	r.Socket.Start()
-	for i, c := range []toolCall{{"envoy_subscribe", followArgs}, {"envoy_inbox", nil}, {"envoy_subscribe", followArgs}, {"envoy_whoami", nil}} {
-		text := fail(t, session, c.tool, c.args)
-		refusedAs(t, text, "SESSION_CHANGED", "")
-		if strings.Contains(text, "for B") {
-			t.Errorf("call %d (%s) after the socket named B: %q holds B's message", i, c.tool, text)
-		}
-	}
-	if n, reads := len(r.Socket.Effects()), len(r.SocketRequests("/inbox")); n != 1 || reads != 0 {
-		t.Errorf("after the change the socket applied %d writes in all and saw %d inbox reads; want the one write before it and no read", n, reads)
-	}
-	succeed(t, open(t, r), "envoy_subscribe", followArgs)
-	if n := len(r.Socket.Effects()); n != 2 {
-		t.Errorf("a new server process on the socket that names A again applied %d writes in all, want its own one beside the first", n)
+	for _, k := range socketKinds() {
+		t.Run(k.name, func(t *testing.T) {
+			r := envoyopstest.New(t).WithServer(k.reconnectCase(t), k.kind)
+			r.Socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: followed})
+			session := open(t, r)
+			succeed(t, session, "envoy_subscribe", followArgs)
+			if n := len(r.Socket.Effects()); n != 1 {
+				t.Fatalf("the write under the first A applied %d times, want once", n)
+			}
+			r.Socket.Stop()
+			r.Socket.Start()
+			for i, c := range []toolCall{{"envoy_subscribe", followArgs}, {"envoy_inbox", nil}, {"envoy_subscribe", followArgs}, {"envoy_whoami", nil}} {
+				text := fail(t, session, c.tool, c.args)
+				refusedAs(t, text, "SESSION_CHANGED", "")
+				if strings.Contains(text, "for B") {
+					t.Errorf("call %d (%s) after the socket named B: %q holds B's message", i, c.tool, text)
+				}
+			}
+			if n, reads := len(r.Socket.Effects()), len(r.SocketRequests("/inbox")); n != 1 || reads != 0 {
+				t.Errorf("after the change the socket applied %d writes in all and saw %d inbox reads; want the one write before it and no read", n, reads)
+			}
+			succeed(t, open(t, r), "envoy_subscribe", followArgs)
+			if n := len(r.Socket.Effects()); n != 2 {
+				t.Errorf("a new server process on the socket that names A again applied %d writes in all, want its own one beside the first", n)
+			}
+		})
 	}
 }
 
 func TestAnInboxReadThatSeesAnotherSessionReturnsNothingAndLaterWritesAreRefused(t *testing.T) {
-	r := envoyopstest.New(t).WithServer(agentsockettest.NewReconnectCase(t), "")
-	r.Socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: followed})
-	session := open(t, r)
-	succeed(t, session, "envoy_whoami", nil)
-	text := fail(t, session, "envoy_inbox", nil)
-	refusedAs(t, text, "SESSION_CHANGED", "")
-	if strings.Contains(text, "for B") {
-		t.Errorf("the inbox read that saw B: %q holds B's message", text)
-	}
-	for range 2 {
-		refusedAs(t, fail(t, session, "envoy_subscribe", followArgs), "SESSION_CHANGED", "")
-	}
-	if n, reads := len(r.Socket.Effects()), len(r.SocketRequests("/inbox")); n != 0 || reads != 0 {
-		t.Errorf("the socket applied %d writes and saw %d inbox reads; want none", n, reads)
-	}
-	succeed(t, open(t, r), "envoy_subscribe", followArgs)
-	if n := len(r.Socket.Effects()); n != 1 {
-		t.Errorf("a new server process on the socket that names A applied %d writes, want one", n)
+	for _, k := range socketKinds() {
+		t.Run(k.name, func(t *testing.T) {
+			r := envoyopstest.New(t).WithServer(k.reconnectCase(t), k.kind)
+			r.Socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: followed})
+			session := open(t, r)
+			succeed(t, session, "envoy_whoami", nil)
+			text := fail(t, session, "envoy_inbox", nil)
+			refusedAs(t, text, "SESSION_CHANGED", "")
+			if strings.Contains(text, "for B") {
+				t.Errorf("the inbox read that saw B: %q holds B's message", text)
+			}
+			for range 2 {
+				refusedAs(t, fail(t, session, "envoy_subscribe", followArgs), "SESSION_CHANGED", "")
+			}
+			if n, reads := len(r.Socket.Effects()), len(r.SocketRequests("/inbox")); n != 0 || reads != 0 {
+				t.Errorf("the socket applied %d writes and saw %d inbox reads; want none", n, reads)
+			}
+			succeed(t, open(t, r), "envoy_subscribe", followArgs)
+			if n := len(r.Socket.Effects()); n != 1 {
+				t.Errorf("a new server process on the socket that names A applied %d writes, want one", n)
+			}
+		})
 	}
 }
 
 func TestOfTwoConcurrentFirstWritesAfterARefusedStartOneBindsTheSession(t *testing.T) {
-	for _, start := range agentsockettest.FirstBindingStarts() {
-		t.Run(start.Body, func(t *testing.T) {
-			socket := agentsockettest.NewFirstBindingCase(t, start)
-			socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: followed})
-			r := envoyopstest.New(t).WithServer(socket, "")
-			server, err := envoytools.NewServer(envoytools.Options{Config: r.Config()})
-			if err != nil {
-				t.Fatal(err)
-			}
-			var mu sync.Mutex
-			armed, entered := false, 0
-			both := make(chan struct{})
-			server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
-				return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-					mu.Lock()
-					wait := armed && method == "tools/call"
-					if wait {
-						entered++
-						if entered == 2 {
-							close(both)
+	for _, k := range socketKinds() {
+		for _, start := range agentsockettest.FirstBindingStarts() {
+			t.Run(k.name+"/"+start.Body, func(t *testing.T) {
+				socket := agentsockettest.NewFirstBindingCase(t, start)
+				socket.Script(http.MethodGet, "/session", start, k.session(sessionA), k.session(sessionB))
+				socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: followed})
+				r := envoyopstest.New(t).WithServer(socket, k.kind)
+				server, err := envoytools.NewServer(envoytools.Options{Config: r.Config()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var mu sync.Mutex
+				armed, entered := false, 0
+				both := make(chan struct{})
+				server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+					return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+						mu.Lock()
+						wait := armed && method == "tools/call"
+						if wait {
+							entered++
+							if entered == 2 {
+								close(both)
+							}
 						}
-					}
-					mu.Unlock()
-					if wait {
-						select {
-						case <-both:
-						case <-time.After(5 * time.Second):
+						mu.Unlock()
+						if wait {
+							select {
+							case <-both:
+							case <-time.After(5 * time.Second):
+							}
 						}
+						return next(ctx, method, req)
 					}
-					return next(ctx, method, req)
+				})
+				session := connectServer(t, server)
+				fail(t, session, "envoy_subscribe", followArgs)
+				if n := len(socket.Effects()); n != 0 {
+					t.Fatalf("the refused start applied %d writes, want none", n)
+				}
+				mu.Lock()
+				armed = true
+				mu.Unlock()
+				var wait sync.WaitGroup
+				texts, failed := make([]string, 2), make([]bool, 2)
+				for i := range texts {
+					wait.Go(func() { texts[i], failed[i] = call(t, session, "envoy_subscribe", followArgs) })
+				}
+				wait.Wait()
+				mu.Lock()
+				overlapped := entered == 2
+				armed = false
+				mu.Unlock()
+				if !overlapped {
+					t.Fatal("the two first writes did not reach the server together, so they did not overlap: UNKNOWN")
+				}
+				succeeded := 0
+				for i := range texts {
+					if !failed[i] {
+						succeeded++
+					} else {
+						refusedAs(t, texts[i], "SESSION_CHANGED", "")
+					}
+				}
+				if succeeded != 1 || len(socket.Effects()) != 1 {
+					t.Errorf("%d successes and %d applied writes from two concurrent first writes (%q); want one owner bound and one write", succeeded, len(socket.Effects()), texts)
+				}
+				refusedAs(t, fail(t, session, "envoy_subscribe", followArgs), "SESSION_CHANGED", "")
+				if n := len(socket.Effects()); n != 1 {
+					t.Errorf("a write after the socket names B applied: %d writes in all; want A bound first, and no second write", n)
 				}
 			})
-			session := connectServer(t, server)
-			fail(t, session, "envoy_subscribe", followArgs)
-			if n := len(socket.Effects()); n != 0 {
-				t.Fatalf("the refused start applied %d writes, want none", n)
-			}
-			mu.Lock()
-			armed = true
-			mu.Unlock()
-			var wait sync.WaitGroup
-			texts, failed := make([]string, 2), make([]bool, 2)
-			for i := range texts {
-				wait.Go(func() { texts[i], failed[i] = call(t, session, "envoy_subscribe", followArgs) })
-			}
-			wait.Wait()
-			mu.Lock()
-			overlapped := entered == 2
-			armed = false
-			mu.Unlock()
-			if !overlapped {
-				t.Fatal("the two first writes did not reach the server together, so they did not overlap: UNKNOWN")
-			}
-			succeeded := 0
-			for i := range texts {
-				if !failed[i] {
-					succeeded++
-				} else {
-					refusedAs(t, texts[i], "SESSION_CHANGED", "")
-				}
-			}
-			if succeeded != 1 || len(socket.Effects()) != 1 {
-				t.Errorf("%d successes and %d applied writes from two concurrent first writes (%q); want one owner bound and one write", succeeded, len(socket.Effects()), texts)
-			}
-			refusedAs(t, fail(t, session, "envoy_subscribe", followArgs), "SESSION_CHANGED", "")
-			if n := len(socket.Effects()); n != 1 {
-				t.Errorf("a write after the socket names B applied: %d writes in all; want A bound first, and no second write", n)
-			}
-		})
+		}
 	}
 }
 

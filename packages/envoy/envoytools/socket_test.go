@@ -214,76 +214,80 @@ func TestAKeyOf32DigitsWithoutAGrantIsRefusedBeforeAnySend(t *testing.T) {
 }
 
 func TestATerminalAndAToolClientOnOneSocketMakeOneRegistration(t *testing.T) {
-	r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, `,"topics":[{"topic":"notifications.team.example","source":"both"}]`))
-	r.Socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: added})
-	r.Socket.Script(http.MethodPost, "/unsubscribe", agentsockettest.Answer{Body: `{"removed":["notifications.team.example"],"kept":[]}`})
-	r.Socket.Script(http.MethodPost, "/role", agentsockettest.Answer{Body: `{"role":"lead","released":"","warnings":[]}`})
-	r.Socket.Script(http.MethodGet, "/inbox", agentsockettest.Answer{Body: `{"messages":[]}`})
-	scriptListenerWrites(r)
-	r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t, sessionInfo(sessionB, "m-2", "h-2", "")))
-	r.Listener.Script(http.MethodGet, "/v1/roles/lead", listenerclienttest.Answer{Body: `{"role":"lead","holder":"` + sessionB + `","host":"h","last_seen":1762000000000,"state":"live","holder_state":"live"}`})
-	r.Listener.Script(http.MethodPost, "/v1/interests/subscribe", listenerclienttest.Answer{Body: `{"session_id":"` + sessionA + `","topics":["notifications.team.example"]}`})
-	terminalRegisters := func() int {
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, r.Listener.URL()+"/v1/interests/subscribe",
-			strings.NewReader(`{"session_id":"`+sessionA+`","topics":["notifications.team.example"]}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		request.Header.Set("User-Agent", "terminal")
-		response, err := http.DefaultClient.Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = response.Body.Close()
-		return response.StatusCode
-	}
-	if status := terminalRegisters(); status != http.StatusOK {
-		t.Fatalf("the terminal's registration got %d, want 200, so the socket has no registration to share", status)
-	}
-	terminalCommand, err := envoyops.New(r.Config())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := terminalCommand.Follow(t.Context(), []string{"notifications.team.example"}); err != nil {
-		t.Fatalf("the terminal's command follows through the socket: %v", err)
-	}
-	session := open(t, r)
-	for _, name := range listed(t, session) {
-		if args, ok := standaloneArguments[name]; ok && name != "slack_post" && !strings.HasPrefix(name, "envoy_config") {
-			if text, failed := call(t, session, name, args); failed {
-				t.Errorf("%s through the shared socket: %q; want it to work", name, text)
+	for _, k := range socketKinds() {
+		t.Run(k.name, func(t *testing.T) {
+			r := envoyopstest.New(t).WithSocket(t, k.kind, socketSession(sessionA, `,"topics":[{"topic":"notifications.team.example","source":"both"}]`+k.member(sessionA)))
+			r.Socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: added})
+			r.Socket.Script(http.MethodPost, "/unsubscribe", agentsockettest.Answer{Body: `{"removed":["notifications.team.example"],"kept":[]}`})
+			r.Socket.Script(http.MethodPost, "/role", agentsockettest.Answer{Body: `{"role":"lead","released":"","warnings":[]}`})
+			r.Socket.Script(http.MethodGet, "/inbox", agentsockettest.Answer{Body: `{"messages":[]}`})
+			scriptListenerWrites(r)
+			r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t, sessionInfo(sessionB, "m-2", "h-2", "")))
+			r.Listener.Script(http.MethodGet, "/v1/roles/lead", listenerclienttest.Answer{Body: `{"role":"lead","holder":"` + sessionB + `","host":"h","last_seen":1762000000000,"state":"live","holder_state":"live"}`})
+			r.Listener.Script(http.MethodPost, "/v1/interests/subscribe", listenerclienttest.Answer{Body: `{"session_id":"` + sessionA + `","topics":["notifications.team.example"]}`})
+			terminalRegisters := func() int {
+				request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, r.Listener.URL()+"/v1/interests/subscribe",
+					strings.NewReader(`{"session_id":"`+sessionA+`","topics":["notifications.team.example"]}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				request.Header.Set("User-Agent", "terminal")
+				response, err := http.DefaultClient.Do(request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = response.Body.Close()
+				return response.StatusCode
 			}
-		}
-	}
-	terminal := func(request listenerclienttest.Request) bool {
-		return request.Header.Get("User-Agent") == "terminal" && request.Method == http.MethodPost && request.Path == "/v1/interests/subscribe"
-	}
-	checked, registered := 0, 0
-	for _, request := range r.Listener.Requests() {
-		switch {
-		case terminal(request):
-			registered++
-		case allowedListenerRoute(request):
-			checked++
-		default:
-			t.Errorf("beside the terminal's registration, the listener got %s %s, which an agent without a shell may not call", request.Method, request.Path)
-		}
-	}
-	if checked == 0 {
-		t.Error("the tool client made no listener request, so no route was checked: UNKNOWN")
-	}
-	if registered != 1 {
-		t.Errorf("%d registrations from the terminal; want its one", registered)
-	}
-	for route, want := range map[string]int{"/subscribe": 2, "/unsubscribe": 1, "/role": 1} {
-		if writes := r.SocketRequests(route); len(writes) != want {
-			t.Errorf("%d socket writes to %s, want %d, each through the terminal's registration", len(writes), route, want)
-		}
-	}
-	if status := terminalRegisters(); status != http.StatusOK {
-		t.Fatalf("control: the terminal's second registration got %d, want 200", status)
-	}
-	if got := slices.DeleteFunc(r.Listener.Requests(), func(request listenerclienttest.Request) bool { return !terminal(request) }); len(got) != 2 {
-		t.Errorf("control: after a second terminal registration the count sees %d, want 2", len(got))
+			if status := terminalRegisters(); status != http.StatusOK {
+				t.Fatalf("the terminal's registration got %d, want 200, so the socket has no registration to share", status)
+			}
+			terminalCommand, err := envoyops.New(r.Config())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := terminalCommand.Follow(t.Context(), []string{"notifications.team.example"}); err != nil {
+				t.Fatalf("the terminal's command follows through the socket: %v", err)
+			}
+			session := open(t, r)
+			for _, name := range listed(t, session) {
+				if args, ok := standaloneArguments[name]; ok && name != "slack_post" && !strings.HasPrefix(name, "envoy_config") {
+					if text, failed := call(t, session, name, args); failed {
+						t.Errorf("%s through the shared socket: %q; want it to work", name, text)
+					}
+				}
+			}
+			terminal := func(request listenerclienttest.Request) bool {
+				return request.Header.Get("User-Agent") == "terminal" && request.Method == http.MethodPost && request.Path == "/v1/interests/subscribe"
+			}
+			checked, registered := 0, 0
+			for _, request := range r.Listener.Requests() {
+				switch {
+				case terminal(request):
+					registered++
+				case allowedListenerRoute(request):
+					checked++
+				default:
+					t.Errorf("beside the terminal's registration, the listener got %s %s, which an agent without a shell may not call", request.Method, request.Path)
+				}
+			}
+			if checked == 0 {
+				t.Error("the tool client made no listener request, so no route was checked: UNKNOWN")
+			}
+			if registered != 1 {
+				t.Errorf("%d registrations from the terminal; want its one", registered)
+			}
+			for route, want := range map[string]int{"/subscribe": 2, "/unsubscribe": 1, "/role": 1} {
+				if writes := r.SocketRequests(route); len(writes) != want {
+					t.Errorf("%d socket writes to %s, want %d, each through the terminal's registration", len(writes), route, want)
+				}
+			}
+			if status := terminalRegisters(); status != http.StatusOK {
+				t.Fatalf("control: the terminal's second registration got %d, want 200", status)
+			}
+			if got := slices.DeleteFunc(r.Listener.Requests(), func(request listenerclienttest.Request) bool { return !terminal(request) }); len(got) != 2 {
+				t.Errorf("control: after a second terminal registration the count sees %d, want 2", len(got))
+			}
+		})
 	}
 }
