@@ -12,25 +12,21 @@ export function versionLabel(version: Version): string {
 }
 
 export function VersionMenu({
-  afterOptions,
   approvedVersion,
   hasCurrent,
   label,
   onOpenChange,
   onPick,
-  onScrollEnd,
   open,
   triggerClassName,
   value,
   versions,
 }: {
-  readonly afterOptions?: ReactNode;
   readonly approvedVersion?: number | undefined;
   readonly hasCurrent: boolean;
   readonly label: string;
   readonly onOpenChange: (open: boolean) => void;
   readonly onPick: (version: number | undefined) => void;
-  readonly onScrollEnd?: (() => void) | undefined;
   readonly open: boolean;
   readonly triggerClassName: string;
   readonly value: number | undefined;
@@ -49,7 +45,6 @@ export function VersionMenu({
 
   return (
     <MultiSelect
-      afterOptions={hasMore ? undefined : afterOptions}
       emptyMessage="No version matches that."
       label={label}
       mode="single"
@@ -69,7 +64,6 @@ export function VersionMenu({
         onPick(picked === "" ? undefined : Number(picked));
       }}
       onQueryChange={(query) => setSearching(query.trim() !== "")}
-      onScrollEnd={onScrollEnd}
       open={open}
       optionDetail={(option) => {
         const version = byNumber.get(option);

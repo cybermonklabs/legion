@@ -55,6 +55,7 @@ export function ArtifactDocument({
   artifact,
   askId,
   commentId,
+  factsInHeader,
   firstTextTiming,
   onEditorHandle,
   onFirstText,
@@ -71,6 +72,7 @@ export function ArtifactDocument({
   artifact: Artifact;
   askId?: string;
   commentId?: string;
+  factsInHeader?: boolean;
   firstTextTiming?: ProofDocumentProps["firstTextTiming"];
   onEditorHandle?: ProofDocumentProps["onEditorHandle"];
   onFirstText?: ProofDocumentProps["onFirstText"];
@@ -154,6 +156,7 @@ export function ArtifactDocument({
       {landing.rewrite === undefined ? null : <AddressRedirect to={landing.rewrite} />}
       <ProofDocument
         artifact={artifact}
+        factsInHeader={factsInHeader}
         firstTextTiming={firstTextTiming}
         onEditorHandle={onEditorHandle}
         onFirstText={onFirstText}

@@ -13,6 +13,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { openList, pickNamed, rows } from "../../__tests__/list-picks";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { statesOf } from "../../__tests__/registry-states";
+import { answerVersionReviews } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -24,6 +25,7 @@ import { MarginProvider } from "../margin/margin-context";
 import { stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError } from "../writes/keyed-write";
+import { AgentFilePage } from "./AgentFilePage";
 import { DocumentPage } from "./DocumentPage";
 
 beforeAll(async () => {
@@ -85,7 +87,7 @@ function renderDocumentPage(
             <main>
               <Routes>
                 <Route element={<DocumentPage />} path="/projects/:key/documents/:slug" />
-                <Route element={<DocumentPage />} path="/agents/:sessionId/artifacts/:slug" />
+                <Route element={<AgentFilePage />} path="/agents/:sessionId/artifacts/:slug" />
               </Routes>
             </main>
           </MarginProvider>
@@ -936,6 +938,7 @@ test("a project's document compares a version with its current text, and the edi
     const version = await openList(user, "Version");
     await user.click(within(version).getByRole("option", { name: /^Version 2 /u }));
     expect(await screen.findByTestId("version-view")).toBeVisible();
+    expect(screen.queryByRole("heading", { name: /^Version 2/u })).toBeNull();
     const current = await openList(user, "Version");
     await user.click(within(current).getByRole("option", { name: "Current" }));
     expect(await screen.findByRole("textbox", { name: "Document editor" })).toBeVisible();
@@ -943,6 +946,46 @@ test("a project's document compares a version with its current text, and the edi
   } finally {
     view.unmount();
     queryClient.clear();
+    for (const mock of mocks) mock.mockRestore();
+  }
+});
+
+test("a comparison with an older version reviews nothing until the reader opens the current version", async () => {
+  const user = userEvent.setup();
+  const review = answerVersionReviews();
+  const mocks = documentReads();
+  const waiting: Artifact = {
+    ...fourVersions,
+    approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+  };
+  for (const read of ["getProjectArtifact", "getArtifact"] as const) {
+    spyOn(api, read).mockResolvedValue(waiting);
+  }
+  const { queryClient, runtime, view } = renderDocumentPage();
+
+  try {
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    runtime.sync();
+    await user.click(inHeader().getByRole("button", { name: "Compare" }));
+    const to = await openList(user, "Compare Design notes to");
+    await user.click(within(to).getByRole("option", { name: /^Version 2 /u }));
+    for (const name of ["Approve", "Request changes"]) {
+      const button = inHeader().getByRole("button", { name });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      await user.click(button);
+    }
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(review).not.toHaveBeenCalled();
+
+    const version = await openList(user, "Version");
+    await user.click(within(version).getByRole("option", { name: "Current" }));
+    expect(await screen.findByRole("textbox", { name: "Document editor" })).toBeVisible();
+    await user.click(inHeader().getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(review.mock.calls.map(([, version]) => version)).toEqual(["4"]));
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    review.mockRestore();
     for (const mock of mocks) mock.mockRestore();
   }
 });
@@ -966,8 +1009,9 @@ test("the Version menu lists the named versions, and the rest on a press of All 
     expect(numbers(list)).toEqual(["Version 3"]);
     await user.keyboard("{Backspace}");
     expect(numbers(list)).toEqual(["Current", "Version 2", "All versions (4)"]);
-    await user.keyboard("{ArrowUp}{Enter}");
-    expect(screen.getByRole("combobox", { name: "Search versions" })).toHaveFocus();
+    const search = screen.getByRole("combobox", { name: "Search versions" });
+    await user.keyboard("{ArrowUp}{Enter>2/}");
+    expect(search).toHaveFocus();
     expect(numbers(list)).toEqual(["Current", "Version 2", "Version 4", "Version 3", "Version 1"]);
     await user.click(within(list).getByRole("option", { name: /^Version 1,/u }));
     await waitFor(() =>

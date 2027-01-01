@@ -362,7 +362,9 @@ or **Request changes** again. The same holds for a **Retry** of a review that Di
 confirm. When a request covers several documents, this check is for the document whose header you
 used.
 
-On the page of an old version both buttons are unavailable. Open the current version to review it.
+On the page of an old version both buttons are unavailable, and so they are while **Compare** shows
+an older version under **To**. Open the current version to review it: under **Version**, choose
+**Current**.
 
 The request also reaches your Inbox as an **Approval request** card. Answering either one is the
 same review. When you approved an earlier version of the document, the card puts

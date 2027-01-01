@@ -248,6 +248,7 @@ export interface ProofDocumentProps {
     readonly markId: string | null;
   };
   artifact: Artifact;
+  factsInHeader?: boolean;
   firstTextTiming?: string;
   onFirstText?: (hasWords: boolean) => void;
   highlight: Highlight | undefined;
@@ -342,6 +343,7 @@ function setSearchHighlights(root: HTMLElement, query: string): boolean {
 export function ProofDocument({
   anchoredThread,
   artifact,
+  factsInHeader,
   firstTextTiming,
   onFirstText,
   highlight,
@@ -1736,7 +1738,7 @@ export function ProofDocument({
             asks={blockAsks}
             createdAt={versions.find((item) => item.number === version)?.created_at}
             definePlace={definePlace}
-            factsInHeader={page && owner.kind === "document"}
+            factsInHeader={factsInHeader}
             highlight={highlight}
             issueKey={artifact.issue_key}
             keyScope={page ? "document" : "inbox"}

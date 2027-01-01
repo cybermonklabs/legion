@@ -1,34 +1,26 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
-import { useLocation, useNavigate, useParams } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 
 import { ApiError, api, isArtifactDeleted } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
+import { usePageAddress } from "../../lib/page-address";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
-import { ArtifactBlobView, ArtifactHeader, versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { ArtifactNotFound, ArtifactQueryStates } from "../artifacts/ArtifactQueryStates";
 import { DeletedDocumentRoute } from "../artifacts/DeletedDocument";
-import { VersionComparison } from "../artifacts/VersionComparison";
+import { useComparison } from "../artifacts/VersionComparison";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { unsubscribeFailure } from "../issue/unsubscribe-words";
 import { subscribedDocument, useUnsubscribe } from "../issue/useUnsubscribe";
 import { KeptEditsNotFound } from "../kept-edits/KeptEdits";
 import { buildProjectPath, documentRouteOf, type ProjectDocumentRoute } from "../refs/page-routes";
-import { ReferencedBy } from "../refs/ReferencedBy";
 import { usePageReadsPending } from "../refs/reference-reads-together";
-import { agentArtifactQuery } from "../refs/reference-target";
-import {
-  type AgentArtifactRoute,
-  buildDispatchReference,
-  documentRoute,
-  parseAgentArtifactPath,
-} from "../refs/routes";
 import { firstHighlightTerm } from "../search/search-model";
-import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useSelectionBarKeys } from "../threads/quote-reply";
+import { FileContent, FilePage } from "./FilePage";
 import { useProjectArtifact } from "./useProjectArtifact";
 
 function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): ReactNode {
@@ -68,87 +60,16 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
   );
 }
 
-function FilePage({
-  artifact,
-  beforeText = null,
-  text,
-  toolbar,
-  version,
-}: {
-  readonly artifact: Artifact;
-  readonly beforeText?: ReactNode;
-  readonly text?: ReactNode;
-  readonly toolbar?: DocumentToolbar | undefined;
-  readonly version: number | undefined;
-}): ReactNode {
-  const { pathname, search } = useLocation();
-  const address = `${pathname}${search}`;
-  const [compared, setCompared] = useState({ address, open: false });
-  if (compared.address !== address) setCompared({ address, open: false });
-  const comparing = compared.open;
-
-  return (
-    <section className="space-y-6">
-      <ArtifactHeader
-        artifact={artifact}
-        comparison={{
-          open: comparing,
-          toggle: () => setCompared({ address, open: !comparing }),
-        }}
-        highlight={false}
-        showVersionPicker
-        toolbar={toolbar}
-        version={version}
-      >
-        {beforeText}
-        {comparing ? (
-          <VersionComparison
-            artifact={artifact}
-            version={version}
-            versions={toolbar?.versions ?? versionsNewestFirst(artifact.versions)}
-          />
-        ) : null}
-        {text !== undefined ? (
-          <div hidden={comparing}>{text}</div>
-        ) : comparing ? null : (
-          <ArtifactBlobView artifact={artifact} factsInHeader version={version} />
-        )}
-      </ArtifactHeader>
-      <ReferencedBy reference={buildDispatchReference(documentRoute(artifact))} />
-    </section>
-  );
-}
-
-function AgentFile({ route }: { readonly route: AgentArtifactRoute }): ReactNode {
-  const artifact = useQuery(agentArtifactQuery(route.session, route.slug));
-  usePageReadsPending(artifact.isPending);
-  useDocumentTitle(
-    artifact.data === undefined ? "Artifact · Dispatch" : `${artifact.data.name} · Dispatch`
-  );
-
-  if (artifact.error instanceof ApiError && artifact.error.status === 404) {
-    return <ArtifactNotFound label="Artifact not found" linkText="Back to agents" to="/agents" />;
-  }
-  if (artifact.isPending || artifact.isError) {
-    return (
-      <ArtifactQueryStates
-        errorMessage="Could not load this artifact."
-        loadingLabel="Loading artifact…"
-        query={artifact}
-      />
-    );
-  }
-  return <FilePage artifact={artifact.data} version={route.version} />;
-}
-
 function ProjectDocument({ route }: { readonly route: ProjectDocumentRoute }): ReactNode {
-  const { search } = useLocation();
+  const { search } = usePageAddress();
   const navigate = useNavigate();
   const [toolbar, setToolbar] = useState<DocumentToolbar | undefined>(undefined);
   const artifact = useProjectArtifact(route);
   usePageReadsPending(artifact.isPending);
   const highlightTerm = firstHighlightTerm(new URLSearchParams(search).get("q") ?? "");
   const { item, project, slug, version } = route;
+  const shownToolbar = artifact.data?.kind === "doc" ? toolbar : undefined;
+  const comparison = useComparison(artifact.data, version, shownToolbar?.versions);
   useDocumentTitle(
     artifact.data === undefined
       ? "Document · Dispatch"
@@ -182,17 +103,17 @@ function ProjectDocument({ route }: { readonly route: ProjectDocumentRoute }): R
     );
   }
 
-  const isDoc = artifact.data.kind === "doc";
+  const file = { artifact: artifact.data, comparison, version };
   return (
-    <FilePage
-      artifact={artifact.data}
-      beforeText={<DocumentSubscribers artifact={artifact.data} key={artifact.data.id} />}
-      text={
-        isDoc ? (
+    <FilePage {...file} toolbar={shownToolbar}>
+      <DocumentSubscribers artifact={artifact.data} key={artifact.data.id} />
+      <FileContent {...file}>
+        {artifact.data.kind === "doc" ? (
           <ArtifactDocument
             artifact={artifact.data}
             askId={item?.kind === "ask" ? item.id : undefined}
             commentId={item?.kind === "comment" ? item.id : undefined}
+            factsInHeader
             highlightTerm={highlightTerm}
             isClosed={false}
             onToolbarChange={setToolbar}
@@ -207,26 +128,19 @@ function ProjectDocument({ route }: { readonly route: ProjectDocumentRoute }): R
               )
             }
             owner={{ artifactId: artifact.data.id, kind: "document", project, slug }}
+            paragraphsActive={comparison.pair === undefined}
             showDiff={false}
             version={version}
           />
-        ) : undefined
-      }
-      toolbar={isDoc ? toolbar : undefined}
-      version={version}
-    />
+        ) : undefined}
+      </FileContent>
+    </FilePage>
   );
 }
 
 export function DocumentPage(): ReactNode {
-  const { pathname, search } = useLocation();
-  const { sessionId } = useParams();
+  const { pathname, search } = usePageAddress();
   useSelectionBarKeys("document");
-  const agentFile = parseAgentArtifactPath(pathname, search);
-  if (agentFile !== undefined) return <AgentFile route={agentFile} />;
-  const document = documentRouteOf(pathname, search);
-  if (document !== undefined) return <ProjectDocument route={document} />;
-  return sessionId === undefined ? null : (
-    <NotFoundPage backLabel="Back to agents" backTo="/agents" />
-  );
+  const route = documentRouteOf(pathname, search);
+  return route === undefined ? null : <ProjectDocument route={route} />;
 }

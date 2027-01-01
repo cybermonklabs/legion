@@ -557,6 +557,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     }
     if (event.key === "Enter" && activeRow !== undefined) {
       event.preventDefault();
+      if (event.repeat) return;
       if (activeRow === createValue) {
         create(activeRow);
       } else {

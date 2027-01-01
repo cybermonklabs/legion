@@ -44,6 +44,7 @@ import {
 import { FileView } from "./FileView";
 import { formatArtifactBytes } from "./file-words";
 import { useVersionPages } from "./useVersionPages";
+import type { Comparison } from "./VersionComparison";
 import { VersionMenu, versionLabel } from "./VersionMenu";
 import { artifactVersionUrl } from "./version-address";
 
@@ -73,20 +74,23 @@ function VersionFacts({
   readonly version: Version;
 }): ReactNode {
   const { created_at: savedAt, number, sha256, size } = version;
+  const fileHash = artifact.kind === "doc" ? undefined : sha256;
   return (
-    <p className={`flex min-w-0 flex-wrap items-center gap-x-1 text-sm ${textMutedOnSurface}`}>
+    <p
+      className={`${fileHash === undefined ? "mt-2 md:mt-1" : "mt-4 md:mt-2"} flex min-w-0 flex-wrap items-center gap-x-1 text-sm ${textMutedOnSurface}`}
+    >
       {size === undefined ? null : <span>{formatArtifactBytes(size)} · </span>}
       <span>
         Version {number} {artifact.kind === "doc" ? "saved" : "uploaded"} <Timestamp at={savedAt} />
       </span>
-      {artifact.kind === "doc" || sha256 === undefined ? null : (
-        <span className="flex items-center" title={sha256}>
-          · SHA-256 {sha256.slice(0, 8)}…
+      {fileHash === undefined ? null : (
+        <span className="flex items-center" title={fileHash}>
+          · SHA-256 {fileHash.slice(0, 8)}…
           <CopyButton
             // biome-ignore lint/plugin/literal-style: the copy button's press area may not make this line taller
             className="-my-2 md:-my-1"
             label="Copy the whole SHA-256"
-            value={sha256}
+            value={fileHash}
             what="SHA-256"
           />
         </span>
@@ -110,7 +114,7 @@ export function ArtifactHeader({
 }: {
   artifact: Artifact;
   children: ReactNode;
-  comparison?: { readonly open: boolean; readonly toggle: () => void };
+  comparison?: Comparison;
   highlight: boolean;
   nameTiming?: string | undefined;
   isClosed?: boolean;
@@ -197,7 +201,10 @@ export function ArtifactHeader({
     );
 
   const openVersion = (picked: number | undefined) => {
-    if (picked === version) return;
+    if (picked === version) {
+      if (comparison?.pair !== undefined) comparison.toggle();
+      return;
+    }
     navigate(
       agentSession === undefined && artifact.issue_key !== null
         ? buildIssuePath({
@@ -241,13 +248,11 @@ export function ArtifactHeader({
         />
       ) : (
         <VersionMenu
-          afterOptions={afterOptions}
           approvedVersion={toolbar?.approvedVersion}
           hasCurrent
           label="Version"
           onOpenChange={setVersionsOpen}
           onPick={openVersion}
-          onScrollEnd={onScrollEnd}
           open={versionsOpen}
           triggerClassName="max-w-48"
           value={version}
@@ -301,8 +306,8 @@ export function ArtifactHeader({
     comparison === undefined || versions.length < 2
       ? undefined
       : {
-          label: comparison.open ? "Close comparison" : "Compare",
-          onPress: () => comparison.toggle(),
+          label: comparison.pair === undefined ? "Compare" : "Close comparison",
+          onPress: comparison.toggle,
         };
   const menuActions: BarActionProps[] = [
     ...(downloadUrl === undefined
@@ -375,26 +380,27 @@ export function ArtifactHeader({
               <ApprovalChip
                 artifact={artifact}
                 key={artifact.id}
-                pageVersion={version}
+                pageVersion={comparison?.pair?.to ?? version}
                 variant="header"
               />
             </div>
           )}
         </div>
-        {inMenu ? (
-          <div className="flex w-full min-w-0 flex-wrap items-center gap-3" ref={controls}>
-            <div className="flex w-full min-w-0 items-center gap-3">
-              {versionPicker}
-              {menuActions.length === 0 ? null : <MoreMenu actions={menuActions} />}
-              {connectionDot}
-            </div>
-            {correctTitle}
-            {removeDocument}
-          </div>
-        ) : showVersionPicker || toolbar !== undefined ? (
-          <div className="flex min-w-0 flex-wrap items-center gap-3">
-            {versionPicker}
-            {comparison === undefined ? null : (
+        {showVersionPicker || toolbar !== undefined ? (
+          <div
+            className={`flex min-w-0 flex-wrap items-center gap-3 ${inMenu ? "w-full" : ""}`}
+            ref={controls}
+          >
+            {inMenu ? (
+              <div className="flex w-full min-w-0 items-center gap-3">
+                {versionPicker}
+                {menuActions.length === 0 ? null : <MoreMenu actions={menuActions} />}
+                {connectionDot}
+              </div>
+            ) : (
+              versionPicker
+            )}
+            {inMenu || comparison === undefined ? null : (
               <div className={`flex flex-wrap items-center gap-3 ${pressClearance}`}>
                 {downloadUrl === undefined ? null : (
                   <a
@@ -414,14 +420,20 @@ export function ArtifactHeader({
               </div>
             )}
             {toolbar === undefined ? null : (
-              <div className={`flex flex-wrap items-center gap-3 ${pressClearance}`}>
+              <div
+                className={
+                  inMenu ? "contents" : `flex flex-wrap items-center gap-3 ${pressClearance}`
+                }
+              >
                 {correctTitle}
                 {removeDocument}
-                {diffToggle === null ? null : nameVersion}
-                <div className="flex items-center gap-3">
-                  {diffToggle ?? nameVersion}
-                  {connectionDot}
-                </div>
+                {inMenu || diffToggle === null ? null : nameVersion}
+                {inMenu ? null : (
+                  <div className="flex items-center gap-3">
+                    {diffToggle ?? nameVersion}
+                    {connectionDot}
+                  </div>
+                )}
               </div>
             )}
           </div>

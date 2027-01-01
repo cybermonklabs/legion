@@ -901,7 +901,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   {
     files: [
       "packages/dispatch/web/src/features/doc/ChangeView.tsx",
-      "packages/dispatch/web/src/features/artifacts/ArtifactDetails.tsx",
+      "packages/dispatch/web/src/features/artifacts/VersionComparison.tsx",
       "packages/dispatch/web/src/features/doc/ProofDocument.tsx",
       "packages/dispatch/web/src/features/ask-body/EarlierApproval.tsx",
     ],
@@ -1295,7 +1295,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "document-page-title",
   },
   {
-    files: ["packages/dispatch/web/src/features/document/DocumentPage.tsx"],
+    files: ["packages/dispatch/web/src/features/document/AgentFilePage.tsx"],
     reach: "/agents/<SESSION>/artifacts/<SLUG>, the browser's title bar",
     reason: `${NO_MARKUP_REASON} The title bar holds an artifact's name.`,
     record: false,

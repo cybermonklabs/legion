@@ -43,7 +43,7 @@ async function pick(page: Page, menu: string, version: string): Promise<void> {
 }
 
 // SLOW(>=2s): three file pages and two document pages are opened at each of the two widths.
-test("an agent's file and a project's document open one page, which downloads the version it shows and compares two chosen ones, at 1440 and 390 px", async ({
+test("an agent's file and a project's document open one page, which downloads the version it shows and compares two chosen ones, at 1440 and 390 px @webkit", async ({
   page,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
