@@ -65,7 +65,7 @@ export async function serveCodexSession(
   const served = await readCodexSessionRecord(file, () => undefined)
   if (served?.session_id !== record.session_id) {
     await discardStatusLines(codexInboxDirectory(stateDirectory, record.session_id))
-    if (served !== undefined && served.codex_started === record.codex_started) {
+    if (served !== undefined && served.codex_started !== record.codex_started) {
       await writeAtomicStateFile(
         leftSessionFile(handoff, record.session_id),
         `${served.session_id}\n`,
