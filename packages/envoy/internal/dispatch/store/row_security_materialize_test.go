@@ -77,3 +77,39 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 		}
 	}
 }
+
+// TestTheReleaseBeforeWritesAfterEachFileOfTheStamps: its servers write while the files are applied, and they name no
+// key. After each file, a new row and a changed older one get the project of their issue.
+func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
+	migrations := shippedMigrations(t)
+	last := migrations[0].Version - 1
+	database := openMigratedTestStore(t, last)
+	seedContentProjects(t, database)
+	write := func(body string) {
+		changeRow(t, database, `insert into messages (issue_key, author, body) values ('KEYCASE-1', '{"kind":"user","id":"carol"}', $1)`, body)
+		changeRow(t, database, `insert into comments (issue_key, author, body) values ('KEYCASE-2', '{"kind":"user","id":"dave"}', $1)`, body)
+	}
+	keys := func(body string) string {
+		t.Helper()
+		var held string
+		if err := database.Pool.QueryRow(t.Context(), `select coalesce(m.project_key, 'none') || ' ' || coalesce(c.project_key, 'none')
+			from messages m join comments c using (body) where body = $1`, body).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	write("older")
+	for _, migration := range migrations {
+		migrateAbove(t, database, last, migration.Version)
+		last = migration.Version
+		write(migration.Name)
+		changeRow(t, database, `update messages set edited_at = now() where body = 'older'`)
+		changeRow(t, database, `update comments set edited_at = now() where body = 'older'`)
+		const want = "SEEDA SEEDB"
+		for _, body := range []string{migration.Name, "older"} {
+			if held := keys(body); held != want {
+				t.Errorf("after %s the message and the comment %q hold %s, want %s", migration.Name, body, held, want)
+			}
+		}
+	}
+}
