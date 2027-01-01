@@ -407,6 +407,7 @@ var v1AnswerQueryFilters = map[string]map[string]string{
 	"/api/v1/inbox":                                          {"assignee": "me selects the caller"},
 	"/api/v1/agents/{session_id}/stream/history":             {"before": "history cursor: probe asks for support and reads no turn"},
 	"/api/v1/github/_test/authority":                         {"kind": "authority record kind"},
+	"/api/v1/writes/_test/attempts":                          {"method": "the write's method", "path": "the write's path"},
 }
 
 var v1AnswerLeftOut = map[string]string{

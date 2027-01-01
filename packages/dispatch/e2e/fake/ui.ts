@@ -1,18 +1,3 @@
-/**
- * `bun run ui [--scenario <name>] [--port <vite port>]`: the dashboard from the working tree in
- * Vite, with hot reload, against the fake Dispatch API of `server.ts`. No Go, no database, no
- * build and no commit: an edit to `web/src` redraws the open page, and an edit to a scenario or
- * an endpoint restarts the fake.
- *
- * It writes the generated API types first (`gen-api.ts`, a few seconds), starts the fake under
- * `bun --watch` on a free port, and runs Vite in this process with `DISPATCH_API` naming the
- * fake. It prints the ready line only when both are its own: Vite's `listen` resolved on the
- * port asked for (`strictPort`, so a port another program took fails the start), and the fake
- * answered its report with the token this launch gave it (`launch.ts`), each try within 2 s. When
- * the fake ends or cannot start, on Ctrl-C, SIGTERM or SIGHUP, or on an error, it closes Vite,
- * stops the fake and waits for it; the fake also ends if this process is killed.
- */
-
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -40,7 +25,6 @@ function fail(message: string, code: number): never {
   process.exit(code);
 }
 
-/** Whether nothing listens on `port` of the loopback address yet. */
 function portFree(port: number): boolean {
   try {
     Bun.serve({ fetch: () => new Response(), hostname: "127.0.0.1", port }).stop(true);
@@ -76,7 +60,6 @@ function seconds(since: number): string {
   return `${((performance.now() - since) / 1000).toFixed(1)} s`;
 }
 
-// Vite's root (`web`) is relative to the working directory.
 process.chdir(PACKAGE);
 const began = performance.now();
 const generated = spawnSync("bun", ["../contracts/scripts/gen-api.ts"], { stdio: "inherit" });
@@ -84,10 +67,6 @@ if (generated.error !== undefined) fail(`could not run gen-api.ts: ${generated.e
 if (generated.status !== 0) fail(`gen-api.ts exited ${generated.status ?? generated.signal}`, 1);
 const typesAt = seconds(began);
 
-// This process is the one owner of what it starts: it starts Vite and the fake, it alone handles
-// the signals and failures that end the command, and `stop` closes Vite, ends the fake and waits
-// for it before the command exits. The fake also ends when its standard input, a pipe from this
-// process, closes, so it cannot outlive this process even after a SIGKILL.
 const fakeUrl = `http://127.0.0.1:${freePort()}`;
 const token = randomUUID();
 const fake = spawn(
@@ -107,7 +86,6 @@ const fake = spawn(
 let vite: ViteDevServer | undefined;
 let stopping = false;
 
-/** Closes Vite, ends the fake (killing it after 5 s), waits for it, and exits with `code`. */
 async function stop(code: number): Promise<never> {
   if (!stopping) {
     stopping = true;
@@ -147,7 +125,6 @@ let pageUrl = "";
 try {
   process.env.DISPATCH_API = fakeUrl;
   const port = given ?? freePort();
-  // Vite's own exit handlers would exit before the fake is stopped.
   vite = await withoutExitHandlers(() =>
     createServer({
       configFile: "web/vite.config.ts",
@@ -177,7 +154,7 @@ process.stdout.write(
     "",
     `ui: ready in ${seconds(began)} (API types ${typesAt})`,
     `ui: open ${pageUrl}${start}`,
-    `ui: what the fake could not answer, or answered off the API contract: ${fakeUrl}/__fake/report`,
+    `ui: what the fake could not answer, answered off the API contract, or hides behind another endpoint: ${fakeUrl}/__fake/report`,
     "",
   ].join("\n")
 );

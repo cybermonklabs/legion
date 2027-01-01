@@ -46,7 +46,7 @@ var unseenUnsubscribeRequestsStatement = `
 	select coalesce(array_agg(request.id), '{}') from events request
 	left join artifacts document on document.id = request.artifact_id
 	where request.id = any($1::bigint[])
-	  and ` + access.HiddenPrivateProjectClause("coalesce("+access.KeyProjectSQL("request.issue_key")+", document.project_key)", "$2")
+	  and ` + access.HiddenProjectClause("coalesce("+access.KeyProjectSQL("request.issue_key")+", document.project_key)", "$2")
 
 func (s *Server) unsubscribeRequestsSession(w http.ResponseWriter, r *http.Request, named *model.Actor) (session model.Actor, viewer model.Viewer, hidden, ok bool) {
 	viewer = *model.ServerViewer

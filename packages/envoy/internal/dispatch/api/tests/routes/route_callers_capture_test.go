@@ -22,8 +22,9 @@ import (
 	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -134,167 +135,169 @@ type capturedCaller struct {
 	present    func(t *testing.T, w *callerWorld, send callerSend, target callerTarget) *http.Request
 }
 
-var capturedCallers = []capturedCaller{
-	{id: "none", credential: core.AuthNoneForTest, what: "no credential",
-		present: func(t *testing.T, _ *callerWorld, send callerSend, _ callerTarget) *http.Request {
-			return send.Request(t, "", "")
-		}},
-	{id: "none-unkeyed", credential: core.AuthNoneForTest, what: "no credential and no Idempotency-Key", only: callerUnkeyedMounts,
-		present: func(t *testing.T, _ *callerWorld, send callerSend, _ callerTarget) *http.Request {
-			request := send.Request(t, "", "")
-			request.Header.Del(contracts.IdempotencyKeyHeader)
-			return request
-		}},
-	{id: "cookie", credential: core.AuthCookieForTest, what: "alice's sign-in cookie", present: callerCookie("alice")},
-	{id: "cookie-changed-login", credential: core.AuthCookieForTest, what: "alice's sign-in cookie, sending the Dispatch-Login " + callerOutsider + ": a press another person made, " +
-		"retried after alice signed in in that tab",
-		present: callerPressed(callerCookie("alice"), callerOutsider)},
-	{id: "iap", credential: core.AuthIAPForTest, what: "alice's assertion behind the Identity-Aware Proxy, which names her " + callerIAPEmail + ", and no cookie",
-		present: func(t *testing.T, w *callerWorld, send callerSend, _ callerTarget) *http.Request {
-			request := send.Request(t, "", "")
-			request.Header.Set(identity.IAPAssertionHeader, w.iapAssertion)
-			return request
-		}},
-	{id: "shared", credential: core.AuthSharedTokenForTest, what: "the deployment's shared token", present: callerPresentsBearer(func(*testing.T, *callerWorld, callerTarget) string { return "agent-token" })},
-	{id: "personal-person", credential: core.AuthPersonalTokenForTest, what: "alice's personal token that holds person; a personal token lists no project",
-		present: callerPresentsBearer(func(t *testing.T, w *callerWorld, _ callerTarget) string {
-			return w.personalToken(t, model.ScopePerson)
-		})},
-	{id: "personal-person-login", credential: core.AuthPersonalTokenForTest, what: "the same personal token, sending the Dispatch-Login alice, its owner: a write that names who pressed it runs only for that person, at a browser or as the owner of a personal token that holds person",
-		present: callerPressed(callerPresentsBearer(func(t *testing.T, w *callerWorld, _ callerTarget) string {
-			return w.personalToken(t, model.ScopePerson)
-		}), "alice")},
-	{id: "personal-noscope", credential: core.AuthPersonalTokenForTest, what: "alice's personal token that holds no scope",
-		present: callerPresentsBearer(func(t *testing.T, w *callerWorld, _ callerTarget) string {
-			return w.personalToken(t)
-		})},
-	{id: "personal-person-approve", credential: core.AuthPersonalTokenForTest, what: "alice's personal token that holds person and approve",
-		present: callerPresentsBearer(func(t *testing.T, w *callerWorld, _ callerTarget) string {
-			return w.personalToken(t, model.ScopePerson, model.ScopeApprove)
-		})},
-	{id: "session-own", credential: core.AuthBrokerTokenForTest, what: "the broker token of the session the request names: the {session_id} of its path, else the session its body names " +
-		"as its writer, else the one session every request of its world is made for; acting for alice, under the project scope person listing " +
-		"the request's projects on a route that needs the person scope, and named for the request's one project elsewhere",
-		present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
-			return w.sessionCaller(cmp.Or(target.session, w.session), target)
-		})},
-	{id: "session-other", credential: core.AuthBrokerTokenForTest, what: "the broker token of " + callerOtherSession + ", a session no request names, in session-own's shape",
-		present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
-			return w.sessionCaller(callerOtherSession, target)
-		})},
-	{id: "session-none", credential: core.AuthBrokerTokenForTest, what: "a live broker token that names no session: a machine login's own access token",
-		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
-			return w.says(apitest.MachineLoginToken(w.key.Jkt))
-		})},
-	{id: "service-only", credential: core.AuthBrokerTokenForTest, what: "the broker token of " + callerMachineSession + ", a machine nobody has signed in on: it names the session and the service " +
-		apitest.BrokerTestService + ", no person and no project, under the project scope person (serviceOnlyToken)",
-		present: callerServiceOnly},
-	{id: "service-only-login", credential: core.AuthBrokerTokenForTest, what: "the same broker token, sending the Dispatch-Login alice: a press alice made, sent from a machine nobody has signed in on",
-		present: callerPressed(callerServiceOnly, "alice")},
-	{id: "job", credential: core.AuthBrokerTokenForTest, what: "a job's broker token of " + callerJobSession + ": it names the job's identity " + apitest.BrokerTestJob + " as its service, " +
-		"no person and no OAuth scope, under the project scope named for the request's one project (liveJobNamedToken)",
-		present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
-			answer := apitest.LiveJobNamedToken(w.key.Jkt)
-			answer.Session, answer.Projects, answer.ExpiresAt = callerJobSession, []string{target.project}, time.Now().Add(apitest.PastTheRun).Unix()
-			return w.says(answer)
-		})},
-	{id: "account-entry", credential: core.AuthBrokerTokenForTest, what: "the broker token of " + callerAccountSession + " minted from an account entry that names no person and no project: " +
-		"it names the account " + apitest.BrokerTestAccount + " as its service, under the project scope named (personlessAccountToken)",
-		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
-			answer := apitest.PersonlessAccountToken(w.key.Jkt)
-			answer.Session, answer.ExpiresAt = callerAccountSession, time.Now().Add(apitest.PastTheRun).Unix()
-			return w.says(answer)
-		})},
-	{id: "read-only", credential: core.AuthBrokerTokenForTest, what: "a read-only broker token with no cut: a machine login's token narrowed to reading, acting for alice and listing the request's projects",
-		present: callerBrokered(func(t *testing.T, w *callerWorld, target callerTarget) string {
-			answer := callerNarrowed(t, w, "machine-login")
-			answer.Session, answer.Person, answer.Projects = callerReaderSession, "alice", target.projects
-			return w.says(answer)
-		})},
-	{id: "read-only-cut", credential: core.AuthBrokerTokenForTest, what: "the same read-only broker token with a cut: the database's clock once its world was made, after every row its seed made",
-		present: callerBrokered(func(t *testing.T, w *callerWorld, target callerTarget) string {
-			answer := callerNarrowed(t, w, "machine-login-with-a-cut")
-			answer.Session, answer.Person, answer.Projects, answer.AsOf = callerCutSession, "alice", target.projects, w.cut
-			return w.says(answer)
-		})},
-	{id: "results", credential: core.AuthBrokerTokenForTest, what: "a CI job's results token for the request's project, of a run on " + callerResultsRepo,
-		present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
-			workflowRef := callerResultsRepo + "/" + apitest.SpecResultsWorkflowPath + "@refs/heads/main"
-			return w.says(ciphertoken.Introspection{
-				Active: true, Session: fmt.Sprintf("ci-run:%s#%d", callerResultsRepo, apitest.SpecResultsCheckRun), Person: "alice",
-				ProjectScope: ciphertoken.ProjectScopeResults, Projects: []string{target.project},
-				Scope: ciphertoken.ScopeResults, ExpiresAt: time.Now().Add(apitest.PastTheRun).Unix(),
-				ClientID: ciphertoken.ExchangeClientID, Thumbprint: w.key.Jkt,
-				CI: &ciphertoken.CIRun{
-					Repository: callerResultsRepo, WorkflowRef: workflowRef, Ref: "refs/heads/main", SHA: apitest.SpecResultsCommit,
-					JobWorkflowSHA: apitest.SpecResultsCommit, EventName: "push", RunID: "42", RunAttempt: "1",
-					RunnerEnvironment: "github-hosted", CheckRunID: fmt.Sprint(apitest.SpecResultsCheckRun),
-				},
-			})
-		})},
-	{id: "approve-only", credential: core.AuthBrokerTokenForTest, what: "alice's approve-only broker token, which lists no project by its shape",
-		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
-			answer := apitest.ApproveOnlyAnswer(w.key.Jkt)
-			answer.Session, answer.Person, answer.ExpiresAt = callerApproverSession, "alice", time.Now().Add(apitest.PastTheRun).Unix()
-			return w.says(answer)
-		})},
-	{id: "daemon-other", credential: core.AuthBrokerTokenForTest, what: "the broker token of another project's Legion daemon: session " + core.LegionDaemonSessionPrefixForTest + callerOtherProject +
-		", legion-status, acting for alice, named scope [" + callerOtherProject + "]",
-		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
-			return w.sessionToken(core.LegionDaemonSessionPrefixForTest+callerOtherProject, ciphertoken.ScopeLegionStatus, []string{callerOtherProject})
-		})},
-	{id: "service-account-listed", credential: core.AuthServiceTokenForTest, what: "a verified service-account token whose subject Deps.ProjectRepositoryReaders, Deps.AccessAccounts and Deps.SessionMoveConsumers list, which names a service and no person",
-		present: callerPresentsBearer(func(_ *testing.T, w *callerWorld, _ callerTarget) string { return w.serviceListed })},
-	{id: "service-account-unlisted", credential: core.AuthServiceTokenForTest, what: "a verified service-account token whose subject Deps.ProjectRepositoryReaders, Deps.AccessAccounts and Deps.SessionMoveConsumers do not list",
-		present: callerPresentsBearer(func(_ *testing.T, w *callerWorld, _ callerTarget) string { return w.serviceUnlisted })},
-	{id: "roster-reader", credential: core.AuthBrokerTokenForTest, what: "the read-only broker token of " + callerRosterService + ", the service Deps.ExclusionRosterReaders lists for " +
-		apitest.DriveProject + ": it names that service as its session and its service, no person, under the project scope none",
-		only: []string{http.MethodGet + " /api/v2/projects/{key}/exclusion-roster"},
-		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
-			answer := apitest.ReadOnlyToken(w.key.Jkt)
-			answer.Session, answer.Service, answer.ExpiresAt = callerRosterService, callerRosterService, time.Now().Add(apitest.PastTheRun).Unix()
-			return w.says(answer)
-		})},
-	{id: "restricted", credential: core.AuthCookieForTest, what: "the sign-in cookie of " + callerRestricted + ", a restricted member whom only " + callerOtherProject + "'s list names",
-		present: callerCookie(callerRestricted)},
-	{id: "outsider", credential: core.AuthCookieForTest, what: "the sign-in cookie of " + callerOutsider + ", a full member whom no list names, who does not see the private projects the request's rows are in",
-		present: callerCookie(callerOutsider)},
-	{id: "issue-creator", credential: core.AuthBrokerTokenForTest, what: "the broker token of " + callerCreatorSession + ", a marked project controller's: acting for alice, named for " + callerOtherProject +
-		" alone and holding issue-create, while the body names the request's project",
-		only: callerIssueCreateMounts,
-		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
-			return w.sessionToken(callerCreatorSession, model.ScopeIssueCreate, []string{callerOtherProject})
-		})},
-	{id: "person-pod", credential: core.AuthBrokerTokenForTest, what: "the broker token of " + callerPodSession + ", the session of a person's pod: acting for alice under the project " +
-		"scope person, listing the request's projects, and minted for her pod (PersonPod), so it holds person and is not her",
-		only: callerPersonDecisionMounts,
-		present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
-			return w.personSessionToken(callerPodSession, "alice", target.projects, true)
-		})},
-	{id: "person-pod-hidden", credential: core.AuthBrokerTokenForTest, what: "the broker token of " + callerOutsiderPod + ", the session of " + callerOutsider + "'s pod, in person-pod's " +
-		"shape: the person it acts for does not see the private projects the request's rows are in",
-		only: callerPersonDecisionMounts,
-		present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
-			return w.personSessionToken(callerOutsiderPod, callerOutsider, target.projects, true)
-		})},
-	{id: "person-pod-elsewhere", credential: core.AuthBrokerTokenForTest, what: "the broker token of " + callerElsewherePod + ", alice's pod's session, in person-pod's shape " +
-		"but listing " + callerOtherProject + " alone, another project than the request's",
-		only: callerPersonDecisionMounts,
-		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
-			return w.personSessionToken(callerElsewherePod, "alice", []string{callerOtherProject}, true)
-		})},
-	{id: "person-elsewhere", credential: core.AuthBrokerTokenForTest, what: "the broker token of " + callerElsewhere + ", acting for alice under the project scope person and listing " +
-		callerOtherProject + " alone: it holds person and names another project than the request's, sent on the Legion daemons' writes",
-		only: slices.Concat(callerDaemonMounts, callerIssuePlanMounts),
-		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
-			return w.personSessionToken(callerElsewhere, "alice", []string{callerOtherProject}, false)
-		})},
-	{id: "daemon", credential: core.AuthBrokerTokenForTest, what: "the broker token of the Legion daemon of the request's project: session " + core.LegionDaemonSessionPrefixForTest +
-		"<project>, legion-status, acting for alice, named scope [<project>]",
-		present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
-			return w.sessionToken(core.LegionDaemonSessionPrefixForTest+target.project, ciphertoken.ScopeLegionStatus, []string{target.project})
-		})},
-}
+var capturedCallers = sync.OnceValue(func() []capturedCaller {
+	return []capturedCaller{
+		{id: "none", credential: core.AuthNoneForTest, what: "no credential",
+			present: func(t *testing.T, _ *callerWorld, send callerSend, _ callerTarget) *http.Request {
+				return send.Request(t, "", "")
+			}},
+		{id: "none-unkeyed", credential: core.AuthNoneForTest, what: "no credential and no Idempotency-Key", only: callerUnkeyedMounts,
+			present: func(t *testing.T, _ *callerWorld, send callerSend, _ callerTarget) *http.Request {
+				request := send.Request(t, "", "")
+				request.Header.Del(contracts.IdempotencyKeyHeader)
+				return request
+			}},
+		{id: "cookie", credential: core.AuthCookieForTest, what: "alice's sign-in cookie", present: callerCookie("alice")},
+		{id: "cookie-changed-login", credential: core.AuthCookieForTest, what: "alice's sign-in cookie, sending the Dispatch-Login " + callerOutsider + ": a press another person made, " +
+			"retried after alice signed in in that tab",
+			present: callerPressed(callerCookie("alice"), callerOutsider)},
+		{id: "iap", credential: core.AuthIAPForTest, what: "alice's assertion behind the Identity-Aware Proxy, which names her " + callerIAPEmail + ", and no cookie",
+			present: func(t *testing.T, w *callerWorld, send callerSend, _ callerTarget) *http.Request {
+				request := send.Request(t, "", "")
+				request.Header.Set(identity.IAPAssertionHeader, w.iapAssertion)
+				return request
+			}},
+		{id: "shared", credential: core.AuthSharedTokenForTest, what: "the deployment's shared token", present: callerPresentsBearer(func(*testing.T, *callerWorld, callerTarget) string { return "agent-token" })},
+		{id: "personal-person", credential: core.AuthPersonalTokenForTest, what: "alice's personal token that holds person; a personal token lists no project",
+			present: callerPresentsBearer(func(t *testing.T, w *callerWorld, _ callerTarget) string {
+				return w.personalToken(t, model.ScopePerson)
+			})},
+		{id: "personal-person-login", credential: core.AuthPersonalTokenForTest, what: "the same personal token, sending the Dispatch-Login alice, its owner: a write that names who pressed it runs only for that person, at a browser or as the owner of a personal token that holds person",
+			present: callerPressed(callerPresentsBearer(func(t *testing.T, w *callerWorld, _ callerTarget) string {
+				return w.personalToken(t, model.ScopePerson)
+			}), "alice")},
+		{id: "personal-noscope", credential: core.AuthPersonalTokenForTest, what: "alice's personal token that holds no scope",
+			present: callerPresentsBearer(func(t *testing.T, w *callerWorld, _ callerTarget) string {
+				return w.personalToken(t)
+			})},
+		{id: "personal-person-approve", credential: core.AuthPersonalTokenForTest, what: "alice's personal token that holds person and approve",
+			present: callerPresentsBearer(func(t *testing.T, w *callerWorld, _ callerTarget) string {
+				return w.personalToken(t, model.ScopePerson, model.ScopeApprove)
+			})},
+		{id: "session-own", credential: core.AuthBrokerTokenForTest, what: "the broker token of the session the request names: the {session_id} of its path, else the session its body names " +
+			"as its writer, else the one session every request of its world is made for; acting for alice, under the project scope person listing " +
+			"the request's projects on a route that needs the person scope, and named for the request's one project elsewhere",
+			present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
+				return w.sessionCaller(cmp.Or(target.session, w.session), target)
+			})},
+		{id: "session-other", credential: core.AuthBrokerTokenForTest, what: "the broker token of " + callerOtherSession + ", a session no request names, in session-own's shape",
+			present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
+				return w.sessionCaller(callerOtherSession, target)
+			})},
+		{id: "session-none", credential: core.AuthBrokerTokenForTest, what: "a live broker token that names no session: a machine login's own access token",
+			present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
+				return w.says(apitest.MachineLoginToken(w.key.Jkt))
+			})},
+		{id: "service-only", credential: core.AuthBrokerTokenForTest, what: "the broker token of " + callerMachineSession + ", a machine nobody has signed in on: it names the session and the service " +
+			apitest.BrokerTestService + ", no person and no project, under the project scope person (serviceOnlyToken)",
+			present: callerServiceOnly},
+		{id: "service-only-login", credential: core.AuthBrokerTokenForTest, what: "the same broker token, sending the Dispatch-Login alice: a press alice made, sent from a machine nobody has signed in on",
+			present: callerPressed(callerServiceOnly, "alice")},
+		{id: "job", credential: core.AuthBrokerTokenForTest, what: "a job's broker token of " + callerJobSession + ": it names the job's identity " + apitest.BrokerTestJob + " as its service, " +
+			"no person and no OAuth scope, under the project scope named for the request's one project (liveJobNamedToken)",
+			present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
+				answer := apitest.LiveJobNamedToken(w.key.Jkt)
+				answer.Session, answer.Projects, answer.ExpiresAt = callerJobSession, []string{target.project}, time.Now().Add(apitest.PastTheRun).Unix()
+				return w.says(answer)
+			})},
+		{id: "account-entry", credential: core.AuthBrokerTokenForTest, what: "the broker token of " + callerAccountSession + " minted from an account entry that names no person and no project: " +
+			"it names the account " + apitest.BrokerTestAccount + " as its service, under the project scope named (personlessAccountToken)",
+			present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
+				answer := apitest.PersonlessAccountToken(w.key.Jkt)
+				answer.Session, answer.ExpiresAt = callerAccountSession, time.Now().Add(apitest.PastTheRun).Unix()
+				return w.says(answer)
+			})},
+		{id: "read-only", credential: core.AuthBrokerTokenForTest, what: "a read-only broker token with no cut: a machine login's token narrowed to reading, acting for alice and listing the request's projects",
+			present: callerBrokered(func(t *testing.T, w *callerWorld, target callerTarget) string {
+				answer := callerNarrowed(t, w, "machine-login")
+				answer.Session, answer.Person, answer.Projects = callerReaderSession, "alice", target.projects
+				return w.says(answer)
+			})},
+		{id: "read-only-cut", credential: core.AuthBrokerTokenForTest, what: "the same read-only broker token with a cut: the database's clock once its world was made, after every row its seed made",
+			present: callerBrokered(func(t *testing.T, w *callerWorld, target callerTarget) string {
+				answer := callerNarrowed(t, w, "machine-login-with-a-cut")
+				answer.Session, answer.Person, answer.Projects, answer.AsOf = callerCutSession, "alice", target.projects, w.cut
+				return w.says(answer)
+			})},
+		{id: "results", credential: core.AuthBrokerTokenForTest, what: "a CI job's results token for the request's project, of a run on " + callerResultsRepo,
+			present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
+				workflowRef := callerResultsRepo + "/" + apitest.SpecResultsWorkflowPath + "@refs/heads/main"
+				return w.says(ciphertoken.Introspection{
+					Active: true, Session: fmt.Sprintf("ci-run:%s#%d", callerResultsRepo, apitest.SpecResultsCheckRun), Person: "alice",
+					ProjectScope: cipheroauth.ProjectScopeResults, Projects: []string{target.project},
+					Scope: cipheroauth.ScopeResults, ExpiresAt: time.Now().Add(apitest.PastTheRun).Unix(),
+					ClientID: cipheroauth.ExchangeClientID, Thumbprint: w.key.Jkt,
+					CI: &cipheroauth.CIRun{
+						Repository: callerResultsRepo, WorkflowRef: workflowRef, Ref: "refs/heads/main", SHA: apitest.SpecResultsCommit,
+						JobWorkflowSHA: apitest.SpecResultsCommit, EventName: "push", RunID: "42", RunAttempt: "1",
+						RunnerEnvironment: "github-hosted", CheckRunID: fmt.Sprint(apitest.SpecResultsCheckRun),
+					},
+				})
+			})},
+		{id: "approve-only", credential: core.AuthBrokerTokenForTest, what: "alice's approve-only broker token, which lists no project by its shape",
+			present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
+				answer := apitest.ApproveOnlyAnswer(w.key.Jkt)
+				answer.Session, answer.Person, answer.ExpiresAt = callerApproverSession, "alice", time.Now().Add(apitest.PastTheRun).Unix()
+				return w.says(answer)
+			})},
+		{id: "daemon-other", credential: core.AuthBrokerTokenForTest, what: "the broker token of another project's Legion daemon: session " + core.LegionDaemonSessionPrefixForTest + callerOtherProject +
+			", legion-status, acting for alice, named scope [" + callerOtherProject + "]",
+			present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
+				return w.sessionToken(core.LegionDaemonSessionPrefixForTest+callerOtherProject, cipheroauth.ScopeLegionStatus, []string{callerOtherProject})
+			})},
+		{id: "service-account-listed", credential: core.AuthServiceTokenForTest, what: "a verified service-account token whose subject Deps.ProjectRepositoryReaders, Deps.AccessAccounts and Deps.SessionMoveConsumers list, which names a service and no person",
+			present: callerPresentsBearer(func(_ *testing.T, w *callerWorld, _ callerTarget) string { return w.serviceListed })},
+		{id: "service-account-unlisted", credential: core.AuthServiceTokenForTest, what: "a verified service-account token whose subject Deps.ProjectRepositoryReaders, Deps.AccessAccounts and Deps.SessionMoveConsumers do not list",
+			present: callerPresentsBearer(func(_ *testing.T, w *callerWorld, _ callerTarget) string { return w.serviceUnlisted })},
+		{id: "roster-reader", credential: core.AuthBrokerTokenForTest, what: "the read-only broker token of " + callerRosterService + ", the service Deps.ExclusionRosterReaders lists for " +
+			apitest.DriveProject + ": it names that service as its session and its service, no person, under the project scope none",
+			only: []string{http.MethodGet + " /api/v2/projects/{key}/exclusion-roster"},
+			present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
+				answer := apitest.ReadOnlyToken(w.key.Jkt)
+				answer.Session, answer.Service, answer.ExpiresAt = callerRosterService, callerRosterService, time.Now().Add(apitest.PastTheRun).Unix()
+				return w.says(answer)
+			})},
+		{id: "restricted", credential: core.AuthCookieForTest, what: "the sign-in cookie of " + callerRestricted + ", a restricted member whom only " + callerOtherProject + "'s list names",
+			present: callerCookie(callerRestricted)},
+		{id: "outsider", credential: core.AuthCookieForTest, what: "the sign-in cookie of " + callerOutsider + ", a full member whom no list names, who does not see the private projects the request's rows are in",
+			present: callerCookie(callerOutsider)},
+		{id: "issue-creator", credential: core.AuthBrokerTokenForTest, what: "the broker token of " + callerCreatorSession + ", a marked project controller's: acting for alice, named for " + callerOtherProject +
+			" alone and holding issue-create, while the body names the request's project",
+			only: callerIssueCreateMounts,
+			present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
+				return w.sessionToken(callerCreatorSession, model.ScopeIssueCreate, []string{callerOtherProject})
+			})},
+		{id: "person-pod", credential: core.AuthBrokerTokenForTest, what: "the broker token of " + callerPodSession + ", the session of a person's pod: acting for alice under the project " +
+			"scope person, listing the request's projects, and minted for her pod (PersonPod), so it holds person and is not her",
+			only: callerPersonDecisionMounts,
+			present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
+				return w.personSessionToken(callerPodSession, "alice", target.projects, true)
+			})},
+		{id: "person-pod-hidden", credential: core.AuthBrokerTokenForTest, what: "the broker token of " + callerOutsiderPod + ", the session of " + callerOutsider + "'s pod, in person-pod's " +
+			"shape: the person it acts for does not see the private projects the request's rows are in",
+			only: callerPersonDecisionMounts,
+			present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
+				return w.personSessionToken(callerOutsiderPod, callerOutsider, target.projects, true)
+			})},
+		{id: "person-pod-elsewhere", credential: core.AuthBrokerTokenForTest, what: "the broker token of " + callerElsewherePod + ", alice's pod's session, in person-pod's shape " +
+			"but listing " + callerOtherProject + " alone, another project than the request's",
+			only: callerPersonDecisionMounts,
+			present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
+				return w.personSessionToken(callerElsewherePod, "alice", []string{callerOtherProject}, true)
+			})},
+		{id: "person-elsewhere", credential: core.AuthBrokerTokenForTest, what: "the broker token of " + callerElsewhere + ", acting for alice under the project scope person and listing " +
+			callerOtherProject + " alone: it holds person and names another project than the request's, sent on the Legion daemons' writes",
+			only: slices.Concat(callerDaemonMounts, callerIssuePlanMounts),
+			present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
+				return w.personSessionToken(callerElsewhere, "alice", []string{callerOtherProject}, false)
+			})},
+		{id: "daemon", credential: core.AuthBrokerTokenForTest, what: "the broker token of the Legion daemon of the request's project: session " + core.LegionDaemonSessionPrefixForTest +
+			"<project>, legion-status, acting for alice, named scope [<project>]",
+			present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
+				return w.sessionToken(core.LegionDaemonSessionPrefixForTest+target.project, cipheroauth.ScopeLegionStatus, []string{target.project})
+			})},
+	}
+})
 
 var callerServiceOnly = callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
 	answer := apitest.ServiceOnlyToken(w.key.Jkt)
@@ -447,7 +450,7 @@ func (run *callerRun) Answers(t *testing.T, w *callerWorld, mount callerMount, b
 	t.Helper()
 	var built callerBuilt
 	untouched := false
-	for _, kind := range capturedCallers {
+	for _, kind := range capturedCallers() {
 		_, beside := run.beside[kind.id]
 		sent := kind.sentTo(w.server, mount)
 		if !sent && !beside {
@@ -586,8 +589,8 @@ func (w *callerWorld) SendForBody(t *testing.T, mount callerMount, request *http
 //
 // For each kind of rule, callerKindMounts chooses one mount that is sent every caller. The choice is
 // written down, so a route that comes or goes asks for no row of another one. Only when the chosen
-// mount goes is another one named, a route of routes/v2/final where the kind has one, and the failure
-// says which (callerKindProblems). No test judges the rows of a route that is gone.
+// mount goes is another one named, a route of /api/v2 that is not in routes/v2/going where the kind has
+// one, and the failure says which (callerKindProblems). No test judges the rows of a route that is gone.
 //
 // Such a tree also holds each request to one observation (passObserved). A route that takes no
 // credential still resolves the tokens it may have to refuse there, a personal, a broker-issued and
@@ -717,17 +720,7 @@ func callerOwed(mounts []callerMount) callerAnswers {
 	return owed
 }
 
-var callerUnadmitted = map[string]string{
-	"POST /api/v1/artifacts/{id}/restores": callerNoRestore,
-	"POST /api/v2/artifacts/{id}/restores": callerNoRestore,
-	"POST /api/v2/session-moves":           callerNoBoxSession,
-	"POST /api/v2/session-moves/consume":   callerNoBoxSession,
-	"POST /api/v2/session-moves/assign":    "an assignment reads the session's owner from the Envoy listener's registration of the session (sessionMoveRegistryOwner), which no world's listener serves",
-}
-
-const callerNoRestore = "no build of Dispatch restores a document yet: restoreArtifact answers 409 RESTORE_NOT_AVAILABLE once it has read the document"
-
-const callerNoBoxSession = "a session move is reserved by a session's own box sign-in token alone, the reservation a consumption needs, and no caller of these worlds presents one"
+var callerUnadmitted = map[string]string{}
 
 func callerUnadmittedOf(rows []callerAnswer, mounts []callerMount) []string {
 	admitted := map[string]bool{}
@@ -781,12 +774,12 @@ func callerTally(rows []callerAnswer, mounts []callerMount, took time.Duration) 
 		}
 	}
 	var callers []string
-	for _, kind := range capturedCallers {
+	for _, kind := range capturedCallers() {
 		callers = append(callers, fmt.Sprintf("%s %d", kind.id, byCaller[kind.id]))
 	}
 	refused := callerUnadmittedOf(rows, mounts)
 	return fmt.Sprintf("%d rows of %d mounts and %d callers in %s; answered below 400, by caller: %s; "+
 		"a session's broker token resolves on %d of %d GET mounts (GET %s among them: %t); %d mounts no caller was answered below 400 on:\n\t%s",
-		len(rows), len(mounts), len(capturedCallers), took.Round(time.Second), strings.Join(callers, ", "),
+		len(rows), len(mounts), len(capturedCallers()), took.Round(time.Second), strings.Join(callers, ", "),
 		resolved, gets, core.LiveSocketPatternForTest, live, len(refused), strings.Join(refused, "\n\t"))
 }

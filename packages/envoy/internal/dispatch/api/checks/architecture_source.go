@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -32,7 +33,7 @@ func (s *Server) listProjectArchitectureSources(w http.ResponseWriter, r *http.R
 			return
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, sources)
+	routing.WriteJSON(w, http.StatusOK, sources)
 }
 
 func (s *Server) getArchitectureSource(w http.ResponseWriter, r *http.Request) {
@@ -48,10 +49,10 @@ func (s *Server) getArchitectureSource(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, nil)
+		routing.WriteJSON(w, http.StatusOK, nil)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, sources[0])
+	routing.WriteJSON(w, http.StatusOK, sources[0])
 }
 
 func querySources(ctx context.Context, q core.Queryer, tail string, args ...any) ([]model.ArchitectureSource, error) {
@@ -106,7 +107,7 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		if len(stored) == 1 && unchanged(stored[0], input) {
-			core.WriteJSON(w, http.StatusOK, stored[0])
+			routing.WriteJSON(w, http.StatusOK, stored[0])
 			return
 		}
 	}
@@ -158,7 +159,7 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.Publish(r.Context(), event)
-	core.WriteJSON(w, http.StatusOK, source)
+	routing.WriteJSON(w, http.StatusOK, source)
 }
 
 func (s *Server) beginSourceWrite(ctx context.Context, project, repo string) (pgx.Tx, error) {
@@ -273,7 +274,7 @@ func (s *Server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 	source = shownSource(r.Context(), source)
 	switch {
 	case err == nil:
-		core.WriteJSON(w, http.StatusOK, source)
+		routing.WriteJSON(w, http.StatusOK, source)
 	case errors.Is(err, architecture.ErrNoSource):
 		s.WriteHandlerError(w, r, sourceNotFoundError(key, repo))
 	case source.Project == "":
@@ -282,7 +283,7 @@ func (s *Server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 		s.LogSourceAccess(r.Context(), err)
 		core.WriteError(w, r, apicode.SourceAccess, sourceAccessMessage(architecture.AccessWords(err), repo, source.Branch))
 	default:
-		core.WriteJSON(w, http.StatusOK, source)
+		routing.WriteJSON(w, http.StatusOK, source)
 	}
 }
 
@@ -291,7 +292,7 @@ func (s *Server) syncArchitectureSources(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, sources)
+	routing.WriteJSON(w, http.StatusOK, sources)
 }
 
 func (s *Server) syncSingularArchitectureSource(w http.ResponseWriter, r *http.Request) {
@@ -307,7 +308,7 @@ func (s *Server) syncSingularArchitectureSource(w http.ResponseWriter, r *http.R
 			break
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]model.ArchitectureSource, bool) {
