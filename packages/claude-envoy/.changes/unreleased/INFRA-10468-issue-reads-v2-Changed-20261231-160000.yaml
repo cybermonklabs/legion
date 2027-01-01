@@ -10,8 +10,8 @@ body: |-
   A read with `--as-of`, or with a token that carries a past time, needs a Dispatch server whose
   `/api/v2` issue reads take `as_of`. An older server refuses it with `QUERY_KEY_UNKNOWN` or
   `AS_OF_TOKEN_NOT_SERVED`, and the command prints that refusal and nothing of the present. At a past
-  time, the `Left out at` line of `dispatch read` and `doc-read` no longer names the parts of an issue
-  that the command does not print.
+  time, the `Left out at` line of `dispatch read` and `doc-read` names fewer parts of an issue than
+  before.
 
   When `dispatch issue-update --label --dry-run` cannot read the issue, it refuses a label over a
   limit that starts with `repo:` and does not go on with an owner and a name, such as `repo:widgets`.

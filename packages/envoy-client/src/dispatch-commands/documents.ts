@@ -296,9 +296,10 @@ export async function docReadCommand(
   const { args, client, ownerArguments, shown, documentOwner, resolveDocument, reading } = context;
   const { cut } = reading;
   const { agentArtifact } = ownerArguments;
+  const blocks = optionalBoolean(args, "blocks") === true;
   if (agentArtifact !== undefined) {
     const artifact = await client.getAgentArtifact(agentArtifact.session, agentArtifact.slug, cut);
-    if (optionalBoolean(args, "blocks") === true) {
+    if (blocks) {
       throw new Error(
         `${artifact.name} is an uploaded ${artifact.kind}, not a document, so it has no blocks. Read it with dispatch doc-read without --blocks.`
       );
@@ -318,10 +319,14 @@ export async function docReadCommand(
     (ownerArguments.ref?.kind === "spec" || ownerArguments.ref?.kind === "artifact"
       ? ownerArguments.ref.id
       : undefined);
-  const resolved = await resolveDocument(documentOwner(), artifactReference, ["open_asks"]);
+  const resolved = await resolveDocument(
+    documentOwner(),
+    artifactReference,
+    blocks ? [] : ["open_asks"]
+  );
   const retired = resolved.retired === true ? [retiredLine(resolved)] : [];
   const version = optionalNumber(args, "version") ?? ownerArguments.ref?.version;
-  if (optionalBoolean(args, "blocks") === true) {
+  if (blocks) {
     if (resolved.artifact.kind === "file" || resolved.artifact.kind === "image") {
       throw new Error(
         `${resolved.artifact.name} is an uploaded ${resolved.artifact.kind}, not a document, so it has no blocks. Read it with dispatch doc-read without --blocks.`

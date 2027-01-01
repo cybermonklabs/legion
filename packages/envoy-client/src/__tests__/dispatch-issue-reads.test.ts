@@ -126,6 +126,17 @@ describe("dispatch read of an issue at a past time", () => {
       .map(({ text }) => new URL(text.slice("GET ".length), "http://dispatch.test"))
       .map(({ searchParams }) => searchParams.getAll("include"));
 
+  test("asks for the open asks of a document's issue only where it prints them", async () => {
+    for (const cut of [[], ["--as-of", CUT]]) {
+      const text = await standIn.run([...READ_FORMS.document, ...cut]);
+      const blocks = await standIn.run([...READ_FORMS.blocks, ...cut]);
+
+      expect([text.code, blocks.code]).toEqual([0, 0]);
+      expect(includesOf(text)).toEqual([["open_asks"]]);
+      expect(includesOf(blocks)).toEqual([[]]);
+    }
+  });
+
   test("asks who holds the route and the claim at the present only, and names both as left out", async () => {
     const present = await standIn.run(READ_FORMS.issue);
     const past = await standIn.run([...READ_FORMS.issue, "--as-of", CUT]);

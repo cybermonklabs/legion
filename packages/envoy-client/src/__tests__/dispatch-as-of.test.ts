@@ -106,11 +106,9 @@ const ASK_WORDING_FIELDS = [
   "the urgency of each ask whose wording a restore changed",
 ];
 
-const DOCUMENT_ISSUE_FIELDS = [
-  "the component ids",
-  "the unknown components",
-  ...ASK_WORDING_FIELDS,
-];
+const COMPONENT_FIELDS = ["the component ids", "the unknown components"];
+
+const DOCUMENT_ISSUE_FIELDS = [...COMPONENT_FIELDS, ...ASK_WORDING_FIELDS];
 
 const ISSUE_FIELDS = [
   "the route's state now",
@@ -245,7 +243,7 @@ describe("each read command with and without --as-of", () => {
       noHistory: [],
       parts: [],
       fields: [
-        ...DOCUMENT_ISSUE_FIELDS,
+        ...COMPONENT_FIELDS,
         "the document token",
         "the block tokens",
         "the block embeddings",
