@@ -709,7 +709,7 @@ function InboxBody({
           Inbox
         </h2>
         <SearchBox
-          className="flex-1"
+          beside
           hint="f"
           inBar
           label="Search asks"
