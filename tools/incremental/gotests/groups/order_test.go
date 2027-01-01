@@ -673,7 +673,7 @@ func numberFrom(t *testing.T, variable string, otherwise int) int {
 func TestNoRuleKeepsATestThatSeesAnotherStart(t *testing.T) {
 	t.Setenv("GOWORK", "off")
 	t.Setenv("GOFLAGS", "-mod=mod")
-	programs, edits, seed := numberFrom(t, "START_PROGRAMS", 4), numberFrom(t, "START_EDITS", 5), numberFrom(t, "START_SEED", 1)
+	programs, edits, seed := numberFrom(t, "START_PROGRAMS", 20), numberFrom(t, "START_EDITS", 10), numberFrom(t, "START_SEED", 1000)
 	store := t.TempDir()
 	var mu sync.Mutex
 	counts, wrongs, failed := map[string]*startCount{}, [3]int{}, 0

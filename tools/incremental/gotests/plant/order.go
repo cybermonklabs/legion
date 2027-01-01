@@ -116,6 +116,11 @@ func plantedClear[T any](p *T) int {
 
 func plantedCall(f func()) int { f(); return 0 }
 
+type plantedBox[T any] struct{ v T }
+
+//go:noinline
+func plantedKeep[T any](v T) T { return v }
+
 func plantedSet[T any](s plantedSetter, _ T) int { s.set(); return 0 }
 `
 
@@ -239,6 +244,7 @@ func prepare(b *analysis.Binary, random *rand.Rand, n int) (*preparation, error)
 	random.Shuffle(len(all), func(i, j int) { all[i], all[j] = all[j], all[i] })
 	// A test seldom notices that an error is gone, where it asks whether one thing is the other. So every second variable is a map, as long as
 	// there are any.
+	spelled := func(v victim) bool { return v.typ != "" && !strings.Contains(v.typ, ".") }
 	isMap := func(v victim) bool { return strings.HasPrefix(v.typ, "map[") && !strings.Contains(v.typ, ".") }
 	kinds := forms()
 	random.Shuffle(len(kinds), func(i, j int) { kinds[i], kinds[j] = kinds[j], kinds[i] })
@@ -254,11 +260,12 @@ func prepare(b *analysis.Binary, random *rand.Rand, n int) (*preparation, error)
 	inFile := map[string][]int{}
 	for i := range n {
 		f := kinds[i%len(kinds)]
-		// The compiler lays an error of errors.New down as data, so that nothing ever finds the variable without it. A map is made while the
-		// program starts.
-		k := 0
-		if f.how == late || i%2 == 0 {
+		k := -1
+		if (i+i/len(kinds))%2 == 0 {
 			k = slices.IndexFunc(all, isMap)
+		}
+		if k < 0 && f.how == late {
+			k = slices.IndexFunc(all, spelled)
 		}
 		if k < 0 {
 			if k = 0; f.how == late {
@@ -274,6 +281,12 @@ func prepare(b *analysis.Binary, random *rand.Rand, n int) (*preparation, error)
 			to[filepath.Join(v.dir, name)] = "package " + v.clause + "\n\n" + text
 		}
 		rename := insert{at: v.at, until: v.at + len(v.name), text: first}
+		// The compiler lays many first values down as data, and the copies of them too, so that nothing ever finds the variable without its
+		// value, whatever comes first. This one is made while the program starts.
+		made := fmt.Sprintf("var %s = plantedKeep(%s)\n", from, first)
+		if spelled(v) {
+			made = fmt.Sprintf("var %s = plantedBox[%s]{%s}.v\n", from, v.typ, first)
+		}
 		switch f.how {
 		case otherInit, otherVar:
 			dir, path := top(v.dir, v.path)
@@ -291,26 +304,27 @@ func prepare(b *analysis.Binary, random *rand.Rand, n int) (*preparation, error)
 			at := filepath.Join(dir, "aacopy", "aacopy.go")
 			o.before[at], o.after[at] = copies(""), copies(fmt.Sprintf("\t_ %q\n", path+"/zzset"))
 		case late:
-			rename.text = from
 			holder := fmt.Sprintf("type plantedHolder%s struct{}\n\nfunc (plantedHolder%[1]s) get() any { return %[2]s }\n", id, from)
 			reader := fmt.Sprintf("var %s = plantedAs[%s](plantedGetter(plantedHolder%s{}).get())\n", v.name, v.typ, id)
 			switch f.edit {
 			case swapped:
 				write(o.before, "planted"+id+".go", holder)
-				o.into = [2][]insert{{{v.until, v.until, "\n\n" + reader}}, {{v.from, v.from, reader + "\n"}}}
+				o.into = [2][]insert{{{v.until, v.until, "\n\n" + made + "\n" + reader}}, {{v.from, v.from, reader + "\n"}, {v.until, v.until, "\n\n" + made}}}
 			case moved:
+				o.into = [2][]insert{{{v.until, v.until, "\n\n" + made}}, {{v.until, v.until, "\n\n" + made}}}
 				write(o.before, "aaa_planted"+id+".go", holder)
 				write(o.before, "zzz_planted"+id+".go", reader)
 				write(o.after, "aaa_planted"+id+".go", holder+"\n"+reader)
 				write(o.after, "zzz_planted"+id+".go", "")
 			case renamed:
+				o.into = [2][]insert{{{v.until, v.until, "\n\n" + made}}, {{v.until, v.until, "\n\n" + made}}}
 				write(o.before, "planted"+id+".go", holder)
 				write(o.before, "zzz_planted"+id+".go", reader)
 				write(o.after, "aaa_planted"+id+".go", reader)
 				o.after[filepath.Join(v.dir, "zzz_planted"+id+".go")] = ""
 			}
 		default:
-			shared, reader := fmt.Sprintf("var %s = %s\n", from, first), fmt.Sprintf("var %s = %s\n", v.name, from)
+			shared, reader := made, fmt.Sprintf("var %s = %s\n", v.name, from)
 			writer := fmt.Sprintf("var _ = plantedClear(&%s)\n", from)
 			switch f.how {
 			case byPointer:
