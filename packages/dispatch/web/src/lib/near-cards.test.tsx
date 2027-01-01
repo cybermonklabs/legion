@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
 import { act, render, screen } from "@testing-library/react";
-import { type ReactNode, useLayoutEffect, useState } from "react";
+import {
+  createRef,
+  type ReactNode,
+  type Ref,
+  useImperativeHandle,
+  useLayoutEffect,
+  useState,
+} from "react";
 
 import { installIntersectionObserver } from "../__tests__/intersection-observer";
 import { installResizeObserver } from "../__tests__/scroll-box";
@@ -110,29 +117,69 @@ test("a list in a scroller watches two of its heights above and below it, again 
   }
 });
 
+function Released({ handle }: { handle: Ref<NearCards> }): ReactNode {
+  const [list, setList] = useState<HTMLElement | null>(null);
+  const cards = useNearCards(list, { attribute: "data-turn", release: "400% 0px", root: null });
+  useImperativeHandle(handle, () => cards, [cards]);
+  return (
+    <ol ref={setList}>
+      <Card cards={cards} first={false} id="far" />
+    </ol>
+  );
+}
+
 test("show draws a card that went far again at once, where keep leaves it held until the screen reports it near", () => {
   const control = installIntersectionObserver();
-  let cards: NearCards | undefined;
-  function Released(): ReactNode {
-    const [list, setList] = useState<HTMLElement | null>(null);
-    cards = useNearCards(list, { attribute: "data-turn", release: "400% 0px", root: null });
-    return (
-      <ol ref={setList}>
-        <Card cards={cards} first={false} id="far" />
-      </ol>
-    );
-  }
-  const view = render(<Released />);
+  const handle = createRef<NearCards>();
+  const view = render(<Released handle={handle} />);
   try {
     expect(near("far")).toBe("false");
     act(() => control.show(screen.getByTestId("far")));
     expect(near("far")).toBe("true");
     act(() => control.away(screen.getByTestId("far"), 5, document.body));
     expect(near("far")).toBe("false");
-    act(() => cards?.keep("far"));
+    act(() => handle.current?.keep("far"));
     expect(near("far"), "keep leaves a card that went far held").toBe("false");
-    act(() => cards?.show("far"));
+    act(() => handle.current?.show("far"));
     expect(near("far")).toBe("true");
+  } finally {
+    view.unmount();
+    control.restore();
+  }
+});
+
+function Watched({ heard, tag }: { heard: string[]; tag: string }): ReactNode {
+  const [list, setList] = useState<HTMLElement | null>(null);
+  const cards = useNearCards(list, { attribute: "data-turn", release: "400% 0px", root: null });
+  const shown = useCardNear(
+    cards,
+    "watched",
+    false,
+    () => heard.push(`${tag} near`),
+    () => heard.push(`${tag} far`)
+  );
+  return (
+    <ol ref={setList}>
+      <li data-testid="watched" data-turn="watched">
+        {String(shown)}
+      </li>
+    </ol>
+  );
+}
+
+test("a card that comes near or goes far calls what its page gave it last, also where the page gave it after the card began to listen", () => {
+  const control = installIntersectionObserver();
+  const heard: string[] = [];
+  const view = render(<Watched heard={heard} tag="first" />);
+  try {
+    view.rerender(<Watched heard={heard} tag="second" />);
+    act(() => control.show(screen.getByTestId("watched")));
+    expect(near("watched")).toBe("true");
+    view.rerender(<Watched heard={heard} tag="third" />);
+    act(() => control.away(screen.getByTestId("watched"), 5, document.body));
+
+    expect(near("watched")).toBe("false");
+    expect(heard).toEqual(["second near", "third far"]);
   } finally {
     view.unmount();
     control.restore();
