@@ -349,9 +349,12 @@ function DetailsDrawer({
       document.removeEventListener("keydown", closeOnEscape);
       const focus = document.activeElement;
       const lost = focus === null || focus === document.body || drawerBox?.contains(focus) === true;
-      if (lost && opener.current?.isConnected === true) {
-        opener.current.focus({ preventScroll: true });
-      }
+      if (!lost) return;
+      const back =
+        opener.current?.isConnected === true
+          ? opener.current
+          : document.querySelector<HTMLElement>(`button[${DETAILS_ATTRIBUTE}]`);
+      back?.focus({ preventScroll: true });
     };
   }, [isPhoneViewport, open]);
   useEffect(() => {
