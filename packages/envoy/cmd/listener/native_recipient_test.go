@@ -68,7 +68,7 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 		began, running, replaced, successor = "ses_began_there", "ses_runs_there", "ses_before_clear", "ses_after_clear"
 		agent, returned                     = "ses_agent_there", "ses_agent_came_back"
 		unreadable, unreadableAgent         = "ses_unreadable", "ses_unreadable_agent"
-		hidden                              = "ses_priv_there"
+		hidden, marked                      = "ses_priv_there", "ses_marked_there"
 	)
 	rig := newPrivateRig(t)
 	rig.readsListEntries(t)
@@ -77,7 +77,14 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 	putLegionAgent(t, agents, legionAgentEntry(returned, "INFRA-302", "implementer"))
 	putLegionAgent(t, agents, legionAgentEntry(unreadableAgent, "INFRA-303", "implementer"))
 	registerScoped(t, rig.deps.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, agent, returned, unreadableAgent)
-	for _, sessionID := range []string{began, running, successor, agent} {
+	entry := session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Projects: []string{"INFRA"}, AdmissionToken: marked}
+	if err := rig.deps.sessions.Put(marked, entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.deps.sessions.MarkServedElsewhere(testwait.Context(t), marked, marked, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, sessionID := range []string{began, running, successor, agent, marked} {
 		rig.putListEntry(t, sessionID, "INFRA", nil)
 	}
 	rig.putListEntry(t, replaced, "INFRA", func(list *listentry.List) {
@@ -129,6 +136,7 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 		connectedOnly  int
 	}{
 		{began, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
+		{marked, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
 		{running, sessionStateConnected, session.Live, http.StatusOK, 1, 0, http.StatusOK},
 		{replaced, sessionStateConnected, session.Live, http.StatusOK, 1, 0, http.StatusOK},
 		{agent, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
@@ -174,6 +182,9 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 				t.Errorf("the listener sends the stored message to %s back at its last try", to.session)
 			}
 			holds("once the listener has handled the stored message")
+			if key := message.Header.Get(natsgo.MsgIdHdr); ledgerDelivered(t, shared, key, to.session) != (woken == 1) {
+				t.Errorf("the delivery ledger holds the message %s to %s as decided: %t, want %t", key, to.session, woken != 1, woken == 1)
+			}
 		}
 		requireConnectedOnly("while the read service's record cannot be read", to.session, to.connectedOnly)
 	}
