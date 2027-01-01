@@ -965,6 +965,10 @@ walk_reaching() {
       '{body: "A comment the walk anchors.", anchor: {artifact: $s, quote: "which the review reads"}, actor: $w}')"
   route "PATCH /api/v1/asks/{id} of its block ask" agent PATCH "/api/v1/asks/$ask" \
     "$(jq -cn --argjson w "$w" '{question: "Which store keeps the walk'"'"'s records, reworded?", actor: $w}')"
+  route "PUT /api/v2/asks/{id}/rewrite of its block ask" person PUT "/api/v2/asks/$ask/rewrite" \
+    '{"instructions": "Make it shorter."}'
+  route "PUT /api/v2/asks/{id}/rewrite of an issue ask anchored to the document" person PUT \
+    "/api/v2/asks/$anchored_ask/rewrite" '{"instructions": "Make it shorter."}'
   route "POST /api/v2/asks/{id}/rewrites of its block ask" person POST "/api/v2/asks/$ask/rewrites"
   route "POST /api/v2/asks/{id}/rewrites of an issue ask anchored to the document" person POST \
     "/api/v2/asks/$anchored_ask/rewrites"

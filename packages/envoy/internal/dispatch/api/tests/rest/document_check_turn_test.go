@@ -173,7 +173,7 @@ func TestEachWriteThatChangesADocumentWaitsForItsCheckWithNoConnection(t *testin
 	for _, write := range []turnRequest{
 		turnMessage(issue.Key, "the message"),
 		{name: "the hand-over of an ask of the document", method: http.MethodPut, target: blockAsk + "/asked-of", body: map[string]any{"asked_of": "bob"}},
-		{name: "the start of a rewrite of an ask of the document", method: http.MethodPost, target: strings.Replace(blockAsk, "/api/v1/", "/api/v2/", 1) + "/rewrites"},
+		{name: "the start of a rewrite of an ask of the document", method: http.MethodPut, target: strings.Replace(blockAsk, "/api/v1/", "/api/v2/", 1) + "/rewrite"},
 		onComment("the resolve of a reply", http.MethodPost, replied, "/resolve", map[string]any{}),
 	} {
 		process.requireAnswered(t, process.send(t, write), "while they wait")

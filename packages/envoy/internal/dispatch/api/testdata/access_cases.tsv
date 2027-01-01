@@ -43,7 +43,7 @@ case	request	reader	verdict	slice
 6	GET /api/v2/me/threads?artifact= (a document of the private project)	bob	hidden	#11411
 6	GET /api/v2/me/marks/{kind}/{id} (a thread of the private project)	bob	hidden	#18063
 8	GET /api/v2/definitions/{id} (bob's own definition of the private project's ask)	bob	hidden	#12986
-8	GET /api/v2/me/definitions	bob	hidden	#12986
+8	GET /api/v2/definitions	bob	hidden	#12986
 7	GET /api/v1/events/log	bob	hidden	3
 7	GET /api/v2/events	bob	hidden	3
 7	GET /api/v2/events/pages?issue= (the private project's issue)	bob	hidden	3
