@@ -130,13 +130,15 @@ func TestProgramsSignInOnBothSets(t *testing.T) {
 		})
 	}
 
-	heard := map[string]bool{}
-	testwait.Until(t, "a report from each account with stores", func() ([]string, bool) {
-		for len(reports) > 0 {
-			heard[(<-reports).Subject] = true
-		}
-		return slices.Sorted(maps.Keys(heard)), slices.Equal(slices.Sorted(maps.Keys(heard)),
-			[]string{"envoy.audit.mailboxes", "envoy.audit.roleleases", "envoy.audit.rolesuccession", "envoy.audit.store"})
+	t.Run("a report from each account with stores", func(t *testing.T) {
+		heard := map[string]bool{}
+		testwait.Until(t, "a report from each account with stores", func() ([]string, bool) {
+			for len(reports) > 0 {
+				heard[(<-reports).Subject] = true
+			}
+			return slices.Sorted(maps.Keys(heard)), slices.Equal(slices.Sorted(maps.Keys(heard)),
+				[]string{"envoy.audit.mailboxes", "envoy.audit.roleleases", "envoy.audit.rolesuccession", "envoy.audit.store"})
+		})
 	})
 	s.requireOnlyTheAuthServiceInG(t)
 }
