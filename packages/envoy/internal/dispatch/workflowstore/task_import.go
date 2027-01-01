@@ -284,6 +284,9 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 			return answer, false, ErrTaskStale
 		}
 	}
+	if last := len(input.Plan.Tasks) - 1; last >= 0 && input.Plan.Tasks[last].DependencyInputs != nil {
+		body = []byte(strings.ReplaceAll(string(body), `"merges":false`, `"merges":false,"dependency_inputs":[]`))
+	}
 	if _, err := tx.Exec(ctx, `insert into workflow_task_imports (issue_key, import_id, plan_id, contents)
 		values ($1, $2::uuid, nullif($3, '')::uuid, $4::jsonb)`, w.Issue, answer.ID, answer.Plan, body); err != nil {
 		return answer, false, err

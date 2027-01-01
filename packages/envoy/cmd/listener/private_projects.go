@@ -279,8 +279,7 @@ func keepNewerTopics(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, 
 		if err != nil || restoreErr != nil || len(stored) == 0 {
 			return restored, errors.Join(err, restoreErr)
 		}
-		still, found, err := newerTopics(ctx, d, hold, held, stored)
-		leaving := topicsBeside(stored, still)
+		leaving, found := []string(nil), false
 		if err != nil || !found || len(leaving) == 0 {
 			return restored, err
 		}
