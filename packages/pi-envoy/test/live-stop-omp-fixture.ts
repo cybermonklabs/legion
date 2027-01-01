@@ -61,6 +61,12 @@ export const UserEntry = z.object({
   }),
 });
 
+export const CardEntry = z.object({
+  type: z.literal("custom_message"),
+  content: z.unknown(),
+  details: z.object({ handOver: z.string() }),
+});
+
 export function liveStopFixture(extensionDirectory: TemporaryDirectoryMaker) {
   const { skip, setup } = ompNatsGuard();
   const cleanup: Cleanup = [];
@@ -70,8 +76,7 @@ export function liveStopFixture(extensionDirectory: TemporaryDirectoryMaker) {
     extensionDirectory,
     openSession: <H>(extensions: readonly string[], launch: HostLaunch<H>) =>
       openSession(setup, cleanup, extensions, launch),
-    startSession: (options?: { readonly extensions?: readonly string[] }) =>
-      startSession(setup, cleanup, options),
+    startSession: (options?: SessionOptions) => startSession(setup, cleanup, options),
     close: async () => {
       const failures: unknown[] = [];
       for (const step of cleanup.splice(0).reverse()) {
@@ -134,10 +139,15 @@ interface OmpHostOptions {
   readonly env: Record<string, string>;
 }
 
+interface SessionOptions {
+  readonly extensions?: readonly string[];
+  readonly heartbeatMs?: number;
+}
+
 async function startSession(
   setup: OmpNatsGuard["setup"],
   cleanup: Cleanup,
-  { extensions = [] }: { readonly extensions?: readonly string[] } = {}
+  { extensions = [], heartbeatMs }: SessionOptions = {}
 ) {
   const waiting = new Map<string, (frame: Record<string, unknown>) => void>();
   const events: object[] = [];
@@ -149,6 +159,10 @@ async function startSession(
         binary,
         {
           ...host,
+          env: {
+            ...host.env,
+            ...(heartbeatMs === undefined ? {} : { ENVOY_HEARTBEAT_MS: String(heartbeatMs) }),
+          },
           onFrame: (frame) => {
             if ("type" in frame && frame.type === "response" && "id" in frame) {
               waiting.get(String(frame.id))?.(frame as Record<string, unknown>);
@@ -515,6 +529,12 @@ async function openSession<H>(
       const turn = await observe(what, () => modelTurns[modelIndex]);
       modelIndex += 1;
       return turn;
+    },
+    async heartbeats(count: number) {
+      const registrations = () =>
+        requests.filter(({ path }) => path === "/v1/interests/subscribe").length;
+      const due = registrations() + count;
+      await observe(`${count} more heartbeats`, () => registrations() >= due);
     },
     async runningAfter(index: number) {
       return await observe("the live view's running turn", () => {

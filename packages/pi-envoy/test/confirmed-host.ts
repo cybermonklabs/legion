@@ -484,7 +484,7 @@ export async function bootRecordedHost(
         const tag = queued[index]?.tag;
         if (tag !== undefined && tags.includes(tag)) queued.splice(index, 1);
       }
-      return { withdrawn };
+      return { withdrawn, taken: [] };
     },
     ...(options.runEphemeralTurn !== undefined && { runEphemeralTurn: options.runEphemeralTurn }),
   };
