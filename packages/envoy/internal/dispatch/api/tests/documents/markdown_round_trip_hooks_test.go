@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -48,9 +48,9 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersTheRenderingOfAnElementThisBu
 			asked := apitest.RoundTripOf(t, handler, "inline", test.text, true)
 			code, message := testserver.RefusalOf(t, asked)
 			if asked.Code != http.StatusBadRequest || code != "INVALID_MARKDOWN" || !strings.Contains(message, "cannot write it yet") ||
-				asked.Header().Get(contracts.TextRefusalHeader) != core.TextRefusalMarkForTest {
+				asked.Header().Get(contracts.TextRefusalHeader) != graph.TextRefusalMarkForTest {
 				t.Fatalf("the round trip with new_document: status=%d %s=%q body=%.300s, want 400 INVALID_MARKDOWN naming the staged block, marked %q",
-					asked.Code, contracts.TextRefusalHeader, asked.Header().Get(contracts.TextRefusalHeader), asked.Body.String(), core.TextRefusalMarkForTest)
+					asked.Code, contracts.TextRefusalHeader, asked.Header().Get(contracts.TextRefusalHeader), asked.Body.String(), graph.TextRefusalMarkForTest)
 			}
 			asNew := apitest.PostUpload(t, handler, issue.Key, map[string]any{"name": fmt.Sprintf("new-%d.md", index), "content": test.text})
 			if newCode, newMessage := testserver.RefusalOf(t, asNew); asNew.Code != asked.Code || newCode != code || newMessage != message {
@@ -63,7 +63,7 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersTheRenderingOfAnElementThisBu
 				t.Fatalf("the round trip without new_document: status=%d headers=%v body=%.300s, want 200 and no mark",
 					unasked.Code, unasked.Header(), unasked.Body.String())
 			}
-			if answered := apitest.DecodeBody[core.MarkdownRoundTripResponseForTest](t, unasked).Markdown; answered != test.rendering {
+			if answered := apitest.DecodeBody[graph.MarkdownRoundTripResponseForTest](t, unasked).Markdown; answered != test.rendering {
 				t.Fatalf("the round trip without new_document answers %q, want its rendering %q", answered, test.rendering)
 			}
 			replaced := apitest.PostUpload(t, handler, issue.Key, map[string]any{

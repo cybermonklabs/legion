@@ -41,7 +41,7 @@ type SessionReaper struct {
 
 type goneCandidate struct {
 	sessionID string
-	lastSeen  int64
+	entry     SessionEntry
 	revision  uint64
 }
 
@@ -92,7 +92,7 @@ func (r *SessionRegistry) ReapSessions(ctx context.Context, reaper SessionReaper
 	reaped := 0
 	for _, candidate := range candidates {
 		judged, deleted, err := r.deleteGone(ctx, candidate, func(judged goneCandidate) error {
-			return reaper.Known.recordLastHeartbeat(ctx, judged.sessionID, judged.lastSeen, reaper.KnownWrites)
+			return reaper.Known.recordLastHeartbeat(ctx, judged.sessionID, judged.entry, reaper.KnownWrites)
 		})
 		if err != nil {
 			r.logger().Warn(reaperDeleteWarning,
@@ -108,14 +108,14 @@ func (r *SessionRegistry) ReapSessions(ctx context.Context, reaper SessionReaper
 		reaper.deleteConsumer(ctx, candidate.sessionID)
 		stored, bounded := 0, true
 		if stream != nil {
-			stored, bounded = reaper.storedAfterLastSeen(ctx, judged.sessionID, judged.lastSeen, *stream, readsEnd)
+			stored, bounded = reaper.storedAfterLastSeen(ctx, judged.sessionID, judged.entry.UpdatedAt, *stream, readsEnd)
 		}
 		reaper.Reaped.Inc()
 		reaper.StoredAfterLastSeen.Add(int64(stored))
 		r.logger().Warn(reaperDeletedWarning,
 			slog.String("session_id", judged.sessionID),
-			slog.Int64("last_seen", judged.lastSeen),
-			slog.String("age", now.Sub(time.UnixMilli(judged.lastSeen)).String()),
+			slog.Int64("last_seen", judged.entry.UpdatedAt),
+			slog.String("age", now.Sub(time.UnixMilli(judged.entry.UpdatedAt)).String()),
 			slog.Int("messages_stored_after_last_seen", stored),
 			slog.Bool("messages_stored_after_last_seen_bounded", bounded),
 		)
@@ -134,7 +134,7 @@ func (r *SessionRegistry) goneCandidates(now time.Time) []goneCandidate {
 		}
 		candidates = append(candidates, goneCandidate{
 			sessionID: sessionID,
-			lastSeen:  cs.entry.UpdatedAt,
+			entry:     cs.entry,
 			revision:  r.cache.FenceFor(epoch, sessionID),
 		})
 	}
@@ -147,11 +147,11 @@ func (r *SessionRegistry) deleteGone(ctx context.Context, candidate goneCandidat
 	r.mu.RUnlock()
 	judged = candidate
 	if judged.revision == 0 {
-		revision, lastSeen, err := r.judgeGone(ctx, kv, candidate.sessionID)
+		revision, entry, err := r.judgeGone(ctx, kv, candidate.sessionID)
 		if err != nil || revision == 0 {
 			return judged, false, err
 		}
-		judged.revision, judged.lastSeen = revision, lastSeen
+		judged.revision, judged.entry = revision, entry
 	}
 	if beforeDelete != nil {
 		if err := beforeDelete(judged); err != nil {
@@ -186,26 +186,26 @@ func (r *SessionRegistry) deleteGone(ctx context.Context, candidate goneCandidat
 	return judged, true, nil
 }
 
-func (r *SessionRegistry) judgeGone(ctx context.Context, kv bus.KeyValue, sessionID string) (revision uint64, lastSeen int64, err error) {
+func (r *SessionRegistry) judgeGone(ctx context.Context, kv bus.KeyValue, sessionID string) (revision uint64, entry SessionEntry, err error) {
 	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(sessionID) })
 	eventline.APIError("SessionRegistry.judgeGone", "DIRECT.GET", err)
 	if !answered {
-		return 0, 0, fmt.Errorf("read session %s's record before deleting it: %w", sessionID, err)
+		return 0, SessionEntry{}, fmt.Errorf("read session %s's record before deleting it: %w", sessionID, err)
 	}
 	if errors.Is(err, nats.ErrKeyNotFound) {
-		return 0, 0, nil
+		return 0, SessionEntry{}, nil
 	}
 	if err != nil {
-		return 0, 0, err
+		return 0, SessionEntry{}, err
 	}
 	stored, err := DecodeEntry(sessionID, got.Value())
 	if err != nil {
-		return 0, 0, fmt.Errorf("judge session %s's record before deleting it: %w", sessionID, err)
+		return 0, SessionEntry{}, fmt.Errorf("judge session %s's record before deleting it: %w", sessionID, err)
 	}
 	if r.stateOf(stored, r.now()) != Gone {
-		return 0, 0, nil
+		return 0, SessionEntry{}, nil
 	}
-	return got.Revision(), stored.UpdatedAt, nil
+	return got.Revision(), stored, nil
 }
 
 func (reaper SessionReaper) deleteConsumer(ctx context.Context, sessionID string) {
