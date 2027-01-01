@@ -187,9 +187,18 @@ func compareDrain(t *testing.T, steady time.Duration, insertSeconds, rowSeconds 
 	if newFirst {
 		slices.Reverse(arms)
 	}
+	// Every message of GitHub gets a random id when it is built, so both arms publish the same built messages.
+	mix, built := loadMix(t), map[string][]telemetrytest.Message{}
+	message := func(t *testing.T, ci bool, seq int) []telemetrytest.Message {
+		key := fmt.Sprint(ci, seq)
+		if built[key] == nil {
+			built[key] = mix.message(t, ci, seq)
+		}
+		return built[key]
+	}
 	held := map[string]map[string]int{}
 	for _, arm := range arms {
-		t.Run(strings.Fields(arm.name)[0], func(t *testing.T) { held[arm.name] = drainArmRun(t, arm, steady, insertSeconds, rowSeconds) })
+		t.Run(strings.Fields(arm.name)[0], func(t *testing.T) { held[arm.name] = drainArmRun(t, arm, message, steady, insertSeconds, rowSeconds) })
 	}
 	only := func(a, b map[string]int) (n int) {
 		for key := range a {
@@ -206,11 +215,10 @@ func compareDrain(t *testing.T, steady time.Duration, insertSeconds, rowSeconds 
 	}
 }
 
-func drainArmRun(t *testing.T, arm drainArm, steady time.Duration, insertSeconds, rowSeconds string) map[string]int {
+func drainArmRun(t *testing.T, arm drainArm, message func(*testing.T, bool, int) []telemetrytest.Message, steady time.Duration, insertSeconds, rowSeconds string) map[string]int {
 	const backlogCI, backlogNotifications, perSecond, late = 20000, 1500, 45, time.Minute
 	store := migratedStore(t)
 	store.StopReader(t)
-	mix := loadMix(t)
 	conn := testnats.Connect(t, store.NATSURL)
 	t.Cleanup(conn.Close)
 	store.CreateControlDatabase(t)
@@ -239,21 +247,21 @@ func drainArmRun(t *testing.T, arm drainArm, steady time.Duration, insertSeconds
 	}
 	var published []sent
 	seq := 0
-	publish := func(message telemetrytest.Message) {
-		future, err := store.JS.PublishAsync(message.Subject, message.Data)
+	publish := func(m telemetrytest.Message) {
+		future, err := store.JS.PublishAsync(m.Subject, m.Data)
 		if err != nil {
 			t.Fatal(err)
 		}
-		published = append(published, sent{fmt.Sprintf("%s|%x", message.Subject, md5.Sum(message.Data)), time.Now(), future})
+		published = append(published, sent{fmt.Sprintf("%s|%x", m.Subject, md5.Sum(m.Data)), time.Now(), future})
 	}
 	backlog := func(ci bool, n int) {
 		for n > 0 {
 			seq++
-			for _, message := range mix.message(t, ci, seq) {
+			for _, m := range message(t, ci, seq) {
 				if n == 0 {
 					break
 				}
-				publish(message)
+				publish(m)
 				n--
 			}
 		}
@@ -272,8 +280,8 @@ func drainArmRun(t *testing.T, arm drainArm, steady time.Duration, insertSeconds
 	}
 	var lock sync.Mutex
 	acks, again, refused := map[string]map[string]acked{}, 0, 0
-	seen, err := conn.Subscribe("$JS.ACK.>", func(message *nats.Msg) {
-		now, tokens := time.Now(), strings.Split(message.Subject, ".")
+	seen, err := conn.Subscribe("$JS.ACK.>", func(ack *nats.Msg) {
+		now, tokens := time.Now(), strings.Split(ack.Subject, ".")
 		if len(tokens) < 9 {
 			return
 		}
@@ -286,7 +294,7 @@ func drainArmRun(t *testing.T, arm drainArm, steady time.Duration, insertSeconds
 		}
 		lock.Lock()
 		defer lock.Unlock()
-		if body := string(message.Data); body != "" && !strings.HasPrefix(body, "+ACK") {
+		if body := string(ack.Data); body != "" && !strings.HasPrefix(body, "+ACK") {
 			refused++
 			return
 		}
@@ -339,7 +347,7 @@ func drainArmRun(t *testing.T, arm drainArm, steady time.Duration, insertSeconds
 		// The number of messages follows from the clock, so a slow machine sends the same ones, only later.
 		for due := int(time.Since(start).Seconds() * perSecond); len(published)-backlogCI-backlogNotifications < min(due, int(steady.Seconds())*perSecond); {
 			seq++
-			publish(mix.message(t, len(published)%9 < 5, seq)[0])
+			publish(message(t, len(published)%9 < 5, seq)[0])
 		}
 		if now := int(time.Since(start).Seconds()); now > second {
 			second = now
@@ -356,7 +364,7 @@ func drainArmRun(t *testing.T, arm drainArm, steady time.Duration, insertSeconds
 	}
 	for len(published)-backlogCI-backlogNotifications < int(steady.Seconds())*perSecond {
 		seq++
-		publish(mix.message(t, len(published)%9 < 5, seq)[0])
+		publish(message(t, len(published)%9 < 5, seq)[0])
 	}
 	complete()
 	sentAll := time.Since(start)
