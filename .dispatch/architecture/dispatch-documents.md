@@ -33,9 +33,9 @@ paths:
   - packages/envoy/cmd/dispatch/boot_config_documents.go
   - packages/envoy/cmd/dispatch/settings_documents.go
   - packages/envoy/cmd/dispatch/settings_documents_test.go
-  - packages/envoy/internal/dispatch/api/deps_documents.go
+  - packages/envoy/internal/dispatch/api/documents/deps_documents.go
   - packages/envoy/internal/dispatch/api/core/deps_documents.go
-  - packages/envoy/internal/dispatch/api/server_documents_state.go
+  - packages/envoy/internal/dispatch/api/documents/server_documents_state.go
   - packages/envoy/internal/dispatch/api/core/server_documents_nohooks.go
   - packages/envoy/internal/dispatch/api/core/server_documents_state.go
   - packages/envoy/internal/dispatch/api/core/server_documents_testhooks.go

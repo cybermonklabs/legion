@@ -396,7 +396,7 @@ func TestTheEventFeedReplaysItsByteBoundPastAControllerFeed(t *testing.T) {
 			owed := ordinaryIDs(t, rig.Database, since, head)
 			encoded := func() int {
 				t.Helper()
-				backlog, err := rig.Served.ReadEventRows(core.WithHeldViewer(t.Context(), *model.ServerViewer), model.Actor{}, core.EventSelect+`
+				backlog, err := access.Of(rig.Served.Server).ReadEventRows(core.WithHeldViewer(t.Context(), *model.ServerViewer), model.Actor{}, core.EventSelect+`
 					where e.id = any($1) order by e.id`, owed)
 				if err != nil {
 					t.Fatalf("read the backlog: %v", err)

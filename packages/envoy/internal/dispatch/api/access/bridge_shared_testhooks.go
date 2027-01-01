@@ -77,3 +77,32 @@ func ReplayThroughForTest(s *Server, ctx context.Context, from, published int64,
 	}
 	return ids, replay.start, replay.complete, err
 }
+
+// What the tests of several subjects borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+var BrokerAccountRefusalsForTest = brokerAccountRefusals
+
+type BrokerCallForTest = BrokerCall
+
+var BrokerFixedMessagesForTest = BrokerFixedMessages
+
+var BrokerLookupCallForTest = BrokerLookupCall
+
+type BrokerRefusalV2ForTest = BrokerRefusalV2
+
+type KnownSessionForTest = KnownSession
+
+const ProjectPrivacyAckPatternForTest = ProjectPrivacyAckPattern
+
+const ProjectPrivacyStatePatternForTest = ProjectPrivacyStatePattern
+
+var SightNotFoundForTest = SightNotFound
+
+// What the tests of several subjects borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+// What the tests of several subjects borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+const SocketAccessRefreshIntervalForTest = socketAccessRefreshInterval
