@@ -243,8 +243,13 @@ const volumeCommandBound = 30 * time.Second
 
 // prepareVolume has the role itself make the directories that its environment names for temporary files and
 // caches, and the links to the gh extensions of the image, so a link that a role left on the volume leads
-// only where a role can write.
+// only where a role can write. A launcher in a tmux pane has no pod volume and makes none of them, as the worker
+// shim of a pane makes none: the machine's directories are its operator's, and under a pane user the daemon's
+// environment can name a cache in the daemon user's home, where the pane user may not make a directory.
 func (h *agentHost) prepareVolume(ctx context.Context, env []string) error {
+	if h.m.inPane() {
+		return nil
+	}
 	argv := podsafety.VolumeCommand(env, cmp.Or(h.m.cfg.ghExtensions, podsafety.GhExtensionsDir))
 	if argv == nil {
 		return nil
