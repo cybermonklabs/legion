@@ -362,9 +362,10 @@ func runTwo(t *testing.T, client *telemetry.Client) int {
 // through its public view; the prerequisite edges migration's records and waits, which it reads
 // only as edges through issue_blocked_by_edges_public; the step and repository CI views, each of
 // which it reads through its public view, and their inputs; the review rounds' table and view, the
-// view of which it reads through its public view; and Dispatch's views (dispatchReadViews), each
-// read through its public view too. events.github_rate's malformed count,
-// events.github_rate_malformed, names no project, and legion_reader reads it.
+// view of which it reads through its public view; Dispatch's views (dispatchReadViews), each
+// read through its public view too; and the views of one snapshot of a stored table
+// (oneSnapshotViews), which legion_dispatch_reader reads. events.github_rate's malformed
+// count, events.github_rate_malformed, names no project, and legion_reader reads it.
 var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", "dispatch_events_history", "dispatch_records", "project_visibility", "project_visibility_ranked", "public_projects",
 	"private_repositories", "legion_state_events", "legion_worker_events", "github_deliveries", "envoy_delivery_ends",
 	"ci_jobs", "ci_runs", "ci_markers", "github_rate", "github_rate_hour_cells", "github_rate_stream_hours", "github_rate_stream_days",
@@ -374,12 +375,15 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 	"state_unknown_intervals", "pull_request_head_events", "ci_jobs_by_head", "ci_runs_by_head", "issue_ci_run_attempts", "issue_ci_summary",
 	"ci_run_requests", "ci_job_steps", "repository_ci_heads", "repository_ci_double_runs", "repository_ci_queue_moves", "pull_request_reviews"}, timelineViews,
 	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, reviewRoundsViews, dispatchReadViews, storedCIObjects,
-	storedBlockerObjects)
+	storedBlockerObjects, oneSnapshotViews)
 
 var storedCIObjects = []string{"issue_ci_rows", "pull_request_heads_of", "issue_ci_run_attempts_of", "issue_ci_jobs_of", "issue_ci_runs_of",
 	"issue_ci_summary_of", "issue_design_gate_holds_of", "stored_visit_segments", "visit_segment_rows"}
 
 var storedBlockerObjects = []string{"issue_blocker_waits_rules", "issue_blocked_by_edges_rules", "issue_blocker_wait_rows", "issue_blocked_by_edge_rows"}
+
+var oneSnapshotViews = []string{"issue_root_paths_of_snapshot", "first_starts_of_snapshot", "first_starts_public_of_snapshot",
+	"issue_blocker_waits_of_snapshot", "issue_blocked_by_edges_of_snapshot", "issue_blocked_by_edges_public_of_snapshot"}
 
 // timelineViews are the views of the timeline migration, 20261222030000_issue_timeline, of the
 // tree migration, 20261222030200_tree_facts, the visit versions of
@@ -426,10 +430,11 @@ var reviewRoundsViews = []string{"review_rounds"}
 var dispatchReadViews = []string{"issue_segment_figures", "issue_stage_figures", "project_ci_runs", "project_ci_jobs", "project_lead_times"}
 
 // sampleValues stand for a parameterized view's parameter, by its type: a read of the view with
-// them reads no issue, as no project is named NONE, and no repository, as none is named NONE-%.
+// them reads no issue, as no project is named NONE, no repository, as none is named NONE-%, and no
+// snapshot, as none has the id NONE.
 var sampleValues = map[string]string{"String": "'NONE-%'", "DateTime64(3, 'UTC')": "'2026-01-01 00:00:00'",
 	"DateTime64(9, 'UTC')": "'2026-01-01 00:00:00'", "DateTime('UTC')": "'2026-01-01 00:00:00'", "Array(String)": "['ci-ok']",
-	"Array(Tuple(String, String))": "[('NONE', 'NONE-%')]"}
+	"Array(Tuple(String, String))": "[('NONE', 'NONE-%')]", "Tuple(DateTime64(3, 'UTC'), String)": "('2026-01-01 00:00:00', 'NONE')"}
 
 // viewParameter is a parameter of a parameterized view of the store, as system.tables lists it
 // (parameterized_view_parameters): the view, the parameter's name and its type.
