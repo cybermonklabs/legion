@@ -407,6 +407,14 @@ _PARTS = {
             "resources:memory:5000",
         ],
     ),
+    "one_list_lookup_test": _part(
+        ["one_list_lookup"],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
+    ),
     "one_list_order_test": _part(
         ["one_list_order"],
         check = _SKIPS_CHECK,
