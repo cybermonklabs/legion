@@ -8,12 +8,9 @@ import (
 	"io"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 )
-
-const rosterSessionsTimeout = 10 * time.Minute
 
 type rosterSessions struct {
 	rosterAuthorPlan
@@ -182,8 +179,6 @@ func rosterSessionsCommand(ctx context.Context, args []string, stdout io.Writer)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, rosterSessionsTimeout)
-	defer cancel()
 	conn, err := pgx.Connect(ctx, strings.TrimSpace(string(dsn)))
 	if err != nil {
 		return fmt.Errorf("connect to the copy: %w", err)
