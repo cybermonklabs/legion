@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -66,7 +67,7 @@ func TestAHeadLocksEveryMissingSourceBeforeItsFirstWrite(t *testing.T) {
 				}
 				var waiting bool
 				err := r.pool.QueryRow(r.ctx, `select $1::integer = any(pg_blocking_pids($2::integer))`,
-					store.BackendPID(holder), writerPID).Scan(&waiting)
+					int(storetest.ConnOf(holder).PgConn().PID()), writerPID).Scan(&waiting)
 				if err != nil {
 					t.Fatal(err)
 				}

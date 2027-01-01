@@ -31,7 +31,7 @@ var (
 // TestEachPhaseIsInOneColumn: PhaseColumns gives every phase of Columns the one column that lists
 // it, and phaseColumns panics on a table that lists one phase in two columns, naming the phase
 // and both columns, so such a table stops the package at start (PhaseColumns is read off Columns
-// then) rather than put a card in one column and its hours under another.
+// then) rather than put the phase's cards in whichever of the two Columns lists last.
 func TestEachPhaseIsInOneColumn(t *testing.T) {
 	t.Parallel()
 	listed := 0
@@ -71,12 +71,10 @@ func TestEachPhaseIsInOneColumn(t *testing.T) {
 // own, between Merging and Waiting on children. The phase words are written out here rather than
 // read from the constants, since what this holds is the table, not the spelling.
 //
-// A phase no column holds is a phase the board shows nowhere: its issue is on no card and its
-// hours are under no column. For `done` that is the point, the issue having left the workflow.
-// `verifying` is the one state this change creates, the state where work now waits that never
-// waited before, so a board that drew it under Merging would tell the operator the story before
-// this change — an issue in the merger's hands — and a board that drew it nowhere would hide the
-// change's whole effect from the one view an operator watches.
+// A phase no column holds is a phase the board shows nowhere: its issue is on no card. For `done`
+// that is the point, the issue having left the workflow. A `verifying` issue still waits, so a board
+// that drew it nowhere would hide that wait, and one that drew it under Merging would show it in the
+// merger's hands.
 func TestTheWaitForAMergedIssuesChecksHasAColumnOfItsOwn(t *testing.T) {
 	t.Parallel()
 	column, named := PhaseColumns["verifying"]

@@ -969,7 +969,7 @@ func commitAgentEdit(service *Service, document string, op model.EditOp, stores 
 		return 0, fmt.Errorf("begin the edit: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	backend = store.BackendPID(tx)
+	backend = storetest.ConnOf(tx).PgConn().PID()
 	if err := store.LockOwner(ctx, tx, store.IssueOwner(lockHoldsIssue)); err != nil {
 		return backend, err
 	}

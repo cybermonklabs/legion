@@ -48,7 +48,6 @@ go_library(
         "suites.go",
         "window.go",
         "workflow_runs.go",
-        "workflow_runs_at.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/cievents",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -145,7 +144,6 @@ go_test(
         "suites_test.go",
         "window_listener_test.go",
         "window_test.go",
-        "workflow_runs_at_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/cievents/cievents_test.tsv",
     data = ["//packages/envoy/scripts:files_fixtures_github_recorded_any"],  # keep

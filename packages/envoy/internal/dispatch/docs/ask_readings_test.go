@@ -14,6 +14,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asks/askstest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -1427,9 +1428,9 @@ func retractAnswered(t *testing.T, service *Service, artifactID, blockID string)
 			Kind: "retracted", Reason: fmt.Sprintf("%s %d", asks.SettlementRetractionReason, version), Actor: SettlementActor, At: time.Now().UTC(),
 		}
 		var held graphstore.Uncaused
-		change := asks.Recorded(asks.StateResolved, nil, &resolution)
+		change := asks.Change{State: asks.StateResolved, Resolution: &resolution}
 		change.Who, change.At, change.Held = SettlementActor, resolution.At, &held
-		settled, err := asks.SettleAtOnce(ctx, tx, ask.ID, change)
+		settled, err := askstest.SettleAtOnce(ctx, tx, ask.ID, change)
 		if err != nil {
 			return err
 		}

@@ -61,8 +61,8 @@ func WriteArmsAfterLocks(ctx context.Context, first int, nodes []Node, tuples []
 	}, err
 }
 
-func WriteArmsUncaused(ctx context.Context, first int, nodes []Node, tuples []Tuple, claims []Claim) (string, []any, Uncaused, error) {
-	return writeArms(first, nodes, tuples, claims, ConditionalTuples{}, false, store.GraphSourceLocksOmitted(ctx))
+func WriteArmsUncaused(ctx context.Context, first int, nodes []Node) (string, []any, Uncaused, error) {
+	return writeArms(first, nodes, nil, nil, ConditionalTuples{}, false, store.GraphSourceLocksOmitted(ctx))
 }
 
 func writeArms(first int, nodes []Node, tuples []Tuple, claims []Claim, conditional ConditionalTuples, states, omitLocks bool) (string, []any, Uncaused, error) {

@@ -39,22 +39,11 @@ func unrecordedCommit(edge RowSecurityParent, repository string) string {
 			and p.repo = ` + ItemRepositorySQL("stored.repo") + ` and p.number = stored.number))`
 }
 
-func sourceRuledRow(edge RowSecurityParent, predicate string, read stampReader) string {
-	if read != nil {
-		return read.exists(edge, predicate)
-	}
-	rows := "exists (select from public." + edge.Table + " p where (" + edge.On + ")"
-	if predicate != "" {
-		rows += " and " + predicate
-	}
-	return rows + ")"
-}
-
 func (l RowSecurityList) sourceRuledRows(name, predicate string, read stampReader) string {
 	var held []string
 	for _, edge := range l[name].Targets {
 		if edge.Second && !edge.Copy && l[edge.Table].SourceRule && l.gives(edge) {
-			held = append(held, sourceRuledRow(edge, predicate, read))
+			held = append(held, read.ruled(edge, predicate))
 		}
 	}
 	if len(held) == 0 {
@@ -64,6 +53,9 @@ func (l RowSecurityList) sourceRuledRows(name, predicate string, read stampReade
 }
 
 func (l RowSecurityList) outlivesSource(name string, read stampReader) string {
+	if l[name].SourceRuleFor == "" {
+		return ""
+	}
 	return "(" + l[name].SourceRuleFor + ") and t.source_rule_required is not null and t.words_unread is not null and not " +
 		l.sourceRuledRows(name, "", read)
 }
@@ -80,14 +72,10 @@ func (l RowSecurityList) sourceRuleOfRow(name string, read stampReader) (require
 	}
 	for _, edge := range table.Targets {
 		if edge.Table == "pull_request_item_heads" {
-			unrecorded := unrecordedCommit(edge, table.repository())
-			if read != nil {
-				unrecorded = read.ownerValue(unrecorded) + "::boolean"
-			}
-			unread += " or " + unrecorded
+			unread += " or " + read.condition(unrecordedCommit(edge, table.repository()))
 		}
 		if edge.Awaited != "" {
-			unread += " or not " + sourceRuledRow(edge, "", read) + " and (" + edge.Awaited + ")"
+			unread += " or not " + read.ruled(edge, "") + " and (" + edge.Awaited + ")"
 		}
 	}
 	protected := "not " + some("") + " or " + some("p.source_rule_required") + " or " + unread

@@ -29,7 +29,7 @@ func TestAnUncausedWriteStatesEachAttributesOwnValue(t *testing.T) {
 			})
 		},
 		"WriteArmsUncaused": func(ctx context.Context, tx pgx.Tx, node Node, _ []Tuple) (Uncaused, error) {
-			arms, params, held, err := WriteArmsUncaused(ctx, 1, []Node{node}, nil, nil)
+			arms, params, held, err := WriteArmsUncaused(ctx, 1, []Node{node})
 			if err != nil {
 				return Uncaused{}, err
 			}

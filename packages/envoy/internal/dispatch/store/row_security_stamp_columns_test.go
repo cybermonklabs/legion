@@ -439,7 +439,10 @@ func stampMetadata(t *testing.T, database *Store, table string) (metadata RowSec
 	return RowSecurityMetadata{Columns: RowSecurityColumns(RowSecurityClasses, table), ExpectedKeys: expected}, protection
 }
 
-func stampProblems(t *testing.T, database *Store, table string, everyColumn bool) (wrong, unmoved, putBack []string) {
+func everyPlace(int) bool { return true }
+
+// stampProblems writes the columns of table whose place writes picks, and names the others in left.
+func stampProblems(t *testing.T, database *Store, table string, everyColumn bool, writes func(place int) bool) (wrong, unmoved, putBack, left []string) {
 	t.Helper()
 	ctx := t.Context()
 	metadata, protection := stampMetadata(t, database, table)
@@ -465,6 +468,15 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 		if err != nil {
 			return fmt.Errorf("read which columns the keys of %s use: %w", table, err)
 		}
+		var written []stampColumn
+		for place, column := range columns {
+			if writes(place) {
+				written = append(written, column)
+			} else {
+				left = append(left, column.name)
+			}
+		}
+		columns = written
 		seeded := "t." + pgx.Identifier{RowSecurityClasses[table].KeyColumn()}.Sanitize() + " is not distinct from 'SEEDA'"
 		if RowSecurityClasses[table].TargetOnly {
 			seeded = "coalesce('SEEDA' = any(t." + pgx.Identifier{RowSecurityClasses[table].TargetColumn()}.Sanitize() + "), false)"
@@ -590,7 +602,7 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 	if err != nil {
 		t.Fatal(err)
 	}
-	return wrong, unmoved, putBack
+	return wrong, unmoved, putBack, left
 }
 
 func quoteLiteral(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
@@ -624,11 +636,11 @@ var stampPartTests = [stampParts]func(*testing.T){
 	TestEveryWriteThatChangesARowsKeysStampsItInPartSix,
 }
 
-var stampAloneTests = map[string]func(*testing.T){
-	"comments":     TestEveryWriteThatChangesARowsKeysStampsItInComments,
-	"events":       TestEveryWriteThatChangesARowsKeysStampsItInEvents,
-	"messages":     TestEveryWriteThatChangesARowsKeysStampsItInMessages,
-	"request_keys": TestEveryWriteThatChangesARowsKeysStampsItInRequestKeys,
+var stampAloneTests = map[string][]func(*testing.T){
+	"comments":     {TestEveryWriteThatChangesARowsKeysStampsItInCommentsPartOne, TestEveryWriteThatChangesARowsKeysStampsItInCommentsPartTwo},
+	"events":       {TestEveryWriteThatChangesARowsKeysStampsItInEvents},
+	"messages":     {TestEveryWriteThatChangesARowsKeysStampsItInMessages},
+	"request_keys": {TestEveryWriteThatChangesARowsKeysStampsItInRequestKeys},
 }
 
 // TestEveryWriteThatChangesARowsKeysStampsItInPartOne and the parts after it write one column at a time and compare the
@@ -672,10 +684,16 @@ func TestEveryWriteThatChangesARowsKeysStampsItInEvents(t *testing.T) {
 	requireEveryWriteStamps(t, []string{"events"})
 }
 
-// TestEveryWriteThatChangesARowsKeysStampsItInComments is the parts' check of comments alone.
-func TestEveryWriteThatChangesARowsKeysStampsItInComments(t *testing.T) {
+// TestEveryWriteThatChangesARowsKeysStampsItInCommentsPartOne is the parts' check of every second column of comments, and
+// PartTwo that of the columns between them: comments alone has too many writes for one test.
+func TestEveryWriteThatChangesARowsKeysStampsItInCommentsPartOne(t *testing.T) {
 	t.Parallel()
-	requireEveryWriteStamps(t, []string{"comments"})
+	requireWritesStamp(t, []string{"comments"}, func(place int) bool { return place%2 == 0 })
+}
+
+func TestEveryWriteThatChangesARowsKeysStampsItInCommentsPartTwo(t *testing.T) {
+	t.Parallel()
+	requireWritesStamp(t, []string{"comments"}, func(place int) bool { return place%2 == 1 })
 }
 
 // TestEveryWriteThatChangesARowsKeysStampsItInMessages is the parts' check of messages alone.
@@ -716,6 +734,11 @@ func TestTheStampPartsHoldEveryStampedTable(t *testing.T) {
 
 func requireEveryWriteStamps(t *testing.T, tables []string) {
 	t.Helper()
+	requireWritesStamp(t, tables, everyPlace)
+}
+
+func requireWritesStamp(t *testing.T, tables []string, writes func(place int) bool) {
+	t.Helper()
 	database := openTestStore(t)
 	facts.LetRowsDiffer(t, database.Pool)
 	beginKeyFills(t, database)
@@ -736,9 +759,12 @@ func requireEveryWriteStamps(t *testing.T, tables []string) {
 		}
 	}
 
-	explained := map[string]bool{}
+	explained, elsewhere := map[string]bool{}, map[string]bool{}
 	for _, table := range tables {
-		wrong, unmoved, putBack := stampProblems(t, database, table, slices.Contains(triggered, table))
+		wrong, unmoved, putBack, left := stampProblems(t, database, table, slices.Contains(triggered, table), writes)
+		for _, column := range left {
+			elsewhere[table+"."+column] = true
+		}
 		for _, problem := range wrong {
 			t.Error(problem)
 		}
@@ -765,7 +791,7 @@ func requireEveryWriteStamps(t *testing.T, tables []string) {
 		}
 	}
 	for name := range stampUnmoved {
-		if table, _, _ := strings.Cut(name, "."); slices.Contains(tables, table) && !explained[name] {
+		if table, _, _ := strings.Cut(name, "."); slices.Contains(tables, table) && !explained[name] && !elsewhere[name] {
 			t.Errorf("stampUnmoved explains %s, whose writes do change its row's keys", name)
 		}
 	}
@@ -789,7 +815,7 @@ func TestAStampListWithoutOneColumnLeavesOtherKeys(t *testing.T) {
 			named := func(problem string) bool {
 				return strings.HasPrefix(problem, removed.table+"."+removed.column+" ")
 			}
-			wrong, unmoved, _ := stampProblems(t, database, removed.table, false)
+			wrong, unmoved, _, _ := stampProblems(t, database, removed.table, false, everyPlace)
 			if len(wrong) != 0 || slices.ContainsFunc(unmoved, named) {
 				t.Fatalf("the whole list already leaves other keys, or keys that %s does not move: %v %v", removed.column, wrong, unmoved)
 			}
@@ -801,7 +827,7 @@ func TestAStampListWithoutOneColumnLeavesOtherKeys(t *testing.T) {
 			}
 			changeRow(t, database, "create or replace trigger zz_row_security_stamp before insert or update of "+strings.Join(listed, ", ")+
 				" on public."+removed.table+" for each row execute function public."+removed.table+"_row_security_stamp()")
-			wrong, unmoved, _ = stampProblems(t, database, removed.table, false)
+			wrong, unmoved, _, _ = stampProblems(t, database, removed.table, false, everyPlace)
 			if !slices.ContainsFunc(slices.Concat(wrong, unmoved), named) {
 				t.Errorf("without %s in its list, %s keeps the expected keys: %v %v", removed.column, removed.table, wrong, unmoved)
 			}

@@ -767,6 +767,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows: []string{
 			catalogueProject, catalogueUnseenProject, catalogueSession, catalogueReachedProject, catalogueTiedSession,
 			catalogueListedSessions, catalogueListedWrites,
+			`insert into public.agent_sessions (id, person) values ('cat-older', 'a')`,
 			`insert into public.session_projects (session_id, project_key) values ('cat-older', 'CAT'), ('cat-older', 'CATUNSEEN')`,
 			`insert into public.session_projects_filled default values on conflict do nothing`,
 			`insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
@@ -855,16 +856,17 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`insert into public.session_projects (session_id, project_key) values ('cat-older', 'CAT')`,
 			`insert into public.agent_sessions (id, target_project_keys) values ('cat-token', '{CAT}') on conflict do nothing`,
 			`insert into public.session_projects_filled default values on conflict do nothing`,
+			catalogueTiedSession,
 		},
 		Calls: []OwnerFunctionCall{
 			{Setup: []string{catalogueSeesNothing}, SQL: `select public.dispatch_session_hidden('cat-older', null)`},
 			{Setup: []string{catalogueSeesNothing}, SQL: `select public.dispatch_session_hidden('cat-session', null)`},
 			{Setup: []string{catalogueSeesNothing}, SQL: `select public.dispatch_session_hidden('cat-token', null)`},
 			{Setup: []string{catalogueLimitedViewer, catalogueSeesNothing}, SQL: `select public.dispatch_session_hidden('cat-older', null)`},
+			{Setup: []string{catalogueLimitedViewer, catalogueSeesNothing}, SQL: `select public.dispatch_session_hidden('cat-tied', null)`},
 		},
 		Unread: map[string]string{
-			"events":         "only the branch of an open reader in session_clause_visible reads it, and this function asks that one only for a reader who is not open",
-			"session_owners": "only the branch of an open reader in session_clause_visible reads it, and this function asks that one only for a reader who is not open",
+			"events": "only the branch of an open reader in session_clause_visible reads it, and this function asks that one only for a reader who is not open",
 		},
 	},
 	"dispatch_session_recorded": {
@@ -951,9 +953,25 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  cataloguePullRequests,
 		Calls: pullRequestCalls(`select * from public.pull_request_items_admission(array['%s'], array[%d])`),
 	},
+	"session_addressed_visible": {
+		Rows: []string{
+			catalogueProject, catalogueUnseenProject, catalogueSession, catalogueReachedProject,
+			`insert into public.agent_sessions (id, target_project_keys) values ('cat-token', '{CAT}') on conflict do nothing`,
+			`insert into public.session_projects (session_id, project_key) values ('cat-token', 'CAT')`,
+			`insert into public.session_projects_filled default values on conflict do nothing`,
+			catalogueUnseenAccess, catalogueTiedSession,
+		},
+		Calls: ownerCalls(
+			`select public.session_addressed_visible('cat-token', '{"private":true,"sees":["CAT"],"person":"a"}')`,
+			`select public.session_addressed_visible('cat-session', '{"private":true,"sees":["CAT"],"person":"a"}')`,
+			`select public.session_addressed_visible('cat-tied', '{"private":true,"sees":["CAT"],"person":"a"}')`,
+		),
+		Unread: map[string]string{"events": "session_clause_visible reads it for an open reader alone, and this function passes no agent to one"},
+	},
 	"session_clause_visible": {
 		Rows: []string{
 			catalogueProject, catalogueUnseenProject, catalogueSession, catalogueReachedProject, catalogueTiedSession,
+			`insert into public.agent_sessions (id, person) values ('cat-older', 'a')`,
 			`insert into public.session_projects (session_id, project_key) values ('cat-older', 'CAT'), ('cat-older', 'CATUNSEEN')`,
 			catalogueListedSessions, catalogueListedWrites,
 		},
@@ -1172,7 +1190,7 @@ func proveOneOwnerFunction(ctx context.Context, tx pgx.Tx, name string, required
 	if _, err := fnTx.Exec(ctx, "set local role "+store.RequestRole); err != nil {
 		return nil, fmt.Errorf("become %s for %s: %w", store.RequestRole, name, err)
 	}
-	if err := store.SetViewer(ctx, fnTx, store.Viewer{Open: true, Sees: projects}); err != nil {
+	if err := setViewer(ctx, fnTx, store.Viewer{Open: true, Sees: projects}); err != nil {
 		return nil, fmt.Errorf("set viewer for %s: %w", name, err)
 	}
 

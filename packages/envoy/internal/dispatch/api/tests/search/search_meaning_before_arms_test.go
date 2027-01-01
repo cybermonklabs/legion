@@ -829,7 +829,10 @@ func requireNowPrivatePlanBindingKept(t *testing.T, arms bool) {
 			requireSnippet("the search by meaning alone", hit.Snippet, string(hit.SnippetTree))
 		}
 
-		response = get(t, token, "/api/v1/projects/"+apitest.BrokerTestProject+"/related?title="+query)
+		request := rig.Caller.Presenting(t, http.MethodPost, "/api/v2/projects/"+apitest.BrokerTestProject+"/related-searches", token, map[string]any{"title": query})
+		request.Header.Set("Dispatch-Trees", "1")
+		response = rig.Serve(request)
+		apitest.RequireTaken(t, "the related check", response, http.StatusOK)
 		related := apitest.DecodeBody[displaymodel.Suggestions](t, response)
 		at := slices.IndexFunc(related.Related, func(item displaymodel.WriteSuggestion) bool {
 			return item.Kind == "document" && item.ID == plan.ID
