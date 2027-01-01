@@ -422,4 +422,5 @@ A request can be refused with nothing wrong, such as the read of a message that 
 SIGTERM or SIGINT turns `/readyz` to 503 and ends the subscription, so another process of the service takes the next send.
 Each send and call that runs gets its answer, for which the service waits at most `native.RolePassWait` and two seconds.
 The process then exits 0, so give it a stop limit of 15 seconds or more.
+The service stops its event lines' `Log` in `run`: its kill after a signal is the 15 seconds that this section asks a deployment to give its stop (`stopGrace`), stamped as the signal arrives, and a run that fails ends the write 5 seconds after its failure.
 A second signal ends it at once.
