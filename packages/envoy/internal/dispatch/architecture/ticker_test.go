@@ -185,7 +185,7 @@ func TestAnImportPassReadsASourceHourlyAfterASuccessAndNotAfterARefusalOfItsNote
 			if _, err := importer.Sync(context.Background(), "CORE", archRepo); err != nil {
 				t.Fatalf("import the source: %v", err)
 			}
-			if results, err := importer.SyncProject(context.Background(), "CORE"); err != nil || len(results) != 1 || results[0].Err != nil {
+			if results, err := importer.SyncProject(context.Background(), "CORE", nil); err != nil || len(results) != 1 || results[0].Err != nil {
 				t.Fatalf("refresh the source: %+v, %v", results, err)
 			}
 			ageSync(t, database, "10 minutes")

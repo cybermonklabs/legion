@@ -5,6 +5,7 @@ package going_test
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 const commandCallWords = "Comment on the issue"
@@ -309,11 +311,226 @@ func TestAStopBeforeAnInterruptOfAnAgentSendsItNoStop(t *testing.T) {
 	if sent != 1 {
 		t.Fatalf("control: an interrupt of the agent sent it %d stops, want one", sent)
 	}
-	path, client := w.Propose(t, "interrupt the agent", apitest.CommandCall(t, http.MethodPost, interrupts, turn))
+	path, client := w.Propose(t, commandCallWords, apitest.CommandCall(t, http.MethodPost, interrupts, turn))
 	callStoppedBeforeItsRoute(t, w, path, client)
-	if after, row := len(stream.Interrupts(apitest.InterruptTestSession)), w.ReadPlan(t, path).Rows[0]; after != sent || row.State == "done" {
-		t.Fatalf("the interrupt stopped before its route sent the agent %d stops (before %d) and reads its row %s (%q), want no stop sent and the row not done",
+	if after, row := len(stream.Interrupts(apitest.InterruptTestSession)), w.ReadPlan(t, path).Rows[0]; after != sent || row.State != "approved" {
+		t.Fatalf("the interrupt stopped before its route sent the agent %d stops (before %d) and reads its row %s (%q), want no stop sent and the row approved, not made",
 			after, sent, row.State, row.Reason)
+	}
+	next, carried := continueCommandRun(t, w, apitest.RunIDOf(path))
+	approveAndCarryOut(t, w, next, carried)
+	if after, row := len(stream.Interrupts(apitest.InterruptTestSession)), w.ReadPlan(t, next).Rows[0]; after != sent+1 || row.State != "done" || carried.Rows[0].OutcomeUnknown {
+		t.Fatalf("the Continue of the interrupt stopped before its route sent the agent %d stops (before %d), carried it as possibly made %t and reads it %s (%q), want one stop, the row carried as not made and done",
+			after, sent, carried.Rows[0].OutcomeUnknown, row.State, row.Reason)
+	}
+}
+
+func TestAnInterruptOfTheBarThatWentOutReadsDoneOrPossiblyDoneAndIsNotSentAgain(t *testing.T) {
+	t.Parallel()
+	for _, when := range []string{"no_stop", "a_stop_after_it_went_out"} {
+		t.Run(when, func(t *testing.T) {
+			t.Parallel()
+			var sent atomic.Int32
+			w, path, call := proposeInterruptAndComment(t, func(w testserver.CommandWitness, path, message string) agentstream.Frame {
+				sent.Add(1)
+				if when == "a_stop_after_it_went_out" {
+					w.Stop(t, path)
+				}
+				return agentstream.Frame(`{"v":1,"outcome":"stopped","withdrawn":["` + message + `"]}`)
+			})
+			answer, err := call(1)
+			t.Logf("the interrupt with %s answered %d %s, error %v", when, answer.Status, answer.Body, err)
+			if when == "no_stop" {
+				if row := w.ReadPlan(t, path).Rows[0]; sent.Load() != 1 || row.State != "done" {
+					t.Fatalf("the interrupt sent the agent %d stops and reads its row %s (%q), want one stop and the row done: its withdrawal commits while the row reads possibly made",
+						sent.Load(), row.State, row.Reason)
+				}
+				if _, err := w.Db.Pool.Exec(t.Context(), `with lost as (delete from going_plan_landings where run_id = $1::uuid and row = 0)
+					update going_plan_rows set state = 'unknown' where run_id = $1::uuid and row = 0`, apitest.RunIDOf(path)); err != nil {
+					t.Fatalf("put the row as a crash between its stop and its result would leave it: %v", err)
+				}
+				answer, err = call(2)
+				t.Logf("the same row called again answered %d %s, error %v", answer.Status, answer.Body, err)
+				if row := w.ReadPlan(t, path).Rows[0]; sent.Load() != 1 || row.State != "unknown" || row.Reason != apiMoveGoing.GoingRowUnknownWordsForTest {
+					t.Fatalf("the row called again after a crash between its stop and its result sent the agent %d stops and reads it %s (%q), want no other stop and the row possibly made",
+						sent.Load(), row.State, row.Reason)
+				}
+				return
+			}
+			if row := w.ReadPlan(t, path).Rows[0]; sent.Load() != 1 || row.State != "unknown" || row.Reason != apiMoveGoing.GoingRowBegunWordsForTest {
+				t.Fatalf("the interrupt stopped after it went out sent the agent %d stops and reads its row %s (%q), want one stop and the row possibly made, in the words of a change cut off",
+					sent.Load(), row.State, row.Reason)
+			}
+			res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns,
+				apiMoveGoing.GoingRunInputForTest{Words: commandCallWords, Continues: apitest.RunIDOf(path)}, "")
+			apitest.RequireCommandStatus(t, "Continue", res, http.StatusCreated)
+			next := apitest.CommandBarRuns + "/" + apitest.DecodeBody[struct{ ID string }](t, res).ID
+			w.PlannerCarriesOut(t, time.Hour)
+			if carried := w.ReadPlan(t, next); sent.Load() != 1 || carried.State != "waiting" || len(carried.Rows) != 2 || !carried.Rows[0].OutcomeUnknown {
+				t.Fatalf("the Continue sent the agent %d stops and carried a %s plan of %+v, want no other stop and the interrupt carried first as possibly made, for its person to approve",
+					sent.Load(), carried.State, carried.Rows)
+			}
+		})
+	}
+}
+
+func TestAnInterruptReadsPossiblyMadeFromBeforeItGoesOutAndAContinueCarriesItSo(t *testing.T) {
+	t.Parallel()
+	var sent atomic.Int32
+	out, release := make(chan struct{}), make(chan struct{})
+	w, path, call := proposeInterruptAndComment(t, func(testserver.CommandWitness, string, string) agentstream.Frame {
+		if sent.Add(1) == 1 {
+			close(out)
+			<-release
+		}
+		return agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`)
+	})
+	answered, let := make(chan struct{}), sync.OnceFunc(func() { close(release) })
+	t.Cleanup(func() {
+		let()
+		<-answered
+	})
+	go func() {
+		defer close(answered)
+		answer, err := call(1)
+		t.Logf("the interrupt held at the agent answered %d %s, error %v", answer.Status, answer.Body, err)
+	}()
+	select {
+	case <-out:
+	case <-answered:
+		t.Fatal("the interrupt answered before its stop went out")
+	}
+	landings, read := goingplan.Landings(t.Context(), w.Db.Pool, apitest.RunIDOf(path))
+	if row := w.ReadPlan(t, path).Rows[0]; row.State != "unknown" || read != nil || len(landings) != 0 {
+		t.Fatalf("the interrupt out at the agent reads its row %s (%q) and keeps %+v (%v), want the row possibly made and no landing yet, as a server that ends now would leave it",
+			row.State, row.Reason, landings, read)
+	}
+	w.Stop(t, path)
+	res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns,
+		apiMoveGoing.GoingRunInputForTest{Words: commandCallWords, Continues: apitest.RunIDOf(path)}, "")
+	apitest.RequireCommandStatus(t, "Continue", res, http.StatusCreated)
+	next := apitest.CommandBarRuns + "/" + apitest.DecodeBody[struct{ ID string }](t, res).ID
+	w.PlannerCarriesOut(t, time.Hour)
+	let()
+	<-answered
+	if carried := w.ReadPlan(t, next); sent.Load() != 1 || len(carried.Rows) != 2 || !carried.Rows[0].OutcomeUnknown {
+		t.Fatalf("the Continue of the run stopped while its interrupt was out sent the agent %d stops and carried %+v, want one stop and the interrupt carried first as possibly made",
+			sent.Load(), carried.Rows)
+	}
+}
+
+func TestAStopWhileTheFirstOfTwoArchitectureSourcesImportsLeavesTheSecondUnsyncedAndTheRowPossiblyMade(t *testing.T) {
+	t.Parallel()
+	for arm, body := range map[string]map[string]any{"named_sources": {"repos": []string{"legion/arch", "acme/infra"}}, "every_source": {}} {
+		t.Run(arm, func(t *testing.T) {
+			t.Parallel()
+			fake := apitest.TwoSourceFake()
+			var w testserver.CommandWitness
+			var path string
+			var armed atomic.Bool
+			first := make(chan string, 1)
+			w = testserver.NewCookieCommandWitness(t, storetest.Open(t), false, func(options *testserver.TestServerOptions) {
+				options.App = testserver.ArchitectureAppOptions(t, fake).App
+				options.GithubAPIBase = githubtest.Server(t, githubtest.Spec{Handle: fake.Handler(t).ServeHTTP, Record: func(r *http.Request) {
+					if strings.Contains(r.URL.Path, "/commits/") && armed.CompareAndSwap(true, false) {
+						w.Stop(t, path)
+						first <- strings.Join(strings.Split(r.URL.Path, "/")[2:4], "/")
+					}
+				}})
+			})
+			project := apitest.CommandWitnessProject
+			apitest.CreateTestProject(t, w.Alice, project)
+			synced := map[string]func() string{}
+			before := map[string]string{}
+			for _, repo := range []string{"legion/arch", "acme/infra"} {
+				apitest.RequireCommandStatus(t, "save the architecture source "+repo, apitest.DispatchRequest(t, w.Alice, http.MethodPut,
+					"/api/v2/projects/"+project+"/architecture-sources/"+repo, map[string]string{"branch": "main"}, ""), http.StatusOK)
+				synced[repo] = func() string {
+					t.Helper()
+					var at string
+					if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(last_sync_at::text, '') || ' ' || coalesce(last_commit, '')
+						from architecture_sources where project_key = $1 and repo = $2`, project, repo).Scan(&at); err != nil {
+						t.Fatal(err)
+					}
+					return at
+				}
+				before[repo] = synced[repo]()
+			}
+			fake.Repos["legion/arch"].Commit, fake.Repos["acme/infra"].Commit = apitest.ShaOne, apitest.ShaTwo
+			var client agentwire.Client
+			path, client = w.Propose(t, "sync the architecture of "+project, apitest.CommandCall(t, http.MethodPost,
+				"/api/v2/projects/"+project+"/architecture-syncs", body))
+			apitest.RequireCommandStatus(t, "approve the sync", w.Review(t, path, w.ReadPlan(t, path), apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+			run, step := apitest.ClaimCommandRows(t, client, apitest.RunIDOf(path), []int{0})
+			row := run.Rows[0]
+			armed.Store(true)
+			answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+				Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+			t.Logf("the sync stopped while it imported answered %d %s, error %v", answer.Status, answer.Body, err)
+			var stoppedIn string
+			select {
+			case stoppedIn = <-first:
+			default:
+				t.Fatal("control: the sync read the head of no source, so the run was never stopped while it imported")
+			}
+			second := "acme/infra"
+			if stoppedIn == second {
+				second = "legion/arch"
+			}
+			t.Logf("%s, stopped while it imported, reads %q after the sync and %q before", stoppedIn, synced[stoppedIn](), before[stoppedIn])
+			if after, kept := synced[second](), w.ReadPlan(t, path).Rows[0]; after != before[second] || kept.State != "unknown" || kept.Reason != apiMoveGoing.GoingRowBegunWordsForTest {
+				t.Fatalf("the sync stopped while it imported %s left %s at %q (before %q) and reads its row %s (%q), want %s not imported and the row possibly made, in the words of a change cut off",
+					stoppedIn, second, after, before[second], kept.State, kept.Reason, second)
+			}
+		})
+	}
+}
+
+func TestAnOutsideWriteThatItsRouteRefusesBeforeItActsReadsNotMade(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCookieCommandWitness(t, storetest.Open(t), false, func(options *testserver.TestServerOptions) {
+		app := testserver.ArchitectureAppOptions(t, apitest.TwoSourceFake())
+		options.App, options.GithubAPIBase = app.App, app.GithubAPIBase
+	})
+	project := apitest.CommandWitnessProject
+	apitest.CreateTestProject(t, w.Alice, project)
+	path, client := w.Propose(t, "sync the architecture of "+project, apitest.CommandCall(t, http.MethodPost,
+		"/api/v2/projects/"+project+"/architecture-syncs", map[string]any{"repos": []string{"legion/arch"}}))
+	apitest.RequireCommandStatus(t, "approve the sync", w.Review(t, path, w.ReadPlan(t, path), apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	run, step := apitest.ClaimCommandRows(t, client, apitest.RunIDOf(path), []int{0})
+	row := run.Rows[0]
+	answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+		Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+	t.Logf("the sync of a source the project does not hold answered %d %s, error %v", answer.Status, answer.Body, err)
+	if kept := w.ReadPlan(t, path).Rows[0]; kept.State != "failed" || kept.OutcomeUnknown {
+		t.Fatalf("the sync of a source the project does not hold reads its row %s (%q, outcome unknown %t), want it failed as not made: its route refused it before it imported anything",
+			kept.State, kept.Reason, kept.OutcomeUnknown)
+	}
+}
+
+func proposeInterruptAndComment(t *testing.T, answer func(w testserver.CommandWitness, path, message string) agentstream.Frame) (testserver.CommandWitness, string, func(call int) (agentwire.CallAnswer, error)) {
+	t.Helper()
+	var w testserver.CommandWitness
+	var path, message string
+	source := apitest.InterruptSource{Source: agentstream.NewMemory(), Answer: func(_, _ context.Context, _, _ string) (agentstream.Frame, error) {
+		return answer(w, path, message), nil
+	}}
+	listener := apitest.NewQueueingListener(t, map[string]apitest.FakeSession{apitest.InterruptTestSession: {Title: "stop target", Capabilities: []string{"steer"}}})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: source, EnvoyURL: listener.Url})
+	w = testserver.HeaderCommandWitness(handler, database, served, t.Context())
+	message = testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession).ID
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+	var client agentwire.Client
+	path, client = w.Propose(t, commandCallWords,
+		apitest.CommandCall(t, http.MethodPost, "/api/v2"+apitest.InterruptTestPath, map[string]any{"turn_id": "turn"}),
+		apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "The ferry waits."}))
+	apitest.RequireCommandStatus(t, "approve both rows", w.Review(t, path, w.ReadPlan(t, path),
+		apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+	run, step := apitest.ClaimCommandRows(t, client, apitest.RunIDOf(path), []int{0, 1})
+	row := run.Rows[0]
+	return w, path, func(call int) (agentwire.CallAnswer, error) {
+		return client.Call(context.WithoutCancel(t.Context()), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+			Step: step, Call: call, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
 	}
 }
 

@@ -3,7 +3,9 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
 
@@ -174,21 +176,53 @@ func GoingWriteCheck(ctx context.Context) (atCommit store.BeforeCommit, sent boo
 	return held.atCommit, sent
 }
 
+type goingOutsideKey struct{}
+
+type goingOutsideAct struct {
+	mark  store.BeforeCommit
+	began *atomic.Bool
+}
+
+// WithGoingOutsideAct hands mark to a write the command bar sends with ctx whose route declares that
+// it acts outside the database before its commit (goingapi.Declared.Outside). GoingWriteStands runs
+// mark on the transaction of its check, and sets began once that transaction commits.
+func WithGoingOutsideAct(ctx context.Context, mark store.BeforeCommit, began *atomic.Bool) context.Context {
+	return context.WithValue(ctx, goingOutsideKey{}, goingOutsideAct{mark, began})
+}
+
+var errGoingActUndeclared = errors.New("the command bar sent a write that acts outside the database, and its route does not declare so")
+
 // GoingWriteStands takes the check of a write the command bar sends (GoingWriteCheck) on a
 // transaction of its own, for a write that acts outside the database before its commit: a run that
-// was stopped, or whose credential ended, refuses the act before it goes out. A write of no run
-// passes.
+// was stopped, or whose credential ended, refuses the act before it goes out. The same transaction
+// marks the write's row (WithGoingOutsideAct) and commits, so a Stop comes before both or finds the
+// row marked. A write of no run passes, and a write of the bar whose route does not declare so is
+// refused.
 func (s *Server) GoingWriteStands(ctx context.Context) error {
 	atCommit, sent := GoingWriteCheck(ctx)
 	if !sent || atCommit == nil {
 		return nil
+	}
+	act, declared := ctx.Value(goingOutsideKey{}).(goingOutsideAct)
+	if !declared {
+		return errGoingActUndeclared
 	}
 	tx, err := s.Begin(store.AsideFromRequest(ctx))
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	return atCommit(ctx, tx)
+	if err := atCommit(ctx, tx); err != nil {
+		return err
+	}
+	if err := act.mark(ctx, tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	act.began.Store(true)
+	return nil
 }
 
 // Withdrew keeps the ids of the open questions the close of the row's issue withdrew, for the

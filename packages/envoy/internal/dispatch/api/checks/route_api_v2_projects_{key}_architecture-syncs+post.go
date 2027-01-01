@@ -28,7 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"components, and appends architecture.synced or architecture.sync_failed only when the source's state " +
 			"changes. Answers 200 the sources imported in the order they were added: " +
 			architectureSourceText + ". 404 PROJECT_NOT_FOUND for a project that does not exist.",
-		Going:   goingapi.Declared{Row: "Import the architecture sources of", Example: "import the architecture sources of WEB again"},
+		Going:   goingapi.Declared{Row: "Import the architecture sources of", Example: "import the architecture sources of WEB again", Outside: true},
 		Handler: (&Server{Server: s}).syncArchitectureV2,
 		// A second run finds what the first imported unchanged, and imports the rest.
 		Resumes:  true,

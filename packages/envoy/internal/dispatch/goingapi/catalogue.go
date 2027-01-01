@@ -47,7 +47,9 @@ import (
 // that only this write carries ("include_children"), so the bar offers it too, for a change that
 // asks for one of them; Edits says the write changes a document's text by a batch the bar
 // builds from a person's words; Evented says each change the write makes appends an event, so
-// a write that answers 2xx and names no event in its write_recipients changed nothing; Copied
+// a write that answers 2xx and names no event in its write_recipients changed nothing; Outside says
+// the write acts outside the database before its transaction commits, as a stop sent to an agent
+// does, so its row reads as possibly made from just before that act (core.GoingWriteStands); Copied
 // names the body members a write takes from the record its path names; Leaves, on a write with no
 // Undo, says what an Undo of the run leaves behind of it, so its row says so before the person
 // approves it; and Unfilled names the members that the bar leaves out of every write it builds,
@@ -80,6 +82,7 @@ type Declared struct {
 	Beyond        []string
 	Edits         Edits
 	Evented       bool
+	Outside       bool
 	Copied        Copied
 	Leaves        Leaves
 	Unfilled      map[string]string
@@ -263,7 +266,7 @@ type Parameter struct {
 // Idempotency-Key, so a request repeated under the key it was first sent with replays that answer
 // rather than writing again; a route that chooses per request whether it keys counts as unkeyed.
 // Records, Prefix, Fills, Choices, People, Label, Of, Noun, Row, Heading, Count, Words, Example,
-// Lead, Same, Beyond, Edits, Evented, Copied, Leaves and Unfilled are as the route declares them,
+// Lead, Same, Beyond, Edits, Evented, Outside, Copied, Leaves and Unfilled are as the route declares them,
 // Records naming each read, Copied its read and Same a write by the name of its operation in the
 // catalogue, and Of a served pattern; Needs holds the arm's.
 type Operation struct {
@@ -303,6 +306,7 @@ type Operation struct {
 	Beyond        []string
 	Edits         Edits
 	Evented       bool
+	Outside       bool
 	Copied        Copied
 	Leaves        Leaves
 	Unfilled      map[string]string

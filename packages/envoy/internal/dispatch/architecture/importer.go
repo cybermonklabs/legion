@@ -166,7 +166,9 @@ type SyncResult struct {
 	Err    error
 }
 
-func (i *Importer) SyncProject(ctx context.Context, project string) ([]SyncResult, error) {
+// SyncProject imports every source of project in the order they were added. before, where not nil,
+// runs before each import, and its error ends the imports there.
+func (i *Importer) SyncProject(ctx context.Context, project string, before func(context.Context) error) ([]SyncResult, error) {
 	rows, err := i.store.Pool.Query(ctx,
 		`select repo from architecture_sources where project_key = $1 order by id`, project)
 	if err != nil {
@@ -181,6 +183,11 @@ func (i *Importer) SyncProject(ctx context.Context, project string) ([]SyncResul
 	}
 	results := make([]SyncResult, 0, len(repos))
 	for _, repo := range repos {
+		if before != nil {
+			if err := before(ctx); err != nil {
+				return nil, err
+			}
+		}
 		source, err := i.Sync(ctx, project, repo)
 		if errors.Is(err, ErrNoSource) {
 			continue
