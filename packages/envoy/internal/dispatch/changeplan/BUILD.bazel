@@ -55,6 +55,7 @@ go_test(
         "empty_test.go",
         "export_test.go",
         "filing_test.go",
+        "lens_records_test.go",
         "line_test.go",
         "listed_test.go",
         "messages_test.go",
