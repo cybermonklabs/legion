@@ -133,6 +133,7 @@ go_library(
         "room_faults.go",
         "room_head.go",
         "room_head_testhooks.go",
+        "room_idle.go",
         "room_lock_wait.go",
         "room_metrics.go",
         "room_receiver.go",
@@ -296,6 +297,7 @@ _LIMIT_HEAP = [
     "TestDocumentsThatOpenTogetherStayWithinTheLimit",
     "TestTheChargeCoversPastesThatArriveInOneRelay",
     "TestTheChargeOfAnOpenDocumentCoversItsHeap",
+    "TestWhatOneKeptDocumentTakes",
 ]
 
 # keep
@@ -682,6 +684,7 @@ go_test(
         "issue_closed_rooms_test.go",
         "issue_document_passes_test.go",
         "issue_open_test.go",
+        "kept_document_test.go",
         "kept_editor_credit_test.go",
         "keystroke_fixture_bench_test.go",
         "late_unload_test.go",
@@ -741,6 +744,7 @@ go_test(
         "page_update_rig_test.go",
         "panicked_fork_test.go",
         "park_once_test.go",
+        "parked_deletion_hooks_test.go",
         "parked_peer_update_test.go",
         "parked_resync_hooks_test.go",
         "parked_resync_test.go",
@@ -774,6 +778,7 @@ go_test(
         "read_head_double_apply_test.go",
         "read_head_test.go",
         "rebuild_deploy_test.go",
+        "rebuild_elsewhere_test.go",
         "rebuild_hooks_test.go",
         "rebuild_outage_test.go",
         "rebuild_past_cap_test.go",
@@ -861,6 +866,7 @@ go_test(
         "room_head_hooks_test.go",
         "room_head_notification_hooks_test.go",
         "room_head_test.go",
+        "room_idle_test.go",
         "room_keeps_marks_test.go",
         "room_limit_heap_test.go",
         "room_limit_hooks_test.go",

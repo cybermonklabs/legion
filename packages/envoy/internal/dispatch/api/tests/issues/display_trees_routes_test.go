@@ -712,11 +712,12 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 		}
 		targets, atTheCut := fill(append([]string{read.target}, read.also...)), fill(read.atTheCut)
 		run := name
-		if method, pattern := route.CalledAddress(); !route.OtherForm && method+" "+pattern != name {
+		method, pattern := route.CalledAddress()
+		if !route.OtherForm && method+" "+pattern != name {
 			run += " at " + method + " " + pattern
 		}
 		t.Run(run, func(t *testing.T) {
-			reads += world.DriveStoredText(t, route, targets, atTheCut, body, paths, documents[route.Version], cut)
+			reads += world.DriveStoredText(t, route, targets, atTheCut, body, paths, documents.of(t, pattern), cut)
 		})
 	}
 	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads)

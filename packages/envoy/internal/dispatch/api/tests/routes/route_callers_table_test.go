@@ -269,13 +269,35 @@ func (table callerAnswers) divided(recording callerRecording, module string) (ca
 	return divided, nil
 }
 
+func (table callerAnswers) routes() map[string]bool {
+	routes := map[string]bool{}
+	for _, mount := range table.Mounts {
+		routes[mount.mounted().mount] = true
+	}
+	return routes
+}
+
+func (recording callerRecording) gone(owed callerAnswers, module string) (rows int, routes []string) {
+	standing := owed.routes()
+	for _, fragment := range recording {
+		if module != "" && fragment.module() != module {
+			continue
+		}
+		for _, mount := range fragment.Mounts {
+			if route := mount.mounted().mount; !standing[route] {
+				rows += len(mount.Answers)
+				routes = append(routes, route)
+			}
+		}
+	}
+	slices.Sort(routes)
+	return rows, slices.Compact(routes)
+}
+
 func (table callerAnswers) recorded(recording callerRecording, owed callerAnswers) callerRecording {
-	captured, mounted := map[callerMounted]callerMountAnswers{}, map[string]bool{}
+	captured, mounted := map[callerMounted]callerMountAnswers{}, owed.routes()
 	for _, mount := range table.Mounts {
 		captured[mount.mounted()] = mount
-	}
-	for _, mount := range owed.Mounts {
-		mounted[mount.mounted().mount] = true
 	}
 	var changed callerRecording
 	for _, fragment := range recording {
