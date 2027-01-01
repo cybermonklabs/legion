@@ -186,6 +186,7 @@ describe("pictures of a body an event carried only in part", () => {
         anchor: null,
         state: "open",
         answer: null,
+        opened_event_id: 6,
         created_at: comment.created_at,
         edited_at: null,
         asked_of: null,

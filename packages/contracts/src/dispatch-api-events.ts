@@ -5,6 +5,7 @@ import type {
   AskEditEventPayload,
   AskEventPayload,
   AskFollowerEventPayload,
+  AskOpenedEventPayload,
   AskRewriteEventPayload,
 } from "./dispatch-api-asks";
 import type {
@@ -530,7 +531,7 @@ export type DispatchEvent =
       readonly type: "artifact.changes_requested";
       readonly payload: ArtifactReviewEventPayload;
     })
-  | (DispatchEventBase & { readonly type: "ask.opened"; readonly payload: AskEventPayload })
+  | (DispatchEventBase & { readonly type: "ask.opened"; readonly payload: AskOpenedEventPayload })
   | (DispatchEventBase & {
       readonly type: "ask.anchor_refreshed";
       readonly payload: AskEventPayload;

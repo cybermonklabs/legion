@@ -181,7 +181,14 @@ export function askTexts({ ask, replies }: AskRead): DatedText[] {
 export function eventTexts(event: DispatchEvent): DatedText[] {
   let texts: readonly (string | null | undefined)[];
   switch (event.type) {
-    case "ask.opened":
+    case "ask.opened": {
+      const { question, withdrawn_answer: withdrawn } = event.payload;
+      const words = typeof question === "string" && question !== ""
+        ? [{ text: question, at: event.created_at }]
+        : [];
+      if (withdrawn?.text) words.push({ text: withdrawn.text, at: withdrawn.at });
+      return words;
+    }
     case "ask.anchor_refreshed":
     case "ask.edited":
     case "ask.handed_back":

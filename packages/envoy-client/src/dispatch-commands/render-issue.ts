@@ -554,7 +554,7 @@ export function issueSummary(
     "References:",
     ...sections.references,
     "Events:",
-    ...(events.length === 0 ? ["- none"] : events.map(eventLine)),
+    ...eventLines(events),
     ...pictures,
     ...graphSectionLines(references.incoming, outgoing, sections.referencedBy),
   ].join("\n");
@@ -564,8 +564,26 @@ export function logSummary(issue: IssueDetails, events: readonly DispatchEvent[]
   return [
     `Key: ${issue.key}`,
     "Events:",
-    ...(events.length === 0 ? ["- none"] : events.map(eventLine)),
+    ...eventLines(events),
   ].join("\n");
+}
+
+function eventLines(events: readonly DispatchEvent[]): string[] {
+  if (events.length === 0) return ["- none"];
+  const withdrawals = new Map<string, string>();
+  for (const event of events) {
+    if (event.type !== "ask.opened" || event.payload.withdrawn_answer === undefined) continue;
+    const { id, withdrawn_answer: answer } = event.payload;
+    if (!id) continue;
+    withdrawals.set(JSON.stringify([id, answer.user, answer.at]), event.created_at);
+  }
+  return events.map((event) => {
+    const line = eventLine(event);
+    if (event.type !== "ask.answered" || !event.payload.id || event.payload.answer == null) return line;
+    const { id, answer } = event.payload;
+    const withdrawnAt = withdrawals.get(JSON.stringify([id, answer.user, answer.at]));
+    return withdrawnAt === undefined ? line : `${line} (withdrawn at ${withdrawnAt})`;
+  });
 }
 
 function postEventHead(payload: CommentEventPayload | MessageEventPayload): string | undefined {

@@ -273,7 +273,6 @@ export const askEventPayloadFields = /* @__PURE__ */ lazySchema("askEventPayload
   cleared_block_id: z.string().optional(),
   orphaned_before: z.boolean().optional(),
   under: z.string().optional(),
-  withdrawn_answer: AskAnswerSchema.optional(),
 }));
 
 export const WrittenAskEventPayloadSchema = /* @__PURE__ */ lazySchema(
@@ -282,6 +281,15 @@ export const WrittenAskEventPayloadSchema = /* @__PURE__ */ lazySchema(
 );
 
 export type AskEventPayload = z.output<typeof WrittenAskEventPayloadSchema>;
+
+export const WrittenAskOpenedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "WrittenAskOpenedEventPayloadSchema",
+  () =>
+    z.strictObject({ ...askEventPayloadFields, withdrawn_answer: AskAnswerSchema.optional() })
+      .readonly()
+);
+
+export type AskOpenedEventPayload = z.output<typeof WrittenAskOpenedEventPayloadSchema>;
 
 export const AskAnsweredEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "AskAnsweredEventPayloadSchema",
@@ -387,7 +395,6 @@ const inboundAskEventPayloadFields = /* @__PURE__ */ lazySchema(
         at: askAnswerFields.at.optional(),
       })
       .nullish(),
-    withdrawn_answer: askEventPayloadFields.withdrawn_answer,
     named_targets: z.array(z.string()).optional(),
     restored: askEventPayloadFields.restored,
     anchor: z
@@ -435,6 +442,11 @@ export const AskEventPayloadSchema = /* @__PURE__ */ lazySchema("AskEventPayload
       edited_by: z.never().optional(),
     })
   )
+);
+
+export const AskOpenedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "AskOpenedEventPayloadSchema",
+  () => AskEventPayloadSchema.and(z.object({ withdrawn_answer: AskAnswerSchema.optional() }))
 );
 
 export const AskEditEventPayloadSchema = /* @__PURE__ */ lazySchema(

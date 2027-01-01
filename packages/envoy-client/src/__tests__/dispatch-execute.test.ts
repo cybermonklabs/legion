@@ -22999,7 +22999,8 @@ describe("executeDispatchTool", () => {
     const requirementNode = "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10";
     const checkNode = "dispatch://check/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
     const markNode = "dispatch://supersession/9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b";
-    const markedAsk = "dispatch://DSP-42/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c";
+    const markedAskID = "6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c";
+    const markedAsk = `dispatch://DSP-42/ask/${markedAskID}`;
     const changedNode = (act: string, kind: string, address: string) => ({
       address,
       kind,
@@ -23047,7 +23048,7 @@ describe("executeDispatchTool", () => {
             actor: { kind: "user", id: "sami" },
             created_at: "2026-09-09T00:04:00Z",
             payload: {
-              id: "6f1d2c3b-4a5f-4f60-8b7c-1d2e3f4a5b6c",
+              id: markedAskID,
               question: releaseQuestion,
               answer: {
                 user: "sami",
@@ -23163,7 +23164,7 @@ describe("executeDispatchTool", () => {
             actor: { kind: "user", id: "sami" },
             created_at: "2026-09-09T00:16:00Z",
             payload: {
-              id: "6f1d2c3b-4a5f-4f60-8b7c-1d2e3f4a5b6c",
+              id: markedAskID,
               question: releaseQuestion,
               withdrawn_answer: {
                 user: "sami",

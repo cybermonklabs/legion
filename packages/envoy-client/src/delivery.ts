@@ -7,6 +7,7 @@ import {
   AskEditedEventPayloadSchema as AskEditedPayloadSchema,
   AskFollowerEventPayloadSchema as AskFollowerPayloadSchema,
   AskEventPayloadSchema as AskPayloadSchema,
+  AskOpenedEventPayloadSchema as AskOpenedPayloadSchema,
   ChildStatusEventPayloadSchema as ChildStatusPayloadSchema,
   CommentEventPayloadSchema as CommentPayloadSchema,
   type CommentRead,
@@ -579,7 +580,7 @@ const DISPATCH_PAYLOAD_SCHEMAS: Readonly<Record<string, z.ZodType>> = {
   "artifact.created": ArtifactCreatedPayloadSchema,
   "artifact.version": ArtifactVersionPayloadSchema,
   "artifact.human_edited": ArtifactHumanEditedPayloadSchema,
-  "ask.opened": AskPayloadSchema,
+  "ask.opened": AskOpenedPayloadSchema,
   "ask.anchor_refreshed": AskPayloadSchema,
   "ask.edited": AskEditedPayloadSchema,
   "ask.handed_back": AskPayloadSchema,
@@ -788,12 +789,16 @@ function dispatchCompact(
     };
   }
   if (!event.type.startsWith("ask.")) return undefined;
-  const ask = (event.type === "ask.edited" ? AskEditedPayloadSchema : AskPayloadSchema).safeParse(
-    event.payload
-  );
+  const ask = (
+    event.type === "ask.opened"
+      ? AskOpenedPayloadSchema
+      : event.type === "ask.edited"
+        ? AskEditedPayloadSchema
+        : AskPayloadSchema
+  ).safeParse(event.payload);
   if (!ask.success) return undefined;
   let record: CompactDispatchRecord = { question: textHead(ask.data.question ?? "") };
-  if (event.type === "ask.opened" && ask.data.withdrawn_answer !== undefined) {
+  if ("withdrawn_answer" in ask.data && ask.data.withdrawn_answer !== undefined) {
     return {
       askId: ask.data.id,
       record: { ...record, withdrawn_answer: askAnswerText(ask.data.withdrawn_answer) },
