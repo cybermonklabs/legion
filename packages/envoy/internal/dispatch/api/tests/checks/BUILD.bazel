@@ -44,6 +44,7 @@ go_test(
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/credentialform",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/agentstream",

@@ -9,20 +9,26 @@ body: |-
   or `d` cookie, a URL's user and password, a Go database DSN's user and password, a value
   assigned to a name that holds a secret, a URL query parameter that holds a key, a token, a
   password or a signature, an `Authorization` or `Cookie` header, the value of a curl option that
-  takes a credential, an AWS secret access key or Azure account key after its name, and a private
-  key cut before its END line. Each run of such words leaves one `…` in its place. The detector
-  reads the first 4 KiB of a text and hides the rest from the word that limit runs through.
-  Dispatch no longer reads its projects' keys or its own hosts to write the line. A CI run is
-  named by every word of its name, and `the CI run the check names` where the name holds a
-  credential. A check's text, which `dispatch results` and the Verification tab show, keeps each
-  bare URL and autolink as written; a requirement's text still leaves them out. The secrets
-  broker's log of the command a release starts redacts each credential the same detector finds,
-  in place of its own list of token shapes, the argument a curl reads as a cookie, a password, a
-  proxy, a client certificate, a passphrase or a bearer token (after `-b`, `--cookie`, `-u`,
-  `--user`, `-U`, `--proxy-user`, `-x`, `--proxy`, `--preproxy`, `-E`, `--cert`, `--proxy-cert`,
-  `--pass`, `--proxy-pass`, `--tlspassword`, `--proxy-tlspassword` or `--oauth2-bearer`, or a
-  prefix curl reads as one of them), and the last word of an argument 253 bytes or longer, which
-  the client's 256-byte cut may have run through.
+  takes a credential, an AWS secret access key or Azure account key after its name, a private
+  key cut before its END line, and a Docker access token, a Groq API key, a Replicate API token
+  or a Supabase access token. The detector reads a text a second time with each mark that can
+  close a word (such as `,`, `.`, `)` or `:`) taken for a blank, so it also finds a token that
+  such a mark follows. The line also leaves out each token of a form Dispatch's logs mask
+  (`internal/credentialform`), and, in a check's text, a token that a line break split in two.
+  Each run of such words leaves one `…` in its place. The detector reads the first 4 KiB of a
+  text and hides the rest from the word that limit runs through. Dispatch no longer reads its
+  projects' keys or its own hosts to write the line. A CI run is named by every word of its name,
+  and `the CI run the check names` where the name holds a credential. A check's text, which
+  `dispatch results` and the Verification tab show, keeps each bare URL and autolink as written;
+  a requirement's text still leaves them out. The secrets broker's log of the command a release
+  starts redacts each credential the same detector finds, beside the token forms it masked
+  before, the argument a curl reads as a cookie, a password, a proxy, a client certificate, a
+  passphrase or a bearer token (after `-b`, `--cookie`, `-u`, `--user`, `-U`, `--proxy-user`,
+  `-x`, `--proxy`, `--preproxy`, `-E`, `--cert`, `--proxy-cert`, `--pass`, `--proxy-pass`,
+  `--tlspassword`, `--proxy-tlspassword` or `--oauth2-bearer`, or a prefix curl reads as one of
+  them, also after a cluster of short options that ends in one of their letters, as in
+  `curl -oindex -u …`), and the last word of an argument 253 bytes or longer, which the client's
+  256-byte cut may have run through.
 time: 2026-12-24T08:32:12Z
 custom:
     Issue: pr13316

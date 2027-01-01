@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
@@ -48,6 +49,18 @@ func TestResultPublicationKeepsCitationsAndMasksCredentials(t *testing.T) {
 	if got := checkkit.CiVerdictLineForTest(ciCheck, "test "+secret, "pass", apitest.HeadCommit); strings.Contains(got, secret) ||
 		!strings.Contains(got, "from the CI run the check names.") {
 		t.Error("the publication line did not mask the run name")
+	}
+	// The parse of a Verification document joins a soft line break with a blank, so a token that a
+	// line break split stands in a check's text as two words. The control: the line of a reading,
+	// which keeps its line breaks, reads the two words apart and keeps both halves.
+	github := credentialstest.SecretOf("a GitHub token")
+	split := displaymodel.CheckBlock{BlockID: "c1", When: "before_merge", Text: "ran " + github[:20] + " " + github[20:] + " passed"}
+	if got := checkkit.CiVerdictLineForTest(split, "test", "pass", apitest.HeadCommit); strings.Contains(got, github[:20]) ||
+		strings.Contains(got, github[20:]) || !strings.HasSuffix(got, ". ran … passed") {
+		t.Errorf("the CI line of a check's text whose line break split a token = %q, want both halves left out", got)
+	}
+	if got := checkkit.LineText(split.Text); !strings.Contains(got, github[20:]) {
+		t.Errorf("the control: the line of the words %q leaves out the token's second half, so the test cannot fail", got)
 	}
 }
 
@@ -426,8 +439,15 @@ func TestPublicationTextRedactsEachCredentialShape(t *testing.T) {
 				}
 			}
 			if shape.NearMiss != "" {
-				want := strings.Join(strings.Fields(shape.NearMiss), " ")
-				if body := checkkit.LineText(shape.NearMiss); body != checkkit.LineCutForTest(want) {
+				want := checkkit.LineCutForTest(strings.Join(strings.Fields(shape.NearMiss), " "))
+				body := checkkit.LineText(shape.NearMiss)
+				// credentialform's forms go by a token's prefix and length alone, so a near miss of
+				// the detector's rule can still be one, and then the line leaves it out.
+				if credentialform.Spans(shape.NearMiss) != nil {
+					if body == want {
+						t.Errorf("publication kept a credential of a form of credentialform: got %q", body)
+					}
+				} else if body != want {
 					t.Errorf("publication changed a non-credential: got %q", body)
 				}
 			}
@@ -436,6 +456,24 @@ func TestPublicationTextRedactsEachCredentialShape(t *testing.T) {
 	for _, readable := range credentialstest.Readable() {
 		if got := checkkit.LineText(readable); got != readable {
 			t.Errorf("publication changed %q to %q", readable, got)
+		}
+	}
+	// A token that a comma, a full stop or a bracket follows: most of gitleaks' rules end a token at
+	// a blank, a quote, a ; or the text's end alone.
+	for _, name := range []string{"an npm token", "a Hugging Face token", "a Stripe live key", "a Google API key", "a Groq API key"} {
+		token := credentialstest.SecretOf(name)
+		for _, after := range []string{",", ".", ")", "]"} {
+			reading := "The rig used " + token + after + " and the registry refused it."
+			if got, want := checkkit.LineText(reading), "The rig used … and the registry refused it."; got != want {
+				t.Errorf("publication of %s before %q = %q, want %q", name, after, got, want)
+			}
+		}
+	}
+	// Tokens of credentialform's forms that no rule of the detector names whole: a Claude session
+	// key and a Slack refresh token.
+	for _, token := range []string{"sk-" + "ant-sid01-" + strings.Repeat("Qx7Lm2", 12), "xo" + "xe-1-" + strings.Repeat("KQ7M2", 10)} {
+		if got, want := checkkit.LineText("used "+token+" then"), "used … then"; got != want {
+			t.Errorf("publication of a token of a form of credentialform = %q, want %q", got, want)
 		}
 	}
 }

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -454,10 +455,89 @@ func AddressChecks(checks []displaymodel.CheckBlock, artifact model.Artifact) {
 
 const lineMark = "…"
 
+// ResultLineText is what a route that answers a result line says of the text the line carries
+// (LineText).
+var ResultLineText = fmt.Sprintf("The line carries the reading's words as written, joined by single spaces, "+
+	"but for each word that holds part of a credential: one the detector finds by gitleaks' default rules "+
+	"and the rules Dispatch adds to them (internal/redact/credentials/credentials.toml), also where a mark "+
+	"such as , . ) or : follows it, or a token of a form that Dispatch's logs mask (internal/credentialform). "+
+	"It marks each run of such words with one … in its place. It reads the first %d bytes of the reading, "+
+	"leaving out the word that limit runs through, and cuts what is left at a word boundary to %d runes "+
+	"with … at the cut. A first word longer than that is cut inside it, before the letters, digits, - and _ "+
+	"that would end the cut, so the cut shortens no issue key. If that leaves nothing of the reading, the "+
+	"line carries none of it and no ….",
+	credentials.ScanBytes, CheckResultReadingRunes)
+
 // LineText is the words of s that a result line publishes: each run of words that holds part of a
-// detected credential becomes one lineMark, and the rest is cut to CheckResultReadingRunes.
+// credential (lineSpans) becomes one lineMark, and the rest is cut to CheckResultReadingRunes.
 func LineText(s string) string {
-	return lineCut(lineWordsThrough(s, credentials.Spans(s), CheckResultReadingRunes))
+	return lineCut(lineWordsThrough(s, lineSpans(s), CheckResultReadingRunes))
+}
+
+// checkLineText is LineText of a check's text, whose words the parse of its document joined with
+// single blanks, also where the Markdown broke a line (pmdoc joins a soft line break with a space).
+// It reads each two words that follow each other also as one word (gluedPairs), so a token that a
+// line break split in two is found whole, as in a reading that keeps its line breaks.
+func checkLineText(s string) string {
+	found := lineSpans(s)
+	for _, odd := range []bool{false, true} {
+		if glued, at := gluedPairs(s, odd); at != nil {
+			for _, span := range lineSpans(glued) {
+				found = append(found, []int{at[span[0]], at[span[1]-1] + 1})
+			}
+		}
+	}
+	return lineCut(lineWordsThrough(s, mergedSpans(found), CheckResultReadingRunes))
+}
+
+// gluedPairs is s with every other blank taken out: the first, the third and so on, or where odd
+// is true the second, the fourth and so on. Each two words of s that a blank parts are one word in
+// one of the two, with a blank on either side. at is the byte of s that each byte of glued is, and
+// nil where s has no such blank.
+func gluedPairs(s string, odd bool) (glued string, at []int) {
+	var b strings.Builder
+	at = make([]int, 0, len(s))
+	blanks := 0
+	for i := range len(s) {
+		if s[i] == ' ' {
+			blanks++
+			if (blanks%2 == 1) != odd {
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+		at = append(at, i)
+	}
+	if len(at) == len(s) {
+		return s, nil
+	}
+	return b.String(), at
+}
+
+// lineSpans is the span of each credential in s that a line leaves out, in order and joined where
+// they overlap or touch: each credential the detector finds (credentials.Spans), and each token of
+// a form of credentialform, the forms Dispatch's logs and the broker's record mask, whose rules in
+// the detector can ask for more of a token than its form does (xoxe-1-…, sk-ant-sid01-…). It reads
+// no more of s than the detector does, which hides the rest.
+func lineSpans(s string) [][]int {
+	found := credentials.Spans(s)
+	for _, span := range credentialform.Spans(s[:min(len(s), credentials.ScanBytes)]) {
+		found = append(found, []int{span.From, span.To})
+	}
+	return mergedSpans(found)
+}
+
+func mergedSpans(spans [][]int) [][]int {
+	slices.SortFunc(spans, func(a, b []int) int { return a[0] - b[0] })
+	var out [][]int
+	for _, span := range spans {
+		if last := len(out) - 1; last >= 0 && span[0] <= out[last][1] {
+			out[last][1] = max(out[last][1], span[1])
+			continue
+		}
+		out = append(out, []int{span[0], span[1]})
+	}
+	return out
 }
 
 func lineWordsThrough(s string, found [][]int, budget int) string {

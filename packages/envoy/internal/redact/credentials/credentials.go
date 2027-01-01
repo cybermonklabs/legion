@@ -200,7 +200,9 @@ const ScanBytes = 4 << 10
 // the part of the match its rule captures (a URL's userinfo, an assignment's value), or the whole
 // match where the rule captures nothing (a private key). A text that holds a line break is scanned
 // again with its line breaks taken out, so a token a terminal wrapped across lines is found too,
-// at a span that runs over the break.
+// at a span that runs over the break. A text that holds a mark that can close a word
+// (withoutClosingMarks) is scanned again with those marks taken for blanks, so a token that a
+// comma, a full stop or a bracket follows is found too.
 //
 // Spans reads the first ScanBytes of a longer text as a cut text (CutSpans), and its last span runs
 // from the start of the word that cut runs through to the text's end: the rest is never read, so a
@@ -232,13 +234,80 @@ func withLastWord(text string, found [][]int) [][]int {
 }
 
 func spans(d *detect.Detector, text string) [][]int {
+	found := spansAsWritten(d, text)
+	if open, changed := withoutClosingMarks(text); changed {
+		found = append(found, spansAsWritten(d, open)...)
+	}
+	return merged(found)
+}
+
+func spansAsWritten(d *detect.Detector, text string) [][]int {
 	found := secretSpans(d, text)
 	if joined, at := withoutLineBreaks(text); at != nil {
 		for _, span := range secretSpans(d, joined) {
 			found = append(found, []int{at[span[0]], at[span[1]-1] + 1})
 		}
 	}
-	return merged(found)
+	return found
+}
+
+// closingMarks are the ASCII marks that can close a word in prose or Markdown: a clause, a
+// sentence, a bracket, an emphasis (*, ~) or a table cell (|). A quote and a ; are none of them:
+// gitleaks' rules end a token at either already, and a blank in a quote's place would run a quoted
+// value on to the end of its line.
+const closingMarks = `),.:!?]}>*|~`
+
+// withoutClosingMarks is text with each run of closingMarks that ends a word, and each character
+// beyond ASCII that is a punctuation mark, a symbol or a space (an em dash, a closing quotation
+// mark, a …, a no-break space), replaced by blanks, one for each byte, and whether it replaced any.
+// Most of gitleaks' rules end a token at a blank, a quote, a ; or the text's end, so a token that
+// such a mark follows (used npm_…, and it failed) is not found as written. No token holds one of
+// these characters at its end, and the copy has text's length, so a span of it is the span of text.
+// It can lose an assignment's : (password: …), which the scan of text as written still reads.
+func withoutClosingMarks(text string) (string, bool) {
+	var open []byte
+	blank := func(from, to int) {
+		if open == nil {
+			open = []byte(text)
+		}
+		for i := from; i < to; i++ {
+			open[i] = ' '
+		}
+	}
+	for i := 0; i < len(text); {
+		r, size := utf8.DecodeRuneInString(text[i:])
+		if r >= utf8.RuneSelf && (unicode.IsPunct(r) || unicode.IsSymbol(r) || unicode.IsSpace(r)) {
+			blank(i, i+size)
+		}
+		i += size
+	}
+	at := func(i int) byte {
+		if open != nil {
+			return open[i]
+		}
+		return text[i]
+	}
+	for end := len(text); end > 0; end-- {
+		if end < len(text) && !isBlank(at(end)) {
+			continue
+		}
+		start := end
+		for start > 0 && strings.IndexByte(closingMarks, at(start-1)) >= 0 {
+			start--
+		}
+		if start < end {
+			blank(start, end)
+			end = start + 1
+		}
+	}
+	if open == nil {
+		return text, false
+	}
+	return string(open), true
+}
+
+func isBlank(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\v' || b == '\f'
 }
 
 func withoutLineBreaks(text string) (joined string, at []int) {

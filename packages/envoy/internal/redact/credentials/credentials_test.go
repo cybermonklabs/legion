@@ -55,6 +55,36 @@ func TestSpansFindsEachTokenOfARun(t *testing.T) {
 	}
 }
 
+// TestSpansFindsATokenThatAClosingMarkFollows: a token that a comma, a full stop, a bracket, a
+// colon, an emphasis or a mark beyond ASCII follows, at the end of a text or inside it, is found
+// whole, for the shapes whose gitleaks rule ends a token at a blank, a quote, a ; or the text's end
+// alone. A quote and a ; before the blank find it as written. The controls: gitleaks' scan of the
+// text as written misses the npm token before a comma, so the test can fail; and the same marks
+// after ordinary words find nothing.
+func TestSpansFindsATokenThatAClosingMarkFollows(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"an npm token", "a Hugging Face token", "a Stripe live key", "a Google API key", "a Groq API key"} {
+		token := credentialstest.SecretOf(name)
+		for _, after := range []string{",", ".", ")", "),", "]", ":", "!", "?", "*", "**", "|", "\u201d", "\u2026", "\u2014", "\u00a0", "';", "\""} {
+			for _, tail := range []string{"", " and it failed"} {
+				text := "used " + token + after + tail
+				if got, want := Spans(text), [][]int{{5, 5 + len(token)}}; !reflect.DeepEqual(got, want) {
+					t.Errorf("Spans = %v in %q after %s, want %v", got, after+tail, name, want)
+				}
+			}
+		}
+	}
+	npm := credentialstest.SecretOf("an npm token")
+	if got := spansAsWritten(detector(), "used "+npm+", and it failed"); got != nil {
+		t.Errorf("the control: gitleaks' rules find %v in the npm token before a comma as written, want none, so no copy is needed", got)
+	}
+	for _, text := range []string{"used the registry, and it failed (twice).", "see [the notes]: **done**!", "ran \u201cmake\u201d \u2014 ok\u2026"} {
+		if got := Spans(text); got != nil {
+			t.Errorf("the control: Spans = %v in %q, want none", got, text)
+		}
+	}
+}
+
 func TestSpansRetainsGenericMatchAtAnIndependentPosition(t *testing.T) {
 	t.Parallel()
 	token := "Xk29" + "Lm7Qa4" + "Zr81Vw"
@@ -261,6 +291,10 @@ func TestGitleaksDefaultRulesAloneFindTheseShapes(t *testing.T) {
 		"a private_key shaped like a repository slug",
 		"an API_KEY shaped like a repository slug",
 		"an HMAC_KEY shaped like a repository slug",
+		"a Docker access token",
+		"a Groq API key",
+		"a Replicate API token",
+		"a Supabase access token",
 	}
 	if got := missed(t, ""); !reflect.DeepEqual(got, want) {
 		t.Errorf("gitleaks' default rules alone miss %q, want %q", got, want)

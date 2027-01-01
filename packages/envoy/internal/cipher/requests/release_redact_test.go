@@ -154,6 +154,7 @@ func TestTheArgumentACurlReadsAsACredentialIsRedacted(t *testing.T) {
 		{"curl --proxy-us, an abbreviation", []string{"curl", "--proxy-us", login, url}, []string{"curl", "--proxy-us", "[redacted]", url}},
 		{"curl --proxy-u, a shorter abbreviation", []string{"curl", "--proxy-u", login, url}, []string{"curl", "--proxy-u", "[redacted]", url}},
 		{"curl --oauth2=, an abbreviation", []string{"curl", "--oauth2=" + bearer, url}, []string{"curl", "[redacted]", url}},
+		{"curl -u after a cluster that ends in x", []string{"curl", "-oindex", "-u", login, url}, []string{"curl", "-oindex", "[redacted]", "[redacted]", url}},
 		{"a curl named by its path after sudo", []string{"sudo", "/usr/bin/curl", "-b", cookie, url}, []string{"sudo", "/usr/bin/curl", "-b", "[redacted]", url}},
 		{"curl -H Authorization", []string{"curl", "-H", "Authorization: Bearer " + bearer, url},
 			[]string{"curl", "-H", "Authorization: Bearer [redacted]", url}},

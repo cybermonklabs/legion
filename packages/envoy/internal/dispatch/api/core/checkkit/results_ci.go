@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/redact/credentials"
 )
 
 const CiReadDeadline = 10 * time.Second
@@ -1086,7 +1085,7 @@ func CiUnconcluded(check displaymodel.CheckBlock, name string, head *delivery.Ne
 
 func ciRunOfLine(name string) string {
 	fields := strings.Fields(name)
-	if len(fields) == 0 || credentials.Spans(name) != nil {
+	if len(fields) == 0 || lineSpans(name) != nil {
 		return "the CI run the check names"
 	}
 	return "CI run " + strings.Join(fields, " ")
@@ -1094,7 +1093,7 @@ func ciRunOfLine(name string) string {
 
 func ciVerdictLine(check displaymodel.CheckBlock, name, verdict, sha string) string {
 	line := fmt.Sprintf("- Check %s (%s): %s at %s, from %s.", check.BlockID, check.When, verdict, sha, ciRunOfLine(name))
-	tail := LineText(check.Text)
+	tail := checkLineText(check.Text)
 	if tail == "" {
 		return line
 	}

@@ -3770,12 +3770,15 @@ a session or the airlock's proxy reads a grant, naming the secrets released and 
 grant's request gave, and, for a session's read, the reason its own call gave where that differs
 and the command it said the release starts, with each secret the broker can name replaced by
 `[redacted]`: the values of 8 bytes or more the release handed out, the strings of 8 bytes or more
-of a stored JSON value, every credential gitleaks' default rules and the rules of
-`packages/envoy/internal/redact/credentials/credentials.toml` find, the argument a curl reads as
+of a stored JSON value, every token of a form `packages/envoy/internal/credentialform` names (the
+forms Dispatch's logs mask), every credential gitleaks' default rules and the rules of
+`packages/envoy/internal/redact/credentials/credentials.toml` find, also where a mark such as `,`,
+`.` or `)` follows it, the argument a curl reads as
 a cookie, a password, a proxy, a client certificate, a passphrase or a bearer token (after `-b`,
 `--cookie`, `-u`, `--user`, `-U`, `--proxy-user`, `-x`, `--proxy`, `--preproxy`, `-E`, `--cert`,
 `--proxy-cert`, `--pass`, `--proxy-pass`, `--tlspassword`, `--proxy-tlspassword` or
-`--oauth2-bearer`, or a prefix curl reads as one of them), and the last word of an
+`--oauth2-bearer`, or a prefix curl reads as one of them, also after a cluster of short options
+that ends in one of their letters), and the last word of an
 argument the client's 256-byte cut may have run through; any other secret a session typed into
 its command, a shorter value among them, is kept as typed, and `GET /v1/grant-log` answers this
 row to the accounts that read the grant log),

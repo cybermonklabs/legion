@@ -60,7 +60,8 @@ func redactCommand(command, handedOut []string, redact func(arg string, values [
 // read. A header after -H needs nothing here: the detector's header rules read an Authorization or
 // Cookie header in its argument alone. A cluster in which an option that takes a value of its own
 // comes before such a letter (-obuild.log) is read as a credential too, which hides more and never
-// less.
+// less. The argument after an option is still read as an option itself, since the letter may not
+// be the option curl reads (-oindex -u alice:…, where curl writes to index and -u takes the login).
 func curlCredentialArguments(command []string) []bool {
 	hidden := make([]bool, len(command))
 	curl := false
@@ -85,8 +86,7 @@ func curlCredentialArguments(command []string) []bool {
 			}
 		}
 		if next && i+1 < len(command) {
-			i++
-			hidden[i] = true
+			hidden[i+1] = true
 		}
 	}
 	return hidden
@@ -96,11 +96,10 @@ func curlCredentialArguments(command []string) []bool {
 // place a value of values occurs, a credential of a known form stands (credentialform.Spans) or the
 // detector finds a credential (credentials.Spans), overlapping ones included; and, in an argument
 // that record.ReachesTheCut, its last word (credentials.CutSpans), where the cut may have run
-// through a credential that no rule finds until it is whole, and an end that is the start of a
-// value or of a known form (credentialform.BegunAtEnd), which is what a cut leaves of a secret it
-// ran through. It finds every such run before it writes anything, so two secrets that overlap are
-// one run with no tail of either left over, and a marker the replacement writes is never matched
-// again.
+// through a credential that no rule finds until it is whole, and which holds whatever start of a
+// known form the cut left, and an end that is the start of a value, which can hold a blank. It
+// finds every such run before it writes anything, so two secrets that overlap are one run with no
+// tail of either left over, and a marker the replacement writes is never matched again.
 func redactArgument(arg string, values []string) string {
 	ends := make([]int, len(arg))
 	hide := func(from, to int) { ends[from] = max(ends[from], to) }
@@ -124,9 +123,6 @@ func redactArgument(arg string, values []string) string {
 					break
 				}
 			}
-		}
-		if begun, ok := credentialform.BegunAtEnd(arg); ok {
-			hide(begun.From, begun.To)
 		}
 	}
 	secrets := credentialform.Spans(arg)

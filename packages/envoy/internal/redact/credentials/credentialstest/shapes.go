@@ -84,7 +84,8 @@ func join(parts ...string) string { return strings.Join(parts, "") }
 // gitleaks' (a Google OAuth client secret and access token, a Tailscale key, a Google service
 // account key's private_key_id, an Azure SAS signature, a Basic or Bearer Authorization header, a
 // password in a URL and in a connection string); the credentials Dispatch and the broker issue;
-// and the other shapes the line and the broker named before.
+// the other shapes the line and the broker named before; and the tokens of vendors gitleaks' rules
+// do not name (Docker, Groq, Replicate, Supabase).
 func Shapes() []Shape {
 	github := join("gh", "p_", noise(alnum, 36, 3))
 	password := noise(alnum, 20, 5)
@@ -187,7 +188,7 @@ func Shapes() []Shape {
 	}
 	shapes = append(append(shapes, earlierShapes()...), gateShapes()...)
 	shapes = append(append(append(shapes, allowlistShapes()...), lowEntropyShapes()...), curlShapes()...)
-	return append(shapes, assignedShapes()...)
+	return append(append(shapes, assignedShapes()...), vendorShapes()...)
 }
 
 func earlierShapes() []Shape {
@@ -398,6 +399,19 @@ func assignedShapes() []Shape {
 		{"a private_key shaped like a repository slug", join("private", "_key=", slugKey, " ok"), []string{slugKey}, ""},
 		{"an API_KEY shaped like a repository slug", join("API", "_KEY=", slugAPI, " ok"), []string{slugAPI}, ""},
 		{"an HMAC_KEY shaped like a repository slug", join("HMAC", "_KEY=", slugHMAC, " ok"), []string{slugHMAC}, ""},
+	}
+}
+
+func vendorShapes() []Shape {
+	docker := join("dckr", "_pat_", noise(base64URL, 27, 3))
+	groq := join("gs", "k_", noise(alnum, 52, 5))
+	replicate := join("r8", "_", noise(alnum, 37, 7))
+	supabase := join("sb", "p_", noise(hex, 40, 9))
+	return []Shape{
+		{"a Docker access token", "token " + docker, []string{docker}, "token " + docker[:len(docker)-1]},
+		{"a Groq API key", "key " + groq, []string{groq}, "key " + groq[:len(groq)-1]},
+		{"a Replicate API token", "token " + replicate, []string{replicate}, "token " + replicate[:len(replicate)-1]},
+		{"a Supabase access token", "token " + supabase, []string{supabase}, "token " + supabase[:len(supabase)-1]},
 	}
 }
 
