@@ -612,7 +612,7 @@ func TestScopedCodexResumeUsesThePhysicalCheckoutForRepositoryAliases(t *testing
 	}
 }
 
-func TestALaterRoleStartsInTheFolderItsStandingPodWasBuiltWith(t *testing.T) {
+func TestALaterRoleStartsInItsStandingPodsFolderWhenOnlyCapitalsDiffer(t *testing.T) {
 	t.Parallel()
 	recorded, placed := ghrepo.MustParse("sjawhar/Legion-Smoke"), ghrepo.MustParse("sjawhar/legion-smoke")
 	renamed := ghrepo.MustParse("sjawhar/legion-renamed")
@@ -651,12 +651,12 @@ func TestALaterRoleStartsInTheFolderItsStandingPodWasBuiltWith(t *testing.T) {
 	} {
 		for _, order := range []struct {
 			name         string
-			built        ghrepo.Repository
+			built, works ghrepo.Repository
 			first, later func(*testing.T, string) runtime.SpawnSpec
 		}{
-			{"the architect, then a task's worker", recorded, architectOf(recorded), taskWorkerOf(placed)},
-			{"a task's worker, then the architect", placed, taskWorkerOf(placed), architectOf(recorded)},
-			{"the old name of a configured rename, then the new one", placed, architectOf(placed), taskWorkerOf(renamed)},
+			{"the architect, then a task's worker", recorded, recorded, architectOf(recorded), taskWorkerOf(placed)},
+			{"a task's worker, then the architect", placed, placed, taskWorkerOf(placed), architectOf(recorded)},
+			{"the old name of a configured rename, then the new one in its own folder", placed, renamed, architectOf(placed), taskWorkerOf(renamed)},
 		} {
 			t.Run(pod.name+"/"+order.name, func(t *testing.T) {
 				t.Parallel()
@@ -668,15 +668,17 @@ func TestALaterRoleStartsInTheFolderItsStandingPodWasBuiltWith(t *testing.T) {
 				if joined.Sandbox.PodUID != standing.Sandbox.PodUID {
 					t.Fatalf("the later role started in pod %s, want the standing pod %s", joined.Sandbox.PodUID, standing.Sandbox.PodUID)
 				}
-				want, err := pod.folder(order.built, first.Issue)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if got := startEnv(lastStart(t, g, first.Claim))["LEGION_WORKSPACE"]; got != want {
-					t.Fatalf("control: the first role started in %q, want the folder %q of its pod", got, want)
-				}
-				if got := startEnv(lastStart(t, g, later.Claim))["LEGION_WORKSPACE"]; got != want {
-					t.Errorf("the later role, launched for %s, started in %q, want the folder %q that its standing pod was built with", later.Repository, got, want)
+				for _, role := range []struct {
+					spec runtime.SpawnSpec
+					repo ghrepo.Repository
+				}{{first, order.built}, {later, order.works}} {
+					want, err := pod.folder(role.repo, first.Issue)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got := startEnv(lastStart(t, g, role.spec.Claim))["LEGION_WORKSPACE"]; got != want {
+						t.Errorf("%s, launched for %s, started in %q, want %q", role.spec.Claim, role.spec.Repository, got, want)
+					}
 				}
 			})
 		}

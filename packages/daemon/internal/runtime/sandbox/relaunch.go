@@ -394,10 +394,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			if err != nil {
 				return fail("read the repository its kept pod was built with", err)
 			}
+			retained := l.spec.KeepIssueVolume && !kept.virtual
 			switch {
-			case named && r.renames.Same(from.String(), physicalRepo.String()):
+			case named && (strings.EqualFold(from.String(), physicalRepo.String()) || retained && r.renames.Same(from.String(), physicalRepo.String())):
 				physicalRepo = from
-			case named && l.spec.KeepIssueVolume && !kept.virtual:
+			case named && retained:
 				return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
 					Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
 					Reason: fmt.Sprintf("pod %s holds the retained checkout of %s and the role needs a checkout of %s", pod.Name, from, l.spec.Repository),
