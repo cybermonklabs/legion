@@ -249,7 +249,9 @@ function olderIssue(next: unknown, cached: unknown): boolean {
   );
 }
 
-function refusedJustNow({ state }: {
+function refusedJustNow({
+  state,
+}: {
   readonly state: Pick<QueryState, "error" | "errorUpdatedAt">;
 }): boolean {
   return (

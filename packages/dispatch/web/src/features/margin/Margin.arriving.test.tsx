@@ -391,10 +391,7 @@ test("the margin's Retry of its issue read keeps the focus, refuses a second pre
 
 test("the margin's Retry of a first issue read that failed hands the focus on when its press takes the error away", async () => {
   const retried = Promise.withResolvers<IssueDetails>();
-  const page = drawPage(issueUnread(), undefined, [
-    ...unavailableOnEachTry,
-    () => retried.promise,
-  ]);
+  const page = drawPage(issueUnread(), undefined, [...unavailableOnEachTry, () => retried.promise]);
   try {
     const sheet = await screen.findByTestId("margin-sheet");
     await within(sheet).findByText("Could not load this issue's margin.");
