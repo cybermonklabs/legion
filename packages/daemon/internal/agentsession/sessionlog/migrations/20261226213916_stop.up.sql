@@ -633,7 +633,9 @@ begin
                 raise sqlstate 'P1008' using message = format('stale_generation: generation %s recorded another cgroup', g);
             end if;
             if exists (select 1 from jsonb_each(all_reapers) r
-                where r.value -> 'retired_cgroup_ids' ? cgroup) then
+                join public.executor_incarnations i on r.key = i.executor_id || '/' || i.incarnation::text
+                where i.executor_id = exec_id and i.host_ref = reg.host_ref
+                    and r.value -> 'retired_cgroup_ids' ? cgroup) then
                 raise sqlstate 'P1008' using message = format('cgroup_retired: cgroup %s is retired', cgroup);
             end if;
             entry := jsonb_set(entry, '{cgroup_ids}', coalesce(entry -> 'cgroup_ids', '{}'::jsonb)
@@ -664,7 +666,9 @@ begin
                 raise sqlstate 'P1008' using message = format('stale_generation: generation %s recorded another cgroup', g);
             end if;
             if exists (select 1 from jsonb_each(all_reapers) r
-                where r.value -> 'retired_cgroup_ids' ? cgroup) then
+                join public.executor_incarnations i on r.key = i.executor_id || '/' || i.incarnation::text
+                where i.executor_id = exec_id and i.host_ref = reg.host_ref
+                    and r.value -> 'retired_cgroup_ids' ? cgroup) then
                 raise sqlstate 'P1008' using message = format('cgroup_retired: cgroup %s is retired', cgroup);
             end if;
             entry := jsonb_set(entry, '{cgroup_ids}', coalesce(entry -> 'cgroup_ids', '{}'::jsonb) || jsonb_build_object(g::text, cgroup::numeric));

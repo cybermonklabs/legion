@@ -493,6 +493,13 @@ func TestLossAndRetirementDischargeNothing(t *testing.T) {
 	if err != nil || after.Spec.Workspace != nil {
 		t.Fatalf("the workspace after the completion is %+v, %v; want it released", after.Spec.Workspace, err)
 	}
+	replacement := testRegistration(reg.Executor)
+	replacement.HostRef = "host:test:b2"
+	if _, err := l.RegisterExecutor(ctx, replacement); err != nil {
+		t.Fatal(err)
+	}
+	fresh := ExecutorCredential{ExecutorID: replacement.ID, Incarnation: replacement.Incarnation, Token: replacement.Token}
+	reapGeneration(t, l, sid, fresh, epoch, 1, 7)
 }
 
 // Two instances of one session drain at the same time, and each challenge belongs to the instance
