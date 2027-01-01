@@ -300,8 +300,6 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return take(&ClickHouseMigration, Tried, Session, "", ClickHouseMigrationKey)
 	case &MigrationRun:
 		return take(&MigrationRun, Shared, Session, "", MigrationRunKey)
-	case &DeferredIndexBuild:
-		return take(&DeferredIndexBuild, Tried, Session, "", DeferredIndexKey)
 	case &BacklinkCountsExpansion:
 		return TryBacklinkCountsExpansion()
 	case &BacklinkCountsAsk:

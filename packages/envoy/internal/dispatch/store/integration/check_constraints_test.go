@@ -217,6 +217,7 @@ func TestTheCheckRowsAgreeWithTheirGoCode(t *testing.T) {
 		{"browser_principals_issuer_check", principalIssuerRows()},
 		{"browser_principals_subject_check", principalSubjectRows()},
 		{"github_connections_check1", principalRows()},
+		{"writing_check_events_outcome_check", storetest.StringCheckRows("outcome", func(outcome string) bool { return outcome != "unknown" }, "findings", "unknown")},
 	} {
 		t.Run(check.constraint, func(t *testing.T) {
 			storetest.HoldCheckRows(t, db, check.constraint, check.rows)

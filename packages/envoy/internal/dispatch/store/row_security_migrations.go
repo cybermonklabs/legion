@@ -46,46 +46,7 @@ func RowSecurityErrorAuthorMarkDownSQL() (string, error) {
 	return beforeDirectPosts(RowSecurityClasses).commentSideTableWatermarkSQL(commentSideTables, nil), nil
 }
 
-func functionsAhead(sql string, replaced []string) (added, rest string) {
-	starts := functionStart.FindAllStringSubmatchIndex(sql, -1)
-	if len(starts) == 0 {
-		return "", sql
-	}
-	rest = sql[:starts[0][0]]
-	for index, start := range starts {
-		end := len(sql)
-		if index+1 < len(starts) {
-			end = starts[index+1][0]
-		}
-		if part := sql[start[0]:end]; sql[start[2]:start[3]] == "alter" || slices.Contains(replaced, sql[start[4]:start[5]]) {
-			rest += part
-		} else {
-			added += part
-		}
-	}
-	return added, rest
-}
-
 var functionStart = regexp.MustCompile(`(?m)^(create|alter) (?:or replace )?function (?:public\.)?(\w+)`)
-
-const nodeChangedKeysHead = `-- 20261230165500_node_changed_event_keys.up.sql: an event about an issue's requirements and checks takes the keys of its issue.
--- node.changed names nodes of the event's own issue alone, so it joins the event types that events_row_security_stamp judges.
--- An event of a type outside that list is for readers of every project. This replaces the function's body and locks no table.
-`
-
-const nodeChangedKeysDownHead = `-- Puts back events_row_security_stamp as 20261229080210 made it: a node.changed written after this is for readers of every
--- project alone. Run it only once no process serves a build that writes node.changed.
-`
-
-// RowSecurityNodeChangedSQL replaces the stamp of events by one that judges node.changed.
-func RowSecurityNodeChangedSQL() (string, error) {
-	return eventsStampSQL(nodeChangedKeysHead, beforeOnePlan(beforeRoleFailed(beforeDirectPosts(RowSecurityClasses))))
-}
-
-// RowSecurityNodeChangedDownSQL puts back the stamp of events that stood before.
-func RowSecurityNodeChangedDownSQL() (string, error) {
-	return eventsStampSQL(nodeChangedKeysDownHead, contentFinalRegistry())
-}
 
 func eventsStampSQL(head string, classes RowSecurityList) (string, error) {
 	stamp, err := classes.stampSQL("events")
@@ -96,63 +57,9 @@ func eventsStampSQL(head string, classes RowSecurityList) (string, error) {
 	return head + strings.TrimRight(function, "\n") + "\n", nil
 }
 
-var contentStampsAlone = tableStage{
-	Step: "content_row_security", First: "20261229080212", Wait: "1500ms",
-	About: "The stored keys of %s are stamped from here on. One table alone can wait for its writers.",
-}
-
-// RowSecurityContentMigrations renders the functions and the triggers that fill the key columns, in that order.
-func RowSecurityContentMigrations() ([]RowSecurityMigration, error) {
-	classes := contentSQLRegistry()
-	statements, err := rowSecuritySQL(classes, contentSQLTables(), contentStampedLater...)
-	if err != nil {
-		return nil, err
-	}
-	goingLocks, err := rowSecurityGoingLocks(classes)
-	if err != nil {
-		return nil, err
-	}
-	writerKeys, err := writerKeysSQL(classes)
-	if err != nil {
-		return nil, err
-	}
-	functions, triggers, alone := contentStamps(statements.Stamps + goingLocks)
-	stamps, err := classes.tableMigrations(contentStampsAlone, alone)
-	if err != nil {
-		return nil, err
-	}
-	return append([]RowSecurityMigration{
-		{Name: "20261229080205_content_writer_keys", Up: writerKeys},
-		{Name: "20261229080210_content_row_security_functions", Up: functions},
-		{Name: "20261229080211_content_row_security", Up: triggers},
-	}, stamps...), nil
-}
-
-var contentReplacedFunctions = []string{"comment_list_marks_guard", "comment_side_table_watermark", "comment_watermarks_guard", "comments_watermark"}
-
 var contentStampedAlone = []string{
 	"doc_updates", "document_block_versions", "embedding_window_states", "embeddings", "events", "search_items", "write_suggestions",
 }
-
-func contentStamps(sql string) (functions, triggers string, alone map[string]string) {
-	var installed strings.Builder
-	alone = map[string]string{}
-	sql = installedTrigger.ReplaceAllStringFunc(sql, func(trigger string) string {
-		if table := installedTrigger.FindStringSubmatch(trigger)[1]; slices.Contains(contentStampedAlone, table) {
-			alone[table] += trigger
-		} else {
-			installed.WriteString(trigger)
-		}
-		return ""
-	})
-	added, rest := functionsAhead(sql, contentReplacedFunctions)
-	return contentFunctionsHeader + added, triggersAtOnce(contentStampsHeader + rest + installed.String()), alone
-}
-
-const (
-	contentFunctionsHeader = "-- The functions of the next file's triggers. They lock no table, so a refused try of its locks makes none of them again.\n"
-	contentStampsHeader    = "-- Stored content keys are stamped and propagated only after all protection columns exist.\nset local lock_timeout = '500ms';\n"
-)
 
 // copyKeys updates the live parent and target keys of rows below one row of parent, and the rows
 // below each row it changes, in q's transaction. The registry defines those relationships.
