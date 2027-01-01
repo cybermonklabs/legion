@@ -402,7 +402,7 @@ func (f *QuoteFinder) stepMatches(step quoteStep, kept *matchFilter) (matches []
 	}
 	held := f.parts.holding(step.form, step.needle)
 	if kept == nil || !kept.readsHolders {
-		matches = matchesIn(f.parts.textblockPlaces(held.textblocks), step, kept)
+		matches = matchesIn(textblockPlaces(held.textblocks), step, kept)
 		if len(matches) > 0 || !held.across {
 			return matches, false
 		}
