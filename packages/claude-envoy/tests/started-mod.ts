@@ -124,6 +124,8 @@ interface HeldLook {
   due: number
 }
 
+const realCalls = new WeakMap<(ms: number) => void, () => boolean>()
+
 export function heldClock({ holdsLooks = false }: { readonly holdsLooks?: boolean } = {}) {
   let now = Date.now()
   let waits: readonly HeldWait[] = []
@@ -174,23 +176,43 @@ export function heldClock({ holdsLooks = false }: { readonly holdsLooks?: boolea
       return promise
     },
   }
+  let running = 0
+  const counted =
+    (call: (...args: unknown[]) => unknown) =>
+    (...args: unknown[]): unknown => {
+      const result = call(...args)
+      if (!(result instanceof Promise)) return result
+      running += 1
+      return result.finally(() => {
+        running -= 1
+      })
+    }
+  const passes = (ms: number): void => {
+    now += ms
+    const over = waits.filter(({ due }) => due <= now)
+    waits = waits.filter(({ due }) => due > now)
+    for (const { wake } of over) wake()
+    for (const [timer, each] of looks) {
+      if (each.due > now) continue
+      if (each.every === undefined) looks.delete(timer)
+      else each.due = now + each.every
+      each.look()
+    }
+  }
+  realCalls.set(passes, () => running > 0)
   return {
     clock,
     timers,
     waiting: (): number => waits.length,
     looksSoon: (): boolean => [...looks.values()].some(({ every }) => every === undefined),
-    passes(ms: number): void {
-      now += ms
-      const over = waits.filter(({ due }) => due <= now)
-      waits = waits.filter(({ due }) => due > now)
-      for (const { wake } of over) wake()
-      for (const [timer, each] of looks) {
-        if (each.due > now) continue
-        if (each.every === undefined) looks.delete(timer)
-        else each.due = now + each.every
-        each.look()
-      }
-    },
+    passes,
+    real: <T extends object>(target: T): T =>
+      Object.fromEntries(
+        Object.entries(target).map(([name, value]) => [
+          name,
+          typeof value === "function" ? counted(value) : value,
+        ]),
+      ) as T,
     breaks(ms: number): void {
       now += ms
       const broken = waits
@@ -209,10 +231,13 @@ export async function untilItComes(
 ): Promise<void> {
   let left = A_MINUTE_MS
   let looked = performance.now()
+  const isRunning = realCalls.get(passes) ?? (() => false)
   await until("what the row waits for, while the mod's time passes", () => {
     const now = performance.now()
-    passes(left > 0 ? A_SECOND_MS : now - looked)
-    left -= A_SECOND_MS
+    if (!isRunning()) {
+      passes(left > 0 ? A_SECOND_MS : now - looked)
+      left -= A_SECOND_MS
+    }
     looked = now
     return isThere()
   })

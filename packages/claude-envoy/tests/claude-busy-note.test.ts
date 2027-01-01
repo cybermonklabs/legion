@@ -145,6 +145,7 @@ interface ProcessOptions {
   readonly link?: Pick<ModLink, "connected" | "request">
   readonly now?: () => number
   readonly opened?: RecordView
+  readonly real?: <T extends object>(target: T) => T
 }
 
 const never = (): Promise<never> => new Promise(() => undefined)
@@ -157,9 +158,10 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     configDir: at.configDir,
     transcriptPath: at.transcriptPath,
   })
+  const mine = { ...records, ...options.records?.(records) }
   const runtime = createClaudeRecordRuntime({
     binding,
-    records: { ...records, ...options.records?.(records) },
+    records: options.real?.(mine) ?? mine,
     storeRetryMs: 1,
     rowPollMs: 5,
     ...(options.now === undefined ? {} : { now: options.now }),
@@ -1740,19 +1742,27 @@ test.each([
 )
 
 test.each([
-  ["as it takes the message", false, "takes"],
-  ["while the message waits for the running turn", false, "waits"],
-  ["once its note may be written, and before the line is there", true, "notes"],
-  ["once the name of its line is saved, and before the line is there", true, "names"],
-  ["once its line is there", false, "stores"],
+  ["as it takes the message", false, "takes", false],
+  ["while the message waits for the running turn", false, "waits", false],
+  ["once its note may be written, and before the line is there", true, "notes", false],
+  ["once the name of its line is saved, and before the line is there", true, "names", false],
+  [
+    "once the name of its line is saved, and before the line is there, and its store then answers slowly",
+    true,
+    "names",
+    true,
+  ],
+  ["once its line is there", false, "stores", false],
 ] as const)(
   "a message whose terminal is killed %s is in the conversation once, and says there that it may be a repeat: %p",
-  async (_, isRepeat, point) => {
+  async (_, isRepeat, point, isSlow) => {
     useRowGuard(30_000)
-    const { clock, passes, timers } = heldClock({ holdsLooks: true })
+    const { clock, passes, real, timers } = heldClock({ holdsLooks: true })
     const at = await conversation()
     const killed = new AbortController()
+    let killedAt = 0
     const kills = (): Promise<never> => {
+      killedAt = Date.now()
       killed.abort()
       return never()
     }
@@ -1777,8 +1787,25 @@ test.each([
       attribute: (row) => running.session.attributeRow(row),
     })
     const { server } = first
+    let looks = 0
+    let isHeld = false
+    const answersSlowly = async (): Promise<void> => {
+      isHeld = true
+      const from = looks
+      await until(
+        "a hundred looks of the row, or a minute of its time since the kill",
+        () => looks - from >= 100 || Date.now() - killedAt >= A_MINUTE_MS,
+      )
+    }
     const running: ReturnType<typeof busyProcess> = busyProcess(at, {
       holdsRequests: true,
+      real,
+      records: (records) => ({
+        async findChangedRow(identity) {
+          if (isSlow && killed.signal.aborted && !isHeld) await answersSlowly()
+          return await records.findChangedRow(identity)
+        },
+      }),
       link: {
         connected: server.connected,
         request: (...call) => {
@@ -1816,7 +1843,10 @@ test.each([
 
     const sent = running.send(FIRST)
     await until("the end of the first terminal", () => killed.signal.aborted)
-    const isOver = ({ state }: typeof sent): boolean => state.done || state.failed
+    const isOver = ({ state }: typeof sent): boolean => {
+      looks += 1
+      return state.done || state.failed
+    }
     await untilItComes(passes, () => isOver(sent))
     const last = sent.state.failed ? running.send(FIRST) : sent
     await untilItComes(passes, () => isShown || isOver(last))
@@ -1824,9 +1854,10 @@ test.each([
     await second.request("next")
     await untilItComes(passes, () => isOver(last))
     const rows = await at.showing(WORDS)
-    expect({ isDone: last.state.done, repeats: rows.map(saysRepeat) }).toEqual({
+    expect({ isDone: last.state.done, repeats: rows.map(saysRepeat), isHeld }).toEqual({
       isDone: true,
       repeats: [isRepeat],
+      isHeld: isSlow,
     })
   },
 )
