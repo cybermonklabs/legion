@@ -26,13 +26,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/generate"
@@ -257,7 +258,7 @@ func TestSideBySideServe(t *testing.T) {
 				http.Error(w, done.err.Error(), http.StatusBadRequest)
 				return
 			}
-			core.WriteJSON(w, http.StatusOK, done.published)
+			routing.WriteJSON(w, http.StatusOK, done.published)
 		case <-ended:
 			http.Error(w, "the serve mode ended before the work did", http.StatusServiceUnavailable)
 		}

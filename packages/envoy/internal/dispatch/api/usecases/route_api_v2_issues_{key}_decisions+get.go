@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/decisions", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/issues/{key}/decisions", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  core.ReadNoHistoryNoted(core.DocsCompactionNote),
 		Description: "The issue's decisions, read from the store: " +
 			"each live `decision` block node of any of its documents and each answered ask the issue " +
@@ -52,10 +53,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"document nor open_questions. " +
 			"index_owed names the documents whose block index is behind, as GET /api/v1/issues/{key}/decisions answers it. 404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).listIssueDecisionsV2,
-		Resource: "decisions", Kind: core.KindCollectionForAPI, Key: "{block_id}",
+		Resource: "decisions", Kind: routing.KindCollection, Key: "{block_id}",
 		Query:       apiissues.IssueDecisionsV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueDecisionsV2{}},
 		Refusals:    core.DocumentRefusals(core.ListRefusals(documentkit.IssueMissingRefusal)...),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

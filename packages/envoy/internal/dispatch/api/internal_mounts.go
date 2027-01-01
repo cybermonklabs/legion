@@ -61,7 +61,7 @@ func (mount InternalMount) operation(e *openAPIEmitter) (*openapi31.Operation, e
 		codes[code.Name()] = CodeStatus(code)
 	}
 	operation := &openapi31.Operation{}
-	operation.WithID(OperationID(mount.Method, mount.Pattern))
+	operation.WithID(routing.OperationID(mount.Method, mount.Pattern))
 	operation.WithDescription(mount.Description)
 	operation.WithMapOfAnything(map[string]any{
 		"x-auth": requestkit.CallerRuleAuth(mount.Caller), "x-programs": slices.Clone(mount.Programs), "x-refusal-codes": codes,

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -260,7 +261,7 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 				}
 			},
 			call: func(served *api.ServerForTest, response *httptest.ResponseRecorder, request *http.Request) keyedBookkeepingEnd {
-				claim, answered := api.ServerClaimRequestKeyForTest(served, response, request, "alice", keyedBookkeepingKey, "digest", core.ApiRouteForTest{Sight: core.SightPathForTest}, core.KeyedRouteForTest{})
+				claim, answered := api.ServerClaimRequestKeyForTest(served, response, request, "alice", keyedBookkeepingKey, "digest", core.ApiRouteForTest{Sight: routing.SightPath}, core.KeyedRouteForTest{})
 				return keyedBookkeepingEnd{claim: claim, answered: answered}
 			},
 			freed: func(t *testing.T, database *store.Store, end keyedBookkeepingEnd, response *httptest.ResponseRecorder) {

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // The judge reads through a route with cases exactly what it reads at the address of the case: its
@@ -21,7 +22,7 @@ func TestTheJudgeReadsThroughASwitchWhatItReadsAtTheRouteOfTheCase(t *testing.T)
 	issue := f.rig.Issue(t, apitest.BrokerTestProject, "Judge switch", map[string]any{"spec": "# Read by the judge"})
 	entry := testserver.ServedRow(t, f.rig.Served, http.MethodGet, "/issues/{key}/artifacts")
 	handler := testserver.BesideRows(f.rig.Served, f.rig.Handler, core.RouteRowForTest{
-		Method: http.MethodGet, Pattern: "/made-up-documents", Versions: core.OnlyV2ForAPI, Shape: entry.Shape, List: entry.List,
+		Method: http.MethodGet, Pattern: "/made-up-documents", Versions: routing.OnlyV2, Shape: entry.Shape, List: entry.List,
 		Query: testserver.WithParameters(entry.Query, "issue"), By: core.CaseChoice{Sent: []string{"issue"}},
 		Cases: core.Cases{"issue": {Entry: entry, Path: map[string]string{"key": "issue"}}},
 	})

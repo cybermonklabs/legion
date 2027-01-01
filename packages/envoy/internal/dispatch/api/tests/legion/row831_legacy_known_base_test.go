@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -174,7 +175,7 @@ func TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof(t *testing.T) {
 						return
 					}
 				}
-				core.WriteJSON(w, http.StatusOK, payload)
+				routing.WriteJSON(w, http.StatusOK, payload)
 			})
 			team := uuid.NewString()
 			attempt := rig.Take(t, "test", team)
@@ -357,7 +358,7 @@ func checkLegacyKnownBaseRestoration(t *testing.T, failure string) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, map[string]any{"id": apitest.TourInstallation, "app_slug": "dispatch-tour",
+		routing.WriteJSON(w, http.StatusOK, map[string]any{"id": apitest.TourInstallation, "app_slug": "dispatch-tour",
 			"permissions": map[string]string{"pull_requests": "read"}})
 	})
 	provider := githubtest.Server(t, githubtest.Spec{Handle: backgroundGitHub.Serve})
@@ -368,16 +369,16 @@ func checkLegacyKnownBaseRestoration(t *testing.T, failure string) {
 			case "pull not found":
 				w.WriteHeader(http.StatusNotFound)
 			case "older original observation":
-				core.WriteJSON(w, http.StatusOK, older)
+				routing.WriteJSON(w, http.StatusOK, older)
 			case "head repository omitted":
-				core.WriteJSON(w, http.StatusOK, missingRepo)
+				routing.WriteJSON(w, http.StatusOK, missingRepo)
 			default:
 				t.Error("a refused installation must prevent the pull read")
 				w.WriteHeader(http.StatusInternalServerError)
 			}
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, payload)
+		routing.WriteJSON(w, http.StatusOK, payload)
 	})
 	key := uuid.NewString()
 	runBackground := func(interval time.Duration) {

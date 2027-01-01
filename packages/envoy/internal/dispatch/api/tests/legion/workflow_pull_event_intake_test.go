@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -331,10 +332,10 @@ func TestDefaultCheckerRecoversRepositoryProofAfterReadingARenamedPull(t *testin
 	}
 	pullPath := fmt.Sprintf("/repos/%s/pulls/%d", original, number)
 	rig.Github.Answer(http.MethodGet, pullPath, func(w http.ResponseWriter, _ *http.Request) {
-		core.WriteJSON(w, http.StatusOK, pull)
+		routing.WriteJSON(w, http.StatusOK, pull)
 	})
 	rig.Github.Answer(http.MethodGet, pullPath+"/commits", func(w http.ResponseWriter, _ *http.Request) {
-		core.WriteJSON(w, http.StatusOK, []any{})
+		routing.WriteJSON(w, http.StatusOK, []any{})
 	})
 	deps := api.ServerDepsForTest(rig.Served)
 	if err := deps.Attributor.RefreshPullRequestHead(ctx, pool, deps.GitHub, deps.Events, nil, original, number, time.Now()); err != nil {
@@ -504,7 +505,7 @@ func TestRenamedCheckerConfirmationTracksHeadRepositoryProof(t *testing.T) {
 			observe := startSignedPullIntake(t, rig)
 			rig.ServeRepositoryRead(renamed)
 			rig.Github.Answer(http.MethodGet, "/repos/"+renamed, func(w http.ResponseWriter, _ *http.Request) {
-				core.WriteJSON(w, http.StatusOK, map[string]any{"id": repositoryID, "full_name": renamed, "default_branch": "main"})
+				routing.WriteJSON(w, http.StatusOK, map[string]any{"id": repositoryID, "full_name": renamed, "default_branch": "main"})
 			})
 			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), renamed)
 			rig.Github.RejectRequests(t)
