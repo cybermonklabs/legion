@@ -6,7 +6,7 @@ body: |-
   where together they weigh at most an eighth of the others, and scores each row that it finds by
   all its words. A word is left out only where more than 1,000 rows that the reader may read hold
   it, so the total stays what it was. A search of common words alone, one with quotes, a minus or
-  `OR`, one with a filter and one that names kinds keep all their words. A row that is best by the
+  `OR` that some row meets, one with a filter and one that names kinds keep all their words. A row that is best by the
   words left out can be missing from the list. Rows that the reader may not read change nothing.
   The step `bm25_read` of `GET /api/v2/search-records` names such a read `one-wide-rare`, and a
   record's pipeline holds the setting where it is `skip`.
