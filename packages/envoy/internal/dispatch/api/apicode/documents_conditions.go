@@ -39,9 +39,10 @@ var (
 	// ProjectDocumentRemoved is a project's document on the removal of an untouched issue document.
 	ProjectDocumentRemoved = Condition{"removal of a project document"}
 	// EarlierPageWrite is a write of document text from an earlier page, one that names its build
-	// and not the document-delete capability, to a document whose count of deletes is above 0: the
-	// page cannot see the delete, so its text can predate it.
-	EarlierPageWrite = Condition{"earlier page's text to a deleted document"}
+	// and not the document-delete capability, made at a count of deletes other than the document's.
+	// Below it, the document was deleted since and the page cannot see the delete, so its text can
+	// predate it; above it, no read of the document printed that count.
+	EarlierPageWrite = Condition{"earlier page's text at another count of deletes"}
 	// DeletedSinceRead is a write of a document's content made at a count of deletes below the
 	// document's, from a caller that is no earlier page: the document was deleted after the caller
 	// read it, so the write can carry text the delete took away. A count above the document's is

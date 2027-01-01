@@ -93,7 +93,7 @@ func TestRelatedSuggestionPreservesANowPrivatePlanBinding(t *testing.T) {
 		i := slices.IndexFunc(answer.Related, func(item displaymodel.WriteSuggestion) bool {
 			return item.Kind == "document" && item.ID == plan.ID && item.Owner.Key == consumer
 		})
-		if answer.Outcome != searchkit.RelatedFoundForTest || answer.Search != searchkit.RelatedKeywordsOnlyForTest || i < 0 {
+		if answer.Outcome != searchkit.RelatedFound || answer.Search != searchkit.RelatedKeywordsOnly || i < 0 {
 			t.Fatalf("related check did not find public plan %s by its prose: %s", plan.ID, response.Body)
 		}
 		item := answer.Related[i]

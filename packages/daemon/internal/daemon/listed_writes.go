@@ -157,13 +157,27 @@ func (w *workflowRuntime) todoMoveProof(recorded record.Issue, events []json.Raw
 	if err != nil {
 		return todoProof{}, err
 	}
+	if outdates {
+		missed, err := w.missedStopBefore(recorded, events, move)
+		if err != nil {
+			return todoProof{}, err
+		}
+		outdates = !missed
+	}
 	if !outdates {
-		w.log.Info("workflow: a listing re-admits no issue on a todo that cannot resume it past a stop sent before that todo; the stop applies on its own notice",
+		w.log.Info("workflow: a listing re-admits no issue on a todo that cannot resume it past a stop sent before that todo; the stop applies on its own event",
 			"issue", recorded.Key, "todo", move, "listed", upTo, "recorded", recorded.LastDispatchSeq)
 		return todoProof{refused: true}, nil
 	}
 	replay, err := stopsAfterTodo(recorded, events, move, upTo)
 	return todoProof{move: move, replay: replay}, err
+}
+
+func (w *workflowRuntime) missedStopBefore(recorded record.Issue, events []json.RawMessage, move int64) (bool, error) {
+	if w.taskIssues == nil || !record.InWorkflow(recorded) || claim.IsTreeRoot(recorded.Key, recorded.Tree) || move <= recorded.LastDispatchSeq {
+		return false, nil
+	}
+	return intake.StoppedBetween(events, recorded.LastDispatchSeq, move)
 }
 
 func stopsAfterTodo(recorded record.Issue, events []json.RawMessage, move, upTo int64) ([]intake.IssueHint, error) {
