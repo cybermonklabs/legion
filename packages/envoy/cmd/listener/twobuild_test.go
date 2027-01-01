@@ -40,7 +40,7 @@ func tbTargets() []mpTarget {
 	subjects := bus.StreamSubjects()
 	var targets []mpTarget
 	for _, subject := range subjects {
-		if bus.StreamFilterLaneOf(subject) != "" {
+		if bus.StreamFilterLaneOf(subject) != "" || !strings.HasPrefix(subject, bus.NotificationTopicPrefix) {
 			continue
 		}
 		prefix := strings.TrimSuffix(subject, ">")
