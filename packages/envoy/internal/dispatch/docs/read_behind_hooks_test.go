@@ -366,7 +366,9 @@ func TestAWriteMayWaitForAReadBehindTheHeadUntilTheLimitOfALoad(t *testing.T) {
 			t.Errorf("%s that passed its limit failed the document's room", read)
 		}
 	}
-	reader.beforeRowsBehindDecode = func(string) { time.Sleep(coldReadTimeout) }
+	reader.beforeRowsBehindDecode = func(string) {
+		testwait.Span(t, coldReadTimeout, "the read must pass the limit of a load, whose context ends on the real clock")
+	}
 	requirePassesItsLimit("a read that has its rows")
 	reader.beforeRowsBehindDecode = nil
 

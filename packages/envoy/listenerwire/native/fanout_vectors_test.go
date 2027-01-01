@@ -682,10 +682,10 @@ func TestFanoutMaximumValues(t *testing.T) {
 		max    int
 		encode func() ([]byte, error)
 	}{
-		{"row", native.FanoutRowMaxBytes, native.FanoutRow{Copy: seq, StoredAt: ns, MailboxID: store, MessageID: digest, LogID: store, LogSeq: seq, LogTime: ns, Change: seq, FromChange: seq, List: entry, PreviousList: entry, RemovalSeq: seq, Steps: steps, SubagentBeforeList: &native.FanoutSubagentBeforeList{LogSeq: seq, StoredAt: ns}, ReadyOwed: &native.FanoutListID{LogSeq: seq, WriteID: id}}.Encode},
+		{"row", native.FanoutRowMaxBytes, native.FanoutRow{Copy: seq, Gap: true, StoredAt: ns, MailboxID: store, MessageID: digest, LogID: store, LogSeq: seq, LogTime: ns, Change: seq, FromChange: seq, FromListLogSeq: seq, List: entry, PreviousList: entry, RemovalSeq: seq, Steps: steps, SubagentBeforeList: &native.FanoutSubagentBeforeList{LogSeq: seq, StoredAt: ns}, ReadyOwed: &native.FanoutListID{LogSeq: seq, WriteID: id}}.Encode},
 		{"place", native.FanoutPlaceMaxBytes, native.FanoutPlace{LogID: store, LogSeq: seq, LogAt: ns, Began: &native.FanoutBegan{LogID: store, LogSeq: seq}, MailboxID: store, MailboxSeq: seq, NamedSeq: seq, NamedLogID: store, NamedAt: ns, EmptyAt: ns, Stopped: &native.FanoutStop{Cause: native.FanoutStopHubRefused, Since: ns}}.Encode},
 		{"owner", native.FanoutOwnerMaxBytes, native.FanoutOwner{Process: strings.Repeat("\"", native.FanoutProcessMaxBytes)}.Encode},
-		{"behind", native.FanoutBehindMaxBytes, native.FanoutBehind{LogID: store, LogSeq: seq, List: json.RawMessage(`{"a":"` + strings.Repeat("l", native.SessionListMaxBytes-8) + `"}`), ListLogSeq: seq, ListLogID: store, ListWriteID: id, ListCountFrom: seq, Change: seq, Reason: native.FanoutBehindRightsNotReadable, NewSession: &native.FanoutNewSession{Counts: counts, LogFirst: seq}}.Encode},
+		{"behind", native.FanoutBehindMaxBytes, native.FanoutBehind{LogID: store, LogSeq: seq, LogAt: ns, List: json.RawMessage(`{"a":"` + strings.Repeat("l", native.SessionListMaxBytes-8) + `"}`), ListLogSeq: seq, ListLogID: store, ListWriteID: id, ListCountFrom: seq, Change: seq, Reason: native.FanoutBehindRightsNotReadable, NewSession: &native.FanoutNewSession{Counts: counts, LogFirst: seq}}.Encode},
 		{"copy or log sign", native.FanoutSignMaxBytes, logSign.Encode},
 		{"row-entry sign", native.FanoutSignMaxBytes - shorter, entrySign.Encode},
 		{"loss", native.FanoutLossMaxBytes, native.FanoutLoss{Value: id, Before: id, Through: seq, At: seq, StreamID: strings.Repeat("s", native.StreamIDMaxBytes)}.Encode},
@@ -742,7 +742,6 @@ func TestFanoutMaximumValues(t *testing.T) {
 		{func() (string, error) { return native.FanoutOwnerKey(last) }, native.FanoutOwnerSubjectMaxBytes},
 		{func() (string, error) { return native.FanoutSignKey(last) }, native.FanoutSignSubjectMaxBytes},
 		{func() (string, error) { return native.FanoutLossKey(native.FanoutLossStoreMailboxes) }, native.FanoutLossSubjectMaxBytes},
-		{func() (string, error) { return native.MailKey(strings.Repeat("a", native.MarkOwnerMaxBytes), sid) }, native.FanoutMailSubjectMaxBytes},
 	} {
 		value, err := key.build()
 		if subject := "$KV." + native.FanoutBucket + "." + value; err != nil || len(subject) != key.max {
@@ -755,11 +754,21 @@ func TestFanoutEncodeRefusesWhatTheFormDoesNotHold(t *testing.T) {
 	store := strings.Repeat("s", 65)
 	digest := strings.Repeat("a", 64)
 	id := strings.Repeat("f", 32)
+	gapRow := func(logSeq uint64, logTime, gapAt int64) native.FanoutRow {
+		return native.FanoutRow{Copy: 1, Gap: true, StoredAt: 1, MailboxID: store, MessageID: digest, LogID: store, LogSeq: logSeq, LogTime: logTime, GapAt: gapAt}
+	}
 	for name, encode := range map[string]func() ([]byte, error){
 		"copy fields before the first copy": native.FanoutRow{LogID: store, StoredAt: 1}.Encode,
 		"steps before the first copy":       native.FanoutRow{LogID: store, Steps: []uint64{1}}.Encode,
 		"a gap flag before the first copy":  native.FanoutRow{LogID: store, Gap: true}.Encode,
-		"a source time in a gap row":        native.FanoutRow{Copy: 1, Gap: true, StoredAt: 1, MailboxID: store, MessageID: digest, LogID: store, LogSeq: 1, LogTime: 1}.Encode,
+		"a source time with no log number":  gapRow(0, 1, 0).Encode,
+		"a gap's time with no log number":   gapRow(0, 0, 1).Encode,
+		"a log number with no time":         gapRow(1, 0, 0).Encode,
+		"a log number with both times":      gapRow(1, 1, 1).Encode,
+		"a move note without its list":      native.FanoutRow{LogID: store, FromChange: 1}.Encode,
+		"a missing copy without its number": native.FanoutGap{Reason: native.FanoutGapCopyMissing, LogTime: 1, Since: 1}.Encode,
+		"a missing copy without its time":   native.FanoutGap{Reason: native.FanoutGapCopyMissing, LogSeq: 1, Since: 1}.Encode,
+		"another gap with a missing copy":   native.FanoutGap{Reason: native.FanoutGapStoodStill, LogSeq: 1, LogTime: 1, Since: 1}.Encode,
 		"a log time with no log message":    native.FanoutPlace{LogID: store, LogAt: 1, Began: &native.FanoutBegan{LogID: store}, MailboxID: store}.Encode,
 		"a place with a malformed began":    native.FanoutPlace{LogID: store, Began: &native.FanoutBegan{LogID: "bad id"}, MailboxID: store}.Encode,
 		"a sign with a digest and a writer": native.FanoutSign{Store: store, Bucket: store, Seq: 1, StoredAt: 1, PublicationDigest: digest, WriteID: id}.Encode,

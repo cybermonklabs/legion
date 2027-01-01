@@ -7,6 +7,7 @@ depends_on:
   dispatch-api: build
   dispatch-asks-rows: build
   dispatch-broadcast: runtime
+  dispatch-docs: build
   dispatch-duty: build
   dispatch-events: build
   dispatch-going: build
@@ -36,6 +37,8 @@ paths:
   - packages/envoy/internal/dispatch/api/deps_graph.go
   - packages/envoy/internal/dispatch/api/core/deps_graph.go
   - packages/envoy/internal/dispatch/api/server_questions_state.go
+  - packages/envoy/internal/dispatch/api/core/server_questions_nohooks.go
   - packages/envoy/internal/dispatch/api/core/server_questions_state.go
+  - packages/envoy/internal/dispatch/api/core/server_questions_testhooks.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_graph.go
 ---

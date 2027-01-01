@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package pmdoc
 
 import "testing"
@@ -5,7 +7,7 @@ import "testing"
 func TestAWalkThatEndsLeavesNoCreditToTheNextWalk(t *testing.T) {
 	t.Parallel()
 	walks := &readingWalks{}
-	meter := readingMeter{left: 10, walks: walks}
+	meter := readingMeter{left: 10, readingCounts: readingCounts{walks: walks}}
 	first, ok := meter.chargeWalk(3, 2)
 	if !ok {
 		t.Fatal("the meter refused a walk of 6 units out of 10")

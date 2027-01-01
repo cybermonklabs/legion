@@ -5,13 +5,13 @@ import {
   type FormValue,
   formMaxBytes,
 } from "./envoy-native-forms";
-import { FANOUT_BUCKET, MARK_OWNER_MAX_BYTES, type MarkSessionKeyKind } from "./envoy-native-marks";
 import {
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   ENVOY_SESSION_LIST_MAX_BYTES,
   isNativeSessionId,
 } from "./envoy-native-subjects";
 
+export const FANOUT_BUCKET = "envoy_fanout";
 export const FANOUT_SLICES = 8;
 export const FANOUT_STEPS_MAX = 255;
 export const FANOUT_PROCESS_MAX_BYTES = 256;
@@ -29,7 +29,6 @@ export const FANOUT_STOP_CAUSES = ["sign_note", "loss_look", "hub_refused", "set
 export type FanoutStopCause = (typeof FANOUT_STOP_CAUSES)[number];
 
 const KEY_SUBJECT_PREFIX = `$KV.${FANOUT_BUCKET}.`;
-const MAIL_KEY_KIND: MarkSessionKeyKind = "mail";
 
 /** @internal The keys of FANOUT_BUCKET by the Go name of their key function: what each names
  *  after its prefix. */
@@ -86,11 +85,6 @@ export const FANOUT_PLACE_SUBJECT_MAX_BYTES = KEY_SUBJECT_PREFIX.length + keyMax
 export const FANOUT_OWNER_SUBJECT_MAX_BYTES = KEY_SUBJECT_PREFIX.length + keyMaxBytes("Owner");
 export const FANOUT_SIGN_SUBJECT_MAX_BYTES = KEY_SUBJECT_PREFIX.length + keyMaxBytes("Sign");
 export const FANOUT_LOSS_SUBJECT_MAX_BYTES = KEY_SUBJECT_PREFIX.length + keyMaxBytes("Loss");
-export const FANOUT_MAIL_SUBJECT_MAX_BYTES =
-  `${KEY_SUBJECT_PREFIX}${MAIL_KEY_KIND}.`.length +
-  MARK_OWNER_MAX_BYTES +
-  1 +
-  ENVOY_NATIVE_SESSION_ID_MAX_BYTES;
 
 /** @internal The generator reads these fields so that both languages keep one wire layout. */
 export const FANOUT_WIRE_FORMS = {
@@ -189,7 +183,7 @@ export const FANOUT_WIRE_FORMS = {
       name: "log_id",
       go: "LogID",
       kind: "store",
-      doc: "The log identity under which every log number of the row counts.",
+      doc: "The log identity under which log_seq, from_list_log_seq and removal_seq count. list and previous_list each name their own, ready_owed is compared by its write id, and subagent_before_list counts by standing here.",
     },
     {
       name: "log_seq",
@@ -197,15 +191,23 @@ export const FANOUT_WIRE_FORMS = {
       kind: "uint",
       when: "copy",
       optionalWith: "gap",
-      doc: "The log number of the newest copy's message (Envoy-Log-Seq); for a gap, its last_lost_log_seq where that number is present and applies under log_id, and absent otherwise.",
+      doc: "The log number that the row goes by: the newest copy's Envoy-Log-Seq, or the last_lost_log_seq of a later gap that names a higher one. Any other gap of the same stay and log leaves it and its time as they are.",
     },
     {
       name: "log_time",
       go: "LogTime",
       kind: "time",
-      when: "copy",
-      unless: "gap",
-      doc: "When the log stored the newest copy's message, in nanoseconds since 1970 (Envoy-Log-Time); a gap names no source time.",
+      when: "log_seq",
+      optionalWith: "gap",
+      doc: "When the log stored the message at log_seq, in nanoseconds since 1970 (Envoy-Log-Time), where a copy gave that number.",
+    },
+    {
+      name: "gap_at",
+      go: "GapAt",
+      kind: "time",
+      when: "log_seq",
+      unless: "log_time",
+      doc: "When the mailbox stored the gap that gave log_seq, in nanoseconds since 1970. log_seq covers no message that the log stored later.",
     },
     {
       name: "change",
@@ -221,6 +223,13 @@ export const FANOUT_WIRE_FORMS = {
       kind: "uint",
       optional: true,
       doc: "The move-start note: the came_by of the move whose from fan-out took, written before that move's first copy.",
+    },
+    {
+      name: "from_list_log_seq",
+      go: "FromListLogSeq",
+      kind: "uint",
+      when: "from_change",
+      doc: "The note's list: the own log number of the list entry whose start fan-out took. The note is void where a restored log ended before that number.",
     },
     {
       name: "list",
@@ -418,6 +427,14 @@ export const FANOUT_WIRE_FORMS = {
       kind: "uint",
       zero: "v105 design, Rows, places and behind marks: after recovery the owed position is the resume point, 0 after a rebuild",
       doc: "The session's own place in the log.",
+    },
+    {
+      name: "log_at",
+      go: "LogAt",
+      kind: "time",
+      when: "log_seq",
+      optional: true,
+      doc: "When the log stored the message at log_seq, in nanoseconds since 1970, where the owner has read it.",
     },
     {
       name: "list",

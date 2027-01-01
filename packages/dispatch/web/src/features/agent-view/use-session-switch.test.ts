@@ -89,7 +89,13 @@ function words(text: string): SwitchStatus {
 
 function answered(id: string, body: string): SwitchStatus {
   return {
-    reply: { body, id, questionDocument: undefined, tree: undefined },
+    reply: {
+      author: { id: SESSION, kind: "session" },
+      body,
+      id,
+      questionDocument: undefined,
+      tree: undefined,
+    },
     words: "The session answered: ",
   };
 }
@@ -102,6 +108,13 @@ test("a switch is pending until the session's reply, which it then quotes as a p
   expect(hook.result.current.pending).toBe(true);
 
   hook.rerender({ thread: [{ message: sent, replies: [reply("b1", "s1", "Why?", "bob")] }] });
+  expect(hook.result.current.pending).toBe(true);
+
+  const otherSession: Message = {
+    ...reply("r0", "s1", "Model changed elsewhere."),
+    author: { id: "other-session", kind: "session" },
+  };
+  hook.rerender({ thread: [{ message: sent, replies: [otherSession] }] });
   expect(hook.result.current.pending).toBe(true);
 
   hook.rerender({

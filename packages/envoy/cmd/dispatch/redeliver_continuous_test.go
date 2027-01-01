@@ -13,13 +13,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -48,8 +50,10 @@ func continuousSettings(t *testing.T, natsURL string, database *store.Store, pem
 	})
 }
 
+var redeliverySweepLine = logLine("webhook redelivery sweep")
+
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestRedeliverWebhooksContinuousRecordsAGitHubLimitWhereTheServersSweepReadsIt(t *testing.T) {
-	t.Parallel()
 	_, url := testnats.Start(t)
 	database := storetest.Open(t)
 	key, pemText := githubtest.Key(t)
@@ -57,22 +61,24 @@ func TestRedeliverWebhooksContinuousRecordsAGitHubLimitWhereTheServersSweepReads
 	github.Record(githubtest.Attempt{GUID: "guid-0", Event: "push", Payload: []byte(`{}`)}, "", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Hour))
 	github.Limit(http.MethodPost, http.StatusForbidden, http.Header{"Retry-After": {"600"}})
 	ctx, cancel := context.WithCancel(context.Background())
-	var out logtest.Buffer
+	var out, logged logtest.Buffer
+	logtest.SetDefault(t, logging.NewCloudHandler(&logged))
 	ended := make(chan int, 1)
 	go func() {
 		ended <- runSubcommand(ctx, []string{"redeliver-webhooks", "--continuous"}, continuousSettings(t, url, database, pemText, github), &out, &out)
 	}()
 	testwait.Until(t, "the run to report the pass that GitHub limited", func() (string, bool) {
-		limited := strings.Index(out.String(), `msg="webhook redelivery rate-limited by GitHub"`)
-		return out.String(), limited >= 0 && strings.Contains(out.String()[limited:], `msg="webhook redelivery sweep"`)
+		lines := dispatchlog.ServerLines(logged.String())
+		limited := slices.IndexFunc(lines, logLine("webhook redelivery rate-limited by GitHub").holds)
+		return out.String() + logged.String(), limited >= 0 && slices.ContainsFunc(lines[limited:], redeliverySweepLine.holds)
 	})
 	cancel()
 	if code := testwait.Receive(t, "the cancelled run to exit", ended); code != 1 {
-		t.Errorf("the cancelled run: exit %d, want 1\n%s", code, out.String())
+		t.Errorf("the cancelled run: exit %d, want 1\n%s%s", code, out.String(), logged.String())
 	}
 	limits := ratelimit.New(database.Pool)
 	if limit, found, err := limits.InForce(t.Context(), githubapp.AppScope); err != nil || !found {
-		t.Errorf("the limit in the scope that the server's sweep reads: %+v, found %t, %v; want the one GitHub answered the run with\n%s", limit, found, err, out.String())
+		t.Errorf("the limit in the scope that the server's sweep reads: %+v, found %t, %v; want the one GitHub answered the run with\n%s%s", limit, found, err, out.String(), logged.String())
 	}
 	if limit, found, err := limits.InForce(t.Context(), githubapp.AppIDScope(4242)); err != nil || found {
 		t.Errorf("the limit in the App ID's own scope: %+v, found %t, %v; want none", limit, found, err)
@@ -99,18 +105,25 @@ func TestRedeliverWebhooksContinuousEndsOnSIGTERMAndANewRunCompletes(t *testing.
 		failed = append(failed, github.Record(githubtest.Attempt{GUID: fmt.Sprintf("guid-%d", i), Event: "push", Payload: []byte(`{}`)}, "", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Hour)).ID)
 	}
 	settings := continuousSettings(t, url, database, pemText, github)
-	run := func() (int, string) {
-		var stdout, stderr logtest.Buffer
-		code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--continuous"}, settings, &stdout, &stderr)
-		return code, stdout.String() + stderr.String()
+	run := func() (code int, written, log string) {
+		var stdout, stderr, logged logtest.Buffer
+		logtest.SetDefault(t, logging.NewCloudHandler(&logged))
+		code = runSubcommand(context.Background(), []string{"redeliver-webhooks", "--continuous"}, settings, &stdout, &stderr)
+		return code, stdout.String() + stderr.String(), logged.String()
 	}
 
-	if code, out := run(); code != 1 || len(github.Requests()) != 1 {
-		t.Fatalf("the run that got SIGTERM at its first request: exit %d after %d requests, want 1 and 1\n%s", code, len(github.Requests()), out)
+	if code, written, log := run(); code != 1 || len(github.Requests()) != 1 {
+		t.Fatalf("the run that got SIGTERM at its first request: exit %d after %d requests, want 1 and 1\n%s%s", code, len(github.Requests()), written, log)
 	}
-	code, out := run()
-	if code != 0 || strings.Count(out, `msg="webhook redelivery sweep"`) != 1 || !strings.Contains(out, "complete=true") {
-		t.Errorf("the next run: exit %d, want 0 after one complete pass and its line\n%s", code, out)
+	code, written, log := run()
+	var passes []dispatchlog.Line
+	for _, line := range dispatchlog.ServerLines(log) {
+		if redeliverySweepLine.holds(line) {
+			passes = append(passes, line)
+		}
+	}
+	if code != 0 || written != "" || len(passes) != 1 || !logLine("webhook redelivery sweep", "complete", "true").holds(passes[0]) {
+		t.Errorf("the next run: exit %d, want 0 after one complete pass, its line in the log and nothing on its outputs\n%s%s", code, written, log)
 	}
 	asked := github.Requests()
 	slices.Sort(asked)
@@ -128,7 +141,7 @@ func TestRedeliverUntilCompleteEndsOnceItsNATSConnectionIsClosedForGood(t *testi
 	_, url := testnats.Start(t)
 	database := storetest.Open(t)
 	key, pemText := githubtest.Key(t)
-	client, err := bus.Connect([]string{url}, redeliveryClient(func(string) (string, bool) { return "", false })...)
+	client, err := envoybustest.Connect([]string{url}, redeliveryClient(func(string) (string, bool) { return "", false })...)
 	if err != nil {
 		t.Fatal(err)
 	}

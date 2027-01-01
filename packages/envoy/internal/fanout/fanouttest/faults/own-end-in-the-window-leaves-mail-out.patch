@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/arrangement.go b/packages/envoy/internal/fanout/fanouttest/arrangement.go
+--- a/packages/envoy/internal/fanout/fanouttest/arrangement.go
++++ b/packages/envoy/internal/fanout/fanouttest/arrangement.go
+@@ -235,7 +235,7 @@
+ 				return nil
+ 			}
+ 			loaded := !r.Message.Time.Before(w.Start)
+-			if place, end := ends.addresseeIn(r.Message, w.Sessions); place >= 0 && end.Before(w.Start) {
++			if place, end := ends.addresseeIn(r.Message, w.Sessions); place >= 0 && end.Before(w.To) {
+ 				if loaded {
+ 					endedBefore[r.Message.Seq] = w.Sessions[r.Message.To[place]]
+ 				}

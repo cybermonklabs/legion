@@ -11,7 +11,7 @@ const leaseSeconds = 900;
 const maxCarriedSessionIDs = 4096;
 const maxCarriedSessionIDBytes = 255;
 const claimPattern = /^[a-z][a-z0-9-]{0,127}$/;
-const uuidShape = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const uuidShape = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const serviceShape = /^[a-z0-9-]{1,64}$/;
 const accountShape =
   /^system:serviceaccount:[a-z0-9]([-a-z0-9]*[a-z0-9])?:[a-z0-9]([-.a-z0-9]*[a-z0-9])?$/;
