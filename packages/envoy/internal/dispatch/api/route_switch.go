@@ -460,9 +460,8 @@ func (served *routeSwitch) sentFields(r *http.Request, query url.Values, body []
 	return members, core.NewCaseFields(served.inBody, values, texts), nil
 }
 
-func (served *routeSwitch) picksFromList(field string) bool {
-	parameter, _ := served.query.Field(field)
-	return parameter.Comma && served.route.By.LooksUp() && slices.Contains(served.route.By.Fields, field)
+func (served *routeSwitch) picksFromList(string) bool {
+	return false
 }
 
 func (served *routeSwitch) refuseSecondPlace(field string, query url.Values, members []core.BodyMember) error {
