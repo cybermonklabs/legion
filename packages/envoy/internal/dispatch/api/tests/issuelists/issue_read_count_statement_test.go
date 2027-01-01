@@ -5,18 +5,30 @@ package issuelists_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func doubleCounts(baseline refs.CountStatement) refs.CountStatement {
@@ -136,6 +148,15 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 		{name: "author", login: "alice"},
 		{name: "unrelated person", login: "carol"},
 	}
+	var compared int
+	defer func() {
+		if !t.Failed() {
+			if compared != 304 {
+				t.Fatalf("compared %d issue read pairs, want 304", compared)
+			}
+			t.Logf("literal preparation matched %d HTTP response bodies", compared)
+		}
+	}()
 	read := func(who viewer, target string, trees bool, rewrite refs.CountStatement) string {
 		t.Helper()
 		request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, who.login)
@@ -148,8 +169,14 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 		if rewrite != nil {
 			request = request.WithContext(refs.WithCountStatement(request.Context(), rewrite))
 		}
+		stock := httptest.NewRecorder()
+		handler.ServeHTTP(stock, request.WithContext(issues.WithIssueReadPlanningBaselineProbe(request.Context())))
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
+		if stock.Code != response.Code || stock.Body.String() != response.Body.String() {
+			t.Fatalf("GET %s as %s: stock %d %s differs from retained %d %s", target, who.name, stock.Code, stock.Body.String(), response.Code, response.Body.String())
+		}
+		compared++
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s as %s (trees %v): status=%d body=%s", target, who.name, trees, response.Code, response.Body.String())
 		}
@@ -284,4 +311,488 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 			}
 		}
 	}
+}
+
+func TestIssueReadKeepsPresentPlansAndReusesARepeatedCut(t *testing.T) {
+	t.Parallel()
+	fixture, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	apitest.CreateReferenceAPIProject(t, fixture, "CHURN")
+	key := apitest.CreateIssue(t, fixture, map[string]any{"project": "CHURN", "title": "Prepared plan churn fixture"}, "alice").Key
+	ctx := t.Context()
+	var now time.Time
+	if err := database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	var stockHot string
+	for _, baseline := range []bool{true, false} {
+		captured := new(storetest.StatementArgsRecorder)
+		db := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+			config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+			config.ConnConfig.Tracer = probeArgsTracer{args: captured}
+		})
+		server, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: db})
+		read := func(cut *asof.Cut) string {
+			t.Helper()
+			target := "/api/v1/issues/" + key
+			if cut != nil {
+				target = testserver.WithAsOf(t, target, *cut)
+			}
+			req := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "alice")
+			base := req.Context()
+			if baseline {
+				base = issues.WithIssueReadPlanningBaselineProbe(base)
+			}
+			answer := httptest.NewRecorder()
+			server.ServeHTTP(answer, req.WithContext(context.WithValue(base, apitest.RequestTraceKey{}, new(apitest.RequestTrace))))
+			if answer.Code != http.StatusOK {
+				t.Fatalf("stock=%t GET %s: status %d, body %s", baseline, target, answer.Code, answer.Body.String())
+			}
+			return answer.Body.String()
+		}
+		prepared := func() (int, map[string]string) {
+			t.Helper()
+			rows, err := db.Pool.Query(ctx, `select pg_backend_pid(), name, statement from pg_prepared_statements where (left(name, 10) = 'stmtcache_' or left(name, 22) = 'dispatch_literal_read_') and statement not like '%from pg_prepared_statements%'`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			var pid int
+			seen := make(map[string]string)
+			for rows.Next() {
+				var name, sql string
+				if err := rows.Scan(&pid, &name, &sql); err != nil {
+					t.Fatal(err)
+				}
+				seen[name] = sql
+			}
+			if err := rows.Err(); err != nil || pid == 0 || len(seen) == 0 {
+				t.Fatalf("no prepared statement inventory: %d, %v", pid, err)
+			}
+			return pid, seen
+		}
+		body := read(nil)
+		if read(nil) != body {
+			t.Fatal("present warmup changed the response")
+		}
+		pid, warm := prepared()
+		present := make(map[string]bool)
+		seenIssueRow := false
+		for name, sql := range warm {
+			if slices.ContainsFunc(captured.Matching(sql), func(call storetest.RecordedStatement) bool { return call.SQL == sql }) {
+				present[name] = true
+				seenIssueRow = seenIssueRow || strings.Contains(sql, "left join projects repo_default")
+			}
+		}
+		if len(present) < 5 || !seenIssueRow {
+			t.Fatalf("observed %d exact present preparations, issue row=%t", len(present), seenIssueRow)
+		}
+		const distinct = 80
+		cuts := make(map[string]bool)
+		for i := range distinct {
+			cut := asof.CutAt(now.Add(time.Duration(i+1) * time.Microsecond))
+			cuts[cut.Literal()] = true
+			read(&cut)
+		}
+		if len(cuts) != distinct {
+			t.Fatalf("generated %d distinct historical literals, want %d", len(cuts), distinct)
+		}
+		afterPID, after := prepared()
+		if afterPID != pid {
+			t.Fatalf("prepared inventory changed backend %d→%d", pid, afterPID)
+		}
+		var retained, historical int
+		for name, sql := range after {
+			if present[name] {
+				retained++
+			}
+			for literal := range cuts {
+				if strings.Contains(sql, literal) {
+					historical++
+					break
+				}
+			}
+		}
+		if historical != 0 || retained != len(present) {
+			t.Fatalf("stock=%t: %d distinct cuts left %d cut preparations and %d/%d present preparations", baseline, distinct, historical, retained, len(present))
+		}
+		if read(nil) != body {
+			t.Fatal("present response changed after historical churn")
+		}
+		t.Logf("literal cut churn: stock=%t cuts=%d backend=%d present=%d retained=%d history=%d inventory=%d", baseline, distinct, pid, len(present), retained, historical, len(after))
+		hot := asof.CutAt(now.Add(time.Duration(distinct) * time.Microsecond))
+		want := read(&hot)
+		if baseline {
+			stockHot = want
+		} else if want != stockHot {
+			t.Fatal("stock and bounded literal plan answers differ")
+		}
+		for range 8 {
+			if read(&hot) != want {
+				t.Fatal("a repeated literal-cut request changed its response")
+			}
+		}
+		var hotPID, count, generic int
+		if err := db.Pool.QueryRow(ctx, `select pg_backend_pid(), count(*)::int, coalesce(sum(generic_plans), 0)::int
+			from pg_prepared_statements where left(name, 22) = 'dispatch_literal_read_' and strpos(statement, $1) > 0`, hot.Literal()).Scan(&hotPID, &count, &generic); err != nil {
+			t.Fatal(err)
+		}
+		if hotPID != pid || baseline && (count != 0 || generic != 0) || !baseline && (count < 3 || count > 32 || generic == 0) {
+			t.Fatalf("stock=%t repeated cut: backend %d→%d, statements=%d generic uses=%d", baseline, pid, hotPID, count, generic)
+		}
+		t.Logf("bounded literal hot cut: stock=%t backend=%d statements=%d generic=%d", baseline, hotPID, count, generic)
+	}
+}
+
+type probeArgsTracer struct {
+	apitest.RequestTracer
+	args *storetest.StatementArgsRecorder
+}
+
+func (t probeArgsTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(apitest.RequestTraceKey{}) != nil {
+		t.args.TraceQueryStart(ctx, conn, data)
+	}
+	return t.RequestTracer.TraceQueryStart(ctx, conn, data)
+}
+
+func (t probeArgsTracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if ctx.Value(apitest.RequestTraceKey{}) != nil {
+		t.args.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: data.SQL, Args: data.Args})
+	}
+	t.RequestTracer.TraceBatchQuery(ctx, conn, data)
+}
+
+func TestIssueReadKeepsBoundedPlansAtExactLiteralCuts(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	apitest.CreateReferenceAPIProject(t, handler, "WIDE")
+	key := apitest.CreateIssue(t, handler, map[string]any{"project": "WIDE", "title": "Historical plan in a populated issue"}, "alice").Key
+	target := "/api/v1/issues/" + key
+	addChildAndAsk := func(i int) string {
+		t.Helper()
+		child := apitest.CreateIssue(t, handler, map[string]any{"project": "WIDE", "parent": key, "title": fmt.Sprintf("Wide fixture child %d", i)}, "alice")
+		apitest.CreateIssueAsk(t, handler, key, fmt.Sprintf("Wide fixture open ask %d?", i))
+		return child.Key
+	}
+	addComment := func(i int) {
+		t.Helper()
+		apitest.CreateThreadComment(t, handler, key, map[string]any{"body": fmt.Sprintf("Wide fixture comment %d.", i)}, "alice")
+	}
+	getCut := func() asof.Cut {
+		t.Helper()
+		var now time.Time
+		if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&now); err != nil {
+			t.Fatal(err)
+		}
+		return asof.CutAt(now)
+	}
+	earlyChild := addChildAndAsk(0)
+	addComment(0)
+	nearCreation := getCut()
+	const edits, comments, children = 64, 96, 20
+	updateTitle := func(key string, revision int) {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key,
+			map[string]any{"title": fmt.Sprintf("Wide fixture %s revision %d", key, revision)}, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("write %s revision %d: status=%d body=%s", key, revision, response.Code, response.Body.String())
+		}
+	}
+	for i := 1; i <= edits; i++ {
+		updateTitle(key, i)
+		updateTitle(earlyChild, i)
+	}
+	for i := 1; i < comments; i++ {
+		addComment(i)
+	}
+	for i := 1; i < children; i++ {
+		addChildAndAsk(i)
+	}
+	current := getCut()
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `analyze issues, issue_links, asks, comments, events`); err != nil {
+		t.Fatal(err)
+	}
+	for i, cut := range []asof.Cut{nearCreation, current} {
+		var eventCount, commentCount, childEvents int
+		if err := database.Pool.QueryRow(t.Context(), `select
+			(select count(*) from events where issue_key = $1 and created_at <= $2),
+			(select count(*) from comments where issue_key = $1 and created_at <= $2),
+			(select count(*) from events where issue_key = $3 and created_at <= $2 and type in ('issue.created','issue.updated','issue.closed'))`,
+			key, cut.Time(), earlyChild).Scan(&eventCount, &commentCount, &childEvents); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 && (eventCount == 0 || eventCount >= edits || commentCount != 1) || i == 1 && (eventCount < edits+comments || commentCount != comments) {
+			t.Fatalf("cut %d fixture has events=%d comments=%d", i, eventCount, commentCount)
+		}
+		t.Logf("wide fixture cut %d at %s: %d events, %d comments", i, cut, eventCount, commentCount)
+		wantChildEvents := []int{1, edits + 1}[i]
+		if childEvents != wantChildEvents {
+			t.Fatalf("cut %d: edited child %s had %d state events, want %d", i, earlyChild, childEvents, wantChildEvents)
+		}
+		t.Logf("wide edited child cut %d: %d state events", i, childEvents)
+	}
+
+	read := func(handler http.Handler, cut asof.Cut, stock bool, trace *apitest.RequestTrace) (string, time.Duration) {
+		t.Helper()
+		req := apitest.NewDispatchRequest(t, http.MethodGet, testserver.WithAsOf(t, target, cut), nil, "alice")
+		req.Header.Set(texttrees.Header, "1")
+		ctx := req.Context()
+		if stock {
+			ctx = issues.WithIssueReadPlanningBaselineProbe(ctx)
+		}
+		if trace != nil {
+			ctx = context.WithValue(ctx, apitest.RequestTraceKey{}, trace)
+		}
+		response := httptest.NewRecorder()
+		start := time.Now()
+		handler.ServeHTTP(response, req.WithContext(ctx))
+		elapsed := time.Since(start)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET at %s literal=%t: status=%d body=%s", cut, stock, response.Code, response.Body.String())
+		}
+		return response.Body.String(), elapsed
+	}
+	backend := func(db *store.Store, cut asof.Cut) (int, int) {
+		t.Helper()
+		var pid, plans int
+		if err := db.Pool.QueryRow(t.Context(), `select pg_backend_pid(), count(*) from pg_prepared_statements where left(name, 22) = 'dispatch_literal_read_' and strpos(statement, $1) > 0`, cut.Literal()).Scan(&pid, &plans); err != nil || pid == 0 {
+			t.Fatalf("read prepared counts: backend=%d plans=%d error=%v", pid, plans, err)
+		}
+		return pid, plans
+	}
+	fresh := func(tracer pgx.QueryTracer) (*store.Store, *pgxpool.Pool, http.Handler) {
+		t.Helper()
+		db, raw := storetest.ReopenedWithPool(t, database, func(config *pgxpool.Config) {
+			config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+			if tracer != nil {
+				config.ConnConfig.Tracer = tracer
+			}
+		})
+		server, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+			Store: db, DocsTestOptions: apitest.DocsTestOptions{LeavesOwedSettlements: true},
+		})
+		return db, raw, server
+	}
+	var coldBody string
+	var coldBackends []int
+	for i, stock := range []bool{true, false, false, true, true, false} {
+		db, _, server := fresh(nil)
+		pid, plans := backend(db, current)
+		if plans != 0 || slices.Contains(coldBackends, pid) {
+			t.Fatalf("cold arm %d already had a cut plan or reused backend %d", i+1, pid)
+		}
+		coldBackends = append(coldBackends, pid)
+		body, elapsed := read(server, current, stock, nil)
+		if i == 0 {
+			coldBody = body
+		} else if body != coldBody {
+			t.Fatalf("cold arm %d changed the issue response", i+1)
+		}
+		after, plans := backend(db, current)
+		if after != pid || plans != 0 {
+			t.Fatalf("cold arm %d: stock=%t backend %d→%d, %d prepared cut statements", i+1, stock, pid, after, plans)
+		}
+		t.Logf("cold route arm %d: literal=%t backend=%d elapsed=%s bytes=%d", i+1, stock, pid, elapsed, len(body))
+	}
+
+	args := new(storetest.StatementArgsRecorder)
+	db, raw, server := fresh(probeArgsTracer{args: args})
+	cuts := []asof.Cut{nearCreation, current}
+	want := make([]string, len(cuts))
+	for i, cut := range cuts {
+		want[i], _ = read(server, cut, true, new(apitest.RequestTrace))
+		var body struct {
+			CommentCount int               `json:"comment_count"`
+			OpenAsks     []json.RawMessage `json:"open_asks"`
+			Children     []json.RawMessage `json:"children"`
+		}
+		wantComments, wantChildren := []int{1, comments}[i], []int{1, children}[i]
+		if err := json.Unmarshal([]byte(want[i]), &body); err != nil || body.CommentCount != wantComments ||
+			len(body.Children) != wantChildren || len(body.OpenAsks) != wantChildren {
+			t.Fatalf("literal cut %d answered %d comments, %d children, %d asks, decode error %v",
+				i, body.CommentCount, len(body.Children), len(body.OpenAsks), err)
+		}
+	}
+	if want[0] == want[1] || want[1] != coldBody {
+		t.Fatal("the warm fixture must answer two different cuts and match the cold current-cut answer")
+	}
+	pid, plans := backend(db, current)
+	if plans != 0 {
+		t.Fatalf("literal warmups left %d prepared cut statements", plans)
+	}
+	for index, cut := range cuts {
+		for request := range 10 {
+			body, _ := read(server, cut, false, nil)
+			if body != want[index] {
+				t.Fatalf("warm cut %d request %d changed the issue response", index, request+1)
+			}
+			if request == 0 {
+				after, newPlans := backend(db, cut)
+				if after != pid || newPlans != 0 {
+					t.Fatalf("first request for cut %d: backend %d→%d, %d early preparations", index, pid, after, newPlans)
+				}
+				if index == 1 {
+					if _, oldPlans := backend(db, cuts[0]); oldPlans < 3 || oldPlans > 32 {
+						t.Fatalf("one read of a different cut displaced the active %d plans", oldPlans)
+					}
+				}
+			}
+		}
+		after, kept := backend(db, cut)
+		if after != pid || kept < 3 || kept > 32 {
+			t.Fatalf("retained cut %d: backend %d→%d, %d preparations", index, pid, after, kept)
+		}
+		if index == 1 {
+			if _, oldPlans := backend(db, cuts[0]); oldPlans != 0 {
+				t.Fatalf("the later retained cut left %d plans for the original cut", oldPlans)
+			}
+			t.Logf("bounded literal rollover: backend=%d first_read_plans=0 old_plans=0 retained=%d", pid, kept)
+		}
+		func() {
+			// Return the backend to the pool so the next cut can replace its plans.
+			conn, err := raw.Acquire(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Release()
+			if int(conn.Conn().PgConn().PID()) != pid {
+				t.Fatalf("replay backend %d differs from the routed backend %d", conn.Conn().PgConn().PID(), pid)
+			}
+			inspectBoundedLiteralPlans(t, conn.Conn(), args, index, cut)
+		}()
+	}
+}
+
+func inspectBoundedLiteralPlans(t *testing.T, conn *pgx.Conn, captured *storetest.StatementArgsRecorder, i int, cut asof.Cut) {
+	t.Helper()
+	ctx := t.Context()
+	rows, err := conn.Query(ctx, `select name, statement from pg_prepared_statements where left(name, 22) = 'dispatch_literal_read_'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type plan struct{ name, sql string }
+	plans, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (p plan, err error) {
+		err = row.Scan(&p.name, &p.sql)
+		return p, err
+	})
+	if err != nil || len(plans) < 3 || len(plans) > 32 {
+		t.Fatalf("routed prepared statements: %d, error %v", len(plans), err)
+	}
+	markers := []struct{ name, match string }{
+		{"issue row", "left join projects repo_default"},
+		{"visible asks", "where a.issue_key = $1 and a.state = $2"},
+		{"child issues", "where c.key = r.root and c.parent_key = $1"},
+	}
+	for _, stmt := range markers {
+		index := slices.IndexFunc(plans, func(p plan) bool {
+			return strings.Contains(p.sql, cut.Literal()) && strings.Contains(strings.Join(strings.Fields(p.sql), " "), stmt.match)
+		})
+		if index < 0 {
+			t.Fatalf("routed plan %s at cut %d is missing", stmt.name, i)
+		}
+		p := plans[index]
+		var args []any
+		for _, call := range captured.Matching(p.sql) {
+			if call.SQL == p.sql {
+				args = call.Args
+				break
+			}
+		}
+		if len(args) > 0 {
+			if _, mode := args[0].(pgx.QueryExecMode); mode {
+				args = args[1:]
+			}
+		}
+		if len(args) == 0 {
+			t.Fatalf("captured no arguments for %s", stmt.name)
+		}
+		// Describe this text in an unnamed statement to encode EXECUTE's SQL parameters.
+		description, err := conn.Prepare(ctx, "", p.sql)
+		if err != nil || len(description.ParamOIDs) != len(args) {
+			t.Fatalf("describe %s with %d captured arguments: %v", stmt.name, len(args), err)
+		}
+		parameters := make([]string, len(args))
+		explainArgs := []any{pgx.QueryExecModeSimpleProtocol}
+		for i, arg := range args {
+			parameters[i] = fmt.Sprintf("$%d", i+1)
+			text, err := conn.TypeMap().Encode(description.ParamOIDs[i], pgx.TextFormatCode, arg, nil)
+			if err != nil {
+				t.Fatalf("encode %s argument %d: %v", stmt.name, i+1, err)
+			}
+			var value any
+			if text != nil {
+				value = string(text)
+			}
+			explainArgs = append(explainArgs, value)
+		}
+		const explain = "explain (analyze, buffers, verbose, format json) "
+		preparedSQL := explain + "execute " + pgx.Identifier{p.name}.Sanitize() + "(" + strings.Join(parameters, ", ") + ")"
+		func() {
+			tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.Background())
+			uses := func() (int, int) {
+				var generic, custom int
+				var mode string
+				if err := tx.QueryRow(ctx, `select generic_plans, custom_plans, current_setting('plan_cache_mode') from pg_prepared_statements where name = $1`, p.name).Scan(&generic, &custom, &mode); err != nil || mode != "auto" {
+					t.Fatalf("routed plan %s: mode=%q generic=%d custom=%d error=%v", stmt.name, mode, generic, custom, err)
+				}
+				return generic, custom
+			}
+			literal := p.sql
+			before, custom := uses()
+			if before == 0 {
+				t.Fatalf("cold or custom-only plan %s at cut %d", stmt.name, i)
+			}
+			var literalJSON, preparedJSON []byte
+			if err := tx.QueryRow(ctx, explain+literal, append([]any{pgx.QueryExecModeCacheDescribe}, args...)...).Scan(&literalJSON); err != nil {
+				t.Fatalf("explain literal %s at cut %d: %v", stmt.name, i, err)
+			}
+			if err := tx.QueryRow(ctx, preparedSQL, explainArgs...).Scan(&preparedJSON); err != nil {
+				t.Fatalf("explain kept %s at cut %d: %v", stmt.name, i, err)
+			}
+			after, customAfter := uses()
+			if after != before+1 || customAfter != custom {
+				t.Fatalf("explain %s at cut %d did not reuse its plan: generic %d→%d custom %d→%d", stmt.name, i, before, after, custom, customAfter)
+			}
+			base, kept := issueProbeExplainTiming(t, literalJSON), issueProbeExplainTiming(t, preparedJSON)
+			baseBlocks, keptBlocks := base.Plan.SharedHits+base.Plan.SharedReads, kept.Plan.SharedHits+kept.Plan.SharedReads
+			for arm, data := range map[string][]byte{"literal": literalJSON, "prepared": preparedJSON} {
+				file := fmt.Sprintf("wide-cut-%d-%s-%s.json", i, strings.ReplaceAll(stmt.name, " ", "-"), arm)
+				if err := os.WriteFile(filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), file), data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Logf("wide kept plan %s cut=%d backend=%d name=%s generic=%d→%d custom=%d blocks=%d/%d planning_ms=%.3f/%.3f execution_ms=%.3f/%.3f",
+				stmt.name, i, conn.PgConn().PID(), p.name, before, after, custom, baseBlocks, keptBlocks, *base.Planning, *kept.Planning, *base.Execution, *kept.Execution)
+			if keptBlocks > baseBlocks {
+				t.Errorf("kept %s at cut %d touches %d buffers, literal touches %d", stmt.name, i, keptBlocks, baseBlocks)
+			}
+		}()
+	}
+}
+
+type issueProbePlanTiming struct {
+	Planning  *float64 `json:"Planning Time"`
+	Execution *float64 `json:"Execution Time"`
+	Plan      struct {
+		Loops       int64 `json:"Actual Loops"`
+		SharedHits  int64 `json:"Shared Hit Blocks"`
+		SharedReads int64 `json:"Shared Read Blocks"`
+	} `json:"Plan"`
+}
+
+func issueProbeExplainTiming(t *testing.T, explained []byte) issueProbePlanTiming {
+	t.Helper()
+	var plans []issueProbePlanTiming
+	if err := json.Unmarshal(explained, &plans); err != nil || len(plans) != 1 {
+		t.Fatalf("expected one JSON plan, got %d plans, error %v", len(plans), err)
+	}
+	result := plans[0]
+	if result.Planning == nil || result.Execution == nil || *result.Execution <= 0 || result.Plan.Loops == 0 {
+		t.Fatalf("EXPLAIN produced no measured execution: %s", explained)
+	}
+	return result
 }
