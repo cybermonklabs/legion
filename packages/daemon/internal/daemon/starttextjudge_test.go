@@ -620,9 +620,11 @@ func (o *sjtOrders) begin(id int64) sjtBegun {
 	return sjtBegun{row, err}
 }
 
-// startsNow notes that a start runs, before its row becomes the message of that start.
+// startsNow notes that a start runs, before its row becomes the message of that start. It reads the kind alone, because an
+// older daemon's decoder refuses a message that names its start.
 func (o *sjtOrders) startsNow(id int64) {
-	if slices.ContainsFunc(o.queued(), func(row pathRow) bool { return row.id == id && row.kind == record.OutboxKindSupervise }) {
+	var kind string
+	if err := o.pool.QueryRow(o.ctx, `select kind from outbox where id = $1`, id).Scan(&kind); err == nil && kind == string(record.OutboxKindSupervise) {
 		o.startRanAt[id] = len(o.order)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -452,10 +453,11 @@ func TestSJTAStartOfNewsWithoutAClaim(t *testing.T) {
 }
 
 // TestSJTAnOlderDaemonKeepsTheMessage is point 6. It runs on the base: a message that a newer daemon stored, not written,
-// written, and written with no text. The rows beside it go on.
+// written, and written with no text. The rows beside it go on. With SJT_OLDER_CONTROL set it runs on the head too, as a
+// control that has to go red there, because the newer daemon writes, sends and ends the message.
 func TestSJTAnOlderDaemonKeepsTheMessage(t *testing.T) {
 	t.Parallel()
-	if sjtHead {
+	if sjtHead && os.Getenv("SJT_OLDER_CONTROL") == "" {
 		t.Skip("only the base is the older daemon")
 	}
 	for _, first := range []string{"", `{"message":"Own words 7.","payload":"null","dedupe_key":"key-of-the-newer-daemon"}`, `{"message":"","payload":"null","dedupe_key":"key-of-the-newer-daemon"}`} {
@@ -475,7 +477,17 @@ func TestSJTAnOlderDaemonKeepsTheMessage(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			written := func() (text string) {
+				if err := o.pool.QueryRow(o.ctx, `select coalesce(first_publish::text, '') from outbox where id = $1`, id).Scan(&text); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					t.Fatal(err)
+				}
+				return text
+			}
 			before, _, _ := rowUnder(t, o.pool, id)
+			writtenBefore := written()
+			if (first == "") != (writtenBefore == "") {
+				t.Fatalf("UNKNOWN: the stored text is %q, want %q", writtenBefore, first)
+			}
 			rows := func() (ids []int64) {
 				list, err := o.pool.Query(o.ctx, `select id from outbox where kind in ('design_changes', 'supervise', 'agent_message') order by id`)
 				if err != nil {
@@ -504,6 +516,7 @@ func TestSJTAnOlderDaemonKeepsTheMessage(t *testing.T) {
 				run()
 			}
 			after, why, held := rowUnder(t, o.pool, id)
+			writtenAfter := written()
 			var attempts int
 			if err := o.pool.QueryRow(o.ctx, `select attempts from outbox where id = $1`, id).Scan(&attempts); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				t.Fatal(err)
@@ -513,13 +526,13 @@ func TestSJTAnOlderDaemonKeepsTheMessage(t *testing.T) {
 			for _, x := range o.heard[heard:] {
 				said = append(said, fmt.Sprintf("row %d to the %s: %.120q", x.row, x.agent.name, x.text))
 			}
-			t.Logf("OBSERVED on the base: the message waits=%t after %d tries (%s); rows left %v; the architect counts as told of version %d; the agents heard %d texts:\n%s",
-				held, attempts, why, left, o.took(architect.told[0]), len(said), strings.Join(said, "\n"))
+			t.Logf("OBSERVED on the base: the message waits=%t after %d tries (%s); written text %q; rows left %v; the architect counts as told of version %d; the agents heard %d texts:\n%s",
+				held, attempts, why, writtenAfter, left, o.took(architect.told[0]), len(said), strings.Join(said, "\n"))
 			if !held || string(after.Payload) != string(before.Payload) || attempts < 3 || first == "" && !strings.Contains(why, "unknown field") {
 				t.Errorf("the older daemon did not keep the message as it was: held=%t, %d tries, %s", held, attempts, after.Payload)
 			}
-			if (after.FirstPublish == nil) != (before.FirstPublish == nil) || after.FirstPublish != nil && *after.FirstPublish != *before.FirstPublish {
-				t.Errorf("the older daemon changed the written text from %+v to %+v", before.FirstPublish, after.FirstPublish)
+			if writtenAfter != writtenBefore {
+				t.Errorf("the older daemon changed the written text from %q to %q", writtenBefore, writtenAfter)
 			}
 			if len(left) != 1 || left[0] != id {
 				t.Errorf("rows %v are left, want the message %d alone", left, id)
