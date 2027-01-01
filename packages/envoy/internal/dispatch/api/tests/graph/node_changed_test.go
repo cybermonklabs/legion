@@ -531,13 +531,17 @@ func TestAnOpenPagesNodeChangedCarriesNoWordsFieldsOrAuthors(t *testing.T) {
 			t.Fatalf("%s: encode the page's event: %v", name, err)
 		}
 		var page struct {
-			Payload json.RawMessage `json:"payload"`
+			Payload json.RawMessage            `json:"payload"`
+			Trees   map[string]json.RawMessage `json:"trees"`
 		}
 		if err := json.Unmarshal(encoded, &page); err != nil {
 			t.Fatalf("%s: decode %s: %v", name, encoded, err)
 		}
 		if string(page.Payload) != frame.want {
 			t.Errorf("%s: the page's payload is %s, want %s", name, page.Payload, frame.want)
+		}
+		if page.Trees != nil {
+			t.Errorf("%s: the page's event carries trees of the words it leaves out: %s", name, encoded)
 		}
 		for _, secret := range []string{"PRIVATE_NODE_WORDS", "PRIVATE_FIELD_VALUE", "ses_private_author"} {
 			if strings.Contains(string(encoded), secret) {

@@ -642,9 +642,14 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		return w.publishFailed(err, msg)
 	}
 	var read time.Time
-	settle := func() error {
+	settle := func() (answer error) {
 		replied := false
 		defer func() { endReplies(inboxSub, replied && w.current()) }()
+		defer func() {
+			if answer == nil {
+				w.client.observeAcknowledgedSend(AcknowledgedSend{Subject: subject, Request: true, RoundTrip: time.Since(sentAt)})
+			}
+		}()
 		ackWait, cancel := w.client.requestAcknowledgementWait(timeout, deadline)
 		defer cancel()
 		flushed := make(chan error, 1)
@@ -817,7 +822,7 @@ func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt tim
 		select {
 		case ack := <-ok:
 			read := w.client.windowClock.Now()
-			w.client.observeAcknowledgedSend(time.Since(sentAt))
+			w.client.observeAcknowledgedSend(AcknowledgedSend{Subject: topic, RoundTrip: time.Since(sentAt)})
 			return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate}, read, nil
 		case err := <-failed:
 			if denied := w.client.deniedPublish(topic, sentAt); denied != nil {
