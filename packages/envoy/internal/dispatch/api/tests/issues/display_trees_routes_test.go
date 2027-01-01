@@ -581,7 +581,8 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 func requireWorkflowQuestionTrees(t *testing.T, world *testserver.DriveWorld) {
 	t.Helper()
 	target := world.Fill(t, "/api/v2/issues/$workflowIssue/workflow")
-	read := func(trees bool) map[string]any {
+	internal := strings.Replace(target, "/api/v2", core.InternalPrefix, 1)
+	read := func(target string, trees bool) map[string]any {
 		t.Helper()
 		request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, apitest.DrivePerson)
 		if trees {
@@ -590,7 +591,10 @@ func requireWorkflowQuestionTrees(t *testing.T, world *testserver.DriveWorld) {
 		response := apitest.WantStatus(t, fmt.Sprintf("GET %s (trees=%t)", target, trees), world.Rig.Serve(request), http.StatusOK)
 		return apitest.DecodeBody[map[string]any](t, response)
 	}
-	plain, shaped := read(false), read(true)
+	plain, shaped := read(target, false), read(target, true)
+	if got, want := apitest.MustEncode(t, read(internal, true)), apitest.MustEncode(t, shaped); !bytes.Equal(got, want) {
+		t.Errorf("GET %s with %s: 1 = %s, want the answer of %s: %s", internal, texttrees.Header, got, target, want)
+	}
 	const question = "Which **branch** should ship?"
 	want := apitest.SameShape(t, json.RawMessage(`{
 		"type": "doc",

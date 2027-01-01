@@ -2,13 +2,13 @@ package requestkit
 
 import (
 	"cmp"
+	"fmt"
 	"net/http"
-
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"slices"
 )
 
 func DocumentOwnerOf(pattern string) core.DocumentOwnerKindForAPI {
@@ -75,8 +75,11 @@ func MountRow(row core.RouteRow) []core.ApiRoute {
 	row.ProjectOf = core.ProjectPathOf(row.ProjectOf, row.Pattern)
 	routes := make([]core.ApiRoute, 0, 3)
 	mount := func(version core.ApiVersion, method, pattern string) {
-		mounted := core.ApiRoute{RouteRow: row, Version: version, Columns: true, OfRow: core.RowAddress{Method: row.Method, Pattern: row.Pattern}}
+		mounted := core.ApiRoute{RouteRow: row, Version: version, Columns: true}
 		mounted.Method, mounted.Pattern = method, pattern
+		if mounted.AtInternal() {
+			mounted.OfRow = core.RowAddress{Method: row.Method, Pattern: row.Pattern}
+		}
 		mounted.BodyLimit = row.BodyLimitForAPI()
 		if version == core.ApiV1 {
 			mounted.Successor = core.Successor{Method: row.Method, Pattern: row.Pattern}
@@ -97,6 +100,23 @@ func MountRow(row core.RouteRow) []core.ApiRoute {
 
 func ServedAt(version core.ApiVersion, routes []core.ApiRoute) []core.ApiRoute {
 	return routesWhere(routes, func(route *core.ApiRoute) bool { return route.Version == version && !route.AtInternal() })
+}
+
+// InternalAddressFaults names what is wrong with the routes under /api/internal: one that no program
+// is named for, and one whose path values are not those of its row, by which its project, its sight
+// and the digest of its Idempotency-Key are found.
+func InternalAddressFaults(routes []core.ApiRoute) []string {
+	var faults []string
+	for _, route := range ServedInternally(routes) {
+		address := route.Method + " " + route.Pattern
+		if len(route.Internal.Programs) == 0 {
+			faults = append(faults, address+" names no program that it is for")
+		}
+		if held, want := core.PatternWildcards(route.Pattern), core.PatternWildcards(route.OfRow.Pattern); !slices.Equal(held, want) {
+			faults = append(faults, fmt.Sprintf("%s holds the path values %v, and its row %v", address, held, want))
+		}
+	}
+	return faults
 }
 
 // ServedInternally is the routes that stand under /api/internal.

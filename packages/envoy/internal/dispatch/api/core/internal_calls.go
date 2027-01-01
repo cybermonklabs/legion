@@ -37,9 +37,10 @@ type RowAddress struct {
 }
 
 // RowAddress is what the route's row declares. It is the same at each address of the row, so a rule
-// that looks a route up by its method and path looks it up by this one.
+// that looks a route up by its method and path looks it up by this one. An address under
+// InternalPrefix may be another than its row's, so that mount alone keeps the row's.
 func (route ApiRoute) RowAddress() RowAddress {
-	if route.OfRow != (RowAddress{}) {
+	if route.AtInternal() {
 		return route.OfRow
 	}
 	return RowAddress{Method: route.Method, Pattern: strings.TrimPrefix(route.Pattern, VersionPrefix(route.Version))}
