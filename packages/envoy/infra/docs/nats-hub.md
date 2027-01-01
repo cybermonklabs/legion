@@ -1080,6 +1080,12 @@ that release, stands until its token expires, `BROKER_ACCESS_TOKEN_SECONDS` at m
 Dispatch's gauge `envoy_dispatch_access_loss_oldest_seconds` rises while there is a loss that the broker has
 not taken, also where the setting is missing.
 
+**To take only the read service back below the release that judges by the word `member` what a session
+may follow**, take the mail paths off the programs first, too. The older service judges the topics of
+each session as those of a limited member. So a session's next heartbeat takes its topics of GitHub,
+teams, meetings and Slack off its list, with the reason `limited_member`. Nothing adds them again by
+itself, also not once the service is forward again: each session has to follow them anew.
+
 Right after the offer to every session, move each actor that is stored on `legacy`: until then the
 hub refuses it.
 
@@ -1912,6 +1918,17 @@ user once, one after another, since a render that adds a deny changes the annota
 It replaces the VM of a `gcp:NatsHub` that has such a user once, with the outage above. A later
 change of `protectedConsumers` does the same.
 
+The release that protects the session watch's durable, `theorem-session-watch-wake` (`natsgrant.SessionWatchDurable`),
+adds a deny of its calls to each such user whose allow reaches them: a listener user's create, pull, acknowledgement, delete, pause and reset of it,
+and a daemon user's create, pull and acknowledgement.
+It changes no allow.
+Its upgrade restarts or replaces a hub that has such a user once, as above.
+A hand-written `permissions` user gets no deny from it, as it gets none for the other protected consumers:
+give one whose allow reaches the durable's calls, such as one that publishes `>`, an explicit deny of each.
+Also deny it the stream's bare create, `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS`, which names the consumer only in its body, so no name deny refuses it:
+through it such a user can replace the durable's configuration.
+A user that needs the bare create keeps that reach.
+
 ### The stream barriers' release
 
 The release that adds the stream barriers' deny changes every grant built on the listener grant (above), and from it every hub refuses to render a static user whose publish rules admit either stream barrier or either flow-control form of `envoy_context_records` without an explicit deny of each ([The hub's users](#the-hubs-users)).
@@ -2614,6 +2631,7 @@ Each store account that holds a stream an edge listener creates consumers on exp
 `LEGACY` and `ROLECLAIMS` export no default-root prefix: their buckets' only watchers are the listeners and edge listeners, which at the cut watch under their own prefixes.
 So a consumer of `ENVOY_NOTIFICATIONS` that delivers to `_INBOX.notifications.<nuid>` reaches its client, and one that delivers to `_INBOX.<nuid>` reaches none: the server keeps its messages pending.
 A request's reply comes back through its service import's response under either prefix.
+theorem-session's watch needs no export either: it pulls its wake durable and looks up the private projects bucket by requests alone, and each answer comes back through the service import's response.
 The flow-control replies of a push consumer cross only beside its stream's create: `CLIENTS` imports `$JS.FC.<stream>.>` for each stream whose consumers it may create, and for no other.
 At each step the account that holds `ENVOY_CI_COPIES` also exports the stream's create and delete advisories, `$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES` and `$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES`, to `CLIENTS`, which the webhook listener host watches (`natsgrant.CICopyAdvisories`).
 
@@ -3038,11 +3056,24 @@ To raise the hub to level 5, deploy the `envoy-infra` release that holds its rec
 A hub below level 5 can run the intake with the current Dispatch grant.
 Its login policy can still admit an older auth service whose grants lack the durable's protections.
 
-An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-6`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
+An auth service says which levels it offers in two places: in the name of its connection, as in `envoy-broker-callout levels=0-7`, and in its image's label `org.cybermonklabs.envoy.login-levels`.
 The label also names the broker setting that a level needs.
 An image without the label offers level 0 alone.
 An auth service follows the hub without a restart of its own.
 On each new connection it asks for the queue of each level that it offers, and keeps the one that the hub accepts.
+
+The session watch's level is the first whose record denies `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake`.
+It is the level before it with the calls of the session watch's durable consumer added,
+`theorem-session-watch-wake` on ENVOY_NOTIFICATIONS: its create, pull and acknowledgements are exempt for the `SessionWatch` grant alone,
+and its delete, pause and reset for no grant.
+An auth service that offers the session watch's level takes those calls from every other grant that it signs.
+A hub at a lower level can still sign in an auth service that offers only lower levels, which does not take them,
+so raise the hub to the session watch's level once every auth service that answers it offers that level.
+The order in which the session watch goes live, this raise included, is in [the auth service's README](../../cmd/cipherd/README.md).
+
+The watch's grant, `natsgrant.SessionWatch()`, is: create and read one named durable that filters `notifications.legion.wake`, plus a lookup of the private-projects list (STREAM.INFO and STREAM.MSG.GET on KV_envoy_private_projects), and nothing else.
+The lookup is there because a session whose token lists a private project is not suspended until the watch can read that project's private wakes.
+How the watch reads a key, and when its list is complete, is in [the auth service's README](../../cmd/cipherd/README.md).
 
 **Before you raise the level,** check these:
 
@@ -3119,11 +3150,15 @@ whose deny the lower level does not promise:
 - The listener's own list of the subjects of ENVOY_NOTIFICATIONS does not hold it.
 - No layout step of the hub needs the level.
 
-On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4, 5 or 6 to a level below 4 and for a step from any level to 0.
+For a level below the session watch's level, level 7, this must hold too: no auth service that answers the hub lists a `session-watch` entry in `BROKER_NATS_SERVICES`.
+Below that level the watch's durable loses its protection, which the checks of subject families do not see.
+
+On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4 or higher to a level below 4 and for a step from any level to 0.
 Never take one there.
+From level 7 to 6 it passes where no auth service lists a `session-watch` entry and no stored stream captures the subjects of the session watch's durable: level 6 lacks only the denies of that durable.
 From level 6 to 5 it passes: level 5 lacks only the denies of fan-out's 24 readers.
 From level 6 or 5 to 4 it passes too: level 4 also lacks the denies of Dispatch's consumer `delivery-pull-requests`.
-Take a step down from level 6 only while no fan-out service runs, since a client that signs in at a lower level may pull a reader's messages.
+Take a step from level 6 or higher to a level below 6 only while no fan-out service runs, since a client that signs in at a lower level may pull a reader's messages.
 From level 3 to 2 it passes, since both deny the same subjects.
 From level 3 or 2 to 1 it fails once the hub holds `envoy_role_leases`, `envoy_role_succession`, `envoy_role_outcomes` or `envoy_role_groups`, the four stores whose keys level 2 denies and level 1 does not.
 Where the check passes, set `loginLevel` to the lower level, `0` at the lowest, and apply.
@@ -3202,6 +3237,8 @@ Otherwise take the first of these ways that applies:
    This way begins with the hub alone, since an auth service that offers the lower level too follows the hub.
    Take the auth service back after that only if its release does not offer the lower level.
    Sign-ins then fail until this second apply.
+   Below the session watch's level the check needs no `session-watch` entry, so stop the watch and remove its entry first.
+   A release from before the kind also refuses the whole of `BROKER_NATS_SERVICES` and does not start while the entry is there.
 
 3. Otherwise repair the fault in a new release of the auth service, and deploy that release.
 

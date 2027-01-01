@@ -110,6 +110,31 @@ tool_harness_test(
     ],
 )
 
+# The pinned Bun run once for each flag of the flag tables: a flag that takes the next word, or one
+# that leaves it a filter, as its table says. The help that bun_timeouts_test reads cannot tell those
+# two apart.
+tool_harness_test(
+    name = "bun_flag_probe_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "casecap.bun_flag_probe_test",
+    ],
+    data = [
+        "bun_flag_probe_test.py",
+        "bun_timeouts.py",
+        "bun_timeouts_test.py",
+        "graph.py",
+        "//:.bun-version",
+        "//bazel:bazel_patterns.py",
+        "//bazel:ratchet_moves.py",
+    ],
+    # The test runs four Bun runs at a time.
+    tags = ["cpu:4"],
+    tools = ["bun"],
+)
+
 tool_harness_test(
     name = "bun_timeouts_moves_test",
     size = "small",
