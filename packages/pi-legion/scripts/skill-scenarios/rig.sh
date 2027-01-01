@@ -1518,10 +1518,10 @@ stop_panes() {
 # shellcheck disable=SC2329 # on_exit's trap runs it
 stop_run() {
   local status=$? pid swept=0 cleanup_status=0
-  [ -z "$rpc_fd" ] || { exec {rpc_fd}>&- && rpc_fd=''; } 2>/dev/null || true
   for pid in "$omp_pid" "$entry_pid" "$daemon_pid" "$proxy_pid" "$model_pid" "$dispatch_pid" "$broker_pid" "$github_pid" "$holder_pid" "$command_pid"; do
     [ -z "$pid" ] || { stop_tree "$pid" && wait "$pid" 2>/dev/null || true; }
   done
+  [ -z "$rpc_fd" ] || { exec {rpc_fd}>&- && rpc_fd=''; } 2>/dev/null || true
   [ -z "$session" ] || stop_panes "$session" || cleanup_status=$?
   if [ "$cleanup_status" = 0 ]; then
     [ -z "$R" ] || stop_env_processes "$R" || swept=$?
