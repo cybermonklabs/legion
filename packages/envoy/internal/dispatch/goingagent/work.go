@@ -231,6 +231,7 @@ func (w *Work) carryOut(ctx context.Context) (string, error) {
 		request := w.request(agentwire.KindRoute)
 		request.Step, request.Row, request.Tool, request.Arguments = first+row.Row, &row.PlanRow, row.Tool, row.Arguments
 		refusal := w.write(ctx, request, ends, len(w.run.Rows)-i)
+		w.step = max(w.step, request.Step)
 		switch {
 		case refusal == nil || refusal.Code == apicode.AgentRowSkipped.FrameName():
 		case refusal.Code == apicode.AgentRowWaits.FrameName():
@@ -297,6 +298,13 @@ func (w *Work) write(ctx context.Context, request agentwire.CallRequest, ends ti
 			request.Last = true
 		}
 	}
+}
+
+func (w *Work) noteLost(ctx context.Context, outcome changeplan.Outcome, state string) string {
+	if err := outcome.NoteLost(ctx, w); err != nil {
+		w.a.log().Warn("dispatch: the part of a request that no plan row makes was not judged", append([]any{"run", w.run.ID}, apirefusal.LogFields(err)...)...)
+	}
+	return state
 }
 
 func passing(refusal *agentwire.Error) bool {
@@ -399,11 +407,16 @@ func (w *Work) keep(ctx context.Context, outcome changeplan.Outcome) (string, er
 		if err := json.Unmarshal(answer.Body, &plan); err != nil {
 			return "", fmt.Errorf("the kept plan: %w", err)
 		}
+		w.step = request.Step
 		if len(plan.Run) == 0 {
-			return agentwire.StateWaiting, nil
+			return w.noteLost(ctx, outcome, agentwire.StateWaiting), nil
 		}
-		w.step, w.run.Rows, w.run.RowsWait = request.Step, plan.Run, plan.RowsWait
-		return w.carryOut(ctx)
+		w.run.Rows, w.run.RowsWait = plan.Run, plan.RowsWait
+		state, err := w.carryOut(ctx)
+		if err != nil {
+			return state, err
+		}
+		return w.noteLost(ctx, outcome, state), nil
 	case refusal.Code == apicode.AgentCallRefused.FrameName():
 		w.a.log().Warn("dispatch: a planned change was refused", append([]any{"run", w.run.ID}, apirefusal.LogFields(refusal)...)...)
 		return agentwire.StateDone, w.Reply(ctx, refusedReply)

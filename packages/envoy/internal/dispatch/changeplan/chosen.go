@@ -17,8 +17,16 @@ import (
 // from the catalogue. A chosen operation that keeps an issue's change, as its route declares, is
 // planned by the issue planner, once for all of them; every other one is filled from its route's
 // schema as a call of the dispatch tool. Words for which no write is chosen, or only issue
-// changes, are planned as Plan plans them.
+// changes, are planned as Plan plans them. A plan it builds keeps what Outcome.NoteLost judges.
 func PlanChosen(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) (Outcome, error) {
+	outcome, err := planChosen(ctx, source, request, catalogue)
+	if err == nil && outcome.Proposal != nil && len(outcome.Proposal.Changes) != 0 {
+		outcome.builtFrom = &builtFrom{request: request, catalogue: catalogue}
+	}
+	return outcome, err
+}
+
+func planChosen(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) (Outcome, error) {
 	chosen, folded, err := chooseWrites(ctx, source, request, catalogue)
 	if err != nil {
 		return Outcome{}, err

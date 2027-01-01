@@ -111,6 +111,18 @@ test("change words put the Do row first, hits arriving keep it chosen, and Enter
   }
 });
 
+test("a part of the words that no row makes, noted after the plan, stays in view beside it", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar);
+    const lost = "Not in this plan: “ask the tester to rerun it”. Say it again to add it.";
+    await give(bar, "run-1", "call", { label: lost });
+    expect(runView().textContent).toContain(lost);
+  } finally {
+    bar.restore();
+  }
+});
+
 test("other words put the first hit on top, with Do below it, where Enter opens the hit", async () => {
   const bar = openBar({ hits: [astrolabe] });
   try {

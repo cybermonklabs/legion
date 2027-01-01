@@ -224,6 +224,8 @@ type Outcome struct {
 	Proposal *agentwire.PlanProposal
 	Question string
 	NoChange bool
+
+	builtFrom *builtFrom
 }
 
 type askError struct {

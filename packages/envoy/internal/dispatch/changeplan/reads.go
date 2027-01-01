@@ -171,14 +171,14 @@ func (r reads) Choose(ctx context.Context, source question.ReadSource, group age
 		return "", err
 	}
 	route := found.pick("route")
-	if route == noRoute || chosenLikelihood(found["route"]) < routeFloor {
+	if route == none || chosenLikelihood(found["route"]) < routeFloor {
 		return "", nil
 	}
 	return route, nil
 }
 
 func readOptions(catalogue goingapi.Catalogue, operations []goingapi.Operation) map[string]string {
-	options := map[string]string{noRoute: readsHeld}
+	options := map[string]string{none: readsHeld}
 	for _, operation := range operations {
 		said := summary(operation)
 		if names := answerNames(catalogue, operation.Answer); len(names) != 0 {

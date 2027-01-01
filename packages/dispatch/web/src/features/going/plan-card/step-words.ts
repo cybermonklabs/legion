@@ -36,7 +36,7 @@ const LABEL_KINDS: readonly (readonly [RegExp, StepKind])[] = [
 ];
 
 export function stepKind(label: string, sent: string | undefined): StepKind {
-  if (/^Left out:/u.test(label)) return "left";
+  if (/^(?:Left out|Not in this plan):/u.test(label)) return "left";
   const named = sent === undefined ? undefined : SENT_KINDS[sent];
   if (named !== undefined) return named;
   return LABEL_KINDS.find(([pattern]) => pattern.test(label))?.[1] ?? "other";

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
@@ -135,6 +136,85 @@ func TestAPlanWritesTheRowsAutoReviewApprovedAndWaitsOnlyForTheRest(t *testing.T
 			}
 			if plan < 0 || writes != tc.writes || said[len(said)-1] != "end "+tc.end+" " {
 				t.Fatalf("want a plan, %d writes and the end %q:\n%s", tc.writes, tc.end, strings.Join(said, "\n"))
+			}
+		})
+	}
+}
+
+func TestThePartOfTheWordsThatNoRowMakesIsNotedOnlyAfterThePlanAndItsRows(t *testing.T) {
+	t.Parallel()
+	reads := map[string]string{
+		"/api/v2/projects?limit=200&offset=0": `{"items":[{"key":"DEMO","name":"Demo"}],"total":1}`,
+		"/api/v2/users?limit=200&offset=0":    `{"items":[],"total":0}`,
+		"/api/v2/issues/DEMO-1":               `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
+		"/api/v2/projects/DEMO/labels":        `{"labels":["wontfix"]}`,
+	}
+	const words, part = "label DEMO-1 wontfix and ask the tester to rerun it", "ask the tester to rerun it"
+	yes := map[string]bool{"op:label_add": true, "lost": true}
+	for _, tc := range []struct {
+		name   string
+		answer string
+		writes int
+		end    string
+	}{
+		{"the plan waits for the person", `{"plan":1,"rows":[{"row":0,"tool":"dispatch","arguments":{}}]}`, 0, agentwire.StateWaiting},
+		{"every row was approved", `{"plan":1,"rows":[{"row":0,"tool":"dispatch","arguments":{}}],
+			"run":[{"plan":1,"row":0,"tool":"dispatch","arguments":{}}]}`, 1, agentwire.StateDone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			wire := &fakeWire{}
+			wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+				switch {
+				case request.Kind == agentwire.KindDecision:
+					return agentwire.CallAnswer{Status: 200, Decision: decided(yes, map[string]string{"add:DEMO-1": "wontfix"}, request.Decision)}, nil
+				case request.Kind == agentwire.KindPlan:
+					return agentwire.CallAnswer{Status: 200, Body: []byte(tc.answer)}, nil
+				case request.Kind == agentwire.KindGrant && request.Prose:
+					return agentwire.CallAnswer{Status: 200, Bound: &agentwire.ProseBound{OutputTokens: 4000, Effort: "low"}}, nil
+				case readOf(request) != "":
+					if answer, known := reads[readOf(request)]; known {
+						return agentwire.CallAnswer{Status: 200, Body: []byte(answer)}, nil
+					}
+					t.Errorf("a read of %s the test does not answer", readOf(request))
+					return agentwire.CallAnswer{Status: 404}, nil
+				}
+				return agentwire.CallAnswer{Status: 200}, nil
+			}
+			writer := &boundWriter{written: changeplan.Written{Words: part}}
+			run := agentwire.ClaimedRun{ID: "run-lost", LeaseToken: "lease-lost", Words: words, Line: agentwire.LineDo, Person: "person@example.com"}
+			(&Agent{Wire: wire, Writer: writer}).Work(t.Context(), run)
+			said := wire.said()
+			want := "step model: Not in this plan: “" + part + "”. Say it again to add it."
+			plan, noted := slices.Index(said, "call "+agentwire.KindPlan), slices.Index(said, want)
+			if plan < 0 || said[len(said)-1] != "end "+tc.end+" " || noted < 0 {
+				t.Fatalf("want a plan, the line %q and the end %q:\n%s", want, tc.end, strings.Join(said, "\n"))
+			}
+			writes := 0
+			for at, line := range said {
+				if line == "write row 0" {
+					writes++
+					if at > noted {
+						t.Errorf("the row was written after the part no row makes was noted:\n%s", strings.Join(said, "\n"))
+					}
+				}
+			}
+			if noted < plan || writes != tc.writes {
+				t.Errorf("want the part no row makes noted after the plan and its %d writes:\n%s", tc.writes, strings.Join(said, "\n"))
+			}
+			steps := map[string]int{}
+			for _, e := range wire.seen() {
+				switch {
+				case e.call != nil && (e.call.Kind == agentwire.KindPlan || e.call.Row != nil):
+					steps[e.String()] = e.call.Step
+				case e.step != nil && e.String() == want:
+					steps["note"] = e.step.Step
+				}
+			}
+			for line, step := range steps {
+				if line != "note" && step >= steps["note"] {
+					t.Errorf("the note is step %d, and %s is step %d; want the note in a step of its own after it", steps["note"], line, step)
+				}
 			}
 		})
 	}
