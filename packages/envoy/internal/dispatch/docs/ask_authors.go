@@ -212,15 +212,15 @@ func storableID(id string) bool {
 	return id != "" && strings.IndexByte(id, 0) < 0
 }
 
-const askAuthorsStatement = `
+const insertAskAuthors = `
 	insert into doc_ask_block_authors (artifact_id, block_id, actor)
 	select $1::uuid, block, actor from unnest($2::text[], $3::jsonb[]) as author(block, actor)
-	on conflict (artifact_id, block_id_key(block_id)) do nothing`
+	on conflict (artifact_id, block_id_key(block_id)) do `
 
-const chosenAskAuthorsStatement = `
-	insert into doc_ask_block_authors (artifact_id, block_id, actor)
-	select $1::uuid, block, actor from unnest($2::text[], $3::jsonb[]) as author(block, actor)
-	on conflict (artifact_id, block_id_key(block_id)) do update set actor = excluded.actor`
+const (
+	askAuthorsStatement       = insertAskAuthors + `nothing`
+	chosenAskAuthorsStatement = insertAskAuthors + `update set actor = excluded.actor`
+)
 
 func askAuthorsArgs(room string, authors map[string]model.Actor) ([]any, []string, error) {
 	blocks := make([]string, 0, len(authors))

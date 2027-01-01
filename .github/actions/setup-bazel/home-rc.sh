@@ -29,7 +29,6 @@ cp -- "$here/downloader.cfg" "$config"
     echo 'common:ci --repo_env=GOPROXY=https://proxy.golang.org|direct'
     printf 'common --build_metadata=COMMIT_SHA=%s\n' "$TESTED_SHA"
     echo "common --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion"
-    # Some jobs check out the workflow's commit alone, which then stands in for the tested one.
     dated=$TESTED_SHA
     git cat-file -e "$dated^{commit}" 2> /dev/null || dated=HEAD
     if previous=$(bash "$here/day-old-release.sh" "$dated"); then
