@@ -1291,12 +1291,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		err = m.StartTaskProcessWithRecoveryNotice(starting, startBinding, recoverNotice, confirm, prepare)
 	}
-	if now := m.View().Claim; outsideTask && supervise.IsGone(now.State) {
-		// A later pass ties a gone claim to a launch only through the launch's process, which a start
-		// refused before its process never has. A gone claim starts nothing, so this start ended it.
-		if noticeErr := w.noticeTaskLaunchFailure(ctx, now, launch); noticeErr != nil {
-			return errors.Join(err, noticeErr)
-		}
+	if outsideTask && errors.Is(err, supervise.ErrLaunchesRanOut) {
+		err = errors.Join(err, w.noticeTaskLaunchFailure(ctx, m.View().Claim, launch))
 	}
 	if errors.Is(err, supervise.ErrStopHolds) {
 		return nil

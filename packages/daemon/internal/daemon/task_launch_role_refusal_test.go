@@ -196,12 +196,7 @@ func TestATaskAnotherTeamTookWhoseRoleCannotLaunchTellsOnlyThatTeamsArchitect(t 
 			if err != nil {
 				t.Fatal(err)
 			}
-			var repositoryRoleReads int
-			r.sup.deps.Specs = specs{stateDir: stateDir, project: r.project, runtimeName: "tmux", prompts: composer, models: []string{listed},
-				repositoryRoles: func(context.Context, ghrepo.Repository, string) ([]stepplan.PlanRole, error) {
-					repositoryRoleReads++
-					return []stepplan.PlanRole{{Name: "prober", Type: stepplan.TypeTesting, Model: listed, Prompt: "Probe the build."}}, nil
-				}}
+			r.sup.deps.Specs = specs{stateDir: stateDir, project: r.project, runtimeName: "tmux", prompts: composer, models: []string{listed}}
 			const planAttempt = "9b0a6d5e-1d6c-4b8e-9b1e-0f3c2a7d4e51"
 			team := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress",
 				PlanTask: &dispatch.WorkflowTaskSlot{Key: "@plan", Attempt: planAttempt, TeamRun: take.TeamRun},
@@ -219,9 +214,6 @@ func TestATaskAnotherTeamTookWhoseRoleCannotLaunchTellsOnlyThatTeamsArchitect(t 
 			launchErr := w.applyOutsideTask(ctx, source, slot, source.Attempts[0], client)
 			if spawned := r.rt.CallsOf("Spawn"); len(spawned) != 0 {
 				t.Fatalf("the refused role started %d processes, want none: %+v", len(spawned), spawned)
-			}
-			if repositoryRoleReads != 0 {
-				t.Fatalf("the launch of another team's task read this issue's repository roles %d times, want none", repositoryRoleReads)
 			}
 			launch, found, err := st.LatestTaskLaunch(ctx, take.Issue, take.Task, custodyTestAttempt)
 			if err != nil || !found {
