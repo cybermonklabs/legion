@@ -1,0 +1,17 @@
+# nats-role-listener-mail-look-not-imported: the containment cut crosses no look for one of the streams of role mail into CLIENTS, so a listener on a hub without a role service gets no answer and cannot know that there is none.
+# package: ./natslayout/
+# must fail: TestEachRightOfAListenerOnTheRoleServiceHasARouteAtEveryStep
+# must fail: TestROLEImportsExactlyTheRoleStorageGrant
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -275,7 +275,7 @@
+ 			return Layout{}, err
+ 		}
+ 		for _, entry := range listener.Publish {
+-			if stream := calledStream(entry); stream != "" {
++			if stream := calledStream(entry); stream != "" && stream != topology.RoleMailStream(3).Name() {
+ 				b.service(holder(stream), ClientsAccount, entry, Response{})
+ 			}
+ 		}
