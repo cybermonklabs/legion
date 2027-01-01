@@ -75,10 +75,10 @@ const Window = 72 * time.Hour
 // A message that has a target, which reaches a session only through a delivery attempt to it, is
 // marked Targeted, whatever its target names and however else it reached the list, at the present
 // and at a cut alike (model.SessionAnswer.Targeted).
-// A session that a session_projects pair, a session_reached_projects pair, a credential it used
-// (agent_sessions) or the listener's stored list places in a private project viewer does not see
-// lists nothing, unless viewer is that session; one that none of them places there keeps its list but
-// for the messages with no issue that viewer may not read (readableMessage).
+// A session that a session_projects pair, a session_reached_projects pair or a credential it used
+// (agent_sessions) places in a private project viewer does not see lists nothing, unless viewer is
+// that session; one that none of them places there keeps its list but for the messages with no issue
+// that viewer may not read (readableMessage).
 // A post on a file of such a session's conversation is left out of every other session's list by
 // the same rule. List reads in one repeatable-read snapshot, so the session's place and the items
 // are of the same moment.

@@ -3,11 +3,11 @@
 # must fail: TestAMailboxThatIsOnlyAskedForLeavesItsRoomToUnreadMail
 --- a/packages/envoy/internal/catchup/calls/mail.go
 +++ b/packages/envoy/internal/catchup/calls/mail.go
-@@ -208,7 +208,6 @@
- 	for i := len(picked) - 1; len(picked) > replacedMax; i-- {
- 		if onlyAsked[picked[i].Session] {
- 			picked = slices.Delete(picked, i, i+1)
--			more++
+@@ -254,7 +254,6 @@
+ 	for i := len(open) - 1; len(open) > replacedMax; i-- {
+ 		if open[i].onlyAsked {
+ 			open = slices.Delete(open, i, i+1)
+-			left++
  		}
  	}
- 	return picked, more + uint64(len(names)), nil
+ 	for _, each := range open {
