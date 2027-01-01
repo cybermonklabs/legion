@@ -10,7 +10,6 @@ import type {
 import { onlineManager, QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, type RefObject, useEffect, useRef } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { displayTree } from "../../../__tests__/display-trees";
