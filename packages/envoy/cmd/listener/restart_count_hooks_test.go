@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -18,8 +19,11 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1303,4 +1307,769 @@ func TestASessionLeavesTheGaugeOnceARestartFindsItsConsumer(t *testing.T) {
 		t.Fatalf("the restart whose update is answered = %+v, want a pull", next)
 	}
 	requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0, consumerMissingMetric: missing + 1})
+}
+
+func (r *restartRig) goneAtItsDelete(t *testing.T) *jetstream.ConsumerInfo {
+	t.Helper()
+	r.follows(t, heldAdded)
+	r.starts(t)
+	gone, consumers := r.info(t), r.deps.consumers.consumers
+	if _, err := r.harness.registry.Remove(testwait.Context(t), landedCreateSession, []string{heldAdded}, store.RoleReleaseAuthority{}, nil); err != nil {
+		t.Fatalf("drop the added topic: %v", err)
+	}
+	consumers.SetUpdateFault(func(string) error {
+		consumers.SetUpdateFault(nil)
+		r.vanishes(t)
+		consumers.SetDeleteSendFault(func(string) error { return bus.ErrRequestLostWithConnection })
+		return nil
+	})
+	if failed := r.restart(t); failed.pull != nil || !failed.start.CreatedAt.IsZero() {
+		t.Fatalf("the plant did not take: the restart that lost its connection = %+v", failed)
+	}
+	consumers.SetDeleteSendFault(nil)
+	return gone
+}
+
+func (r *restartRig) startsAtFilterUpdate(t *testing.T, does func()) {
+	t.Helper()
+	consumers, did := r.deps.consumers.consumers, false
+	consumers.SetUpdateFault(func(string) error {
+		consumers.SetUpdateFault(nil)
+		does()
+		did = true
+		return nil
+	})
+	r.starts(t)
+	if !did {
+		t.Fatal("the plant did not take: the restart did not update its consumer's filter")
+	}
+}
+
+func (r *restartRig) stopsElsewhere(t *testing.T, landed bool) (before *jetstream.ConsumerInfo) {
+	t.Helper()
+	r.holdsMessage(t)
+	before = r.info(t)
+	other := r.otherProcess(t, r.mode)
+	if landed {
+		r.createThrough(t, other, before.Config, before.AckFloor.Stream+1, before.Config.FilterSubjects, answerLost)
+		other.SetInfoFault(func(name string) error {
+			if name == before.Name {
+				return nil
+			}
+			return errors.New("the created consumer was not read")
+		})
+	} else {
+		other.SetCreateFault(func(string) error { return errors.New("the create was not sent") })
+	}
+	if start, err := other.RestartAtFloor(testwait.Context(t), landedCreateSession, before.Config.FilterSubjects); err == nil {
+		t.Fatalf("the plant did not take: the other process finished its replacement: %+v", start)
+	}
+	return before
+}
+
+func (r *restartRig) registrationFails(t *testing.T) {
+	t.Helper()
+	consumers := r.deps.consumers.consumers
+	consumers.SetCreateFault(func(string) error { return errCreateRefused })
+	consumers.SetUpdateFault(func(string) error { return errCreateRefused })
+	defer consumers.SetCreateFault(nil)
+	defer consumers.SetUpdateFault(nil)
+	if code := serveReconnectRoute(t, r.sessionConsumerRig, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(landedCreateSession, "epoch-1", heldAdded)).Code; code == http.StatusOK {
+		t.Fatal("the plant did not take: the registration that could not write the consumer was answered 200")
+	}
+}
+
+func (r *restartRig) failsAtItsCreate(t *testing.T) {
+	t.Helper()
+	consumers, refused := r.deps.consumers.consumers, 0
+	consumers.SetCreateFault(func(string) error { refused++; return errCreateRefused })
+	defer consumers.SetCreateFault(nil)
+	if failed := r.restart(t); failed.pull != nil || !failed.start.CreatedAt.IsZero() || refused == 0 {
+		t.Fatalf("the plant did not take: the relay's start = %+v after %d refused creates, want it to fail at one", failed, refused)
+	}
+}
+
+func (r *restartRig) losesNextAnswer(t *testing.T, start uint64, before func()) {
+	t.Helper()
+	config := r.info(t).Config
+	r.createThen(t, config, start, config.FilterSubjects, func() error {
+		before()
+		return answerLost()
+	})
+}
+
+func (r *restartRig) endsDuringARestart(t *testing.T, told bool) {
+	t.Helper()
+	r.holdsMessage(t)
+	before := r.info(t)
+	r.run = r.nextRun(t, true)
+	r.reads(t, byStart)
+	ctx, cancel := context.WithCancelCause(testwait.Context(t))
+	defer cancel(nil)
+	consumers := r.deps.consumers.consumers
+	r.losesNextAnswer(t, before.AckFloor.Stream+1, func() {
+		consumers.SetInfoFault(func(name string) error {
+			if r.mode == consumernames.ModeFresh && name == before.Name {
+				return nil
+			}
+			return errors.New("the created consumer was not read")
+		})
+		r.ends(t)
+		if told {
+			cancel(relayCancelSessionGone)
+		}
+	})
+	if _, pull, _ := r.relays.restart(ctx, r.run); pull != nil {
+		t.Fatal("the plant did not take: the restart of an ended session opened a pull")
+	}
+	r.restarted(t, byStart)
+	consumers.SetInfoFault(nil)
+	r.relays.runExited(r.run, relayCancelSessionGone)
+	r.deletes(t)
+}
+
+func (r *restartRig) deleteReadsNothing(t *testing.T) {
+	t.Helper()
+	consumers := r.deps.consumers.consumers
+	consumers.SetInfoFault(func(string) error { return errors.New("the consumer was not read") })
+	defer consumers.SetInfoFault(nil)
+	if done := r.deps.consumers.tryDelete(testwait.Context(t), r.deps, landedCreateSession, nil); done != consumerFailed {
+		t.Fatalf("the plant did not take: the delete whose read of the consumer failed ended %v", done)
+	}
+}
+
+func restartRows() []restartRow {
+	const redeliver, lost, repair, other = consumerRestartRedeliver, consumerRestartLost, consumerRestartRepair, metrics.Other
+	return []restartRow{
+		{name: "the relay starts again and keeps the consumer", play: func(t *testing.T, r *restartRig) { r.starts(t); r.starts(t) }},
+		{name: "the relay's restart replaces the consumer", want: []countedRestart{{reason: redeliver, raises: true}}, play: func(t *testing.T, r *restartRig) { r.holdsMessage(t); r.starts(t) }},
+		{name: "the relay's first start replaces the consumer it reads", want: []countedRestart{{reason: redeliver, raises: true}}, play: func(t *testing.T, r *restartRig) {
+			r.takesOver()
+			r.holdsMessage(t)
+			r.starts(t)
+		}},
+		{name: "the relay's first start on the gain's list gives the consumer the filter of a new release", play: func(t *testing.T, r *restartRig) {
+			listed := r.info(t)
+			filters := listed.Config.FilterSubjects
+			r.takesOver()
+			r.filtersOn(t, contracts.TopicForms(r.agent))
+			r.lists(r.info(t))
+			r.starts(t)
+			if got := r.info(t); !got.Created.Equal(listed.Created) || !slices.Equal(got.Config.FilterSubjects, filters) {
+				t.Errorf("the relay's start left the consumer created at %s on %v, want the one created at %s on %v", got.Created, got.Config.FilterSubjects, listed.Created, filters)
+			}
+		}},
+		{name: "a registration makes the consumer that vanished", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) { r.vanishes(t); r.registers(t) }},
+		{name: "the relay finds none, and a registration makes one", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) { r.vanishes(t); r.findsNone(t); r.registers(t) }},
+		{name: "the relay takes the session over, finds none and fails, and makes the consumer later", only: consumernames.ModeFresh, want: []countedRestart{{reason: lost, raises: true}}, play: func(t *testing.T, r *restartRig) {
+			before := r.info(t)
+			r.vanishes(t)
+			other := r.otherProcess(t, r.mode)
+			other.SetCreateFault(func(string) error { return errors.New("the create was not sent") })
+			if start, err := other.Ensure(testwait.Context(t), landedCreateSession, before.Config.FilterSubjects, 0); err == nil {
+				t.Fatalf("the plant did not take: the other process's create = %+v", start)
+			}
+			r.takesOver()
+			r.failsAtItsCreate(t)
+			r.starts(t)
+		}},
+		{name: "the relay takes the session over with its restart's start kept, fails, and makes the consumer later", only: consumernames.ModeFixed, want: []countedRestart{{reason: lost, raises: true}}, play: func(t *testing.T, r *restartRig) {
+			r.holdsMessage(t)
+			r.failsAtItsCreate(t)
+			r.takesOver()
+			r.failsAtItsCreate(t)
+			r.starts(t)
+		}},
+		{name: "the relay's replacement is refused twice, and made by its third pass", want: []countedRestart{{reason: redeliver, raises: true}}, play: func(t *testing.T, r *restartRig) {
+			r.holdsMessage(t)
+			r.failsAtItsCreate(t)
+			r.failsAtItsCreate(t)
+			r.starts(t)
+		}},
+		{name: "the relay's first look finds none, and a registration makes one", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
+			r.takesOver()
+			r.vanishes(t)
+			r.findsNone(t)
+			r.registers(t)
+		}},
+		{name: "a registration makes the consumer that vanished, and its create gets no answer", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
+			r.losesNextAnswer(t, 1, func() {})
+			r.vanishes(t)
+			r.registers(t)
+		}},
+		{name: "a repair makes the consumer that vanished, and its create gets no answer", want: []countedRestart{{reason: repair, from: byRepair}}, play: func(t *testing.T, r *restartRig) {
+			r.losesNextAnswer(t, 1, func() {})
+			r.vanishes(t)
+			r.reads(t, byRepair)
+			r.deps.consumers.repairRegistered(testwait.Context(t), r.deps, landedCreateSession, 0, repairAfterRegistration)
+		}},
+		{name: "the relay's restart gets no answer to its create, and a read outside the lock finds the consumer first", want: []countedRestart{{reason: redeliver, raises: true}}, play: func(t *testing.T, r *restartRig) {
+			r.holdsMessage(t)
+			r.losesNextAnswer(t, r.info(t).AckFloor.Stream+1, func() {
+				r.info(t)
+				storeAs(t, r.relayRig, landedCreateSession, "unsent-")
+			})
+			r.starts(t)
+		}},
+		{name: "the relay's restart gets no answer to its create, and that create lands before a later one is refused", only: consumernames.ModeFixed, want: []countedRestart{{reason: redeliver, from: byEarlierStart, raises: true}}, play: func(t *testing.T, r *restartRig) {
+			r.holdsMessage(t)
+			before := r.info(t)
+			r.reads(t, byEarlierStart)
+			consumers := r.deps.consumers.consumers
+			consumers.SetCreateFault(func(string) error { consumers.SetCreateFault(nil); return answerLost() })
+			if first := r.restart(t); first.pull != nil {
+				t.Fatalf("the plant did not take: the restart whose create got no answer = %+v", first)
+			}
+			r.restarted(t, byEarlierStart)
+			if _, err := r.harness.registry.Upsert(store.Interest{SessionID: landedCreateSession}, []string{heldAdded}); err != nil {
+				t.Fatalf("store another topic for the session: %v", err)
+			}
+			r.reads(t, byStart)
+			r.createThen(t, before.Config, before.AckFloor.Stream+1, before.Config.FilterSubjects, func() error { return nil })
+			if second := r.restart(t); second.pull != nil {
+				t.Fatalf("the plant did not take: the restart whose create was refused = %+v", second)
+			}
+		}},
+		{name: "the relay's first look finds its own create after another process read that consumer", only: consumernames.ModeFresh, play: func(t *testing.T, r *restartRig) {
+			before := r.stopsElsewhere(t, false)
+			r.takesOver()
+			r.createThen(t, before.Config, before.AckFloor.Stream+1, before.Config.FilterSubjects, func() error {
+				r.info(t)
+				storeAs(t, r.relayRig, landedCreateSession, "unsent-")
+				return answerLost()
+			})
+			r.starts(t)
+			if view, _ := r.relayOf(landedCreateSession); view.boundary != r.read[byStart] {
+				t.Errorf("the relay's boundary is %d, want %d, read for the create", view.boundary, r.read[byStart])
+			}
+		}},
+		{name: "a registration finds none and fails after the gain listed the consumer, and another process makes one", only: consumernames.ModeFixed, want: []countedRestart{{reason: lost}}, play: func(t *testing.T, r *restartRig) {
+			listed := *r.info(t)
+			listed.NumAckPending = 0
+			r.lists(&listed)
+			r.vanishes(t)
+			r.registrationFails(t)
+			if first := r.restart(t); first.pull == nil || !first.start.CreatedAt.Equal(listed.Created) {
+				t.Fatalf("the relay's first start = %+v, want a pull on the consumer that the gain listed, created at %s", first, listed.Created)
+			}
+			r.findsNone(t)
+			if start, err := r.otherProcess(t, r.mode).Ensure(testwait.Context(t), landedCreateSession, listed.Config.FilterSubjects, 0); err != nil || !start.Created {
+				t.Fatalf("the plant did not take: the other process's create = %+v, %v", start, err)
+			}
+		}},
+		{name: "a registration fails after the gain listed another process's consumer, and that process replaces it again", want: []countedRestart{{reason: other, from: byEarlierStart}, {reason: other}}, play: func(t *testing.T, r *restartRig) {
+			r.replacedElsewhere(t)
+			listed := *r.info(t)
+			listed.NumAckPending = 0
+			r.lists(&listed)
+			r.registrationFails(t)
+			r.starts(t)
+			r.read[byEarlierStart] = r.read[byStart]
+			r.replacedElsewhere(t)
+			r.starts(t)
+		}},
+		{name: "the session ends during a restart whose create gets no answer, the relay is told, and a delete finds the consumer", want: []countedRestart{{reason: redeliver}}, play: func(t *testing.T, r *restartRig) {
+			r.endsDuringARestart(t, true)
+		}},
+		{name: "the session ends during a restart whose create gets no answer, the relay is not told, and a delete finds the consumer", want: []countedRestart{{reason: redeliver}}, play: func(t *testing.T, r *restartRig) {
+			r.endsDuringARestart(t, false)
+		}},
+		{name: "the session ends during a restart whose create is answered, another process replaces that consumer, and a delete finds it", want: []countedRestart{{reason: other, raises: true}}, play: func(t *testing.T, r *restartRig) {
+			r.holdsMessage(t)
+			r.run = r.nextRun(t, true)
+			r.reads(t, byStart)
+			r.deps.consumers.consumers.SetCreateFault(func(string) error {
+				r.deps.consumers.consumers.SetCreateFault(nil)
+				r.ends(t)
+				return nil
+			})
+			if _, pull, _ := r.relays.restart(testwait.Context(t), r.run); pull != nil {
+				pull.Stop()
+			}
+			r.restarted(t, byStart)
+			r.relays.runExited(r.run, relayCancelSessionGone)
+			r.replacedElsewhere(t)
+			r.deletes(t)
+		}},
+		{name: "a registration makes the consumer, and the session bucket is made again without the session", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
+			r.vanishes(t)
+			r.registers(t)
+			r.losesTheSessionBucket(t)
+			r.pruneLate()
+		}},
+		{name: "a relay that ends before its first start writes the record of the last run", want: []countedRestart{{reason: other, from: beforeRow}}, play: func(t *testing.T, r *restartRig) {
+			r.relays.runExited(r.run, relayCancelTermEnded)
+			next := r.nextRun(t, false)
+			r.replacedElsewhere(t)
+			r.registers(t)
+			r.relays.runExited(next, relayCancelTermEnded)
+			r.ends(t)
+			r.deletes(t)
+		}},
+		{name: "the session returns and moves away again before a relay runs, and the record names the last run", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
+			r.relays.runExited(r.run, relayCancelNotOurs)
+			registeredElsewhere(t, r.outcomeRig, landedCreateSession)
+			r.registers(t)
+			r.vanishes(t)
+			r.registers(t)
+			registeredElsewhere(t, r.outcomeRig, landedCreateSession)
+			r.ends(t)
+		}},
+		{name: "the relay is told of none, and then finds the same consumer", play: func(t *testing.T, r *restartRig) {
+			r.deps.consumers.consumers.SetInfoFault(func(string) error { return bus.ErrSessionConsumerNotFound })
+			r.findsNone(t)
+			r.deps.consumers.consumers.SetInfoFault(nil)
+			r.starts(t)
+		}},
+		{name: "another process replaces the consumer, and the relay finds it", want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) { r.replacedElsewhere(t); r.starts(t) }},
+		{name: "another process replaces the consumer, and a registration finds it", want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) { r.replacedElsewhere(t); r.registers(t) }},
+		{name: "another process makes the consumer that vanished between a registration's two reads", only: consumernames.ModeFresh, window: windowMadeBetweenReads, want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
+			gone := r.info(t)
+			r.vanishes(t)
+			other := r.otherProcess(t, r.mode)
+			consumers := r.deps.consumers.consumers
+			consumers.SetInfoFault(func(name string) error {
+				if name != gone.Name {
+					return nil
+				}
+				consumers.SetInfoFault(nil)
+				if start, err := other.Ensure(testwait.Context(t), landedCreateSession, gone.Config.FilterSubjects, 0); err != nil || !start.Created {
+					t.Errorf("the plant did not take: the other process's create = %+v, %v", start, err)
+				}
+				return nil
+			})
+			r.registers(t)
+		}},
+		{name: "a registration makes the consumer that vanished, and its next read of the session's record is refused", only: consumernames.ModeFresh, window: windowMadeBetweenReads, want: []countedRestart{{reason: other, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
+			const read = "$JS.API.STREAM.MSG.GET.KV_" + consumernames.SessionBucket
+			gone := r.info(t)
+			r.vanishes(t)
+			r.reads(t, byRegistration)
+			r.stall.pass(consumernames.SentinelKey)
+			consumers := r.deps.consumers.consumers
+			consumers.SetInfoFault(func(name string) error {
+				if name == gone.Name {
+					consumers.SetInfoFault(nil)
+					r.stall.stallFirst(1, read)
+				}
+				return nil
+			})
+			answered := make(chan int, 1)
+			go func() {
+				answered <- serveReconnectRoute(t, r.sessionConsumerRig, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(landedCreateSession, "epoch-1")).Code
+			}()
+			dropped := testwait.Next(t, "the registration to read the session's record after it found no consumer", &r.stall.dropped, func(request droppedRequest) bool { return request.subject == read })
+			answerDropped(t, r.admin, dropped, leaderlessStreamAnswer)
+			if code := testwait.Receive(t, "the registration to answer", answered); code != http.StatusOK {
+				t.Fatalf("the registration whose read was refused answered %d, want it to make the consumer", code)
+			}
+		}},
+		{name: "another process replaces the consumer between a restart's two reads, and the relay does not pause", only: consumernames.ModeFresh, want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
+			r.holdsMessage(t)
+			before := r.info(t)
+			other := r.otherProcess(t, r.mode)
+			consumers := r.deps.consumers.consumers
+			consumers.SetInfoFault(func(name string) error {
+				if name != before.Name {
+					return nil
+				}
+				consumers.SetInfoFault(nil)
+				if start, err := other.RestartAtFloor(testwait.Context(t), landedCreateSession, before.Config.FilterSubjects); err != nil || start.Name == before.Name {
+					t.Errorf("the plant did not take: the other process's restart = %+v, %v", start, err)
+				}
+				return nil
+			})
+			r.starts(t)
+		}},
+		{name: "a registration finds none and cannot read the stream, and another process makes the consumer before it tries again", want: []countedRestart{{reason: lost}}, play: func(t *testing.T, r *restartRig) {
+			const read = "$JS.API.STREAM.INFO." + bus.Stream
+			gone := r.info(t)
+			r.vanishes(t)
+			other := r.otherProcess(t, r.mode)
+			resumes := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"topics":[],"delivery":{"consumer":true,"epoch":"epoch-1","resume":{"stream_id":%q,"seq":%d}}}`,
+				landedCreateSession, r.streamID(t), gone.AckFloor.Stream)
+			consumers := r.deps.consumers.consumers
+			consumers.SetInfoFault(func(name string) error {
+				if name == gone.Name {
+					consumers.SetInfoFault(nil)
+					r.stall.stallFirst(1, read)
+				}
+				return nil
+			})
+			answered := make(chan int, 1)
+			go func() {
+				answered <- serveReconnectRoute(t, r.sessionConsumerRig, http.MethodPost, "/v1/interests/subscribe", resumes).Code
+			}()
+			dropped := testwait.Next(t, "the registration to read the stream after it found no consumer", &r.stall.dropped, func(request droppedRequest) bool { return request.subject == read })
+			if start, err := other.Ensure(testwait.Context(t), landedCreateSession, gone.Config.FilterSubjects, 0); err != nil || !start.Created {
+				t.Fatalf("the plant did not take: the other process's create = %+v, %v", start, err)
+			}
+			answerDropped(t, r.admin, dropped, leaderlessStreamAnswer)
+			if code := testwait.Receive(t, "the registration to answer", answered); code != http.StatusOK {
+				r.registers(t)
+			}
+		}},
+		{name: "another process stops before its replacement's create, and a registration makes that consumer", only: consumernames.ModeFresh, want: []countedRestart{{reason: other, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
+			r.stopsElsewhere(t, false)
+			r.registers(t)
+		}},
+		{name: "another process stops after its replacement's create, and the relay's start takes that consumer", only: consumernames.ModeFresh, want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
+			r.stopsElsewhere(t, true)
+			r.starts(t)
+		}},
+		{name: "an older run's start writes the record while a newer run waits", want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
+			r.replacedElsewhere(t)
+			r.registers(t)
+			r.nextRun(t, true)
+		}},
+		{name: "an answer that gives the consumer no creation time is no look", play: func(t *testing.T, r *restartRig) {
+			r.relays.looks.look(landedCreateSession, consumerLook{by: lookRepair, steps: []bus.SessionConsumerStep{{Kind: bus.ConsumerFound}}})
+		}},
+		{name: "a repair makes the consumer that vanished during a registration", want: []countedRestart{{reason: repair, from: byRepair}}, play: func(t *testing.T, r *restartRig) {
+			r.deps.consumers.afterRepairPlan = func() { r.deps.consumers.afterRepairPlan = nil; r.vanishes(t); r.reads(t, byRepair) }
+			r.registers(t)
+		}},
+		{name: "a repair makes the consumer, and the session ends before any relay of it ran", want: []countedRestart{{reason: repair, from: byRepair, noRelay: true}}, play: func(t *testing.T, r *restartRig) {
+			r.takesOver()
+			r.registers(t)
+			r.vanishes(t)
+			r.reads(t, byRepair)
+			r.deps.consumers.repairRegistered(testwait.Context(t), r.deps, landedCreateSession, 0, repairAfterRegistration)
+			r.ends(t)
+			r.deletes(t)
+		}},
+		{name: "a repair after a delete makes the consumer", want: []countedRestart{{reason: repair, from: byRepair}}, play: func(t *testing.T, r *restartRig) {
+			entry := r.recordNow(t)
+			r.ends(t)
+			r.deps.consumers.beforeDeleteRepair = func(string) {
+				r.deps.consumers.beforeDeleteRepair = nil
+				r.returnsElsewhere(t, entry)
+				r.reads(t, byRepair)
+			}
+			r.deletes(t)
+		}},
+		{name: "a repair after a delete makes the consumer, and the ended session is due to be forgotten between the two", want: []countedRestart{{reason: repair, from: byRepair}}, play: func(t *testing.T, r *restartRig) {
+			r.endsAndReturnsUnderItsDelete(t, r.pruneLate)
+			r.deletes(t)
+		}},
+		{name: "a repair after a delete makes the consumer, and the ended session is due to be forgotten while that delete waits for the session's lock", want: []countedRestart{{reason: repair, from: byRepair}}, play: func(t *testing.T, r *restartRig) {
+			r.endsAndReturnsUnderItsDelete(t, func() {})
+			locks := &r.deps.consumers.locks
+			unlock := locks.lock(landedCreateSession)
+			queued := make(chan error, 1)
+			go func() {
+				defer unlock()
+				queued <- testwait.InHelper(t.Name(), "the delete to wait for the session's lock", func() bool {
+					locks.mu.Lock()
+					defer locks.mu.Unlock()
+					return locks.locks[landedCreateSession].users == 2
+				})
+				r.pruneLate()
+			}()
+			r.deletes(t)
+			if err := testwait.Receive(t, "the delete's wait for the lock", queued); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "a delete finds the consumer that another process made", want: []countedRestart{{reason: other, from: beforeRow}}, play: func(t *testing.T, r *restartRig) { r.replacedElsewhere(t); r.ends(t); r.deletes(t) }},
+		{name: "a delete reads the consumer and fails, and its retry finds none", want: []countedRestart{{reason: other, from: beforeRow}}, play: func(t *testing.T, r *restartRig) {
+			r.replacedElsewhere(t)
+			made := r.info(t).Name
+			r.ends(t)
+			r.deps.consumers.consumers.SetDeleteSendFault(func(string) error { return errors.New("the delete was not sent") })
+			if done := r.deps.consumers.tryDelete(testwait.Context(t), r.deps, landedCreateSession, nil); done != consumerFailed {
+				t.Fatalf("the plant did not take: the first delete ended %v, want a failure", done)
+			}
+			r.deps.consumers.consumers.SetDeleteSendFault(nil)
+			if err := r.harness.client.JS().DeleteConsumer(bus.Stream, made); err != nil {
+				t.Fatalf("delete the consumer before the retry: %v", err)
+			}
+			r.deletes(t)
+		}},
+		{name: "a registration and then a repair make the consumer before the relay's next start", want: []countedRestart{{reason: lost, from: byRegistration}, {reason: repair, from: byRepair}}, play: func(t *testing.T, r *restartRig) {
+			r.vanishes(t)
+			r.registers(t)
+			r.vanishes(t)
+			r.reads(t, byRepair)
+			r.deps.consumers.repairRegistered(testwait.Context(t), r.deps, landedCreateSession, 0, repairAfterRegistration)
+		}},
+		{name: "a registration makes the consumer, the session ends, and another listener deletes it", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
+			r.vanishes(t)
+			r.registers(t)
+			r.ends(t)
+			r.sweeps(t, nil)
+		}},
+		{name: "a registration makes the consumer after the relay's end, the session ends, and the listener loses the lease", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
+			r.relays.runExited(r.run, relayCancelTermEnded)
+			r.vanishes(t)
+			r.registers(t)
+			r.ends(t)
+			r.awaitEnded(t)
+			r.losesTheLease(t)
+			r.vanishes(t)
+			r.prunesAlone(t)
+		}},
+		{name: "a registration makes the consumer after the relay's end, the listener loses the lease, and the session ends", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
+			r.relays.runExited(r.run, relayCancelTermEnded)
+			r.vanishes(t)
+			r.registers(t)
+			r.losesTheLease(t)
+			r.ends(t)
+			testwait.Eventually(t, "the standby to forget the session at its end", func() bool { return !r.relays.looks.remembers(landedCreateSession) })
+			r.vanishes(t)
+		}},
+		{name: "a registration makes the consumer, and the session ends once the hub refuses this listener its consumers", want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
+			r.vanishes(t)
+			r.registers(t)
+			r.ends(t)
+			r.deps.consumers.grantMu.Lock()
+			r.deps.consumers.noGrantUntil = r.fake.Now().Add(24 * time.Hour)
+			r.deps.consumers.grantMu.Unlock()
+			r.sweeps(t, newSessionConsumerSweep(nil, r.deps.consumers, r.harness.sessions, r.deps, r.relays, r.harness.config.logger))
+		}},
+		{name: "the session moves away and back", play: func(t *testing.T, r *restartRig) {
+			registeredElsewhere(t, r.outcomeRig, landedCreateSession)
+			r.replacedElsewhere(t)
+			r.registers(t)
+		}},
+		{name: "the session moves away and back, and this listener hears neither change", play: func(t *testing.T, r *restartRig) {
+			r.relays.stopChange()
+			registeredElsewhere(t, r.outcomeRig, landedCreateSession)
+			r.replacedElsewhere(t)
+			r.registers(t)
+		}},
+		{name: "a move heard only after the return keeps what the return found", want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
+			r.relays.stopChange()
+			moves := make(chan session.Change, 8)
+			t.Cleanup(r.harness.sessions.OnChange(func(change session.Change) {
+				if change.Entry != nil && change.Entry.MachineID == elsewhereMachine {
+					moves <- change
+				}
+			}))
+			registeredElsewhere(t, r.outcomeRig, landedCreateSession)
+			r.registers(t)
+			r.relays.onChange(testwait.Receive(t, "the change of the move", moves))
+			r.replacedElsewhere(t)
+			r.starts(t)
+		}},
+		{name: "the session ends, its consumer is deleted, and it registers again", play: func(t *testing.T, r *restartRig) { r.ends(t); r.deletes(t); r.registers(t) }},
+		{name: "the session ends, another listener deletes its consumer, and it registers again", play: func(t *testing.T, r *restartRig) { r.vanishes(t); r.ends(t); r.registers(t) }},
+		{name: "the session ends, another listener reserves its consumer's delete and stops, and it registers again", only: consumernames.ModeFresh, play: func(t *testing.T, r *restartRig) {
+			before := r.info(t)
+			r.ends(t)
+			other := r.otherProcess(t, r.mode)
+			other.SetDeleteSendFault(func(string) error { return errors.New("the delete was not sent") })
+			_, _, err := other.DeleteAnswered(testwait.Context(t), landedCreateSession, nil)
+			if _, held := r.harness.client.JS().ConsumerInfo(bus.Stream, before.Name); err == nil || held != nil {
+				t.Fatalf("the plant did not take: the other process's delete = %v, and the server's answer for the consumer = %v", err, held)
+			}
+			r.registers(t)
+			if r.info(t).Created.Equal(before.Created) {
+				t.Fatal("the plant did not take: the registration kept the consumer whose delete was reserved")
+			}
+		}},
+		{name: "the session ends and comes back through another process of the machine", play: func(t *testing.T, r *restartRig) {
+			entry := r.recordNow(t)
+			r.ends(t)
+			r.awaitEnded(t)
+			r.replacedElsewhere(t)
+			r.returnsElsewhere(t, entry)
+			r.starts(t)
+		}},
+		{name: "a replacement between two listeners' looks is missed", window: windowBetweenListeners, play: func(t *testing.T, r *restartRig) {
+			r.replacedElsewhere(t)
+			r.takesOver()
+			r.starts(t)
+		}},
+		{name: "a replacement before the session's end is missed once its consumer is gone", window: windowSessionEnd, play: func(t *testing.T, r *restartRig) {
+			r.replacedElsewhere(t)
+			r.ends(t)
+			r.vanishes(t)
+			r.deletes(t)
+		}},
+		{name: "a replacement before the session's end is missed where the delete comes once the listener has forgotten the session", window: windowSessionEnd, play: func(t *testing.T, r *restartRig) {
+			r.replacedElsewhere(t)
+			r.ends(t)
+			r.forgetsTheEnded(t)
+			r.deletes(t)
+		}},
+		{name: "a replacement before the session's end is missed where each delete until the listener forgets the session fails before it reads the consumer", window: windowSessionEnd, play: func(t *testing.T, r *restartRig) {
+			r.replacedElsewhere(t)
+			r.ends(t)
+			r.deleteReadsNothing(t)
+			r.forgetsTheEnded(t)
+			r.deletes(t)
+		}},
+		{name: "a replacement across the session's end and return is missed", window: windowSessionEnd, play: func(t *testing.T, r *restartRig) {
+			r.replacedElsewhere(t)
+			r.ends(t)
+			r.registers(t)
+		}},
+		{name: "two replacements between two looks count as one", window: windowTwoInOne, want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
+			r.replacedElsewhere(t)
+			r.replacedElsewhere(t)
+			r.starts(t)
+		}},
+		{name: "a replacement that the listener of an unheard move counted counts again", window: windowTwoListeners, want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
+			entry := r.recordNow(t)
+			r.relays.stopChange()
+			registeredElsewhere(t, r.outcomeRig, landedCreateSession)
+			r.replacedElsewhere(t)
+			r.returnsElsewhere(t, entry)
+			r.starts(t)
+		}},
+		{name: "a registration finishes a replacement whose reservation got no answer", only: consumernames.ModeFresh, window: windowUnknownBegin, want: []countedRestart{{reason: other, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
+			r.holdsMessage(t)
+			held, restarted := r.hold.Hold("$KV."+consumernames.SessionBucket+"."), make(chan landedRestart, 1)
+			go func() {
+				start, pull, outcome := r.relays.restart(testwait.Context(t), r.run)
+				restarted <- landedRestart{start: start, pull: pull, outcome: outcome}
+			}()
+			testwait.Receive(t, "the relay's reservation to go unanswered", held.Withheld())
+			r.hold.Cut()
+			if failed := testwait.Receive(t, "the relay's restart to end", restarted); failed.pull != nil || !failed.start.CreatedAt.IsZero() {
+				t.Fatalf("the plant did not take: the restart whose reservation got no answer = %+v", failed)
+			}
+			r.hold.Restore()
+			testwait.Until(t, "the listener's connection to answer again", func() (error, bool) {
+				_, _, _, err := r.deps.consumers.consumers.StreamIDAndSequences(testwait.Context(t))
+				return err, err == nil
+			})
+			r.registers(t)
+		}},
+		{name: "a session's first consumer counts where the relay looked before it was made", window: windowFirstConsumer, want: []countedRestart{{reason: lost, from: byRegistration}}, play: func(t *testing.T, r *restartRig) {
+			entry := r.recordNow(t)
+			r.ends(t)
+			r.deletes(t)
+			r.returnsElsewhere(t, entry)
+			r.findsNone(t)
+			r.registers(t)
+		}},
+	}
+}
+
+func neverServedRows() (rows []restartRow) {
+	for _, cause := range []struct {
+		name string
+		err  func(*testing.T, *restartRig) error
+	}{
+		{"the connection is down", requestUnsent},
+		{"the call's window ended", requestPastItsWindow},
+		{"no server answers for the stream", func(*testing.T, *restartRig) error { return natsgo.ErrNoResponders }},
+	} {
+		rows = append(rows, restartRow{name: "the relay's restart cannot send its delete, since " + cause.name + ", and the consumer goes before the next pass", only: consumernames.ModeFixed,
+			want: []countedRestart{{reason: consumerRestartLost, raises: true}}, play: func(t *testing.T, r *restartRig) {
+				r.holdsMessage(t)
+				unsent, reached := cause.err(t, r), false
+				r.deps.consumers.consumers.SetDeleteSendFault(func(string) error { reached = true; return unsent })
+				if first := r.restart(t); first.pull != nil || !reached {
+					t.Fatalf("the plant did not take: the restart whose delete was not sent = %+v, and it came to its delete: %t", first, reached)
+				}
+				r.deps.consumers.consumers.SetDeleteSendFault(nil)
+				r.vanishes(t)
+				r.starts(t)
+			}}, restartRow{name: "the relay's restart cannot send its create, since " + cause.name + ", and another process makes the consumer", only: consumernames.ModeFixed,
+			want: []countedRestart{{reason: consumerRestartRedeliver}}, play: func(t *testing.T, r *restartRig) {
+				r.holdsMessage(t)
+				before, unsent, reached := r.info(t), cause.err(t, r), false
+				r.deps.consumers.consumers.SetCreateFault(func(string) error { reached = true; return unsent })
+				if first := r.restart(t); first.pull != nil || !reached {
+					t.Fatalf("the plant did not take: the restart whose create was not sent = %+v, and it came to its create: %t", first, reached)
+				}
+				r.deps.consumers.consumers.SetCreateFault(nil)
+				storeAs(t, r.relayRig, landedCreateSession, "between-")
+				if start, err := r.otherProcess(t, r.mode).Ensure(testwait.Context(t), landedCreateSession, before.Config.FilterSubjects, before.AckFloor.Stream+1); err != nil || !start.Created {
+					t.Fatalf("the plant did not take: the other process's create = %+v, %v", start, err)
+				}
+				r.starts(t)
+			}})
+	}
+	return rows
+}
+
+// The cases in which docs/architecture.md says the restart count is wrong are the ones a row
+// plays. Control: the docs list with one left out fails, naming it.
+func TestTheRestartCountsWrongCasesAreTheDocsList(t *testing.T) {
+	t.Parallel()
+	var played []string
+	for _, row := range restartRows() {
+		if row.window != "" && !slices.Contains(played, row.window) {
+			played = append(played, row.window)
+		}
+	}
+	for _, row := range loopRows() {
+		if row.window != "" {
+			played = append(played, row.window)
+		}
+	}
+	listed := docsRestartWindows(t)
+	for _, window := range played {
+		if !slices.Contains(listed, window) {
+			t.Errorf("a row plays the wrong case %s, which the docs list of %s does not name", window, architectureDoc)
+		}
+	}
+	for _, window := range listed {
+		if !slices.Contains(played, window) {
+			t.Errorf("the docs list of %s names the wrong case %s, which no row plays", architectureDoc, window)
+		}
+	}
+}
+
+// Where the create of a restart past the stream's end makes its consumer and loses its answer, the
+// retry finds that consumer, made after the loss was judged, and keeps it. So the session's consumer
+// changed once, and one restart counts, with the boundary that stood before that create.
+func TestARetryAfterALostCreatePastTheStreamsEndCountsOneRestart(t *testing.T) {
+	t.Parallel()
+	r := newRestartRig(t, consumernames.ModeFixed)
+	planted, marker := r.info(t), streamLastSeq(t, r.harness.client)+1
+	r.vanishes(t)
+	if err := r.createsConsumer(t, planted.Name, planted.Config, marker+10, planted.Config.FilterSubjects); err != nil {
+		t.Fatalf("create the session's consumer past the stream's end: %v", err)
+	}
+	r.takesOver()
+	r.losesNextAnswer(t, 1, func() {})
+	if start := r.starts(t).start; start.Created || start.CreatedAt.Equal(planted.Created) {
+		t.Errorf("the restart after the lost answer = %+v, want the consumer that the lost create made", start)
+	}
+	r.read[byEarlierStart] = marker
+	want := []countedRestart{{reason: metrics.Other, from: byEarlierStart}}
+	r.requireCounted(t, "after the retry", want, r.readings(want))
+}
+
+func TestARelaysOwnBoundaryIsInItsRecordsWhereTheNextRelayBeginsFirst(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+		for _, returned := range []bool{true, false} {
+			t.Run(fmt.Sprintf("names %s, the old run returned first: %t", mode, returned), func(t *testing.T) {
+				t.Parallel()
+				r := newRestartRig(t, mode)
+				r.holdsMessage(t)
+				consumers := r.deps.consumers.consumers
+				consumers.SetCreateFault(func(string) error { consumers.SetCreateFault(nil); return errCreateRefused })
+				if first := r.restart(t); first.pull != nil {
+					t.Fatalf("the plant did not take: the restart whose create was refused = %+v", first)
+				}
+				r.registers(t)
+				old, want := r.run, []countedRestart{{reason: consumerRestartRedeliver, from: byRegistration}}
+				if held := r.recreatedRecords()[r.wrote:]; len(held) != 0 {
+					t.Fatalf("the plant did not take: the relay log holds %v before the relay's end", held)
+				}
+				old.endedFor.Store(uint32(relayCancelTermEnded))
+				var next *relayRun
+				if !returned {
+					next = r.nextRun(t, false)
+				}
+				r.relays.runExited(old, relayCancelTermEnded)
+				r.requireCounted(t, "at the old relay's end", want, r.readings(want))
+				if returned {
+					next = r.nextRun(t, false)
+				}
+				storeAs(t, r.relayRig, landedCreateSession, "later-")
+				r.run = next
+				r.starts(t)
+				r.run = old
+				r.requireCounted(t, "after the next relay's start", want, r.readings(want))
+			})
+		}
+	}
 }

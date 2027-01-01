@@ -80,20 +80,14 @@ func (s *SessionConsumers) writeResumeFloor(ctx context.Context, sessionID strin
 	if err != nil {
 		return 0, err
 	}
-	s.pendingMu.Lock()
-	fault := s.recordFault
-	s.pendingMu.Unlock()
-	if fault != nil {
-		err = fault(sessionID)
-	}
 	header := msgIDHeader(physicalMessageID(id.New()))
 	if record.Restart != "" {
 		maps.Copy(header, expectLastSubjectSequence(over))
 	}
-	if err == nil {
-		_, err = s.client.publishStoredRaw(ctx, SessionResumeSubject(sessionID), data, header)
-	}
-	if err != nil {
+	publish := s.aroundResumeRecordForTest(sessionID, func() (StoredAck, error) {
+		return s.client.publishStoredRaw(ctx, SessionResumeSubject(sessionID), data, header)
+	})
+	if _, err := publish(); err != nil {
 		return 0, fmt.Errorf("bus: record the resume floor of session %q: %w", sessionID, err)
 	}
 	return record.Floor, nil

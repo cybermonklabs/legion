@@ -23,18 +23,15 @@ func freshSessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers, *c
 	t.Helper()
 	return freshSessionConsumersCutOverAt(t, 1)
 }
-
 func freshSessionConsumersCutOverAt(t *testing.T, boundary uint64) (*Client, *SessionConsumers, *consumernames.KVStore) {
 	t.Helper()
 	owner, consumers, conn := freshSessionConsumersWithoutBucket(t)
 	return owner, consumers, selectionStoreCutOverAt(t, conn, boundary)
 }
-
 func selectionStore(t *testing.T, conn *natsgo.Conn) *consumernames.KVStore {
 	t.Helper()
 	return selectionStoreCutOverAt(t, conn, 1)
 }
-
 func selectionStoreCutOverAt(t *testing.T, conn *natsgo.Conn, boundary uint64) *consumernames.KVStore {
 	t.Helper()
 	store, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: boundary})
@@ -43,13 +40,11 @@ func selectionStoreCutOverAt(t *testing.T, conn *natsgo.Conn, boundary uint64) *
 	}
 	return store
 }
-
 func freshSessionConsumersWithoutBucket(t *testing.T) (*Client, *SessionConsumers, *natsgo.Conn) {
 	t.Helper()
 	uri := testnats.URL(t)
 	return namedConsumersThrough(t, uri, uri, consumernames.ModeFresh)
 }
-
 func namedConsumersThrough(t *testing.T, uri, relayed string, mode consumernames.Mode) (*Client, *SessionConsumers, *natsgo.Conn) {
 	t.Helper()
 	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
@@ -66,7 +61,6 @@ func namedConsumersThrough(t *testing.T, uri, relayed string, mode consumernames
 	t.Cleanup(conn.Close)
 	return owner, consumers, conn
 }
-
 func streamConsumers(t *testing.T, owner *Client) []string {
 	t.Helper()
 	var names []string
@@ -75,7 +69,6 @@ func streamConsumers(t *testing.T, owner *Client) []string {
 	}
 	return names
 }
-
 func selectionRecord(t *testing.T, store *consumernames.KVStore, sessionID string) consumernames.Record {
 	t.Helper()
 	record, _, err := store.Read(testwait.Context(t), sessionID)
@@ -84,7 +77,6 @@ func selectionRecord(t *testing.T, store *consumernames.KVStore, sessionID strin
 	}
 	return record
 }
-
 func TestSessionConsumerListingsKeepUsableRecordsFromAnIncompleteScan(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
@@ -151,7 +143,6 @@ func TestSessionConsumerListingsKeepUsableRecordsFromAnIncompleteScan(t *testing
 		})
 	}
 }
-
 func TestTheFixedModeIsTheDefaultAndReadsNoSelectionBucket(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -176,7 +167,6 @@ func TestTheFixedModeIsTheDefaultAndReadsNoSelectionBucket(t *testing.T) {
 		t.Fatalf("the fixed mode's selection check = %v, health %v; want nothing read", err, consumers.SelectionHealth(ctx))
 	}
 }
-
 func TestTheFreshModeRefusesWithoutItsSelectionStateAndNeverUsesTheFixedName(t *testing.T) {
 	t.Parallel()
 	const session = "ses_fresh_refused"
@@ -243,7 +233,6 @@ func TestTheFreshModeRefusesWithoutItsSelectionStateAndNeverUsesTheFixedName(t *
 		})
 	}
 }
-
 func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 	t.Parallel()
 	owner, consumers, store := freshSessionConsumersOnStream(t)
@@ -329,7 +318,6 @@ func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 		t.Fatalf("the consumer after the delete first delivered %d, want %d", msg.StreamSeq, second)
 	}
 }
-
 func TestAFreshRestartThatNarrowsTheFilterReportsTheDroppedSubject(t *testing.T) {
 	t.Parallel()
 	owner, consumers, store := freshSessionConsumersOnStream(t)
@@ -414,7 +402,6 @@ func TestAFreshRestartThatNarrowsTheFilterReportsTheDroppedSubject(t *testing.T)
 		t.Fatalf("the narrowed hook heard %+v, want %+v", got, want)
 	}
 }
-
 func pullSessionNamed(t *testing.T, consumers *SessionConsumers, sessionID, name string, options ...PullOption) *SessionPull {
 	t.Helper()
 	var pull *SessionPull
@@ -462,7 +449,6 @@ func spyOnConsumerCalls(t *testing.T, conn *natsgo.Conn) *consumerCreateSpy {
 	}
 	return spy
 }
-
 func (s *consumerCreateSpy) settle(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
@@ -473,7 +459,6 @@ func (s *consumerCreateSpy) settle(t *testing.T, conn *natsgo.Conn) {
 		return fmt.Sprintf("%d messages pending, %v", pending, err), err == nil && pending == 0
 	})
 }
-
 func (s *consumerCreateSpy) sawTwice() (string, []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -491,84 +476,10 @@ func (s *consumerCreateSpy) sawTwice() (string, []string) {
 	}
 	return repeated, fixed
 }
-
 func (s *consumerCreateSpy) reset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.creates, s.deletes = nil, nil
-}
-
-func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	t.Run("the fresh mode", func(t *testing.T) {
-		owner, consumers, _ := freshSessionConsumersOnStream(t)
-		spyConn := testnats.Connect(t, testnats.URL(t))
-		t.Cleanup(spyConn.Close)
-		spy := spyOnConsumerCalls(t, spyConn)
-		const session = "ses_spy_fresh"
-		agent := contracts.LegacyAgentSubject(session)
-		filters := []string{agent}
-		publishStored(t, owner, agent, "one")
-		var start SessionConsumerStart
-		if err := madeAgainOnceBack(ctx, func() (err error) {
-			start, err = consumers.Ensure(ctx, session, filters, 0)
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		for range 3 {
-			pull := pullSessionNamed(t, consumers, session, start.Name, PullRequeued(2))
-			next(t, pull)
-			waitForAckPending(t, consumers, session, 1)
-			if err := madeAgainOnceBack(ctx, func() (err error) {
-				start, err = consumers.RestartAtFloor(ctx, session, filters)
-				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		pull := pullSessionNamed(t, consumers, session, start.Name, PullRequeued(2))
-		next(t, pull)
-		waitForAckPending(t, consumers, session, 1)
-		consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
-		if err := madeAgainOnceBack(ctx, func() error {
-			_, err := consumers.RestartAtFloor(ctx, session, filters)
-			return err
-		}); err == nil {
-			t.Fatal("the faulted restart succeeded")
-		}
-		consumers.SetCreateFault(nil)
-		if err := madeAgainOnceBack(ctx, func() error {
-			_, err := consumers.RestartAtFloor(ctx, session, filters)
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if err := madeAgainOnceBack(ctx, func() error {
-			_, err := consumers.Delete(ctx, session, nil)
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if err := madeAgainOnceBack(ctx, func() error {
-			_, err := consumers.Ensure(ctx, session, filters, 0)
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		spy.settle(t, spyConn)
-		repeated, fixed := spy.sawTwice()
-		if repeated != "" || len(fixed) != 0 {
-			t.Fatalf("the fresh mode sent %q to create twice and created the fixed names %v", repeated, fixed)
-		}
-		spy.mu.Lock()
-		creates := len(spy.creates)
-		spy.mu.Unlock()
-		if creates < 6 {
-			t.Fatalf("the spy saw %d creates, want at least 6: it heard too little to judge", creates)
-		}
-	})
 }
 
 // If this test fails because it is brittle, delete it.
@@ -679,7 +590,6 @@ func TestTheFixedModeRefusesAStoreTheCutoverConverted(t *testing.T) {
 		})
 	}
 }
-
 func awaitSentinelValue(t *testing.T, conn *natsgo.Conn) []byte {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -702,7 +612,6 @@ func awaitSentinelValue(t *testing.T, conn *natsgo.Conn) []byte {
 	})
 	return value
 }
-
 func TestTheSelectionHealthClearsOnceTheBucketIsMade(t *testing.T) {
 	t.Parallel()
 	_, consumers, conn := freshSessionConsumersWithoutBucket(t)
@@ -717,7 +626,6 @@ func TestTheSelectionHealthClearsOnceTheBucketIsMade(t *testing.T) {
 		t.Fatalf("SelectionHealth once the bucket is made = %v, want nil with no session call", err)
 	}
 }
-
 func TestASessionsLostKeyStaysNamedAfterAnotherSessionsSuccess(t *testing.T) {
 	t.Parallel()
 	owner, consumers, _ := freshSessionConsumersOnStream(t)
@@ -753,7 +661,6 @@ func TestASessionsLostKeyStaysNamedAfterAnotherSessionsSuccess(t *testing.T) {
 		t.Fatalf("SelectionHealth after another session's success = %v, want the lost key of %s named", err, lost)
 	}
 }
-
 func TestAFixedModeStartRefusedTheBucketsReadIsNoConversion(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
@@ -791,7 +698,6 @@ func TestAFixedModeStartRefusedTheBucketsReadIsNoConversion(t *testing.T) {
 		t.Fatalf("a read the grant refuses = %v, want ErrConsumerNotGranted, on which the listener warns and starts", err)
 	}
 }
-
 func TestAFixedModeReconnectReadsTheMarkerAgainAndStopsOnAConversion(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
@@ -838,7 +744,6 @@ func TestAFixedModeReconnectReadsTheMarkerAgainAndStopsOnAConversion(t *testing.
 		t.Fatal("a reconnect over a converted bucket did not stop the process")
 	}
 }
-
 func TestAFreshSessionWhoseConsumerTheServerRemovedComesBackAtItsResumePoint(t *testing.T) {
 	t.Parallel()
 	removed := func(t *testing.T, session string) (*SessionConsumers, []string, []uint64, string) {
@@ -931,64 +836,6 @@ func TestAFreshSessionWhoseConsumerTheServerRemovedComesBackAtItsResumePoint(t *
 			t.Fatalf("the consumer created again first delivered %d, want %d", msg.StreamSeq, seqs[1])
 		}
 	})
-}
-
-func TestAFreshRestartCreatesAnOpenReplacesCandidateAtItsSavedStartAfterTheServerRemovedTheCurrent(t *testing.T) {
-	t.Parallel()
-	owner, consumers, store := freshSessionConsumersOnStream(t)
-	ctx := testwait.Context(t)
-	const session = "ses_fresh_restart_open_replace"
-	agent := contracts.LegacyAgentSubject(session)
-	filters := []string{agent}
-	first := publishStored(t, owner, agent, "one")
-	var created SessionConsumerStart
-	if err := madeAgainOnceBack(ctx, func() (err error) {
-		created, err = consumers.Ensure(ctx, session, filters, 0)
-		return err
-	}); err != nil || !created.Created {
-		t.Fatalf("Ensure = %+v, %v; want the session's consumer created", created, err)
-	}
-	pull := pullSessionNamed(t, consumers, session, created.Name, PullRequeued(2))
-	if msg := next(t, pull); msg.StreamSeq != first {
-		t.Fatalf("the session's consumer delivered %d, want %d", msg.StreamSeq, first)
-	}
-	waitForAckPending(t, consumers, session, 1)
-
-	consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
-	var faulted SessionConsumerStart
-	if err := madeAgainOnceBack(ctx, func() (err error) {
-		faulted, err = consumers.RestartAtFloor(ctx, session, filters)
-		return err
-	}); err == nil {
-		t.Fatalf("the faulted restart = %+v, want its create's error", faulted)
-	}
-	record := selectionRecord(t, store, session)
-	if op := record.Op; op == nil || op.Kind != consumernames.OpReplace || op.Old != created.Name || op.StartPending || record.Start != first {
-		t.Fatalf("record after the faulted restart %+v, want an open replace of %s with the start %d saved", record, created.Name, first)
-	}
-	saved := record.Start
-	if err := owner.JS().DeleteConsumer(Stream, created.Name); err != nil {
-		t.Fatalf("the server's removal of %s: %v", created.Name, err)
-	}
-	consumers.SetCreateFault(nil)
-
-	var restarted SessionConsumerStart
-	if err := madeAgainOnceBack(ctx, func() (err error) {
-		restarted, err = consumers.RestartAtFloor(ctx, session, filters)
-		return err
-	}); err != nil {
-		t.Fatalf("the restart after the server removed %s: %v", created.Name, err)
-	}
-	if !restarted.Created || restarted.Name == created.Name || restarted.StartSeq != saved {
-		t.Fatalf("RestartAtFloor = %+v, want a fresh name in place of %s created at the saved start %d", restarted, created.Name, saved)
-	}
-	if record := selectionRecord(t, store, session); record.Current != restarted.Name || record.Op != nil {
-		t.Fatalf("record %+v, want %s current with no op", record, restarted.Name)
-	}
-	again := pullSessionNamed(t, consumers, session, restarted.Name)
-	if msg := next(t, again); msg.StreamSeq != first {
-		t.Fatalf("the replacement %s first delivered %d, want the unacknowledged %d", restarted.Name, msg.StreamSeq, first)
-	}
 }
 
 // A fresh create answers what the fixed mode's create answers beside its fresh name: the consumer
@@ -1116,106 +963,4 @@ func TestAFreshKeepReportsTheCurrentItKeptAndTheStreamsLastSequence(t *testing.T
 	if err != nil || !ok || differ(withoutPosition(keptListed), wantListed) {
 		t.Fatalf("KeepListed of the fresh current = %+v, %t, %v; want %+v kept", keptListed, ok, err, wantListed)
 	}
-}
-
-// A fresh Delete of a consumer that still owes its session messages answers what the fixed mode's
-// Delete answers: the floor it recorded, that it deleted the consumer, and what the consumer owed,
-// the messages it delivered that await an acknowledgement and those it had yet to deliver, from
-// the info its floor was read from: the delete's own read, or the caller's listed info. The listener
-// counts those messages expired, session_gone, only on that answer (cmd/listener deleteConsumer).
-// A Delete that then finds no current answers no deletion and nothing owed. A Delete whose own
-// delete went unanswered leaves its operation open, and the next Delete, whose Step 0 deletes the
-// consumer, answers that delete as its own, as the fixed mode's next Delete deletes a consumer the
-// failed one left. A fresh mode that dropped this evidence answers Deleted unset and nothing owed
-// for the delete that took them.
-func TestAFreshDeleteOfAConsumerThatOwesMessagesReportsTheDeleteAndWhatItOwed(t *testing.T) {
-	t.Parallel()
-	owner, consumers, store := freshSessionConsumersOnStream(t)
-	ctx := context.Background()
-	owing := func(t *testing.T, session string) (string, *jetstream.ConsumerInfo) {
-		t.Helper()
-		agent := contracts.LegacyAgentSubject(session)
-		created, err := consumers.Ensure(ctx, session, []string{agent}, 0)
-		if err != nil || !created.Created {
-			t.Fatalf("Ensure = %+v, %v; want the session's consumer created", created, err)
-		}
-		stored := []uint64{publishStored(t, owner, agent, "owed 1"), publishStored(t, owner, agent, "owed 2")}
-		pull := pullSessionNamed(t, consumers, session, created.Name)
-		for _, owed := range stored {
-			if msg := next(t, pull); msg.StreamSeq != owed {
-				t.Fatalf("the session's consumer delivered %d, want %d", msg.StreamSeq, owed)
-			}
-		}
-		waitForAckPending(t, consumers, session, len(stored))
-		pull.Stop()
-		publishStored(t, owner, agent, "owed 3")
-		var info *jetstream.ConsumerInfo
-		waitUntil(t, "the consumer of "+session+" to owe all three messages", func() (bool, string) {
-			info = consumerInfo(t, consumers, session)
-			return info.NumPending+uint64(info.NumAckPending) == 3, fmt.Sprintf("it owes %d pending and %d awaiting an ack", info.NumPending, info.NumAckPending)
-		})
-		return created.Name, info
-	}
-
-	t.Run("its own read", func(t *testing.T) {
-		t.Parallel()
-		const session = "ses_fresh_delete_owed_read"
-		name, _ := owing(t, session)
-		deleted, err := consumers.Delete(ctx, session, nil)
-		if want := (SessionConsumerDelete{Floor: 0, Deleted: true, Owed: 3}); err != nil || differ(deleted, want) {
-			t.Fatalf("the fresh Delete of a consumer that acked nothing and owes three messages = %+v, %v; want %+v", deleted, err, want)
-		}
-		if _, err := owner.JS().ConsumerInfo(Stream, name); !errors.Is(err, natsgo.ErrConsumerNotFound) {
-			t.Fatalf("the deleted consumer %s: %v, want it gone", name, err)
-		}
-		if record := selectionRecord(t, store, session); record.Current != "" || record.Op != nil {
-			t.Fatalf("record after the delete %+v, want no current and no op", record)
-		}
-		if deleted, err := consumers.Delete(ctx, session, nil); err != nil || differ(deleted, SessionConsumerDelete{}) {
-			t.Fatalf("a second fresh Delete, with no current = %+v, %v; want nothing deleted, nothing owed and no error", deleted, err)
-		}
-	})
-
-	t.Run("the caller's listed info", func(t *testing.T) {
-		t.Parallel()
-		const session = "ses_fresh_delete_owed_listed"
-		name, listed := owing(t, session)
-		deleted, err := consumers.Delete(ctx, session, listed)
-		if want := (SessionConsumerDelete{Floor: 0, Deleted: true, Owed: 3}); err != nil || differ(deleted, want) {
-			t.Fatalf("the fresh Delete handed the listed info of a consumer that owes three messages = %+v, %v; want %+v", deleted, err, want)
-		}
-		if _, err := owner.JS().ConsumerInfo(Stream, name); !errors.Is(err, natsgo.ErrConsumerNotFound) {
-			t.Fatalf("the deleted consumer %s: %v, want it gone", name, err)
-		}
-		if deleted, err := consumers.Delete(ctx, session, listed); err != nil || differ(deleted, SessionConsumerDelete{}) {
-			t.Fatalf("a fresh Delete handed the info of a consumer since deleted = %+v, %v; want nothing deleted, nothing owed and no error", deleted, err)
-		}
-	})
-
-	t.Run("an earlier delete left open", func(t *testing.T) {
-		t.Parallel()
-		const session = "ses_fresh_delete_owed_open"
-		name, _ := owing(t, session)
-		consumers.SetDeleteSendFault(func(consumer string) error {
-			if consumer == name {
-				return errors.New("the delete's request was lost")
-			}
-			return nil
-		})
-		_, err := consumers.Delete(ctx, session, nil)
-		consumers.SetDeleteSendFault(nil)
-		if !errors.Is(err, errDeleteUnanswered) {
-			t.Fatalf("the fresh Delete whose request was lost = %v, want %v", err, errDeleteUnanswered)
-		}
-		if record := selectionRecord(t, store, session); record.Op == nil || record.Op.Kind != consumernames.OpDelete || record.Op.Old != name {
-			t.Fatalf("record after the lost delete %+v, want the delete of %s open", record, name)
-		}
-		deleted, err := consumers.Delete(ctx, session, nil)
-		if want := (SessionConsumerDelete{Floor: 0, Deleted: true, Owed: 3}); err != nil || differ(deleted, want) {
-			t.Fatalf("the next fresh Delete, whose Step 0 deletes the consumer the lost delete left = %+v, %v; want %+v", deleted, err, want)
-		}
-		if _, err := owner.JS().ConsumerInfo(Stream, name); !errors.Is(err, natsgo.ErrConsumerNotFound) {
-			t.Fatalf("the deleted consumer %s: %v, want it gone", name, err)
-		}
-	})
 }

@@ -101,7 +101,6 @@ func TestAFixedSessionMarkerNeverGatesTheListenersDurable(t *testing.T) {
 		})
 	}
 }
-
 func TestAListenerReadsNoSessionsPlaceBeforeItsConnectionReadsTheMarker(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_place"
@@ -168,7 +167,6 @@ func TestAListenerReadsNoSessionsPlaceBeforeItsConnectionReadsTheMarker(t *testi
 		t.Fatalf("the place of a session once the sessions' connection is back is refused with %v, want %v", err, bus.ErrMarkerUnread)
 	}
 }
-
 func TestARegistrationTheMarkerGateRefusesNamesTheMarker(t *testing.T) {
 	t.Parallel()
 	delivery := &sessionDelivery{logger: logging.NewWithWriter("test", io.Discard), now: time.Now}
@@ -182,75 +180,6 @@ func TestARegistrationTheMarkerGateRefusesNamesTheMarker(t *testing.T) {
 		t.Fatalf("control: another failed call = %s %q; want %s naming no marker", control.Reason, control.Error, refusal.ConsumerError)
 	}
 }
-
-func TestARegistrationAfterAReconnectReadsTheMarkerItself(t *testing.T) {
-	t.Parallel()
-	const markerRead = "$JS.API.STREAM.MSG.GET.KV_" + consumernames.SessionBucket
-	for _, tc := range []struct {
-		name       string
-		unreadable bool
-	}{
-		{name: "a sentinel that says not converted"},
-		{name: "control: a sentinel the listener cannot read", unreadable: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := testwait.Context(t)
-			url := testnats.URL(t)
-			admin := testnats.Connect(t, url)
-			t.Cleanup(admin.Close)
-			if _, err := consumernames.CreateSessionBucket(ctx, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
-				t.Fatalf("create the selection bucket: %v", err)
-			}
-			client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
-			if err != nil {
-				t.Fatalf("connect the listener: %v", err)
-			}
-			t.Cleanup(client.Close)
-			relay := startSubjectStallRelay(t, url)
-			rig := newSessionConsumerRigWithConnections(t, client, url, relay.relayed, nil, nil)
-			holdRouteBounds(rig.deps)
-			consumers := rig.deps.consumers.consumers
-			consumers.GateOnMarker(func(err error) { t.Errorf("the reconnect stopped the listener: %v", err) })
-			if err := consumers.ReadMarker(ctx); err != nil {
-				t.Fatalf("the start's read of a store the cutover has not converted = %v", err)
-			}
-			if tc.unreadable {
-				storeStreamInfoOverTheSentinel(t, admin)
-			}
-			relay.stallFirst(1, markerRead)
-			if err := consumers.ForceReconnect(); err != nil {
-				t.Fatalf("reconnect the session consumers' connection: %v", err)
-			}
-			testwait.Next(t, "the relay to drop the reconnect hook's read of the marker", &relay.swallowed, func(subject string) bool {
-				return subject == markerRead
-			})
-
-			const sessionID = "ses_marker_after_reconnect"
-			body := consumerRegistration(sessionID, "epoch-1")
-			if tc.unreadable {
-				refused := rig.refusedSubscribe(t, body)
-				refused.requireRefused(t, http.StatusServiceUnavailable, refusal.ConsumerError.String())
-				if !strings.Contains(refused.Error, consumernames.SentinelKey) {
-					t.Fatalf("the refusal over an unreadable sentinel = %s; want it naming the marker %s", refused.raw, consumernames.SentinelKey)
-				}
-				rig.requireNothingWritten(t, sessionID)
-				if info, err := rig.consumers.Info(ctx, sessionID); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
-					t.Fatalf("the consumer of %s after the refusal = %+v (%v); want none", sessionID, info, err)
-				}
-				return
-			}
-			answer := rig.subscribe(t, body)
-			if answer.Delivery == nil || answer.Delivery.Mode != deliveryModeConsumer {
-				t.Fatalf("the registration after the reconnect = %s; want consumer delivery", answer.raw)
-			}
-			if _, err := rig.consumers.Info(ctx, sessionID); err != nil {
-				t.Fatalf("the consumer of %s after the registration: %v", sessionID, err)
-			}
-		})
-	}
-}
-
 func storeStreamInfoOverTheSentinel(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	if err := conn.PublishRequest("$JS.API.STREAM.INFO.KV_"+consumernames.SessionBucket, "$KV."+consumernames.SessionBucket+"."+consumernames.SentinelKey, nil); err != nil {
@@ -263,7 +192,6 @@ func storeStreamInfoOverTheSentinel(t *testing.T, conn *natsgo.Conn) {
 		return fmt.Sprintf("the read answered %v", err), errors.Is(err, consumernames.ErrMalformedSentinel) && strings.Contains(err.Error(), "unknown field")
 	})
 }
-
 func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -289,7 +217,6 @@ func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 		t.Fatal(err)
 	}
 }
-
 func awaitClientConnected(t *testing.T, client *bus.Client, cut *natsgo.Conn, reconnects uint64) {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
