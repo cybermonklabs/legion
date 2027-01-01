@@ -96,6 +96,7 @@ mkdir -p "$evidence/logs" "$evidence/answers"
 . "$root/scripts/e2e/lib/transcript.sh"
 transcript_to "$evidence/transcript.log"
 
+secrets=
 work=$(mktemp -d "${TMPDIR:-/tmp}/envoy-session-states.$$.XXXXXXXX")
 export LEGION_E2E_RUN=$work
 
@@ -263,7 +264,7 @@ cleanup() {
     psql_env pg_dsn -X -q -v ON_ERROR_STOP=1 -c "drop database if exists \"$database\"" >/dev/null 2>&1 ||
       echo "could not drop database $database; drop it by hand" >&2
   fi
-  rm -rf "$work"
+  rm -rf "$work" ${secrets:+"$secrets"}
   [ -z "$measured_kill_latency" ] ||
     echo "   measured SIGKILL-to-gone latency: ${measured_kill_latency}s"
   [ "$ran" -eq "$passed" ] || [ "$status" -ne 0 ] || status=1
@@ -507,9 +508,10 @@ PATH=$host_bin:$PATH
 )
 
 if [ -n "$needs_model" ]; then
-  (umask 077 && tr -d '[:space:]' <"$model_key_file" >"$work/model-key")
-  [ -s "$work/model-key" ] || fail "LEGION_E2E_MODEL_KEY_FILE ($model_key_file) holds no key"
-  model_key_preflight "$model_base_url" "$work/model-key" "$work/model-header" \
+  secrets=$(mktemp -d -p /dev/shm envoy-session-states.XXXXXXXX) || fail "could not make a private directory in /dev/shm for the model key"
+  (umask 077 && tr -d '[:space:]' <"$model_key_file" >"$secrets/model-key")
+  [ -s "$secrets/model-key" ] || fail "LEGION_E2E_MODEL_KEY_FILE ($model_key_file) holds no key"
+  model_key_preflight "$model_base_url" "$secrets/model-key" "$secrets/model-header" \
     "LEGION_E2E_MODEL_KEY_FILE ($model_key_file)"
   note "the model endpoint accepts the key; Oh My Pi runs $model_id, Claude Code $claude_model"
 fi
@@ -711,7 +713,7 @@ write_omp_profile() {
   ln -sfT "$natives" "$work/home/.omp/natives"
   url=$model_base_url
   id=${model_id#*/}
-  key="'!cat $work/model-key'"
+  key="'!cat $secrets/model-key'"
   if [ -z "$needs_model" ]; then
     url=http://127.0.0.1:1
     id=rig-unreachable-model
@@ -827,7 +829,7 @@ claude_start() {
   local session=$1 flag=--session-id url=$model_base_url model=$claude_model key
   [ "${2:-}" != --resume ] || flag=--resume
   if [ -n "$needs_model" ]; then
-    key=$(cat "$work/model-key")
+    key=$(cat "$secrets/model-key")
   else
     url=http://127.0.0.1:1
     model=rig-unreachable-model

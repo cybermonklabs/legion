@@ -826,11 +826,12 @@ It reads both rosters the moment it reads the app server's exit and prints wheth
 For each DELETE of a thread's session, it prints when, relative to the stop and the exit, and the plugin process that sent it: a plugin server, or a standby (`--codex-standby`), named as the waiting standby when it had published its entry before the stop and as the late standby when it started after the exit.
 A Together run confirms its order when the live entries of each thread's own plugin server were in place before the first thread record was written.
 A Together run always runs the stop and its check, so a thread still listed after the stop fails it whatever its order.
-A Together attempt that passes its checks but cannot confirm its order is UNKNOWN, and the run makes another attempt.
+A Together run that passes its checks but cannot confirm its order is UNKNOWN, and plays again in a new home.
 A thread counts as listed at the exit when it is in the listener's `GET /v1/sessions` then, because Dispatch's list is a copy that lags it.
-On every version, a Held attempt that passes its checks with no thread listed at the exit is UNKNOWN, and the run makes another attempt.
+On every version, a Held run that passes its checks with no thread listed at the exit is UNKNOWN, and plays again in a new home.
+A run plays three times at most, in CI too, and is UNKNOWN only where the last play is.
 An app server still running ten seconds after the stop is Codex's own hang: the case stops it by its PID, prints that attempt as UNKNOWN and makes another attempt, and a second hang leaves the run UNKNOWN.
-A run makes at most four attempts, and only its last attempt is judged.
+The check makes that one further attempt alone, and judges the last one.
 A version fails if any run fails; otherwise a run that ends UNKNOWN leaves that version UNKNOWN, so the case does not pass.
 On 0.164.0, `ended` and the CLI load in `resumed` use `codex resume <thread id> <nonce>` in tmux;
 other versions use `codex queue --resume`.

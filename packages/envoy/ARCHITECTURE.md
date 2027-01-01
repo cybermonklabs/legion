@@ -1242,6 +1242,11 @@ The four share one module, which pins their dependency versions, and one image; 
   A release of `pg_textsearch` that drops the setting and keeps its prefix reserved makes PostgreSQL refuse every search of the present, so an update of the extension checks that the setting is still there.
 
 - The tables of personal tokens (`agent_tokens`, `agent_read_tokens`) hold every person's tokens, so the routes that list, make, change and revoke tokens touch only the rows of the acting person, each under an owner rule of its declaration.
+  One route is the exception: an administrator's revoke ends the token that it names, whoever's it is, under the rule `store.OwnerRevokesAnyPersonalToken`, and its answer says nothing of the token.
+  It gives the administrator no access to the projects of the token's owner.
+  A credential that lists projects cannot use it, an administrator's own included, since an agent that was set up for one project could otherwise end anybody's token.
+  A personal token that lists projects makes a writing token only with a list, and gives a token without a list only scopes that the changed token already holds, so it can neither make nor widen a token that this limit does not bind.
+  Owner and administrator revokes share one function and invalidate the same identity-cache entry; a repeated revoke preserves the first revoker and time, while an earlier build's revoke keeps its unknown revoker.
   Where an answer needs a token's name or scopes that its own record lacks, `asks` reads them through `access` from the reader's own rows, under a rule that the route declares, so a record that names another person's token gives neither.
   A token's list names private projects, so a request that the person does not make at their own sign-in lists, changes and revokes only its own token and those whose listed projects it all sees, and gets the stored answer of a repeated write only for these.
   In the person's own history such a request can still read the name of another of their tokens, or the scopes that an old answer lacks, but no list of projects and nothing of another person's token.
@@ -2467,12 +2472,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A subscriber who misses one is answered only from rows that are read after it joined, so each such join costs a read, and it gets the view whole also when it resumes: a new link of a hidden issue, or a project that is private from its start, marks no view, so a kept body can still show a pull request that a read would leave out.
   The pull requests that `PullRequestSights` hides go before anything is counted from them, so the lists, the facets and their counts agree.
   The row that was read is judged too, because a pull request can move to a visible issue before `PullRequestSights` reads.
-  Three bare numbers still tell of them: `unfetchable_count` counts those that could not be fetched too, and `deploys_with_prs` and `with_prs_per_day` of `measures` count a deploy that shipped a hidden one merged before the window.
+  `unfetchable_count` counts the ones that the reader sees, in the body and in each `freshness` frame.
+  Two bare numbers still tell of them: `deploys_with_prs` and `with_prs_per_day` of `measures` count a deploy that shipped a hidden one merged before the window.
+  The log of the deliveries has the changes of every project, so a reader who misses one is told `0` for its position and no time for its last change, in these views and in the two of Legion.
   The check runs of `pipeline` go with their pull requests, because the view names their jobs and links them.
   A run whose own branch names a hidden issue goes too, and so does a run of a pull request that is not stored and that no visible issue links.
   A run without a pull request number goes unless a stored head has its commit or its branch, also where a visible issue links the pull request.
   The words of the last error can name any project's issue, so a reader who misses a project gets a fixed sentence in their place, in the body and in each `freshness` frame.
-  A subscriber whose sight is not known at the moment of a `freshness` frame gets that sentence too, and the words with its next answer.
+  That reader is sent no `freshness` frame where only the words changed, or only the count of what they do not see, and none on a connection that holds none of these views read for them.
+  A subscriber whose sight is not known at the moment of a `freshness` frame is treated as such a reader, and gets the whole verdict with its next answer.
 
 - The live view of an agent and each page of its history ask `session_content_visible` before anything goes to the agent (`internal/dispatch/api/access/live_agent.go`, `agent_stream_history.go`).
   A refused reader gets what an agent that does not exist gives: `responding: false` in a view that stays open, and the history's `AGENT_HISTORY_NO_ANSWER` or unsupported probe.
