@@ -101,14 +101,13 @@ func (r *runner) watchCalls(ctx context.Context) {
 	}
 	for {
 		r.mu.Lock()
-		var look <-chan time.Time
+		wait := shortest
 		if call, due := r.nextDue(); !due.IsZero() {
-			wait := min(time.Until(due), shortest)
+			wait = min(time.Until(due), shortest)
 			if wait <= 0 {
 				wait = retryDelay
 				r.cancelCall(call)
 			}
-			look = time.After(wait)
 		}
 		changed := r.changed
 		r.mu.Unlock()
@@ -116,7 +115,7 @@ func (r *runner) watchCalls(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-changed:
-		case <-look:
+		case <-time.After(wait):
 		}
 	}
 }
