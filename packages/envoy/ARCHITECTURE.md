@@ -2360,7 +2360,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The role and session phases sum their calls, so calls made in parallel can sum to more than total elapsed time.
 
 - The gates that a request meets in front of its handler, and the judges that say whether a caller would pass them, come from one ordered table, and a gate and its judge ask one predicate.
-  So `GET /api/v2/issues/{key}/tree?view=conversation` says what its caller may write without making the write (`judgeStep`).
+  So `GET /api/v2/issues/{key}/tree?view=conversation` says what its caller may write without making the write (`layersAdmit`).
   Some gates that can refuse a write have no judge (`JudgesNothing`): the fence of a Legion daemon, the check that the caller's login and credential still stand, a going run's bounds and the claim of an `Idempotency-Key`.
   So a caller whom every judge lets through can still be refused when it makes the write.
   The judges run in the read's own read-only transaction and write nothing; a rule that only a write's handler asks is not in their answer.

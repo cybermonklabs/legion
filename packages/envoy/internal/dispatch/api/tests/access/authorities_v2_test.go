@@ -341,7 +341,7 @@ func TestTheMarkRoutesHoldAProvenSessionToItsOwn(t *testing.T) {
 		}},
 	} {
 		t.Run(write.name, func(t *testing.T) {
-			route := requestkit.RouteMountedAtForTest(routes, http.MethodPatch, write.pattern)
+			route := api.RouteMountedAtForTest(routes, http.MethodPatch, write.pattern)
 			if route == nil {
 				t.Fatalf("the server mounts no PATCH %s", write.pattern)
 			}
@@ -362,10 +362,10 @@ func TestTheMarkRoutesHoldAProvenSessionToItsOwn(t *testing.T) {
 						}
 						step := core.NewRuleStepForTest(core.RuleStepFieldsForTest{
 							Route: route, Path: core.StepPathForTest{"kind": "agent", "id": input.session},
-							SentPath: target, Body: data,
+							SentPath: target,
 						})
 						decoded, err := api.ServerJudgeV2BodyForTest(rig.Served, t.Context(), rig.Database.Pool, proved, step, data)
-						if err != nil || requestkit.LayerJudgementInputRefusalForTest(&decoded) != nil {
+						if err != nil || requestkit.LayerJudgementRefusalForTest(&decoded) != nil {
 							t.Fatalf("decode the mark's body: %+v, %v", decoded, err)
 						}
 						judged, err := api.ServerJudgeV2AuthoritiesForTest(rig.Served, t.Context(), rig.Database.Pool, proved, step, data)
