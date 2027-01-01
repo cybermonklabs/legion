@@ -3015,7 +3015,7 @@ async function expectAgentsListTheirThreads(
       url.pathname === `/api/v1/issues/${seeded.key}/comments` &&
       url.searchParams.get("person") === "none";
     await page.route(agentComments, (route) =>
-      route.fulfill({ json: { code: "FORBIDDEN", error: "forbidden" }, status: 403 })
+      route.fulfill({ json: { code: "INTERNAL", error: "no answer" }, status: 500 })
     );
     await page.reload();
     const panel = page.locator("#issue-threads-panel");
@@ -3040,14 +3040,14 @@ async function expectAgentsListTheirThreads(
 }
 
 // SLOW(>=2s): it seeds 43 agent threads and 21 notices of the daemon, and reads every page of Agents.
-test("Agents lists the agents' comments, those to another agent and those to nobody, 20 at a time with the unread mark and a Retry for a refused read, and All holds none of them, at 1440 px", async ({
+test("Agents lists the agents' comments, those to another agent and those to nobody, 20 at a time with the unread mark and a Retry for a failed read, and All holds none of them, at 1440 px", async ({
   browser,
 }) => {
   await expectAgentsListTheirThreads(browser, { height: 900, width: 1440 });
 });
 
 // SLOW(>=2s): it seeds 43 agent threads and 21 notices of the daemon, and reads every page of Agents.
-test("Agents lists the agents' comments, those to another agent and those to nobody, 20 at a time with the unread mark and a Retry for a refused read, and All holds none of them, at 390 px", async ({
+test("Agents lists the agents' comments, those to another agent and those to nobody, 20 at a time with the unread mark and a Retry for a failed read, and All holds none of them, at 390 px", async ({
   browser,
 }) => {
   await expectAgentsListTheirThreads(browser, { height: 844, width: 390 });

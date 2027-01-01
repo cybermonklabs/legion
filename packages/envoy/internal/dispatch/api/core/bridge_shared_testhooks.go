@@ -325,8 +325,6 @@ type IssueCloseRecordForTest = IssueCloseRecord
 
 type IssueDesignGateForTest = IssueDesignGate
 
-const IssueHeldQueryForTest = IssueHeldQuery
-
 var IssueOwnerForTest = IssueOwner
 
 var JsonBodyLimitForTest = jsonBodyLimit
@@ -772,6 +770,10 @@ var ServiceAccountCredentialForTest = serviceAccountCredential
 const SideQuestionWaitForTest = SideQuestionWait
 
 var SightIssueStatementForTest = sightIssueStatement
+
+var SightIssueNowStatementForTest = sightIssueNowStatement
+
+var SightArtifactNowStatementForTest = sightArtifactNowStatement
 
 func SightRowKindForTest(v *sightRow) string { return v.Kind }
 

@@ -159,7 +159,7 @@ func TestABatchTimesAnIntentToItsAnswerAndNotToItsSettlement(t *testing.T) {
 			answered, silent := targeted(), targeted()
 			broker.Committed(answered, silent)
 			delivery.SendLast(ctx, commitTimesTo{delivery})
-			topics := []string{"notifications.dispatch.issue.T-1.message.created", contracts.DispatchIssueSubject("TT", "T-1", "message.created")}
+			topics := []string{contracts.DispatchIssueSubject("TT", "T-1", "message.created")}
 			if _, err := database.Pool.Exec(ctx, `update event_delivery_state set published_destinations = $2 where id = $1`, silent.ID, topics); err != nil {
 				t.Fatalf("record the second event's topics as reached by an earlier batch: %v", err)
 			}
