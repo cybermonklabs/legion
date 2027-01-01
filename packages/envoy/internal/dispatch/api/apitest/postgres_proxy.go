@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -57,9 +57,9 @@ type PostgresProxy struct {
 	served                 sync.WaitGroup
 }
 
-func NewPostgresProxy(t *testing.T, deps core.Deps) *PostgresProxy {
+func NewPostgresProxy(t *testing.T, database *store.Store) *PostgresProxy {
 	t.Helper()
-	config := deps.Store.Pool.Config().ConnConfig
+	config := database.Pool.Config().ConnConfig
 	config.DialFunc = nil
 	postgres, err := testdb.PlaintextObserverEndpoint(t.Context(), &config.Config)
 	if err != nil {
@@ -78,11 +78,7 @@ func NewPostgresProxy(t *testing.T, deps core.Deps) *PostgresProxy {
 	testcleanup.Add(t, func() {
 		_ = listener.Close()
 		close(proxy.stopped)
-		proxy.mu.Lock()
-		for _, conn := range proxy.open {
-			_ = conn.Close()
-		}
-		proxy.mu.Unlock()
+		proxy.Cut()
 		testwait.Returns(t, "every connection of the proxy to Postgres to end", proxy.served.Wait)
 	})
 	return proxy
@@ -91,6 +87,19 @@ func NewPostgresProxy(t *testing.T, deps core.Deps) *PostgresProxy {
 func (p *PostgresProxy) Dial(ctx context.Context, _, _ string) (net.Conn, error) {
 	var dialer net.Dialer
 	return dialer.DialContext(ctx, "tcp", p.listener.Addr().String())
+}
+
+func (p *PostgresProxy) DialPostgres(ctx context.Context, _, _ string) (net.Conn, error) {
+	conn, _, err := p.postgres.Dial(ctx)
+	return conn, err
+}
+
+func (p *PostgresProxy) Cut() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, conn := range p.open {
+		_ = conn.Close()
+	}
 }
 
 func (p *PostgresProxy) KeepBackend(pid uint32) { p.keepBackend.Store(pid) }

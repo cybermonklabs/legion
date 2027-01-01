@@ -1636,9 +1636,9 @@ func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 
 func TestADocumentsDeleteAndRestoreInvalidateItsTag(t *testing.T) {
 	t.Parallel()
-	srv := newConditionalQuestionMapServer(t, testserver.TestServerOptions{DocumentsTestOptions: apitest.DocumentsTestOptions{DocumentDeleteFile: apitest.DocumentDeleteOn(t)}})
-	database, handler := srv.database, srv.handler
-	issue := qmCreateIssue(t, handler, database, "DELQ", "A deleted document's question map", "# Spec")
+	srv := testserver.NewConditionalQuestionMapServer(t, testserver.TestServerOptions{DocumentsTestOptions: apitest.DocumentsTestOptions{DocumentDeleteFile: apitest.DocumentDeleteOn(t)}})
+	database, handler := srv.Database, srv.Handler
+	issue := testserver.QmCreateIssue(t, handler, database, "DELQ", "A deleted document's question map", "# Spec")
 	doc := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "doc.md", qmDocumentOf("Doc", qmAskBlockText("q1", "Q?"))).Artifact.ID
 	testserver.AwaitSettled(t, database, doc)
 	q1 := apitest.RequireBlockAsk(t, handler, issue.Key, doc, "q1")
@@ -1655,7 +1655,7 @@ func TestADocumentsDeleteAndRestoreInvalidateItsTag(t *testing.T) {
 		t.Fatalf("delete rewrote the answered ask: before %v, after %v", asked, after)
 	}
 	for _, tags := range [][]string{{before}, nil} {
-		response, _ := srv.poll(t, "alice", "artifact", doc, tags...)
+		response, _ := srv.Poll(t, "alice", "artifact", doc, tags...)
 		apitest.ExpectRefusal(t, "poll the deleted document", response, http.StatusGone, "ARTIFACT_DELETED")
 		if etag := response.Header().Get("ETag"); etag != "" {
 			t.Errorf("the refusal carries ETag %q, want none", etag)
@@ -1669,18 +1669,18 @@ func TestADocumentsDeleteAndRestoreInvalidateItsTag(t *testing.T) {
 
 func TestAHiddenDeletedDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 	t.Parallel()
-	srv := newConditionalQuestionMapServer(t, testserver.TestServerOptions{DocumentsTestOptions: apitest.DocumentsTestOptions{DocumentDeleteFile: apitest.DocumentDeleteOn(t)}})
-	issue := qmCreateIssue(t, srv.handler, srv.database, "HDEL", "Hidden map after delete", "# Spec")
-	doc := qmNewDocument(t, srv.handler, srv.database, issue.Key, "hidden-deleted")
-	apitest.QmSetNodeVisibility(t, srv.database, graphstore.KindArtifact, apitest.QmArtifactRefKey(t, srv.database, doc), graphstore.VisibilityAuthor,
+	srv := testserver.NewConditionalQuestionMapServer(t, testserver.TestServerOptions{DocumentsTestOptions: apitest.DocumentsTestOptions{DocumentDeleteFile: apitest.DocumentDeleteOn(t)}})
+	issue := testserver.QmCreateIssue(t, srv.Handler, srv.Database, "HDEL", "Hidden map after delete", "# Spec")
+	doc := qmNewDocument(t, srv.Handler, srv.Database, issue.Key, "hidden-deleted")
+	apitest.QmSetNodeVisibility(t, srv.Database, graphstore.KindArtifact, apitest.QmArtifactRefKey(t, srv.Database, doc), graphstore.VisibilityAuthor,
 		`{"kind":"user","id":"alice"}`)
-	apitest.RemovedDocument(t, srv.handler, doc)
+	apitest.RemovedDocument(t, srv.Handler, doc)
 	missing := uuid.NewString()
-	missingResponse, _ := srv.poll(t, "bob", "artifact", missing)
+	missingResponse, _ := srv.Poll(t, "bob", "artifact", missing)
 	if missingResponse.Code != http.StatusOK || missingResponse.Header().Get("ETag") != "" {
 		t.Fatalf("NORESULT: the missing-document control answered %d %s with ETag %q, want an untagged result", missingResponse.Code, missingResponse.Body.String(), missingResponse.Header().Get("ETag"))
 	}
-	actual, _ := srv.poll(t, "bob", "artifact", doc)
+	actual, _ := srv.Poll(t, "bob", "artifact", doc)
 	if actual.Code != missingResponse.Code || strings.ReplaceAll(actual.Body.String(), doc, missing) != missingResponse.Body.String() ||
 		actual.Header().Get("ETag") != missingResponse.Header().Get("ETag") ||
 		actual.Header().Get("Cache-Control") != missingResponse.Header().Get("Cache-Control") {
@@ -1688,7 +1688,7 @@ func TestAHiddenDeletedDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.
 			actual.Code, actual.Body, actual.Header().Get("ETag"), actual.Header().Get("Cache-Control"),
 			missingResponse.Code, missingResponse.Body, missingResponse.Header().Get("ETag"), missingResponse.Header().Get("Cache-Control"))
 	}
-	own, _ := srv.poll(t, "alice", "artifact", doc)
+	own, _ := srv.Poll(t, "alice", "artifact", doc)
 	apitest.ExpectRefusal(t, "read alice's own deleted document", own, http.StatusGone, "ARTIFACT_DELETED")
 }
 

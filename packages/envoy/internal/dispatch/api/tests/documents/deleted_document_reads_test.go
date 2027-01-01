@@ -773,7 +773,7 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 
 func TestEach410OfADeletedDocumentHoldsToItsRoutesSchema(t *testing.T) {
 	t.Parallel()
-	f := newDeletedFixture(t, "DELH")
+	f := newDeletedFixture(t, "DELH", "")
 	f.deleteSubjects(t)
 	contracts := map[core.ApiVersionForTest]*testserver.TourContract{}
 	for _, version := range []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest} {

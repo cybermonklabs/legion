@@ -302,7 +302,7 @@ func TestAMarkedDeleteAnswersWhileTheRoomCloseWaitsForTheOwnerLock(t *testing.T)
 	t.Parallel()
 	gate := &markedDeleteCommitGate{t: t, committed: make(chan struct{}), release: make(chan struct{})}
 	database := storetest.Open(t)
-	proxy := apitest.NewPostgresProxy(t, core.Deps{Store: database})
+	proxy := apitest.NewPostgresProxy(t, database)
 	closingStore := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.TLSConfig = nil
 		config.ConnConfig.Fallbacks = nil
