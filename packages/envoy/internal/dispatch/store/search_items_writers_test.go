@@ -148,8 +148,8 @@ const beforeItsWrite = "insert into search_items ("
 // the first one writes. The newer text stands at the end, and the other writer writes every other item
 // meanwhile. The same holds beside the worker of a release that takes the search items lock alone.
 //
-// Negative control: without the lock of each item, the second writer writes the newer text and the first
-// then writes the older one over it.
+// Negative control: without the lock of each item the second writer takes the comment too and waits for
+// the queue row that the first one has deleted, and the other comment waits with it.
 func TestAnOlderTextNeverLandsOverANewerOne(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -286,25 +286,16 @@ func TestTwoWritersOfOneProjectNeverWaitForEachOther(t *testing.T) {
 	}
 	rewriteSearchItemsComment(t, database, "changed", "changed mango zebra")
 	addSearchItemsComments(t, database, "new beside the changed")
-	word, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = word.Rollback(context.Background()) })
-	if tag, err := word.Exec(ctx, `select from search_word_counts where project_key = 'SRCH' and word = 'zebra' for update`); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("hold the count of the word zebra: %v, %v", tag, err)
-	}
+	word, release := holdUntil(t, database, `select from search_word_counts where project_key = 'SRCH' and word = 'zebra' for update`)
 	writer := func() *SearchItemsWriter {
 		return firstSearchItemsWriter(searchItemsProcess(t, database, 2, func(*pgxpool.Config) {}))
 	}
 	mixed := startSearchItemsBatch(ctx, writer())
-	holder := awaitASessionBlockedBy(t, database, word.Conn().PgConn().PID())
+	holder := awaitASessionBlockedBy(t, database, word)
 	addSearchItemsComments(t, database, "another mango")
 	added := startSearchItemsBatch(ctx, writer())
 	awaitASessionBlockedBy(t, database, holder)
-	if err := word.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+	release()
 	requireBatchOf(t, "the batch of a changed and a new comment", mixed, 2)
 	requireBatchOf(t, "the batch of another new comment", added, 1)
 	requireWordCountsHoldTheirRows(t, database, "both batches", "SRCH")
@@ -382,7 +373,10 @@ func holdUntil(t *testing.T, database *Store, statement string, args ...any) (pi
 	if _, err := tx.Exec(testwait.Context(t), statement, args...); err != nil {
 		t.Fatalf("hold %s: %v", statement, err)
 	}
-	return tx.Conn().PgConn().PID(), release
+	if err := tx.QueryRow(testwait.Context(t), `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	return pid, release
 }
 
 // The fill of the word lists shares the search items lock with the writers. It writes up to the first

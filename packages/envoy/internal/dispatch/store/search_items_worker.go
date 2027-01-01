@@ -595,7 +595,7 @@ func drainSearchItemsIn(ctx context.Context, tx pgx.Tx, form versions.Form, file
 		if batch.ofOldest = said.crowded && ask.oldest > 0; batch.ofOldest {
 			batch.asked = ask.oldest
 		}
-		batch.More = batch.Taken == batch.asked || said.othersWait || said.filesWait
+		batch.More = batch.Taken >= batch.asked || said.othersWait || said.filesWait
 	}
 	readAt := time.Now()
 	var items []searchItem
