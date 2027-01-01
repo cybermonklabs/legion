@@ -4,10 +4,7 @@
       "items": {
         "$ref": "#/components/schemas/TailEntry"
       },
-      "type": [
-        "array",
-        "null"
-      ]
+      "type": "array"
     },
     "github_read_at": {
       "format": "date-time",
@@ -40,10 +37,7 @@
       "items": {
         "$ref": "#/components/schemas/TailEntry"
       },
-      "type": [
-        "array",
-        "null"
-      ]
+      "type": "array"
     },
     "repo": {
       "type": "string"

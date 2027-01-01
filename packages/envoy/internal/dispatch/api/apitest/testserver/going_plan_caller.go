@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
@@ -30,7 +31,7 @@ func (w CommandWitness) ApproveClose(t *testing.T, issue string) string {
 func (w CommandWitness) ApproveTokenClose(t *testing.T, issue string) string {
 	t.Helper()
 	token := apitest.MintPersonalToken(t, w.Alice, "", "command starter", nil)
-	created := apitest.AgentRequest(t, w.Handler, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: "close " + issue}, token.Token)
+	created := apitest.AgentRequest(t, w.Handler, http.MethodPost, apitest.CommandBarRuns, going.GoingRunInputForTest{Words: "close " + issue}, token.Token)
 	apitest.RequireCommandStatus(t, "start a run with a personal token", created, http.StatusCreated)
 	id := apitest.DecodeBody[struct{ ID string }](t, created).ID
 	client, request := E4Lease(t, w.Server, id)
@@ -43,11 +44,11 @@ func (w CommandWitness) ApproveTokenClose(t *testing.T, issue string) string {
 	return path
 }
 
-func (w CommandWitness) PlannerClaims(t *testing.T, rowTime time.Duration) (*core.AgentListener, agentwire.ClaimedRun) {
+func (w CommandWitness) PlannerClaims(t *testing.T, rowTime time.Duration) (*going.AgentListener, agentwire.ClaimedRun) {
 	t.Helper()
-	planner := core.ServerChangePlannerForTest(w.Server.Server, t.Context())
-	*core.AgentListenerRowTimeForTest(planner) = rowTime
-	claim, refusal := core.AgentListenerClaimForTest(planner, t.Context(), agentwire.ClaimRequest{Instance: apitest.PlannerWitness})
+	planner := going.ServerChangePlannerForTest(w.Server.Server, t.Context())
+	*going.AgentListenerRowTimeForTest(planner) = rowTime
+	claim, refusal := going.AgentListenerClaimForTest(planner, t.Context(), agentwire.ClaimRequest{Instance: apitest.PlannerWitness})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("the planner claims the approved run: %+v, %v", claim.Run, refusal)
 	}
@@ -57,7 +58,7 @@ func (w CommandWitness) PlannerClaims(t *testing.T, rowTime time.Duration) (*cor
 func (w CommandWitness) PlannerCarriesOut(t *testing.T, rowTime time.Duration) {
 	t.Helper()
 	planner, run := w.PlannerClaims(t, rowTime)
-	core.AgentListenerWorkChangeForTest(planner, t.Context(), apitest.PlannerWitness, run)
+	going.AgentListenerWorkChangeForTest(planner, t.Context(), apitest.PlannerWitness, run)
 }
 
 func (w CommandWitness) PlannerCarriesOutAside(t *testing.T, rowTime time.Duration) <-chan struct{} {
@@ -66,7 +67,7 @@ func (w CommandWitness) PlannerCarriesOutAside(t *testing.T, rowTime time.Durati
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		core.AgentListenerWorkChangeForTest(planner, t.Context(), apitest.PlannerWitness, run)
+		going.AgentListenerWorkChangeForTest(planner, t.Context(), apitest.PlannerWitness, run)
 	}()
 	return done
 }

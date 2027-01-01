@@ -274,7 +274,7 @@ func newRetroRig(t *testing.T) *retroRig {
 	pool := migratedPool(t)
 	clock := &checkClock{now: retroOpened}
 	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), Linger: time.Hour,
-		ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
+		ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
 		Clock: clock.Now}, nil, testCore)
 	return &retroRig{pool: pool, engine: engine, clock: clock, seq: 10, apply: applyFacts(t, pool, engine)}
 }
@@ -282,17 +282,6 @@ func newRetroRig(t *testing.T) *retroRig {
 func newWaitRig(t *testing.T, role claim.Role) *waitRig {
 	t.Helper()
 	return newWaitRigOn(t, migratedPool(t), role)
-}
-
-func nextChangeOf43(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-	const child = "LEGION-209"
-	issue := issueRecord(t, pool, child)
-	if issue.Generation != 4 || issue.Phase != phase.Admitted || issue.Status != "todo" || issue.NextChange != 4 || issue.NextChanges != 1 ||
-		issue.NextChangeFollows != 43 || issue.NextChangeFollowsRepo != "sjawhar/legion" || issue.Merge.Number != 43 || issue.Merge.SHA != "merge-43" {
-		t.Fatalf("premise: %s set back to todo = %+v, want its next change (generation 4) at admitted with todo, its one change open, following #43 at merge-43: "+
-			"a request for new work on a closed issue whose work merged starts one next change of it", child, issue)
-	}
 }
 
 type outboxRow struct {
@@ -615,12 +604,11 @@ func twoMergeChecks(t *testing.T, phaseAt phase.Phase, status string) (*waitRig,
 	issue := rig.issue(waitRoot)
 	open := func(merge record.Merge) {
 		factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-			return rig.engine.openCheck(ctx, tx, issue, merge, false)
+			return rig.engine.openLook(ctx, tx, issue, merge)
 		})
 	}
 	open(record.Merge{Repo: waitRepo, Number: 41, SHA: waitRootMerge})
 	open(record.Merge{Repo: waitRepo, Number: 42, SHA: waitLaterMerge})
-	open(record.Merge{Repo: waitRepo, Number: 41, SHA: waitRootMerge})
 	var checks []record.ProductionCheck
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		var err error
@@ -628,8 +616,8 @@ func twoMergeChecks(t *testing.T, phaseAt phase.Phase, status string) (*waitRig,
 		return err
 	})
 	if len(checks) != 2 || checks[0].MergeSHA != waitRootMerge || checks[1].MergeSHA != waitLaterMerge ||
-		rig.rows(waitRoot, "check_bound") != 2 {
-		t.Fatalf("tree's open checks = %+v, want one check per merge in opening order", checks)
+		rig.rows(waitRoot, "check_bound") != 0 {
+		t.Fatalf("tree's open checks = %+v, want one check per merge in opening order and no check_bound row", checks)
 	}
 	return rig, checks[0], checks[1]
 }
@@ -657,7 +645,7 @@ func newWaitRigOn(t *testing.T, pool *pgxpool.Pool, role claim.Role) *waitRig {
 	t.Helper()
 	rig := &waitRig{t: t, pool: pool, now: waitMergedAt.Add(time.Minute)}
 	rig.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
-		ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: role, Clock: func() time.Time { return rig.now }}, nil, testCore)
+		ProductionCheckRole: role, Clock: func() time.Time { return rig.now }}, nil, testCore)
 	rig.apply = applyFacts(t, rig.pool, rig.engine)
 	return rig
 }
@@ -808,24 +796,6 @@ func (r *waitRig) firstID(issue, kind, field, value string) int64 {
 		return 0
 	}
 	return *id
-}
-
-func (r *waitRig) seedCheck(issue string, generation uint64, merge string, outcome record.CheckOutcome) {
-	r.t.Helper()
-	opened := r.now.Truncate(time.Microsecond)
-	number := waitRootNumber
-	if issue == waitChild {
-		number = waitChildNumber
-	}
-	check := record.ProductionCheck{Issue: issue, Project: "LEGION", Tree: waitRoot, Repo: waitRepo, Number: number, MergeSHA: merge,
-		OpenedAt: opened, BoundAt: opened.Add(48 * time.Hour), Role: claim.RoleTester, Looks: 1, Generation: generation, OpenedGeneration: generation}
-	if outcome != "" {
-		closed := opened
-		check.ClosedAt, check.Outcome = &closed, outcome
-	} else {
-		check.LookOpen = true
-	}
-	seedRecord(r.t, r.pool, func(tx pgx.Tx) error { return record.NewStore().PutProductionCheck(r.t.Context(), tx, check) })
 }
 
 func (r *waitRig) seedDefect(issue, text string) int64 {
@@ -1050,17 +1020,6 @@ func (r *waitRig) closedAs(outcome record.CheckOutcome, looks int) {
 	}
 }
 
-func (r *waitRig) relookOpen(at string) {
-	r.t.Helper()
-	if check := r.check(waitRoot); !check.Open() || !check.Last || !check.LookOpen || check.Looks != 3 || check.RelookSeq != 50 ||
-		check.LastWakeKind != wakeResult {
-		r.t.Fatalf("the production check %s = %+v, want its last look 3 open, woken by the result of seq 50", at, check)
-	}
-	if got := len(r.lookStarts(waitRoot)); got != 3 {
-		r.t.Fatalf("look starts %s = %d, want three: the first, the bound's and the result's", at, got)
-	}
-}
-
 func (r *waitRig) lookStarts(issue string) []record.SuperviseRequest {
 	r.t.Helper()
 	var looks []record.SuperviseRequest
@@ -1093,19 +1052,6 @@ func (r *waitRig) report(issue string, look int, verdict, summary string, wake *
 			look, r.check(issue).OpenedAt)
 	}
 	return r.fact(intake.CheckReport{Issue: issue, Look: look, OpenedAt: named.CheckOpenedAt, Verdict: verdict, Summary: summary, WakeAt: wake})
-}
-
-func (r *waitRig) lastLook(issue string) {
-	r.t.Helper()
-	if check := r.check(issue); check.LookOpen {
-		r.now = r.now.Add(CheckLookBound)
-		r.fact(intake.CheckLookEnded{Issue: issue, Look: check.Looks, Cause: "look bound", OpenedAt: check.OpenedAt})
-	}
-	r.now = r.check(issue).BoundAt.Add(time.Second)
-	r.fact(intake.CheckBound{Issue: issue})
-	if check := r.check(issue); !check.Last || !check.LookOpen {
-		r.t.Fatalf("the check at its bound = %+v, want its last look open", check)
-	}
 }
 
 func (r *retroRig) at(d time.Duration) { r.clock.now = retroOpened.Add(d) }

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -38,7 +39,7 @@ func TestRetireDocument(t *testing.T) {
 	if approval.Version != 2 || apitest.ApprovalStateOf(t, handler, verification.ID) != "approved" {
 		t.Fatalf("the person's approval is of version %d and reads %q, want version 2 approved", approval.Version, apitest.ApprovalStateOf(t, handler, verification.ID))
 	}
-	if got := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")).VerificationArtifactID; got != verification.ID {
+	if got := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key, nil, "alice")).VerificationArtifactID; got != verification.ID {
 		t.Fatalf("before the retirement the issue names Verification document %q, want %q", got, verification.ID)
 	}
 
@@ -56,14 +57,14 @@ func TestRetireDocument(t *testing.T) {
 	if role != nil || !retired {
 		t.Fatalf("the retired document's row reads role %v and retired %t, want no role and retired", role, retired)
 	}
-	if got := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")).VerificationArtifactID; got != "" {
+	if got := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key, nil, "alice")).VerificationArtifactID; got != "" {
 		t.Fatalf("after the retirement the issue names Verification document %q, want none: its slug gives it the role back", got)
 	}
 	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, verification.RefKey)
 	if err != nil || !held || node.State != graphstore.StateGone {
 		t.Fatalf("the retired document's node is held %t in state %q (%v), want it gone", held, node.State, err)
 	}
-	if state, stated, err := graphstore.CurrentValue(ctx, database.Pool, graphstore.KindArtifact, verification.RefKey, graphstore.AttributeState); err != nil || !stated || state != graphstore.StateGone {
+	if state, stated, err := graphstoretest.CurrentValue(ctx, database.Pool, graphstore.KindArtifact, verification.RefKey, graphstore.AttributeState); err != nil || !stated || state != graphstore.StateGone {
 		t.Fatalf("the retired document's node states %q (%t, %v), want gone", state, stated, err)
 	}
 

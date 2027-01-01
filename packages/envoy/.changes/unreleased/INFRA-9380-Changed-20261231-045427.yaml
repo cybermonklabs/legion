@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Envoy's programs link logrus v1.10.2 in place of v1.9.4. The raise comes from `go work sync` after
+  the daemon module began to require Agent Substrate's Control API stubs. Envoy's tests use
+  testcontainers-go and its NATS module v0.44.0 in place of v0.41.0, with the
+  `github.com/moby/moby/api` types, and the envoy module no longer requires `github.com/docker/docker`.
+time: 2026-12-31T04:54:27Z
+custom:
+  Issue: INFRA-9380

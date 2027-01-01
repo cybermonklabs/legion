@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { settle } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
+import { answerMyInbox } from "../../__tests__/network";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskHandOns } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
@@ -169,7 +170,9 @@ test("a settled hand-on reads the reader's ask counts again, taken or refused", 
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const ask = issueAsk({ id: "ask-1" });
-  const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
+  const getMyInbox = spyOn(api, "getMyInbox").mockImplementation((query) =>
+    answerMyInbox(query, 1)
+  );
   const handOn = Promise.withResolvers<InboxRow>();
   const handAskTo = answerAskHandOns()
     .mockReturnValueOnce(handOn.promise)
@@ -185,26 +188,26 @@ test("a settled hand-on reads the reader's ask counts again, taken or refused", 
   );
   try {
     await waitFor(() => expect(result.current.count).toBe(1));
-    expect(getAsksWaitingCount).toHaveBeenCalledTimes(1);
+    expect(getMyInbox).toHaveBeenCalledTimes(1);
 
     act(() => result.current.handOn.submit("bob"));
     await waitFor(() => expect(handAskTo).toHaveBeenCalledTimes(1));
     await act(async () => {
       await settle();
     });
-    expect(getAsksWaitingCount).toHaveBeenCalledTimes(1);
+    expect(getMyInbox).toHaveBeenCalledTimes(1);
     await act(async () => {
       handOn.resolve({ ...ask, asked_of: "bob", waiting_on_person: "bob" });
       await settle();
     });
-    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(getMyInbox).toHaveBeenCalledTimes(2));
 
     act(() => result.current.handOn.submit("carol"));
     await waitFor(() => expect(handAskTo).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(getMyInbox).toHaveBeenCalledTimes(3));
   } finally {
     unmount();
-    getAsksWaitingCount.mockRestore();
+    getMyInbox.mockRestore();
     handAskTo.mockRestore();
   }
 });

@@ -1,0 +1,11 @@
+# nats-mailrules-whole-wanted-keeps-six-hour-renewal: an older list is not renewed promptly above the lost number.
+# package: ./internal/catchup/mailrules/
+# must fail: TestWholeWantedNamesTheHeartbeatListAndRenewsTheOlderOne
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -229,4 +229,4 @@
+-		due := f.WholeWanted.Since + 60000
++		due := f.LastWritten + 21600000
+ 		if f.Now >= due && f.LastWritten < due {
+ 			return true
+ 		}
