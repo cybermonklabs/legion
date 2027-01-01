@@ -1350,8 +1350,10 @@ func TestAWindowWriteMatchesBeforeItTakesTheLock(t *testing.T) {
 				model.Actor{Kind: "user", ID: "alice"}); err != nil {
 				t.Fatalf("edit the document past its latest version: %v", err)
 			}
-			if _, err := database.Pool.Exec(ctx, `delete from embeddings where kind = $1`, refs.DocumentWindowKind); err != nil {
-				t.Fatalf("delete the document's windows: %v", err)
+			for _, table := range []string{"embeddings", "embedding_queue"} {
+				if _, err := database.Pool.Exec(ctx, `delete from `+table+` where kind = $1`, refs.DocumentWindowKind); err != nil {
+					t.Fatalf("delete the document's windows from %s: %v", table, err)
+				}
 			}
 			if _, err := database.Pool.Exec(ctx, `update document_block_versions set windows_owed_at = now() where artifact_id = $1`, document); err != nil {
 				t.Fatalf("mark the document owed its windows: %v", err)
