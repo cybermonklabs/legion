@@ -42,21 +42,29 @@ read -r -d '' program <<'JQ' || true
 JQ
 
 # First one line for each failure: each RESULT line of daemon-dispatch-skew.sh's log, then each failed
-# package and build in the events. Then each of go's package summary lines in the log, which the skew
-# script copies there from go's package output as text, for a package that the events do not account
-# for: one with no terminal event and no failure in them, as when there is no events file, or the
-# stream stopped early or lost its JSON. Only go's own formats count: "FAIL\t<package> [setup failed]",
-# "FAIL\t<package> [build failed]" and "FAIL\t<package>\t<seconds>s".
+# package and build in the events. Then, unless the log says "go test exited 0", each of go's package
+# summary lines in the log, which the skew script copies there from go's package output as text, for a
+# package that the events do not account for: one with no terminal event and no failure in them, as
+# when there is no events file, or the stream stopped early or lost its JSON. Only go's own formats
+# count: "FAIL\t<package> [setup failed]", "FAIL\t<package> [build failed]" and
+# "FAIL\t<package>\t<seconds>s". Each package gets one line.
 accounted=''
 awk '/^RESULT /' "$log"
 if [[ -e $events ]]; then
   accounted=$(jq -Rrs --arg part accounted "$program" "$events")
   jq -Rrs --arg part summary "$program" "$events"
 fi
-ACCOUNTED=$accounted awk '
-  BEGIN {n = split(ENVIRON["ACCOUNTED"], list, "\n"); for (i = 1; i <= n; i++) seen[list[i]] = 1}
-  /^FAIL\t[^ \t]+( \[(setup|build) failed\]|\t[0-9.]+s)$/ {split($0, field, /[ \t]/); if (!(field[2] in seen)) print}
-' "$log"
+# The skew script writes "go test exited <status>" after go test ends, so its last such line is go's.
+go_status=$(awk '/^go test exited [0-9]+$/ {status = $4} END {print status}' "$log")
+if [[ $go_status != 0 ]]; then
+  ACCOUNTED=$accounted awk '
+    BEGIN {n = split(ENVIRON["ACCOUNTED"], list, "\n"); for (i = 1; i <= n; i++) seen[list[i]] = 1}
+    /^FAIL\t[^ \t]+( \[(setup|build) failed\]|\t[0-9.]+s)$/ {
+      split($0, field, /[ \t]/)
+      if (!(field[2] in seen)) {print; seen[field[2]] = 1}
+    }
+  ' "$log"
+fi
 # Then each failure's block: each failed package and build from the events, and each failed test's
 # block from the log, "=== output of failed <test>" to "=== end of <test>". Each block keeps the first
 # and the last 30 lines of its body, and says how many lines it left out between them.

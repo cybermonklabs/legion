@@ -19,7 +19,9 @@ The record first has one line for each failure:
 
 - when `<go-test.json>` exists, `FAILED package <package>` for each failed package, with `, at the build of <import path>` when its `fail` event names its `FailedBuild`, and `FAILED build of <import path>` for each `build-fail` event;
 
-- each line of the script's log, which the script copies from go's package output, that is go's summary line `FAIL\t<package> [setup failed]`, `FAIL\t<package> [build failed]` or `FAIL\t<package>\t<seconds>s` of a package that the events do not account for: one with no terminal event and no failure in them, as when there is no events file, or the stream stopped early or lost its JSON.
+- unless the log says `go test exited 0`, each line of the script's log, which the script copies from go's package output, that is go's summary line `FAIL\t<package> [setup failed]`, `FAIL\t<package> [build failed]` or `FAIL\t<package>\t<seconds>s` of a package that the events do not account for: one with no terminal event and no failure in them, as when there is no events file, or the stream stopped early or lost its JSON.
+  Each package gets one such line.
+  When go test exited 0, such lines are a passing test's output.
 
 It then has a block for each failure:
 
@@ -35,4 +37,5 @@ A passing run gives an empty record.
 
 `//scripts:daemon_dispatch_skew_packs_test` runs the script on event streams with a setup failure, the same stream cut before its `fail` event, a build failure, a package that failed with no failed test beside a passing test, a passing run, a package that printed lines that start with `FAIL` and a tab and then passed, a failed test, and a build and a test with 100 lines of output each.
 It checks that each failure is in the record with go's output for it, that the passing test's output is not, that both passing runs give an empty record, that the record starts with its one-line summaries, and that each long block keeps its first and last 30 lines.
-With run 3's script log and no events file, an empty events file, an events file that holds only that line as text, or one with go's `start` event alone, the record holds the log's `FAIL <package> [setup failed]` line, and with the events of the setup failure it holds that line once.
+With run 3's script log and no events file, an empty events file, an events file that holds only that line as text, or one with go's `start` event alone, the record holds the log's `FAIL <package> [setup failed]` line, and with the events of the setup failure, or a log that holds the line twice, it holds that line once.
+A passing run whose log holds such lines gives an empty record, with or without events.

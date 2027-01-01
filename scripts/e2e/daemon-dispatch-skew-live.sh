@@ -334,7 +334,7 @@ trap 'interrupted=true' INT TERM HUP
 interrupted=false sampler=''
 
 here=$(cd "$(dirname "$0")" && pwd -P)
-# shellcheck source=scripts/e2e/daemon-dispatch-skew-live-go.sh
+# shellcheck source=/dev/null # daemon-dispatch-skew-live-go.sh, beside this script
 source "$here/daemon-dispatch-skew-live-go.sh"
 work=${SKEW_WORK:?}
 mkdir -p "$work/bin" "$work/home"

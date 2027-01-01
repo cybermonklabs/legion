@@ -269,6 +269,16 @@ printf 'FAIL\t%s [setup failed]\n' "$event_package" >"$work/events-text"
 record_has setup "$work/events-text" "FAIL${tab}$event_package [setup failed]"
 event start >"$work/events-start"
 record_has setup "$work/events-start" "FAIL${tab}$event_package [setup failed]"
+# A package whose FAIL line the log holds twice gets one line.
+printf 'FAIL\t%s [setup failed]\nFAIL\t%s [setup failed]\nSUMMARY UNKNOWN: no test reported a result\ngo test exited 1\nSKEW FAIL\n' \
+  "$event_package" "$event_package" >"$work/script-twice.log"
+twice=$(record_has twice "$work/events-start" "FAIL${tab}$event_package [setup failed]")
+[[ $(grep -cFx "FAIL${tab}$event_package [setup failed]" <<<"$twice") == 1 ]] ||
+  { echo 'the failure record lists a FAIL line twice that the log holds twice' >&2; exit 1; }
+# When go test exited 0, the log's lines that look like go's FAIL lines are a passing test's output.
+cp "$work/script-pass-lines.log" "$work/script-pass-text.log"
+record_empty pass-text "$work/no-events"
+record_empty pass-text "$work/events-start"
 
 # The launcher's Go side, daemon-dispatch-skew-live-go.sh, through the functions the launcher calls:
 # each pack's module tree, the Go environment, and the arm's go-failures.txt and go-test-stderr.txt.
@@ -289,7 +299,7 @@ live_go_env() {
   (
     # shellcheck disable=SC2329 # the sourced daemon-dispatch-skew-live-go.sh calls it
     fail() { printf 'fail: %s\n' "$*"; exit 1; }
-    # shellcheck source=scripts/e2e/daemon-dispatch-skew-live-go.sh
+    # shellcheck source=/dev/null # scripts/e2e/daemon-dispatch-skew-live-go.sh
     source "$live_go"
     add_pack_proxy daemon "$live/repo-$name" "$work/good.pack" "${5:-$commit}" "$tree" "$live/$2" "$live/$3" "$live/sources-$name"
     add_pack_proxy dispatch "$live/repo-$name" "$work/second.pack" "$second" "$second_tree" "$live/$4" "$live/dispatch-commit" \
@@ -328,7 +338,7 @@ printf 'go: downloading example.com/m v1.0.0\nconnecting to postgres://postgres:
 (
   # shellcheck disable=SC2329 # the sourced daemon-dispatch-skew-live-go.sh calls it
   fail() { printf 'fail: %s\n' "$*"; exit 1; }
-  # shellcheck source=scripts/e2e/daemon-dispatch-skew-live-go.sh
+  # shellcheck source=/dev/null # scripts/e2e/daemon-dispatch-skew-live-go.sh
   source "$live_go"
   keep_go_output "$work/script-setup.log" "$live/stderr" "$live/kept" "$work/events-setup"
 ) || { echo 'keep_go_output failed on the setup failure' >&2; exit 1; }
@@ -346,7 +356,7 @@ done >"$work/events-many"
 (
   # shellcheck disable=SC2329 # the sourced daemon-dispatch-skew-live-go.sh calls it
   fail() { printf 'fail: %s\n' "$*"; exit 1; }
-  # shellcheck source=scripts/e2e/daemon-dispatch-skew-live-go.sh
+  # shellcheck source=/dev/null # scripts/e2e/daemon-dispatch-skew-live-go.sh
   source "$live_go"
   keep_go_output "$work/script-pass.log" "$live/stderr" "$live/kept" "$work/events-many"
 ) || { echo 'keep_go_output failed on 20 failed builds' >&2; exit 1; }
