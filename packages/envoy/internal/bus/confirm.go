@@ -129,6 +129,9 @@ func (e flushFailed) Error() string {
 func (e flushFailed) Unwrap() error { return e.err }
 
 func flushWithin(ctx context.Context, timeouts clock.Timeouts, conn *nats.Conn, timeout time.Duration) error {
+	if timings := storedReadTimings(ctx); timings != nil {
+		defer timings.stop(storedReadFlush, timings.start())
+	}
 	flushing, cancel := clock.WithShownTimeout(timeouts, ctx, timeout)
 	defer cancel()
 	err := flushUnder(flushing, conn)
@@ -149,6 +152,9 @@ func flushUnder(ctx context.Context, conn *nats.Conn) error {
 }
 
 func publishUnder(ctx context.Context, conn *nats.Conn, msg *nats.Msg) error {
+	if timings := storedReadTimings(ctx); timings != nil {
+		defer timings.stop(storedReadPublish, timings.start())
+	}
 	err, answered := readWithin(ctx, func() error { return conn.PublishMsg(msg) })
 	if !answered {
 		// The publish that is left behind can still go out once nats.go's connection lock is free.

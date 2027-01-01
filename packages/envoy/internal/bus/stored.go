@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -762,9 +763,65 @@ func (c *Client) ResumeStoredReads() {
 	}
 }
 
+type storedReadTimingsKey struct{}
+
+const (
+	storedReadPlace = iota
+	storedReadTurn
+	storedReadRequest
+	storedReadPublish
+	storedReadFlush
+	storedReadDecode
+)
+
+type storedReadTiming struct {
+	calls atomic.Int64
+	total atomic.Int64
+}
+
+type StoredReadTimings struct {
+	phases [6]storedReadTiming
+}
+
+func WithStoredReadTimings(ctx context.Context, timings *StoredReadTimings) context.Context {
+	return context.WithValue(ctx, storedReadTimingsKey{}, timings)
+}
+
+func storedReadTimings(ctx context.Context) *StoredReadTimings {
+	timings, _ := ctx.Value(storedReadTimingsKey{}).(*StoredReadTimings)
+	return timings
+}
+
+func (p *StoredReadTimings) start() time.Time {
+	if p != nil {
+		return time.Now()
+	}
+	return time.Time{}
+}
+
+func (p *StoredReadTimings) stop(phase int, began time.Time) {
+	if p != nil {
+		p.phases[phase].total.Add(int64(time.Since(began)))
+		p.phases[phase].calls.Add(1)
+	}
+}
+
+func (p *StoredReadTimings) String() string {
+	var out strings.Builder
+	for i, name := range []string{"place", "turn", "request", "publish", "flush", "decode"} {
+		if i != 0 {
+			out.WriteByte(' ')
+		}
+		phase := &p.phases[i]
+		fmt.Fprintf(&out, "%s=%s %s_calls=%d", name, time.Duration(phase.total.Load()), name, phase.calls.Load())
+	}
+	return out.String()
+}
+
 // readStoredAt sends one read in its turn, and sends it once. The request goes on when ctx ends and keeps its place until the server answers it or confirmedWait is over, because the server does
 // not know that its caller has left.
 func readStoredAt[T any](ctx context.Context, c *Client, request any) (*T, error) {
+	profile := storedReadTimings(ctx)
 	body, err := json.Marshal(request)
 	if err != nil {
 		return nil, err
@@ -782,7 +839,9 @@ func readStoredAt[T any](ctx context.Context, c *Client, request any) (*T, error
 		defer c.storedReads.leave()
 		sent, cancel := clock.WithShownTimeout(c.ownClock(), context.WithoutCancel(ctx), c.confirmedWait())
 		defer cancel()
+		began := profile.start()
 		reply, err := c.requestConfirmed(sent, storedMessageAPI, body)
+		profile.stop(storedReadRequest, began)
 		if sentUnanswered(sent, err) {
 			c.storedReads.hold(held)
 			err = fmt.Errorf("%w: %w", ErrStoredReadUnanswered, err)
@@ -796,7 +855,9 @@ func readStoredAt[T any](ctx context.Context, c *Client, request any) (*T, error
 		if answer.err != nil {
 			return nil, answer.err
 		}
+		began := profile.start()
 		message, err := readStoredMessage[T](Stream, answer.reply.Data)
+		profile.stop(storedReadDecode, began)
 		eventline.APIError("readStoredAt", "STREAM.MSG.GET", err)
 		return message, err
 	}
@@ -831,14 +892,19 @@ func (g *storedReadGate) open() (places, turn, held chan struct{}) {
 // take waits for a place, first come first served, and then for the step after the read before it. The step is
 // measured from that read's own start, so a caller that wakes late does not bring the next one forward.
 func (g *storedReadGate) take(ctx context.Context, clk clock.Clock) (<-chan struct{}, error) {
+	profile := storedReadTimings(ctx)
+	started := profile.start()
 	places, turn, held := g.open()
 	if err := waitFor(ctx, places, held); err != nil {
 		return nil, err
 	}
+	profile.stop(storedReadPlace, started)
+	started = profile.start()
 	if err := g.takeTurn(ctx, clk, turn, held); err != nil {
 		<-places
 		return nil, err
 	}
+	profile.stop(storedReadTurn, started)
 	return held, nil
 }
 

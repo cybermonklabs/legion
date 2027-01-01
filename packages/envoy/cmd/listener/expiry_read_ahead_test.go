@@ -297,6 +297,8 @@ func TestTheExpiryWalkPassesABusyMinuteOfMailItsSessionsHaveRead(t *testing.T) {
 	before := len(proxy.Traffic().APIRequests)
 	profile := new(expiryWalkProfile)
 	ctx = context.WithValue(ctx, expiryWalkProfileKey{}, profile)
+	readTimings := new(bus.StoredReadTimings)
+	ctx = bus.WithStoredReadTimings(ctx, readTimings)
 	proxy.SetLatency(readRoundTrip)
 	began := time.Now()
 	walkErr := rig.walkAt(ctx, time.Now().Add(walkedAge))
@@ -307,18 +309,30 @@ func TestTheExpiryWalkPassesABusyMinuteOfMailItsSessionsHaveRead(t *testing.T) {
 		profile.reads, profile.judgments, profile.saves, profile.floorWindows, profile.confirmations)
 	seen := make(map[uint64]int)
 	numbered, repeated, other := 0, 0, 0
+	var prior time.Time
+	var gaps []time.Duration
 	for _, request := range proxy.Traffic().APIRequests[before:] {
 		if request.Subject != storedReads || request.Get == nil || request.Get.Seq == 0 {
 			other++
 			continue
 		}
 		numbered++
+		if !prior.IsZero() {
+			gaps = append(gaps, request.At.Sub(prior))
+		}
+		prior = request.At
 		if seen[request.Get.Seq] > 0 {
 			repeated++
 		}
 		seen[request.Get.Seq]++
 	}
 	t.Logf("EXPIRY_WALK_WIRE numbered=%d distinct=%d repeated=%d other=%d", numbered, len(seen), repeated, other)
+	t.Logf("EXPIRY_READ_TIMINGS %s", readTimings)
+	if len(gaps) > 0 {
+		slices.Sort(gaps)
+		last := len(gaps) - 1
+		t.Logf("EXPIRY_READ_GAPS count=%d median=%s p95=%s max=%s", len(gaps), gaps[last/2], gaps[last*95/100], gaps[last])
+	}
 	place := rig.readPlace(t).Through
 	t.Logf("with %s round trips and %d sessions that had read each message, one cycle took %s and stood at %d of %d: %v", readRoundTrip, readers, took, place, last, walkErr)
 	if walkErr != nil || place < last {
