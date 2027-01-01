@@ -168,18 +168,28 @@ func TestBuildRestartKeepsTheBaseFailuresLeftOut(t *testing.T) {
 // A restarted placeholder cause whose base builds cannot be read again, are gone, or no longer give
 // the failures that the cause left out, gives no verdict: the bot tries again, and
 // StagingStallAfter after the run's result the staging ends stalled at the judged push, with no
-// member judged. No cause drops a failure that the base already has. A gone base build counts as
-// lost before the bot reads the members' changes, so a member read that keeps failing cannot hold
-// the staging open.
+// member judged. No cause drops a failure that the base already has. The bot finds each such loss
+// before it reads the members' changes, so a member read that keeps failing cannot hold the
+// staging open.
 func TestBuildRestartStallsWithoutThePinnedBase(t *testing.T) {
 	t.Parallel()
-	for _, lost := range []string{"unreadable", "gone", "gone_beside_a_part_that_reads_members", "changed"} {
-		t.Run(lost, func(t *testing.T) {
+	for _, row := range []struct {
+		name         string
+		lost         string
+		readsMembers bool
+	}{
+		{name: "unreadable", lost: "unreadable"},
+		{name: "gone", lost: "gone"},
+		{name: "changed", lost: "changed"},
+		{name: "gone_beside_a_part_that_reads_members", lost: "gone", readsMembers: true},
+		{name: "changed_beside_a_part_that_reads_members", lost: "changed", readsMembers: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r := newBuildRig(t)
 			r.baseFails("//a:a_test")
 			r.failWithEditedFiles(func(label string, f *FailedTargetsFile) {
-				if lost == "gone_beside_a_part_that_reads_members" && label == "//b:b_test" {
+				if row.readsMembers && label == "//b:b_test" {
 					f.Infrastructure, f.InfrastructureExit = "the worker lost its disk", 1
 				}
 			}, "//a:a_test", "//b:b_test")
@@ -192,17 +202,17 @@ func TestBuildRestartStallsWithoutThePinnedBase(t *testing.T) {
 			stagings.pushes = nil
 			r.draftInWindow(b, 2)
 			r.jr.mu.Lock()
-			if lost == "unreadable" {
+			if row.lost == "unreadable" {
 				r.jr.failReadOf = rigBaseBuild.Staging
 			} else {
 				r.jr.events = slices.DeleteFunc(r.jr.events, func(e BuildEvent) bool { return e.Staging == rigBaseBuild.Staging })
 			}
 			r.jr.mu.Unlock()
-			switch lost {
-			case "gone_beside_a_part_that_reads_members":
-				b.StagingGitHub = memberChanges{err: errors.New("GitHub answered 502")}
-			case "changed":
+			if row.lost == "changed" {
 				r.baseFails("//c:c_test")
+			}
+			if row.readsMembers {
+				b.StagingGitHub = memberChanges{err: errors.New("GitHub answered 502")}
 			}
 			if err := r.stepBotErr(b); err == nil || len(stagings.ended)+len(stagings.unknown)+len(stagings.stalled) != 0 {
 				t.Fatalf("step: %v; ends %v %v %v; want an error and no end before StagingStallAfter", err, stagings.ended, stagings.unknown, stagings.stalled)
