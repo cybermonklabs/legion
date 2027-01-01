@@ -39,8 +39,8 @@ answer_agreements judgement | that a person, or an agent for them, says that one
 applied_deliveries event | the deliveries from GitHub and Envoy whose effect was applied, so that none is applied twice
 architecture_snapshots observation | the architecture notes of a repository as one commit holds them
 architecture_sources setting | the repositories from which the architecture notes are read, and the last reading of each
-artifact_deletions judgement | whether a document is deleted now, by whom and since when, and how many times it was deleted | until the graph's state and doc_room_state say it, then INFRA-10507 deletes it | into graph_nodes, doc_room_state
-artifact_retirements judgement | that a document was taken out of use, when, and the newest change and version that it had then | until the graph's state and doc_room_state say it, then INFRA-10507 deletes it | into graph_nodes, doc_room_state
+artifact_deletions judgement | whether a document is deleted now, by whom and since when, and how many times it was deleted
+artifact_retirements judgement | that a document was taken out of use, when, and the newest change and version that it had then
 artifact_reviews judgement | each review of a version of a document, approved or changes wanted, by a person, a plan review or the owner of the issue above
 artifact_version_counts view | how many versions a document has | from artifact_versions
 artifact_version_forms text | for each version of a document: whether its text is stored whole or as its difference from the next version, and what the text was read to hold
@@ -337,14 +337,14 @@ pull_request_reviews observation | the newest review of each reviewer on a pull 
 pull_request_texts observation | the title, body and commit messages of a pull request, and the issue keys found in them and in its branch name | until its values are compared with pull_request_heads, then INFRA-10022 deletes it | into pull_request_heads
 pull_request_window_check_first_reads observation | when Dispatch first saw each check of a pull request's commit, and when the first required one started | until pull_request_event_window_checks holds its rows, then INFRA-10510 deletes it | into pull_request_event_window_checks
 pull_request_window_checks observation | how the checks of a pull request's commit stand, as Envoy's listener reported it | until every reader uses pull_request_event_window_checks, then INFRA-10510 deletes it | into pull_request_event_window_checks
-pull_request_window_facts observation | what GitHub says of a pull request that decides whether it may merge | until one table holds the facts of a pull request, then INFRA-10506 deletes it
+pull_request_window_facts observation | what GitHub says of a pull request that decides whether it may merge
 pull_request_window_files observation | the files that a pull request changes
 push_deliveries delivery | each notice of a waiting question to one device
 push_subscriptions setting | the devices on which a person wants notices
 push_waits duty | the questions that wait for each person who has a device for notices, and since when, so that a person is told of each question once
 qualified_need_activation setting | since when a task may need a task of another issue
 qualified_need_legacy_instances actor | the processes that could still serve without the rule for needs of another issue's task | until a person has certified that they left, then INFRA-10496 deletes it
-question_document_removals event | the documents whose rows were deleted, kept so that their question numbers need no project | until the graph's state and doc_room_state say it, then INFRA-10507 deletes it | into graph_nodes, doc_room_state
+question_document_removals event | the documents whose rows were deleted, kept so that their question numbers need no project
 question_document_revisions duty | a number for each document that rises when its versions, blocks or questions change
 question_owner_revisions duty | a number for each issue, and for each document that belongs to no issue, that rises when a question or comment there moves or goes away, or when the issue's main document changes
 question_project_revisions duty | a number for each project that rises when it changes who can see the project
@@ -396,7 +396,7 @@ search_upkeep_issues view | whether an issue's texts have meaning numbers, and s
 search_upkeep_mark_texts text | the text of a document version that a waiting row of search_upkeep_marks names, kept when that version is replaced or removed
 search_upkeep_marks duty | each change of an issue's text, of stored meaning numbers or of a number of items that the upkeep of the meaning search has not taken in yet
 search_upkeep_state duty | since when the new upkeep of the search runs, and how far its first filling is
-search_upkeep_switched duty | that the new upkeep of the search was switched on once | until no build asks for the first count, then INFRA-10507 deletes it
+search_upkeep_switched duty | that the new upkeep of the search was switched on once
 search_upkeep_window_ages view | since when each piece of text with present meaning numbers stands, and the model of those numbers, to find the oldest of another model | from embeddings, embedding_queue
 search_upkeep_window_slots duty | a row for each hash number of an item, which every writer of that item's search rows changes first, so that no two of them work on one item at once
 search_word_counts view | how many items of a project hold a word | from search_items
@@ -417,7 +417,7 @@ session_owners link | each person whose broker token proved a session, and since
 session_projects view | the projects in which an act of a session was recorded | from events, artifacts, issue_sessions
 session_projects_filled duty | that the first filling of session_projects is done | until that filling is done in every database and the access check does not read it, then INFRA-10507 deletes it
 session_reached_projects link | the projects whose content a session can still hold, because its person lost the project or the listener named it while it was private
-session_titles view | the newest title of a session | from events | until agent_sessions says it, then INFRA-10507 deletes it | into agent_sessions
+session_titles view | the newest title of a session | from events
 session_tuple_marks duty | the sessions named by more than 200 links whose links still wait for the session's projects, and how far each is
 spec_check_results observation | the results of tests that CI reported for the checks of a repository's specification | until check_results holds its rows, then INFRA-10506 deletes it | into check_results
 spec_check_run_reads event | each CI run that was read for results of the specification's checks, and how the reading ended
@@ -444,11 +444,11 @@ workflow_merge_inclusions observation | GitHub's answer whether a merge contains
 workflow_nodes node | the runs of workflow steps, the plans that they ran from, and the attestations, as things of the graph | until graph_nodes holds its rows, then INFRA-10503 deletes it | into graph_nodes
 workflow_people_waits event | each declaration of an agent that an issue waits for a person's answer to one revision of a question, and the receipt of that answer
 workflow_plan_cancellation_answers event | the answer that a repeated cancellation of a plan gets again
-workflow_run_launch_seals judgement | that a start number of a run was given up before an agent started, so that no start takes it | until one run node and its report hold it, then INFRA-10506 deletes it
-workflow_run_launches event | each start of an agent on a step of a task | until one run node and its report hold it, then INFRA-10506 deletes it
-workflow_run_report_acceptances event | the answer that a repeat of an accepted report gets again | until request_keys answers the repeats, then INFRA-10507 deletes it | into request_keys
-workflow_run_report_refusals event | the refusal that a repeat of a refused report gets again | until request_keys answers the repeats, then INFRA-10507 deletes it | into request_keys
-workflow_run_reports event | what an agent reported at the end of a step: the verdict, the summary and the commit | until one run node and its report hold it, then INFRA-10506 deletes it
+workflow_run_launch_seals judgement | that a start number of a run was given up before an agent started, so that no start takes it
+workflow_run_launches event | each start of an agent on a step of a task
+workflow_run_report_acceptances event | the answer that a repeat of an accepted report gets again | until workflow_run_report_answers holds the answers to a report, then INFRA-10506 deletes it
+workflow_run_report_refusals event | the refusal that a repeat of a refused report gets again | until workflow_run_report_answers holds the answers to a report, then INFRA-10506 deletes it
+workflow_run_reports event | what an agent reported at the end of a step: the verdict, the summary and the commit
 workflow_step_fill duty | how far the first filling of the order of steps is | until that filling is done in every database, then INFRA-10507 deletes it
 workflow_step_order view | the order in which the steps of a task started | from workflow_nodes, workflow_tuples
 workflow_task_attempt_inputs link | the earlier attempts whose work an attempt takes in or vouches for
