@@ -262,20 +262,24 @@ func (s *Server) listMarksV2(w http.ResponseWriter, r *http.Request) {
 	if query.Kind != nil {
 		kinds = []string{*query.Kind}
 	}
-	marks, total := []core.MarkV2{}, 0
+	var marks []core.MarkV2
 	for _, kind := range kinds {
-		var ids []string
+		wanted := map[string]bool{}
 		for _, id := range query.ID {
-			ids = append(ids, markTargetID(kind, id))
+			wanted[markTargetID(kind, id)] = true
 		}
-		page, held, err := s.MarksPage(r.Context(), actor, kind, ids, query.Limit-len(marks), max(query.Offset-total, 0))
+		of, err := s.MarksOf(r.Context(), actor, kind, nil)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		marks, total = append(marks, page...), total+held
+		for _, mark := range of {
+			if len(wanted) == 0 || wanted[mark.ID] {
+				marks = append(marks, mark)
+			}
+		}
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(marks, total, query.PageQuery))
+	core.WriteJSON(w, http.StatusOK, core.PageOf(marks, query.PageQuery))
 }
 
 func (s *Server) getMarkV2(w http.ResponseWriter, r *http.Request) {
