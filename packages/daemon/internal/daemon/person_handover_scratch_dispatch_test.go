@@ -985,6 +985,12 @@ func (r *personHandoverRig) admit(key string) func() string {
 	t := r.t
 	t.Helper()
 	setDispatchStatus(t, r.baseURL, key, "todo")
+	return r.admitted(key)
+}
+
+func (r *personHandoverRig) admitted(key string) func() string {
+	t := r.t
+	t.Helper()
 	settled(t, r.d, "admit "+key+" into a slot", func(s api.State) bool {
 		return slices.Contains(s.Admission.Active, key)
 	})

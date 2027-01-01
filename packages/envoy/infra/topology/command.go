@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -45,16 +46,31 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
     key.
-  apply and check act only on the selected rows.
+  Both also take fan-out's readers of the notification stream, which the table does not declare:
+    apply makes and updates each by its name, after the table's rows, and check compares it. Neither
+    reports or changes that stream's own configuration. Where the hub has no such stream, apply
+    makes none of them, says so on standard error and is not failed by it; check reports each as
+    missing.
+  Beside those readers, apply and check act only on the selected rows.
+  A store that a hub without accounts gets stays in its one account, $G. So apply and check ask the
+    server which account their login is in. While that is $G, or the server names none, apply makes
+    only the stores the table marks for $G and those ENVOY_NEW_STORES_IN_GLOBAL names: all, or
+    stream names of the table with a comma between them, and none where it is unset. It prints each
+    other store the hub lacks, and each consumer of it, as left unmade, waiting for the hub's
+    accounts, and exits 0 for it. check prints it as owed, and exits 0 for it too. One the hub holds
+    is a store like any other. In any other account apply makes each store. Under all neither asks.
+    An unknown name exits 2. A grant that refuses the question refuses it like any other request.
   list prints the selected rows as one JSON object without connecting: fileStore (the bytes
     each hub member's file store needs: the byte limits of the stores that have one, with a tenth
-    more for Raft; an unbounded bucket adds nothing), and each store's name, kind, owner, byte and
-    message limits, age, copies, durables and subjects.
+    more for Raft; an unbounded bucket adds nothing), each store's name, kind, owner, byte and
+    message limits, age, copies, durables and subjects, and readers: for each stream the table does
+    not declare and on which apply makes readers, its name and their durables.
   --webhook-intake includes KV_envoy_webhook_handled, the bucket for the webhook repeat guard.
     It adds the bucket's 25 GiB byte limit plus Raft room to list's fileStore.
   --servers is the hub's NATS URLs, comma-separated.
   --stores selects comma-separated stream names from topology list, including KV_ and OBJ_ prefixes.
-    Without it, apply and check use every row enabled by the other flags.
+    Without it, apply and check use every row enabled by the other flags. With it they leave
+    fan-out's readers of the notification stream alone.
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. apply also takes --google-audience for a Google
     service identity token from the metadata server. Choose exactly one credential.
@@ -80,7 +96,8 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     apply until the command gets SIGINT or SIGTERM, as a Job's deadline sends it. apply alone takes
     it.
   --help prints this help.
-  Exit codes: 0 applied or no differences; 1 a difference, refusal or failed request; 2 usage.
+  Exit codes: 0 applied, or no differences but stores that wait for the hub's accounts; 1 a
+    difference, refusal or failed request; 2 usage or a malformed ENVOY_NEW_STORES_IN_GLOBAL.
 `
 
 const admissionInterval = 10 * time.Second
@@ -166,11 +183,15 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 			return usage("--placement-wait is a flag of apply alone")
 		}
 	}
-	rows := selectedStores(*webhookIntake)
+	newStores, err := readNewStores(os.LookupEnv)
+	if err != nil {
+		return usage(err.Error())
+	}
+	rows, readers := selectedStores(*webhookIntake), topology.FanoutLogReaders()
 	var selected bool
 	flags.Visit(func(f *flag.Flag) { selected = selected || f.Name == "stores" })
 	if selected {
-		var err error
+		readers = nil
 		rows, err = SelectStores(strings.Split(*stores, ","))
 		if err != nil {
 			return usage(err.Error())
@@ -194,7 +215,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return admitted(ctx, c, *servers, *seedFile, readToken, *admitWait, end, stderr, bounded)
 	}
 	if word == "apply" {
-		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, end: end, stderr: stderr, stores: rows}
+		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, end: end, stderr: stderr, newStores: newStores, stores: rows, readers: readers}
 		defer wait.close()
 		changes, err := applyWhileMomentary(ctx, c, stderr, *placementWait, wait.apply)
 		var printErr error
@@ -216,7 +237,16 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return 1
 	}
 	defer held.close()
-	differences, err := reconcile.Check(held.work, held, rows)
+	awaits, err := newStores.awaiting(held.work, held, stderr)
+	var differences []reconcile.Difference
+	if err == nil {
+		differences, err = reconcile.Check(held.work, held, rows, reconcile.Options{AwaitsAccounts: awaits})
+	}
+	if err == nil {
+		var ofReaders []reconcile.Difference
+		ofReaders, err = reconcile.CheckReaders(held.work, held, readers)
+		differences = append(differences, ofReaders...)
+	}
 	var printErr error
 	for _, difference := range differences {
 		if _, printErr = fmt.Fprintln(stdout, difference.String()); printErr != nil {
@@ -228,7 +258,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		printErrors(stderr, program, requestError(held.work, err))
 		return 1
 	}
-	if len(differences) > 0 {
+	if slices.ContainsFunc(differences, func(d reconcile.Difference) bool { return d.Owed == "" }) {
 		return 1
 	}
 	return 0
@@ -348,16 +378,18 @@ type grantWait struct {
 	bound       time.Duration
 	end         time.Time
 	stderr      io.Writer
+	newStores   newStores
 	held        *attempt
 	lastSubject string
 	lastRefusal error
 	stores      []topology.Store
+	readers     []topology.FixedReader
 }
 
 func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
-	stores := g.stores
+	stores, readers := g.stores, g.readers
 	if stores == nil {
-		stores = selectedStores(false)
+		stores, readers = selectedStores(false), topology.FanoutLogReaders()
 	}
 	var made []reconcile.Change
 	for {
@@ -376,8 +408,20 @@ func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
 			}
 			g.held = held
 		}
-		changes, err := reconcile.Apply(g.held.work, g.held, stores)
+		var changes []reconcile.Change
+		awaits, err := g.newStores.awaiting(g.held.work, g.held, g.stderr)
+		if err == nil {
+			changes, err = reconcile.Apply(g.held.work, g.held, stores, reconcile.Options{AwaitsAccounts: awaits})
+		}
 		made = append(made, changes...)
+		if reconcile.OnlyRefusals(err) {
+			changes, absent, readersErr := reconcile.ApplyReaders(g.held.work, g.held, readers)
+			made = append(made, changes...)
+			err = errors.Join(err, readersErr)
+			for _, stream := range absent {
+				stderrf(g.stderr, "%s made no reader on stream %s: the hub has no such stream; apply again once it stands\n", g.clock.Now().Format(time.RFC3339Nano), stream)
+			}
+		}
 		subject, refused := g.held.refused()
 		if err == nil || !refused {
 			return made, err
@@ -545,12 +589,13 @@ func applyWhileMomentary(ctx context.Context, c waitClock, stderr io.Writer, bou
 	}
 	list := func(change reconcile.Change, possiblyMade bool) {
 		at := len(changes)
-		if i := slices.IndexFunc(tentative, func(held reconcile.Change) bool {
-			return held.Stream == change.Stream && held.Consumer == change.Consumer && held.Field == change.Field
+		if i := slices.IndexFunc(changes, func(held reconcile.Change) bool {
+			return (held.Owed != "" || slices.Contains(tentative, held)) &&
+				held.Stream == change.Stream && held.Consumer == change.Consumer && held.Field == change.Field
 		}); i >= 0 {
-			at = slices.Index(changes, tentative[i])
-			changes = slices.Delete(changes, at, at+1)
-			tentative = slices.Delete(tentative, i, i+1)
+			at = i
+			tentative = slices.DeleteFunc(tentative, func(held reconcile.Change) bool { return held == changes[i] })
+			changes = slices.Delete(changes, i, i+1)
 		}
 		if slices.Contains(changes, change) {
 			return

@@ -34,6 +34,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: core.RetiredWriteRefusals(core.MarkdownWriteRefusals(core.PlanDocumentWriteRefusals(core.StaleContentRefusals(
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal, core.OwnerBusyRefusal,
 			core.DocumentServiceDownRefusal, core.DocumentNewerContentRefusal,
+			core.PointerIndexOwedRefusal,
 			apicode.Refusal{Condition: apicode.DocumentOpenInRoom, Code: apicode.DocumentLive},
 			apicode.Refusal{Condition: apicode.DocumentHistoryLoads, Code: apicode.DocumentLoads},
 		)...)...)...),

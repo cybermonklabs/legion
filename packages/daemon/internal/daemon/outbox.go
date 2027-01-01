@@ -89,6 +89,8 @@ type outbox struct {
 	catchUps              *catchUpPacing
 	readiedMu             sync.Mutex
 	readied               map[int64][]claim.Token
+	handoverReadMu        sync.Mutex
+	handoverRead          map[int64]string
 	supervisor            *supervisor
 	trees                 outboxTrees
 	tokens                appauth.Tokens
@@ -113,7 +115,7 @@ type outbox struct {
 	coreNow               func() time.Time
 	coreClock             supervise.Clock
 	podEnded              func(context.Context, []string)
-	prepareHandover       func(context.Context, intake.Handover) (intake.Handover, error)
+	prepareHandover       func(ctx context.Context, handover intake.Handover, stored bool) (intake.Handover, error)
 	now                   func() time.Time
 	refreshSelectedClaims func(context.Context, string, time.Time) error
 	clock                 supervise.Clock
@@ -1473,12 +1475,19 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 var errOwnWriteFenced = errors.New("another status write held the reading, and was fenced")
 
 func (r *outbox) ownWrite(ctx context.Context, row record.OutboxRow, read dispatch.Issue, status, person string, unlanded func(error) bool, write func(record.OwnWriteAsker) error) error {
-	asker := record.OwnWriteAsker{Issue: row.Issue, ReadingSeq: read.LastSeq, Status: status, Operation: fmt.Sprintf("legion:outbox:%d", row.ID)}
+	asker := record.OwnWriteAsker{Issue: row.Issue, ReadingSeq: read.LastSeq, Status: status, Operation: rowOperation(row)}
 	if read.LastSeq < 1 {
 		return write(asker)
 	}
 	if person != "" {
 		asker.Requester, asker.Person = record.RequesterPerson, person
+		first, err := r.rowFirstReading(ctx, row, status, read.LastSeq)
+		if err != nil {
+			return err
+		}
+		if first < read.LastSeq {
+			asker.Operation = fmt.Sprintf("%s:%d", asker.Operation, read.LastSeq)
+		}
 	}
 	err := intake.WriteOwnStatus(ctx, r.pool, r.records, intake.OwnWrite{
 		Asker:            asker,
@@ -1564,21 +1573,89 @@ func (r *outbox) readIssueForStatus(ctx context.Context, row record.OutboxRow, s
 	if err != nil || issue.Status != status {
 		return issue, err
 	}
-	return issue, r.landEarlierReadings(ctx, row, status, issue)
+	return issue, r.landEarlierReadings(ctx, row, status, issue.LastSeq)
 }
 
-func (r *outbox) landEarlierReadings(ctx context.Context, row record.OutboxRow, status string, read dispatch.Issue) error {
-	if r.pool == nil || read.LastSeq < 1 {
-		return nil
+func (r *outbox) earlierReadings(ctx context.Context, row record.OutboxRow, status string, below int64) ([]record.OwnWriteAsker, error) {
+	if r.pool == nil || below < 1 {
+		return nil, nil
 	}
-	operation := fmt.Sprintf("legion:outbox:%d", row.ID)
+	operation := rowOperation(row)
 	var earlier []record.OwnWriteAsker
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		earlier, err = r.records.OwnWriteAskersBelow(ctx, tx, row.Issue, read.LastSeq)
+		earlier, err = r.records.OwnWriteAskersBelow(ctx, tx, row.Issue, below)
 		return err
 	}); err != nil {
-		return fmt.Errorf("read the earlier status writes of %s below sequence %d: %w", row.Issue, read.LastSeq, err)
+		return nil, fmt.Errorf("read the earlier status writes of %s below sequence %d: %w", row.Issue, below, err)
+	}
+	return slices.DeleteFunc(earlier, func(asker record.OwnWriteAsker) bool {
+		return (asker.Operation != operation && !strings.HasPrefix(asker.Operation, operation+":")) || asker.Status != status
+	}), nil
+}
+
+func rowOperation(row record.OutboxRow) string {
+	return fmt.Sprintf("legion:outbox:%d", row.ID)
+}
+
+func (r *outbox) earlierAttemptReached(ctx context.Context, row record.OutboxRow, status string, read dispatch.Issue) (int64, error) {
+	from, err := r.rowFirstReading(ctx, row, status, read.LastSeq)
+	if err != nil {
+		return 0, err
+	}
+	if from < 1 || from >= read.LastSeq {
+		return 0, nil
+	}
+	// The first event that shows the status settles the answer, so the read stops there and asks
+	// Dispatch for no later page of the range: a later page that Dispatch cannot answer cannot hold
+	// back a write that already landed.
+	var reached int64
+	if err := dispatch.EachEventBetween(ctx, r.dispatch, row.Issue, from, read.LastSeq, func(_ int64, event json.RawMessage) (bool, error) {
+		seq, err := intake.StatusReachedBetween([]json.RawMessage{event}, from, read.LastSeq, status)
+		if err != nil {
+			return false, err
+		}
+		reached = seq
+		return reached == 0, nil
+	}); err != nil {
+		return 0, fmt.Errorf("read the events of %s after sequence %d, the reading of this row's first attempt, up to %d: %v", row.Issue, from, read.LastSeq, err)
+	}
+	if reached == 0 {
+		return 0, nil
+	}
+	return reached, r.landEarlierReadings(ctx, row, status, reached)
+}
+
+func (r *outbox) rowFirstReading(ctx context.Context, row record.OutboxRow, status string, reading int64) (int64, error) {
+	earlier, err := r.earlierReadings(ctx, row, status, reading)
+	if err != nil {
+		return 0, err
+	}
+	if len(earlier) > 0 && earlier[0].ReadingSeq < reading {
+		reading = earlier[0].ReadingSeq
+	}
+	return r.firstReading(ctx, row, reading)
+}
+
+func (r *outbox) firstReading(ctx context.Context, row record.OutboxRow, reading int64) (int64, error) {
+	if r.pool == nil || reading < 1 {
+		return reading, nil
+	}
+	var first int64
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		first, err = r.records.KeepFirstReading(ctx, tx, row.ID, row.LeaseToken, reading)
+		return err
+	}); err != nil {
+		return 0, fmt.Errorf("keep the reading of the first attempt of outbox row %d: %w", row.ID, err)
+	}
+	return first, nil
+}
+
+func (r *outbox) landEarlierReadings(ctx context.Context, row record.OutboxRow, status string, shown int64) error {
+	earlier, err := r.earlierReadings(ctx, row, status, shown)
+	if err != nil {
+		return err
 	}
 	type landing struct {
 		asker record.OwnWriteAsker
@@ -1586,10 +1663,10 @@ func (r *outbox) landEarlierReadings(ctx context.Context, row record.OutboxRow, 
 	}
 	var landings []landing
 	for _, asker := range earlier {
-		if asker.Operation != operation || asker.Status != status || asker.LandedSeq > 0 {
+		if asker.LandedSeq > 0 {
 			continue
 		}
-		at := read.LastSeq
+		at := shown
 		if asker.Requester != "" {
 			var err error
 			if at, err = r.recoverKeyedWrite(ctx, row, asker); err != nil {
@@ -1630,11 +1707,46 @@ func (r *outbox) recoverKeyedWrite(ctx context.Context, row record.OutboxRow, as
 	case dispatch.Kept(err) || verdict == dispatch.Refused:
 		return 0, nil
 	case verdict == dispatch.Committed:
-		r.log.Warn("outbox status write's key is committed with no answer; the issue's events settle its record",
-			"row", row.ID, "issue", asker.Issue, "sequence", asker.ReadingSeq, "error", storetext.FarSideError(err.Error()))
-		return 0, nil
+		return r.committedWriteSeq(ctx, row, asker)
 	}
 	return 0, fmt.Errorf("read again the keyed status write of %s at sequence %d: %v", asker.Issue, asker.ReadingSeq, err)
+}
+
+func (r *outbox) committedWriteSeq(ctx context.Context, row record.OutboxRow, asker record.OwnWriteAsker) (int64, error) {
+	settled, landed := false, int64(0)
+	if err := dispatch.EachEventBetween(ctx, r.dispatch, asker.Issue, asker.ReadingSeq, 0, func(seq int64, event json.RawMessage) (bool, error) {
+		var head struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(event, &head); err != nil {
+			return false, fmt.Errorf("the event at sequence %d does not decode: %v", seq, err)
+		}
+		if !intake.IsIssueEvent(head.Type) {
+			return true, nil
+		}
+		fact, _, err := intake.DecodeDispatchEvent(r.dispatchProject, asker.Issue, event)
+		if err != nil {
+			return false, fmt.Errorf("the %s event at sequence %d does not decode: %v", head.Type, seq, err)
+		}
+		issue, ok := fact.(intake.DispatchIssue)
+		if !ok {
+			return true, nil
+		}
+		settled = true
+		if intake.OwnStatusEvent(issue, asker.Status) {
+			landed = seq
+			return false, nil
+		}
+		r.log.Warn("outbox status write's key is committed with no answer, and the first issue event past its reading is not the daemon's write of its status; it lands nothing",
+			"row", row.ID, "issue", asker.Issue, "sequence", asker.ReadingSeq, "status", asker.Status, "event", seq)
+		return false, nil
+	}); err != nil {
+		return 0, fmt.Errorf("read the events of %s after sequence %d, where Dispatch committed the keyed status write with no answer: %v", asker.Issue, asker.ReadingSeq, err)
+	}
+	if !settled {
+		return 0, fmt.Errorf("Dispatch committed the keyed status write of %s at sequence %d with no answer, and holds no issue event past that reading yet", asker.Issue, asker.ReadingSeq)
+	}
+	return landed, nil
 }
 
 func (r *outbox) handoverApprover(ctx context.Context, row record.OutboxRow, seq int64, read dispatch.Issue) (string, error) {
@@ -1733,15 +1845,16 @@ func (ordinaryRule) refused(r *outbox, row record.OutboxRow, payload record.Stat
 
 type personHandoverRule struct{}
 
-func (personHandoverRule) firstAttempt(_ context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
+func (personHandoverRule) firstAttempt(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
 	if statusMoved(payload, issue) {
-		return true, nil
+		_, err := r.earlierAttemptReached(ctx, row, payload.Status, issue)
+		return err == nil, err
 	}
-	return r.personHandoverStands(row, issue), nil
+	return r.personHandoverStands(ctx, row, payload.Status, issue)
 }
 
-func (personHandoverRule) stillWanted(_ context.Context, r *outbox, row record.OutboxRow, _ record.StatusWrite, read dispatch.Issue) (bool, error) {
-	return r.personHandoverStands(row, read), nil
+func (personHandoverRule) stillWanted(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
+	return r.personHandoverStands(ctx, row, payload.Status, read)
 }
 
 func (personHandoverRule) refused(r *outbox, row record.OutboxRow, payload record.StatusWrite, cause error) (func(context.Context, pgx.Tx) error, func(), bool) {
@@ -1750,7 +1863,12 @@ func (personHandoverRule) refused(r *outbox, row record.OutboxRow, payload recor
 
 type handOverRule struct{}
 
-func (handOverRule) firstAttempt(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
+func (handOverRule) firstAttempt(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (_ bool, err error) {
+	defer func() {
+		if err == nil {
+			r.forgetHandoverRead(row.ID)
+		}
+	}()
 	if statusMoved(payload, issue) {
 		return false, r.dropHandover(ctx, row.Issue, payload)
 	}
@@ -1775,6 +1893,7 @@ func (handOverRule) refused(r *outbox, row record.OutboxRow, payload record.Stat
 		return r.records.DeleteHandoverAt(ctx, tx, row.Issue, payload.HandOverTree, payload.HandOverLinger)
 	}
 	told := func() {
+		r.forgetHandoverRead(row.ID)
 		r.log.Warn("outbox hand-over refused by Dispatch; its fence is dropped and the child is not handed to Legion",
 			"row", row.ID, "issue", row.Issue, "tree", payload.HandOverTree, "linger", payload.HandOverLinger)
 	}
@@ -1797,12 +1916,26 @@ func closeStands(ctx context.Context, r *outbox, row record.OutboxRow, payload r
 	return true, nil
 }
 
-func (r *outbox) personHandoverStands(row record.OutboxRow, issue dispatch.Issue) bool {
-	if issue.HandedOver {
-		return true
+func (r *outbox) personHandoverStands(ctx context.Context, row record.OutboxRow, status string, issue dispatch.Issue) (bool, error) {
+	if !issue.HandedOver {
+		// An earlier attempt that Dispatch took before the label went lands before the row finishes, so an
+		// approval read before that write cannot pass the gate before intake applies its event.
+		if _, err := r.earlierAttemptReached(ctx, row, status, issue); err != nil {
+			return false, err
+		}
+		r.log.Info("outbox: a person's handover is not written; the label is gone", "row", row.ID, "issue", row.Issue)
+		return false, nil
 	}
-	r.log.Info("outbox: a person's handover is not written; the label is gone", "row", row.ID, "issue", row.Issue)
-	return false
+	if issue.Status == status {
+		return true, nil
+	}
+	reached, err := r.earlierAttemptReached(ctx, row, status, issue)
+	if err != nil || reached == 0 {
+		return err == nil, err
+	}
+	r.log.Info("outbox: a person's handover is not written again; Dispatch showed it after an earlier attempt read the issue, and the issue moved since",
+		"row", row.ID, "issue", row.Issue, "status", status, "reached", reached, "dispatch", issue.Status)
+	return false, nil
 }
 
 func (r *outbox) statusStillWanted(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
@@ -2056,7 +2189,7 @@ func recordRefused(err error) bool {
 }
 
 func (r *outbox) consumeHandover(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) error {
-	fact, err := r.handoverFact(ctx, row.Issue, payload, read)
+	fact, err := r.handoverFact(ctx, row, payload, read)
 	if err != nil {
 		return err
 	}
@@ -2064,7 +2197,8 @@ func (r *outbox) consumeHandover(ctx context.Context, row record.OutboxRow, payl
 	return err
 }
 
-func (r *outbox) handoverFact(ctx context.Context, issue string, payload record.StatusWrite, read dispatch.Issue) (intake.Handover, error) {
+func (r *outbox) handoverFact(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (intake.Handover, error) {
+	issue := row.Issue
 	fact := intake.Handover{Issue: issue, Tree: payload.HandOverTree, Generation: payload.HandOverLinger,
 		ResolvedRepo: read.ResolvedRepo, Seq: read.LastSeq}
 	move, err := r.handoverTodoMove(ctx, issue, read.LastSeq)
@@ -2073,13 +2207,38 @@ func (r *outbox) handoverFact(ctx context.Context, issue string, payload record.
 	}
 	fact.TodoMoveSeq = move
 	if r.prepareHandover != nil {
-		prepared, err := r.prepareHandover(ctx, fact)
+		prepared, err := r.prepareHandover(ctx, fact, r.handoverReadAnswered(row.ID, fact.ResolvedRepo))
 		if err != nil {
 			return fact, fmt.Errorf("prepare the hand-over of %s: %w", issue, err)
+		}
+		if prepared.RepositoryRead != nil || prepared.RepositoryRefusalKind == intake.RefusedByGitHub {
+			r.markHandoverRead(row.ID, fact.ResolvedRepo)
 		}
 		fact = prepared
 	}
 	return fact, nil
+}
+
+func (r *outbox) handoverReadAnswered(row int64, repo string) bool {
+	r.handoverReadMu.Lock()
+	defer r.handoverReadMu.Unlock()
+	read, marked := r.handoverRead[row]
+	return marked && strings.EqualFold(read, repo)
+}
+
+func (r *outbox) markHandoverRead(row int64, repo string) {
+	r.handoverReadMu.Lock()
+	defer r.handoverReadMu.Unlock()
+	if r.handoverRead == nil {
+		r.handoverRead = map[int64]string{}
+	}
+	r.handoverRead[row] = repo
+}
+
+func (r *outbox) forgetHandoverRead(row int64) {
+	r.handoverReadMu.Lock()
+	defer r.handoverReadMu.Unlock()
+	delete(r.handoverRead, row)
 }
 
 func (r *outbox) handoverTodoMove(ctx context.Context, issue string, read int64) (int64, error) {

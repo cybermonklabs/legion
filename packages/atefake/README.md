@@ -26,7 +26,7 @@ The last path stands in for the guest's SystemInfo mount, with `actor-name`, `at
 
 Set `"external_volume": true` on a template to give its actors an external volume, as Legion's templates have.
 The fake acts as a server with the ExternalVolumes preview gate on, so a create from that template needs the `Ate-Preview-Allowed: true` header, which `ctl create --preview` sends.
-The actor's `status.external_volumes` names the volume `volume` at create, and gets its `ExternalVolume` at the first resume.
+The actor's `status.external_volumes` names the volume `volume` at create, and gets its `ExternalVolume` at the first resume, also one that finds no worker.
 
 On Linux the server uses a delegated cgroup v2 directory when available; set `cgroup_root` in the configuration to require one.
 The fake stops a cgroup through its `cgroup.kill` file, which Linux added in 5.14: on an older kernel a found cgroup is not used, and a required one makes each resume fail.

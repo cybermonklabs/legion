@@ -7,7 +7,7 @@
 # must fail: TestTheRenderRefusesWhatTheVerifierRefuses/map-wildcard-function
 --- a/packages/envoy/natslayout/verify/verify.go
 +++ b/packages/envoy/natslayout/verify/verify.go
-@@ -419,7 +419,7 @@
+@@ -420,7 +420,7 @@
  			return "", fmt.Errorf("the mapping of %s onto %s: nats-server reads %s in one way in the import's subject and in another as a message arrives", i.Subject, to, token)
  		}
  	}

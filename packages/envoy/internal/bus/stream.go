@@ -358,11 +358,12 @@ const DeliveryExceptionDedupePrefix = "envoy.exception."
 
 // DispatchTopicPrefix begins Dispatch's lane: every topic Dispatch publishes an issue's, a
 // document's or a project's events on, the Legion records of a run of an issue, and its own
-// announcements. Only Dispatch's NATS user may publish directly under it, since the Legion daemon
-// trusts an event there as Dispatch's (packages/envoy/natsgrant, listenerGrant's publish deny,
-// which a hub's users and the auth service's answers both carry). A session on a host user it
-// shares with the host's listener can still have a message stored under it, by a stream update
-// that adds a subject transform, until the host's sessions connect through the auth service.
+// announcements. Only Dispatch's NATS user may publish directly under it, and the listener beside
+// Dispatch the copies for one session that Dispatch's sends ask of it, since the Legion daemon
+// trusts an event there as Dispatch's (packages/envoy/natsgrant: listenerGrant's publish deny, which
+// a hub's users and the auth service's answers both carry, and DispatchListener). A session on a
+// host user it shares with the host's listener can still have a message stored under it, by a stream
+// update that adds a subject transform, until the host's sessions connect through the auth service.
 const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
 // The writer hold's stream barriers: the message the held operator stores in the notification
@@ -441,8 +442,7 @@ func IsLegionWakeSubject(topic string) bool {
 
 // PrivateLegionWakeSubjects are the private wake lane's subjects: every private project's own form
 // of LegionWakeTopic (contracts.PrivateSubject), which that project's daemon reads. The role service
-// publishes there, and the account layout crosses the lane from its account and from fan-out's
-// (natslayout).
+// and fan-out publish there, each from its own account of the account layout (natslayout).
 func PrivateLegionWakeSubjects() string {
 	return contracts.PrivateSubject("*", LegionWakeTopic)
 }
