@@ -69,6 +69,17 @@ func commentEvent(seq int64) json.RawMessage {
 
 func writeBoard(t *testing.T, status string, seq int64, log []json.RawMessage, readErr error) (*workflowRuntime, *eventLogDispatch, *syncBuffer) {
 	t.Helper()
+	w, client, logs := newWriteBoard(t, status, seq, log, readErr)
+	parent := writeRoot
+	child := record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild, Parent: &parent, Phase: phase.Planning,
+		Generation: 2, NextChange: 2, NextChanges: 1, Status: "in_progress", DispatchStatus: "testing", Rank: "B", LastDispatchSeq: 1,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+	putOutboxIssue(t, w.pool, w.records, child)
+	return w, client, logs
+}
+
+func newWriteBoard(t *testing.T, status string, seq int64, log []json.RawMessage, readErr error) (*workflowRuntime, *eventLogDispatch, *syncBuffer) {
+	t.Helper()
 	records := record.NewStore()
 	pool := isolatedOutboxPool(t)
 	consumers := bootClaimConsumers(t, pool)
@@ -77,11 +88,6 @@ func writeBoard(t *testing.T, status string, seq int64, log []json.RawMessage, r
 	putOutboxIssue(t, pool, records, record.Issue{Key: writeRoot, Tree: writeRoot, Project: "CAPTURE", Title: writeRoot, Phase: phase.Implementing,
 		Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-	parent := writeRoot
-	child := record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild, Parent: &parent, Phase: phase.Planning,
-		Generation: 2, NextChange: 2, NextChanges: 1, Status: "in_progress", DispatchStatus: "testing", Rank: "B", LastDispatchSeq: 1,
-		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
-	putOutboxIssue(t, pool, records, child)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: writeRoot, Index: 0, AdmittedAt: catchUpClock()}); err != nil {
 			return err
