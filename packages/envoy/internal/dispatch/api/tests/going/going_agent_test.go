@@ -437,12 +437,19 @@ func TestAgentSocketFramesRenewEndAndBlock(t *testing.T) {
 	if res.Code != http.StatusOK {
 		t.Fatalf("stop = %d %s", res.Code, res.Body)
 	}
+	if figures, held := listener.Health(); held {
+		t.Fatalf("before any renewal the server holds the agent's figures %+v", figures)
+	}
+	figures := agentwire.Health{Goroutines: 41, HeapLiveBytes: 7 << 20, TotalBytes: 9 << 20, MemoryLimitBytes: 1 << 30, Working: 2, StuckGoroutines: 1}
 	renew, err := client.Renew(ctx, agentwire.RenewRequest{Instance: "s6-frames", Leases: []agentwire.Lease{
 		{Run: id, LeaseToken: token}, {Run: stopped, LeaseToken: other.Run.LeaseToken},
-	}})
+	}, Health: figures})
 	if err != nil || len(renew.Renewed) != 1 || renew.Renewed[0].Run != id ||
 		len(renew.Stopped) != 1 || renew.Stopped[0] != stopped {
 		t.Fatalf("renew = %+v, %v", renew, err)
+	}
+	if got, held := listener.Health(); !held || got != figures {
+		t.Fatalf("after the renewal the server holds the agent's figures %+v (held %t), want the %+v it sent", got, held, figures)
 	}
 	if err := client.End(ctx, agentwire.EndRequest{Run: id, LeaseToken: token, State: agentwire.StateDone}); err != nil {
 		t.Fatal(err)
