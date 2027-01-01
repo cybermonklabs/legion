@@ -58,6 +58,26 @@ const registered = (listener: ListenerModel, sessionID: string, topic: string): 
 const savedFollowing = (sessionID: string, topics: readonly string[]) =>
   recordEntry(sessionID, "follow-change", { operation: "replace", topics });
 
+const seenOf = async (
+  { scheduler }: SimProcesses,
+  listener: ListenerModel,
+  host: PiHost,
+  entries: readonly unknown[],
+  topics: readonly string[]
+) => {
+  await scheduler.advance(DEFAULT_HEARTBEAT_MS);
+  await takeDueTimers(scheduler, host.process.name);
+  const followed = await scheduler.settled("the followed topics", host.followed());
+  const sessionID = host.context.sessionManager.getSessionId();
+  const saved = savedIn(entries).state?.topics ?? [];
+  return Object.fromEntries(
+    topics.map((topic) => [
+      topic,
+      [followed.includes(topic), registered(listener, sessionID, topic), saved.includes(topic)],
+    ])
+  );
+};
+
 async function onItsClock<T>(
   scheduler: Scheduler,
   { process }: PiHost,
@@ -1663,25 +1683,6 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
     topics: readonly string[]
   ) => act(scheduler, host, `${which}-follow`, () => host.tool("envoy_subscribe", { topics }));
 
-  const seenOf = async (
-    { scheduler }: SimProcesses,
-    listener: ListenerModel,
-    host: PiHost,
-    entries: readonly unknown[],
-    topics: readonly string[]
-  ) => {
-    await scheduler.advance(DEFAULT_HEARTBEAT_MS);
-    await takeDueTimers(scheduler, host.process.name);
-    const followed = await scheduler.settled("the followed topics", host.followed());
-    const sessionID = host.context.sessionManager.getSessionId();
-    const saved = savedIn(entries).state?.topics ?? [];
-    return Object.fromEntries(
-      topics.map((topic) => [
-        topic,
-        [followed.includes(topic), registered(listener, sessionID, topic), saved.includes(topic)],
-      ])
-    );
-  };
   const STAYS = [true, true, true];
   const GONE = [false, false, false];
 
@@ -3021,6 +3022,124 @@ describe("a follow after a move to another session and back", () => {
       }
     }
   );
+});
+
+describe("a topic that a role names, though this session followed it on its own", () => {
+  const TOPIC = "notifications.dispatch.issue.INFRA-82";
+  const OTHER = "notifications.team.rows-own-of-role";
+  const follow = (host: PiHost, topic: string) => host.tool("envoy_subscribe", { topics: [topic] });
+  const unfollow = (host: PiHost, topic: string) =>
+    host.tool("envoy_unsubscribe", { topics: [topic] });
+
+  const ofNoRole = async (sessionID: string) => {
+    process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ "release-captain": [TOPIC] });
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 94 });
+    const saved = { sessionID, entries: [] as unknown[] };
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), saved);
+    return { listener, processes, scheduler: processes.scheduler, saved, host };
+  };
+
+  test.each(
+    (["the agent's unfollow", "a person's request", "the move itself"] as const).flatMap((end) =>
+      (["a follow", "an unfollow"] as const).flatMap((open) =>
+        (["answers", "fails"] as const).map((read) => [end, open, read] as const)
+      )
+    )
+  )(
+    "stays off the row after a move away and back where %s ended it behind %s without an answer, and the read of the row %s",
+    async (end, open, read) => {
+      const sessionID = `ses_rows_own_${end.length}_${open.length}_${read}`;
+      const { listener, processes, scheduler, saved, host } = await ofNoRole(sessionID);
+      try {
+        if (open === "an unfollow")
+          await acted(scheduler, host, "other", () => follow(host, OTHER));
+        if (end !== "the move itself")
+          await acted(scheduler, host, "follow", () => follow(host, TOPIC));
+        const [op, where, call] =
+          open === "a follow"
+            ? (["subscribe", "before-apply", follow] as const)
+            : (["unsubscribe", "after-apply", unfollow] as const);
+        const held = listener.holdNext((call) => call.op === op, where);
+        const { pending: first } = await act(scheduler, host, "open-call", () => call(host, OTHER));
+        await held.reached;
+        let ending: Promise<unknown> | undefined;
+        if (end === "a person's request") {
+          await scheduler.inject("p1:request", () =>
+            dispatchRemoval(host, "rows-own", 9, host.process.now(), [TOPIC])
+          );
+          await takeFrame(scheduler, host);
+        } else {
+          const ends = end === "the move itself" ? follow : unfollow;
+          ({ pending: ending } = await act(scheduler, host, "end", () => ends(host, TOPIC)));
+        }
+        const { pending: leaving } = await act(scheduler, host, "leave", () =>
+          host.visit(`${sessionID}_other`, "new")
+        );
+        held.release();
+        await onItsClock(scheduler, host, "calls", Promise.allSettled([first, ending, leaving]));
+        let isReadFailing = read === "fails";
+        listener.holdEvery(
+          (call) => isReadFailing && call.op === "read" && call.session === sessionID,
+          "before-apply",
+          ({ fail }) => fail(500)
+        );
+        const { pending: returning } = await act(scheduler, host, "return", () =>
+          host.visit(sessionID, "resume")
+        );
+        await onItsClock(scheduler, host, "return", returning);
+        isReadFailing = false;
+        expect(await seenOf(processes, listener, host, saved.entries, [TOPIC])).toEqual({
+          [TOPIC]: [false, false, false],
+        });
+      } finally {
+        await onItsClock(scheduler, host, "stop", host.shutdown());
+      }
+    }
+  );
+
+  test.each([
+    "a move away and back",
+    "the start of a second process",
+    "a kill and a restart",
+  ] as const)("stays off the row where the listener never had it, after %s", async (then) => {
+    const sessionID = `ses_rows_never_had_${then.length}`;
+    const { listener, processes, scheduler, saved, host } = await ofNoRole(sessionID);
+    const hosts = [host];
+    const start = async () => {
+      hosts.push(await opened(processes, processes.start("p2", { offset: 2_000 }), saved));
+    };
+    await acted(scheduler, host, "other", () => follow(host, OTHER));
+    const held = listener.holdNext(removes(OTHER), "before-apply");
+    const { pending: first } = await act(scheduler, host, "open-call", () => unfollow(host, OTHER));
+    await held.reached;
+    const { pending: following } = await act(scheduler, host, "follow", () => follow(host, TOPIC));
+    const { pending: ending } = await act(scheduler, host, "end", () => unfollow(host, TOPIC));
+    if (then === "a kill and a restart") {
+      processes.kill(host.process);
+      hosts.shift();
+      await start();
+    } else {
+      if (then === "the start of a second process") await start();
+      const { pending: moving } = await act(scheduler, host, "move", async () => {
+        if (then !== "a move away and back") return;
+        await host.visit(`${sessionID}_other`, "new");
+        await host.visit(sessionID, "resume");
+      });
+      held.release();
+      const calls = Promise.allSettled([first, following, ending, moving]);
+      await onItsClock(scheduler, host, "calls", calls);
+    }
+    try {
+      for (const each of hosts) {
+        expect(await seenOf(processes, listener, each, saved.entries, [TOPIC])).toEqual({
+          [TOPIC]: [false, false, false],
+        });
+      }
+    } finally {
+      for (const each of hosts) await onItsClock(scheduler, each, "stop", each.shutdown());
+    }
+  });
 });
 
 describe("a late call of a session that the process left", () => {

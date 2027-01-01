@@ -322,6 +322,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   So the save that tells the agent of a topic that was added again can take `wasFollowed` off every follow of it that waits.
   On the relay, a follow or an end saves only what changed since its process last read or saved the follows (`followChange`).
   A relay position holds only the follow times that its own process knows, so a topic that is still followed keeps its earlier time where a later position does not name it, and a topic that was left keeps its time until the next position, since a start finds by it a topic whose end was never saved.
+  In Oh My Pi an unfollow of the agent or of a person ends that time sooner, once the listener has confirmed it.
 
 - A topic that the agent asked for by its own name stays when the agent removes `<topic>.>`, until the agent names the topic itself (`src/host/followed-topics.ts`).
   A follow that still waits for its turn counts here with the names it was asked for, so the agent's unfollow of `<topic>.>` leaves its `<topic>` too.

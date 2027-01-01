@@ -252,6 +252,9 @@ claude-envoy is the same design for Claude Code.
   The plugin takes none of them out of the listener's row, since it cannot know that nothing is owed any more (`packages/envoy-client/ARCHITECTURE.md`).
   The end is saved after the claim that causes it, so a process can die between the two: a start therefore ends, at the time of the last claim, each role topic that the saved position still follows and that no role holds, or the first registration would drop the topic with the posts it was owed.
   A topic that is followed since later than that claim belongs to a claim that was not saved, so it ends at the start.
+  A topic that the agent or a person ended is none of these, although a role names it.
+  So the position drops it once the listener has confirmed the unfollow (`releasedFollows`), and a start leaves out each topic that the saved list owed then.
+  A follow that a move cut off is owed in the same way.
 
 - A registration names a role's topic for the first time only once the topic's start time is saved, whether the agent, the launch or the Legion plugin asked for the role.
   After a kill between the two, the listener would send posts of a topic that no saved position names, and the next start would take the topic as new and confirm them without showing.

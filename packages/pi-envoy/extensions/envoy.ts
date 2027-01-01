@@ -5213,6 +5213,17 @@ function installDelivery(
     }
     return { answer: "committed" };
   };
+  const releasedFollows = async (
+    id: string,
+    topics: readonly string[],
+    shortKeys?: readonly string[],
+    saves = new FollowSaves()
+  ): Promise<void> => {
+    if (!sessionOpen(id)) return;
+    const held = new Set(registrationFollows());
+    vars.relay?.delivery.unfollow(topics.filter((topic) => !held.has(topic)));
+    await saves.settle(ledger?.released(topics, shortKeys));
+  };
   const releaseFollows = async (
     id: string,
     { warnings, ...removal }: FollowRelease,
@@ -5223,9 +5234,7 @@ function installDelivery(
       isFollowed: (topic) =>
         id === vars.sessionID &&
         (parentTopicHeld(topic) || childTopicHeld(topic) || topicTurns.isAwaited(topic)),
-      cleared: async (topics) => {
-        if (sessionOpen(id)) await saves.settle(ledger?.released(topics, removal.shortKeys));
-      },
+      cleared: (topics) => releasedFollows(id, topics, removal.shortKeys, saves),
       ...removal,
       send: async (topics) => {
         const sent = await releaseAtListener(id, topics, removal.shortKeys, warnings);
@@ -5567,9 +5576,7 @@ function installDelivery(
       });
       return answer;
     },
-    async cleared(topics) {
-      if (sessionOpen(id)) await new FollowSaves().settle(ledger?.released(topics));
-    },
+    cleared: (topics) => releasedFollows(id, topics),
     async tell(text, eventId) {
       if (!sendNotice(envoyNoticeText({ notice: text }), `removal-refused.${eventId}`)) {
         throw new Error("the session could neither show nor save the notice of a refusal");
@@ -8660,6 +8667,7 @@ function installReconcile(
     const claimedAt = Date.parse(stringField(branch.findLast(isRoleClaimEntry), "timestamp") ?? "");
     for (const [topic, since] of Object.entries(saved?.follows ?? {})) {
       if (!roleTopics.names(topic) || followed.has(topic) || drainingFollows.has(topic)) continue;
+      if (released.includes(topic) || notRememberedAsOwn.has(topic)) continue;
       vars.relay?.delivery.endFollowsAt([topic], claimedAt >= since ? claimedAt : Date.now());
       drainingFollows.add(topic);
     }
