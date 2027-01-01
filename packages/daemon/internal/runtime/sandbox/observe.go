@@ -132,7 +132,7 @@ func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) runtime.Obs
 	}
 	if endsProcess(obs.Kind) {
 		if end, ok := r.endReadingOf(loc.Sandbox.PodUID); ok {
-			if end.words == deletedByAnother && strings.HasSuffix(endedPod(v.sandbox, loc), endedForSilence) {
+			if end.words == deletedByAnother && strings.HasSuffix(endedPod(v.sandbox, loc), endedByDaemon) {
 				end.reading, end.words = runtime.PodEndOurs, "the daemon ended the pod before its last restart"
 			}
 			if end.reading != "" {

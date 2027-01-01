@@ -329,7 +329,7 @@ func TestTheNoticeOfAStoppedPodNamesWhatFailedAndTheCommandThatLetsItGoOn(t *tes
 	}
 	notice := r.notice()
 	for _, want := range []string{"LEGION-1", "3 times in a row", "agents/legion-1", "uid-stuck", "node-7", "timed out waiting for the pod",
-		"You may delete that pod", "`legion controller retry --issue LEGION-1`", "`legion controller retry --all`"} {
+		"`legion controller delete-pod --issue LEGION-1 --reason <why>`", "`legion controller retry --issue LEGION-1`", "`legion controller retry --all`"} {
 		if !strings.Contains(notice, want) {
 			t.Errorf("the notice %q does not say %q", notice, want)
 		}

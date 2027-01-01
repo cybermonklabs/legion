@@ -135,11 +135,11 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 		return err
 	}
 	notice += fmt.Sprintf(" Pod: %s, UID %s. Node: %s. The last error: %s\n\n"+
-		"You may delete that pod, retire the node, and tell the people of the issue. You need no order for it. "+
+		"You may delete that pod with `legion controller delete-pod --issue %s --reason <why>`, retire the node, and tell the people of the issue. You need no order for it. "+
 		"Look first: a pod with another UID is a later one, and a delete ends every agent in the pod.",
-		f.Pod, cmp.Or(f.PodUID, "none"), cmp.Or(f.Node, "none"), storetext.FarSideError(f.Cause))
+		f.Pod, cmp.Or(f.PodUID, "none"), cmp.Or(f.Node, "none"), storetext.FarSideError(f.Cause), f.Issue)
 	if count.inRow >= limit {
-		notice += fmt.Sprintf(" Then let the tries go on with `legion controller retry --issue %s`, or with `legion controller retry --all` "+
+		notice += fmt.Sprintf(" A delete with that command lets the tries go on. Without one, let them go on with `legion controller retry --issue %s`, or with `legion controller retry --all` "+
 			"for each stopped issue of the project. A retry of one agent of the issue does the same. The architect and each worker then go on with their tasks.", f.Issue)
 	}
 	slot, _ := f.Claim.Slot()

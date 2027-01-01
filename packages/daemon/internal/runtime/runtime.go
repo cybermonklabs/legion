@@ -368,6 +368,13 @@ type IssuePodReplacer interface {
 	ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error
 }
 
+// IssuePodDeleter ends the pod that an issue has now, whatever its agents do, and answers its name. end says why,
+// for the record of each agent in it. The name is empty when the issue has no pod, or its pod is ending already.
+// The error is ErrTurnBusy while a start or another end holds the pod.
+type IssuePodDeleter interface {
+	DeleteIssuePod(ctx context.Context, issue, end string) (pod string, err error)
+}
+
 // UnsentReportReader reads what the launchers of a pod said of the reports that wait on its disk.
 type UnsentReportReader interface {
 	UnsentReports(issue, podUID string) UnsentReports
