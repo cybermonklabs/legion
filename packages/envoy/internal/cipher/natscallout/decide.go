@@ -770,7 +770,9 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	return outsideTheHold(ctx, deps, decision)
 }
 
-const endLimit = 200 * time.Millisecond
+// endLimit lets a service in after a database or a processor that stood still for half a second, and leaves the
+// read of the hold its 500 ms within decideBudget.
+const endLimit = 700 * time.Millisecond
 
 func serviceEnded(ctx context.Context, deps Deps, caller identity.Caller) (ended bool, unread error) {
 	if deps.Ended == nil {

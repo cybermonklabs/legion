@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A service signs in at the Envoy hub also when the secrets broker's database, or a busy processor, takes up to
+  700 ms to say whether the operator has ended its pod or its account. Until now the broker refused it after
+  200 ms, which a burst of sign-ins alone could use up. After the limit it is refused as before.
+time: 2027-01-01T09:30:00.000000000Z
+custom:
+    Issue: INFRA-9351

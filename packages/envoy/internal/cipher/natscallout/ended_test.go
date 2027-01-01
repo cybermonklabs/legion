@@ -10,9 +10,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 )
 
@@ -95,6 +97,58 @@ func TestAnEndedServiceIsRefusedAndAnUnreadEndRefusesAllButTheOperatorAndTheCut(
 				}
 			}
 			require.Equal(t, row.counted, countedReads(t, registry))
+		})
+	}
+}
+
+func TestAServiceGetsInAfterASlowReadOfTheEndsAndNotWithoutAnAnswer(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		answers bool
+	}{{"an_answer_after_half_a_second", true}, {"no_answer", false}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			start := time.Now()
+			fake := clocktest.New(start)
+			asked, answer := make(chan context.Context, 1), make(chan struct{})
+			deps := Deps{
+				Clock: fake,
+				ServiceToken: func(context.Context, string) (identity.Caller, error) {
+					return identity.Caller{Account: inCluster(jsreadAccount), Pod: "0f7c1c0e-1111-4222-8333-444455556666",
+						IssuedAt: start.Add(-time.Minute), Expiry: start.Add(10 * time.Minute)}, nil
+				},
+				Ended: func(ctx context.Context, _, _ string, _ time.Time) (bool, error) {
+					asked <- ctx
+					select {
+					case <-ctx.Done():
+						return false, ctx.Err()
+					case <-answer:
+						return false, nil
+					}
+				},
+			}
+			ctx, cancel := holdDecisionClock{fake}.WithDeadline(t.Context(), start.Add(decideBudget))
+			defer cancel()
+			result := make(chan error, 1)
+			go func() {
+				_, err := Decide(ctx, deps, exampleServices, serviceRequest("a token"))
+				result <- err
+			}()
+			reading := testwait.Receive(t, "the read of the ends", asked)
+			fake.Advance(500 * time.Millisecond)
+			require.NoError(t, reading.Err(), "the read of the ends was given up within half a second")
+			if row.answers {
+				close(answer)
+				require.NoError(t, testwait.Receive(t, "the decision", result))
+				return
+			}
+			fake.Advance(endLimit - 500*time.Millisecond)
+			var refused *Refusal
+			require.ErrorAs(t, testwait.Receive(t, "the decision", result), &refused)
+			require.Equal(t, labelLoginDatabase, refused.Label)
+			require.ErrorIs(t, refused.Cause, context.DeadlineExceeded)
+			require.NoError(t, ctx.Err(), "the read of the ends took the whole time of the decision")
 		})
 	}
 }
