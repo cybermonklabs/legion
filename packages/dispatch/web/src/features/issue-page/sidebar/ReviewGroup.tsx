@@ -50,9 +50,20 @@ export function ReviewGroup({
   ]);
   return (
     <PropertyGroup fold={fold} id={groupId("review")} title={GROUP_TITLES.review}>
-      <div className="contents" ref={review}>
-        {reading ? <ReviewRows documentArtifact={documentArtifact} issue={issue} /> : null}
-      </div>
+      <Property
+        label={PROPERTY_LABELS.approval}
+        labelShown={false}
+        marks={rowMarks(PROPERTY_LABELS.approval)}
+      >
+        <div
+          className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
+          data-node-words=""
+          data-testid="issue-review"
+          ref={review}
+        >
+          {reading ? <ReviewRows documentArtifact={documentArtifact} issue={issue} /> : null}
+        </div>
+      </Property>
     </PropertyGroup>
   );
 }
@@ -74,53 +85,41 @@ function ReviewRows({
   );
   const approval = documentArtifact?.approval;
   return (
-    <Property
-      label={PROPERTY_LABELS.approval}
-      labelShown={false}
-      marks={rowMarks(PROPERTY_LABELS.approval)}
-    >
-      <div
-        className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
-        data-node-words=""
-        data-testid="issue-review"
-      >
-        {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : approval ===
-            undefined || approval.state === "draft" ? (
-          <span className={approvalPillClassName("draft", "compact")} {...pageChrome}>
-            {CONTROL_LABELS.not_requested}
-          </span>
-        ) : (
-          <ApprovalChip
-            artifact={documentArtifact}
-            layout="contents"
-            quietActions
-            showActions
-            size="compact"
-            variant="header"
+    <>
+      {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : approval === undefined ||
+        approval.state === "draft" ? (
+        <span className={approvalPillClassName("draft", "compact")} {...pageChrome}>
+          {CONTROL_LABELS.not_requested}
+        </span>
+      ) : (
+        <ApprovalChip
+          artifact={documentArtifact}
+          layout="contents"
+          showActions
+          size="compact"
+          variant="header"
+        />
+      )}
+      {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : (
+        <div className="min-w-0 basis-full">
+          <StepReason
+            entry={{ document: documentArtifact, label: STEP_LABELS.spec, step: "spec" }}
           />
-        )}
-        {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : (
-          <div className="min-w-0 basis-full">
-            <StepReason
-              entry={{ document: documentArtifact, label: STEP_LABELS.spec, step: "spec" }}
-            />
-          </div>
-        )}
-        {entries.length === 0 ? null : (
-          <ApprovalSteps
-            actionsTogether={false}
-            actionsOn={[...new Set([...requested, issue.primary_artifact_id])]}
-            entries={entries}
-            layout="contents"
-            primaryArtifactId={issue.primary_artifact_id}
-            quietActions
-            reasons
-            size="compact"
-            testId="issue-details-approval-steps"
-            versions={{ asks: issue.open_asks ?? [], issueKey: issue.key }}
-          />
-        )}
-      </div>
-    </Property>
+        </div>
+      )}
+      {entries.length === 0 ? null : (
+        <ApprovalSteps
+          actionsTogether={false}
+          actionsOn={[...new Set([...requested, issue.primary_artifact_id])]}
+          entries={entries}
+          layout="contents"
+          primaryArtifactId={issue.primary_artifact_id}
+          reasons
+          size="compact"
+          testId="issue-details-approval-steps"
+          versions={{ asks: issue.open_asks ?? [], issueKey: issue.key }}
+        />
+      )}
+    </>
   );
 }
