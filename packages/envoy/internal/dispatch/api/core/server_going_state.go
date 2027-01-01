@@ -9,7 +9,6 @@ import (
 )
 
 type ServerGoingState struct {
-	Going              GoingCatalogue           `json:"-" dispatch:"private"`
 	GoingV2            GoingCatalogue           `json:"-" dispatch:"private"`
 	GoingAPI           goingapi.Catalogue       `json:"-" dispatch:"private"`
 	GoingMounts        map[[2]string]bool       `json:"-" dispatch:"private"`

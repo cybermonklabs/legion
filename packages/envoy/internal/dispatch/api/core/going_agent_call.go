@@ -93,17 +93,6 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 		return a.grantCall(ctx, request, caller)
 	case agentwire.KindRoute:
 		answer, refusal = a.routeCall(ctx, request, caller, try)
-	case agentwire.KindReadType:
-		var err error
-		answer, err = a.S.goingReadType(ctx, caller.Actor, request.Arguments)
-		if err != nil {
-			var invalid GoingArgumentError
-			if errors.As(err, &invalid) {
-				refusal = GoingAgentRefusal(apicode.AgentBadRequest, "%s", invalid.Error())
-			} else {
-				refusal = a.S.GoingAgentFailed(agentwire.CallCall, err)
-			}
-		}
 	case agentwire.KindGitHub:
 		answer, refusal = a.githubRead(ctx, request, caller)
 	case agentwire.KindWeb:

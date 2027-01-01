@@ -30,9 +30,6 @@ const ToolDispatch = "dispatch"
 
 const (
 	KindRoute = "route"
-	// KindReadType describes an installed kind of record, not its records. CallRequest.Arguments
-	// names one type as {"type":"…"}; a type the server does not hold answers the names it holds.
-	KindReadType = "read_type"
 	// KindGitHub is one GET of the GitHub API: CallRequest.Path is the whole API path, under
 	// /repos/{owner}/{repo} of a repository a project names, and CallRequest.Query its query.
 	KindGitHub = "github"

@@ -25,6 +25,7 @@ import (
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -249,10 +250,11 @@ func TestTheAgentHasNoToolForFilesOrProcesses(t *testing.T) {
 	// route from tool.Routes (going_tools_adapter.go, going_plan_caller.go), so a call of one finds none.
 	noRouteYet := map[string]bool{"dispatch_finding": true, "dispatch_risk": true, "dispatch_constraint": true, "dispatch_pointer": true}
 	named := 0
-	tools := goingtools.Writes()
-	for name, rows := range goingtools.WritesV2() {
-		tools = append(tools, goingtools.Tool{Routes: rows})
-		tools[len(tools)-1].Spec.Name = name
+	var tools []goingtools.Tool
+	for _, spec := range toolspec.DispatchTools {
+		if tool, bound := goingtools.Lookup(spec.Name); bound {
+			tools = append(tools, tool)
+		}
 	}
 	for _, tool := range tools {
 		switch {
