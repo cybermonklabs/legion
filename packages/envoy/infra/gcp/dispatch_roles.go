@@ -12,6 +12,7 @@ import (
 	"github.com/pulumi/pulumi-go-provider/infer"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/codegraphbases/buildersettings"
 	"github.com/sjawhar/envoy/internal/codegraphbases/readprofiles"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
@@ -301,6 +302,9 @@ func refuseDispatchSchedulerSettings(s dispatchSettings, env map[string]string, 
 	if _, err := readprofiles.Mode(readprofiles.TestOnlySetting, env[readprofiles.TestOnlySetting]); err != nil {
 		return refuse("%v", err)
 	}
+	if err := dispatchSchedulerBuilderRefusal(env); err != nil {
+		return refuse("%v", err)
+	}
 	if strings.TrimSpace(env[readprofiles.Setting]) != "" || strings.TrimSpace(env[dispatchCodegraphGitHubReadServiceEnv]) != "" {
 		return refuseDispatchSchedulerGitHubRead(s, env, refuse)
 	}
@@ -308,6 +312,32 @@ func refuseDispatchSchedulerSettings(s dispatchSettings, env map[string]string, 
 		return refuse("codegraph-bases reads GitHub only with a credential: set the primary GitHub App (appClientId) or %s on the entry", readprofiles.Setting)
 	}
 	return nil
+}
+
+// dispatchSchedulerBuilderRefusal holds a scheduler entry's builder settings to the values the
+// scheduler accepts at startup (configureCodegraph in cmd/dispatch), with the same rules: the
+// regional bucket pairs, the disk profiles, the probe workers on the spot class, and the builder
+// broker's URL.
+func dispatchSchedulerBuilderRefusal(env map[string]string) error {
+	get := func(name string) string { return strings.TrimSpace(env[name]) }
+	production, err := buildersettings.BucketPair(buildersettings.BucketsSetting, get(buildersettings.BucketsSetting))
+	if err != nil {
+		return err
+	}
+	test, err := buildersettings.BucketPair(buildersettings.TestBucketsSetting, get(buildersettings.TestBucketsSetting))
+	if err != nil {
+		return err
+	}
+	if err := buildersettings.TestBucketsRefusal(production, test); err != nil {
+		return err
+	}
+	if _, err := buildersettings.ParseDiskProfiles(get(buildersettings.DiskProfilesSetting)); err != nil {
+		return fmt.Errorf("%s: %w", buildersettings.DiskProfilesSetting, err)
+	}
+	if _, err := buildersettings.ProbeWorkers(get(buildersettings.ProbeWorkersSetting), get("DISPATCH_CODEGRAPH_SPOT_CLASS")); err != nil {
+		return fmt.Errorf("%s: %w", buildersettings.ProbeWorkersSetting, err)
+	}
+	return buildersettings.BrokerURLRefusal(get(buildersettings.BrokerURLSetting))
 }
 
 const dispatchConnectionsPerPod = 142

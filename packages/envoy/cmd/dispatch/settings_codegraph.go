@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -12,8 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/codegraphbases"
+	"github.com/sjawhar/envoy/internal/codegraphbases/buildersettings"
 	"github.com/sjawhar/envoy/internal/codegraphbases/readprofiles"
-	"github.com/sjawhar/envoy/internal/codegraphbases/testguard"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
@@ -76,11 +75,7 @@ type codegraphConfig struct {
 	testOnly, discoveryOnly                                   bool
 }
 
-type codegraphProbeWorker struct {
-	Worker       string `json:"worker"`
-	Cluster      string `json:"cluster"`
-	ComputeClass string `json:"computeClass"`
-}
+type codegraphProbeWorker = buildersettings.ProbeWorker
 
 func configureCodegraph(env settingValues, set roles.Set, problems *settingProblems) codegraphConfig {
 	if !set.Has(roles.CodegraphBases) {
@@ -131,21 +126,12 @@ func configureCodegraph(env settingValues, set roles.Set, problems *settingProbl
 	config.testOnly, err = readprofiles.Mode(readprofiles.TestOnlySetting, env.get(readprofiles.TestOnlySetting))
 	problems.invalid(readprofiles.TestOnlySetting, err)
 	if config.brokerURL != "" {
-		_, err := httpURLSetting(codegraphSetting+"BROKER_URL", "builder broker", config.brokerURL)
-		problems.invalid(codegraphSetting+"BROKER_URL", err)
+		problems.invalid(buildersettings.BrokerURLSetting, buildersettings.BrokerURLRefusal(config.brokerURL))
 	}
 	if value := get("PROBE_WORKERS"); value != "" {
 		var err error
-		config.probeWorkers, err = parseCodegraphProbeWorkers(value)
-		if err == nil {
-			for _, worker := range config.probeWorkers {
-				if worker.ComputeClass != config.spotClass {
-					err = fmt.Errorf("probe worker %q must use the configured spot compute class %q", worker.Worker, config.spotClass)
-					break
-				}
-			}
-		}
-		problems.invalid(codegraphSetting+"PROBE_WORKERS", err)
+		config.probeWorkers, err = buildersettings.ProbeWorkers(value, config.spotClass)
+		problems.invalid(buildersettings.ProbeWorkersSetting, err)
 	}
 	config.privateSources = splitCodegraphSetting(get("PRIVATE_SOURCES"))
 	config.gitHubReadService = get("GITHUB_READ_BROKER_SERVICE")
@@ -290,24 +276,16 @@ func codegraphBucketPair(name, raw string, problems *settingProblems) codegraphb
 	if raw == "" {
 		return nil
 	}
-	pair, err := codegraphbases.ParseBucketPair(raw)
-	if err == nil && (pair["us-west1"] == "" || pair["us-central1"] == "") {
-		err = fmt.Errorf("expected us-west1 and us-central1")
-	}
+	pair, err := buildersettings.BucketPair(codegraphSetting+name, raw)
 	if err != nil {
-		problems.invalid(codegraphSetting+name, fmt.Errorf("%s%s: %w", codegraphSetting, name, err))
+		problems.invalid(codegraphSetting+name, err)
 		return nil
 	}
 	return pair
 }
 
 func validateCodegraphBucketPairs(production, test codegraphbases.BucketPair, problems *settingProblems) {
-	if production == nil && test == nil {
-		return
-	}
-	if err := testguard.ValidateTargets(test, test, production); err != nil {
-		problems.invalid(codegraphSetting+"TEST_BUCKETS", fmt.Errorf("%sTEST_BUCKETS: %w", codegraphSetting, err))
-	}
+	problems.invalid(buildersettings.TestBucketsSetting, buildersettings.TestBucketsRefusal(production, test))
 }
 
 func codegraphDiskProfiles(raw string, problems *settingProblems) codegraphsched.DiskProfiles {
@@ -320,27 +298,6 @@ func codegraphDiskProfiles(raw string, problems *settingProblems) codegraphsched
 		problems.invalid(name, fmt.Errorf("%s: %w", name, err))
 	}
 	return profiles
-}
-
-func parseCodegraphProbeWorkers(value string) (map[string]codegraphProbeWorker, error) {
-	var workers []codegraphProbeWorker
-	if err := json.Unmarshal([]byte(value), &workers); err != nil {
-		return nil, fmt.Errorf("read CodeGraph probe worker inventory: %w", err)
-	}
-	if len(workers) == 0 {
-		return nil, fmt.Errorf("the CodeGraph probe worker inventory is empty")
-	}
-	inventory := make(map[string]codegraphProbeWorker, len(workers))
-	for _, worker := range workers {
-		if worker.Worker == "" || worker.Cluster == "" || worker.ComputeClass == "" {
-			return nil, fmt.Errorf("each CodeGraph probe worker requires a worker, cluster and compute class")
-		}
-		if _, exists := inventory[worker.Worker]; exists {
-			return nil, fmt.Errorf("duplicate CodeGraph probe worker %q", worker.Worker)
-		}
-		inventory[worker.Worker] = worker
-	}
-	return inventory, nil
 }
 
 func splitCodegraphSetting(value string) []string {

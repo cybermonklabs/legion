@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"cloud.google.com/go/compute/metadata"
+	"github.com/sjawhar/envoy/internal/codegraphbases/buildersettings"
 	"golang.org/x/sys/unix"
 )
 
@@ -29,20 +30,7 @@ type BucketPair map[string]string
 
 // ParseBucketPair decodes a comma-separated region=bucket pair.
 func ParseBucketPair(text string) (BucketPair, error) {
-	pair := make(BucketPair, 2)
-	seen := make(map[string]bool, 2)
-	for _, part := range strings.Split(text, ",") {
-		region, bucket, ok := strings.Cut(part, "=")
-		if !ok || region == "" || bucket == "" || strings.ContainsAny(part, " /\\\r\n\t") || pair[region] != "" || seen[bucket] {
-			return nil, errors.New("buckets must be a pair of distinct region=bucket values")
-		}
-		pair[region] = bucket
-		seen[bucket] = true
-	}
-	if len(pair) != 2 {
-		return nil, errors.New("buckets must be a pair of distinct region=bucket values")
-	}
-	return pair, nil
+	return buildersettings.ParseBucketPair(text)
 }
 
 // Regions returns the pair's regions in lexical order.

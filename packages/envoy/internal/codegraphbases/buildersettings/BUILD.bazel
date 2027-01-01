@@ -1,0 +1,13 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "buildersettings",
+    srcs = ["buildersettings.go"],
+    importpath = "github.com/sjawhar/envoy/internal/codegraphbases/buildersettings",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/settingurl",
+        "@io_k8s_apimachinery//pkg/util/validation",
+        "@io_k8s_sigs_json//:json",
+    ],
+)

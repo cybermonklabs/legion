@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "settingurl",
+    srcs = ["settingurl.go"],
+    importpath = "github.com/sjawhar/envoy/internal/settingurl",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/natsurl",
+    ],
+)

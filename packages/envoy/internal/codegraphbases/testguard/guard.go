@@ -11,47 +11,12 @@ import (
 	"slices"
 
 	"cloud.google.com/go/storage"
+	"github.com/sjawhar/envoy/internal/codegraphbases/buildersettings"
 )
 
 // ValidateTargets checks the configured sets before connecting to storage.
 func ValidateTargets(targets, test, production map[string]string) error {
-	if len(test) != 2 || len(production) != 2 || len(targets) == 0 {
-		return errors.New("test tooling requires configured test and production pairs and a target")
-	}
-	for _, pair := range []map[string]string{targets, test, production} {
-		if err := distinctBuckets(pair); err != nil {
-			return err
-		}
-	}
-	allowed := make(map[string]bool, 2)
-	for _, bucket := range test {
-		allowed[bucket] = true
-	}
-	for _, bucket := range production {
-		if allowed[bucket] {
-			return fmt.Errorf("test and production buckets overlap at %q", bucket)
-		}
-	}
-	for _, bucket := range targets {
-		if !allowed[bucket] {
-			return fmt.Errorf("bucket %q is outside the configured test pair", bucket)
-		}
-	}
-	return nil
-}
-
-func distinctBuckets(pair map[string]string) error {
-	if len(pair) == 0 || len(pair) > 2 {
-		return errors.New("expected one or two regional buckets")
-	}
-	names := make(map[string]bool, len(pair))
-	for region, name := range pair {
-		if region == "" || name == "" || names[name] {
-			return errors.New("expected distinct region=bucket values")
-		}
-		names[name] = true
-	}
-	return nil
+	return buildersettings.ValidateTargets(targets, test, production)
 }
 
 // VerifyMarkers confirms the targets themselves are marked for test operation.
@@ -64,7 +29,7 @@ func VerifyRoles(ctx context.Context, client *storage.Client, targets map[string
 	if role != "test" && role != "production" {
 		return fmt.Errorf("unknown bucket role %q", role)
 	}
-	if err := distinctBuckets(targets); err != nil {
+	if err := buildersettings.DistinctBuckets(targets); err != nil {
 		return err
 	}
 	for _, region := range slices.Sorted(maps.Keys(targets)) {

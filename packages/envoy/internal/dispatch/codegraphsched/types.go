@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/codegraphbases"
+	"github.com/sjawhar/envoy/internal/codegraphbases/buildersettings"
 )
 
 const (
@@ -155,17 +156,17 @@ type BucketState struct {
 // An empty map certifies a complete listing. A nil map supplies no evidence.
 type SeedReceipts [2]map[string]string
 
-type JobKind string
+type JobKind = buildersettings.JobKind
 
 const (
-	KindUpdate          JobKind = "update"
-	KindFull            JobKind = "full"
-	KindInitializeIndex JobKind = "initialize-index"
-	KindList            JobKind = "list"
-	KindWithdraw        JobKind = "withdraw"
-	KindBucketGC        JobKind = "bucket-gc"
-	KindRetire          JobKind = "retire"
-	KindFetchProbe      JobKind = "fetch-probe"
+	KindUpdate          = buildersettings.KindUpdate
+	KindFull            = buildersettings.KindFull
+	KindInitializeIndex = buildersettings.KindInitializeIndex
+	KindList            = buildersettings.KindList
+	KindWithdraw        = buildersettings.KindWithdraw
+	KindBucketGC        = buildersettings.KindBucketGC
+	KindRetire          = buildersettings.KindRetire
+	KindFetchProbe      = buildersettings.KindFetchProbe
 )
 
 // JobNormalizationVersion identifies the comparison applied to newly sealed Job specs.

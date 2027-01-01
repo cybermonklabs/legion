@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
 	"strconv"
 	"strings"
 	"unicode"
@@ -16,10 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/settingurl"
 	"github.com/sjawhar/envoy/listenfd"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
@@ -123,18 +122,7 @@ func largeFileStorageRefusal(value string) error {
 }
 
 func credentialURLRefusal(setting, what, raw string) error {
-	parsed, err := url.Parse(raw)
-	switch {
-	case err != nil:
-		return nil
-	case parsed.User != nil:
-		return fmt.Errorf("%s cannot be read: it holds a user name or a password, which %s has none of", setting, what)
-	case natsurl.UserinfoPastHost(parsed):
-		return errors.New(setting + " cannot be read: " + natsurl.UserinfoPastHostReason)
-	case parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || strings.Contains(raw, "#"):
-		return fmt.Errorf("%s cannot be read: it holds a query or a fragment, which %s has none of", setting, what)
-	}
-	return nil
+	return settingurl.CredentialRefusal(setting, what, raw)
 }
 
 func fillOff(env settingValues, name string) (bool, error) {

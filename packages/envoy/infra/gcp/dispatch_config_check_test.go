@@ -299,6 +299,44 @@ func TestDispatchAndItsStartupRefuseTheSameSchedulerGitHubReads(t *testing.T) {
 			a.Roles[2].Env["DISPATCH_CODEGRAPH_NAMESPACE"] = "  "
 		})
 	})
+	const buckets, testBuckets, diskProfiles, probeWorkers, builderBroker = "DISPATCH_CODEGRAPH_BUCKETS", "DISPATCH_CODEGRAPH_TEST_BUCKETS", "DISPATCH_CODEGRAPH_DISK_PROFILES", "DISPATCH_CODEGRAPH_PROBE_WORKERS", "DISPATCH_CODEGRAPH_BROKER_URL"
+	for _, row := range []struct{ name, setting, value string }{
+		{"production buckets in one region", buckets, "us-west1=example-west"},
+		{"production buckets in the wrong regions", buckets, "us-east1=example-east,us-central1=example-central"},
+		{"production buckets with a space", buckets, "us-west1=example west,us-central1=example-central"},
+		{"production buckets that name one bucket twice", buckets, "us-west1=example-west,us-central1=example-west"},
+		{"test buckets that are the production buckets", testBuckets, "us-west1=example-west,us-central1=example-central"},
+		{"test buckets with no region", testBuckets, "example-test-west"},
+		{"disk profiles that are no JSON", diskProfiles, "not json"},
+		{"an empty array of disk profiles", diskProfiles, "[]"},
+		{"a disk profile of an unknown mode", diskProfiles, `[{"version":1,"mode":"compile","computeClass":"example-spot","requiredBytes":80,"requestBytes":80,"limitBytes":80,"availableBytes":100}]`},
+		{"a disk profile with an unknown field", diskProfiles, `[{"version":1,"mode":"list","computeClass":"example-spot","requiredBytes":80,"requestBytes":80,"limitBytes":80,"availableBytes":100,"extra":1}]`},
+		{"a disk profile that needs more than it limits", diskProfiles, `[{"version":1,"mode":"list","computeClass":"example-spot","requiredBytes":80,"requestBytes":80,"limitBytes":60,"availableBytes":100}]`},
+		{"probe workers that are no JSON", probeWorkers, "example-worker"},
+		{"an empty array of probe workers", probeWorkers, "[]"},
+		{"a probe worker with no cluster", probeWorkers, `[{"worker":"example-worker","computeClass":"example-spot"}]`},
+		{"a probe worker named twice", probeWorkers, `[{"worker":"example-worker","cluster":"example-cluster","computeClass":"example-spot"},{"worker":"example-worker","cluster":"example-other","computeClass":"example-spot"}]`},
+		{"a probe worker on another compute class", probeWorkers, `[{"worker":"example-worker","cluster":"example-cluster","computeClass":"example-full"}]`},
+		{"a builder broker that is no http URL", builderBroker, "ftp://broker.example.invalid"},
+		{"a builder broker with a password", builderBroker, "https://builder:secret@broker.example.invalid"},
+		{"a builder broker with a query", builderBroker, "https://broker.example.invalid?profile=other"},
+		{"a builder broker with no host", builderBroker, "https://"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			requireSchedulerReadParity(t, base, rendered, readSettings, row.setting, "roles", func(a *gcp.DispatchArgs) { a.Roles[2].Env[row.setting] = row.value })
+		})
+	}
+	for _, row := range []struct{ name, setting, value string }{
+		{"a builder broker over plain http", builderBroker, "http://broker.example.invalid"},
+		{"a builder broker with a trailing slash", builderBroker, "https://broker.example.invalid/"},
+		{"production buckets in the other order", buckets, "us-central1=example-central,us-west1=example-west"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			requireSchedulerReadParity(t, base, rendered, readSettings, "", "", func(a *gcp.DispatchArgs) { a.Roles[2].Env[row.setting] = row.value })
+		})
+	}
 	for _, row := range []struct{ name, url string }{
 		{"port 0", dispatchBrokerURL + ":0"},
 		{"a port above 65535", dispatchBrokerURL + ":65536"},

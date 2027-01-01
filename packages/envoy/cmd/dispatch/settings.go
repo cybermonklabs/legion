@@ -7,7 +7,6 @@ import (
 	"io"
 	"log/slog"
 	"math"
-	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -17,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/settingurl"
 )
 
 type setting struct {
@@ -441,14 +440,7 @@ func writeSettings(w io.Writer) error {
 }
 
 func httpURLSetting(setting, what, raw string) (string, error) {
-	if err := credentialURLRefusal(setting, what, raw); err != nil {
-		return "", err
-	}
-	parsed, err := url.Parse(raw)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return "", fmt.Errorf("%s=%q (expected an absolute http(s) URL)", setting, redact.URL(raw))
-	}
-	return strings.TrimSuffix(raw, "/"), nil
+	return settingurl.HTTP(setting, what, raw)
 }
 
 func processEnvironNames() []string {

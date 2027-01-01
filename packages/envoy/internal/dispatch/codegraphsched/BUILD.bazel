@@ -62,11 +62,10 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/codegraphbases",
+        "//packages/envoy/internal/codegraphbases/buildersettings",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/store",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
-        "@io_k8s_apimachinery//pkg/util/validation",
-        "@io_k8s_sigs_json//:json",
     ],
 )

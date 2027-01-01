@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/codegraphbases"
+	"github.com/sjawhar/envoy/internal/codegraphbases/buildersettings"
 )
 
 type Admin struct {
@@ -77,7 +78,7 @@ func writeTenant(ctx context.Context, db DB, test bool, change func(pgx.Tx) erro
 
 var (
 	repoPattern    = regexp.MustCompile(`^github\.com/[a-z0-9][a-z0-9-]{0,38}/[a-z0-9_.-]{1,100}$`)
-	hashPattern    = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	hashPattern    = buildersettings.EngineHashPattern
 	commitPattern  = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	idPattern      = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	releasePattern = regexp.MustCompile(`^v[0-9][A-Za-z0-9._-]{0,127}$`)
