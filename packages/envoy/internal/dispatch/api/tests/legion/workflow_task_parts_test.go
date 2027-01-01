@@ -330,6 +330,67 @@ func TestAReviewDecidedByASettleInPartsRunsAChangedCheckAgain(t *testing.T) {
 	}
 }
 
+func TestAReviewReportedBetweenPullScopePartsRunsALaterCheckOnce(t *testing.T) {
+	t.Parallel()
+	const repo, head = apitest.SettlementRepo, apitest.TaskWorkflowHead
+	const verification = "Review the change before merging.\n"
+	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("review"))
+	apitest.WriteHead(t, f.Database, repo, partsFirstPull, partsFirstHead, "open", f.Issue.Key)
+	apitest.VerifyFixturePullRepository(t, f.Database, repo, partsFirstPull)
+	testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "verification.md", verification)
+	f.ReportJoin(t, f.Take(t, "join", f.Team), head, head)
+	settleTaskPullScope(t, f, nil)
+	review, send := f.StartOn(t, "review", repo, apitest.SettlementPull, head)
+
+	apitest.SeedExec(t, f.Database, "owe the issue a new pull scope", `select check_scope_owe_issue($1)`, f.Issue.Key)
+	*core.CheckStatesSchedulePartForTest(apidelivery.CheckStatesSettlerScheduleForTest(f.Settler)) = 1
+	var receipt report.Receipt
+	hook := core.CheckStatesHooksAfterPartForTest(apidelivery.CheckStatesSettlerHooksForTest(f.Settler))
+	*hook = func(issue string) {
+		if issue != f.Issue.Key || receipt.ID != "" {
+			t.Fatalf("unexpected intermediate publication for %s, receipt %s", issue, receipt.ID)
+		}
+		if marks := f.ScopeMarks(t); len(marks) != 0 {
+			t.Fatalf("the first part left scope marks %v, want none", marks)
+		}
+		var unstamped bool
+		if err := f.Database.Pool.QueryRow(t.Context(), `
+			select verification_serial is null from check_state_sets
+			where issue_key = $1 and repo = $2 and head_sha = $3`, issue, repo, head).Scan(&unstamped); err != nil || !unstamped {
+			t.Fatalf("reviewed head is unstamped = %t, error = %v", unstamped, err)
+		}
+		receipt = send()
+	}
+	settleTaskPullScope(t, f, nil)
+	*hook = nil
+	settled := f.Workflow(t)
+	a := apitest.TaskAttemptIn(t, settled, review)
+	if receipt.ID == "" || a.Report == nil || a.Report.ID != receipt.ID || !a.PassStands || apitest.TaskSlotIn(t, settled, "review").Ready {
+		t.Fatalf("after the last part the review decision = %s, standing = %t; want the report submitted between parts to pass without another attempt",
+			a.Decision, a.PassStands)
+	}
+
+	apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md",
+		verification+"\n"+apitest.CheckStatesBlock("proof", apitest.CiCheckOrdinary, "Exercise the change."))
+	testserver.AwaitSettledDocuments(t, f.Database)
+	settleTaskPullScope(t, f, nil)
+	workflow := f.Workflow(t)
+	a = apitest.TaskAttemptIn(t, workflow, review)
+	if a.Decision != report.TaskWaiting || a.PassStands || !apitest.TaskSlotIn(t, workflow, "review").Ready {
+		t.Fatalf("after adding a manual check, review decision = %s, serial = %d, standing = %t; want the reviewer ready to run the new check",
+			a.Decision, a.CheckSerial, a.PassStands)
+	}
+	next := f.Take(t, "review", f.Team)
+	if next == review {
+		t.Fatal("taking the owed review reused the finished attempt")
+	}
+	apitest.SeedExec(t, f.Database, "owe the same pull scope again", `select check_scope_owe_issue($1)`, f.Issue.Key)
+	settleTaskPullScope(t, f, nil)
+	if slot := apitest.TaskSlotIn(t, f.Workflow(t), "review"); slot.Attempt != next || slot.Ready {
+		t.Fatalf("republishing the same scope left the review %+v, want one new attempt %s without another rerun", slot, next)
+	}
+}
+
 func (r *taskPartsRig) reportTheBuild(t *testing.T) {
 	t.Helper()
 	build, author := r.Take(t, "build", r.Team), r.Worker(t, "session-build")
