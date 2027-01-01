@@ -41,7 +41,6 @@ import {
   issueCollaborators,
   searchResponse,
 } from "../../__tests__/search-fixture";
-import { shownText } from "../../__tests__/shown-text";
 import { userOnFakeClock } from "../../__tests__/user";
 import {
   ApiError,
@@ -70,7 +69,6 @@ import { LATEST_TAP_CLICK_MS } from "../../hooks/useHeldThroughPress";
 import { useSending } from "../../hooks/useSending";
 import { threadSendKey } from "../inbox/ThreadBody";
 import { NoTooltips } from "../issue-page/NoTooltips";
-import { COMPOSER_ANSWER_WORDS } from "../issue-page/page-words-l";
 import type { AgentText } from "../refs/AgentName";
 import { loadDraftParties } from "../refs/draft-party-reader";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -101,8 +99,7 @@ import type {
   ReplyTarget,
 } from "./composer-model";
 import { composerNameOf } from "./composer-names";
-import { COMPOSER_WORDS, EDIT_READ_FAILED, OFFER_REFUSAL } from "./composer-words";
-import type { OutlineLook } from "./MentionComposer";
+import { EDIT_READ_FAILED, OFFER_REFUSAL } from "./composer-words";
 import { MentionComposer } from "./MentionComposer";
 import { withInsertText } from "./textarea-history-fixture";
 import { unsentDraftsOf } from "./unsent-drafts";
@@ -183,7 +180,6 @@ interface ComposerOptions {
   onCancelReply?: () => void;
   onKindChange?: (kind: "ask" | "comment" | "suggestion") => string | undefined;
   onSent?: ComponentProps<typeof MentionComposer>["onSent"];
-  outline?: OutlineLook;
   owner?: ComposerOwner;
   queryClient?: QueryClient;
   replyTo?: (Omit<ReplyTarget, "parentKind"> & { parentKind?: ReplyTarget["parentKind"] }) | null;
@@ -224,7 +220,6 @@ function renderComposer(options: ComposerOptions = {}) {
         onClose={() => {}}
         onKindChange={props.onKindChange}
         onSent={props.onSent ?? (() => {})}
-        outline={props.outline}
         owner={props.owner ?? { issueKey: "CORE-1", kind: "issue" }}
         replyParent={props.replyParent}
         replyTo={
@@ -5091,214 +5086,6 @@ test("a pasted file answered KEY_COMMITTED says it was stored and adds no refere
     realClock();
     view.unmount();
     uploadArtifact.mockRestore();
-  }
-});
-
-const hostLook: OutlineLook = {
-  cancelReply: "Write on the issue",
-  discardDraft: "Drop the draft",
-  end: () => {},
-  endMark: "×",
-  kinds: [],
-  placeholder: "Write a comment",
-  retry: "Try again",
-  send: "Post",
-  sending: "Posting…",
-  uploadedUnanswered: "The file was stored, and its reference was not added.",
-  uploading: "Uploading the file…",
-};
-
-test("a stopped edit in the issue page's box says what a Retry does to the comment, before and after its key runs out", async () => {
-  const words = COMPOSER_ANSWER_WORDS;
-  const answers: OutlineLook["answers"] = {
-    changedEdit: words.changed_edit,
-    deletedReply: words.deleted_reply,
-    delivery: words.delivery,
-    elsewhere: words.elsewhere,
-    goneReply: words.gone_reply,
-    keptReply: words.kept_reply,
-    late: words.late,
-    refusals: words.send_refusals,
-    refused: words.refused,
-    stopped: words.stopped,
-    upload: words.upload,
-  };
-  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(bodyRead("Original"));
-  const saveCommentBody = spyOn(api, "saveCommentBody").mockImplementation((request, bounds) => {
-    bounds.sent?.(request);
-    return Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }));
-  });
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const { view } = renderComposer({
-    box: "conversation-composer",
-    edit: { body: "Original", id: "comment-1" },
-    outline: { ...hostLook, answers },
-  });
-  const said = () => screen.getByRole("alert").querySelector("p")?.textContent;
-  try {
-    await tick(0);
-    await user.click(screen.getByLabelText("Edit comment"));
-    await user.paste(" and more");
-    await user.click(screen.getByRole("button", { name: /^(?:Post|Save)$/u }));
-    await failToTheDeadline();
-    await user.click(screen.getByRole("button", { name: "Stop trying" }));
-    await tick(0);
-    expect(said()).toBe(
-      "Dispatch has not confirmed your comment: it may have been posted. Retry sends it again. " +
-        "If you retry within 24 hours of the first try, Dispatch makes this change only once. " +
-        "After 24 hours, a Retry is a new write, so check first that nobody has made a newer " +
-        "change."
-    );
-    await jump(IDEMPOTENCY_KEY_TTL_MS);
-    await user.click(screen.getByRole("button", { name: "Try again" }));
-    await tick(0);
-    expect(said()).toBe(
-      "Dispatch has not confirmed your comment: it may have been posted. The first try is 24 " +
-        "hours old or more, so a Retry is a new write. Check first that nobody has made a newer " +
-        "change."
-    );
-  } finally {
-    realClock();
-    view.unmount();
-    getCommentBody.mockRestore();
-    saveCommentBody.mockRestore();
-  }
-});
-
-test("the issue page's box draws its host's Retry word beside a refused upload and a refused send", async () => {
-  const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
-    new ApiError(400, { code: "INVALID_INPUT", error: "The file is not allowed." })
-  );
-  const createComment = spyOn(api, "createComment").mockRejectedValue(commentRefused);
-  const user = userEvent.setup();
-  const { view } = renderComposer({ box: "conversation-composer", outline: hostLook });
-
-  try {
-    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
-    const file = new File(["# Notes"], "notes.md", { type: "text/markdown" });
-    // user-event's paste carries text, never files.
-    fireEvent.paste(field, { clipboardData: { files: [file] } });
-    const uploadRefused = (await screen.findByText("The file is not allowed.")).closest(
-      '[role="alert"]'
-    );
-    if (!(uploadRefused instanceof HTMLElement))
-      throw new Error("the upload's refusal is no alert");
-    expect(within(uploadRefused).getByRole("button", { name: "Try again" })).toBeTruthy();
-
-    await user.click(field);
-    await user.paste("Agreed");
-    await user.click(screen.getByRole("button", { name: "Post" }));
-    const sendRefused = (await screen.findByText(`Couldn't send — ${COMMENT_REFUSED}`)).closest(
-      '[role="alert"]'
-    );
-    if (!(sendRefused instanceof HTMLElement)) throw new Error("the send's refusal is no alert");
-    expect(within(sendRefused).getByRole("button", { name: "Try again" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
-    expect(uploadArtifact).toHaveBeenCalledTimes(1);
-    expect(createComment).toHaveBeenCalledTimes(1);
-  } finally {
-    view.unmount();
-    uploadArtifact.mockRestore();
-    createComment.mockRestore();
-  }
-});
-
-function describedLines(button: HTMLElement): string[] {
-  return (button.getAttribute("aria-describedby") ?? "")
-    .split(/\s+/u)
-    .filter((id) => id !== "")
-    .map((id) => document.getElementById(id)?.textContent ?? `no element ${id}`);
-}
-
-test("the issue page's Send describes its actual refusal before a press, after it, and once the draft is emptied again", async () => {
-  const user = userEvent.setup();
-  const { view } = renderComposer({ box: "conversation-composer", outline: hostLook });
-  const { empty } = COMPOSER_WORDS.refusals;
-  const send = () => screen.getByRole("button", { name: "Post" });
-
-  try {
-    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
-    expect(send()).toHaveAttribute("aria-disabled", "true");
-    expect(describedLines(send())).toEqual([empty]);
-    expect(send()).toHaveAccessibleDescription(empty);
-    expect(shownText(view.container)).not.toContain(empty);
-
-    await user.click(send());
-    await waitFor(() => expect(shownText(view.container)).toContain(empty));
-    expect(describedLines(send())).toEqual([empty]);
-    expect(send()).toHaveAccessibleDescription(empty);
-
-    await user.click(field);
-    await user.paste("Agreed");
-    await waitFor(() => expect(send()).not.toHaveAttribute("aria-disabled"));
-    expect(describedLines(send())).toEqual([]);
-    expect(shownText(view.container)).not.toContain(empty);
-
-    await user.clear(field);
-    await waitFor(() => expect(send()).toHaveAttribute("aria-disabled", "true"));
-    expect(describedLines(send())).toEqual([empty]);
-    expect(send()).toHaveAccessibleDescription(empty);
-    expect(shownText(view.container)).not.toContain(empty);
-  } finally {
-    view.unmount();
-  }
-});
-
-test("the Enter that confirms an input method's word in the issue page's box sends nothing, and a plain Enter sends", async () => {
-  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
-  const user = userEvent.setup();
-  const { view } = renderComposer({ box: "conversation-composer", outline: hostLook });
-
-  try {
-    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
-    await user.click(field);
-    await user.paste("Agreed");
-    expect(
-      pressAsInputMethod(field, "Enter", {
-        beforePlain: () => expect(createComment).not.toHaveBeenCalled(),
-      })
-    ).toEqual({ composing: true, plain: false, safari: true });
-    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
-  } finally {
-    view.unmount();
-    createComment.mockRestore();
-  }
-});
-
-test("in the issue page's box, Ctrl+Enter with the reference picker open sends the draft, and a plain Enter with it open sends nothing", async () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
-  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
-  const user = userEvent.setup();
-  const { view } = renderComposer({
-    agents: [planner],
-    box: "conversation-composer",
-    outline: hostLook,
-  });
-
-  try {
-    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
-    await user.click(field);
-    await user.paste("hello @zzz");
-    await screen.findByTestId("ref-picker");
-    await user.keyboard("{Enter}");
-    expect(field.value).toBe("hello @zzz\n");
-
-    await user.paste("@pla");
-    await screen.findByRole("option", { name: /^Planner\b/ });
-    await user.keyboard("{Control>}{Enter}{/Control}");
-    await waitFor(() =>
-      expect(createComment).toHaveBeenCalledWith(
-        "CORE-1",
-        { body: "hello @zzz\n@pla" },
-        keyedAttempt
-      )
-    );
-    expect(createComment).toHaveBeenCalledTimes(1);
-  } finally {
-    view.unmount();
-    listAgents.mockRestore();
-    createComment.mockRestore();
   }
 });
 

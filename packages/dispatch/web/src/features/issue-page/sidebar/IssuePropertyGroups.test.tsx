@@ -28,6 +28,7 @@ import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
 import { displayTree } from "../../../__tests__/display-trees";
 import { realClock } from "../../../__tests__/fake-clock";
 import { nextFrame } from "../../../__tests__/frames";
+import { framesByHand } from "../../../__tests__/held-frames";
 import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { lateEndings } from "../../../__tests__/late-endings";
@@ -90,7 +91,6 @@ import {
   useMarginSlotFill,
 } from "../margin-slot";
 import { NoTooltips } from "../NoTooltips";
-import { framesByHand } from "../outline-fixtures";
 import { HELP_LINES, PROPERTY_GROUP_NAMES, type PropertyGroupName } from "../page-structure";
 import {
   ANSWER_LINES,

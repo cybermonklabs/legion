@@ -8,7 +8,7 @@ import { KEY } from "../../decision-card/decision-fixture";
 import { MarginProvider } from "../../margin/margin-context";
 import { ReferenceNamesProvider } from "../../refs/reference-names";
 import { KeymapProvider } from "../../shell/KeymapProvider";
-import { decisionsRead } from "../decisions-filter/decisions-fixtures";
+import { decisionsRead } from "../issue-read-fixtures";
 import { FollowingReaderActsProvider } from "../reader-acts";
 
 const NO_NAVIGATION: Navigator = {
