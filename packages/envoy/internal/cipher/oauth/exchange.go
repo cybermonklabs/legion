@@ -151,6 +151,7 @@ type MachineCredential struct {
 	Host       string
 	Thumbprint string
 	JWK        json.RawMessage
+	Issued     time.Time
 	Expires    time.Time
 }
 
@@ -447,6 +448,10 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 			_ = p.store.Rollback(txCtx)
 		}
 	}()
+	if err := p.admitTrade(txCtx, subjectTokenType, session); err != nil {
+		p.writeError(ctx, w, request, err)
+		return
+	}
 	if err := p.holdAccess(txCtx, decided); err != nil {
 		p.writeError(ctx, w, request, err)
 		return
@@ -773,6 +778,7 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 		if claims, refused = p.paneDecision(ctx, request, session.GetDPoPJWKThumbprint(), projects); refused != nil {
 			return "", refused
 		}
+		session.Origin = oauthstore.Origin{Own: oauthstore.OwnPane}
 	case tokenTypeAccessToken:
 		approver, _ := subjectToken["sub"].(string)
 		kind, refused := p.approverKind(ctx, approver)
@@ -792,6 +798,9 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 			if actorType, _, known := p.exchange.Registry.TokenType(tt.Actor); err == nil && actor != nil && known {
 				err = p.audience(actorType, actor)
 			}
+		}
+		if err == nil {
+			session.Origin, err = p.platformOrigin(subjectTokenType, subjectToken)
 		}
 		if err == nil {
 			claims, err = provider.Decide(identity.Trade{
@@ -1409,6 +1418,7 @@ func (p *Provider) machineCredential(ctx context.Context, r *http.Request, subje
 		Host:       host,
 		Thumbprint: thumbprint,
 		JWK:        key,
+		Issued:     session.Origin.Platform().Issued,
 		Expires:    expires,
 	}
 	id, err := p.exchange.MachineCredentials(ctx, cred)

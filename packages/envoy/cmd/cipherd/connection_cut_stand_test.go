@@ -564,6 +564,13 @@ func requireCutInTime(t *testing.T, conn *nats.Conn, since time.Time, whose stri
 
 func (s *cutStand) requireLogged(t *testing.T, user, cause, server string, ends ...int64) {
 	t.Helper()
+	defer func() {
+		if t.Failed() {
+			for _, broker := range s.brokers {
+				t.Logf("DIAG wants %v: %v", ends, recordsWith(broker.Log(), cutOfOne, map[string]any{"user": user}))
+			}
+		}
+	}()
 	testwait.WithinPolling(t, soon, 50*time.Millisecond, fmt.Sprintf("an auth process to log that it cut %s at %s for %s", user, server, cause), func() bool {
 		return slices.ContainsFunc(s.brokers, func(broker *brokerProcess) bool {
 			return slices.ContainsFunc(recordsWith(broker.Log(), cutOfOne, map[string]any{"user": user, "cause": cause, "server": server, "outcome": "cut"}), func(line map[string]any) bool {
