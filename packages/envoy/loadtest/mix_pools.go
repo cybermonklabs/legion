@@ -59,6 +59,7 @@ type mixPools struct {
 	openSources   map[string][]string
 	board         mixBoardIssues
 	closes        *mixCloseHold
+	personClaims  *mixPersonClaims
 	personalOwner string
 	people        []string
 	dry           bool
@@ -130,7 +131,7 @@ const mixPoolLimit = 50000
 func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, error) {
 	p := mixPools{ids: map[string][]string{}, sources: map[string][]mixSourceRef{}, docs: map[string][]mixDoc{},
 		docRoutes: map[string]mixSources{}, docSlugs: map[string]mixSources{}, docJoint: map[string]*mixDocCoupling{},
-		phases: map[string][]string{}, handoffs: map[string][]string{}, owned: map[string]map[string]string{}, targets: map[string]*mixTargetPool{}, closes: s.pools.closes, read: true}
+		phases: map[string][]string{}, handoffs: map[string][]string{}, owned: map[string]map[string]string{}, targets: map[string]*mixTargetPool{}, closes: s.pools.closes, personClaims: s.pools.personClaims, read: true}
 	conn, err := pgx.Connect(ctx, pgURL)
 	if err != nil {
 		return p, fmt.Errorf("mix pools: %w", err)

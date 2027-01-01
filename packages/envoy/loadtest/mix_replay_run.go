@@ -1091,6 +1091,7 @@ type mixRecord struct {
 	TopUp             *mixTopUpRecord       `json:"top_up,omitempty"`
 	Search            *searchRecord         `json:"search_text"`
 	Closes            *mixCloseRecord       `json:"closes,omitempty"`
+	PersonClaims      *mixPersonClaims      `json:"person_claims,omitempty"`
 
 	WriteKinds  map[string][]mixWriteKind `json:"write_kinds,omitempty"`
 	Differences *mixDifferences           `json:"differences,omitempty"`
@@ -1200,6 +1201,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 	out.MixMode, out.CreateProject, out.CreatesByProject = s.mode(), s.opt.createProject, map[string]int64{}
 	out.Schedule = mr.recordedSchedule()
 	out.Documents, out.Callers = s.docReports(mr.docCouplings), s.callers
+	out.PersonClaims = s.pools.personClaims
 	out.AnswerSizes = s.answerSizes(recs)
 	mr.targetRecordMu.Lock()
 	out.TargetRecordFailures, out.TargetRecordError = mr.targetRecordFailures, mr.targetRecordError

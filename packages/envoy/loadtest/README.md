@@ -1141,7 +1141,8 @@ A missing or unread file of a declared part makes its lines unmeasured.
 An edit, or an upload of a document's next version, may have landed where its reply was lost, was a 5xx or says that its `Idempotency-Key` is in flight or committed: the replay makes that document's next one from its newest version (*summary.json*'s `mix.edits.unanswered` counts them).
 The effects lines count no such write as acknowledged.
 The replay sends an edit drawn for a document that no edit can be made for to another of its documents, and *summary.json*'s `mix.edits` counts those (`moved`) and why no edit could be made (`no_edit_by`).
-A refused claim of the mix is drawn for an issue a person holds or, where the copy holds none, for one that a session of the replay has claimed.
+A refused claim or release of the mix is drawn for an issue that a person holds.
+Where the copy holds none, the run claims up to 8 open issues as a person before its plan is made, and no other write of a claim is drawn for them (*summary.json*'s `mix.person_claims`).
 Routes quiet in the selected hour keep their lines, unmeasured and not gated, without added traffic.
 Without `-floors tenfold` the load lines are reported and not gated.
 `loadgen judge -h` gives its exit codes.
