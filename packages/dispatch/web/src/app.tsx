@@ -134,7 +134,13 @@ import {
   useMediaQuery,
 } from "./features/shell/useDialog";
 import { AccountMenu } from "./features/sidebar/AccountMenu";
-import { NAV_GROUPS, NAV_INSET, NAV_ROWS, NAV_WIDTH } from "./features/sidebar/nav-look";
+import {
+  NAV_DRAWER_WIDTH,
+  NAV_GROUPS,
+  NAV_INSET,
+  NAV_ROWS,
+  NAV_WIDTH,
+} from "./features/sidebar/nav-look";
 import { Sidebar } from "./features/sidebar/Sidebar";
 import { resetQuotes } from "./features/threads/quote-reply";
 import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
@@ -1044,31 +1050,32 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           </PaletteScope>
         ) : null}
         {(isCompactViewport || issueFrame) && navigationOpen ? (
-          <AppDialog
-            backdrop={50}
-            className={`flex flex-col ${NAV_INSET} ${railBorder} ${railBg} ${railText}`}
-            initialFocusRef={closeButtonRef}
-            label="Navigation"
-            onClick={(event) => {
-              if (!event.defaultPrevented || !isPlainClick(event.nativeEvent)) return;
-              const link = event.target instanceof Element && event.target.closest("a[href]");
-              if (
-                link instanceof HTMLAnchorElement &&
-                link.href === window.location.href &&
-                createPath(location) !== createPath(window.location)
-              ) {
-                drawerDeparture.current = pageMenuButton.current;
-              }
-            }}
-            onClose={() => setNavigationOpen(false)}
-            padded={false}
-            placement="left"
-            restoreFocusTo={menuThatOpened}
-            surface={false}
-            width="2xs"
-          >
-            {navigation}
-          </AppDialog>
+          <PaletteScope name="rail">
+            <AppDialog
+              backdrop={50}
+              className={`flex flex-col ${NAV_INSET}`}
+              initialFocusRef={closeButtonRef}
+              label="Navigation"
+              onClick={(event) => {
+                if (!event.defaultPrevented || !isPlainClick(event.nativeEvent)) return;
+                const link = event.target instanceof Element && event.target.closest("a[href]");
+                if (
+                  link instanceof HTMLAnchorElement &&
+                  link.href === window.location.href &&
+                  createPath(location) !== createPath(window.location)
+                ) {
+                  drawerDeparture.current = pageMenuButton.current;
+                }
+              }}
+              onClose={() => setNavigationOpen(false)}
+              padded={false}
+              placement="left"
+              restoreFocusTo={menuThatOpened}
+              width={NAV_DRAWER_WIDTH}
+            >
+              {navigation}
+            </AppDialog>
+          </PaletteScope>
         ) : null}
         {iconRailShown ? (
           <ShellIconRail

@@ -1,9 +1,8 @@
 import { MODAL_LAYER } from "./layers";
 
-export type DialogWidth = "2xs" | "xs" | "sm" | "md" | "lg" | "2xl";
+export type DialogWidth = "2xs" | "sm" | "md" | "lg" | "2xl";
 const WIDTHS: Record<DialogWidth, string> = {
   "2xs": "max-w-60",
-  xs: "max-w-xs",
   sm: "max-w-sm",
   md: "max-w-md",
   lg: "max-w-lg",
@@ -11,7 +10,6 @@ const WIDTHS: Record<DialogWidth, string> = {
 };
 const SIDE_WIDTHS: Record<DialogWidth, string> = {
   "2xs": "max-w-[min(var(--spacing)*60,100%_-_var(--spacing)*8)]",
-  xs: "max-w-[min(var(--spacing)*80,100%_-_var(--spacing)*8)]",
   sm: "md:max-w-sm",
   md: "md:max-w-md",
   lg: "md:max-w-lg",
@@ -19,7 +17,6 @@ const SIDE_WIDTHS: Record<DialogWidth, string> = {
 };
 const WIDE_WIDTHS: Record<DialogWidth, string> = {
   "2xs": "xl:max-w-60",
-  xs: "xl:max-w-xs",
   sm: "xl:max-w-sm",
   md: "xl:max-w-md",
   lg: "xl:max-w-lg",
@@ -81,16 +78,14 @@ export function dialogBackdropLook(backdrop: DialogBackdrop | undefined): string
 export interface DialogLook {
   padded?: boolean | undefined;
   placement?: DialogPlacement | undefined;
-  surface?: boolean | undefined;
   width?: DialogWidth | undefined;
 }
 
 export function dialogLook({
   padded = true,
   placement = "center",
-  surface = true,
   width = "md",
 }: DialogLook): string {
   const { box, padding = "p-4", widths } = PLACEMENTS[placement];
-  return `fixed ${MODAL_LAYER} ${box} ${widths?.[width] ?? ""} overflow-y-auto ${padded ? padding : ""} ${surface ? "border-border bg-surface text-text" : ""}`;
+  return `fixed ${MODAL_LAYER} ${box} ${widths?.[width] ?? ""} overflow-y-auto border-border bg-surface text-text ${padded ? padding : ""}`;
 }

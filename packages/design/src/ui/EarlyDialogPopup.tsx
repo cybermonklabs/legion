@@ -30,7 +30,6 @@ export function EarlyDialogPopup({
   placement,
   ref,
   render = <div />,
-  surface,
   width,
   ...props
 }: EarlyDialogPopupProps) {
@@ -56,7 +55,7 @@ export function EarlyDialogPopup({
         children: (
           <ModalPortal.Provider value={{ container: undefined }}>{children}</ModalPortal.Provider>
         ),
-        className: `${dialogLook({ padded, placement, surface, width })} ${className ?? ""}`,
+        className: `${dialogLook({ padded, placement, width })} ${className ?? ""}`,
         hidden,
         ref: popupRef,
         role: "dialog",

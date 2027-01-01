@@ -19,6 +19,7 @@ import {
 } from "./layers";
 import { useModalElement } from "./modals";
 import { usePaletteMark } from "./PaletteScope";
+import { holdPageModal } from "./page-modal";
 
 const DialogContext = createContext<{
   modal: boolean;
@@ -153,7 +154,6 @@ export function DialogPopup({
   keepMounted,
   padded,
   placement,
-  surface,
   width,
   children,
   onKeyDown,
@@ -161,7 +161,7 @@ export function DialogPopup({
   ...props
 }: DialogPopupProps) {
   const { modal, open, finalFocus } = useContext(DialogContext);
-  const popupRef = useModalElement(modal && open, ref);
+  const popupRef = useModalElement(modal && open, ref, holdPageModal);
   const palette = usePaletteMark();
   return (
     <BaseDialog.Portal container={container} keepMounted={keepMounted}>
@@ -179,7 +179,7 @@ export function DialogPopup({
           if (!modal) stopPopupKey(event);
         }}
         ref={popupRef}
-        className={`${dialogLook({ padded, placement, surface, width })} ${className ?? ""}`}
+        className={`${dialogLook({ padded, placement, width })} ${className ?? ""}`}
       >
         <ModalPortal.Provider value={{ container }}>{children}</ModalPortal.Provider>
       </BaseDialog.Popup>
