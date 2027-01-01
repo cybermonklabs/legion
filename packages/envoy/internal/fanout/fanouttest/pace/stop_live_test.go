@@ -7,12 +7,12 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -30,21 +30,41 @@ func (p *livePlay) ofManyMessages(t *testing.T) {
 	p.cfg.Replay = stagedDay(t, []string{"a"}, records...)
 }
 
+func awaitLogged(ctx context.Context, urls []string, seq uint64) error {
+	conn, err := nats.Connect(strings.Join(urls, ","))
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	js, err := conn.JetStream()
+	if err != nil {
+		return err
+	}
+	for {
+		info, err := js.StreamInfo(bus.Stream, nats.MaxWait(time.Second))
+		if err == nil && info.State.LastSeq >= seq {
+			return nil
+		}
+		select {
+		case <-time.After(50 * time.Millisecond):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
 func TestARunThatASignalStopsKeepsItsWholeRecord(t *testing.T) {
 	t.Parallel()
 	p := newPlay(t)
 	p.ofManyMessages(t)
 	ctx, end := context.WithCancelCause(testnats.Context(t))
 	defer end(nil)
-	var replicaRuns atomic.Bool
-	p.before = func(context.Context, fanouttest.ReplicaConfig) error {
-		replicaRuns.Store(true)
-		return nil
-	}
-	p.looking = func(string) error {
-		if replicaRuns.Swap(false) {
-			time.AfterFunc(6*time.Second, func() { end(Signal{Name: "terminated", At: time.Now()}) })
-		}
+	p.before = func(_ context.Context, plan fanouttest.ReplicaConfig) error {
+		go func() {
+			if awaitLogged(ctx, plan.URLs, plan.TimesFrom+50) == nil {
+				end(Signal{Name: "terminated", At: time.Now()})
+			}
+		}()
 		return nil
 	}
 	rec := p.runUntil(ctx, t)
@@ -100,7 +120,7 @@ func TestARunPlaysNothingOnMailboxesThatHoldACopy(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = js.Publish(subject, []byte("{}"), nats.Context(ctx))
+		_, err = js.Publish(subject, []byte("{}"), nats.Context(ctx), nats.RetryAttempts(-1))
 		return err
 	}
 	rec := p.run(t)

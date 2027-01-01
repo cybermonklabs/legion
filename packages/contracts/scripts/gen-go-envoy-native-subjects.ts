@@ -75,6 +75,7 @@ import {
   SUBJECT_SEGMENT_REPLACED,
 } from "../src/subject";
 import {
+  goASCIIString,
   goConcat,
   goNamedValues,
   goRegexp,
@@ -88,9 +89,6 @@ const projectSentinel = "ZZPROJZZ";
 const sessionSentinel = "zzsessionzz";
 
 export function renderEnvoyNativeSubjectsGo(): string {
-  const replaced = SUBJECT_SEGMENT_REPLACED.map((character) => JSON.stringify(character)).join(
-    " + "
-  );
   const dispatchAgentSubjectText = goConcat(
     splitAtSentinels(
       dispatchAgentSubject(projectSentinel, sessionSentinel),
@@ -302,7 +300,7 @@ const (
 	githubTopicPrefix = ${JSON.stringify(GITHUB_TOPIC_PREFIX)}
 	legionTopicPrefix = ${JSON.stringify(LEGION_NOTICE_TOPIC_PREFIX)}
 	noProject = ${JSON.stringify(NO_PROJECT)}
-	subjectSegmentReplaced = ${replaced}
+	subjectSegmentReplaced = ${goASCIIString(SUBJECT_SEGMENT_REPLACED.join(""))}
 )
 
 var projectKeyPattern = ${goRegexp(PROJECT_KEY_PATTERN)}

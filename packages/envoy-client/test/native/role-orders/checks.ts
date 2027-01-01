@@ -154,7 +154,7 @@ export class RoleChecks {
     answer: RoleAnswer,
     now: number,
     before: Knowledge,
-    saysWho: boolean
+    { saysWho, isLeftOver }: Answered
   ): void {
     const { request, turn = 0 } = flight;
     if (answer.result === "superseded") this.doubtedAt ??= now;
@@ -173,7 +173,7 @@ export class RoleChecks {
     if (this.shown.isKept) this.claimOwedAt = undefined;
     if (flight.word !== this.#judge.words) return;
     const own = ownEpochIn(answer);
-    if (own !== undefined) this.isWon = true;
+    if (own !== undefined && !isLeftOver) this.isWon = true;
     if (request.verb !== "claim") return;
     this.isLeftOpen = isRefused && !isKept;
     if (isLast) this.isRefused = isRefused && isKept && request.request.mode === "soft";
@@ -206,7 +206,7 @@ export class RoleChecks {
     const { heard: last } = this;
     const { verb } = flight.request;
     const { isRefusal, isOfWord, saysWho, wasOpen, name, isOfProcess } = after;
-    this.#learns(flight, answer, now, before, saysWho);
+    this.#learns(flight, answer, now, before, after);
     const judge = this.#judge;
     if (after.isOurs) this.#ours = Math.max(this.#ours, flight.servedAt ?? 0);
     if (isRefusal) this.denied = { call: this.#calls.all.length };

@@ -61,7 +61,7 @@ func (s *Server) putLegionSetting(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := legion.NotifyRead(r.Context(), s.Deps.Store.Pool, project); err != nil {
+	if err := legion.NotifySettings(r.Context(), s.Deps.Store.Pool); err != nil {
 		slog.Warn("dispatch: announce a Legion setting write", "project", project, "error", err)
 	}
 	core.WriteJSON(w, http.StatusOK, settings)
@@ -103,7 +103,7 @@ func (s *Server) DeleteLegionSetting(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.NotFound, "this project has no Legion daemon configured")
 		return
 	}
-	if err := legion.NotifyRead(r.Context(), s.Deps.Store.Pool, project); err != nil {
+	if err := legion.NotifySettings(r.Context(), s.Deps.Store.Pool); err != nil {
 		slog.Warn("dispatch: announce a Legion setting removal", "project", project, "error", err)
 	}
 	w.WriteHeader(http.StatusNoContent)

@@ -22,6 +22,10 @@ The required check fails if a required test from the comparison base still exist
 Keep a small test at that label and add larger coverage under a new label, or first get an exception for that exact label reviewed and merged separately in `DEMOTION_EXCEPTIONS` on `main`.
 The check reports removed or renamed tests without blocking the change, except for the tests that `RELATED_TESTS` names and the Gazelle and architecture notes tests described below.
 `CONTRIBUTING.md` says how to remove or rename a test in `RELATED_TESTS`.
+When a change selects a test that `RELATED_TESTS` names (`CONTRIBUTING.md` says which changes select them), the check also fails if the change removes that test's package, unless `DEMOTION_EXCEPTIONS` names that test, or if Bazel does not list that test as a small, non-manual test.
+It also fails if a change selects the census part and the census package does not exist.
+Bazel need not list a label that `DEMOTION_EXCEPTIONS` names.
+The census part's own check fails unless the part ran `TestTheIssueKeyCensusPartsHoldEveryRow` by that name.
 The selector requires a small, non-manual test at the Gazelle and architecture notes labels when it selects them.
 It also refuses to remove or demote an existing small test at either label when its own package changes.
 An entry in `DEMOTION_EXCEPTIONS` does not exempt either test, and an entry in `KNOWN_FAILURES` omits it from the run without removing this protection.

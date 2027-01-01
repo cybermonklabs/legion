@@ -29,6 +29,7 @@ func shortRows(full bool) []shortRow {
 		{"a_new_log", bounds{restorelog: 1}},
 		{"backup_closes", bounds{restores: 1, closes: 1}},
 		{"whole_after_end", bounds{ends: 2, resumes: 1}},
+		{"outlived_by_its_copy", bounds{changes: 1, mail: 1, outlived: true}},
 	}
 	if !full {
 		return rows
@@ -362,7 +363,7 @@ func (w *shortTally) expands(node *shortBranch, run *shortSearch) {
 	step := int16(-1)
 	if state.steps(func(action modelAction, next St, f fault) {
 		step++
-		if f == "" && next.Gap != 0 && next.Ll == 0 && next.Rs == 0 {
+		if f == "" && next.Gap != 0 && next.Ll == 0 && next.Rs == 0 && next.Expired == 0 {
 			f = "FALSE a gap, and the log has lost nothing"
 		}
 		if f != "" {

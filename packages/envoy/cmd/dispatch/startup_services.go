@@ -10,8 +10,11 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/github"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -82,6 +85,7 @@ func (startup *startupState) prepareServices() {
 		ProcessID:   database.Pool.Identity().String(),
 		Metrics:     startup.met,
 		Rooms:       startup.connectRooms(signingKey),
+		RoomSeal:    startup.roomSeal(signingKey),
 	})
 	if err := applyRoomSettings(boot, documentService); err != nil {
 		slog.Error("dispatch: apply the test process's room settings", "error", err)
@@ -114,7 +118,7 @@ func (startup *startupState) configureRuntime() {
 	requestIdentity, identityCache, signIn := startup.requestIdentity, startup.identityCache, startup.signIn
 	database, serverURL, documentService := startup.database, startup.serverURL, startup.documentService
 	specForm, broker := startup.specForm, startup.broker
-	appCfg, agentStream, agentPublisher := startup.appCfg, startup.agentStream, startup.agentPublisher
+	appCfg, agentStream := startup.appCfg, startup.agentStream
 	fileStore, serviceTokens := startup.fileStore, startup.serviceTokens
 	mergeWindow, met := startup.mergeWindow, startup.met
 	var embedder embed.Embedder
@@ -166,14 +170,14 @@ func (startup *startupState) configureRuntime() {
 		App:            appCfg,
 		GitHubRate:     gitHubCalls,
 		AgentStream:    agentStream,
-		PostsDepsInput: api.PostsDepsInput{AgentPublisher: agentPublisher, SessionCopyForm: boot.SessionCopyForm},
+		PostsDepsInput: startup.postsDeps(),
 		Files:          fileStore,
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,
 		GitHubFacts:    githubfacts.Store{DB: database.Pool},
 	}
-	startup.meaningVectorResidency = core.NewMeaningVectorResidency()
-	core.RegisterMeaningGraphMisses(met, startup.meaningVectorResidency)
+	startup.meaningVectorResidency = searchkit.NewMeaningVectorResidency()
+	searchkit.RegisterMeaningGraphMisses(met, startup.meaningVectorResidency)
 	slog.Info("dispatch: session copies on Dispatch's own form", "enabled", bool(boot.SessionCopyForm))
 	if keepWarm != nil {
 		built.EmbedKeepWarmInterval, built.EmbedKeepWarmIdentity = boot.Embedder.KeepWarmInterval, keepWarm.Identity()
@@ -230,7 +234,7 @@ func (startup *startupState) configureRuntime() {
 	built.Metrics = met
 	shares := accesslog.NewShares(met, clock.Real())
 	built.Shares = shares
-	api.RegisterGitHubCalls(met, gitHubCalls)
+	github.RegisterGitHubCalls(met, gitHubCalls)
 	if brokerTokens != nil {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
 	}
@@ -312,6 +316,8 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.MeaningSlots = boot.MeaningSlots
 	built.IssueStreamBound = boot.IssueStreamBound
 	built.SearchAddedIssues = boot.SearchAddedIssues
+	built.SearchOneKeywordList = boot.SearchOneKeywordList
+	built.SearchOneListRestricted = boot.SearchOneListRestricted
 	built.SearchItemsWorkerRuns = true
 	appTestHooks(boot, &built)
 	built.RouteRosterTTL = boot.RouteRosterTTL
@@ -331,4 +337,13 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 
 func dispatchChecks(boot bootConfig) cievents.DispatchChecks {
 	return cievents.DispatchChecks{VerdictAppID: boot.VerdictAppID, Approval: boot.MergeWindowApprovalCheck}
+}
+
+// postsDeps is what the API needs to send comments and messages, and to take the replies to them. A process
+// without the worker role has no role sender, and still takes the replies to what the role service sent.
+func (state *startupState) postsDeps() conversations.PostsDepsInput {
+	return conversations.PostsDepsInput{
+		AgentPublisher: state.agentPublisher, SessionCopyForm: state.boot.SessionCopyForm,
+		RoleSender: state.roleSender, RolesAtService: state.boot.RoleDelivery == roleDeliveryService,
+	}
 }

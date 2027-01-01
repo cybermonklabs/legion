@@ -13,6 +13,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -40,7 +43,7 @@ func itemBlockRefusal(target stateTarget, asked string) error {
 
 type stateTarget struct {
 	kind, address string
-	end           core.StoredEnd
+	end           graphkit.StoredEnd
 }
 
 const askBlockQuery = `
@@ -94,42 +97,42 @@ var goneNodeUnderIssueQuery = `
 	  and ` + refs.GoneStandingIssueSQL(`held.kind`, `held.id`, `$5`) + ` = $3
 	  and ` + refs.VisibleGoneRow("held", "$4")
 
-func findWrittenNode(ctx context.Context, q store.Queryer, who model.Actor, key, id string) (model.GraphNode, core.StoredEnd, error) {
+func findWrittenNode(ctx context.Context, q store.Queryer, who model.Actor, key, id string) (model.GraphNode, graphkit.StoredEnd, error) {
 	node, end, err := findEndUnderIssue(ctx, q, who, key, id)
 	var refusal *apicode.Refused
 	if err == nil || !errors.As(err, &refusal) || refusal.Code.V1Status() != http.StatusNotFound {
 		return node, end, err
 	}
-	kind, address, ok := core.DecodeNodeAddress(id)
+	kind, address, ok := graphkit.DecodeNodeAddress(id)
 	if !ok {
-		return model.GraphNode{}, core.StoredEnd{}, err
+		return model.GraphNode{}, graphkit.StoredEnd{}, err
 	}
-	stored := core.StoredEnd{Kind: kind, Id: address}.Stored()
+	stored := graphkit.StoredEnd{Kind: kind, Id: address}.Stored()
 	viewer, viewerErr := refs.ViewerArg(who)
 	if viewerErr != nil {
-		return model.GraphNode{}, core.StoredEnd{}, viewerErr
+		return model.GraphNode{}, graphkit.StoredEnd{}, viewerErr
 	}
 	var gone bool
 	stop := core.AuthTimeOf(ctx).Span()
 	readErr := q.QueryRow(ctx, goneNodeUnderIssueQuery, stored.Kind, stored.Id, key, refs.VisibilityArg(who), viewer).Scan(&gone)
 	stop()
 	if errors.Is(readErr, pgx.ErrNoRows) {
-		return model.GraphNode{}, core.StoredEnd{}, err
+		return model.GraphNode{}, graphkit.StoredEnd{}, err
 	}
 	if readErr != nil {
-		return model.GraphNode{}, core.StoredEnd{}, fmt.Errorf("read whether %s %s is gone under %s: %w", stored.Kind, stored.Id, key, readErr)
+		return model.GraphNode{}, graphkit.StoredEnd{}, fmt.Errorf("read whether %s %s is gone under %s: %w", stored.Kind, stored.Id, key, readErr)
 	}
-	return model.GraphNode{}, core.StoredEnd{}, core.NodeGone(kind, id)
+	return model.GraphNode{}, graphkit.StoredEnd{}, graphkit.NodeGone(kind, id)
 }
 
 type nodeStateWritten struct {
-	Node     core.ReasoningEnd `json:"node"`
-	Previous string            `json:"previous" enum:"live,gone,proposed,settled,overtaken"`
+	Node     graphkit.ReasoningEnd `json:"node"`
+	Previous string                `json:"previous" enum:"live,gone,proposed,settled,overtaken"`
 }
 
 func stateWritten(target stateTarget, node graphstore.Node, previous string) nodeStateWritten {
 	return nodeStateWritten{
-		Node:     core.ReasoningEnd{Address: target.address, Kind: target.kind, State: node.State, Visibility: node.Visibility},
+		Node:     graphkit.ReasoningEnd{Address: target.address, Kind: target.kind, State: node.State, Visibility: node.Visibility},
 		Previous: previous,
 	}
 }
@@ -170,7 +173,7 @@ func (s *Server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		return
 	}
 	defer tx.Rollback(ctx)
-	at, err := core.TransactionNow(ctx, tx)
+	at, err := issuekit.TransactionNow(ctx, tx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -351,8 +354,8 @@ func (s *Server) settleNodeFrom(w http.ResponseWriter, r *http.Request, actor *m
 }
 
 type proposedNode struct {
-	Node    model.GraphNode           `json:"node"`
-	Excerpt *core.ProposedExcerptRead `json:"excerpt"`
+	Node    model.GraphNode      `json:"node"`
+	Excerpt *ProposedExcerptRead `json:"excerpt"`
 }
 
 type issueProposed struct {
@@ -380,7 +383,7 @@ func (s *Server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(targets) == 0 {
-		if err := s.RequireIssueExists(ctx, key); err != nil {
+		if err := checkkit.Of(s.Server).RequireIssueExists(ctx, key); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -445,8 +448,8 @@ func (s *Server) proposedNodes(r *http.Request, route string, targets []refs.Tar
 			node := resolved[target]
 			nodes[index].Node = node.Node
 			if node.Excerpt != nil {
-				nodes[index].Excerpt = &core.ProposedExcerptRead{GraphExcerpt: *node.Excerpt}
-				core.RegisterGraphText(trees, node.Node, node.Excerpt.BlockID, &nodes[index].Excerpt.TextTree, node.Excerpt.Text, footnotes[target])
+				nodes[index].Excerpt = &ProposedExcerptRead{GraphExcerpt: *node.Excerpt}
+				graphkit.RegisterGraphText(trees, node.Node, node.Excerpt.BlockID, &nodes[index].Excerpt.TextTree, node.Excerpt.Text, footnotes[target])
 			}
 		}
 	})
@@ -458,7 +461,7 @@ func (s *Server) proposedFootnotes(ctx context.Context, route string, targets []
 		return nil, nil
 	}
 	var keys []refs.Target
-	var texts map[refs.Target]core.DrawnText
+	var texts map[refs.Target]graphkit.DrawnText
 	for _, target := range targets {
 		node := resolved[target]
 		if node.Excerpt == nil || !strings.Contains(node.Excerpt.Text, "[^") {
@@ -469,16 +472,20 @@ func (s *Server) proposedFootnotes(ctx context.Context, route string, targets []
 			continue
 		}
 		if texts == nil {
-			texts = map[refs.Target]core.DrawnText{}
+			texts = map[refs.Target]graphkit.DrawnText{}
 		}
 		keys = append(keys, target)
-		texts[target] = core.DrawnText{Block: cutFrom, Text: node.Excerpt.Text}
+		texts[target] = graphkit.DrawnText{Block: cutFrom, Text: node.Excerpt.Text}
 	}
 	if len(keys) == 0 {
 		return nil, nil
 	}
-	var documents core.FootnoteDocuments
-	called, _, err := core.CalledFootnotes(ctx, s.Server, keys, texts, 0, &documents)
+	var documents graphkit.FootnoteDocuments
+	called, _, err := graphkit.CalledFootnotes(ctx, s.Server, keys, texts, 0, &documents)
 	documents.WarnUnread(route)
 	return called, err
 }
+
+// written (writeNodeState, refuseDeletedStandingDocument), as the pointer route's write out of
+
+type ProposedExcerptRead graphkit.GraphExcerptRead

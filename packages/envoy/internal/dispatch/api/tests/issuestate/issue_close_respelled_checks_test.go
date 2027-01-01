@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -507,14 +509,14 @@ func TestACloseTakesACheckFromTheIndexOrCountsNoResultForIt(t *testing.T) {
 					}
 				}
 
-				indexed, err := core.LiveCheckBlocks(t.Context(), rig.Database.Pool, rig.documents, document, nil)
+				indexed, err := checkkit.LiveCheckBlocks(t.Context(), rig.Database.Pool, rig.documents, document, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
 				if test.moves || respell && test.movesRespelled {
 					indexed[0].Version, indexed[0].SHA256 = 0, ""
 				}
-				counted, err := core.LiveCloseChecksForTest(t.Context(), rig.Database.Pool, rig.documents, document)
+				counted, err := issuekit.LiveCloseChecksForTest(t.Context(), rig.Database.Pool, rig.documents, document)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -533,7 +535,7 @@ func TestACloseTakesACheckFromTheIndexOrCountsNoResultForIt(t *testing.T) {
 				if writes {
 					version++
 				}
-				prepared, err := core.PreparedCloseChecksForTest(t.Context(), rig.Database.Pool, document, markdown, version)
+				prepared, err := checkkit.PreparedCloseChecksForTest(t.Context(), rig.Database.Pool, document, markdown, version)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -599,7 +601,7 @@ func TestACloseTakesACheckFromOneReadingOfTheIndex(t *testing.T) {
 		testserver.ReconcileBlockIndexPass(t, core.Deps{Docs: rig.documents})
 		apitest.RequireIndexedAt(t, rig.Database, document, version)
 	}}
-	checks, err := core.LiveCloseChecksForTest(t.Context(), reads, rig.documents, document)
+	checks, err := issuekit.LiveCloseChecksForTest(t.Context(), reads, rig.documents, document)
 	if err != nil {
 		t.Fatal(err)
 	}

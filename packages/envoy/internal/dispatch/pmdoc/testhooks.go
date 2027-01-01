@@ -43,7 +43,7 @@ func ForgetDisplayTreesForTest() {
 // UseManifestForTest makes manifest, a schema manifest in blocks.json's format, the one this
 // package reads and writes by, in place of the installed one, until restore is called. A test
 // uses it to act as a build whose manifest declares an element the embedded one does not, or
-// numbers it differently. GET /api/v1/schema/blocks keeps serving what it served before
+// numbers it differently. GET /api/v2/block-schema keeps serving what it served before
 // (SchemaJSON), the embedded file unless something installed another. The manifest is one
 // atomic value, so a swap races no reader, but an operation that reads it twice may read both
 // manifests: a test installs it before it starts what reads it. restore puts the manifest before

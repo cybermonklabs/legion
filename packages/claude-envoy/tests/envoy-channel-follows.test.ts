@@ -44,6 +44,7 @@ isolatePaneEnvironment()
 
 const scratchState = useScratchState()
 const SESSION = "ses_follows"
+const DIRECT = legacyAgentSubject(SESSION)
 const NEXT = "ses_next"
 const TEAM = "notifications.team.deploys"
 const OTHER_TEAM = "notifications.team.reviews"
@@ -186,26 +187,27 @@ const REQUEST: UnsubscribeRequest = {
   requested_at: "2026-12-30T12:00:00Z",
 }
 const ALICE = { kind: "user", id: "alice" }
-const REMOVAL = {
-  subject: legacyAgentSubject(SESSION),
-  seq: 1,
+const removalMail = (eventId: string, seq: number, topics: readonly string[]) => ({
+  subject: DIRECT,
+  seq,
   raw: JSON.stringify({
-    event_id: REQUEST.event_id,
+    event_id: eventId,
     source: "dispatch",
-    source_event_id: "7",
-    topic: legacyAgentSubject(SESSION),
-    dedupe_key: REQUEST.event_id,
+    source_event_id: String(seq),
+    topic: DIRECT,
+    dedupe_key: eventId,
     issued_at: Date.now(),
     payload_summary: "CORE-2 subscription removed",
     payload: JSON.stringify({
       issue_key: "CORE-2",
       type: "subscription.removed",
       actor: ALICE,
-      payload: { session_id: SESSION, by: ALICE, topics: REQUEST.topics },
+      payload: { session_id: SESSION, by: ALICE, topics },
     }),
   }),
-  reply: "_INBOX.removal",
-}
+  reply: `_INBOX.${eventId}`,
+})
+const REMOVAL = removalMail(REQUEST.event_id, 1, REQUEST.topics)
 
 const issueTopics = (topics: readonly string[] = []): readonly string[] =>
   ISSUE_TOPICS.filter((topic) => topics.includes(topic))
@@ -633,6 +635,34 @@ test("a follow made again while such a list is in its save is there at the next 
     expect(issueTopics(topics)).toEqual(ISSUE_TOPICS)
   } finally {
     await end()
+  }
+})
+
+test("a topic whose own name waits behind another save stays when a person removes its wide form", async () => {
+  const { directory, registry, options } = unsubscribing(async () => [])
+  const saves = heldFollowSaves(directory)
+  const nats = new FakeNats()
+  const session = await startChannelSession({ ...options(nats), hostRecords: saves.hostRecords })
+  try {
+    expect(issueTopics(session.topics())).toEqual(ISSUE_TOPICS)
+    saves.hold()
+    const other = session.follow([TEAM])
+    await saves.reached("the save of the other follow")
+    const named = session.follow([ISSUE])
+    nats.emitRelay(SESSION, REMOVAL)
+    await settled()
+    saves.open()
+    await Promise.all([other, named])
+    expect(await nats.settled(REMOVAL.reply)).toBe("done")
+    expect(issueTopics(session.topics())).toEqual([ISSUE])
+    await waitFor(
+      async () => !registry.holds(SESSION).includes(ISSUE_WIDE),
+      "the removal to reach the listener's record",
+    )
+    expect(issueTopics(registry.holds(SESSION))).toEqual([ISSUE])
+  } finally {
+    saves.open()
+    await session.shutdown()
   }
 })
 
@@ -1111,7 +1141,6 @@ testOnBothPaths(
   },
 )
 
-const DIRECT = legacyAgentSubject(SESSION)
 const WIDE = `${TEAM}.>`
 
 function followingSession(optionsOn: OptionsOn, posted = TEAM) {
@@ -1157,28 +1186,9 @@ function followingSession(optionsOn: OptionsOn, posted = TEAM) {
         post: (seq) =>
           delivered(nats, notifier, { session: SESSION, topic: posted, seq, at: Date.now() }),
         personRemoves: async (seq, topics) => {
-          const reply = `_INBOX.removal.${seq}`
-          const by = { kind: "user", id: "alice" }
-          nats.emitRelay(SESSION, {
-            subject: DIRECT,
-            seq,
-            raw: JSON.stringify({
-              event_id: `evt-removal-${seq}`,
-              source: "dispatch",
-              topic: DIRECT,
-              issued_at: Date.now(),
-              payload_summary: "subscription removed",
-              payload: JSON.stringify({
-                issue_key: "DSP-1",
-                type: "subscription.removed",
-                actor: by,
-                payload: { session_id: SESSION, by, topics },
-              }),
-            }),
-            reply,
-            storedAt: new Date().toISOString(),
-          })
-          expect(await nats.settled(reply)).toBe("done")
+          const mail = removalMail(`dispatch-${seq}`, seq, topics)
+          nats.emitRelay(SESSION, mail)
+          expect(await nats.settled(mail.reply)).toBe("done")
           await waitFor(
             async () => !topics.some((topic) => holds(SESSION).includes(topic)),
             "the removal to reach the listener's record",
@@ -1260,6 +1270,36 @@ testOnBothPaths(
       expect(listed()).toEqual([DIRECT])
       expect(session.topics()).toEqual([DIRECT])
       expect(await post(4)).toEqual({ answer: "done", shown: 0 })
+    })
+  },
+)
+
+testOnBothPaths(
+  "a wide form takes a topic along at the listener that the agent had ended before",
+  async (optionsOn) => {
+    const { listed, run } = followingSession(optionsOn)
+    await run(async ({ session }) => {
+      await session.follow([WIDE])
+      expect(await session.unfollow([TEAM])).toEqual({ removed: [TEAM], kept: [] })
+      await session.follow([OTHER_TEAM])
+      expect(listed()).toContain(TEAM)
+      expect(await session.unfollow([WIDE])).toEqual({ removed: [WIDE], kept: [] })
+      expect(listed()).toEqual([DIRECT, OTHER_TEAM])
+    })
+  },
+)
+
+testOnBothPaths(
+  "a topic followed in two spellings stays at the listener until both are ended",
+  async (optionsOn) => {
+    const full = "notifications.dispatch.issue.CORE.CORE-2"
+    const { released, run } = followingSession(optionsOn)
+    await run(async ({ session }) => {
+      await session.follow([ISSUE, full])
+      expect(await session.unfollow([ISSUE])).toEqual({ removed: [ISSUE], kept: [] })
+      expect(released).toEqual([])
+      expect(await session.unfollow([full])).toEqual({ removed: [full], kept: [] })
+      expect(released).toEqual([[full]])
     })
   },
 )

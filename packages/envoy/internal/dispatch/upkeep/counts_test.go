@@ -27,8 +27,37 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
+const keptCounts = `select kind, sum(items)::bigint as items from (
+	select kind, items from search_coverage_counts union all select kind, items from search_coverage_deltas
+) full_counts group by kind`
+
 func TestBesideTheKeptTriggersEachWriteIsAppliedOnce(t *testing.T) {
+	f := openBeforeUpkeepSwitch(t)
+	f.writeBesideTheKeptTriggers(t)
+	const source = `select kind, count(*)::bigint as items from embeddings
+		where kind in ('document_block', 'comment_block', 'message_block', 'ask_part') and text_snapshot ~ '[^[:space:]]' group by kind
+	union all select 'issue', count(*) from issues where issue_embedding_text(title, issue_embedding_spec(key)) ~ '[^[:space:]]'
+	union all select 'document_version', count(*) from artifact_versions
+	union all select 'result', count(*) from check_results
+	union all select 'handoff', count(*) from handoffs
+	union all select 'component', count(*) from components`
+	if difference := number(t, f, `select count(*) from (`+keptCounts+`) k full join (`+source+`) s using (kind)
+		where coalesce(k.items, 0) <> coalesce(s.items, 0)`); difference != 0 {
+		t.Fatalf("kept counts differ from their source in %d kinds", difference)
+	}
+}
+
+func TestOnceSwitchedAWriteMovesTheHeadCountsAlone(t *testing.T) {
+	t.Parallel()
 	f := openFixture(t, false)
+	f.writeBesideTheKeptTriggers(t)
+	if n := number(t, f, `select count(*) from (`+keptCounts+`) k where items <> 0`); n != 0 {
+		t.Fatalf("the writes after the switch moved the kept counts of %d kinds, want none", n)
+	}
+}
+
+func (f *fixture) writeBesideTheKeptTriggers(t *testing.T) {
+	t.Helper()
 	reimport := serveArchitecture(t, f)
 	w, _ := f.worker(t)
 	must(t, w.Activate(t.Context()))
@@ -53,20 +82,6 @@ func TestBesideTheKeptTriggersEachWriteIsAppliedOnce(t *testing.T) {
 	must(t, tx.Commit(t.Context()))
 	drain(t, w, f)
 	requireHeadCounts(t, f)
-	const kept = `select kind, sum(items)::bigint as items from (
-		select kind, items from search_coverage_counts union all select kind, items from search_coverage_deltas
-	) full_counts group by kind`
-	const source = `select kind, count(*)::bigint as items from embeddings
-		where kind in ('document_block', 'comment_block', 'message_block', 'ask_part') and text_snapshot ~ '[^[:space:]]' group by kind
-	union all select 'issue', count(*) from issues where issue_embedding_text(title, issue_embedding_spec(key)) ~ '[^[:space:]]'
-	union all select 'document_version', count(*) from artifact_versions
-	union all select 'result', count(*) from check_results
-	union all select 'handoff', count(*) from handoffs
-	union all select 'component', count(*) from components`
-	if difference := number(t, f, `select count(*) from (`+kept+`) k full join (`+source+`) s using (kind)
-		where coalesce(k.items, 0) <> coalesce(s.items, 0)`); difference != 0 {
-		t.Fatalf("kept counts differ from their source in %d kinds", difference)
-	}
 }
 
 func TestNoWriteDoesUpkeepInItsOwnTransactionWithoutTheKeptTriggers(t *testing.T) {

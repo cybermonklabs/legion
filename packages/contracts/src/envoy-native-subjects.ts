@@ -1,6 +1,11 @@
 import { utf8Bytes } from "./dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
-import { DIGEST_HEX_LENGTH, GO_SPACE_CLASS, isDigestHex } from "./envoy-native-text";
+import {
+  DIGEST_HEX_LENGTH,
+  GO_SPACE_CLASS,
+  isDigestHex,
+  isWellFormedText,
+} from "./envoy-native-text";
 import { isLegionProjectToken, legionProjectToken } from "./legion-roles";
 import {
   GITHUB_TOPIC_PREFIX,
@@ -297,6 +302,7 @@ export function sessionLiveSubject(sid: string, ctx: string): string {
 }
 
 function repositoryToken(part: string, lowerASCII: boolean): string {
+  if (!isWellFormedText(part)) refuse("not a repository part with a UTF-8 encoding", part);
   const sanitized = sanitizeSubjectSegment(part);
   const token = lowerASCII
     ? sanitized.replace(/[A-Z]/g, (letter) => letter.toLowerCase())

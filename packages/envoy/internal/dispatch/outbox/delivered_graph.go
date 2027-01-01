@@ -69,7 +69,7 @@ type resolvedRole struct {
 // A delivery is a destination this batch reached, and a mention attempt the listener took. A
 // mention's is recorded under the comment.delivery receipt its settle appended (mentionReached),
 // by the batch that reads that receipt: the receipt is the one event that says the listener took
-// the attempt, and an attempt carries exactly one (api's settleDeliveryAttempt), so each taken
+// the attempt, and an attempt carries exactly one (api's settleRelayIntentAttempt), so each taken
 // attempt is recorded once, however long after its comment it settled. The comment's own event
 // cannot record it. Its batch reads the attempt as it stands then, and nothing holds the comment back
 // for a mention of a session it sends no copy to, so that batch commonly runs before the send is

@@ -82,6 +82,10 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
   bun run e2e:multiprocess
 ```
 
+Dispatch answers a send when it has saved the message, and its relay sends the message to the session after that.
+A row that expects a sent message polls `getSentMessages` (`e2e/agents.ts`) with `expect.poll`.
+A row that saves a message and expects that none is sent first waits until the delivery is settled, because an empty list also passes before the relay has tried.
+
 ### Supplied server builds
 
 Set `DISPATCH_E2E_SERVER_BIN` to a prebuilt server, or `DISPATCH_E2E_BINARY_B` to the second server in two-process mode.
@@ -122,13 +126,13 @@ mkdir -p "$TMPDIR/doc-links/head" &&
 The base checkout needs copies of `doc-links.e2e.ts`, `doc-links-network.ts`, `doc-links-seed.ts`, `doc-links-page.ts` and `doc-links-focus.ts` under `e2e/` before it runs.
 `DOC_LINKS_OUT` names an absolute output directory.
 `DOC_LINKS_BASE` names the base ledger in head mode, written by the same driver version (`c-doc-links/4`).
-For a historical head, run [`dispatch-doc-links.sh`](../../../scripts/e2e/docs/dispatch-doc-links.md) in a checkout with complete Git history so the driver can identify legacy destinations.
+For a historical head, run `dispatch-doc-links.sh` in a checkout with complete Git history so the driver can identify legacy destinations.
 
 ### The main-bundle rows
 
 `e2e/referenced-by-as-main.main-bundle.ts` draws each list of what references a node on this tree's dashboard and on the dashboard built at the merge base, on one seed against one server, and compares the two.
 No CI lane builds the merge base's dashboard, so no lane runs these rows and no listing of `e2e/playwright.config.ts` holds them; `e2e/main-bundle.config.ts` lists them.
-On a branch that removes a route that the merge base's dashboard still reads, that dashboard gets `410 API_V1_ENDED` and the rows cannot pass; they pass again once the removal is on `main`.
+On a branch that removes a route that the merge base's dashboard still reads, that dashboard gets `410 API_V1_ENDED` or `410 API_ROUTE_ENDED` and the rows cannot pass; they pass again once the removal is on `main`.
 Build the dashboard at the merge base in a worktree of its own (`bun install && bun run build:web` in its `packages/dispatch`), then run this from `packages/dispatch`:
 
 ```bash

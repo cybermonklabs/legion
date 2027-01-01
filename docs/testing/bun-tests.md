@@ -222,3 +222,9 @@ The one Bun package that does not is the fixture package itself, which holds no 
   A check that reads the order of a pane's requests takes them from `inSendOrder` (`packages/pi-shared/test/standin-send-order.ts`).
   `inSendOrder` refuses a request that it selects and that came with no number.
   It also refuses a launch whose requests came from two threads: a subagent of Oh My Pi can run in a thread of its own, and no number orders its requests among its parent's.
+
+- Prove the repair of a race by forcing each order, not by running the row many times.
+  Delay one side, then the other, and run the old and the new text in both orders: the old text fails in one of them, and the new text passes in both.
+  Print the order that came, since a delay does not always change it: one in a handler of `agent_start` holds no model request back, and one in `before_provider_request` does.
+  Keep the delay shorter than the turn, where the plugin drops a read that is late, or the row waits for a read that never comes.
+  What the stand-in has received is not yet what the plugin has noted: a row that rests on the plugin's own state waits for that state.

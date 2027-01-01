@@ -116,7 +116,7 @@ func (e PresenceEntry) Age(now time.Time) time.Duration {
 // whole handshake, up to 5 s, and a call on the connection waits for that lock whatever ctx says. So
 // a caller with a deadline bounds the whole call from outside, as bus.BoundedOnConnection does.
 func ReadSession(ctx context.Context, js jetstream.JetStream, sid string) (SessionPresence, error) {
-	entries, err := readSession(ctx, js, sid, "read the presence of "+sid)
+	entries, _, err := readSession(ctx, js, sid, "read the presence of "+sid)
 	if err != nil {
 		return SessionPresence{}, err
 	}

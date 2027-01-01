@@ -50,6 +50,13 @@ func RetiredIndexRebuildsForTest() []string {
 
 func (s *Store) SetLockingRetryBudgetForTest(budget time.Duration) { s.locking.RetryBudget = budget }
 
+// ConnForTest is the connection that tx runs on, which a transaction of a Pool refuses to hand out.
+// What a test sends there reaches no record of the transaction.
+func ConnForTest(tx pgx.Tx) *pgx.Conn { return pgxConnOf(tx) }
+
+// PgxPoolForTest is the pool behind s, for a test that compares the one a tracer names.
+func (s SeparatePool) PgxPoolForTest() *pgxpool.Pool { return s.pool }
+
 // WithoutOwableIndexesEnv, set to 1 in a test process, has each template storetest builds drop
 // every index of the store's owable set (Store.OwableIndexes) once it is built, under a name of its
 // own, and has each database storetest hands out read once opened, failing its test where one of
@@ -178,6 +185,23 @@ func (p *Pool) WritersWaitingForOwnerForTest(owner Owner) int {
 	return waiting
 }
 
+// StepsWaitingForOwnerForTest is how many steps of the server (InBackground) that need owner's lock
+// wait on p and let the writes go first, and how many wait at their place in the order.
+func (p *Pool) StepsWaitingForOwnerForTest(owner Owner) (givingWay, placed int) {
+	p.turns.mu.Lock()
+	defer p.turns.mu.Unlock()
+	for _, turn := range p.turns.byLock[turnLock{owner: owner}] {
+		switch {
+		case !turn.step || turn.state == turnWorking:
+		case turn.number == stepWithoutNumber:
+			givingWay++
+		default:
+			placed++
+		}
+	}
+	return givingWay, placed
+}
+
 // RequestViewerStateForTest is what the database held for one request operation: the role it ran
 // as and the viewer its settings carried. SQL is the caller's statement, or a transaction's begin.
 type RequestViewerStateForTest struct {
@@ -232,13 +256,19 @@ func observeViewedBatch(ctx context.Context, sql string) ([]*pgx.QueuedQuery, fu
 	if observe == nil {
 		return nil, func(results pgx.BatchResults) (pgx.BatchResults, error) { return results, nil }
 	}
-	return []*pgx.QueuedQuery{{SQL: requestViewerStateSQL}}, func(results pgx.BatchResults) (pgx.BatchResults, error) {
+	read := func(results pgx.BatchResults) error {
 		state, err := scanRequestViewerState(results.QueryRow(), sql)
 		if err != nil {
+			return err
+		}
+		observe(ctx, state)
+		return nil
+	}
+	return []*pgx.QueuedQuery{{SQL: requestViewerStateSQL, Fn: read}}, func(results pgx.BatchResults) (pgx.BatchResults, error) {
+		if err := read(results); err != nil {
 			_ = results.Close()
 			return nil, err
 		}
-		observe(ctx, state)
 		return results, nil
 	}
 }
@@ -389,14 +419,19 @@ func OpenRequestPoolAsOwnerForTest(ctx context.Context, system *Pool, size int) 
 }
 
 // AcquireAllIdle takes every idle connection the pool holds, and none where Acquire refuses one.
+// Each is lent as Acquire lends one.
 func (p *Pool) AcquireAllIdle(ctx context.Context) []*pgxpool.Conn {
 	if err := p.guard(ctx); err != nil {
 		return nil
 	}
-	if err := p.conn.CheckContext(ctx, "AcquireAllIdle"); err != nil {
+	if err := p.mayLend(ctx, "AcquireAllIdle"); err != nil {
 		return nil
 	}
-	return p.pool.AcquireAllIdle(ctx)
+	idle := p.pool.AcquireAllIdle(ctx)
+	for _, conn := range idle {
+		lend(conn)
+	}
+	return idle
 }
 
 // PresentSearchIndexes is the twelve indexes a search of the present reads, each at the place of

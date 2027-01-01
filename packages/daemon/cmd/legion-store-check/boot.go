@@ -96,7 +96,7 @@ func (c *check) bootProject(ctx context.Context, role string, key word) error {
 		run  func() error
 	}{
 		{"TakeEpoch", func() error { _, err := st.PG().TakeEpoch(ctx); return err }},
-		{"RetireObsoleteWorkAtBoot", func() error { return st.RetireObsoleteWorkAtBoot(ctx, project) }},
+		{"RetireObsoleteWorkAtBoot", func() error { return st.RetireObsoleteWorkAtBoot(ctx, project, now) }},
 		{"EndProjectReleasesAtBoot", func() error { _, err := st.EndProjectReleasesAtBoot(ctx, token, now); return err }},
 		{"RecordWorkflowBoot", func() error {
 			_, err := st.RecordWorkflowBoot(ctx, project, now, func(ctx context.Context, tx pgx.Tx) error {

@@ -1628,7 +1628,7 @@ test("every role claim and every release carries that same instance id, not one 
   const releases: Array<{
     readonly sessionID: string
     readonly topics: readonly string[]
-    readonly followed?: Iterable<string> | undefined
+    readonly exactTopics?: boolean | undefined
     readonly clientInstanceID?: string | undefined
   }> = []
   const client = recordingClient([], {
@@ -1664,7 +1664,7 @@ test("every role claim and every release carries that same instance id, not one 
       {
         sessionID: "ses_claude",
         topics: [issueTopic],
-        followed: ["notifications.agent.ses_claude"],
+        exactTopics: true,
         clientInstanceID: instance,
       },
     ])

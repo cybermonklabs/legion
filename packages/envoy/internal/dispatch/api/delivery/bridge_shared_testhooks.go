@@ -3,6 +3,8 @@
 package delivery
 
 import (
+	"context"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -67,11 +69,15 @@ func CheckStatesSettlerHooksForTest(v *checkStatesSettler) *core.CheckStatesHook
 
 var CheckStatesSettlerPassForTest = (*checkStatesSettler).pass
 
-var CheckStatesSettlerPublishForTest = (*checkStatesSettler).publish
+var CheckStatesSettlerPublishForTest = func(c *checkStatesSettler, ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) (checkStatesSettled, error) {
+	return c.publish(ctx, issue, 0, marks, failures, computed)
+}
 
 var CheckStatesSettlerSettleForTest = (*checkStatesSettler).settle
 
-var CheckStatesSettlerSettleRoundForTest = (*checkStatesSettler).settleRound
+var CheckStatesSettlerSettleRoundForTest = func(c *checkStatesSettler, ctx context.Context, issue string) (more bool, err error) {
+	return c.settleRound(ctx, issue, 0)
+}
 
 type DeploysResponseForTest = deploysResponse
 
@@ -129,3 +135,15 @@ type TaskGateResultFieldsForTest struct {
 }
 
 type TaskGateResultForTest = taskGateResult
+
+// What the tests of several subjects borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+const CiPassAbandonedForTest = ciPassAbandoned
+
+const CiPassRunningForTest = ciPassRunning
+
+const CiReconcileLeaseForTest = CiReconcileLease
+
+// What the tests of several subjects borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.

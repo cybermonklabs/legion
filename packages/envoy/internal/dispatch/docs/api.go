@@ -63,7 +63,7 @@ type API interface {
 	RejectDeletedCommentSuggestion(ctx context.Context, artifactID, commentID, markID string, actor model.Actor) (string, error)
 	ProjectMark(ctx context.Context, artifactID, markID string, record MarkRecord, actor model.Actor) error
 	Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger)
-	JoinWrite(ctx context.Context, artifactID string) error
+	JoinMark(ctx context.Context, artifactID string, kind MarkKind, id string, verified Anchored) (Anchored, error)
 	NamedVersion(ctx context.Context, artifactID, summary string, actor model.Actor) (VersionResult, error)
 	Evict(ctx context.Context, artifactID string) error
 	PublishRoomSignals(sent RoomSignals)

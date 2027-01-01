@@ -19,20 +19,30 @@ It defines `note` and `fail`, and the runtime seam, the only reads that depend o
 
 `new_issue TITLE [PARENT] [SPEC]` creates each issue a proof drives.
 A root carries the Dispatch label `legion`, which hands it to the Go daemon (the daemon admits no root without it), and `SPEC` as its primary document, `smoke_spec` when `SPEC` is omitted.
-A child carries neither, since it runs under its root's tree.
+A child carries neither.
+The daemon admits a child only with its own `legion` label, so a proof whose child must start adds the label to it first.
 
 `dispatch_human METHOD PATH [BODY]` is every proof-human write, over `dispatch-human-header`.
+
+`dispatch_get_v2 PATH` reads `/api/v2/PATH` with `dispatch-auth-header`, as `dispatch_get` reads `/api/v1`.
+`issue_close_read ISSUE` prints Dispatch's close read of the issue (`GET /api/v2/issues/{key}/close`): its `state` and the `blockers` that refuse its verified close now, each `{rule, keys, count}`.
+The daemon serves no close wait, so a proof reads why an issue stays open from this read.
 
 `dispatch_steps ISSUE` prints `{issue, tasks}`: the issue's key and the items of Dispatch's `GET /api/v2/issues/<key>/step-tasks`.
 It fails for an issue of more than 200 tasks, which one page does not hold.
 
 `claims_list` reads `legion claims list --json` with the daemon's configuration and the operator bearer from `$work/operator-token`.
 
+`gh_bounded ARG…` runs the driver's `gh` with `ARG…` under a bound of `gh_seconds` (120 s), with its stderr in `$work/gh-bounded.err`, and `gh_said STATUS` prints what that call did: "gh gave no answer within 120s" for `timeout`'s 124, or `gh`'s exit status and stderr.
+A `gh` that mints a token on each call can take more than a minute on a busy machine, so each `gh` call of the libraries may take `gh_seconds`.
+A caller keeps `gh_bounded` alone in its command substitution, with any request body in a file and any parse after it returns, so the status `gh_said` reads is `gh`'s own.
+The prerequisites' read of the run's repository uses the pair, and so does `close_run_pull_requests`, which closes the run's open pull requests at teardown and prints each list, close or state read that fails with what `gh` said.
+
 `require_proof_human` is the proof human's precondition, which every stage proof that writes to GitHub as the proof human runs in `prerequisites` before its first `gh` call.
 It asks the driver's `gh` which account it acts as, through GraphQL's `viewer` with `GH_REPO` naming `repo` (the owner the dotfiles shim routes by):
 an App installation token answers `viewer` with the App's bot login, where REST's `GET /user` refuses one (403, "Resource not accessible by integration").
 Unless the answer is the proof App's bot login, which the library holds fixed in `proof_human_login` (a proof App of another login, or one GitHub renamed, needs that line changed), it fails the check in one line:
-the account it found ("no account" when `gh` gave none, and why when it gave no answer within the probe's 60 s), the requirement (the operator's own Oh My Pi session, not a Legion pane, or a Legion issue pod with `LEGION_E2E_PROOF_HUMAN_SECRET` naming the proof human's broker proxy profile, with no personal `GH_TOKEN` in its environment), and whatever `gh` wrote to stderr, where the shim names an inherited `GH_TOKEN`.
+the account it found ("no account" when `gh` gave none, and why when it gave no answer within `gh_seconds`), the requirement (the operator's own Oh My Pi session, not a Legion pane, or a Legion issue pod with `LEGION_E2E_PROOF_HUMAN_SECRET` naming the proof human's broker proxy profile, with no personal `GH_TOKEN` in its environment), and whatever `gh` wrote to stderr, where the shim names an inherited `GH_TOKEN`.
 
 `read_app_logins` proves the run's two role Apps against GitHub and reads the bot login of each, as GitHub names it today, and every check that names an App compares with it:
 no script carries an App's name or id, so an App renamed on GitHub changes what the run reads and no line of it, and a name another App takes over later is never mistaken for Legion's.

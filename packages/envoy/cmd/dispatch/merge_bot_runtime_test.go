@@ -33,7 +33,7 @@ type runtimeControl struct {
 
 const runtimeBot = "packages/envoy/internal/dispatch/mergebot/"
 const runtimeWorker = "packages/envoy/internal/dispatch/mergewindow/conflicts/stage.go"
-const runtimeResultsCI = "packages/envoy/internal/dispatch/api/core/results_ci.go"
+const runtimeResultsCI = "packages/envoy/internal/dispatch/api/core/checkkit/results_ci.go"
 const runtimeCISelection = "packages/envoy/internal/dispatch/cievents/selection.go"
 
 var runtimeHoldsIgnoredInSelection = []runtimeMutation{{runtimeBot + "staging_selection.go", "eligible, blocked := splitByStagingHolds(kept, group.BaseSHA, holds, true)", "eligible, blocked := splitByStagingHolds(kept, group.BaseSHA, nil, true)"}}
@@ -95,7 +95,7 @@ var runtimeControls = map[string]runtimeControl{
 		"case answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:\n\t\treturn \"earlier attempts not recorded\", true",
 		"case false && answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:\n\t\treturn \"earlier attempts not recorded\", true"}}},
 	"results-any-app-event": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI,
-		"at.answers, at.read.byID = CiSelect(recorded, s.Deps.DispatchChecks, ciMaps[refs.RepoKey(head.Repo)], asked, ciOpenCurrent(head, attributed), head)",
+		"at.answers, at.read.ByID = CiSelect(recorded, s.Deps.DispatchChecks, ciMaps[refs.RepoKey(head.Repo)], asked, ciOpenCurrent(head, attributed), head)",
 		"ciMap := ciMaps[refs.RepoKey(head.Repo)]\n\t\tapps := map[string]int64{}\n\t\tmaps.Copy(apps, ciMap.Apps)\n\t\tfor _, run := range recorded.Runs {\n\t\t\tapps[run.Name] = run.AppID\n\t\t}\n\t\tciMap.Apps = apps\n\t\tat.answers, at.read.byID = CiSelect(recorded, s.Deps.DispatchChecks, ciMap, asked, ciOpenCurrent(head, attributed), head)"}}},
 	"results-no-map-event": {"results", "event", "server", []runtimeMutation{{runtimeResultsCI, "CiSelect(recorded, s.Deps.DispatchChecks, ciMaps[refs.RepoKey(head.Repo)], asked",
 		"CiSelect(recorded, s.Deps.DispatchChecks, cichecks.Map{AppID: ciMaps[refs.RepoKey(head.Repo)].AppID}, asked"}}},
@@ -126,7 +126,7 @@ var runtimeControls = map[string]runtimeControl{
 			continue
 		}
 		results.CurrentAgentPass = slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
-			return result.Session != "" && result.CommitSHA == head && result.Verdict == "pass" && core.StandingCommit(result) == model.CommitAtBasis
+			return result.Session != "" && result.CommitSHA == head && result.Verdict == "pass" && checkkit.StandingCommit(result) == model.CommitAtBasis
 		})
 	}`},
 		{runtimeBot + "staging.go", "cause := Cause{Complete: true}\n\tif state == RunRed {", `if state == RunRed && len(s.Members) == 1 {
@@ -149,10 +149,10 @@ var runtimeControls = map[string]runtimeControl{
 	if state == RunRed {`},
 	}},
 	"green-group-for-agent-result": {"group-ci-and-results", "", "server", []runtimeMutation{
-		{"packages/envoy/internal/dispatch/api/core/results_ci.go", `"github.com/sjawhar/envoy/internal/dispatch/delivery"`, `"github.com/sjawhar/envoy/internal/dispatch/delivery"
+		{"packages/envoy/internal/dispatch/api/core/checkkit/results_ci.go", `"github.com/sjawhar/envoy/internal/dispatch/delivery"`, `"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"`},
-		{"packages/envoy/internal/dispatch/api/core/results_ci.go", "var proved []provedCI", `if gate == nil && reader.at != NoCommitNamed && len(checks) == 1 && checks[0].BlockID == "` + runtimeGroupCheck + `" && len(checks[0].Results) == 0 {
+		{"packages/envoy/internal/dispatch/api/core/checkkit/results_ci.go", "var proved []provedCI", `if gate == nil && reader.at != NoCommitNamed && len(checks) == 1 && checks[0].BlockID == "` + runtimeGroupCheck + `" && len(checks[0].Results) == 0 {
 		staged, found, err := mergebotstore.New(s.Deps.Store.Pool).LastAuthoritativeStaging(ctx, "` + runtimeRepo + `")
 		if err != nil {
 			return nil, err
@@ -180,12 +180,12 @@ var runtimeControls = map[string]runtimeControl{
 					if err != nil {
 						return nil, err
 					}
-					ci, result := ciAnswerOf(*check, job.Name, head, &CiRun{id: job.CheckRunID, name: job.Name, status: job.Status,
-						conclusion: job.Conclusion, completedAt: job.CompletedAt, app: ciApp{id: 15368, slug: "github-actions"}}, false, words)
+					ci, result := ciAnswerOf(*check, job.Name, head, &core.CiRun{id: job.CheckRunID, name: job.Name, status: job.Status,
+						conclusion: job.Conclusion, completedAt: job.CompletedAt, app: core.CiApp{id: 15368, slug: "github-actions"}}, false, words)
 					if result != nil {
 						check.CI = ci
 						check.Results = append(check.Results, *result)
-						return map[string]map[ciHeadKey]*model.CheckCI{check.BlockID: {ciHeadKeyOf(head.Repo, head.HeadSHA): ci}}, nil
+						return map[string]map[CiHeadKey]*model.CheckCI{check.BlockID: {ciHeadKeyOf(head.Repo, head.HeadSHA): ci}}, nil
 					}
 				}
 			}

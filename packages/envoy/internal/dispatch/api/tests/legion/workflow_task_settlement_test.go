@@ -18,7 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -28,6 +31,7 @@ import (
 )
 
 func TestGeneratedMergerWaitsForItsOwnChecksNotAnotherPulls(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "work", "role": "implementer", "merges": true},
 		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}})
@@ -419,7 +423,7 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 					t.Fatalf("the exact tester slot did not reopen: %+v", slot)
 				}
 				if !slot.Ready {
-					raw, err := workflowstore.ReadTaskWorkflow(core.TaskDependencyContextForTest(ctx, reopened.Project), f.Database.Pool, f.Issue.Key)
+					raw, err := workflowstore.ReadTaskWorkflow(legionkit.TaskDependencyContextForTest(ctx, reopened.Project), f.Database.Pool, f.Issue.Key)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -447,6 +451,7 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 }
 
 func TestTaskTesterFailureAfterReportOpensOneFailureRound(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "join", "role": "joiner", "merges": true},
 		map[string]any{"id": "test", "role": "tester", "attests": []string{"join"}},
 		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"join"}})
@@ -587,6 +592,7 @@ func TestTaskCIFailureOnFixHeadOpensNewRoundAfterPriorRoundCloses(t *testing.T) 
 }
 
 func TestTaskProducerConsumesCIRecordedBeforeItsReport(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "join", "role": "joiner", "merges": true})
 	producer := f.Take(t, "join", f.Team)
 	worker := f.Worker(t, "session-joiner")
@@ -673,6 +679,7 @@ func TestAnUnchangedCIFixKeepsTheAuthoredTestPass(t *testing.T) {
 }
 
 func TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands(t *testing.T) {
+	t.Parallel()
 	for _, example := range []struct {
 		name                      string
 		passes, fork, leavesScope bool
@@ -683,6 +690,7 @@ func TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands(t *testing.
 		{name: "only the sibling still owes the failure", fork: true, leavesScope: true},
 	} {
 		t.Run(example.name, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer", "merges": true})
 			const forkRepo = "acme-fork/widgets"
 			const sibling = apitest.SettlementPull + 1
@@ -906,7 +914,7 @@ func TestTaskCIActiveFixReceivesEachManualFinding(t *testing.T) {
 	})
 	testserver.RelaySeededIntents(t, f.Served, f.Database, queued[1].PostID)
 	for _, intent := range queued {
-		delivery, err := core.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, intent.PostID, 1)
+		delivery, err := conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, intent.PostID, 1)
 		if err != nil || delivery.EnvelopeID != nil || delivery.State != model.DeliveryStateFailed {
 			t.Errorf("finding %s reached a repair after the round finished: %+v %v", intent.PostID, delivery, err)
 		}
@@ -930,7 +938,7 @@ func TestTaskCIActiveFixReceivesEachManualFinding(t *testing.T) {
 			t.Errorf("the mounted retry lost the automatic finding's source or identity: original %+v, retry %+v", intent, retried)
 		}
 		testserver.RelaySeededIntents(t, f.Served, f.Database, intent.PostID)
-		delivery, err = core.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, intent.PostID, retryAttempt.Attempt)
+		delivery, err = conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, intent.PostID, retryAttempt.Attempt)
 		if err != nil || delivery.EnvelopeID != nil || delivery.State != model.DeliveryStateFailed {
 			t.Errorf("the mounted retry delivered a stale automatic finding: %+v (%v)", delivery, err)
 		}
@@ -974,8 +982,10 @@ func relayTaskNoticeAtSendTurn(t *testing.T, f testserver.TaskSettlementFixture,
 }
 
 func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
+	t.Parallel()
 	for _, control := range []string{"active-repair", "finished-repair"} {
 		t.Run(control, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer"},
 				map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
 			work := f.Take(t, "work", f.Team)
@@ -1020,7 +1030,7 @@ func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
 			api.ServerDepsForTest(f.Served).AgentPublisher = nil
 			testserver.ExpireFindingTakeover(t, f, original.ID)
 			testserver.RelaySeededIntents(t, f.Served, f.Database, original.PostID)
-			delivery, err := core.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, original.PostID, 1)
+			delivery, err := conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, original.PostID, 1)
 			if err != nil || delivery.State != model.DeliveryStateFailed || delivery.EnvelopeID != nil ||
 				delivery.Error == nil || !strings.HasPrefix(*delivery.Error, contracts.NoLiveSession) {
 				t.Fatalf("UNKNOWN: the original attempt did not fail without a mailbox publisher: %+v (%v)", delivery, err)
@@ -1031,7 +1041,7 @@ func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
 					t.Fatalf("UNKNOWN: the repair's active round did not finish: %+v", after.FailureRounds)
 				}
 			}
-			publisher := api.NewAgentPublishRecorder()
+			publisher := conversations.NewAgentPublishRecorder()
 			api.ServerDepsForTest(f.Served).AgentPublisher = publisher
 			retry := apitest.DecodeBody[model.MessageDelivery](t, apitest.WantStatus(t, "retry through the mounted route",
 				apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/messages/"+original.PostID+"/deliveries",
@@ -1047,7 +1057,7 @@ func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
 			testserver.ExpireFindingTakeover(t, f, retries[0].ID)
 			testserver.RelaySeededIntents(t, f.Served, f.Database, original.PostID)
 			published := publisher.Published()
-			delivery, err = core.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, original.PostID, 2)
+			delivery, err = conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, original.PostID, 2)
 			if err != nil {
 				t.Fatal(err)
 			}

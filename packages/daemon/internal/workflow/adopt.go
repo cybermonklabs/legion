@@ -308,9 +308,6 @@ func (e *Engine) Adopt(ctx context.Context, tx pgx.Tx, issue, root record.Issue,
 	if err := e.catchUpOnWhatTheTreeIsOwed(ctx, tx, root); err != nil {
 		return err
 	}
-	if err := e.notice(ctx, tx, issue.Key, joinedTheTree(issue.Key, root.Key, "the admission queue")); err != nil {
-		return err
-	}
 	e.logOnCommit(ctx, "workflow: a queued root joined a live tree", "issue", issue.Key, "tree", root.Tree, "generation", issue.Generation+1)
 	return nil
 }
@@ -355,11 +352,6 @@ func (e *Engine) StopLeftTree(ctx context.Context, tx pgx.Tx, left record.Issue)
 	return e.everyClaim(ctx, tx, left, "end_session", false, fmt.Sprintf("%s left tree %s", left.Key, left.Tree))
 }
 
-func joinedTheTree(issue, root, from string) record.Notice {
-	return record.Notice{Kind: "child-status", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("%s joined the tree of %s from %s", issue, root, from)}
-}
-
 func (e *Engine) catchUpOnWhatTheTreeIsOwed(ctx context.Context, tx pgx.Tx, root record.Issue) error {
 	decisions, approval, err := e.store.UnclaimedKept(ctx, tx, root.Tree)
 	if err != nil {
@@ -384,12 +376,9 @@ func (e *Engine) AdoptMember(ctx context.Context, tx pgx.Tx, member record.Issue
 	if err := e.catchUpOnWhatTheTreeIsOwed(ctx, tx, root); err != nil {
 		return err
 	}
-	from, logged := "the closed tree of "+member.Tree, "workflow: a closed tree's member joined a live tree"
+	logged := "workflow: a closed tree's member joined a live tree"
 	if parked {
-		from, logged = "the parked tree of "+member.Tree, "workflow: a parked tree's member joined a live tree with the records beneath it"
-	}
-	if err := e.notice(ctx, tx, member.Key, joinedTheTree(member.Key, root.Key, from)); err != nil {
-		return err
+		logged = "workflow: a parked tree's member joined a live tree with the records beneath it"
 	}
 	e.logOnCommit(ctx, logged, "issue", member.Key, "tree", root.Tree, "from", member.Tree, "moved", len(moving),
 		"generation", member.Generation+1)

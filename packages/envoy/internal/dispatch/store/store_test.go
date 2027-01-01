@@ -22,7 +22,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
@@ -366,6 +365,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"merge_bot_outcomes_ended_at",
 		"events_issue_person_events",
 		"events_issue_session_writes",
+		"events_workflow_report_receipt",
+		"user_threads_login_thread_project",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select indexname
@@ -893,9 +894,8 @@ func rowsReadOf(t testing.TB, ctx context.Context, tx pgx.Tx, table string) (rea
 // its own and reads it back, which shows the SET is a session SET that survives a commit, so the
 // row proves the reset did the clearing.
 //
-// Control: remove pgmigrate.ResetSession from unlockSessionKey's FreeSessionLockThenReset call (give
-// the connection back with duty.FreeSessionLock) and this fails, a pooled connection reading 77s
-// and the leak schema.
+// Control: remove pgmigrate.ResetSession from resetLent and this fails, a pooled connection reading
+// 77s and the leak schema.
 func TestMigrateResetsSessionSettingsAMigrationLeftOnThePooledConnection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1268,13 +1268,11 @@ func shippedMigrations(t testing.TB) []pgmigrate.Migration {
 
 func newestBaseline(t testing.TB, migrations []pgmigrate.Migration) pgmigrate.Migration {
 	t.Helper()
-	for _, migration := range slices.Backward(migrations) {
-		if migration.Baseline != nil {
-			return migration
-		}
+	newest, ok := pgmigrate.NewestBaseline(migrations)
+	if !ok {
+		t.Fatal("the set holds no baseline")
 	}
-	t.Fatal("the set holds no baseline")
-	return pgmigrate.Migration{}
+	return newest
 }
 
 // latestVersion stands for every migration of the shipped set: openMigratedTestStore(t,
@@ -1391,6 +1389,20 @@ func openMigratedTestStore(t *testing.T, version int) *Store {
 func execFixture(t *testing.T, ctx context.Context, database *Store, what, sql string, arguments ...any) {
 	t.Helper()
 	if _, err := database.Pool.Exec(ctx, sql, arguments...); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+}
+
+func runScript(ctx context.Context, database *Store, script string) error {
+	return database.Pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
+		_, err := conn.Exec(ctx, script)
+		return err
+	})
+}
+
+func execScript(t *testing.T, ctx context.Context, database *Store, what, script string) {
+	t.Helper()
+	if err := runScript(ctx, database, script); err != nil {
 		t.Fatalf("%s: %v", what, err)
 	}
 }
@@ -1612,16 +1624,19 @@ func dropTemplates(admin url.URL, names []string, deadline time.Time) error {
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const storeTestParallelism = 8
 
-// TestMain sets the package's default -parallel, takes its slots of the server's test connection
+// RunTestsForTest sets the package's default -parallel, takes its slots of the server's test connection
 // budget (testdb.MainSlots), then runs its tests. It drops every template the package's ladder
 // built by testdb.TeardownDeadline counted from the tests' start, failing the run on a drop error.
-func TestMain(m *testing.M) {
+func RunTestsForTest(m *testing.M) int {
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
+	if os.Getenv(killedBuildChildEnv) == "" {
+		testwait.SkipChildTests("TestASearchIndexBuildInAProcessThatIsKilledChild")
+	}
 	pgmigratetest.PanicOnZeroDeadlineCuts(testwait.MainGiveUpAt())
 	if _, ok := testdb.MainSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), 0, 0); !ok {
-		os.Exit(1)
+		return 1
 	}
 	started := time.Now()
 	code := testwait.Run(m)
@@ -1635,7 +1650,7 @@ func TestMain(m *testing.M) {
 			}
 		}
 	}
-	os.Exit(code)
+	return code
 }
 
 func seedGraphAt0007(t *testing.T, store *Store) string {
@@ -2336,18 +2351,7 @@ func applyMigrationFile(t *testing.T, store *Store, name string) {
 	if err != nil {
 		t.Fatalf("read %s: %v", name, err)
 	}
-	ctx := testwait.Context(t)
-	tx, err := store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin %s: %v", name, err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, string(statements)); err != nil {
-		t.Fatalf("apply %s: %v", name, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit %s: %v", name, err)
-	}
+	execScript(t, testwait.Context(t), store, "apply "+name, string(statements))
 }
 
 // comments.reply_to carries no acyclicity constraint, so a comment can point at itself. The
@@ -2659,9 +2663,8 @@ func TestTheChangedAtFillHoldsOffNoReadOfLegionCurrent(t *testing.T) {
 			}
 			var rows int
 			err = read.QueryRow(ctx, `select count(*) from legion_current where project = 'INFRA'`).Scan(&rows)
-			var pgErr *pgconn.PgError
 			switch {
-			case row.blocked && (!errors.As(err, &pgErr) || pgErr.Code != pgerrcode.LockNotAvailable):
+			case row.blocked && !ReadSQLState(err).Is(pgerrcode.LockNotAvailable):
 				t.Fatalf("the read beside the open transaction answered %d rows, %v, want it held past its 100 ms lock timeout", rows, err)
 			case row.blocked:
 				return

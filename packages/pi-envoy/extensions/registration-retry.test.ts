@@ -1914,7 +1914,7 @@ describe("envoy OMP extension", () => {
     );
 
     test(
-      "a topic whose tool's registration met a 503 stays out of the session file's record, so a return to the session after a switch away does not carry it",
+      "a topic whose tool's registration met a 503 is in the session file's record, and a return to the session after a switch away carries it",
       inRow(() =>
         withToolTopics(
           "tool-topic-failed-return",
@@ -1926,16 +1926,20 @@ describe("envoy OMP extension", () => {
             const onReturn = await awayAndBack(session, "ses_tool_topic_failed_return_b");
             expect({
               added: answered.details.added,
+              error: typeof answered.details.registration_error,
+              saved: answered.details.saved,
               remembered,
               followed: (await session.followed()).includes(FIRST),
               registeredOnReturn: onReturn.length > 0,
               carriedOnReturn: onReturn.some(({ topics }) => topics.includes(FIRST)),
             }).toEqual({
               added: [FIRST],
-              remembered: false,
-              followed: false,
+              error: "string",
+              saved: undefined,
+              remembered: true,
+              followed: true,
               registeredOnReturn: true,
-              carriedOnReturn: false,
+              carriedOnReturn: true,
             });
           },
           { transcripts: true }

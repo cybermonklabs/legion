@@ -67,9 +67,7 @@ func AfterMergeGitHubOptions(t *testing.T, source githubapp.RepositoryTokenSourc
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"sha":%q}`, r.PathValue("sha"))
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `[]`)
-	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", github.CommitPulls)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/compare/{basehead}", github.Compare)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/ref/heads/{branch}", github.ExactBranch)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}", github.Pull)

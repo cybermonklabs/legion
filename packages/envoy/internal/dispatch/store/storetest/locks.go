@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -186,6 +187,33 @@ func WaitForQueuedBehind[T any](t testing.TB, holder pgx.Tx, pid uint32, answere
 	return waitForQueued(t, fmt.Sprintf("backend %d to queue behind the lock, or its call to answer", pid), "the holder", pid, answered,
 		func() (bool, error) { return QueuedBehind(ctx, holder, pid) },
 		func() (string, error) { return LockWaitsOf(ctx, holder, pid) })
+}
+
+// LockWaitingBackend is the backend on which a call over the pool named application waits for a lock, or 0
+// once answered, which must be buffered, holds the call's answer. A call that borrows a raw connection on
+// its way runs its later statements on another backend, so none can be named before it waits.
+func LockWaitingBackend[T any](t testing.TB, database *store.Store, application string, answered <-chan T) (pid uint32) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("a session of %q to wait for a lock, or its call to answer", application), func() (uint32, bool) {
+		if len(answered) > 0 {
+			return 0, true
+		}
+		if err := database.Pool.QueryRow(context.Background(), `select coalesce(min(pid), 0) from pg_stat_activity
+			where datname = current_database() and application_name = $1 and `+lockwaittest.Waiting, application).Scan(&pid); err != nil {
+			t.Fatalf("read the sessions of %q: %v", application, err)
+		}
+		return pid, pid != 0
+	})
+	return pid
+}
+
+// SingleConnectionNamed is SingleConnection whose sessions are named application.
+func SingleConnectionNamed(t testing.TB, database *store.Store, application string) *store.Store {
+	t.Helper()
+	return Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.RuntimeParams["application_name"] = application
+	})
 }
 
 func WaitForEachQueuedBehind(t testing.TB, holder pgx.Tx, pid uint32, more ...uint32) {

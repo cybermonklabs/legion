@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -157,7 +158,7 @@ func TestAReparentBetweenAStopsRecheckAndItsCommitLandsAfterTheStop(t *testing.T
 	waitForStopPatch(t, rowHolder, stops)
 	var held string
 	if err := rig.Database.Pool.QueryRow(ctx, `select coalesce(string_agg(left(regexp_replace(query, '\s+', ' ', 'g'), 160), ' | '), '')
-		from pg_stat_activity where application_name = $1 and wait_event_type = 'Lock'`, core.IssuePatchApplicationName).Scan(&held); err != nil {
+		from pg_stat_activity where application_name = $1 and wait_event_type = 'Lock'`, issuekit.IssuePatchApplicationName).Scan(&held); err != nil {
 		t.Fatalf("read the statement the stop waits in: %v", err)
 	}
 	t.Logf("MEASURED: the stop of %s waits behind the row of %s in: %s", root, openChild, held)
@@ -172,7 +173,7 @@ func TestAReparentBetweenAStopsRecheckAndItsCommitLandsAfterTheStop(t *testing.T
 			landedEarly = true
 			return 0, true
 		}
-		waiting, err := storetest.LockWaitersFrom(ctx, rowHolder, core.IssuePatchApplicationName)
+		waiting, err := storetest.LockWaitersFrom(ctx, rowHolder, issuekit.IssuePatchApplicationName)
 		if err != nil {
 			t.Fatalf("read PostgreSQL's lock waiters: %v", err)
 		}
@@ -329,7 +330,7 @@ func putUnderForStopLockTest(t *testing.T, rig *testserver.LegionStatusRig, chil
 func waitForStopPatch(t *testing.T, holder pgx.Tx, responses <-chan *httptest.ResponseRecorder) {
 	t.Helper()
 	testwait.UntilBeforeAnswer(t, "the patch backend to block on the held owner lock", "the stop patch", responses, func() (int, bool) {
-		waiting, err := storetest.LockWaitersFrom(t.Context(), holder, core.IssuePatchApplicationName)
+		waiting, err := storetest.LockWaitersFrom(t.Context(), holder, issuekit.IssuePatchApplicationName)
 		if err != nil {
 			t.Fatalf("read PostgreSQL's lock waiters: %v", err)
 		}

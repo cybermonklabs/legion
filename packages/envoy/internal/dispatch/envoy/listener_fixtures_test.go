@@ -23,7 +23,7 @@ import (
 )
 
 var updateListenerFixtures = flag.Bool("update", false,
-	"rewrite the listener's fixture these tests write, packages/envoy/cmd/listener/testdata/dispatch-frames.json, rather than compare with it")
+	"rewrite the listener's fixtures these tests write, dispatch-frames.json and dispatch-role-sends.json in packages/envoy/cmd/listener/testdata, rather than compare with them")
 
 const listenerFramesFixture = "packages/envoy/cmd/listener/testdata/dispatch-frames.json"
 

@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	apiMoveLegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -71,7 +73,7 @@ func personReadReach(t *testing.T) {
 	if answered.Code != http.StatusOK {
 		t.Fatalf("a person-scoped credential: status=%d body=%s, want 200", answered.Code, answered.Body.String())
 	}
-	read := apitest.DecodeBody[core.PageForTest[core.PersonNodeForTest]](t, answered)
+	read := apitest.DecodeBody[core.PageForTest[graph.PersonNodeForTest]](t, answered)
 	if read.Total != 1 || len(read.Items) != 1 {
 		t.Fatalf("the page = %+v, want alice's one authored comment", read)
 	}
@@ -87,7 +89,7 @@ func personReadReach(t *testing.T) {
 	}
 	for _, login := range []string{"alice", "Alice"} {
 		own := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/nodes?person="+login, nil, "alice")
-		if read := apitest.DecodeBody[core.PageForTest[core.PersonNodeForTest]](t, own); own.Code != http.StatusOK || len(read.Items) != 1 || read.Items[0].ID != comment.ID {
+		if read := apitest.DecodeBody[core.PageForTest[graph.PersonNodeForTest]](t, own); own.Code != http.StatusOK || len(read.Items) != 1 || read.Items[0].ID != comment.ID {
 			t.Fatalf("alice reading her own page as %s: status=%d body=%s, want 200 and the comment %s", login, own.Code, own.Body.String(), comment.ID)
 		}
 	}
@@ -104,7 +106,7 @@ func personReadReach(t *testing.T) {
 		if answer.Code != http.StatusOK || answer.Body.String() != unknown.Body.String() {
 			t.Fatalf("%s: status=%d body=%s, want 200 and what an unknown login reads: %s", reader, answer.Code, answer.Body.String(), unknown.Body.String())
 		}
-		if read := apitest.DecodeBody[core.PageForTest[core.PersonNodeForTest]](t, answer); read.Total != 0 || len(read.Items) != 0 {
+		if read := apitest.DecodeBody[core.PageForTest[graph.PersonNodeForTest]](t, answer); read.Total != 0 || len(read.Items) != 0 {
 			t.Fatalf("%s: the page = %+v, want no node", reader, read)
 		}
 	}
@@ -262,7 +264,7 @@ func seedCrossProjectWait(t *testing.T, broker *testserver.BrokerTokenRig, owned
 		daemon := testserver.TourCaller{Token: token, Broker: credential}
 		apitest.WantStatus(t, "publish architect of "+issue.Key, testserver.PeopleRequest(t, tour, http.MethodPut,
 			"/api/v2/issues/"+issue.Key+"/role-holder-session-set", daemon, map[string]any{
-				"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: session}},
+				"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: session}},
 				"actor":   map[string]string{"kind": "session", "id": core.LegionDaemonSessionOfForTest(issue.Key)},
 			}), http.StatusOK)
 		return architect

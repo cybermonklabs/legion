@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -513,7 +514,7 @@ func TestTwoBuildsNeverShareAListValidator(t *testing.T) {
 // would fill the pod.
 func TestAKeptListAnswerIsChargedTheKeyAndTheBufferItHolds(t *testing.T) {
 	t.Parallel()
-	cache := api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest)
+	cache := requestkit.NewListAnswerCacheForTest(requestkit.ListAnswerCacheBytesForTest)
 	const ownerBytes = 1 << 20
 	body := make(core.ListAnswerBytesForTest, 3, 4096)
 	key := *core.NewListAnswerKeyForTest(core.ListAnswerKeyFieldsForTest{Route: issues.EventFeedRouteForTest, Owner: strings.Repeat("k", ownerBytes), Etag: `"a validator"`})
@@ -525,13 +526,13 @@ func TestAKeptListAnswerIsChargedTheKeyAndTheBufferItHolds(t *testing.T) {
 			len(body), ownerBytes, held, want)
 	}
 
-	for i := range int(api.ListAnswerCacheBytesForTest/want) + 1 {
+	for i := range int(requestkit.ListAnswerCacheBytesForTest/want) + 1 {
 		next := key
 		(*core.ListAnswerKeyOwnerForTest(&next)) = fmt.Sprintf("%s-%d", (*core.ListAnswerKeyOwnerForTest(&key)), i)
 		core.ListAnswerCacheKeepForTest(cache, next, body)
-		if held := cache.Held(); held > api.ListAnswerCacheBytesForTest {
+		if held := cache.Held(); held > requestkit.ListAnswerCacheBytesForTest {
 			t.Fatalf("after %d answers under keys of %d bytes the cache is charged %d, over its %d bound",
-				i+2, ownerBytes, held, int64(api.ListAnswerCacheBytesForTest))
+				i+2, ownerBytes, held, int64(requestkit.ListAnswerCacheBytesForTest))
 		}
 	}
 	if _, held := cache.Get(key); held {

@@ -859,7 +859,7 @@ func TestCommitOnACanceledContextOutsideARequestProvesItWasNotSent(t *testing.T)
 		t.Fatalf("write the probe row: %v", err)
 	}
 	cancel()
-	err = Commit(ctx, tx)
+	err = tx.Commit(ctx)
 	if !errors.Is(err, context.Canceled) || err.Error() != context.Canceled.Error() {
 		t.Fatalf("Commit = %v (%T), want the cancellation with its original message", err, err)
 	}
@@ -875,7 +875,7 @@ func TestCommitOnACanceledContextOutsideARequestProvesItWasNotSent(t *testing.T)
 
 // A layer that installs its commit step inside another's keeps both: the step already on the
 // context runs first, an error from it ends the commit before the later step, and
-// WithoutBeforeCommit takes every step of the slot off.
+// AsideFromRequest takes every step off.
 func TestWithBeforeCommitKeepsTheStepAlreadyOnTheContext(t *testing.T) {
 	t.Parallel()
 	var ran []string
@@ -909,15 +909,15 @@ func TestWithBeforeCommitKeepsTheStepAlreadyOnTheContext(t *testing.T) {
 		t.Fatalf("a refusing inner step ran %q with error %v, want both steps and its error", ran, err)
 	}
 
-	if got := stepOf(WithBeforeCommit(WithoutBeforeCommit(both), step("after", nil))); got == nil {
-		t.Fatal("a step installed after WithoutBeforeCommit is missing")
+	if got := stepOf(WithBeforeCommit(AsideFromRequest(both), step("after", nil))); got == nil {
+		t.Fatal("a step installed after AsideFromRequest is missing")
 	} else if ran = nil; got(context.Background(), nil) != nil || !slices.Equal(ran, []string{"after"}) {
-		t.Fatalf("after WithoutBeforeCommit the steps ran %q, want the later step alone", ran)
+		t.Fatalf("after AsideFromRequest the steps ran %q, want the later step alone", ran)
 	}
 }
 
 // begin composes request-write steps, in installation order, before ordinary steps.
-// WithoutBeforeCommit removes both.
+// AsideFromRequest removes both.
 func TestBeforeCommitOfOrdersRequestWriteStepsFirst(t *testing.T) {
 	t.Parallel()
 	var ran []string
@@ -930,10 +930,10 @@ func TestBeforeCommitOfOrdersRequestWriteStepsFirst(t *testing.T) {
 	ctx := WithBeforeCommit(context.Background(), step("ordinary"))
 	ctx = WithBeforeRequestWriteCommit(ctx, step("first"))
 	ctx = WithBeforeRequestWriteCommit(ctx, step("second"))
-	if err := beforeCommitOf(ctx, false)(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"first", "second", "ordinary"}) {
+	if err := beforeCommitOf(ctx)(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"first", "second", "ordinary"}) {
 		t.Fatalf("composed steps ran %q with error %v, want first, second, ordinary", ran, err)
 	}
-	if beforeCommitOf(WithoutBeforeCommit(ctx), false) != nil {
-		t.Fatal("WithoutBeforeCommit left a composed step")
+	if beforeCommitOf(AsideFromRequest(ctx)) != nil {
+		t.Fatal("AsideFromRequest left a composed step")
 	}
 }

@@ -56,6 +56,11 @@
       "want": "notifications.envoy.authority.repository.acme.a_b"
     },
     {
+      "fn": "repositoryAuthoritySubject",
+      "args": ["acme", "wid\u00a0gets"],
+      "want": "notifications.envoy.authority.repository.acme.wid_gets"
+    },
+    {
       "fn": "contextSubject",
       "args": ["ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
       "want": "notifications.envoy.context.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
@@ -307,6 +312,11 @@
     },
     {
       "fn": "mergeStateSubject",
+      "args": ["acme", "wid gets\u0001", "7", "ses_a"],
+      "want": "notifications.github._._.merge_state.ses_a.acme.wid_gets_.7"
+    },
+    {
+      "fn": "mergeStateSubject",
       "args": ["acme", "widget", "7", "ci"],
       "want": "notifications.github._._.merge_state.ci.acme.widget.7"
     },
@@ -524,10 +534,6 @@
     {
       "fn": "repositoryAuthoritySubject",
       "args": ["", "widgets"]
-    },
-    {
-      "fn": "repositoryAuthoritySubject",
-      "args": ["acme", "wid gets"]
     },
     {
       "fn": "sessionServiceSubject",
@@ -908,10 +914,6 @@
     {
       "fn": "mergeStateSubject",
       "args": ["acme", "", "7", "ses_a"]
-    },
-    {
-      "fn": "mergeStateSubject",
-      "args": ["acme", "wid gets\u0001", "7", "ses_a"]
     },
     {
       "fn": "mergeStateSubject",

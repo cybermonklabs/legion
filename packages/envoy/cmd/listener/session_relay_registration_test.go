@@ -464,8 +464,9 @@ func TestARegistrationsRepairThatMakesTheConsumerStartsTheRelayThatEndedMeanwhil
 	outlastMissingConsumer(t, m.fake, m.missed)
 	m.awaitRelayEnded(t)
 	delivery := m.deps.consumers
+	floor := repairFloor{seq: m.floor, created: m.entry(t, m.sessionID).ConsumerCreatedAt}
 	unlock := delivery.locks.lock(m.sessionID)
-	repair := delivery.confirmRegistered(testwait.Context(t), m.deps, m.sessionID, m.floor, &unlock)
+	repair := delivery.confirmRegistered(testwait.Context(t), m.deps, m.sessionID, floor, &unlock)
 	unlock()
 	if !repair.created {
 		t.Fatalf("the registration's repair ended %+v, want the missing consumer made", repair)

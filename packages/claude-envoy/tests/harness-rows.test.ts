@@ -110,7 +110,7 @@ describe("what a Claude session follows, at the listener and across a restart", 
     }
   })
 
-  test.failing("a heartbeat that releases a wildcard the session does not follow leaves the base topic it follows on the listener's row", async () => {
+  test("a heartbeat that releases a wildcard the session does not follow leaves the base topic it follows on the listener's row", async () => {
     const sessionID = "ses_rows_heartbeat_wildcard"
     const base = "notifications.dispatch.issue.INFRA-31"
     const wildcard = "notifications.dispatch.issue.INFRA.INFRA-31.>"
@@ -389,7 +389,7 @@ describe("what a Claude session follows, at the listener and across a restart", 
     }
   })
 
-  test.failing("a topic unfollowed in one spelling and followed again in the other one stays on the listener's row through a heartbeat, while its wildcard is followed", async () => {
+  test("a topic unfollowed in one spelling and followed again in the other one stays on the listener's row through a heartbeat, while its wildcard is followed", async () => {
     const sessionID = "ses_rows_followed_in_twin"
     const legacy = "notifications.dispatch.issue.INFRA-36"
     const qualified = "notifications.dispatch.issue.INFRA.INFRA-36"

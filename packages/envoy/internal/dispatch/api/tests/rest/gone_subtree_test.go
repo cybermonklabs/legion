@@ -15,7 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -172,7 +173,7 @@ func aNodeTakenGoneTakesItsWholePartOfSubtreeOn(t *testing.T, routes apitest.Nod
 	}
 	taken := takeGone("L1", l1.Address)
 	wantTaken := issues.NodeStateWrittenForTest{
-		Node:     core.ReasoningEndForTest{Address: l1.Address, Kind: graphstore.KindLens, State: graphstore.StateGone, Visibility: graphstore.VisibilityProject},
+		Node:     graphkit.ReasoningEndForTest{Address: l1.Address, Kind: graphstore.KindLens, State: graphstore.StateGone, Visibility: graphstore.VisibilityProject},
 		Previous: graphstore.StateLive,
 	}
 	if answer := apitest.DecodeBody[issues.NodeStateWrittenForTest](t, taken); answer != wantTaken {

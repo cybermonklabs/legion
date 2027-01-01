@@ -444,7 +444,6 @@ export type UnsubscribeInput = {
   readonly sessionID: string;
   readonly topics: readonly string[];
   readonly exactTopics?: boolean;
-  readonly followed?: Iterable<string> | undefined;
   readonly shortRegistryKeys?: ReadonlyMap<string, string> | undefined;
   readonly exactShortKeys?: Iterable<string> | undefined;
   readonly clientInstanceID?: string;
@@ -474,14 +473,6 @@ export function expandSubscriptionTopics(
     expanded.add(topic);
   }
   return [...expanded];
-}
-
-export function formsNoLongerFollowed(
-  topics: readonly string[],
-  followed: Iterable<string> | undefined
-): readonly string[] {
-  const kept = new Set(followed);
-  return expandSubscriptionTopics(topics).filter((topic) => !kept.has(topic));
 }
 
 export type MessageSource = "agent" | "human";
@@ -1118,12 +1109,9 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     call: "unsubscribe" | "handBack",
     input: UnsubscribeInput
   ): Promise<void> => {
-    const topics = input.exactTopics
-      ? input.topics
-      : formsNoLongerFollowed(input.topics, input.followed);
+    const topics = input.exactTopics ? input.topics : expandSubscriptionTopics(input.topics);
     let shortKeys = input.exactShortKeys === undefined ? undefined : new Set(input.exactShortKeys);
-    const isNamed = input.topics.length > 0 || shortKeys !== undefined;
-    if (isNamed && topics.length === 0 && (shortKeys?.size ?? 0) === 0) return;
+    if (topics.length === 0 && shortKeys?.size === 0) return;
     if (input.shortRegistryKeys !== undefined) {
       for (const topic of topics) {
         const key = input.shortRegistryKeys.get(topic);

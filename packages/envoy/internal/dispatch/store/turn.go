@@ -112,10 +112,10 @@ func WithTurnWait(ctx context.Context, limit time.Duration) context.Context {
 	return context.WithValue(ctx, turnWaitKey{}, limit)
 }
 
-// WithTurnRequest marks ctx as one request's, whose waits for its turn can have a limit until the
-// first commit of a transaction that a Pool opened under ctx (Pool.BeginInTurn). A write under a
-// context without the mark waits without a limit, and so does one under WithoutBeforeCommit, whose
-// commit is no part of the request's own change.
+// WithTurnRequest marks ctx as one request's, whose waits for its turn can have a limit until a
+// transaction that a Pool opened under ctx commits with a write in its record (Pool.BeginInTurn). A
+// write under a context without the mark waits without a limit, and so does one under
+// AsideFromRequest, whose commit is no part of the request's own change.
 func WithTurnRequest(ctx context.Context) context.Context {
 	ownWait, _ := ctx.Value(turnWaitKey{}).(time.Duration)
 	return context.WithValue(ctx, turnRequestKey{}, &turnRequest{ownWait: ownWait})
@@ -391,7 +391,7 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 		if tx != nil {
 			_ = tx.Rollback(ctx)
 		}
-		if gave := w.queue.giveBack(w.turn); gave && w.step.most == 1 {
+		if gave := w.queue.giveBack(w.turn); gave && w.hasOneOwner() {
 			w.step.tries = time.Now()
 		}
 	}()
@@ -408,7 +408,7 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 			answered(granted)
 		}
 	}()
-	opened, err := w.pool.conn.BeginTx(withWriteChecked(ctx, w.committed), w.options)
+	opened, err := w.pool.conn.BeginTx(withWriteChecked(ctx, w.committed), BeginOptions{TxOptions: w.options})
 	if err != nil {
 		return nil, turnLock{}, err
 	}
@@ -738,6 +738,10 @@ func (t *turnTx) Unwrapped() pgx.Tx { return t.Tx }
 
 func (s *turnSavepoint) Unwrapped() pgx.Tx { return s.Tx }
 
+func (s *turnSavepoint) RollbackAndRelease(ctx context.Context) error {
+	return RollbackAndRelease(ctx, s.Tx)
+}
+
 func (t *turnTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	return beginTurnSavepoint(ctx, t.Tx, t)
 }
@@ -759,7 +763,7 @@ func (t *turnTx) Commit(ctx context.Context) error {
 	defer t.writer.onLine.ReleaseLock()
 	if !t.limit.stop() {
 		_ = t.Tx.Rollback(context.WithoutCancel(ctx))
-		return errHoldEnded
+		return &CommitNotSentError{Err: errHoldEnded}
 	}
 	return t.Tx.Commit(ctx)
 }

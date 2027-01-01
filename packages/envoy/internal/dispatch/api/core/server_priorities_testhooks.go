@@ -19,6 +19,6 @@ const (
 	prioritySideDrop
 )
 
-func (h *prioritiesTestHooks) beforePrioritySide() (drops, fixed bool) {
+func (h *prioritiesTestHooks) BeforePrioritySide() (drops, fixed bool) {
 	return h.PrioritySide == prioritySideDrop, h.PrioritySide != prioritySideOfStatistics
 }

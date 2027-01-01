@@ -16,7 +16,7 @@ const (
 )
 
 func (d answerDeadline) saysFull() bool {
-	return d.member == native.TokenMemberFull && d.answer.Person != ""
+	return d.stated != nil && d.stated.Member == native.TokenMemberFull && d.answer.Person != ""
 }
 
 func memberFound(ctx context.Context, deps Deps, valid answerDeadline) (rights.Member, error) {

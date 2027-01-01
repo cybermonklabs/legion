@@ -58,7 +58,7 @@ type LiveSocket struct {
 	RelayClock   clock.Clock         `json:"-" dispatch:"private"`
 	RelayLatency *metrics.Histogram  `json:"-" dispatch:"private"`
 	Subs         map[string]*LiveSub `json:"-" dispatch:"private"`
-	Ending       sync.WaitGroup      `json:"-" dispatch:"private"`
+	Ending       duty.Work           `json:"-" dispatch:"private"`
 	Hooks        LiveSocketHooks     `json:"-" dispatch:"private"`
 }
 
@@ -335,12 +335,13 @@ func (socket *LiveSocket) writeFrame(ctx context.Context, frame any) bool {
 }
 
 type LiveSocketSet struct {
-	serving duty.Work
-	hooks   openSocketsTestHooks
+	Serving duty.Work `json:"-" dispatch:"private"`
+
+	hooks openSocketsTestHooks
 }
 
 func (set *LiveSocketSet) Add(socket *LiveSocket) bool {
-	if !set.serving.Begin(1) {
+	if !set.Serving.Begin(1) {
 		return false
 	}
 	set.hooks.afterOpen(socket)
@@ -349,9 +350,5 @@ func (set *LiveSocketSet) Add(socket *LiveSocket) bool {
 
 func (set *LiveSocketSet) Remove(socket *LiveSocket) {
 	set.hooks.afterClose(socket)
-	set.serving.Done()
-}
-
-func (set *LiveSocketSet) Wait() {
-	set.serving.Close()
+	set.Serving.Done()
 }

@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { goOutput } from "@legion/test-fixtures/go-command";
 
+import { rebaseArchiveClock } from "./archive-clock";
 import {
   previousPgDigestVariable,
   previousPgKeyVariable,
@@ -209,6 +210,19 @@ async function restorePreviousPostgres(
   );
 }
 
+async function untar(archive: string, data: string, signal?: AbortSignal): Promise<void> {
+  const extract = new Supervisor();
+  const abort = () => extract.interrupt();
+  signal?.addEventListener("abort", abort, { once: true });
+  if (signal?.aborted) abort();
+  try {
+    await extract.run(["tar", "-xf", archive, "-C", data], process.cwd());
+  } finally {
+    signal?.removeEventListener("abort", abort);
+    await extract.stop(2_000);
+  }
+}
+
 function socketUrl(user: string, database: string, socketDirectory: string): string {
   if (socketDirectory.includes(",")) {
     throw new Error(
@@ -244,6 +258,11 @@ async function stackOf(
   }
 }
 
+// psql prints no SQLSTATE for a connection it could not open, so this matches the server's own
+// text for SQLSTATE 3D000, a database that does not exist. The bundled PostgreSQL carries no
+// message translations, so that text does not change with the locale.
+const undefinedDatabase = /\bdatabase "([^"]+)" does not exist/;
+
 async function ready(
   url: string,
   what: string,
@@ -272,6 +291,17 @@ async function ready(
           throw new Error(
             `The Dispatch e2e harness cannot start: psql, which asks ${what} for ${asked}, could ` +
               `not be started: ${error instanceof Error ? error.message : String(error)}`
+          );
+        }
+        // An image's entrypoint answers from a temporary server before it creates POSTGRES_DB, so
+        // there a missing database only means process 1 has not started yet.
+        const stderr =
+          error instanceof Error && "stderr" in error ? String(error.stderr).trim() : "";
+        const missing = pidOne ? null : undefinedDatabase.exec(stderr);
+        if (missing !== null) {
+          throw new Error(
+            `The Dispatch e2e harness cannot start: ${what} takes connections but holds no ` +
+              `database ${missing[1]} (SQLSTATE 3D000), and no wait can make one: ${stderr}`
           );
         }
         if (gone()) {
@@ -568,6 +598,18 @@ function binariesProvider(
     await sqlAt(admin, [`create database ${databaseName}`], signal);
     await sqlAt(url, ["create extension vector"], signal);
   };
+  const extractWithStall = async (
+    archive: string,
+    data: string,
+    signal?: AbortSignal
+  ): Promise<void> => {
+    const [extracted, built] = await Promise.allSettled([
+      untar(archive, data, signal),
+      stall?.built(),
+    ]);
+    if (extracted.status === "rejected") throw extracted.reason;
+    if (built.status === "rejected") throw built.reason;
+  };
   const makeTemplate = async (signal?: AbortSignal): Promise<string> => {
     const templateDir = join(dir, "template");
     const data = join(templateDir, "pgdata");
@@ -645,8 +687,10 @@ function binariesProvider(
             if (previousArchive) {
               // Do not migrate the restored database until B is serving and A upgrades it.
               await restorePreviousPostgres(bin, privateData, previousArchive, signal);
+              await stall?.built();
               db = await startPrivateCluster(bin, privateData, stackDir, env, server, signal);
             } else {
+              await stall?.built();
               const initialize = new Supervisor();
               const abort = () => initialize.interrupt();
               signal?.addEventListener("abort", abort, { once: true });
@@ -692,7 +736,7 @@ function binariesProvider(
         }
         if (templateArchive !== undefined) {
           mkdirSync(data);
-          await execFileAsync("tar", ["-xf", templateArchive, "-C", data], { signal });
+          await extractWithStall(templateArchive, data, signal);
         } else {
           template ??= makeTemplate(signal);
           await execFileAsync("cp", ["-a", await template, data]);
@@ -707,6 +751,14 @@ function binariesProvider(
         const url = socketUrl("postgres", databaseName, stackDir);
         try {
           await ready(url, what, postmasterGone(data), signal);
+          if (templateArchive !== undefined) {
+            await rebaseArchiveClock(
+              templateArchive,
+              data,
+              socketUrl("postgres", "postgres", stackDir),
+              signal
+            );
+          }
         } catch (error) {
           await stop().catch(() => {});
           throw error;

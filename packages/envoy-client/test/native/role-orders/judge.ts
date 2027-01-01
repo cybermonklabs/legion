@@ -38,7 +38,6 @@ export interface Word {
   mustWin: boolean;
   isEnded: boolean;
   isLeftToKnown: boolean;
-  /** Another session keeps the role, and a claim that can still win holds the wish open. */
   isHeldOpen: boolean;
   wasGranted: boolean;
   goesOn: boolean;
@@ -69,6 +68,7 @@ export interface Answered {
   readonly epoch: bigint | undefined;
   readonly isOfProcess: boolean;
   readonly isHandedBack: boolean;
+  readonly isLeftOver: boolean;
   settled(): void;
 }
 
@@ -611,7 +611,7 @@ export class RoleJudge {
       this.contested = { at: now, call: this.#calls.all.length };
       word.goesOn = true;
     } else if (word !== undefined && this.isWish && !word.isEnded) {
-      word.wasGranted ||= answer.result === "held" && isOfWord;
+      word.wasGranted ||= answer.result === "held" && isOfWord && !isLeftOver;
       const isOfTry = !isEarlierTry && !isOwnName && !isLeftOver;
       const isClaimOfWish = verb === "claim" && isOfWord && isOfTry;
       const isReleasing = this.#calls
@@ -643,6 +643,7 @@ export class RoleJudge {
       epoch: "holder_epoch" in answer ? answer.holder_epoch : undefined,
       isOfProcess: holder?.session === ME.session,
       isHandedBack: holder?.handedBack === true && holder.isLive,
+      isLeftOver,
       settled: () => {
         if (this.words !== words || this.endedAt !== undefined || !this.isWish) return;
         if (isPassed && this.reads === reads && !this.isNamed("read", now)) {

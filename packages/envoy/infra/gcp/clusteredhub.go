@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/hubfile"
+	"github.com/sjawhar/envoy/infra/internal/providers"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natslayout"
@@ -221,6 +222,8 @@ type ClusteredHubListenerArgs struct {
 	ConsumerNames           string   `pulumi:"consumerNames,optional"`
 	SourceCheck             bool     `pulumi:"sourceCheck,optional"`
 	ReplaceUnderHold        bool     `pulumi:"replaceUnderHold,optional"`
+
+	Alarms *ListenerAlarmsArgs `pulumi:"alarms,optional"`
 }
 
 func (l *ClusteredHubListenerArgs) Annotate(a infer.Annotator) {
@@ -283,6 +286,7 @@ type clusteredHubSettings struct {
 	route                        *clusteredHubRoute
 	tailnet                      *clusteredHubTailnet
 	listener                     *clusteredHubListener
+	listenerAlarms               *ListenerAlarmsArgs
 	bucketProvisioning           *BucketProvisioningArgs
 }
 
@@ -306,6 +310,16 @@ type clusteredHubTailnet struct {
 }
 
 func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
+	if args.Listener != nil {
+		if input, ok := args.Listener.Alarms.seededInput("listener.alarms"); ok {
+			return input, true
+		}
+	}
+	if args.Tailnet != nil && args.Tailnet.Listener != nil {
+		if input, ok := args.Tailnet.Listener.Alarms.seededInput("tailnet.listener.alarms"); ok {
+			return input, true
+		}
+	}
 	type field struct{ path, value string }
 	fields := []field{
 		{"namespace", args.Namespace}, {"name", args.Name}, {"serviceName", args.ServiceName},
@@ -335,9 +349,9 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	list("accountLayoutEdgeMachines", args.AccountLayoutEdgeMachines)
 	list("staticPublishDeny", args.StaticPublishDeny)
 	for i, u := range args.Users {
-		for _, kind := range userKinds(u) {
-			if kind.id != nil {
-				fields = append(fields, field{fmt.Sprintf("users[%d].%s", i, kind.input), *kind.id})
+		for _, id := range userMachineIDs(u) {
+			if id.value != nil {
+				fields = append(fields, field{fmt.Sprintf("users[%d].%s", i, id.name), *id.value})
 			}
 		}
 	}
@@ -525,6 +539,12 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	listenerArgs, listenerPath, err := clusteredHubListenerArgs(args)
 	if err != nil {
 		return clusteredHubSettings{}, err
+	}
+	if listenerArgs != nil {
+		if err := listenerArgs.Alarms.check(listenerPath + ".alarms"); err != nil {
+			return clusteredHubSettings{}, err
+		}
+		s.listenerAlarms = listenerArgs.Alarms
 	}
 	if s.tailnet, err = newClusteredHubTailnet(args); err != nil {
 		return clusteredHubSettings{}, err
@@ -804,6 +824,11 @@ func NewClusteredNatsHub(ctx *pulumi.Context, name string, args *ClusteredNatsHu
 	s, err := newClusteredHubSettings(args)
 	if err != nil {
 		return nil, fmt.Errorf("%s %s: %w", clusteredHubType, name, err)
+	}
+	if s.listenerAlarms != nil {
+		if err := providers.Require(ctx.Context(), clusteredHubType, "gcp", opts...); err != nil {
+			return nil, err
+		}
 	}
 
 	accounts, err := accountgate.AccountsOf([]byte(s.authConf))

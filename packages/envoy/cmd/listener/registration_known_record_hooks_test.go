@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -139,7 +140,7 @@ func TestARecordWriteThatLandedAndLostItsAnswerIsAnswered200AfterItsRetry(t *tes
 		defer landing.Store(false)
 		admission, err := rig.known.AdmitRegistration(ctx, sessionID, "", nil, nil)
 		if err == nil {
-			err = rig.known.RecordRegistrationWithin(ctx, admission, session.KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.lost"}}, nil)
+			err = rig.known.RecordRegistrationWithin(ctx, admission, session.KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.lost", contracts.LegacyAgentSubject(sessionID)}}, nil)
 		}
 		if err != nil {
 			return fmt.Errorf("the row could not land the first attempt: %w", err)

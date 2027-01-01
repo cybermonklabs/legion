@@ -82,7 +82,6 @@ func newRig(t *testing.T) *rig {
 	return r
 }
 
-// socketPath gives a path that is short enough for a socket, with no symlink in it.
 func socketPath(t *testing.T) string {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(testtmp.Dir(t, "agent.sock"))

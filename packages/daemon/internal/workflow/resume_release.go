@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func (e *Engine) resumeReleasedAcceptanceArchitects(ctx context.Context, tx pgx.Tx, owners phaseOwners) error {
@@ -86,7 +85,7 @@ func (e *Engine) resumeReleasedOutOfWorkflow(ctx context.Context, tx pgx.Tx, own
 		if e.cfg.BootRelaunches != nil && e.cfg.BootRelaunches(held.Token) {
 			continue
 		}
-		out, err := OutOfWorkflowStartOf(ctx, e.store, tx, issue, held.Token, held.Role, e.now())
+		out, err := OutOfWorkflowStartOf(ctx, e.store, tx, issue, held.Token, e.now())
 		if err != nil {
 			return err
 		}
@@ -107,11 +106,6 @@ func (e *Engine) resumeReleasedOutOfWorkflow(ctx context.Context, tx pgx.Tx, own
 		run := releasedClaimRun(runs[stopped.held.Token], project, stopped.issue.Key, stopped.held.Token)
 		if !run.Claim.ProjectReleased() || run.Claim.StopHolds() {
 			continue
-		}
-		if stopped.out.Look != nil {
-			if err := e.startReleasedLook(ctx, tx, project, stopped, run); err != nil {
-				return err
-			}
 		}
 		if stopped.out.RetroRun != 0 {
 			if err := e.startReleasedRetro(ctx, tx, project, stopped, run); err != nil {
@@ -140,34 +134,6 @@ func releasedClaimRun(run record.RoleRun, project, issue string, token claim.Tok
 	}
 	run.Queued = queued
 	return run
-}
-
-func (e *Engine) startReleasedLook(ctx context.Context, tx pgx.Tx, project string, stopped releasedOutOfWorkflow, run record.RoleRun) error {
-	issue, check := stopped.issue, *stopped.out.Look
-	for _, queued := range run.Queued {
-		look := supervise.CheckLook{Look: queued.Request.CheckLook, OpenedAt: queued.Request.CheckOpenedAt}
-		if queued.Request.Op == "start" && record.LookHolds(&issue, &check, stopped.held.Role, look, queued.Request.LookID) {
-			return nil
-		}
-	}
-	named, err := record.SuperviseClaimNamed(project, issue.Key, check.Role, stopped.held.Token)
-	if err != nil {
-		return err
-	}
-	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role, Generation: issue.GenerationOf("start", check.Role),
-		CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, LookID: check.CurrentLookID()}
-	if start.LookID == "" {
-		if start, _, err = e.reissuedLookStart(ctx, tx, issue, &check); err != nil {
-			return err
-		}
-	}
-	start.Claim, start.RuleResume = named, true
-	if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
-		return err
-	}
-	e.logOnCommit(ctx, "workflow: the boot starts a claim the project release stopped on the production check look it was in",
-		"issue", issue.Key, "role", check.Role, "look", check.Looks, "lookReissue", start.LookReissue)
-	return nil
 }
 
 func (e *Engine) startReleasedRetro(ctx context.Context, tx pgx.Tx, project string, stopped releasedOutOfWorkflow, run record.RoleRun) error {
@@ -206,20 +172,15 @@ func (e *Engine) startReleasedRetroWake(ctx context.Context, tx pgx.Tx, stopped 
 }
 
 type OutOfWorkflowStart struct {
-	Look      *record.ProductionCheck
 	RetroRun  uint64
 	RetroTask string
 	RetroWake bool
 }
 
-func (s OutOfWorkflowStart) Starts() bool { return s.Look != nil || s.RetroRun != 0 || s.RetroWake }
+func (s OutOfWorkflowStart) Starts() bool { return s.RetroRun != 0 || s.RetroWake }
 
-func OutOfWorkflowStartOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, role claim.Role,
+func OutOfWorkflowStartOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token,
 	now time.Time) (OutOfWorkflowStart, error) {
-	open, err := records.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
-	if err != nil {
-		return OutOfWorkflowStart{}, err
-	}
 	retro, architect, err := RetroWakeOf(ctx, records, tx, issue, token, now)
 	if err != nil {
 		return OutOfWorkflowStart{}, err
@@ -227,21 +188,6 @@ func OutOfWorkflowStartOf(ctx context.Context, records record.Store, tx pgx.Tx, 
 	out := OutOfWorkflowStart{RetroWake: architect}
 	if retro != nil {
 		out.RetroRun, out.RetroTask = retro.Generation, retro.Task
-	}
-	looks := record.CheckerStartsIn(issue)
-	for i := len(open) - 1; looks && i >= 0; i-- {
-		check := open[i]
-		if !check.Open() || !check.LookOpen || check.Role != role || !check.CanRunIn(issue) {
-			continue
-		}
-		worker, err := checkWorker(ctx, records, tx, issue, check)
-		if err != nil {
-			return OutOfWorkflowStart{}, err
-		}
-		if worker == token {
-			out.Look, out.RetroWake = &check, false
-			return out, nil
-		}
 	}
 	return out, nil
 }

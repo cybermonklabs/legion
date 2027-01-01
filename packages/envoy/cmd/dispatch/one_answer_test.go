@@ -468,6 +468,11 @@ func TestAnAnswerIsHeldOnceOnTheAskNode(t *testing.T) {
 	if _, markdown := latestMarkdown(t, current, carriedSpec); markdown != capturedMarkdown {
 		t.Errorf("the carried document reads otherwise than the capture before the upgrade:\n%s\nwant:\n%s", markdown, capturedMarkdown)
 	}
+	requireOneAnswerCase(t, ctx, current, database, oneAnswerCase{
+		what: "the asks the base release wrote", issue: carriedIssue, spec: carriedSpec,
+		own: carriedAsk, ownBlock: "carried",
+		source: carriedSource, sourceBlock: "carried-source", sourceMarkdown: carriedSourceBlock,
+	})
 }
 
 const (

@@ -13,7 +13,7 @@ import {
   writeFile,
 } from "node:fs/promises"
 import { request as httpRequest } from "node:http"
-import { createServer, type Server, type Socket } from "node:net"
+import { createConnection, createServer, type Server, type Socket } from "node:net"
 import { basename, dirname, join } from "node:path"
 import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
@@ -669,6 +669,41 @@ test("a request that waits until the file names the session of the mod goes out 
   await asks()
   await fileNamesThatSession()
   expect(taken).toEqual(["session.model"])
+})
+
+test("a request that waits goes out at the next short look where another mod posts while the body of a poll is on its way", async () => {
+  const { passes } = heldClock({ holdsLooks: true })
+  const dir = await directory()
+  const handoffFile = join(dir, "session-id")
+  await writeSessionHandoff(handoffFile, "s43")
+  const link = await startModLink({ sessionId: "s43", env: { XDG_RUNTIME_DIR: dir }, handoffFile })
+  links.push(link)
+  const { socketPath } = link
+  await call(socketPath, "POST", MOD_ROUTE_EVENTS, naming("s44"), "mod-one")
+  let sent = 0
+  const taken = (): void => {
+    sent += 1
+  }
+  void outcome(link.request("session.model", undefined, { taken }))
+  await roundTrips(socketPath)
+  const poll = createConnection(socketPath)
+  poll.write(
+    `POST ${MOD_ROUTE_REQUESTS} HTTP/1.1\r\nhost: claude-envoy\r\n${MOD_INSTANCE_HEADER}: mod-one\r\ncontent-length: 2\r\n\r\n`,
+  )
+  await roundTrips(socketPath)
+  const second = await call(socketPath, "POST", MOD_ROUTE_EVENTS, naming("s43"), "mod-two")
+  poll.write("{}")
+  await roundTrips(socketPath)
+  await writeSessionHandoff(handoffFile, "s44")
+  const early = sent
+  passes(MOD_APART_READ_MS)
+  await roundTrips(socketPath)
+  poll.destroy()
+  expect({ second: second.status, early, sent }).toEqual({
+    second: MOD_STATUS_TAKEN,
+    early: 0,
+    sent: 1,
+  })
 })
 
 test("a link whose mod is in another session reads its file more often only while a request waits", async () => {

@@ -9,6 +9,7 @@ go_library(
         "delegation.go",
         "exchange.go",
         "issuer_keys.go",
+        "losses.go",
         "minted.go",
         "old_sessions.go",
         "pane_sessions.go",
@@ -19,8 +20,10 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/oauthstore",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/cipher/accesscount",
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/fold",
         "@com_authelia_provider_oauth2//:oauth2",
         "@com_authelia_provider_oauth2//handler/oauth2",
@@ -49,6 +52,7 @@ go_test(
         "export_test.go",
         "issuer_keys_test.go",
         "legacy_move_handover_test.go",
+        "losses_test.go",
         "old_sessions_test.go",
         "pod_session_test.go",
         "refresh_sweep_test.go",
@@ -62,17 +66,20 @@ go_test(
         "token_claims_test.go",
         "token_facts_test.go",
     ],
-    data = [
+    data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
     ],
     embed = [":oauthstore"],
     services = ["postgres"],
     deps = [
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/cipher/accesscount",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/lockwaittest",
         "//packages/envoy/testpool",
         "@com_authelia_provider_oauth2//:oauth2",
         "@com_authelia_provider_oauth2//compose",

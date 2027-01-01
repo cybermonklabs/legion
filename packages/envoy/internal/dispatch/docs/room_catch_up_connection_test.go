@@ -94,7 +94,7 @@ func (l laggingRoom) roomsPool(t *testing.T) *pgxpool.Pool {
 	if err != nil {
 		t.Fatalf("open the rooms pool: %v", err)
 	}
-	return rooms
+	return rooms.PgxPoolForTest()
 }
 
 func (l laggingRoom) judgePublishedLoss() error {

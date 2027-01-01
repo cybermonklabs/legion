@@ -130,24 +130,26 @@ func TestTheEventStreamRelayUsesTheServersLogger(t *testing.T) {
 	})
 }
 
-// A relay whose wait has begun refuses every later subscribe with SHUTTING_DOWN, though the
-// server's lifetime has not ended, and starts no generation for it: shutdown waits for the
+// A relay whose server stopped admission refuses every later subscribe with SHUTTING_DOWN, though
+// the server's lifetime has not ended, and starts no generation for it: shutdown waits for the
 // relay's goroutines before the pool closes (server.waitBackground), and a generation started once
 // that wait has returned would read the event log while the pool closes.
 func TestASubscribeAfterTheRelayClosedIsRefusedShuttingDown(t *testing.T) {
 	t.Parallel()
 	_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	relay := api.NewEventStreamRelayForTest(testserver.DirectServer(deps), t.Context())
-	testwait.Returns(t, "the relay's wait, with no generation running", relay.Wait)
+	served := testserver.DirectServer(deps)
+	relay := api.NewEventStreamRelayForTest(served, t.Context())
+	*api.ServerEventRelayForTest(served) = relay
+	testwait.Returns(t, "the server's stop and join, with no generation running", testserver.JoinOf(served))
 
 	subscription, err := relay.Subscribe(t.Context(), access.LiveEventsBufferForTest)
 	if err == nil {
 		subscription.Cancel()
-		t.Fatal("a subscribe after the relay's wait began was served; want it refused SHUTTING_DOWN")
+		t.Fatal("a subscribe after the server stopped admission was served; want it refused SHUTTING_DOWN")
 	}
 	var refusal *apicode.Refused
 	if !errors.As(err, &refusal) || refusal.Code != apicode.ShuttingDown {
-		t.Fatalf("a subscribe after the relay's wait began answered %v; want SHUTTING_DOWN", err)
+		t.Fatalf("a subscribe after the server stopped admission answered %v; want SHUTTING_DOWN", err)
 	}
 	if state := relay.StateForTest(); state.Running || state.Starting || state.StartsRead != 0 {
 		t.Fatal("the refused subscribe began a generation of the relay; want none started")

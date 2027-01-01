@@ -15,10 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-// relayExpiry is what a relay's record keeps for the expiry judgement since the relay last started. front outlives a
-// start: the judgement of the start whose first frame carried it can still go on. So does unshown, the last delivery of
-// each message that was withheld from the session: a start that puts messages back in the stream's order goes on with
-// what the pull before it withheld.
+// relayExpiry is what a relay's record keeps for the expiry judgement since the relay last started. front, reported and
+// unshown outlive a start. The judgement of the start whose first frame carried front can still go on, and so can the
+// answer of a registration from before the start that made reported. unshown is the last delivery of each message that
+// was withheld from the session: a start that puts messages back in the stream's order goes on with what the pull before
+// it withheld.
 type relayExpiry struct {
 	streamID  string
 	progress  *session.ExpiryProgress
@@ -28,6 +29,7 @@ type relayExpiry struct {
 	answered  session.ExpiryCandidate
 	unshown   map[uint64]session.ExpiryDelivery
 	front     frontFrame
+	reported  frontReport
 }
 
 // frontFrame is the front gap that a frame carried, and whether the session has answered a message since.
@@ -36,9 +38,14 @@ type frontFrame struct {
 	answered bool
 }
 
+type frontReport struct {
+	key session.ExpiryKey
+	at  uint64
+}
+
 func (record *relayRecord) startExpiryLocked(start bus.SessionConsumerStart, now time.Time) {
 	next := relayExpiry{
-		streamID: start.StreamID, startedAt: now, front: record.expiry.front,
+		streamID: start.StreamID, startedAt: now, front: record.expiry.front, reported: record.expiry.reported,
 		progress: session.StartExpiryProgress(start.ExpiryPosition(), start.PriorCreated, record.expiry.progress),
 	}
 	if record.expiry.streamID == start.StreamID {
@@ -84,6 +91,29 @@ func (m *sessionRelays) frontAnswered(sessionID string, key session.ExpiryKey) b
 		}
 	}
 	return false
+}
+
+func (m *sessionRelays) frontReported(run *relayRun, key session.ExpiryKey, at uint64) {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	if run.relay != nil {
+		run.relay.expiry.reported = frontReport{key: key, at: at}
+	}
+}
+
+func (m *sessionRelays) frontsReportedAfter(sessionID string, heard uint64) []session.ExpiryKey {
+	if heard == 0 {
+		return nil
+	}
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	var reported []session.ExpiryKey
+	for record := range m.records {
+		if record.sessionID == sessionID && record.expiry.reported.at > heard {
+			reported = append(reported, record.expiry.reported.key)
+		}
+	}
+	return reported
 }
 
 // shownMail is a message that a relay is about to show, as one whose loss the session is told of. Its Shown names this

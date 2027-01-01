@@ -288,7 +288,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       const { kind } = await settled<{ readonly kind: string }>(() =>
         store.appendIf(binding, batch, may)
       );
-      return kind === "refused" ? await view() : undefined;
+      return kind !== "refused";
     },
   });
 

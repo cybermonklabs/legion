@@ -159,6 +159,7 @@ var (
 	// TokenProjectsInvalid is a personal token's list of projects past its bound, naming a project
 	// the minting credential does not see, or on a read-only token.
 	TokenProjectsInvalid = Condition{"token projects invalid"}
-	// TokenProjectsMissing is a restricted member's personal token that lists no project.
-	TokenProjectsMissing = Condition{"restricted member's token lists no project"}
+	// TokenProjectsMissing is a personal token that lists no project and has to: a restricted
+	// member's, or a writing one that a personal token that lists projects makes or widens.
+	TokenProjectsMissing = Condition{"token has to list a project and lists none"}
 )

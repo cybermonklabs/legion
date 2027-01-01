@@ -466,7 +466,7 @@ func TestExpectEmptyGuardKeepingItsReadWritesNothingOverAMarker(t *testing.T) {
 func TestExpectEmptyGuardKeepsItsAttemptDispositionWhenAReadFails(t *testing.T) {
 	t.Parallel()
 	const stream, subject = "GUARD_FAILED_READ", "guard.failed.read"
-	const failed = `{"error":{"code":503,"err_code":10008,"description":"guard read unavailable"}}`
+	const failed = `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":503,"err_code":10008,"description":"guard read unavailable"}}`
 	absent := InfoOf(stream, `"total":0,"state":{"messages":0},"cluster":{"leader":"n1"}`)
 	listed := InfoOf(stream, `"total":1,"state":{"messages":1,"subjects":{"guard.failed.read":1}},"cluster":{"leader":"n1"}`)
 	for _, row := range []struct {

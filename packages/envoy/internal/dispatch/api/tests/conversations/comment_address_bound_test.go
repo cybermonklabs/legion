@@ -10,7 +10,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -47,24 +48,24 @@ func TestACommentOwnedByALongRefKeyLeavesOutItsTuple(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	stored, err := core.CommentStoredForTest(ctx, tx, commentID, author, time.Now().UTC(), graphstore.VisibilityProject, nil, &artifactID, "CB", nil)
+	stored, err := conversationkit.CommentStoredForTest(ctx, tx, commentID, author, time.Now().UTC(), graphstore.VisibilityProject, nil, &artifactID, "CB", nil)
 	if err != nil {
 		t.Fatalf("read what the comment states: %v", err)
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		graphstore.QueueNodes(b, core.CommentStoreWriteWrittenForTest(&stored))
+		graphstore.QueueNodes(b, conversationkit.CommentStoreWriteWrittenForTest(&stored))
 		return nil
 	}); err != nil {
 		t.Fatalf("write the comment's node: %v", err)
 	}
-	nodeKind, nodeAddress := core.CommentStoreWriteRowNodeForTest(stored)
+	nodeKind, nodeAddress := conversationkit.CommentStoreWriteRowNodeForTest(stored)
 	if _, err := tx.Exec(ctx, `
 		insert into comments (id, artifact_id, author, body, node_kind, node_address)
 		values ($1::uuid, $2::uuid, '{"kind":"user","id":"alice"}', 'A remark on a long-keyed document.', $3, $4)
 	`, commentID, artifactID, nodeKind, nodeAddress); err != nil {
 		t.Fatalf("insert the comment row: %v", err)
 	}
-	if err := graphstore.Caused(ctx, tx, core.CommentStoreWriteWrittenForTest(&stored), graphstore.NoEvent); err != nil {
+	if err := graphstore.Caused(ctx, tx, conversationkit.CommentStoreWriteWrittenForTest(&stored), graphstore.NoEvent); err != nil {
 		t.Fatalf("state what the comment is: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -103,12 +104,12 @@ func TestACommentWhoseAuthorIsASessionPastTheBoundLeavesOutItsNode(t *testing.T)
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	stored, err := core.CommentStoredForTest(ctx, tx, commentID, author, at, graphstore.VisibilityProject, nil, nil, "CA", nil)
+	stored, err := conversationkit.CommentStoredForTest(ctx, tx, commentID, author, at, graphstore.VisibilityProject, nil, nil, "CA", nil)
 	if err != nil {
 		t.Fatalf("read what the comment states: %v", err)
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		graphstore.QueueNodes(b, core.CommentStoreWriteWrittenForTest(&stored))
+		graphstore.QueueNodes(b, conversationkit.CommentStoreWriteWrittenForTest(&stored))
 		return nil
 	}); err != nil {
 		t.Fatalf("write the comment's node: %v", err)
@@ -119,7 +120,7 @@ func TestACommentWhoseAuthorIsASessionPastTheBoundLeavesOutItsNode(t *testing.T)
 	`, commentID, issue.Key, `{"kind":"session","id":"`+pastSession+`"}`, graphstore.KindComment, at); err != nil {
 		t.Fatalf("insert the comment row: %v", err)
 	}
-	if err := graphstore.Caused(ctx, tx, core.CommentStoreWriteWrittenForTest(&stored), graphstore.NoEvent); err != nil {
+	if err := graphstore.Caused(ctx, tx, conversationkit.CommentStoreWriteWrittenForTest(&stored), graphstore.NoEvent); err != nil {
 		t.Fatalf("state what the comment is: %v", err)
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {

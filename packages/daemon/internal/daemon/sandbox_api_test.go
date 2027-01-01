@@ -702,6 +702,10 @@ func (a *issueSandboxAPI) requireServed(t *testing.T) {
 }
 
 func (a *issueSandboxAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if pod, evicting := kubeEviction(r.URL.Path); evicting && r.Method == http.MethodPost {
+		a.evict(w, r, pod)
+		return
+	}
 	resource, name, ok := kubePath(r.URL.Path)
 	if !ok {
 		a.unserved(w, r)
@@ -764,6 +768,52 @@ func kubePath(path string) (resource, name string, ok bool) {
 		return "", "", false
 	}
 	return "", "", false
+}
+
+// kubeEviction reads the path of a pod's eviction subresource, which the daemon posts to evict a pod.
+func kubeEviction(path string) (pod string, ok bool) {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	for i, part := range parts {
+		if part != "namespaces" || i+2 >= len(parts) {
+			continue
+		}
+		rest := parts[i+2:]
+		if len(rest) == 3 && rest[0] == "pods" && rest[2] == "eviction" {
+			return rest[1], true
+		}
+		return "", false
+	}
+	return "", false
+}
+
+// evict serves an eviction as the API server does with no disruption budget: the pod of that name
+// goes when the eviction's UID precondition names it, a 409 answers another UID and a 404 no pod.
+func (a *issueSandboxAPI) evict(w http.ResponseWriter, r *http.Request, name string) {
+	var eviction struct {
+		DeleteOptions *metav1.DeleteOptions `json:"deleteOptions"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&eviction); err != nil && err != io.EOF {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	a.mu.Lock()
+	object, ok := a.objects["pods"][name]
+	if !ok {
+		a.mu.Unlock()
+		kubeStatus(w, http.StatusNotFound, metav1.StatusReasonNotFound)
+		return
+	}
+	meta, _ := object["metadata"].(map[string]any)
+	if o := eviction.DeleteOptions; o != nil && o.Preconditions != nil && o.Preconditions.UID != nil && string(*o.Preconditions.UID) != meta["uid"] {
+		a.mu.Unlock()
+		kubeStatus(w, http.StatusConflict, metav1.StatusReasonConflict)
+		return
+	}
+	a.deleteLocked("pods", name)
+	a.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: "Success", Code: http.StatusCreated})
 }
 
 func kubeStatus(w http.ResponseWriter, code int, reason metav1.StatusReason) {

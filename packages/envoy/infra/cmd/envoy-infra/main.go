@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/infra/seed"
 	"github.com/sjawhar/envoy/infra/topology"
 	"github.com/sjawhar/envoy/infra/waitingmetrics"
+	"github.com/sjawhar/envoy/internal/intake/queue"
 )
 
 var version = "0.0.0-dev"
@@ -50,6 +51,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	if len(args) > 0 && args[0] == "buckets" {
 		return buckets.Command(ctx, args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "intake" {
+		return runIntake(ctx, args[1:], stdout, stderr, queue.Open)
+	}
 	if len(args) > 0 && args[0] == "routes" {
 		return routes.Command(ctx, args[1:], stdout, stderr, open)
 	}
@@ -62,6 +66,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	if len(args) > 0 && args[0] == "accounts-compare" {
 		return accountgate.Command(ctx, args[1:], stdout, stderr, openCluster)
 	}
+	if len(args) > 0 && args[0] == "aws-role-token" {
+		return runAWSRoleToken(ctx, args[1:], stderr)
+	}
 	if len(args) == 1 && args[0] == "--version" {
 		if _, err := fmt.Fprintln(stdout, version); err != nil {
 			stderrf(stderr, "envoy-infra: could not print the version: %v\n", err)
@@ -71,18 +78,20 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	}
 	help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 	if !help {
-		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, routes, topology, census, waiting-items-metrics, barrier-read, step-read or accounts-compare, or --version alone\n")
+		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, intake, routes, topology, census, waiting-items-metrics, barrier-read, step-read, accounts-compare, aws-role-token, or --version alone\n")
 	}
 	stderrf(stderr, "usage: envoy-infra --version\n")
 	seed.Command(ctx, []string{"--help"}, stdout, stderr, stores)
 	render.Command([]string{"--help"}, stdout, stderr)
 	buckets.Command(ctx, []string{"--help"}, stdout, stderr)
+	stderrf(stderr, "%s", resendUsage)
 	routes.Command(ctx, []string{"--help"}, stdout, stderr, open)
 	topology.Command(ctx, []string{"--help"}, stdout, stderr)
 	census.Usage(stderr)
 	waitingmetrics.Command(ctx, []string{"--help"}, stderr)
 	barrierread.Command(ctx, "barrier-read", []string{"--help"}, stdout, stderr, openStack)
 	accountgate.Command(ctx, []string{"--help"}, stdout, stderr, openCluster)
+	awsRoleTokenUsage(stderr)
 	if help {
 		return 0
 	}
