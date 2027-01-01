@@ -21,12 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// callersOnPrivate are the callers every mount is sent on a server whose projects are private, with
-// read-only on every GET, and callersOnPublic those it is sent on one whose projects are public.
-// They tell each mount's rule from every kind of rule that any caller of callerfixture.CapturedCallers tells it
-// from (tellsTheRule). session-none and service-account-unlisted tell no two rules apart: no other
-// test sends every route a live credential that Dispatch admits nowhere.
 var (
+	// session-none and service-account-unlisted tell no two rules apart: no other test sends every route a
+	// live credential that Dispatch admits nowhere.
 	callersOnPrivate = []string{"none", "cookie", "shared", "personal-person-approve", "service-only", "account-entry", "approve-only",
 		"daemon-other", "service-account-listed", "restricted", "daemon", "session-none", "service-account-unlisted"}
 	callersOnPublic = []string{"shared", "personal-person", "job", "account-entry", "restricted"}
@@ -126,33 +123,13 @@ func callerKindProblems(chosen map[string]string, mounts []callerfixture.CallerM
 	for _, mount := range mounts {
 		byKind[callerMountKind(mount)] = append(byKind[callerMountKind(mount)], mount)
 	}
-	rank := func(mount callerfixture.CallerMount) int {
-		switch {
-		case !strings.HasPrefix(mount.Pattern, "/api/v2"):
-			return 2
-		case slices.Contains(going, mount.Name()):
-			return 1
-		}
-		return 0
-	}
 	var problems []string
 	for _, kind := range slices.Sorted(maps.Keys(byKind)) {
 		held, named := chosen[kind]
 		if slices.ContainsFunc(byKind[kind], func(mount callerfixture.CallerMount) bool { return mount.Name() == held }) {
 			continue
 		}
-		next := slices.MinFunc(byKind[kind], func(one, other callerfixture.CallerMount) int {
-			if of := cmp.Compare(rank(one), rank(other)); of != 0 {
-				return of
-			}
-			if one.Whole != other.Whole {
-				if one.Whole {
-					return -1
-				}
-				return 1
-			}
-			return strings.Compare(one.Name(), other.Name())
-		})
+		next := nextCallerKindMount(byKind[kind], going)
 		problem := fmt.Sprintf("callerKindMounts names no mount for the kind %s: name %s", kind, next.Name())
 		if named {
 			problem = fmt.Sprintf("callerKindMounts names %s for the kind %s, and no deployed route has that name and that kind: name %s in its place", held, kind, next.Name())
@@ -170,7 +147,30 @@ func callerKindProblems(chosen map[string]string, mounts []callerfixture.CallerM
 	return problems
 }
 
-// callerSentTo says whether the server sends the mount this caller.
+func nextCallerKindMount(ofKind []callerfixture.CallerMount, going []string) callerfixture.CallerMount {
+	rank := func(mount callerfixture.CallerMount) int {
+		switch {
+		case !strings.HasPrefix(mount.Pattern, "/api/v2"):
+			return 2
+		case slices.Contains(going, mount.Name()):
+			return 1
+		}
+		return 0
+	}
+	return slices.MinFunc(ofKind, func(one, other callerfixture.CallerMount) int {
+		if of := cmp.Compare(rank(one), rank(other)); of != 0 {
+			return of
+		}
+		if one.Whole != other.Whole {
+			if one.Whole {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(one.Name(), other.Name())
+	})
+}
+
 func callerSentTo(kind callerfixture.CapturedCaller, server callerfixture.CallerServer, mount callerfixture.CallerMount) bool {
 	switch {
 	case kind.Only != nil:
@@ -199,11 +199,6 @@ func callerRulesOf(mounts []callerfixture.CallerMount) []routing.Caller {
 	return rules
 }
 
-// tellsTheRule gives the mount's route the rule of each other kind that Register takes on it, and
-// asks the router what it then answers. Where that is another answer than the route's own to any
-// caller, it must be one to a caller the mount is sent. The callers that a server of public
-// projects sends are asked while the mount's projects are public, so a mount's private world alone
-// asks for both.
 func (run *callerRun) tellsTheRule(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, built callerfixture.CallerBuilt) {
 	t.Helper()
 	own := callerMountRule(mount)
@@ -216,6 +211,8 @@ func (run *callerRun) tellsTheRule(t *testing.T, w *callerfixture.CallerWorld, m
 		if len(others) == 0 {
 			break
 		}
+		// A mount's private world asks for the callers of a server of public projects too, so its projects
+		// are public while it does.
 		callerShowProjects(t, w, built.Target.Projects, asked.public)
 		callers := slices.DeleteFunc(slices.Clone(callerfixture.CapturedCallers()), func(kind callerfixture.CapturedCaller) bool {
 			return kind.Only != nil && !slices.Contains(kind.Only, mount.Name()) || callerSentTo(kind, callerfixture.CallerServer{Public: asked.public}, mount) != asked.sent
