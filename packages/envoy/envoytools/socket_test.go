@@ -124,6 +124,65 @@ func TestRoleSetNamesTheRoleAndTheReleasedOne(t *testing.T) {
 	}
 }
 
+func sessionReadsBefore(t *testing.T, requests []agentsockettest.Request, method, path string) (before, after int) {
+	t.Helper()
+	at := slices.IndexFunc(requests, func(r agentsockettest.Request) bool { return r.Method == method && r.Path == path })
+	if at < 0 {
+		t.Fatalf("the socket saw no %s %s among %d requests", method, path, len(requests))
+	}
+	for i, r := range requests {
+		if r.Method == http.MethodGet && r.Path == "/session" {
+			if i < at {
+				before++
+			} else {
+				after++
+			}
+		}
+	}
+	return before, after
+}
+
+func TestARoleClaimGivesTheTopicsThatTheSocketListsAfterTheClaim(t *testing.T) {
+	agentInbox := `{"topic":"notifications.agent.` + sessionA + `","source":"both"}`
+	before := socketSession(sessionA, `,"topics":[`+agentInbox+`],"refused":[]`)
+	claim := agentsockettest.Answer{Body: `{"role":"capture-free","warnings":[]}`}
+	probe := envoyopstest.New(t).WithSocket(t, "", before)
+	probe.Socket.Script(http.MethodPost, "/role", claim)
+	succeed(t, open(t, probe), "envoy_role_set", map[string]any{"role": "capture-free"})
+	reads, _ := sessionReadsBefore(t, probe.Socket.Requests(), http.MethodPost, "/role")
+	if reads == 0 {
+		t.Fatal("the claim read no GET /session before its POST /role, so the reads after it cannot be told apart: UNKNOWN")
+	}
+	for _, tc := range []struct{ name, after, want string }{
+		{"the role's topic", socketSession(sessionA, `,"role":"capture-free","topics":[`+agentInbox+`,{"topic":"notifications.role.capture-free","source":"both"}],"refused":[]`).Body,
+			`{"session_id":"` + sessionA + `","machine_id":"pod-3f","dir":"/work/src/legion","topics":["notifications.agent.` + sessionA + `","notifications.role.capture-free"],"role":"capture-free"}`},
+		{"another session after the claim", agentsockettest.Session(sessionB, `,"connected":true,"topics":[],"refused":[]`).Body, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := envoyopstest.New(t).WithSocket(t, "", append(slices.Repeat([]agentsockettest.Answer{before}, reads), agentsockettest.Answer{Body: tc.after})...)
+			r.Socket.Script(http.MethodPost, "/role", claim)
+			text, failed := call(t, open(t, r), "envoy_role_set", map[string]any{"role": "capture-free"})
+			if tc.want != "" {
+				if failed {
+					t.Fatalf("envoy_role_set: %q; want a result", text)
+				}
+				sameJSON(t, "envoy_role_set after the claim", text, tc.want)
+			} else if lines := strings.Split(text, "\n"); !failed || !strings.HasPrefix(lines[0], "SESSION_CHANGED: ") || !slices.Contains(lines, "Applied: yes") {
+				t.Errorf("envoy_role_set when the read after the claim names another session: %q (error %t); want a SESSION_CHANGED error (spec R10) that says the claim applied", text, failed)
+			}
+			if _, after := sessionReadsBefore(t, r.Socket.Requests(), http.MethodPost, "/role"); after != 1 {
+				t.Errorf("%d GET /session after the POST /role; want the one read that gives the topics after the claim", after)
+			}
+			if writes := r.SocketRequests("/role"); len(writes) != 1 {
+				t.Errorf("%d role writes, want one", len(writes))
+			}
+			if contacts := r.Listener.Requests(); len(contacts) != 0 {
+				t.Errorf("a socket claim made listener requests: %v", contacts)
+			}
+		})
+	}
+}
+
 func TestTheReplyAddressNamesDirectSendsAndWhoami(t *testing.T) {
 	for _, tc := range agentsockettest.ReplyAddressCases(sessionA, listenerclienttest.TaskAlias(sessionA, "task")) {
 		t.Run(tc.Name, func(t *testing.T) {
