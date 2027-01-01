@@ -3,7 +3,6 @@ package graphkit
 import (
 	"context"
 	"errors"
-
 	"fmt"
 	"math"
 
@@ -229,11 +228,12 @@ func (s *Server) blockWithText(ctx context.Context, who model.Actor, address str
 		return node, true, err
 	}
 	text, held, err := s.owedBlockText(ctx, node.Parent.ID, node.ChangedVersion, node.BlockID)
-	if err != nil {
+	var unreadable *refs.UnreadableVersionError
+	if err != nil && !errors.As(err, &unreadable) {
 		return model.GraphNode{}, false, err
 	}
 	if !held {
-		return model.GraphNode{}, false, BlockIndexOwed(node.Document, node.Ref, node.ChangedVersion)
+		return model.GraphNode{}, false, core.BlockIndexOwed(node.Document, node.Ref, node.ChangedVersion)
 	}
 	node.Text = text
 	err = refs.KeepUnchangedVersion(ctx, pool, &node)

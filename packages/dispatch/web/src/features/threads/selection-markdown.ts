@@ -329,7 +329,7 @@ export function readSelectionMarkdown(range: Range, root: Node) {
     const authored = anchor.getAttribute("data-dispatch-authored-link");
     const chip = authored === null ? null : anchor.querySelector(".dispatch-reference");
     const reference = anchor.getAttribute("data-dispatch-ref");
-    const linked = anchor.querySelector(LINKED_PICTURE);
+    const linked = anchor.matches(LINKED_PICTURE) ? anchor : anchor.querySelector(LINKED_PICTURE);
     if (
       reference !== null &&
       linked === null &&
@@ -344,7 +344,9 @@ export function readSelectionMarkdown(range: Range, root: Node) {
       (authored || anchor.getAttribute("href") || reference || "");
     const target = linked !== null && authored === null ? (reference ?? address) : address;
     const href = linked === null && target.startsWith("/") ? target : readerAddress(target, anchor);
-    const image = linked?.hasChildNodes() ? linked.querySelector("img") : linked;
+    const image =
+      linked?.querySelector("img") ??
+      (linked === anchor || !linked?.hasChildNodes() ? linked : null);
     if (linked !== null && image !== null && range.intersectsNode(image)) {
       const source =
         linked.getAttribute("data-dispatch-picture") ??
@@ -355,7 +357,11 @@ export function readSelectionMarkdown(range: Range, root: Node) {
         image.getAttribute("alt") ?? linked.getAttribute("data-picture-caption") ?? ""
       );
       const picture = `![${alt}](${destination(readerAddress(source, image))})`;
-      writer.append(href === "" ? picture : `[${picture}](${destination(href)})`, ctx, anchor);
+      writer.append(
+        linked === anchor || href === "" ? picture : `[${picture}](${destination(href)})`,
+        ctx,
+        anchor
+      );
       return;
     }
     const picture = anchor.querySelector("img");

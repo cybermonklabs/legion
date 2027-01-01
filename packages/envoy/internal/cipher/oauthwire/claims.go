@@ -208,13 +208,13 @@ type Claims struct {
 	// Member is the word member of the token's rights (native.TokenAnswer), "" where the token's
 	// request did not ask for it or nobody can tell.
 	//
-	// The word grants nothing by itself: the sign-in at the hub compares a full with what it finds about
-	// the token's person then (projectaccess.Members). A machine that writes with the key that a person,
-	// or a person's machine, enrolled for the session has the word of that person (HeldFor). Its token
-	// names no person, so no sign-in compares that word, and it stands until the token ends. Such a
-	// machine has no word where the name of its session belongs to a machine that no entry lists, and no
-	// pane registration names the person, since nobody can tell then whom that one acts for. An actor has
-	// none either, because its renewal has no form to ask in, and its context id would change there.
+	// The word stands until the token ends, and a loss that limits the person ends it
+	// (oauthstore.Store.EndLost). A machine that writes with the key that a person, or a person's machine,
+	// enrolled for the session has the word of that person (HeldFor), though its token names no person.
+	// Such a machine has no word where the name of its session belongs to a machine that no entry lists,
+	// and no pane registration names the person, since nobody can tell then whom that one acts for. An
+	// actor has none either, because its renewal has no form to ask in, and its context id would change
+	// there.
 	//
 	// A person about whom Dispatch gives no answer gets a refusal in place of a token without the word:
 	// such a token counts as a limited person's, so each outage of Dispatch would take the public
