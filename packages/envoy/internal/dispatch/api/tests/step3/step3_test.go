@@ -1,6 +1,6 @@
 //go:build testhooks
 
-package search_test
+package step3_test
 
 import (
 	"cmp"
@@ -230,6 +230,7 @@ func (b *step3Bench) empty() {
 		b.exec("read more than the machine's memory", `select pg_prewarm($1::regclass, 'read')`, b.flood)
 		return
 	}
+	b.exec("write the changed pages to disk", `checkpoint`)
 	b.exec("empty the operating system's cache", `do $$
 		declare path text;
 		begin
@@ -533,7 +534,7 @@ func step3MadeUp(t *testing.T) (http.Handler, *store.Store, []step3Search) {
 	for _, query := range queries {
 		vectors[query] = apitest.QueryVector()
 	}
-	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CutStatementBound: cutRoutedStatementBound, Embedder: &apitest.FakeEmbedder{Vectors: vectors}})
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CutStatementBound: 66 * time.Second, Embedder: &apitest.FakeEmbedder{Vectors: vectors}})
 	apitest.CreateTestProject(t, handler, "STPA", "STPB", "STPC")
 	ctx := t.Context()
 	run := func(what, sql string, args ...any) {
@@ -691,6 +692,7 @@ func TestStep3(t *testing.T) {
 	super := step3One[bool](b, "the login", `select rolsuper from pg_roles where rolname = current_user`)
 	b.t.Logf("PostgreSQL %s; superuser %t; shared_buffers %s", step3One[string](b, "the server", `show server_version`), super, step3One[string](b, "the cache", `show shared_buffers`))
 	if super {
+		b.t.Logf("the server's machine: %s", step3One[string](b, "the machine's memory", `select (regexp_match(pg_read_file('/proc/meminfo'), 'MemTotal: *([0-9]+ kB)'))[1] || ' of memory, ' || (select count(*) from regexp_matches(pg_read_file('/proc/cpuinfo'), 'processor\s*:', 'g')) || ' processors'`))
 		b.exec("the time of each read", `do $$ begin execute format('alter database %I set track_io_timing = on', current_database()); end $$`)
 		b.exec("the cache's functions", `create extension if not exists pg_buffercache; create extension if not exists pg_prewarm`)
 	}

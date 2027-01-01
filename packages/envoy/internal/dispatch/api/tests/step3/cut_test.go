@@ -1,6 +1,6 @@
 //go:build testhooks
 
-package search_test
+package step3_test
 
 import (
 	"bufio"
