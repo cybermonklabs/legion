@@ -271,9 +271,7 @@ func (d *intakeDelivery) publishHandBack(msg *natsgo.Msg, after time.Duration) b
 	callNATS(d.tuning, "hand a message back for redelivery", func() (struct{}, error) {
 		defer func() {
 			written()
-			d.mu.Lock()
 			d.handBacks.Done()
-			d.mu.Unlock()
 		}()
 		if err := msg.NakWithDelay(after); err != nil {
 			return struct{}{}, err
