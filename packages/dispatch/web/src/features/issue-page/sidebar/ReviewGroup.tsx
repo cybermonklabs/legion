@@ -53,7 +53,7 @@ export function ReviewGroup({
               keepActionsTogether
               layout="contents"
               quietActions
-              showActions={requested.includes(documentArtifact.id)}
+              showActions={approval?.state === "awaiting" || approval?.state === "stale"}
               size="compact"
               variant="header"
             />
