@@ -309,10 +309,7 @@ const (
 	graphStopConnection = "no connection of the shared pool came within the bound"
 )
 
-const (
-	graphPassReserve         = 2
-	meaningGraphFirstTryWait = time.Second
-)
+const graphPassReserve = 2
 
 func noGraphBuildWatch(context.Context) (*pgx.Conn, func(), error) {
 	return nil, nil, errors.New("the shared pool is too small for a lock watch beside each meaning graph build")
@@ -408,7 +405,7 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 	if state == searchIndexValid {
 		return graphLaunch{}, nil
 	}
-	recorded, err := p.recordFirstTry(ctx, graph)
+	recorded, err := p.s.recordMeaningGraphFirstTry(poolguard.ForConcurrentWorker(ctx), graph.Project, graph.Partition, build.Index)
 	if errors.Is(err, errFirstTryNoConnection) {
 		return graphLaunch{stop: graphStopConnection}, nil
 	}
@@ -485,19 +482,6 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 		done <- graphReturn{backend: backend, err: err}
 	}()
 	return graphLaunch{started: true, backend: backend}, nil
-}
-
-func (p *graphPass) recordFirstTry(ctx context.Context, graph plannedGraph) (recorded bool, err error) {
-	if graph.Project != "" {
-		return p.s.recordMeaningGraphFirstTry(poolguard.ForConcurrentWorker(ctx), graph.Project, graph.Partition, graph.Index.Index)
-	}
-	err = coordinatorStatement(ctx, p.coordinator, 0, func() error {
-		return meaningVectorStepOn(ctx, p.coordinator, func(tx pgx.Tx) (err error) {
-			recorded, err = recordMeaningGraphFirstTryInTx(ctx, tx, "", graph.Partition, graph.Index.Index)
-			return err
-		})
-	})
-	return recorded, err
 }
 
 func (s *Store) deferGraphsToOwedIndexes(ctx context.Context, q Queryer, within time.Duration) error {

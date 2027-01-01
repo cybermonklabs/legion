@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -164,6 +165,8 @@ func (s *Store) settleMeaningGraphFirstTries(ctx context.Context) error {
 	return nil
 }
 
+const meaningGraphFirstTryWait = time.Second
+
 var errFirstTryNoConnection = errors.New("no connection of the shared pool came for the first try of a meaning graph")
 
 func (s *Store) recordMeaningGraphFirstTry(ctx context.Context, project, partition, graph string) (recorded bool, err error) {
@@ -172,6 +175,9 @@ func (s *Store) recordMeaningGraphFirstTry(ctx context.Context, project, partiti
 		Name: "meaning-graph-first-try", Subject: graph, GiveWay: meaningVectorGiveWay, Wait: meaningGraphFirstTryWait,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
 			opened = true
+			if project == "" {
+				return nil
+			}
 			return LockOwner(ctx, tx, ProjectOwner(project))
 		},
 		Work: func(ctx context.Context, tx pgx.Tx) (err error) {

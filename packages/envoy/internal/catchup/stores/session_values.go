@@ -44,13 +44,14 @@ func (g StoredGap) malformed() bool {
 		g.LastLost > native.JSONSequenceMax || g.Since < 0 || (g.To != "" && !validSession(g.To))
 }
 
-// Numbered is a number of a copy with what stands beside it: the notice of a refusal, or since when a server must be
-// asked. LogID is set only where LogSeq counts under another log than the record's.
+// Numbered is a number of a copy with what stands beside it: the notice of a refusal and whether its sender has been
+// told, or since when a server must be asked. LogID is set only where LogSeq counts under another log than the record's.
 type Numbered struct {
 	Seq     uint64 `json:"seq"`
 	LogSeq  uint64 `json:"log_seq,omitempty"`
 	LogID   string `json:"log_id,omitempty"`
 	Notice  string `json:"notice,omitempty"`
+	Told    bool   `json:"told,omitempty"`
 	Since   int64  `json:"since,omitempty"`
 	GivenAt int64  `json:"given_at,omitempty"`
 
