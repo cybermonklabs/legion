@@ -541,7 +541,7 @@ func TestRecordGroupKeepsFirstReadinessEvidenceAfterPruningItsProposals(t *testi
 		t.Fatal(err)
 	}
 	record(t, s, group(t, pool, repo, now.Add(time.Second)))
-	_, held, err := s.FirstReadiness(ctx, repo, []int{7})
+	held, err := s.FirstReadiness(ctx, repo, []int{7})
 	if err != nil || len(held) != 1 || held[0].ReadyAt == nil || held[0].HistoryIncomplete {
 		t.Fatalf("readiness while the pull request is open again = %+v, err %v; want complete readiness", held, err)
 	}
@@ -571,7 +571,7 @@ func TestRecordGroupKeepsFirstReadinessEvidenceAfterPruningItsProposals(t *testi
 		where p.repo=$1 and p.number=7`, storedRepo, repo).Scan(&incomplete, &newReady); err != nil || !incomplete || newReady {
 		t.Errorf("reopened first readiness: incomplete=%t newly ready=%t err=%v, want incomplete without a fresh timestamp", incomplete, newReady, err)
 	}
-	_, readiness, err := s.FirstReadiness(ctx, repo, []int{7})
+	readiness, err := s.FirstReadiness(ctx, repo, []int{7})
 	if err != nil || len(readiness) != 1 || !readiness[0].HistoryIncomplete || readiness[0].ReadyAt != nil {
 		t.Errorf("reopened readiness under normalised spelling = %+v, err %v; want incomplete without a fresh timestamp", readiness, err)
 	}

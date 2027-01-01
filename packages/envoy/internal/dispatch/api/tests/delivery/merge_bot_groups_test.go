@@ -149,7 +149,8 @@ func TestMergeBotFirstReadinessPreservesTheFirstRankAndExpiredHistory(t *testing
 		t.Fatalf("record first group: %t %v", recorded, err)
 	}
 	floor := g
-	floor.ID, floor.PassAt, floor.BaseSHA, floor.Members = uuid.Must(uuid.NewV7()), now.Add(-31*24*time.Hour), "floor", nil
+	floor.ID, floor.PassAt, floor.BaseSHA = uuid.Must(uuid.NewV7()), now.Add(-31*24*time.Hour), "floor"
+	floor.Members = []mergebot.Member{{Number: 10, Head: "head-10", Rank: rank}}
 	floor.Judgement = storetest.Judgement(t, database.Pool, floor.PassAt)
 	if recorded, err := bot.RecordGroup(t.Context(), floor); err != nil || !recorded {
 		t.Fatalf("record carried group: %t %v", recorded, err)
@@ -212,6 +213,10 @@ func TestMergeBotFirstReadinessPreservesTheFirstRankAndExpiredHistory(t *testing
 			len(state.ActiveStagings) != 1 || state.ActiveStagings[0].ID != stagingID.String() {
 			t.Fatalf("merge bot state as %s = first group at %s, group %+v, stagings %+v, want %s, %s and %s",
 				login, state.FirstGroupAt, state.GroupAt, state.ActiveStagings, first, floor.ID, stagingID)
+		}
+		if member := state.GroupAt.Members; len(member) != 1 || member[0].Number != 10 ||
+			login == "alice" && member[0].Rank.BoardRank != "first-rank" || login == "bob" && (member[0].Rank.BoardRank != "" || member[0].Rank.IssueKey != "") {
+			t.Errorf("proposal members at the start as %s = %+v, want #10 with PRIV's rank for alice alone", login, member)
 		}
 		response = apitest.DispatchRequest(t, handler, http.MethodGet, readinessPath, nil, login)
 		if response.Code != http.StatusOK {

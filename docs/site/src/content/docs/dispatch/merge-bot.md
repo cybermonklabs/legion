@@ -1139,10 +1139,14 @@ The [HTTP API reference](/legion/dispatch/reference/api/) describes each operati
   see every project reads no test name there: no record proves which pull requests a run tested.
   Both `/groups` and `/shadow` return HTTP 410 `MERGE_BOT_DAY_NOT_KEPT` for a UTC day wholly before the
   cutoff.
-- `GET /api/internal/merges?kind=first_readiness`, for `merge-bot-check` alone, reads retained
-  first-readiness evidence in `repo` for up to 100 comma-separated pull request `numbers`. The
-  optional `at` parameter reads the proposal and active stagings at an audit window's start. Ranks
-  follow the same visibility as the day routes.
+- `GET /api/internal/merge-bot/first-readiness`, for `merge-bot-check` alone, reads retained
+  first-readiness evidence in `repo` for 1 to 100 comma-separated pull request `numbers`; both keys
+  are required. The answer is `{items, total, next}`: one item for each requested pull request with
+  a record, and `next` is always null. Ranks follow the same visibility as the day routes.
+- `GET /api/internal/merge-bot/state`, for `merge-bot-check` alone, reads what the merge bot held
+  in `repo` at `at`, an RFC 3339 time (both keys required): the first group's pass time, the
+  proposal at that time and the stagings in progress. A time before the cutoff returns HTTP 410
+  `MERGE_BOT_DAY_NOT_KEPT`.
 - `GET /api/v2/merge-bot/staging` reads stagings started on that day, including later pushes and
   terminal updates; with `by=ended` it reads instead the stagings that ended on that day, whatever
   day they started. It returns an empty list when none started (or ended). Departure test details

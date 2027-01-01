@@ -25,13 +25,21 @@ type FirstReadiness struct {
 	HistoryIncomplete bool
 }
 
-func (s *Store) FirstReadiness(ctx context.Context, repo string, numbers []int) (*time.Time, []FirstReadiness, error) {
+// FirstGroupAt is the pass time of repo's first group, which the judgement mark keeps after the
+// retention prunes that group; nil when repo has no group.
+func (s *Store) FirstGroupAt(ctx context.Context, repo string) (*time.Time, error) {
 	var firstGroupAt *time.Time
 	if err := s.pool.QueryRow(ctx, `select first_group_at from merge_bot_marks where repo=$1 and kind='judgement'`, repo).Scan(&firstGroupAt); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil, err
+		return nil, err
 	}
+	return firstGroupAt, nil
+}
+
+// FirstReadiness is the retained first readiness of each of numbers in repo that has a record, or
+// whose readiness history expired, in number order.
+func (s *Store) FirstReadiness(ctx context.Context, repo string, numbers []int) ([]FirstReadiness, error) {
 	if len(numbers) == 0 {
-		return firstGroupAt, []FirstReadiness{}, nil
+		return []FirstReadiness{}, nil
 	}
 	rows, err := s.pool.Query(ctx, `select q.number,r.first_ready_at,r.first_ready_group,r.rank,r.first_unknown_at,r.first_unknown_group,
 		coalesce(r.first_unknown_reason,''),r.first_rank_at,r.first_rank,coalesce(p.incomplete,false)
@@ -44,7 +52,7 @@ func (s *Store) FirstReadiness(ctx context.Context, repo string, numbers []int) 
 		) p on true
 		where r.number is not null or p.incomplete order by q.number`, repo, numbers)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	answer, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (FirstReadiness, error) {
 		var entry FirstReadiness
@@ -62,7 +70,7 @@ func (s *Store) FirstReadiness(ctx context.Context, repo string, numbers []int) 
 	if answer == nil {
 		answer = []FirstReadiness{}
 	}
-	return firstGroupAt, answer, err
+	return answer, err
 }
 
 func (s *Store) ActiveStagingsAt(ctx context.Context, repo string, at time.Time) ([]mergebot.Staging, error) {
