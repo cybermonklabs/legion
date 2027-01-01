@@ -5550,6 +5550,24 @@ copy_fill_counts_check() {
   note "copy: the explicit search_items fill counts match for all five kinds: $(jq -c .actual <<<"$record")"
 }
 
+COPY_SETS_LATE_HOURS=30 COPY_SETS_POLL_SECONDS=300
+COPY_SETS_BEGAN="" COPY_SETS_DUE=0 COPY_SETS_NEXT=0 COPY_SETS_SAID=0
+
+# copy_sets_say: the multiply's log stays in the runner until the multiply ends, a day on a large copy, and whoever
+# reads the Job's log alone must see each set as it is written, and that the sets are late.
+copy_sets_say() {
+  local sets late
+  (($(now) >= COPY_SETS_NEXT)) || return 0
+  COPY_SETS_NEXT=$(($(now) + COPY_SETS_POLL_SECONDS))
+  mapfile -t sets < <(kube_read exec "$RUNNER_POD" -c runner -- sed -n 's/^.*\(replica [0-9]* took .*\)$/\1/p' /work/logs/copy-multiply.log 2>/dev/null)
+  for (( ; COPY_SETS_SAID < ${#sets[@]}; COPY_SETS_SAID++)); do note "copy: ${sets[COPY_SETS_SAID]}"; done
+  ((COPY_SETS_DUE > 0 && $(now) >= COPY_SETS_DUE)) || return 0
+  COPY_SETS_DUE=0
+  [[ ${sets[*]: -1} != *'; 0 replicas left'* ]] || return 0
+  late=$(printf '%s\n' "${sets[@]%%;*}" | paste -sd';' | sed 's/;/; /g')
+  note "copy: $COPY_SETS_LATE_HOURS hours after the restore began at $COPY_SETS_BEGAN the sets of the copy are not all written, for which nothing stops: ${late:-none is}"
+}
+
 copy_detached() {
   local name=$1 timeout=$2 desc=$3 script=$4 then=${5:-} rc
   runner_start "$name" sh -c "$script" sh
@@ -5640,7 +5658,7 @@ copy_step() {
 }
 
 copy_run() {
-  local private=$3 resume=$4 snapshot=$5 build_start=$6 rc=0 bound script tail write_targets="" source_flags="" started delete_words
+  local private=$3 resume=$4 snapshot=$5 build_start=$6 rc=0 bound script tail write_targets="" source_flags="" started delete_words sets
   COPY_MULTIPLE=$1 COPY_BASELINES=$2
   [ -z "${7:-}" ] || write_targets=" -write-targets-from $7 -write-targets-to $8"
   [ -z "$snapshot" ] || source_flags+=" -recovery-point $snapshot"
@@ -5688,7 +5706,14 @@ copy_run() {
   [ -z "${COPY_TITLE_CHECK_ACCEPT:-}" ] || tail="${tail% } -title-check-accept $COPY_TITLE_CHECK_ACCEPT"
   started=$(utc_ms)
   bound=$(copy_step_bound) || exit 1
-  copy_detached copy-multiply "$bound" "the multiply (loadgen copy)" "$(copy_script copy-multiply dispatch "" "${tail% }")" "$delete_words"
+  COPY_SETS_DUE=0 COPY_SETS_NEXT=0 COPY_SETS_SAID=0
+  if [ "$CMD" = prepare ]; then
+    COPY_SETS_BEGAN=$(state .restore.build_started_at)
+    COPY_SETS_DUE=$(($(date -u -d "$COPY_SETS_BEGAN" +%s) + COPY_SETS_LATE_HOURS * 3600))
+  fi
+  RUNNER_POLL=copy_sets_say copy_detached copy-multiply "$bound" "the multiply (loadgen copy)" "$(copy_script copy-multiply dispatch "" "${tail% }")" "$delete_words"
+  sets=$(sed -n 's/^.*\(replica [0-9]* took [^;]*\);.*$/\1/p' "$RUN_DIR/logs/copy-multiply.log" | paste -sd';' | sed 's/;/; /g') || sets=""
+  [ -z "$sets" ] || note "copy: every set of the copy is written: $sets"
   copy_step multiply "$started"
   if copy_image_migrated dispatch; then
     started=$(utc_ms)
@@ -5965,6 +5990,7 @@ runner_wait() {
   deadline=$((NOW + $2))
   local signal=TERM due=$deadline sent=0 ended
   while :; do
+    [ -z "${RUNNER_POLL:-}" ] || "$RUNNER_POLL"
     if [ -n "$pid" ] && step_gone "$pid" "$start"; then
       note "job $name: the step that started this wait is gone; the wait ends, stopping no job"
       return 1
