@@ -63,6 +63,19 @@ func (s timedLandingStore) Merges(ctx context.Context, repo string, staging uuid
 	return merges, err
 }
 
+func setLandingDBClock(r *stagingRig, elapsed func() time.Duration) {
+	timed, ok := r.b.Stagings.(timedLandingStore)
+	if !ok {
+		timed = timedLandingStore{
+			landingStore: r.b.Stagings.(landingStore),
+			intents:      map[int64]time.Duration{},
+			refusals:     map[int64]time.Duration{},
+		}
+	}
+	timed.elapsed = elapsed
+	r.b.Stagings = timed
+}
+
 func newWaitingLanding(t *testing.T, size int, layers ...int) *waitingLanding {
 	t.Helper()
 	r, g := newLandingRigWithSize(t, size, layers...)
@@ -75,12 +88,7 @@ func waitingLandingOn(t *testing.T, r *stagingRig, g *landingGitHub) *waitingLan
 	w.staging = w.first(t).ID
 	w.b.Now = func() time.Time { return w.now }
 	start := w.now
-	w.b.Stagings = timedLandingStore{
-		landingStore: r.b.Stagings.(landingStore),
-		elapsed:      func() time.Duration { return w.now.Sub(start) },
-		intents:      map[int64]time.Duration{},
-		refusals:     map[int64]time.Duration{},
-	}
+	setLandingDBClock(r, func() time.Duration { return w.now.Sub(start) })
 	return w
 }
 
@@ -882,14 +890,15 @@ func TestAMemberWhoseMergeTheJournalHoldsDoesNotLeave(t *testing.T) {
 	w.nextGroup(t, 2, 3)
 	w.g.fail[1] = true
 	w.step(t)
-	for range 20 {
+	for _, backoff := range []time.Duration{time.Minute, 2 * time.Minute} {
 		w.g.fail[1] = true
-		w.stepAfter(t, 29*time.Second)
+		w.stepAfter(t, backoff)
 	}
+	w.requireMerges(t, "after three unanswered calls", "merge #1 head-1", "merge #1 head-1", "merge #1 head-1")
 	w.requireOpen(t, "while GitHub does not answer the merge calls of #1")
 	calls := len(w.g.merges())
 	w.g.lose[1] = true
-	w.stepAfter(t, 29*time.Second)
+	w.stepAfter(t, 7*time.Minute)
 	if got := w.g.merges(); len(got) != calls+1 || got[calls] != "merge #1 head-1" || !slices.Equal(w.g.applied, []int{1}) {
 		t.Fatalf("setup: at the limit the bot made the calls %v after %d and merged %v, want one more call that merges #1\n%s", got, calls, w.g.applied, w.logs.String())
 	}

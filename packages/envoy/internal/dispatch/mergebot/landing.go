@@ -779,7 +779,6 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if err := l.store.SetDirectMergePending(ctx, id); err != nil {
 		return false, "", l.revokeAfter(ctx, id, "the merge bot stopped before sending the direct squash", err)
 	}
-	l.clock.sentDirect, l.clock.sentAt = id, l.b.now()
 	commit, err := l.writes.SquashMerge(send, l.s.Repo, top.Number, top.Head, message, workflows)
 	if err != nil {
 		return false, "", l.mergeFailed(ctx, unit, id, err)

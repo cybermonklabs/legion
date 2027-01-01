@@ -559,6 +559,12 @@ func passedLanding(t *testing.T, r *stagingRig, stacks ...[]int) (*stagingRig, *
 	if len(g.calls) != 0 {
 		t.Fatalf("the bot wrote to GitHub without the window lease: %v", g.calls)
 	}
+	setLandingDBClock(r, func() time.Duration {
+		if r.b.Now == nil {
+			return 0
+		}
+		return r.b.Now().Sub(time.Now())
+	})
 	return r, g
 }
 
@@ -646,6 +652,10 @@ func TestALandingDoesNotRecoverASquashOnRelease(t *testing.T) {
 func TestALandingRecoversAStoredSquashReplyWithoutThePullRequest(t *testing.T) {
 	w := newWaitingLanding(t, 2)
 	s := w.first(t)
+	checks := map[int][]mergebot.GroupTargetCheck{1: {}, 2: {}}
+	if bound, changed, err := w.s.BindLandingTargetChecks(t.Context(), s, s.Pushes[0].N, checks, true); err != nil || !bound || len(changed) != 0 {
+		t.Fatalf("bind the tested target checks: bound=%v changed=%v err=%v", bound, changed, err)
+	}
 	id, err := w.s.IntendMerge(t.Context(), s.Repo, s.ID, s.Members[:1], w.g.main)
 	if err != nil {
 		t.Fatal(err)
