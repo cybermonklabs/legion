@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"regexp"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -185,21 +184,14 @@ func (w *Work) offer(path string, answer agentwire.CallAnswer) {
 func (w *Work) namedProjects(words string) []string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	lower := strings.ToLower(words)
 	var named []string
 	for key, name := range w.offered {
-		if holdsWord(lower, strings.ToLower(key)) || holdsWord(lower, strings.ToLower(name)) {
+		if text.NamesProject(words, key, name) {
 			named = append(named, key)
 		}
 	}
 	slices.Sort(named)
 	return named
-}
-
-func holdsWord(words, word string) bool {
-	word = strings.TrimSpace(word)
-	return word != "" && strings.Contains(words, word) &&
-		regexp.MustCompile(`(^|[^\pL\pN])`+regexp.QuoteMeta(word)+`($|[^\pL\pN])`).MatchString(words)
 }
 
 type readIssue struct {

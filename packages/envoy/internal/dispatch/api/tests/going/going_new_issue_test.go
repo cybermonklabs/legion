@@ -122,6 +122,32 @@ func TestFilingAsksWhichProjectWhenNothingNamesOne(t *testing.T) {
 	w.Unchanged(t, before)
 }
 
+func TestFilingAsksWhichProjectWhenAProjectsNameStandsOnlyInsideAWord(t *testing.T) {
+	t.Parallel()
+	const words = "add a webhook that writes down the sextant rota"
+	w := testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "The ferry's watch")
+	testserver.CreateTestIssue(t, w.Alice, "WEB", "The front page")
+	apitest.SeedExec(t, w.Db, "name the project Web", `update projects set name = 'Web' where key = 'WEB'`)
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, newIssueWriter)
+
+	path := w.Ask(t, fileIssueInput(words, nil))
+	run := w.Reaches(t, path, "done")
+	var filed string
+	if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(string_agg(key, ' '), '') from issues where title = $1`, newIssueTitle).Scan(&filed); err != nil {
+		t.Fatal(err)
+	}
+	if filed != "" {
+		t.Fatalf("the words %q filed %s without a question, though Web stands in them only inside webhook", words, filed)
+	}
+	if got, want := w.Replies(t, path), "Which project should hold the new issue?"; got != want {
+		t.Fatalf("reply = %q, want %q", got, want)
+	}
+	if run.Plan != nil {
+		t.Fatalf("a filing whose words name no project made a plan: %+v", run.Plan)
+	}
+}
+
 func TestTheSpecOfAFiledIssueIsLeftOutWhenItRunsLong(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)

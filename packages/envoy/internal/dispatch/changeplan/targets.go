@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func (p *planner) target(asked intent) error {
@@ -357,7 +358,7 @@ func (p *planner) projectOptions() map[string]string {
 	options := map[string]string{}
 	for _, project := range p.projects {
 		key, name, _ := strings.Cut(project, " ")
-		if key == p.request.Project || nearWord(p.said, key) || (name != "" && strings.Contains(strings.ToLower(p.said), strings.ToLower(name))) {
+		if key == p.request.Project || text.NamesProject(p.said, key, name) {
 			options[key] = strings.TrimSpace("The project " + key + " " + name)
 		}
 	}
