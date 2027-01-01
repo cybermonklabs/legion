@@ -1,37 +1,15 @@
 /** @stack real The pages and the sign-in are the real Dispatch; the going run, its answer and the
  *  capability are fixed at the HTTP boundary, so these rows measure the panel at the side. */
+import type { GoingPlan } from "@legion/contracts/dispatch-api-v2";
 import { createIssue, createProject } from "./api";
 import { panel } from "./going-agent-helpers";
-import { bar, box, openBar } from "./going-plan-helpers";
+import { bar, box, openBar, storedRun } from "./going-plan-helpers";
 import { modKey } from "./keyboard-palette";
 import { expect, type Page, test } from "./test";
 
 const RUN = "run-at-the-side";
 
-function run(shape: Record<string, unknown>): Record<string, unknown> {
-  return {
-    continues: null,
-    conversation: "conversation-at-the-side",
-    created_at: new Date().toISOString(),
-    finished_at: null,
-    first_step_at: null,
-    first_text_at: null,
-    id: RUN,
-    issues: [],
-    level: "standard",
-    line: "ask",
-    mode: "ask",
-    state: "working",
-    stop_reason: null,
-    undoable: false,
-    used: { calls: 0, tokens: 0, working_ms: 0 },
-    words: "",
-    ...shape,
-  };
-}
-
-async function fixedRun(page: Page, answer: string, issues: readonly string[]): Promise<string[]> {
-  const asked: string[] = [];
+async function fixedCapability(page: Page): Promise<void> {
   await page.route("**/api/v1/going/capability", (route) =>
     route.fulfill({
       json: {
@@ -43,12 +21,17 @@ async function fixedRun(page: Page, answer: string, issues: readonly string[]): 
       },
     })
   );
+}
+
+async function fixedRun(page: Page, answer: string, issues: readonly string[]): Promise<string[]> {
+  const asked: string[] = [];
+  await fixedCapability(page);
   await page.route("**/api/v2/going-runs", async (route) => {
     const body = route.request().postDataJSON() as { words?: string };
     asked.push(body.words ?? "");
     await route.fulfill({
       status: 201,
-      json: run({ issues: [...issues], words: body.words ?? "" }),
+      json: storedRun({ id: RUN, issues: [...issues], words: body.words ?? "" }),
     });
   });
   await page.route(`**/api/v2/going-runs/${RUN}/events*`, (route) =>
@@ -61,8 +44,9 @@ async function fixedRun(page: Page, answer: string, issues: readonly string[]): 
   );
   await page.route(`**/api/v2/going-runs/${RUN}`, (route) =>
     route.fulfill({
-      json: run({
+      json: storedRun({
         finished_at: new Date().toISOString(),
+        id: RUN,
         issues: [...issues],
         state: "done",
         words: asked.at(-1) ?? "",
@@ -135,8 +119,8 @@ test("a link in the answer opens its item in the page, and the conversation stay
 
 async function fixedChange(page: Page, issue: string): Promise<string[]> {
   const asked: string[] = [];
-  const plan = {
-    mode: "change",
+  const plan: GoingPlan = {
+    mode: "ask",
     plan: 1,
     rows: [
       {
@@ -151,6 +135,7 @@ async function fixedChange(page: Page, issue: string): Promise<string[]> {
         row: 0,
         state: "waiting",
         tool: "dispatch_update_issue",
+        undoable: false,
       },
     ],
     run: RUN,
@@ -159,19 +144,9 @@ async function fixedChange(page: Page, issue: string): Promise<string[]> {
     titles: { [issue]: "Quasar log" },
     version: "v1",
   };
-  await page.route("**/api/v1/going/capability", (route) =>
-    route.fulfill({
-      json: {
-        answer: { configured: true, kind: "anthropic", model: "fixture" },
-        can_answer: true,
-        can_change: true,
-        decision: { configured: true },
-        model_configured: true,
-      },
-    })
-  );
+  await fixedCapability(page);
   const body = (words: string) =>
-    run({ issues: [issue], line: "do", mode: "change", plan, state: "waiting", words });
+    storedRun({ id: RUN, issues: [issue], line: "do", plan, state: "waiting", words });
   await page.route("**/api/v2/going-runs", async (route) => {
     const sent = route.request().postDataJSON() as { words?: string };
     asked.push(sent.words ?? "");

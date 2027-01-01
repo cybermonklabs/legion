@@ -9,6 +9,7 @@ import {
   closeBar,
   hintOf,
   needsStandIns,
+  newIssueRow,
   openBar,
   planRow,
   runStart,
@@ -70,18 +71,6 @@ async function startSplit(page: Page, words: string): Promise<Locator> {
   const plan = bar(page).getByRole("region", { name: "Plan" });
   await expect(plan.getByRole("checkbox"), "a tick for each row of the split").toHaveCount(4);
   return plan;
-}
-
-async function newIssueRow(plan: Locator, title: string): Promise<Locator> {
-  const rows = plan.locator("[data-plan-row]");
-  const count = await rows.count();
-  for (let at = 0; at < count; at += 1) {
-    const titleBox = rows.nth(at).getByRole("textbox");
-    if ((await titleBox.count()) === 1 && (await titleBox.inputValue()) === title) {
-      return rows.nth(at);
-    }
-  }
-  throw new Error(`no row of the plan files a new issue titled “${title}”`);
 }
 
 test("on the parent's issue list the split's plan is drawn at the list: the new issues, the move and the new value", async ({

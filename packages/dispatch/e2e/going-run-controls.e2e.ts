@@ -1,8 +1,9 @@
 /** @stack real The command bar on a real Dispatch: the level and the approval mode chosen in the bar
  *  go with the run, and a run stopped at its level's step limit offers Continue at the level
  *  chosen when it is pressed. The rows answer the run's own routes at the HTTP boundary. */
+import type { GoingRunWithPlan } from "@legion/contracts/dispatch-api-v2";
 import { createIssue, createProject } from "./api";
-import { bar, box, needsStandIns, openBar } from "./going-plan-helpers";
+import { bar, box, needsStandIns, openBar, storedRun } from "./going-plan-helpers";
 import { expect, type Page, test } from "./test";
 
 const FIRST = "5b0e7c35-3f49-4b1c-9e3b-0c2f1d7a9e11";
@@ -10,43 +11,24 @@ const NEXT = "8d41a2f0-77c3-4e5a-b1d9-2a6f0c3e4b52";
 const STEP_STOP =
   "CALL_BUDGET: this run made the 80 model calls a deep run may; Continue starts a follow-up";
 
-function run(id: string, words: string, shape: Record<string, unknown>): Record<string, unknown> {
-  return {
-    continues: null,
-    conversation: "conversation-1",
-    created_at: new Date().toISOString(),
-    finished_at: null,
-    first_step_at: null,
-    first_text_at: null,
-    id,
-    issues: [],
-    level: "standard",
-    line: "do",
-    mode: "ask",
-    state: "working",
-    stop_reason: null,
-    undoable: false,
-    used: { calls: 0, tokens: 0, working_ms: 0 },
-    words,
-    ...shape,
-  };
-}
-
 async function answerRuns(page: Page, words: string): Promise<Record<string, unknown>[]> {
   const sent: Record<string, unknown>[] = [];
+  const run = (id: string, shape: Partial<GoingRunWithPlan>) =>
+    storedRun({ id, line: "do", words, ...shape });
   await page.route("**/api/v2/going-runs", async (route) => {
     if (route.request().method() !== "POST") return route.fallback();
-    const body = route.request().postDataJSON() as Record<string, unknown>;
+    const body = route.request().postDataJSON() as Record<string, unknown> &
+      Partial<Pick<GoingRunWithPlan, "level" | "mode">>;
     sent.push(body);
     const id = sent.length === 1 ? FIRST : NEXT;
     return route.fulfill({
-      json: run(id, words, { level: body.level, mode: body.mode ?? "ask" }),
+      json: run(id, { level: body.level, mode: body.mode ?? "ask" }),
       status: 201,
     });
   });
   await page.route(`**/api/v2/going-runs/${FIRST}`, (route) =>
     route.fulfill({
-      json: run(FIRST, words, {
+      json: run(FIRST, {
         finished_at: new Date().toISOString(),
         level: "deep",
         mode: "auto_review",
@@ -63,14 +45,14 @@ async function answerRuns(page: Page, words: string): Promise<Record<string, unk
     })
   );
   await page.route(`**/api/v2/going-runs/${NEXT}`, (route) =>
-    route.fulfill({ json: run(NEXT, words, { continues: FIRST, level: "fast" }) })
+    route.fulfill({ json: run(NEXT, { continues: FIRST, level: "fast" }) })
   );
   await page.route(`**/api/v2/going-runs/${NEXT}/events`, (route) =>
     route.fulfill({ body: "", contentType: "text/event-stream" })
   );
   await page.route("**/api/v2/going-runs/*/state", (route) =>
     route.fulfill({
-      json: run(NEXT, words, { state: "stopped", stop_reason: "STOPPED: its person stopped it" }),
+      json: run(NEXT, { state: "stopped", stop_reason: "STOPPED: its person stopped it" }),
     })
   );
   return sent;

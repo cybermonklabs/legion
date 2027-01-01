@@ -3,9 +3,9 @@
  *  approves and undoes, and the chip that says how the run stands while the bar is closed. */
 import { createIssue, createProject, createProjectDocument, getIssue } from "./api";
 import { setDecisions } from "./fake-decider-helpers";
-import { bar, box, closeBar, needsStandIns, openBar } from "./going-plan-helpers";
+import { bar, box, closeBar, needsStandIns, openBar, shots } from "./going-plan-helpers";
 import { pressOnceTheShellListens } from "./keyboard";
-import { expect, type Locator, type Page, type TestInfo, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 
 const RUN_READ = "**/api/v2/going-runs/*";
 
@@ -72,19 +72,6 @@ async function fontOnThePage(page: Page): Promise<{ family: string; loaded: bool
   }, FONT);
 }
 
-async function shoot(page: Page, testInfo: TestInfo, name: string): Promise<void> {
-  for (const colorScheme of ["light", "dark"] as const) {
-    await page.emulateMedia({ colorScheme });
-    const path = testInfo.outputPath(`${name}-${testInfo.project.name}-${colorScheme}.png`);
-    await page.screenshot({ fullPage: true, path });
-    await testInfo.attach(`${name} ${testInfo.project.name} ${colorScheme}`, {
-      contentType: "image/png",
-      path,
-    });
-  }
-  await page.emulateMedia({ colorScheme: "light" });
-}
-
 async function standIn(
   page: Page,
   change: (run: Record<string, unknown>) => Record<string, unknown>
@@ -140,7 +127,7 @@ test("the issue list draws a waiting plan at its rows, and the page's bar lands 
 
   const font = await fontOnThePage(page);
   expect(font.family, `the page's font family, which was ${font.family}`).toContain("Inter");
-  await shoot(page, testInfo, "page-parts-review");
+  await shots(page, testInfo, "page-parts-review");
 
   const approve = pageBar(page).getByRole("button", { name: /^Approve/u });
   await expect(approve, "Approve on the page bar once the plan can be read").not.toHaveAttribute(
@@ -158,7 +145,7 @@ test("the issue list draws a waiting plan at its rows, and the page's bar lands 
     })
     .toBe(1);
   expect(await getIssue(rigging).then((issue) => issue.priority)).toBe(1);
-  await shoot(page, testInfo, "page-parts-made");
+  await shots(page, testInfo, "page-parts-made");
 
   await page.mouse.move(2, 2);
   await expect(page.locator("#ref-preview"), "a hover card over the page bar").toHaveCount(0);
@@ -170,7 +157,7 @@ test("the issue list draws a waiting plan at its rows, and the page's bar lands 
       message: "the hull issue's priority after Undo",
     })
     .toBeNull();
-  await shoot(page, testInfo, "page-parts-undone");
+  await shots(page, testInfo, "page-parts-undone");
 });
 
 test("the board and both issue pages draw the plan where the issue stands @phone", async ({

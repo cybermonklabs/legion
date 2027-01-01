@@ -3,28 +3,12 @@
  *  reaches the Inbox, where it is opened and approved. */
 import { createIssue, createProject } from "./api";
 import { setDecisions } from "./fake-decider-helpers";
-import { bar, box, needsStandIns, openBar, priorityOf } from "./going-plan-helpers";
+import { bar, box, needsStandIns, openBar, priorityOf, shots } from "./going-plan-helpers";
 import { TYPEFACE } from "./issue-page-typeface";
-import { expect, type Locator, type Page, type TestInfo, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 
 async function familyOf(what: Locator): Promise<string> {
   return what.evaluate((node) => getComputedStyle(node).fontFamily.replaceAll('"', ""));
-}
-
-async function shots(page: Page, info: TestInfo, name: string): Promise<string[]> {
-  const taken: string[] = [];
-  for (const scheme of ["light", "dark"] as const) {
-    await page.emulateMedia({ colorScheme: scheme });
-    const path = info.outputPath(`${name}-${info.project.name}-${scheme}.png`);
-    await page.screenshot({ fullPage: true, path });
-    await info.attach(`${name} (${info.project.name}, ${scheme})`, {
-      contentType: "image/png",
-      path,
-    });
-    taken.push(path);
-  }
-  await page.emulateMedia({ colorScheme: "light" });
-  return taken;
 }
 
 async function askForP1(page: Page, key: string, turn: "first" | "follow-up"): Promise<void> {
