@@ -98,6 +98,7 @@ go_library(
         "version_texts.go",
         "visibility.go",
         "window_membership_repair.go",
+        "within.go",
         "words_revision.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/refs",

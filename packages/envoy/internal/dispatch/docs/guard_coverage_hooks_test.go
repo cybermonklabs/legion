@@ -239,14 +239,10 @@ func requireOneRunToCoverAGuardAsTwoRunsDo(t *testing.T, first, past uint64) {
 	stored, unguarded, refusedByTheGuard, refusedByBoth, served := 0, 0, 0, 0, 0
 	for seed := first; seed < past; seed++ {
 		edit, start := generateGuardedEdit(t, seed)
-		before, err := nodeToken(start.node)
-		if err != nil {
-			t.Fatalf("seed %d: the start's token: %v", seed, err)
-		}
-		batch, ran := applyBatch(start, edit.ops, nil, before, notInTransaction)
-		left, covered := requirePreconditionCoverage(start, edit.ops, edit.guard, before, notInTransaction)
+		batch, ran := applyBatch(start, edit.ops, nil, notInTransaction)
+		left, covered := requirePreconditionCoverage(start, edit.ops, edit.guard, notInTransaction)
 		want := answerWithNumberedBlocks(batch, left, cmp.Or(ran, covered))
-		got := answerWithNumberedBlocks(applyGuardedBatch(edit.start(t), edit.ops, edit.guard, nil, before, notInTransaction))
+		got := answerWithNumberedBlocks(applyGuardedBatch(edit.start(t), edit.ops, edit.guard, nil, notInTransaction))
 		if !got.equal(want) {
 			t.Fatalf("seed %d: %+v under the guard %+v on %q without the id of block %d answers\n%v\nwant, as two runs answer,\n%v",
 				seed, edit.ops, edit.guard.Blocks, edit.document, edit.bare, got, want)
@@ -265,7 +261,7 @@ func requireOneRunToCoverAGuardAsTwoRunsDo(t *testing.T, first, past uint64) {
 				if reads == "another document" {
 					prevalidated.batch.beforeTree = &pmdoc.Node{Type: "doc"}
 				}
-				if got := answerWithNumberedBlocks(write.run(edit.start(t), before)); !got.equal(want) {
+				if got := answerWithNumberedBlocks(write.run(edit.start(t))); !got.equal(want) {
 					t.Fatalf("seed %d: a write that reads %s after the first run of %+v under the guard %+v answers\n%v\nwant, as two runs answer,\n%v",
 						seed, reads, edit.ops, edit.guard.Blocks, got, want)
 				}

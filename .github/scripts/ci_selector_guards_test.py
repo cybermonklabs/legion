@@ -397,6 +397,47 @@ class RequiredTest(RequiredFixture):
             self.assertFalse(changed(self.base, with_gitlink))
             self.assertTrue(changed(with_go, with_gitlink))
 
+    def test_a_new_import_in_a_go_file_selects_the_check_of_the_module_files_and_an_edit_below_does_not(self):
+        package = 'packages/envoy/infra/sub'
+        path = package + '/rerank_test.go'
+        source = ('package sub\n\nimport (\n\t"testing"\n\n\t"github.com/pulumi/pulumi/sdk/v3/go/pulumi"\n)\n\n'
+                  'func TestBound(t *testing.T) {\n\tt.Log(\n\t\t"bound",\n\t)\n}\n')
+        self.write(path, source)
+        self.base = self.commit()
+        self.write(path, source.replace('"bound"', '"example.com/bound"'))
+        below = self.commit()
+        self.git('checkout', '-q', '--detach', self.base)
+        searchkit = '\t"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"\n'
+        self.write(path, source.replace(')\n\nfunc', searchkit + ')\n\nfunc'))
+        imported = self.commit()
+        rows = f'source file //{package}:BUILD.bazel\n'
+        self.comparison(rows)
+        self.env['WORKSPACE_GUARD_SIZE'] = 'small'
+        for head, check in ((below, []), (imported, ['//bazel/go:check_go_work_sum'])):
+            with self.subTest(check=check):
+                self.git('checkout', '-q', '--detach', head)
+                self.assertEqual(['//:gazelle_test', *check, '//packages/envoy/infra:go_vet_darwin',
+                                  '//packages/envoy/infra:go_vet_live'], self.select(head, rows).stdout.splitlines())
+
+    def test_go_imports_change_with_a_file_or_a_package_from_outside_the_standard_library(self):
+        changed = runpy.run_path(str(SCRIPT))['go_imports_changed']
+        path, before = 'pkg/x.go', self.base
+        for name, text, expected in (
+            ('file added', 'package pkg\n', True),
+            ('standard import added', 'package pkg\n\nimport "time"\n', False),
+            ('import added', 'package pkg\n\nimport "time"\nimport clock "example.com/clock"\n', True),
+            ('name of the import changed', 'package pkg\n\nimport (\n\t"time"\n\n\t"example.com/clock"\n)\n', False),
+            ('file removed', None, True),
+        ):
+            with self.subTest(name), contextlib.chdir(self.root):
+                if text is None:
+                    Path(path).unlink()
+                else:
+                    self.write(path, text)
+                after = self.commit()
+                self.assertEqual(expected, changed(before, after))
+                before = after
+
     def test_shared_model_config_selects_only_the_fence_model_and_rejects_its_demotion(self):
         fence = 'packages/envoy/internal/dispatch/legion/fencemodel'
         packages = ['tests/models', fence]

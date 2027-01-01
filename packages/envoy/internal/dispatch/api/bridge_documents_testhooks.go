@@ -31,8 +31,8 @@ var ServerCommentEventPayloadForTest = func(s *server, ctx context.Context, q co
 	return conversationkit.Of(s.Server).CommentEventPayload(ctx, q, ledger, comment, artifactName, thread, changes)
 }
 
-var ServerDocumentSocketStillResolvesForTest = func(apiMoveServer *server, arg0 *http.Request) error {
-	return (&documents.Server{Server: apiMoveServer.Server}).DocumentSocketStillResolves(arg0)
+var ServerDocumentSocketStillResolvesForTest = func(s *server, arg0 *http.Request) error {
+	return (&documents.Server{Server: s.Server}).DocumentSocketStillResolves(arg0)
 }
 
 var ServerDrainBeforeAnswerForTest = func(s *server, route apicore.ApiRoute, handler apihttp.HandlerFunc) apihttp.HandlerFunc {

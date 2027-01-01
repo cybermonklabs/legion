@@ -15,10 +15,10 @@ import (
 )
 
 // PullRequestSight is what the stored rows say to one viewer of a pull request or an issue of GitHub's.
-// It is Hidden where an issue that the viewer does not see holds it, by the stored head or the delivery
-// row, links it, or is named in its title or its branch. An issue that the viewer sees takes nothing
-// from that: a link of its own moves the stored issue, and the title stays. It is Held where an issue
-// that the viewer sees holds it or links it. A link to a comment, a review or the files of it is one too.
+// It is Hidden where an issue that the viewer does not see holds it by the stored head, links it, or is
+// named in its title or its branch. An issue that the viewer sees takes nothing from that: a link of its
+// own moves the stored issue, and the title stays. It is Held where an issue that the viewer sees holds
+// it or links it. A link to a comment, a review or the files of it is one too.
 type PullRequestSight struct {
 	Hidden bool
 	Held   bool
@@ -29,9 +29,6 @@ const (
 
 	pullRequestIssuesSQL = `
 	select number, coalesce(issue_key, ''), title, upper(head_ref) from pull_request_heads
-	where number = any($2::integer[]) and lower(repo) = lower($1)
-	union
-	select number, coalesce(issue_key, ''), title, coalesce(array_to_string(attribution_branch_keys, ' '), '') from delivery_pull_requests
 	where number = any($2::integer[]) and lower(repo) = lower($1)
 	union
 	select split_part(` + gitHubItemOfLink + `, '/', 4)::integer, link.issue_key, '', '' from issue_external_links link
