@@ -66,11 +66,25 @@ func TestEachSubjectTypeIsHeldToItsIssuerAudienceAndExpiry(t *testing.T) {
 			spoil(claims)
 			return exchangeForm(mint(s.googleIssuer, s.googleKey, claims, byStranger), oauthwire.SubjectTokenTypeGoogle, "example-machine")
 		}},
+		{"a declining machine's", func(spoil func(map[string]any), byStranger bool) url.Values {
+			claims := googleClaims("machine-subject", signInMachine, machineAudience)
+			spoil(claims)
+			form := exchangeForm(mint(s.googleIssuer, s.googleKey, claims, byStranger), oauthwire.SubjectTokenTypeGoogle, "declining-machine")
+			form.Set(oauthwire.FormLauncherCredential, oauthwire.FormLauncherCredentialDeclined)
+			return form
+		}},
 		{"a person's", func(spoil func(map[string]any), byStranger bool) url.Values {
 			claims := googleClaims("109ada", person, deviceAudience)
 			claims["hd"] = signInDomain
 			spoil(claims)
 			return signInForm(mint(s.googleIssuer, s.googleKey, claims, byStranger), s.machineToken(t, signInMachine, machineAudience, true), "ada-box")
+		}},
+		{"a person's machine's", func(spoil func(map[string]any), byStranger bool) url.Values {
+			subject := googleClaims("109ada", person, deviceAudience)
+			subject["hd"] = signInDomain
+			claims := googleClaims("110"+signInMachine, signInMachine, machineAudience)
+			spoil(claims)
+			return signInForm(s.googleIssuer.Mint(t, s.googleKey, subject), mint(s.googleIssuer, s.googleKey, claims, byStranger), "ada-box")
 		}},
 	}
 	s.registers(t, account, "pod-uid-1", "implementer-g1")
@@ -89,6 +103,13 @@ func TestEachSubjectTypeIsHeldToItsIssuerAudienceAndExpiry(t *testing.T) {
 			"past its expiry": {spoil: func(claims map[string]any) {
 				claims["iat"], claims["exp"] = now.Add(-2*time.Hour).Unix(), now.Add(-time.Hour).Unix()
 			}},
+			"with no expiry":                        {spoil: func(claims map[string]any) { delete(claims, "exp") }},
+			"with a null expiry":                    {spoil: func(claims map[string]any) { claims["exp"] = nil }},
+			"with a null expiry and no issue time":  {spoil: func(claims map[string]any) { claims["exp"] = nil; delete(claims, "iat") }},
+			"with an expiry of 0":                   {spoil: func(claims map[string]any) { claims["exp"] = 0 }},
+			"with an expiry of 0 and no issue time": {spoil: func(claims map[string]any) { claims["exp"] = 0; delete(claims, "iat") }},
+			"with an expiry of half a second":       {spoil: func(claims map[string]any) { claims["exp"] = 0.5 }},
+			"with an expiry that wraps round":       {spoil: func(claims map[string]any) { claims["exp"] = 9223372000000000000 }},
 		} {
 			t.Run(c.name+" token "+spoilt, func(t *testing.T) {
 				status, body := s.exchange(t, c.form(how.spoil, how.byStranger), newKey(t))

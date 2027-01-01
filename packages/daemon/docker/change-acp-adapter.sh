@@ -2,6 +2,8 @@
 # change-acp-adapter.sh <directory with node_modules of an ACP adapter>: makes Legion's changes in the adapter.
 # Each `change` below is one of them. A text that is not in the file exactly once stops the build: then the adapter
 # is not the one that this script knows.
+# After a change here, and for each new version of an adapter, of Claude Code or of Codex, run
+# scripts/e2e/agent-view.sh --case message-ids with both programs: only a real run shows that the program keeps the ID.
 set -eu
 change() { # <file> <old text> <new text>
     awk -v old="$2" -v new="$3" '
@@ -24,6 +26,9 @@ if [ -f "$claude" ]; then
     change "$claude" 'sessionRead: subagentForm(' "$key: true, sessionRead: subagentForm("
     # Each client can take a message back, not only JetBrains' AIR.
     change "$claude" '    supportsAirRewind() {' '    supportsAirRewind() { return true;'
+    # A stop drops the steered messages of the active turn. Before the first word of the model the turn is not active yet,
+    # and Claude Code would carry them out after the stop.
+    change "$claude" 'abandoned.push(turn.promptUuid);' 'abandoned.push(turn.promptUuid); for (const uuid of turn.steeredEchoes ?? []) { this.trackOrphanCommand(session, uuid, "pending"); abandoned.push(uuid); }'
     notice "$claude"
 elif [ -f "$codex" ]; then
     change "$codex" 'insertion?.clientUserMessageId,' "insertion?.clientUserMessageId ?? $id,"

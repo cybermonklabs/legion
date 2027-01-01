@@ -1,5 +1,10 @@
 // Package claudecode is the file of the agent program Claude Code: how it starts behind its ACP
 // adapter (@agentclientprotocol/claude-agent-acp), and what the messages of the two mean.
+//
+// The code relies on what Claude Code 2.1.355 did: it writes rows of an assistant by itself, with the model
+// "<synthetic>", when a request failed and when it loads a conversation after a death. All parts of one answer have the
+// same message ID. The turn of the command /compact ends with end_turn also when nothing was compacted. After a stop,
+// a turn can need more than four seconds to end.
 package claudecode
 
 import (
@@ -7,7 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,6 +25,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -27,6 +34,10 @@ const (
 	modelOption = "model"
 	modeAllowed = "bypassPermissions"
 )
+
+const stopText = `
+
+When a person stops your work, the conversation shows "[Request interrupted by user]" or "[Request interrupted by user for tool use]". The request before that line is over. Do not go on with it, also not when a background job ends later and you hear of it. Say what the job gave, and wait for the next message. A message after that line is a new request, also when it asks for the same again: carry it out.`
 
 // Settings are what a start of Claude Code needs. Each path is absolute, as the program sees it.
 //
@@ -69,13 +80,11 @@ type Claude struct {
 	mode     string
 	model    string
 	jobs     []agentrun.Job
-	unread   []agentrun.Job // those that ended after the agent's last request to the model
-	missed   int            // how many of unread had ended before the last result
+	unread   []agentrun.Job
+	missed   int
 
-	// An idle names no turn. That of a result can come after the first output of the next turn, and then it ends
-	// nothing. While a subagent runs, a result has no idle of its own.
-	owed      bool // the idle of the last result is still to come
-	worked    bool // the agent itself worked after the last result
+	owed      bool
+	worked    bool
 	subagents bool
 
 	reading sync.Mutex
@@ -85,7 +94,12 @@ type Claude struct {
 
 // Prepare reads the role's text and gives the program for one run.
 func Prepare(settings Settings) (*Claude, error) {
-	text, err := os.ReadFile(settings.RoleText)
+	file, err := rolefile.OpenFile(settings.RoleText, unix.O_RDONLY, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open the text of the role: %w", err)
+	}
+	defer file.Close()
+	text, err := io.ReadAll(file)
 	if err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
@@ -202,7 +216,7 @@ func (c *Claude) meta() map[string]any {
 		options["settings"] = json.RawMessage(c.route.Inline)
 	}
 	return map[string]any{
-		"systemPrompt": map[string]any{"append": c.roleText},
+		"systemPrompt": map[string]any{"append": c.roleText + stopText, "snapshot": false},
 		"claudeCode": map[string]any{
 			"options": options,
 			"emitRawSDKMessages": []map[string]any{

@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "privacyentry",
+    srcs = ["entry.go"],
+    importpath = "github.com/sjawhar/envoy/internal/privacyentry",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "privacyentry_test",
+    size = "small",  # keep
+    timeout = "short",  # keep
+    srcs = ["entry_test.go"],
+    embed = [":privacyentry"],
+)

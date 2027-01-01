@@ -169,13 +169,11 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		}
 		idle := message.State == "idle" && !(c.owed && c.worked)
 		c.owed = false
-		if idle { // The model gets no request any more for what had ended before the result.
+		if idle {
 			c.unread, c.missed = c.unread[c.missed:], 0
 		}
 		return agentrun.Signal{Running: message.State == "running", Idle: idle}
 	case message.Subtype == "status" && message.Phase == "requesting":
-		// A subagent's requests are not here. A request in the turn of a prompt names it, also after a stop has ended that
-		// turn. One of Claude Code's own turns names nothing, and begins it.
 		c.unread, c.missed, c.worked = nil, 0, true
 		return agentrun.Signal{Running: len(message.Prompts) == 0}
 	case message.Type == "command_lifecycle" && message.State == "started":
@@ -187,12 +185,9 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		c.jobs, c.subagents = nil, false
 		for _, task := range message.Tasks {
 			c.subagents = c.subagents || task.Type == "local_agent"
-			// While a subagent is in the list, it stands for its own jobs too. It leaves the list with the end of its turn,
-			// also when it waits for a job of its own, which wakes it later.
 			if task.Ambient || slices.ContainsFunc(message.Tasks, func(other listed) bool { return other.ID == task.Parent }) {
 				continue
 			}
-			// A subagent that gets a further task runs under the same task ID again.
 			run := "job:" + task.ID + "#"
 			job := agentrun.Job{ID: run + strconv.FormatInt(time.Now().UnixMilli(), 10), Name: task.Description + " (" + task.ID + ")"}
 			if task.Parent != "" {
@@ -249,7 +244,7 @@ func (c *Claude) Ending(response acp.PromptResponse, failure error) journal.Endi
 		ending.Error = journal.TurnError{Code: journal.CodeModelRefused, Message: ended.result.said(), Retryable: new(false)}
 	case ended.result == nil && response.StopReason != "":
 		ending.Reason = launcherwire.EndReasonInterrupted
-	case ended.result != nil && strings.HasPrefix(ended.result.End, "aborted_"): // aborted_streaming and aborted_tools: a stop.
+	case ended.result != nil && strings.HasPrefix(ended.result.End, "aborted_"):
 		ending.Reason = launcherwire.EndReasonStopped
 	case ended.result != nil && ended.result.Failed:
 		ending.Reason = launcherwire.EndReasonFailed

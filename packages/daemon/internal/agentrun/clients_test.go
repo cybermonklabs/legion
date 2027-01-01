@@ -150,22 +150,20 @@ func told(t *testing.T, params json.RawMessage) string {
 	t.Helper()
 	var line struct {
 		Update struct {
-			Kind    string `json:"sessionUpdate"`
-			Turn    string `json:"turn"`
-			Message string `json:"messageId"`
-			Stop    string `json:"stopReason"`
-			Reason  string `json:"reason"`
-			State   string `json:"state"`
-			Status  string `json:"status"`
-			Since   string `json:"since"`
-			Command string `json:"command"`
-			Output  string `json:"output"`
-			Exit    *int   `json:"exitCode"`
-			Ended   string `json:"ended"`
-			Content struct {
-				Text string `json:"text"`
-			} `json:"content"`
-			Meta struct {
+			Kind    string          `json:"sessionUpdate"`
+			Turn    string          `json:"turn"`
+			Message string          `json:"messageId"`
+			Stop    string          `json:"stopReason"`
+			Reason  string          `json:"reason"`
+			State   json.RawMessage `json:"state"`
+			Status  string          `json:"status"`
+			Since   string          `json:"since"`
+			Command string          `json:"command"`
+			Output  string          `json:"output"`
+			Exit    *int            `json:"exitCode"`
+			Ended   string          `json:"ended"`
+			Content json.RawMessage `json:"content"`
+			Meta    struct {
 				Turn  string `json:"dev.theorem.legion/turn"`
 				Actor string `json:"dev.theorem.legion/actingFor"`
 				From  int64  `json:"dev.theorem.legion/from"`
@@ -175,14 +173,22 @@ func told(t *testing.T, params json.RawMessage) string {
 	if err := json.Unmarshal(params, &line); err != nil {
 		t.Errorf("the line %s: %v", params, err)
 	}
+	var content struct {
+		Text string `json:"text"`
+	}
+	if strings.HasSuffix(line.Update.Kind, "_message_chunk") {
+		if err := json.Unmarshal(line.Update.Content, &content); err != nil {
+			t.Errorf("the line %s: %v", params, err)
+		}
+	}
 	switch update := line.Update; update.Kind {
 	case "user_message_chunk":
 		if update.Meta.Actor != "" {
-			return "in from " + update.Meta.Actor + ": " + update.Content.Text
+			return "in from " + update.Meta.Actor + ": " + content.Text
 		}
-		return "in: " + update.Content.Text
+		return "in: " + content.Text
 	case "agent_message_chunk":
-		return "out: " + update.Content.Text
+		return "out: " + content.Text
 	case legionacp.UpdateTurnStarted:
 		return fmt.Sprintf("begins %s for %q", update.Turn, update.Message)
 	case legionacp.UpdateTurnComplete:
@@ -190,7 +196,7 @@ func told(t *testing.T, params json.RawMessage) string {
 	case legionacp.UpdateSessionEnded:
 		return "over: " + update.Reason
 	case legionacp.UpdateProgramState:
-		return "the program: " + update.State + " since " + update.Since
+		return "the program: " + strings.Trim(string(update.State), `"`) + " since " + update.Since
 	case "compaction_update":
 		return "compaction " + update.Status
 	case "usage_update", legionacp.UpdateMessageState, legionacp.UpdateCursor:
@@ -356,7 +362,7 @@ func TestALaterMessageWithTheSameTextProvesNothing(t *testing.T) {
 				turn.Show()
 			}
 			time.Sleep(time.Second)
-			return agentruntest.Outcome{}
+			return agentruntest.Outcome{}.WithoutRow()
 		}
 		r.launch()
 		r.turn("m-1", "Do it.")
@@ -796,7 +802,14 @@ type asks struct {
 func (a asks) Ask(context.Context, *acpclient.Conn, *acpclient.Session) error { return a.ask() }
 
 func answersAtOnce(program agentrun.Program) agentrun.Program {
-	return asks{program, func() error { return nil }}
+	asked := asks{program, func() error { return nil }}
+	if forker, forks := program.(agentrun.Forker); forks {
+		return struct {
+			asks
+			agentrun.Forker
+		}{asked, forker}
+	}
+	return asked
 }
 
 func TestEachAnswerShowsThatTheProgramAnswers(t *testing.T) {

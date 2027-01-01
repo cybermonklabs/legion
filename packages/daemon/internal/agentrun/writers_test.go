@@ -49,6 +49,20 @@ func message(delivery, text, writer string, at int64) string {
 	return fmt.Sprintf("%q: %s by %q at %d", delivery, text, writer, at)
 }
 
+func wantWriter(t *testing.T, r *rig, delivery, want string) {
+	t.Helper()
+	lines := r.view("watch").messages()
+	for _, line := range lines {
+		if strings.HasPrefix(line, fmt.Sprintf("%q: ", delivery)) {
+			if !strings.Contains(line, fmt.Sprintf(" by %q at ", want)) {
+				t.Errorf("a client sees %s, want it by %q", line, want)
+			}
+			return
+		}
+	}
+	t.Errorf("no line of a client is %s: %q", delivery, lines)
+}
+
 func TestTwoEqualMessagesThatAreReadTogetherKeepTheirWritersOverARestart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := steered(t)
@@ -120,7 +134,6 @@ func TestEachMessageKeepsItsWriterOverARestart(t *testing.T) {
 				pass(time.Second)
 				b.steer("m-2", "Use main.", legionacp.OutcomeInjected)
 				if tc.together {
-					// Nobody knows how long the text of the program is, so the message before it has no writer.
 					want = append(want, message("", "Use main.\n", "", 0), message("", "By nobody.\n", "", 0))
 				} else {
 					went("m-2", "Use main.", ben)

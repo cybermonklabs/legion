@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 type call struct {
@@ -64,7 +65,7 @@ func (c calls) open() []journal.Call {
 }
 
 func interruptedPrompt(calls []journal.Call, hasTask bool) []acp.ContentBlock {
-	text := "A turn of yours was interrupted: the program that runs you ended in the middle of it. Nobody stopped your work on purpose."
+	text := "A turn of yours was interrupted: the program that runs you ended in the middle of it. Nobody stopped that turn on purpose."
 	if len(calls) == 0 {
 		text += "\n\nThis conversation shows no tool call of that turn without an answer."
 	} else {
@@ -78,11 +79,14 @@ func interruptedPrompt(calls []journal.Call, hasTask bool) []acp.ContentBlock {
 	return []acp.ContentBlock{acp.TextBlock(text + goOn(hasTask))}
 }
 
+const anew = "\n\nYou were started anew. So first run `dispatch start-task` again, also when the text of your task is already in this conversation: without that, a report of yours is refused."
+
 func goOn(taskAgain bool) string {
+	const over = " A request that a person stopped is over: do not go on with it."
 	if taskAgain {
-		return "\n\nYou were started anew. So first run `dispatch start-task` again, also when the text of your task is already in this conversation: without that, a report of yours is refused. Then go on with your work where it stopped."
+		return anew + " Then go on with your work where it broke off." + over
 	}
-	return "\n\nGo on with your work where it stopped."
+	return "\n\nGo on with your work where it broke off." + over
 }
 
 func failedPrompt(failure journal.TurnError, taskAgain bool) []acp.ContentBlock {
@@ -171,8 +175,14 @@ func shellReport(run *shellRun) string {
 }
 
 func refusedPrompt(request savedRequest) []acp.ContentBlock {
+	if shimwire.LostToACorrection(request.answer.Status, request.answer.Body) {
+		return []acp.ContentBlock{acp.TextBlock(fmt.Sprintf("Dispatch refused a report that you saved, because it already holds another report of the same launch with other facts. The answer has the status %d: %s\n\n"+
+			"The refused report is in the file `%s`. Do not do the work again, and do not send this report again: Dispatch keeps the report that it holds. "+
+			"If that report has the facts that you meant, for example because it is your correction, run `dispatch start-task` and go on. "+
+			"If it does not, tell your architect which facts are right and end your turn.", request.answer.Status, request.answer.Body, request.path))}
+	}
 	return []acp.ContentBlock{acp.TextBlock(fmt.Sprintf("A report that you saved was refused. The answer has the status %d: %s\n\n"+
-		"The report is still in the file `%s`, and your architect hears of the refusal too. Do not do the work again. "+
+		"The report is still in the file `%s`. Do not do the work again. "+
 		"Run `dispatch start-task`. When you may start, correct what the answer names, or write the report anew, and report again. "+
 		"If you cannot, tell your architect why and end your turn.", request.answer.Status, request.answer.Body, request.path))}
 }

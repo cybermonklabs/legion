@@ -22,7 +22,13 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestARisksTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
+	apitest.OnEachNodeRoutes(t, aRisksTextsCarryTheirTreesOnlyUnderTheHeaderOn)
+}
+
+func aRisksTextsCarryTheirTreesOnlyUnderTheHeaderOn(t *testing.T, routes apitest.NodeRoutes) {
+	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
+	rig.Routes = routes
 	linked := "dispatch://" + rig.Issue
 	asked := []apitest.WrittenText{
 		{Field: "heading", Markdown: "The **migration** locks the table."},
@@ -36,7 +42,7 @@ func TestARisksTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	}
 	premortem := rig.Invoke(rig.Spec, graphstore.LensKindPreMortem, "alice", nil)
 	lens := map[string]any{"lens": premortem.Address}
-	riskRoute := "/api/v1/issues/" + rig.Issue + "/risks"
+	riskRoute := routes.Under(rig.Issue, "/risks")
 
 	written := apitest.PostTrees(t, rig.Handler, riskRoute, bodyOf(lens, asked), true, http.StatusCreated)
 	apitest.RequireTextTrees(t, "the risk's 201 answer", written, "", asked, nil)
@@ -72,7 +78,13 @@ func TestARisksTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestALensesTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
+	apitest.OnEachNodeRoutes(t, aLensesTextsCarryTheirTreesOnlyUnderTheHeaderOn)
+}
+
+func aLensesTextsCarryTheirTreesOnlyUnderTheHeaderOn(t *testing.T, routes apitest.NodeRoutes) {
+	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
+	rig.Routes = routes
 	linked := "dispatch://" + rig.Issue
 	verdict := "Keep **one** region, as [the spec](" + linked + "/spec) says."
 	findings := []string{"A second region *doubles* the cost.", "Failover takes minutes, as " + linked + " found."}
@@ -89,7 +101,7 @@ func TestALensesTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 		"on": rig.Spec, "kind": "botec", "verdict": unaskedVerdict, "findings": []string{"The **p99** is unknown."},
 	}, false, http.StatusCreated))
 
-	findingRoute := "/api/v1/issues/" + rig.Issue + apitest.NodePath("lens/"+lens.ID, "findings")
+	findingRoute := routes.Under(rig.Issue, apitest.NodePath("lens/"+lens.ID, "findings"))
 	added := []string{"The bill **doubles** too.", "And the *on-call* load, as " + linked + " says."}
 	apitest.RequireTextTrees(t, "the finding's 201 answer", apitest.PostTrees(t, rig.Handler, findingRoute, map[string]any{"text": added[0]}, true, http.StatusCreated),
 		"", []apitest.WrittenText{{Field: "text", Markdown: added[0]}}, nil)
@@ -173,7 +185,13 @@ func TestAConversionsLensAndRisksCarryTheirTreesOnlyUnderTheHeader(t *testing.T)
 // If this test fails because it is brittle, delete it.
 func TestAConstraintsTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
+	apitest.OnEachNodeRoutes(t, aConstraintsTextsCarryTheirTreesOnlyUnderTheHeaderOn)
+}
+
+func aConstraintsTextsCarryTheirTreesOnlyUnderTheHeaderOn(t *testing.T, routes apitest.NodeRoutes) {
+	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
+	rig.Routes = routes
 	linked := "dispatch://" + rig.Issue
 	standard := []apitest.WrittenText{
 		{Field: "standard", Markdown: "RFC **9110**"},
@@ -184,7 +202,7 @@ func TestAConstraintsTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 		{Field: "value", Markdown: "**41** ms"},
 		{Field: "taken_where", Markdown: "staging, in the run " + linked + " names"},
 	}
-	target := "/api/v1/issues/" + rig.Issue + "/constraints"
+	target := routes.Constraints(rig.Issue)
 
 	written := apitest.PostTrees(t, rig.Handler, target, bodyOf(nil, standard), true, http.StatusCreated)
 	apitest.RequireTextTrees(t, "the standard's 201 answer", written, "", standard, fieldsOf(measurement))
@@ -193,15 +211,19 @@ func TestAConstraintsTextsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 		testserver.RequireStoredTree(t, rig.Database, "a constraint's "+text.Field, text.Markdown)
 	}
 
+	version, items := core.ApiV1ForTest, "constraints."
+	if routes.Version == "v2" {
+		version, items = core.ApiV2ForTest, "items."
+	}
 	listed := apitest.TreesRequest(t, rig.Handler, target, true)
-	apitest.RequireTextTrees(t, "GET "+target, listed, "constraints.0.", standard, fieldsOf(measurement))
-	apitest.RequireTextTrees(t, "GET "+target, listed, "constraints.1.", measurement, fieldsOf(standard))
+	apitest.RequireTextTrees(t, "GET "+target, listed, items+"0.", standard, fieldsOf(measurement))
+	apitest.RequireTextTrees(t, "GET "+target, listed, items+"1.", measurement, fieldsOf(standard))
 	apitest.RequireNoTrees(t, "GET "+target, apitest.TreesRequest(t, rig.Handler, target, false))
 
-	node, _ := testserver.ReadOpenAPITree(t)
+	node, _ := testserver.ReadOpenAPITreeOf(t, version)
 	document, _ := node.(map[string]any)
 	for _, text := range slices.Concat(standard, measurement) {
-		apitest.RequireTreeInAnswerSchema(t, document, "/api/v1/issues/{key}/constraints", "constraints.0."+text.Field+"_tree")
+		apitest.RequireTreeInAnswerSchema(t, document, routes.Constraints("{key}"), items+"0."+text.Field+"_tree")
 	}
 }
 

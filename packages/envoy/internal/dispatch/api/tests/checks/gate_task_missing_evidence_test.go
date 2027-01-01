@@ -3,10 +3,12 @@
 package checks_test
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -15,7 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -91,7 +94,7 @@ func TestMergeEvidenceNamesEachMissingItemWithItsRevisions(t *testing.T) {
 			join, review := apitest.TaskSlotIn(t, snapshot, "join").Key, apitest.TaskSlotIn(t, snapshot, "review").Key
 			deps := (*api.ServerDepsForTest(f.Served))
 			deps.GitHub = h.GitHubClient()
-			gate := delivery.NewGateReader(deps, h.Evaluator.Worker)
+			gate := apiMoveDelivery.NewGateReader(deps, h.Evaluator.Worker)
 			got, err := gate.ResultsAt(t.Context(), f.Issue.Key, current, repo, h.Origin.SHA("main"), pull)
 			if err != nil {
 				t.Fatalf("the gate's answer at %s: %v", current, err)
@@ -180,7 +183,7 @@ func TestMergeEvidenceNeverAsksTheOwnerAloneGroupForAnIndependentPass(t *testing
 	f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Implemented alone", Commit: head, Body: "{}"})
 	deps := (*api.ServerDepsForTest(f.Served))
 	deps.GitHub = h.GitHubClient()
-	got, err := delivery.NewGateReader(deps, h.Evaluator.Worker).ResultsAt(t.Context(), f.Issue.Key, head, repo, h.Origin.SHA("main"), pull)
+	got, err := apiMoveDelivery.NewGateReader(deps, h.Evaluator.Worker).ResultsAt(t.Context(), f.Issue.Key, head, repo, h.Origin.SHA("main"), pull)
 	if err != nil {
 		t.Fatalf("the gate's answer at %s: %v", head, err)
 	}
@@ -189,6 +192,144 @@ func TestMergeEvidenceNeverAsksTheOwnerAloneGroupForAnIndependentPass(t *testing
 	}
 	if slices.ContainsFunc(got.Failing, func(word string) bool { return strings.HasPrefix(word, "independent_pass:") }) {
 		t.Fatalf("the gate asks the owner-alone group for an independent pass: %v", got.Failing)
+	}
+}
+
+// TestEachFixedGroupDeliversItsAcceptedRevisionOnce follows a change in each fixed group of the plan
+// experiment through the owner's acceptance to its merge. The gate admits the revision the owner
+// accepted, and the merge of that revision is the delivery of one task, the group's merge task. A
+// merge of a later revision delivers nothing.
+func TestEachFixedGroupDeliversItsAcceptedRevisionOnce(t *testing.T) {
+	t.Parallel()
+	plans := map[string][]map[string]any{
+		"default": {
+			{"id": "planner", "role": "planner"},
+			{"id": "implementer", "role": "implementer", "type": "implementation", "needs": []string{"planner"}},
+			{"id": "tester", "role": "tester", "type": "testing", "needs": []string{"implementer"}, "attests": []string{"implementer"}},
+			{"id": "reviewer", "role": "reviewer", "type": "review", "needs": []string{"implementer"}, "attests": []string{"implementer"}},
+			{"id": "acceptance", "role": "acceptance", "agent": "owner", "needs": []string{"tester", "reviewer"}},
+		},
+		"owner-alone": {
+			{"id": "implementer", "role": "implementer", "type": "implementation", "agent": "owner"},
+			{"id": "acceptance", "role": "acceptance", "agent": "owner", "needs": []string{"implementer"}},
+		},
+	}
+	for _, group := range []string{"default", "owner-alone"} {
+		for _, later := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/later revision merged=%t", group, later), func(t *testing.T) {
+				t.Parallel()
+				f := testserver.NewTaskSettlementFixture(t)
+				apitest.WantStatus(t, "record the "+group+" group's plan", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
+					"source": "default", "generation": 1, "plan_group": group, "tasks": plans[group],
+				}), http.StatusOK)
+				h := mergewindowtest.NewHarness(t, f.Database)
+				const repo, pull = mergewindowtest.Repo, 70
+				f.ServeTaskPullIdentity(repo, pull)
+				testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), repo)
+				work := h.Origin.Clone(t)
+				base := h.Origin.SHA("main")
+				accepted := h.Origin.Commit(t, work, base, "Change the widget", map[string]string{"widget.txt": "changed\n"})
+				h.Origin.Push(t, work, accepted)
+				h.Open(pull, f.Issue.Key, accepted, "widget", "main")
+				apitest.VerifyFixturePullRepository(t, f.Database, repo, pull)
+				owner := f.Worker(t, "session-owner")
+				apitest.WantStatus(t, "the daemon names the owner's session as the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
+					map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+				workers := map[string]testserver.TourCaller{owner.Token: owner}
+				run := func(task, session string, number int, commit, verdict string) string {
+					t.Helper()
+					body := "{}"
+					if task == "acceptance" {
+						body = ""
+					}
+					attempt := f.Take(t, task, f.Team)
+					worker, ok := workers[session]
+					if !ok {
+						worker = f.Worker(t, session)
+						workers[session] = worker
+					}
+					binding := uuid.NewString()
+					apitest.WantStatus(t, "bind "+task, f.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, map[string]any{
+						"team_run": f.Team, "session": session, "agent_key": session, "binding_id": binding,
+						"repository": repo, "pull_request": number, "revision": commit, "readiness_revision": f.LaunchRevision(t, attempt),
+					}), http.StatusOK)
+					f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Finished " + task, Verdict: verdict, Commit: commit, Body: body})
+					return attempt
+				}
+				implementer := "session-owner"
+				if group == "default" {
+					implementer = "session-implementer"
+					run("planner", "session-planner", 0, base, "")
+				}
+				produced := run("implementer", implementer, pull, accepted, "")
+				if group == "default" {
+					run("tester", "session-tester", pull, accepted, "pass")
+					run("reviewer", "session-reviewer", pull, accepted, "pass")
+					checked := *apiMoveDelivery.NewHeadStatesForTest(apiMoveDelivery.HeadStatesFieldsForTest{Repo: repo, Head: accepted, PullRequests: []int{pull}})
+					if _, err := apiMoveDelivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0, *apiMoveDelivery.NewCheckStatesComputedForTest(apiMoveDelivery.CheckStatesComputedFieldsForTest{
+						Artifact: &f.Issue.Document, PullScopeOwed: f.ScopeMarks(t), Heads: []apiMoveDelivery.HeadStatesForTest{checked},
+					})); err != nil {
+						t.Fatalf("settle the checks' reports at the accepted revision: %v", err)
+					}
+				}
+				acceptance := run("acceptance", "session-owner", pull, accepted, "pass")
+				deps := (*api.ServerDepsForTest(f.Served))
+				deps.GitHub = h.GitHubClient()
+				gate := apiMoveDelivery.NewGateReader(deps, h.Evaluator.Worker)
+				got, err := gate.ResultsAt(t.Context(), f.Issue.Key, accepted, repo, base, pull)
+				if err != nil {
+					t.Fatalf("the gate's answer at the accepted revision %s: %v", accepted, err)
+				}
+				if items := evidenceFailingView(t, got, accepted); len(items) != 0 || !got.AcceptancePassed || len(got.Failing) != 0 {
+					t.Fatalf("the gate at the accepted revision lacks %+v, acceptance passed %t, failing %v; want it admitted", items, got.AcceptancePassed, got.Failing)
+				}
+				landed := accepted
+				if later {
+					landed = h.Origin.Commit(t, work, accepted, "Change the widget again", map[string]string{"widget.txt": "changed again\n"})
+					h.Origin.Push(t, work, landed)
+					h.Push(pull, landed)
+					apitest.VerifyFixturePullRepository(t, f.Database, repo, pull)
+					refused, err := gate.ResultsAt(t.Context(), f.Issue.Key, landed, repo, base, pull)
+					if err != nil {
+						t.Fatalf("the gate's answer at the later revision %s: %v", landed, err)
+					}
+					if r := botReadiness(f.Issue.Key, landed, pull, refused); r.Ready || refused.AcceptancePassed {
+						t.Fatalf("the bot takes the revision after the accepted one: %+v, %+v", r, refused)
+					}
+				}
+				h.Origin.Git(t, work, "checkout", "--quiet", "--detach", base)
+				h.Origin.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", landed)
+				merge := h.Origin.Git(t, work, "rev-parse", "HEAD")
+				when := time.Now()
+				repositoryID, pullID := apitest.TestPullIDs(repo, pull)
+				if err := delivery.UpsertPullRequestHead(t.Context(), f.Database.Pool, nil, delivery.PullRequestHead{
+					Repo: repo, Number: pull, HeadSHA: landed, HeadRef: "widget", BaseRef: "main",
+					PullRepositoryID: repositoryID, PullRequestID: pullID,
+					IssueKey: &f.Issue.Key, AttributionSource: "branch", AttributionComplete: true, State: "merged", MergeCommitSHA: merge,
+					MergedAt: &when, EventAt: &when, CheckedAt: &when, VerifiedHeadRepository: repo,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				snapshot := f.Workflow(t)
+				var delivered []string
+				for _, attempt := range snapshot.Attempts {
+					if attempt.Delivered {
+						delivered = append(delivered, attempt.ID)
+					}
+				}
+				want := []string{produced}
+				if later {
+					want = nil
+				}
+				if !slices.Equal(delivered, want) {
+					t.Fatalf("the merge of %s delivered the attempts %v, want %v: the merge task's attempt at the accepted revision %s, and only it", landed, delivered, want, accepted)
+				}
+				if a := apitest.TaskAttemptIn(t, snapshot, acceptance); a.Report == nil || a.Report.Commit != accepted ||
+					apitest.TaskAttemptIn(t, snapshot, produced).Report.Commit != accepted {
+					t.Fatalf("the acceptance %+v and the merge task's report do not name the accepted revision %s", a.Report, accepted)
+				}
+			})
+		}
 	}
 }
 
@@ -262,7 +403,7 @@ func TestMergeEvidenceFollowsTheAuthorRule(t *testing.T) {
 	snapshot := apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "read the joined workflow",
 		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	keyA, keyB, keyJoined := apitest.TaskSlotIn(t, snapshot, "a").Key, apitest.TaskSlotIn(t, snapshot, "b").Key, apitest.TaskSlotIn(t, snapshot, "joined").Key
-	gate := delivery.NewGateReader(deps, h.Evaluator.Worker)
+	gate := apiMoveDelivery.NewGateReader(deps, h.Evaluator.Worker)
 	before, err := gate.ResultsAt(t.Context(), rig.Issue.Key, head, repo, base, pull)
 	if err != nil {
 		t.Fatalf("the gate's answer before the joiner's check: %v", err)
@@ -332,7 +473,7 @@ func TestMergeEvidenceNamesAJoinedInputPassedAtAnEarlierRevision(t *testing.T) {
 	snapshot := apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "read the joined workflow",
 		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	keyA, keyJoined, keyReview := apitest.TaskSlotIn(t, snapshot, "a").Key, apitest.TaskSlotIn(t, snapshot, "joined").Key, apitest.TaskSlotIn(t, snapshot, "a-review").Key
-	got, err := delivery.NewGateReader(deps, h.Evaluator.Worker).ResultsAt(t.Context(), rig.Issue.Key, head, repo, base, pull)
+	got, err := apiMoveDelivery.NewGateReader(deps, h.Evaluator.Worker).ResultsAt(t.Context(), rig.Issue.Key, head, repo, base, pull)
 	if err != nil {
 		t.Fatalf("the gate's answer at %s: %v", head, err)
 	}

@@ -110,7 +110,7 @@ func TestACommandThatEndsAtTheEndOfItsContextWasEnded(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	for range 20 {
-		err := awaitRoleCommand(lateContext{ctx}, roleCommand{Argv: []string{"/bin/bash"}}, func() error { return errors.New("exit status 137") }, func() {})
+		err := (&manager{}).awaitRoleCommand(lateContext{ctx}, roleCommand{Argv: []string{"/bin/bash"}}, func() error { return errors.New("exit status 137") }, func() {})
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("the command returned %v, want that its context ended", err)
 		}

@@ -102,6 +102,12 @@ func notMadeSuggestions(text string) *displaymodel.Suggestions {
 	return &displaymodel.Suggestions{Outcome: RelatedNotMade, Related: []displaymodel.WriteSuggestion{}, Missing: text}
 }
 
+// ReplayedSuggestions are the suggestions of a repeat that a recovery point answers: the related-item
+// check of the first answer ran after its write, and nothing keeps its result.
+func ReplayedSuggestions() *displaymodel.Suggestions {
+	return notMadeSuggestions("this repeats a write whose answer was lost, and Dispatch does not keep the related-item check of that answer")
+}
+
 func (s *Server) DecisionBlockChecks(
 	ctx context.Context, artifact model.Artifact, blocks []docs.AddedAskBlock, actor model.Actor, committed time.Time,
 	viewer func(context.Context) (model.Viewer, error),
@@ -729,7 +735,7 @@ func (s *Server) relatedKeywordSearch(
 	ctx context.Context, project, text, title string, exclusion relatedExclusion, excluded []string, trees bool,
 	pick *relatedPick,
 ) (displaymodel.SearchResponse, error) {
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, relatedTermReadOptions)
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		pick.chose(relatedTerms{}, err)
 		return displaymodel.SearchResponse{}, err
@@ -740,7 +746,7 @@ func (s *Server) relatedKeywordSearch(
 		pick.chose(relatedTerms{}, err)
 		return displaymodel.SearchResponse{}, err
 	}
-	picked, err := s.PickRelatedTerms(ctx, tx, project, text, title, exclusion, model.Actor{}, viewer, dropUnheldTerms)
+	picked, err := s.PickRelatedTerms(ctx, tx, project, text, title, exclusion, viewer, dropUnheldTerms)
 	pick.chose(picked, err)
 	switch {
 	case err != nil:
@@ -753,7 +759,7 @@ func (s *Server) relatedKeywordSearch(
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
-	return s.RelatedSearch(ctx, tx, relatedKeywordStatement, project, viewer, picked, matches, excluded, trees)
+	return s.RelatedSearch(ctx, tx, relatedKeywordStatement, project, viewer, picked, matches, excluded, trees, nil)
 }
 
 type relatedMatches struct {
@@ -812,6 +818,7 @@ func (s *Server) relatedMeaningSearch(
 	ctx context.Context, project string, picked relatedTerms, matches relatedMatches,
 	vector []float32, excluded []string, trees bool,
 ) (displaymodel.SearchResponse, model.Viewer, error) {
+	fill := s.meaningVectorArmsFill(ctx, s.Deps.Store.Pool, false)
 	tx, err := s.BeginMeaningScan(ctx)
 	if err != nil {
 		return displaymodel.SearchResponse{}, model.Viewer{}, err
@@ -833,13 +840,43 @@ func (s *Server) relatedMeaningSearch(
 	}
 	identity := s.Deps.Embedder.Identity()
 	meaning := []any{embed.Literal(vector), searchMeaningFloor, identity}
-	response, err := s.RelatedSearch(ctx, tx, relatedMeaningScopedStatement, project, viewer, picked, matches, excluded, trees, meaning...)
+	if fill != fillNotDone {
+		scope := SearchParameters{Project: project, Viewer: viewer, Clock: s.Clock()}.withStatementArms()
+		queue, err := s.runRelatedMeaningQueue(ctx, tx, fill, scope, searchMeaningVectorArms, meaningVectorReadProjects(scope), vector, identity)
+		if err != nil {
+			return displaymodel.SearchResponse{}, model.Viewer{}, err
+		}
+		vectors := append(append(meaningVectorBindings(queue.reach()), true), queue.answers(searchMeaningVectorArms)...)
+		response, err := s.RelatedSearch(ctx, tx, relatedMeaningBoundStatement, project, viewer, picked, matches, excluded, trees, vectors, meaning...)
+		return response, viewer, err
+	}
+	response, err := s.RelatedSearch(ctx, tx, relatedMeaningScopedStatement, project, viewer, picked, matches, excluded, trees, nil, meaning...)
 	return response, viewer, err
+}
+
+func (s *Server) runRelatedMeaningQueue(
+	ctx context.Context, tx pgx.Tx, fill fillState, parameters SearchParameters, arms []*meaningVectorArmKind, projects []string, vector []float32, identity string,
+) (*meaningQueue, error) {
+	bound, _ := s.SearchBounds(ctx)
+	clock := parameters.boundClock()
+	deadline := clock.Now().Add(bound)
+	queue := s.newMeaningQueue(parameters, arms, projects, deadline, identity, nil)
+	queue.fillUnread = fill == fillUnread
+	if err := queue.join(ctx, tx, vector); err != nil {
+		return nil, err
+	}
+	if causes := queue.degraded(); len(causes) > 0 {
+		return nil, fmt.Errorf("the meaning half left slices out: %s", strings.Join(causes, ", "))
+	}
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(clock.Now()))); err != nil {
+		return nil, err
+	}
+	return queue, nil
 }
 
 func (s *Server) RelatedSearch(
 	ctx context.Context, tx pgx.Tx, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
-	matches relatedMatches, excluded []string, trees bool, meaning ...any,
+	matches relatedMatches, excluded []string, trees bool, vectors []any, meaning ...any,
 ) (displaymodel.SearchResponse, error) {
 	if err := requireSearchViewer(viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -857,6 +894,7 @@ func (s *Server) RelatedSearch(
 	}
 	args = append(args, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
 	args = appendSearchOrigins(ctx, args, false)
+	args = append(args, vectors...)
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -1094,9 +1132,9 @@ func (s *Server) retryRecord(request context.Context, err error, write func(cont
 }
 
 // ExecRecord runs one statement that records what a request did, in a transaction of its own
-// without the caller's step before the commit. The fence's step of a daemon's write still runs.
+// aside from the request (store.AsideFromRequest). The fence's step of a daemon's write still runs.
 func (s *Server) ExecRecord(ctx context.Context, statement string, args ...any) error {
-	tx, err := s.Deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := s.Deps.Store.Pool.Begin(store.AsideFromRequest(ctx))
 	if err != nil {
 		return err
 	}
@@ -1108,7 +1146,7 @@ func (s *Server) ExecRecord(ctx context.Context, statement string, args ...any) 
 }
 
 func (s *Server) insertRelatedChecks(ctx context.Context, checks []asks.RelatedCheck) error {
-	tx, err := s.Deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := s.Deps.Store.Pool.Begin(store.AsideFromRequest(ctx))
 	if err != nil {
 		return fmt.Errorf("begin the related_checks rows: %w", err)
 	}
@@ -1145,7 +1183,7 @@ func (s *Server) persistSuggestions(ctx context.Context, source suggestionSource
 	}
 	batch := &pgx.Batch{}
 	asks.QueueSuggestions(batch, storedSource(source), offered)
-	tx, err := s.Deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := s.Deps.Store.Pool.Begin(store.AsideFromRequest(ctx))
 	if err != nil {
 		slog.Warn("dispatch: write suggestion not recorded", "error", err)
 		return

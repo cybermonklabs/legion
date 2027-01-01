@@ -4,7 +4,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "rea
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
-import { architectureSourcesQuery } from "../../api/queries";
+import { projectArchitectureSourcesQuery } from "../../api/queries";
 import { readWithinBound } from "../../api/read-bound";
 import type {
   ArchitectureTree,
@@ -50,6 +50,8 @@ import {
   focusVisibleRing,
   linkHoverText,
   linkText,
+  pressClearance,
+  pressClearanceCompact,
   surfaceBg,
   textMutedOnSurface,
   textSecondaryOnCanvas,
@@ -149,7 +151,9 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
   const readTree = () =>
     Promise.all([
       queryClient.invalidateQueries({ queryKey: ["architecture", project] }),
-      queryClient.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey }),
+      queryClient.invalidateQueries({
+        queryKey: projectArchitectureSourcesQuery(project).queryKey,
+      }),
     ]);
   const refresh = useKeyedWrite({
     label: (repo: string) => `Refresh of ${project}'s architecture source ${repo}`,
@@ -168,7 +172,7 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
     return (
       <QueryError
         message="Could not load the architecture."
-        onRetry={() => void tree.refetch()}
+        onRetry={() => tree.refetch()}
         retrying={tree.isFetching}
       />
     );
@@ -390,7 +394,9 @@ function ArchitectureTreeView({
   const path = levelId === null ? [] : componentPath(index, levelId);
   return (
     <div className="space-y-4" data-testid="architecture-pane">
-      <header className={`space-y-1 text-sm ${textSecondaryOnCanvas}`}>
+      <header
+        className={`flex flex-col gap-y-1 text-sm ${pressClearanceCompact} ${textSecondaryOnCanvas}`}
+      >
         {sources.map((source) => (
           <SourceLine
             key={source.repo}
@@ -400,7 +406,10 @@ function ArchitectureTreeView({
             source={source}
           />
         ))}
-        <p className="flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="architecture-scope">
+        <p
+          className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${pressClearanceCompact}`}
+          data-testid="architecture-scope"
+        >
           <span>
             {tree.totals.issues_done}/{tree.totals.issues_total} issues done
           </span>
@@ -553,7 +562,9 @@ function SourceLine({
   const refreshing = refreshingRepo === source.repo;
   return (
     <div data-testid="architecture-source">
-      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 xl:any-pointer-coarse:min-h-11">
+      <p
+        className={`flex flex-wrap items-center gap-x-2 gap-y-1 xl:any-pointer-coarse:min-h-11 ${pressClearance}`}
+      >
         <span className={`font-medium ${textSecondaryOnCanvas}`}>
           {source.repo}/{source.branch}
         </span>

@@ -202,7 +202,7 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 				}
 			},
 			call: func(served *api.ServerForTest, response *httptest.ResponseRecorder, request *http.Request) keyedBookkeepingEnd {
-				claim, answered := api.ServerClaimRequestKeyForTest(served, response, request, "alice", keyedBookkeepingKey, "digest", core.KeyedRouteForTest{})
+				claim, answered := api.ServerClaimRequestKeyForTest(served, response, request, "alice", keyedBookkeepingKey, "digest", core.ApiRouteForTest{Sight: core.SightPathForTest}, core.KeyedRouteForTest{})
 				return keyedBookkeepingEnd{claim: claim, answered: answered}
 			},
 			freed: func(t *testing.T, database *store.Store, end keyedBookkeepingEnd, response *httptest.ResponseRecorder) {
@@ -243,7 +243,7 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 				answer.Header().Set("Content-Type", "text/plain")
 				answer.WriteHeader(http.StatusCreated)
 				_, _ = answer.Write([]byte("kept answer"))
-				api.ServerSettleRequestKeyForTest(served, request.Context(), request, seeded, answer, true, false, false)
+				api.ServerSettleRequestKeyForTest(served, request.Context(), request, seeded, answer, api.KeySettlementForTest{KeepsAnswer: true})
 				return keyedBookkeepingEnd{}
 			},
 			freed: func(t *testing.T, database *store.Store, _ keyedBookkeepingEnd, _ *httptest.ResponseRecorder) {

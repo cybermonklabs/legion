@@ -323,8 +323,11 @@ func TestTheLaunchersQuestionWaitsForAChange(t *testing.T) {
 
 func TestTheLaunchersQuestionDoesNotUndoAModeThatOnlyTheAnswerNamed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := settable(t)
+		r := newRig(t)
+		r.agent.Settings = map[string]string{"model": "haiku", "effort": "low", "mode": "auto"}
 		r.agent.InAnswer = true
+		r.agent.Answer = func() *acp.RequestError { return nil }
+		r.launch()
 		writer, watcher := r.viewAs(ana, "write"), r.view("watch")
 		before := len(r.got(acp.AgentMethodSessionSetConfigOption))
 		writer.sets(acp.AgentMethodSessionSetConfigOption, "mode", "default")

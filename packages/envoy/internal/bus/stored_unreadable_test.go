@@ -913,6 +913,10 @@ func TestAReadByItsSequenceTellsARemovedMessageFromADamagedOne(t *testing.T) {
 		if !errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, natsgo.ErrMsgNotFound) {
 			t.Fatalf("%s the read of the damaged message = %+v, %v; want bus.ErrUnreadableSubject, never nats.ErrMsgNotFound", when, stored, err)
 		}
+		copied, err := client.StoredCopyAt(ctx, damaged, subject)
+		if !errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, natsgo.ErrMsgNotFound) {
+			t.Fatalf("%s the read of the damaged copy, which a later message on its subject hides from a search = %+v, %v; want bus.ErrUnreadableSubject, never nats.ErrMsgNotFound", when, copied, err)
+		}
 	}
 	requireAbsent := func(what string, seq uint64) {
 		t.Helper()
@@ -931,6 +935,9 @@ func TestAReadByItsSequenceTellsARemovedMessageFromADamagedOne(t *testing.T) {
 	}
 	requireDamaged("with a message removed beside it")
 	requireAbsent("the removed message", removed)
+	if copied, err := client.StoredCopyAt(ctx, removed, subject); !errors.Is(err, natsgo.ErrMsgNotFound) {
+		t.Fatalf("the read of the removed copy, with later messages on its subject = %+v, %v; want nats.ErrMsgNotFound", copied, err)
+	}
 	requireStored("beside the damage", sound, soundBody)
 }
 
@@ -1112,9 +1119,13 @@ func TestAMissAtASequenceIsJudgedByTheLeadersState(t *testing.T) {
 		NumDeleted int      `json:"num_deleted,omitempty"`
 		Deleted    []uint64 `json:"deleted,omitempty"`
 	}
+	type streamConfig struct {
+		Name   string `json:"name"`
+		Copies int    `json:"num_replicas"`
+	}
 	type streamInfo struct {
 		Type    string          `json:"type"`
-		Config  json.RawMessage `json:"config"`
+		Config  streamConfig    `json:"config"`
 		State   *streamState    `json:"state"`
 		Cluster json.RawMessage `json:"cluster"`
 		listed  *streamState
@@ -1170,7 +1181,7 @@ func TestAMissAtASequenceIsJudgedByTheLeadersState(t *testing.T) {
 
 	const asked, role = 50, "stored-at-role"
 	const lanes = bus.KeptTopicPrefix + ">"
-	const leader = `{"name":"cluster","leader":"n1","replicas":[{"name":"n2","current":true}]}`
+	const leader = `{"name":"cluster","leader":"n1","leader_since":"2026-12-28T03:00:00Z","replicas":[{"name":"n2","current":true},{"name":"n3","current":true}]}`
 	unfinished := errors.New("neither an absent message nor an unreadable one")
 	for _, row := range []struct {
 		name    string
@@ -1181,8 +1192,9 @@ func TestAMissAtASequenceIsJudgedByTheLeadersState(t *testing.T) {
 		setup   func(t *testing.T)
 		answer  func(info *streamInfo)
 	}{
-		{"no leader is named", `{"name":"cluster","replicas":[{"name":"n1","current":true}]}`, streamState{First: 60, Last: 100}, unfinished, false, nil, nil},
-		{"another copy than the leader answers", `{"name":"cluster","leader":"n1","replicas":[{"name":"n1","current":true}]}`, streamState{First: 60, Last: 100}, unfinished, false, nil, nil},
+		{"no leader is named", `{"name":"cluster","leader_since":"2026-12-28T03:00:00Z","replicas":[{"name":"n1","current":true},{"name":"n2","current":true}]}`, streamState{First: 60, Last: 100}, unfinished, false, nil, nil},
+		{"another copy than the leader answers", `{"name":"cluster","leader":"n1","leader_since":"2026-12-28T03:00:00Z","replicas":[{"name":"n1","current":true},{"name":"n2","current":true}]}`, streamState{First: 60, Last: 100}, unfinished, false, nil, nil},
+		{"a member that names itself answers, with no term as the leader", `{"name":"cluster","leader":"n1"}`, streamState{}, unfinished, false, nil, nil},
 		{"the stream starts after it", leader, streamState{First: asked + 1, Last: 100, NumDeleted: 1, Deleted: []uint64{70}}, natsgo.ErrMsgNotFound, false, nil, nil},
 		{"the stream ends before it", leader, streamState{First: 1, Last: asked - 1, NumDeleted: 1, Deleted: []uint64{40}}, natsgo.ErrMsgNotFound, false, nil, nil},
 		{"the stream's start passes it between the two answers", leader, streamState{First: 1, Last: 100, NumDeleted: 1, Deleted: []uint64{70}}, natsgo.ErrMsgNotFound, true, nil, func(info *streamInfo) {
@@ -1210,7 +1222,7 @@ func TestAMissAtASequenceIsJudgedByTheLeadersState(t *testing.T) {
 			if row.setup != nil {
 				row.setup(t)
 			}
-			info := &streamInfo{Type: "io.nats.jetstream.api.v1.stream_info_response", Config: json.RawMessage(`{"name":"` + bus.Stream + `"}`),
+			info := &streamInfo{Type: "io.nats.jetstream.api.v1.stream_info_response", Config: streamConfig{Name: bus.Stream, Copies: 3},
 				State: &row.state, Cluster: json.RawMessage(row.cluster)}
 			if row.answer != nil {
 				row.answer(info)

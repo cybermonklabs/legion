@@ -2,9 +2,11 @@ import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import { type ReactNode, StrictMode, useRef, useState } from "react";
 
 import { rows } from "../__tests__/list-picks";
+import { answerRequests } from "../__tests__/network";
 import { api } from "../api/client";
 import { PeoplePicker, type TypedPerson } from "./PeoplePicker";
 
@@ -76,6 +78,31 @@ test("the people are read once the list opens, and it says so until they come", 
   } finally {
     view.unmount();
     listUsers.mockRestore();
+  }
+});
+
+test("a person past the server's longest page of people is offered and can be picked", async () => {
+  const user = userEvent.setup();
+  const everybody = Array.from({ length: 201 }, (_, index) => ({
+    login: `person-${String(index).padStart(3, "0")}@example.com`,
+  }));
+  answerRequests(
+    http.get("/api/v2/users", ({ request }) => {
+      const query = new URL(request.url).searchParams;
+      const limit = Math.min(Number(query.get("limit") ?? 50), 200);
+      const offset = Number(query.get("offset") ?? 0);
+      const items = everybody.slice(offset, offset + limit);
+      return Response.json({ items, limit, offset, total: everybody.length });
+    })
+  );
+  const view = renderPicker(<One />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Owner" }));
+    await user.type(screen.getByRole("combobox", { name: "Search people" }), "person-200");
+    await user.click(await screen.findByRole("option", { name: "person-200@example.com" }));
+    expect(screen.getByTestId("picked").textContent).toBe("person-200@example.com");
+  } finally {
+    view.unmount();
   }
 });
 

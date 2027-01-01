@@ -673,13 +673,15 @@ func TestUpdateTaskComposesRoundReasonsAndUTCDeadline(t *testing.T) {
 	}
 }
 
-func TestPodUpdateRelaunchesAStalePluginAtOnce(t *testing.T) {
+func TestPodUpdateRelaunchesAStalePluginThatOwesATaskAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, contract := range []int{podUpdateContract - 1, podUpdateContract} {
 		t.Run("at contract "+strconv.Itoa(contract), func(t *testing.T) {
 			h := updateHarness(t, contract)
 			h.reach(StateReady)
 			h.m.deps.PluginContract = podUpdateContract + 1
+			h.m.deps.PluginRelaunchable = true
+			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 
 			h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 
@@ -806,7 +808,7 @@ func TestPodUpdateAClaimWhoseSessionEndsKeepsItsRoundUntilTheRoundEnds(t *testin
 	}
 }
 
-func TestPodUpdateEndedOnAFailedClaimClearsTheRoundAndSendsNothing(t *testing.T) {
+func TestPodUpdateEndedOnAnExhaustedClaimClearsTheRoundAndSendsNothing(t *testing.T) {
 	t.Parallel()
 	h := updateHarness(t, podUpdateContract)
 	h.reach(StateReady)
@@ -817,20 +819,20 @@ func TestPodUpdateEndedOnAFailedClaimClearsTheRoundAndSendsNothing(t *testing.T)
 		h.relaunched()
 	}
 	h.observe(runtime.Gone)
-	h.wantState(StateFailed)
+	h.wantState(StateExhausted)
 	h.wantRound(testRound)
 	sent := len(h.prompts())
 
 	h.must(PodUpdateEnded{Claim: h.token, Round: h.claim().UpdateRound})
 
-	h.wantState(StateFailed)
+	h.wantState(StateExhausted)
 	h.wantPrompts(sent)
 	c := h.wantRound("")
 	if c.UpdateReasons != "" || c.UpdateOpenedAt != nil || c.UpdateTaskedAt != nil {
-		t.Errorf("failed claim after the round ended = %+v, want every update field cleared", c)
+		t.Errorf("exhausted claim after the round ended = %+v, want every update field cleared", c)
 	}
-	if stored := h.store.load(h.token); stored.UpdateRound != "" || stored.State != StateFailed {
-		t.Errorf("stored claim = %+v, want the round cleared and the claim still failed", stored)
+	if stored := h.store.load(h.token); stored.UpdateRound != "" || stored.State != StateExhausted {
+		t.Errorf("stored claim = %+v, want the round cleared and the claim still exhausted", stored)
 	}
 }
 

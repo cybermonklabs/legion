@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -21,8 +22,6 @@ var errTooManyTurns = errors.New("the program started more turns than the journa
 
 func (r *runner) free() bool { return r.turn == nil && len(r.queue) == 0 && !r.rewinding }
 
-// heard takes what a message of the program says: what became of its turns, and which jobs run now. Both change at
-// once. So where a job runs until the program begins the turn with its result, one of the two is always there.
 func (r *runner) heard(signal Signal) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -97,17 +96,13 @@ func (r *runner) leave() {
 	t.over = true
 	if !t.resulted {
 		t.result = &journal.Ending{Reason: launcherwire.EndReasonCompleted}
+		if t.settled || r.halted {
+			t.result.Reason = launcherwire.EndReasonStopped
+		}
 	}
 	t.ending = t.result
 }
 
-// settleTurn gives a turn to a stop. A stop ends all that was there: the turn that ran, each turn of the program that
-// waited behind it, and each message that the program had got. The adapter answers a stop at once. Claude Code can
-// begin such a message all the same, or say only later how such a turn ended. In whatever order that comes, it ends as
-// stopped, and gives no new try, no debt and no turn. A turn that had completed before the stop stays completed, but
-// frees no message that the stop holds. Only what came after the stop starts work.
-//
-// While the turn of a later message is open, the daemon needs no other one.
 func (r *runner) settleTurn(t *turn) {
 	t.settled = true
 	switch open := r.turn; {
@@ -125,8 +120,7 @@ func (r *runner) took(id string) {
 	switch {
 	case r.work == nil || slices.Contains(r.work.took, id):
 		return
-	case in != nil && in.stopped && (in != t || r.work != t && len(t.took) > 0):
-		// The program can also work for this message and a later one at once. Then that work is not stopped.
+	case in != nil && in.stopped && (in != t || t.resulted):
 		if r.work != t {
 			r.settleTurn(r.work)
 		}
@@ -188,7 +182,7 @@ func (r *runner) answered(t *turn, response acp.PromptResponse, failure error) {
 	defer r.mu.Unlock()
 	r.countEarly(t)
 	if !t.stopped {
-		clear(r.gave)
+		maps.DeleteFunc(r.gave, func(_ string, sent *turn) bool { return !sent.stopped })
 		r.halted = false
 	}
 	if t.resulted && r.work == t {
@@ -205,7 +199,7 @@ func (r *runner) answered(t *turn, response acp.PromptResponse, failure error) {
 
 func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *journal.Ending {
 	ending := r.program.Ending(response, failure)
-	r.runsOn(running(r.program.Background())) // The end can say that the program died, with no update after it.
+	r.runsOn(running(r.program.Background()))
 	if ending.Reason == launcherwire.EndReasonCompleted && t.compacting.status == acp.CompactionStatusFailed {
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: t.compacting.failure}
 	}
@@ -214,8 +208,6 @@ func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *jo
 		ending.Reason = launcherwire.EndReasonStopped
 	case ending.Reason != launcherwire.EndReasonStopped || t.stopped:
 	case t.kind == journal.KindProgram && r.halted:
-		// Claude Code began this turn, for the end of a job, just before the stop reached it. The launcher heard of the
-		// turn after the stop, and only this end says that it was stopped too.
 		r.settleTurn(t)
 	default:
 		ending.Reason = launcherwire.EndReasonInterrupted
@@ -345,7 +337,7 @@ func (r *runner) saveStart(t *turn) error {
 	if err := r.failure(err); err != nil {
 		return err
 	}
-	t.id, t.conversation, t.started = begun.ID, begun.Conversation, begun.Started
+	t.id, t.conversation, t.started, t.kind = begun.ID, begun.Conversation, begun.Started, begun.Kind
 	r.turn = t
 	if t.settled {
 		r.settleTurn(t)
@@ -364,7 +356,7 @@ func (r *runner) saveEnd(t *turn) error {
 	}
 	ending := *t.ending
 	if ending.Reason == launcherwire.EndReasonFailed && t.kind != journal.KindCompact {
-		ending.NextTry = r.nextTry(ending.Error)
+		ending.NextTry, ending.LastTry = r.nextTry(ending.Error)
 	}
 	r.saveRunning()
 	owed := t.message != "" && r.journal.Message(t.message).State != journal.MessageStarted

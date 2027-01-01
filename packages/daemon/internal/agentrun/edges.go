@@ -176,7 +176,7 @@ type State struct {
 type Daemon interface {
 	StartTask(ctx context.Context) (StartAnswer, error)
 	TurnEnded(ctx context.Context, end journal.End) error
-	SendReport(ctx context.Context, report json.RawMessage) (status int, body string, err error)
+	SendReport(ctx context.Context, key string, report json.RawMessage) (status int, body string, err error)
 	DeclareWait(ctx context.Context, wait launcherwire.SavedWait) (status int, body string, err error)
 	Opened(orders Orders)
 	Changed(state State)
@@ -318,7 +318,8 @@ const StoppedNote = "The stop ended your background "
 // Message the one that the program gives it when it sends the conversation again. A program can write several
 // messages into one row. Blocks is the size of the row, counted as Size counts, or 0 when nobody can tell which
 // blocks are whose. After gives the IDs of the messages that follow this one in the row, in their order. Read says
-// that a request to the model came after it, so the model had it.
+// that the model answered a request that had it. The answer to a request that was sent before is none, and neither are
+// the summary of a compaction, the row of a failure and a person's stop.
 type Shown struct {
 	ID      string
 	Message string

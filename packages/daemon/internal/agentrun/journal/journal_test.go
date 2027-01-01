@@ -247,7 +247,6 @@ func TestAHeldJobStaysUntilItIsReleasedOrTheConversationChanges(t *testing.T) {
 	want("after a reopen", first, second, third)
 	first.State = HeldEnded
 	r.must(r.Hold(first))
-	// A turn can end between the end of a job and the new list of those that run.
 	r.must(r.Runs([]Held{{ID: "job:call_1", Name: "command `make`", State: HeldRuns}}))
 	r.must(r.Runs(nil))
 	want("after a job that ran has ended", first, second, third)
@@ -503,35 +502,206 @@ func TestTheTurnsThatAMessageLostAreCounted(t *testing.T) {
 	}
 }
 
-func TestAMessageInsideATurnIsUnreadUntilTheModelHadIt(t *testing.T) {
+func (r *rig) unread(turn, message string) {
+	r.t.Helper()
+	r.steer(message, "")
+	r.must(r.Shown(turn, message))
+}
+
+func (r *rig) wantUnread(when string, due bool, want ...string) {
+	r.t.Helper()
+	got, gotDue := r.Unread()
+	slices.Sort(got)
+	if !slices.Equal(got, want) || gotDue != due {
+		r.t.Errorf("%s: unread are %q, and a turn for them is due: %t; want %q and %t", when, got, gotDue, want, due)
+	}
+}
+
+func (r *rig) wantUnfound(when string, want ...string) {
+	r.t.Helper()
+	got := r.Unfound()
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		r.t.Errorf("%s: the messages that nobody found are %q, want %q", when, got, want)
+	}
+}
+
+func (r *rig) compacts(reason launcherwire.EndReason) {
+	r.t.Helper()
+	r.end(r.compact(), reason)
+}
+
+func TestAMessageInsideATurnIsUnreadUntilTheModelAnswered(t *testing.T) {
 	t.Parallel()
-	for name, read := range map[string]func(r *rig){
-		"the model read it": func(r *rig) { r.must(r.Seen("inside")) },
-		"a new turn began":  func(r *rig) { r.begin("") },
-		"a compaction began after a stop": func(r *rig) {
-			r.end(r.compact(), launcherwire.EndReasonStopped)
-			r.compact()
-		},
+	r := newRig(t)
+	turn := r.begin("own")
+	r.unread(turn, "inside")
+	r.must(r.Shown(turn, "own"))
+	if _, err := r.Into(turn, "job", "", 1); err != nil {
+		t.Fatal(err)
+	}
+	r.wantUnread("before the conversation shows the job", true, "inside")
+	r.must(r.Shown(turn, "job"))
+	r.wantUnread("in the turn", true, "inside", "job")
+	r.end(turn, launcherwire.EndReasonCompleted)
+	r.wantMessage("after the end", "inside", Message{State: MessageStarted, Turn: turn, Proof: launcherwire.ProofTurn, Unread: true})
+	for _, reason := range []launcherwire.EndReason{launcherwire.EndReasonCompleted, launcherwire.EndReasonFailed, launcherwire.EndReasonInterrupted} {
+		r.compacts(reason)
+		r.end(r.begin(""), reason)
+		r.reopen()
+		r.wantUnread("after more turns, the last one "+string(reason), true, "inside", "job")
+	}
+	r.must(r.Seen("inside"))
+	r.wantUnread("after an answer to one of them", true, "job")
+	r.must(r.SetConversation(Conversation{ID: "conversation-2", Directory: "/work"}))
+	r.wantUnread("in another conversation", false)
+}
+
+func TestTheEndOfAJobIsSavedBeforeItGoesIntoATurn(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	own := r.begin("own turn first")
+	r.end(own, launcherwire.EndReasonFailed)
+	turn := r.begin("")
+	sent := make(map[string][]string)
+	for _, job := range []string{"shown", "absent", "own turn first"} {
+		before := r.Message(job).Sent
+		id, err := r.Into(turn, job, "", 3)
+		r.must(err)
+		sent[job] = append(before, id)
+		if got := r.Blocks(id); got != 3 {
+			t.Errorf("%s has %d blocks under its ID, want 3", job, got)
+		}
+	}
+	r.must(r.Stop(turn))
+	r.reopen()
+	r.wantUnread("before the conversation shows one", false)
+	r.wantMessage("after a stop", "shown", Message{Turn: turn})
+	r.wantMessage("after a stop", "absent", Message{Turn: turn})
+	if got := r.Message("own turn first"); got.State != MessageOwed || got.Turn != turn || !slices.Equal(got.Sent, sent["own turn first"]) {
+		t.Errorf("a job with a turn of its own before is %+v, want it owed, in the turn, and with the IDs %q", got, sent["own turn first"])
+	}
+	if got := r.Message("shown"); !slices.Equal(got.Sent, sent["shown"]) || got.Conversation != "conversation-1" {
+		t.Errorf("a job without a turn of its own is %+v, want the ID %q in the first conversation", got, sent["shown"])
+	}
+	r.wantUnfound("before the conversation shows one", "absent", "own turn first", "shown")
+
+	for _, job := range []string{"absent", "own turn first", "a job that nobody knows"} {
+		r.must(r.NotIn(job))
+	}
+	r.reopen()
+	r.wantMessage("after NotIn", "absent", Message{})
+	r.wantMessage("after NotIn", "a job that nobody knows", Message{})
+	if got := r.Message("own turn first"); got.State != MessageOwed || !slices.Equal(got.Sent, []string{own}) {
+		t.Errorf("after NotIn, a job with a turn of its own before is %+v, want it in no turn, and with the ID %q", got, own)
+	}
+	r.wantUnfound("after NotIn", "shown")
+
+	r.must(r.Shown(turn, "shown"))
+	r.must(r.NotIn("shown"))
+	r.wantMessage("with its proof", "shown", Message{State: MessageStarted, Turn: turn, Proof: launcherwire.ProofTurn, Unread: true})
+	r.wantUnfound("with its proof")
+	r.steer("a client's", "")
+	r.wantUnfound("after the message of a client", "a client's")
+	if _, err := r.Into(turn, "shown", "", 1); !errors.Is(err, ErrStarted) {
+		t.Errorf("Into of a job with its proof gives %v, want %v", err, ErrStarted)
+	}
+	r.end(turn, launcherwire.EndReasonStopped)
+	if _, err := r.Into(turn, "late", "", 1); !errors.Is(err, ErrNotOpen) {
+		t.Errorf("Into of a turn that ended gives %v, want %v", err, ErrNotOpen)
+	}
+}
+
+func TestAnUnreadMessageIsKeptUntilTheModelAnswered(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	turn := r.begin("own")
+	r.unread(turn, "inside")
+	r.end(turn, launcherwire.EndReasonCompleted)
+	r.at = start.Add(10 * messageLife)
+	r.end(r.begin(""), launcherwire.EndReasonFailed)
+	r.must(r.NewRun("run-2"))
+	r.wantUnread("long after the life of another message", true, "inside")
+	r.must(r.Seen("inside"))
+	r.must(r.NewRun("run-3"))
+	r.wantMessage("in a new run after the answer", "inside", Message{})
+}
+
+func (r *rig) points() string {
+	r.t.Helper()
+	turn, err := r.BeginTurn(KindPointing, "", "", 0, false)
+	r.must(err)
+	if turn.Kind != KindWork {
+		r.t.Errorf("the turn is of the kind %q, want %q", turn.Kind, KindWork)
+	}
+	return turn.ID
+}
+
+func TestOneTurnPointsToAllUnreadMessages(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	turn := r.begin("own")
+	r.unread(turn, "first")
+	r.unread(turn, "second")
+	r.end(turn, launcherwire.EndReasonFailed)
+
+	points := r.points()
+	if retry, _ := r.Retry(); retry.Failures != 1 {
+		t.Errorf("the turn begins after %d failed tries, want 1", retry.Failures)
+	}
+	r.end(points, launcherwire.EndReasonInterrupted)
+	r.reopen()
+	r.wantUnread("after a death in the turn", true, "first", "second")
+
+	points = r.points()
+	r.end(points, launcherwire.EndReasonFailed)
+	r.reopen()
+	r.wantUnread("after its failure", false, "first", "second")
+	r.end(r.begin(""), launcherwire.EndReasonInterrupted)
+	r.wantUnread("after a death in another turn", false, "first", "second")
+
+	turn = r.begin("")
+	r.unread(turn, "third")
+	r.wantUnread("with another message", true, "first", "second", "third")
+	r.end(turn, launcherwire.EndReasonFailed)
+	r.end(r.points(), launcherwire.EndReasonFailed)
+	r.wantUnread("after the failure of its turn", false, "first", "second", "third")
+	r.must(r.Seen("third"))
+	r.wantUnread("after an answer to it", false, "first", "second")
+}
+
+func TestNoTurnIsDueAfterAStopUntilATurnOfAPromptEnded(t *testing.T) {
+	t.Parallel()
+	for name, ending := range map[string]Ending{
+		"a person's stop": {Reason: launcherwire.EndReasonStopped},
+		"a full context":  {Reason: launcherwire.EndReasonFailed, Error: TurnError{Code: CodeContextOverflow}},
+		"a refusal":       {Reason: launcherwire.EndReasonFailed, Error: TurnError{Code: CodeModelRefused}},
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			r := newRig(t)
-			turn := r.begin("own")
-			r.steer("inside", "")
-			r.must(r.Shown(turn, "own"))
-			r.must(r.Shown(turn, "inside"))
-			r.end(turn, launcherwire.EndReasonCompleted)
-			r.wantMessage("after the end", "inside", Message{State: MessageStarted, Turn: turn, Proof: launcherwire.ProofTurn, Unread: true})
-			r.reopen()
-			r.end(r.compact(), launcherwire.EndReasonCompleted)
-			if got := r.Unread(); !slices.Equal(got, []string{"inside"}) {
-				t.Errorf("unread after a compaction are %q, want only the message that went into the turn", got)
-			}
-			read(r)
-			if got := r.Unread(); len(got) > 0 {
-				t.Errorf("unread are still %q", got)
-			}
-		})
+		for _, kind := range []Kind{KindWork, KindCompact} {
+			t.Run(name+" of "+string(kind), func(t *testing.T) {
+				t.Parallel()
+				r := newRig(t)
+				turn := r.begin("own")
+				r.unread(turn, "inside")
+				if kind == KindCompact {
+					r.end(turn, launcherwire.EndReasonCompleted)
+					compaction, err := r.BeginTurn(kind, "", "", 0, false)
+					r.must(err)
+					turn = compaction.ID
+				}
+				_, err := r.EndTurn(turn, ending, nil)
+				r.must(err)
+				r.compacts(launcherwire.EndReasonCompleted)
+				r.compacts(launcherwire.EndReasonFailed)
+				program, err := r.BeginTurn(KindProgram, "", "", 0, false)
+				r.must(err)
+				r.end(program.ID, launcherwire.EndReasonCompleted)
+				r.reopen()
+				r.wantUnread("after it, two compactions and a turn that the program started", false, "inside")
+				r.end(r.begin(""), launcherwire.EndReasonFailed)
+				r.wantUnread("after the next turn", true, "inside")
+			})
+		}
 	}
 }
 
@@ -684,6 +854,57 @@ func TestATurnWithASavedStopEndsAsStopped(t *testing.T) {
 				t.Errorf("Retry after a stop = %+v", retry)
 			}
 		})
+	}
+}
+
+// After a stop, nobody owes a new try of a turn that the program started itself, until a turn with a prompt ended. A message
+// that came into such a turn changes nothing: the journal has it before the adapter refuses it. The same holds after a
+// refusal of the model.
+func TestATurnOfTheProgramAfterAStopOwesNoNewTry(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		first                  []Kind
+		refused, message, owes bool
+	}{
+		"right after the stop":        {},
+		"after a refusal":             {refused: true},
+		"after a compaction":          {first: []Kind{KindCompact}},
+		"after another one":           {first: []Kind{KindProgram, KindCompact, KindProgram}},
+		"after a turn with a prompt":  {first: []Kind{KindProgram, KindWork}, owes: true},
+		"when a message came into it": {message: true},
+	} {
+		for _, reason := range []launcherwire.EndReason{launcherwire.EndReasonFailed, launcherwire.EndReasonInterrupted} {
+			t.Run(name+", "+string(reason), func(t *testing.T) {
+				t.Parallel()
+				r := newRig(t)
+				turn, halts := r.begin("message-1"), Ending{Reason: launcherwire.EndReasonStopped}
+				if tc.refused {
+					halts = Ending{Reason: launcherwire.EndReasonFailed, Error: TurnError{Code: CodeModelRefused}}
+				}
+				_, err := r.EndTurn(turn, halts, nil)
+				r.must(err)
+				for i, kind := range append(tc.first, KindProgram) {
+					begun, err := r.BeginTurn(kind, "", "", 0, false)
+					r.must(err)
+					if tc.message {
+						r.steer("message-2", "")
+					}
+					if turn = begun.ID; i < len(tc.first) {
+						r.end(turn, launcherwire.EndReasonCompleted)
+					}
+				}
+				before, _ := r.Retry()
+				end, err := r.EndTurn(turn, Ending{Reason: reason, NextTry: start.Add(time.Minute)}, nil)
+				r.must(err)
+				r.reopen()
+				if _, owes := r.Owed(); owes != tc.owes {
+					t.Errorf("a new try is owed: %t, want %t", owes, tc.owes)
+				}
+				if retry, _ := r.Retry(); tc.owes == (retry == before) && reason == launcherwire.EndReasonFailed || !tc.owes && !end.NextTry.IsZero() {
+					t.Errorf("Retry = %+v after the end %+v, want a new try: %t", retry, end, tc.owes)
+				}
+			})
+		}
 	}
 }
 
@@ -1157,6 +1378,10 @@ func TestAMessageKeepsItsActor(t *testing.T) {
 	want("in the turn", "message-2", "person:ben@example.com")
 	r.steer("message-2", "")
 	want("after a second steer without an actor", "message-2", "person:ben@example.com")
+	if _, err := r.Into(turn.ID, "job:call_1", "legion", 1); err != nil {
+		t.Fatal(err)
+	}
+	want("a job's end in the turn", "job:call_1", "legion")
 	r.must(r.Stop(turn.ID))
 	want("after a stop", "message-1", "person:ana@example.com")
 	r.end(turn.ID, launcherwire.EndReasonStopped)

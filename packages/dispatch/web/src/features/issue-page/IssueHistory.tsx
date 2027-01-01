@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import {
   replaceEqualDeep,
   type UseQueryResult,
@@ -40,7 +41,7 @@ import { overlaps, ViewportAnchor } from "../shell/ViewportAnchor";
 import { useStepsCatchUp } from "../steps/steps-catch-up";
 import { issueAsks } from "./agents-only";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
-import { SHOW_MORE_CONTROL, ShowMoreWords } from "./details-leaves";
+import { ShowMoreWords } from "./details-leaves";
 import type { HandoffFold } from "./HistoryHandoff";
 import { useHandoffBodies } from "./handoff-band";
 import { Entry, runKeys } from "./history-entries";
@@ -153,6 +154,10 @@ export function IssueHistory({
   const asks = useQuery({ ...asksQuery, staleTime: Number.POSITIVE_INFINITY });
   const asksFailed = useFailedRead(asksQuery.queryKey) !== undefined;
   const runs = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
+  const readableConversations = useMemo(
+    () => new Set(runs.data?.conversation_sessions ?? []),
+    [runs.data?.conversation_sessions]
+  );
   useStepsCatchUp(issueKey, open, "catch-up");
   const bodies = useHandoffBodies(issueKey, open);
   const handoffs = useQuery(handoffsQuery(issueKey));
@@ -588,6 +593,7 @@ export function IssueHistory({
                         key={drawnId}
                         onPin={togglePin}
                         pinned={(id) => isPinnedEvent(issueState.dismissed ?? [], id)}
+                        readableConversations={readableConversations}
                       />
                     );
                   })}
@@ -599,39 +605,41 @@ export function IssueHistory({
       ) : null}
       {nextPageFailed ? failed : null}
       {listDrawn && (drawn.left > 0 || (log.hasNextPage && !nextPageFailed)) ? (
-        <button
-          aria-busy={readsPage || undefined}
-          className={`${SHOW_MORE_CONTROL} self-start`}
-          onClick={(event) => {
-            const control = event.currentTarget;
-            if (document.activeElement === control && pressed.held()?.control !== control) {
-              pressed.start(
-                { before: heldParts(), control, kind: "more", reads: pressReads },
-                (node) => control.contains(node)
-              );
-            }
-            keepEntryBeside("under");
-            if (pressReads) {
-              setAsked(true);
-              readOlderPage();
-            } else {
-              setEnd((held) => placeUnder(days, held ?? shownEnd, HISTORY_PAGE));
-            }
-          }}
-          ref={more}
-          type="button"
-          {...pageChrome}
-        >
-          {readsPage ? (
-            ANSWER_LINES.loading_older
-          ) : (
-            <ShowMoreWords>
-              <span data-history-left="" {...authorText}>
-                {log.hasNextPage ? `${drawn.left}+` : drawn.left}
-              </span>
-            </ShowMoreWords>
-          )}
-        </button>
+        <div className="flex self-start">
+          <Button
+            onClick={(event) => {
+              const control = event.currentTarget;
+              if (document.activeElement === control && pressed.held()?.control !== control) {
+                pressed.start(
+                  { before: heldParts(), control, kind: "more", reads: pressReads },
+                  (node) => control.contains(node)
+                );
+              }
+              keepEntryBeside("under");
+              if (pressReads) {
+                setAsked(true);
+                readOlderPage();
+              } else {
+                setEnd((held) => placeUnder(days, held ?? shownEnd, HISTORY_PAGE));
+              }
+            }}
+            pending={readsPage}
+            presentation="show-more"
+            ref={more}
+            variant="inline"
+            {...pageChrome}
+          >
+            {readsPage ? (
+              ANSWER_LINES.loading_older
+            ) : (
+              <ShowMoreWords>
+                <span data-history-left="" {...authorText}>
+                  {log.hasNextPage ? `${drawn.left}+` : drawn.left}
+                </span>
+              </ShowMoreWords>
+            )}
+          </Button>
+        </div>
       ) : null}
     </section>
   );

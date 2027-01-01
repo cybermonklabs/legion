@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func HoldListedProject(ctx context.Context, viewer model.Viewer, listed string) {
-	if lazy, carried := ctx.Value(core.RequestViewerKey{}).(*core.LazyViewer); carried {
-		core.HoldListed(lazy, viewer, listed)
+func HoldListedProject(ctx context.Context, token *model.Credential, viewer model.Viewer, listed string) {
+	if lazy, carried := ctx.Value(core.RequestViewerKey{}).(*core.LazyViewer); carried && listed != "" {
+		core.HoldListed(lazy, token, viewer, listed)
 	}
 }
 
@@ -83,7 +83,7 @@ func BrowserRefusedLater(route core.ApiRoute, human bool) bool {
 
 func (s *Server) SightPassesUnread(route core.ApiRoute, key string, caller model.Actor, human bool, viewer model.Viewer, resolved bool) bool {
 	return !resolved || access.SeesEveryRow(viewer) ||
-		route.Caller.Kind == core.CallerExclusionRosterReaderForAPI && core.ReadsExclusionRoster(caller, s.Deps.ExclusionRosterReaders[key]) ||
+		route.Caller.Kind == core.CallerExclusionRosterReaderForAPI && s.ReadsExclusionRoster(caller, key) ||
 		route.PrivacyStoresReach && s.PrivacyStoreOf(caller) != "" ||
 		route.AdminsReach && core.AdminReachesCaller(viewer, caller, human, key, s.Deps.Admins) ||
 		route.AccessAccountsReach && core.ListsServiceAccount(caller, s.Deps.AccessAccounts)
@@ -91,6 +91,9 @@ func (s *Server) SightPassesUnread(route core.ApiRoute, key string, caller model
 
 func SightRowRefusal(ctx context.Context, q core.Queryer, route core.ApiRoute, path core.PathValues, caller model.Actor, viewer model.Viewer) (refusal, err error) {
 	found, sees, err := core.ReadSightRow(asof.WithoutCut(ctx), q, route.ProjectOf, path, viewer)
+	if err == nil && !sees && route.IDs != nil && route.IDs.OrDefinition {
+		found, sees, err = core.ReadSightDefinition(asof.WithoutCut(ctx), q, path.PathValue("id"), viewer)
+	}
 	if err != nil || found && sees {
 		return nil, err
 	}

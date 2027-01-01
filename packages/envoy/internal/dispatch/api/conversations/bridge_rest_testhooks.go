@@ -9,7 +9,7 @@ import (
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var ConversationVisibilityForTest = conversationVisibility
+var ConversationViewerForTest = conversationViewer
 
 type DefinitionAnswerReadForTest = definitionAnswerRead
 

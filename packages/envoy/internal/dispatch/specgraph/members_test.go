@@ -1,7 +1,6 @@
 package specgraph
 
 import (
-	"bytes"
 	"encoding/json/v2"
 	"fmt"
 	"maps"
@@ -157,11 +156,11 @@ func memberScenario(t *testing.T) fstest.MapFS {
 		}
 		fsys[name] = &fstest.MapFile{Data: data}
 	}
-	var approved bytes.Buffer
-	if err := WriteApproved(&approved, in.Approved); err != nil {
-		t.Fatal(err)
+	nodes := make([]ApprovedNode, 0, len(in.Approved.Nodes))
+	for _, id := range slices.Sorted(maps.Keys(in.Approved.Nodes)) {
+		nodes = append(nodes, in.Approved.Nodes[id])
 	}
-	fsys["approved.json"] = &fstest.MapFile{Data: approved.Bytes()}
+	put("approved.json", map[string][]ApprovedNode{"nodes": nodes})
 	for name, data := range s.specFiles() {
 		fsys["files/c1/"+name] = &fstest.MapFile{Data: data}
 	}

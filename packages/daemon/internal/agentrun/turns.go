@@ -36,7 +36,7 @@ type turn struct {
 	looking      bool
 	sent         bool
 	stopped      bool
-	settled      bool // was there when a stop came
+	settled      bool
 	shown        bool
 	resulted     bool
 	result       *journal.Ending
@@ -96,17 +96,20 @@ func (r *runner) prompt(t *turn) {
 	r.answered(t, response, err)
 }
 
-func (r *runner) nextTry(failure journal.TurnError) time.Time {
+func (r *runner) nextTry(failure journal.TurnError) (next time.Time, last bool) {
 	retry, _ := r.journal.Retry()
 	failures := retry.Failures + 1
-	if failures > r.settings.NewTries || failure.Retryable != nil && !*failure.Retryable {
-		return time.Time{}
+	if failures > r.settings.NewTries {
+		return time.Time{}, true
 	}
-	next := time.Now().Add(backoff.Wait(retryDelay, failures))
+	if failure.Retryable != nil && !*failure.Retryable {
+		return time.Time{}, false
+	}
+	next = time.Now().Add(backoff.Wait(retryDelay, failures))
 	if failure.RetryAt.After(next) {
-		return failure.RetryAt
+		return failure.RetryAt, false
 	}
-	return next
+	return next, false
 }
 
 func (r *runner) tryAgain(ctx context.Context) {
@@ -248,7 +251,6 @@ func (r *runner) answer(q launcherwire.TurnRequest, known bool) (answer launcher
 	return launcherwire.TurnBusy{ID: q.ID, Turn: open}, false
 }
 
-// absent says whether the conversation surely shows no try of a message, so that it can go in again.
 func (r *runner) absent(id string) bool {
 	message := r.journal.Message(id)
 	if message.State == journal.MessageStarted || len(message.Sent) == 0 {
@@ -318,9 +320,11 @@ func (r *runner) stop(ctx context.Context, q launcherwire.StopRequest, wait time
 		return launcherwire.StopOutcomeNotKnown
 	}
 	again := t.stopped
-	t.stopped, r.halted = true, true
-	for _, waits := range r.queue {
-		waits.settled = true
+	if !again {
+		t.stopped, r.halted = true, true
+		for _, waits := range r.queue {
+			waits.settled = true
+		}
 	}
 	running := t.sent || t.kind == journal.KindProgram
 	session := r.session
@@ -350,7 +354,8 @@ func (r *runner) cancelOnce(session *acpclient.Session, t *turn) bool {
 	r.sending.Lock()
 	defer r.sending.Unlock()
 	r.mu.Lock()
-	runs := r.turn == t && t.ending == nil && !t.resulted
+	works := !t.resulted || r.work == t || r.work != nil && r.work.settled
+	runs := r.turn == t && t.ending == nil && works
 	r.mu.Unlock()
 	if !runs {
 		return false
@@ -436,8 +441,6 @@ func (h handler) Update(update acpclient.Update) {
 	h.heard(h.program.Update(update))
 }
 
-// own says whether an update is about the agent itself, and not about a subagent. The runner does not know
-// the ID of the conversation while the program opens it.
 func (r *runner) own(update acpclient.Update) bool {
 	return (r.conversation == "" || string(update.SessionID) == r.conversation) && !r.program.Nested(update)
 }

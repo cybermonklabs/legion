@@ -1,0 +1,15 @@
+# nats-mailrules-older-identity-hides-loss: an identity older than the previous one hides its lost list.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAListBaseComparesOnlyTheNewestFirstNumber/another_log
+# must fail: TestAnImplausibleListBaseCountsAsNullWithoutHoldingTheLog
+--- a/packages/envoy/internal/catchup/mailrules/list_base_read.go
++++ b/packages/envoy/internal/catchup/mailrules/list_base_read.go
+@@ -57,7 +57,7 @@
+ 	case "read_base", "unavailable":
+ 		return nil, status, false
+ 	case "lost":
+-		return nil, "", true
++		return nil, "", previous
+ 	default:
+ 		return nil, "", false
+ 	}

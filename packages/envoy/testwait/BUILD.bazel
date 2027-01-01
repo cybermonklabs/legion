@@ -6,6 +6,7 @@ go_library(
         "doc.go",
         "reading.go",
         "run.go",
+        "skip_children.go",
         "stacks.go",
         "watch.go",
     ],
