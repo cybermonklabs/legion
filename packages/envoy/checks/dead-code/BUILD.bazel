@@ -55,6 +55,7 @@ _PENDING = [
     "internal/dispatch/model",
     # keep: mergewindow
     "internal/dispatch/mergebot",
+    "internal/dispatch/mergewindow",
     # keep: server-command
     "cmd/dispatch",
     "internal/dispatch/routes",
