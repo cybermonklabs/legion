@@ -115,22 +115,25 @@ func checkHistoricalStepPlan(t *testing.T, path string, plan json.RawMessage, ex
 
 var nativeAttemptBodyColumn = regexp.MustCompile(`\b([a-zA-Z_][a-zA-Z_0-9]*)\.(task|fix_check)\b`)
 
-func checkNativeStepMetadataReads(t *testing.T, path, phase string, read returnedStatement, nodes []explaintest.Node, payloadAlias string, minimum int) {
+func checkNativeStepMetadataReads(t *testing.T, path, phase string, read returnedStatement, nodes []explaintest.Node, payloadAlias string, indexOnly bool, minimum int) {
 	t.Helper()
 	metadata := map[string]bool{}
 	var visits float64
 	for _, node := range nodes {
 		switch {
 		case node.Relation == "workflow_task_attempt_keys":
+			t.Errorf("%s %s plan reads the copied attempt keys as %s", path, phase, node.Alias)
+		case node.Relation == "workflow_task_attempts" && node.Alias != payloadAlias:
 			visits += node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
 			metadata[node.Alias] = true
-		case node.Relation == "workflow_task_attempts" && node.Alias != payloadAlias:
-			t.Errorf("%s %s plan scans the attempt body table as %s before the bound", path, phase, node.Alias)
-			metadata[node.Alias] = true
+			if indexOnly && (node.Type != "Index Only Scan" || node.Index != "workflow_task_attempts_steps") {
+				t.Errorf("%s %s plan reads the attempts as %s before the bound by a %s of %q, want an index-only scan of workflow_task_attempts_steps",
+					path, phase, node.Alias, node.Type, node.Index)
+			}
 		}
 	}
 	if visits < float64(minimum) {
-		t.Errorf("%s %s plan visited %.0f narrow attempt rows, want at least %d", path, phase, visits, minimum)
+		t.Errorf("%s %s plan visited %.0f attempt rows, want at least %d", path, phase, visits, minimum)
 	}
 	for _, ref := range nativeAttemptBodyColumn.FindAllStringSubmatch(read.sql, -1) {
 		if metadata[ref[1]] {
@@ -145,6 +148,9 @@ func checkNativeStepMetadataReads(t *testing.T, path, phase string, read returne
 			t.Errorf("%s %s plan wrote %.0f temporary blocks at %s", path, phase, node.TempWrittenBlocks, node.Type)
 		}
 		for _, expr := range node.Output {
+			if !indexOnly && node.Relation == "workflow_task_attempts" {
+				break
+			}
 			for _, ref := range nativeAttemptBodyColumn.FindAllStringSubmatch(expr, -1) {
 				if metadata[ref[1]] {
 					t.Errorf("%s %s plan exposes attempt payload %s in %s Output before the bound", path, phase, ref[0], node.Type)
@@ -167,7 +173,7 @@ func checkNativeStepPayloadRead(t *testing.T, path string, read returnedStatemen
 	scans := 0
 	indexed := true
 	nodes := explaintest.Nodes(t, plan)
-	checkNativeStepMetadataReads(t, path, "picker", read, nodes, "a", 200)
+	checkNativeStepMetadataReads(t, path, "picker", read, nodes, "a", true, 200)
 	var picked, limited, keysRead float64
 	for _, node := range nodes {
 		inPicker := node.SubplanName == "CTE picked"
@@ -1207,7 +1213,7 @@ func TestIssueListsReadMixedPagesInAFixedNumberOfStatements(t *testing.T) {
 func TestIssueListsKeepCountingHistoryWhenNativeAttemptsFillThePage(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
-	tables := []string{"workflow_task_attempts", "workflow_task_attempt_keys", "workflow_run_launches", "workflow_run_reports", "workflow_step_order"}
+	tables := []string{"workflow_task_attempts", "workflow_run_launches", "workflow_run_reports", "workflow_step_order"}
 	for _, table := range tables {
 		apitest.SeedExec(t, rig.Database, "keep the fixture unvacuumed", "alter table "+table+" set (autovacuum_enabled = false)")
 	}
@@ -1255,6 +1261,27 @@ func TestIssueListsKeepCountingHistoryWhenNativeAttemptsFillThePage(t *testing.T
 			a.task, a.started_at - interval '1 day'
 		from workflow_task_attempts a cross join generate_series(1, 320) n
 		where a.issue_key = $1 and a.id = $2::uuid`, rig.Issue.Key, first)
+	apitest.SeedExec(t, rig.Database, "seed attempts of other issues without launches", `
+		with others as (
+			insert into issues (key, project_key, number, title, status, closed_at, rank, created_by)
+			select i.project_key || '-' || n, i.project_key, n, 'Other issue ' || n, 'done', now(),
+				'U' || lpad(n::text, 6, '0'), i.created_by
+			from issues i cross join generate_series(1001, 1300) n
+			where i.key = $1
+			returning key
+		), slots as (
+			insert into workflow_task_slots (issue_key, task_key, task_id)
+			select o.key, a.task_key, a.task_id
+			from others o cross join workflow_task_attempts a
+			where a.issue_key = $1 and a.id = $2::uuid
+			returning issue_key
+		)
+		insert into workflow_task_attempts
+			(issue_key, task_key, task_id, team_run, team_project, plan_id, plan_version, task, started_at)
+		select s.issue_key, a.task_key, a.task_id, a.team_run, a.team_project, a.plan_id, a.plan_version,
+			a.task, a.started_at + n * interval '1 second'
+		from slots s cross join generate_series(1, 15) n cross join workflow_task_attempts a
+		where a.issue_key = $1 and a.id = $2::uuid`, rig.Issue.Key, first)
 	reader := testserver.TourPerson("alice")
 	before := nativeParitySteps(t, rig, reader)
 	if ids := runIDs(t, "dedicated steps before writing history", before.Items); before.Total != copies+1 ||
@@ -1279,12 +1306,12 @@ func TestIssueListsKeepCountingHistoryWhenNativeAttemptsFillThePage(t *testing.T
 		}
 		var visiblePages int
 		if err := rig.Database.Pool.QueryRow(t.Context(),
-			`select relallvisible from pg_class where oid = 'workflow_task_attempt_keys'::regclass`).Scan(&visiblePages); err != nil {
-			t.Fatalf("read the attempt projection's visibility map summary: %v", err)
+			`select relallvisible from pg_class where oid = 'workflow_task_attempts'::regclass`).Scan(&visiblePages); err != nil {
+			t.Fatalf("read the attempts' visibility map summary: %v", err)
 		}
-		t.Logf("%s native attempt projection has %d all-visible pages", regime, visiblePages)
+		t.Logf("%s native attempts have %d all-visible pages", regime, visiblePages)
 		if (visiblePages > 0) != (regime == "vacuumed") {
-			t.Fatalf("%s native attempt projection has an unexpected %d all-visible pages", regime, visiblePages)
+			t.Fatalf("%s native attempts have an unexpected %d all-visible pages", regime, visiblePages)
 		}
 		t.Run(regime, func(t *testing.T) {
 			for _, shape := range []struct {
@@ -1311,7 +1338,7 @@ func TestIssueListsKeepCountingHistoryWhenNativeAttemptsFillThePage(t *testing.T
 							t.Fatalf("dedicated native record %d has attempt %d, want %d: %v", index, record.Attempt, want, err)
 						}
 					}
-					checkMountedNativeStepPlans(t, rig, steps, copies+1, shape.twins)
+					checkMountedNativeStepPlans(t, rig, steps, regime == "vacuumed", copies+1, shape.twins)
 				})
 			}
 		})

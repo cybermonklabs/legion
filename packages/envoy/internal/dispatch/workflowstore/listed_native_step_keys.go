@@ -86,12 +86,12 @@ func (read ListedNativeStepRead) Counts(ctx context.Context, q store.Queryer, ke
 		from issues i
 		cross join lateral (
 			select k.task_id, count(*) as runs, min(k.started_at) as started_at
-			from workflow_task_attempt_keys k `+listedNativeStepLaunch+`
+			from workflow_task_attempts k `+listedNativeStepLaunch+`
 			where k.issue_key = i.key and `+listedNativeStepVisible+` and not `+listedNativeStepTwin+`
 			group by k.task_id
 		) groups
 		cross join lateral (
-			select k.id from workflow_task_attempt_keys k `+listedNativeStepLaunch+`
+			select k.id from workflow_task_attempts k `+listedNativeStepLaunch+`
 			where k.issue_key = i.key and k.task_id = groups.task_id and k.started_at = groups.started_at
 				and `+listedNativeStepVisible+` and not `+listedNativeStepTwin+`
 			order by k.id limit 1
@@ -157,7 +157,7 @@ func (read ListedNativeStepRead) twins(ctx context.Context, q store.Queryer, cur
 		select i.key, k.task_id, k.task_key, k.id::text, k.started_at, ($2::jsonb->i.key->>k.plan_id)::bigint
 		from jsonb_to_recordset($1::jsonb) b(issue text, task text, started timestamptz, id uuid)
 		join issues i on i.key = b.issue
-		join workflow_task_attempt_keys k on k.issue_key = i.key and k.task_id = b.task
+		join workflow_task_attempts k on k.issue_key = i.key and k.task_id = b.task
 		`+listedNativeStepLaunch+`
 		where (k.started_at, k.id) < (b.started, b.id) and `+listedNativeStepVisible+` and `+listedNativeStepTwin+`
 		order by i.key, k.started_at, k.id

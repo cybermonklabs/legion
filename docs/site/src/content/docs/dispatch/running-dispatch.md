@@ -626,7 +626,6 @@ order:
   `pass issue-last-event-fill`, `pass version-counts-fill` and `pass person-answers-fill`
   (while this build's receipt is missing),
   `pass workflow-step-order-fill` (until the fill is done),
-  `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
   `pass project-owners`.
@@ -1883,7 +1882,7 @@ files and configuration that its servers will use:
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `issue_last_event` fill, the `artifact_version_counts` fill,
-   the `person_answers` fill, the workflow step order fill, the workflow task attempt keys fill,
+   the `person_answers` fill, the workflow step order fill,
    the parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
    project owners pass, and the dashboard assets' publication and pruning. It logs how many asks
    are outside the anchor artifact index, zero included. After the release passes, it builds the
@@ -2180,15 +2179,12 @@ What most of the release passes leave, and how some of them fail:
   cannot apply table changes to a view. Restore a data-only backup that contains the old tables
   at the schema version it was taken from, then migrate the restored database.
   See [the aggregate view migration](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261229230807_workflow_step_aggregate_views.up.sql).
-- The workflow task attempt keys fill prepares the metadata that issue lists use for steps.
-  The triggers update the metadata as earlier server versions continue serving.
-  The pass locks up to 256 source rows at a time and commits each batch with its cursor.
-  If `migrate` stops during the fill, run it again with the same database.
-  A step-on server names `pass workflow-task-attempt-keys-fill` in `/readyz` until the fill is done and its triggers are `ENABLE ALWAYS`.
-  A step-off server completes the pass before it listens.
+- No release pass fills `workflow_task_attempt_keys`, and no server of this release reads it or waits for it.
+  The issue lists of an earlier release read it, so the triggers on `workflow_task_attempts` still write it.
+  If you go back to such a release, its own pass fills in the older attempts, and it starts only while those triggers are `ENABLE ALWAYS`.
 
   On a logical replication publisher, include `workflow_task_attempts` and exclude `workflow_task_attempt_keys` and `workflow_task_attempt_keys_fill`.
-  The subscriber's source triggers maintain its own projection, and `migrate` fills any older attempts on that database.
+  The subscriber's source triggers maintain its own projection, and the `migrate` of an earlier release fills any older attempts on that database.
 
   For a data-only restore, stop all Dispatch processes, release passes, and replication apply on the target before restoring.
   Exclude `workflow_task_attempt_keys` and `workflow_task_attempt_keys_fill` from the data dump with `pg_dump --exclude-table-data` for each table.

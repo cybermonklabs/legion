@@ -292,7 +292,6 @@ var releasePassFixtures = []releasePassFixture{
 	{"version-counts-fill", `delete from release_pass_receipts where pass = 'version-counts-fill'`, "release_pass_receipts", "insert", "new.pass = 'version-counts-fill'", "pass version-counts-fill"},
 	{"person-answers-fill", `delete from release_pass_receipts where pass = 'person-answers-fill'`, "release_pass_receipts", "insert", "new.pass = 'person-answers-fill'", "pass person-answers-fill"},
 	{"workflow-step-order-fill", `update workflow_step_fill set done = false`, "workflow_step_fill", "update", "new.done", "pass workflow-step-order-fill"},
-	{"workflow-task-attempt-keys-fill", `update workflow_task_attempt_keys_fill set done = false`, "workflow_task_attempt_keys_fill", "update", "new.done", "pass workflow-task-attempt-keys-fill"},
 	{"parent-status-repair", `delete from release_pass_receipts where pass = 'parent-status-repair'`, "release_pass_receipts", "insert", "new.pass = 'parent-status-repair'", "pass parent-status-repair"},
 	{"project-owners", migrateOwnerless, "projects", "update", "", "pass project-owners"},
 	{"dashboard-assets", `delete from dashboard_builds`, "dashboard_builds", "insert", "", "assets"},
@@ -338,19 +337,6 @@ func TestMigrateExitsNonZeroWhenARequiredPassFails(t *testing.T) {
 			releaseWaitSnapshot(t, env, 1, row.missing)
 		})
 	}
-}
-
-func TestMigrateRefusesOriginOnlyAttemptKeyMaintenance(t *testing.T) {
-	t.Parallel()
-	db := storetest.Open(t)
-	env := migrateEnv(t, db.Pool.Config().ConnString())
-	releaseResult(t, env, 0, "", "migrate")
-	migrateSQL(t, db, `alter table workflow_task_attempts enable trigger workflow_task_attempt_keys_update`)
-	text := releaseResult(t, env, 1, "ENABLE ALWAYS", "migrate")
-	if !strings.Contains(text, "workflow-task-attempt-keys-fill") {
-		t.Fatalf("migrate refusal did not name the attempt key pass:\n%s", text)
-	}
-	releaseWaitSnapshot(t, env, 1, "pass workflow-task-attempt-keys-fill")
 }
 
 func TestMigrateWaitReportsMissingPassAfterASlowRead(t *testing.T) {
