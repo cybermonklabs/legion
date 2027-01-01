@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "Follow the comment thread a comment is in, so a person's later replies there reach the session: rejoin " +
 			"a thread it left, or hear one it never wrote in. {id} is any comment of the thread, its first or a reply. A " +
 			"session's own credential follows for itself, and a credential holding the person scope for any session, though a " +
-			"token, unlike a browser's sign-in, is refused one a secrets-broker token proved last for another person (403 " +
+			"token, unlike a browser's sign-in, is refused one that now acts for another person (403 " +
 			"ACTOR_SESSION_MISMATCH); a bearer that holds no person scope names its session in actor, and acting on another " +
 			"session is 403 FOLLOWER_FORBIDDEN. Answers 200 the follower as GET /api/v2/comments/{id}/followers lists it: a " +
 			"session that wrote in the thread and has not left it since follows it already, and its how stays writer. Following " +
@@ -32,7 +32,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI, SessionPath: "session_id",
 		IDs: conversations.V2CommentIDs(),
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, conversations.CommentMissingRefusal, apiasks.FollowerSessionBlankRefusal, apiasks.FollowerSessionTokenRefusal, apiasks.FollowOfAnotherSessionRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, conversations.CommentMissingRefusal, apiasks.FollowerSessionBlankRefusal, apiasks.FollowerSessionTokenRefusal, apiasks.FollowerSessionLongRefusal, apiasks.FollowOfAnotherSessionRefusal,
 			{Condition: apicode.CommentInAskThread, Code: apicode.AskThread},
 			{Condition: apicode.ThreadWithoutRoot, Code: apicode.ThreadRootless},
 		},

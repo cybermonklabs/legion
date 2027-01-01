@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -60,6 +61,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -738,6 +740,14 @@ var serverRoots = []string{"/api", "/v1", "/auth", "/ws", "/healthz"}
 
 const unmatchedRoute = "unmatched"
 
+var addressWords = sync.OnceValue(func() *logform.Words {
+	patterns := text.PagePatterns()
+	for _, route := range api.DeclaredRoutes() {
+		patterns = append(patterns, route.Pattern)
+	}
+	return logform.WordsOf(patterns...)
+})
+
 var assetRoots = []string{"/assets"}
 
 const retainedAssetRoute = "/assets/"
@@ -754,7 +764,7 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 	requestedPath := req.URL.Path
 	normalized := filepath.Clean("/" + requestedPath)
 	if underAPIV1(req) || underAPI(req, apiV2Roots) || isReservedPath(normalized, serverRoots) {
-		accesslog.HandlerFunc(unmatchedRoute, r.writeNoRoute, r.ctx.apiDeps.Shares)(w, req)
+		accesslog.Unserved(unmatchedRoute, addressWords(), r.writeNoRoute, r.ctx.apiDeps.Shares)(w, req)
 		return
 	}
 	if isReservedPath(normalized, sourceMapRoots) ||
@@ -1099,6 +1109,8 @@ func (r *router) writeNoRoute(w http.ResponseWriter, req *http.Request) {
 	case endedV2:
 		code = apicode.APIRouteEnded
 		message, hint = endedV2Refusal(call, successor)
+	case underAPI(req, internalRoots):
+		code, hint = apicode.NoRoute, "GET "+api.OpenAPIInternalPath+" describes every call"
 	case form.Names() == apirefusal.V2:
 		code = apicode.NoRoute
 	case endedV1:
@@ -1208,7 +1220,10 @@ func oauthStateCookieFor(value string, maxAge int, secure bool) *http.Cookie {
 	}
 }
 
-var apiV2Roots = []string{"/api/v2"}
+var (
+	apiV2Roots    = []string{"/api/v2", core.InternalPrefix}
+	internalRoots = []string{core.InternalPrefix}
+)
 
 func routeRefusalForm(req *http.Request) apirefusal.Form {
 	if underAPI(req, apiV2Roots) {

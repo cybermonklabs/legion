@@ -28,14 +28,16 @@ const (
 const sessionAnswersReadAccess = "Items from a project are included only if the caller may read that project. " +
 	"A session that its recorded projects, the projects it reached, the projects of a credential it used, or the Envoy listener's list of its projects place in a private project the caller may not read " +
 	"answers as a session Dispatch holds nothing for, to every caller but that session. " +
-	"While a project is private, so does a session of which Dispatch has no record, to every caller that names a person, but for a personal token. " +
+	"While a project is private, so does a session of which Dispatch has no record, to every caller but that session and a personal token. " +
 	"Every other session answers every caller, also where an agent reads its own with a personal token: an answer, a decline or a comment on a conversation's file " +
 	"is left out only where that conversation's session itself answers the caller as one Dispatch holds nothing for, " +
 	"and, while a project is private, a message with no issue is left out where the caller may not read it. " +
 	"The answers carry the session's direct messages, so a credential without the person scope that names a person, a personal token, is refused " +
-	"a session that a secrets-broker token proved last for another person (403 ACTOR_SESSION_MISMATCH), unless that session answers the caller " +
+	"a session that now acts for another person (403 ACTOR_SESSION_MISMATCH), unless that session answers the caller " +
 	"as one Dispatch holds nothing for; the deployment's shared token and a " +
 	"service-account token name no person and are not judged so."
+
+const sessionAnswersCursorRecovery = "the cursor is stale or too far behind: read the whole list again, with no after, for a new cursor"
 
 // refuseAnswersOfAnotherPerson holds a read of a session's answers to the person rule of a direct
 // conversation's read (RefuseNamedConversationSession): the answers carry the direct messages
@@ -51,7 +53,7 @@ const sessionAnswersReadAccess = "Items from a project are included only if the 
 //
 // A personal token is told of a hidden session whether or not it is refused, since a read that lists
 // nothing for that reason is no use of the session (recordAnswersRead). It keeps the list of a session
-// without a record. Every other caller that names a person finds such a session as it finds a hidden one
+// without a record. Every other caller finds such a session as it finds a hidden one
 // (sessionanswers.Unfound).
 func (s *Server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.Actor, session string) (hidden bool, err error) {
 	if core.CredentialProvesSession(caller) && caller.ID == session {
@@ -142,33 +144,41 @@ func (s *Server) ListSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	if !s.recordAnswersRead(w, r, session, hidden) {
 		return
 	}
-	var cursor string
-	if !atCut && !limited {
-		horizon, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
-		if err != nil {
+	needsCursor, listed := !atCut && !limited, !hidden && !since.After(now)
+	var viewer model.Viewer
+	if needsCursor || listed {
+		if viewer, err = s.ViewerAt(r.Context(), caller); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		position, err := sessionanswers.PositionAt(r.Context(), s.Deps.Store.Pool, horizon)
+	}
+	var cursor string
+	items := []model.SessionAnswer{}
+	var horizon int64
+	var proven bool
+	if needsCursor {
+		if horizon, proven, err = s.SinceHorizon(r.Context(), core.ReferencesSinceWait); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
+	switch {
+	case proven && !listed:
+		position, err := sessionanswers.PositionAt(r.Context(), s.Deps.Store.Pool, viewer, horizon, now.Add(-sessionAnswersOldest))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 		cursor = position.Cursor()
-	}
-	items := []model.SessionAnswer{}
-	if !hidden && !since.After(now) {
-		viewer, err := s.ViewerAt(r.Context(), caller)
+	case proven:
+		position, read, err := sessionanswers.ListAsOf(r.Context(), s.Deps.Store.Pool, viewer, session, horizon, since, now.Add(-sessionAnswersOldest), commandOutcomes)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
+		cursor, items = position.Cursor(), read
+	case listed:
 		if items, err = sessionanswers.List(r.Context(), s.Deps.Store.Pool, viewer, session, since, commandOutcomes); err != nil {
-			if errors.Is(err, sessionanswers.ErrPublicationAtCutUnknown) {
-				asof.LeaveOut(r.Context(), "/items", "/total")
-				core.WriteJSON(w, http.StatusOK, displaymodel.SessionAnswersResponse{SessionID: session, Since: since})
-				return
-			}
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -219,6 +229,10 @@ func (s *Server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		}
 	}
 	after, err := sessionanswers.ParseCursor(values[0])
+	if errors.Is(err, sessionanswers.ErrCursorStale) {
+		core.WriteError(w, r, apicode.AnswersCursorStale, sessionAnswersCursorRecovery)
+		return
+	}
 	if err != nil {
 		core.WriteError(w, r, apicode.InvalidQuery, "after must be the cursor an answers read answered")
 		return
@@ -238,7 +252,7 @@ func (s *Server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		core.WriteJSON(w, http.StatusOK, answer)
 		return
 	}
-	horizon, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
+	horizon, _, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -249,18 +263,14 @@ func (s *Server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	change, err := sessionanswers.Changes(r.Context(), s.Deps.Store.Pool, viewer, session, after, horizon, since, commandOutcomes)
+	change, err := sessionanswers.Changes(r.Context(), s.Deps.Store.Pool, viewer, session, hidden, after, horizon, since, commandOutcomes)
 	if errors.Is(err, sessionanswers.ErrCursorStale) {
-		core.WriteError(w, r, apicode.AnswersCursorStale,
-			"the cursor is stale or too far behind: read the whole list again, with no after, for a new cursor")
+		core.WriteError(w, r, apicode.AnswersCursorStale, sessionAnswersCursorRecovery)
 		return
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
-	}
-	if hidden {
-		change.Changed, change.Removed = []model.SessionAnswer{}, []model.SessionAnswerRef{}
 	}
 	answer.Cursor, answer.Changed, answer.Removed = change.Next.Cursor(), displaymodel.SessionAnswersWithTrees(change.Changed), change.Removed
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))

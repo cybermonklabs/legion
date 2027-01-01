@@ -3,10 +3,10 @@
 # must fail: TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells/with-a-held-list
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -453,6 +453,12 @@
- 	introspectionNow, err := introspectionClock(cfg)
+@@ -462,6 +462,12 @@
  	fatal(err)
  	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, cfg.NATS.ServerNames != nil, natsMetrics)
+ 	paths.store.PoolReadsByKey = pathPool != login.Pool
 +	if !cfg.NATS.Enabled() {
 +		_, err = st.Pool.Exec(ctx, `create table if not exists public.session_lists (session text primary key, id text not null, access text not null,
 +			projects text[] not null, identity text not null, ends_at timestamptz not null, stamp uuid not null default gen_random_uuid())`)

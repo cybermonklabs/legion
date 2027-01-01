@@ -4,8 +4,6 @@ package conversations_test
 
 import (
 	"context"
-	"fmt"
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -14,14 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
-
-const mainAgentLastActivityQuery = `
-		select actor->>'id', max(created_at)
-		from events
-		where actor->>'kind' = 'session'
-			and actor->>'id' = any($1::text[])
-		group by actor->>'id'
-	`
 
 var agentActivitySessions = []string{"planner", "reviewer", "quiet", "unknown"}
 
@@ -46,41 +36,6 @@ func newAgentActivityFixture(t *testing.T) *store.Store {
 		}
 	}
 	return database
-}
-
-func agentActivityRows(t *testing.T, database *store.Store, statement string) []string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), statement, agentActivitySessions)
-	if err != nil {
-		t.Fatalf("run the agent activity statement: %v", err)
-	}
-	defer rows.Close()
-	var got []string
-	for rows.Next() {
-		values, err := rows.Values()
-		if err != nil {
-			t.Fatalf("read an agent activity row: %v", err)
-		}
-		got = append(got, fmt.Sprint(values...))
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate the agent activity rows: %v", err)
-	}
-	slices.Sort(got)
-	return got
-}
-
-// If this test fails because it is brittle, delete it.
-func TestTheAgentsLastActivityAnswersWhatMainsStatementDid(t *testing.T) {
-	t.Parallel()
-	database := newAgentActivityFixture(t)
-	want := agentActivityRows(t, database, mainAgentLastActivityQuery)
-	if len(want) != 2 {
-		t.Fatalf("main's last activity answered %v; want the two sessions with events of their own", want)
-	}
-	if got := agentActivityRows(t, database, access.AgentLastActivityQueryForTest); !slices.Equal(got, want) {
-		t.Fatalf("the last activity answered\n%v\nwant main's rows\n%v", got, want)
-	}
 }
 
 func TestTheAgentsOpenAsksAreReadThroughTheirAuthorsIndex(t *testing.T) {

@@ -292,7 +292,7 @@ func TestALossHidesTheProjectThatAKeptAnswerShows(t *testing.T) {
 		},
 		"a person becomes limited": {
 			loss:   wire.AccessLoss{Person: insider, Limited: true},
-			hidden: []look{{insider, privProject}, {insider, teamProject}},
+			hidden: []look{{insider, privProject}, {insider, teamProject}, {insider, newProject}},
 			shown:  []look{{outsider, privProject}, {outsider, teamProject}},
 		},
 		"a project becomes private": {

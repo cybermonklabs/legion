@@ -245,7 +245,7 @@ func (r *runner) startTask(ctx context.Context, id string) launcherwire.StartTas
 	sent()
 	if left {
 		r.poke()
-		return wait("A report that you saved has no answer of Dispatch yet. The launcher tries again until it has one. There is nothing to start until then, so end your turn.")
+		return wait(r.waitsForReport())
 	}
 	if _, found := r.untold(); found {
 		return wait("A report that you saved was refused. A message about it comes when this turn has ended, so end your turn now.")
@@ -274,13 +274,25 @@ func (r *runner) startTask(ctx context.Context, id string) launcherwire.StartTas
 			Launch:    answer.Launch.Number,
 			BindingID: answer.Launch.BindingID,
 
-			EarlierReport: r.lateReport(answer.Launch),
+			EarlierReport: r.earlierReport(answer.Launch),
 		}
 	case answer.Wait != "":
 		return wait(answer.Wait)
 	default:
 		return launcherwire.NoTask{ID: id}
 	}
+}
+
+func (r *runner) waitsForReport() string {
+	requests, _ := r.savedRequests()
+	why := "It is on the disk."
+	for _, request := range requests {
+		if request.unsent() && request.failure != nil {
+			why = "The last try: " + request.failure.Error() + "."
+		}
+	}
+	return "A report that you saved has no final answer of Dispatch yet. " + why +
+		" The launcher sends it again until it has one. There is nothing to start until then, so end your turn."
 }
 
 func (r *runner) isClosing() bool {

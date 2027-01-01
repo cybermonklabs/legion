@@ -274,21 +274,55 @@ func (s Stored) Message() Message {
 	return Message{Data: data.Bytes(), Attributes: attrs}
 }
 
+// DecodedSize gives the body bytes to reserve before Read. It returns zero for
+// an unknown route, invalid receipt time, or oversized claim. Read checks the stream.
+func (m Message) DecodedSize() int64 {
+	size := gzipSize(m.Data)
+	if size == 0 || size > bodyLimit(Route(m.Attributes[AttrRoute])) {
+		return 0
+	}
+	if _, err := m.received(); err != nil {
+		return 0
+	}
+	return size
+}
+
+func gzipSize(data []byte) int64 {
+	if len(data) < 4 {
+		return 0
+	}
+	return int64(binary.LittleEndian.Uint32(data[len(data)-4:]))
+}
+
+func bodyLimit(route Route) int64 {
+	switch route {
+	case GitHub:
+		return 25 << 20
+	case Slack:
+		return 1 << 20
+	default:
+		return 0
+	}
+}
+
+func (m Message) received() (time.Time, error) {
+	received, err := time.Parse(time.RFC3339Nano, m.Attributes[AttrReceived])
+	if err != nil || received.IsZero() {
+		return time.Time{}, fmt.Errorf("%w: invalid received time", ErrUnreadable)
+	}
+	return received.UTC(), nil
+}
+
 // Read reconstructs the request without changing the bytes or attributes a caller may need to forward.
 func Read(m Message) (Stored, error) {
 	route := Route(m.Attributes[AttrRoute])
-	var limit int64
-	switch route {
-	case GitHub:
-		limit = 25 << 20
-	case Slack:
-		limit = 1 << 20
-	default:
+	limit := bodyLimit(route)
+	if limit == 0 {
 		return Stored{}, fmt.Errorf("%w: unknown route", ErrUnreadable)
 	}
-	received, err := time.Parse(time.RFC3339Nano, m.Attributes[AttrReceived])
-	if err != nil || received.IsZero() {
-		return Stored{}, fmt.Errorf("%w: invalid received time", ErrUnreadable)
+	received, err := m.received()
+	if err != nil {
+		return Stored{}, err
 	}
 	body, overflow, err := readBody(m.Data, limit)
 	if err != nil {
@@ -298,10 +332,14 @@ func Read(m Message) (Stored, error) {
 	if err != nil {
 		return Stored{}, fmt.Errorf("%w: %w", ErrUnreadable, err)
 	}
-	return Stored{Route: route, Header: header, Body: body, Received: received.UTC()}, nil
+	return Stored{Route: route, Header: header, Body: body, Received: received}, nil
 }
 
 func readBody(data []byte, limit int64) (body, overflow []byte, err error) {
+	size := gzipSize(data)
+	if size > limit {
+		return nil, nil, errors.New("uncompressed body exceeds the route limit")
+	}
 	input := bytes.NewReader(data)
 	r, err := gzip.NewReader(input)
 	if err != nil {
@@ -327,12 +365,16 @@ func readBody(data []byte, limit int64) (body, overflow []byte, err error) {
 		}
 	}
 	r.Multistream(false)
-	body, err = io.ReadAll(io.LimitReader(r, limit+1))
-	if err != nil {
+	body = make([]byte, size)
+	if _, err := io.ReadFull(r, body); err != nil {
 		return nil, nil, err
 	}
-	if int64(len(body)) > limit {
-		return nil, nil, errors.New("uncompressed body exceeds the route limit")
+	var extra [1]byte
+	if _, err := io.ReadFull(r, extra[:]); err != io.EOF {
+		if err == nil {
+			return nil, nil, errors.New("uncompressed body exceeds its gzip size")
+		}
+		return nil, nil, err
 	}
 	if input.Len() != 0 {
 		return nil, nil, errors.New("unexpected data after gzip body")

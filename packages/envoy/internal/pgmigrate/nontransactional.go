@@ -118,7 +118,9 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // IndexBuildTimeout (IndexBuildLockTimeout says why), which it sets for the session once the
 // session is pinned (PinSession).
 // Its caller must hold the runner's session-level advisory lock until the version is recorded,
-// then close the connection: the statement and that record cannot be one transaction. A build that
+// since the statement and that record cannot be one transaction, then free the lock and reset the
+// session (ResetSession) or close the connection, so that nothing the statement's stored code left
+// on the session goes back to a pool. A build that
 // failed, or one still running, leaves an INVALID index of the migration's own name on the
 // migration's own table; the next attempt drops that leftover with DROP INDEX CONCURRENTLY and
 // builds the index again, so a timed-out or killed build does not stop every later boot. A unique

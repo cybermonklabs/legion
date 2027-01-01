@@ -21,8 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The normalized SQL texts of this change's four rewritten statements. Both oracle and plan tests
-// match traced statements against these exact texts.
+// The normalized SQL texts of the four reads that main's frozen statements are compared with. Both
+// oracle and plan tests match traced statements against these exact texts.
 const (
 	headReadSessionIssuesSQL = `select issue_key, session_id from issue_sessions where issue_key = any($1::text[])`
 	headReadRoleEventsSQL    = `select issue_key, session_id, first_at from issue_sessions where issue_key = any($1::text[])`
@@ -30,12 +30,12 @@ const (
 	headReadStatusMarksSQL   = `select issue_key, created_at, payload->>'status' from events where issue_key = any($1::text[]) and type like 'issue.%' and payload->>'status' is not null order by created_at, id`
 )
 
-// mainStatementsDir holds main's eight frozen statements at commit 6fe28d84 of cybermonklabs/legion,
+// mainStatementsDir holds four statements of cybermonklabs/legion's main at commit 6fe28d84, frozen,
 // one file each.
 var mainStatementsDir = filepath.Join("testdata", "main-6fe28d84")
 
-// dropNewPartialIndexes drops the two partial indexes added by this change inside a rolled-back
-// transaction so main's frozen statements run as they run on main's schema.
+// dropNewPartialIndexes drops the two partial indexes that main's schema at 6fe28d84 does not have,
+// inside a rolled-back transaction, so main's frozen statements run as they run on that schema.
 var dropNewPartialIndexes = []string{
 	`drop index if exists events_issue_ask_turns`,
 	`drop index if exists events_issue_status_marks`,
@@ -288,14 +288,13 @@ func runOnMainSchema(t *testing.T, ctx context.Context, pool *store.Pool, fn fun
 	fn(tx)
 }
 
-// TestEachFactsReadAnswersMainsRows (R2, ca-same-reads): each of the four rewritten statements
-// answers the exact rows main's frozen statement (testdata/main-6fe28d84/) answers, for every
-// caller and key set — a narrow pass (ReadIssues: P = placedKeys(scope) and Q = scope), every key
-// of the project (ReadProject), and the board's keys (legion.PhaseWorkOf over the issues the
-// daemon reports nothing of, api/legion_board.go:861-879) — over pairs the triggers on events write:
-// those of the fixture's history, of four events beside it, of WriteOneTreeCases, of updates of
-// created_at, actor and issue_key, and of deferred-constraint transactions combining inserts and
-// updates.
+// TestEachFactsReadAnswersMainsRows: each of the four reads answers the exact rows main's frozen
+// statement (testdata/main-6fe28d84/) answers, for every caller and key set: ReadIssues
+// (P = placedKeys(scope) and Q = scope), ReadProject (every key of the project), and the board's keys
+// (legion.PhaseWorkOf over the issues the daemon reports nothing of). It compares them over pairs the
+// triggers on events write: those of the fixture's history, of four events beside it, of
+// WriteOneTreeCases, of updates of created_at, actor and issue_key, and of deferred-constraint
+// transactions combining inserts and updates.
 //
 // Controls (each required to fail): for each of the four reads, dropping one row, adding a fresh
 // extra row, and repeating an existing row (proving duplicates fail the multiset check); plus a
@@ -578,7 +577,7 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 		t.Logf("%s: matched %d status-mark rows in order", label, len(got))
 	}
 
-	// 1. Narrow pass (ReadIssues: P = placedKeys(scope) for readSessionIssues, Q = scope for the other three).
+	// 1. ReadIssues (P = placedKeys(scope) for readSessionIssues, Q = scope for the other three).
 	compareSessionIssues("ReadIssues/readSessionIssues (P)", narrowSessionIssues, narrowAnswers.sessionIssues)
 	compareRoleEvents("ReadIssues/readRoleEvents (Q)", narrowRoleEvents, narrowAnswers.roleEvents)
 	compareAskTurns("ReadIssues/readAskTurns (Q)", narrowAskTurns, narrowAnswers.askTurns)

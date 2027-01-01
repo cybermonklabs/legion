@@ -168,7 +168,7 @@ export function Chip({
       {...palette}
       aria-description={press ?? props["aria-description"]}
       aria-disabled={held}
-      aria-pressed={selected}
+      aria-pressed={removable ? undefined : selected}
       className={`${CONTROL_TARGET} any-pointer-coarse:before:h-[calc(100%+2px)] any-pointer-coarse:before:w-[calc(100%+2px)] ${SHAPE} cursor-pointer not-disabled:not-aria-disabled:hover:border-accent disabled:cursor-default aria-disabled:cursor-default ${lookOf({ selected, size, smallOnPhone, tone, wrap })}`}
       data-design-focus=""
       onClick={held ? undefined : onClick}

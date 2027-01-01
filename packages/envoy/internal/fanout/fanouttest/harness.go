@@ -25,9 +25,11 @@ import (
 )
 
 // ReplicaConfig is what RunReplica runs: one replica that owns every slice of the rig at URLs and
-// reads its log from LogFirst through LogLast as fast as it can.
+// reads its log from LogFirst through LogLast as fast as it can. MailboxURLs are the servers of the mailboxes
+// and of fan-out's bucket where the log at URLs has servers of its own.
 type ReplicaConfig struct {
 	URLs              []string
+	MailboxURLs       []string `json:",omitempty"`
 	Process           string
 	LogFirst, LogLast uint64
 	Marks             []uint64
@@ -184,20 +186,24 @@ func (m *timedMail) PublishMsg(ctx context.Context, msg *nats.Msg, opts ...jetst
 // move just before a run, so each request of its start is sent again for as long as no server answers.
 func RunReplica(ctx context.Context, cfg ReplicaConfig) (ReplicaRun, error) {
 	var run ReplicaRun
-	connect := func(role string) (*nats.Conn, error) {
-		return nats.Connect(strings.Join(cfg.URLs, ","), nats.Name("fanout-pace "+cfg.Process+" "+role), nats.MaxReconnects(-1))
+	mailboxes := cfg.MailboxURLs
+	if len(mailboxes) == 0 {
+		mailboxes = cfg.URLs
 	}
-	logConn, err := connect("log")
+	connect := func(urls []string, role string) (*nats.Conn, error) {
+		return nats.Connect(strings.Join(urls, ","), nats.Name("fanout-pace "+cfg.Process+" "+role), nats.MaxReconnects(-1))
+	}
+	logConn, err := connect(cfg.URLs, "log")
 	if err != nil {
 		return run, err
 	}
 	defer logConn.Close()
-	mailConn, err := connect("mailbox")
+	mailConn, err := connect(mailboxes, "mailbox")
 	if err != nil {
 		return run, err
 	}
 	defer mailConn.Close()
-	stateConn, err := connect("state")
+	stateConn, err := connect(mailboxes, "state")
 	if err != nil {
 		return run, err
 	}

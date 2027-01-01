@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -43,6 +44,7 @@ import (
 type RouteTour struct {
 	Handler                     http.Handler
 	Database                    *store.Store
+	Docs                        *docs.Service
 	Served                      *api.ServerForTest
 	Routes                      map[string]core.ApiRouteForTest
 	Listener                    *apitest.FakeListener
@@ -167,7 +169,7 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 	serviceTokens := apitest.NewServiceTokenIssuer(t)
 	requests := apitest.NewRouteRequests()
 	eventStore := NewSightEventStore(t)
-	handler, database, _, served := NewRegisteredTestServer(t, TestServerOptions{
+	handler, database, deps, served := NewRegisteredTestServer(t, TestServerOptions{
 		Register:                 register,
 		TestHooks:                apitest.RouteTourTestHooks,
 		EnvoyURL:                 listenerURL,
@@ -197,7 +199,7 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 	})
 	principals.Header = apitest.HeaderIdentity(database)
 	tour := &RouteTour{
-		Handler: handler, Database: database, Served: served, Routes: tourRouteIndex(served),
+		Handler: handler, Database: database, Docs: deps.Docs.(*docs.Service), Served: served, Routes: tourRouteIndex(served),
 		Listener: listener, MoveRegistrations: moveRegistrations, Github: github, Secrets: secrets, BrokerTokens: brokerTokens,
 		ServiceTokens:  serviceTokens,
 		AgentStream:    agentStream,
@@ -215,22 +217,20 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 }
 
 func tourRouteIndex(served *api.ServerForTest) map[string]core.ApiRouteForTest {
-	routes := map[string]core.ApiRouteForTest{}
-	for _, route := range ServedRoutes(served) {
-		if core.ApiRouteV2BoundForTest(route) {
-			routes[route.Method+" "+route.Pattern] = route
-		}
-	}
-	return routes
+	return v2BoundRoutes(ServedRoutes(served))
 }
 
 func (tour *RouteTour) RequireMounted(t *testing.T, method, pattern string) core.ApiRouteForTest {
 	t.Helper()
-	name := method + " /api/v2" + pattern
+	return tour.requireRoute(t, method+" /api/v2"+pattern)
+}
+
+func (tour *RouteTour) requireRoute(t *testing.T, name string) core.ApiRouteForTest {
+	t.Helper()
 	route, mounted := tour.Routes[name]
 	if !mounted {
-		t.Fatalf("the test calls %s, which is no /api/v2 route the tour walks: a route the server does not mount, "+
-			"a row of the INFRA-979 tree, or a test hook", name)
+		t.Fatalf("the test calls %s, which is no route the tour walks: a route the server does not mount, "+
+			"the second address of a row, a row of the INFRA-979 tree, or a test hook", name)
 	}
 	return route
 }

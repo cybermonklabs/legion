@@ -65,7 +65,7 @@ func TestReopeningFoldedIssuePreservesPlanGrantOwnership(t *testing.T) {
 			selectPlan := func(caller testserver.TourCaller, generation int, attempt, id string) *httptest.ResponseRecorder {
 				t.Helper()
 				body := map[string]any{"source": "default", "generation": generation,
-					"tasks": []map[string]any{{"id": id, "role": "implementer"}}}
+					"tasks": []map[string]any{{"id": id, "role": "implementer"}, apitest.GraphTester("check", id)}}
 				if attempt != "" {
 					body["plan_attempt"], body["architect_session"] = attempt, architect.Token
 				}

@@ -2,14 +2,22 @@ package daemon
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -19,7 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
@@ -43,21 +50,15 @@ func TestAPodUpdateWaitsUntilTheReportOfADeadAgentReachedDispatch(t *testing.T) 
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := podlessBreakingRound(t)
-			role := rig.tokens[claim.RoleImplementer]
-			launched := store.SavedTaskLaunch{Claim: role, Session: "ses-1"}
-			launched.Issue, launched.Task, launched.Attempt, launched.Launch = podUpdateIssue, "build", custodyTestAttempt, 1
-			board := &reportingDispatch{away: true, counted: map[uint64]*report.Receipt{}, secondDeathDispatch: &secondDeathDispatch{}}
 			runs := newTaskwayRuns()
 			runs.serve(taskway.NewAgents(), taskway.NewRegistry(), func(claim.Token, supervise.Event) bool { return true },
 				&endRecorder{}, time.Now, quietLogger())
-			runs.sends(savedReports{launches: recordedLaunches{launches: []store.SavedTaskLaunch{launched}}, dispatch: board, log: quietLogger(), now: time.Now,
-				tellArchitect: func(context.Context, string, string, string) error { return nil }})
 
 			states := t.TempDir()
 			state := filepath.Join(states, string(claim.RoleImplementer), "agent")
 			leaveAnAgentsFiles(t, state)
 			if reports > 0 {
-				file := savedReportFile(t, func(saved *launcherwire.SavedReport) { saved.Issue, saved.Launch = podUpdateIssue, 1 })
+				file := savedReportFile(t, 1, func(saved *launcherwire.SavedReport) { saved.Issue = podUpdateIssue })
 				if err := os.WriteFile(filepath.Join(state, "saved", savedReportKey+launcherwire.SavedRequestSuffix), file, 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -76,17 +77,18 @@ func TestAPodUpdateWaitsUntilTheReportOfADeadAgentReachedDispatch(t *testing.T) 
 			}
 			rig.clockAt(podUpdateBound.Add(time.Minute))
 			rig.sweepsSettled(2)
-			testwait.Eventually(t, "a try to send the report without an agent", func() bool { return board.tries() > 0 })
-			rig.sweepsSettled(1)
 			if calls := rig.issueReplacements(); len(calls) != 0 {
 				t.Fatalf("the pod was replaced %d times past the bound, and Dispatch did not have the report on its disk", len(calls))
 			}
 
-			board.comesBack()
-			testwait.Eventually(t, "the launcher tells that no report waits", func() bool { return told().Count == 0 })
-			if got, want := board.seen(), []string{"report of launch 1: applied"}; !slices.Equal(got, want) {
-				t.Errorf("Dispatch got %q, want %q", got, want)
+			answer, err := json.Marshal(launcherwire.SavedAnswer{Status: http.StatusOK, Body: "{}"})
+			if err != nil {
+				t.Fatal(err)
 			}
+			if err := os.WriteFile(filepath.Join(state, "saved", savedReportKey+launcherwire.SavedAnswerSuffix), answer, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Eventually(t, "the launcher tells that no report waits", func() bool { return told().Count == 0 })
 			rig.sweepsSettled(1)
 			if calls := rig.issueReplacements(); len(calls) != 1 {
 				t.Fatalf("Dispatch has the report, and the pod was replaced %d times, want once", len(calls))
@@ -159,30 +161,43 @@ func podOfRealLaunchers(t *testing.T, rig *podUpdateRig, runs *taskwayRuns, stat
 		t.Fatal(err)
 	}
 	listener.SetLauncherResolver(pods.LauncherResolver())
-	private := testtmp.Dir(t, filepath.Join("implementer-private", "launcher.sock"))
 	logs := &syncBuffer{}
-	ctx, stop := context.WithCancel(context.Background())
-	var running sync.WaitGroup
-	for role, key := range pod.keys {
-		cfg := launcher.Config{Connect: listener.Addr(), Token: key, Sandbox: pod.name, Role: role, PodUID: pod.uid, StateHome: states,
-			PrivateDir: filepath.Join(private, role), GHDir: filepath.Join(private, role+"-gh"), Stdout: logs, Stderr: logs, StopGrace: time.Second}
-		for _, dir := range []string{cfg.PrivateDir, cfg.GHDir} {
-			if err := os.Mkdir(dir, 0o700); err != nil {
-				t.Fatal(err)
-			}
-		}
-		running.Go(func() {
-			if err := launcher.Run(ctx, cfg); err != nil && ctx.Err() == nil {
-				t.Errorf("the launcher of the %s: %v", role, err)
-			}
-		})
+	cfg := launcher.Config{Connect: listener.Addr(), Sandbox: pod.name, PodUID: pod.uid, StateHome: states, Stdout: logs, Stderr: logs,
+		StopGrace: time.Second, RolesDir: testtmp.Dir(t, filepath.Join("implementer", "private", "launcher.sock")),
+		Roles: slices.Sorted(maps.Keys(pod.keys))}
+	login, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
 	}
+	der, err := x509.MarshalPKCS8PrivateKey(login)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for role, key := range pod.keys {
+		writeRoleFile(t, filepath.Join(cfg.RolesDir, role, launcher.RoleLauncherDir, launcher.LauncherTokenFile), key)
+		writeRoleFile(t, filepath.Join(cfg.RolesDir, launcher.RoleBrokerKeysDir, role, cipherclient.RoleKeyFile),
+			string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})))
+		writeRoleFile(t, filepath.Join(cfg.RolesDir, launcher.RoleBrokerKeysDir, role, "dispatch-login.json"),
+			`{"dispatch_url": "http://127.0.0.1:1", "agent_secrets_url": "http://127.0.0.1:1", "made": "2026-01-01T00:00:00Z"}`)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	ended := make(chan error, 1)
+	go func() { ended <- launcher.Run(ctx, cfg) }()
 	t.Cleanup(func() {
 		stop()
-		running.Wait()
+		if err := <-ended; !errors.Is(err, context.Canceled) {
+			t.Errorf("the launcher of the pod: %v", err)
+		}
 		if t.Failed() {
 			t.Logf("the launchers wrote:\n%s", logs.String())
 		}
 	})
 	return podWithADisk{Runtime: rig.rt, pods: pods, uid: pod.uid}
+}
+
+func writeRoleFile(t *testing.T, file, content string) {
+	t.Helper()
+	if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o700), os.WriteFile(file, []byte(content), 0o600)); err != nil {
+		t.Fatal(err)
+	}
 }
