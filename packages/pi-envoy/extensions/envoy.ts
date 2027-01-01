@@ -10378,8 +10378,7 @@ function installReconcile(
     }
     roleRowCheck = vars.sessionID;
     const isLeftMeanwhile = registered.some(
-      (topic) =>
-        topicTurns.isLeftSince(topic, judged) && !topics.includes(topic) && !isFollowed(topic)
+      (topic) => topicTurns.isLeftSince(topic, judged) && !isFollowed(topic)
     );
     return registry.known && !isLeftMeanwhile;
   };
