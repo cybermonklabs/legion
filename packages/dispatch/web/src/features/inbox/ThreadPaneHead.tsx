@@ -1,13 +1,24 @@
 import type { Ask, MyReplyRow } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { lazy, type ReactNode, Suspense, useCallback, useState } from "react";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import { issuePriority } from "../../components/list/issue-priority";
 import { blockFragment } from "../refs/block-reference";
 import { ThreadHead, type ThreadHeadProps } from "../threads/ThreadHead";
 import type { AskCardHead } from "./AskFrameHead";
+import { checkInIssueOf } from "./check-ins/check-in-rows";
+import { type HeadMenuSection, HeadMenuSectionContext } from "./head-acts";
 import { threadOwner, threadReferenceRoute, threadType } from "./list-row";
+
+const CheckInMoreSection = lazy(() =>
+  import("./check-ins/CheckInMoreSection").then((module) => ({
+    default: module.CheckInMoreSection,
+  }))
+);
+const NewCheckInDialog = lazy(() =>
+  import("./check-ins/CheckInMoreSection").then((module) => ({ default: module.NewCheckInDialog }))
+);
 
 function threadPagePath({
   sectionBlockId,
@@ -43,7 +54,26 @@ function RowThreadHead({
   thread,
 }: ThreadPaneHeadProps & Pick<ThreadHeadProps, "ask" | "askActs" | "opening">): ReactNode {
   const row = inboxThreadRow(thread);
-  return (
+  const issueKey = checkInIssueOf(thread);
+  const [choosing, setChoosing] = useState<string>();
+  const section = useCallback<HeadMenuSection>(
+    (threadId, close) =>
+      issueKey === undefined ? null : (
+        <Suspense fallback={null}>
+          <CheckInMoreSection
+            close={close}
+            issueKey={issueKey}
+            onChooseAgent={() => {
+              close();
+              setChoosing(threadId);
+            }}
+            threadId={threadId}
+          />
+        </Suspense>
+      ),
+    [issueKey]
+  );
+  const head = (
     <ThreadHead
       ask={ask}
       askActs={askActs}
@@ -52,6 +82,7 @@ function RowThreadHead({
       key={thread.thread_id}
       kind={threadType(thread)}
       mark={mark}
+      menuSectionOf={issueKey === undefined ? undefined : thread.thread_id}
       ofAsk={thread.kind === "ask"}
       openPage={threadPagePath({ sectionBlockId, thread })}
       opening={opening}
@@ -59,6 +90,22 @@ function RowThreadHead({
       priority={row.kind === "agent" || row.issue === undefined ? undefined : issuePriority(row)}
       reference={threadReferenceRoute(thread)}
     />
+  );
+  return issueKey === undefined ? (
+    head
+  ) : (
+    <HeadMenuSectionContext value={section}>
+      {head}
+      {choosing === thread.thread_id ? (
+        <Suspense fallback={null}>
+          <NewCheckInDialog
+            issueKey={issueKey}
+            onClose={() => setChoosing(undefined)}
+            threadId={choosing}
+          />
+        </Suspense>
+      ) : null}
+    </HeadMenuSectionContext>
   );
 }
 
