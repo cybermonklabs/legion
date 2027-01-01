@@ -277,7 +277,7 @@ class DroppedRequiredTest(RequiredFixture):
     def query_bazel(self, rules):
         self.write('bazel', QUERY_BAZEL)
         (self.root / 'bazel').chmod(0o755)
-        self.write('bazel-rules.json', json.dumps(rules))
+        self.write('bazel-rules.fixture', json.dumps(rules))
 
     def test_a_guide_change_that_removes_the_scripts_package_fails(self):
         target = '//scripts:bun_test_semantic_line_breaks_guides'

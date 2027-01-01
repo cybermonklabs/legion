@@ -20,7 +20,7 @@ import re
 import sys
 from pathlib import Path
 
-rules = json.loads(Path(__file__).with_name('bazel-rules.json').read_text())
+rules = json.loads(Path(__file__).with_name('bazel-rules.fixture').read_text())
 Path('query').write_text('\n'.join(sys.argv[1:]) + '\n')
 with Path('queries').open('a') as log:
     log.write(json.dumps(sys.argv[1:]) + '\n')
@@ -927,9 +927,9 @@ class StoreCheckTest(RequiredFixture):
                     ['go_test', 'legion-store-check_image_test', []]]}
 
     def selected(self, path, before, after, *, fails=False):
-        self.write('bazel-rules.json', json.dumps(self.rules(before)))
+        self.write('bazel-rules.fixture', json.dumps(self.rules(before)))
         self.base = self.commit()
-        self.write('bazel-rules.json', json.dumps(self.rules(after)))
+        self.write('bazel-rules.fixture', json.dumps(self.rules(after)))
         self.write(path, 'changed')
         head = self.commit()
         self.comparison('')
