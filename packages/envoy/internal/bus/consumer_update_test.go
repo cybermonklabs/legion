@@ -3,9 +3,12 @@
 package bus
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -81,29 +84,78 @@ func TestAnUpdateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 func TestACreateOfAConsumerNeverUpdatesItAndTheGrantsRefusalOfItIsDefinite(t *testing.T) {
 	t.Parallel()
 	const created, refused = "created-once", "create-refused"
+	refusedSubject := jsAPI("CONSUMER.CREATE", Stream, refused)
 	seed, public := testnats.User(t)
-	uri := testnats.StartNkeyDenied(t, public, jsAPI("CONSUMER.CREATE", Stream, refused))
+	uri := testnats.StartNkeyDenied(t, public, refusedSubject)
 	owner, err := ConnectOwningStream([]string{uri}, answered(t, WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	client := serverClient(t, uri, WithEnvironment(testnats.SeedOnly(seed)))
+	var sends sync.Mutex
+	var bodies [][]byte
+	relay := testnats.StartPublishRewriteRelayOn(t, uri, refusedSubject, func(body []byte) ([]byte, error) {
+		sends.Lock()
+		defer sends.Unlock()
+		bodies = append(bodies, bytes.Clone(body))
+		return body, nil
+	})
+	client := serverClient(t, relay.URL(), WithEnvironment(testnats.SeedOnly(seed)))
 	requireConsumerActions(t, client)
 	configOf := func(durable string) nats.ConsumerConfig {
 		return nats.ConsumerConfig{Durable: durable, DeliverSubject: "deliver." + durable, AckPolicy: nats.AckExplicitPolicy, FilterSubject: ">"}
 	}
+	type ownConnection struct {
+		bodies [][]byte
+		stats  nats.Statistics
+	}
+	var opened int
+	var own []ownConnection
+	dialed := func(context.Context) {
+		sends.Lock()
+		defer sends.Unlock()
+		opened = len(bodies)
+	}
+	closing := func(nc *nats.Conn) {
+		sends.Lock()
+		defer sends.Unlock()
+		own = append(own, ownConnection{bodies: slices.Clone(bodies[opened:]), stats: nc.Stats()})
+	}
+	client.definiteDialIn.Store(&dialed)
+	client.definiteClose.Store(&closing)
 
-	_, err = client.CreateConsumer(t.Context(), Stream, configOf(refused))
+	refusedConfig := configOf(refused)
+	create, err := consumerActionBody(Stream, &refusedConfig, "create")
+	if err != nil {
+		t.Fatalf("encode the create of %s: %v", refused, err)
+	}
+	_, err = client.CreateConsumer(t.Context(), Stream, refusedConfig)
 	if !errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrPublishUncertain) {
 		t.Fatalf("a create the grant refuses = %v, want ErrPublishDenied from its second send on a connection of its own", err)
 	}
-	if want := `Permissions Violation for Publish to "` + jsAPI("CONSUMER.CREATE", Stream, refused) + `"`; !strings.Contains(err.Error(), want) {
+	if want := `Permissions Violation for Publish to "` + refusedSubject + `"`; !strings.Contains(err.Error(), want) {
 		t.Fatalf("the refused create = %v, want it to name %q", err, want)
 	}
 	if _, err := owner.JS().ConsumerInfo(Stream, refused); !errors.Is(err, nats.ErrConsumerNotFound) {
 		t.Fatalf("the read of consumer %s after the refused create = %v, want nats.ErrConsumerNotFound", refused, err)
 	}
+	sends.Lock()
+	sent, opens := slices.Clone(bodies), slices.Clone(own)
+	sends.Unlock()
+	if len(opens) != 1 {
+		t.Fatalf("the refused create opened %d connections of its own, want 1: it goes again once, alone on a connection of its own", len(opens))
+	}
+	if got := opens[0]; got.stats.OutMsgs != 1 || len(got.bodies) != 1 {
+		t.Fatalf("the refused create's own connection sent %d messages, %d of them to %s, want 1 to %s: the create sent again alone", got.stats.OutMsgs, len(got.bodies), refusedSubject, refusedSubject)
+	}
+	if got := opens[0]; !bytes.Equal(got.bodies[0], create) || got.stats.OutBytes != uint64(len(create)) {
+		t.Fatalf("the send on the refused create's own connection carried %q (%d bytes), want the whole create body %q", got.bodies[0], got.stats.OutBytes, create)
+	}
+	if len(sent) != 2 || !bytes.Equal(sent[0], create) {
+		t.Fatalf("the sends of %s carried %q, want the create %q on the client's connection and then on a connection of its own", refusedSubject, sent, create)
+	}
+	client.definiteDialIn.Store(nil)
+	client.definiteClose.Store(nil)
 
 	config := configOf(created)
 	first, err := client.CreateConsumer(t.Context(), Stream, config)
