@@ -45,6 +45,7 @@ import {
   putIssueState,
   putProjectDefaultRepository,
 } from "./api";
+import { designFindings } from "./design-audits";
 import { listOf, pickFromList } from "./filters";
 import { refuseChanges } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
@@ -519,6 +520,48 @@ test("every property with a value is visible in Details at every width @phone", 
         await expect(at, `${what} is not drawn in Details at ${width} px`).toBeVisible();
         await expectInsideSideways(page, at, `${what} at ${width} px`);
       }
+      await expect(
+        detailsRow(page, PROPERTY_LABELS.assignee).locator("[data-person-avatar]"),
+        `the Assignee row draws no avatar at ${width} px`
+      ).toBeVisible();
+      expect(
+        await designFindings(
+          page,
+          `aside[data-details] [data-details-property="${PROPERTY_LABELS.assignee}"]`,
+          "glued"
+        ),
+        `the Assignee row draws words with no room between them at ${width} px`
+      ).toEqual([]);
+      const controlSizes = await page.evaluate(() => {
+        const controls = 'a[href], button, input, select, textarea, [role="button"]';
+        const rows = [...document.querySelectorAll("aside[data-details] [data-details-property]")];
+        let read = 0;
+        const mixed: string[] = [];
+        for (const row of rows) {
+          const sizes = new Set<string>();
+          const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+            const parent = node.parentElement;
+            if ((node.textContent ?? "").trim() === "" || parent === null) continue;
+            if (parent.closest(controls) === null || parent.closest(".sr-only") !== null) continue;
+            if (!parent.checkVisibility({ visibilityProperty: true })) continue;
+            read += 1;
+            sizes.add(getComputedStyle(parent).fontSize);
+          }
+          if (sizes.size > 1) {
+            mixed.push(`${row.getAttribute("data-details-property")}: ${[...sizes].join(", ")}`);
+          }
+        }
+        return { mixed, read };
+      });
+      expect(
+        controlSizes.read,
+        `no control's words were read in Details at ${width} px`
+      ).toBeGreaterThan(0);
+      expect(
+        controlSizes.mixed,
+        `a row of Details draws its controls' words in two sizes at ${width} px`
+      ).toEqual([]);
       await expect(
         repository,
         `the Repository row does not draw ${REPOSITORY} at ${width} px`
