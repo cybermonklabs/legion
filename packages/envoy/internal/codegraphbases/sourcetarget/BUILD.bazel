@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "sourcetarget",
+    srcs = ["target.go"],
+    importpath = "github.com/sjawhar/envoy/internal/codegraphbases/sourcetarget",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/codegraphbases",
+        "@com_google_cloud_go_storage//:storage",
+        "@org_golang_google_api//googleapi",
+    ],
+)
+
+go_test(
+    name = "sourcetarget_test",
+    size = "small",
+    srcs = ["target_test.go"],
+    embed = [":sourcetarget"],
+    deps = [
+        "//packages/envoy/internal/codegraphbases",
+        "@org_golang_google_api//option",
+    ],
+)
