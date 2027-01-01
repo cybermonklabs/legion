@@ -37,6 +37,11 @@ const ROOTS = ["packages/dispatch/web/src"];
 /** ESLint's options that write the suppressions file, which this script passes on. */
 const SUPPRESSION_WRITES = ["--suppress-all", "--prune-suppressions"];
 
+/** ESLint's heap limit, in MiB. A typed lint of all of web/src holds the whole TypeScript program,
+ *  which needs more than 2 GiB of heap. Node sizes its default limit from the memory it sees: in a
+ *  4 GiB container that is about 2 GiB, and ESLint dies out of memory and reports no file. */
+const HEAP_MIB = 6144;
+
 const USAGE =
   "usage: bun packages/dispatch/web/scripts/lint-eslint.ts [--root <dir>] [--suppress-all | --prune-suppressions]";
 
@@ -176,7 +181,15 @@ async function main({ root, passOn }: Options): Promise<number> {
       ...ROOTS,
       ...passOn,
     ],
-    { cwd: root, stdout: "pipe", stderr: "inherit" }
+    {
+      cwd: root,
+      env: {
+        ...process.env,
+        NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --max-old-space-size=${HEAP_MIB}`.trim(),
+      },
+      stdout: "pipe",
+      stderr: "inherit",
+    }
   );
   const [stdout, eslintStatus] = await Promise.all([
     new Response(child.stdout).text(),
