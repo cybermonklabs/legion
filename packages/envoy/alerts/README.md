@@ -67,6 +67,7 @@ The render with the production values is committed beside the file as `delivery.
 | `envoy_catchup_lists_failed` | `(young_or_increase(envoy_catchup_calls_total{call="list",outcome=~"unavailable\|no_place\|no_group\|not_sent\|no_request_id"}[5m]) + young_or_increase(envoy_catchup_calls_dropped_total[5m]) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (young_or_increase(envoy_catchup_calls_total{call="list",outcome!~"ended\|end_unavailable"}[5m]) + young_or_increase(envoy_catchup_calls_dropped_total[5m]) > ${calls}) > ${ratio}` | `0s` | `ratio`: 0.05; `calls`: 19 | A session that hears `unavailable` or nothing asks again within seconds, so single failures cost nothing; above 5 percent a store is slow or refuses, the service has no place for the calls, or the server refuses its answers; a ratio of fewer than 20 calls would fire for one that failed |
 | `envoy_catchup_mail_failed` | The expression of `envoy_catchup_lists_failed` with `call="mail"` and `outcome=~"unavailable\|no_known_end\|not_sent\|no_request_id"` | `0s` | `ratio`: 0.05; `calls`: 19 | A session that hears `unavailable` or nothing asks again after at most 38 seconds, so single failures cost nothing; above 5 percent a store is slow or refuses, the service does not know when its answering login ends, it has no place for the calls, or the server refuses its answers; a page that says when to ask again is no failure; a ratio of fewer than 20 calls would fire for one that failed |
 | `envoy_catchup_receipts_failed`, `envoy_catchup_refusals_failed` | The same with `call="receipt"` and `call="refuse"`, and `outcome=~"unavailable\|too_high\|not_sent\|no_request_id"` | `0s` | `ratio`: 0.05; `calls`: 19 | As for `mail`; `too_high` is an `unavailable` for a copy that fan-out's row does not name yet, and above 5 percent the rows are behind the mailboxes |
+| `envoy_catchup_reads_failed` | The expression of `envoy_catchup_lists_failed` with `call="read"` and `outcome=~"unavailable\|no_known_end\|not_sent\|no_request_id"` | `0s` | `ratio`: 0.05; `calls`: 19 | A session that hears `unavailable` or nothing asks again within seconds, so single failures cost nothing; above 5 percent the log or a store is slow or refuses, the service does not know when its answering login ends, it has no place for the calls, or the server refuses its answers; a search for which no reader was free is no failure; a ratio of fewer than 20 calls would fire for one that failed |
 | `envoy_catchup_list_foreign`, `envoy_catchup_list_passed_over`, `envoy_catchup_list_number_too_high`, `envoy_catchup_number_went_back`, `envoy_catchup_move_unknown`, `envoy_catchup_handover_old`, `envoy_catchup_value_too_large`, `envoy_catchup_copy_beside_chain`, `envoy_catchup_copy_damaged`, `envoy_catchup_copy_too_young` | `young_or_increase(envoy_catchup_cases_total{case="…"}[10m]) > ${cases}`, with the rule's name after `envoy_catchup_` as the `case` | `0s` | `cases`: 0 | Each of them is a fault that one case shows |
 | `envoy_catchup_place_wrong` | The same with `case="place_wrong"` | `1m` | `cases`: 0 | Nothing repairs such a record by itself, and the service counts it at each receipt; a session with little mail sends the next one hours later, so one count shows for 10 minutes |
 | `envoy_catchup_list_old` | `young_or_increase(envoy_catchup_cases_total{case="list_old"}[8m]) > ${cases}` | `10m` | `cases`: 0 | A list is renewed every 6 hours, so at 48 hours several renewals of it have failed, and a day is left to put that right; a pass comes every 5 minutes and counts such a list each time, so the 8 minutes join the cases of two passes, also where the second case comes a little later in its pass, and the cases of one pass alone show for less than 10 minutes |
@@ -316,7 +317,7 @@ While the alert fires, sessions get their mail late; it stands in `ENVOY_MAILBOX
 Look at `envoy_catchup_calls_total{call="mail"}` by `outcome`; `unavailable`, `not_sent` and `no_request_id` mean what they mean [for the lists](#envoy_catchup_lists_failed).
 `no_known_end` is a call that came while the service did not know when its answering login ends, and it sends no mail then: look at whether the hub lets `catchup-answer` ask `$SYS.REQ.USER.INFO`.
 `page_waits_for_row` and `page_waits_for_old` do not count here: such a page says when to ask again.
-`envoy_catchup_calls_dropped_total` and `envoy_catchup_answers_refused_total` do not say which call it was, so where they rise the alerts of all four calls can fire together.
+`envoy_catchup_calls_dropped_total` and `envoy_catchup_answers_refused_total` do not say which call it was, so where they rise the alerts of all five calls can fire together.
 
 ### envoy_catchup_receipts_failed
 
@@ -332,6 +333,14 @@ A session turns down by the call `refuse` a copy that its host can never take.
 While the alert fires, such a copy comes again and holds up the session's place.
 The outcomes mean what they mean [for the receipts](#envoy_catchup_receipts_failed).
 `not_here` does not count: the copy has ended, or it is not this session's.
+
+### envoy_catchup_reads_failed
+
+A session asks by the call `read` for messages that the log holds: those of a topic, or one CI event by its number.
+While the alert fires, sessions cannot look back; their mail goes on.
+Look at `envoy_catchup_calls_total{call="read"}` by `outcome`; what [the mail's alert](#envoy_catchup_mail_failed) says of the outcomes holds here too.
+`unavailable` is also a search that did not get past its first number within 15 seconds: look at `envoy_catchup_text_seconds{call="read"}` and at how busy the leader of `ENVOY_NOTIFICATIONS` is.
+`busy` does not count: each of the twelve readers of the log was in use, or the session had a search, or a CI event by its number, under way.
 
 ### envoy_catchup_list_foreign
 

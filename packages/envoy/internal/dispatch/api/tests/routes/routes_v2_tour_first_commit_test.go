@@ -240,8 +240,8 @@ func requireFirstCommitRefused(t *testing.T, tour *testserver.RouteTour, write f
 	return refused
 }
 
-func testFirstCommitRefused(t *testing.T, table []core.ApiRouteForTest) {
-	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
+func testFirstCommitRefused(t *testing.T) {
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	named := map[string]bool{}
 	steps, refused, unrefused := map[string]int{}, map[string]int{}, map[string]int{}
 	for _, step := range testserver.TourSteps() {
@@ -262,7 +262,7 @@ func testFirstCommitRefused(t *testing.T, table []core.ApiRouteForTest) {
 		})
 	}
 	prepared, sends := preparedFirstCommitWrites(), callerfixture.CallerWriteSends()
-	for _, route := range table {
+	for _, route := range apptest.Table(true) {
 		name := route.Method + " " + route.Pattern
 		if route.Version != core.ApiV2ForTest || route.Method == http.MethodGet || route.AtSecondAddress() || steps[name] > 0 || strings.Contains(route.Pattern, "/_test") {
 			continue

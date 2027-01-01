@@ -330,7 +330,7 @@ func TestV2RouteTour(t *testing.T) {
 
 	t.Run("first-commit-refused", func(t *testing.T) {
 		t.Parallel()
-		testFirstCommitRefused(t, table)
+		testFirstCommitRefused(t)
 	})
 
 	t.Run("command-sign-in-replays", func(t *testing.T) {

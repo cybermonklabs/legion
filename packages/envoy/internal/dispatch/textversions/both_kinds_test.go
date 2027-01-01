@@ -3,6 +3,7 @@ package textversions
 import (
 	"context"
 	"io"
+	"io/fs"
 	"slices"
 	"testing"
 	"time"
@@ -130,7 +131,7 @@ func writeEveryEnd(t *testing.T, database *store.Store, atTheComments func()) {
 // keeps an end.
 func TestTheRepairOfTheEndsHoldsInAnyOrderWithTheFirstWrite(t *testing.T) {
 	t.Parallel()
-	repair, err := store.MigrationText(20270101113000)
+	repair, err := fs.ReadFile(store.Migrations(), "migrations/20270101113000_search_text_versions_both_kinds_ends.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +161,7 @@ func TestTheRepairOfTheEndsHoldsInAnyOrderWithTheFirstWrite(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer operator.Close(context.Background())
-				if _, err := operator.Exec(t.Context(), repair); err != nil {
+				if _, err := operator.Exec(t.Context(), string(repair)); err != nil {
 					t.Fatalf("run the repair: %v", err)
 				}
 			}
