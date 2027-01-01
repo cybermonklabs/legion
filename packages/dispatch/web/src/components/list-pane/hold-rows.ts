@@ -89,7 +89,9 @@ export function holdRows<Row extends ListRow>({
   filter: InboxRoute;
   focusInPane: () => boolean;
   groupBy: NonNullable<InboxRoute["group"]>;
-  heldUnder: RefObject<{ readonly id: string; readonly words: string } | undefined>;
+  /** The row under the reader's hand the list held at its last commit, and the words it was held
+   *  under; `holdRows` returns this render's. */
+  heldUnder: { readonly id: string; readonly words: string } | undefined;
   idOf: (row: Row) => string;
   inInbox: (id: string) => boolean;
   leavingNow: (id: string) => boolean;
@@ -126,7 +128,7 @@ export function holdRows<Row extends ListRow>({
   // draws while the view has no row to show is not hidden, and its hand holds as anywhere else.
   const handId = anchor === null || anchor.row.closest("[hidden]") !== null ? undefined : anchor.id;
   const typed = words.join(" ");
-  const heldBefore = heldUnder.current;
+  const heldBefore = heldUnder;
   const heldUnderWords =
     heldBefore !== undefined && heldBefore.id === handId && heldBefore.words === typed;
   // A write that removed this row releases it as it settles, even under a resting pointer.
@@ -236,6 +238,17 @@ export function holdRows<Row extends ListRow>({
       cardsLeft.add(id);
     }
   }
-  heldUnder.current = handHeld === undefined ? undefined : { id: idOf(handHeld.row), words: typed };
-  return { cardsLeft, handHeld, held, keptBands, layout, listQuery, pastRead, replying };
+  return {
+    cardsLeft,
+    handHeld,
+    held,
+    // The row under the reader's hand this render holds, and the words it holds it under: the
+    // commit that draws the hold writes it into the list's record.
+    heldUnder: handHeld === undefined ? undefined : { id: idOf(handHeld.row), words: typed },
+    keptBands,
+    layout,
+    listQuery,
+    pastRead,
+    replying,
+  };
 }

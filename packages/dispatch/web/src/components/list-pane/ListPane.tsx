@@ -82,7 +82,6 @@ export interface HoldInput<Row extends ListRow> {
   readonly done: boolean;
   readonly filter: InboxRoute;
   readonly groupBy: NonNullable<InboxRoute["group"]>;
-  readonly heldUnder: RefObject<{ readonly id: string; readonly words: string } | undefined>;
   readonly leavingNow: (id: string) => boolean;
   readonly repliesOut: ReadonlySet<string>;
   readonly takeLanded: (id: string) => boolean;
@@ -801,33 +800,34 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     );
   }
 
-  const { cardsLeft, handHeld, held, keptBands, layout, listQuery, pastRead, replying } = holdRows({
-    idOf,
-    anchor: viewport.current?.interacted() ?? null,
-    askWriteOut: (id) => hold.askWriteOut(id, ownSend.drawn),
-    bands: hold.bands,
-    bulkSnoozing: acts.barSnoozing,
-    byId: rowsById,
-    candidates,
-    done: hold.done,
-    filter: hold.filter,
-    focusInPane,
-    groupBy: hold.groupBy,
-    heldUnder: hold.heldUnder,
-    inInbox: stillListed,
-    leavingNow: hold.leavingNow,
-    mode,
-    keepsPastRead: ownSend.keepsPastRead,
-    ownSend: ownSend.drawn,
-    paneSelection,
-    presented: drawnBefore.presented,
-    presentedBands: drawnBefore.bands,
-    repliesOut: hold.repliesOut,
-    snoozing: acts.snoozing,
-    takeLanded: hold.takeLanded,
-    words: hold.words,
-    writtenHere: hold.writtenHere,
-  });
+  const { cardsLeft, handHeld, held, heldUnder, keptBands, layout, listQuery, pastRead, replying } =
+    holdRows({
+      idOf,
+      anchor: viewport.current?.interacted() ?? null,
+      askWriteOut: (id) => hold.askWriteOut(id, ownSend.drawn),
+      bands: hold.bands,
+      bulkSnoozing: acts.barSnoozing,
+      byId: rowsById,
+      candidates,
+      done: hold.done,
+      filter: hold.filter,
+      focusInPane,
+      groupBy: hold.groupBy,
+      heldUnder: drawnBefore.heldUnder,
+      inInbox: stillListed,
+      leavingNow: hold.leavingNow,
+      mode,
+      keepsPastRead: ownSend.keepsPastRead,
+      ownSend: ownSend.drawn,
+      paneSelection,
+      presented: drawnBefore.presented,
+      presentedBands: drawnBefore.bands,
+      repliesOut: hold.repliesOut,
+      snoozing: acts.snoozing,
+      takeLanded: hold.takeLanded,
+      words: hold.words,
+      writtenHere: hold.writtenHere,
+    });
   list.cardsLeft = cardsLeft;
   list.handHeld = handHeld;
   list.held = held;
@@ -848,7 +848,11 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     <>
       <DrawnRecordCommit
         records={drawn}
-        write={(before) => ({ ...placed.record, own: withPastRead(before.own, pastRead) })}
+        write={(before) => ({
+          ...placed.record,
+          heldUnder,
+          own: withPastRead(before.own, pastRead),
+        })}
       />
       {columns ? null : head?.(list)}
       {frame(listContent(list, placed), true)}

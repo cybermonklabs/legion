@@ -3,6 +3,12 @@ import { Component, type ReactNode, useSyncExternalStore } from "react";
 import { NO_MARKS, type OwnMarks } from "./own-marks";
 import type { ListRow, PlacedRow } from "./selection-place";
 
+/** The row under the reader's hand a list held, and the words it was held under. */
+interface HeldUnder {
+  readonly id: string;
+  readonly words: string;
+}
+
 /** The bands a list drew at a commit, in order, with their headings, the layout it drew them
  *  under - the grouping, or the Dismissed view - and the query that listed them. */
 interface BandsDrawn {
@@ -16,6 +22,10 @@ export interface DrawnRecord<Row extends ListRow> {
   /** The rows the reader can see, in the order they see them. */
   readonly presented: readonly PlacedRow<Row>[];
   readonly bands: BandsDrawn;
+  /** The row under the reader's hand the list held at that commit, by id, and the typed words it
+   *  was held under (`searchWords`, joined): it stays held while the reader's words are those,
+   *  whatever the server does to the text they search. */
+  readonly heldUnder: HeldUnder | undefined;
   /** The marks of the list's own sends as the last change left them: a press's, a write's, or a
    *  commit's (`own-send-landing.ts`). */
   readonly own: OwnMarks;
@@ -23,6 +33,7 @@ export interface DrawnRecord<Row extends ListRow> {
 
 const NOTHING_DRAWN: DrawnRecord<never> = {
   bands: { headings: [], layout: undefined, query: undefined },
+  heldUnder: undefined,
   own: NO_MARKS,
   presented: [],
 };
@@ -39,6 +50,16 @@ function samePlaced<Row extends ListRow>(
         placed.group === next[at].group &&
         placed.section === next[at].section
     )
+  );
+}
+
+function sameHeld(drawn: HeldUnder | undefined, next: HeldUnder | undefined): boolean {
+  return (
+    drawn === next ||
+    (drawn !== undefined &&
+      next !== undefined &&
+      drawn.id === next.id &&
+      drawn.words === next.words)
   );
 }
 
@@ -92,9 +113,20 @@ export class DrawnRecords<Row extends ListRow> {
         : next.presented;
     const bands =
       next.bands === undefined || sameBands(drawn.bands, next.bands) ? drawn.bands : next.bands;
+    const heldUnder =
+      !("heldUnder" in next) || sameHeld(drawn.heldUnder, next.heldUnder)
+        ? drawn.heldUnder
+        : next.heldUnder;
     const own = next.own ?? drawn.own;
-    if (presented === drawn.presented && bands === drawn.bands && own === drawn.own) return;
-    this.#committed = { bands, own, presented };
+    if (
+      presented === drawn.presented &&
+      bands === drawn.bands &&
+      heldUnder === drawn.heldUnder &&
+      own === drawn.own
+    ) {
+      return;
+    }
+    this.#committed = { bands, heldUnder, own, presented };
   }
 
   publish(): void {

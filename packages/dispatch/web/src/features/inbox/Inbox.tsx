@@ -1297,10 +1297,6 @@ function InboxBody({
   /** The rows this list drew at the commit under way, or at the last one, for its effects and
    *  handlers. */
   const presented = (): readonly PlacedRow<InboxListRow>[] => drawnRecords.committed().presented;
-  /** The row under the reader's hand the list held at its last render, by id, and the typed
-   *  words it was held under (`searchWords`, joined): it stays held while the reader's words are
-   *  those, whatever the server does to the text they search. Written on every render below. */
-  const heldUnder = useRef<{ readonly id: string; readonly words: string } | undefined>(undefined);
   // Every row's Assign to me, and every card's hand-on, answer, decline, question back and reply,
   // held by ask around this list (`Inbox`) as each snooze is, since the control that pressed can
   // go while the write is out: the column's card goes when the reader moves the
@@ -2379,7 +2375,6 @@ function InboxBody({
       done,
       filter,
       groupBy,
-      heldUnder,
       leavingNow,
       repliesOut,
       takeLanded,
