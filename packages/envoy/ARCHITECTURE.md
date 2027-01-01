@@ -2855,8 +2855,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A leader can also name an older lease than the newest, or none.
   So each process remembers the newest good lease of each role that it has read or written, over all its connections (`rolestore.Seen`), and an older one is unknown.
   A deletion leaves nothing behind, so a lease that is not there any more counts as deleted only if the last one that was seen shows that it may be (`rolelease.Lease.MayBeGone`).
-  It remembers the newest record of each group too (`roles.GroupMemory`, `roles.JoinedMemory`), and follows an older one only if that notes a later loss or a later restore: a group with two sides would have two holders of a role.
+  It remembers the record with the highest number that it has read of each group too, from either store (`roles.GroupMemory`), and follows no lower one: a group with two sides would have two holders of a role.
+  For the same reason a process that has read both of two different records under one number, at once or one after the other, follows neither until it reads a higher number.
   A new process has nothing to compare, and follows what the leader names.
+  One that starts while one of the two stores of the groups' records is silent cannot know of another record under the same number there.
   For two minutes after a claim, a holder that looks silent and was not seen since is unknown too, because a session claims before its first heartbeat has landed.
   The read service writes the presences of the native sessions, so while it is away, and until it has been back for 300 seconds, an old or missing presence of such a session is unknown as well.
   Which side serves a role is such a thing too: a service without its stores hands no send to a listener, and a new process takes no request before it has opened them.
@@ -2869,7 +2871,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   While nobody can say which projects are private, an event whose text depends on that waits in the mailbox for a later read, and is never cut for good.
 
 - Whoever may ask the server something can have its answer stored under a key of the role stores, over the record that stood there.
-  So the leases, the links and the groups keep three values of a key, and a read at the leader writes the last good one again before anybody judges by it; each stream of role mail refuses a second message on a subject.
+  So the leases, the links and the groups keep three values of a key, and nobody judges by a spoiled one: a read of a lease or a link at the leader first writes the last good value again, and a read of a group's record takes the last good one and leaves the writing to the minute pass, so that three spoiled values between two passes lose that record in its store; each stream of role mail refuses a second message on a subject.
   Such an answer can copy a whole record that somebody wrote elsewhere, with headers of the hub that nats.go does not always show, or with no header at all.
   So a stored message is judged by its raw header (`bus.WrittenByClient`): a put counts only if it names the revision that it replaces, and a message in a mailbox only if a client surely wrote it.
   A header can also have the server delete other values before anybody judges it, so these stores allow no roll-up and no life of a single message.
@@ -2881,11 +2883,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   One that has the header of a copy stays, and the log and a gauge count it: a release that places copies otherwise can have stored it.
 
 - The record that says which side serves a group lies in two buckets, since without it no role of the group is served.
-  Each record has a number, higher at each write, and every reader asks one function, `roles.JoinGroup`, which of the two counts: with two answers to that question the listener and the service could both serve a role.
+  Each record has a number, which alone says which of two is the newer one, and every reader goes by one function, `roles.JoinGroup`: with two answers to that question the listener and the service could both serve a role.
   A program that writes no record, such as a listener, reads them with `rolestore.GroupReader`.
-  The loss of one bucket stops nothing, and the next minute pass writes the record there again.
-  Where the two contradict each other and no number says which one is later, nobody serves the group, and only a person writes the record again after a loss of both.
-  Outside a move, `rolestore.CreateGroup`, `ChangeGroup` and `ReplaceGroup` alone write a record, and the time in seconds is the lowest number that they give: after a loss of both nobody can read the last number, and every process that has seen it must still follow the new record.
+  The loss of one bucket stops nothing, and the next minute pass copies the record there again.
+  The pass only copies, byte for byte, and never makes a record of what one process remembers: every process would follow that one, and a stale one could take the group back to a side that it has left.
+  So it copies from one bucket into the other only what both gave in that read, since a silent bucket can hold a later record, and puts a bucket's own last good record back over a spoiled value without the other one.
+  Where nobody can know which record counts, nobody serves the group and each call hears that it can try again, and only a person writes the record again.
+  Outside a move, `rolestore.CreateGroup`, `ChangeGroup` and `ReplaceGroup` alone make a record, and the time in seconds is the lowest number that they give: after a loss of both buckets nobody can read the last number, and every process that has seen it must still follow the new record.
   An operator calls `ChangeGroup` with `envoy-role-service change-group`, which waits after the note of a loss, so that a store made after the command is made late enough.
   It gives no group another side and moves no role between the two groups: only a move carries the unread mail and holds back a late write of the former side.
 

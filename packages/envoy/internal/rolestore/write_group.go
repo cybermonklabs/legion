@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -98,7 +99,7 @@ type groupState struct {
 	key    string
 	stores [len(groupBuckets)]*groupStore
 	read   [len(groupBuckets)]storedGroup
-	counts roles.Group
+	counts roles.JoinedGroup
 	other  roles.Group
 }
 
@@ -145,7 +146,7 @@ func (w groupWriter) change(ctx context.Context, key string, change GroupChange)
 }
 
 func (s groupState) changed(change GroupChange) (roles.Group, error) {
-	record := s.counts
+	record := s.counts.Group
 	if record.Side == "" {
 		return s.anew(change)
 	}
@@ -209,11 +210,11 @@ func outsideAMove(key string, record roles.Group) error {
 }
 
 func (w groupWriter) look(ctx context.Context, key string) (groupState, error) {
-	g := looksAt(w.conn, NewSeen(w.now), losesRecords)
+	g := looksAt(w.conn, &Seen{}, losesRecords, nil, slog.New(slog.DiscardHandler))
 	before := w.now()
 	read, joined := g.both(ctx, groupKeys)
 	after := w.now()
-	state := groupState{key: key, stores: g.stores, read: [len(groupBuckets)]storedGroup{read[0].records[key], read[1].records[key]}, counts: joined[key].Group}
+	state := groupState{key: key, stores: g.stores, read: [len(groupBuckets)]storedGroup{read[0].records[key], read[1].records[key]}, counts: joined[key]}
 	for _, other := range groupKeys {
 		if other != key {
 			state.other = joined[other].Group
@@ -266,7 +267,7 @@ func (w groupWriter) write(ctx context.Context, state groupState, record roles.G
 }
 
 func (s groupState) put(ctx context.Context, store int, text []byte) error {
-	landed, err := s.stores[store].bucket.Load().Write(ctx, s.key, text, s.read[store].revision)
+	landed, err := s.stores[store].bucket.Load().Write(ctx, s.key, text, s.read[store].newest)
 	if err == nil && !landed {
 		err = errOtherWriter
 	}

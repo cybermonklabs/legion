@@ -136,10 +136,10 @@ func refusalWritesItsLine(t *testing.T, r *rig) {
 
 func groupRecords(t *testing.T, r *rig, client *nats.Conn) {
 	const (
-		small = `{"v":1,"side":"service","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"roles":["ACME.reviewer"]}`
-		rest  = `{"v":1,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null}`
+		small = `{"v":1,"side":"service","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"number":5,"roles":["ACME.reviewer"]}`
+		rest  = `{"v":1,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"number":5}`
 	)
-	service, listener := roleservice.Group{Side: roleservice.SideService}, roleservice.Group{Side: roleservice.SideListener}
+	service, listener := roleservice.Group{Side: roleservice.SideService, Number: 5}, roleservice.Group{Side: roleservice.SideListener, Number: 5}
 	inSmall := map[string]bool{"ACME.reviewer": true}
 	for name, c := range map[string]struct {
 		small, rest string
@@ -148,9 +148,9 @@ func groupRecords(t *testing.T, r *rig, client *nats.Conn) {
 	}{
 		"both are there":                        {small: small, rest: rest, want: roleservice.Groups{Small: service, Rest: listener, InSmall: inSmall}},
 		"the rest has none":                     {small: small, want: roleservice.Groups{Small: service, InSmall: inSmall}},
-		"the rest was deleted":                  {small: small, rest: "-", want: roleservice.Groups{Small: service, InSmall: inSmall}},
+		"the rest was deleted":                  {small: small, rest: "-", fails: true},
 		"the small group has none":              {rest: rest},
-		"the small group was deleted":           {small: "-", rest: rest},
+		"the small group was deleted":           {small: "-", rest: rest, fails: true},
 		"a later release wrote the small group": {small: `{"v":2}`, rest: rest},
 		"a later release wrote the rest":        {small: small, rest: `{"v":2,"side":"service"}`, want: roleservice.Groups{Small: service, InSmall: inSmall}},
 		"the small group is unreadable":         {small: rest, rest: rest, fails: true},

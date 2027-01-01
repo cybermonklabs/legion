@@ -154,8 +154,8 @@ Look at that caller's program and at `frameprojects.Read`, correct the one that 
 
 ### envoy_role_group_stores_differ
 
-`envoy_role_group_stores_differ` fires when the buckets `envoy_role_groups` and `envoy_role_groups_copy` have differed for 5 minutes, or one of them has been missing or unreadable that long.
-The roles go on with the other bucket.
+`envoy_role_group_stores_differ` fires when the buckets `envoy_role_groups` and `envoy_role_groups_copy` have not held the same good record of each group for 5 minutes, or nobody has served a group that long.
+Where one bucket is enough, the roles go on with it.
 The log of the role service names the bucket, the key and why, and `cmd/role-service/README.md` ("The two buckets of the groups' records") says what to do for each case.
 
 ## The read service's rules

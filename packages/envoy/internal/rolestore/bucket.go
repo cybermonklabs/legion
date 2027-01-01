@@ -13,7 +13,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/roleservice"
 )
 
@@ -34,7 +33,6 @@ type Bucket struct {
 	signals *roleservice.Signals
 	logger  *slog.Logger
 	ask     func(key string) (judge func(revision uint64, value []byte) error)
-	looks   bool
 }
 
 func openBucket(ctx context.Context, conn *nats.Conn, bucket string, signals *roleservice.Signals, logger *slog.Logger) (*Bucket, error) {
@@ -71,9 +69,6 @@ func (b *Bucket) info(ctx context.Context) (jetstream.StreamInfo, error) {
 //
 // What was seen is asked for first, and anew before each try: a write that came in between would make a right
 // answer look old, and what another call has learned since makes an old one look right.
-//
-// With an error that says that the values are spoiled or older, the answer has the newest revision, for a write
-// of a record from elsewhere, and the older value.
 func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, error) {
 	record, err := atLeader(ctx, func(ctx context.Context) (roleservice.Record, error) {
 		for {
@@ -83,9 +78,9 @@ func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, erro
 				err = judge(last.Revision, last.Value)
 			}
 			if err != nil {
-				return roleservice.Record{Value: last.Value, Revision: newest}, err
+				return roleservice.Record{}, err
 			}
-			if last.Revision == newest || b.looks {
+			if last.Revision == newest {
 				return roleservice.Record{Found: last.Kind == bus.LeaderPut, Value: last.Value, Revision: newest}, nil
 			}
 			var landed bool
@@ -111,8 +106,7 @@ func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, erro
 }
 
 func nobodyKnows(err error) bool {
-	return errors.Is(err, bus.ErrNoGoodValue) || errors.Is(err, bus.ErrUnreadableSubject) ||
-		errors.Is(err, errOlder) || errors.Is(err, roles.ErrOlderGroup)
+	return errors.Is(err, bus.ErrNoGoodValue) || errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, errOlder)
 }
 
 func (b *Bucket) ours(key string, value []byte) bool {

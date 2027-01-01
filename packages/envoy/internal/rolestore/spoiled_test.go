@@ -81,7 +81,6 @@ func lastGoodStandsAgain(t *testing.T, r *rig, client *nats.Conn) {
 		"a lease of another release":    {bus.RoleLeasesBucket, role, [][]byte{older, foreign}},
 		"a link":                        {bus.RoleSuccessionBucket, rolelease.Link{Session: "ses_2", Replaced: "ses_1"}.Key(), [][]byte{older, storetest.Record("link")}},
 		"the secret of the wakes":       {bus.RoleSuccessionBucket, "wake-key", [][]byte{bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)}},
-		"the record of a group":         {bus.RoleGroupsBucket, bus.RoleGroupSmall, [][]byte{older, storetest.Record("group")}},
 		"a role with the secret's name": {bus.RoleLeasesBucket, "wake-key", [][]byte{older, storetest.Record("lease")}},
 	} {
 		for answer := range answers {
@@ -106,7 +105,6 @@ func lastGoodStandsAgain(t *testing.T, r *rig, client *nats.Conn) {
 			})
 		}
 	}
-	r.serve(t, roleservice.Groups{Small: roleservice.Group{Side: roleservice.SideService}, Rest: roleservice.Group{Side: roleservice.SideService}})
 }
 
 func roleKeepsItsHolder(t *testing.T, r *rig, client *nats.Conn) {
@@ -138,6 +136,9 @@ func roleKeepsItsHolder(t *testing.T, r *rig, client *nats.Conn) {
 			}
 			if got := after.Claim(t.Context(), agent("ses_1"), claim); got.Result != first.Result || got.HolderEpoch != first.HolderEpoch {
 				t.Errorf("the holder's repeated claim hears %+v, want %+v", got, first)
+			}
+			if err := after.Pass(t.Context()); err != nil {
+				t.Errorf("the minute pass: %v", err)
 			}
 			for bucket, key := range map[string]string{bus.RoleLeasesBucket: role, bus.RoleGroupsBucket: bus.RoleGroupRest} {
 				alarm := log.Lines("key=" + key)
@@ -274,7 +275,6 @@ func (r *rig) stored(t *testing.T, stream string) map[string]uint64 {
 }
 
 func nothingIsWritten(t *testing.T, r *rig, client *nats.Conn) {
-	const unreadable = "envoy_role_service_unreadable_records_total"
 	spoiled := func(t *testing.T) { r.spoil(t, leasesStream, role, "an error") }
 	for name, over := range map[string][]func(t *testing.T){
 		"three spoiled values": {spoiled, spoiled, spoiled},
@@ -300,7 +300,7 @@ func nothingIsWritten(t *testing.T, r *rig, client *nats.Conn) {
 			if after := r.last(t, leasesStream); after != last {
 				t.Errorf("the claim wrote: the stream went from %d to %d", last, after)
 			}
-			if text := string(registry.Text(unreadable)); strings.Contains(text, unreadable+" 0\n") {
+			if text := string(registry.Text(unreadableRecords)); strings.Contains(text, unreadableRecords+" 0\n") {
 				t.Errorf("the signal says %q, want that it counted", text)
 			}
 		})

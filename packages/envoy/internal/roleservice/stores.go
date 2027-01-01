@@ -61,7 +61,7 @@ type HeldLeases interface {
 // nobody knows which roles are in it, so the rest is SideMissing too.
 //
 // The records can lie in more than one place, so that a loss of one stops no role. Each minute pass asks
-// MakeWhole to repair such a loss. It changes nothing that Read says, and writes no record that is nowhere left.
+// MakeWhole to repair such a loss. It changes nothing that Read says, and only copies what one of the places has.
 type GroupRecords interface {
 	Read(ctx context.Context) (Groups, error)
 	MakeWhole(ctx context.Context) error

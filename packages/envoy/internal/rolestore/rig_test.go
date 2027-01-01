@@ -45,6 +45,7 @@ func rights() []string {
 		"$KV." + bus.RoleGroupsBucket + ".>",
 		"$KV." + bus.RoleGroupsCopyBucket + ".>",
 		storetest.NoticeSubject,
+		testnats.StoreFailureSubject,
 	}
 	for n := range topology.RoleMailStreams {
 		allow = append(allow, "$JS.API.STREAM.INFO."+n.Name())

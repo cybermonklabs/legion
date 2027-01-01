@@ -77,12 +77,12 @@ func (s *writerScene) wrote(what string, form groupForm, want roles.Group, secon
 
 func (s *writerScene) refuses(what string, form groupForm, url string, want error) {
 	s.Helper()
-	before := s.lastOfBoth()
+	before := s.written()
 	got, err := form(testwait.Context(s.T), url)
 	if err == nil || want != nil && !errors.Is(err, want) || got.Record.Side != "" {
 		s.Errorf("%s = %+v, %v; want a refusal (%v)", what, got, err, want)
 	}
-	if after := s.lastOfBoth(); after != before {
+	if after := s.written(); after != before {
 		s.Errorf("%s was refused, and the stores went from %d to %d", what, before, after)
 	}
 }
@@ -376,11 +376,11 @@ func clocksDiffer(t *testing.T, r *rig) {
 	s := newWriterScene(t, r)
 	s.writesBoth(onListener(1))
 	for ahead, takes := range map[time.Duration]bool{11 * time.Second: false, -11 * time.Second: false, 9 * time.Second: true, -9 * time.Second: true} {
-		before := s.lastOfBoth()
+		before := s.written()
 		_, err := rolestore.ChangeGroupAt(testwait.Context(t), r.asWriter(t, r.cluster.URL()), func() time.Time { return time.Now().Add(ahead) },
 			small, rolestore.GroupChange{RestoredAt: time.Now()})
-		if (err == nil) != takes || (s.lastOfBoth() != before) != takes {
-			t.Errorf("a change by a clock that is %s ahead: %v, and the stores went from %d to %d; want it taken %t", ahead, err, before, s.lastOfBoth(), takes)
+		if (err == nil) != takes || (s.written() != before) != takes {
+			t.Errorf("a change by a clock that is %s ahead: %v, and the stores went from %d to %d; want it taken %t", ahead, err, before, s.written(), takes)
 		}
 	}
 }

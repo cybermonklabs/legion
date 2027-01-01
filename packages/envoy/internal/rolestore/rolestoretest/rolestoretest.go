@@ -75,19 +75,19 @@ func Configs() map[string]nats.StreamConfig {
 func Make(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn, config nats.StreamConfig) {
 	t.Helper()
 	config.Replicas = len(cluster.Servers)
-	config.Metadata = withID(config.Metadata)
+	config.Metadata = withIdentity(config.Metadata)
 	testnats.CreateStreamOn(t, conn, config)
 	testnats.AwaitStreamCopies(t, jetStream(t, conn), config.Name, config.Replicas)
 	awaitWriters(t, cluster, config)
 }
 
-func withID(metadata map[string]string) map[string]string {
-	metadata = maps.Clone(metadata)
-	if metadata == nil {
-		metadata = map[string]string{}
+func withIdentity(metadata map[string]string) map[string]string {
+	named := maps.Clone(metadata)
+	if named == nil {
+		named = map[string]string{}
 	}
-	metadata[bus.StreamIDMetadataKey] = id.New()
-	return metadata
+	named[bus.StreamIDMetadataKey] = id.New()
+	return named
 }
 
 // awaitWriters returns once each server passes a write to the stream on. A server that does not know of a
@@ -118,13 +118,13 @@ func ProvisionOn(js nats.JetStreamContext) error {
 		case !errors.Is(err, nats.ErrStreamNotFound):
 			return fmt.Errorf("read stream %s: %w", name, err)
 		}
-		config.Metadata = withID(config.Metadata)
+		config.Metadata = withIdentity(config.Metadata)
 		if _, err := js.AddStream(&config); err != nil {
 			return fmt.Errorf("make stream %s: %w", name, err)
 		}
 	}
 	for _, key := range []string{bus.RoleGroupSmall, bus.RoleGroupRest} {
-		value, err := roles.EncodeGroup(key, roles.Group{Side: roles.GroupListener})
+		value, err := roles.EncodeGroup(key, roles.Group{Side: roles.GroupListener, Number: 1})
 		if err != nil {
 			return err
 		}
@@ -133,7 +133,7 @@ func ProvisionOn(js nats.JetStreamContext) error {
 				Subject: "$KV." + bucket + "." + key, Data: value,
 				Header: nats.Header{nats.ExpectedLastSubjSeqHdr: {"0"}},
 			}); err != nil {
-				return fmt.Errorf("write role group %s of %s: %w", key, bucket, err)
+				return fmt.Errorf("write role group %s into bucket %s: %w", key, bucket, err)
 			}
 		}
 	}
