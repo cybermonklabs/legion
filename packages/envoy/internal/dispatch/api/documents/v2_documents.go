@@ -764,6 +764,14 @@ const ArtifactUploadPreconditionText = "To replace a document, precondition {doc
 	"Proof schema has no token to name and is counted apart (envoy_dispatch_document_repairs_total). " +
 	FileReplacementText + " " + UploadPreconditionRefusalText
 
+const replacementTokenText = "The first upload under a name needs no precondition. One under a name that the owner already holds, a document, a file or " +
+	"an image, names as precondition {document} the token of the version it replaces (multipart takes the same JSON in the precondition field): " +
+	"for a document the token that GET /api/v2/artifacts/{id}?include=text answers, and for a file or an image the one that " +
+	"GET /api/v2/artifacts/{id}/versions?sort=-number&limit=1 answers on its version. One that names none is 428 PRECONDITION_REQUIRED and writes nothing. " +
+	"Dispatch checks the token under the write lock, so of two uploads that name one token one is stored. " +
+	"Where Dispatch holds no token, an upload names none: over a document outside the Proof schema, over a file version stored without a hash, " +
+	"and over a file that a Markdown upload turns into the issue's plan or verification. " + UploadPreconditionRefusalText
+
 const ArtifactUploadAnswerText = "Answers 201, artifact the artifact's row as it stands once the " +
 	"upload is stored and version the version the upload wrote, for a new artifact and for a new version alike."
 
@@ -894,6 +902,7 @@ func (s *Server) UploadArtifactV2(w http.ResponseWriter, r *http.Request, target
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	input.NeedsToken = r.Context().Value(overItsToken{}) != nil
 	s.storeUpload(w, r, input, target, s.answerUploadV2(r))
 }
 

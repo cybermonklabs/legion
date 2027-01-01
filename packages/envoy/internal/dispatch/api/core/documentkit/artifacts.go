@@ -61,6 +61,7 @@ type ArtifactUploadInput struct {
 	Blank        bool                    `json:"-" dispatch:"private"`
 	File         bool                    `json:"-" dispatch:"private"`
 	FilePicker   bool                    `json:"-" dispatch:"private"`
+	NeedsToken   bool                    `json:"-" dispatch:"private"`
 }
 
 type JsonArtifactUpload struct {
@@ -259,6 +260,15 @@ func UploadContentType(declared, name string) string {
 func UploadNoTokenRefusal(name string) error {
 	return core.Errorf(apicode.PreconditionFailed,
 		"%q has no token for an upload to name: send it again naming no token", name)
+}
+
+func UploadTokenMissingRefusal(kind, artifactID, name string) error {
+	read := "GET /api/v2/artifacts/" + artifactID + "?include=text answers"
+	if kind != "doc" {
+		read = "GET /api/v2/artifacts/" + artifactID + "/versions?sort=-number&limit=1 answers on its version"
+	}
+	return core.Errorf(apicode.PreconditionRequired,
+		"an upload under %q, a name that its owner already holds, requires precondition {document}: name the token of the version it replaces, which %s", name, read)
 }
 
 func (s *Server) WithDocumentWriter(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {

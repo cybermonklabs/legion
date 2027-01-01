@@ -1,6 +1,7 @@
 package documents
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 
@@ -31,7 +32,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodPost, Pattern: "/artifacts", Versions: core.OnlyV2ForAPI,
 		Description: "Upload a document, a file or an image to exactly one owner, which the query names, so that an upload the caller may not make is refused " +
 			"before its body is read: issue=<key>, project=<key> for what no issue holds, or agent=<session id> for a conversation, which holds files and images only and " +
-			"which a session's own credential reaches as its own alone. " + ArtifactUploadText + " " + ArtifactUploadPreconditionText + " " + artifactUploadRoleText + " " +
+			"which a session's own credential reaches as its own alone. " + ArtifactUploadText + " " + replacementTokenText + " " + artifactUploadRoleText + " " +
 			ArtifactUploadAnswerText + " " + ArtifactUploadRefusals("") + " " + DocumentLiveRefusalText +
 			" 409 ISSUE_CLOSED for a closed issue, 404 ISSUE_NOT_FOUND for an issue and 404 PROJECT_NOT_FOUND for a project that does not exist or that the caller may not see. " +
 			fmt.Sprintf("dry_run=true writes nothing and answers 200 with what the same upload would store: kind, with the markdown of a document (doc), or the mime type of a file or an image. "+
@@ -47,12 +48,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Refusals:    append(documentkit.UploadPreconditionRefusalAnswers(), core.RouteAnswer{Status: http.StatusGone, Body: core.ArtifactDeletedBody{}}),
 			Also:        []core.RouteAnswer{{Status: http.StatusOK, Body: ArtifactDryRunV2{}}},
 		},
+		Refusals:    []apicode.Refusal{{Condition: apicode.RevisionMissing, Code: apicode.PreconditionRequired}},
 		RefusalForm: core.RefusalProblem,
 		By:          core.CaseBySentOr(noOwner, "issue", "project", "agent"),
 		Cases: core.Cases{
-			"issue":   {Entry: issueUploadRow(s), Path: map[string]string{"key": "issue"}},
-			"project": {Entry: projectUploadRow(s), Path: map[string]string{"key": "project"}},
-			"agent":   {Entry: conversationUploadRow(s), Path: map[string]string{"session_id": "agent"}},
+			"issue":   {Entry: overTheTokenRead(issueUploadRow(s)), Path: map[string]string{"key": "issue"}},
+			"project": {Entry: overTheTokenRead(projectUploadRow(s)), Path: map[string]string{"key": "project"}},
+			"agent":   {Entry: overTheTokenRead(conversationUploadRow(s)), Path: map[string]string{"session_id": "agent"}},
 		},
 		DryRun: core.Cases{
 			"issue":   {Entry: documents.issueDryRunRow(), Path: map[string]string{"key": "issue"}},
@@ -62,6 +64,16 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 	}
 })
+
+type overItsToken struct{}
+
+func overTheTokenRead(row core.RouteRow) core.RouteRow {
+	upload := row.Handler
+	row.Handler = func(w http.ResponseWriter, r *http.Request) {
+		upload(w, r.WithContext(context.WithValue(r.Context(), overItsToken{}, true)))
+	}
+	return row
+}
 
 func conversationUploadRow(s *core.Server) core.RouteRow {
 	row := agentUploadRow(s)
@@ -90,6 +102,7 @@ func artifactDryRunRow(pattern, of string, refusals ...apicode.Refusal) core.Rou
 var uploadNameRefusals = []apicode.Refusal{
 	{Condition: apicode.UploadKindMismatch, Code: apicode.ArtifactKindMismatch},
 	{Condition: apicode.PreconditionMalformed, Code: apicode.InvalidPrecondition}, documentkit.DocumentPreconditionRefusal,
+	{Condition: apicode.RevisionMissing, Code: apicode.PreconditionRequired},
 	core.DocumentDeletedRefusal, core.RetiredDocumentWrittenRefusal,
 	core.EarlierPageRefusedRefusal, core.DeletedSinceReadRefusal, core.DeleteCountNotReadRefusal,
 }

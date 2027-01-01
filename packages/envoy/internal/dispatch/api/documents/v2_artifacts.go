@@ -251,6 +251,7 @@ func (s *Server) ownedDryRun(r *http.Request, owner core.ArtifactTarget, input d
 	if kind, storedType, err = kindStored(input, owner); err != nil {
 		return "", "", false, err
 	}
+	input.NeedsToken = true
 	if input.Precondition != nil {
 		if err := docs.ValidateUploadPrecondition(*input.Precondition); err != nil {
 			return "", "", false, err
@@ -271,7 +272,7 @@ func (s *Server) ownedDryRun(r *http.Request, owner core.ArtifactTarget, input d
 	if kind == "doc" {
 		err = s.documentUploadRefusal(r, destination, input, destination.Uploaded(owner, kind))
 	} else {
-		err = FileBaseRefusal(kind, input.Name, input.Precondition, destination.Standing())
+		err = FileTokenRefusal(kind, input, destination.Artifact.ID, destination.Standing())
 	}
 	return kind, storedType, destination.Created || destination.Converted, err
 }
@@ -295,7 +296,7 @@ func (s *Server) documentUploadRefusal(r *http.Request, destination documentkit.
 		return nil
 	}
 	document := destination.Artifact.ID
-	if err := s.Deps.Docs.UploadRefusal(ctx, document, DocumentPrecondition(input.Precondition, input.DeleteCount)); err != nil {
+	if err := s.Deps.Docs.UploadRefusal(docs.RequiringToken(ctx), document, DocumentPrecondition(input.Precondition, input.DeleteCount)); err != nil {
 		return heldDocumentRefusal{err, input.Name, document}
 	}
 	return nil
