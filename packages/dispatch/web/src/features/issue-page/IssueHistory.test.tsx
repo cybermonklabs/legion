@@ -87,7 +87,6 @@ import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
 import { FollowingReaderActsProvider } from "./reader-acts";
-import { failRefreshOverHeld } from "./refresh-over-held-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 
 const KEY = "CORE-1";
@@ -617,19 +616,25 @@ function WhileDetailsOpen({ children }: { children: ReactNode }): ReactNode {
   return useMarginDrawer()?.open === true ? children : null;
 }
 
-function failLogRefetchThenFirstRead(
+const REFRESH_FAILED = "Could not refresh the activity. Showing what was last loaded.";
+
+const REFRESH_RETRY = "Retry loading the activity";
+
+async function failLogRefetchThenFirstRead(
   queryClient: QueryClient,
   entries: number,
   message?: string
 ): Promise<void> {
-  const key = HISTORY_LOG;
-  return failRefreshOverHeld({
-    client: queryClient,
-    held: "the log",
-    queryKey: key,
-    refresh: () => queryClient.refetchQueries({ queryKey: key }),
-    stillDrawn: () =>
-      expect(document.querySelectorAll("[data-event-seq]"), message).toHaveLength(entries),
+  await act(async () => {
+    await queryClient.refetchQueries({ queryKey: HISTORY_LOG });
+  });
+  expect(queryClient.getQueryState(HISTORY_LOG)?.status, "the refresh of the log did not fail").toBe(
+    "error"
+  );
+  expect(await screen.findByRole("button", { name: REFRESH_RETRY })).toBeDefined();
+  expect(document.querySelectorAll("[data-event-seq]"), message).toHaveLength(entries);
+  await act(async () => {
+    await queryClient.resetQueries({ queryKey: HISTORY_LOG });
   });
 }
 
@@ -637,13 +642,13 @@ function claimAgo(seq: number, ago: number): DispatchEvent {
   return { ...claim(seq), created_at: new Date(Date.now() - ago * 1000).toISOString(), id: seq };
 }
 
-function outlineEventAgo(seq: number, ago: number): DispatchEvent {
-  return { ...claimAgo(seq, ago), payload: {}, type: "child.status" } as DispatchEvent;
+function postEditAgo(seq: number, ago: number): DispatchEvent {
+  return { ...claimAgo(seq, ago), payload: { id: "c" }, type: "comment.edited" } as DispatchEvent;
 }
 
 function pageOf(entries: number, top: number, ago = 1): DispatchEvent[] {
   return Array.from({ length: 200 }, (_, index) =>
-    index < entries ? claimAgo(top - index, ago + index) : outlineEventAgo(top - index, ago + index)
+    index < entries ? claimAgo(top - index, ago + index) : postEditAgo(top - index, ago + index)
   );
 }
 
@@ -682,7 +687,7 @@ test("the address of an agents' turn older than the log's first page marks that 
   }
 });
 
-test("a failed read of the log once the history holds it keeps every entry it holds, and says no failure", async () => {
+test("a failed refresh of the log keeps every entry the history holds, says so above them, and its Retry reads again", async () => {
   const { restore: restoreReads } = stubHistoryReads([claim(3), claim(2), claim(1)]);
   let unmount: (() => void) | undefined;
 
@@ -692,6 +697,7 @@ test("a failed read of the log once the history holds it keeps every entry it ho
     await waitFor(() => expect(document.querySelectorAll("[data-event-seq]")).toHaveLength(3));
 
     const failing = spyOn(api, "getIssueEvents").mockRejectedValue(new Error("the log is down"));
+    let retry: HTMLElement;
     try {
       await act(async () => {
         await drawn.queryClient.refetchQueries({ queryKey: HISTORY_LOG });
@@ -701,20 +707,56 @@ test("a failed read of the log once the history holds it keeps every entry it ho
         document.querySelectorAll("[data-event-seq]"),
         "a failed read of the log erased the history it held"
       ).toHaveLength(3);
-      expect(drawn.queryClient.getQueryState(HISTORY_LOG)?.status, "the refetch did not fail").toBe(
-        "error"
+      const line = await screen.findByRole("alert");
+      expect(line, "a failed refresh did not say so over the entries it held").toHaveTextContent(
+        REFRESH_FAILED
       );
+      retry = within(line).getByRole("button", { name: REFRESH_RETRY });
+      const list = screen.getByRole("list", { name: CONTROL_LABELS.history_list });
       expect(
-        screen.queryByRole("alert"),
-        "a failed refetch said a failure over the entries it held"
-      ).toBeNull();
-      expect(
-        screen.queryByRole("button", { name: CONTROL_LABELS.retry }),
-        "a failed refetch offered a Retry over the entries it held"
-      ).toBeNull();
+        line.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING,
+        "the failed refresh's line is not above the entries"
+      ).toBeTruthy();
     } finally {
       failing.mockRestore();
     }
+    const readAgain = spyOn(api, "getIssueEvents");
+    try {
+      await userEvent.click(retry);
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      expect(readAgain, "the failed refresh's Retry did not read the log again").toHaveBeenCalled();
+    } finally {
+      readAgain.mockRestore();
+    }
+    expect(document.querySelectorAll("[data-event-seq]")).toHaveLength(3);
+  } finally {
+    unmount?.();
+    restoreReads();
+  }
+});
+
+test("an issue with nothing in its history says so, as Activity does", async () => {
+  const { restore: restoreReads } = stubHistoryReads([]);
+  let unmount: (() => void) | undefined;
+
+  try {
+    unmount = drawHistory(undefined).unmount;
+    expect(await screen.findByText("No activity yet.")).toBeDefined();
+    expect(screen.queryByText(ANSWER_LINES.loading_history)).toBeNull();
+  } finally {
+    unmount?.();
+    restoreReads();
+  }
+});
+
+test("a history that holds an entry does not say it holds none", async () => {
+  const { restore: restoreReads } = stubHistoryReads([claim(1)]);
+  let unmount: (() => void) | undefined;
+
+  try {
+    unmount = drawHistory(undefined).unmount;
+    await waitFor(() => expect(document.querySelectorAll("[data-event-seq]")).toHaveLength(1));
+    expect(screen.queryByText("No activity yet.")).toBeNull();
   } finally {
     unmount?.();
     restoreReads();
@@ -1764,7 +1806,7 @@ test("Show more pressed while a refetch of the log is out reads the next page", 
 
 test("the next page's Retry whose last page adds no entry hands the focus to the control above where it stood", async () => {
   const firstPage = pageOf(PAGE_SIZE, 400);
-  const lastPage = [outlineEventAgo(10, 300), outlineEventAgo(9, 301)];
+  const lastPage = [postEditAgo(10, 300), postEditAgo(9, 301)];
   let down = true;
   const reads = [
     spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) => {
@@ -2431,7 +2473,7 @@ test("on a phone, a reply sent from a turn of a thread under the history's first
 test("on a phone, a reply sent from a turn of a thread older than the first page of a log read anew opens Details, reads on to that thread and focuses the reader's new turn there, wholly in Details' view", async () => {
   const drawnBefore = Array.from({ length: 10 }, (_, index) => claimAgo(20 - index, index + 1));
   const readAnew = Array.from({ length: 200 }, (_, index) =>
-    (index < 30 ? claimAgo : outlineEventAgo)(220 - index, (index + 1) / 200)
+    (index < 30 ? claimAgo : postEditAgo)(220 - index, (index + 1) / 200)
   );
   await landPhoneReply({
     historyDrawn: "Details opened again without reading the log on to the thread the reply answers",
