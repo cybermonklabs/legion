@@ -1,14 +1,5 @@
-import { DisclosureButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import {
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import { artifactBlocksQuery } from "../../api/queries";
@@ -113,7 +104,7 @@ function RunDisclosure({
   placement: "loading" | "before-text" | "ready";
   onOpen: () => void;
 }): ReactNode {
-  const disclosure = useRef<HTMLDivElement>(null);
+  const disclosure = useRef<HTMLDetailsElement>(null);
   const placed = useRef<{
     addressPosition: RunAddress | undefined;
     readerMoved: boolean;
@@ -127,9 +118,6 @@ function RunDisclosure({
     if (addressPosition === undefined) return;
     setOpenedBy((source) => source ?? "address");
   }, [addressPosition]);
-  useEffect(() => {
-    if (expanded) onOpen();
-  }, [expanded, onOpen]);
   useLayoutEffect(() => {
     const previous = placed.current;
     const container = disclosure.current;
@@ -171,24 +159,23 @@ function RunDisclosure({
     };
   }, [addressPosition, addressedTask, expanded, openedBy, placement]);
   return (
-    <div
+    <details
       // biome-ignore lint/plugin/literal-style: INFRA-8370: room for the lines above the steps, such as the task's name, when the page lands here
       className="min-w-0 scroll-mt-20 space-y-2"
+      open={expanded}
+      onToggle={({ currentTarget }) => {
+        if (currentTarget.open) {
+          setOpenedBy((source) => source ?? (addressPosition === undefined ? "reader" : "address"));
+          onOpen();
+        } else {
+          setOpenedBy(null);
+        }
+      }}
       ref={disclosure}
     >
-      <div className="flex min-h-9 text-sm font-medium md:min-h-7">
-        <DisclosureButton
-          dense
-          onClick={() =>
-            setOpenedBy(expanded ? null : addressPosition === undefined ? "reader" : "address")
-          }
-          open={expanded}
-        >
-          {label}
-        </DisclosureButton>
-      </div>
+      <summary className="w-fit cursor-pointer text-sm font-medium">{label}</summary>
       {expanded ? children : null}
-    </div>
+    </details>
   );
 }
 
@@ -254,7 +241,7 @@ function Tasks({
     issueKey,
     active && (runsRequested || legacy || addressed !== undefined)
   );
-  const receiveRuns = useCallback(() => setRunsRequested(true), []);
+  const receiveRuns = () => setRunsRequested(true);
   const blocks = useQuery({
     ...artifactBlocksQuery(artifact?.id ?? ""),
     enabled: artifact !== undefined,

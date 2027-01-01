@@ -1,4 +1,3 @@
-import { DisclosureButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -275,24 +274,29 @@ function RunDetails({
   }, [arrival, replaced]);
   const open = openedBy !== null && !(openedBy === "address" && replaced);
   return (
-    <div className="min-w-0 space-y-2" data-plan-task={task?.id}>
-      <div className="flex min-h-9 text-sm font-medium md:min-h-7">
-        <DisclosureButton
-          dense
-          onClick={() => setOpenedBy(open ? null : arrival === undefined ? "reader" : "address")}
-          open={open}
-        >
-          {task === undefined ? (
-            label
-          ) : (
-            <span className="min-w-0 break-words">
-              <span>{label}</span> · {task.words}
-            </span>
-          )}
-        </DisclosureButton>
-      </div>
+    <details
+      className="min-w-0 space-y-2"
+      data-plan-task={task?.id}
+      onToggle={({ currentTarget }) => {
+        if (currentTarget.open) {
+          setOpenedBy((source) => source ?? (arrival === undefined ? "reader" : "address"));
+        } else {
+          setOpenedBy(null);
+        }
+      }}
+      open={open}
+    >
+      <summary className="w-fit cursor-pointer break-words text-sm font-medium">
+        {task === undefined ? (
+          label
+        ) : (
+          <>
+            <span>{label}</span> · {task.words}
+          </>
+        )}
+      </summary>
       {open ? children : null}
-    </div>
+    </details>
   );
 }
 
