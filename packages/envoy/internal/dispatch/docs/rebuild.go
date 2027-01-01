@@ -249,6 +249,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	}, actor, &versionWrite{
 		authors: actorSlice(capture.authors),
 		capture: &capture,
+		index:   indexWhole,
 	})
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
