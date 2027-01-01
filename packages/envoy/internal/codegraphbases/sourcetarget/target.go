@@ -5,13 +5,29 @@ package sourcetarget
 
 import (
 	"context"
+	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
+	"fmt"
+	"hash/crc32"
+	"io"
+	"net/http"
+	"regexp"
+	"sync"
 	"time"
 
+	"cloud.google.com/go/storage"
 	"github.com/sjawhar/envoy/internal/codegraphbases"
+	"google.golang.org/api/googleapi"
 )
 
-var errNotBuilt = errors.New("run target records are not built yet")
+const maxRecordBytes = 4 << 10
+
+var (
+	commitPattern = regexp.MustCompile(`^[a-f0-9]{40}$`)
+	runPattern    = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*$`)
+	castagnoli    = crc32.MakeTable(crc32.Castagnoli)
+)
 
 // Target is the commit of one build run, as the attempt that recorded it found it.
 type Target struct {
@@ -24,17 +40,186 @@ type Target struct {
 	RecordedAt    time.Time `json:"recordedAt"`
 }
 
-// ObjectName returns the key of a run's target record.
+// ObjectName returns the key of a run's target record: one object per run, under the
+// repository's run prefix and the engine hash, beside the pod receipts of the run's Jobs.
 func ObjectName(repo string, repositoryID int64, engineHash, run string) (string, error) {
-	return "", errNotBuilt
+	prefix, err := codegraphbases.RepositoryObjectPrefix("runs", repo, repositoryID)
+	if err != nil {
+		return "", err
+	}
+	if !codegraphbases.ValidEngineHash(engineHash) {
+		return "", fmt.Errorf("invalid run engine hash %q", engineHash)
+	}
+	if !runPattern.MatchString(run) {
+		return "", fmt.Errorf("invalid run name %q", run)
+	}
+	return prefix + engineHash + "/" + run + ".target.json", nil
 }
 
-// Read returns the run's target record from the two buckets of the pair.
+// Read returns the run's target record from the two buckets of the pair. found is false only
+// when both buckets answer that the record does not exist. Any other read error, records in
+// the two buckets that name different commits or branches, or a record of another run or
+// repository ID is an error. The caller compares DefaultBranch with the run's branch.
 func Read(ctx context.Context, store *codegraphbases.Store, buckets codegraphbases.BucketPair, repo string, repositoryID int64, engineHash, run string) (Target, bool, error) {
-	return Target{}, false, errNotBuilt
+	name, err := ObjectName(repo, repositoryID, engineHash, run)
+	if err != nil {
+		return Target{}, false, err
+	}
+	regions := buckets.Regions()
+	if len(regions) != 2 || buckets[regions[0]] == "" || buckets[regions[1]] == "" || buckets[regions[0]] == buckets[regions[1]] {
+		return Target{}, false, errors.New("a run target read needs two distinct buckets")
+	}
+	type answer struct {
+		target Target
+		found  bool
+		err    error
+	}
+	answers := make([]answer, len(regions))
+	var reads sync.WaitGroup
+	for i, region := range regions {
+		reads.Go(func() {
+			answers[i].target, answers[i].found, answers[i].err = readRecord(ctx, store, buckets[region], name, repositoryID, run)
+		})
+	}
+	reads.Wait()
+	var errs []error
+	var found []Target
+	for i, a := range answers {
+		switch {
+		case a.err != nil:
+			errs = append(errs, fmt.Errorf("%s: %w", regions[i], a.err))
+		case a.found:
+			found = append(found, a.target)
+		}
+	}
+	if len(errs) != 0 {
+		return Target{}, false, errors.Join(errs...)
+	}
+	if len(found) == 0 {
+		return Target{}, false, nil
+	}
+	if len(found) == 2 && !sameTarget(found[0], found[1]) {
+		return Target{}, false, fmt.Errorf("%w: run %s records commit %s on branch %q in %s and commit %s on branch %q in %s",
+			codegraphbases.ErrObjectIntegrity, run, found[0].Commit, found[0].DefaultBranch, regions[0], found[1].Commit, found[1].DefaultBranch, regions[1])
+	}
+	return found[0], true, nil
 }
 
-// Record creates the run's target record in each bucket of the pair and returns the record that holds.
+// Record creates the run's target record in each bucket of the pair, in the lexical order of
+// the regions, and returns the record that holds. A create refused because a record exists
+// means another attempt recorded first: Record reads that record, returns it, and writes it,
+// not its own, to the later buckets. It returns an error when no bucket created or returned a
+// record, or when two buckets hold different commits or branches.
 func Record(ctx context.Context, store *codegraphbases.Store, buckets codegraphbases.BucketPair, repo, engineHash string, target Target) (Target, error) {
-	return Target{}, errNotBuilt
+	name, err := ObjectName(repo, target.RepositoryID, engineHash, target.Run)
+	if err != nil {
+		return Target{}, err
+	}
+	if !commitPattern.MatchString(target.Commit) || target.DefaultBranch == "" {
+		return Target{}, errors.New("a run target needs a full commit and a default branch")
+	}
+	var held *Target
+	var errs []error
+	for _, region := range buckets.Regions() {
+		bucket := buckets[region]
+		if bucket == "" {
+			continue
+		}
+		want := target
+		if held != nil {
+			want = *held
+		}
+		err := create(ctx, store, bucket, name, want)
+		if err == nil {
+			if held == nil {
+				held = &want
+			}
+			continue
+		}
+		if !preconditionFailed(err) {
+			errs = append(errs, fmt.Errorf("%s: %w", region, err))
+			continue
+		}
+		recorded, found, err := readRecord(ctx, store, bucket, name, target.RepositoryID, target.Run)
+		if err == nil && !found {
+			err = errors.New("the create found a record that the read did not find")
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", region, err))
+			continue
+		}
+		if held == nil {
+			held = &recorded
+		} else if !sameTarget(*held, recorded) {
+			return Target{}, fmt.Errorf("%w: run %s records commit %s on branch %q in %s, and another bucket holds commit %s on branch %q",
+				codegraphbases.ErrObjectIntegrity, target.Run, recorded.Commit, recorded.DefaultBranch, region, held.Commit, held.DefaultBranch)
+		}
+	}
+	if held == nil {
+		return Target{}, errors.Join(append([]error{errors.New("no bucket recorded the run target")}, errs...)...)
+	}
+	return *held, nil
+}
+
+func sameTarget(a, b Target) bool {
+	return a.Commit == b.Commit && a.DefaultBranch == b.DefaultBranch
+}
+
+func readRecord(ctx context.Context, store *codegraphbases.Store, bucket, name string, repositoryID int64, run string) (Target, bool, error) {
+	r, err := store.Client.Bucket(bucket).Object(name).NewReader(ctx)
+	if errors.Is(err, storage.ErrObjectNotExist) {
+		return Target{}, false, nil
+	}
+	if err != nil {
+		return Target{}, false, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
+	}
+	body, err := io.ReadAll(io.LimitReader(r, maxRecordBytes+1))
+	if err = errors.Join(err, r.Close()); err != nil {
+		return Target{}, false, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
+	}
+	if len(body) > maxRecordBytes {
+		return Target{}, false, fmt.Errorf("%w: gs://%s/%s exceeds %d bytes", codegraphbases.ErrObjectIntegrity, bucket, name, maxRecordBytes)
+	}
+	var target Target
+	if err := jsonv2.Unmarshal(body, &target, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return Target{}, false, fmt.Errorf("%w: decode gs://%s/%s: %v", codegraphbases.ErrObjectIntegrity, bucket, name, err)
+	}
+	if target.Run != run || target.RepositoryID != repositoryID {
+		return Target{}, false, fmt.Errorf("%w: gs://%s/%s records run %q of repository ID %d, expected run %q of repository ID %d",
+			codegraphbases.ErrObjectIntegrity, bucket, name, target.Run, target.RepositoryID, run, repositoryID)
+	}
+	if !commitPattern.MatchString(target.Commit) || target.DefaultBranch == "" {
+		return Target{}, false, fmt.Errorf("%w: gs://%s/%s records no full commit and default branch", codegraphbases.ErrObjectIntegrity, bucket, name)
+	}
+	return target, true, nil
+}
+
+func create(ctx context.Context, store *codegraphbases.Store, bucket, name string, target Target) error {
+	body, err := json.Marshal(target)
+	if err != nil {
+		return err
+	}
+	writing, cancel := context.WithCancel(ctx)
+	defer cancel()
+	w := store.Client.Bucket(bucket).Object(name).If(storage.Conditions{DoesNotExist: true}).NewWriter(writing)
+	w.ChunkSize = 0
+	w.ContentType = "application/json"
+	w.CRC32C = crc32.Checksum(body, castagnoli)
+	w.SendCRC32C = true
+	if _, err := w.Write(body); err != nil {
+		cancel()
+		return fmt.Errorf("write gs://%s/%s: %w", bucket, name, errors.Join(err, w.Close()))
+	}
+	if err := w.Close(); err != nil {
+		return fmt.Errorf("write gs://%s/%s: %w", bucket, name, err)
+	}
+	if attrs := w.Attrs(); attrs == nil || attrs.Name != name || attrs.Generation <= 0 || attrs.Size != int64(len(body)) {
+		return fmt.Errorf("%w: upload gs://%s/%s returned other object attributes", codegraphbases.ErrObjectIntegrity, bucket, name)
+	}
+	return nil
+}
+
+func preconditionFailed(err error) bool {
+	var apiErr *googleapi.Error
+	return errors.As(err, &apiErr) && apiErr.Code == http.StatusPreconditionFailed
 }
