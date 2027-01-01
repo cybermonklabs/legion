@@ -1449,7 +1449,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       });
       return;
     }
-    setDraft("");
+    if (!atWork) setDraft("");
     const place = waited?.place ?? (input.followsPage === true ? input.place : shown.place);
     if (phase === "working" && !gone && !stopOwed(shown.id) && !runIsGone(shown.id)) {
       const { ticket } = shown;
