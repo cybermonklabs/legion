@@ -1,9 +1,3 @@
-/**
- * Start the fake Dispatch API for one scenario: `bun e2e/fake/serve.ts --scenario shell --port 0`.
- * `bun run ui` starts it under `bun --watch`, so an edit to a scenario or an endpoint restarts it,
- * with `--exit-with-stdin`, so it ends when `bun run ui` ends, however that happens.
- */
-
 import { parseArgs } from "node:util";
 
 import { exitWhenStdinCloses, FAKE_TOKEN_ENV } from "./launch";
@@ -33,11 +27,11 @@ try {
   fake = startFake({
     endpoints: scenario.endpoints,
     port: Number(values.port),
+    scenario: values.scenario,
     token: process.env[FAKE_TOKEN_ENV],
     world: scenario.world,
   });
 } catch (error) {
-  // An exit, not a throw: `bun --watch` keeps a process that threw alive and waits for an edit.
   const reason = error instanceof Error ? error.message : String(error);
   process.stderr.write(`fake: could not listen on port ${values.port}: ${reason}\n`);
   process.exit(1);

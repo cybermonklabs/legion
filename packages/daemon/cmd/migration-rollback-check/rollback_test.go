@@ -367,6 +367,151 @@ func TestIndexesRespectTemporaryTablesCreatedEarlierInTheMigration(t *testing.T)
 	}
 }
 
+// TestAStaticCheckRefusesWhatTheReleaseRefuses runs the static check on commits. A column whose
+// constant default fails its own CHECK is refused with the refusal that the release's run gives,
+// an added column with a constant default passes, and an index on an existing table passes and is
+// left to the replay.
+func TestAStaticCheckRefusesWhatTheReleaseRefuses(t *testing.T) {
+	const migration = daemon + "/internal/store/migrations/20990101000001_probe.up.sql"
+	const indexReplay = "needs the replay: migration " + migration + ": B-tree index claims_probe on public.claims " +
+		"requires PostgreSQL replay to prove column bounds in the previous release"
+	for _, tc := range []struct {
+		name, sql, wantErr, wantOut string
+	}{
+		{"a CHECK its default fails", "alter table claims add column links_seq bigint not null default 0 check (links_seq > 0);\n",
+			migration + ": adds a CHECK constraint to public.claims", ""},
+		{"a column with a constant default", "alter table claims add column probe_owed boolean not null default false;\n", "", ""},
+		{"an index on an existing table", "create index claims_probe on claims (token);\n", "", indexReplay},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gitRepository(t, claimsReader, map[string]string{migration: tc.sql})
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", runStatic)
+			if tc.wantErr == "" && err != nil {
+				t.Errorf("check --static = %v, want a pass", err)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Errorf("check --static = %v, want the refusal %q", err, tc.wantErr)
+			}
+			if tc.wantOut != "" && !strings.Contains(out.String(), tc.wantOut) {
+				t.Errorf("check --static output = %q, want %q", out.String(), tc.wantOut)
+			}
+			if tc.wantErr == "" {
+				return
+			}
+			// The release's run refuses the same finding before it starts the replay.
+			release := check(io.Discard, "HEAD~1", "HEAD", runWithReplay)
+			if err == nil || release == nil || release.Error() != err.Error() {
+				t.Errorf("check --replay = %v, want the static refusal %v", release, err)
+			}
+		})
+	}
+}
+
+// runAsChecker makes this test binary run the checker's main() instead of its tests, so a test can
+// run the checker as the wrapper does and read its exit status.
+const runAsChecker = "LEGION_ROLLBACK_CHECK_RUN_MAIN"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(runAsChecker) == "1" {
+		main()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// TestTheCheckerExitsAsTheWrapperReadsIt runs main() as a process on commits. The wrapper reads only
+// its exit status and output: a static refusal must exit 1, a static run that leaves an index to the
+// replay must exit 0, --replay with --static is a usage error, and a run with neither mode refuses
+// the index that a static run leaves to the replay.
+func TestTheCheckerExitsAsTheWrapperReadsIt(t *testing.T) {
+	const migration = daemon + "/internal/store/migrations/20990101000001_probe.up.sql"
+	const index = "create index claims_probe on claims (token);\n"
+	checker, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, sql string
+		args      []string
+		status    int
+		want      string
+	}{
+		{"a static run refuses a CHECK its default fails", "alter table claims add column links_seq bigint not null default 0 check (links_seq > 0);\n",
+			[]string{"--static"}, 1, migration + ": adds a CHECK constraint to public.claims"},
+		{"a static run leaves an index to the replay", index, []string{"--static"}, 0, "Left to the replay, which must pass: 1 index checks"},
+		{"--replay with --static is a usage error", index, []string{"--replay", "--static"}, 2, "usage: migration-rollback-check"},
+		{"a run with neither mode refuses the index", index, nil, 1,
+			"B-tree index claims_probe on public.claims requires PostgreSQL replay to prove column bounds in the previous release"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gitRepository(t, claimsReader, map[string]string{migration: tc.sql})
+			cmd := exec.Command(checker, append(slices.Clone(tc.args), "HEAD~1", "HEAD")...)
+			cmd.Env = append(os.Environ(), runAsChecker+"=1")
+			output, err := cmd.CombinedOutput()
+			status := 0
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				status = exit.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if status != tc.status || !strings.Contains(string(output), tc.want) {
+				t.Errorf("migration-rollback-check %s HEAD~1 HEAD = exit %d, %q; want exit %d with %q",
+					strings.Join(tc.args, " "), status, output, tc.status, tc.want)
+			}
+		})
+	}
+}
+
+func TestAStaticRunLeavesIndexChecksToTheReplay(t *testing.T) {
+	t.Parallel()
+	const btreeSQL = "create index rollback_probe on project_pauses (reason);"
+	const brinSQL = "create index rollback_brin on project_pauses using brin (reason);"
+	indexes := []indexCheck{
+		{Migration: "m.up.sql", SQL: btreeSQL, Table: "project_pauses", Name: "rollback_probe", Method: "btree", Columns: []string{"reason"}},
+		{Migration: "m.up.sql", SQL: brinSQL, Table: "project_pauses", Name: "rollback_brin", Method: "brin", Columns: []string{"reason"}},
+	}
+	btree := "migration m.up.sql: B-tree index rollback_probe on public.project_pauses requires PostgreSQL replay to prove column bounds in the previous release: " + btreeSQL
+	brin := "migration m.up.sql: BRIN index rollback_brin on public.project_pauses requires PostgreSQL replay to check the previous schema: " + brinSQL
+	refused := errors.New("migration n.up.sql: adds a CHECK constraint to public.issues")
+	for _, tc := range []struct {
+		name     string
+		problems []error
+		indexes  []indexCheck
+		run      runKind
+		wantErr  []string
+		wantOut  []string
+	}{
+		{"standalone run refuses the indexes", nil, indexes, runStandalone, []string{btree, brin}, nil},
+		{"standalone run refuses both", []error{nil, refused}, indexes, runStandalone, []string{refused.Error(), btree, brin}, nil},
+		{"static run passes and lists the indexes", []error{nil}, indexes, runStatic, nil,
+			[]string{"Left to the replay, which must pass: 2 index checks", "needs the replay: " + btree, "needs the replay: " + brin}},
+		{"static run refuses only its own finding", []error{refused}, indexes, runStatic, []string{refused.Error()},
+			[]string{"Left to the replay, which must pass: 2 index checks", "needs the replay: " + btree, "needs the replay: " + brin}},
+		{"static run without indexes says nothing", nil, nil, runStatic, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out strings.Builder
+			err := finishWithoutReplay(&out, tc.problems, tc.indexes, tc.run)
+			var gotErr []string
+			if err != nil {
+				gotErr = strings.Split(err.Error(), "\n")
+			}
+			if !reflect.DeepEqual(gotErr, tc.wantErr) {
+				t.Errorf("refusals = %q, want %q", gotErr, tc.wantErr)
+			}
+			var gotOut []string
+			if text := strings.TrimSuffix(out.String(), "\n"); text != "" {
+				gotOut = strings.Split(text, "\n")
+			}
+			if !reflect.DeepEqual(gotOut, tc.wantOut) {
+				t.Errorf("output = %q, want %q", gotOut, tc.wantOut)
+			}
+		})
+	}
+}
+
 func TestComparePublishedReplayRuns(t *testing.T) {
 	t.Parallel()
 	const store = "github.com/sjawhar/legion/daemon/internal/store"
@@ -472,9 +617,9 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 			if !strings.Contains(out.String(), equivalent) || !strings.Contains(out.String(), "private database is upgraded only through the old catalog") {
 				t.Errorf("output did not explain the exact schema comparison exclusion: %q", out.String())
 			}
-			const census = "TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement not covered: asserts that no integer column exists"
-			if !strings.Contains(out.String(), census) {
-				t.Errorf("output did not explain the exclusion of the claim columns' census: %q", out.String())
+			// The census of claim columns runs: only its subtests named for a column the candidate adds are left out.
+			if census := "TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement not covered"; strings.Contains(out.String(), census) {
+				t.Errorf("output leaves out the whole census of claim columns: %q", out.String())
 			}
 			if tc.wantError == "" && err != nil || tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError)) {
 				t.Errorf("result = %v, want %q", err, tc.wantError)
@@ -1582,13 +1727,13 @@ func TestGapAFailureStillComparesLinesTheRuleDoesNotName(t *testing.T) {
 	}
 }
 
-func TestReplayExcludesOnlyTheThreeOldCatalogAssertions(t *testing.T) {
+func TestReplayExcludesOnlyTheTwoOldCatalogAssertions(t *testing.T) {
 	t.Parallel()
 	pattern := regexp.MustCompile(replayTestSkip)
 	for name, want := range map[string]bool{
 		"TestMigrateAppliesNothingASecondTime":                           true,
 		"TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase":       true,
-		"TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement": true,
+		"TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement": false,
 		"TestMigrateAppliesNothingASecondTimeAfterRollback":              false,
 		"TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabaseReads":  false,
 		"TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask":    false,
@@ -1997,7 +2142,7 @@ func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			suite, err := runReplayTests(io.Discard, tree, build, "", "", 0)
+			suite, err := runReplayTests(io.Discard, tree, build, "", "", 0, nil)
 			if tc.wantError == "" && err != nil || tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError)) {
 				t.Errorf("runReplayTests = %v, want it to hold %q", err, tc.wantError)
 			}
@@ -2005,6 +2150,210 @@ func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 				t.Errorf("runReplayTests read %d names, want %d", len(suite.databases), want)
 			}
 		})
+	}
+}
+
+// replayStandIn is the source of a test binary that stands in for each previous daemon package. Its
+// TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement reads the integer columns of the
+// schema it runs on and runs one subtest named <table>.<column> for each, as 49.0.0's test reads them
+// from information_schema. It fails the subtest of a column it has no write for, as that test fails on
+// a column that a newer migration adds, and the subtest of a column whose write the schema refuses.
+// Each file it reads holds names for the untouched schema or for the candidate-migrated one, which
+// LEGION_ROLLBACK_MIGRATIONS tells apart. The two old catalog assertions fail if they run.
+var replayStandIn = `package standin
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+)
+
+func names(t *testing.T, file string) []string {
+	schema := "untouched"
+	if os.Getenv("LEGION_ROLLBACK_MIGRATIONS") != "" {
+		schema = "candidate-migrated"
+	}
+	contents, err := os.ReadFile(file + "." + schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Fields(string(contents))
+}
+
+func TestOldRead(t *testing.T) {
+	fmt.Fprintln(os.Stderr, "2026/12/31 01:00:44 INFO outbox notice queued row=7 kind=goal-check issue=LEGION-7")
+	if os.Getenv("LEGION_ROLLBACK_MIGRATIONS") != "" {
+		fmt.Println(` + strconv.Quote(replayCloneLine) + `)
+	}
+}
+
+func TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement(t *testing.T) {
+	refused := map[string]bool{}
+	for _, column := range names(t, "refused") {
+		refused[column] = true
+	}
+	for _, column := range names(t, "columns") {
+		t.Run(column, func(t *testing.T) {
+			switch {
+			case column != "claims.deaths":
+				t.Fatalf("%s is an integer column of a claim write with no write in this test", column)
+			case refused[column]:
+				t.Fatalf("the schema refused the write of %s", column)
+			}
+		})
+	}
+}
+
+func TestMigrateAppliesNothingASecondTime(t *testing.T) {
+	t.Fatal("the replay ran an old catalog assertion")
+}
+
+func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
+	t.Fatal("the replay ran an old catalog assertion")
+}
+`
+
+// TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun runs replaySchemas over the replayStandIn
+// test binary. On the candidate-migrated schema the replay leaves out each subtest that names, as
+// <table>.<column>, a column that the candidate migrations add, when no subtest of that name ran on the
+// untouched schema: the previous daemon cannot know that column, and its subtest has nothing to be
+// compared with. The replay says so in its output. It still refuses a failure on a column both schemas
+// have, a subtest with no untouched result that names no column the candidate adds, and a failure on a
+// column that the candidate adds but the untouched schema already has. It runs no old catalog assertion.
+func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
+	t.Parallel()
+	module := t.TempDir()
+	for name, source := range map[string]string{"go.mod": "module standin\n\ngo 1.22\n", "doc.go": "package standin\n", "standin_test.go": replayStandIn} {
+		if err := os.WriteFile(filepath.Join(module, name), []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	standIn := filepath.Join(t.TempDir(), "standin.test")
+	build := exec.Command("go", "test", "-c", "-o", standIn, ".")
+	build.Dir, build.Env = module, append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off")
+	if _, err := testgo.Output(build); err != nil {
+		t.Fatalf("build the stand-in test binary: %v", err)
+	}
+	binary, err := os.ReadFile(standIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const test = replayModule + "internal/store/TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement"
+	failed := func(name string) string { return "previous daemon test failed after the candidate migrations: " + name }
+	// A new failure in the store package also fails the package on the candidate-migrated schema alone, and the
+	// comparison refuses that too.
+	const packageChanged = replayModule + "internal/store package failure changed after the candidate migrations"
+	unknown := func(subtest string) string { return "UNKNOWN: " + test + "/" + subtest + " has no untouched result" }
+	for _, tc := range []struct {
+		name string
+		// untouched and migrated are the store package's integer columns on each schema; refused names
+		// each column whose write the candidate-migrated schema refuses.
+		untouched, migrated, refused string
+		added                        []string
+		wantRefusals                 []string
+		wantNotRun                   []string
+	}{
+		{name: "subtests named for integer columns among five columns the candidate adds",
+			untouched: "claims.deaths", migrated: "claims.deaths claims.architect_exit_streak claims.uncertain_budget",
+			added:      []string{"claims.tree_left", "claims.architect_exit_streak", "claims.operator_tree", "claims.uncertain_budget", "claims.architect_exit_step"},
+			wantNotRun: []string{"claims.architect_exit_step", "claims.architect_exit_streak", "claims.operator_tree", "claims.tree_left", "claims.uncertain_budget"}},
+		{name: "a failure on a column both schemas have",
+			untouched: "claims.deaths", migrated: "claims.deaths claims.architect_exit_streak", refused: "claims.deaths", added: []string{"claims.architect_exit_streak"},
+			wantRefusals: []string{failed(test), failed(test + "/claims.deaths"), packageChanged}, wantNotRun: []string{"claims.architect_exit_streak"}},
+		{name: "a subtest with no untouched result that names no column the candidate adds",
+			untouched: "claims.deaths", migrated: "claims.deaths claims.other", added: []string{"claims.architect_exit_streak"},
+			wantRefusals: []string{failed(test), "UNKNOWN: " + test + "/claims.other has no untouched result", packageChanged}, wantNotRun: []string{"claims.architect_exit_streak"}},
+		{name: "a failure on a column the candidate adds that the untouched schema already has",
+			untouched: "claims.deaths", migrated: "claims.deaths", refused: "claims.deaths", added: []string{"claims.deaths"},
+			wantRefusals: []string{failed(test), failed(test + "/claims.deaths"), packageChanged}},
+		{name: "no column the candidate adds", untouched: "claims.deaths", migrated: "claims.deaths"},
+		{name: "subtests whose names extend or resemble a column the candidate adds",
+			untouched: "claims.deaths", migrated: "claims.deaths claims.architect_exit_streak claims.architect_exit_streak_max old_claims.architect_exit_streak claims_architect_exit_streak",
+			added: []string{"claims.architect_exit_streak", "claims.architect_exit_step"},
+			wantRefusals: []string{failed(test), unknown("claims.architect_exit_streak_max"), unknown("old_claims.architect_exit_streak"),
+				unknown("claims_architect_exit_streak"), packageChanged},
+			wantNotRun: []string{"claims.architect_exit_step", "claims.architect_exit_streak"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tree, buildDir := t.TempDir(), t.TempDir()
+			for _, pkg := range replayPackages {
+				dir := filepath.Join(tree, strings.TrimPrefix(pkg, replayModule))
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				files := map[string]string{"columns.untouched": "", "columns.candidate-migrated": "", "refused.untouched": "", "refused.candidate-migrated": ""}
+				if filepath.Base(pkg) == "store" {
+					files["columns.untouched"], files["columns.candidate-migrated"], files["refused.candidate-migrated"] = tc.untouched, tc.migrated, tc.refused
+				}
+				for name, contents := range files {
+					if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := testexec.WriteFile(filepath.Join(buildDir, filepath.Base(pkg)+".test"), binary, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out strings.Builder
+			err := replaySchemas(&out, "v49.0.0", tree, buildDir, "", filepath.Join(tree, "migrations"), 2, tc.added)
+			var refusals []string
+			if err != nil {
+				// A refusal's own line starts at the margin; its diagnostic lines are indented, are result lines,
+				// or are a package failure's untouched: and migrated: lines.
+				for line := range strings.SplitSeq(err.Error(), "\n") {
+					if line != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "--- ") &&
+						!strings.HasPrefix(line, "untouched: ") && !strings.HasPrefix(line, "migrated: ") {
+						refusals = append(refusals, line)
+					}
+				}
+			}
+			if !slices.Equal(slices.Sorted(slices.Values(refusals)), slices.Sorted(slices.Values(tc.wantRefusals))) {
+				t.Errorf("replaySchemas refused %q, want %q\nerror: %v", refusals, tc.wantRefusals, err)
+			}
+			for _, column := range tc.wantNotRun {
+				want := "Left out on the candidate-migrated schema: any subtest named " + column + " one level below a test; the candidate migrations add that column, and no subtest of that name ran on the untouched v49.0.0 schema\n"
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("output does not say %q:\n%s", want, out.String())
+				}
+			}
+			if got := strings.Count(out.String(), "Left out on the candidate-migrated schema: "); got != len(tc.wantNotRun) {
+				t.Errorf("output names %d left-out subtests, want %d:\n%s", got, len(tc.wantNotRun), out.String())
+			}
+			if strings.Contains(out.String(), "the replay ran an old catalog assertion") {
+				t.Errorf("the replay ran an old catalog assertion:\n%s", out.String())
+			}
+		})
+	}
+}
+
+// TestAddedColumnsNamesEachTableColumnANewMigrationAdds reads the columns that a migration adds, as
+// the names that an old test gives its subtests: <table>.<column>, whatever schema the statement names.
+func TestAddedColumnsNamesEachTableColumnANewMigrationAdds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, sql string
+		want      []string
+	}{
+		{"#19287's migration, two columns in one statement",
+			"alter table claims\n  add column architect_exit_streak integer not null default 0,\n  add column architect_exit_step text not null default '';\n",
+			[]string{"claims.architect_exit_streak", "claims.architect_exit_step"}},
+		{"two statements", "alter table claims add column operator_tree boolean;\nalter table claims add column tree_left boolean;\n",
+			[]string{"claims.operator_tree", "claims.tree_left"}},
+		{"a schema-qualified table and IF NOT EXISTS", "alter table if exists public.claims add column if not exists tree_left boolean;",
+			[]string{"claims.tree_left"}},
+		{"a new table's columns and not its constraints", "create table if not exists public.goal_notes (id bigint primary key, body text not null, unique (id, body));",
+			[]string{"goal_notes.id", "goal_notes.body"}},
+		{"an attribute of a composite type", "alter type claim_state add attribute reason text;", nil},
+		{"statements that add no column",
+			"alter table claims drop column deaths;\nalter table claims rename column step to stage;\nalter table claims alter column deaths set default 0;\ncreate index claims_deaths on claims (deaths);\n",
+			nil},
+		{"SQL the parser refuses", "alter table claims add column (;", nil},
+	} {
+		if got := addedColumns(tc.sql); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: addedColumns = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 
@@ -2149,7 +2498,7 @@ func TestARecordAcceptsTheRefusalsOfTheExactMigrationItNames(t *testing.T) {
 	gitRepository(t, claimsReader, map[string]string{recordedProbe: probeSQL})
 	useRecords(t, probeRecord(probeSQL, commitAt(t, "HEAD~1")))
 	var out strings.Builder
-	if err := check(&out, "HEAD~1", "HEAD", false); err != nil {
+	if err := check(&out, "HEAD~1", "HEAD", runStandalone); err != nil {
 		t.Errorf("check = %v, want the record to accept every refusal of %s", err, recordedProbe)
 	}
 	for _, accepted := range acceptedProbeRefusals {
@@ -2159,7 +2508,7 @@ func TestARecordAcceptsTheRefusalsOfTheExactMigrationItNames(t *testing.T) {
 	}
 	t.Setenv("LEGION_TEST_PG_DSN", "")
 	const replay = "rollback replay requires an isolated PostgreSQL server"
-	if err := check(io.Discard, "HEAD~1", "HEAD", true); err == nil || !strings.Contains(err.Error(), replay) {
+	if err := check(io.Discard, "HEAD~1", "HEAD", runWithReplay); err == nil || !strings.Contains(err.Error(), replay) {
 		t.Errorf("check -replay = %v, want it to reach the replay, which stops with %q", err, replay)
 	}
 }
@@ -2172,7 +2521,7 @@ func TestARecordDoesNotAcceptAMigrationWithOneChangedByte(t *testing.T) {
 	gitRepository(t, claimsReader, map[string]string{recordedProbe: changed})
 	useRecords(t, probeRecord(probeSQL, commitAt(t, "HEAD~1")))
 	var out strings.Builder
-	err := check(&out, "HEAD~1", "HEAD", false)
+	err := check(&out, "HEAD~1", "HEAD", runStandalone)
 	assertProbeRefused(t, out.String(), err)
 	if want := "record 20990101000000 does not accept " + recordedProbe + ": its SHA-256 at the candidate is " + fileSum(changed); !strings.Contains(out.String(), want) {
 		t.Errorf("output = %q, want %q", out.String(), want)
@@ -2188,7 +2537,7 @@ func TestASecondMigrationsRefusalStillStopsTheCheck(t *testing.T) {
 	gitRepository(t, claimsReader, map[string]string{recordedProbe: probeSQL, second: "alter table claims add column boot_relaunch_owed boolean not null;\n"})
 	useRecords(t, probeRecord(probeSQL, commitAt(t, "HEAD~1")))
 	var out strings.Builder
-	err := check(&out, "HEAD~1", "HEAD", false)
+	err := check(&out, "HEAD~1", "HEAD", runStandalone)
 	if want := second + ": adds a required column public.claims.boot_relaunch_owed without a non-null default"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("check = %v, want the second migration's refusal %q", err, want)
 	}
@@ -2220,7 +2569,7 @@ func TestARecordWhoseFileTheCandidateLacksFailsOnlyAReleaseOfMain(t *testing.T) 
 	if want := "candidate " + commitAt(t, "HEAD") + " is not a release of main"; !strings.Contains(out.String(), want) {
 		t.Errorf("output = %q, want %q", out.String(), want)
 	}
-	if err := check(io.Discard, "HEAD~1", "HEAD", false); err != nil {
+	if err := check(io.Discard, "HEAD~1", "HEAD", runStandalone); err != nil {
 		t.Errorf("check = %v, want nil: the record is ignored", err)
 	}
 }
@@ -2238,7 +2587,7 @@ func TestARecordWhosePathTheCandidateHoldsAsADirectoryFailsOnlyAReleaseOfMain(t 
 	if err := checkRecords(io.Discard, "HEAD", false); err != nil {
 		t.Errorf("checkRecords for another build = %v, want nil", err)
 	}
-	if err := check(io.Discard, "HEAD~1", "HEAD", false); err != nil {
+	if err := check(io.Discard, "HEAD~1", "HEAD", runStandalone); err != nil {
 		t.Errorf("check = %v, want nil: the record is ignored", err)
 	}
 }
@@ -2253,12 +2602,12 @@ func TestTheSameCandidateMigrationAgainstAnUnqualifiedPreviousCommitRefuses(t *t
 	audited := commitAt(t, "HEAD~1")
 	useRecords(t, probeRecord(probeSQL, audited))
 	var out strings.Builder
-	err := check(&out, "HEAD~2", "HEAD", false)
+	err := check(&out, "HEAD~2", "HEAD", runStandalone)
 	assertProbeRefused(t, out.String(), err)
 	if want := "record 20990101000000 does not accept " + recordedProbe + " against previous commit " + commitAt(t, "HEAD~2") + ": its audit read only " + audited; !strings.Contains(out.String(), want) {
 		t.Errorf("output = %q, want %q", out.String(), want)
 	}
-	if err := check(io.Discard, "HEAD~1", "HEAD", false); err != nil {
+	if err := check(io.Discard, "HEAD~1", "HEAD", runStandalone); err != nil {
 		t.Errorf("check against the audited commit = %v, want it to pass", err)
 	}
 }
@@ -2312,7 +2661,7 @@ func TestARecordAcceptsOnlyTheFindingsItLists(t *testing.T) {
 			sql := probeSQL + tc.extra
 			gitRepository(t, claimsReader, map[string]string{recordedProbe: sql})
 			useRecords(t, probeRecord(sql, commitAt(t, "HEAD~1")))
-			err := check(io.Discard, "HEAD~1", "HEAD", false)
+			err := check(io.Discard, "HEAD~1", "HEAD", runStandalone)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("check = %v, want the refusal %q", err, tc.want)
 			}
@@ -2356,7 +2705,7 @@ func TestEachShippedRecordAcceptsEachOfItsFindingsOnce(t *testing.T) {
 			useRecords(t, record)
 			t.Setenv("LEGION_TEST_PG_DSN", "")
 			var out strings.Builder
-			err := check(&out, "HEAD~1", "HEAD", true)
+			err := check(&out, "HEAD~1", "HEAD", runWithReplay)
 			if replay := "rollback replay requires an isolated PostgreSQL server in LEGION_TEST_PG_DSN"; err == nil || err.Error() != replay {
 				t.Errorf("check -replay = %v, want only the replay's own refusal %q", err, replay)
 			}
@@ -2373,7 +2722,7 @@ func TestARecordDoesNotAcceptItsBytesUnderAnotherName(t *testing.T) {
 	const copied = daemon + "/internal/store/migrations/20990101000002_probe_copy.up.sql"
 	gitRepository(t, claimsReader, map[string]string{recordedProbe: probeSQL, copied: probeSQL})
 	useRecords(t, probeRecord(probeSQL, commitAt(t, "HEAD~1")))
-	err := check(io.Discard, "HEAD~1", "HEAD", false)
+	err := check(io.Discard, "HEAD~1", "HEAD", runStandalone)
 	for _, want := range []string{"migration " + copied + ": cannot classify migration statement: create trigger probe_fence", copied + ": public.probe adds a FOREIGN KEY"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("check = %v, want the refusal %q", err, want)
@@ -2420,7 +2769,7 @@ func TestASecondMigrationsClassificationRefusalStillStopsTheCheck(t *testing.T) 
 		second: "create trigger probe_second_fence after insert on probe for each row execute function probe_fence();\n"})
 	useRecords(t, probeRecord(probeSQL, commitAt(t, "HEAD~1")))
 	var out strings.Builder
-	err := check(&out, "HEAD~1", "HEAD", false)
+	err := check(&out, "HEAD~1", "HEAD", runStandalone)
 	if want := "migration " + second + ": cannot classify migration statement: create trigger probe_second_fence"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("check = %v, want the second migration's refusal %q", err, want)
 	}
@@ -2436,17 +2785,25 @@ func TestASecondMigrationsClassificationRefusalStillStopsTheCheck(t *testing.T) 
 
 // TestARecordDoesNotAcceptItsOwnFilesIndexRefusal runs check without -replay on a recorded migration
 // that also creates an index. The record accepts the two findings it lists, and the index refusal stands.
+// A static run of the same check passes and leaves the index to the replay.
 func TestARecordDoesNotAcceptItsOwnFilesIndexRefusal(t *testing.T) {
 	sql := probeSQL + "create index probe_claim on probe (claim_token);\n"
 	gitRepository(t, claimsReader, map[string]string{recordedProbe: sql})
 	useRecords(t, probeRecord(sql, commitAt(t, "HEAD~1")))
 	var out strings.Builder
-	err := check(&out, "HEAD~1", "HEAD", false)
+	err := check(&out, "HEAD~1", "HEAD", runStandalone)
 	if want := "requires PostgreSQL replay to prove column bounds in the previous release"; err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "probe_claim") {
 		t.Errorf("check = %v, want the index refusal of probe_claim %q", err, want)
 	}
 	if got := strings.Count(out.String(), "\naccepted by record: the probe's audit\n"); got != 2 {
 		t.Errorf("accepted findings = %d, want 2; output %q", got, out.String())
+	}
+	out.Reset()
+	if err := check(&out, "HEAD~1", "HEAD", runStatic); err != nil {
+		t.Errorf("check --static = %v, want a pass that leaves the index of probe_claim to the replay", err)
+	}
+	if want := "\nneeds the replay: migration " + recordedProbe + ": B-tree index probe_claim on public.probe requires PostgreSQL replay"; !strings.Contains(out.String(), want) {
+		t.Errorf("check --static output = %q, want %q", out.String(), want)
 	}
 }
 
@@ -2457,7 +2814,7 @@ func TestARecordWhoseFileIsNotNewDoesNotFailTheCheck(t *testing.T) {
 	gitRepository(t, claimsReader, map[string]string{recordedProbe: probeSQL},
 		map[string]string{daemon + "/internal/store/migrations/20990101000001_probe_note.up.sql": "create table probe_note (note text);\n"})
 	useRecords(t, probeRecord(probeSQL, commitAt(t, "HEAD~1")))
-	if err := check(io.Discard, "HEAD~1", "HEAD", false); err != nil {
+	if err := check(io.Discard, "HEAD~1", "HEAD", runStandalone); err != nil {
 		t.Errorf("check = %v, want a pass: the candidate holds the recorded file, which is not new", err)
 	}
 }
@@ -2469,7 +2826,7 @@ func TestARecordDoesNotAcceptItsTriggerNameOnAnotherTable(t *testing.T) {
 		"create trigger probe_fence after insert on probe_copy for each row execute function probe_fence();\n"
 	gitRepository(t, claimsReader, map[string]string{recordedProbe: sql})
 	useRecords(t, probeRecord(sql, commitAt(t, "HEAD~1")))
-	err := check(io.Discard, "HEAD~1", "HEAD", false)
+	err := check(io.Discard, "HEAD~1", "HEAD", runStandalone)
 	if want := "cannot classify migration statement: create trigger probe_fence after insert on probe_copy"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("check = %v, want the refusal %q", err, want)
 	}
@@ -2482,7 +2839,7 @@ func TestARecordDoesNotAcceptAForeignKeyToAnotherColumnOfItsTable(t *testing.T) 
 		"create trigger probe_fence after insert on probe for each row execute function probe_fence();\n"
 	gitRepository(t, claimsReader, map[string]string{recordedProbe: sql})
 	useRecords(t, probeRecord(sql, commitAt(t, "HEAD~1")))
-	err := check(io.Discard, "HEAD~1", "HEAD", false)
+	err := check(io.Discard, "HEAD~1", "HEAD", runStandalone)
 	if want := "public.probe adds a FOREIGN KEY referencing public.claims"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("check = %v, want the refusal %q", err, want)
 	}
@@ -2580,7 +2937,7 @@ func TestEachRefusedStatementPrintsItsRecordFinding(t *testing.T) {
 	}
 	gitRepository(t, claimsReader, map[string]string{taskFencePath: taskFenceSQL})
 	useRecords(t)
-	err := check(io.Discard, "HEAD~1", "HEAD", false)
+	err := check(io.Discard, "HEAD~1", "HEAD", runStandalone)
 	for _, want := range []string{
 		"cannot classify migration statement: -- 20261231045510_task_fence_triggers.up.sql",
 		"set local lock_timeout = '500ms';\nrecord finding: " + taskFenceSetFinding + "\n",
@@ -2599,7 +2956,7 @@ func TestARecordAcceptsTheTaskFenceStatementsByTheirFindings(t *testing.T) {
 	gitRepository(t, claimsReader, map[string]string{taskFencePath: taskFenceSQL})
 	useRecords(t, taskFenceRecord(taskFenceSQL, commitAt(t, "HEAD~1")))
 	var out strings.Builder
-	if err := check(&out, "HEAD~1", "HEAD", false); err != nil {
+	if err := check(&out, "HEAD~1", "HEAD", runStandalone); err != nil {
 		t.Errorf("check = %v, want the record to accept both statements", err)
 	}
 	for _, finding := range []string{taskFenceSetFinding, taskFenceDoFinding} {
@@ -2630,7 +2987,7 @@ func TestARecordOfTwoFindingsDoesNotAcceptAnotherStatement(t *testing.T) {
 			gitRepository(t, claimsReader, map[string]string{taskFencePath: tc.sql})
 			useRecords(t, taskFenceRecord(tc.sql, commitAt(t, "HEAD~1")))
 			var out strings.Builder
-			err := check(&out, "HEAD~1", "HEAD", false)
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("check = %v, want the refusal %q", err, tc.want)
 			}
@@ -2784,7 +3141,7 @@ func TestALastingRefusalOfOneMigrationRefusesALaterMigrationsCheck(t *testing.T)
 			}
 			useRecords(t, records...)
 			var out strings.Builder
-			err := check(&out, "HEAD~1", "HEAD", false)
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
 			if tc.want == "" {
 				if err != nil {
 					t.Errorf("check = %v, want it to pass; output %q", err, out.String())
@@ -2822,7 +3179,7 @@ func TestARecordWithAnEmptyFindingDoesNotAcceptAChangeWithoutOne(t *testing.T) {
 	useRecords(t, acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(sql), previous: []string{commitAt(t, "HEAD~1")},
 		findings: []string{""}, reason: "the probe's audit"})
 	var out strings.Builder
-	err := check(&out, "HEAD~1", "HEAD", false)
+	err := check(&out, "HEAD~1", "HEAD", runStandalone)
 	if want := "requires a non-null value for public.claims.session_agent"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("check = %v, want the refusal %q", err, want)
 	}
@@ -2860,7 +3217,7 @@ func TestAStatementsFindingCoversItsExactText(t *testing.T) {
 func TestUnrecordedRefusalsPrintTheirFindings(t *testing.T) {
 	gitRepository(t, claimsReader, map[string]string{recordedProbe: probeSQL})
 	useRecords(t)
-	err := check(io.Discard, "HEAD~1", "HEAD", false)
+	err := check(io.Discard, "HEAD~1", "HEAD", runStandalone)
 	for _, want := range []*regexp.Regexp{
 		regexp.MustCompile(`public\.probe adds a FOREIGN KEY referencing public\.claims[^\n]*\nrecord finding: ` + regexp.QuoteMeta(probeForeignKeyFinding) + `(\n|$)`),
 		regexp.MustCompile(`create trigger probe_fence [^\n]*\nrecord finding: ` + regexp.QuoteMeta(probeTriggerFinding) + `(\n|$)`),
@@ -2927,7 +3284,7 @@ func TestNoRecordAcceptsAStatementThatChangesTheSearchPath(t *testing.T) {
 			useRecords(t, acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(tc.sql + "\n"), previous: []string{commitAt(t, "HEAD~1")},
 				findings: []string{tc.kind + " sha256:" + fileSum(tc.sql)}, reason: "the probe's audit"})
 			var out strings.Builder
-			err := check(&out, "HEAD~1", "HEAD", false)
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
 			if tc.reason == "" {
 				if err != nil || !strings.Contains(out.String(), "\naccepted by record: the probe's audit\n") {
 					t.Errorf("check = %v with output %q, want the record to accept the statement", err, out.String())
@@ -2984,7 +3341,7 @@ func TestNoRecordAcceptsAStatementThatAddsAnInheritanceChildOrAPartition(t *test
 			useRecords(t, acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(tc.sql + "\n"), previous: []string{commitAt(t, "HEAD~1")},
 				findings: []string{tc.kind + " sha256:" + fileSum(tc.sql)}, reason: "the probe's audit"})
 			var out strings.Builder
-			err := check(&out, "HEAD~1", "HEAD", false)
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
 			if tc.reason == "" {
 				if err != nil || !strings.Contains(out.String(), "\naccepted by record: the probe's audit\n") {
 					t.Errorf("check = %v with output %q, want the record to accept the statement", err, out.String())
@@ -3054,7 +3411,7 @@ func TestNoRecordAcceptsADefaultChangeOfAColumnWithAnAddedCheck(t *testing.T) {
 			}
 			useRecords(t, records...)
 			var out strings.Builder
-			err := check(&out, "HEAD~1", "HEAD", false)
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
 			if tc.want == "" {
 				if err != nil || !strings.Contains(out.String(), "\naccepted by record: the probe's audit of 20990101000000_probe_first.up.sql\n") {
 					t.Errorf("check = %v with output %q, want the record to accept the statement", err, out.String())
@@ -3110,7 +3467,7 @@ func TestARecordAcceptsACheckOnAnIdentityOrGeneratedColumnByItsStatementsFinding
 			useRecords(t, acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(tc.sql + "\n"), previous: []string{commitAt(t, "HEAD~1")},
 				findings: findings, reason: "the probe's audit"})
 			var out strings.Builder
-			err := check(&out, "HEAD~1", "HEAD", false)
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
 			if tc.want == "" {
 				if err != nil || !strings.Contains(out.String(), "\naccepted by record: the probe's audit\n") {
 					t.Errorf("check = %v with output %q, want the record to accept the migration", err, out.String())
@@ -3177,7 +3534,7 @@ func TestARecordAcceptsAColumnOfATypeThatCanBeADomainByItsStatementsFinding(t *t
 					findings: tc.findings, reason: "the probe's audit"})
 			}
 			var out strings.Builder
-			err := check(&out, "HEAD~1", "HEAD", false)
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
 			if tc.want == "" {
 				if err != nil || !strings.Contains(out.String(), "\naccepted by record: the probe's audit\n") {
 					t.Errorf("check = %v with output %q, want the record to accept the migration", err, out.String())
@@ -3242,11 +3599,11 @@ func TestOnlyAnExplainThatRunsItsStatementShadowsATypeName(t *testing.T) {
 func TestTheReplayRunsForACandidateWhoseOnlyNewMigrationIsAnAcceptedCheck(t *testing.T) {
 	gitRepository(t, claimsReader, map[string]string{recordedProbe: "alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0);\n"})
 	useRecords(t)
-	if err := check(io.Discard, "HEAD~1", "HEAD", false); err != nil {
+	if err := check(io.Discard, "HEAD~1", "HEAD", runStandalone); err != nil {
 		t.Fatalf("check = %v, want it to pass", err)
 	}
 	t.Setenv("LEGION_TEST_PG_DSN", "")
-	if err, want := check(io.Discard, "HEAD~1", "HEAD", true), "rollback replay requires an isolated PostgreSQL server"; err == nil || !strings.Contains(err.Error(), want) {
+	if err, want := check(io.Discard, "HEAD~1", "HEAD", runWithReplay), "rollback replay requires an isolated PostgreSQL server"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("check -replay = %v, want it to reach the replay, which stops with %q", err, want)
 	}
 }
