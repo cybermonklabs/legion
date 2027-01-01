@@ -346,6 +346,34 @@ func TestCampaignRecordsHoldEachFileOfTheStateOrLeaveItOutByRule(t *testing.T) {
 	}
 }
 
+// TestCampaignMakesNothingInAnotherClusterThanItsOwn has kubectl's current context name another cluster, at the
+// start, at a resume from the campaign's own state and at one from its claim.
+func TestCampaignMakesNothingInAnotherClusterThanItsOwn(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, nil)
+	elsewhere := func(what string, args []string) {
+		t.Helper()
+		const another = "example-build-manager"
+		tc.tools.context = another
+		pods, writes, made := tc.records.podsMade, tc.records.writes, len(tc.cluster.creates)
+		err := tc.run(args...)
+		if err == nil || !strings.Contains(err.Error(), another) || !strings.Contains(err.Error(), testKubeContext) ||
+			tc.records.podsMade != pods || tc.records.writes != writes || len(tc.cluster.creates) != made {
+			t.Fatalf("%s in another cluster ended with %v, made %d pods and %d Jobs and wrote %d records, want a refusal that names both contexts and nothing made",
+				what, err, tc.records.podsMade-pods, len(tc.cluster.creates)-made, tc.records.writes-writes)
+		}
+		tc.tools.context = testKubeContext
+	}
+	elsewhere("the start", tc.start)
+	tc.cluster.loseAt = func(j *campaignJob, before bool) bool { return j.Role == campaignRolePrepare && before }
+	if err := tc.run(tc.start...); !errors.Is(err, errFakeCampaignCrash) {
+		t.Fatalf("the start in its own cluster ended with %v, want the pod lost", err)
+	}
+	elsewhere("a resume from its state", []string{"-state", tc.state, "-resume"})
+	tc.losePod()
+	elsewhere("a resume from its claim", tc.resume())
+}
+
 func TestCampaignRestoreRefuses(t *testing.T) {
 	t.Parallel()
 	stopped := func(t *testing.T) *testCampaign {

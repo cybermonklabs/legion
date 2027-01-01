@@ -1146,6 +1146,7 @@ func fakeRecallRecord(outcome string, args []string) map[string]any {
 
 type fakeCampaignTools struct {
 	cluster     *fakeCampaignCluster
+	context     string
 	help        string
 	unruled     []string
 	catalogs    int
@@ -1515,6 +1516,7 @@ type fakeSeedFetch struct {
 const (
 	testBaseCommit      = "5b1f0c2a9d3e4f6a7b8c9d0e1f2a3b4c5d6e7f80"
 	testOlderMainCommit = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"
+	testKubeContext     = "example-campaign-cluster"
 	testLogView         = "projects/example-project/locations/global/buckets/example-bucket/views/example-view"
 )
 
@@ -1918,7 +1920,7 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 	tc.cluster = &fakeCampaignCluster{t: t, state: tc.state, clock: tc.clock, polls: 2, outcomes: outcomes, attempts: map[string]int{},
 		jobs: map[string]*fakeCampaignJob{}, runs: map[string]string{}, disks: map[string]string{}, atOnce: map[string]int{}, yields: map[string]string{},
 		steps: map[string]string{}, resumes: map[string]time.Time{}, storage: 100 << 40, fixRooms: map[string]string{}, records: tc.records}
-	tc.tools = &fakeCampaignTools{cluster: tc.cluster, help: "usage: loadgen stub-embed\n\n  -query-delays string\n    \tproduction's query-embedding times\n",
+	tc.tools = &fakeCampaignTools{cluster: tc.cluster, context: testKubeContext, help: "usage: loadgen stub-embed\n\n  -query-delays string\n    \tproduction's query-embedding times\n",
 		depths: map[string]int64{testFullServerCommit: 3000}, judged: map[string]time.Time{}, migrations: map[string]string{
 			campaignMigrations + "/20261222000000_related_checks_legs.up.sql": "ALTER TABLE related_checks ADD COLUMN cross_project_ms integer, " +
 				"ADD COLUMN cross_project_dropped boolean NOT NULL DEFAULT false, ADD COLUMN cross_project_drop_reason text;\n"}}

@@ -119,6 +119,9 @@ func TestCampaignIsCarriedByAProcessWithNoGoogleIdentityAndJudgedByAnother(t *te
 		if status = tc.lead("-namespace", "example-namespace", "-campaign", st.ID); status != campaignExitGoogle {
 			t.Fatalf("round %d with no Google identity ended with exit %d, want %d; it printed:\n%s", rounds, status, campaignExitGoogle, &tc.out)
 		}
+		if said := "reach the cluster of this pod"; strings.Count(tc.out.String(), said) != rounds {
+			t.Errorf("after round %d in a Job with no kubeconfig the output holds %q %d times, want one a round", rounds, said, strings.Count(tc.out.String(), said))
+		}
 		if len(tc.tools.judged) != judged || len(tc.tools.reports) != reports {
 			t.Errorf("round %d with no Google identity judged %d runs and made %d reports", rounds, len(tc.tools.judged)-judged, len(tc.tools.reports)-reports)
 		}
