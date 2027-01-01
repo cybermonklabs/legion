@@ -31,7 +31,6 @@ func runKeywordVersionsRestore(t *testing.T, database *store.Store) (int, string
 func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 	t.Parallel()
 	database := openTemplate(t, restoreTemplate)
-	parent := t
 	var (
 		whole, sweptVectors map[string]string
 		cuts                []time.Time
@@ -81,11 +80,11 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 		if err != nil {
 			t.Fatalf("register a live server process of this build: %v", err)
 		}
-		parent.Cleanup(func() {
+		defer func() {
 			if err := registration.Deregister(context.Background()); err != nil {
-				parent.Errorf("deregister the live server process of this build: %v", err)
+				t.Errorf("deregister the live server process of this build: %v", err)
 			}
-		})
+		}()
 		code, out := runKeywordVersionsRestore(t, database)
 		if code != 1 || !strings.Contains(out, "keyword-versions-restore: written=0 failed=0 stale=0\n") ||
 			!strings.Contains(out, "keyword-versions-restore: refused: ") || !strings.Contains(out, registration.ID+" (commit "+commit+", started ") {
@@ -99,8 +98,6 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 	}) {
 		return
 	}
-
-	textversionstest.HoldSpecVectors(t, database)
 
 	if !t.Run("with one spec vector gone it writes every other narrowed version in one transaction and names the rows it left", func(t *testing.T) {
 		ctx := t.Context()

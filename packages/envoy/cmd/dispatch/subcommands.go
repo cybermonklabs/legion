@@ -699,8 +699,8 @@ a table a reset emptied that it deleted and wrote no row for, with failed_rows= 
 versions it could not write (whose spec version's vector is gone, or whose rebuilt whole vector's parts
 reach the 1,000,000-byte size guard): each keeps its narrowed vector and its mark, and the run exits 1.
 Where it refuses or stops, a second line says why, and the run exits 1.
-It refuses, with exit 1, while a live server process of this build serves, since that process's pass
-would narrow each version again: stop every process that serves, then run it again.
+It refuses, with exit 1, while a server process is live, since that process's pass would narrow each
+version again: stop every process that serves, then run it again.
 It opens and migrates the database DATABASE_URL names, and can be run again at any time.
 `
 

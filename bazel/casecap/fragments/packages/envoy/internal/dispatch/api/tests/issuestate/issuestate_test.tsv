@@ -72,7 +72,6 @@
 ["TestAWriteWithoutANeedsChangeAnswersNoNeedsChange"]	300
 ["TestAnAgentsReopenOfAClosedChildIsRefused"]	300
 ["TestAnAskRepairDeadlineKeepsItsRefusalAndDeadlineInTheLog"]	300
-["TestAnEqualMoveRefusedBesideAnEarlierReleaseSettlesNothingOfAClose"]	300
 ["TestAnIntervalRepairSweepsOnlyTheDocumentsMarkedSinceItsLastPass"]	300
 ["TestAnIssueWriteKeepsAnUpdatedAtAheadOfItsClock"]	300
 ["TestAnUnchangedHolderKeepsItsTime"]	300

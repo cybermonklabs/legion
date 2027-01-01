@@ -3478,8 +3478,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A raise of a project's fence to a higher epoch returns only after each transaction of that project that passed its check under an older epoch has committed or rolled back; when that wait is longer than 5 s, it answers `503 FENCE_BUSY` and changes nothing.
   The options of the store package that add or remove another commit step leave the check on a daemon write's transaction.
   The check rests on READ COMMITTED, so a change that moves a daemon write to another isolation level changes the fence's step first.
-  No raise to a higher epoch passes while any registry row of a build without the fence stands, live or not yet pruned, and a trigger of the database refuses such a build's registration while a fence is above 0.
-  A pruned process of an earlier build whose registry connection alone failed still commits unfenced writes until it stops.
 
 - Migration runners, and the auto-deployer's `schema_applied`, poll their session advisory key rather than waiting in a blocking statement: a waiting statement keeps a snapshot that a concurrent index build under the key may need to outlive.
   The broker uses a separate session key for non-transactional builds so an older broker can finish its transaction-key wait without holding that build behind its snapshot.

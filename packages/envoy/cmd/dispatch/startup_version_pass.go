@@ -4,12 +4,10 @@ import (
 	"cmp"
 	"context"
 	"log/slog"
-	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
@@ -29,18 +27,6 @@ func versionPassWaitsOf(boot bootConfig) versionPassWaits {
 	}
 }
 
-func versionPassGate(ctx context.Context, q dispatchversions.Querier) ([]string, error) {
-	lacking, err := processes.LackingVersionForms(ctx, q)
-	if err != nil {
-		return nil, err
-	}
-	names := make([]string, len(lacking))
-	for index, process := range lacking {
-		names[index] = process.Build() + " instance " + process.ID
-	}
-	return names, nil
-}
-
 func (startup *startupState) startVersionPass() {
 	if !startup.runner.allows(jobVersionPass) {
 		return
@@ -55,24 +41,19 @@ func (startup *startupState) startVersionPass() {
 }
 
 func runVersionPass(ctx context.Context, pool *store.Pool, waits versionPassWaits, logger *slog.Logger) {
-	var waiting []string
 	wait := waits.first
 	for {
 		if clock.Real().Sleep(ctx, wait) != nil {
 			return
 		}
 		wait = waits.idle
-		report, err := dispatchversions.Pass(ctx, pool, versionPassGate, store.ExecLockWait, docs.TryLockDocumentRoom, dispatchversions.DefaultPassLimits, logger)
+		report, err := dispatchversions.Pass(ctx, pool, store.ExecLockWait, docs.TryLockDocumentRoom, dispatchversions.DefaultPassLimits, logger)
 		switch {
 		case ctx.Err() != nil:
 			return
 		case err != nil:
 			logger.Error("dispatch: version pass failed", "error", err)
 		default:
-			if !slices.Equal(report.Waiting, waiting) && len(report.Waiting) > 0 {
-				logger.Info("dispatch: version pass waits for every live process to read delta rows", "waiting", report.Waiting)
-			}
-			waiting = report.Waiting
 			if report.Changed > 0 || report.SweepMarked > 0 || report.Failed > 0 {
 				logger.Info("dispatch: version pass", "documents", report.Documents, "changed", report.Changed,
 					"repointed", report.Repointed, "skipped", report.Skipped, "failed", report.Failed,

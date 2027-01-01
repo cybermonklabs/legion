@@ -900,7 +900,7 @@ func integer(value modelreplay.Value) (int64, error) {
 
 func TestReplayRaiseSetupFailures(t *testing.T) {
 	t.Parallel()
-	for _, failure := range []string{"ask/read", "gateRaise/begin", "probeRaise/activation", "queueBehind/registry"} {
+	for _, failure := range []string{"ask/read", "gateRaise/begin", "probeRaise/bound", "queueBehind/bound"} {
 		t.Run(failure, func(t *testing.T) {
 			err := replayRaiseControl(t, failure)
 			if err == nil || !strings.Contains(err.Error(), "model replay unavailable:") {
@@ -937,10 +937,10 @@ func replayRaiseControl(t *testing.T, failure string) error {
 		armAt, stage = 5, "read"
 	case "gateRaise/begin":
 		armAt, stage = 6, "begin"
-	case "probeRaise/activation":
-		armAt, stage = 7, "activation"
-	case "queueBehind/registry":
-		armAt, stage = 8, "registry"
+	case "probeRaise/bound":
+		armAt, stage = 7, "bound"
+	case "queueBehind/bound":
+		armAt, stage = 8, "bound"
 	case "gateRaise/gate":
 		armAt, stage = 6, "gate"
 	default:
@@ -1037,10 +1037,8 @@ func (f *replaySocketFailure) breakConnection(conn *pgx.Conn, sql string) {
 		matches = sql == `select epoch, raised_at, raised_by from legion_fences where project_key = $1`
 	case "begin":
 		matches = sql == "begin isolation level read committed"
-	case "activation":
-		matches = sql == `select pg_advisory_xact_lock_shared($1, $2)`
-	case "registry":
-		matches = strings.Contains(sql, "from server_processes") && strings.Contains(sql, "server_process_fence_protocols")
+	case "bound":
+		matches = sql == `select set_config('lock_timeout', $1, true)`
 	case "gate":
 		matches = sql == `select pg_advisory_xact_lock($1, hashtext($2::text))`
 	}

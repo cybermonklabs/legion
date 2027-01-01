@@ -334,7 +334,7 @@ only when its dedicated `mergeable_read_at` is at or after the cutoff. The times
 database-clock start and is written under the event fence. An unrelated `updated_at` write or an
 old process's `UNKNOWN` write cannot establish freshness.
 
-Each process with an enabled bot publishes its exact cutoff in `server_process_mergeable_barriers`.
+Each process with an enabled bot publishes its exact cutoff in `server_processes.mergeable_read_since`.
 Its `server_processes` heartbeat and live window determine liveness. Every evaluator retains its
 own cutoff. Reconcile holders repair against the greater of their own cutoff and the newest live
 enabled-bot cutoff, including when that holder's repositories are off.

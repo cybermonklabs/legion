@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -60,7 +59,7 @@ func TestKeywordTransactionRollbackHonorsCallerCancellation(t *testing.T) {
 			if _, err := database.Pool.Exec(t.Context(), createCursorQuery, nil, RulesVersion); err != nil {
 				t.Fatalf("write the fill's cursor row: %v", err)
 			}
-			keys, err := auth.ParseSigningKeys(processestest.MainProcessSigningKey)
+			keys, err := auth.ParseSigningKeys("K0")
 			if err != nil {
 				t.Fatalf("parse signing key: %v", err)
 			}

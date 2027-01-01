@@ -434,26 +434,6 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 		}
 		requireFreshness(t, database.Pool, test.name, current, 3)
 	}
-
-	var owed string
-	large := cutOf(largeParts(citingParts(2, nil, "A paragraph that cites nothing."), 2001), outside)
-	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
-		owed, _ = createReferenceArtifact(t, tx, "", "CORE", "owed")
-		writeVersion(t, tx, owed, 1, first, func(b *store.WriteBatch) { QueueRecordExcerpts(b, owed, 1, first.excerpts) })
-	})
-	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
-		writeVersion(t, tx, owed, 2, large, func(b *store.WriteBatch) { ClearExcerpts(b, owed) })
-	})
-	leaves("a second ClearExcerpts", func() {
-		writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
-			writeVersion(t, tx, owed, 3, large, func(b *store.WriteBatch) { ClearExcerpts(b, owed) })
-		})
-	})
-	for target, row := range documentRows(t, database.Pool, owed) {
-		if row.excerpt.version != 0 {
-			t.Errorf("after a second version too large to cut, the mention of %s holds %+v; want it owed", target, row.excerpt)
-		}
-	}
 }
 
 func TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
@@ -557,7 +537,6 @@ func TestARowIsWrittenOnlyWhenItIsOwedOrItsExcerptChanges(t *testing.T) {
 	const (
 		queued         = "QueueRecordExcerpts"
 		reconciliation = "RecordExcerpts"
-		owe            = "ClearExcerpts"
 	)
 	var (
 		payload  = stampedExcerpt{block: "b1", text: "the cut an owe kept"}
@@ -702,20 +681,10 @@ func TestARowIsWrittenOnlyWhenItIsOwedOrItsExcerptChanges(t *testing.T) {
 			moved:     []string{},
 			freshness: fresh(0),
 		},
-		{
-			name:   "a second version too large to cut before any drain",
-			state:  excerptState{latest: 3, rows: []excerptRow{{"CORE-1", payload}, {"CORE-2", stampedExcerpt{block: "b2", text: "cut two"}}}},
-			writer: owe,
-			want:   map[string]rowWant{"CORE-1": left, "CORE-2": left},
-		},
 	}
 	for index, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			document := writeState(t, database, fmt.Sprintf("row-%d", index), c.state)
-			var woken func() bool
-			if c.writer == owe {
-				woken = owedWakes(t, database)
-			}
 			excerpts := make(map[Target]model.GraphExcerpt, len(c.excerpts))
 			for id, cut := range c.excerpts {
 				excerpts[Target{Kind: "issue", ID: id}] = cut
@@ -734,8 +703,6 @@ func TestARowIsWrittenOnlyWhenItIsOwedOrItsExcerptChanges(t *testing.T) {
 							t.Fatalf("record version %d: %v", c.version, err)
 						}
 					})
-				case owe:
-					updates = writePhase(t, tx, c.writer, func(b *store.WriteBatch) { ClearExcerpts(b, document) })
 				}
 			})
 			after := documentRows(t, database.Pool, document)
@@ -769,9 +736,6 @@ func TestARowIsWrittenOnlyWhenItIsOwedOrItsExcerptChanges(t *testing.T) {
 				if !slices.Equal(ids, c.moved) {
 					t.Errorf("RecordExcerpts answered %v as moved; want %v", ids, c.moved)
 				}
-			}
-			if woken != nil && !woken() {
-				t.Errorf("%s committed and dispatch_excerpts_owed was not notified: the reconciliation sleeps while the document's mentions are owed", c.writer)
 			}
 			if c.freshness != nil {
 				requireFreshness(t, database.Pool, c.writer, document, *c.freshness)

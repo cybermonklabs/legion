@@ -15,8 +15,6 @@ import (
 
 const needsHooks = "this test needs the keyword fill's test hooks: run it with -tags testhooks"
 
-var ErrSpecVectorsHeld = errors.New("a sweep that only -tags testhooks compiles")
-
 func SweepToEnd(context.Context, *store.Store) (SpecVectorSweep, error) {
 	return SpecVectorSweep{}, errors.New(needsHooks)
 }

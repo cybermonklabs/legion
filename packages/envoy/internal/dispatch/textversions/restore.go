@@ -196,12 +196,12 @@ func (f *filler) restoreTx(ctx context.Context, write func(pgx.Tx) error) error 
 	if err := lockCursorRow(ctx, tx); err != nil {
 		return err
 	}
-	narrowing, err := narrowingProcesses(ctx, tx)
+	live, err := processes.Live(ctx, tx)
 	if err != nil {
-		return err
+		return fmt.Errorf("keyword spec vector restore: %w", err)
 	}
-	if len(narrowing) > 0 {
-		return &RestoreRefusedError{Processes: narrowing}
+	if len(live) > 0 {
+		return &RestoreRefusedError{Processes: live}
 	}
 	if err := write(tx); err != nil {
 		return err
@@ -222,19 +222,4 @@ func lockCursorRow(ctx context.Context, tx pgx.Tx) error {
 			return nil
 		}
 	}
-}
-
-func narrowingProcesses(ctx context.Context, tx pgx.Tx) ([]processes.Process, error) {
-	earlier, err := processes.EarlierKeywordSpecVectors(ctx, tx)
-	if err != nil {
-		return nil, fmt.Errorf("keyword spec vector restore: %w", err)
-	}
-	if earlier {
-		return nil, nil
-	}
-	narrowing, err := processes.NarrowingKeywordVersions(ctx, tx)
-	if err != nil {
-		return nil, fmt.Errorf("keyword spec vector restore: %w", err)
-	}
-	return narrowing, nil
 }

@@ -15171,7 +15171,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	go	["TestAWriteWithoutANeedsChangeAnswersNoNeedsChange"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestAWriteWithoutANeedsChangeAnswersNoNeedsChange"]]
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	go	["TestAnAgentsReopenOfAClosedChildIsRefused"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestAnAgentsReopenOfAClosedChildIsRefused"]]
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	go	["TestAnAskRepairDeadlineKeepsItsRefusalAndDeadlineInTheLog"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestAnAskRepairDeadlineKeepsItsRefusalAndDeadlineInTheLog"]]
-//packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	go	["TestAnEqualMoveRefusedBesideAnEarlierReleaseSettlesNothingOfAClose"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestAnEqualMoveRefusedBesideAnEarlierReleaseSettlesNothingOfAClose"]]
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	go	["TestAnIntervalRepairSweepsOnlyTheDocumentsMarkedSinceItsLastPass"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestAnIntervalRepairSweepsOnlyTheDocumentsMarkedSinceItsLastPass"]]
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	go	["TestAnIssueWriteKeepsAnUpdatedAtAheadOfItsClock"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestAnIssueWriteKeepsAnUpdatedAtAheadOfItsClock"]]
 //packages/envoy/internal/dispatch/api/tests/issuestate:issuestate_test	go	["TestAnUnchangedHolderKeepsItsTime"]	300	["//packages/envoy/internal/dispatch/api/tests/issues:issues_test","go",["TestAnUnchangedHolderKeepsItsTime"]]
@@ -21596,7 +21595,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestAJoinARejoinAndAPruneEachNotifyMembership"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestALapsedHeartbeatChecksTheKeysAgainBeforeTheProcessCountsAsLive"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestALiveRowsHeartbeatChecksNoPeer"]	300	-
-//packages/envoy/internal/dispatch/processes:processes_test	go	["TestAProcessRecordsThatItReadsDeltaRows"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestAPrunedRowIsWrittenAgainUnlessALivePeerDoesNotShareTheKeys"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestARefreshAndALapsedHeartbeatAtOnceBothFinish"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestARefreshWritesTheSchemaNumbersTheProcessServesNow"]	300	-
@@ -21606,16 +21604,9 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestARowAtTheDefaultsPredatesTheFleetColumns"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestDeregisterDeletesTheRow"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestDeregisterJoinsAHeartbeatCancelledBeforeRollback"]	300	-
-//packages/envoy/internal/dispatch/processes:processes_test	go	["TestEarlierKeywordSpecVectorsCountsARowOfAnEarlierBuildUntilItIsPruned"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned"]	300	-
-//packages/envoy/internal/dispatch/processes:processes_test	go	["TestExcerptRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas"]	300	-
-//packages/envoy/internal/dispatch/processes:processes_test	go	["TestExcerptsOwedByRowIsTrueOnlyWhileAProcessOfABuildBeforeTheOwedRowIsLive"]	300	-
-//packages/envoy/internal/dispatch/processes:processes_test	go	["TestKeywordRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestLiveCountsAHeartbeatWithinFifteenSecondsOfTheDatabaseClock"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestLiveGoingRunShapeSerializesWithRegistration"]	300	-
-//packages/envoy/internal/dispatch/processes:processes_test	go	["TestMergeableBarrierFollowsRegistryAdmissionAndCleanup"]	300	-
-//packages/envoy/internal/dispatch/processes:processes_test	go	["TestNarrowingKeywordVersionsNamesTheLiveProcessesOfThisBuild"]	300	-
-//packages/envoy/internal/dispatch/processes:processes_test	go	["TestPruneAnswersTheProcessRowsItDeletesWithTheirVersionFormsRows"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestRegisterRecordsTheProcessAsLive"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestRegisterRefusesAKeySetALivePeerDoesNotShare"]	300	-
@@ -21623,7 +21614,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestRegistersWaitEndsWithItsContextAtARefusedAdmissionsRollback"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestRegistersWaitEndsWithItsContextDuringAStatementsWrite"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestRegistrationRenewsItsBuildsServingStart"]	300	-
-//packages/envoy/internal/dispatch/processes:processes_test	go	["TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestRegistrationWritesNothingWhileItsPreconditionFails"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestTheFleetColumnsRoundTripThroughRegisterAndLive"]	300	-
 //packages/envoy/internal/dispatch/processes:processes_test	go	["TestTheHeartbeatKeepsARegisteredProcessLive"]	300	-
@@ -21806,7 +21796,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestARunsChangedByRunFromADocumentIsListedInBothDirectionsAndCounted"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestASecondAnswerReplacesTheAnswerPart"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestASecondAnswererGetsAnAnswerPartOfTheirOwn"]	900	-
-//packages/envoy/internal/dispatch/refs:refs_test	go	["TestASecondOweWritesNoOwedRowAndStillWakes"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestAThirtyThirdVersionEvictsTheOneReadLeastRecently"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestATruncateOfTheMarksPastTheGuardLeavesAnOlderUnitNothingToStore"]	900	-
@@ -21845,7 +21834,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestBlockNumberReadsAMintedID"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestBlockTextsReadsEachBlockAsTheOneItemReadsDo"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestCausedTakesTheStoreLockOrder"]	900	-
-//packages/envoy/internal/dispatch/refs:refs_test	go	["TestClearExcerptsWaitsForARecordInFlight"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestCountedChangesNameTheIssueOfAChangedContentTarget"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestCountedChangesNamesCitedDocumentsWithinTheCap"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments"]	900	-
@@ -23270,9 +23258,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/textversions:textversions_test	go	["TestTheRestoreWritesInBatchesWithinItsBounds"]	300	-
 //packages/envoy/internal/dispatch/textversions:textversions_test	go	["TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion"]	300	-
 //packages/envoy/internal/dispatch/textversions:textversions_test	go	["TestTheSpecVectorPassNarrowsInBatchesAndBlocksNoReadOrWrite"]	300	-
-//packages/envoy/internal/dispatch/textversions:textversions_test	go	["TestTheSpecVectorPassNarrowsOnlyWithNoEarlierBuildOnFreshAndUpgradedSchemas"]	300	-
 //packages/envoy/internal/dispatch/textversions:textversions_test	go	["TestTheSpecVectorPassWritesNothingOnceItsHoldIsLost"]	300	-
-//packages/envoy/internal/dispatch/textversions:textversions_test	go	["TestTheSpecVectorPassWritesNothingWhileAnEarlierBuildServes"]	300	-
 //packages/envoy/internal/dispatch/textversions:textversions_test	go	["TestTheSpecVectorSweepNamesAVectorThatChanged"]	300	-
 //packages/envoy/internal/dispatch/textversions:textversions_test	go	["TestTheSweepStoresAReplacedIssueVersionsSpecVectorOnce"]	300	-
 //packages/envoy/internal/dispatch/versions:versions_test	go	["TestAVersionRowReadsItsMarkdownWhateverItsFormRowHolds"]	300	-

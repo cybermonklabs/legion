@@ -447,14 +447,9 @@ func TestMergeableRefreshCountsOnlyLivePrintBarriers(t *testing.T) {
 	}
 	var expired string
 	if err := r.pool.QueryRow(t.Context(), `
-		insert into server_processes (instance, signing_keys, heartbeat_at, owner_lock_protocol)
-		values (gen_random_uuid(), '{key}', clock_timestamp() - interval '1 hour', $1)
-		returning instance::text`, store.OwnerLockProtocol).Scan(&expired); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.pool.Exec(t.Context(), `
-		insert into server_process_mergeable_barriers (instance, read_since) values ($1, $2)`,
-		expired, newerBarrier); err != nil {
+		insert into server_processes (instance, signing_keys, heartbeat_at, owner_lock_protocol, mergeable_read_since)
+		values (gen_random_uuid(), '{key}', clock_timestamp() - interval '1 hour', $1, $2)
+		returning instance::text`, store.OwnerLockProtocol, newerBarrier).Scan(&expired); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.pool.Exec(t.Context(), `
@@ -515,16 +510,14 @@ func TestOffReconcilerRepairsForALivePrintProcess(t *testing.T) {
 				values ('acme/widgets', 7, 'head-7', 'head-7', 'main', $1)`, oldRead); err != nil {
 				t.Fatal(err)
 			}
-			var instance string
-			if err := r.pool.QueryRow(t.Context(), `
-				insert into server_processes (instance, signing_keys, owner_lock_protocol)
-				values (gen_random_uuid(), '{key}', $1) returning instance::text`, store.OwnerLockProtocol).Scan(&instance); err != nil {
-				t.Fatal(err)
-			}
+			var published *time.Time
 			if livePrint {
-				if _, err := r.pool.Exec(t.Context(), `insert into server_process_mergeable_barriers (instance, read_since) values ($1, $2)`, instance, barrier); err != nil {
-					t.Fatal(err)
-				}
+				published = &barrier
+			}
+			if _, err := r.pool.Exec(t.Context(), `
+				insert into server_processes (instance, signing_keys, owner_lock_protocol, mergeable_read_since)
+				values (gen_random_uuid(), '{key}', $1, $2)`, store.OwnerLockProtocol, published); err != nil {
+				t.Fatal(err)
 			}
 			pull := windowTestPull(7, "main")
 			pull["mergeable"] = "MERGEABLE"

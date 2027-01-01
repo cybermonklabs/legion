@@ -39,7 +39,7 @@ var _ = declareTool(200, DispatchTool{
 		}},
 		{Name: "repo", Kind: ToolFieldString, Description: "Target repository as owner/name. An empty string restores inheritance from a same-project ancestor or the project's default."},
 		{Name: "due_date", Kind: ToolFieldString, Nullable: true, Description: "Due date as YYYY-MM-DD. Past dates are accepted. Clear with --clear-due-date in the CLI or JSON null in a tool call."},
-		{Name: "before", Kind: ToolFieldString, Description: "In the CLI, move directly above this visible issue, in any project. With after, place it between the two. Use nonempty keys for other issues you can see. When using both flags, give the neighbors in board order. On RANK_CONTENDED, read the board and retry. The place may have changed, or an older server may reject a tie between neighbors."},
+		{Name: "before", Kind: ToolFieldString, Description: "In the CLI, move directly above this visible issue, in any project. With after, place it between the two. Use nonempty keys for other issues you can see. When using both flags, give the neighbors in board order. On RANK_CONTENDED, read the board and retry: the place kept changing during the move."},
 		{Name: "after", Kind: ToolFieldString, Description: "In the CLI, move directly below this visible issue, in any project. See before for the rules for both flags."},
 	},
 	Example: json.RawMessage("{\"issue\":\"DSP-1\",\"priority\":1,\"before\":\"DSP-2\"}"),

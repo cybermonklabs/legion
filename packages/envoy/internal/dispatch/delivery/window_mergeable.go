@@ -72,9 +72,8 @@ func (r *WindowReconcile) readStaleMergeability(ctx context.Context, cost *windo
 	rows, err := r.pool.Query(ctx, `
 		with cutoff as materialized (
 			select greatest($2::timestamptz, (
-				select max(b.read_since) from server_processes p
-				join server_process_mergeable_barriers b on b.instance = p.instance
-				where p.heartbeat_at > now() - make_interval(secs => $4))) as read_since
+				select max(mergeable_read_since) from server_processes
+				where heartbeat_at > now() - make_interval(secs => $4))) as read_since
 		)
 		select f.repo, h.number, h.head_sha, h.base_ref
 		from pull_request_heads h

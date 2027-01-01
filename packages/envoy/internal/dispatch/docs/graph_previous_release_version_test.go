@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -678,9 +677,6 @@ func registerProcess(t *testing.T, database *store.Store, commit string) func() 
 		}
 	})
 	testcleanup.Add(t, deregister)
-	if !processestest.ExcerptRegistrationExists(t, database, registration.ID) {
-		t.Fatalf("the process serving commit %q registered with no row in server_process_excerpts_owed_by_document", commit)
-	}
 	return deregister
 }
 

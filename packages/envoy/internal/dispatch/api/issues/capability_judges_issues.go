@@ -116,9 +116,6 @@ func (s *Server) JudgeIssueWrite(ctx context.Context, q core.Queryer, caller cor
 	}
 	var closeEdit *core.CloseBasisEdit
 	if read.OrdinaryClose() {
-		if err := issuekit.ProbeEqualMove(ctx, q, call); err != nil {
-			return nil, err
-		}
 		moveAtCall := closeMoveAtCall(call)
 		if err := issuekit.RefuseP0BeforeSettlement(ctx, q, call.Writer, key, read.P0()); err != nil {
 			return nil, err
