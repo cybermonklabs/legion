@@ -5,10 +5,16 @@
       "items": {
         "type": "integer"
       },
-      "type": "array"
+      "type": [
+        "array",
+        "null"
+      ]
     },
     "reason": {
-      "type": "string"
+      "type": [
+        "null",
+        "string"
+      ]
     },
     "works": {
       "items": {
