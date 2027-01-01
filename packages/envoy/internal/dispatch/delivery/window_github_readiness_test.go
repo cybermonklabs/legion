@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,12 +18,34 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// gitAsGitHub is s with Dispatch's git worker's answer, at s's main, for each pull request whose
+// GitHub facts answer MERGEABLE (clean) or CONFLICTING (a conflict), as the window's pass sets it
+// (mergewindow.GitConflict): these tests' fixtures give the conflict with main as GitHub's answer,
+// and the loader leaves the worker's answer to the pass. Any other answer stays no answer.
+func gitAsGitHub(s mergewindow.Snapshot) mergewindow.Snapshot {
+	s.PullRequests = slices.Clone(s.PullRequests)
+	for k := range s.PullRequests {
+		p := &s.PullRequests[k]
+		o := p.GitHubReadiness
+		if o == nil {
+			continue
+		}
+		verdict := map[string]conflicts.Verdict{mergewindow.MergeableYes: conflicts.VerdictClean,
+			mergewindow.MergeableConflicting: conflicts.VerdictChangeConflictsBase}[o.Conflict]
+		if verdict != "" {
+			p.GitConflict = &mergewindow.GitConflict{Head: p.Head, Base: s.BaseSHA, Branch: s.DefaultBranch, Verdict: verdict}
+		}
+	}
+	return s
+}
 
 func newReadinessTestReconcile(t *testing.T, repos ...string) (*WindowReconcile, *windowTestGitHub) {
 	t.Helper()

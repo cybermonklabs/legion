@@ -758,6 +758,7 @@ type Harness struct {
 	readsOnClock bool
 	readsHeads   bool
 	mergeBot     bool
+	gitAnswers   *gitAnswers
 }
 
 // Option configures a Harness NewHarness builds.
@@ -805,14 +806,15 @@ func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness
 	t.Helper()
 	cieventstest.ServeForTest(t, database.Pool)
 	origin := NewOrigin(t)
-	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), origin.URL(), 4))
+	answers := &gitAnswers{next: conflicts.NewHandler(t.TempDir(), origin.URL(), 4)}
+	worker := httptest.NewServer(answers)
 	t.Cleanup(worker.Close)
 	gh := &GitHub{t: t, pulls: map[int]Pull{}, base: origin.SHA("main"), checks: "write", nextRun: 1000, runs: map[int64]string{}, requiredChecks: []string{"ci-ok"},
 		requiredCheckApps: map[string][]int64{"ci-ok": {RequiredCheckApp}, checknames.MergeWindowCheck: {1}},
 		headRollups:       map[string][]mergewindow.GitHubCheckEvidence{},
 		mergeRollups:      map[[2]string][]mergewindow.GitHubCheckEvidence{}, reviewDue: map[int]bool{}}
 	h := &Harness{t: t, Store: database, Origin: origin, GitHub: gh, CI: &CIRecords{heads: map[string]cievents.Head{}, absent: map[string]bool{}, refused: map[string]bool{}, observed: gh},
-		Clock: clocktest.Held(), heads: map[int]*headRow{}}
+		Clock: clocktest.Held(), heads: map[int]*headRow{}, gitAnswers: answers}
 	h.reader = h.CI
 	for _, option := range options {
 		option(h)

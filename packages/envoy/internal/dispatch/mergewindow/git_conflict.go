@@ -43,29 +43,7 @@ func (e *Evaluator) askBase(ctx context.Context, repo, token string, by time.Tim
 	if s.Unread != "" || s.BaseSHA == "" || s.DefaultBranch == "" {
 		return s, answers, true
 	}
-	got := map[int]GitConflict{}
-	at := map[conflicts.Question][]int{}
-	var questions []conflicts.Question
-	for i, p := range w.prs {
-		p.GitConflict = nil
-		if p.Head == "" || !w.trunkKnown[i] || w.chain[i] == nil ||
-			GitHubAdmission(p, w.bases[p.BaseRef], s.Producer, s.Admission).Fact != UnreadMergeability {
-			continue
-		}
-		if w.trunk[i] != s.DefaultBranch {
-			got[p.Number] = GitConflict{Head: p.Head, Cause: fmt.Sprintf("the git worker merges only into %s", s.DefaultBranch)}
-			continue
-		}
-		below := ""
-		if chain := w.chain[i]; len(chain) > 1 {
-			below = w.prs[chain[len(chain)-2]].Head
-		}
-		q := conflicts.Question{Below: below, Head: p.Head, Protected: s.BaseSHA}
-		if at[q] == nil {
-			questions = append(questions, q)
-		}
-		at[q] = append(at[q], i)
-	}
+	questions, at, got := w.baseAsks()
 	key := func(q conflicts.Question) ConflictKey {
 		return ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
 	}
@@ -158,8 +136,46 @@ func (e *Evaluator) askBase(ctx context.Context, repo, token string, by time.Tim
 		}
 	}
 	cost.baseAnswered, cost.baseFailed = len(questions)-failed, failed
+	return withGitAnswers(s, got), answers, failed == 0
+}
+
+// baseAsks is each question askBase asks, in the window's order, the places in w.prs of the pull
+// requests each asks of, and, by number, the answer of each pull request it cannot ask, with only
+// its cause: it asks only of a pull request whose GitHub facts would otherwise have it wait for
+// this answer (UnreadMergeability), and it cannot ask of one into another trunk.
+func (w *window) baseAsks() ([]conflicts.Question, map[conflicts.Question][]int, map[int]GitConflict) {
+	s := w.s
+	got := map[int]GitConflict{}
+	at := map[conflicts.Question][]int{}
+	var questions []conflicts.Question
+	for i, p := range w.prs {
+		p.GitConflict = nil
+		if p.Head == "" || !w.trunkKnown[i] || w.chain[i] == nil ||
+			GitHubAdmission(p, w.bases[p.BaseRef], s.Producer, s.Admission).Fact != UnreadMergeability {
+			continue
+		}
+		if w.trunk[i] != s.DefaultBranch {
+			got[p.Number] = GitConflict{Head: p.Head, Cause: fmt.Sprintf("the git worker merges only into %s", s.DefaultBranch)}
+			continue
+		}
+		below := ""
+		if chain := w.chain[i]; len(chain) > 1 {
+			below = w.prs[chain[len(chain)-2]].Head
+		}
+		q := conflicts.Question{Below: below, Head: p.Head, Protected: s.BaseSHA}
+		if at[q] == nil {
+			questions = append(questions, q)
+		}
+		at[q] = append(at[q], i)
+	}
+	return questions, at, got
+}
+
+// withGitAnswers is s with each pull request's answer in got, by number, set where it was given at
+// the pull request's head.
+func withGitAnswers(s Snapshot, got map[int]GitConflict) Snapshot {
 	if len(got) == 0 {
-		return s, answers, true
+		return s
 	}
 	s.PullRequests = slices.Clone(s.PullRequests)
 	for k := range s.PullRequests {
@@ -168,5 +184,5 @@ func (e *Evaluator) askBase(ctx context.Context, repo, token string, by time.Tim
 			p.GitConflict = &g
 		}
 	}
-	return s, answers, failed == 0
+	return s
 }

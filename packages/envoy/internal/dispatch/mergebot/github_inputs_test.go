@@ -100,6 +100,7 @@ func TestMergeBotReadyFromGitHubInputs(t *testing.T) {
 				HeadChecks:  &mergewindow.GitHubReadinessChecks{Commit: p.Head, Contexts: tc.runs},
 				MergeChecks: &mergewindow.GitHubReadinessChecks{Commit: "merge-commit"},
 			}
+			mergewindowtest.SetGitClean(&p, botBaseSHA)
 			got := mergebot.Ready(p, freeAdmission(p), acceptedIssueResults(), botBranch, botBaseSHA, 0)
 			if got.Ready != tc.want {
 				t.Errorf("Ready = %+v; want ready=%v", got, tc.want)

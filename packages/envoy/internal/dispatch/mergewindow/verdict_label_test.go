@@ -180,7 +180,7 @@ func TestMergeWindowPeerReadKeepsHeldLabel(t *testing.T) {
 	r.requireHeld(t, "confirmed hold", 2, 1)
 	requireWrites(t, "confirmed hold", labels, "add "+mergewindowtest.Repo+" #2")
 
-	r.h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableUnknown })
+	r.h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.ReviewDecision = "" })
 	r.pass(true)
 	if v, ok := r.verdict(t, 2); !ok || v.Kind != mergewindow.NotJudged {
 		t.Fatalf("pending peer verdict = %+v (judged %t); want no current judgement", v, ok)

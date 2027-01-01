@@ -144,7 +144,7 @@ func TestObservedWindowSnapshotSkipsLegacyEligibilityReads(t *testing.T) {
 	if p.Number != 7 || p.Head != "head-7" || s.BaseSHA != "base" {
 		t.Fatalf("observed the wrong pull request or base: %+v, base=%q", p, s.BaseSHA)
 	}
-	if got := mergewindow.GitHubAdmission(p, s.BaseSHA, mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission); !got.Ready {
+	if got := mergewindow.GitHubAdmission(gitAsGitHub(s).PullRequests[0], s.BaseSHA, mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission); !got.Ready {
 		t.Fatalf("the observed approval did not pass without local votes: %+v", got)
 	}
 	t.Run("retained_rows_do_not_change_snapshot", func(t *testing.T) {
@@ -184,7 +184,7 @@ func TestObservedWindowSnapshotSkipsLegacyEligibilityReads(t *testing.T) {
 		if len(after.PullRequests) != 1 || !reflect.DeepEqual(p, after.PullRequests[0]) {
 			t.Fatalf("rollback rows changed the pull request sent to the evaluator: before %+v, after %+v", p, after.PullRequests)
 		}
-		if got := mergewindow.GitHubAdmission(after.PullRequests[0], after.BaseSHA, mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission); !got.Ready || !got.Since.IsZero() {
+		if got := mergewindow.GitHubAdmission(gitAsGitHub(after).PullRequests[0], after.BaseSHA, mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission); !got.Ready || !got.Since.IsZero() {
 			t.Fatalf("rollback rows changed readiness or supplied an approval time: %+v", got)
 		}
 	})

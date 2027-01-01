@@ -4,9 +4,11 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -24,17 +26,24 @@ func TestMergeWindowReadyFromFacts(t *testing.T) {
 	// GitHub keeps its answer on the main that a sibling's squash merge replaced: CONFLICTING, or
 	// UNKNOWN where its test merge commit stays on the old main (the collector's reading of live run
 	// 20270101T061747Z-7961306c2fcb-e838), each with no test merge commit at this head and main. The
-	// head merges clean with the new main, and its required checks passed at the head.
+	// head merges clean with the new main, and its required checks passed at the head; the rules
+	// also require merge-bot and Legion merge order, the bot's and the window's own checks, neither
+	// with a run at the head.
 	t.Run("git_clean_github_conflicting", func(t *testing.T) {
 		t.Parallel()
 		for _, answer := range []string{mergewindow.MergeableConflicting, "UNKNOWN"} {
 			t.Run(answer, func(t *testing.T) {
 				t.Parallel()
 				r := newReadyFacts(t, map[string]string{"m.txt": "main\n"})
+				requireOwnChecks(r.h)
 				r.read(t, answer)
 				pr, readiness := r.pass(t)
 				if o := pr.GitHubReadiness; o == nil || o.Conflict != answer || o.MergeChecks != nil {
 					t.Fatalf("setup: GitHub's facts of #1 are %+v; want its conflict result %s with no test merge commit", o, answer)
+				}
+				requireOwnChecksUnrun(t, pr)
+				if g := pr.GitConflict; g == nil || g.Head != r.head || g.Base != r.main || g.Verdict != conflicts.VerdictClean {
+					t.Fatalf("the pass's git answer for #1 is %+v; want clean at head %.12s and main %.12s", g, r.head, r.main)
 				}
 				if !readiness.Ready || readiness.Basis != "GitHub approved" {
 					t.Fatalf("the window's readiness of #1, which merges clean with main %.12s, is %+v; want ready as GitHub approved",
@@ -79,6 +88,29 @@ func TestMergeWindowReadyFromFacts(t *testing.T) {
 			t.Fatalf("the window judged #1 %v; want NotJudged", kind)
 		}
 	})
+}
+
+// requireOwnChecks has the rules require merge-bot from the bot's App and Legion merge order from
+// the window's, the harness's App 1, beside ci-ok.
+func requireOwnChecks(h *mergewindowtest.Harness) {
+	h.RequireChecks("ci-ok", checknames.MergeBotCheck, checknames.MergeOrderCheck)
+	h.PinChecks(mergewindow.MergeBotApp, checknames.MergeBotCheck)
+	h.PinChecks(1, checknames.MergeOrderCheck)
+}
+
+// requireOwnChecksUnrun fails unless pr's facts require merge-bot and Legion merge order and hold no
+// run of either at the head.
+func requireOwnChecksUnrun(t *testing.T, pr mergewindow.PullRequest) {
+	t.Helper()
+	o := pr.GitHubReadiness
+	for _, name := range []string{checknames.MergeBotCheck, checknames.MergeOrderCheck} {
+		if o.Rules == nil || !slices.Contains(o.Rules.Required, name) {
+			t.Fatalf("setup: the rules of #1 do not require %s: %+v", name, o.Rules)
+		}
+		if o.HeadChecks == nil || slices.ContainsFunc(o.HeadChecks.Contexts, func(c mergewindow.GitHubCheckEvidence) bool { return c.Name == name }) {
+			t.Fatalf("setup: #1's checks at its head are %+v; want them read, with no run of %s", o.HeadChecks, name)
+		}
+	}
 }
 
 // readyFacts is a harness whose pull request #1 holds every readiness fact but its conflict with

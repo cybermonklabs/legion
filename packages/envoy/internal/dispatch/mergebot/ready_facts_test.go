@@ -6,7 +6,9 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -25,16 +27,28 @@ func TestMergeBotReadyFromFacts(t *testing.T) {
 	// GitHub keeps its answer on the main that a sibling's squash merge replaced, with no test merge
 	// commit at this head and main: CONFLICTING, or UNKNOWN as the collector reads a test merge commit
 	// left on the old main (live run 20270101T061747Z-7961306c2fcb-e838). The head merges clean with
-	// the new main.
+	// the new main. Its required checks passed at the head, and the rules also require merge-bot and
+	// Legion merge order, the bot's and the window's own checks, neither with a run at the head; the
+	// window posts from Dispatch's App, here the harness's App 1.
 	t.Run("git_clean_github_conflicting", func(t *testing.T) {
 		t.Parallel()
 		for _, answer := range []string{mergewindow.MergeableConflicting, "UNKNOWN"} {
 			t.Run(answer, func(t *testing.T) {
 				t.Parallel()
-				w := newGitFactsWindow(t, map[string]string{"m.txt": "main\n"})
-				g, pr, _ := w.judge(t, answer)
+				w := newGitFactsWindow(t, map[string]string{"m.txt": "main\n"}, requireOwnChecks)
+				g, pr, s := w.judge(t, answer)
 				if o := pr.GitHubReadiness; o == nil || o.Conflict != answer || o.MergeChecks != nil {
 					t.Fatalf("setup: GitHub's facts of #1 are %+v; want its conflict result %s with no test merge commit", o, answer)
+				}
+				for _, name := range []string{checknames.MergeBotCheck, checknames.MergeOrderCheck} {
+					o := pr.GitHubReadiness
+					if !slices.Contains(o.Rules.Required, name) || o.HeadChecks == nil ||
+						slices.ContainsFunc(o.HeadChecks.Contexts, func(c mergewindow.GitHubCheckEvidence) bool { return c.Name == name }) {
+						t.Fatalf("setup: #1's rules %+v and head checks %+v; want %s required with no run", o.Rules, o.HeadChecks, name)
+					}
+				}
+				if r := readyAtPass(pr, s); !r.Ready {
+					t.Fatalf("the bot's readiness of #1 is %+v; want ready", r)
 				}
 				if !slices.Equal(botMembers(g), []int{1}) || len(g.LeftOut) != 0 {
 					t.Fatalf("the group on main %.12s holds %v and leaves out\n%s\nwant #1, which merges clean with it",
@@ -100,6 +114,20 @@ func TestMergeBotGroupTakesEachHeadByTheGitWorkersAnswer(t *testing.T) {
 	}
 	if !slices.Equal(botMembers(g), []int{1}) {
 		t.Fatalf("the group on main %.12s holds %v and leaves out\n%s\nwant #1 alone", w.main, botMembers(g), leftOutText(g.LeftOut))
+	}
+}
+
+// requireOwnChecks has the rules require merge-bot from the bot's App and Legion merge order from
+// the window's, beside ci-ok, and has the window post from Dispatch's App, the harness's App 1.
+func requireOwnChecks(w *botWindow) {
+	w.h.RequireChecks("ci-ok", checknames.MergeBotCheck, checknames.MergeOrderCheck)
+	w.h.PinChecks(mergewindow.MergeBotApp, checknames.MergeBotCheck)
+	w.h.PinChecks(1, checknames.MergeOrderCheck)
+	load := w.h.Evaluator.Load
+	w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		s, err := load(ctx, repo, now)
+		s.Producer.DispatchApp = s.Producer.App
+		return s, err
 	}
 }
 

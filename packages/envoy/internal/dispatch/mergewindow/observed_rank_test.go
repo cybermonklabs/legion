@@ -22,6 +22,7 @@ func observedRankStack() Snapshot {
 				Head: head, BaseRef: base, Base: baseHead, Review: "APPROVED", Conflict: MergeableYes,
 				Rules: &GitHubReadinessRules{Ref: "main", Checks: BranchRules{Read: true}},
 			},
+			GitConflict: &GitConflict{Head: head, Verdict: conflicts.VerdictClean},
 		}
 	}
 	bottom := pull(1, "bottom", "one", "main", "90")

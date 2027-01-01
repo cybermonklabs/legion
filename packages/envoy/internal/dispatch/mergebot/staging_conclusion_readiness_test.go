@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
@@ -223,6 +224,7 @@ func testStagingPeerRead(t *testing.T, expires bool) {
 	peer := w.h.Commit(w.h.Origin.SHA("main"), "conflict with the shared head", map[string]string{"p.txt": "peer\n"})
 	w.h.OpenLinked(3, "ACME-3", peer, "b3", "main")
 	w.h.GitHub.Edit(3, func(p *mergewindowtest.Pull) { p.Mergeable = "UNKNOWN" })
+	w.h.AnswerGit(peer, conflicts.VerdictError)
 	w.h.Approve(3, peer)
 	w.h.Settle(3, peer)
 	w.h.Reconcile()
@@ -257,6 +259,7 @@ func testStagingPeerRead(t *testing.T, expires bool) {
 
 	if !expires {
 		w.h.GitHub.Edit(3, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableConflicting })
+		w.h.AnswerGit(peer, conflicts.VerdictChangeConflictsBase)
 		w.h.Reconcile()
 		w.h.Pass()
 		w.bot.Step(t.Context())

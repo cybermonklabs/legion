@@ -71,6 +71,9 @@ func TestMergeBotReadyRequiresTheCodeOwnersApproval(t *testing.T) {
 			observedCheck(p, "legion-verdict").Conclusion = "FAILURE"
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCheckNotPassed, Check: "legion-verdict"}},
 	})
+	// R1 leaves the window's own check out of readiness, whoever reads it: the window posts Legion
+	// merge order from Dispatch's App (Producer.DispatchApp), so a rule that takes it from that App
+	// alone holds nothing for the bot either. A check of that name pinned to another App counts.
 	t.Run("a required check named Legion merge order with no run at its head", func(t *testing.T) {
 		p := readyPull(7, 1)
 		o := p.GitHubReadiness
@@ -81,6 +84,14 @@ func TestMergeBotReadyRequiresTheCodeOwnersApproval(t *testing.T) {
 			t.Fatalf("the window did not exempt its own pinned check: %+v", got)
 		}
 		in := botInput([]mergewindow.PullRequest{p}, 50)
+		in.Snapshot.Producer.DispatchApp = windowApp
+		g := mergebot.Build(in)
+		if members := botMembers(g); len(members) != 1 || members[0] != 7 || len(g.LeftOut) != 0 {
+			t.Fatalf("the group holds %v and leaves out %+v, want #7: the window's own check holds nothing", members, g.LeftOut)
+		}
+		o.Rules.Checks.CheckApps[checknames.MergeOrderCheck] = []int64{windowApp + 1}
+		in = botInput([]mergewindow.PullRequest{p}, 50)
+		in.Snapshot.Producer.DispatchApp = windowApp
 		requireLeftOut(t, mergebot.Build(in), mergebot.LeftOut{Number: 7, Head: p.Head, Rank: p.Rank,
 			Reason: mergebot.LeftOutCheckNotPassed, Check: checknames.MergeOrderCheck})
 	})

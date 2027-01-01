@@ -29,7 +29,7 @@ func TestAnUnreadReviewDecisionDoesNotLoseANewSubject(t *testing.T) {
 	if len(s.PullRequests) != 1 || s.PullRequests[0].Number != 7 || s.PullRequests[0].Head != "head-7" {
 		t.Fatalf("the observation gap lost the open head: %+v", s.PullRequests)
 	}
-	for _, got := range mergewindow.Evaluate(s, nil).Admissions {
+	for _, got := range mergewindow.Evaluate(gitAsGitHub(s), nil).Admissions {
 		if got.Number == 7 && got.Kind == mergewindow.Free {
 			t.Fatalf("the open head received an admission without a review decision: %+v", got)
 		}

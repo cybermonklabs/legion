@@ -345,6 +345,7 @@ func readinessSnapshotOfSeven(t *testing.T, ctx context.Context, r *WindowReconc
 	if err != nil {
 		t.Fatal(err)
 	}
+	s = gitAsGitHub(s)
 	i := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 7 })
 	if i < 0 {
 		t.Fatalf("the snapshot holds no #7: %+v", s.PullRequests)

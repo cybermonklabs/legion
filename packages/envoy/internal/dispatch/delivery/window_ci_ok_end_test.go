@@ -90,6 +90,7 @@ func TestTheMergeBotTakesACIOKSuccessFromAfterTheEvidenceEndFromTheWindowsChecks
 						HeadChecks:  &mergewindow.GitHubReadinessChecks{Commit: pr.Head},
 						MergeChecks: &mergewindow.GitHubReadinessChecks{Commit: "test-merge"},
 					}
+					pr = pr.WithGitClean()
 					for _, name := range pr.SuccessfulChecks {
 						pr.GitHubReadiness.HeadChecks.Contexts = append(pr.GitHubReadiness.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{Name: name, App: 15368, Run: 1, State: "COMPLETED", Conclusion: "SUCCESS"})
 					}
