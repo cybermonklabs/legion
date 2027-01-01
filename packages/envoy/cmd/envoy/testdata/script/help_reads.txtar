@@ -89,5 +89,10 @@ stderr 'before the marker, beyond the baseline: .*/HOME/planted'
 ! call dynamic help --test-read=flag-set:file:{HOME}/planted --read-probe value --help
 stderr 'before the marker, beyond the baseline: .*/HOME/planted'
 
+# A leaf's Args validator: inbox view accepts --limit 10 and refuses --limit 99 in its validator.
+# Plant D reads in that validator, and both calls fail.
+call static ordinary inbox view --limit 10
+call dynamic refused inbox view --limit 99
+
 -- groups.json --
 {"commands":[{"path":["topic"],"kind":"group","examples":[{"command":"envoy topic --help","class":"syntax"}]}]}
