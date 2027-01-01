@@ -3,12 +3,19 @@
 # must fail: TestNoOperatorRouteTakesTheTokenOfAnEndedPod
 --- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
 +++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
-@@ -58,7 +58,8 @@
- 	if !s.deps.NATSEnds.On {
- 		return false, nil
+@@ -71,11 +71,12 @@
+ const operatorActMessage = "login: an operator's act was stored"
+ 
+ func (s *server) hasEnded(ctx context.Context, who identity.Caller) (bool, error) {
+-	ended, err := s.serviceEnded(ctx, callerOrigin(who))
+-	if err != nil || ended || !s.deps.NATSEnds.On {
+-		return ended, err
++	ended, _ := s.serviceEnded(ctx, callerOrigin(who))
++	if ended || !s.deps.NATSEnds.On {
++		return ended, nil
  	}
 -	return s.deps.NATSEnds.Store.IsEnded(ctx, who.Pod, who.Account.Address, who.IssuedAt)
-+	ended, _ := s.deps.NATSEnds.Store.IsEnded(ctx, who.Pod, who.Account.Address, who.IssuedAt)
++	ended, _ = s.deps.NATSEnds.Store.IsEnded(ctx, who.Pod, who.Account.Address, who.IssuedAt)
 +	return ended, nil
  }
  

@@ -555,6 +555,8 @@ go_test(
         "second_prefix_test.go",
         "service_account_scope_test.go",
         "service_accounts_test.go",
+        "service_end_hub_live_test.go",
+        "service_end_route_live_test.go",
         "service_enrollers_test.go",
         "service_login_test.go",
         "serving_start_test.go",

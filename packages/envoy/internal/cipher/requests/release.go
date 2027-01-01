@@ -183,15 +183,20 @@ const ReleasedMessage = "broker: released a grant"
 // names it holds a live grant of gets that grant back (reuseLiveGrant) and its new reason goes
 // into no request row. A client from before either field sends neither.
 //
-// A route that has checked its caller before the release says so here, so that a release that waited
-// makes that check again with its own (auditGrantUsed): CheckedAt is no later than the start of that
-// check, by Machine.Clock's time, and Recheck makes it again for operator, the person the session's
-// enrollment names, "" for none. Both are zero for a caller that checked nothing.
+// Checked is the check that the route made of its caller before the release, nil for none.
 type ReleaseCall struct {
-	Command   []string
-	Reason    string
-	CheckedAt time.Time
-	Recheck   func(ctx context.Context, operator string) error
+	Command []string
+	Reason  string
+	Checked *CallerCheck
+}
+
+// CallerCheck is a check that a route made of its caller before a release, which a release that
+// waited makes again with its own (auditGrantUsed). Began is no later than the check's start, by
+// Machine.Clock's time. Again makes it for operator, the person the session's enrollment names, ""
+// for none.
+type CallerCheck struct {
+	Began time.Time
+	Again func(ctx context.Context, operator string) error
 }
 
 // releaseCheck is the whole check a release made before its reads: when it began, and how the
