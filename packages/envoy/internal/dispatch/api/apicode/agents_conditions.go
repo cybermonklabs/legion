@@ -4,7 +4,7 @@ var (
 	// UnsubscribeRequestMissing is an {event_id} of PUT
 	// /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report that is malformed,
 	// unknown, of another session, or not an unsubscribe request.
-	UnsubscribeRequestMissing = Condition{"unsubscribe request missing"}
+	UnsubscribeRequestMissing = shared("unsubscribe request missing", UnsubscribeRequestNotFound)
 )
 
 var (

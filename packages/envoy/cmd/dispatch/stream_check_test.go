@@ -333,7 +333,7 @@ func readStreamCheckEvent(t *testing.T, database *store.Store, issue, kind strin
 	var row streamCheckEvent
 	if err := database.Pool.QueryRow(t.Context(), `
 		select id, published_at, attempt_count, publish_error, coalesce((payload ->> 'pending')::boolean, false)
-		from events where coalesce(issue_key, '') = $1 and type = $2`, issue, kind).
+		from event_delivery where coalesce(issue_key, '') = $1 and type = $2`, issue, kind).
 		Scan(&row.id, &row.published, &row.attempts, &row.failure, &row.pending); err != nil {
 		t.Fatalf("read %s event for %q: %v", kind, issue, err)
 	}

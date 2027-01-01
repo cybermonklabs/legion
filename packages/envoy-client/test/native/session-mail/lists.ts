@@ -114,7 +114,8 @@ export class Lists {
       },
       { context, scope, waiting: result.waiting, ...cameBack(current, scope) }
     );
-    if (written === undefined) return TRY_AGAIN;
+    if (written === undefined)
+      return this.handovers.isWakeFull(session) ? { ...TRY_AGAIN, gaps_full: true } : TRY_AGAIN;
     const waited = result.gaps.map((since) => ({ since }));
     if (view.wanted !== undefined) waited.push({ since: view.wanted.since });
     const gap =

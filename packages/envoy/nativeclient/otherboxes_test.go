@@ -612,3 +612,39 @@ func TestInbox_SU29_ARefusalNamesTheMailboxThatTheHostGotItFrom(t *testing.T) {
 		t.Fatalf("the refusals are %+v, want one of A's 1", w.refusals)
 	}
 }
+
+func TestInbox_SU20_AWaitingMessageOfTwoReplacedMailboxesGetsASlot(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	w.page(pageFor(map[string]uint64{sessionA: 17}).with(sessionA, seqs(2, 17)...).waits())
+	for _, n := range seqs(2, 17) {
+		w.answers(inheritedName(sessionA, n))
+	}
+	w.receipt = nil
+	w.reconnect()
+	w.after(2 * time.Second)
+	p := pageFor(map[string]uint64{sessionB: 1, sessionA: 17}).with(sessionB, 1).with(sessionA, seqs(1, 17)...)
+	p.Copies[1].MessageID = p.Copies[0].MessageID
+	w.page(p.waits())
+	if last := w.heard[len(w.heard)-1]; last != "B 1" {
+		t.Fatalf("the host got %q last, want the message that lies in both mailboxes", last)
+	}
+	w.answers("B 1")
+	w.settles(map[string]spot{sessionB: spotOf(1), sessionA: spotOf(17)})
+}
+
+func TestInbox_SU32_AMessageThatWasOpenAtAClearGetsASlotBesideTheHandledOnes(t *testing.T) {
+	t.Parallel()
+	w := newInboxCase(t, 16)
+	var handled []string
+	for _, n := range seqs(2, 17) {
+		handled = append(handled, inheritedName(sessionA, n))
+	}
+	w.b.takesOver(handled)
+	p := pageFor(map[string]uint64{sessionB: 1, sessionA: 17}).with(sessionB, 1).with(sessionA, seqs(1, 17)...)
+	p.Copies[1].MessageID = p.Copies[0].MessageID
+	w.page(p.waits())
+	w.hears("B 1")
+	w.answers("B 1")
+	w.settles(map[string]spot{sessionB: spotOf(1), sessionA: spotOf(17)})
+}

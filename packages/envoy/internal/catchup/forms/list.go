@@ -268,6 +268,9 @@ func Again(stored listentry.List, entry mailrules.ListEntry, logID string) liste
 		handover := *stored.Handover
 		handover.OfList, handover.OfWrite = entry.OfList, entry.OfWrite
 		list.Handover = &handover
+		if entry.TopicsMissing {
+			list.Topics = nil
+		}
 	}
 	if stored.CameBack != nil && entry.LogID != logID {
 		came := *stored.CameBack

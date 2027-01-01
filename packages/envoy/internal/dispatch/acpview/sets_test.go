@@ -177,3 +177,82 @@ func TestADialOnEachSetKeepsTheFirstAgentThatAnswers(t *testing.T) {
 	}
 	_ = agent.Close()
 }
+
+// TestASetThatIsDownIsNotDialled: where the plugins' stream does not reach a set, the dial on that set answers
+// nats.ErrDisconnected at once and is not made, so a dial on each set that no agent answers does not wait for
+// the set that is down.
+func TestASetThatIsDownIsNotDialled(t *testing.T) {
+	t.Parallel()
+	dialled := new(atomic.Int32)
+	held := make(chan struct{})
+	t.Cleanup(func() { close(held) })
+	stalls := func(context.Context, string) (io.ReadWriteCloser, error) {
+		dialled.Add(1)
+		<-held
+		return nil, errors.New("no server of the set answers")
+	}
+	nobody := func(context.Context, string) (io.ReadWriteCloser, error) {
+		return nil, fmt.Errorf("a set: %w", acprelay.ErrNobody)
+	}
+	serves := func(context.Context, string) (io.ReadWriteCloser, error) {
+		dialled.Add(1)
+		near, _ := net.Pipe()
+		return near, nil
+	}
+	down, up := func() bool { return false }, func() bool { return true }
+	ctx := testwait.Context(t)
+
+	answered := make(chan error, 1)
+	go func() {
+		_, err := OnEachSet(nobody, WhileUp(down, stalls))(ctx, dispatchSession)
+		answered <- err
+	}()
+	if err, ok := testwait.Within(answered, 10*time.Second); !ok {
+		t.Errorf("nobody on one set, the other down: the dial waits for the set that is down")
+	} else if !errors.Is(err, natsgo.ErrDisconnected) || errors.Is(err, acprelay.ErrNobody) {
+		t.Errorf("nobody on one set, the other down: the dial answered %v, want %v", err, natsgo.ErrDisconnected)
+	}
+	if n := dialled.Load(); n != 0 {
+		t.Errorf("the set that is down was dialled %d times, want none", n)
+	}
+	agent, err := WhileUp(up, serves)(ctx, dispatchSession)
+	if err != nil {
+		t.Fatalf("a set that is up: the dial answered %v, want the agent", err)
+	}
+	_ = agent.Close()
+	if n := dialled.Load(); n != 1 {
+		t.Errorf("the set that is up was dialled %d times, want once", n)
+	}
+}
+
+// TestADialOnEachSetEndsWithItsCaller: a dial on each set answers when its caller stops waiting, also where the
+// dial on a set does not end with the caller's context, and it closes an agent that answers after that.
+func TestADialOnEachSetEndsWithItsCaller(t *testing.T) {
+	t.Parallel()
+	held, late := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(held) })
+	stalls := func(context.Context, string) (io.ReadWriteCloser, error) {
+		<-held
+		return nil, errors.New("no server of the set answers")
+	}
+	closes := new(atomic.Int32)
+	servesLate := func(context.Context, string) (io.ReadWriteCloser, error) {
+		<-late
+		near, _ := net.Pipe()
+		return countedAgent{near, new(atomic.Int32), closes}, nil
+	}
+	ctx, stop := context.WithCancel(testwait.Context(t))
+	answered := make(chan error, 1)
+	go func() {
+		_, err := OnEachSet(stalls, servesLate)(ctx, dispatchSession)
+		answered <- err
+	}()
+	stop()
+	if err, ok := testwait.Within(answered, 10*time.Second); !ok {
+		t.Fatal("the dial waits for its sets after its caller stopped waiting")
+	} else if !errors.Is(err, context.Canceled) {
+		t.Errorf("the dial answered %v after its caller stopped waiting, want %v", err, context.Canceled)
+	}
+	close(late)
+	testwait.Eventually(t, "the agent that answered after the caller stopped waiting is closed", func() bool { return closes.Load() == 1 })
+}

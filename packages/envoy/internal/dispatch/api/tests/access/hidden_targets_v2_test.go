@@ -36,6 +36,7 @@ const hiddenTourWord = "Zanzibar"
 
 var leftOut = []string{
 	"GET /api/v2/events/pages",
+	"GET /api/internal/agents/{session_id}/task",
 	"PUT /api/v2/going-runs/{id}/plan-review",
 	"PUT /api/v2/going-runs/{id}/reversal",
 	"GET /api/v2/agents/{session_id}/artifacts",
@@ -228,10 +229,16 @@ func (tour *hiddenTour) stepsOwn(name, person string, as testserver.TourCaller, 
 	return testserver.TourCaller{Token: token, Broker: as.Broker}, true
 }
 
-func (tour *hiddenTour) outsiders(as testserver.TourCaller, twin absentTwin) []hiddenTourCaller {
+func (tour *hiddenTour) outsiders(as testserver.TourCaller, twin absentTwin, ownSessionPath bool) []hiddenTourCaller {
 	person, limited := testserver.TourPerson(apitest.UnlistedPerson), testserver.TourPerson(apitest.AccessRestricted)
 	other := tour.agent("other", apitest.UnlistedPerson, ciphertoken.ProjectScopeNamed, []string{tour.open}, tour.session)
 	agent := tour.agent("agent", apitest.UnlistedPerson, ciphertoken.ProjectScopePerson, nil, tour.session)
+	otherAbsent, agentAbsent := other, agent
+	if ownSessionPath {
+		missingSession := twin.of(tour.session)
+		otherAbsent = tour.agent("other-absent", apitest.UnlistedPerson, ciphertoken.ProjectScopeNamed, []string{tour.open}, missingSession)
+		agentAbsent = tour.agent("agent-absent", apitest.UnlistedPerson, ciphertoken.ProjectScopePerson, nil, missingSession)
+	}
 	var absent []string
 	for _, key := range tour.keys {
 		absent = append(absent, twin.of(key))
@@ -239,11 +246,11 @@ func (tour *hiddenTour) outsiders(as testserver.TourCaller, twin absentTwin) []h
 	callers := []hiddenTourCaller{
 		{name: "a signed-in person", hidden: person, absent: person, signedIn: true},
 		{name: "a limited member", hidden: limited, absent: limited, signedIn: true},
-		{name: "a token that names another project", hidden: other, absent: other},
+		{name: "a token that names another project", hidden: other, absent: otherAbsent},
 		{name: "a token that names the project", itsKey: true,
 			hidden: tour.agent("names", apitest.UnlistedPerson, ciphertoken.ProjectScopeNamed, tour.keys, tour.session),
 			absent: tour.agent("names-absent", apitest.UnlistedPerson, ciphertoken.ProjectScopeNamed, absent, twin.of(tour.session))},
-		{name: "an agent of the person", hidden: agent, absent: agent},
+		{name: "an agent of the person", hidden: agent, absent: agentAbsent},
 	}
 	if own, held := tour.stepsOwn("own", apitest.UnlistedPerson, as, func(text string) string { return text }); held {
 		of, _ := tour.stepsOwn("own-absent", apitest.UnlistedPerson, as, twin.of)
@@ -346,8 +353,11 @@ var tellsNoReader = []string{
 	"PUT /api/v2/projects/{key}/privacy-state/acks/{store}",
 }
 
+var sendsNothing = []string{}
+
 var refusesEveryDaemon = []string{
 	"GET /api/v2/access/projects/{key}/repositories",
+	"GET /api/v2/agents/{session_id}/check-ins",
 	"GET /api/v2/agents/{session_id}/unsubscribe-requests",
 	"GET /api/v2/issues/{key}/runs/{run}/launches/{number}",
 	"GET /api/v2/issues: a later page by its page_token",
@@ -554,7 +564,7 @@ func compareHiddenTargets(t *testing.T, walk string) {
 			twin, sent := absentTwin{}, sentWords(t, request)
 			unsent := twin.of(sent) == sent || len(tour.keys) == 0
 			if listed := slices.Contains(sendsNothing, step.NameMethod()); unsent && !listed {
-				t.Errorf("the walk sends nothing for this step, since its request names no row of a project that it makes: give it one, or list it in sendsNothing: %s", sent)
+				t.Errorf("the walk sends nothing for this step, since its request names no row of a project that it makes: give it one, or list it in sendsNothing, in the file of the route's subject, module_<subject>_test.go: %s", sent)
 			} else if listed && !unsent {
 				t.Error("sendsNothing lists this step, and the walk sends its request: take it off the list")
 			}
@@ -566,7 +576,8 @@ func compareHiddenTargets(t *testing.T, walk string) {
 			}
 			compared++
 			sent += " " + tour.session
-			for _, caller := range tour.outsiders(request.As, twin) {
+			ownSessionPath := route.Pattern == "/api/v2/agents/{session_id}/check-ins"
+			for _, caller := range tour.outsiders(request.As, twin, ownSessionPath) {
 				asked := request
 				if caller.signedIn {
 					asked = withoutActor(asked)

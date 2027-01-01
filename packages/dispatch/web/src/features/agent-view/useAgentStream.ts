@@ -245,7 +245,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     picturesStuck: Set<string>;
     replayedSinceRestart: boolean;
     resubscribe: () => void;
-    restart: () => void;
+    restart: (asked: boolean) => void;
   }>(null);
   const pressPrepend = useRef<(() => void) | undefined>(undefined);
   const update = useCallback(
@@ -290,10 +290,11 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         return { ...previous, answered: true, crowded, history, responding };
       });
     };
-    const pauseAsNewSubscription = () => {
+    const pauseAsNewSubscription = (asked = false) => {
       stopRead();
       update((previous) => {
-        const history = pauseHistory(previous, true);
+        const paused = pauseHistory(previous, true);
+        const history: AgentHistory = asked ? { ...paused, replayAsked: true } : paused;
         return history === previous.history ? previous : { ...previous, history };
       });
     };
@@ -301,7 +302,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       scope.live.subscribeAgent(scope.sessionID, {
         onResponder: ({ reason, responding }) =>
           pauseForReplay(responding, false, reason === "too_many_views"),
-        onEnded: pauseAsNewSubscription,
+        onEnded: () => pauseAsNewSubscription(),
         onReplay: (replay) => {
           if (
             typeof replay !== "object" ||
@@ -452,8 +453,8 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         unsubscribe();
         unsubscribe = subscribe();
       },
-      restart: () => {
-        pauseAsNewSubscription();
+      restart: (asked: boolean) => {
+        pauseAsNewSubscription(asked);
         current.resubscribe();
       },
       revision: 0,
@@ -534,7 +535,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           ...previous,
           ...acceptHistoryPage(previous, read, page.frames, earlier, previous.replays, supported),
         }));
-        if (pageNeedsReplay(begun, read, earlier)) current.restart();
+        if (pageNeedsReplay(begun, read, earlier)) current.restart(true);
       } catch (error) {
         if (current.request !== request) return;
         const failure = rejectHistoryPage(history, read, isAgentHistoryNoAnswer(error), replays);
@@ -542,7 +543,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           ...previous,
           history: anchorPendingGap(failure.history, previous.conversation),
         }));
-        if (failure.resubscribe) current.restart();
+        if (failure.resubscribe) current.restart(true);
       } finally {
         if (current.request === request) current.request = undefined;
       }
@@ -653,7 +654,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         current.picturesStuck.add(picture);
         current.picturesRestarted = true;
         current.replayedSinceRestart = false;
-        current.restart();
+        current.restart(false);
       },
       shown: (picture) => {
         const current = active.current;

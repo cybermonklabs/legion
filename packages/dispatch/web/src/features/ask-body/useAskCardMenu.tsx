@@ -1,4 +1,11 @@
-import { type ComponentProps, type ReactNode, type RefObject, useRef, useState } from "react";
+import {
+  type ComponentProps,
+  type ReactNode,
+  type RefObject,
+  useContext,
+  useRef,
+  useState,
+} from "react";
 
 import { armAcceptedPress, pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
@@ -11,6 +18,7 @@ import { askWaitingOnPerson } from "../inbox/list-row";
 import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
 import { type AskHandOnWrite, useCardAskHandOn } from "../inbox/useAskHandOn";
 import { stepAsideFromSelection } from "../threads/SelectedWordsBar";
+import { QuestionWordsPlace } from "./answer-actions-slot";
 import { ASK_FORM_WORDS, ASK_MENU_WORDS } from "./ask-body-words";
 import type { AskPalette, TextMarks } from "./ask-text";
 import { DeclineControl } from "./DeclineControl";
@@ -124,6 +132,7 @@ export function useAskCardMenu({
     sendClarification,
   } = form;
   const actionsRef = useRef<HTMLDivElement>(null);
+  const questionWords = useContext(QuestionWordsPlace);
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuSelection, setMenuSelection] = useState<SelectedWords | null>(null);
   const [handOnOpen, setHandOnOpen] = useState(false);
@@ -168,7 +177,7 @@ export function useAskCardMenu({
     ) {
       return null;
     }
-    return selectedWordsIn(root);
+    return selectedWordsIn(root, questionWords);
   };
   const selectionInCard = () => {
     const selected = wordsInCard();

@@ -1,7 +1,9 @@
 package launcherconn
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -14,6 +16,9 @@ const (
 	turnEndedSaveBound   = 25 * time.Second
 
 	startTaskUndecided = "The daemon cannot say yet if this task may start. Ask again."
+
+	reportsGoToDispatch = "this daemon takes no saved report, because a launcher of a later release sends each one to Dispatch itself; " +
+		"the report stays on the disk"
 )
 
 var errTurnEndsNotSaved = errors.New("this daemon saves no turn ends")
@@ -88,6 +93,26 @@ func (s *Session) saveTurnEnd(ctx context.Context, ended shimwire.LauncherTurnEn
 	saving, cancel := context.WithTimeout(ctx, turnEndedSaveBound)
 	defer cancel()
 	return s.owner.AgentRuns.TurnEnded(saving, s.Token, s.PodUID, ended)
+}
+
+// refuseSavedReport answers a launcher from v41.31.0 to v49.2.0 that gives the daemon a report: with an error, the
+// launcher keeps the report on its disk and sends it again. The daemon sends no report to Dispatch, and it logs which
+// report waits on that disk.
+func (s *Session) refuseSavedReport(ctx context.Context, saved shimwire.LauncherSavedReport) {
+	var named struct {
+		Key, Issue, Attempt, File string
+		Report                    struct{ Key, Issue, Attempt string }
+	}
+	_ = json.Unmarshal(saved.Request, &named)
+	s.owner.log.Warn("launcher: a launcher of an earlier release gave the daemon a saved report, which only a launcher sends to Dispatch; "+
+		"the report stays on the launcher's disk, and the launcher sends it again",
+		"claim", s.Token, "launcher", s.id, "pod", s.PodUID, "generation", saved.Generation,
+		"key", cmp.Or(named.Key, named.Report.Key), "issue", cmp.Or(named.Issue, named.Report.Issue),
+		"attempt", cmp.Or(named.Attempt, named.Report.Attempt), "file", named.File)
+	if saved.ID == "" {
+		return
+	}
+	s.answer(ctx, shimwire.LauncherSavedReportAnswer{ID: saved.ID, Error: reportsGoToDispatch})
 }
 
 func (s *Session) answer(ctx context.Context, frame shimwire.Frame) {

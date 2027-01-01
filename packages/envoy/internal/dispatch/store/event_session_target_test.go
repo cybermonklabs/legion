@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -37,25 +39,6 @@ func openEventSessionTargetStore(t *testing.T) *Store {
 	plant(t, database, "projects", map[string]any{"key": "EVENTHOME"})
 	plant(t, database, "projects", map[string]any{"key": "EVENTPRIV", "visibility": "private", "owner": "alice"})
 	return database
-}
-
-func eventSessionRequestCount(t *testing.T, database *Store, viewer Viewer, query string, args ...any) int {
-	t.Helper()
-	var role string
-	var count int
-	err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(t.Context(), `set local role dispatch_app`); err != nil {
-			return err
-		}
-		if err := SetViewer(t.Context(), tx, viewer); err != nil {
-			return err
-		}
-		return tx.QueryRow(t.Context(), `select current_user::text, (`+query+`)`, args...).Scan(&role, &count)
-	})
-	if err != nil || role != RequestRole {
-		t.Fatalf("read as request role: role=%q error=%v, want %s", role, err, RequestRole)
-	}
-	return count
 }
 
 func insertSessionTargetEvent(t *testing.T, database *Store, project, session, kind string) int64 {
@@ -171,7 +154,6 @@ func TestAgentStateEventsFollowFirstSessionPlacement(t *testing.T) {
 	for _, initial := range []string{"absent", "unplaced", "unfilled", "unfilled before fill"} {
 		t.Run(initial, func(t *testing.T) {
 			database := openEventSessionTargetStore(t)
-			setSessionHistory(t, database, "")
 			if initial != "unfilled before fill" {
 				markPropagationFill(t, database, "events", "started")
 			}
@@ -187,10 +169,10 @@ func TestAgentStateEventsFollowFirstSessionPlacement(t *testing.T) {
 			id := insertSessionTargetEvent(t, database, "", session, "user_agent_state.updated")
 			if initial == "unplaced" {
 				requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from events t where id=$1`, id),
-					`{"target_project_keys":[],"target_owner_required":true,"target_parties":[]}`)
+					`{"target_project_keys":[],"target_owner_required":true,"target_parties":["person:carol"]}`)
 				if got := eventSessionRequestCount(t, database, Viewer{Person: "dave", Sees: []string{"EVENTHOME", "EVENTPRIV"}},
 					`select count(*) from events where id=$1`, id); got != 0 {
-					t.Fatalf("restricted viewer reads %d events of an unplaced session with no eligible person, want 0", got)
+					t.Fatalf("restricted viewer reads %d events of another person's unplaced session, want 0", got)
 				}
 			}
 			if initial == "unfilled" || initial == "unfilled before fill" {

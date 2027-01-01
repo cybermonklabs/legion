@@ -85,6 +85,7 @@ export interface AgentHistory {
   readonly pendingGap: PendingGap | undefined;
   readonly predecessors?: Readonly<Record<string, string>>;
   readonly recordAfterCursor?: Readonly<Record<string, string>>;
+  readonly replayAsked?: true;
   readonly replayEarlier:
     | {
         readonly cursor: HistoryCursor | null;
@@ -636,8 +637,12 @@ export function acceptHistoryReplay(
       gaps,
       loadingGap: undefined,
       pendingGap,
+      replayAsked: undefined,
       replayEarlier,
-      run: undefined,
+      run:
+        history.replayAsked && typeof earlier === "string"
+          ? { next: earlier, pressed: true, read: new Set(), retry: false, top: false }
+          : undefined,
       top,
       ...(records.links !== undefined && { predecessors: records.links }),
       recordAfterCursor: withRecordAfter(

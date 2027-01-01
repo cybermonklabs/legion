@@ -13,6 +13,7 @@ import { issueAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { DisplayTree, IssueAskRow } from "../../api/types";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
+import { NODE_STATE_WORDS, sentenceCase } from "../issue-page/page-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
@@ -208,12 +209,11 @@ async function withTree(
   }
 }
 
-const stateOf = (row: HTMLElement) =>
-  row.querySelector("[data-tree-state]")?.getAttribute("data-tree-state");
-const statusOf = (row: HTMLElement) => row.querySelector("[data-tree-state]")?.textContent ?? "";
+const stateOf = (row: HTMLElement) => row.getAttribute("data-tree-state");
+const labelStateOf = (row: HTMLElement) => row.querySelector("[data-tree-label] [data-node-state]");
+const statusOf = (row: HTMLElement) => labelStateOf(row)?.textContent ?? "";
+const openStateOf = (row: HTMLElement) => labelStateOf(row)?.getAttribute("data-node-state");
 const noteOf = (row: HTMLElement) => row.querySelector("[data-tree-note]")?.textContent ?? "";
-const underOf = (row: HTMLElement) =>
-  row.querySelector('[data-tree-field="under"]')?.textContent ?? "";
 const menuHeadOf = async (
   row: HTMLElement,
   user: ReturnType<typeof userEvent.setup>
@@ -288,8 +288,8 @@ test("Reject of a requirement is one batch with the check that serves only it, b
     await waitFor(() => expect(given.reads).toBeGreaterThan(1));
     await waitFor(() =>
       expect([statusOf(row(R1)), statusOf(row(C1))]).toEqual([
-        TREE_WORDS.states.rejected,
-        TREE_WORDS.states.rejected,
+        sentenceCase(TREE_WORDS.states.rejected),
+        sentenceCase(TREE_WORDS.states.rejected),
       ])
     );
     expect([stateOf(row(R1)), stateOf(row(C1))]).toEqual(["rejected", "rejected"]);
@@ -312,14 +312,14 @@ test("Reject of a requirement is one batch with the check that serves only it, b
   });
 });
 
-test("a requirement that is gone reads rejected on its status line, as the server's word for it says", async () => {
+test("a requirement that is gone reads rejected in its label, as the server's word for it says", async () => {
   const page = samplePage();
   const nodes = page.nodes.map((node) =>
     node.id === IDS.r1 ? { ...node, state: "gone" as const } : node
   );
   await withTree(server({ ...page, nodes }), async ({ row }) => {
     await waitFor(() => expect(stateOf(row(R1))).toBe("gone"));
-    expect(statusOf(row(R1))).toStartWith(TREE_WORDS.rejected);
+    expect(statusOf(row(R1))).toStartWith(sentenceCase(TREE_WORDS.rejected));
   });
 });
 
@@ -336,7 +336,7 @@ test("an agent's row is named in its menu's head by the title the issue's asks c
   });
 });
 
-test("a question closed with no answer draws Declined in its Status, who closed it and when only in its menu's head, the reason under it, no options, no unanswered mark, and Enter opens no answer", async () => {
+test("a question closed with no answer draws Declined in its label, who closed it and when only in its menu's head, the reason under it, no options, no open mark, and Enter opens no answer", async () => {
   const page = samplePage();
   const reason = "The map keeps its width for now; we look again after the first week.";
   const closedAt = "2026-12-22T10:00:00Z";
@@ -353,7 +353,7 @@ test("a question closed with no answer draws Declined in its Status, who closed 
       expect(row(`ask/${IDS.q1}`).querySelector("[data-ask-option-label]")).not.toBeNull()
     );
     const q2 = row(`ask/${IDS.q2}`);
-    expect(q2.querySelector("[data-tree-closed]")?.textContent).toBe(TREE_WORDS.closed.declined);
+    expect(statusOf(q2)).toBe(TREE_WORDS.closed.declined);
     const head = await menuHeadOf(q2, user);
     expect(head()).toMatch(
       new RegExp(`${TREE_WORDS.closed.declined} ${TREE_WORDS.by} ${READER.id} · `)
@@ -362,7 +362,7 @@ test("a question closed with no answer draws Declined in its Status, who closed 
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     expect(q2.querySelector("[data-tree-reason]")?.textContent).toBe(reason);
     expect(q2.querySelector("[data-ask-option-label]")).toBeNull();
-    expect(underOf(q2)).not.toContain(TREE_WORDS.unanswered);
+    expect(openStateOf(q2)).toBe("declined");
     await user.click(within(q2).getByText(page.nodes.find((n) => n.id === IDS.q2)?.text ?? ""));
     await waitFor(() => expect(q2.getAttribute("aria-selected")).toBe("true"));
     await user.keyboard("{Enter}");
@@ -370,14 +370,12 @@ test("a question closed with no answer draws Declined in its Status, who closed 
   });
 });
 
-test("an open question the person asked back on says asked back under its words, not unanswered, and its card draws no turn line", async () => {
+test("an open question the person asked back on says asked back in its label, not open, and its card draws no turn line", async () => {
   const waiting = server();
   await withTree(waiting, async ({ row }) => {
     const q2 = row(`ask/${IDS.q2}`);
-    await waitFor(() => expect(underOf(q2)).toContain(TREE_WORDS.unanswered));
-    expect(q2.querySelector("[data-tree-open-state]")?.getAttribute("data-tree-open-state")).toBe(
-      "unanswered"
-    );
+    await waitFor(() => expect(openStateOf(q2)).toBe("unanswered"));
+    expect(statusOf(q2)).toBe(NODE_STATE_WORDS.ask.open);
   });
   const given = server();
   given.asks = sampleAsks(given.page.nodes).map((ask) =>
@@ -385,13 +383,8 @@ test("an open question the person asked back on says asked back under its words,
   );
   await withTree(given, async ({ row }) => {
     const q2 = row(`ask/${IDS.q2}`);
-    await waitFor(() =>
-      expect(q2.querySelector("[data-tree-open-state]")?.getAttribute("data-tree-open-state")).toBe(
-        "asked-back"
-      )
-    );
-    expect(underOf(q2)).toContain(TREE_WORDS.askedBack);
-    expect(underOf(q2)).not.toContain(TREE_WORDS.unanswered);
+    await waitFor(() => expect(openStateOf(q2)).toBe("asked-back"));
+    expect(statusOf(q2)).toBe(sentenceCase(TREE_WORDS.askedBack));
     expect(within(q2).queryByTestId(`turn-${IDS.q2}`), "the card draws no turn line").toBeNull();
   });
 });
@@ -1089,6 +1082,60 @@ test("an open question's Answer button stands in the place its row keeps for it,
     });
   } finally {
     answer.mockRestore();
+  }
+});
+
+test("Define in an open question's menu takes words selected in the question its row draws, and from there into an option, and sends what the card sends: those words and the ask", async () => {
+  const given = server();
+  given.asks = sampleAsks(given.page.nodes).map((ask) =>
+    ask.id === IDS.q2 ? { ...ask, options: [{ label: "One way" }, { label: "Another way" }] } : ask
+  );
+  const question = given.page.nodes.find((node) => node.id === IDS.q2)?.text ?? "";
+  const defineWords = spyOn(api, "defineWords").mockImplementation(() => new Promise(() => {}));
+  try {
+    await withTree(given, async ({ row, user }) => {
+      const q2 = row(`ask/${IDS.q2}`);
+      await user.click(await within(q2).findByRole("radio", { name: "One way" }));
+      const place = q2.querySelector<HTMLElement>("[data-tree-answer-actions]");
+      if (place === null) throw new Error("the row keeps no place for the Answer button");
+      const chevron = within(place).getByRole("button", { name: "More actions" });
+      const defineItem = () =>
+        within(document.body).getByRole("menuitem", { name: "Define selected words" });
+      const words = within(q2).getByText(question);
+      const option = q2.querySelector("[data-ask-option-label]");
+      if (option === null) throw new Error("the answer draws no option");
+      const selectAndOpen = async (to: Node, offset: number) => {
+        act(() => chevron.focus());
+        const range = document.createRange();
+        range.setStart(words, 0);
+        range.setEnd(to, offset);
+        window.getSelection()?.removeAllRanges();
+        window.getSelection()?.addRange(range);
+        await user.click(chevron);
+      };
+
+      await selectAndOpen(words, words.childNodes.length);
+      expect(defineItem(), "words of the question the row draws").toHaveAttribute(
+        "aria-disabled",
+        "false"
+      );
+      await user.click(defineItem());
+      expect(defineWords.mock.calls.map(([input]) => input)).toEqual([
+        { ask_id: IDS.q2, words: [question] },
+      ]);
+      expect(document.querySelector("[data-define-popover]")).not.toBeNull();
+      await user.keyboard("{Escape}");
+
+      await selectAndOpen(option, option.childNodes.length);
+      expect(defineItem(), "from the question's words into an option").toHaveAttribute(
+        "aria-disabled",
+        "false"
+      );
+      await user.keyboard("{Escape}");
+    });
+  } finally {
+    window.getSelection()?.removeAllRanges();
+    defineWords.mockRestore();
   }
 });
 

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -108,7 +109,7 @@ func TestATransactionAtACutKeepsItsReaderAndItsOwnerReads(t *testing.T) {
 	seedPastIssues(t, database)
 	request := storetest.Request(t, database).Pool
 	type resolvedKey struct{}
-	ctx := store.WithOwnerRules(asof.WithCut(t.Context(), mustCut(t, "2026-11-10T00:00:00Z")), "GET /past", []store.OwnerRule{store.OwnerReadsAccess})
+	ctx := store.WithOwnerRules(asof.WithCut(t.Context(), mustCut(t, "2026-11-10T00:00:00Z")), "GET /past", []ownerrule.Rule{store.OwnerReadsAccess})
 	ctx = store.WithViewer(ctx, store.Viewer{Sees: []string{"PUB"}})
 	read := func(what string, q store.Queryer, want ...string) {
 		t.Helper()

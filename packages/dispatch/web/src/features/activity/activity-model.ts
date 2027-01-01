@@ -455,6 +455,8 @@ function describe(
       return "acknowledged a workflow wait";
     case "workflow.wait.declared":
       return "declared a workflow wait";
+    case "check_in.changed":
+    case "check_in.reminded":
     case "step.recorded":
     case "plan.recorded":
       return `recorded event ${event.type}`;

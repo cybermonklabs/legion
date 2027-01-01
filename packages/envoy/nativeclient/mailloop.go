@@ -23,6 +23,11 @@ type liveText struct {
 	body   []byte
 }
 
+type lateLists struct {
+	made   int
+	isOver bool
+}
+
 type ownMail struct {
 	s     *Session
 	host  SessionMailHost
@@ -31,6 +36,10 @@ type ownMail struct {
 	ready chan struct{}
 	over  chan struct{}
 
+	idsCame   chan struct{}
+	stopped   chan struct{}
+	lateMoves chan struct{}
+
 	mu       sync.Mutex
 	inbox    []func()
 	toHost   []hostCall
@@ -38,6 +47,7 @@ type ownMail struct {
 	change   int
 	stopping bool
 	report   mailReport
+	late     lateLists
 
 	core    *mailCore
 	link    *link
@@ -46,6 +56,7 @@ type ownMail struct {
 	calls   map[string]context.CancelFunc
 	judged  map[string]*mailFault
 	ending  bool
+	hurried bool
 	dropped uint64
 
 	ids      map[uint64]string
@@ -59,6 +70,7 @@ type ownMail struct {
 func newOwnMail(s *Session, mail SessionMail, host SessionMailHost) *ownMail {
 	m := &ownMail{
 		s: s, host: host, awake: make(chan struct{}, 1), kick: make(chan struct{}, 1), ready: make(chan struct{}), over: make(chan struct{}),
+		idsCame: make(chan struct{}), stopped: make(chan struct{}), lateMoves: make(chan struct{}, 1),
 		lists: map[uint64]context.CancelFunc{}, calls: map[string]context.CancelFunc{}, ids: map[uint64]string{}, judged: map[string]*mailFault{},
 		watched: newMailWatch(), pace: newMailPace(),
 	}
@@ -80,6 +92,11 @@ func newOwnMail(s *Session, mail SessionMail, host SessionMailHost) *ownMail {
 		lost.words = append(lost.words, coverageWord{})
 	}
 	m.core = newMailCore(list, box, lost)
+	if mail.HandledBefore != nil {
+		list.awaitsIDs = true
+	} else {
+		close(m.idsCame)
+	}
 	return m
 }
 
@@ -116,6 +133,7 @@ func (m *ownMail) run() {
 			timer.Stop()
 		}
 		m.givesUp()
+		close(m.stopped)
 	}()
 	for m.s.ctx.Err() == nil {
 		for _, do := range m.posted() {
@@ -146,11 +164,16 @@ func (m *ownMail) step() (next time.Time) {
 			m.asksHost()
 		}
 	}
+	if m.ending && !m.hurried && m.core.onlySignsIn() {
+		m.hurried = true
+		m.s.hurriesTheEnds()
+		m.core.list.endsBy, m.core.list.endPause = m.endBounds()
+	}
 	for m.carriesOut(m.core.next(now), now) {
 	}
 	m.logsWhatNobodyIsAsked()
 	for number, stop := range m.lists {
-		if !slices.ContainsFunc(m.core.list.tries, func(s followSent) bool { return s.number == number }) {
+		if is := func(s followSent) bool { return s.number == number }; !slices.ContainsFunc(m.core.list.tries, is) && !slices.ContainsFunc(m.core.list.outAtEnd, is) {
 			stop()
 			delete(m.lists, number)
 		}
@@ -163,6 +186,7 @@ func (m *ownMail) step() (next time.Time) {
 	if m.core.list.ended {
 		shut(m.over)
 	}
+	m.sayHowLateItIs()
 	for _, at := range []time.Time{m.core.wake(now), m.askAgain, m.watched.next} {
 		if !at.IsZero() && (next.IsZero() || at.Before(next)) {
 			next = at
@@ -561,12 +585,12 @@ func (m *ownMail) beaten(l *link, at time.Time, was mailBeat, mail *native.Heart
 	})
 }
 
-func (m *ownMail) finish(forGood, hasRoles bool) {
+func (m *ownMail) finish(forGood, hasRoles, handsOver bool) {
 	m.mu.Lock()
 	m.stopping = true
 	m.mu.Unlock()
 	m.post(func() {
-		m.ending, m.core.awaitsRoles = true, hasRoles
+		m.ending, m.core.awaitsRoles, m.core.list.handsOver = true, hasRoles, handsOver
 		if forGood {
 			m.core.ends(m.endBounds())
 		} else {
