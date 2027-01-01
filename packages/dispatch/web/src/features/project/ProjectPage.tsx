@@ -192,9 +192,9 @@ function ProjectPageContent({
   });
   const hasSource = (sources.data?.length ?? 0) > 0;
   const sourcesFailed = standsFailed(sources) || sources.isError;
-  const sourcesError = useFailedRead(
-    projectArchitectureSourcesQuery(projectKey ?? "").queryKey
-  )?.error;
+  const sourcesError =
+    useFailedRead(projectArchitectureSourcesQuery(projectKey ?? "").queryKey)?.error ??
+    sources.error;
   const checkPress = useReadPress(sources.isFetching, () => sources.refetch());
   const params = useAddressParams();
   const view = params.get("view");

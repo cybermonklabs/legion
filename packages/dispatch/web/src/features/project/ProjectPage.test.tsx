@@ -13,7 +13,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-
+import { appQueryClient } from "../../__tests__/app-query-client";
 import { disarm } from "../../__tests__/armed-press";
 import { answerBoardReads, installBoardViewport } from "../../__tests__/board-reads";
 import { controlBar } from "../../__tests__/chips-line";
@@ -1850,7 +1850,16 @@ test("on Issues, Navigation says the source read is pending, or failed with a Re
     failed.restore();
   }
 
-  const refused = renderPage("/projects/CORE/issues", undefined, "alice", 0, new ApiError(403, {}));
+  const refused = renderPage(
+    "/projects/CORE/issues",
+    undefined,
+    "alice",
+    0,
+    new ApiError(403, {}),
+    "full",
+    undefined,
+    appQueryClient()
+  );
   try {
     const alert = await screen.findByText(/^Could not check for an architecture\./);
     expect(within(alert).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
@@ -2398,7 +2407,7 @@ function heldFinishedPage(
 ) {
   let reads = 0;
   const again = Promise.withResolvers<void>();
-  const failed = () => Response.json({ code: "UNAVAILABLE" }, { status: 503 });
+  const failed = () => Response.json({ code: "UNAUTHORIZED" }, { status: 401 });
   answerRequests(
     http.get("/api/v2/projects/CORE/plans", async () => {
       const answer = earlier[reads];
@@ -2409,9 +2418,7 @@ function heldFinishedPage(
       return later === null ? failed() : finishedAnswer(later);
     })
   );
-  const client = new QueryClient({
-    defaultOptions: { queries: { ...APP_QUERY_DEFAULTS, retry: false } },
-  });
+  const client = new QueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
   const page = renderPage(
     "/projects/CORE/finished",
     undefined,
