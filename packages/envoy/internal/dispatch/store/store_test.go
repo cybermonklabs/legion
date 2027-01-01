@@ -1431,6 +1431,13 @@ func requireNoOwableIndexStands(t *testing.T, database *Store, template string) 
 	}
 }
 
+func logFixtureLadderPhase(t *testing.T, version, from int, phase string, started time.Time) {
+	if version >= 20261229092756 && version <= upkeepSwitchFunctionsVersion {
+		t.Logf("fixture-ladder case=%s version=%d from=%d phase=%s ns=%d",
+			t.Name(), version, from, phase, time.Since(started).Nanoseconds())
+	}
+}
+
 // openMigratedTestStore returns a store on a database of the test's own, dropped when the test
 // ends, carrying exactly the shipped migrations numbered up to version: what an empty database
 // and migrateThrough(t, store, version) would give it, as a clone of a template rather than by
@@ -1438,9 +1445,13 @@ func requireNoOwableIndexStands(t *testing.T, database *Store, template string) 
 func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
+	started := time.Now()
 	template := migratedTemplates.template(t, admin, version)
+	logFixtureLadderPhase(t, version, 0, "select-and-acquire-template", started)
+	started = time.Now()
 	store := openTemplateCopy(t, admin, template)
 	requireNoOwableIndexStands(t, store, template)
+	logFixtureLadderPhase(t, version, 0, "clone-and-open", started)
 	return store
 }
 
@@ -1501,7 +1512,9 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 	l.mu.Lock()
 	if rung, ok := l.rungs[version]; ok {
 		l.mu.Unlock()
+		started := time.Now()
 		testwait.Receive(t, fmt.Sprintf("the build of the template migrated through version %d", version), rung.built)
+		logFixtureLadderPhase(t, version, version, "wait-for-existing-rung", started)
 		if rung.failed {
 			t.Fatalf("the build of the template migrated through version %d failed in the test that started it", version)
 		}
@@ -1539,6 +1552,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	defer cancel()
 	from := 0
 	statement := "create database " + rung.name + " strategy file_copy"
+	started := time.Now()
 	if base != nil {
 		testwait.Receive(t, fmt.Sprintf("the build of the template migrated through version %d, which the build through version %d starts from", base.version, rung.version), base.built)
 		if base.failed {
@@ -1547,6 +1561,8 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 		from = base.version
 		statement = "create database " + rung.name + " template " + base.name + " strategy file_copy"
 	}
+	logFixtureLadderPhase(t, rung.version, from, "select-and-wait-for-base", started)
+	started = time.Now()
 	if err := execOnAdmin(context.Background(), admin, statement); err != nil {
 		return fmt.Errorf("%s: %w", statement, err)
 	}
@@ -1567,6 +1583,8 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	if l.opened != nil {
 		l.opened(t, database)
 	}
+	logFixtureLadderPhase(t, rung.version, from, "create-and-open-rung", started)
+	started = time.Now()
 	if l.migrateHead != nil && rung.version == latestVersion {
 		if err := l.migrateHead(migrationCtx, database); err != nil {
 			return err
@@ -1576,6 +1594,8 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 		if _, err := database.applyPending(migrationCtx, migrations, pgmigrate.Through(rung.version)); err != nil {
 			return fmt.Errorf("migrate the template through version %d from the baseline: %w", rung.version, err)
 		}
+		logFixtureLadderPhase(t, rung.version, from, "apply-baseline-and-successors", started)
+		started = time.Now()
 		versions := make([]int64, 0, len(migrations))
 		applied := make([]string, 0, len(migrations))
 		for _, migration := range migrations {
@@ -1590,11 +1610,14 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 			where m.version = f.version and m.applied_checksum is distinct from f.applied`, versions, applied); err != nil {
 			return fmt.Errorf("record applied checksums for the template through version %d: %w", rung.version, err)
 		}
+		logFixtureLadderPhase(t, rung.version, from, "write-applied-checksums", started)
 	} else {
 		if err := applyAboveWith(migrationCtx, database, l.migrations(t), from, rung.version, l.apply); err != nil {
 			return err
 		}
+		logFixtureLadderPhase(t, rung.version, from, "apply-rung-successors", started)
 	}
+	started = time.Now()
 	if l.atEach != nil {
 		l.atEach(t, database)
 	}
@@ -1605,6 +1628,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	if err := execOnAdmin(context.Background(), admin, disallow); err != nil {
 		return fmt.Errorf("%s: %w", disallow, err)
 	}
+	logFixtureLadderPhase(t, rung.version, from, "close-and-disallow", started)
 	published = true
 	return nil
 }
