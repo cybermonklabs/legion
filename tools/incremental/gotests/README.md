@@ -37,8 +37,19 @@ Each line of the output is one process of tests, by its package and its first te
 - `-maker`, where the tests of a package copy something that one test makes first, such as a prepared database. Add `-made` with a command that lists what is there now.
   Without it, all tests that copy it run again whenever the maker does.
 - `-where`, for variables and files that only say where something is, so that another port or another machine runs nothing again.
-  In a container `/etc/hosts` holds its name and address, and every test that opens a network connection reads it: `-where /etc/hosts` lets results serve in the next container.
+  In a container `/etc/hosts` holds its name and address, and every test that opens a network connection reads it: `-where /etc/hosts -where /etc/resolv.conf` lets results serve in the next container.
+  The price: a test that looks up a name by these files is not run again when they change.
   Nothing is left out that you do not name here. At the end of a run `gotests` says which of these names the processes asked for, and how many did.
+
+## When one process of tests runs
+
+It runs again when one of these is another one than in its last run:
+
+- A function that it ran, or a constant or type that such a function uses. An edit in a function that it did not run does not count, and comments do not.
+- What the compiler decided in a function that it ran: which variables it puts on the heap, and which calls it replaces with the code of the called function.
+  This can change through an edit in a function that did not run. A test sees it when it counts allocations with `testing.AllocsPerRun`.
+- A file, directory or variable that it asked for. This holds from the start of the process to its end.
+- A line number or the name of a function without a name, where the process was told of one, such as in a stack.
 
 ## When all tests of a package run
 
@@ -48,6 +59,9 @@ Each line of the output is one process of tests, by its package and its first te
 - After a change of `GODEBUG`, `GOGC`, `GOMAXPROCS`, `GOMEMLIMIT` or `GOTRACEBACK`, because Go reads them in each program.
 
 An edit that leaves the built test program the same file runs nothing, such as one in a function that the linker leaves out.
+
+A package of yours with C or assembly code is built each time, because nobody lists the files that the C compiler and the assembler read.
+The tests of each program that holds such a package are kept only while the built program is the same file.
 
 ## Times of files
 
@@ -69,7 +83,7 @@ A kept result can be wrong after one of these changes, and `go test` keeps it to
   Where a test starts its own test program again, that one is heard. Where the test gives it other variables and leaves out those that it has itself, nobody hears it, and the process runs each time.
 - What another program left in the shared directory for temporary files. Each process gets an empty one of its own in `TMPDIR`.
 - A variable that a test sees only by going through all of them with `os.Environ`.
-- A file that code opens with a system call of its own, past the packages `os` and `syscall`. `golang.org/x/sys/unix` does that.
+- A file that code opens with a system call of its own, past the packages `os` and `syscall`. `golang.org/x/sys/unix` does that, and so does C code.
 - What a server answers, the time, random numbers, the number of processors, and what stands below `/proc`, `/sys` and `/dev`.
 - An edit in the module cache or in Go's own source.
 

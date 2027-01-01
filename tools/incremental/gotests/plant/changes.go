@@ -24,6 +24,7 @@ import (
 const (
 	panics    = "a function that panics"
 	returns   = "a function that returns zero values at once"
+	keeps     = "a function that could keep what it gets"
 	value     = "a constant with another value"
 	prints    = "a type with a new String method"
 	encodes   = "a type with a new MarshalJSON method"
@@ -383,6 +384,10 @@ func (f finder) function(d *ast.FuncDecl) []change {
 		}
 	}
 	out = append(out, change{kind: returns, decl: id, file: f.file, at: at, until: at, text: " return " + strings.Join(zero, ", ") + "; "})
+	// This changes nothing that the function does. But the compiler has to put what its callers give it on the heap.
+	if kept := canKeep(d); len(kept) > 0 {
+		out = append(out, change{kind: keeps, decl: id, file: f.file, at: at, until: at, text: " if plantedKept != nil { plantedKept = []any{" + strings.Join(kept, ", ") + "} }; ", add: "\nvar plantedKept any\n"})
+	}
 	if d.Recv != nil {
 		switch d.Name.Name {
 		case "String", "Error", "MarshalJSON", "UnmarshalJSON", "MarshalText", "UnmarshalText", "Unwrap", "Is", "As", "LogValue", "Format":
@@ -391,6 +396,31 @@ func (f finder) function(d *ast.FuncDecl) []change {
 		}
 	}
 	return out
+}
+
+// canKeep are the names of what a function gets that can lead to memory of its caller.
+func canKeep(d *ast.FuncDecl) (names []string) {
+	all := slices.Clone(d.Type.Params.List)
+	if d.Recv != nil {
+		all = append(all, d.Recv.List...)
+	}
+	for _, one := range all {
+		switch t := one.Type.(type) {
+		case *ast.StarExpr, *ast.MapType, *ast.FuncType, *ast.InterfaceType, *ast.Ellipsis:
+		case *ast.ArrayType:
+			if t.Len != nil {
+				continue
+			}
+		default:
+			continue
+		}
+		for _, name := range one.Names {
+			if name.Name != "_" {
+				names = append(names, name.Name)
+			}
+		}
+	}
+	return names
 }
 
 func base(t ast.Expr) string {

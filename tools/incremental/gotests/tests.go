@@ -306,6 +306,11 @@ func (p *plugin) whatRan(b *binary, w work, dir string) (*groups.Record, error) 
 	if said.Started != "" {
 		return nil, fmt.Errorf("it started %s, and nobody hears what that one used", said.Started)
 	}
+	for _, one := range b.source.Packages {
+		if one.Own && len(one.CgoFiles)+len(one.Others) > 0 {
+			return nil, fmt.Errorf("%s has C or assembly code, and nobody hears what of it ran", one.Path)
+		}
+	}
 	// It refuses a record that lacks one of the tests, or holds what the analysis does not know, and each one where the analysis gave up.
 	return b.code.Record(w.tests, said)
 }
