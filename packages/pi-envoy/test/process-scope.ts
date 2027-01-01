@@ -25,6 +25,7 @@ import type { EnvoyModule } from "./envoy-module";
 import {
   createPi,
   followedTopics,
+  letPlainTimersRun,
   type PiFixture,
   rowShutdown,
   sessionContext,
@@ -253,6 +254,7 @@ export function useSimProcesses(
   options: { readonly seed: number }
 ): SimProcesses {
   const scheduler = createScheduler({ seed: options.seed, listener });
+  letPlainTimersRun();
   const globals = globalThis as unknown as GlobalStores;
   const outside: Stores = new Map(ROUTED_STORES.map((key) => [key, globals[key]]));
   const simulated = new Map<
