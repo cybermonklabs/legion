@@ -28,6 +28,7 @@ RETAINED_WAIT_TESTS = [
 
 # keep
 SETTINGS_TOKEN_PAUSE_TESTS = [
+    "TestPauseReadsDispatchsAnswerAboutTheTokenStrictly",
     "TestPauseSuspendingTheProjectsRunningSandboxes",
     "TestPauseWithADispatchSettingsToken",
 ]

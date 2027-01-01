@@ -113,6 +113,7 @@ type Runtime struct {
 	launcherAuth                             launcherCredentials
 	projectReleaseHolds                      func() bool
 	pauseHoldsSandboxes                      func() bool
+	podStarts                                sync.RWMutex // startPod holds it shared; SuspendProject's list of the project's Sandboxes holds it exclusive
 	now                                      func() time.Time
 	log                                      *slog.Logger
 	launchedMu                               sync.Mutex
@@ -1055,6 +1056,10 @@ func (r *Runtime) startHeld(act string) error {
 	if err := r.releaseHolds(act); err != nil {
 		return err
 	}
+	return r.pauseHeld(act)
+}
+
+func (r *Runtime) pauseHeld(act string) error {
 	if r.pauseHolds() {
 		return fmt.Errorf("sandbox runtime: %s: %w", act, runtime.ErrPauseHoldsSandboxes)
 	}
@@ -1063,6 +1068,19 @@ func (r *Runtime) startHeld(act string) error {
 
 func (r *Runtime) pauseHolds() bool {
 	return r.pauseHoldsSandboxes != nil && r.pauseHoldsSandboxes()
+}
+
+// startPod sends write, a write that sets a Sandbox of the project Running and so starts its pod,
+// unless held refuses it. The check and the write hold podStarts shared, so SuspendProject, which
+// reads the project's Sandboxes with podStarts held exclusive, either sees the Sandbox that write
+// set Running, or comes first, and then the hold the pause set before it refuses the write.
+func (r *Runtime) startPod(held func() error, write func() error) error {
+	r.podStarts.RLock()
+	defer r.podStarts.RUnlock()
+	if err := held(); err != nil {
+		return err
+	}
+	return write()
 }
 
 func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {

@@ -51,7 +51,7 @@ type SandboxesError struct {
 
 func (e *SandboxesError) Error() string {
 	if e.Restore {
-		return fmt.Sprintf("pause %d stands: not every Sandbox it suspended was set running again: %v", e.Pause.ID, e.Err)
+		return fmt.Sprintf("pause %d stands, and no Sandbox it suspended runs: not every one could be set running again: %v", e.Pause.ID, e.Err)
 	}
 	return fmt.Sprintf("pause %d stands, but not every running Sandbox of the project was suspended: %v", e.Pause.ID, e.Err)
 }
@@ -87,7 +87,10 @@ type Service struct {
 	controller atomic.Int64
 	holdsPods  atomic.Bool
 	sandboxes  Sandboxes
-	owed       owedEffects
+	// suspendOwed is the id of the open pause whose suspension of the project's Sandboxes failed
+	// last; each Refresh tries it again.
+	suspendOwed int64
+	owed        owedEffects
 }
 
 type owedEffects struct {
@@ -222,7 +225,18 @@ func (s *Service) PauseSuspendingRunning(ctx context.Context, by store.PauseActo
 	if err != nil {
 		return store.Pause{}, err
 	}
+	if err := s.suspend(ctx, pause); err != nil {
+		return store.Pause{}, err
+	}
+	return pause, nil
+}
+
+// suspend sets Suspended, for pause, each Sandbox of the project that is not. When that fails the
+// pause stands, the error is a *SandboxesError, and each Refresh tries the suspension again until
+// it succeeds or the pause ends; a daemon with no Sandboxes is not tried again.
+func (s *Service) suspend(ctx context.Context, pause store.Pause) error {
 	var suspended []string
+	var err error
 	if s.sandboxes == nil {
 		err = ErrNoSandboxes
 	} else {
@@ -230,10 +244,29 @@ func (s *Service) PauseSuspendingRunning(ctx context.Context, by store.PauseActo
 	}
 	s.log.Info("pause: suspended the project's running Sandboxes", "pause", pause.ID, "sandboxes", suspended)
 	if err != nil {
+		if !errors.Is(err, ErrNoSandboxes) {
+			s.suspendOwed = pause.ID
+		}
 		s.log.Warn("pause: the pause stands, but not every running Sandbox of the project was suspended", "pause", pause.ID, "error", err)
-		return store.Pause{}, &SandboxesError{Pause: pause, Err: err}
+		return &SandboxesError{Pause: pause, Err: err}
 	}
-	return pause, nil
+	s.suspendOwed = 0
+	return nil
+}
+
+// FinishSuspension sets Suspended each running Sandbox of the project when the open pause
+// suspends them. A daemon that stopped after the pause was written and before each Sandbox was
+// suspended, or after a resume set them Running and before it ended the pause, left some
+// running; the boot calls it once the runtime is built. A failure is a *SandboxesError, and each
+// Refresh tries again.
+func (s *Service) FinishSuspension(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	open, found, err := s.store.OpenPause(ctx, s.project)
+	if err != nil || !found || !open.SuspendRunning {
+		return err
+	}
+	return s.suspend(ctx, open)
 }
 
 func (s *Service) pause(ctx context.Context, req store.PauseRequest) (store.Pause, error) {
@@ -280,7 +313,8 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 	ctx = context.WithoutCancel(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.restoreSandboxes(ctx); err != nil {
+	restored, err := s.restoreSandboxes(ctx)
+	if err != nil {
 		return store.Pause{}, nil, err
 	}
 	at := s.now()
@@ -295,7 +329,7 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 		return err
 	}, OwedStart: OwedStartRow}
 	var resumed store.Resumed
-	err := store.TransactScoped(ctx, s.store.Pool(), "resume the project", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err = store.TransactScoped(ctx, s.store.Pool(), "resume the project", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if resumed, err = s.store.Resume(ctx, req); err != nil {
 			return err
@@ -314,10 +348,17 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 		})
 		return nil
 	})
-	if notPaused := (*store.NotPausedError)(nil); errors.As(err, &notPaused) {
+	notPaused := (*store.NotPausedError)(nil)
+	if errors.As(err, &notPaused) {
 		s.hold(store.Pause{})
 	}
 	if err != nil {
+		if restored != nil && notPaused == nil {
+			// The pause stands, so the Sandboxes this resume set Running are suspended again.
+			if still, found, read := s.store.OpenPause(ctx, s.project); read != nil || found && still.ID == restored.ID {
+				err = errors.Join(err, read, s.suspend(ctx, *restored))
+			}
+		}
 		return store.Pause{}, nil, err
 	}
 	ended := resumed.Pause
@@ -329,18 +370,20 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 	return ended, held, nil
 }
 
-func (s *Service) restoreSandboxes(ctx context.Context) error {
+// restoreSandboxes sets Running again the Sandboxes the open pause suspended, all or none, and
+// answers that pause when it did.
+func (s *Service) restoreSandboxes(ctx context.Context) (*store.Pause, error) {
 	open, found, err := s.store.OpenPause(ctx, s.project)
 	if err != nil || !found || !open.SuspendRunning || s.sandboxes == nil {
-		return err
+		return nil, err
 	}
 	restored, err := s.sandboxes.RestoreProject(ctx, open.ID)
 	s.log.Info("pause: set running again the Sandboxes the pause suspended", "pause", open.ID, "sandboxes", restored)
 	if err != nil {
-		s.log.Warn("pause: the pause stands, since not every Sandbox it suspended was set running again", "pause", open.ID, "error", err)
-		return &SandboxesError{Pause: open, Restore: true, Err: err}
+		s.log.Warn("pause: the pause stands, and no Sandbox it suspended runs, since not every one could be set running again", "pause", open.ID, "error", err)
+		return nil, &SandboxesError{Pause: open, Restore: true, Err: err}
 	}
-	return nil
+	return &open, nil
 }
 
 func (s *Service) logResumed(ended store.Pause, held []record.PauseHeldRow) {
@@ -375,6 +418,9 @@ func (s *Service) Refresh(ctx context.Context) error {
 	pauses, resumes := s.owed.due(open, found)
 	s.owed.mu.Unlock()
 	s.hold(open)
+	if found && open.SuspendRunning && s.suspendOwed == open.ID {
+		_ = s.suspend(context.WithoutCancel(ctx), open)
+	}
 	if s.effects == nil {
 		return nil
 	}

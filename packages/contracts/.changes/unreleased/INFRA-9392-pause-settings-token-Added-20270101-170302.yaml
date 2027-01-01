@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `LegionProjectPauseRequest` takes a body with no `grantId` (`{"reason": "<text>"}`), sent with a Dispatch token that holds the settings scope as its bearer, and the optional boolean `suspendRunning` in either form. `LegionProjectResumeRequest` takes `{}` in the same way. A body with `grantId` parses as before.
+time: 2027-01-01T17:03:02.000000000Z
+custom:
+  Issue: INFRA-9392

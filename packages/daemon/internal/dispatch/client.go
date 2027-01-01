@@ -1057,31 +1057,120 @@ func (c *HTTPClient) Whoami(ctx context.Context) (Caller, error) {
 }
 
 // TokenHolder is what Dispatch's GET /api/v2/me says of a token: the project the token names, nil
-// where it names none, and the scopes the token holds.
+// where it names none, whether it was held to a project and lost it, and the scopes it holds.
 type TokenHolder struct {
-	Project *string
-	Scopes  []string
+	Project     *string
+	ProjectLost bool
+	Scopes      []string
 }
 
 // CallerOf asks the Dispatch at baseURL who holds token: GET /api/v2/me with token as its bearer and
 // no credential of the daemon's, bounded as every request of the client is. It follows no redirect,
-// takes no answer but 200 OK, and takes scopes only as a list of strings.
+// takes no answer but 200 OK, and reads the answer strictly (readTokenHolder).
 func CallerOf(ctx context.Context, baseURL string, contract int, token string) (TokenHolder, error) {
 	const path = "/api/v2/me"
 	c := New(baseURL, contract, onlyOK{BearerTransport(token, nil)})
-	var answer struct {
-		Project *string   `json:"project"`
-		Scopes  []*string `json:"scopes"`
-	}
+	var answer json.RawMessage
 	if _, err := c.exchange(ctx, c.readBack, http.MethodGet, path, "", nil, &answer); err != nil {
 		return TokenHolder{}, err
 	}
-	holder := TokenHolder{Project: answer.Project}
-	for _, scope := range answer.Scopes {
-		if scope == nil {
-			return TokenHolder{}, InvalidRead(path, "the response's scopes holds a null")
+	return readTokenHolder(path, answer)
+}
+
+// meField is how one field of GET /api/v2/me is typed, as Dispatch's MeV2 declares it.
+type meField int
+
+const (
+	meNullableString meField = iota
+	meBool
+	meStrings
+	meKind
+)
+
+var meFields = map[string]meField{
+	"kind": meKind, "person": meNullableString, "session": meNullableString, "service": meNullableString,
+	"project": meNullableString, "project_scope": meNullableString, "project_lost": meBool, "scopes": meStrings,
+	"cut": meNullableString, "member_kind": meNullableString, "sign_in_required": meBool, "admin": meBool,
+	"origins": meStrings,
+}
+
+// readTokenHolder reads the answer of GET /api/v2/me strictly: one JSON object in which each field
+// Dispatch declares appears at most once, under its exact name and with its declared type; kind is
+// user or agent, and scopes is present as a list of strings. A field Dispatch added later is
+// passed over. Any other answer is an InvalidRead.
+func readTokenHolder(path string, body []byte) (TokenHolder, error) {
+	malformed := func(why string) (TokenHolder, error) { return TokenHolder{}, InvalidRead(path, why) }
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
+		return malformed("the response is not a JSON object")
+	}
+	var holder TokenHolder
+	seen := map[string]bool{}
+	for decoder.More() {
+		key, err := decoder.Token()
+		name, ok := key.(string)
+		if err != nil || !ok {
+			return malformed("the response is not a JSON object")
 		}
-		holder.Scopes = append(holder.Scopes, *scope)
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return malformed("the response is not a JSON object")
+		}
+		kind, declared := meFields[name]
+		if !declared {
+			continue
+		}
+		if seen[name] {
+			return malformed("the response names " + name + " twice")
+		}
+		seen[name] = true
+		null := bytes.Equal(bytes.TrimSpace(value), []byte("null"))
+		switch kind {
+		case meNullableString:
+			var text *string
+			if json.Unmarshal(value, &text) != nil {
+				return malformed("the response's " + name + " is neither a string nor null")
+			}
+			if name == "project" {
+				holder.Project = text
+			}
+		case meBool:
+			var flag bool
+			if null || json.Unmarshal(value, &flag) != nil {
+				return malformed("the response's " + name + " is not a boolean")
+			}
+			if name == "project_lost" {
+				holder.ProjectLost = flag
+			}
+		case meStrings:
+			var list []*string
+			if null || json.Unmarshal(value, &list) != nil || slices.Contains(list, nil) {
+				return malformed("the response's " + name + " is not a list of strings")
+			}
+			if name == "scopes" {
+				holder.Scopes = make([]string, len(list))
+				for i, item := range list {
+					holder.Scopes[i] = *item
+				}
+			}
+		case meKind:
+			var text string
+			if null || json.Unmarshal(value, &text) != nil || text != "user" && text != "agent" {
+				return malformed("the response's kind is neither user nor agent")
+			}
+		}
+	}
+	if end, err := decoder.Token(); err != nil || end != json.Delim('}') {
+		return malformed("the response is not a JSON object")
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return malformed("the response holds more than one JSON value")
+	}
+	if !seen["kind"] {
+		return malformed("the response names no kind")
+	}
+	if !seen["scopes"] {
+		return malformed("the response names no scopes")
 	}
 	return holder, nil
 }

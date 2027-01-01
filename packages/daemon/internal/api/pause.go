@@ -170,10 +170,10 @@ func (s *server) settingsTokenActor(w http.ResponseWriter, r *http.Request, toke
 		s.log.Warn("api: refused a Dispatch token for the project's pause", "route", r.URL.Path, "reason", "no settings scope")
 		s.writeFailure(w, r, http.StatusForbidden, settingsScopeRequired,
 			"Dispatch says the token does not hold the settings scope; nothing changed")
-	case holder.Project != nil && *holder.Project != s.dispatchProject:
+	case holder.ProjectLost || holder.Project != nil && *holder.Project != s.dispatchProject:
 		s.log.Warn("api: refused a Dispatch token for the project's pause", "route", r.URL.Path, "reason", "another project")
 		s.writeFailure(w, r, http.StatusForbidden, settingsScopeRequired, fmt.Sprintf(
-			"Dispatch says the token is limited to a project other than this daemon's project %s; nothing changed", s.dispatchProject))
+			"Dispatch says the token is limited to a project other than this daemon's project %s, or was held to a project and lost it; nothing changed", s.dispatchProject))
 	default:
 		s.log.Info("api: a Dispatch token with the settings scope acts on the project's pause", "route", r.URL.Path)
 		return store.PauseActor{Kind: store.PauseByOperator}, true

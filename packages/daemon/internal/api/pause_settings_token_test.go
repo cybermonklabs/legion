@@ -359,3 +359,48 @@ func TestPauseWithADispatchSettingsToken(t *testing.T) {
 		h.pauseRefused(controllerPauseRoute, map[string]string{"reason": "no grant and no token"}, nil, http.StatusBadRequest, "MISSING_FIELD")
 	})
 }
+
+func TestPauseReadsDispatchsAnswerAboutTheTokenStrictly(t *testing.T) {
+	t.Parallel()
+	const token = "dsp_strict_token"
+	for _, tc := range []struct {
+		name, body, code string
+		status           int
+	}{
+		{name: "a project named twice", status: http.StatusBadGateway, code: dispatchUnverified,
+			body: `{"kind":"agent","project":"OTHER","project":null,"scopes":["settings"]}`},
+		{name: "scopes under another case", status: http.StatusBadGateway, code: dispatchUnverified,
+			body: `{"kind":"agent","project":null,"Scopes":["settings"]}`},
+		{name: "a kind Dispatch does not declare", status: http.StatusBadGateway, code: dispatchUnverified,
+			body: `{"kind":"robot","project":null,"scopes":["settings"]}`},
+		{name: "no scopes", status: http.StatusBadGateway, code: dispatchUnverified,
+			body: `{"kind":"agent","project":null}`},
+		{name: "null scopes", status: http.StatusBadGateway, code: dispatchUnverified,
+			body: `{"kind":"agent","project":null,"scopes":null}`},
+		{name: "origins that are not a list of strings", status: http.StatusBadGateway, code: dispatchUnverified,
+			body: `{"kind":"agent","project":null,"scopes":["settings"],"origins":"https://dispatch.example"}`},
+		{name: "a project_lost that is not a boolean", status: http.StatusBadGateway, code: dispatchUnverified,
+			body: `{"kind":"agent","project":null,"project_lost":"yes","scopes":["settings"]}`},
+		{name: "a project the token was held to and lost", status: http.StatusForbidden, code: settingsScopeRequired,
+			body: `{"kind":"agent","project":null,"project_lost":true,"scopes":["settings"]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newSettingsPauseHarness(t)
+			h.dispatch.answer(token, dispatchMeAnswer{status: http.StatusOK, body: tc.body})
+			h.pauseRefused(controllerPauseRoute, map[string]string{"reason": "an outage"}, tokenHeader(token), tc.status, tc.code)
+			h.wantNothingPaused(tc.name)
+		})
+	}
+
+	t.Run("an answer without the optional fields, or with a field Dispatch added later, pauses", func(t *testing.T) {
+		for _, body := range []string{
+			`{"kind":"user","project":null,"scopes":["settings"]}`,
+			`{"kind":"agent","project":null,"project_lost":false,"scopes":["settings"],"origins":[],"added_later":{"any":1}}`,
+		} {
+			h := newSettingsPauseHarness(t)
+			h.dispatch.answer(token, dispatchMeAnswer{status: http.StatusOK, body: body})
+			began := beganPause(t, h.pauseOK(controllerPauseRoute, map[string]string{"reason": "an outage"}, tokenHeader(token)))
+			h.wantStillPaused(body, began.ID)
+		}
+	})
+}

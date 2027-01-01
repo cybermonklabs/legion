@@ -858,3 +858,45 @@ func TestALaunchThePauseGateHeldIsLetOutIntoThePacingOnceItsPauseEnds(t *testing
 		letOutOnce(t, h, flag, taken, 8)
 	})
 }
+
+func TestAStartTheRuntimeRefusesForAPauseHoldingTheSandboxesChargesNoLaunchFailure(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the pause stands when the refusal comes back: the launch waits at the pause's gate", func(t *testing.T) {
+		t.Parallel()
+		h, flag := pauseHarness(t, queuedClaim())
+		spawns := 0
+		h.rt.OnSpawn = func(context.Context) error {
+			spawns++
+			flag.set(7)
+			return fmt.Errorf("sandbox runtime: launch: %w", runtime.ErrPauseHoldsSandboxes)
+		}
+		_ = h.handle(RequestSpawn{Claim: h.token})
+		if spawns != 1 {
+			t.Fatalf("the runtime was asked to spawn %d times, want once", spawns)
+		}
+		h.wantBudgets(Budgets{})
+		if stored := h.store.load(h.token).Budgets; stored.LaunchFailures != 0 {
+			t.Fatalf("the store holds budgets %+v, want no launch failure charged", stored)
+		}
+		if !h.armed(TimerPause) {
+			t.Fatal("the refused launch does not wait at the pause's gate")
+		}
+	})
+
+	t.Run("the pause ended before the refusal came back: the start is tried again later", func(t *testing.T) {
+		t.Parallel()
+		h, _ := pauseHarness(t, queuedClaim())
+		h.rt.OnSpawn = func(context.Context) error {
+			return fmt.Errorf("sandbox runtime: launch: %w", runtime.ErrPauseHoldsSandboxes)
+		}
+		_ = h.handle(RequestSpawn{Claim: h.token})
+		h.wantBudgets(Budgets{})
+		if stored := h.store.load(h.token).Budgets; stored.LaunchFailures != 0 {
+			t.Fatalf("the store holds budgets %+v, want no launch failure charged", stored)
+		}
+		if !h.armed(TimerRelaunch) {
+			t.Fatal("the refused start is not tried again")
+		}
+	})
+}

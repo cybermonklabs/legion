@@ -1628,9 +1628,8 @@ test("every request the plugin sends parses and names its required fields", () =
     [
       "project pause",
       LegionProjectPauseRequest,
-      { grantId: "controller-grant-1", reason: "the model provider is refusing every turn" },
+      { reason: "the model provider is refusing every turn", grantId: "controller-grant-1" },
     ],
-    ["project resume", LegionProjectResumeRequest, { grantId: "controller-grant-1" }],
     [
       "replay one give-up",
       LegionIntakeReplayRequest,
@@ -1776,6 +1775,34 @@ test("every request the plugin sends parses and names its required fields", () =
       schema.safeParse(missing).success,
       `${name} refuses a missing required field`
     ).toBeFalse();
+  }
+});
+
+test("a pause or resume takes a grant or no grantId, and suspendRunning as a boolean", () => {
+  const reason = "an agent sends to a broken hub";
+  const grantId = "controller-grant-1";
+  const pauses: ReadonlyArray<readonly [Record<string, unknown>, boolean]> = [
+    [{ grantId, reason }, true],
+    [{ grantId, reason, suspendRunning: true }, true],
+    [{ reason }, true],
+    [{ reason, suspendRunning: false }, true],
+    [{ grantId }, false],
+    [{}, false],
+    [{ reason, suspendRunning: "yes" }, false],
+    [{ grantId: "", reason }, false],
+    [{ grantId, reason, stop: true }, false],
+  ];
+  for (const [body, takes] of pauses) {
+    expect(LegionProjectPauseRequest.safeParse(body).success, JSON.stringify(body)).toBe(takes);
+  }
+  const resumes: ReadonlyArray<readonly [Record<string, unknown>, boolean]> = [
+    [{ grantId }, true],
+    [{}, true],
+    [{ grantId: "" }, false],
+    [{ suspendRunning: true }, false],
+  ];
+  for (const [body, takes] of resumes) {
+    expect(LegionProjectResumeRequest.safeParse(body).success, JSON.stringify(body)).toBe(takes);
   }
 });
 

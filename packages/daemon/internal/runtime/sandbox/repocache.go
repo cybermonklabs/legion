@@ -417,14 +417,17 @@ func (r *Runtime) reconcileCachePod(ctx context.Context, s *sandbox, repo ghrepo
 	if _, err := r.awaitPodGone(ctx, s, true); err != nil {
 		return fmt.Errorf("wait out sandbox %s's pod: %w", s.Name, err)
 	}
-	if err := r.startHeld("set sandbox " + s.Name + " running"); err != nil {
+	act := "set sandbox " + s.Name + " running"
+	if err := r.startPod(func() error { return r.startHeld(act) }, func() error {
+		if _, err := r.patch(ctx, s,
+			jsonPatchOp{Op: "add", Path: "/spec/podTemplate", Value: r.cachePodTemplate(s.Name, repo)},
+			jsonPatchOp{Op: "add", Path: "/spec/operatingMode", Value: modeRunning},
+		); err != nil {
+			return fmt.Errorf("set sandbox %s running: %w", s.Name, err)
+		}
+		return nil
+	}); err != nil {
 		return err
-	}
-	if _, err := r.patch(ctx, s,
-		jsonPatchOp{Op: "add", Path: "/spec/podTemplate", Value: r.cachePodTemplate(s.Name, repo)},
-		jsonPatchOp{Op: "add", Path: "/spec/operatingMode", Value: modeRunning},
-	); err != nil {
-		return fmt.Errorf("set sandbox %s running: %w", s.Name, err)
 	}
 	r.log.Info("sandbox runtime: repository cache pod started", "sandbox", s.Name, "repo", repo.String(), "image", r.image,
 		"serviceAccount", serviceAccountOr(account), "bucket", r.cacheConfig.Bucket)

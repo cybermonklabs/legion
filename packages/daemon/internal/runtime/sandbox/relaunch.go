@@ -575,13 +575,18 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("settle its gateway-class mark", err)
 		}
 		r.holdLaunch(bounded, r.launchBeforeRunning, l, s)
-		if err := r.startHeld("launch " + string(spec.Claim) + ": set its sandbox running"); err != nil {
+		act := "launch " + string(spec.Claim) + ": set its sandbox running"
+		var running *sandbox
+		var sent error
+		if err := r.startPod(func() error { return r.startHeld(act) }, func() error {
+			running, sent = r.setLaunchRunning(bounded, l, last, want)
+			return nil
+		}); err != nil {
 			return runtime.Locator{}, err
 		}
-		running, err := r.setLaunchRunning(bounded, l, last, want)
-		if err != nil {
+		if sent != nil {
 			r.suspendFailedLaunch(ctx, spec.Claim, s)
-			return fail("set its sandbox running", err)
+			return fail("set its sandbox running", sent)
 		}
 		pod, err = r.awaitNewPod(bounded, running, old)
 		if err != nil {
