@@ -924,7 +924,7 @@ func (w *TaskWorkflow) readImportedAttempts(ctx context.Context, q store.Queryer
 			if a.Imported || a.Previous == "" {
 				continue
 			}
-			if prior := w.Attempt(a.Previous); prior != nil && prior.Imported && prior.PlanID == a.PlanID && prior.TaskKey == a.TaskKey && prior.Task == a.Task {
+			if prior := w.Attempt(a.Previous); prior != nil && prior.TaskKey == a.TaskKey && ConvertedMerger(prior) {
 				a.Imported, changed = true, true
 			}
 		}
