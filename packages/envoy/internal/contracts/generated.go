@@ -997,6 +997,11 @@ var NoRouteRetryDelaysMS = []int{1000, 2000, 4000}
 
 const NoRouteRollingReleaseMessage = "The Dispatch process that answered does not offer this action yet, because a new release of Dispatch is in progress. Try again in one minute."
 
+// UserTurnAcceptLongest is the longest a session waits for the accept of a post before the post
+// arrives as a card: the listener tries that long to record a first handling, and Dispatch waits
+// for the record no longer. Generated from USER_TURN_ACCEPT_TIMEOUT_MS in packages/contracts.
+const UserTurnAcceptLongest = 18750 * time.Millisecond
+
 // CheckStatesUnsettled is the code of the 503 a test handoff answers, in a release whose test
 // handoff waits for its issue's check states, when the check states its issue's results changed
 // are not all published within its wait: nothing is recorded. The keyed layer stores it under the

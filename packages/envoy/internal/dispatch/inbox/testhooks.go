@@ -10,7 +10,7 @@ import (
 type importFirstKey struct{}
 
 // WithImportFirst is ctx for a test that pins the statements of the list's import shape: Read holds
-// its ask statement until the importer holds its connection, so the importer always imports the
+// its ask statement until the importer's transaction stands, so the importer always imports the
 // snapshot and reads the thread statement. On a pool whose every connection a read already holds,
 // the ask half would wait for an importer that cannot get one.
 func WithImportFirst(ctx context.Context) context.Context {
