@@ -619,7 +619,7 @@ func leavesOf(operation goingapi.Operation) goingapi.Leaves {
 	if operation.Undo.Made() {
 		return goingapi.LeavesNothing
 	}
-	return operation.Leaves
+	return goingapi.LeavesNothing
 }
 
 func madeRecordRead(catalogue *goingapi.Catalogue, operation goingapi.Operation, declared goingapi.Undo, values, record map[string]string, answer json.RawMessage, effect *Effect) (string, error) {
