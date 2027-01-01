@@ -555,7 +555,7 @@ describe("a setup that fails after install_model_route", () => {
   });
 
   test("the judge's private key directory is gone when SIGTERM ends the judge", () => {
-    const makesKeys = fn("cmd_judge_omp").match(/^ {2}keys=\$\(mktemp[^]*?^ {2}on_exit .*$/m)?.[0];
+    const makesKeys = fn("cmd_judge_omp").match(/^ {2}keys=\$\(mktemp[\s\S]*?^ {2}on_exit .*$/m)?.[0];
     if (!makesKeys) throw new Error("cmd_judge_omp makes no private key directory");
     const recorded = path.join(freshDir("judge-keys"), "keys");
     const script = [
@@ -2296,7 +2296,10 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
           ? withPassword("x:4222").replace("x:4222", ":4222")
           : withPassword(hostPort)
       }/a/path?q=1#frag`;
-      const { code, stderr, stdout, psqlRan, written } = up("postgres://u:p@127.0.0.1:5432/postgres", nats);
+      const { code, stderr, stdout, psqlRan, written } = up(
+        "postgres://u:p@127.0.0.1:5432/postgres",
+        nats
+      );
       expect({ hostPort, code, psqlRan, written }).toEqual({
         hostPort,
         code: 1,
@@ -2319,7 +2322,10 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
     const firstToken = fixtureSecret("first");
     const secondToken = fixtureSecret("second");
     const nats = `${withToken("127.0.0.1:4222", firstToken)},${withToken("localhost:4223", secondToken).replace("nats://", "")}`;
-    const { code, stderr, stdout, psqlRan, written } = up("postgres://u:p@127.0.0.1:5432/postgres", nats);
+    const { code, stderr, stdout, psqlRan, written } = up(
+      "postgres://u:p@127.0.0.1:5432/postgres",
+      nats
+    );
     expect({ code, psqlRan, written }).toEqual({ code: 1, psqlRan: false, written: [] });
     expect(stderr).toContain("SKILL_SCENARIOS_NATS_URL");
     const output = stdout + stderr;
