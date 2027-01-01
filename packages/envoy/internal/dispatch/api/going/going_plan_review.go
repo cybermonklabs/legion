@@ -59,7 +59,7 @@ func (s *Server) authorizeGoingPlanKey(w http.ResponseWriter, r *http.Request) b
 	if !ok {
 		return false
 	}
-	if err := s.ownGoingRun(r.Context(), id, person); err != nil {
+	if _, err := s.ownGoingRun(r.Context(), id, person); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
@@ -79,7 +79,7 @@ func (s *Server) goingReplayReader(r *http.Request) (string, *PlanBackend, error
 }
 
 func (s *Server) reviewedRunStands(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant) error {
-	if err := s.ownGoingRun(ctx, id, person); err != nil {
+	if _, err := s.ownGoingRun(ctx, id, person); err != nil {
 		return err
 	}
 	if signIn.Kind != core.GoingGrantSignIn {
