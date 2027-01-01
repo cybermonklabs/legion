@@ -21,7 +21,7 @@ import { KeptSelection } from "../../components/KeptSelection";
 import { QueryError } from "../../components/QueryError";
 import { useNearCards } from "../../lib/near-cards";
 import { mayChangeAnswer } from "../ask-body/answer-change";
-import { whatScrolls } from "../doc/readers-place";
+import { whatScrollsAt } from "../doc/readers-place";
 import { askOptionForKey } from "../inbox/option-digits";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { REF_PICKER_TEXT_MAX, type RefPickerRow } from "../refs/ref-picker";
@@ -110,7 +110,7 @@ function placeOf(element: HTMLElement | null): number | undefined {
 }
 
 function scrollerOf(element: HTMLElement): HTMLElement | null {
-  const box = whatScrolls(element);
+  const box = whatScrollsAt(element);
   if (box !== null) return box;
   const page = document.scrollingElement;
   return page instanceof HTMLElement && page.scrollHeight > page.clientHeight ? page : null;

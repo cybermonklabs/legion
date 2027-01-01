@@ -68,6 +68,8 @@ _TREE_ROW_EDITS_TEST = "web/src/features/conversation-tree/tree-row-edits.test.t
 
 _TREE_ROW_EDITS_2_TEST = "web/src/features/conversation-tree/tree-row-edits-2.test.tsx"
 
+_TREE_FIRST_PAINT_TEST = "web/src/features/conversation-tree/tree-first-paint.test.tsx"
+
 filegroup(
     name = "design_lint_sources",
     srcs = glob(["web/src/**"]),
@@ -128,6 +130,7 @@ web_test_shards(
             _SIGN_OUT_TEST,
             _TREE_ROW_EDITS_TEST,
             _TREE_ROW_EDITS_2_TEST,
+            _TREE_FIRST_PAINT_TEST,
         ],
     ),
     small = [
@@ -218,8 +221,21 @@ test_suite(
         ":bun_test_web_inbox",
         ":bun_test_web_inbox_send",
         ":bun_test_web_main",
+        ":bun_test_web_tree_first_paint",
         ":bun_test_web_tree_row_edits",
         ":bun_test_web_tree_row_edits_2",
+    ],
+)
+
+# Its table of the reader's acts, one tab opened per row, runs past the short timeout of a small test.
+web_test_shard(
+    name = "bun_test_web_tree_first_paint",
+    size = "medium",
+    srcs = [":web_unit_closure_srcs"],
+    files = [_TREE_FIRST_PAINT_TEST],
+    tags = [
+        "cpu:2",
+        "resources:memory:2800",
     ],
 )
 

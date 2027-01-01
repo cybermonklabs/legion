@@ -6,8 +6,10 @@ import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import { moveTheBox, resetWhereThePageLeftIt } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { appKeymap } from "../shell/keymap";
 import ConversationTreeTab from "./ConversationTreeTab";
 import { conversationTreeKey } from "./conversation-tree-key";
 import type { ConversationNode } from "./conversation-wire";
@@ -411,53 +413,319 @@ function watchScrollsIntoView(): () => boolean {
   return () => scrolled.some((element) => element.closest("[role=tree]") !== null);
 }
 
-/** Makes `box` the box that scrolls the tree, as the page's scroll area is. */
-function scrollsTheTree(box: HTMLElement): void {
-  box.style.overflowY = "auto";
-  Object.defineProperty(box, "scrollHeight", { configurable: true, value: 2_000 });
-  Object.defineProperty(box, "clientHeight", { configurable: true, value: 500 });
+/** Puts `value` on `target` for this test alone. */
+function stub(target: object, key: string, value: unknown): void {
+  const was = Object.getOwnPropertyDescriptor(target, key);
+  Object.defineProperty(target, key, { configurable: true, value, writable: true });
+  restores.push(() =>
+    was === undefined
+      ? Reflect.deleteProperty(target, key)
+      : Object.defineProperty(target, key, was)
+  );
 }
 
-test("an address lands on its row without scrolling it into view when a wheel on the tree's box scrolled it while the tree waited", async () => {
-  await withoutTheWait(async () => {
-    const intoTree = watchScrollsIntoView();
-    const tab = await drawAfter(R3, ({ box }) => {
-      scrollsTheTree(box);
-      box.dispatchEvent(new Event("wheel", { bubbles: true }));
-      box.dispatchEvent(new Event("scroll"));
-    });
-    expect(document.activeElement).toBe(tab.row(R3));
-    expect(intoTree(), "the landing pulled back a reader who scrolled").toBe(false);
-  });
-});
+/** Makes `box` a box that scrolls, at a place the test sets. */
+function scrolls(box: HTMLElement): void {
+  box.style.overflowY = "auto";
+  stub(box, "scrollHeight", 2_000);
+  stub(box, "clientHeight", 500);
+  stub(box, "scrollTop", 0);
+}
 
-const PAGES_OWN_SCROLLS = [
-  [
-    "a scroll of another box, after a wheel there",
-    () => {
-      const other = pageControl("<div></div>", "div");
-      other.dispatchEvent(new Event("wheel", { bubbles: true }));
-      other.dispatchEvent(new Event("scroll"));
+/** Makes the page the box that scrolls the tree, as on a phone. */
+function thePageScrolls(): void {
+  stub(document.documentElement, "scrollHeight", 3_000);
+  stub(document.documentElement, "clientHeight", 800);
+  stub(window, "scrollY", 0);
+  stub(window, "scrollBy", (_across: number, moved: number) => {
+    (window as { scrollY: number }).scrollY += moved;
+  });
+}
+
+interface Boxes {
+  /** The box that holds the tree: a pane on a wide screen, the page on a phone. */
+  readonly tree: HTMLElement;
+  /** Where an act in the tree's box lands: the pane itself on a wide screen, the tab on a phone. */
+  readonly inTree: HTMLElement;
+  /** A box beside the tree that scrolls on its own: the sidebar on a wide screen, and a box such
+   *  as a long code block on a phone. */
+  readonly sidebar: HTMLElement;
+  /** A link in that box. */
+  readonly link: HTMLElement;
+  readonly field: HTMLElement;
+}
+
+const fire = (target: EventTarget, type: string): void => {
+  target.dispatchEvent(new Event(type, { bubbles: true }));
+};
+
+const pressKey = (target: EventTarget, key: string): void => {
+  target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key }));
+};
+
+/** `box` moves to `top`, and the browser tells of the scroll. */
+function moves(box: HTMLElement, top: number): void {
+  if (box === document.documentElement) {
+    (window as { scrollY: number }).scrollY = top;
+    document.dispatchEvent(new Event("scroll"));
+    return;
+  }
+  box.scrollTop = top;
+  box.dispatchEvent(new Event("scroll"));
+}
+
+/** The page moves `box` by its own scroll, which readers-place records. */
+function thePageMoves(box: HTMLElement): void {
+  const page = box === document.documentElement;
+  moveTheBox(page ? null : box, 120);
+  (page ? document : box).dispatchEvent(new Event("scroll"));
+}
+
+const MOVERS = {
+  both: "the reader and then the page move the tree's box",
+  nothing: "nothing moves the tree's box",
+  page: "the page moves the tree's box with its own scroll",
+  program: "a program or the browser moves the tree's box, past the page's own scroll",
+  reader: "the reader moves the tree's box",
+} as const;
+
+const LANDS = {
+  focus: "leaves the reader's focus where it is",
+  scroll: "leaves the reader's scroll",
+  shows: "scrolls the row into view",
+} as const;
+
+type Cells = Partial<Record<keyof typeof MOVERS, keyof typeof LANDS>>;
+
+/** An act in the tree's box: the reader's scroll of that box counts, and the page's own scroll
+ *  does not. A scroll the page did not make with its own scroll cannot be told from the reader's,
+ *  so it counts as the reader's. */
+const IN_THE_TREES_BOX: Cells = {
+  both: "scroll",
+  nothing: "shows",
+  page: "shows",
+  program: "scroll",
+  reader: "scroll",
+};
+/** An act in another box: no scroll of the tree's box after it is the reader's. */
+const ELSEWHERE: Cells = { nothing: "shows", page: "shows", program: "shows" };
+/** A control the reader chose keeps the focus, whatever moves the tree's box. */
+const IN_A_CONTROL: Cells = { page: "focus", program: "focus" };
+
+interface ReadersAct {
+  readonly act: string;
+  readonly does: (boxes: Boxes, key: string) => void;
+  /** The act is a key, and a row runs for each key that scrolls. */
+  readonly keys?: true;
+  readonly phone?: true;
+  readonly cells: Cells;
+}
+
+const SCROLLING_KEYS = [" ", "ArrowDown", "ArrowUp", "End", "Home", "PageDown", "PageUp"];
+
+/** Each act of the reader in each box, with the landing after each thing that can move the tree's
+ *  box. Cells that cannot occur are left out: a key with the focus in the tree (the tree draws
+ *  nothing while it waits), a press that moves a box alone (that is a drag), the reader moving the
+ *  tree's box by an act in the sidebar, a wheel on a phone, and the sidebar on a phone (a closed
+ *  drawer, and a dialog when open). */
+const READERS_ACTS: readonly ReadersAct[] = [
+  {
+    act: "a wheel on the tree's box",
+    cells: IN_THE_TREES_BOX,
+    does: ({ inTree }) => fire(inTree, "wheel"),
+  },
+  {
+    act: "a touch on the tree's box",
+    cells: IN_THE_TREES_BOX,
+    does: ({ inTree }) => fire(inTree, "touchstart"),
+  },
+  {
+    act: "a press on the tree's box or its scroll bar",
+    cells: IN_THE_TREES_BOX,
+    does: ({ inTree }) => fire(inTree, "pointerdown"),
+  },
+  {
+    act: "a key with nothing focused after a press in the tree's box",
+    cells: IN_THE_TREES_BOX,
+    does: ({ inTree }, key) => {
+      fire(inTree, "pointerdown");
+      pressKey(document.body, key);
     },
-  ],
-  [
-    "a scroll the page makes itself of the tree's box",
-    (box: HTMLElement) => box.dispatchEvent(new Event("scroll")),
-  ],
-] as const;
+    keys: true,
+  },
+  {
+    act: "a wheel in the sidebar, which scrolls it",
+    cells: ELSEWHERE,
+    does: ({ link, sidebar }) => {
+      fire(link, "wheel");
+      moves(sidebar, 80);
+    },
+  },
+  {
+    act: "a touch in the sidebar, which scrolls it",
+    cells: ELSEWHERE,
+    does: ({ link, sidebar }) => {
+      fire(link, "touchstart");
+      moves(sidebar, 80);
+    },
+  },
+  {
+    act: "a press on a link in the sidebar",
+    cells: ELSEWHERE,
+    does: ({ link }) => fire(link, "pointerdown"),
+  },
+  {
+    act: "a drag of the sidebar's scroll bar",
+    cells: ELSEWHERE,
+    does: ({ sidebar }) => {
+      fire(sidebar, "pointerdown");
+      moves(sidebar, 80);
+    },
+  },
+  {
+    act: "a key with nothing focused after a press in the sidebar, which scrolls it",
+    cells: ELSEWHERE,
+    does: ({ link, sidebar }, key) => {
+      fire(link, "pointerdown");
+      pressKey(document.body, key);
+      moves(sidebar, 80);
+    },
+    keys: true,
+  },
+  {
+    act: "a key with the focus on a link in the sidebar",
+    cells: IN_A_CONTROL,
+    does: ({ link }, key) => {
+      link.focus();
+      pressKey(link, key);
+    },
+    keys: true,
+  },
+  {
+    act: "a key with the focus in a field",
+    cells: IN_A_CONTROL,
+    does: ({ field }, key) => {
+      field.focus();
+      pressKey(field, key);
+    },
+    keys: true,
+  },
+  {
+    act: "a key with nothing focused and no press, which scrolls the page and not the tree's box",
+    cells: ELSEWHERE,
+    does: (_boxes, key) => pressKey(document.body, key),
+    keys: true,
+  },
+  {
+    act: "a touch on the page",
+    cells: IN_THE_TREES_BOX,
+    does: ({ inTree }) => fire(inTree, "touchstart"),
+    phone: true,
+  },
+  {
+    act: "a press on the page",
+    cells: IN_THE_TREES_BOX,
+    does: ({ inTree }) => fire(inTree, "pointerdown"),
+    phone: true,
+  },
+  {
+    act: "a key with nothing focused and no press",
+    cells: IN_THE_TREES_BOX,
+    does: (_boxes, key) => pressKey(document.body, key),
+    keys: true,
+    phone: true,
+  },
+  {
+    act: "a key with nothing focused after a press on the page",
+    cells: IN_THE_TREES_BOX,
+    does: ({ inTree }, key) => {
+      fire(inTree, "pointerdown");
+      pressKey(document.body, key);
+    },
+    keys: true,
+    phone: true,
+  },
+  {
+    act: "a key with nothing focused after a press in a box of the page that scrolls on its own, which the key scrolls",
+    cells: ELSEWHERE,
+    does: ({ link, sidebar }, key) => {
+      fire(link, "pointerdown");
+      pressKey(document.body, key);
+      moves(sidebar, 80);
+    },
+    keys: true,
+    phone: true,
+  },
+  {
+    act: "Tab with nothing focused, which moves the focus and scrolls no box",
+    cells: ELSEWHERE,
+    does: () => pressKey(document.body, "Tab"),
+    phone: true,
+  },
+  {
+    act: "End with nothing focused, which the page takes for a shortcut of its own and no box scrolls with",
+    cells: ELSEWHERE,
+    does: () => {
+      const binding = {
+        effect: "moves nothing",
+        id: "test-end",
+        keys: "End",
+        label: "A shortcut on End",
+        run: () => {},
+      } as const;
+      restores.push(appKeymap.register("global", [binding]));
+      pressKey(document.body, "End");
+    },
+    phone: true,
+  },
+];
 
-for (const [scroll, make] of PAGES_OWN_SCROLLS) {
-  test(`an address lands on its row and scrolls it into view after ${scroll} while the tree waited`, async () => {
-    await withoutTheWait(async () => {
-      const intoTree = watchScrollsIntoView();
-      const tab = await drawAfter(R3, ({ box }) => {
-        scrollsTheTree(box);
-        make(box);
+/** Lays out the boxes of the page around the tab while the tree waits. */
+function layOut(box: HTMLElement, phone: boolean): Boxes {
+  const sidebar = pageControl('<nav><a href="#entry">An entry</a></nav>', "nav");
+  scrolls(sidebar);
+  if (phone) thePageScrolls();
+  else scrolls(box);
+  restores.push(resetWhereThePageLeftIt);
+  return {
+    field: pageControl('<input aria-label="Issue title">', "input"),
+    inTree: box,
+    link: sidebar.querySelector("a") ?? sidebar,
+    sidebar,
+    tree: phone ? document.documentElement : box,
+  };
+}
+
+for (const { act: named, cells, does, keys, phone } of READERS_ACTS) {
+  for (const key of keys === true ? SCROLLING_KEYS : [""]) {
+    for (const [mover, lands] of Object.entries(cells) as [
+      keyof typeof MOVERS,
+      keyof typeof LANDS,
+    ][]) {
+      const act = key === "" ? named : named.replace("a key", key === " " ? "Space" : key);
+      test(`${phone === true ? "on a phone, " : ""}${act} while the tree waits, then ${MOVERS[mover]}: the landing ${LANDS[lands]}`, async () => {
+        await withoutTheWait(async () => {
+          const intoTree = watchScrollsIntoView();
+          let chosen: Element | null = null;
+          const tab = await drawAfter(R3, ({ box }) => {
+            const boxes = layOut(box, phone === true);
+            does(boxes, key);
+            chosen = document.activeElement;
+            if (mover === "reader" || mover === "both") moves(boxes.tree, 300);
+            if (mover === "program") moves(boxes.tree, 120);
+            if (mover === "page" || mover === "both") thePageMoves(boxes.tree);
+          });
+          if (lands === "focus") {
+            expect(document.activeElement, "the landing took the reader's focus").toBe(chosen);
+            expect(intoTree(), "the landing scrolled a row into view").toBe(false);
+            return;
+          }
+          expect(document.activeElement).toBe(tab.row(R3));
+          expect(intoTree(), `the landing did not ${LANDS[lands]}`).toBe(lands === "shows");
+        });
       });
-      expect(document.activeElement).toBe(tab.row(R3));
-      expect(intoTree(), `${scroll} stopped the landing`).toBe(true);
-    });
-  });
+    }
+  }
 }
 
 function entryOf(id: string): HTMLElement {

@@ -161,6 +161,45 @@ function scrollBesideTheTree(): void {
   }
 }
 
+/** Adds a box beside the tree that the reader's wheel can scroll, and returns its centre. */
+function boxForTheReadersWheel(): { x: number; y: number } {
+  const beside = document.createElement("div");
+  beside.id = "beside-the-tree";
+  beside.style.cssText =
+    "position:fixed;right:0;bottom:0;width:60px;height:60px;overflow-y:auto;overscroll-behavior:contain;z-index:2147483647;background:#fff";
+  beside.innerHTML = '<div style="height:600px"></div>';
+  document.body.append(beside);
+  const place = beside.getBoundingClientRect();
+  return { x: place.left + place.width / 2, y: place.top + place.height / 2 };
+}
+
+/** Scrolls, as the page does, the box that will hold the tree once it is drawn: the nearest box
+ *  around the tab that can scroll, given room below the tab, else the page. Returns how far it
+ *  moved. */
+function scrollTheTreesBox(): number {
+  const panel = document.getElementById("issue-conversation-panel");
+  if (panel === null) return 0;
+  for (
+    let box = panel.parentElement;
+    box !== null && box !== document.body;
+    box = box.parentElement
+  ) {
+    const overflow = getComputedStyle(box).overflowY;
+    if (overflow !== "auto" && overflow !== "scroll") continue;
+    const room = box.appendChild(document.createElement("div"));
+    room.style.height = "3000px";
+    if (box.scrollHeight > box.clientHeight) {
+      box.scrollTop = 40;
+      return box.scrollTop;
+    }
+    room.remove();
+  }
+  const room = document.body.appendChild(document.createElement("div"));
+  room.style.height = "3000px";
+  window.scrollTo(0, 40);
+  return window.scrollY;
+}
+
 interface TreeRowScrolls {
   treeRowsScrolled: string[];
 }
@@ -177,8 +216,8 @@ function recordTreeRowScrolls(): void {
   };
 }
 
-// SLOW(>=2s): four page loads, each with the questions' read held back.
-test("a reader who opens Edit title with the keyboard while the tree waits for its questions keeps the focus and every letter typed across the tree's first paint, at 390 and 1440 px; with nobody busy and a program's scroll beside the tree, the first focus brings the waiting question's row into sight", async ({
+// SLOW(>=2s): six page loads, each with the questions' read held back.
+test("a reader who opens Edit title with the keyboard while the tree waits for its questions keeps the focus and every letter typed across the tree's first paint, at 390 and 1440 px; with nobody busy and a program's scroll beside the tree, and after the reader's wheel beside the tree and the page's own scroll of the tree's box, the first focus brings the waiting question's row into sight", async ({
   page,
 }) => {
   await createProject({ key: "FIRSTFOCUS", name: "A reader's focus" });
@@ -249,6 +288,39 @@ test("a reader who opens Edit title with the keyboard while the tree waits for i
       expect(
         await page.evaluate(() => (window as unknown as TreeRowScrolls).treeRowsScrolled),
         "after the program's scroll, the first focus did not bring the waiting question into view"
+      ).toContain(`ask/${open}`);
+    });
+    await test.step(`${size.width} px, the reader wheels beside the tree, then the page scrolls the tree's box`, async () => {
+      letGo = Promise.withResolvers<void>();
+      const treeRead = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === `/api/v2/issues/${key}/tree`
+      );
+      await page.goto(`/issues/${key}/conversation?conversation=tree`);
+      await treeRead;
+      await expect(row, "the tree was drawn before its questions' read was let go").toHaveCount(0);
+      const beside = await page.evaluate(boxForTheReadersWheel);
+      await page.mouse.move(beside.x, beside.y);
+      await page.mouse.wheel(0, 100);
+      await expect
+        .poll(() => page.locator("#beside-the-tree").evaluate((box) => box.scrollTop), {
+          message: "the reader's wheel did not scroll the box beside the tree",
+        })
+        .toBeGreaterThan(0);
+      expect(
+        await page.evaluate(scrollTheTreesBox),
+        "the page's own scroll did not move the tree's box"
+      ).toBeGreaterThan(0);
+      await page.waitForTimeout(100);
+      await expect(row, "the tree was drawn before the page's own scroll").toHaveCount(0);
+      letGo.resolve();
+      await expect(row, "the first focus did not go to the waiting question's row").toBeFocused();
+      await expect(
+        row,
+        "after the reader's wheel beside the tree, the first focus left the waiting question out of sight"
+      ).toBeInViewport();
+      expect(
+        await page.evaluate(() => (window as unknown as TreeRowScrolls).treeRowsScrolled),
+        "after the reader's wheel beside the tree, the first focus did not bring the waiting question into view"
       ).toContain(`ask/${open}`);
     });
   }
