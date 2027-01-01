@@ -329,14 +329,14 @@ const countKind = "count"
 //     pg_description, pg_seclabel and pg_init_privs; each text search mapping; and the owner and
 //     privileges of each large object;
 //   - each dependency, by the names of both objects, or by their IDs where an object does not exist;
-//     each shared dependency of this database (dbid its OID) in the same way; and each shared
-//     dependency of a shared object (dbid 0) but a role membership, a tablespace, a parameter
-//     privilege, a database other than this one and a subscription other than this database's, so
-//     each shared dependency of this database and of each of its subscriptions;
+//     and each shared dependency, of every database and of shared objects (dbid 0), in the same way,
+//     with the name of its database where that is another, and with its object by its IDs where the
+//     object is in another database's catalogs, which this read cannot see;
 //   - this database, each of its settings, each role's setting in every database, and each
 //     subscription of this database;
 //   - each comment and security label on a shared object but those on a database other than this one
-//     and on a subscription other than this database's;
+//     and on a subscription other than this database's, with the object by its IDs where it is no
+//     shared object;
 //   - each role through pg_roles, which holds no password, and each role membership, tablespace and
 //     privilege on a parameter;
 //   - every row of schemaCatalogs.
@@ -350,13 +350,13 @@ const countKind = "count"
 // The rows it leaves out are these. A temporary schema as PostgreSQL makes it, owned by the bootstrap
 // superuser with no privileges: PostgreSQL makes one the first time a session makes a temporary
 // object, and keeps it, so a migration that makes and drops a temporary table adds one; the objects in
-// it are read. Other databases and their settings, subscriptions, comments, security labels and
-// dependencies. The shared dependencies of role memberships, tablespaces and parameter privileges,
-// which belong to the whole server and record the grantor, owner and grantees that the role
-// membership's, tablespace's and parameter privilege's own rows hold, which it reads. Statistics; data,
-// of a table or a large object; and replication state. Of the session's settings it reads only the
-// search path, in readCatalogSchema: the static check refuses a SET and a DO block, which only a record
-// finding with its reviewed reason can accept. catalogReads and catalogExclusions in rollback_test.go
+// it are read. Other databases and their settings, subscriptions, comments and security labels.
+// Statistics; data, of a table or a large object; and replication state. Of the session's settings it
+// reads only the search path, in readCatalogSchema: the static check refuses a SET and a DO block,
+// which only a record finding with its reviewed reason can accept. A row of pg_depend, pg_description,
+// pg_seclabel or pg_init_privs, or a shared dependency of this database whose class is a catalog of a
+// database, fails the read, and with it the proof, where its class is no catalog of objects that
+// pg_describe_object can name. catalogReads and catalogExclusions in rollback_test.go
 // say, for each table of pg_catalog, which rows this read takes and how, and which rows it leaves out
 // and why, or why it reads none; TestTheRecordProofReadsEachCatalogTableOrSaysWhyNot fails on a table in
 // neither, and on a read table that the counts below do not count.
@@ -364,22 +364,28 @@ const countKind = "count"
 // Then it counts, as rows of countKind, the rows of each table it reads: the rows of each of
 // countedCatalogs and of this database; the namespaces that it reads; the rows of pg_class by relkind,
 // pg_attribute's columns by system, dropped or neither, and the rows of pg_proc by prokind, pg_type by
-// typtype, pg_constraint by contype, and pg_depend and the shared dependencies that it reads by
-// deptype; this database's subscriptions; the roles; the settings that it reads; and the comments and
-// security labels on shared objects that it reads. A row that belongs to no object, which only a direct
-// write of a catalog makes, such as a column default of no column, is in no read that takes rows with
-// their objects. In a catalog that is not shared it changes a count, since those counts take every row
-// but the temporary schemas that the read leaves out. The reads and counts of the shared catalogs
-// leave out other databases, and with them a row of a database or subscription that does not exist;
-// so, for each shared catalog whose rows refer to other objects, it also counts the rows that refer to
-// an object that does not exist: a database, a role, a tablespace or another of sharedObjects.
-// sharedCatalogOrphans in rollback_test.go names the references that each such count checks, and the
-// test fails on a shared catalog with neither such a count nor a reason that it needs none.
+// typtype, pg_constraint by contype, and pg_depend and pg_shdepend by deptype; this database's
+// subscriptions; the roles; the settings that it reads; and the comments and security labels on shared
+// objects that it reads. A row that belongs to no object, which only a direct write of a catalog makes,
+// such as a column default of no column, is in no read that takes rows with their objects. In each
+// catalog that it reads and that is not shared, it changes a count, since those counts take every row
+// but the temporary schemas that the read leaves out. The reads and counts of the shared catalogs but
+// pg_shdepend leave out other databases, and a shared row can name an object that does not exist. So,
+// for each cell of the references that the rows of the shared catalogs hold (sharedReferences, in each
+// scope of the catalog's column of a database and each kind of class), it counts the rows whose
+// reference names no object; where the object of a shared dependency of a database is in that
+// database's catalogs, the read of every row of pg_shdepend takes it. sharedCells in rollback_test.go
+// lists each cell, which TestTheRecordProofReadsEachCatalogTableOrSaysWhyNot makes from the test
+// server's catalogs, and the test fails on a cell that is neither counted, nor read, nor listed with a
+// reason.
 //
 // The proof runs READ COMMITTED while the replay's other tests make, alter and drop other databases on
 // the same server, so a read of them could differ between its two reads; a migration cannot make or
-// drop a database, because CREATE DATABASE and DROP DATABASE do not run in a transaction block. The
-// query is one statement, so it reads every catalog in one snapshot.
+// drop a database, because CREATE DATABASE and DROP DATABASE do not run in a transaction block. It
+// reads the shared dependencies of other databases all the same: the replay runs as the bootstrap
+// superuser, on which PostgreSQL records no shared dependency, and its tests make no role, so they make
+// none; a session that made one between the two reads would make the proof refuse. The query is one
+// statement, so it reads every catalog in one snapshot.
 var catalogSchema = `
 with ns as (
   select oid, nspname from pg_namespace
@@ -494,7 +500,9 @@ select 'comment on', coalesce(pg_describe_object(d.classoid, d.objoid, d.objsubi
   d.description
   from pg_description d
 union all
-select 'comment on', coalesce(pg_describe_object(d.classoid, d.objoid, 0), d.classoid || '/' || d.objoid),
+select 'comment on',
+  case when d.classoid in ` + sharedClasses + ` then coalesce(pg_describe_object(d.classoid, d.objoid, 0), d.classoid || '/' || d.objoid)
+       else d.classoid || '/' || d.objoid end,
   d.description
   from pg_shdescription d
  where not (d.classoid = 'pg_database'::regclass and d.objoid <> (select oid from db))
@@ -506,7 +514,8 @@ select 'security label on',
   from pg_seclabel l
 union all
 select 'security label on',
-  format('%s for provider %s', coalesce(pg_describe_object(l.classoid, l.objoid, 0), l.classoid || '/' || l.objoid), l.provider),
+  format('%s for provider %s', case when l.classoid in ` + sharedClasses + ` then coalesce(pg_describe_object(l.classoid, l.objoid, 0), l.classoid || '/' || l.objoid)
+                                    else l.classoid || '/' || l.objoid end, l.provider),
   l.label
   from pg_shseclabel l
  where not (l.classoid = 'pg_database'::regclass and l.objoid <> (select oid from db))
@@ -564,14 +573,16 @@ select 'dependency',
   from pg_depend d
 union all
 select 'shared dependency',
-  format('%s depends on %s', coalesce(pg_describe_object(d.classid, d.objid, d.objsubid), d.classid || '/' || d.objid || '/' || d.objsubid),
-         coalesce(pg_describe_object(d.refclassid, d.refobjid, 0), d.refclassid || '/' || d.refobjid)),
+  format('%s%s depends on %s',
+         case when d.dbid not in (0, (select oid from db))
+              then format('in database %s: ', coalesce((select format('%I', o.datname) from pg_database o where o.oid = d.dbid), d.dbid::text)) end,
+         case when d.classid in ` + sharedClasses + ` or d.dbid = (select oid from db) and d.classid in ` + localCatalogs + `
+              then coalesce(pg_describe_object(d.classid, d.objid, d.objsubid), d.classid || '/' || d.objid || '/' || d.objsubid)
+              else d.classid || '/' || d.objid || '/' || d.objsubid end,
+         case when d.refclassid in ` + sharedClasses + ` then coalesce(pg_describe_object(d.refclassid, d.refobjid, 0), d.refclassid || '/' || d.refobjid)
+              else d.refclassid || '/' || d.refobjid end),
   d.deptype::text
   from pg_shdepend d
- where d.dbid = (select oid from db)
-    or d.dbid = 0 and d.classid not in ('pg_auth_members'::regclass, 'pg_tablespace'::regclass, 'pg_parameter_acl'::regclass)
-       and not (d.classid = 'pg_database'::regclass and d.objid <> (select oid from db))
-       and not (d.classid = 'pg_subscription'::regclass and d.objid not in (select oid from subs))
 ` + catalogRows() + catalogCounts() + `union all
 select 'count', 'pg_namespace', count(*)::text from pg_namespace where nspname !~ '^pg_(toast_)?temp_' or nspowner <> 10 or nspacl is not null
 union all
@@ -588,12 +599,7 @@ select 'count', 'pg_constraint contype ' || contype::text, count(*)::text from p
 union all
 select 'count', 'pg_depend deptype ' || deptype::text, count(*)::text from pg_depend group by deptype
 union all
-select 'count', 'pg_shdepend deptype ' || deptype::text, count(*)::text from pg_shdepend d
- where d.dbid = (select oid from db)
-    or d.dbid = 0 and d.classid not in ('pg_auth_members'::regclass, 'pg_tablespace'::regclass, 'pg_parameter_acl'::regclass)
-       and not (d.classid = 'pg_database'::regclass and d.objid <> (select oid from db))
-       and not (d.classid = 'pg_subscription'::regclass and d.objid not in (select oid from subs))
- group by deptype
+select 'count', 'pg_shdepend deptype ' || deptype::text, count(*)::text from pg_shdepend group by deptype
 union all
 select 'count', 'pg_database', count(*)::text from pg_database d join db on db.oid = d.oid
 union all
@@ -610,43 +616,7 @@ union all
 select 'count', 'pg_shseclabel', count(*)::text from pg_shseclabel l
  where not (l.classoid = 'pg_database'::regclass and l.objoid <> (select oid from db))
    and not (l.classoid = 'pg_subscription'::regclass and l.objoid not in (select oid from subs))
-union all
-select 'count', 'pg_auth_members of no role', count(*)::text from pg_auth_members m
- where m.roleid not in (select oid from pg_roles) or m.member not in (select oid from pg_roles)
-    or m.grantor not in (select oid from pg_roles)
-union all
-select 'count', 'pg_database of no role or tablespace', count(*)::text from pg_database d
- where d.datdba not in (select oid from pg_roles) or d.dattablespace not in (select oid from pg_tablespace)
-    or exists (select from aclexplode(d.datacl) a
-                where a.grantor not in (select oid from pg_roles) or a.grantee <> 0 and a.grantee not in (select oid from pg_roles))
-union all
-select 'count', 'pg_db_role_setting of no database or role', count(*)::text from pg_db_role_setting s
- where s.setdatabase <> 0 and s.setdatabase not in (select oid from pg_database)
-    or s.setrole <> 0 and s.setrole not in (select oid from pg_roles)
-union all
-select 'count', 'pg_parameter_acl of no role', count(*)::text from pg_parameter_acl p
- where exists (select from aclexplode(p.paracl) a
-                where a.grantor not in (select oid from pg_roles) or a.grantee <> 0 and a.grantee not in (select oid from pg_roles))
-union all
-select 'count', 'pg_shdepend of no database or shared object', count(*)::text from pg_shdepend d
- where d.dbid <> 0 and d.dbid not in (select oid from pg_database)
-    or d.dbid = 0 and (d.classid, d.objid) not in ` + sharedObjects + `
-    or (d.refclassid, d.refobjid) not in ` + sharedObjects + `
-union all
-select 'count', 'pg_shdescription of no shared object', count(*)::text from pg_shdescription d
- where (d.classoid, d.objoid) not in ` + sharedObjects + `
-union all
-select 'count', 'pg_shseclabel of no shared object', count(*)::text from pg_shseclabel l
- where (l.classoid, l.objoid) not in ` + sharedObjects + `
-union all
-select 'count', 'pg_subscription of no database or role', count(*)::text from pg_subscription s
- where s.subdbid not in (select oid from pg_database) or s.subowner not in (select oid from pg_roles)
-union all
-select 'count', 'pg_tablespace of no role', count(*)::text from pg_tablespace t
- where t.spcowner not in (select oid from pg_roles)
-    or exists (select from aclexplode(t.spcacl) a
-                where a.grantor not in (select oid from pg_roles) or a.grantee <> 0 and a.grantee not in (select oid from pg_roles))
-`
+` + sharedReferenceCounts()
 
 // sharedObjects is, for catalogSchema's counts of the shared rows that refer to an object that does not
 // exist, each shared object that exists, as the OID of its catalog and its own OID: each role, role
@@ -658,6 +628,134 @@ const sharedObjects = `(select 'pg_authid'::regclass::oid, oid from pg_roles
     union all select 'pg_parameter_acl'::regclass::oid, oid from pg_parameter_acl
     union all select 'pg_subscription'::regclass::oid, oid from pg_subscription where subdbid in (select oid from pg_database)
     union all select 'pg_tablespace'::regclass::oid, oid from pg_tablespace)`
+
+// sharedClasses are the shared catalogs whose rows are objects. catalogSchema names such an object with
+// pg_describe_object, which gives none where it does not exist; it names any other object of a shared
+// row by its IDs, since pg_describe_object fails on a class that is no catalog of objects.
+const sharedClasses = "('pg_authid'::regclass, 'pg_auth_members'::regclass, 'pg_database'::regclass, 'pg_parameter_acl'::regclass, 'pg_subscription'::regclass, 'pg_tablespace'::regclass)"
+
+// sharedReference is a reference that the rows of a shared catalog hold to another object: the
+// catalog; the column, or the class column and the object column, of the reference; what it names; and
+// orphan, the condition on the row x under which it names no such object. inDatabase says that the
+// object of a row of a database is in that database where its class is a catalog of a database, so
+// that no count can check it: the read of every row of the catalog takes those rows.
+type sharedReference struct {
+	catalog, reference, target, orphan string
+	inDatabase                         bool
+}
+
+// sharedDatabase is a shared catalog's column of a database, and whether it may be 0, which names no
+// database but the whole server.
+type sharedDatabase struct {
+	column string
+	zero   bool
+}
+
+const (
+	noRole         = " not in (select oid from pg_roles)"
+	sharedCatalogs = "(select oid from pg_class where relisshared and relkind = 'r')"
+	localCatalogs  = "(select oid from pg_class where relnamespace = 'pg_catalog'::regnamespace and relkind = 'r' and not relisshared)"
+	allCatalogs    = "(select oid from pg_class where relnamespace = 'pg_catalog'::regnamespace and relkind = 'r')"
+)
+
+// aclOfNoRole is the condition that the privileges acl have a grantor, or a grantee other than
+// PUBLIC (0), that is no role.
+func aclOfNoRole(acl string) string {
+	return "exists (select from aclexplode(" + acl + ") a where a.grantor" + noRole + " or a.grantee <> 0 and a.grantee" + noRole + ")"
+}
+
+// sharedReferences are the references that the rows of the shared catalogs hold to other objects,
+// but each row's own OID; sharedDatabases are those catalogs' columns of a database. catalogSchema
+// counts, for each reference, in each scope of its catalog's column of a database (0 where it may be
+// 0, this database and another database that exists) and each kind of class of a class and object
+// pair (a shared catalog, a catalog of a database, no catalog), the rows whose reference names no
+// object. A row whose database does not exist is in the count of its column of a database.
+var (
+	sharedReferences = []sharedReference{
+		{"pg_auth_members", "roleid", "role", "x.roleid" + noRole, false},
+		{"pg_auth_members", "member", "role", "x.member" + noRole, false},
+		{"pg_auth_members", "grantor", "role", "x.grantor" + noRole, false},
+		{"pg_database", "datdba", "role", "x.datdba" + noRole, false},
+		{"pg_database", "dattablespace", "tablespace", "x.dattablespace not in (select oid from pg_tablespace)", false},
+		{"pg_database", "datacl", "role", aclOfNoRole("x.datacl"), false},
+		{"pg_db_role_setting", "setdatabase", "database", "x.setdatabase <> 0 and x.setdatabase not in (select oid from pg_database)", false},
+		{"pg_db_role_setting", "setrole", "role", "x.setrole <> 0 and x.setrole" + noRole, false},
+		{"pg_parameter_acl", "paracl", "role", aclOfNoRole("x.paracl"), false},
+		{"pg_shdepend", "dbid", "database", "x.dbid <> 0 and x.dbid not in (select oid from pg_database)", false},
+		{"pg_shdepend", "(classid, objid)", "shared object", "(x.classid, x.objid) not in " + sharedObjects, true},
+		{"pg_shdepend", "(refclassid, refobjid)", "shared object", "(x.refclassid, x.refobjid) not in " + sharedObjects, false},
+		{"pg_shdescription", "(classoid, objoid)", "shared object", "(x.classoid, x.objoid) not in " + sharedObjects, false},
+		{"pg_shseclabel", "(classoid, objoid)", "shared object", "(x.classoid, x.objoid) not in " + sharedObjects, false},
+		{"pg_subscription", "subdbid", "database", "x.subdbid not in (select oid from pg_database)", false},
+		{"pg_subscription", "subowner", "role", "x.subowner" + noRole, false},
+		{"pg_tablespace", "spcowner", "role", "x.spcowner" + noRole, false},
+		{"pg_tablespace", "spcacl", "role", aclOfNoRole("x.spcacl"), false},
+	}
+	sharedDatabases = map[string]sharedDatabase{
+		"pg_db_role_setting": {"setdatabase", true},
+		"pg_shdepend":        {"dbid", true},
+		"pg_subscription":    {"subdbid", false},
+	}
+)
+
+// sharedReferenceCounts makes catalogSchema's count, for each cell of sharedReferences, of the rows
+// whose reference names no object, under the name of the reference, what it names and the cell.
+func sharedReferenceCounts() string {
+	var counts strings.Builder
+	for _, reference := range sharedReferences {
+		database, scoped := sharedDatabases[reference.catalog]
+		scopes := []string{""}
+		if scoped && database.column != reference.reference {
+			scopes = []string{"this database", "another database"}
+			if database.zero {
+				scopes = append([]string{"0"}, scopes...)
+			}
+		}
+		class, _, pair := strings.Cut(strings.Trim(reference.reference, "()"), ", ")
+		classes := []string{""}
+		if pair {
+			classes = []string{"a shared catalog", "a catalog of a database", "no catalog"}
+		}
+		for _, scope := range scopes {
+			for _, kind := range classes {
+				if reference.inDatabase && scope != "" && scope != "0" && kind == "a catalog of a database" {
+					continue
+				}
+				var cell, where []string
+				switch column := "x." + database.column; scope {
+				case "0":
+					where = append(where, column+" = 0")
+				case "this database":
+					where = append(where, column+" = (select oid from db)")
+				case "another database":
+					where = append(where, column+" <> (select oid from db) and "+column+" in (select oid from pg_database)")
+				}
+				if scope != "" {
+					cell = append(cell, database.column+" is "+scope)
+				}
+				switch kind {
+				case "a shared catalog":
+					where = append(where, "x."+class+" in "+sharedCatalogs)
+				case "a catalog of a database":
+					where = append(where, "x."+class+" in "+localCatalogs)
+				case "no catalog":
+					where = append(where, "x."+class+" not in "+allCatalogs)
+				}
+				if kind != "" {
+					cell = append(cell, class+" is "+kind)
+				}
+				qualifier := ""
+				if len(cell) > 0 {
+					qualifier = " where " + strings.Join(cell, " and ")
+				}
+				fmt.Fprintf(&counts, "union all\nselect '%s', '%s of no %s%s', count(*)::text from %s x\n where %s\n",
+					countKind, reference.catalog+" "+reference.reference, reference.target, qualifier, reference.catalog,
+					strings.Join(append(where, "("+reference.orphan+")"), "\n   and "))
+			}
+		}
+	}
+	return counts.String()
+}
 
 func catalogRows() string {
 	var rows strings.Builder

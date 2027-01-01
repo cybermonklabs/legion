@@ -4010,8 +4010,8 @@ func orphans(object string) string {
 	return "a row of no " + object + ", which only a direct write of the catalog makes; the count of the table takes it"
 }
 
-// otherDatabases is the reason that the record proof reads no row of another database or of a
-// subscription of one.
+// otherDatabases is the reason that the record proof reads no row of another database, or of its
+// settings, subscriptions, comments or security labels; it reads their shared dependencies.
 const otherDatabases = "the replay's other tests make, change and drop other databases on the same server while the proof runs READ COMMITTED"
 
 // catalogReads names each table of pg_catalog whose rows the record proof reads, which rows and how,
@@ -4034,8 +4034,8 @@ var catalogReads = map[string]catalogRead{
 	"pg_collation":             {"", "every row, by pg_describe_object's name and the row's text", ""},
 	"pg_constraint":            {"", "each table and domain constraint, with its schema", orphans("schema")},
 	"pg_conversion":            {"", "every row, by pg_describe_object's name and the row's text", ""},
-	"pg_database":              {"", "the row of this database", "the rows of other databases: " + otherDatabases + "; the count pg_database of no role or tablespace takes each row, of any database, whose owner, tablespace, or privilege's grantor or grantee does not exist"},
-	"pg_db_role_setting":       {"", "each setting of this database (setdatabase its OID), and each role's setting in every database (setdatabase 0)", "the settings of other databases: " + otherDatabases + "; a setting among these of a database that does not exist, which only a direct write of the catalog makes, is in the count pg_db_role_setting of no database or role"},
+	"pg_database":              {"", "the row of this database", "the rows of other databases: " + otherDatabases + "; a count of sharedCells takes each row, of any database, whose owner, tablespace, or privilege's grantor or grantee does not exist"},
+	"pg_db_role_setting":       {"", "each setting of this database (setdatabase its OID), and each role's setting in every database (setdatabase 0)", "the settings of other databases: " + otherDatabases + "; a count of sharedCells takes each setting among these of a database or role that does not exist, which only a direct write of the catalog makes"},
 	"pg_default_acl":           {"", "every row, by pg_describe_object's name and the row's text", ""},
 	"pg_depend":                {"", "every row: each dependency, by the names of both objects or their IDs", ""},
 	"pg_description":           {"", "every row: each comment", ""},
@@ -4065,11 +4065,11 @@ var catalogReads = map[string]catalogRead{
 	"pg_rewrite":               {"", "each rule, as the MD5 of its whole row, with its relation", orphans("relation")},
 	"pg_seclabel":              {"", "every row: each security label", ""},
 	"pg_sequence":              {"", "the row of each sequence, with its relation", orphans("relation")},
-	"pg_shdepend":              {"", "each row of this database (dbid its OID), by the names of both objects or their IDs; and each row of a shared object (dbid 0) but a role membership, a tablespace, a parameter privilege, a database other than this one and a subscription other than this database's, so each shared dependency of this database and of each of its subscriptions", "the rows of other databases (dbid another OID), and of shared objects that are databases other than this one or subscriptions other than this database's: " + otherDatabases + "; and the rows of role memberships, tablespaces and parameter privileges, which belong to the whole server and record the grantor, owner and grantees that the role membership's, tablespace's and parameter privilege's own rows hold, which the proof reads. A row among these of a database, subscription or other shared object that does not exist, or that depends on an object that does not exist, which only a direct write of the catalog makes, is in the count pg_shdepend of no database or shared object; the object of a row of another database, which is in that database, is not checked"},
-	"pg_shdescription":         {"", "every row but the comments on databases other than this one and on subscriptions other than this database's", "the comments on other databases and on their subscriptions: " + otherDatabases + "; a comment among these on a database or subscription that does not exist, or on a subscription of a database that does not exist, which only a direct write of the catalog makes, is in the count pg_shdescription of no shared object"},
-	"pg_shseclabel":            {"", "every row but the security labels on databases other than this one and on subscriptions other than this database's", "the security labels on other databases and on their subscriptions: " + otherDatabases + "; a security label among these on a database or subscription that does not exist, or on a subscription of a database that does not exist, which only a direct write of the catalog makes, is in the count pg_shseclabel of no shared object"},
+	"pg_shdepend":              {"", "every row: each shared dependency, of every database and of shared objects (dbid 0), by the names of both objects or their IDs, with the name of its database where that is another; an object in another database's catalogs by its IDs", ""},
+	"pg_shdescription":         {"", "every row but the comments on databases other than this one and on subscriptions other than this database's", "the comments on other databases and on their subscriptions: " + otherDatabases + "; a count of sharedCells takes each comment among these on a database or subscription that does not exist, or on a subscription of a database that does not exist, which only a direct write of the catalog makes"},
+	"pg_shseclabel":            {"", "every row but the security labels on databases other than this one and on subscriptions other than this database's", "the security labels on other databases and on their subscriptions: " + otherDatabases + "; a count of sharedCells takes each security label among these on a database or subscription that does not exist, or on a subscription of a database that does not exist, which only a direct write of the catalog makes"},
 	"pg_statistic_ext":         {"", "every row, by pg_describe_object's name and the row's text", ""},
-	"pg_subscription":          {"", "each subscription of this database, without the position that its apply worker skips to and clears", "the subscriptions of other databases: " + otherDatabases + "; a subscription among these of a database that does not exist, which only a direct write of the catalog makes, is in the count pg_subscription of no database or role"},
+	"pg_subscription":          {"", "each subscription of this database, without the position that its apply worker skips to and clears", "the subscriptions of other databases: " + otherDatabases + "; a count of sharedCells takes each subscription among these of a database or owner that does not exist, which only a direct write of the catalog makes"},
 	"pg_tablespace":            {"", "every row: each tablespace", ""},
 	"pg_transform":             {"", "every row, by pg_describe_object's name and the row's text", ""},
 	"pg_trigger":               {"", "each trigger, internal or not, with its table", orphans("relation")},
@@ -4638,8 +4638,11 @@ func TestTheRecordProofReadsEachCatalogTableOrSaysWhyNot(t *testing.T) {
 // and autovacuum do on the same server while a template is proved. The proof passes: it reads no other
 // database, no setting or comment of another database and no statistic, and DROP DATABASE drops the
 // database's settings and comments with it, so no count of rows that refer to an object that does not
-// exist changes. The test checks that the other session did change the table's statistics, that the new
-// database and its setting and comment stand, and that the dropped database is gone.
+// exist changes. It reads every shared dependency, of every database, and the other session records
+// none: PostgreSQL records no shared dependency on the bootstrap superuser, which the test server's role
+// is, as the release replay's is. The test checks that the other session did change the table's
+// statistics, that the new database and its setting and comment stand, and that the dropped database is
+// gone.
 func TestTheRecordProofReadsNoStateThatOtherSessionsChangeBetweenItsReads(t *testing.T) {
 	dsn := testdb.PlainDatabase(t, "rollback_check_busy")
 	execAll(t, dsn, fenceFixture, "insert into probe select 'LEGION-' || g from generate_series(1, 100) g", "analyze probe")
