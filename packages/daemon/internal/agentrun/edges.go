@@ -84,6 +84,7 @@ type Settings struct {
 	Journal        string
 	Saved          string
 	Log            *slog.Logger
+	Work           func(line string)
 }
 
 // CallLimits are the times after which a call that has not ended is overdue: Tool for a tool call, Wait
