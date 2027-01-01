@@ -449,8 +449,20 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, wait
 		addRun(i)
 	}
 	contends := x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.viable[i] })
+	if places && (trackQueueWait || contends) {
+		for i, viable := range x.viable {
+			switch {
+			case slices.Contains(members, i):
+			case viable && (trackQueueWait || w.capContends(x, members, i)):
+				addRun(i)
+			case !viable && x.firstSeats[i] && w.prs[i].stateUnread():
+				addPR(i)
+			}
+		}
+	}
+	waitStands := waits && !slices.ContainsFunc(facts, w.endedStack)
 	group := places && !trackQueueWait && contends
-	skipUnplaced := group || trackQueueWait && !slices.ContainsFunc(members, func(i int) bool {
+	skipUnplaced := group || trackQueueWait && waitStands && !slices.ContainsFunc(members, func(i int) bool {
 		return slices.ContainsFunc(w.chain[i], func(layer int) bool { return layer != i && !w.queued(layer) })
 	})
 	var entering []int
@@ -471,17 +483,6 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, wait
 						addQueue(i)
 					}
 				}
-			}
-		}
-	}
-	if places && (trackQueueWait || contends) {
-		for i, viable := range x.viable {
-			switch {
-			case slices.Contains(members, i):
-			case viable && (trackQueueWait || w.capContends(x, members, i)):
-				addRun(i)
-			case !viable && x.firstSeats[i] && w.prs[i].stateUnread():
-				addPR(i)
 			}
 		}
 	}
@@ -517,7 +518,7 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, wait
 		switch {
 		case w.mayShareRun(members, facts, seen, i):
 			addQueue(i)
-		case !waits || slices.ContainsFunc(facts, w.endedStack):
+		case !waitStands:
 			add(replayKey{kind: replayEntry, name: name}, p.UnreadCauses[UnreadQueue], i)
 		}
 	}
@@ -563,7 +564,7 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 	v.readiness = slices.Clone(w.readiness)
 	v.priority = slices.Clone(w.priority)
 	// The world shares w's pull requests until a fact changes one (pr), so a world of answers,
-	// readiness, offers or carries alone copies none.
+	// offers, carries or readiness alone copies none, unless a reading makes a pull request a draft or no draft.
 	copiedPrs := false
 	pr := func(i int) *PullRequest {
 		if !copiedPrs {
