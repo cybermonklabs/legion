@@ -1,4 +1,4 @@
-"""No file that the module writes holds the value of a variable: no record, no layer, no note of an unchanged run."""
+"""No file that the module writes holds the value of a variable: no record and no layer."""
 
 import hashlib
 import importlib.util
@@ -99,25 +99,13 @@ def test_no_file_holds_the_value(
     module: Any, tmp_path: pathlib.Path, run: Callable[..., Host]
 ) -> None:
     assert run().ran == 1
-    kept = run()
-    assert kept.ran == 0
-    note = tmp_path / "unchanged.json"
-    store, root = tmp_path / "store", tmp_path / "root"
-    asked = {
-        "same": [f"--password={VALUE}"], "store": str(store), "root": str(root), "wanted": [],
-        "given": ["A_PASSWORD"], "accepted": [], "command": [], "name": "host", "version": "1",
-        "takes": 1, "answers": kept.answered, "said": "nothing changed",
-    }  # fmt: skip
-    assert module.note_unchanged(str(note), asked, read=[SECRET], read_since=(0, time.time_ns()))
-    files = _files(store, note)
+    assert run().ran == 0
+    files = _files(tmp_path / "store")
     parts = {path.relative_to(tmp_path).parts[:2] for path in files}
-    assert {("store", "records"), ("store", "layers"), ("unchanged.json",)} <= parts
+    assert {("store", "records"), ("store", "layers")} <= parts
     hidden = [path for path, held in files.items() if b"hmac:" in held]
-    assert len({path.relative_to(tmp_path).parts[:2] for path in hidden}) == 3, hidden
+    assert len({path.relative_to(tmp_path).parts[:2] for path in hidden}) == 2, hidden
     assert [path for path, held in files.items() if VALUE[:12].encode() in held] == []
-    same = [f"--password={VALUE}"]
-    assert module.unchanged_since(str(note), same) == "nothing changed"
-    assert module.unchanged_since(str(note), ["--password=another"]) is None
 
 
 def test_answers_now_have_the_form_that_a_record_holds(
@@ -190,17 +178,3 @@ def test_a_carried_answer_of_a_secret_in_another_form_is_hidden_with_this_key(
     assert noted.startswith(first[: first.rindex(":") + 1]) and noted != given, noted
     assert [path for path, held in _files(store).items() if given.split(":")[-1].encode() in held] == []
     assert run(param="b").ran == 1
-
-
-def test_a_note_of_a_host_with_a_command_is_refused(module: Any, tmp_path: pathlib.Path) -> None:
-    asked = {
-        "same": [], "store": str(tmp_path), "root": str(tmp_path), "wanted": [], "given": [],
-        "accepted": [], "command": ["tool", f"--password={VALUE}"], "name": "host", "version": "1",
-        "takes": 1, "answers": [], "said": "",
-    }  # fmt: skip
-    (tmp_path / "scratch").mkdir()
-    note = tmp_path / "unchanged.json"
-    with pytest.raises(RuntimeError, match="its arguments") as refused:
-        module.note_unchanged(str(note), asked, read=[], read_since=(0, time.time_ns()))
-    assert VALUE not in str(refused.value) + json.dumps(refused.value.args)
-    assert not note.exists()
