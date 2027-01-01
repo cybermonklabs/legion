@@ -33,7 +33,11 @@ func (u *unrecordedFailures) keep(rows []pendingRow, permanent bool) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	for _, row := range rows {
-		u.kept[queueItem{row.kind, row.id}] = unrecordedFailure{row.contentHash, row.attempts, row.pendingSince, permanent}
+		item := queueItem{row.kind, row.id}
+		if u.kept[item].pendingSince.After(row.pendingSince) {
+			continue
+		}
+		u.kept[item] = unrecordedFailure{row.contentHash, row.attempts, row.pendingSince, permanent}
 	}
 }
 

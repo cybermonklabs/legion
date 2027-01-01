@@ -572,6 +572,29 @@ func TestAFailureWhoseWriteFailsIsCountedOnce(t *testing.T) {
 	}
 }
 
+// Two texts of one item can be at the model at once. When the older text fails last, the newer text's failure must stay
+// kept, or the newer text goes to the model again with no record.
+func TestALateFailureOfAnOlderTextLeavesTheNewerTextsFailureKept(t *testing.T) {
+	t.Parallel()
+	older := pendingRow{kind: "issue", id: "KEEP-1", contentHash: "older", pendingSince: time.Unix(1, 0)}
+	newer := pendingRow{kind: "issue", id: "KEEP-1", contentHash: "newer", pendingSince: time.Unix(2, 0)}
+	for name, failures := range map[string][]pendingRow{
+		"the older text fails last": {newer, older},
+		"the newer text fails last": {older, newer},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			failed := newUnrecordedFailures()
+			for _, row := range failures {
+				failed.keep([]pendingRow{row}, false)
+			}
+			if _, transient, rest := failed.split([]pendingRow{newer}); len(transient) != 1 || len(rest) != 0 {
+				t.Fatalf("the newer text has %d kept failures and goes to the model %d times; want 1 and 0", len(transient), len(rest))
+			}
+		})
+	}
+}
+
 func TestAQueuedTextAlreadyStoredIsSettledWithoutAModelCall(t *testing.T) {
 	for _, schema := range []string{"expand", "contract"} {
 		for _, state := range []struct {
