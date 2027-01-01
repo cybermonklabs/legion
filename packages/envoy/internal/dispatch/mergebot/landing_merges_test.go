@@ -330,18 +330,6 @@ func TestMergeBotLandsDirectStoppingWhenItsOwnMergeLandsOnAnotherCommit(t *testi
 	}
 }
 
-func TestMergeBotLandsDirectNoStackOfAnUnprovenRepository(t *testing.T) {
-	r, g := newLandingRig(t, 2, 3)
-	r.b.Stacks = nil
-	r.landSteps(t, g, 2)
-	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || slices.Contains(g.posts(), "post #2 head-2 success") {
-		t.Fatalf("in a repository whose stack route is not proven the bot merged %v and posted %v", got, g.posts())
-	}
-	if failure := landingFailure(t, r); !strings.Contains(failure, string(mergebot.LeftOutStackNotProven)) {
-		t.Fatalf("the landing's failure = %q, want one naming %s", failure, mergebot.LeftOutStackNotProven)
-	}
-}
-
 func TestMergeBotLandsDirectStartsNoStagingFromAnotherModesGroup(t *testing.T) {
 	r := newStagingRig(t)
 	wireLandingGitHub(r)

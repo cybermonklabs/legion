@@ -100,6 +100,12 @@ func (g *brokerGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer = fmt.Sprintf(`{"sha":"%040d","merged":true}`, 70)
 	case r.Method == http.MethodPut && r.URL.Path == repo+"/pulls/8/merge-async":
 		status, answer = http.StatusAccepted, `{"status":"pending","uuid":"request-1"}`
+	case r.Method == http.MethodPost && r.URL.Path == repo+"/stacks":
+		status, answer = http.StatusCreated, `{"number":9}`
+	case r.Method == http.MethodPost && r.URL.Path == repo+"/stacks/9/add":
+		answer = `{"number":9}`
+	case r.Method == http.MethodGet && r.URL.Path == repo+"/stacks" && r.URL.Query().Get("pull_request") != "":
+		answer = `[]`
 	case r.Method != http.MethodGet || r.URL.Path != repo:
 		http.NotFound(w, r)
 		return
@@ -179,6 +185,24 @@ func TestMergeBotTokensComeFromTheBrokerProfiles(t *testing.T) {
 			_, err := bot.Writes.MergeStack(t.Context(), brokerBotRepo, 8, head, "", true)
 			return err
 		}},
+		{"read the stack that holds a pull request", "GET /repos/" + brokerBotRepo + "/stacks", brokertokens.GITHUB_MERGE_BOT_LAND, func() error {
+			_, err := bot.Writes.StackOf(t.Context(), brokerBotRepo, 8)
+			return err
+		}},
+		{"make a stack that changes no workflow", "POST /repos/" + brokerBotRepo + "/stacks", brokertokens.GITHUB_MERGE_BOT_LAND, func() error {
+			_, err := bot.Writes.CreateStack(t.Context(), brokerBotRepo, []int{7, 8}, false)
+			return err
+		}},
+		{"make a stack that changes a workflow", "POST /repos/" + brokerBotRepo + "/stacks", brokertokens.GITHUB_MERGE_BOT_LAND_WORKFLOWS, func() error {
+			_, err := bot.Writes.CreateStack(t.Context(), brokerBotRepo, []int{7, 8}, true)
+			return err
+		}},
+		{"add to a stack layers that change no workflow", "POST /repos/" + brokerBotRepo + "/stacks/9/add", brokertokens.GITHUB_MERGE_BOT_LAND, func() error {
+			return bot.Writes.AddToStack(t.Context(), brokerBotRepo, 9, []int{10}, false)
+		}},
+		{"add to a stack layers that change a workflow", "POST /repos/" + brokerBotRepo + "/stacks/9/add", brokertokens.GITHUB_MERGE_BOT_LAND_WORKFLOWS, func() error {
+			return bot.Writes.AddToStack(t.Context(), brokerBotRepo, 9, []int{10}, true)
+		}},
 	} {
 		if err := write.do(); err != nil {
 			t.Fatalf("%s: %v", write.name, err)
@@ -220,6 +244,8 @@ func (g *ownAppGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintf(w, `{"token":"ghs_dispatch_own_app","expires_at":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/merge-async/request-1"):
 		_, _ = fmt.Fprint(w, `{"status":"pending"}`)
+	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/stacks"):
+		_, _ = fmt.Fprint(w, `[]`)
 	case r.Method == http.MethodGet:
 		_, _ = fmt.Fprintf(w, `{"full_name":%q}`, brokerBotRepo)
 	default:
@@ -228,6 +254,11 @@ func (g *ownAppGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case strings.HasSuffix(r.URL.Path, "/check-runs"):
 			w.WriteHeader(http.StatusCreated)
 			_, _ = fmt.Fprint(w, `{"id":501}`)
+		case strings.HasSuffix(r.URL.Path, "/stacks"):
+			w.WriteHeader(http.StatusCreated)
+			_, _ = fmt.Fprint(w, `{"number":9}`)
+		case strings.HasSuffix(r.URL.Path, "/stacks/9/add"):
+			_, _ = fmt.Fprint(w, `{"number":9}`)
 		case strings.HasSuffix(r.URL.Path, "/merge-async"):
 			w.WriteHeader(http.StatusAccepted)
 			_, _ = fmt.Fprint(w, `{"status":"pending","uuid":"request-1"}`)
@@ -263,7 +294,10 @@ func TestMergeBotWithNoBrokerWritesNothingAsDispatchsApp(t *testing.T) {
 		_, merged := w.SquashMerge(t.Context(), brokerBotRepo, 7, head, "", false)
 		_, stacked := w.MergeStack(t.Context(), brokerBotRepo, 8, head, "", true)
 		_, read := w.StackMerge(t.Context(), brokerBotRepo, 8, "request-1")
-		return []error{posted, merged, stacked, read}
+		_, created := w.CreateStack(t.Context(), brokerBotRepo, []int{7, 8}, false)
+		added := w.AddToStack(t.Context(), brokerBotRepo, 9, []int{10}, true)
+		_, held := w.StackOf(t.Context(), brokerBotRepo, 8)
+		return []error{posted, merged, stacked, read, created, added, held}
 	}
 	for i, err := range writes(unbrokered.Writes) {
 		if err == nil {
@@ -282,8 +316,8 @@ func TestMergeBotWithNoBrokerWritesNothingAsDispatchsApp(t *testing.T) {
 			t.Fatalf("control: write %d through the App client: %v", i, err)
 		}
 	}
-	if mints, sent := github.counts(); mints == 0 || sent != 3 {
-		t.Fatalf("control: the App client's mint and its three writes were counted as %d mints and %d writes; want a mint and 3 writes", mints, sent)
+	if mints, sent := github.counts(); mints == 0 || sent != 5 {
+		t.Fatalf("control: the App client's mint and its five writes were counted as %d mints and %d writes; want a mint and 5 writes", mints, sent)
 	}
 }
 

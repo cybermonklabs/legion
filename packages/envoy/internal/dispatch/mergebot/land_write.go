@@ -14,12 +14,28 @@ import (
 
 var ErrCheckWriteBudget = errors.New("merge bot check-write budget exhausted")
 
+// LandWrites is the landing's GitHub writes. StackOf reads the GitHub stack that holds pull
+// request number, CreateStack makes a GitHub stack of pull requests numbers, bottom first, and
+// AddToStack puts numbers, lowest first, on top of stack: the landing makes a chain made by hand a
+// GitHub stack with these right before its one merge call (mergeStack). CreateStack and AddToStack
+// answer a *MergeNotSent for a call that never reached GitHub and a *MergeRefusal for one GitHub
+// refused, as the merge calls do.
 type LandWrites interface {
 	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64, error)
 	PrepareMerge(ctx context.Context, repo string, workflows bool) (context.Context, error)
 	SquashMerge(ctx context.Context, repo string, number int, head, message string, workflows bool) (string, error)
 	MergeStack(ctx context.Context, repo string, top int, head, message string, workflows bool) (string, error)
 	StackMerge(ctx context.Context, repo string, top int, request string) (StackMerge, error)
+	StackOf(ctx context.Context, repo string, number int) (GitHubStack, error)
+	CreateStack(ctx context.Context, repo string, numbers []int, workflows bool) (int, error)
+	AddToStack(ctx context.Context, repo string, stack int, numbers []int, workflows bool) error
+}
+
+// GitHubStack is the open GitHub stack that holds a pull request: its number, 0 where no open
+// stack holds it, and its open layers that have not merged, bottom first.
+type GitHubStack struct {
+	Number int
+	Open   []int
 }
 
 type MergeRefusal struct{ Reason string }

@@ -389,39 +389,22 @@ func TestGoalRanksEachReadyPullRequestAtItsFirstReadyRecord(t *testing.T) {
 func TestGoalCountsALeftOutPullRequestReadyOnlyForItsReadyReasons(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		reason, ownReadiness, state string
+		reason, state string
 	}{
-		{"beyond_size", "", "ready"},
-		{"cooling_down", "", "ready"},
-		{"waits_for_cap", "", "not ready"},
-		{"stack_not_proven", "", "unknown"},
-		{"stack_not_proven", "ready", "ready"},
-		{"stack_not_proven", "ci_ok_not_passed", "not ready"},
-		{"stack_not_proven", "left_staging", "not ready"},
-		{"stack_not_proven", "fact_not_read", "unknown"},
-		{"check_not_passed", "", "not ready"},
-		{"waits_for_layer", "", "not ready"},
-		{"fact_not_read", "", "unknown"},
-		{"not_judged", "", "unknown"},
+		{"beyond_size", "ready"},
+		{"cooling_down", "ready"},
+		{"waits_for_cap", "not ready"},
+		{"check_not_passed", "not ready"},
+		{"waits_for_layer", "not ready"},
+		{"fact_not_read", "unknown"},
+		{"not_judged", "unknown"},
 	} {
-		name := tc.reason
-		if tc.ownReadiness != "" {
-			name += "/" + tc.ownReadiness
-		}
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.reason, func(t *testing.T) {
 			t.Parallel()
 			r := goalWeekRecord(t)
 			goalWaiting(r)
-			if tc.reason == "stack_not_proven" {
-				pr := &r.PullRequests[len(r.PullRequests)-1]
-				pr.Base, pr.Stack, pr.StackRead = "lower-layer", &goalStack{Number: 4, Trunk: "main"}, true
-			}
 			r.Groups[1].LeftOut[0].Reason = tc.reason
-			g := replayGoal(t, r, func(m map[string]any) {
-				if tc.ownReadiness != "" {
-					goalJSONRow(goalJSONRow(m, "groups", 1), "left_out", 0)["own_readiness"] = tc.ownReadiness
-				}
-			})
+			g := replayGoal(t, r, nil)
 			failures, unknowns := g.faults("FAIL: "), g.faults("UNKNOWN: ")
 			switch tc.state {
 			case "ready":

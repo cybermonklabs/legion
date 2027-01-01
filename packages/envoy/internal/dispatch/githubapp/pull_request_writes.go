@@ -174,6 +174,103 @@ func (c *Client) MergeRequestStatus(ctx context.Context, token, owner, repo stri
 	return MergeRequest{Status: answer.Status, Message: answer.Details.Message, SHA: answer.Details.SHA}, nil
 }
 
+// PullRequestStack is a GitHub stack of pull requests (https://docs.github.com/en/rest/pulls/stacks):
+// its number, its base branch, whether it is open, and its layers from the bottom up.
+type PullRequestStack struct {
+	Number int
+	Base   string
+	Open   bool
+	Layers []PullRequestStackLayer
+}
+
+// PullRequestStackLayer is one pull request of a GitHub stack: its number and whether it is open
+// and whether it merged.
+type PullRequestStackLayer struct {
+	Number int
+	Open   bool
+	Merged bool
+}
+
+// PullRequestStackOf reads the GitHub stack that holds pull request number of owner/repo, with ok
+// false where no stack holds it.
+func (c *Client) PullRequestStackOf(ctx context.Context, token, owner, repo string, number int) (stack PullRequestStack, ok bool, err error) {
+	if c == nil {
+		return PullRequestStack{}, false, ErrNoAppKey
+	}
+	body, _, err := c.readRepositoryJSON(ctx, token, RepoPath(owner, repo)+"/stacks?pull_request="+strconv.Itoa(number), owner+"/"+repo)
+	if err != nil {
+		return PullRequestStack{}, false, err
+	}
+	var answer []struct {
+		Number int `json:"number"`
+		Base   struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
+		Open         bool `json:"open"`
+		PullRequests []struct {
+			Number   int        `json:"number"`
+			State    string     `json:"state"`
+			MergedAt *time.Time `json:"merged_at"`
+		} `json:"pull_requests"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return PullRequestStack{}, false, fmt.Errorf("the stacks of %s/%s#%d: GitHub answered no list of stacks: %w", owner, repo, number, err)
+	}
+	switch len(answer) {
+	case 0:
+		return PullRequestStack{}, false, nil
+	case 1:
+	default:
+		return PullRequestStack{}, false, fmt.Errorf("the stacks of %s/%s#%d: GitHub answered %d stacks, not one", owner, repo, number, len(answer))
+	}
+	a := answer[0]
+	stack = PullRequestStack{Number: a.Number, Base: a.Base.Ref, Open: a.Open}
+	held := false
+	for _, p := range a.PullRequests {
+		stack.Layers = append(stack.Layers, PullRequestStackLayer{Number: p.Number, Open: p.State == "open", Merged: p.MergedAt != nil})
+		held = held || p.Number == number
+	}
+	if stack.Number <= 0 || !held {
+		return PullRequestStack{}, false, fmt.Errorf("the stacks of %s/%s#%d: GitHub answered stack %d, which does not hold it", owner, repo, number, stack.Number)
+	}
+	return stack, true, nil
+}
+
+// CreatePullRequestStack makes a GitHub stack of owner/repo's pull requests numbers, bottom first,
+// and answers its number.
+func (c *Client) CreatePullRequestStack(ctx context.Context, token, owner, repo string, numbers []int) (int, error) {
+	if c == nil {
+		return 0, ErrNoAppKey
+	}
+	body, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/stacks", http.StatusCreated,
+		struct {
+			PullRequests []int `json:"pull_requests"`
+		}{numbers})
+	if err != nil {
+		return 0, err
+	}
+	var answer struct {
+		Number int `json:"number"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil || answer.Number <= 0 {
+		return 0, fmt.Errorf("the stack of %s/%s %v: GitHub answered 201 with no stack number (%v)", owner, repo, numbers, err)
+	}
+	return answer.Number, nil
+}
+
+// AddToPullRequestStack puts owner/repo's pull requests numbers, lowest first, on top of GitHub
+// stack stack.
+func (c *Client) AddToPullRequestStack(ctx context.Context, token, owner, repo string, stack int, numbers []int) error {
+	if c == nil {
+		return ErrNoAppKey
+	}
+	_, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/stacks/"+strconv.Itoa(stack)+"/add", http.StatusOK,
+		struct {
+			PullRequests []int `json:"pull_requests"`
+		}{numbers})
+	return err
+}
+
 func (c *Client) writeRepositoryJSON(ctx context.Context, token, method, path string, want int, payload any) ([]byte, error) {
 	var encoded []byte
 	if payload != nil {

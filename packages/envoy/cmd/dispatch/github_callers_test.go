@@ -632,6 +632,15 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		{"merge_bot_stack_merge", "the landing's read of a stack merge request (Bot.Writes.StackMerge)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.Writes.StackMerge(t.Context(), "acme/bot-stack-merge", 39, "0b3d5f7e-0000-4000-8000-000000000039")
 		}},
+		{"merge_bot_create_stack", "the landing's creation of a GitHub stack from a chain of pull requests made by hand (Bot.Writes.CreateStack)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.Writes.CreateStack(t.Context(), "acme/bot-create-stack", []int{40, 41}, false)
+		}},
+		{"merge_bot_add_to_stack", "the landing's addition of a chain's upper layers to a GitHub stack (Bot.Writes.AddToStack)", mergebot.GitHubCaller, func(t *testing.T) {
+			_ = bot.Writes.AddToStack(t.Context(), "acme/bot-add-to-stack", 9, []int{42}, false)
+		}},
+		{"merge_bot_stack_of", "the landing's read of the GitHub stack that holds a pull request (Bot.Writes.StackOf)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.Writes.StackOf(t.Context(), "acme/bot-stack-of", 43)
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			settle(t)

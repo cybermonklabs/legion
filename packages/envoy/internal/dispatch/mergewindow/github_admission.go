@@ -91,8 +91,11 @@ func GitHubAdmission(pr PullRequest, base string, producer AdmissionProducer, po
 		return pr.unreadAs(UnreadMergeability, fmt.Sprintf("GitHub's conflict result for #%d", pr.Number))
 	}
 	ref := pr.BaseRef
-	if pr.Stack != nil {
+	switch {
+	case pr.Stack != nil:
 		ref = pr.Stack.Trunk
+	case pr.HandTrunk != "":
+		ref = pr.HandTrunk
 	}
 	rules := o.Rules
 	if rules == nil || !rules.Checks.Read || ref == "" || rules.Ref != ref || slices.Contains(pr.Unread, UnreadStack) ||

@@ -12,21 +12,24 @@ import (
 )
 
 type Input struct {
-	Repo         string
-	ID           uuid.UUID
-	Now          time.Time
-	Mode         string
-	Snapshot     mergewindow.Snapshot
-	Evaluation   mergewindow.Evaluation
-	Results      map[int]IssueResults
-	Size         int
-	Excluded     map[int][]string
-	CoolingDown  map[int][]string
-	StacksProven bool
-	EvidenceFor  []int
+	Repo        string
+	ID          uuid.UUID
+	Now         time.Time
+	Mode        string
+	Snapshot    mergewindow.Snapshot
+	Evaluation  mergewindow.Evaluation
+	Results     map[int]IssueResults
+	Size        int
+	Excluded    map[int][]string
+	CoolingDown map[int][]string
+	EvidenceFor []int
 }
 
+// Build is the group of in's pass: the ready pull requests in delivery-rank order, a stack's
+// unbroken run of ready layers from its lowest one up as one unit, also a chain made by hand
+// (mergewindow.HandChains), which the landing makes a GitHub stack right before its one merge call.
 func Build(in Input) Group {
+	in.Snapshot = mergewindow.HandChains(in.Snapshot)
 	size := in.Size
 	group := Group{Repo: in.Repo, ID: in.ID, PassAt: in.Now, Judgement: in.Evaluation.Judgement, BaseSHA: in.Snapshot.BaseSHA,
 		Size: size, Mode: in.Mode}
@@ -79,21 +82,10 @@ func Build(in Input) Group {
 		case !trunk.Known || run == nil || len(run) > 1 && len(uppers[run[len(run)-2]]) > 1:
 			readiness = notRead(LeftOutFactStack)
 		}
-		stackNotProven := in.Mode == ModeLand && !in.StacksProven && readiness.Reason != LeftOutFromFork &&
-			(pr.Stack != nil || len(trunk.Run) > 1 || len(uppers[number]) > 0)
-		if !readiness.Ready || stackNotProven {
+		if !readiness.Ready {
 			out := LeftOut{Reason: readiness.Reason, Check: readiness.Check, Fact: readiness.Fact, NamesKnown: !readiness.Copied}
 			if out.Reason == LeftOutWaitsForLayer {
 				out.Behind = lowers[number]
-			}
-			if stackNotProven {
-				out.Reason = LeftOutStackNotProven
-				out.OwnReadiness = string(readiness.Reason)
-				if readiness.Ready {
-					out.OwnReadiness = OwnReadinessReady
-				} else if readiness.Reason == LeftOutCIOKNotPassed {
-					out.Check = CIOKCheck
-				}
 			}
 			left(number, out)
 			return false

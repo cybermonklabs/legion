@@ -76,7 +76,7 @@ Dispatch needs the secrets broker's `GITHUB_MERGE_WINDOW_LABEL` profile for each
 `mergeBotModes` is an optional map of a repository's `owner/name` to its merge bot mode, `off`, `print`, `stage`, `land` or `drain:<id>`, a drain with a drain id of its own of 1 to 64 letters, digits, `.`, `_` or `-`: in `print` Dispatch records proposed groups and queue outcomes without writing to GitHub.
 Stage also builds, pushes and reads staging groups.
 Stage records the results of the repository's configured staging CI for each pushed staging ref.
-Land also merges each passed group itself, with no merge queue, one unit at a time: right before a unit merges, the bot posts `merge-bot` success on its heads, then squash-merges a pull request pinned to its tested head, or a GitHub stack through one asynchronous squash merge of its top layer pinned to that layer's tested head; after the last merge the default branch's tree must be the tree the staging tested, and the bot starts and cancels no workflow run.
+Land also merges each passed group itself, with no merge queue, one unit at a time: right before a unit merges, the bot posts `merge-bot` success on its heads, then squash-merges a pull request pinned to its tested head, or a GitHub stack through one asynchronous squash merge of its top layer pinned to that layer's tested head, and right before that merge it makes a chain of pull requests made by hand a GitHub stack; after the last merge the default branch's tree must be the tree the staging tested, and the bot starts and cancels no workflow run.
 A stack merge with no recorded request can still run at GitHub. Land holds new stagings where the repository's rules allow landing. The bot leaves the unit's checks alone until every layer merges at its tested head or a recorded push proves the top moved after the possible send window.
 Drain sends no new merge call. It waits for pending merges to settle, posts `merge-bot` failure on the unmerged heads where its success stands, and keeps the success of heads that merged. Landing and drain can wait two minutes from an unanswered failure POST while the bot looks for the existing check before retrying.
 Move a repository from land to drain with an ID the repository's journal has never used. Wait until no staging is in flight and the newest row of `GET /api/v2/merge-bot/journal?drain_ids=true` is a `drained` row with that ID and an `intended_at` at or after the start of this drain. Then move the repository to off or print.
@@ -110,12 +110,6 @@ The input stays optional for the component, but Dispatch names no default accoun
 The read-only merge window, `dispatch config check` and `dispatch migrate` open no writer session at the broker, so they need no account, and the migration job carries none.
 The component refuses any broker input with `clusterOnly` and reports invalid inputs by name, without their values.
 Dispatch reads and checks the three settings at startup, and the merge bot writes to GitHub only with the broker's profiles: a repository in stage, drain or land mode needs them. Dispatch refuses to start when the broker refuses a profile that its mode needs, and waits, not ready, while the broker does not answer (the merge bot site guide describes the profiles).
-
-`mergeBotStacks` is an optional list of the repositories whose stack route is proven, rendered in `DISPATCH_MERGE_BOT_STACKS` as the names in their order, separated by commas.
-Until a repository is in it, land mode leaves every layer of a GitHub stack, its bottom layer included, out of its groups with the reason `stack_not_proven`; print and stage take stacks whatever it says.
-Name a repository only after one asynchronous squash merge of a stack's top layer, made as land mode makes it, landed every layer as tested in a throwaway repository with the same rules.
-An empty list is the default: the component omits the variable.
-Each name must be one of `mergeWindowRepos`, named once without regard to case; the component refuses any other name and the list with `clusterOnly`.
 
 The [merge bot site guide](https://cybermonklabs.github.io/legion/dispatch/merge-bot/) describes exact groups, staging refs, recovery, retries and landing.
 

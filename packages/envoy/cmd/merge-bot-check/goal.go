@@ -96,11 +96,10 @@ type goalMember struct {
 }
 
 type goalLeftOut struct {
-	Number       int       `json:"number"`
-	Head         string    `json:"head"`
-	Reason       string    `json:"reason"`
-	Rank         *goalRank `json:"rank,omitempty"`
-	OwnReadiness string    `json:"own_readiness,omitempty"`
+	Number int       `json:"number"`
+	Head   string    `json:"head"`
+	Reason string    `json:"reason"`
+	Rank   *goalRank `json:"rank,omitempty"`
 }
 
 type goalJobMinutesDoc struct {

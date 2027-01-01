@@ -281,6 +281,7 @@ type rankSources struct {
 
 func newWindow(s Snapshot) *window {
 	prs := slices.Clone(s.PullRequests)
+	setHandTrunks(prs, s.DefaultBranch)
 	slices.SortFunc(prs, func(a, b PullRequest) int { return cmp.Compare(a.Number, b.Number) })
 	w := &window{s: s, prs: prs, readiness: make([]Readiness, len(prs)),
 		trunk: make([]string, len(prs)), trunkKnown: make([]bool, len(prs)), chain: make([][]int, len(prs)), reach: make([]map[int]bool, len(prs)),
@@ -475,12 +476,37 @@ func (w *window) stackRun(u int) []int {
 	}
 	stack, ok := w.nativeStack(u)
 	if !ok {
-		return nil
+		return w.handRun(run)
 	}
 	for _, x := range run {
 		if other, read := w.nativeStack(x); read && other != stack {
 			return nil
 		}
+	}
+	return run
+}
+
+// handRun is run, the chain of a pull request in no GitHub stack, where it is a chain made by hand
+// that the merge bot makes a GitHub stack before it merges it: the top layer lands on its chain's
+// trunk (PullRequest.HandTrunk), every layer's stack is read now, and the layers in a GitHub stack
+// are the lowest ones, all of one stack, which the bot adds the others to. It is nil otherwise.
+func (w *window) handRun(run []int) []int {
+	if w.prs[run[len(run)-1]].HandTrunk == "" {
+		return nil
+	}
+	var below StackPlace
+	for k, x := range run {
+		p := &w.prs[x]
+		if !stackReadNow(p) {
+			return nil
+		}
+		if p.Stack == nil {
+			continue
+		}
+		if k > 0 && (w.prs[run[k-1]].Stack == nil || *p.Stack != below) {
+			return nil
+		}
+		below = *p.Stack
 	}
 	return run
 }
@@ -502,12 +528,64 @@ func trunkOf(p PullRequest, defaultBranch string) (string, bool) {
 		if p.Stack != nil {
 			return p.Stack.Trunk, true
 		}
+		if p.HandTrunk != "" {
+			return p.HandTrunk, true
+		}
 		return p.BaseRef, true
 	}
 	if defaultBranch != "" && p.BaseRef == defaultBranch {
 		return p.BaseRef, true
 	}
 	return "", false
+}
+
+// HandChains is s with the HandTrunk of each of its pull requests set (setHandTrunks): a chain of
+// pull requests made by hand, each based on the head branch of the one below, is a stack for the
+// merge bot, which makes it a GitHub stack right before it merges it (INFRA-7964 R14).
+func HandChains(s Snapshot) Snapshot {
+	s.PullRequests = slices.Clone(s.PullRequests)
+	setHandTrunks(s.PullRequests, s.DefaultBranch)
+	return s
+}
+
+// setHandTrunks sets the HandTrunk of each of prs from their own stacks and branches alone, so
+// setting it again gives the same answer. A pull request whose stack is read now, in no GitHub
+// stack, based on a branch that is not defaultBranch and that another of prs heads
+// (layersByHeadRef), is a layer of a chain made by hand. Its trunk is where the chain's layers
+// below it reach: defaultBranch, where a layer is based on it, or the trunk of the GitHub stack a
+// layer is in. A chain that reaches a branch no pull request heads, a layer whose stack is not read
+// now and that is not based on defaultBranch, a loop or more than maxChain layers leaves it empty.
+func setHandTrunks(prs []PullRequest, defaultBranch string) {
+	byHeadRef := layersByHeadRef(prs)
+	for i := range prs {
+		prs[i].HandTrunk = handTrunk(prs, i, byHeadRef, defaultBranch)
+	}
+}
+
+func handTrunk(prs []PullRequest, i int, byHeadRef map[string]int, defaultBranch string) string {
+	p := &prs[i]
+	if !stackReadNow(p) || p.Stack != nil || p.BaseRef == "" || p.BaseRef == defaultBranch {
+		return ""
+	}
+	seen := map[int]bool{i: true}
+	for at := i; len(seen) < maxChain; {
+		below, ok := byHeadRef[prs[at].BaseRef]
+		if !ok || seen[below] {
+			return ""
+		}
+		seen[below] = true
+		at = below
+		l := &prs[at]
+		switch {
+		case defaultBranch != "" && l.BaseRef == defaultBranch:
+			return defaultBranch
+		case !stackReadNow(l):
+			return ""
+		case l.Stack != nil:
+			return l.Stack.Trunk
+		}
+	}
+	return ""
 }
 
 // Trunk is where a pull request lands as the window reads its stack now: Known is whether its

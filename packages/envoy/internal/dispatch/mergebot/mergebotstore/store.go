@@ -101,15 +101,14 @@ func (r rankRow) rank() mergewindow.DeliveryRank {
 }
 
 type leftOutRow struct {
-	Number       int     `json:"number"`
-	Head         string  `json:"head,omitempty"`
-	Rank         rankRow `json:"rank"`
-	Reason       string  `json:"reason"`
-	Check        string  `json:"check,omitempty"`
-	Behind       int     `json:"behind,omitempty"`
-	Fact         string  `json:"fact,omitempty"`
-	OwnReadiness string  `json:"own_readiness,omitempty"`
-	NamesKnown   bool    `json:"names_known,omitempty"`
+	Number     int     `json:"number"`
+	Head       string  `json:"head,omitempty"`
+	Rank       rankRow `json:"rank"`
+	Reason     string  `json:"reason"`
+	Check      string  `json:"check,omitempty"`
+	Behind     int     `json:"behind,omitempty"`
+	Fact       string  `json:"fact,omitempty"`
+	NamesKnown bool    `json:"names_known,omitempty"`
 }
 
 type verdictRow struct {
@@ -189,7 +188,7 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	leftOut := make([]leftOutRow, len(g.LeftOut))
 	for k, l := range g.LeftOut {
 		leftOut[k] = leftOutRow{Number: l.Number, Head: l.Head, Rank: rankRowOf(l.Rank), Reason: string(l.Reason), Check: l.Check,
-			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness, NamesKnown: l.NamesKnown}
+			Behind: l.Behind, Fact: l.Fact, NamesKnown: l.NamesKnown}
 	}
 	verdicts := make([]verdictRow, len(g.Verdicts))
 	for k, v := range g.Verdicts {
@@ -246,7 +245,7 @@ func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 	g.LeftOut = make([]mergebot.LeftOut, len(leftOut))
 	for k, l := range leftOut {
 		g.LeftOut[k] = mergebot.LeftOut{Number: l.Number, Head: l.Head, Rank: l.Rank.rank(), Reason: mergebot.LeftOutReason(l.Reason), Check: l.Check,
-			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness, NamesKnown: l.NamesKnown}
+			Behind: l.Behind, Fact: l.Fact, NamesKnown: l.NamesKnown}
 	}
 	if len(verdicts) > 0 {
 		g.Verdicts = make([]mergebot.WindowVerdict, len(verdicts))

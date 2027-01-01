@@ -39,20 +39,10 @@ type goalSighting struct {
 }
 
 func goalLeftOutState(left goalLeftOut) goalState {
-	reason := mergebot.LeftOutReason(left.Reason)
-	switch reason {
+	switch mergebot.LeftOutReason(left.Reason) {
 	case mergebot.LeftOutBeyondSize, mergebot.LeftOutCoolingDown:
 		return goalIsReady
-	case mergebot.LeftOutStackNotProven:
-		switch left.OwnReadiness {
-		case mergebot.OwnReadinessReady:
-			return goalIsReady
-		case "":
-			return goalReadyUnknown
-		}
-		reason = mergebot.LeftOutReason(left.OwnReadiness)
-	}
-	if reason == mergebot.LeftOutFactNotRead || reason == mergebot.LeftOutNotJudged {
+	case mergebot.LeftOutFactNotRead, mergebot.LeftOutNotJudged:
 		return goalReadyUnknown
 	}
 	return goalNotReady

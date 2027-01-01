@@ -349,15 +349,9 @@ func TestBrokerGitHubWindowConfigCheckNamesEachIndependentRefusal(t *testing.T) 
 			first:    "DISPATCH_MERGE_WINDOW_REPOS",
 		},
 		{
-			name:     "refused window hides foreign stacks",
-			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "widgets", "DISPATCH_MERGE_BOT_STACKS": "example/other", contents: distinctProfile},
-			want:     "DISPATCH_MERGE_BOT_STACKS: invalid\nDISPATCH_MERGE_WINDOW_REPOS: invalid\n",
-			first:    "DISPATCH_MERGE_WINDOW_REPOS",
-		},
-		{
 			name:     "scope refused window keeps foreign membership refusals",
-			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "example/other", "DISPATCH_MERGE_BOT_MODES": "example/other=off", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "example/other=1", "DISPATCH_MERGE_BOT_GROUP_SIZES": "example/other=4", "DISPATCH_MERGE_BOT_STACKS": "example/other", contents: distinctProfile},
-			want:     "DISPATCH_MERGE_BOT_GROUP_SIZES: invalid\nDISPATCH_MERGE_BOT_MODES: invalid\nDISPATCH_MERGE_BOT_STACKS: invalid\nDISPATCH_MERGE_WINDOW_QUEUE_CAPS: invalid\nDISPATCH_MERGE_WINDOW_REPOS: invalid\n",
+			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "example/other", "DISPATCH_MERGE_BOT_MODES": "example/other=off", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "example/other=1", "DISPATCH_MERGE_BOT_GROUP_SIZES": "example/other=4", contents: distinctProfile},
+			want:     "DISPATCH_MERGE_BOT_GROUP_SIZES: invalid\nDISPATCH_MERGE_BOT_MODES: invalid\nDISPATCH_MERGE_WINDOW_QUEUE_CAPS: invalid\nDISPATCH_MERGE_WINDOW_REPOS: invalid\n",
 			first:    "DISPATCH_MERGE_WINDOW_REPOS",
 		},
 		{
@@ -373,20 +367,14 @@ func TestBrokerGitHubWindowConfigCheckNamesEachIndependentRefusal(t *testing.T) 
 			first:    "DISPATCH_MERGE_WINDOW_REPOS",
 		},
 		{
-			name:     "corrected stacks leave only refused window",
-			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "widgets", "DISPATCH_MERGE_BOT_STACKS": comparisonTestRepo, contents: distinctProfile},
-			want:     "DISPATCH_MERGE_WINDOW_REPOS: invalid\n",
-			first:    "DISPATCH_MERGE_WINDOW_REPOS",
-		},
-		{
 			name:     "refused target withholds foreign membership judgments",
-			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "widgets", "DISPATCH_GITHUB_READ_REPOSITORY": "invalid-target", "DISPATCH_MERGE_BOT_MODES": "example/other=off", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "example/other=1", "DISPATCH_MERGE_BOT_GROUP_SIZES": "example/other=4", "DISPATCH_MERGE_BOT_STACKS": "example/other", contents: distinctProfile},
+			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "widgets", "DISPATCH_GITHUB_READ_REPOSITORY": "invalid-target", "DISPATCH_MERGE_BOT_MODES": "example/other=off", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "example/other=1", "DISPATCH_MERGE_BOT_GROUP_SIZES": "example/other=4", contents: distinctProfile},
 			want:     "DISPATCH_GITHUB_READ_REPOSITORY: invalid\nDISPATCH_MERGE_WINDOW_REPOS: invalid\n",
 			first:    "DISPATCH_MERGE_WINDOW_REPOS",
 		},
 		{
 			name:     "absent target withholds foreign membership judgments",
-			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "widgets", "DISPATCH_GITHUB_READ_REPOSITORY": "", "DISPATCH_MERGE_BOT_MODES": "example/other=off", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "example/other=1", "DISPATCH_MERGE_BOT_GROUP_SIZES": "example/other=4", "DISPATCH_MERGE_BOT_STACKS": "example/other", contents: distinctProfile},
+			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "widgets", "DISPATCH_GITHUB_READ_REPOSITORY": "", "DISPATCH_MERGE_BOT_MODES": "example/other=off", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "example/other=1", "DISPATCH_MERGE_BOT_GROUP_SIZES": "example/other=4", contents: distinctProfile},
 			want:     "DISPATCH_GITHUB_READ_REPOSITORY: required\nDISPATCH_MERGE_WINDOW_REPOS: invalid\n",
 			first:    "DISPATCH_MERGE_WINDOW_REPOS",
 		},
@@ -404,7 +392,7 @@ func TestBrokerGitHubWindowConfigCheckNamesEachIndependentRefusal(t *testing.T) 
 		},
 		{
 			name:     "no reader leaves refused list membership undecided",
-			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "widgets", "DISPATCH_GITHUB_READ_BROKER_PROFILE": "", "DISPATCH_GITHUB_READ_REPOSITORY": "", "DISPATCH_GITHUB_READ_BROKER_SERVICE": "", "DISPATCH_MERGE_BOT_MODES": "example/other=print", "DISPATCH_MERGE_WINDOW_CI_GATE": "example/other", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "example/other=1", "DISPATCH_MERGE_BOT_GROUP_SIZES": "example/other=4", "DISPATCH_MERGE_BOT_STACKS": "example/other", contents: ""},
+			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "widgets", "DISPATCH_GITHUB_READ_BROKER_PROFILE": "", "DISPATCH_GITHUB_READ_REPOSITORY": "", "DISPATCH_GITHUB_READ_BROKER_SERVICE": "", "DISPATCH_MERGE_BOT_MODES": "example/other=print", "DISPATCH_MERGE_WINDOW_CI_GATE": "example/other", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "example/other=1", "DISPATCH_MERGE_BOT_GROUP_SIZES": "example/other=4", contents: ""},
 			want:     "DISPATCH_MERGE_WINDOW_REPOS: invalid\n",
 			first:    "DISPATCH_MERGE_WINDOW_REPOS",
 		},
@@ -422,14 +410,14 @@ func TestBrokerGitHubWindowConfigCheckNamesEachIndependentRefusal(t *testing.T) 
 		},
 		{
 			name:     "permitted entries remain repairable",
-			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "widgets", "DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=off", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": comparisonTestRepo + "=1", "DISPATCH_MERGE_BOT_GROUP_SIZES": comparisonTestRepo + "=4", "DISPATCH_MERGE_BOT_STACKS": comparisonTestRepo, "DISPATCH_MERGE_WINDOW_WORKER_URL": "", contents: distinctProfile},
+			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "widgets", "DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=off", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": comparisonTestRepo + "=1", "DISPATCH_MERGE_BOT_GROUP_SIZES": comparisonTestRepo + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": "", contents: distinctProfile},
 			want:     "DISPATCH_MERGE_WINDOW_REPOS: invalid\n",
 			first:    "DISPATCH_MERGE_WINDOW_REPOS",
 		},
 		{
 			name:     "refused list preserves own syntax refusals",
-			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "widgets", "DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=bogus", "DISPATCH_MERGE_WINDOW_CI_GATE": "widgets", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": comparisonTestRepo + "=0", "DISPATCH_MERGE_BOT_GROUP_SIZES": comparisonTestRepo + "=0", "DISPATCH_MERGE_BOT_STACKS": "widgets", contents: distinctProfile},
-			want:     "DISPATCH_MERGE_BOT_GROUP_SIZES: invalid\nDISPATCH_MERGE_BOT_MODES: invalid\nDISPATCH_MERGE_BOT_STACKS: invalid\nDISPATCH_MERGE_WINDOW_CI_GATE: invalid\nDISPATCH_MERGE_WINDOW_QUEUE_CAPS: invalid\nDISPATCH_MERGE_WINDOW_REPOS: invalid\n",
+			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "widgets", "DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=bogus", "DISPATCH_MERGE_WINDOW_CI_GATE": "widgets", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": comparisonTestRepo + "=0", "DISPATCH_MERGE_BOT_GROUP_SIZES": comparisonTestRepo + "=0", contents: distinctProfile},
+			want:     "DISPATCH_MERGE_BOT_GROUP_SIZES: invalid\nDISPATCH_MERGE_BOT_MODES: invalid\nDISPATCH_MERGE_WINDOW_CI_GATE: invalid\nDISPATCH_MERGE_WINDOW_QUEUE_CAPS: invalid\nDISPATCH_MERGE_WINDOW_REPOS: invalid\n",
 			first:    "DISPATCH_MERGE_WINDOW_REPOS",
 		},
 		{
@@ -496,26 +484,26 @@ func TestBrokerGitHubWindowConfigCheckNamesEachIndependentRefusal(t *testing.T) 
 		},
 		{
 			name:     "empty only NATS disabled refuses reader dependencies",
-			settings: map[string]string{"DISPATCH_NATS_DISABLED": "1", "DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=off", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": comparisonTestRepo + "=1", "DISPATCH_MERGE_BOT_GROUP_SIZES": comparisonTestRepo + "=44", "DISPATCH_MERGE_BOT_STACKS": comparisonTestRepo, "DISPATCH_MERGE_WINDOW_CI_GATE": comparisonTestRepo, "DISPATCH_MERGE_WINDOW_WORKER_URL": "", contents: distinctProfile},
-			want:     "DISPATCH_MERGE_BOT_GROUP_SIZES: invalid\nDISPATCH_MERGE_BOT_MODES: invalid\nDISPATCH_MERGE_BOT_STACKS: invalid\nDISPATCH_MERGE_WINDOW_CI_GATE: invalid\n" + contents + ": invalid\nDISPATCH_MERGE_WINDOW_QUEUE_CAPS: invalid\nDISPATCH_MERGE_WINDOW_REPOS: invalid\n",
+			settings: map[string]string{"DISPATCH_NATS_DISABLED": "1", "DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=off", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": comparisonTestRepo + "=1", "DISPATCH_MERGE_BOT_GROUP_SIZES": comparisonTestRepo + "=44", "DISPATCH_MERGE_WINDOW_CI_GATE": comparisonTestRepo, "DISPATCH_MERGE_WINDOW_WORKER_URL": "", contents: distinctProfile},
+			want:     "DISPATCH_MERGE_BOT_GROUP_SIZES: invalid\nDISPATCH_MERGE_BOT_MODES: invalid\nDISPATCH_MERGE_WINDOW_CI_GATE: invalid\n" + contents + ": invalid\nDISPATCH_MERGE_WINDOW_QUEUE_CAPS: invalid\nDISPATCH_MERGE_WINDOW_REPOS: invalid\n",
 			first:    "DISPATCH_MERGE_WINDOW_REPOS",
 		},
 		{
 			name:     "empty only NATS disabled refuses dependencies without reader",
-			settings: map[string]string{"DISPATCH_NATS_DISABLED": "1", "DISPATCH_GITHUB_READ_BROKER_PROFILE": "", "DISPATCH_GITHUB_READ_REPOSITORY": "", "DISPATCH_GITHUB_READ_BROKER_SERVICE": "", "DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=off", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": comparisonTestRepo + "=1", "DISPATCH_MERGE_BOT_GROUP_SIZES": comparisonTestRepo + "=44", "DISPATCH_MERGE_BOT_STACKS": comparisonTestRepo, "DISPATCH_MERGE_WINDOW_CI_GATE": comparisonTestRepo, "DISPATCH_MERGE_WINDOW_WORKER_URL": "", contents: ""},
-			want:     "DISPATCH_MERGE_BOT_GROUP_SIZES: invalid\nDISPATCH_MERGE_BOT_MODES: invalid\nDISPATCH_MERGE_BOT_STACKS: invalid\nDISPATCH_MERGE_WINDOW_CI_GATE: invalid\nDISPATCH_MERGE_WINDOW_QUEUE_CAPS: invalid\nDISPATCH_MERGE_WINDOW_REPOS: invalid\n",
+			settings: map[string]string{"DISPATCH_NATS_DISABLED": "1", "DISPATCH_GITHUB_READ_BROKER_PROFILE": "", "DISPATCH_GITHUB_READ_REPOSITORY": "", "DISPATCH_GITHUB_READ_BROKER_SERVICE": "", "DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=off", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": comparisonTestRepo + "=1", "DISPATCH_MERGE_BOT_GROUP_SIZES": comparisonTestRepo + "=44", "DISPATCH_MERGE_WINDOW_CI_GATE": comparisonTestRepo, "DISPATCH_MERGE_WINDOW_WORKER_URL": "", contents: ""},
+			want:     "DISPATCH_MERGE_BOT_GROUP_SIZES: invalid\nDISPATCH_MERGE_BOT_MODES: invalid\nDISPATCH_MERGE_WINDOW_CI_GATE: invalid\nDISPATCH_MERGE_WINDOW_QUEUE_CAPS: invalid\nDISPATCH_MERGE_WINDOW_REPOS: invalid\n",
 			first:    "DISPATCH_MERGE_WINDOW_REPOS",
 		},
 		{
 			name:     "empty only NATS disabled keeps dependencies beside refused target",
-			settings: map[string]string{"DISPATCH_NATS_DISABLED": "1", "DISPATCH_GITHUB_READ_REPOSITORY": "invalid-target", "DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=off", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": comparisonTestRepo + "=1", "DISPATCH_MERGE_BOT_GROUP_SIZES": comparisonTestRepo + "=44", "DISPATCH_MERGE_BOT_STACKS": comparisonTestRepo, contents: distinctProfile},
-			want:     "DISPATCH_GITHUB_READ_REPOSITORY: invalid\nDISPATCH_MERGE_BOT_GROUP_SIZES: invalid\nDISPATCH_MERGE_BOT_MODES: invalid\nDISPATCH_MERGE_BOT_STACKS: invalid\n" + contents + ": invalid\nDISPATCH_MERGE_WINDOW_QUEUE_CAPS: invalid\nDISPATCH_MERGE_WINDOW_REPOS: invalid\n",
+			settings: map[string]string{"DISPATCH_NATS_DISABLED": "1", "DISPATCH_GITHUB_READ_REPOSITORY": "invalid-target", "DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=off", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": comparisonTestRepo + "=1", "DISPATCH_MERGE_BOT_GROUP_SIZES": comparisonTestRepo + "=44", contents: distinctProfile},
+			want:     "DISPATCH_GITHUB_READ_REPOSITORY: invalid\nDISPATCH_MERGE_BOT_GROUP_SIZES: invalid\nDISPATCH_MERGE_BOT_MODES: invalid\n" + contents + ": invalid\nDISPATCH_MERGE_WINDOW_QUEUE_CAPS: invalid\nDISPATCH_MERGE_WINDOW_REPOS: invalid\n",
 			first:    "DISPATCH_MERGE_WINDOW_REPOS",
 		},
 		{
 			name:     "empty only NATS disabled keeps dependencies beside absent target",
-			settings: map[string]string{"DISPATCH_NATS_DISABLED": "1", "DISPATCH_GITHUB_READ_REPOSITORY": "", "DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=off", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": comparisonTestRepo + "=1", "DISPATCH_MERGE_BOT_GROUP_SIZES": comparisonTestRepo + "=44", "DISPATCH_MERGE_BOT_STACKS": comparisonTestRepo, contents: distinctProfile},
-			want:     "DISPATCH_GITHUB_READ_REPOSITORY: required\nDISPATCH_MERGE_BOT_GROUP_SIZES: invalid\nDISPATCH_MERGE_BOT_MODES: invalid\nDISPATCH_MERGE_BOT_STACKS: invalid\n" + contents + ": invalid\nDISPATCH_MERGE_WINDOW_QUEUE_CAPS: invalid\nDISPATCH_MERGE_WINDOW_REPOS: invalid\n",
+			settings: map[string]string{"DISPATCH_NATS_DISABLED": "1", "DISPATCH_GITHUB_READ_REPOSITORY": "", "DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=off", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": comparisonTestRepo + "=1", "DISPATCH_MERGE_BOT_GROUP_SIZES": comparisonTestRepo + "=44", contents: distinctProfile},
+			want:     "DISPATCH_GITHUB_READ_REPOSITORY: required\nDISPATCH_MERGE_BOT_GROUP_SIZES: invalid\nDISPATCH_MERGE_BOT_MODES: invalid\n" + contents + ": invalid\nDISPATCH_MERGE_WINDOW_QUEUE_CAPS: invalid\nDISPATCH_MERGE_WINDOW_REPOS: invalid\n",
 			first:    "DISPATCH_MERGE_WINDOW_REPOS",
 		},
 		{
@@ -524,19 +512,19 @@ func TestBrokerGitHubWindowConfigCheckNamesEachIndependentRefusal(t *testing.T) 
 		},
 		{
 			name:     "empty only refused Unicode target withholds membership",
-			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "widgets", "DISPATCH_GITHUB_READ_REPOSITORY": "example/Kit", "DISPATCH_MERGE_BOT_MODES": "example/kit=off", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "example/kit=1", "DISPATCH_MERGE_BOT_GROUP_SIZES": "example/kit=44", "DISPATCH_MERGE_BOT_STACKS": "example/kit", contents: distinctProfile},
+			settings: map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "widgets", "DISPATCH_GITHUB_READ_REPOSITORY": "example/Kit", "DISPATCH_MERGE_BOT_MODES": "example/kit=off", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "example/kit=1", "DISPATCH_MERGE_BOT_GROUP_SIZES": "example/kit=44", contents: distinctProfile},
 			want:     "DISPATCH_GITHUB_READ_REPOSITORY: invalid\nDISPATCH_MERGE_WINDOW_REPOS: invalid\n",
 			first:    "DISPATCH_MERGE_WINDOW_REPOS",
 		},
 		{
 			name:     "empty only restored NATS keeps normalized entries repairable",
-			settings: map[string]string{"DISPATCH_NATS_DISABLED": "", "DISPATCH_MERGE_WINDOW_REPOS": "widgets", "DISPATCH_GITHUB_READ_REPOSITORY": " EXAMPLE/Widgets ", "DISPATCH_MERGE_BOT_MODES": " EXAMPLE/Widgets = off ", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": " EXAMPLE/Widgets = 1 ", "DISPATCH_MERGE_BOT_GROUP_SIZES": " EXAMPLE/Widgets = 44 ", "DISPATCH_MERGE_BOT_STACKS": " EXAMPLE/Widgets ", "DISPATCH_MERGE_WINDOW_WORKER_URL": "", contents: distinctProfile},
+			settings: map[string]string{"DISPATCH_NATS_DISABLED": "", "DISPATCH_MERGE_WINDOW_REPOS": "widgets", "DISPATCH_GITHUB_READ_REPOSITORY": " EXAMPLE/Widgets ", "DISPATCH_MERGE_BOT_MODES": " EXAMPLE/Widgets = off ", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": " EXAMPLE/Widgets = 1 ", "DISPATCH_MERGE_BOT_GROUP_SIZES": " EXAMPLE/Widgets = 44 ", "DISPATCH_MERGE_WINDOW_WORKER_URL": "", contents: distinctProfile},
 			want:     "DISPATCH_MERGE_WINDOW_REPOS: invalid\n",
 			first:    "DISPATCH_MERGE_WINDOW_REPOS",
 		},
 		{
 			name:     "empty only restored NATS permits corrected normalized window",
-			settings: map[string]string{"DISPATCH_NATS_DISABLED": "", "DISPATCH_MERGE_WINDOW_REPOS": " EXAMPLE/Widgets ", "DISPATCH_GITHUB_READ_REPOSITORY": " EXAMPLE/Widgets ", "DISPATCH_MERGE_BOT_MODES": " EXAMPLE/Widgets = off ", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": " EXAMPLE/Widgets = 1 ", "DISPATCH_MERGE_BOT_GROUP_SIZES": " EXAMPLE/Widgets = 44 ", "DISPATCH_MERGE_BOT_STACKS": " EXAMPLE/Widgets ", contents: distinctProfile},
+			settings: map[string]string{"DISPATCH_NATS_DISABLED": "", "DISPATCH_MERGE_WINDOW_REPOS": " EXAMPLE/Widgets ", "DISPATCH_GITHUB_READ_REPOSITORY": " EXAMPLE/Widgets ", "DISPATCH_MERGE_BOT_MODES": " EXAMPLE/Widgets = off ", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS": " EXAMPLE/Widgets = 1 ", "DISPATCH_MERGE_BOT_GROUP_SIZES": " EXAMPLE/Widgets = 44 ", contents: distinctProfile},
 		},
 		{name: "every remedy applied", settings: map[string]string{contents: distinctProfile}},
 	} {

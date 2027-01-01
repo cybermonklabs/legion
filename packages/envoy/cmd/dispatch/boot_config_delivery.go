@@ -31,7 +31,6 @@ type deliveryBootConfig struct {
 	MergeBotModes                  mergebot.Modes
 	MergeBotMainFailureDocument    string
 	MergeBotGroupSizes             mergebot.GroupSizes
-	MergeBotStacks                 mergebot.Stacks
 	MergeBotBroker                 brokertokens.Config
 	MergeGroupCancels              []mergecancel.Entry
 	CancelApp                      *auth.AppConfig
@@ -75,12 +74,6 @@ func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *s
 		err = mergeBotGroupSizesWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_BOT_GROUP_SIZES", err)
-	if mergeWindowReposValid {
-		boot.MergeBotStacks, err = mergeBotStacks(env, boot.MergeWindowRepos)
-	} else {
-		err = mergeBotStacksWithoutRepos(env)
-	}
-	problems.invalid("DISPATCH_MERGE_BOT_STACKS", err)
 	boot.MergeBotNewStagingTester, err = mergeBotNewStagingTester(env)
 	problems.invalid("DISPATCH_MERGE_BOT_NEW_STAGING_TESTER", err)
 	boot.MergeBotBuildTester, err = mergeBotBuildTester(env, boot.MergeBotNewStagingTester)
@@ -219,21 +212,6 @@ func mergeBotGroupSizes(env settingValues, repos []string, modes mergebot.Modes)
 func mergeBotGroupSizesWithoutRepos(env settingValues) error {
 	if err := mergebot.CheckGroupSizes(env.get("DISPATCH_MERGE_BOT_GROUP_SIZES")); err != nil {
 		return fmt.Errorf("DISPATCH_MERGE_BOT_GROUP_SIZES: %w", err)
-	}
-	return nil
-}
-
-func mergeBotStacks(env settingValues, repos []string) (mergebot.Stacks, error) {
-	stacks, err := mergebot.ParseStacks(env.get("DISPATCH_MERGE_BOT_STACKS"), repos)
-	if err != nil {
-		return nil, fmt.Errorf("DISPATCH_MERGE_BOT_STACKS: %w", err)
-	}
-	return stacks, nil
-}
-
-func mergeBotStacksWithoutRepos(env settingValues) error {
-	if err := mergebot.CheckStacks(env.get("DISPATCH_MERGE_BOT_STACKS")); err != nil {
-		return fmt.Errorf("DISPATCH_MERGE_BOT_STACKS: %w", err)
 	}
 	return nil
 }

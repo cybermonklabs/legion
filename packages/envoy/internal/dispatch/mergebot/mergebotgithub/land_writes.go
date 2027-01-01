@@ -128,6 +128,57 @@ func (w LandWrites) StackMerge(ctx context.Context, repo string, top int, reques
 	return mergebot.StackMerge{Status: mergebot.StackMergePending, Message: state.Message}, nil
 }
 
+// StackOf reads the GitHub stack that holds number with the plain land profile: a read needs no
+// workflows write. A stack GitHub answers closed is none.
+func (w LandWrites) StackOf(ctx context.Context, repo string, number int) (mergebot.GitHubStack, error) {
+	call, err := w.write(ctx, repo, brokertokens.GITHUB_MERGE_BOT_LAND)
+	if err != nil {
+		return mergebot.GitHubStack{}, err
+	}
+	stack, ok, err := w.client.PullRequestStackOf(call.ctx, call.grant.Placeholder, call.owner, call.name, number)
+	if err != nil {
+		return mergebot.GitHubStack{}, call.failure(err)
+	}
+	if !ok || !stack.Open {
+		return mergebot.GitHubStack{}, nil
+	}
+	out := mergebot.GitHubStack{Number: stack.Number}
+	for _, layer := range stack.Layers {
+		if layer.Open && !layer.Merged {
+			out.Open = append(out.Open, layer.Number)
+		}
+	}
+	return out, nil
+}
+
+// CreateStack makes a GitHub stack of numbers with the land profile of the merge call it comes
+// before, taking the grant PrepareMerge took where ctx carries it.
+func (w LandWrites) CreateStack(ctx context.Context, repo string, numbers []int, workflows bool) (int, error) {
+	call, err := w.mergeCall(ctx, repo, workflows)
+	if err != nil {
+		return 0, &mergebot.MergeNotSent{Reason: err.Error()}
+	}
+	stack, err := w.client.CreatePullRequestStack(call.ctx, call.grant.Placeholder, call.owner, call.name, numbers)
+	if notSent(err) {
+		return 0, &mergebot.MergeNotSent{Reason: call.grant.Redact(err.Error())}
+	}
+	return stack, call.mergeFailure(err)
+}
+
+// AddToStack puts numbers on top of GitHub stack stack with the land profile of the merge call it
+// comes before, taking the grant PrepareMerge took where ctx carries it.
+func (w LandWrites) AddToStack(ctx context.Context, repo string, stack int, numbers []int, workflows bool) error {
+	call, err := w.mergeCall(ctx, repo, workflows)
+	if err != nil {
+		return &mergebot.MergeNotSent{Reason: err.Error()}
+	}
+	err = w.client.AddToPullRequestStack(call.ctx, call.grant.Placeholder, call.owner, call.name, stack, numbers)
+	if notSent(err) {
+		return &mergebot.MergeNotSent{Reason: call.grant.Redact(err.Error())}
+	}
+	return call.mergeFailure(err)
+}
+
 type preparedMergeKey struct{}
 
 type preparedMerge struct {

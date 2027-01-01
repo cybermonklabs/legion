@@ -135,6 +135,13 @@ type StackPlace struct {
 // ReadOwedSince is when the window began to owe a read of it (delivery's merge_window_repairs),
 // set only once that read has been owed for more than GitHubReadBound (BuildSnapshot): its GitHub
 // facts are then its own unread fact, which names that time, and no other pull request's.
+//
+// HandTrunk is, of a layer of a chain made by hand, the branch that chain lands on (HandChains): a
+// pull request whose stack was read now, in no GitHub stack, based on the head branch of another
+// pull request of the window, whose layers below reach the default branch or a GitHub stack's
+// trunk. The merge bot makes a GitHub stack of such a chain right before it merges it, so the
+// layer lands where its chain does, and its trunk's rules are the ones it is judged by. It is
+// empty for any other pull request.
 type PullRequest struct {
 	Number                            int
 	Head, FactsHead, HeadRef, BaseRef string
@@ -150,6 +157,7 @@ type PullRequest struct {
 	ChecksHead                        string
 	Stack                             *StackPlace
 	StackKnown                        bool
+	HandTrunk                         string `json:",omitempty"`
 	Rank                              DeliveryRank
 	ClaimIssueMissing                 bool `json:",omitempty"`
 	IssueBacklog                      bool `json:",omitempty"`

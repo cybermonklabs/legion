@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Land mode takes every stack in every repository, also a chain of pull requests
+  made by hand: right before it merges such a chain, the merge bot makes it a
+  GitHub stack, and then merges the stack through one asynchronous squash merge
+  of its top layer. Dispatch no longer reads `DISPATCH_MERGE_BOT_STACKS`: the
+  server warns where it is set and starts, and `config check` and `migrate`
+  accept any value of it. No group leaves a layer out with the reason
+  `stack_not_proven`, and `GET /api/v2/merge-bot/groups` no longer answers a left-out
+  pull request's `own_readiness`.
+time: 2027-01-01T08:50:06Z
+custom:
+  Issue: INFRA-7964

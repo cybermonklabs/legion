@@ -16,9 +16,6 @@
     "number": {
       "type": "integer"
     },
-    "own_readiness": {
-      "type": "string"
-    },
     "rank": {
       "$ref": "#/components/schemas/MergeBotRankV2"
     },
@@ -37,7 +34,6 @@
         "design_gate_not_open",
         "beyond_size",
         "waits_for_layer",
-        "stack_not_proven",
         "waits_for_cap",
         "not_judged",
         "fact_not_read",

@@ -525,9 +525,6 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	}
 	top := unit[len(unit)-1]
 	stack := len(unit) > 1 || prs[top.Number].Stack != nil
-	if stack && !l.b.Stacks[l.s.Repo] {
-		return false, "", l.failFor(ctx, unit[0], prs[unit[0].Number].Head, fmt.Sprintf("%s: the stack route of %s is not proven", LeftOutStackNotProven, l.s.Repo), []int{})
-	}
 	for i, m := range unit {
 		base := seen.snapshot.DefaultBranch
 		if i > 0 {
@@ -683,7 +680,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		return false, "", l.revokeAfter(ctx, id, "readiness changed before the merge", err)
 	}
 	if stack {
-		return l.mergeStack(ctx, send, unit, id, mainAt, workflows)
+		return l.mergeStack(ctx, send, unit, id, mainAt, workflows, prs[top.Number].Stack == nil)
 	}
 	message := landMessage(l.s, urgentRelease(prs[top.Number]), top)
 	if landRun(l.s) == "" {
@@ -826,9 +823,17 @@ func (l *landing) sameTree(ctx context.Context, head, mainAt string, first bool)
 	return now.Tree == base.Tree, nil
 }
 
-func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64, mainAt string, workflows bool) (bool, string, error) {
+// mergeStack lands unit, a stack's unit, with one asynchronous squash merge call on its top
+// layer. A unit whose top layer the window read in no GitHub stack is a chain made by hand (handMade),
+// which the bot makes a GitHub stack first (makeStack).
+func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64, mainAt string, workflows, handMade bool) (bool, string, error) {
 	top := unit[len(unit)-1]
 	message := landMessage(l.s, false, unit...)
+	if handMade {
+		if err := l.makeStack(send, unit, workflows); err != nil {
+			return l.mergeFailed(ctx, unit, id, mainAt, err)
+		}
+	}
 	if err := l.store.MarkStackCall(ctx, id, true); err != nil {
 		return false, "", l.revokeAfter(ctx, id, "the merge bot could not journal its stack merge before the call", err)
 	}
@@ -864,6 +869,44 @@ func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64,
 		return false, "", err
 	}
 	return false, "", l.fail(ctx, found.failed)
+}
+
+// makeStack makes unit, a chain made by hand, a GitHub stack: it reads the open stack that holds
+// the bottom layer, and makes a stack of the unit where none does, adds the layers above where the
+// stack's open layers are the unit's lowest ones, and does nothing where the unit's layers are the
+// stack's lowest ones. It never makes a stack on another stack's branch, which GitHub takes
+// (INFRA-7964 t-stack-conversion). Any other stack is a *MergeRefusal, and an error before GitHub
+// made or changed a stack is a *MergeNotSent, so the unit fails as a refused merge does.
+func (l *landing) makeStack(ctx context.Context, unit []Member, workflows bool) error {
+	numbers := make([]int, len(unit))
+	for i, m := range unit {
+		numbers[i] = m.Number
+	}
+	stack, err := l.writes.StackOf(ctx, l.s.Repo, numbers[0])
+	if err != nil {
+		return &MergeNotSent{Reason: fmt.Sprintf("the bot could not read the GitHub stack of #%d: %v", numbers[0], err)}
+	}
+	switch open := stack.Open; {
+	case stack.Number == 0:
+		_, err = l.writes.CreateStack(ctx, l.s.Repo, numbers, workflows)
+	case len(open) >= len(numbers) && slices.Equal(open[:len(numbers)], numbers):
+		return nil
+	case len(open) < len(numbers) && slices.Equal(open, numbers[:len(open)]):
+		err = l.writes.AddToStack(ctx, l.s.Repo, stack.Number, numbers[len(open):], workflows)
+	default:
+		return &MergeRefusal{Reason: fmt.Sprintf("the GitHub stack %d of #%d holds %v, not the unit %v from its bottom", stack.Number, numbers[0], open, numbers)}
+	}
+	var refusal *MergeRefusal
+	var notSent *MergeNotSent
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &refusal):
+		return &MergeRefusal{Reason: fmt.Sprintf("GitHub refused to make a stack of %v: %s", numbers, refusal.Reason)}
+	case errors.As(err, &notSent):
+		return err
+	}
+	return &MergeNotSent{Reason: fmt.Sprintf("the bot could not make a GitHub stack of %v: %v", numbers, err)}
 }
 
 func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, mainAt string, err error) (bool, string, error) {

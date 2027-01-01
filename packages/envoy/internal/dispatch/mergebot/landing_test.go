@@ -46,6 +46,7 @@ type landingGitHub struct {
 	onMerge       func()
 	failStack     bool
 	loseStack     bool
+	failStackRead bool
 	stackMessage  func(int, string) string
 	workflows     []bool
 	autoMerge     map[int]bool
@@ -358,6 +359,97 @@ func (g *landingGitHub) MergeStack(_ context.Context, _ string, top int, head, m
 	return id, nil
 }
 
+// stackNumber is the number of the stack of g.stacks whose layers are layers: its bottom layer's
+// number plus 1000, which adding layers on top does not change.
+func stackNumber(layers []int) int { return 1000 + layers[0] }
+
+// StackOf answers the stack of g.stacks that holds number, with its layers that have not merged.
+func (g *landingGitHub) StackOf(_ context.Context, _ string, number int) (mergebot.GitHubStack, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.record("read stack #%d", number)
+	if g.failStackRead {
+		return mergebot.GitHubStack{}, errors.New("stack read outcome unknown: HTTP 502")
+	}
+	for _, layers := range g.stacks {
+		if slices.Contains(layers, number) {
+			stack := mergebot.GitHubStack{Number: stackNumber(layers)}
+			for _, layer := range layers {
+				if p := g.pulls[layer]; !p.merged && !p.closed {
+					stack.Open = append(stack.Open, layer)
+				}
+			}
+			return stack, nil
+		}
+	}
+	return mergebot.GitHubStack{}, nil
+}
+
+// stackRefusal is why GitHub refuses a stack of layers on top of below: a layer already in a
+// stack, or one whose base is not the head branch of the layer under it.
+func (g *landingGitHub) stackRefusal(below []int, layers []int) string {
+	for _, n := range layers {
+		for _, held := range g.stacks {
+			if slices.Contains(held, n) {
+				return fmt.Sprintf("Pull request #%d is already part of a stack", n)
+			}
+		}
+	}
+	chain := append(slices.Clone(below), layers...)
+	for i, n := range chain {
+		p, ok := g.pulls[n]
+		if !ok || i > 0 && p.base != fmt.Sprintf("branch-%d", chain[i-1]) {
+			return "Pull requests must form a stack, where each PR's base ref is the previous PR's head ref"
+		}
+	}
+	return ""
+}
+
+// CreateStack makes a stack of numbers, as GitHub does: it refuses a layer already in a stack,
+// and a chain whose bases are not the head branches of the layers below.
+func (g *landingGitHub) CreateStack(_ context.Context, _ string, numbers []int, _ bool) (int, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.record("create stack %v", numbers)
+	if reason := g.stackRefusal(nil, numbers); reason != "" {
+		return 0, &mergebot.MergeRefusal{Reason: reason}
+	}
+	g.stacks[numbers[len(numbers)-1]] = slices.Clone(numbers)
+	return stackNumber(numbers), nil
+}
+
+// AddToStack puts numbers on top of the stack whose number is stack, as GitHub does.
+func (g *landingGitHub) AddToStack(_ context.Context, _ string, stack int, numbers []int, _ bool) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.record("add to stack %d %v", stack, numbers)
+	for top, layers := range g.stacks {
+		if stackNumber(layers) != stack {
+			continue
+		}
+		if reason := g.stackRefusal(layers, numbers); reason != "" {
+			return &mergebot.MergeRefusal{Reason: reason}
+		}
+		delete(g.stacks, top)
+		g.stacks[numbers[len(numbers)-1]] = append(slices.Clone(layers), numbers...)
+		return nil
+	}
+	return &mergebot.MergeRefusal{Reason: "Not Found"}
+}
+
+// stackCalls is the calls that read, made or grew a stack, in order.
+func (g *landingGitHub) stackCalls() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []string
+	for _, c := range g.calls {
+		if strings.HasPrefix(c, "read stack ") || strings.HasPrefix(c, "create stack ") || strings.HasPrefix(c, "add to stack ") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 func (g *landingGitHub) applyStack(top int, message string) string {
 	var sha string
 	for _, layer := range g.stacks[top] {
@@ -499,7 +591,6 @@ func startLandingRig(t *testing.T, r *stagingRig, layers ...int) (*stagingRig, *
 			base = pr.Head
 		}
 		stacks = append(stacks, layers)
-		r.b.Stacks = mergebot.Stacks{stagingRepo: true}
 		r.recordGroup(t)
 	}
 	return passedLanding(t, r, stacks...)

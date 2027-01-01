@@ -75,6 +75,21 @@ func (w *modeWritePaths) MergeStack(context.Context, string, int, string, string
 func (w *modeWritePaths) StackMerge(context.Context, string, int, string) (mergebot.StackMerge, error) {
 	return mergebot.StackMerge{}, errors.New("the mode test merges nothing")
 }
+func (w *modeWritePaths) StackOf(context.Context, string, int) (mergebot.GitHubStack, error) {
+	return mergebot.GitHubStack{}, errors.New("the mode test merges nothing")
+}
+func (w *modeWritePaths) CreateStack(context.Context, string, []int, bool) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.requests = append(w.requests, "stack create")
+	return 0, errors.New("the mode test merges nothing")
+}
+func (w *modeWritePaths) AddToStack(context.Context, string, int, []int, bool) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.requests = append(w.requests, "stack add")
+	return errors.New("the mode test merges nothing")
+}
 func (w *modeWritePaths) snapshot() ([]string, int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

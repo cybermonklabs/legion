@@ -120,7 +120,6 @@ const GitHubCaller = "merge_bot"
 type Bot struct {
 	Modes         Modes
 	GroupSizes    GroupSizes
-	Stacks        Stacks
 	Store         BotStore
 	GitHub        GitHubReads
 	Stagings      StagingStore
@@ -237,7 +236,8 @@ func (b *Bot) WantsJudgement(repo string) bool {
 // OnEvaluation keeps the evaluation e of repo's snapshot s, which a pass of the window judged, for
 // the bot's next step, and wakes its loop. It reads nothing and waits for nothing, so no pass of
 // the window waits on the bot, whatever its reads of GitHub or its records wait on: it runs inside
-// the window's lease, before the pass posts. A repository in ModeOff is left out here.
+// the window's lease, before the pass posts. A repository in ModeOff is left out here. The kept
+// snapshot names the trunk of each layer of a chain made by hand (mergewindow.HandChains).
 func (b *Bot) OnEvaluation(_ context.Context, repo string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
 	if b.Modes.Of(repo) == ModeOff {
 		return
@@ -256,7 +256,7 @@ func (b *Bot) OnEvaluation(_ context.Context, repo string, s mergewindow.Snapsho
 		b.dropped[repo] += count
 	}
 	b.nextEvaluation++
-	b.pending[repo] = append(queue, evaluated{at: at, sequence: b.nextEvaluation, snapshot: s, evaluation: e})
+	b.pending[repo] = append(queue, evaluated{at: at, sequence: b.nextEvaluation, snapshot: mergewindow.HandChains(s), evaluation: e})
 	b.mu.Unlock()
 	b.Wake()
 }
@@ -442,7 +442,7 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 	}
 	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: mode, Snapshot: seen.snapshot,
 		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen), Size: b.GroupSizes[repo], Excluded: excluded,
-		CoolingDown: coolingDown, StacksProven: b.Stacks[repo], EvidenceFor: evidenceFor})
+		CoolingDown: coolingDown, EvidenceFor: evidenceFor})
 	inserted, err := b.Store.RecordGroup(ctx, group)
 	if err != nil {
 		log.Error("dispatch: merge bot: record the group", "group", group.ID, "error", err)
@@ -536,7 +536,7 @@ func SameGroup(a, b Group) bool {
 		}) &&
 		slices.EqualFunc(a.LeftOut, b.LeftOut, func(x, y LeftOut) bool {
 			return x.Number == y.Number && x.Head == y.Head && x.Reason == y.Reason && x.Check == y.Check && x.Behind == y.Behind &&
-				x.Fact == y.Fact && x.OwnReadiness == y.OwnReadiness && sameClaim(x.Rank, y.Rank)
+				x.Fact == y.Fact && sameClaim(x.Rank, y.Rank)
 		}) &&
 		slices.EqualFunc(a.Verdicts, b.Verdicts, func(x, y WindowVerdict) bool {
 			return x.Number == y.Number && x.Head == y.Head && x.Line == y.Line && x.Fact == y.Fact && x.Trunk == y.Trunk && x.DefaultBranch == y.DefaultBranch

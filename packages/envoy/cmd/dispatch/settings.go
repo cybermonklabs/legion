@@ -124,6 +124,7 @@ var removedSettings = []removedSetting{
 var retiredSettings = []struct{ Name, Replacement string }{
 	{"ENVOY_STREAM_MAX_BYTES", "the stream's byte limit is the listener's setting"},
 	{"DISPATCH_MERGE_BOT_CI", "the merge bot starts CI by pushing its staging branch, and no setting chooses another way"},
+	{"DISPATCH_MERGE_BOT_STACKS", "the merge bot takes every stack, and right before it merges a chain of pull requests made by hand, it makes the chain a GitHub stack"},
 	{"DISPATCH_ANSWERER", commandBarModelReplacesTheAnswerer},
 	{"DISPATCH_AZURE_CHAT_API_VERSION", commandBarModelReplacesTheAnswerer},
 	{"DISPATCH_AZURE_CHAT_DEPLOYMENT", commandBarModelReplacesTheAnswerer},

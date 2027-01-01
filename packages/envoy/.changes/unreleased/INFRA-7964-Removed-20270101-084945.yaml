@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  The `gcp:Dispatch` component no longer takes the input `mergeBotStacks` and no
+  longer renders `DISPATCH_MERGE_BOT_STACKS`: land mode takes every stack, so no
+  repository has to be named before the merge bot lands its stacks. A stack whose
+  program sets `mergeBotStacks` removes it with the update that moves
+  `envoyImage` to this release.
+time: 2027-01-01T08:49:45Z
+custom:
+  Issue: INFRA-7964

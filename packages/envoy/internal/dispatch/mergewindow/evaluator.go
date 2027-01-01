@@ -296,7 +296,7 @@ func (e *Evaluator) snapshot(ctx context.Context, repo string, now time.Time) (S
 	if err != nil {
 		return Snapshot{}, err
 	}
-	s = e.QueueCaps.Apply(e.ReadBranchRules(ctx, repo, s))
+	s = HandChains(e.QueueCaps.Apply(e.ReadBranchRules(ctx, repo, s)))
 	s = e.RunningHolderLimits.Apply(s, now)
 	if e.Bot != nil {
 		facts, err := e.Bot.Facts(ctx, s)

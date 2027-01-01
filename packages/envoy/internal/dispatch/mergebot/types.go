@@ -125,25 +125,20 @@ type Member struct {
 }
 
 // LeftOut is one pull request of the window's admission list that a Group does not hold: its
-// head as judged, its delivery rank, and why the group leaves it out (Reason). A stack_not_proven
-// row also gives the layer's OwnReadiness: OwnReadinessReady, a readiness reason, or empty if
-// unrecorded. Check, Behind and Fact describe the readiness reason when it supplies those details.
-// NamesKnown says that the row's text names no pull request but Behind. It is false where Check copies
-// a name that others chose, and in a row that an older build recorded.
+// head as judged, its delivery rank, and why the group leaves it out (Reason). Check, Behind and
+// Fact describe the reason when it supplies those details. NamesKnown says that the row's text
+// names no pull request but Behind. It is false where Check copies a name that others chose, and
+// in a row that an older build recorded.
 type LeftOut struct {
-	Number       int
-	Head         string
-	Rank         mergewindow.DeliveryRank
-	Reason       LeftOutReason
-	Check        string
-	Behind       int
-	Fact         string
-	OwnReadiness string
-	NamesKnown   bool
+	Number     int
+	Head       string
+	Rank       mergewindow.DeliveryRank
+	Reason     LeftOutReason
+	Check      string
+	Behind     int
+	Fact       string
+	NamesKnown bool
 }
-
-// OwnReadinessReady means Ready found no reason to exclude the layer on its own.
-const OwnReadinessReady = "ready"
 
 // LeftOutReason is why a Group leaves out one pull request, a code and never free text: a reason
 // in words could carry an issue's key, a rank's text or a result's output, which a reader who may
@@ -167,8 +162,7 @@ const (
 	LeftOutDraft LeftOutReason = "draft"
 	// LeftOutFromFork is a pull request whose head branch is in a fork, not in the repository
 	// (mergewindow.PullRequest.CrossRepository): the bot stages only code from branches of the
-	// repository, so no group of any mode or tester takes it. It stays the reason of a layer of a
-	// stack in land mode too, in place of LeftOutStackNotProven, so its departure is recorded.
+	// repository, so no group of any mode or tester takes it.
 	LeftOutFromFork = LeftOutReason(mergewindow.BotRefusesFork)
 	// LeftOutDispatchClaimUnknownIssue is a pull request whose body declares an issue key that
 	// names no issue of the repository (mergewindow.BotRefusesUnknownIssue).
@@ -193,9 +187,6 @@ const (
 	// LeftOutWaitsForLayer is a pull request stacked on a lower one, LeftOut.Behind, that the group
 	// does not hold.
 	LeftOutWaitsForLayer LeftOutReason = "waits_for_layer"
-	// LeftOutStackNotProven is a layer of a GitHub stack, its bottom included, in land mode while
-	// the repository is not one whose stack route is proven (Stacks).
-	LeftOutStackNotProven LeftOutReason = "stack_not_proven"
 	// LeftOutWaitsForCap is a pull request the window's queue cap leaves out of the queue.
 	LeftOutWaitsForCap LeftOutReason = "waits_for_cap"
 	// LeftOutNotJudged is a pull request the window's pass did not judge.

@@ -75,14 +75,13 @@ type mergeBotRankBaseV2 struct {
 }
 
 type mergeBotLeftOutV2 struct {
-	Number       int            `json:"number"`
-	Head         string         `json:"head"`
-	Rank         mergeBotRankV2 `json:"rank"`
-	Reason       string         `json:"reason" enum:"not_approved,ci_ok_not_passed,check_not_passed,not_mergeable,held,draft,from_fork,dispatch_claim_unknown_issue,issue_results_not_passed,issue_acceptance_not_passed,design_gate_not_open,beyond_size,waits_for_layer,stack_not_proven,waits_for_cap,not_judged,fact_not_read,left_staging,cooling_down"`
-	Check        string         `json:"check"`
-	Behind       int            `json:"behind"`
-	Fact         string         `json:"fact"`
-	OwnReadiness string         `json:"own_readiness,omitempty"`
+	Number int            `json:"number"`
+	Head   string         `json:"head"`
+	Rank   mergeBotRankV2 `json:"rank"`
+	Reason string         `json:"reason" enum:"not_approved,ci_ok_not_passed,check_not_passed,not_mergeable,held,draft,from_fork,dispatch_claim_unknown_issue,issue_results_not_passed,issue_acceptance_not_passed,design_gate_not_open,beyond_size,waits_for_layer,waits_for_cap,not_judged,fact_not_read,left_staging,cooling_down"`
+	Check  string         `json:"check"`
+	Behind int            `json:"behind"`
+	Fact   string         `json:"fact"`
 }
 
 type mergeBotQueueReadV2 struct {
@@ -152,7 +151,7 @@ func mergeBotGroupV2Of(group mergebot.Group, sight mergeBotSight) mergeBotGroupV
 	leftOut := make([]mergeBotLeftOutV2, 0, len(group.LeftOut))
 	for _, left := range group.LeftOut {
 		answer := mergeBotLeftOutV2{Number: left.Number, Head: left.Head, Rank: mergeBotRankV2Of(left.Number, left.Rank, sight),
-			Reason: string(left.Reason), Behind: left.Behind, Fact: left.Fact, OwnReadiness: left.OwnReadiness}
+			Reason: string(left.Reason), Behind: left.Behind, Fact: left.Fact}
 		if !sight.hidden[left.Number] {
 			answer.Check = left.Check
 		}

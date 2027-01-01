@@ -158,29 +158,21 @@ func TestStagingHalfTellsAMemberTheWindowDidNotAdmit(t *testing.T) {
 func TestStagingHalfRetiredOrStartedTellsEachDropsCause(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, failed, cause           string
-		ci                            *mergebot.OwnCI
-		draft, unreadDefault, layered bool
-		named                         []int
+		name, failed, cause  string
+		ci                   *mergebot.OwnCI
+		draft, unreadDefault bool
+		named                []int
 	}{
-		{"required ci", mergebot.CICheck, "check_not_passed: ci", nil, false, false, false, nil},
-		{"required ci-ok", mergebot.CIOKCheck, "ci_ok_not_passed", nil, false, false, false, nil},
-		{"required ci-ok in an unproven stack", mergebot.CIOKCheck, "stack_not_proven: ci-ok", nil, false, false, true, nil},
-		{"numbered required check", "Compatibility with PR #42", "check_not_passed: Compatibility with PR #42", nil, false, false, false, nil},
-		{"own ci", "", "check_not_passed: ci", &mergebot.OwnCI{State: mergebot.OwnCINotPassed}, false, false, false, []int{}},
-		{"own ci in an unproven stack", "", "stack_not_proven: ci", &mergebot.OwnCI{State: mergebot.OwnCINotPassed}, false, false, true, []int{}},
-		{"fixed draft reason", "", "draft", nil, true, false, false, []int{}},
-		{"fixed unread fact", "", "fact_not_read: default_branch", nil, false, true, false, []int{}},
+		{"required ci", mergebot.CICheck, "check_not_passed: ci", nil, false, false, nil},
+		{"required ci-ok", mergebot.CIOKCheck, "ci_ok_not_passed", nil, false, false, nil},
+		{"numbered required check", "Compatibility with PR #42", "check_not_passed: Compatibility with PR #42", nil, false, false, nil},
+		{"own ci", "", "check_not_passed: ci", &mergebot.OwnCI{State: mergebot.OwnCINotPassed}, false, false, []int{}},
+		{"fixed draft reason", "", "draft", nil, true, false, []int{}},
+		{"fixed unread fact", "", "fact_not_read: default_branch", nil, false, true, []int{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pr := readyPull(3, 3)
-			if tc.layered {
-				pr = stackBottom(pr)
-			}
 			in := botInput([]mergewindow.PullRequest{pr}, 4)
-			if tc.layered {
-				in.Mode = mergebot.ModeLand
-			}
 			if p := &in.Snapshot.PullRequests[0]; tc.failed == mergebot.CIOKCheck {
 				observedCheck(p, mergebot.CIOKCheck).Conclusion = "FAILURE"
 			} else if tc.failed != "" {
