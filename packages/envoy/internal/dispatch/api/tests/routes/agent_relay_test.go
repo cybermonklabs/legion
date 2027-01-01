@@ -92,14 +92,19 @@ func TestAViewHearsThatNobodyAnswersWhileTheListenerHangs(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stop()
+	before, pageGivesUp := fake.Armed(), fake.Now().Add(access.AgentStreamReplayTimeoutForTest)
 	answered := make(chan error, 1)
 	go func() {
 		_, err := deps.AgentStream.Replay(t.Context(), "s1")
 		answered <- err
 	}()
 	testwait.Receive(t, "the server to ask the listener", asked)
+	waits := clocktest.ArmedSince(before, fake.Armed())
+	if !slices.ContainsFunc(waits, pageGivesUp.After) {
+		t.Fatalf("while the listener hangs the server waits until %v, want a wait that ends before the page takes the session for a busy one at %v", waits, pageGivesUp)
+	}
 	fake.Advance(access.AgentStreamReplayTimeoutForTest - time.Millisecond)
-	if err := testwait.Receive(t, "the view to hear it before the page takes the session for a busy one", answered); !errors.Is(err, agentstream.ErrNoResponder) {
+	if err := testwait.Receive(t, "the view to answer", answered); !errors.Is(err, agentstream.ErrNoResponder) {
 		t.Errorf("the view answered %v, want %v", err, agentstream.ErrNoResponder)
 	}
 }
