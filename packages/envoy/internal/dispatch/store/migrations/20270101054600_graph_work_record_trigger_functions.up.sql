@@ -20,3 +20,6 @@ language plpgsql set search_path = pg_catalog, public, pg_temp as $$ begin retur
 
 create function public.graph_merge_window_rows() returns trigger
 language plpgsql set search_path = pg_catalog, public, pg_temp as $$ begin return null; end $$;
+
+revoke execute on function public.graph_priority_members_recompute(), public.graph_priority_members_exclusive(),
+  public.graph_step_link(), public.graph_step_node(), public.graph_merge_window_rows() from public;

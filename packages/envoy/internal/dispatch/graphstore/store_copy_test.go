@@ -143,7 +143,7 @@ func wantTheGraphEqual(t *testing.T, database *store.Store, when string) {
 func testCopy(database *store.Store, logger *slog.Logger) storeCopy {
 	const short = 2 * time.Millisecond
 	return storeCopy{
-		pool: database.Pool, logger: logger, sizes: storeCopySizes{nodes: 2, tuples: 3, window: 4},
+		pool: database.Pool, logger: logger, sizes: storeCopySizes{nodes: 2, tuples: 3, window: 4}, stepHold: storeCopyHold,
 		waits: StoreCopyWaits{First: short, Busy: short, Failed: short, Difference: short, Older: short},
 	}
 }
@@ -432,6 +432,11 @@ func TestADifferenceIsNamedAndGivesNoProof(t *testing.T) {
 	}{
 		{"a node that no old store holds", []string{`insert into graph_nodes (` + oldColumns + `) values ('plan', 'made-up', 'plan', 'project', 'live', '{}', '2026-12-03Z', ` + copyMaker + `, 0)`},
 			`delete from graph_nodes where id = 'made-up'`, []string{"plan made-up only in the graph"}},
+		{"a priority", []string{`insert into graph_nodes (` + oldColumns + `) select ` + withAnother(copiedNodeColumns, "state") + ` from priority_nodes where id = 'p1'`},
+			`delete from graph_nodes where kind = 'priority'`, []string{"priority p1 state"}},
+		{"a fact of a priority", []string{`insert into graph_tuples (seq, ` + strings.Join(copiedTupleColumns, ", ") + `)
+			select seq + 1000000000000, ` + withAnother(copiedTupleColumns, "to_id") + ` from priority_tuples where seq = 1`},
+			`delete from graph_tuples where seq < 1500000000000`, []string{"priority_tuples 1 to_id"}},
 		{"each column of a node", spoiledNodes, `delete from graph_nodes where kind = 'step'`, openNodes},
 		{"each column of a fact", spoiledFacts, `delete from graph_tuples where seq > 1500000000000`, openFacts},
 	} {
@@ -458,6 +463,26 @@ func TestADifferenceIsNamedAndGivesNoProof(t *testing.T) {
 			}
 			wantTheGraphEqual(t, database, "after the repair")
 		})
+	}
+}
+
+func TestARowThatTheGraphLacksIsNamedAndGivesNoProof(t *testing.T) {
+	t.Parallel()
+	database := storeWithOldRecords(t)
+	if _, err := stepsUntil(t, database, func(place copyPlace, _ error) bool { return place.Phase == compareNodes }); err != nil {
+		t.Fatal(err)
+	}
+	beforeTheCopy(t, database,
+		`delete from graph_tuples where seq in (1000000000001, 1500000000001)`,
+		`delete from graph_nodes where (kind, id) in (('priority', 'p1'), ('step', 's2'))`,
+		`update graph_nodes set project_key = null where kind = 'step' and id = 's1'`)
+	if _, err := stepsUntil(t, database, func(_ copyPlace, err error) bool { return err != nil }); !errors.Is(err, errStoreCopyDiffers) {
+		t.Fatalf("the comparison answers %v", err)
+	}
+	held := slices.Sorted(slices.Values(copyOne[[]string](t, database, `select array_agg(concat_ws(' ', kind, id, detail)) from table_copy_open`)))
+	want := []string{"priority p1 not in the graph", "priority_tuples 1 not in the graph", "step s1 project_key", "step s2 not in the graph", "workflow_tuples 1 not in the graph"}
+	if !slices.Equal(held, want) || copyProved(t, database) {
+		t.Errorf("the open rows are %q, want %q", held, want)
 	}
 }
 
@@ -518,6 +543,37 @@ func TestAStepThatEndsInADeadlockIsTakenAgain(t *testing.T) {
 		t.Fatalf("the copy is not proved, or its log holds a deadlock as an error: %s", lines.String())
 	}
 	wantTheGraphEqual(t, database, "after the deadlocks")
+}
+
+func TestAnIssueThatTakesTooLongIsCopiedInSmallerParts(t *testing.T) {
+	t.Parallel()
+	database := storeWithOldRecords(t)
+	copyRun(t, database, `create table parts (number int generated always as identity, facts int not null)`,
+		`create function slow_when_large() returns trigger language plpgsql as $$
+		declare facts int; begin
+			select count(*) into facts from written where from_kind <> 'priority' and from_id in (select id from workflow_nodes where attributes ? 'issue');
+			if facts > 4 and exists (select from written where from_id = 's1') then perform pg_sleep(60); end if;
+			if facts > 0 then insert into parts (facts) values (facts); end if;
+			return null;
+		end $$`,
+		`create trigger slow_when_large after insert on graph_tuples referencing new table as written
+		for each statement execute function slow_when_large()`)
+	var lines bytes.Buffer
+	job := testCopy(database, slog.New(slog.NewTextHandler(&lines, nil)))
+	job.sizes.nodes, job.sizes.tuples, job.stepHold = 1, 8, time.Second
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	job.run(ctx)
+	if !copyProved(t, database) {
+		t.Fatalf("the copy is not proved: %s", lines.String())
+	}
+	wantTheGraphEqual(t, database, "after the slow parts")
+	if parts := copyOne[string](t, database, `select string_agg(facts::text, ' ' order by number) from parts`); parts != "4 4 4 3 8 1" {
+		t.Errorf("the facts came in parts of %s, want the 15 of the slow issue in fours and the 9 of the next one in eights", parts)
+	}
+	if log := lines.String(); strings.Count(log, "kept its locks for its 1s") != 1 || strings.Contains(log, "level=ERROR") {
+		t.Errorf("the log does not name the one step that was stopped, or calls it an error: %s", log)
+	}
 }
 
 func TestTheProofWaitsForEachTransactionThatWasOpenBeforeTheLastStep(t *testing.T) {

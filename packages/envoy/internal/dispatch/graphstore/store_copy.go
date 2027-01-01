@@ -82,8 +82,9 @@ func (p copyPlace) next() copyPlace {
 }
 
 // StoreCopyWaits are the times that CopyStores waits: before its first step, after a step that
-// another process or a lock kept it from, after a failed step, after a comparison that found a
-// difference, and between two looks at the transactions that it waits for.
+// another process or a lock kept it from or that kept its own locks for too long, after a failed step,
+// after a comparison that found a difference, and between two looks at the transactions that it waits
+// for.
 type StoreCopyWaits struct {
 	First, Busy, Failed, Difference, Older time.Duration
 }
@@ -95,6 +96,7 @@ type storeCopySizes struct {
 var defaultStoreCopySizes = storeCopySizes{nodes: 500, tuples: 2000, window: 20_000}
 
 const (
+	storeCopyHold        = 2 * time.Second
 	storeCopyLockWait    = time.Second
 	storeCopyAnalyzeWait = 10 * time.Second
 	storeCopyAnalyzeTime = 15 * time.Minute
@@ -102,11 +104,14 @@ const (
 	storeCopyOpenItems   = 100
 )
 
+const copyDifferences = "differences"
+
 type storeCopy struct {
-	pool   *store.Pool
-	waits  StoreCopyWaits
-	sizes  storeCopySizes
-	logger *slog.Logger
+	pool     *store.Pool
+	waits    StoreCopyWaits
+	sizes    storeCopySizes
+	stepHold time.Duration
+	logger   *slog.Logger
 }
 
 // CopyStores copies the priorities, steps, plans and attestations from before the copy's triggers into
@@ -118,7 +123,7 @@ type storeCopy struct {
 // change of names would store each fact a second time. Every other failure is logged and tried again,
 // until ctx ends.
 func CopyStores(ctx context.Context, pool *store.Pool, waits StoreCopyWaits, logger *slog.Logger) {
-	job := storeCopy{pool: pool, waits: waits, sizes: defaultStoreCopySizes, logger: logger}
+	job := storeCopy{pool: pool, waits: waits, sizes: defaultStoreCopySizes, stepHold: storeCopyHold, logger: logger}
 	job.run(ctx)
 }
 
@@ -129,6 +134,7 @@ var (
 )
 
 func (c storeCopy) run(ctx context.Context) {
+	usual, stopped := c.sizes, copyPlace{}
 	wait := c.waits.First
 	for clock.Real().Sleep(ctx, wait) == nil {
 		wait = 0
@@ -137,10 +143,20 @@ func (c storeCopy) run(ctx context.Context) {
 			err = c.prove(ctx, place)
 		}
 		state := sqlstate.Read(err)
+		held, tooLong := errors.AsType[*store.HoldEndedError](err)
 		switch {
 		case err == nil:
+			if place != stopped {
+				c.sizes = usual
+			}
 		case ctx.Err() != nil:
 			return
+		case tooLong:
+			stopped = place
+			c.sizes.nodes, c.sizes.tuples = max(1, c.sizes.nodes/2), max(1, c.sizes.tuples/2)
+			c.logger.InfoContext(ctx, "dispatch: the copy into the graph takes fewer rows at once", "because", held.Error(),
+				"nodes", c.sizes.nodes, "facts", c.sizes.tuples)
+			wait = c.waits.Busy
 		case errors.Is(err, errStoreCopyDone), errors.Is(err, errStoreCopyNoTable), errors.Is(err, store.ErrTableCopyGone):
 			c.logger.InfoContext(ctx, "dispatch: the copy into the graph has nothing to do", "because", err.Error())
 			return
@@ -163,6 +179,7 @@ func (c storeCopy) step(ctx context.Context) (after copyPlace, err error) {
 	var differs error
 	err = c.pool.InBackground(ctx, store.BackgroundStep{
 		Name: "graph-store-copy",
+		Hold: c.stepHold,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
 			if held, at, err = c.hold(ctx, tx); err != nil {
 				return err
@@ -180,7 +197,6 @@ func (c storeCopy) step(ctx context.Context) (after copyPlace, err error) {
 			if after.Phase != at.Phase {
 				c.logger.InfoContext(ctx, "dispatch: the copy into the graph goes on", "done", at.Phase, "next", after.Phase, "counts", held.Counts)
 			}
-			held.ProvedAt = nil
 			if held.Place, err = json.Marshal(after); err != nil {
 				return err
 			}
@@ -261,7 +277,7 @@ func (c storeCopy) runPhase(ctx context.Context, tx pgx.Tx, held *store.TableCop
 	case compareNodes:
 		if place.Store == 0 && place.Kind == 0 && place.After == "" {
 			held.CompareStartedAt, held.ComparedAt = &now, nil
-			held.Counts["differences"] = 0
+			held.Counts[copyDifferences] = 0
 			if err := store.ClearTableCopyOpen(ctx, tx, storeCopyName, store.TableCopyDiffers); err != nil {
 				return place, err
 			}
@@ -272,7 +288,7 @@ func (c storeCopy) runPhase(ctx context.Context, tx pgx.Tx, held *store.TableCop
 		if err != nil || after.Phase == place.Phase {
 			return after, err
 		}
-		if found := held.Counts["differences"]; found > 0 {
+		if found := held.Counts[copyDifferences]; found > 0 {
 			return copyPlace{Round: place.Round + 1, Phase: copyLeftNodes}, fmt.Errorf("%w in %d rows", errStoreCopyDiffers, found)
 		}
 		held.ComparedAt = &now
@@ -551,7 +567,7 @@ func (c storeCopy) noteDifferences(ctx context.Context, tx pgx.Tx, held *store.T
 	if len(items) == 0 {
 		return nil
 	}
-	held.Counts["differences"] += int64(len(items))
+	held.Counts[copyDifferences] += int64(len(items))
 	return store.MarkTableCopyOpen(ctx, tx, storeCopyName, items[:min(len(items), storeCopyOpenItems)])
 }
 

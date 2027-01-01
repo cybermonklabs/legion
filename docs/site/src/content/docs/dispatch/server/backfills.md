@@ -233,6 +233,7 @@ Run it in this order, from the image that the servers run:
    The command reads this again in each batch, and stops in any other state.
 
 4. Take a backup, and directly after it run `envoy-dispatch graph-copies --delete`.
+   Do not start it for the first time between [the copy of the work records into the graph](#the-copy-of-the-priorities-and-the-work-records-into-the-graph) and the release that moves the reads.
    Keep the backup until step 5 is done.
    A copy that a server writes after the backup and before the first batch can be deleted, and the backup does not hold it.
    The command deletes in batches of about 2,000 rows, each in a transaction of its own that also counts it in `graph_copies_run`, and rests after each batch for as long as the batch took.
@@ -371,6 +372,7 @@ A fact keeps its number with a distance added: 1,000,000,000,000 for the facts o
 The facts of the graph itself go on from 2,000,000,000,000.
 
 The job works in steps of one short transaction each, and waits while a write waits for a lock that it needs.
+A step that keeps the lock of an issue or a priority for 2 seconds is stopped, and the job goes on there with half as many rows at once until that issue or priority is done.
 Its row of `table_copies`, `graph_stores`, holds its place, so the next step can come from any process.
 It copies the rows by priority and by issue, then the rows that no issue leads to, and compares every row of both sides.
 Then it has Postgres read the statistics of both tables of the graph again if it copied a row, and waits for the end of each transaction that was open before its last step.

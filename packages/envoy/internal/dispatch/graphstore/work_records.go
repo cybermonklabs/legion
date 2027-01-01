@@ -7,8 +7,7 @@ import (
 
 // The kinds of the work records: the priorities of a deployment, and for an issue the runs of its
 // steps, the plans that it ran from and the attestations of its tasks. The type of each has the name
-// of its kind. The store holds them under the names that the kinds of issues use, so no reader has to
-// know a second store.
+// of its kind.
 const (
 	KindPriority               = "priority"
 	KindStep                   = "step"

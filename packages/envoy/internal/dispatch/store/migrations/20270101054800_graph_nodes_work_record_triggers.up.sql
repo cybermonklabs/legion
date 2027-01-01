@@ -3,7 +3,7 @@
 -- The same as 20270101054700_graph_tuples_work_record_triggers, for the triggers of workflow_nodes.
 -- merge_window_workflow_rows has no condition there, because its function looks at plans and steps
 -- alone. Here it has one, so that an edit of any other node does not call the function.
-set local lock_timeout = '3s';
+set local lock_timeout = '2s';
 
 create trigger graph_merge_window_rows after update of attributes on public.graph_nodes
   for each row when (new.kind in ('plan', 'step')) execute function public.graph_merge_window_rows();

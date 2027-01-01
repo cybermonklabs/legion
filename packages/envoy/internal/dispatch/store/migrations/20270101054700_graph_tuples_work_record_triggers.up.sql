@@ -7,7 +7,7 @@
 --
 -- Making a trigger holds up the writes of this table, and no read. The lock is taken once, and the
 -- statements after it read and rewrite no row.
-set local lock_timeout = '3s';
+set local lock_timeout = '2s';
 
 create constraint trigger graph_priority_members after insert on public.graph_tuples deferrable initially deferred
   for each row when (new.from_kind = 'issue' and new.kind = 'advances' and new.to_kind = 'priority')

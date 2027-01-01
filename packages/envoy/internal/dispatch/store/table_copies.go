@@ -71,8 +71,8 @@ func (c TableCopy) Save(ctx context.Context, tx pgx.Tx) error {
 // found different. The table's own check lists the other reasons.
 const TableCopyDiffers = "differs"
 
-// OpenTableCopyItem is an item that a copy does not have right yet. Why is TableCopyFailed,
-// TableCopyToBuild or TableCopyDiffers. Detail names columns or the code of an error, and holds no word
+// OpenTableCopyItem is an item that a copy does not have right yet. Why is TableCopyDiffers or another
+// reason of the table's check. Detail names columns or the code of an error, and holds no word
 // of a text.
 type OpenTableCopyItem struct {
 	Kind, ID, Why, Detail string

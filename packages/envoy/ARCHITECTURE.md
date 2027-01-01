@@ -947,7 +947,8 @@ The four share one module, which pins their dependency versions, and one image; 
 - `graph_nodes` and `graph_tuples` also hold each priority, step, plan and attestation, equal to its row in `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.
   Triggers of these four tables copy each write in its own transaction, because two builds write at once and only a trigger sees the writes of both.
   Every reader and writer uses the four tables until the release that moves them, which asks for the proof of `graphstore.CopyStores` that both sides are equal.
-  So no code writes a row of these kinds into the graph itself before that release: the comparison would find it, and give no proof.
+  So no code writes a row of these kinds into the graph itself before that release.
+  The comparison would find such a node, and give no proof, but it looks only at the numbers of copied facts, so a fact or a link written there would stay unseen.
   A copied fact's number is its old one with a distance added, so a number that is stored elsewhere still leads to it.
 
 - The reads of the reference graph rest on rules that Dispatch's writes hold.
@@ -1763,6 +1764,7 @@ The four share one module, which pins their dependency versions, and one image; 
   It also ends the same way, with `store.ErrIndexBuildGaveWay`, where a migration run cancels one of its builds, or a statement of its own session, that holds a partition the migration waits for.
   A graph build can keep a transaction open for hours, so the reads that wait for the open transactions of all clients, or count them, pass over a session with its name and that key (`store.WritingClientBackend`).
   Those reads are the keyword table's reach, the recipients' catch-up, the keyword fill's load signal and the activation of search upkeep.
+  The copy of the work records into the graph (`graphstore.CopyStores`) waits for the open transactions too, and does not pass over such a session: a graph build only delays its proof.
   So send nothing on a graph build's connection that writes a row.
 
 - The search coverage report in the worker's log (`embedqueue.RunReport`) holds sums over all projects and names no item and no project, because the log has more readers than the report.
