@@ -764,7 +764,7 @@ func quotedList(values []string) string { return "'" + strings.Join(values, "', 
 var RowSecurityClasses = RowSecurityList{
 	"architecture_snapshots":       {Class: RowSecurityProject, Placed: projectsOwn},
 	"architecture_sources":         {Class: RowSecurityProject, Placed: projectsOwn},
-	"check_ins":                    {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, Surface: "content"},
+	"check_ins":                    {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Surface: "content", Activated: true},
 	"check_state_serials":          {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true},
 	"check_state_sets":             {Class: RowSecurityLink, Parents: from{issueOf("issue_key")}, Targets: from{lateOf(documentOf("check_artifact_id"))}},
 	"check_states":                 {Class: RowSecurityLink, Parents: from{issueOf("issue_key")}, Targets: from{lateOf(documentOf("check_artifact_id"))}},

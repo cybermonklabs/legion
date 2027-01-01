@@ -80,6 +80,29 @@ func withoutCheckInEvents(types []string) []string {
 	return slices.DeleteFunc(slices.Clone(types), func(kind string) bool { return slices.Contains(checkInEventTypes, kind) })
 }
 
+const checkInTableMigration = "20270101084550_check_ins"
+
+func checkInRowSecuritySQL() (string, error) {
+	const name = "check_ins"
+	classes := RowSecurityList{name: RowSecurityClasses[name], "issues": RowSecurityClasses["issues"]}
+	statements, err := rowSecuritySQL(classes, []string{name})
+	if err != nil {
+		return "", err
+	}
+	policies, err := rowSecurityPolicySQL(classes, name)
+	if err != nil {
+		return "", err
+	}
+	return statements.Columns[name] + statements.Grants + statements.Stamps + policies, nil
+}
+
+const checkInRowSecurityStart = "-- The stored project of a check-in comes from its issue.\n"
+
+const checkInKeyFillDone = `
+-- Every row is stamped from the first insert, so there is no earlier row for the key fill.
+insert into public.key_fills (table_name, started_at, done_at) values ('check_ins', now(), now());
+`
+
 const checkInEventsMigration = "20270101084551_events_check_in_judged"
 
 // RowSecurityCheckInEventsSQL renders the stamp that judges both check-in events.
@@ -353,6 +376,7 @@ func init() {
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
 	contentMigrationRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(beforeIssueNames(RowSecurityClasses))))
+	delete(contentMigrationRegistry, "check_ins")
 	contentMigrationRegistry[documentRoomState] = RowSecurityTable{Class: RowSecurityOpen}
 	contentMigrationRegistry["check_result_supersessions"] = RowSecurityTable{Class: RowSecurityOpen}
 	contentMigrationRegistry[roleHolderRevisions] = RowSecurityTable{Class: RowSecurityOpen}

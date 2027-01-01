@@ -75,6 +75,21 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	matchContentMigration(t, "migrations/20261229080300_role_holder_revision_keys.up.sql", revisions)
 	matchCoverageStamps(t)
 	matchIssueListStamps(t)
+	matchCheckInRowSecurity(t)
+}
+
+func matchCheckInRowSecurity(t *testing.T) {
+	t.Helper()
+	const path = "migrations/" + checkInTableMigration + ".up.sql"
+	written, _, found := strings.Cut(heldMigration(t, path), checkInRowSecurityStart)
+	if !found {
+		t.Fatalf("%s has no start of its generated project protection", path)
+	}
+	protection, err := checkInRowSecuritySQL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchContentMigration(t, path, written+checkInRowSecurityStart+protection+checkInKeyFillDone)
 }
 
 func matchContentMigration(t *testing.T, path, rendered string) {

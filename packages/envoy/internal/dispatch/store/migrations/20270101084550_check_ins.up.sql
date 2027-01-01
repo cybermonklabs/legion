@@ -16,8 +16,9 @@
 -- The event log's high ID at creation lets a read skip the older events while the index is building.
 --
 -- Locks: the foreign keys take SHARE ROW EXCLUSIVE on issues and comments, so a write of either waits
--- for this short transaction, under the runner's lock_timeout (pgmigrate.LockTimeout). The check-ins
--- table is new, so its indexes read no row. A release before this one does not name it.
+-- for this short transaction, under the runner's lock_timeout (pgmigrate.LockTimeout). Creating and
+-- protecting the new table takes ACCESS EXCLUSIVE on it, and recording its fill takes ROW EXCLUSIVE
+-- on key_fills. A release before this one does not name check_ins.
 create table public.check_ins (
   id uuid primary key default gen_random_uuid(),
   issue_key text not null references public.issues(key) on delete cascade,
@@ -49,3 +50,50 @@ begin
   end if;
 end
 $$;
+
+-- The stored project of a check-in comes from its issue.
+alter table "public"."check_ins" add column if not exists "project_key" text;
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select ("project_key") on "public"."check_ins" to dispatch_reader;
+  end if;
+end
+$$;
+create or replace function public.check_ins_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$
+declare
+  t public.check_ins%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+source_scan boolean;
+source_0_present boolean := false;
+source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
+
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.project_key is null; end if;
+t := new;
+t := new;
+if true then
+if (t.issue_key) is not null then
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.issue_key) order by p.key) select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties into source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
+end if;
+end if;
+select * into k from (select home.project as key_project_key from (values (0)) one left join lateral (
+		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present union all select 1 as place, ('!')::text as project, (null::text)::text as owner, (null::text[])::text[] as parties where (t.issue_key is not null) and not source_0_present) homes
+		order by homes.place, homes.project limit 1) home on true) expected;
+new.project_key := k.key_project_key;
+return new;
+end
+$$;
+revoke all on function public.check_ins_row_security_stamp() from public;
+create or replace trigger zz_row_security_stamp before insert or update of "issue_key", "project_key" on public.check_ins for each row execute function public.check_ins_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.check_ins for each row when ((old.project_key is null) and (new.project_key is null)) execute function public.check_ins_row_security_stamp();
+alter table only "public"."check_ins" enable row level security;
+create policy dispatch_row_security on "public"."check_ins" to dispatch_app using ((("project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("project_key" is null and ((select public.dispatch_viewer_open()))))) with check ((("project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("project_key" is null and ((select public.dispatch_viewer_open())))));
+create policy dispatch_other_roles on "public"."check_ins" using (not (select public.dispatch_request_role()));
+create policy dispatch_open_role on "public"."check_ins" to dispatch_open using (true) with check (true);
+
+-- Every row is stamped from the first insert, so there is no earlier row for the key fill.
+insert into public.key_fills (table_name, started_at, done_at) values ('check_ins', now(), now());
