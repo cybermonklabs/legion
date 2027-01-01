@@ -6,6 +6,9 @@
 //   bun run contributions                  write the generated modules
 //   bun run contributions -- --print-sets  print each kind's set lines, sorted, and write nothing
 //   bun run contributions -- --clean       remove every generated module of packages/dispatch
+//   bun web/scripts/contributions/render.ts <root>
+//                                          write them under <root>/packages/dispatch instead, as
+//                                          Bazel's :contributions_generated action does
 
 import {
   type Dirent,
@@ -56,6 +59,8 @@ export interface RenderOptions {
   readonly packageDir?: string;
   /** The kinds; those of `kinds/` by default. */
   readonly kinds?: readonly ContributionKind[];
+  /** The directory the modules' paths are written under; the package directory by default. */
+  readonly outDir?: string;
 }
 
 export interface RenderedIndex {
@@ -266,11 +271,11 @@ function writeIfChanged(path: string, text: string): boolean {
 
 /** Writes each generated module whose text changed; returns the paths it wrote. */
 export async function renderContributions(options: RenderOptions = {}): Promise<string[]> {
-  const packageDir = options.packageDir ?? PACKAGE_DIR;
+  const outDir = options.outDir ?? options.packageDir ?? PACKAGE_DIR;
   const { modules } = await renderIndex(options);
   const written: string[] = [];
   for (const [module, text] of modules) {
-    if (writeIfChanged(resolve(packageDir, module), text)) written.push(module);
+    if (writeIfChanged(resolve(outDir, module), text)) written.push(module);
   }
   return written;
 }
@@ -304,16 +309,21 @@ export function isContributionFile(kinds: readonly ContributionKind[], path: str
 
 if (import.meta.main) {
   const args = process.argv.slice(2);
-  const unknown = args.filter((arg) => arg !== "--print-sets" && arg !== "--clean");
+  const flags = args.filter((arg) => arg.startsWith("-"));
+  const roots = args.filter((arg) => !arg.startsWith("-"));
   try {
-    if (unknown.length > 0) throw new Error(`unknown argument(s): ${unknown.join(" ")}`);
-    if (args.includes("--clean")) {
+    const unknown = flags.filter((flag) => flag !== "--print-sets" && flag !== "--clean");
+    if (unknown.length > 0 || roots.length > 1 || (roots.length === 1 && flags.length > 0)) {
+      throw new Error(`usage: render.ts [--print-sets | --clean | <root>], not ${args.join(" ")}`);
+    }
+    if (flags.includes("--clean")) {
       for (const file of cleanGenerated()) console.log(`removed ${file}`);
-    } else if (args.includes("--print-sets")) {
+    } else if (flags.includes("--print-sets")) {
       const lines = await printSets();
       if (lines.length > 0) console.log(lines.join("\n"));
     } else {
-      for (const file of await renderContributions()) console.log(`wrote ${file}`);
+      const outDir = roots[0] === undefined ? undefined : resolve(roots[0], "packages", "dispatch");
+      for (const file of await renderContributions({ outDir })) console.log(`wrote ${file}`);
     }
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

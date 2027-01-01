@@ -190,6 +190,18 @@ describe("writing the modules", () => {
     );
   });
 
+  test("writes under another directory when given one, as Bazel's action does", async () => {
+    const root = tree({
+      "web/src/features/a/a.scope.ts": 'export const contribution = { id: "a", label: "A" };\n',
+    });
+    const outDir = tree({});
+    expect(await renderContributions({ kinds: [scope], outDir, packageDir: root })).toEqual([
+      "web/src/ids.generated.ts",
+    ]);
+    expect(readFileSync(join(outDir, "web/src/ids.generated.ts"), "utf8")).toContain('["a"]');
+    expect(() => statSync(join(root, "web/src/ids.generated.ts"))).toThrow();
+  });
+
   test("--clean removes the generated modules and nothing else", () => {
     const root = tree({
       "e2e/review.generated.ts": "",
