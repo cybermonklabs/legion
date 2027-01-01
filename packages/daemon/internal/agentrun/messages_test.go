@@ -812,30 +812,257 @@ func TestTheTurnForAMessageThatTheProgramKeepsWaitsForTheGateToOpen(t *testing.T
 	})
 }
 
-// The program had the message only in its memory. The new one does not have it, so the message goes in again when its
-// sender repeats it, and nothing points to it before.
-func TestAMessageThatTheProgramKeptGoesInAgainAfterItsDeath(t *testing.T) {
+func (r *rig) prompted(text string) (times int) {
+	for _, prompt := range r.prompts() {
+		if prompt == text {
+			times++
+		}
+	}
+	return times
+}
+
+func TestAMessageThatDiedWithTheProgramGetsATurnWithItsWords(t *testing.T) {
 	t.Parallel()
-	for name, lived := range map[string]time.Duration{"before the launcher looked": 100 * time.Millisecond, "while the message waits": 3 * time.Second} {
+	for name, tc := range map[string]struct {
+		lived    time.Duration
+		messages []string
+		shown    int
+		repeats  bool
+		start    time.Duration
+		prompts  []string
+	}{
+		"before the launcher looked":                {lived: 100 * time.Millisecond, messages: []string{"Use main."}, prompts: []string{"Use main."}},
+		"while the message waits":                   {lived: 3 * time.Second, messages: []string{"Use main."}, prompts: []string{"Use main."}},
+		"two messages":                              {lived: 3 * time.Second, messages: []string{"Use main.", "Use it now."}, prompts: []string{"Use main.", "Use it now."}},
+		"two messages, and a slow start":            {lived: 3 * time.Second, messages: []string{"Use main.", "Use it now."}, start: 10 * time.Second, prompts: []string{"Use main.", "Use it now."}},
+		"two messages, the conversation has one":    {lived: 3 * time.Second, messages: []string{"Use main.", "Use it now."}, shown: 1, prompts: []string{"Use it now."}},
+		"the conversation has it":                   {lived: 3 * time.Second, messages: []string{"Use main."}, shown: 1, prompts: []string{keptPointing}},
+		"two messages, and their sender repeats":    {lived: 3 * time.Second, messages: []string{"Use main.", "Use it now."}, repeats: true, prompts: []string{"Use main.", "Use it now."}},
+		"before the look, and their sender repeats": {lived: 100 * time.Millisecond, messages: []string{"Use main."}, repeats: true, prompts: []string{"Use main."}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r, died := keeper(t, agentruntest.Outcome{}, len(tc.messages))
+				play, first := r.agent.Play, make(chan *agentruntest.Turn, 1)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if turn.Text() == "Do it." {
+						first <- turn
+					}
+					return play(turn)
+				}
+				v := r.viewAs(ana, "write")
+				promptedTurn(r)
+				for i, text := range tc.messages {
+					v.steer(fmt.Sprintf("m-8%d", i), text, legionacp.OutcomeInjected)
+					pass(time.Millisecond)
+				}
+				pass(tc.lived)
+				turn := <-first
+				for _, text := range tc.messages[:tc.shown] {
+					turn.ShowSteered(text)
+				}
+				died()
+				if tc.start > 0 {
+					ready := make(chan struct{})
+					time.AfterFunc(tc.start, func() { close(ready) })
+					r.agent.Hang = func() <-chan struct{} { return ready }
+				}
+				r.dies()
+				pass(tc.start)
+				v = r.viewAs(ana, "write")
+				if tc.repeats {
+					for i, text := range tc.messages {
+						v.steer(fmt.Sprintf("m-8%d", i), text, legionacp.OutcomeInjected)
+					}
+				}
+				pass(time.Hour)
+				want := append([]string{"Do it."}, tc.prompts...)
+				wantPrompts(t, r, want...)
+				for i, text := range tc.messages {
+					wantShown(t, r, text, 1)
+					v.steer(fmt.Sprintf("m-8%d", i), text, legionacp.OutcomeInjected)
+				}
+				wantMarks(t, r)
+				r.dies()
+				pass(time.Hour)
+				wantPrompts(t, r, want...)
+			})
+		})
+	}
+}
+
+func TestAMessageOfATurnThatDiedGetsItsTurnAfterTheNewTry(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r, died := keeper(t, agentruntest.Outcome{}, 2)
+		v := r.viewAs(ana, "write")
+		promptedTurn(r)
+		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+		pass(3 * time.Second)
+		died()
+		r.dies()
+		pass(time.Hour)
+		if prompts := r.prompts(); len(prompts) != 3 || prompts[2] != "Use main." {
+			t.Fatalf("the program got the prompts %q, want the turn that was cut off, its new try and then the words of the message", prompts)
+		}
+		wantShown(t, r, "Use main.", 1)
+	})
+}
+
+func TestAfterAStopAMessageThatDiedWithTheProgramWaitsForTheNextPrompt(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		lived time.Duration
+		fails bool
+	}{
+		"before the launcher looked":                       {lived: 100 * time.Millisecond},
+		"while the message waits":                          {lived: 10 * time.Second},
+		"while the message waits, and the next turn fails": {lived: 10 * time.Second, fails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r, died := keeper(t, agentruntest.Outcome{}, 2)
+				play := r.agent.Play
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					outcome := play(turn)
+					if tc.fails && turn.Text() == "Go on." {
+						return agentruntest.Overloaded()
+					}
+					return outcome
+				}
+				v := r.viewAs(ana, "write")
+				promptedTurn(r)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				v.stop(r.running())
+				pass(tc.lived)
+				died()
+				r.dies()
+				v = r.viewAs(ana, "write")
+				pass(time.Hour)
+				wantPrompts(t, r, "Do it.")
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				v.wantStates("m-81", "waiting", "waiting")
+				r.turn("m-2", "Go on.").next()
+				pass(time.Hour)
+				wantPrompts(t, r, "Do it.", "Go on.", "Use main.")
+				wantShown(t, r, "Use main.", 1)
+				v.wantStates("m-81", "waiting", "waiting", "saved")
+				wantMarks(t, r)
+			})
+		})
+	}
+}
+
+func TestAMessageThatDiedWithTheProgramWaitsForTheGateToOpen(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r, died := keeper(t, agentruntest.Outcome{}, 1)
+		v := r.viewAs(ana, "write")
+		promptedTurn(r)
+		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+		pass(3 * time.Second)
+		died()
+		r.dies()
+		closeAdmission(t, r)
+		pass(time.Hour)
+		wantPrompts(t, r, "Do it.")
+		openAdmission(t, r)
+		pass(time.Minute)
+		wantPrompts(t, r, "Do it.", "Use main.")
+		wantShown(t, r, "Use main.", 1)
+	})
+}
+
+func TestTheWordsOfAMessageOutliveTwoDeathsOfTheirTurn(t *testing.T) {
+	t.Parallel()
+	for deaths, want := range map[int]struct {
+		shown  int
+		states []string
+	}{1: {1, []string{"saved"}}, 2: {1, []string{"saved"}}, 3: {0, []string{"refused"}}} {
+		t.Run(fmt.Sprint(deaths), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r, died := keeper(t, agentruntest.Outcome{}, 1)
+				play := r.agent.Play
+				v := r.viewAs(ana, "write")
+				promptedTurn(r)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				pass(3 * time.Second)
+				died()
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if turn.Text() == "Use main." {
+						return turn.Hold()
+					}
+					return play(turn)
+				}
+				r.dies()
+				for range deaths - 1 {
+					pass(time.Hour)
+					r.dies()
+				}
+				pass(time.Hour)
+				if got := r.prompted("Use main."); got != deaths {
+					t.Fatalf("the program got the words %d times, want %d: %q", got, deaths, r.prompts())
+				}
+				r.agent.Play = play
+				r.dies()
+				v = r.viewAs(ana, "write")
+				pass(time.Hour)
+				wantShown(t, r, "Use main.", want.shown)
+				v.wantStates("m-81", want.states...)
+				r.dies()
+				pass(time.Hour)
+				if got := r.prompted("Use main."); got != deaths+want.shown {
+					t.Fatalf("the program got the words %d times, want %d: %q", got, deaths+want.shown, r.prompts())
+				}
+			})
+		})
+	}
+}
+
+func TestAStopOfTheTurnWithTheWordsOfAMessageDropsThem(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		state string
+		shown int
+	}{
+		"the conversation does not show them": {"dropped", 0},
+		"the conversation shows them":         {"saved", 1},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r, died := keeper(t, agentruntest.Outcome{}, 1)
+				play := r.agent.Play
 				v := r.viewAs(ana, "write")
 				promptedTurn(r)
 				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
-				pass(lived)
+				pass(3 * time.Second)
 				died()
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if turn.Text() != "Use main." {
+						return play(turn)
+					}
+					if tc.shown > 0 {
+						turn.Show()
+					}
+					return turn.Hold().WithoutRow()
+				}
+				r.dies()
+				v = r.viewAs(ana, "write")
+				pass(time.Minute)
+				v.stop(r.running())
+				pass(time.Minute)
+				v.wantStates("m-81", tc.state)
 				r.dies()
 				pass(time.Hour)
-				wantPrompts(t, r, "Do it.")
-				wantMarks(t, r)
-				v = r.viewAs(ana, "write")
-				v.steer("m-81", "Use main.", free)
-				v.prompt("m-81", "Use main.")
-				pass(time.Hour)
 				wantPrompts(t, r, "Do it.", "Use main.")
-				wantShown(t, r, "Use main.", 1)
+				r.turn("m-2", "Go on.").next()
+				pass(time.Hour)
+				wantPrompts(t, r, "Do it.", "Use main.", "Go on.")
+				wantShown(t, r, "Use main.", tc.shown)
 			})
 		})
 	}
@@ -931,23 +1158,6 @@ func TestARepeatInTheNextTurnAfterAStopThatWasNotCertainGoesInOnce(t *testing.T)
 			})
 		})
 	}
-}
-
-func TestAMessageThatWaitedIsDroppedWhenTheProgramIsGone(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r, _ := kept(t, (*agentruntest.Turn).Hold)
-		v := r.viewAs(ana, "write")
-		turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
-		pass(time.Second)
-		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
-		v.stop(turn)
-		pass(10 * time.Second)
-		r.dies()
-		v = r.viewAs(ana, "write")
-		v.steer("m-81", "Use main.", held)
-		v.saw("m-81 is dropped")
-		wantPrompts(t, r, "Do it.")
-	})
 }
 
 func TestNoCommandStartsWhileTheProgramKeepsAMessage(t *testing.T) {

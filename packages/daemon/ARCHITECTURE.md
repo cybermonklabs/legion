@@ -153,7 +153,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Only a message that the launcher found in the conversation after that turn began gets one of its own.
   A message that Oh My Pi keeps when its turn ends is unread too, although the conversation does not show it: the turn that points to unread messages is the prompt that Oh My Pi gives it to the model with, so that prompt has none of its words.
   Oh My Pi 19 puts the message right behind that prompt, so the prompt names both places.
-  The journal keeps that mark until the next run, because the message is only in the memory of the program: when that ends first, the message goes in again when its sender repeats it.
+  The journal keeps that mark until the next run, because the message is only in the memory of the program.
+  For a program that keeps messages, the journal therefore also has the words of each message that went into a turn, until the conversation shows it: when the program ends first, the next run gives each such message a turn with its words, the oldest one first, also when its sender does not repeat it.
+  After a person's stop that turn starts only after the next prompt's, and a stop of that turn itself drops the message when the conversation does not show it.
   After a person's stop, a full context or a refusal of the model no such turn starts before the turn of another prompt has ended.
   The end of a job that went into a turn that ran follows the same rule, and the journal has it before the program gets it.
   When that turn is over and the conversation does not show it, the launcher looks for it for at least 1.5 seconds more before it gives it to another turn: after a stopped or failed turn, Claude Code can run a message that waited in a turn of its own, and writes it after the answer to the prompt.

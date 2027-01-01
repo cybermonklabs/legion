@@ -263,6 +263,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	if err := r.recover(ctx); err != nil {
 		return err
 	}
+	r.takeUp()
 	telling, stopTelling := context.WithCancel(life)
 	defer stopTelling()
 	work.Go(func() { r.tell(telling) })

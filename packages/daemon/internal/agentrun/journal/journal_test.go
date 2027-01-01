@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -70,7 +71,7 @@ func (r *rig) compact() string {
 
 func (r *rig) steer(message, actor string) string {
 	r.t.Helper()
-	sent, err := r.Steer(message, actor, 2)
+	sent, err := r.Steer(message, actor, 2, nil)
 	r.must(err)
 	return sent
 }
@@ -1566,4 +1567,51 @@ func TestOweKeepsWhatTheJournalKnowsOfAMessage(t *testing.T) {
 	if got := r.Message("new").State; got != MessageOwed {
 		t.Errorf("after a turn that was interrupted before its proof the message is %q, want owed", got)
 	}
+}
+
+func TestTheWordsOfAMessageStayUntilTheConversationShowsIt(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	words := func(when string, want ...string) {
+		t.Helper()
+		r.reopen()
+		var got []string
+		for _, said := range r.Words() {
+			got = append(got, said.Message+" "+string(said.Said))
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s, the journal has the words %q, want %q", when, got, want)
+		}
+	}
+	steer := func(message, words string) {
+		t.Helper()
+		_, err := r.Steer(message, "", 1, json.RawMessage(words))
+		r.must(err)
+		r.at = r.at.Add(time.Second)
+	}
+	r.must(r.NewRun("run-1"))
+	turn := r.begin("own")
+	steer("second", `["a"]`)
+	steer("first", `["b"]`)
+	r.steer("no words", "")
+	words("after Steer", `second ["a"]`, `first ["b"]`)
+	r.must(r.Shown(turn, "second"))
+	words("after the proof of one", `first ["b"]`)
+	r.end(turn, launcherwire.EndReasonCompleted)
+	r.at = r.at.Add(2 * messageLife)
+	r.must(r.NewRun("run-2"))
+	words("in the next run, much later", `first ["b"]`)
+
+	turn = r.begin("first")
+	r.end(turn, launcherwire.EndReasonInterrupted)
+	words("after a turn of its own that died", `first ["b"]`)
+	r.must(r.Forget("first"))
+	r.must(r.Forget("a message that nobody knows"))
+	words("after Forget")
+	r.wantMessage("after Forget", "a message that nobody knows", Message{})
+
+	r.begin("")
+	steer("third", `["c"]`)
+	r.must(r.SetConversation(Conversation{ID: "another"}))
+	words("in another conversation")
 }
