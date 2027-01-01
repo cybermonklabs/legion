@@ -40,7 +40,11 @@ const (
 // of Agent Substrate's control API, which the daemon dials over gRPC with TLS, at port 443 where
 // the origin names no port; APIAudience, the audience of the Google ID token the daemon presents to
 // that API, is APIAddress where the block names none. IssueTemplate and ControllerTemplate name the
-// actor templates CI wrote. WorkerStreamHost is the DNS name of the project's worker stream, which
+// actor templates CI wrote. IssueColdTemplate and ControllerColdTemplate name the compatible twin of
+// each, a template object with another UID that CI writes beside it: the owner points an actor at
+// the other one of the pair to start it cold with its volume (the INFRA-9380 spec's Recovery). Each
+// is empty when the block names none, and a cold start that needs it leaves the actor stopped with
+// an alert. WorkerStreamHost is the DNS name of the project's worker stream, which
 // the egress gateway passes through. WorkerStreamCAFile and SessionDSNFile are paths inside an
 // actor, which its template provides: the CA bundle each role's worker shim trusts for the worker
 // stream, and the file of the session store's DSN, the actor database login. TokenRoutes are the
@@ -53,6 +57,8 @@ type Actors struct {
 	APIAudience        string
 	IssueTemplate      string
 	ControllerTemplate string
+	IssueColdTemplate  string
+	ControllerColdTemplate string
 	WorkerStreamHost   string
 	WorkerStreamCAFile string
 	SessionDSNFile     string
@@ -178,6 +184,23 @@ func readActors(value *yaml.Node) (*Actors, error) {
 		}
 		if len(validation.IsDNS1123Label(*template.target)) != 0 {
 			return nil, fmt.Errorf("%s is %q, which is not a template name: a DNS label of at most 63 characters of a-z, 0-9 and `-`", key, *template.target)
+		}
+	}
+	for _, template := range []struct {
+		name   string
+		target *string
+		pair   string
+	}{{"issue_cold_template", &block.IssueColdTemplate, block.IssueTemplate}, {"controller_cold_template", &block.ControllerColdTemplate, block.ControllerTemplate}} {
+		key := actorsKey + "." + template.name
+		if *template.target, err = optionalString(fields[template.name], key); err != nil {
+			return nil, err
+		}
+		switch {
+		case *template.target == "":
+		case len(validation.IsDNS1123Label(*template.target)) != 0:
+			return nil, fmt.Errorf("%s is %q, which is not a template name: a DNS label of at most 63 characters of a-z, 0-9 and `-`", key, *template.target)
+		case *template.target == template.pair:
+			return nil, fmt.Errorf("%s is %q, the template it is the twin of: a cold start needs a template object with another UID", key, *template.target)
 		}
 	}
 	key := actorsKey + ".worker_stream_host"

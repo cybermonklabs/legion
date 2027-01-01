@@ -43,7 +43,8 @@ func (s State) String() string {
 // Version is the actor's metadata version: it changes on every change to the actor, and
 // UpdateActor takes it as its precondition. Template is the name of the actor's template, in the
 // actor's atespace. ActivationUID names the actor's current activation: it is set while the actor
-// runs, and empty once the actor is SUSPENDED or CRASHED. Volumes are the names of the
+// runs, and empty once the actor is SUSPENDED or CRASHED. Placement is where that activation runs,
+// from the same answer. Volumes are the names of the
 // ExternalVolumes that back the template's external volumes; Agent Substrate names them at the
 // actor's first resume, also one that finds no worker.
 type Actor struct {
@@ -52,8 +53,17 @@ type Actor struct {
 	Template      string
 	State         State
 	ActivationUID string
+	Placement     Placement
 	Volumes       []string
 }
+
+// Placement is the worker that Agent Substrate assigned the actor's current activation to:
+// status.worker_assignment's worker pod, by namespace, name and Kubernetes UID, and the node that
+// hosts it. It is empty while the actor has no worker. The owner records it from a ResumeActor
+// answer, before it lets the actor run, so that after a crash it can confirm that this exact
+// worker stopped (the INFRA-9380 spec's Recovery): a read after the crash would find the
+// assignment released while the old execution may still run.
+type Placement struct{ Namespace, Pod, PodUID, Node string }
 
 // RuleKind is the protocol of one egress rule.
 type RuleKind int
