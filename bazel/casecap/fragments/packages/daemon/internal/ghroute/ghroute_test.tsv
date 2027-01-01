@@ -10,7 +10,6 @@
 ["TestGhReadsOnlyWhatTheSharedCheckReadsAsARead"]	300
 ["TestGhTargetOfFailsClosed"]	300
 ["TestGhTargetOfNamesTheOneRepositoryEverySelectorNames"]	300
-["TestGhTargetOfReadsTheFilesTheCallWouldSend"]	300
 ["TestGhTargetOfRefusalsSayHowToNameTheRepository"]	300
 ["TestGhTargetOfRefusesAnUploadTheGuardDoesNotRead"]	300
 ["TestGhTargetOfRefusesRecursionAndUnreadCloneFlags"]	300

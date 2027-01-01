@@ -2,6 +2,7 @@ package goingtools
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
@@ -50,6 +51,21 @@ func Writes() []Tool {
 	return writes
 }
 
+var endedCloseMembers = func() map[string]Member {
+	members := map[string]Member{"expected_sequence": {To: "expected_revision"}}
+	for _, spec := range toolspec.DispatchTools {
+		if spec.Name != "dispatch_issue_update" {
+			continue
+		}
+		for _, field := range spec.Arguments {
+			if _, mapped := members[field.Name]; !mapped && !slices.Contains([]string{"issue", "ended", "reason"}, field.Name) {
+				members[field.Name] = Member{Unsent: "an ended close sends its reason and expected_sequence alone to the close route"}
+			}
+		}
+	}
+	return members
+}()
+
 var fieldWrites = map[string]fieldWrite{
 	"dispatch_issue": {
 		class: CreatePlain,
@@ -60,15 +76,21 @@ var fieldWrites = map[string]fieldWrite{
 	},
 	"dispatch_issue_update": {
 		class: Field,
-		routes: []Route{{
-			Method: http.MethodPatch, Pattern: Issue, Path: map[string]string{"key": "issue"},
-			Relations: []string{"child_of", "affects"}, UndoRoutes: []string{issuePatch},
-			Members: map[string]Member{
-				"before": {To: "rank.before"},
-				"after":  {To: "rank.after"},
-				"reason": {Unsent: "the route's body declares no reason"},
+		routes: []Route{
+			{
+				Method: http.MethodPost, Pattern: Issue + "/close", Path: map[string]string{"key": "issue"},
+				WhenArgument: "ended", WhenValue: GuardTrue{}, Members: endedCloseMembers,
 			},
-		}},
+			{
+				Method: http.MethodPatch, Pattern: Issue, Path: map[string]string{"key": "issue"},
+				Relations: []string{"child_of", "affects"}, UndoRoutes: []string{issuePatch},
+				Members: map[string]Member{
+					"before": {To: "rank.before"},
+					"after":  {To: "rank.after"},
+					"reason": {Unsent: "the route's body declares no reason"},
+				},
+			},
+		},
 	},
 	"dispatch_issue_blocker_add": {
 		class: Field,

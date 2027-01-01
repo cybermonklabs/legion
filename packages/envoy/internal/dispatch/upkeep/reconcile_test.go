@@ -2,6 +2,7 @@ package upkeep_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync/atomic"
 	"testing"
@@ -244,31 +245,44 @@ func TestTheReconcileDoesTheRestOfAPageAndKeepsTheIssueAnotherWriterHolds(t *tes
 
 			w, _ := f.worker(t)
 			treatAsAutovacuum(t, w, owner)
+			errCut := errors.New("the activation is cut")
+			cut, stop := context.WithCancelCause(ctx)
+			defer stop(nil)
+			var cutting atomic.Bool
 			reachHeld := func(ctx context.Context) <-chan error {
 				t.Helper()
-				var waits atomic.Bool
-				w.BeforeHeldRetry(func() { waits.Store(true) })
-				ran := async(func() error { return w.Activate(ctx) })
-				testwait.UntilBeforeAnswer(t, "the reconcile came to wait for "+held, "the activation", ran, func() (bool, bool) {
-					reached := waits.Load()
-					return reached, reached
+				began := time.Now()
+				var first, second atomic.Int64
+				w.BeforeHeldRetry(func() {
+					if waited := int64(time.Since(began)); !first.CompareAndSwap(0, waited) {
+						second.CompareAndSwap(0, waited)
+					}
+					if cutting.Load() {
+						stop(errCut)
+					}
 				})
+				ran := async(func() error { return w.Activate(ctx) })
+				again := testwait.UntilBeforeAnswer(t, "the reconcile came to wait a second time for "+held, "the activation", ran, func() (time.Duration, bool) {
+					waited := second.Load()
+					return time.Duration(waited), waited != 0
+				})
+				if pause := again - time.Duration(first.Load()); pause < time.Second {
+					t.Errorf("the reconcile tried %s again %s after it found it held, want a pause of at least 1s", held, pause)
+				}
 				if !done(other) || done(held) {
 					t.Fatalf("while %s is held the reconcile has done it: %t, and has done %s: %t; want only the second", held, done(held), other, done(other))
 				}
 				return ran
 			}
-			cut, cancel := context.WithCancel(ctx)
-			defer cancel()
 			first := reachHeld(cut)
 			write := begin(t, f, pgx.ReadCommitted)
 			must(t, testwait.Receive(t, "a write to "+other+" to take its owner while the reconcile waits for "+held, async(func() error {
 				return store.LockOwners(ctx, write, store.IssueOwner(other))
 			})))
 			must(t, write.Rollback(ctx))
-			cancel()
-			if err := testwait.Receive(t, "the cut activation to end", first); err == nil {
-				t.Fatalf("an activation cut while %s was held ended without an error", held)
+			cutting.Store(true)
+			if err := testwait.Receive(t, "the cut activation to end", first); !errors.Is(err, errCut) {
+				t.Fatalf("an activation cut while it waited for %s ended with %v, want the cause of the cut and no further try", held, err)
 			}
 
 			second := reachHeld(ctx)
@@ -410,5 +424,26 @@ func TestTheWorkerLeavesAnIssueWhoseSlotAWriterOfTwoIssuesHolds(t *testing.T) {
 				requireQueue(t, f, key, currentText(t, f, key))
 			}
 		})
+	}
+}
+
+// A removal of the older upkeep takes the switch before it drops a column that the reconcile copies.
+func TestTheReconcileHoldsARemovalOff(t *testing.T) {
+	t.Parallel()
+	f := openFixture(t, false)
+	f.api(t)
+	f.create(t, "Waiting in the old shape alone", "")
+	w, _ := f.worker(t)
+	writes := 0
+	w.BeforeReconcileWrite(func(ctx context.Context) error {
+		writes++
+		removal := begin(t, f, pgx.ReadCommitted)
+		_, err := removal.Exec(ctx, `lock table search_upkeep_switched in exclusive mode nowait`)
+		sqlState(t, err, "55P03")
+		return removal.Rollback(ctx)
+	})
+	must(t, w.Activate(t.Context()))
+	if writes == 0 {
+		t.Fatal("the activation reconciled nothing")
 	}
 }
