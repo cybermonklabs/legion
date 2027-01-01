@@ -44,6 +44,8 @@ const (
 // stored after the end of its message, and the sender sends a settled message again now and then. A holder
 // gets the messages in the order in which their newest copies were stored. So after the mailbox was lost, a
 // message that is sent again lies behind those that were sent in between.
+// An end counts as long as its outcome is there: once that is lost, or gone by its age, the next end of the
+// copy counts in its place.
 func TestTwoEnginesInEveryOrder(t *testing.T) {
 	if seed := *orderSeed; seed != 0 {
 		problem, order := playSeed(t, seed, nil)
@@ -155,6 +157,14 @@ func TestPlantedOrdersAreFound(t *testing.T) {
 		},
 		"an end that tells its sender nothing": func(r *orders, stores roleservice.Stores) roleservice.Stores {
 			stores.Notices = untold{stores.Notices}
+			return stores
+		},
+		"an end that is decided again and tells its sender nothing": func(r *orders, stores roleservice.Stores) roleservice.Stores {
+			stores.Notices = untoldAnew{stores.Notices, r}
+			return stores
+		},
+		"an end that is decided over the one that stands": func(r *orders, stores roleservice.Stores) roleservice.Stores {
+			stores.Outcomes = seesNoEnd{stores.Outcomes}
 			return stores
 		},
 		"an end of age that is recorded as a receipt": func(r *orders, stores roleservice.Stores) roleservice.Stores {
@@ -326,6 +336,29 @@ func (n untold) Store(ctx context.Context, subject, id string, body []byte) erro
 	return n.Notices.Store(ctx, subject, id, body)
 }
 
+type untoldAnew struct {
+	roleservice.Notices
+	r *orders
+}
+
+func (n untoldAnew) Store(ctx context.Context, subject, id string, body []byte) error {
+	if at, known := n.r.noticeOf[id]; known && n.r.ends[at].anew {
+		return nil
+	}
+	return n.Notices.Store(ctx, subject, id, body)
+}
+
+type seesNoEnd struct{ roleservice.Bucket }
+
+func (b seesNoEnd) Read(ctx context.Context, key string) (roleservice.Record, error) {
+	record, err := b.Bucket.Read(ctx, key)
+	if o, notDecoded := rolelease.DecodeOutcome(record.Value); err == nil && record.Found && notDecoded == nil && o.Ended != "" {
+		o.Ended, o.Sequence, o.EndedAt = "", 0, time.Time{}
+		record.Value, err = rolelease.EncodeOutcome(o)
+	}
+	return record, err
+}
+
 type confirmsAll struct{ roleservice.Bucket }
 
 func (b confirmsAll) Write(ctx context.Context, key string, value []byte, revision uint64) (bool, error) {
@@ -430,8 +463,10 @@ type copyAt struct {
 }
 
 type endSeen struct {
-	how string
-	at  time.Time
+	how     string
+	at      time.Time
+	endedAt time.Time
+	anew    bool
 }
 
 type noticeHeard struct {
@@ -550,12 +585,18 @@ func (r *orders) ended(key string) {
 	}
 	at := copyAt{o.Mailbox, key, o.Sequence}
 	was, known := r.ends[at]
+	late := r.world.Now().Sub(was.at) >= rolelease.CopyAge
 	switch {
 	case !known:
-		r.ends[at] = endSeen{o.Ended, r.world.Now()}
+		r.ends[at] = endSeen{how: o.Ended, at: r.world.Now(), endedAt: o.EndedAt}
 		r.note("  copy %s at %d ends %s", key[:6], o.Sequence, o.Ended)
-	case was.how != o.Ended && r.lost != "the outcomes" && r.world.Now().Sub(was.at) < rolelease.CopyAge:
+	case was.how != o.Ended && r.lost != "the outcomes" && !late:
 		r.fail("copy %s at %d ended %s, and then %s", key[:6], o.Sequence, was.how, o.Ended)
+	case !o.EndedAt.Equal(was.endedAt) && (was.how != o.Ended || late):
+		r.ends[at] = endSeen{how: o.Ended, at: r.world.Now(), endedAt: o.EndedAt, anew: true}
+		delete(r.told, at)
+		delete(r.heard, at)
+		r.note("  copy %s at %d ends %s, and its end as %s is gone", key[:6], o.Sequence, o.Ended, was.how)
 	}
 }
 
