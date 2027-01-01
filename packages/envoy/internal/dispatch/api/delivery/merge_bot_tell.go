@@ -107,7 +107,11 @@ func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.Stag
 				return false, "", err
 			}
 		}
-		body, err := mergeBotTellBody(left, mode)
+		cause, err := layerCause(ctx, tx, left)
+		if err != nil {
+			return false, "", err
+		}
+		body, err := mergeBotTellCausedBody(left, mode, cause)
 		return true, body, err
 	}, func(b *store.WriteBatch, commentID string) {
 		b.Queue("", `update merge_bot_tells set comment_id=$5 where repo=$1 and number=$2 and head=$3 and staging=$4`, left.Repo, left.Number, left.Head, left.Staging, commentID)
@@ -175,6 +179,19 @@ func (t *MergeBotTeller) commentOnIssue(ctx context.Context, issueKey string, re
 	return told, nil
 }
 
+// layerCause is the departure below left, a stack layer that left because the layer below it left,
+// that made the lowest of those layers leave, and nil for any other departure.
+func layerCause(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft) (*mergebot.StagingLeft, error) {
+	if left.Reason != mergebot.LeftLayerBelow {
+		return nil, nil
+	}
+	cause, found, err := mergebotstore.LayerCauseTx(ctx, tx, left)
+	if err != nil || !found {
+		return nil, err
+	}
+	return &cause, nil
+}
+
 // pullRequestNotice is what a notice owes a pull request with no issue: the comment's body, the
 // marker that ends the comment, and the earliest time that the comment can have been written at.
 type pullRequestNotice struct {
@@ -210,12 +227,16 @@ func (t *MergeBotTeller) tellPullRequest(ctx context.Context, left mergebot.Stag
 				return false, pullRequestNotice{}, err
 			}
 		}
+		cause, err := layerCause(ctx, tx, left)
+		if err != nil {
+			return false, pullRequestNotice{}, err
+		}
 		shown := left
 		shown.Log = ""
 		if shown.Detail != "" {
 			shown.Detail = "Dispatch holds them with this staging"
 		}
-		body, err := mergeBotTellBody(shown, mode)
+		body, err := mergeBotTellCausedBody(shown, mode, cause)
 		if err != nil {
 			return false, pullRequestNotice{}, err
 		}
@@ -370,6 +391,12 @@ func mergeBotForkNotice(left mergebot.StagingLeft) bool {
 }
 
 func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
+	return mergeBotTellCausedBody(left, mode, nil)
+}
+
+// mergeBotTellCausedBody words left's notice. cause is the departure that made the lowest layer of
+// left's stack leave, where left is a layer that left with it, and nil for any other departure.
+func mergeBotTellCausedBody(left mergebot.StagingLeft, mode string, cause *mergebot.StagingLeft) (string, error) {
 	if left.Reason == mergebot.LeftFromFork {
 		return fmt.Sprintf("#%d at %.12s was left out of merge bot group %s on %s.\n"+
 			"Reason: its head branch is in a fork, and the merge bot takes only pull requests from branches of %s.\n"+
@@ -465,7 +492,29 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 		logLine = "\nLog line:\n" + mergeBotTellEvidence([]string{left.Log}, room/2)
 		room -= text.Units16(logLine)
 	}
+	if heading := mergeBotTellCauseHeading(cause); left.Reason == mergebot.LeftLayerBelow && heading != "" {
+		logLine = "\n" + heading + mergeBotTellEvidence(strings.Split(cause.Test, ", "), room/2)
+		room -= text.Units16(logLine)
+	}
 	return body + mergeBotTellEvidence(strings.Split(evidence, ", "), room) + logLine + suffix, nil
+}
+
+// mergeBotTellCauseHeading heads the evidence of cause, the departure below a stack layer that made
+// the lowest layer leave: its failed test, its unproven check or its failed tests, and "" where cause
+// names none.
+func mergeBotTellCauseHeading(cause *mergebot.StagingLeft) string {
+	if cause == nil || cause.Test == "" {
+		return ""
+	}
+	switch {
+	case cause.Reason == mergebot.LeftOwnFailure && cause.UnprovenCheck:
+		return fmt.Sprintf("Unproven check of #%d:\n", cause.Number)
+	case cause.Reason == mergebot.LeftOwnFailure:
+		return fmt.Sprintf("Failed test of #%d:\n", cause.Number)
+	case cause.Reason == mergebot.LeftFailedAlone:
+		return fmt.Sprintf("Failed tests of #%d:\n", cause.Number)
+	}
+	return ""
 }
 
 func mergeBotTellRunLine(left mergebot.StagingLeft) string {
