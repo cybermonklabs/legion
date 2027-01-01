@@ -1019,7 +1019,8 @@ list. A sign-in at the hub stores it, and the same list always gets in again. A 
 that brings another list is refused with `path_another_list` in
 `broker_nats_callout_decisions_total`, and the connection that runs goes on. The other list gets in
 once the last login with the first one is over, at most 12 minutes after that login began, with the
-token that the program holds.
+token that the program holds. It can be up to 1.4 seconds later where the login's database was slow to
+store the first list.
 
 Where the cut is on (`BROKER_NATS_SERVER_NAMES`), it gets in sooner when no connection of the session is
 left, so an agent that is started again with another list is back within 20 seconds. The refused sign-in
