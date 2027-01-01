@@ -628,7 +628,7 @@ func TestFailedTesterReportStartsTheReturnedImplementerOnItsConfirmedPull(t *tes
 	if _, err := st.OpenTreeLifecycle(ctx, r.project, issue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
-	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION",
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client, dispatchProject: "LEGION",
 		projectID: r.project, outbox: &outbox{supervisor: r.sup}, log: quietLogger()}
 	read := func() dispatch.WorkflowSnapshot { return readTypedPlan(t, client, issue) }
 	take := func(task string) (dispatch.WorkflowSnapshot, dispatch.WorkflowTaskSlot) {
