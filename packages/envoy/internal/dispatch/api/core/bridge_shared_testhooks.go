@@ -854,8 +854,6 @@ type SuggestionSourceFieldsForTest struct {
 
 const TelemetryConfiguredForTest = telemetryConfigured
 
-var TestHookV2PatternForTest = TestHookV2Pattern
-
 const TokenExpiresHeaderForTest = TokenExpiresHeader
 
 var UnreadDirectRepliesArgsForTest = UnreadDirectRepliesArgs
