@@ -12,20 +12,23 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
-	agentClockFileEnv     = "DISPATCH_RUN_BOUNDS_TEST_AGENT_CLOCK_FILE"
-	agentStuckProseEnv    = "DISPATCH_RUN_BOUNDS_TEST_AGENT_STUCK_PROSE"
-	agentCallbackPanicEnv = "DISPATCH_RUN_BOUNDS_TEST_AGENT_CALLBACK_PANIC"
+	agentClockFileEnv       = "DISPATCH_RUN_BOUNDS_TEST_AGENT_CLOCK_FILE"
+	agentStuckProseEnv      = "DISPATCH_RUN_BOUNDS_TEST_AGENT_STUCK_PROSE"
+	agentCallbackPanicEnv   = "DISPATCH_RUN_BOUNDS_TEST_AGENT_CALLBACK_PANIC"
+	serverRoutePanicFileEnv = "DISPATCH_RUN_BOUNDS_TEST_SERVER_ROUTE_PANIC_FILE"
 
 	agentStuckWords    = "(the harbour's stuck call)"
 	agentPanicWords    = "(the harbour's planned panic)"
@@ -40,6 +43,7 @@ const (
 	agentPlanPanicked   = "dispatch: planning a change panicked"
 	agentKilledUnended  = "AGENT_KILLED: the work on this run stopped three times without an end"
 	agentKilledPanicked = "AGENT_KILLED: planning the change panicked"
+	serverCallPanicked  = "dispatch: command-bar call panicked"
 	agentStopsToEnd     = 3
 )
 
@@ -59,6 +63,33 @@ func init() {
 			agent.Proser = &plantedProser{Proser: agent.Proser, stuck: stuck, callback: callback}
 		}
 	})
+}
+
+func init() {
+	file := os.Getenv(serverRoutePanicFileEnv)
+	if startedAsAgent() || os.Getenv(memoryTestServeEnv) != "1" || file == "" {
+		return
+	}
+	builders := core.RouteRegistryRowBuildersForTest(core.ApiRegistryForTest)
+	for at, build := range builders {
+		builders[at] = func(s *core.Server) core.RouteRow {
+			row := build(s)
+			if row.Method == http.MethodGet && row.Pattern == "/issues/{key}" {
+				row.Handler = panicOnceAt(file, row.Handler)
+			}
+			return row
+		}
+	}
+}
+
+func panicOnceAt(file string, next http.HandlerFunc) http.HandlerFunc {
+	var panicked atomic.Bool
+	return func(w http.ResponseWriter, r *http.Request) {
+		if path, err := os.ReadFile(file); err == nil && len(path) > 0 && strings.HasSuffix(r.URL.Path, string(path)) && panicked.CompareAndSwap(false, true) {
+			panic("run bounds test: the route of an issue panics")
+		}
+		next(w, r)
+	}
 }
 
 type fileClock struct {
@@ -263,13 +294,43 @@ func TestAStuckStepGivesUpItsLeaseAndTheAgentStartsAgain(t *testing.T) { //nolin
 // TestAPanicInTheAgentStopsNoRequestOfTheServer: a run whose first decision panics in the agent's
 // goroutine for it fails with "AGENT_KILLED: planning the change panicked", and an ask run whose model loop's text callback panics
 // ends, while a run queued beside them plans and waits. The agent is the one process the server
-// started, and the server, the process the test started, answers the next request.
+// started, and the server, the process the test started, answers the next request. Then the route
+// of one issue panics once in the server while it serves a read of the agent: that run fails
+// with the same words, the server logs the recovered panic, the same server process carries out
+// the next run of that issue, and it answers the next request.
 func TestAPanicInTheAgentStopsNoRequestOfTheServer(t *testing.T) { //nolint:paralleltest // it counts one server's agent processes
+	routePanic := filepath.Join(t.TempDir(), "route-panic")
 	s := startRunServer(t, runSeed{targets: 1, spec: 1 << 10, comments: 2, roster: len(runBoundsPeople)},
-		runBoundsAgentPanicEnv+"="+agentPanicWords, agentCallbackPanicEnv+"="+agentCallbackWords)
+		runBoundsAgentPanicEnv+"="+agentPanicWords, agentCallbackPanicEnv+"="+agentCallbackWords, serverRoutePanicFileEnv+"="+routePanic)
 	ctx := testwait.ReadingContext(t)
 	key := s.targets[0].Key
 	first, _ := s.agentPID(t)
+	settled := func(what string, ids []string) map[string]agentRun {
+		t.Helper()
+		testwait.Until(t, what+" to end, a second agent process, or the server's exit", func() (string, bool) {
+			runs := s.agentRuns(t, ctx, ids)
+			select {
+			case <-s.exited:
+				return fmt.Sprintf("the server process %d exited; %s", s.pid, told(runs, ids)), true
+			default:
+			}
+			if pids := s.agentPIDs(); len(pids) > 1 {
+				return fmt.Sprintf("agent processes %v; %s", pids, told(runs, ids)), true
+			}
+			for _, id := range ids {
+				if state := runs[id].state; state == "queued" || state == "working" {
+					return told(runs, ids), false
+				}
+			}
+			return told(runs, ids), true
+		})
+		s.requireRunning(t)
+		runs := s.agentRuns(t, ctx, ids)
+		if pids := s.agentPIDs(); !slices.Equal(pids, []int{first}) {
+			t.Fatalf("the server started the agent as process %d, and as processes %v by the end of %s; want the one process: %s", first, pids, what, told(runs, ids))
+		}
+		return runs
+	}
 	panicking, err := s.queueRun("alice", runBoundsWords(key)+" "+agentPanicWords, "")
 	if err != nil {
 		t.Fatal(err)
@@ -283,22 +344,7 @@ func TestAPanicInTheAgentStopsNoRequestOfTheServer(t *testing.T) { //nolint:para
 		t.Fatal(err)
 	}
 	all := []string{panicking, callback, beside}
-	testwait.Until(t, "the three runs to end, or a second agent process", func() (string, bool) {
-		runs := s.agentRuns(t, ctx, all)
-		if pids := s.agentPIDs(); len(pids) > 1 {
-			return fmt.Sprintf("agent processes %v; %s", pids, told(runs, all)), true
-		}
-		for _, id := range all {
-			if state := runs[id].state; state == "queued" || state == "working" {
-				return told(runs, all), false
-			}
-		}
-		return told(runs, all), true
-	})
-	runs := s.agentRuns(t, ctx, all)
-	if pids := s.agentPIDs(); !slices.Equal(pids, []int{first}) {
-		t.Fatalf("the server started the agent as process %d, and as processes %v by the panics' end; want the one process: %s", first, pids, told(runs, all))
-	}
+	runs := settled("the three runs", all)
 	if run := runs[panicking]; run.state != "failed" || run.reason != agentKilledPanicked {
 		t.Errorf("the run that panicked in its goroutine ended %s %q, want failed %q", run.state, run.reason, agentKilledPanicked)
 	}
@@ -314,6 +360,35 @@ func TestAPanicInTheAgentStopsNoRequestOfTheServer(t *testing.T) { //nolint:para
 	}
 	s.requireServing(t)
 	t.Logf("server process %d; agent process %d; %s", s.pid, first, told(runs, all))
+
+	next := routePanic + ".next"
+	if err := os.WriteFile(next, []byte("/issues/"+key), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(next, routePanic); err != nil {
+		t.Fatal(err)
+	}
+	routed, err := s.queueRun("dave", runBoundsWords(key), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs = settled("the run whose read panics in the server", []string{routed})
+	if run := runs[routed]; run.state != "failed" || run.reason != agentKilledPanicked {
+		t.Errorf("the run whose read of %s panicked in the server ended %s %q, want failed %q", key, run.state, run.reason, agentKilledPanicked)
+	}
+	if !strings.Contains(s.output.String(), serverCallPanicked) {
+		t.Errorf("the server logged no recovered panic of the route it ran for the agent (%q)", serverCallPanicked)
+	}
+	s.requireServing(t)
+	again, err := s.queueRun("dave", runBoundsWords(key), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runs = settled("the next run of the same issue", []string{again}); runs[again].state != "waiting" {
+		t.Errorf("after the route's panic the server process %d did not carry out the next run of %s: %s", s.pid, key, told(runs, []string{again}))
+	}
+	s.requireServing(t)
+	t.Logf("server process %d; agent process %d; %s", s.pid, first, told(s.agentRuns(t, ctx, []string{routed, again}), []string{routed, again}))
 }
 
 const (
