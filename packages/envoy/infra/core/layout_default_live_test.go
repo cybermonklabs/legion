@@ -56,6 +56,25 @@ func handsASendToAListener(t *testing.T, url string, roles *rigClient) {
 	require.Equal(t, "stored a send", string(answer.Data))
 }
 
+func asksADispatchWorker(t *testing.T, url string, operator *rigClient) {
+	t.Helper()
+	worker, err := service(t, url, natsgrant.KindDispatch, "", "")
+	require.NoError(t, err)
+	_, err = worker.Subscribe(bus.ControllerProjectionOperatorPrefix+"*", func(m *natsgo.Msg) {
+		_ = m.Respond([]byte("answered " + m.Subject))
+	})
+	require.NoError(t, err)
+	require.NoError(t, worker.Flush())
+	reply := operator.NewInbox()
+	answers, err := operator.SubscribeSync(reply)
+	require.NoError(t, err)
+	subject := bus.ControllerProjectionOperatorPrefix + "install-projection-" + rigDispatch
+	require.NoError(t, operator.PublishRequest(subject, reply, []byte("install")))
+	answer, err := answers.NextMsg(testwait.UntilGiveUp(t))
+	require.NoError(t, err, "no Dispatch worker answered the cutover operator on %s", reply)
+	require.Equal(t, "answered "+subject, string(answer.Data))
+}
+
 const auditDrillDelete = "$JS.API.STREAM.DELETE." + natsgrant.AuditDrillStream
 
 func hearsAnAuditEvent(t *testing.T, store, reader *natsgo.Conn) {
@@ -77,7 +96,8 @@ func hearsAnAuditEvent(t *testing.T, store, reader *natsgo.Conn) {
 // ClickHouse's reader and a session in the account BROKER_NATS_ACCOUNT names, $G here, each
 // completing one operation: its first reviewed request succeeds on the stores it names, which a
 // test-only admin provides; the probe's own subject comes back to it; the audit reader receives the
-// event of a request in that account, and each audit drill's delete is answered; a session receives a
+// event of a request in that account, and each audit drill's delete is answered; the cutover
+// operator's request is answered by a Dispatch worker on its own reply subject; a session receives a
 // delivery. The hold census user is placed in $SYS while the row is held, its CONNZ answered, and
 // refused released, so its grant never sits in the configured account. The connection-cut login is
 // placed in $SYS too, its CONNZ answered.
@@ -120,6 +140,8 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 				answered(t, c.Conn, "$SYS.REQ.SERVER.PING.CONNZ", []byte("{}"))
 			case natsgrant.KindRoleService:
 				handsASendToAListener(t, s.url, c)
+			case natsgrant.KindCutoverOperator:
+				asksADispatchWorker(t, s.url, c)
 			case natsgrant.KindBrokerWake:
 				stream := createIn(t, store, "BROKER_WAKE_FIXTURE", "notifications.envoy.brokerwake.*")
 				requireStored(t, c.Conn, stream, "notifications.envoy.brokerwake.s1")
