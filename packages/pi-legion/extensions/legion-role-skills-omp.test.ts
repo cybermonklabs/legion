@@ -231,9 +231,7 @@ test.skipIf(guard.skip)(
 test.skipIf(guard.skip)(
   "a generated retrospective can read its skill and both references through skill://",
   async () => {
-    useRowGuard(
-      caseHookTimeout({ "//packages/pi-legion:bun_test_plugin": 300_000 }) ?? COLD_PANE_GUARD_MS
-    );
+    useRowGuard(60_000);
     const { binary, nats } = guard.setup();
     const pluginDirectory = process.env.LEGION_TEST_PLUGIN_DIR;
     const files = ["references/before-you-complete.md", "references/update-body.md"];
