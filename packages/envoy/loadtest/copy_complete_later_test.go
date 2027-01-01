@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"io/fs"
 	"maps"
 	"path"
@@ -13,15 +14,28 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/loadtest/onesource"
 )
 
 const laterParts = 4
+
+const followedThread = `
+	insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
+		values ('comment', '0197c5a4-1111-7abc-8def-0123456789ab', 'comment', 'project', 'live', '{}', '2026-12-01T10:00:00Z', '{"kind":"user","id":"alice"}', 0, 'ROLL');
+	insert into comments (id, issue_key, author, body, created_at, node_kind, node_address)
+		values ('0197c5a4-1111-7abc-8def-0123456789ab', 'ROLL-1', '{"kind":"user","id":"alice"}', 'A thread.', '2026-12-01T10:00:00Z', 'comment', '0197c5a4-1111-7abc-8def-0123456789ab');
+	with follows (session_id, follows, seq) as (values ('session-that-stays', true, 1), ('session-that-left', false, 2)),
+		told as (insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
+			select 'ROLL-1', seq, case when follows then 'thread.follower_added' else 'thread.follower_removed' end, jsonb_build_object('kind', 'session', 'id', session_id),
+				jsonb_build_object('comment_id', '0197c5a4-1111-7abc-8def-0123456789ab', 'session_id', session_id, 'by', jsonb_build_object('kind', 'session', 'id', session_id)), false, '2026-12-01T11:00:00Z', '2026-12-01T11:00:01Z' from follows)
+	insert into comment_thread_follows (comment_id, session_id, follows, since) select '0197c5a4-1111-7abc-8def-0123456789ab', session_id, follows, '2026-12-01T11:00:00Z' from follows;
+	update issues set last_seq = 2 where key = 'ROLL-1'`
 
 // TestAMultipliedCopyStaysCompleteThroughEachLaterMigration makes a copy at the schema of the newest build
 // that a dump may come from, runs the later migrations of this tree and asks for -check-complete after each, as
 // the cluster runner does before each rollout and each hour of load. Each of four copies asks after another
 // migration of four, so the first name among their failures is the migration to look at. No worker runs here, so
-// a step that a migration adds to the key fill counts as ended.
+// a step that a migration adds to the key fill counts as ended, and the old events get their delivery's rows here.
 func TestAMultipliedCopyStaysCompleteThroughEachLaterMigration(t *testing.T) {
 	t.Parallel()
 	ledgers, err := supportedCopyLedgers()
@@ -76,6 +90,10 @@ func TestAMultipliedCopyStaysCompleteThroughEachLaterMigration(t *testing.T) {
 				_, err = older.Pool.Exec(ctx, `insert into projects (key, name, next_number, default_assignee, visibility) values ('ROLL', 'A copy that is rolled', 3, 'alice', 'public');
 					insert into issues (key, project_key, number, title, status, created_by, rank) values
 						('ROLL-1', 'ROLL', 1, 'One', 'todo', '{"kind":"user","id":"alice"}', 'a'), ('ROLL-2', 'ROLL', 2, 'Two', 'todo', '{"kind":"user","id":"alice"}', 'b')`)
+				if err != nil {
+					return err
+				}
+				_, err = older.Pool.Exec(ctx, followedThread)
 				return err
 			})
 			if err := checkImageMigratedCopyLedger(ctx, database.Pool); err != nil {
@@ -117,6 +135,9 @@ func TestAMultipliedCopyStaysCompleteThroughEachLaterMigration(t *testing.T) {
 						update key_fill_control set paused = false, stopped_because = null where paused
 					) select coalesce(array_agg(table_name order by 1), '{}') from ended`).Scan(&steps); err != nil {
 					t.Fatal(err)
+				}
+				if err := onesource.Deliver(ctx, onesource.NewLog(io.Discard, time.Now), database.Pool.Config().ConnConfig, 1000); err != nil {
+					t.Fatalf("after %s: %v", path.Base(name), err)
 				}
 				if len(steps) > 0 {
 					t.Logf("%s leaves steps of the key fill to the worker, which count as ended here: %s", path.Base(name), strings.Join(steps, ", "))

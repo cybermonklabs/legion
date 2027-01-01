@@ -1067,6 +1067,10 @@ Each range of `-event-range` ids has a transaction of its own, and eight run at 
 The default of 500,000 is for a copy at ten times, so give a small database a small number.
 `values-kept` lets the worker do it and waits, so its log says how long a worker takes.
 
+Another later migration links each follow of a comment's thread to its session, and refuses a follow that no event explains or whose last event says the opposite.
+Both programs count these follows before each later build, as long as the database has not had that migration.
+If there is one, the program ends before the build touches the database, and the clone stays as it is for a person to look at.
+
 A migration or a newer server can also open steps of the fill of the stored keys again, mostly with a pause, and `-check-complete` then refuses the copy.
 So after each start with a worker the program counts every open step as ended and lets none of them run, since almost every row has its keys from the copy.
 The result names these steps for each build.

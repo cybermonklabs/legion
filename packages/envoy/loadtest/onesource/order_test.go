@@ -28,13 +28,14 @@ const (
 type died struct{}
 
 type world struct {
-	now   time.Time
-	acts  []string
-	kept  onesource.Record
-	aside []string
-	held  []onesource.Pass
-	slows func(build onesource.Build, pass int) float64
-	beats int
+	untold bool
+	now    time.Time
+	acts   []string
+	kept   onesource.Record
+	aside  []string
+	held   []onesource.Pass
+	slows  func(build onesource.Build, pass int) float64
+	beats  int
 
 	faults, going int64
 	loads         map[string]float64
@@ -156,6 +157,13 @@ func (w *world) Drift(context.Context) (drift onesource.Drift, err error) {
 		drift, w.drifts = w.drifts[0], w.drifts[1:]
 	}
 	return drift, w.quiet("drift")
+}
+
+func (w *world) Followed(context.Context) error {
+	if w.untold {
+		return fmt.Errorf("the clone: %w", onesource.ErrUntold)
+	}
+	return w.quiet("followed")
 }
 
 func (w *world) Going(context.Context) (int64, error) { return w.going, w.quiet("going") }
@@ -1039,6 +1047,29 @@ func TestAStepThatFailsRunsAgainEveryTenMinutesForTwoHours(t *testing.T) {
 	w = newWorld()
 	w.fails["load original original-1-try1"] = 2
 	wantSteps(t, w.passes(t, usual()), "1 started", "1 failed", "2 started", "2 ended")
+}
+
+func TestAFollowWithoutItsEventEndsTheRunBeforeTheRolloutAndKeepsTheClone(t *testing.T) {
+	t.Parallel()
+	w := newWorld()
+	w.untold = true
+	out, err, _ := w.run(t, usual())
+	if !errors.Is(err, onesource.ErrUntold) || slices.Contains(steps(out), "2 failed") || w.kept[1] == nil || w.kept[1].Ended != nil {
+		t.Fatalf("the run ends with %v and the lines %q", err, steps(out))
+	}
+	if slices.ContainsFunc(w.acts, func(act string) bool { return strings.HasPrefix(act, "roll ") }) {
+		t.Errorf("a later build came to the clone all the same: %q", w.acts)
+	}
+	w.untold = false
+	if w.passes(t, usual()); w.exit != 0 {
+		t.Errorf("the repaired run ends with %d", w.exit)
+	}
+
+	w = newWorld()
+	w.fails["followed"] = 1
+	if w.passes(t, usual()); w.exit != 0 {
+		t.Errorf("a look that failed once ends the run with %d", w.exit)
+	}
 }
 
 func TestARunWhoseFirstServerNeverStartsEndsWithoutAWordAndCanBeGivenUp(t *testing.T) {

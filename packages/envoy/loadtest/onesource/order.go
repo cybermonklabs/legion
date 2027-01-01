@@ -98,6 +98,7 @@ type Rig interface {
 	Now(ctx context.Context) (string, error)
 	Due(ctx context.Context, since string) ([]Due, error)
 	Hour(ctx context.Context, build Build, name string) (Hour, error)
+	Followed(ctx context.Context) error
 	Held(ctx context.Context) (Before, error)
 	Roll(ctx context.Context, from, to Build) (Waits, error)
 	Changed(ctx context.Context, before Before) ([]ItemOf, error)
@@ -808,7 +809,8 @@ func (r *run) step(ctx context.Context, n int, h *Half, letter Word, name string
 		if errors.Is(err, ErrNotPublic) {
 			return stop{err, true}
 		}
-		if errors.As(err, &end) {
+		var not notBegun
+		if errors.As(err, &end) || errors.As(err, &not) {
 			return err
 		}
 		if gone := r.rig.Stands(ctx, n); errors.Is(gone, ErrGone) {
@@ -864,6 +866,11 @@ func (r *run) roll(ctx context.Context, h *Half, letter Word, to Build) error {
 		if from == to {
 			r.log.Say("this rollout broke off, so nobody knows how long a write waited", Name("build", Word(to)))
 		} else {
+			if err := r.rig.Followed(ctx); errors.Is(err, ErrUntold) {
+				return notBegun{err}
+			} else if err != nil {
+				return err
+			}
 			held, err := r.rig.Held(ctx)
 			if err != nil {
 				return Fail("the rows of each item before a later build", err)

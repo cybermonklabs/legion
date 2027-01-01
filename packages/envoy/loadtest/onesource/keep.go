@@ -179,6 +179,9 @@ func (k *Keep) serve(ctx context.Context, build Build) (*Serving, error) {
 }
 
 func (k *Keep) first(ctx context.Context, build Build) error {
+	if err := Followed(ctx, k.Log, k.Database); err != nil {
+		return err
+	}
 	k.Log.Say("a build migrates first", Name("build", Word(build)))
 	watched, err := WatchVersions(ctx, k.Database)
 	if err != nil {
@@ -370,6 +373,9 @@ func names(differ []Difference, id, field string) bool {
 }
 
 func (k *Keep) migrate(ctx context.Context, v *verdict, acts *Acts, head Build) error {
+	if err := Followed(ctx, k.Log, k.Database); err != nil {
+		return err
+	}
 	before := len(acts.Done())
 	watched, err := Watch(ctx, k.Database)
 	if err != nil {

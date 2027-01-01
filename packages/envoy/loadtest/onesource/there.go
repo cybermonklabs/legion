@@ -995,6 +995,9 @@ func (t *There) judged(ctx context.Context, judge []string, report string) (Judg
 	return Judged{}, Refuse("the judge wrote no report")
 }
 
+// Followed stops before a later build that refuses the follows of this clone.
+func (t *There) Followed(ctx context.Context) error { return Followed(ctx, t.Log, t.config) }
+
 // Held asks the build that serves for the rows of each item.
 func (t *There) Held(ctx context.Context) (Before, error) {
 	if err := t.serve(ctx, t.build); err != nil {
