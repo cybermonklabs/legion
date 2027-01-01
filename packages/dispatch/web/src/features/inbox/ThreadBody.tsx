@@ -1168,10 +1168,7 @@ function AgentThreadBody({
           reply.author.kind === "session" &&
           reply.author.id === sessionId
       );
-    return messageTurn(
-      message,
-      noted ? { answered, refused, sessionId, withdrawn } : undefined
-    );
+    return messageTurn(message, noted ? { answered, refused, sessionId, withdrawn } : undefined);
   };
   const turns = read === undefined ? [] : [read.message, ...(read.replies ?? [])].map(turn);
   const noDelivery = noDeliveryLine(agent === undefined ? [] : deliveryCapabilities(agent));
