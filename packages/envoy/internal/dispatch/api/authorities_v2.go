@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -92,22 +91,7 @@ func (s *server) authorityRefusal(ctx context.Context, q core.Queryer, caller mo
 }
 
 func holdsFor(rule core.AuthorityRule, decoded *core.V2Request) bool {
-	if rule.Where.In == core.PartQueryForAPI {
-		values, present := decoded.Values[rule.Where.Name]
-		if rule.Absent {
-			return !slices.ContainsFunc(values, func(value string) bool { return value != "" })
-		}
-		return present && (rule.Value == "" || slices.Contains(values, rule.Value))
-	}
-	for name, raw := range decoded.Members {
-		if !strings.EqualFold(name, rule.Where.Name) {
-			continue
-		}
-		if rule.Value == "" || core.MemberValue(raw) == rule.Value {
-			return true
-		}
-	}
-	return false
+	return rule.HoldsFor(decoded)
 }
 
 func (d *v2Decoder) authorityFaults(route core.ApiRoute) []string {

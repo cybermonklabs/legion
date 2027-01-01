@@ -202,7 +202,7 @@ func recheckCredentialRouteScopes(r *http.Request, current []string) error {
 	if !mounted {
 		return errors.New("no mounted route for the personal token's credential write")
 	}
-	for _, scope := range callerRuleScopes(route.Caller) {
+	for _, scope := range core.CallerKindFactsOf(route.Caller.Kind).Scopes {
 		if !slices.Contains(current, scope) {
 			return missingCredentialWriteScope(scope)
 		}
@@ -215,7 +215,7 @@ func recheckCredentialRouteScopes(r *http.Request, current []string) error {
 		return errors.New("no decoded request for the personal token's credential authority")
 	}
 	for _, rule := range route.Authorities {
-		if !holdsFor(rule, decoded) {
+		if !rule.HoldsFor(decoded) {
 			continue
 		}
 		for _, scope := range rule.Scopes {
