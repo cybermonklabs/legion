@@ -896,4 +896,50 @@ describe("a follow in a second process of the session, after the first process l
       await stopped(scheduler, claude, session)
     }
   })
+
+  test.each([
+    ["a role's topic", "notifications.role.rows-repeated"],
+    [
+      "the topic of a role with an issue's name",
+      "notifications.role.legion-infra-infra-81-reviewer",
+    ],
+    ["a topic without its prefix", "team.rows-repeated"],
+    ["an issue in the old spelling", "notifications.dispatch.issue.INFRA-81"],
+    ["a pull request without its prefix", "github.cybermonklabs.legion.pr.12"],
+  ])(
+    "a repeated follow of %s writes no follow, and older mail that comes after it is shown",
+    async (_what, repeated) => {
+      const sessionID = "ses_rows_repeated_follow"
+      const label = "rows-repeated-follow-mail"
+      const { scheduler, start, records } = scheduledClaude(createListenerModel(), {
+        seed: 171,
+        product,
+      })
+      const claude = start("p1", { offset: 1_000 })
+      const notifier = new FakeNotifier()
+      const session = await started(scheduler, claude, scratchState(), sessionID, { notifier })
+      try {
+        await acted(scheduler, claude, "follow", () => session.follow([repeated]))
+        await scheduler.advance(60_000)
+        const before = followChanges(records(sessionID))
+        const sentAt = claude.process.now()
+        await scheduler.advance(10_000)
+        await acted(scheduler, claude, "follow-again", () => session.follow([repeated]))
+        const written = followChanges(records(sessionID)) - before
+        const inbox = `notifications.agent.${sessionID}`
+        const subject =
+          session.topics().find((each) => each !== inbox && !each.endsWith(">")) ?? repeated
+        await scheduler.inject("p1:mail", () => mail(claude, sessionID, label, 1, sentAt, subject))
+        await takeFrame(scheduler, claude)
+        await scheduler.settle()
+
+        expect({
+          written,
+          shown: notifier.notifications.filter(({ content }) => content.includes(label)).length,
+        }).toEqual({ written: 0, shown: 1 })
+      } finally {
+        await stopped(scheduler, claude, session)
+      }
+    },
+  )
 })

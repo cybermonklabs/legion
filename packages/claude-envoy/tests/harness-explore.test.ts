@@ -486,11 +486,11 @@ describe("the explorer over Claude sessions in simulated processes", () => {
     ["p1:follow:base", "p1:dispatch-removal"],
   ])(
     "a removal beside or between follows is judged by what was asked for last: %s %s",
-    async (...steps) => {
+    async (...steps: readonly unknown[]) => {
       expect(
         await playSteps(
           await opening(1),
-          steps.filter((step) => step !== undefined),
+          steps.filter((step): step is string => typeof step === "string"),
         ),
       ).toEqual([])
     },

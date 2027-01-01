@@ -5660,6 +5660,28 @@ function installDelivery(
       await saves.settle(ledger.unfollow(unfollowed, exactShortKeys));
     } else saves.recordsAreShut();
   };
+  const saveRepeatedFollows = async (
+    saves: FollowSaves,
+    topics: readonly string[],
+    named: readonly string[]
+  ): Promise<void> => {
+    const { relay } = vars;
+    if (relay === undefined || topics.length === 0) return;
+    if (!ledgerOpen()) {
+      saves.recordsAreShut();
+      return;
+    }
+    const saving = relay.records.followAlways(topics, named, () => relay.delivery.snapshot());
+    await saves.settle(
+      saving.then(
+        () => true,
+        (error: unknown) => {
+          logger.warn("envoy: a repeated follow was not saved", { error: messageFor(error) });
+          return false;
+        }
+      )
+    );
+  };
 
   const failedFrames = new Map<string, HandledIdentity>();
   const relayOpen = (owner: Relay): boolean =>
@@ -6282,6 +6304,7 @@ function installDelivery(
     savedWhileOpening,
     ledgerFollowedChanged,
     saveFollows,
+    saveRepeatedFollows,
     createRelay,
     subscribeRelay,
     closeRelay,
@@ -11074,6 +11097,7 @@ function installEnvoyToolExecute(
     savedWhileOpening,
     ledgerFollowedChanged,
     saveFollows,
+    saveRepeatedFollows,
     sessionLeftDuringClaim,
     refuseClaimWhileStopping,
     roleTopicFollows,
@@ -11192,8 +11216,10 @@ function installEnvoyToolExecute(
             ];
             let warnings: readonly string[] = notes;
             let error: string | undefined;
-            const saving = isChanged || isNewlyAsked ? saveFollows(saves) : undefined;
-            saving?.catch(() => undefined);
+            const saving = (
+              isChanged || isNewlyAsked ? saveFollows(saves) : Promise.resolve()
+            ).then(() => saveRepeatedFollows(saves, [...followedBefore], named));
+            saving.catch(() => undefined);
             try {
               const answer = await registrations.register({
                 send: (sent) => sendRegistration(registrationState.refreshRegistration, sent),

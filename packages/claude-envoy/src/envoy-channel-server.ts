@@ -5319,6 +5319,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     topics: readonly string[],
     named: readonly string[],
     askedAt: number,
+    isOvertaken: (topic: string) => boolean,
   ): Promise<boolean> => {
     const { relay, stateWriter } = vars
     try {
@@ -5327,7 +5328,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         saving,
         vars.sessionLeft.promise.then((): readonly string[] => []),
       ])
-      const renewed = (left ?? []).filter((topic) => userTopics.has(topic))
+      const renewed = (left ?? []).filter((topic) => userTopics.has(topic) && !isOvertaken(topic))
       if (renewed.length === 0 || relay === undefined || vars.relay !== relay) return true
       relay.delivery.unfollow(renewed)
       relay.delivery.adoptFollows(renewed, askedAt)
@@ -5367,12 +5368,13 @@ export async function startChannelSession<Host extends object = never, Mod = nev
           for (const topic of fresh) vars.unopened.snapshot.follows[topic] ??= askedAt
           savePosition(vars.unopened, sessionStderr)
         }
-        const asked = topicTurns.wait(fresh, askedAt)
+        const asked = topicTurns.wait(requested, askedAt)
         asked.end()
         const again = requested.filter(
           (topic) => followedBefore.has(topic) && userTopics.has(topic),
         )
-        const isSavedAgain = again.length === 0 || (await followAgain(again, topics, askedAt))
+        const isSavedAgain =
+          again.length === 0 || (await followAgain(again, topics, askedAt, asked.isOvertaken))
         let isSaved = !isChanged || (await ledger.followedChanged())
         if (vars.relay?.sessionID === sessionID) {
           const kept = fresh.filter((topic) => userTopics.has(topic) && !asked.isOvertaken(topic))
