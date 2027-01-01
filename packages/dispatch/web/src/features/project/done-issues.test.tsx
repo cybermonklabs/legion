@@ -1217,3 +1217,214 @@ test("a range of days that ends before it starts lists nothing and asks nothing"
   expect(pagesWithFacts(server)).toEqual([]);
   expect(server.wholes).toEqual([]);
 });
+
+const everyKey = [...doneIssuesKey("CORE"), "every"];
+const pageKey = [...doneIssuesKey("CORE"), "page"];
+const factsKey = [...doneIssuesKey("CORE"), "facts"];
+const again = (client: DispatchQueryClient, queryKey: readonly unknown[]) =>
+  act(() => client.refetchQueries({ queryKey }));
+
+interface InDone {
+  readonly client: DispatchQueryClient;
+  readonly user: UserEvent;
+}
+
+const openLabels = ({ user }: InDone) =>
+  user.click(screen.getByRole("button", { name: "Filter Labels" }));
+const openLabelsCounted = async (done: InDone) => {
+  await openLabels(done);
+  await screen.findByRole("option", { name: /^docs/ });
+};
+const turnThePage = async ({ client, user }: InDone) => {
+  await user.click(nextPage());
+  await waitFor(() => expect(client.isFetching({ queryKey: doneIssuesKey("CORE") })).toBe(0));
+};
+
+test.each([
+  { fails: turnThePage, name: "a page, then the count of a filter", refuses: openLabels },
+  {
+    fails: async (done: InDone) => {
+      await openLabels(done);
+      await screen.findByRole("button", { name: "Retry loading issues" });
+    },
+    name: "the count of a filter, then a page",
+    refuses: turnThePage,
+  },
+  {
+    before: openLabelsCounted,
+    fails: ({ client }: InDone) => again(client, everyKey),
+    name: "the count of an open filter, then the page behind it",
+    refuses: ({ client }: InDone) => again(client, pageKey),
+  },
+  {
+    before: openLabelsCounted,
+    fails: ({ client }: InDone) => again(client, pageKey),
+    name: "the page behind an open filter, then its count",
+    refuses: ({ client }: InDone) => again(client, everyKey),
+  },
+  {
+    fails: ({ client }: InDone) => again(client, factsKey),
+    from: "&sort=title",
+    name: "the plans and ratings, then the whole list",
+    refuses: ({ client }: InDone) => again(client, everyKey),
+  },
+  {
+    fails: ({ client }: InDone) => again(client, everyKey),
+    from: "&sort=title",
+    name: "the whole list, then the plans and ratings",
+    refuses: ({ client }: InDone) => again(client, factsKey),
+  },
+])(
+  "a refused read of Done takes the project away after another got no answer: $name",
+  async ({ before, fails, from = "", refuses }) => {
+    const server = answerDoneReads({ issues: withOneOlderLabel() });
+    const client = openProject(`/projects/CORE/issues?view=done${from}`);
+    const done = { client, user: userEvent.setup() };
+    await waitFor(() => expect(keysShown()).not.toEqual([]));
+    await waitFor(() => expect(client.isFetching({ queryKey: doneIssuesKey("CORE") })).toBe(0));
+    await before?.(done);
+    server.failing = true;
+    await fails(done);
+    expect(keysShown(), "the rows stay").not.toEqual([]);
+
+    server.failing = false;
+    server.access = { status: 403 };
+    await refuses(done);
+    await screen.findByRole("heading", { name: "Page not found" });
+    expect(keysShown()).toEqual([]);
+    noWordOfTheProject();
+
+    server.access = "granted";
+    await again(client, doneIssuesKey("CORE"));
+    await waitFor(() => expect(keysShown()).not.toEqual([]));
+  }
+);
+
+test("a count that is refused after its filter menu closed takes the project away", async () => {
+  const count = Promise.withResolvers<void>();
+  const server = answerDoneReads({ hold: { wholes: count.promise }, issues: withOneOlderLabel() });
+  openProject();
+  const user = userEvent.setup();
+  await rowShown("CORE-61");
+  await user.click(screen.getByRole("button", { name: "Filter Labels" }));
+  await waitFor(() => expect(server.wholes).toHaveLength(1));
+  await user.keyboard("{Escape}");
+  server.access = { status: 403 };
+  count.resolve();
+  await screen.findByRole("heading", { name: "Page not found" });
+  noWordOfTheProject();
+});
+
+test("Retry of a page of Done and the count of a filter waits for both", async () => {
+  const count = Promise.withResolvers<void>();
+  const server = answerDoneReads({ issues: withOneOlderLabel() });
+  const client = openProject();
+  const user = userEvent.setup();
+  await rowShown("CORE-61");
+  server.failing = true;
+  await user.click(screen.getByRole("button", { name: "Filter Labels" }));
+  await screen.findByRole("button", { name: "Retry loading issues" });
+  await turnThePage({ client, user });
+  const retry = await screen.findByRole("button", { name: "Retry" });
+  const pages = pagesAsked(server).length;
+  const counts = server.wholes.length;
+  server.hold = { wholes: count.promise };
+  await user.click(retry);
+  await waitFor(() => expect(client.isFetching({ queryKey: pageKey })).toBe(0));
+  await afterFrameAndTasks();
+  const sent = pagesAsked(server).length;
+  expect(sent).toBeGreaterThan(pages);
+  expect(retry).toHaveAttribute("aria-disabled", "true");
+  await user.click(retry);
+  await afterFrameAndTasks();
+  expect(pagesAsked(server)).toHaveLength(sent);
+  expect(server.wholes).toHaveLength(counts + 1);
+  count.resolve();
+  await waitFor(() => expect(client.isFetching({ queryKey: everyKey })).toBe(0));
+});
+
+test("Next of a list of Done in another order has the focus on Back to inbox when its plans and ratings are refused late", async () => {
+  const server = answerDoneReads({ issues: doneIssues(60) });
+  const answer = Promise.withResolvers<void>();
+  const stopFixup = emulateChromiumFocusFixup();
+  const client = openProject("/projects/CORE/issues?view=done&sort=title");
+  const user = userEvent.setup();
+  try {
+    await waitFor(() => expect(keysShown()).not.toEqual([]));
+    await waitFor(() => expect(client.isFetching({ queryKey: doneIssuesKey("CORE") })).toBe(0));
+    const asked = pagesWithFacts(server).length;
+    server.access = { status: 403 };
+    server.hold = { pages: answer.promise };
+    await user.click(nextPage());
+    await waitFor(() => expect(pagesWithFacts(server)).toHaveLength(asked + 1));
+    for (let frame = 0; frame < 4; frame += 1) await afterFrameAndTasks();
+    expect(nextPage()).toHaveFocus();
+    answer.resolve();
+    const back = await screen.findByRole("link", { name: "Back to inbox" });
+    await afterFrameAndTasks();
+    expect(back).toHaveFocus();
+  } finally {
+    answer.resolve();
+    stopFixup();
+  }
+});
+
+test.each([
+  { name: "opened by its address", path: "/projects/CORE/issues?view=done", pressed: false },
+  { name: "opened by its tab", path: "/projects/CORE/issues", pressed: true },
+])(
+  "the first page of Done, $name, refused once the reader has gone on to another tab",
+  async ({ path, pressed }) => {
+    const answer = Promise.withResolvers<void>();
+    const server = answerDoneReads({
+      issues: [doneIssue(1), doneIssue(2, { closed_at: null, status: "todo" })],
+    });
+    const stopFixup = emulateChromiumFocusFixup();
+    server.hold = { pages: answer.promise };
+    openProject(path);
+    const user = userEvent.setup();
+    try {
+      const tab = await screen.findByRole("tab", { name: /^Done/ });
+      if (pressed) {
+        await rowShown("CORE-2");
+        await user.click(tab);
+      }
+      await waitFor(() => expect(pagesWithFacts(server)).toHaveLength(1));
+      for (let frame = 0; frame < 3; frame += 1) await afterFrameAndTasks();
+      act(() => screen.getByRole("tab", { name: /^Open/ }).focus());
+      await afterFrameAndTasks();
+      server.access = { status: 403 };
+      answer.resolve();
+      const back = await screen.findByRole("link", { name: "Back to inbox" });
+      await afterFrameAndTasks();
+      expect(document.activeElement === back).toBe(pressed);
+    } finally {
+      answer.resolve();
+      stopFixup();
+    }
+  }
+);
+
+test("the first page of Done that starts by itself once a deploy has ended, refused, does not move the focus", async () => {
+  const server = answerDoneReads({
+    builds: ["/assets/index-current.js", "/assets/index-next.js"],
+    issues: doneIssues(3),
+  });
+  const stopFixup = emulateChromiumFocusFixup();
+  const client = openProject();
+  try {
+    await rowShown("CORE-3");
+    await afterFrameAndTasks();
+    expect(pagesWithFacts(server)).toHaveLength(0);
+    act(() => within(rowOf("CORE-3")).getAllByRole("link")[0]?.focus());
+    for (let frame = 0; frame < 3; frame += 1) await afterFrameAndTasks();
+    server.access = { status: 403 };
+    server.builds = ["/assets/index-current.js"];
+    await again(client, ["done-parts"]);
+    const back = await screen.findByRole("link", { name: "Back to inbox" });
+    await afterFrameAndTasks();
+    expect(back).not.toHaveFocus();
+  } finally {
+    stopFixup();
+  }
+});

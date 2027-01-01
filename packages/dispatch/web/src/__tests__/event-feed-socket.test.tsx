@@ -497,7 +497,7 @@ test.each([
 ])("a gap reads the list of projects again $name: $reads", async ({ enabled, reads }) => {
   jest.useFakeTimers();
   const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
-  const projects = projectsQuery().queryKey;
+  const projects: QueryKey = projectsQuery().queryKey;
   const done = [...doneIssuesKey("CORE"), "page"];
   queryClient.setQueryData(projects, "the list");
   queryClient.setQueryData(done, "the rows");

@@ -127,26 +127,30 @@ function useNotReadable(
   });
 }
 
-function useFocusNotedAtRefusal({ error }: ReadState, { queryKey }: AnyUseQueryOptions): void {
-  const client = useQueryClient();
-  const refused = isMissingOrForbidden(error);
-  useLayoutEffect(() => {
-    if (!refused || client.getQueryState(queryKey)?.dataUpdateCount !== 0) return;
-    const { activeElement } = document;
-    if (activeElement === null || activeElement === document.body) return;
-    if (!causedByReader(activeElement)) armHandOff(activeElement);
-  });
-}
-
-function useHeldWhileRead(read: PageRead | undefined, asked: string | undefined): void {
-  const out = read !== undefined && (read.kind === "loading" || readOut(read));
-  const { begin } = usePressOfRead(read === undefined ? [] : [ownRead(out, read.error)]);
+function usePressOfDone(done: DoneIssues, facts: PageRead): void {
+  const { asked, read } = done;
+  const out = asked !== undefined && (done.out || readOut(facts));
+  const refused = done.refused || isMissingOrForbidden(facts.error);
+  const { begin } = usePressOfRead([ownRead(out, read?.error ?? facts.error)]);
   const outNow = useRef(out);
   outNow.current = out;
+  const pressed = useRef(false);
   useLayoutEffect(() => {
     const press = asked !== undefined && outNow.current ? pressOfWrite() : null;
-    if (press !== null) begin(press, pressWriteOut(press));
+    if (press === null) return;
+    pressed.current = true;
+    begin(press, pressWriteOut(press));
   }, [asked, begin]);
+  useLayoutEffect(() => {
+    const { activeElement } = document;
+    if (!refused || !pressed.current || activeElement === null) return;
+    if (activeElement !== document.body && !causedByReader(activeElement)) {
+      armHandOff(activeElement);
+    }
+  });
+  useEffect(() => {
+    if (!out) pressed.current = false;
+  }, [out]);
 }
 
 export interface TurnedPage {
@@ -171,9 +175,12 @@ function turnedPage(
 }
 
 export interface DoneIssues {
+  readonly asked: string | undefined;
   readonly facts: FactsByKey;
   readonly factsServed: boolean;
+  readonly out: boolean;
   readonly read: ListingRead | undefined;
+  readonly refused: boolean;
   readonly serverPage: { readonly rowCount: number } | undefined;
   readonly turned: TurnedPage | undefined;
   readonly uncounted: PageRead | undefined;
@@ -228,12 +235,19 @@ export function useDoneIssues(
   const source = whole ? every : page;
   const answer = whole ? everyRow : shown;
   const uncounted = !whole && uncountedNow !== undefined ? every : undefined;
-  const failing = source.error === undefined && uncounted !== undefined ? uncounted : source;
+  const refusedRead = [paging ? page : undefined, asks ? every : undefined].find((read) =>
+    isMissingOrForbidden(read?.error)
+  );
+  const failing =
+    refusedRead ?? (source.error === undefined && uncounted !== undefined ? uncounted : source);
+  const reading =
+    source.error !== undefined && uncounted !== undefined && readOut(uncounted)
+      ? uncounted
+      : source;
   const asked = paging || readsEvery;
   const refusable = asked ? failing : NOT_ASKED;
   useServedUntilRefused(refusable);
   const refusableQuery = failing === every ? everyQuery : pageQuery;
-  useFocusNotedAtRefusal(refusable, refusableQuery);
   useNotReadable(refusable, refusableQuery, onNotReadable);
 
   const none = answer?.total === 0 ? answer : undefined;
@@ -255,6 +269,7 @@ export function useDoneIssues(
         ...readDrawn(source, settled, asked),
         allIn: settled && whole,
         data: settled ? rows : undefined,
+        fetchStatus: reading.fetchStatus,
         refetch: (options) => {
           void uncounted?.refetch(options);
           return source.refetch(options);
@@ -262,11 +277,13 @@ export function useDoneIssues(
         total: answer?.total,
       }
     : undefined;
-  useHeldWhileRead(read, enabled ? hashKey([view]) : undefined);
   return {
+    asked: enabled ? hashKey([view, openFilter ?? null]) : undefined,
     facts,
     factsServed: served,
+    out: read?.kind === "loading" || [page, every].some(readOut),
     read,
+    refused: isMissingOrForbidden(refusable.error),
     serverPage: rowCount === undefined ? undefined : { rowCount },
     turned: whole ? undefined : turnedPage(shown, asking, readOut(page)),
     uncounted,
@@ -275,22 +292,22 @@ export function useDoneIssues(
 
 export function usePlanFacts(
   project: string,
-  { facts, factsServed }: Pick<DoneIssues, "facts" | "factsServed">,
+  done: DoneIssues,
   keys: readonly string[],
   onNotReadable: OnNotReadable | undefined
 ): { readonly facts: FactsByKey; readonly read: PageRead } {
+  const { facts, factsServed } = done;
   const asked = factsServed ? keys.filter((key) => facts[key] === undefined).sort() : [];
   const query = { ...planFactsQuery(project, asked), enabled: asked.length > 0 };
   const { read, shown } = useLastShown(query, project);
   useServedUntilRefused(read);
   useNotReadable(read, query, onNotReadable);
   const known = useMemo(() => ({ ...shown, ...facts }), [facts, shown]);
-  return {
-    facts: known,
-    read: readDrawn(
-      read,
-      asked.every((key) => known[key] !== undefined),
-      asked.length > 0
-    ),
-  };
+  const drawn = readDrawn(
+    read,
+    asked.every((key) => known[key] !== undefined),
+    asked.length > 0
+  );
+  usePressOfDone(done, drawn);
+  return { facts: known, read: drawn };
 }
