@@ -22,7 +22,7 @@ func (h *Hole) Error() string { return fmt.Sprintf("log hole: %d through %d", h.
 // Reader owns one ordered reading of the log.
 type Reader struct {
 	stream, consumer, logID string
-	naming                  string
+	naming                  string // the name of a consumer made aside (createConsumer)
 	next, deliverySeq       uint64
 	js                      jetstream.JetStream
 	dial                    bus.DefiniteDial
@@ -32,6 +32,7 @@ type Reader struct {
 	messages                <-chan jetstream.Msg
 	pending                 route.Message
 	batchCancel             context.CancelFunc
+	beforePull              error
 	wait                    unanswered.Wait
 	terminal                error
 	dropped                 atomic.Uint64
