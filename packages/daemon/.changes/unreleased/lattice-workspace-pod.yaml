@@ -36,6 +36,9 @@ body: |-
   Provisioning restores it on an issue volume that has none, and tool results name it when a save
   leaves it behind.
   The launcher runs `jj lattice fetch` every minute.
+  The launcher sets `LEGION_LATTICE_WORKSPACE` for a role only when the issue workspace on disk is a
+  Lattice issue workspace, and every Lattice behavior starts only where it is set. An operator's
+  `LEGION_LATTICE_SERVER` in a pod without Lattice reaches its roles as before and turns on nothing.
   Roles publish with `jj lattice publish` and an explicit GitHub lease. Legion sets commit authors
   and, for a public destination, runs the shared public leak check before the server writes, then
   records the returned GitHub head for restore and the workspace read.

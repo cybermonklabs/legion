@@ -68,7 +68,7 @@ type gitLockSweep struct {
 
 func serveGitLockSweep(ctx context.Context, managers []*manager) <-chan struct{} {
 	cfg := managers[0].cfg
-	if os.Getenv(workspace.LatticeServerEnv) != "" {
+	if os.Getenv(workspace.LatticeWorkspaceEnv) != "" {
 		done := make(chan struct{})
 		close(done)
 		return done

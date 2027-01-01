@@ -187,6 +187,7 @@ go_test(
         "kept_round_volume_test.go",
         "keptlimit_cases_test.go",
         "keptlimit_test.go",
+        "lattice_role_start_test.go",
         "launch_adapter_fixtures_test.go",
         "launch_baseline_test.go",
         "launch_bound_test.go",

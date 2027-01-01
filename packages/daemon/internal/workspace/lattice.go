@@ -16,8 +16,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// LatticeServerEnv names the Lattice endpoint in the roles container.
+// LatticeServerEnv names the Lattice endpoint in the roles container. An operator can set it in a
+// pod that uses no Lattice (runtime.kubernetes.pod.env), as before Lattice, so it turns on nothing:
+// LatticeWorkspaceEnv does.
 const LatticeServerEnv = "LEGION_LATTICE_SERVER"
+
+// LatticeWorkspaceEnv names the Lattice issue workspace of the pod. The launcher alone sets it, in
+// its own environment and in each role start, when the issue workspace on disk is a Lattice issue
+// workspace and the roles container names a Lattice server, and removes any other value. Every
+// Lattice behavior of the pod starts only where it is set.
+const LatticeWorkspaceEnv = "LEGION_LATTICE_WORKSPACE"
 
 // LatticeVwsd is the worker image's Lattice workspace save and restore tool.
 const LatticeVwsd = "/opt/lattice/bin/vwsd"

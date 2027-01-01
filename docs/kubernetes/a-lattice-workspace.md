@@ -18,6 +18,9 @@ A change to the list applies when the issue next starts a pod.
 The pod template carries `legion.dev/workspace: lattice`.
 `workspace-init` runs `legion workspace-init provision` with `--lattice-server`.
 The roles container receives that server's address as `LEGION_LATTICE_SERVER`, which its launcher passes to each role.
+The launcher sets `LEGION_LATTICE_WORKSPACE` to the issue workspace, in its own environment and in each role start, only when that workspace on disk is a Lattice issue workspace, and removes any other value (`LatticeMode`, `RoleStartEnvironment`, `packages/daemon/internal/launcher/launcher.go`).
+Every Lattice behavior starts only where it is set: the save receipts of Oh My Pi and Claude Code, the `jj` wrapper's Lattice path, the lock sweep and Watchman's watch mode, and Lattice maintenance.
+An operator's `LEGION_LATTICE_SERVER` in a pod without Lattice (`runtime.kubernetes.pod.env`) reaches its roles as before Lattice and turns on nothing.
 The worker image must supply Lattice's `jj` on `PATH` and `/opt/lattice/bin/vwsd`.
 
 The `lattice-token` volume projects the pod's service-account token with audience `lattice` and a lifetime of 3,600 seconds.

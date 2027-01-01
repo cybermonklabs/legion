@@ -983,6 +983,7 @@ test.skipIf(skipped)(
 
 // A Lattice pod's launcher: it answers each save request on its Unix socket with one receipt.
 const LATTICE = "https://lattice.example.test:8443"
+const LATTICE_WORKSPACE = "/legion/workspaces/acme/widgets/demo-1"
 const SAVE_RECEIPT = {
   workingCopy: "/legion/workspaces/acme/widgets/demo-1",
   state: "stored",
@@ -1078,7 +1079,7 @@ test.skipIf(skipped)(
   async () => {
     const launcher = await serveLauncher()
     const run = await writeThenFail(
-      { LEGION_LATTICE_SERVER: LATTICE, LEGION_LATTICE_SAVE_SOCKET: launcher.socket },
+      { LEGION_LATTICE_SERVER: LATTICE, LEGION_LATTICE_WORKSPACE: LATTICE_WORKSPACE, LEGION_LATTICE_SAVE_SOCKET: launcher.socket },
       true,
     )
 
@@ -1110,7 +1111,7 @@ test.skipIf(skipped)(
         [{ type: "tool_use", name: "Read", input }],
         [{ type: "text", text: "I have read the notes." }],
       ],
-      env: { LEGION_LATTICE_SERVER: LATTICE, LEGION_LATTICE_SAVE_SOCKET: launcher.socket },
+      env: { LEGION_LATTICE_SERVER: LATTICE, LEGION_LATTICE_WORKSPACE: LATTICE_WORKSPACE, LEGION_LATTICE_SAVE_SOCKET: launcher.socket },
       lattice: true,
     })
 
@@ -1147,7 +1148,7 @@ test.skipIf(skipped)(
   async () => {
     const launcher = await serveLauncher()
     const run = await writeThenFail(
-      { LEGION_LATTICE_SERVER: LATTICE, LEGION_LATTICE_SAVE_SOCKET: launcher.socket },
+      { LEGION_LATTICE_SERVER: LATTICE, LEGION_LATTICE_WORKSPACE: LATTICE_WORKSPACE, LEGION_LATTICE_SAVE_SOCKET: launcher.socket },
       false,
     )
 

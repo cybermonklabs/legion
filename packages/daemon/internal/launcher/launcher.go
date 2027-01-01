@@ -187,7 +187,10 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	server := latticeServer(cfg, managers[0].logf)
+	server, latticeWorkspace := latticeServer(cfg, managers[0].logf)
+	for _, m := range managers {
+		m.latticeWorkspace = latticeWorkspace
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if cfg.ReapOrphans {
@@ -248,36 +251,69 @@ func Run(ctx context.Context, cfg Config) error {
 	return ctx.Err()
 }
 
-// latticeServer returns the Lattice endpoint the roles container names when the pod's issue
-// workspace on disk is a Lattice issue workspace. Otherwise it removes LEGION_LATTICE_SERVER from the
-// launcher's environment before any role, lock sweep, watchman or contained command starts, so an
-// operator's runtime.kubernetes.pod.env value in a Git pod, a kept Git pod included, turns on no
-// Lattice behavior.
-func latticeServer(cfg Config, log func(string, ...any)) string {
-	server := os.Getenv(workspace.LatticeServerEnv)
+// LatticeMode reads whether the roles of a pod use Lattice, the one fact that every Lattice behavior
+// of the pod follows: the roles container names a Lattice server (container, the container's
+// environment), and dir holds a Lattice issue workspace on disk. For such a pod it returns the
+// server and the issue workspace. Otherwise it returns two empty strings and, where the container
+// names a server, why the pod does not use it. An operator's runtime.kubernetes.pod.env value of
+// LEGION_LATTICE_SERVER in a Git pod, a kept Git pod included, so turns on no Lattice behavior.
+func LatticeMode(container []string, dir string) (server, issueWorkspace string, why error) {
+	server = shimwire.EnvValue(container, workspace.LatticeServerEnv)
 	if server == "" {
-		return ""
+		return "", "", nil
 	}
+	ws, err := workspace.WorkspaceOf(dir)
+	switch {
+	case err != nil:
+		return "", "", err
+	case !ws.Lattice || ws.TaskCopy:
+		return "", "", errors.New("it is not a Lattice issue workspace")
+	}
+	return server, ws.Dir, nil
+}
+
+// RoleStartEnvironment is the environment that every role start of the launcher begins with: the
+// roles container's (container), with the start's values over it (workspace.RoleGitEnvironment),
+// and LEGION_LATTICE_WORKSPACE as the launcher's LatticeMode answered (latticeWorkspace), whatever
+// either of them carried. An operator's LEGION_LATTICE_SERVER reaches a Git role as before Lattice.
+func RoleStartEnvironment(container, start []string, latticeWorkspace string) ([]string, error) {
+	env, err := workspace.RoleGitEnvironment(container, start)
+	if err != nil {
+		return nil, err
+	}
+	env = shimwire.WithoutEnv(env, workspace.LatticeWorkspaceEnv)
+	if latticeWorkspace != "" {
+		env = append(env, workspace.LatticeWorkspaceEnv+"="+latticeWorkspace)
+	}
+	return env, nil
+}
+
+// latticeServer applies LatticeMode to the launcher's own environment before any role, lock sweep,
+// watchman or contained command starts: it sets LEGION_LATTICE_WORKSPACE there for a pod whose
+// roles use Lattice and removes it otherwise, and returns the server and the issue workspace, or
+// two empty strings.
+func latticeServer(cfg Config, log func(string, ...any)) (server, issueWorkspace string) {
 	dir := cfg.Workspace
 	var err error
 	if dir == "" {
 		dir, err = os.Getwd()
 	}
-	var ws workspace.Workspace
 	if err == nil {
-		ws, err = workspace.WorkspaceOf(dir)
+		server, issueWorkspace, err = LatticeMode(os.Environ(), dir)
 	}
-	if err == nil && ws.Lattice && !ws.TaskCopy {
-		return server
+	if issueWorkspace == "" {
+		if err != nil {
+			log("launcher: the workspace %s does not use Lattice (%v): Lattice stays off, whatever %s says", dir, err, workspace.LatticeServerEnv)
+		}
+		if unset := os.Unsetenv(workspace.LatticeWorkspaceEnv); unset != nil {
+			log("launcher: unset %s: %v", workspace.LatticeWorkspaceEnv, unset)
+		}
+		return "", ""
 	}
-	if err == nil {
-		err = errors.New("it is not a Lattice issue workspace")
+	if set := os.Setenv(workspace.LatticeWorkspaceEnv, issueWorkspace); set != nil {
+		log("launcher: set %s: %v", workspace.LatticeWorkspaceEnv, set)
 	}
-	log("launcher: %s is set, but the workspace %s does not use Lattice (%v): the roles run without it", workspace.LatticeServerEnv, dir, err)
-	if unset := os.Unsetenv(workspace.LatticeServerEnv); unset != nil {
-		log("launcher: unset %s: %v", workspace.LatticeServerEnv, unset)
-	}
-	return ""
+	return server, issueWorkspace
 }
 
 func serveMetadataFor(ctx context.Context, cfg Config, managers []*manager, logf func(string, ...any)) (<-chan struct{}, error) {
@@ -871,6 +907,7 @@ type manager struct {
 	metadataAddress    string
 	watchmanSock       string
 	latticeSaveSocket  string
+	latticeWorkspace   string
 	memoryGuard        *memoryguard.Guard
 	memoryKills        []shimwire.LauncherMemoryKill
 	reportWriter       *shimwire.Writer
@@ -1040,7 +1077,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		m.logf("launcher: refuse the start of generation %d of role %s: %v", command.Generation, m.role, err)
 		return refuse(err)
 	}
-	env, err := workspace.RoleGitEnvironment(os.Environ(), command.Env)
+	env, err := RoleStartEnvironment(os.Environ(), command.Env, m.latticeWorkspace)
 	if err != nil {
 		return refuse(err)
 	}

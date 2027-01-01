@@ -62,7 +62,7 @@ func runJJ(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runLatticePublish(ctx, stdout, stderr, next, env, push)
 	}
 	value, set := os.LookupEnv(runtime.RoleIdentitiesVariable)
-	if jjCompleting() || os.Getenv(wrappedJJStepped) == jjStepped(jjArgs) || !set && os.Getenv(workspace.LatticeServerEnv) == "" {
+	if jjCompleting() || os.Getenv(wrappedJJStepped) == jjStepped(jjArgs) || !set && os.Getenv(workspace.LatticeWorkspaceEnv) == "" {
 		return execWrapped("legion jj", next, jjArgs, env, nil, stderr)
 	}
 	line, read := jjArgs, false

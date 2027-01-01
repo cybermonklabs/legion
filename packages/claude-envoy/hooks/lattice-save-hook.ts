@@ -119,7 +119,7 @@ async function main(): Promise<void> {
     // Read the input to its end in all cases, so that Claude Code's write to the hook ends.
     text = await Bun.stdin.text()
   } catch {}
-  if (!process.env["LEGION_LATTICE_SERVER"]) return
+  if (!process.env["LEGION_LATTICE_WORKSPACE"]) return
   let event: ToolEvent = "PostToolUse"
   let line: string
   let cwd = process.cwd()

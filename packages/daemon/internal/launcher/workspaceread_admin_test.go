@@ -211,7 +211,7 @@ func TestContainedLatticeSaveKeepsItsCheckpoint(t *testing.T) {
 	}
 	child := exec.CommandContext(t.Context(), self, reentry(t, "TestLatticeSaveStateHelper")...)
 	child.Env = append(os.Environ(), latticeSaveStateEnv+"="+string(plan),
-		workspace.LatticeServerEnv+"="+server, "TMPDIR="+root)
+		workspace.LatticeServerEnv+"="+server, workspace.LatticeWorkspaceEnv+"=/legion/workspaces/acme/widgets/demo-1", "TMPDIR="+root)
 	child.SysProcAttr = attr
 	if out, err := child.CombinedOutput(); err != nil {
 		t.Fatalf("contained checkpoint writer: %v\n%s", err, out)

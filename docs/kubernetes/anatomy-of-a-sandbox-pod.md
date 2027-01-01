@@ -425,6 +425,9 @@ The pod is bounded on the node's disk, and Legion sets no affinity on it (GKE Au
 The variables below are the ones a role's agent process carries, not the ones its container's pod spec lists:
 The checkout pod's `roles` container spec carries `POD_UID` from the downward API (`packages/daemon/internal/runtime/sandbox/testdata/golden/worker.json`).
 The Lattice pod additionally sets `LEGION_LATTICE_SERVER` in that container, so the launcher and its role processes receive the same address.
+The launcher sets `LEGION_LATTICE_WORKSPACE` to the issue workspace, in its own environment and in each role start, only when that workspace on disk is a Lattice issue workspace, and removes any other value (`LatticeMode`, `RoleStartEnvironment`, `packages/daemon/internal/launcher/launcher.go`).
+Every Lattice behavior starts only where it is set: the save receipts of Oh My Pi and Claude Code, the `jj` wrapper's Lattice path, the lock sweep and Watchman's watch mode, and Lattice maintenance.
+An operator's `LEGION_LATTICE_SERVER` in a pod without Lattice (`runtime.kubernetes.pod.env`) reaches its roles as before Lattice and turns on nothing.
 `launchEnvironment` (`manifest.go`) splits the rendered environment in two
 — the kubelet-resolved entries go on the container, and the plain `NAME=value` pairs travel in the daemon's start command for that role to `legion launcher`, which hands them to that role's `legion worker-shim` and so to its agent (`launcherCommand`, `launcher.go`).
 So a `printenv` run by `kubectl exec` into the container finds none of them but `PATH`, which the worker image's own `ENV` sets (`packages/daemon/docker/worker.Dockerfile`) to the value the row below documents, so every process of the container carries it however it was started;
@@ -443,6 +446,7 @@ Under that setting a role in a pod that carries the exchange identity is told `D
 | `DISPATCH_TOKEN_FILE` | `/var/run/legion/private/g<generation>/DISPATCH_TOKEN` | `manifest.go`, over `generationDir`, `names.go` |
 | `LEGION_ROOT_WORKSPACE` | the runtime sets it in no container | — |
 | `LEGION_WORKSPACE` | `/legion/workspaces/<owner>/<repo>/<key-lower>` for every issue role | `agentEnv`, `podkind.go` |
+| `LEGION_LATTICE_WORKSPACE` | the issue workspace, for each role of a pod whose issue workspace on disk is a Lattice issue workspace; unset in every other role, whatever the operator or the start carried | `LatticeMode`, `RoleStartEnvironment`, `launcher.go` |
 | `LEGION_REVIEW_HEAD` | for the reviewer and each plan role of type `review`, the recorded head of the pull request for the role's task, or of the issue's pull request if the agent runs no step; unset if the daemon records no head | `agentEnv`, `podkind.go` |
 | `LEGION_REVIEW_BASE` | for each role told `LEGION_REVIEW_HEAD`, the base tip from the same pull request record | `agentEnv`, `podkind.go` |
 | `LEGION_REVIEW_GIT` | the compiled Git used to prepare the recorded commits and supplied to the optional `legion review-read` helper; set only for a role told `LEGION_REVIEW_HEAD` | `prepareReviewObjects`, `roleinit_linux.go` |

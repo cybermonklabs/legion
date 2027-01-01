@@ -202,25 +202,35 @@ func latticeTestWorkspaces(t *testing.T) (string, string) {
 }
 
 // An operator's runtime.kubernetes.pod.env may set LEGION_LATTICE_SERVER in a pod whose workspace
-// is a Git checkout, as before Lattice. The launcher keeps it from every role there, so no role
-// turns on Lattice behavior; a Lattice issue workspace keeps it.
+// uses no Lattice, and the daemon then sends it in each start too. The role gets it as before
+// Lattice, and no LEGION_LATTICE_WORKSPACE or save socket, not even when the container or the start
+// carries a LEGION_LATTICE_WORKSPACE. A role of a Lattice issue workspace gets the launcher's own
+// LEGION_LATTICE_WORKSPACE, whatever the start carried.
 func TestAnOperatorLatticeServerInAGitWorkspaceReachesNoRole(t *testing.T) {
 	// Not parallel: t.Setenv sets the roles container's environment the launcher reads.
 	const operator = "https://lattice.operator.example"
-	const expansion = "${" + workspace.LatticeServerEnv + "-unset} ${" + latticeSaveSocketVariable + "-unset}"
+	const spoofed = "/legion/workspaces/spoofed"
+	// The name, not workspace.LatticeWorkspaceEnv, so that the test also builds where the fix is absent.
+	const latticeWorkspace = "LEGION_LATTICE_WORKSPACE"
+	const expansion = "${" + workspace.LatticeServerEnv + "-unset} ${" + latticeWorkspace + "-unset} ${" + latticeSaveSocketVariable + "-unset}"
+	start := []string{workspace.LatticeServerEnv + "=" + operator, latticeWorkspace + "=" + spoofed}
 	t.Run("a Git workspace", func(t *testing.T) {
 		t.Setenv(workspace.LatticeServerEnv, operator)
+		t.Setenv(latticeWorkspace, spoofed)
 		g := newRig(t)
-		if got := g.told(1, expansion, nil, ""); got != "unset unset" {
-			t.Errorf("a role of a Git workspace is told %q, want \"unset unset\": no Lattice server and no save socket", got)
+		if got, want := g.told(1, expansion, start, ""), operator+" unset unset"; got != want {
+			t.Errorf("a role of a Git workspace is told %q, want %q: the operator's server as before Lattice, no Lattice workspace and no save socket", got, want)
+		}
+		if got := os.Getenv(latticeWorkspace); got != "" {
+			t.Errorf("the launcher of a Git workspace keeps %s=%q for the commands it starts, want it unset", latticeWorkspace, got)
 		}
 	})
 	t.Run("a Lattice issue workspace", func(t *testing.T) {
 		t.Setenv(workspace.LatticeServerEnv, operator)
 		dir, _ := latticeTestWorkspaces(t)
 		g := newSessionRig(t, Config{Workspace: dir})
-		if got := g.told(1, expansion, nil, ""); got != operator+" unset" {
-			t.Errorf("a role of a Lattice issue workspace is told %q, want %q", got, operator+" unset")
+		if got, want := g.told(1, expansion, start, ""), operator+" "+dir+" unset"; got != want {
+			t.Errorf("a role of a Lattice issue workspace is told %q, want %q", got, want)
 		}
 	})
 }

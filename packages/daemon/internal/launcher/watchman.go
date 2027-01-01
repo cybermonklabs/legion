@@ -383,7 +383,7 @@ func primeWatchman(ctx context.Context, ended <-chan struct{}, crawled chan<- st
 	}
 	began := time.Now()
 	watch := "watch-project"
-	if os.Getenv(workspace.LatticeServerEnv) != "" {
+	if os.Getenv(workspace.LatticeWorkspaceEnv) != "" {
 		watch = "watch"
 	}
 	out, err := client(watchmanCrawlBound, nil, watch, cfg.Workspace)

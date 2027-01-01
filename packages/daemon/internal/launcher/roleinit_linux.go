@@ -1086,7 +1086,7 @@ func containEveryRoleCover(cover RoleCover, reviews string, microVM bool) error 
 func containWorkspaceRead(cover RoleCover, dir string, microVM bool) (home string, release func(), err error) {
 	var configID string
 	var repoConfig []byte
-	if os.Getenv(workspace.LatticeServerEnv) != "" {
+	if os.Getenv(workspace.LatticeWorkspaceEnv) != "" {
 		ws, err := workspace.WorkspaceOf(dir)
 		if err != nil {
 			return "", nil, err

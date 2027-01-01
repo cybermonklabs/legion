@@ -99,7 +99,8 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   `hooks/hooks.json`), not to the plugin root's shared `hooks/hooks.json`. The daemon adds that
   plugin only for a Claude Code role of a pod whose workspace uses Lattice, both to a native
   launch (`--plugin-dir`) and to the agent program's Claude Code adapter (`plugins`), so no other
-  pod starts the hook. The hook also checks `LEGION_LATTICE_SERVER`: where it is unset, the hook
+  pod starts the hook. The hook also checks `LEGION_LATTICE_WORKSPACE`, which only the launcher
+  sets, and only for a Lattice issue workspace: where it is unset, the hook
   reads its input and exits 0 with no output.
   Read-only tools (`Read`, `Glob`, `Grep`, `LS`) ask nothing; every other tool asks, MCP tools and
   Bash included. The hook sends `POST /save` with `{"cwd": <the hook input's cwd>, "path": <the

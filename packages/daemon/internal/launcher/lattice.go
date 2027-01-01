@@ -897,8 +897,8 @@ func LatticeMaintenance(ctx context.Context, cover RoleCover, microVM bool, dir,
 		return err
 	}
 	server := os.Getenv(workspace.LatticeServerEnv)
-	if server == "" {
-		return errors.New("the launcher has no Lattice server")
+	if server == "" || os.Getenv(workspace.LatticeWorkspaceEnv) == "" {
+		return errors.New("the launcher's workspace does not use Lattice")
 	}
 	ws, err := workspace.WorkspaceOf(dir)
 	if err != nil {

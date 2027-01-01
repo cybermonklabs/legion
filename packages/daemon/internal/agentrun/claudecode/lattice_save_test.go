@@ -282,7 +282,7 @@ func (p liveProgram) run(t *testing.T, tool string, input func(work string) map[
 		"LEGION_LATTICE_SAVE_SOCKET=" + launcher.socket,
 	}
 	if withServer {
-		env = append(env, "LEGION_LATTICE_SERVER="+latticeServer)
+		env = append(env, "LEGION_LATTICE_SERVER="+latticeServer, "LEGION_LATTICE_WORKSPACE=/legion/workspaces/acme/widgets/demo-1")
 	}
 	plugins := []string{p.plugin}
 	if withPlugin {

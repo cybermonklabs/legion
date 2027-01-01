@@ -224,6 +224,7 @@ const environmentKeys = [
   "LEGION_ISSUE",
   "LEGION_WORKSPACE",
   "LEGION_LATTICE_SERVER",
+  "LEGION_LATTICE_WORKSPACE",
   "LEGION_LATTICE_SAVE_SOCKET",
   "LEGION_STATE_DIR",
   "LEGION_SYSTEM_PROMPT_ARMS_FILE",
@@ -8677,7 +8678,13 @@ describe("Lattice tool saves", () => {
       if (!hook) throw new Error("missing tool_result hook");
       const context = sessionContext("ses_lattice", undefined, undefined, undefined, cwd);
       expect(await hook(event("edit"), context)).toBeUndefined();
-      process.env.LEGION_LATTICE_SERVER = "https://lattice.example.test";
+      // An operator's LEGION_LATTICE_SERVER in a Git pod reaches the role as before Lattice and
+      // starts no save: only the launcher's LEGION_LATTICE_WORKSPACE does.
+      process.env.LEGION_LATTICE_SERVER = "https://lattice.operator.example";
+      expect(await hook(event("edit"), context)).toBeUndefined();
+      expect(await hook(event("unknown_writer"), context)).toBeUndefined();
+      expect(requests).toEqual([]);
+      process.env.LEGION_LATTICE_WORKSPACE = path.join(dir, "demo-1");
       expect(await hook(event("read"), context)).toBeUndefined();
       expect(await hook(event("grep"), context)).toBeUndefined();
       expect(requests).toEqual([]);
@@ -8724,6 +8731,7 @@ describe("Lattice tool saves", () => {
     });
     try {
       process.env.LEGION_LATTICE_SERVER = "https://lattice.example.test";
+      process.env.LEGION_LATTICE_WORKSPACE = "/legion/workspaces/acme/widgets/demo-1";
       process.env.LEGION_LATTICE_SAVE_SOCKET = socket;
       const pane = await createPi({ bindEnvoy: false });
       legionExtension(pane.pi);
@@ -8759,6 +8767,7 @@ describe("Lattice tool saves", () => {
     });
     try {
       process.env.LEGION_LATTICE_SERVER = "https://lattice.example.test";
+      process.env.LEGION_LATTICE_WORKSPACE = "/legion/workspaces/acme/widgets/demo-1";
       process.env.LEGION_LATTICE_SAVE_SOCKET = socket;
       const pane = await createPi({ bindEnvoy: false });
       legionExtension(pane.pi);
@@ -8795,6 +8804,7 @@ describe("Lattice tool saves", () => {
     });
     try {
       process.env.LEGION_LATTICE_SERVER = "https://lattice.example.test";
+      process.env.LEGION_LATTICE_WORKSPACE = "/legion/workspaces/acme/widgets/demo-1";
       process.env.LEGION_LATTICE_SAVE_SOCKET = socket;
       const pane = await createPi({ bindEnvoy: false });
       legionExtension(pane.pi);
