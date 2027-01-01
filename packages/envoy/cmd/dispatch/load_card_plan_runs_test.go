@@ -156,12 +156,6 @@ func loadedRunStarts(t *testing.T, db *store.Store, document string) string {
 		where v.artifact_id = $1`, document)
 }
 
-func loadedUnreadable(t *testing.T, db *store.Store, document string) string {
-	t.Helper()
-	return migrateRead[string](t, db, `
-		select coalesce(string_agg(number::text, ',' order by number), '') from task_run_starts_fill_unreadable where artifact_id = $1`, document)
-}
-
 func TestALoadOfAnEarlierVersionComputesTheRunsOfTheLaterLoadedVersionsAgain(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -177,7 +171,7 @@ func TestALoadOfAnEarlierVersionComputesTheRunsOfTheLaterLoadedVersionsAgain(t *
 	}
 }
 
-func TestALoadedPlanRecordsAMarkerlessVersionThatDoesNotParseAsUnreadable(t *testing.T) {
+func TestALoadStoresNoTaskRunStartsForAMarkerlessVersionThatDoesNotParse(t *testing.T) {
 	t.Parallel()
 	const document = "5b0c1a3e-8d4f-4c41-9a51-2f6d3c7e9a10"
 	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
@@ -204,22 +198,16 @@ func TestALoadedPlanRecordsAMarkerlessVersionThatDoesNotParseAsUnreadable(t *tes
 			db := storetest.Open(t)
 			loadVersionsOf(t, db, loadPlanDocument("CARD", document), document, fixture.initial)
 			if len(fixture.additional) != 0 {
-				if got := loadedUnreadable(t, db, document); got != "2" {
-					t.Fatalf("the taskless history's unreadable versions are %q, want version 2", got)
-				}
 				loadVersionsOf(t, db, nil, document, fixture.additional)
 			}
 			if got := loadedRunStarts(t, db, document); got != fixture.want {
 				t.Errorf("loaded task run starts %s, want %s", got, fixture.want)
 			}
-			if got := loadedUnreadable(t, db, document); got != "2" {
-				t.Errorf("the unreadable versions are %q, want version 2", got)
-			}
 		})
 	}
 }
 
-func TestALoadClearsAnEarlierLoadersValueOfAVersionThisBuildRecordsUnreadable(t *testing.T) {
+func TestALoadClearsAnEarlierLoadersValueOfAVersionThatDoesNotParse(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	const document = "5b0c1a3e-8d4f-4c41-9a51-2f6d3c7e9a10"
@@ -232,7 +220,6 @@ func TestALoadClearsAnEarlierLoadersValueOfAVersionThisBuildRecordsUnreadable(t 
 	}
 	t.Cleanup(seed.Release)
 	if _, err := seed.Exec(testwait.Context(t), `
-		with unrecorded as (delete from task_run_starts_fill_unreadable where artifact_id = $1)
 		update artifact_version_forms f set task_run_starts = '{}'
 		from artifact_versions v where f.version_id = v.id and v.artifact_id = $1 and v.number = 2`, document); err != nil {
 		t.Fatalf("store the earlier loader's empty value of version 2: %v", err)
@@ -240,9 +227,6 @@ func TestALoadClearsAnEarlierLoadersValueOfAVersionThisBuildRecordsUnreadable(t 
 	loadVersionsOf(t, db, nil, document, map[int]string{3: task})
 	if got, want := loadedRunStarts(t, db, document), `{"1": {"review": 1}, "2": null, "3": {"review": 3}}`; got != want {
 		t.Errorf("starts after the load of version 3 = %s, want %s: the load clears the earlier loader's empty value of version 2, which does not parse", got, want)
-	}
-	if got := loadedUnreadable(t, db, document); got != "2" {
-		t.Errorf("the unreadable versions are %q, want version 2", got)
 	}
 	blocks := []model.ArtifactBlock{{Type: "plan_task", ID: "review"}}
 	if err := docs.AddVersionTaskIdentities(testwait.Context(t), db.Pool, document, "CARD-1/spec-md", 3, blocks); err != nil || !strings.HasSuffix(blocks[0].BlockID, "#review@3") {
