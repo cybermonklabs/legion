@@ -132,6 +132,7 @@
                 }
               }
             ],
+            "read_at": "2026-12-21T00:00:00Z",
             "check_runs": [
               {
                 "id": 79002,
@@ -139,9 +140,13 @@
                 "head_sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
                 "status": "completed",
                 "conclusion": "failure",
-                "completed_at": null,
+                "completed_at": "2026-12-20T02:03:00Z",
                 "app": {
                   "id": 15368
+                },
+                "started_at": "2026-12-20T02:01:07Z",
+                "check_suite": {
+                  "id": 9002
                 }
               },
               {
@@ -150,13 +155,31 @@
                 "head_sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
                 "status": "completed",
                 "conclusion": "failure",
-                "completed_at": null,
+                "completed_at": "2026-12-20T02:40:00Z",
                 "app": {
                   "id": 15368
+                },
+                "started_at": "2026-12-20T02:10:07Z",
+                "check_suite": {
+                  "id": 9003
                 }
               }
             ],
-            "statuses": []
+            "statuses": [],
+            "actions_runs": [
+              {
+                "id": 9002,
+                "head_branch": "automation/merge-bot/019b3f00-0000-7000-8000-000000000002/1",
+                "head_sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+                "check_suite_id": 9002
+              },
+              {
+                "id": 9003,
+                "head_branch": "automation/merge-bot/019b3f00-0000-7000-8000-000000000002/2",
+                "head_sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+                "check_suite_id": 9003
+              }
+            ]
           }
         }
       ],
@@ -261,6 +284,7 @@
                 }
               }
             ],
+            "read_at": "2026-12-21T00:00:00Z",
             "check_runs": [
               {
                 "id": 79002,
@@ -268,9 +292,13 @@
                 "head_sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
                 "status": "completed",
                 "conclusion": "failure",
-                "completed_at": null,
+                "completed_at": "2026-12-20T02:03:00Z",
                 "app": {
                   "id": 15368
+                },
+                "started_at": "2026-12-20T02:01:07Z",
+                "check_suite": {
+                  "id": 9002
                 }
               },
               {
@@ -279,13 +307,31 @@
                 "head_sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
                 "status": "completed",
                 "conclusion": "failure",
-                "completed_at": null,
+                "completed_at": "2026-12-20T02:40:00Z",
                 "app": {
                   "id": 15368
+                },
+                "started_at": "2026-12-20T02:10:07Z",
+                "check_suite": {
+                  "id": 9003
                 }
               }
             ],
-            "statuses": []
+            "statuses": [],
+            "actions_runs": [
+              {
+                "id": 9002,
+                "head_branch": "automation/merge-bot/019b3f00-0000-7000-8000-000000000002/1",
+                "head_sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+                "check_suite_id": 9002
+              },
+              {
+                "id": 9003,
+                "head_branch": "automation/merge-bot/019b3f00-0000-7000-8000-000000000002/2",
+                "head_sha": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+                "check_suite_id": 9003
+              }
+            ]
           }
         }
       ],
@@ -413,6 +459,7 @@
                 }
               }
             ],
+            "read_at": "2026-12-21T00:00:00Z",
             "check_runs": [
               {
                 "id": 79001,
@@ -420,13 +467,25 @@
                 "head_sha": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
                 "status": "completed",
                 "conclusion": "success",
-                "completed_at": null,
+                "completed_at": "2026-12-20T01:35:00Z",
                 "app": {
                   "id": 15368
+                },
+                "started_at": "2026-12-20T01:01:07Z",
+                "check_suite": {
+                  "id": 9001
                 }
               }
             ],
-            "statuses": []
+            "statuses": [],
+            "actions_runs": [
+              {
+                "id": 9001,
+                "head_branch": "automation/merge-bot/019b3f00-0000-7000-8000-000000000001/1",
+                "head_sha": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                "check_suite_id": 9001
+              }
+            ]
           }
         }
       ],

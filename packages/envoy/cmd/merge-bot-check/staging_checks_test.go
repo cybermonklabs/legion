@@ -12,9 +12,16 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
-const stagingChecksSHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const (
+	stagingChecksSHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	// stagingChecksBranch is the synthetic staging run's branch: push 1 of its staging.
+	stagingChecksBranch = "automation/merge-bot/019b0234-1234-7000-8000-000000000001/1"
+	// stagingChecksSuite is the check suite of the synthetic staging run, whose jobs are check runs.
+	stagingChecksSuite = 7
+)
 
 // stagingRules is the default branch's rules as GitHub's rules/branches answer gives them: one
 // required_status_checks rule that requires each check, from the App given or from any App (0).
@@ -32,12 +39,19 @@ func stagingRules(checks ...any) []any {
 }
 
 func stagingCheckRun(id int, name string, app int, status, conclusion string) map[string]any {
-	run := map[string]any{"id": id, "name": name, "head_sha": stagingChecksSHA, "status": status, "app": map[string]any{"id": app}}
+	run := map[string]any{"id": id, "name": name, "head_sha": stagingChecksSHA, "status": status, "app": map[string]any{"id": app},
+		"started_at": "2026-12-20T10:01:00Z", "check_suite": map[string]any{"id": stagingChecksSuite}}
 	if conclusion != "" {
 		run["conclusion"] = conclusion
 		run["completed_at"] = "2026-12-20T10:05:00Z"
 	}
 	return run
+}
+
+// stagingActionsRun is a GitHub Actions run at the staging commit as GitHub's list of the runs at a
+// commit gives it: on branch, with check suite suite.
+func stagingActionsRun(id int, branch string, suite int) map[string]any {
+	return map[string]any{"id": id, "head_branch": branch, "head_sha": stagingChecksSHA, "check_suite_id": suite}
 }
 
 // stagingOtherSHA is a commit other than the staging commit.
@@ -53,22 +67,30 @@ func stagingStatus(id int, context, state, sha string) map[string]any {
 	return status
 }
 
-// stagingChecksBase is the checks at the synthetic staging commit: the rules require ci-ok from
-// GitHub Actions, and the checks Dispatch posts itself (merge-window, merge-bot from the bot's own
-// App, Dispatch verification), which are on no list; ci-ok passed.
+// stagingChecksBase is the checks at the synthetic staging commit, read at 11:00: the rules require
+// ci-ok from GitHub Actions, and the checks Dispatch posts itself (merge-window, merge-bot from the
+// bot's own App, Dispatch verification), which are on no list; ci-ok passed in the check suite of
+// the staging run, run 101 on push 1's branch.
 func stagingChecksBase() map[string]any {
 	return map[string]any{
 		"branch": "main",
 		"rules": stagingRules("ci-ok", 15368, "merge-window", 0, "merge-bot", 5341240, "Dispatch verification", 0,
 			"Legion merge order", 0),
-		"check_runs": []any{stagingCheckRun(4, "ci-ok", 15368, "completed", "success")},
-		"statuses":   []any{},
+		"read_at":      "2026-12-20T11:00:00Z",
+		"check_runs":   []any{stagingCheckRun(4, "ci-ok", 15368, "completed", "success")},
+		"statuses":     []any{},
+		"actions_runs": []any{stagingActionsRun(101, stagingChecksBranch, stagingChecksSuite)},
 	}
 }
 
+// writeStagingChecksRecord writes the synthetic staging record with the checks of
+// stagingChecksBase, after edit. Its run completed at 10:10, and the deployment waits 10 minutes
+// for a listed check, so the bot's wait for one ended at 10:30.
 func writeStagingChecksRecord(t *testing.T, edit func(record, checks map[string]any)) string {
 	t.Helper()
 	record := readFixture[map[string]any](t, "staging", "synthetic-pass")
+	record["check_wait"] = "10m0s"
+	record["run"].(map[string]any)["updated_at"] = "2026-12-20T10:10:00Z"
 	checks := stagingChecksBase()
 	record["checks"] = checks
 	if edit != nil {
@@ -131,6 +153,7 @@ func TestStagingJudgesAGitHubTestedStagingByItsListedChecks(t *testing.T) {
 			appendRun(c, stagingCheckRun(91, "lint", 999, "completed", "success"))
 		}, 1, "listed check lint is absent" + at},
 		{"a listed check still runs", func(_, c map[string]any) {
+			c["read_at"] = "2026-12-20T10:20:00Z"
 			c["check_runs"] = []any{stagingCheckRun(4, "ci-ok", 15368, "in_progress", "")}
 		}, 3, "listed check ci-ok still runs" + at},
 		{"a listed check ended with no result", func(_, c map[string]any) {
@@ -146,6 +169,7 @@ func TestStagingJudgesAGitHubTestedStagingByItsListedChecks(t *testing.T) {
 			c["statuses"] = []any{stagingStatus(70, "ci-ok", "failure", stagingChecksSHA)}
 		}, 1, "listed check ci-ok failed" + at},
 		{"a pending status beside a passed run", func(_, c map[string]any) {
+			c["read_at"] = "2026-12-20T10:20:00Z"
 			c["statuses"] = []any{stagingStatus(71, "ci-ok", "pending", stagingChecksSHA)}
 		}, 3, "listed check ci-ok still runs" + at},
 		{"a listed check's only run is of another commit", func(_, c map[string]any) {
@@ -197,8 +221,151 @@ func TestStagingJudgesAGitHubTestedStagingByItsListedChecks(t *testing.T) {
 	}
 }
 
-// stagingChecksHandler serves the default branch, its rules, and the check runs and statuses at
-// the staging commit from checks, and the rest of the staging read from the fixture.
+// TestStagingWaitsForAListedCheckAsTheBotDoes: a listed check that is absent, still runs or
+// completed with no conclusion is one the merge bot waits for (#20564 mergebot.checksJudgement
+// Waiting): both of the deployment's waits (DISPATCH_MERGE_BOT_CHECK_WAIT, 10 minutes by default,
+// recorded as check_wait) from the push run's completion, GitHub's updated_at of the completed run
+// (githubGroupTester.step's completedAt). Read before that end, such a check leaves the verdict
+// UNKNOWN, as the bot still waits; read at or after it, the check has no result, and the staging
+// no pass (FAIL). The record keeps when the checks were read (read_at); without it, or without the
+// wait or the run's completion, the end of the wait is unread. A failed listed check ends the
+// judgement without a wait. The synthetic run completed at 10:10, so the default wait ends at 10:30.
+func TestStagingWaitsForAListedCheckAsTheBotDoes(t *testing.T) {
+	t.Parallel()
+	at := " at staging commit " + stagingChecksSHA
+	waits := "; the bot waits for it until 2026-12-20T10:30:00Z, 20m0s after run 101 completed at 2026-12-20T10:10:00Z"
+	ended := "; the bot's wait for it ended at 2026-12-20T10:30:00Z, 20m0s after run 101 completed at 2026-12-20T10:10:00Z: no result"
+	lint := func(_, c map[string]any) { appendRule(c, "lint", 15368) }
+	absent := "listed check lint is absent" + at + " (the rules take it from App 15368)"
+	readAt := func(when string, edit func(r, c map[string]any)) func(r, c map[string]any) {
+		return func(r, c map[string]any) {
+			edit(r, c)
+			c["read_at"] = when
+		}
+	}
+	running := func(_, c map[string]any) {
+		c["check_runs"] = []any{stagingCheckRun(4, "ci-ok", 15368, "in_progress", "")}
+	}
+	unconcluded := func(_, c map[string]any) {
+		c["check_runs"] = []any{stagingCheckRun(4, "ci-ok", 15368, "completed", "")}
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(record, checks map[string]any)
+		code int
+		want string
+	}{
+		{"an absent check while the bot waits", readAt("2026-12-20T10:20:00Z", lint), 3, absent + waits},
+		{"an absent check at the end of the wait", readAt("2026-12-20T10:30:00Z", lint), 1, absent + ended},
+		{"an absent check after the wait", lint, 1, absent + ended},
+		{"a running check while the bot waits", readAt("2026-12-20T10:20:00Z", running), 3,
+			"listed check ci-ok still runs" + at + ": check run 4 of App 15368 is in_progress" + waits},
+		{"a running check after the wait", running, 1, "listed check ci-ok still runs" + at + ": check run 4 of App 15368 is in_progress" + ended},
+		{"a check with no conclusion while the bot waits", readAt("2026-12-20T10:20:00Z", unconcluded), 3,
+			"listed check ci-ok has no conclusion" + at + ": check run 4 of App 15368 is completed with none" + waits},
+		{"a check with no conclusion after the wait", unconcluded, 1,
+			"listed check ci-ok has no conclusion" + at + ": check run 4 of App 15368 is completed with none" + ended},
+		{"a pending status after the wait", func(_, c map[string]any) {
+			c["statuses"] = []any{stagingStatus(71, "ci-ok", "pending", stagingChecksSHA)}
+		}, 1, "listed check ci-ok still runs" + at + ": its status is pending" + ended},
+		{"the deployment's longer wait", readAt("2026-12-20T10:35:00Z", func(r, c map[string]any) {
+			lint(r, c)
+			r["check_wait"] = "14m0s"
+		}), 3, absent + "; the bot waits for it until 2026-12-20T10:38:00Z, 28m0s after run 101 completed at 2026-12-20T10:10:00Z"},
+		{"a record without the time of its read", func(r, c map[string]any) {
+			lint(r, c)
+			delete(c, "read_at")
+		}, 3, absent + "; the end of the bot's wait for it is unread: the record holds no time of the read of the checks"},
+		{"a record without the check wait", func(r, c map[string]any) {
+			lint(r, c)
+			delete(r, "check_wait")
+		}, 3, absent + "; the end of the bot's wait for it is unread: the record holds no check wait (--check-wait)"},
+		{"a run without the time it completed", func(r, c map[string]any) {
+			lint(r, c)
+			delete(r["run"].(map[string]any), "updated_at")
+		}, 3, absent + "; the end of the bot's wait for it is unread: run 101 records no time it completed"},
+		{"a failed check does not wait", func(r, c map[string]any) {
+			c["read_at"] = "2026-12-20T10:20:00Z"
+			lint(r, c)
+			appendRule(c, "security-scan", 4242)
+			appendRun(c, stagingCheckRun(90, "security-scan", 4242, "completed", "failure"))
+		}, 1, "listed check security-scan failed" + at},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := writeStagingChecksRecord(t, tc.edit)
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"staging", "--from-file", path}, &stdout, &stderr)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
+		})
+	}
+}
+
+// TestStagingCountsThePushsOwnChecks: a staging pushed more than once tests the same commit on each
+// push's branch, and the commit keeps every push's checks; after a landing, main's runs test it too.
+// The merge bot counts the push's own (#20564 mergebot.pushChecks): a check run of GitHub Actions
+// whose check suite is a run on the push's branch, by GitHub's list of the Actions runs at the
+// commit (actions_runs). A single run's record judges the checks of its run's branch, the newest
+// run of each name there: a check of another branch is absent, and a newer one does not hide the
+// push's. Its record holds no time of its push, so where the run is a later push of its staging,
+// another App's check run or a status cannot be told from an earlier push's, and the verdict is
+// unread; the window (--ref-prefix) reads that time from the journal.
+func TestStagingCountsThePushsOwnChecks(t *testing.T) {
+	t.Parallel()
+	at := " at staging commit " + stagingChecksSHA
+	const push2 = "automation/merge-bot/019b0234-1234-7000-8000-000000000001/2"
+	inSuite := func(run map[string]any, suite int) map[string]any {
+		run["check_suite"] = map[string]any{"id": suite}
+		return run
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(record, checks map[string]any)
+		code int
+		want string
+	}{
+		{"the check of another push's branch is absent", func(_, c map[string]any) {
+			c["actions_runs"] = append(c["actions_runs"].([]any), stagingActionsRun(102, push2, 8))
+			c["check_runs"] = []any{inSuite(stagingCheckRun(4, "ci-ok", 15368, "completed", "success"), 8)}
+		}, 1, "listed check ci-ok is absent" + at},
+		{"a newer check on main does not hide the push's", func(_, c map[string]any) {
+			c["actions_runs"] = append(c["actions_runs"].([]any), stagingActionsRun(103, "main", 9))
+			appendRun(c, inSuite(stagingCheckRun(5, "ci-ok", 15368, "completed", "failure"), 9))
+		}, 0, "listed checks" + at + ": ci-ok"},
+		{"a check of a suite GitHub lists no run for is absent", func(_, c map[string]any) {
+			c["check_runs"] = []any{inSuite(stagingCheckRun(4, "ci-ok", 15368, "completed", "success"), 10)}
+		}, 1, "listed check ci-ok is absent" + at},
+		{"another App's check counts on the first push", func(_, c map[string]any) {
+			appendRule(c, "security-scan", 4242)
+			appendRun(c, inSuite(stagingCheckRun(90, "security-scan", 4242, "completed", "success"), 11))
+		}, 0, "listed checks" + at + ": ci-ok, security-scan"},
+		{"a later push's status cannot be told from an earlier push's", func(r, c map[string]any) {
+			r["run"].(map[string]any)["head_branch"] = push2
+			c["actions_runs"] = []any{stagingActionsRun(101, push2, stagingChecksSuite)}
+			r["staging_checks"] = []any{"ci-ok", "lint"}
+			c["statuses"] = []any{stagingStatus(75, "lint", "success", stagingChecksSHA)}
+		}, 3, "listed check lint cannot be told from an earlier push's" + at +
+			": run 101 is push 2 of its staging, and a single run's record holds no time of that push; the window (--ref-prefix) reads it from the journal"},
+		{"a later push's Actions checks count by their branch", func(r, c map[string]any) {
+			r["run"].(map[string]any)["head_branch"] = push2
+			c["actions_runs"] = []any{stagingActionsRun(101, push2, stagingChecksSuite), stagingActionsRun(100, stagingChecksBranch, 6)}
+			appendRun(c, inSuite(stagingCheckRun(5, "ci-ok", 15368, "completed", "failure"), 6))
+		}, 0, "listed checks" + at + ": ci-ok"},
+		{"the Actions runs at the commit were not read", func(_, c map[string]any) { delete(c, "actions_runs") }, 3,
+			"the checks" + at + " were not read, so the verdict of spec R21 is unread: the record lacks the rules, the check runs, the statuses or the Actions runs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := writeStagingChecksRecord(t, tc.edit)
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"staging", "--from-file", path}, &stdout, &stderr)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
+		})
+	}
+}
+
+// stagingChecksHandler serves the default branch, its rules, and the check runs, statuses and
+// Actions runs at the staging commit from checks, and the rest of the staging read from the fixture.
 func stagingChecksHandler(t *testing.T, fixture stagingRecord, checks map[string]any) http.HandlerFunc {
 	t.Helper()
 	rest := stagingLiveHandler(t, fixture)
@@ -214,6 +381,12 @@ func stagingChecksHandler(t *testing.T, fixture stagingRecord, checks map[string
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(runs), "check_runs": runs})
 		case "/repos/acme/widgets/commits/" + stagingChecksSHA + "/statuses":
 			_ = json.NewEncoder(w).Encode(checks["statuses"])
+		case "/repos/acme/widgets/actions/runs":
+			if r.URL.Query().Get("head_sha") != stagingChecksSHA || r.URL.Query().Get("branch") != "" {
+				t.Errorf("Actions runs read as %s", r.URL.RawQuery)
+			}
+			runs := checks["actions_runs"].([]any)
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(runs), "workflow_runs": runs})
 		default:
 			rest(w, r)
 		}
@@ -221,9 +394,12 @@ func stagingChecksHandler(t *testing.T, fixture stagingRecord, checks map[string
 }
 
 // TestStagingLiveReadRecordsTheListedChecks: a live read takes the deployment's list from
-// --staging-check, records it with the default branch's rules and the check runs and statuses at
-// the staging commit, and its replay gives the same verdict. --staging-check refuses a check that
-// Dispatch posts itself and a name given twice.
+// --staging-check and its wait for a listed check from --check-wait (the bot's
+// DISPATCH_MERGE_BOT_CHECK_WAIT, 10 minutes by default), records both with the default branch's
+// rules, the check runs, statuses and Actions runs at the staging commit and the time it read them,
+// and its replay gives the same verdict. --staging-check refuses a check that Dispatch posts itself
+// and a name given twice; --check-wait refuses a wait the bot refuses, none or half its stall bound
+// (30 minutes) or more; a replay refuses a --check-wait that differs from the recorded one.
 func TestStagingLiveReadRecordsTheListedChecks(t *testing.T) {
 	t.Parallel()
 	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
@@ -244,6 +420,9 @@ func TestStagingLiveReadRecordsTheListedChecks(t *testing.T) {
 		{"the deployment's list", []string{"--staging-check", "ci-ok"}, 0, "listed checks" + at + ": ci-ok"},
 		{"a check Dispatch posts", []string{"--staging-check", "merge-bot"}, 2, "--staging-check merge-bot: Dispatch posts that check itself"},
 		{"a name given twice", []string{"--staging-check", "ci-ok", "--staging-check", "ci-ok"}, 2, "--staging-check ci-ok is given twice"},
+		{"the deployment's wait", []string{"--check-wait", "14m"}, 1, "listed check lint is absent" + at},
+		{"a wait of half the stall bound", []string{"--check-wait", "15m"}, 2, "--check-wait 15m: the wait must be above zero and shorter than 15m0s"},
+		{"no wait", []string{"--check-wait", "0s"}, 2, "--check-wait 0s: the wait must be above zero and shorter than 15m0s"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -265,12 +444,44 @@ func TestStagingLiveReadRecordsTheListedChecks(t *testing.T) {
 			if replay != code || !strings.Contains(stdout.String()+stderr.String(), tc.want) {
 				t.Fatalf("replay exit %d: %s%s; want the live verdict, exit %d with %q", replay, &stdout, &stderr, code, tc.want)
 			}
+			var recorded struct {
+				CheckWait string `json:"check_wait"`
+				Checks    struct {
+					ReadAt      *time.Time `json:"read_at"`
+					ActionsRuns []any      `json:"actions_runs"`
+				} `json:"checks"`
+			}
+			data, err := os.ReadFile(record)
+			if err == nil {
+				err = json.Unmarshal(data, &recorded)
+			}
+			wait := "10m0s"
+			if slices.Contains(tc.flags, "--check-wait") {
+				wait = "14m0s"
+			}
+			switch {
+			case err != nil:
+				t.Fatal(err)
+			case recorded.CheckWait != wait:
+				t.Errorf("recorded check_wait %q, want %q", recorded.CheckWait, wait)
+			case recorded.Checks.ReadAt == nil || recorded.Checks.ReadAt.IsZero():
+				t.Errorf("the record holds no time of the read of the checks")
+			case len(recorded.Checks.ActionsRuns) != 1:
+				t.Errorf("recorded Actions runs %v, want the staging run's", recorded.Checks.ActionsRuns)
+			}
+			stdout.Reset()
+			stderr.Reset()
+			other := run(t.Context(), []string{"staging", "--from-file", record, "--check-wait", "12m"}, &stdout, &stderr)
+			if text := stdout.String() + stderr.String(); other != 3 || !strings.Contains(text, "--check-wait 12m0s differs from the recorded wait "+wait) {
+				t.Fatalf("replay with another --check-wait: exit %d: %s; want UNKNOWN naming the recorded wait", other, text)
+			}
 		})
 	}
 }
 
-// writeWindowChecksRecord writes the window fixture with the checks at each run's commit: the rules
-// require ci from GitHub Actions, and the run's ci job is the check run of that name. edit changes
+// writeWindowChecksRecord writes the window fixture with the checks at each run's commit, read on
+// 21 December: the rules require ci from GitHub Actions, and the run's ci job is the check run of
+// that name in the run's check suite (the run's id), from the run's start to its end. edit changes
 // the checks of a run, by its ID.
 func writeWindowChecksRecord(t *testing.T, edit func(checks map[int64]map[string]any)) string {
 	t.Helper()
@@ -289,16 +500,24 @@ func writeWindowChecksRecordOf(t *testing.T, editRecord func(record map[string]a
 	for _, rawPush := range record["pushes"].([]any) {
 		for _, rawRun := range rawPush.(map[string]any)["runs"].([]any) {
 			r := rawRun.(map[string]any)
-			head := r["run"].(map[string]any)["head_sha"]
+			run := r["run"].(map[string]any)
+			head, _ := run["head_sha"].(string)
+			id, _ := run["id"].(float64)
 			runs := []any{}
 			for _, rawJob := range r["jobs"].([]any) {
 				j := rawJob.(map[string]any)
-				runs = append(runs, map[string]any{"id": j["id"], "name": j["name"], "head_sha": head, "status": j["status"],
-					"conclusion": j["conclusion"], "app": map[string]any{"id": 15368}})
+				conclusion, _ := j["conclusion"].(string)
+				status, _ := j["status"].(string)
+				name, _ := j["name"].(string)
+				jobID, _ := j["id"].(float64)
+				started, _ := run["created_at"].(string)
+				completed, _ := run["updated_at"].(string)
+				runs = append(runs, windowCheckRun(int(jobID), name, head, 15368, int(id), status, conclusion, started, completed))
 			}
-			c := map[string]any{"branch": "main", "rules": stagingRules("ci", 15368), "check_runs": runs, "statuses": []any{}}
+			branch, _ := run["head_branch"].(string)
+			c := map[string]any{"branch": "main", "rules": stagingRules("ci", 15368), "read_at": "2026-12-21T00:00:00Z", "check_runs": runs,
+				"statuses": []any{}, "actions_runs": []any{windowActionsRun(int(id), branch, head)}}
 			r["checks"] = c
-			id, _ := r["run"].(map[string]any)["id"].(float64)
 			checks[int64(id)] = c
 		}
 	}
@@ -316,9 +535,29 @@ func writeWindowChecksRecordOf(t *testing.T, editRecord func(record map[string]a
 	return path
 }
 
+// windowCheckRun is a check run at sha as GitHub gives it, in check suite suite, started at started
+// and, where it has a conclusion, completed at completed.
+func windowCheckRun(id int, name, sha string, app, suite int, status, conclusion, started, completed string) map[string]any {
+	run := map[string]any{"id": id, "name": name, "head_sha": sha, "status": status, "app": map[string]any{"id": app},
+		"check_suite": map[string]any{"id": suite}, "started_at": started}
+	if conclusion != "" {
+		run["conclusion"], run["completed_at"] = conclusion, completed
+	}
+	return run
+}
+
+// windowActionsRun is the window run id at sha as GitHub's list of the Actions runs at a commit
+// gives it: on branch, with its id for its check suite.
+func windowActionsRun(id int, branch, sha string) map[string]any {
+	return map[string]any{"id": id, "head_branch": branch, "head_sha": sha, "check_suite_id": id}
+}
+
 // TestStagingWindowComparesTheJournalVerdictWithTheListedChecks: in a window, the verdict the bot's
 // journal records for a staging that a run gives is compared with spec R21's reading at the commit
-// of the run the staging ended on, not with the run's ci job.
+// of the run the staging ended on, not with the run's ci job: the checks as they stood at the
+// journal's time of the verdict (ended_at), by each check run's start and end and each status's
+// time, where the checks were read after that time. S1 passed at 01:40 on run 9001, whose ci ran
+// from 01:01:07 to 01:35.
 func TestStagingWindowComparesTheJournalVerdictWithTheListedChecks(t *testing.T) {
 	t.Parallel()
 	red := strings.Repeat("a2", 20)
@@ -331,18 +570,43 @@ func TestStagingWindowComparesTheJournalVerdictWithTheListedChecks(t *testing.T)
 		{"the window's checks agree with its verdicts", nil, 0, "verdicts: passed 1, splits 1"},
 		{"a passed staging whose other listed check failed", func(checks map[int64]map[string]any) {
 			appendRule(checks[9001], "security-scan", 4242)
-			appendRun(checks[9001], map[string]any{"id": 90, "name": "security-scan", "head_sha": windowSHA, "status": "completed",
-				"conclusion": "failure", "app": map[string]any{"id": 4242}})
+			appendRun(checks[9001], windowCheckRun(90, "security-scan", windowSHA, 4242, 1, "completed", "failure", "2026-12-20T01:02:00Z", "2026-12-20T01:30:00Z"))
 		}, 1, "the journal records staging " + windowS1 + "'s verdict passed, but run 9001's commit has no pass by its listed checks: " +
 			"listed check security-scan failed at staging commit " + windowSHA},
 		{"a split staging whose listed checks passed", func(checks map[int64]map[string]any) {
 			checks[9003]["rules"] = stagingRules("lint", 15368)
-			checks[9003]["check_runs"] = []any{map[string]any{"id": 93, "name": "lint", "head_sha": red, "status": "completed",
-				"conclusion": "success", "app": map[string]any{"id": 15368}}}
+			checks[9003]["check_runs"] = []any{windowCheckRun(93, "lint", red, 15368, 9003, "completed", "success", "2026-12-20T02:11:00Z", "2026-12-20T02:40:00Z")}
 		}, 1, "the journal records staging " + windowS2 + "'s verdict splits, but every listed check passed at run 9003's commit " + red},
 		{"a passed staging whose listed check still runs", func(checks map[int64]map[string]any) {
-			checks[9001]["check_runs"].([]any)[0].(map[string]any)["status"] = "in_progress"
-		}, 3, "the verdict of staging " + windowS1 + " is unread at run 9001's commit: listed check ci still runs"},
+			check := checks[9001]["check_runs"].([]any)[0].(map[string]any)
+			check["status"] = "in_progress"
+			delete(check, "conclusion")
+			delete(check, "completed_at")
+		}, 1, "the journal records staging " + windowS1 + "'s verdict passed, but run 9001's commit has no pass by its listed checks: " +
+			"listed check ci still runs at staging commit " + windowSHA + ": check run 79001 of App 15368 is in_progress"},
+		{"a passed staging whose listed check ended after its verdict", func(checks map[int64]map[string]any) {
+			checks[9001]["check_runs"].([]any)[0].(map[string]any)["completed_at"] = "2026-12-20T01:45:00Z"
+		}, 1, "the journal records staging " + windowS1 + "'s verdict passed, but run 9001's commit has no pass by its listed checks: " +
+			"listed check ci had not ended by 2026-12-20T01:40:00Z at staging commit " + windowSHA + ": check run 79001 of App 15368 completed at 2026-12-20T01:45:00Z"},
+		{"a passed staging whose listed check started after its verdict", func(checks map[int64]map[string]any) {
+			check := checks[9001]["check_runs"].([]any)[0].(map[string]any)
+			check["started_at"], check["completed_at"] = "2026-12-20T01:41:00Z", "2026-12-20T01:45:00Z"
+		}, 1, "the journal records staging " + windowS1 + "'s verdict passed, but run 9001's commit has no pass by its listed checks: " +
+			"listed check ci is absent at staging commit " + windowSHA + " by 2026-12-20T01:40:00Z"},
+		{"a re-run after the verdict does not count", func(checks map[int64]map[string]any) {
+			appendRun(checks[9001], windowCheckRun(80001, "ci", windowSHA, 15368, 9001, "completed", "failure", "2026-12-20T02:00:00Z", "2026-12-20T02:10:00Z"))
+		}, 0, "verdicts: passed 1, splits 1"},
+		{"the checks were read before the verdict", func(checks map[int64]map[string]any) {
+			checks[9001]["read_at"] = "2026-12-20T01:00:00Z"
+		}, 3, "the verdict of staging " + windowS1 + " is unread at run 9001's commit: the checks at staging commit " + windowSHA +
+			" were read at 2026-12-20T01:00:00Z, before the journal's time of the verdict 2026-12-20T01:40:00Z"},
+		{"a record without the time of its read", func(checks map[int64]map[string]any) {
+			delete(checks[9001], "read_at")
+		}, 3, "the verdict of staging " + windowS1 + " is unread at run 9001's commit: the record holds no time of the read of the checks at staging commit " + windowSHA},
+		{"a check run without its start time", func(checks map[int64]map[string]any) {
+			delete(checks[9001]["check_runs"].([]any)[0].(map[string]any), "started_at")
+		}, 3, "the verdict of staging " + windowS1 + " is unread at run 9001's commit: the checks at staging commit " + windowSHA +
+			" at the journal's time of the verdict 2026-12-20T01:40:00Z are unread: check run 79001 records no start time"},
 		{"a passed staging whose listed check ran on another commit", func(checks map[int64]map[string]any) {
 			for _, raw := range checks[9001]["check_runs"].([]any) {
 				raw.(map[string]any)["head_sha"] = stagingOtherSHA
@@ -395,19 +659,26 @@ func windowJournalOf(t *testing.T, record map[string]any, id string) map[string]
 // split it. Such a verdict is a FAIL, and UNKNOWN while a listed check still runs. The bot's one
 // failure without a failed check is a run that ended at a job's time limit: cancelled, with a job
 // timed_out, where no listed check still runs and not every one passed (mergebot
-// judgeStagingChecksRun's stored timeout). Staging S2 ended on run 9003, and the rules require ci
-// and lint from GitHub Actions at its commit.
+// judgeStagingChecksRun's stored timeout). The checks are those of the push the staging ended on, as
+// they stood at the journal's time of the verdict (mergebot.pushChecks): staging S2 ended with
+// splits at 02:50 on run 9003, of its second push, intended at 02:10, and the rules require ci and
+// lint from GitHub Actions at its commit. A check still running then, or one that failed only later,
+// is no failure the bot saw; an Actions check of the first push's branch (run 9002), and another
+// App's check or a status from before the second push, are not the push's.
 func TestStagingWindowFailedVerdictNeedsAFailedListedCheck(t *testing.T) {
 	t.Parallel()
 	at := " at staging commit " + windowRedSHA
 	noFailure := func(verdict string) string {
 		return "the journal records staging " + windowS2 + "'s verdict " + verdict + ", but no listed check failed at run 9003's commit " + windowRedSHA + ": "
 	}
-	// checksAt9003 sets the ci and lint check runs at S2's commit; an empty conclusion leaves the
-	// check out, and "in_progress" leaves it running.
+	const push1 = "automation/merge-bot/" + windowS2 + "/1"
+	const push2 = "automation/merge-bot/" + windowS2 + "/2"
+	// checksAt9003 sets the ci and lint check runs at S2's commit, in run 9003's check suite from
+	// 02:11 to 02:40; an empty conclusion leaves the check out, and "in_progress" leaves it running.
 	checksAt9003 := func(ci, lint string) func(checks map[int64]map[string]any) {
 		return func(checks map[int64]map[string]any) {
 			checks[9003]["rules"] = stagingRules("ci", 15368, "lint", 15368)
+			checks[9003]["actions_runs"] = []any{windowActionsRun(9002, push1, windowRedSHA), windowActionsRun(9003, push2, windowRedSHA)}
 			runs := []any{}
 			for _, check := range []struct {
 				id               int
@@ -416,15 +687,25 @@ func TestStagingWindowFailedVerdictNeedsAFailedListedCheck(t *testing.T) {
 				switch check.conclusion {
 				case "":
 				case "in_progress":
-					runs = append(runs, map[string]any{"id": check.id, "name": check.name, "head_sha": windowRedSHA, "status": "in_progress",
-						"app": map[string]any{"id": 15368}})
+					runs = append(runs, windowCheckRun(check.id, check.name, windowRedSHA, 15368, 9003, "in_progress", "", "2026-12-20T02:11:00Z", ""))
 				default:
-					runs = append(runs, map[string]any{"id": check.id, "name": check.name, "head_sha": windowRedSHA, "status": "completed",
-						"conclusion": check.conclusion, "app": map[string]any{"id": 15368}})
+					runs = append(runs, windowCheckRun(check.id, check.name, windowRedSHA, 15368, 9003, "completed", check.conclusion, "2026-12-20T02:11:00Z", "2026-12-20T02:40:00Z"))
 				}
 			}
 			checks[9003]["check_runs"] = runs
 		}
+	}
+	// and applies edit to the checks at S2's commit after checksAt9003.
+	and := func(first func(checks map[int64]map[string]any), edit func(c map[string]any)) func(checks map[int64]map[string]any) {
+		return func(checks map[int64]map[string]any) {
+			first(checks)
+			edit(checks[9003])
+		}
+	}
+	statusAt := func(context, state, at string) map[string]any {
+		status := stagingStatus(95, context, state, windowRedSHA)
+		status["created_at"] = at
+		return status
 	}
 	verdict := func(v string) func(record map[string]any) {
 		return func(record map[string]any) { windowJournalOf(t, record, windowS2)["verdict"] = v }
@@ -445,8 +726,29 @@ func TestStagingWindowFailedVerdictNeedsAFailedListedCheck(t *testing.T) {
 		{"a group that lands with lint absent", verdict("lands"), checksAt9003("success", ""), 1, noFailure("lands") + "listed check lint is absent" + at},
 		{"a group that leaves with lint cancelled", verdict("leaves"), checksAt9003("success", "cancelled"), 1, noFailure("leaves") + "listed check lint ended with no result" + at},
 		{"an unknown cause with both skipped", verdict("unknown"), checksAt9003("skipped", "skipped"), 1, noFailure("unknown") + "no listed check ended with success" + at},
-		{"ci passed and lint still runs", nil, checksAt9003("success", "in_progress"), 3,
-			"the verdict of staging " + windowS2 + " is unread at run 9003's commit: listed check lint still runs" + at},
+		{"ci passed and lint still runs", nil, checksAt9003("success", "in_progress"), 1, noFailure("splits") + "listed check lint still runs" + at},
+		{"lint failed after the verdict", nil, and(checksAt9003("success", "failure"), func(c map[string]any) {
+			c["check_runs"].([]any)[1].(map[string]any)["completed_at"] = "2026-12-20T02:55:00Z"
+		}), 1, noFailure("splits") + "listed check lint had not ended by 2026-12-20T02:50:00Z" + at + ": check run 93 of App 15368 completed at 2026-12-20T02:55:00Z"},
+		{"the failed ci ran for the first push", nil, and(checksAt9003("", "success"), func(c map[string]any) {
+			appendRun(c, windowCheckRun(79002, "ci", windowRedSHA, 15368, 9002, "completed", "failure", "2026-12-20T02:01:10Z", "2026-12-20T02:03:00Z"))
+		}), 1, noFailure("splits") + "listed check ci is absent" + at},
+		{"another App's failure from before the push", nil, and(checksAt9003("success", "success"), func(c map[string]any) {
+			appendRule(c, "security-scan", 4242)
+			appendRun(c, windowCheckRun(90, "security-scan", windowRedSHA, 4242, 1, "completed", "failure", "2026-12-20T02:05:00Z", "2026-12-20T02:06:00Z"))
+		}), 1, noFailure("splits") + "listed check security-scan is absent" + at},
+		{"another App's failure for the push", nil, and(checksAt9003("success", "success"), func(c map[string]any) {
+			appendRule(c, "security-scan", 4242)
+			appendRun(c, windowCheckRun(90, "security-scan", windowRedSHA, 4242, 1, "completed", "failure", "2026-12-20T02:20:00Z", "2026-12-20T02:30:00Z"))
+		}), 0, "verdicts: passed 1, splits 1"},
+		{"a failed status from before the push", nil, and(checksAt9003("success", "success"), func(c map[string]any) {
+			appendRule(c, "legacy", 0)
+			c["statuses"] = []any{statusAt("legacy", "failure", "2026-12-20T02:05:00Z")}
+		}), 1, noFailure("splits") + "listed check legacy is absent" + at},
+		{"a failed status set for the push", nil, and(checksAt9003("success", "success"), func(c map[string]any) {
+			appendRule(c, "legacy", 0)
+			c["statuses"] = []any{statusAt("legacy", "failure", "2026-12-20T02:20:00Z")}
+		}), 0, "verdicts: passed 1, splits 1"},
 		{"the run ended at a job's time limit", func(record map[string]any) {
 			r := windowRunMap(t, record, 9003)
 			r["run"].(map[string]any)["conclusion"] = "cancelled"

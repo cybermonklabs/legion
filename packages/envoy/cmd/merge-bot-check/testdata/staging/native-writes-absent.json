@@ -1,4 +1,5 @@
 {
+  "check_wait": "10m0s",
   "bot": {
     "login": "legion-implementer[bot]",
     "id": 343353655
@@ -7,6 +8,7 @@
   "repo": "acme/widgets",
   "expected_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "run": {
+    "updated_at": "2026-12-20T10:10:00Z",
     "id": 101,
     "event": "push",
     "path": ".github/workflows/ci.yaml",
@@ -121,6 +123,7 @@
         }
       }
     ],
+    "read_at": "2026-12-20T11:00:00Z",
     "check_runs": [
       {
         "id": 1,
@@ -131,6 +134,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 101
         }
       },
       {
@@ -142,6 +148,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 101
         }
       },
       {
@@ -153,6 +162,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 101
         }
       },
       {
@@ -164,6 +176,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 101
         }
       },
       {
@@ -175,6 +190,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 101
         }
       },
       {
@@ -186,9 +204,20 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 101
         }
       }
     ],
-    "statuses": []
+    "statuses": [],
+    "actions_runs": [
+      {
+        "id": 101,
+        "head_branch": "automation/merge-bot/019b0234-1234-7000-8000-000000000001/1",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "check_suite_id": 101
+      }
+    ]
   }
 }

@@ -1,4 +1,5 @@
 {
+  "check_wait": "10m0s",
   "bot": {
     "login": "legion-implementer[bot]",
     "id": 343353655
@@ -824,6 +825,7 @@
         }
       }
     ],
+    "read_at": "2026-12-16T02:00:00Z",
     "check_runs": [
       {
         "id": 153004624720,
@@ -834,6 +836,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -845,6 +850,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -856,6 +864,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -867,6 +878,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -878,6 +892,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -889,6 +906,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -900,6 +920,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -911,6 +934,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -922,6 +948,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -933,6 +962,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -944,6 +976,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -955,6 +990,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -966,6 +1004,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -977,6 +1018,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -988,6 +1032,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -999,6 +1046,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -1010,6 +1060,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -1021,6 +1074,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -1032,6 +1088,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -1043,6 +1102,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -1054,6 +1116,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -1065,6 +1130,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -1076,6 +1144,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -1087,6 +1158,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -1098,6 +1172,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -1109,6 +1186,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -1120,6 +1200,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -1131,6 +1214,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -1142,6 +1228,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -1153,6 +1242,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -1164,6 +1256,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -1175,6 +1270,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -1186,6 +1284,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -1197,6 +1298,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -1208,6 +1312,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -1219,6 +1326,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -1230,6 +1340,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -1241,6 +1354,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -1252,6 +1368,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -1263,6 +1382,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -1274,6 +1396,9 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       },
       {
@@ -1285,9 +1410,20 @@
         "completed_at": null,
         "app": {
           "id": 15368
+        },
+        "check_suite": {
+          "id": 49673787694
         }
       }
     ],
-    "statuses": []
+    "statuses": [],
+    "actions_runs": [
+      {
+        "id": 49673787694,
+        "head_branch": "automation/merge-bot/01a27c07-68e6-7ac9-abde-a0cf119e0427/1",
+        "head_sha": "bcc5aa37aff231ce9fbf9b7d724788258aaf8f4e",
+        "check_suite_id": 49673787694
+      }
+    ]
   }
 }

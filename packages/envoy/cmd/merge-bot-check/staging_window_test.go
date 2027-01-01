@@ -471,6 +471,7 @@ type windowStandIn struct {
 	hiddenJobs  int
 	partialRuns bool
 	hiddenRuns  int
+	rulesReads  int
 }
 
 func (s *windowStandIn) handler(t *testing.T, fixture stagingWindowRecord) http.HandlerFunc {
@@ -566,6 +567,9 @@ func (s *windowStandIn) handler(t *testing.T, fixture stagingWindowRecord) http.
 		case r.URL.Path == "/repos/acme/widgets":
 			_ = json.NewEncoder(w).Encode(map[string]any{"full_name": "acme/widgets", "default_branch": "main"})
 		case r.URL.Path == "/repos/acme/widgets/rules/branches/main":
+			s.mu.Lock()
+			s.rulesReads++
+			s.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(rules)
 		case strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/commits/") && strings.HasSuffix(r.URL.Path, "/check-runs"):
 			sha := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/repos/acme/widgets/commits/"), "/check-runs")
@@ -746,6 +750,9 @@ func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 			}
 			if !slices.Equal(standIn.runsReads, wantRuns) {
 				t.Errorf("runs read at %v, want each window push's branch and commit %v", standIn.runsReads, wantRuns)
+			}
+			if standIn.rulesReads != 1 {
+				t.Errorf("the default branch's rules read %d times, want once for the window", standIn.rulesReads)
 			}
 			data, err := os.ReadFile(record)
 			if err != nil {
