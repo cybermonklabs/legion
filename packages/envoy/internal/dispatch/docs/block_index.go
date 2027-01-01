@@ -229,7 +229,7 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 		liveAhead = liveAheadDocuments{}
 	}
 	after := cursors.Documents
-	tick := BlockIndexTick{Cursor: BlockIndexCursors{Documents: after}}
+	tick := BlockIndexTick{Cursor: BlockIndexCursors{Documents: after, Owed: cursors.Owed}}
 	eventsFull, debt, err := s.readEventsAfterCursor(ctx, &tick)
 	switch {
 	case ctx.Err() != nil:
@@ -351,7 +351,7 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 		len(itemBlocks) == blockIndexItemBatch || len(texts) == blockIndexItemBatch ||
 		windowsFull || tick.Retired > 0 || eventsFull
 
-	if tick.Cursor.Owed = cursors.Owed; !cursors.Owed.stands(time.Now()) {
+	if !tick.Cursor.Owed.stands(time.Now()) {
 		if tick.Cursor.Owed, err = s.countOwed(ctx); err != nil {
 			return tick, err
 		}

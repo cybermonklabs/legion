@@ -438,7 +438,11 @@ func (s *Service) runReferenceExcerptReconciliation(ctx context.Context, leases 
 			if !marked {
 				marked = s.markStaleExcerpts(ctx)
 			}
-			return s.reconcileExcerptPass(ctx, schedule)
+			next := s.reconcileExcerptPass(ctx, schedule)
+			if retry := s.clock.Now().Add(schedule.retryBase); !marked && (next.IsZero() || retry.Before(next)) {
+				return retry
+			}
+			return next
 		},
 	})
 }

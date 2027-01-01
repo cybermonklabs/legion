@@ -151,4 +151,11 @@ func TestASlowCountOfTheOwedWorkStandsForSomeTicks(t *testing.T) {
 			t.Errorf("%s: the tick reports %d owed documents and hands on %d, want %d", name, tick.OwedDocuments, tick.Cursor.Owed.documents, tc.want)
 		}
 	}
+
+	slow := OwedCount{documents: before, took: time.Minute, countedAt: time.Now()}
+	ended, end := context.WithCancel(t.Context())
+	end()
+	if tick, err := service.ReconcileBlockIndex(ended, BlockIndexCursors{Owed: slow}, liveAheadDocuments{}); err == nil || tick.Cursor.Owed != slow {
+		t.Errorf("a tick that ended with %v hands on the count %+v, want an error and the count it was given, %+v", err, tick.Cursor.Owed, slow)
+	}
 }
