@@ -4522,7 +4522,7 @@ The mention's intent keeps that cause in `last_error` however it ends, beside wh
 The cause also stays in the row while a later try is on its way, since a batch can decide another copy of the comment meanwhile (`stampTry`).
 A try at the role service puts that service's own cause (`rolesend.UnconfirmedCause`) in the place of one of the listener's, and a try that sent nothing puts the listener's back.
 Where no earlier answer was lost, a try that is on its way has no cause in its row, and neither has one that Dispatch stopped before its record: `loadEventIntents` tells them apart, since it reads the row before the batch's own tries.
-A tried row without a cause means that a send began and that nothing was recorded after it, and nothing else (`rolesend.EarlierCause`).
+A tried row without a cause means that a send may have begun and that nothing was recorded after it, and nothing else (`rolesend.EarlierCause`).
 So a try that sends nothing, since nobody holds the role or its holder lacks the mode, writes its cause together with its time (`stampTry`).
 Each other copy of that comment therefore goes out under the mention's key, to whichever session it is bound: a session that has the mention drops the copy, and one that has not gets it once (`decideRoleIntentCopy`, `decidePostIntentCopy`).
 That holds for a mention of the copy's own event alone, since an edit's copy has another text.
@@ -4561,7 +4561,7 @@ build left once their hour has ended (`postUndeliveredNotes`), through the issue
 writer (`api.Background.PostSystemMessage`), under an id derived from the issue, the role, the
 moment the hour began and the events it names, so a post made again writes no second message.
 
-An `unresponsive` holder's event stays pending and is retried, as a read that failed is, until that
+At `listener` an `unresponsive` holder's event stays pending and is retried, as a read that failed is, until that
 session answers or its record passes the gone horizon: a copy kept for it would spend one of
 those three keeps on a session that is still alive. The outbox raises no exception.
 Within either storage form, that forward is stored only: one copy on the holder's subject under the logical id `bus.ForwardMsgID` makes from the forward's dedupe key and the holder's agent subject, whichever of the two subjects the copy is stored on.

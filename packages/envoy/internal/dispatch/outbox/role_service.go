@@ -82,7 +82,7 @@ func (f *roleForward) answerLost() bool {
 		return false
 	}
 	answered := f.service.answered.Load()
-	return answered != nil && answered.Reason == rolesend.MaybeStored
+	return answered != nil && answered.MayBeStored()
 }
 
 func awaitForward(ctx context.Context, forward *roleForward, answer <-chan error) error {

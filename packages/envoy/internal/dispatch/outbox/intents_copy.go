@@ -68,12 +68,12 @@ func decidePostIntentCopy(
 	}
 	seenOfEvent := map[string]bool{}
 	taken, pending := false, false
-	var lost, failed settledMention
+	var settled settledMention
 	for _, read := range attempts {
 		comes, err := keptMentionComesTo(ctx, deps, read, sessionID)
 		taken, pending = taken || comes, pending || err != nil
 		if read.mayHaveArrived && read.ofEvent {
-			lost = lost.orBetter(read.settledFor(sessionID, mentionLost))
+			settled = settled.orBetter(read.settledFor(sessionID, mentionLost))
 		}
 		if read.state == model.DeliveryStatePending && copyWaitsForIntentAttempt(ctx, deps, read, sessionID) {
 			pending = true
@@ -87,7 +87,7 @@ func decidePostIntentCopy(
 		if read.ofEvent && !seenOfEvent[read.target] {
 			seenOfEvent[read.target] = true
 			if read.state == model.DeliveryStateFailed {
-				failed = failed.orBetter(read.settledFor(sessionID, mentionFailed))
+				settled = settled.orBetter(read.settledFor(sessionID, mentionFailed))
 			}
 		}
 	}
@@ -96,10 +96,8 @@ func decidePostIntentCopy(
 		return true, "", nil
 	case pending:
 		return false, "", errIntentCopyWaits
-	case lost.target != "":
-		return false, lost.heldKey(deps, commentID, sessionID), nil
-	case failed.target != "":
-		return false, failed.heldKey(deps, commentID, sessionID), nil
+	case settled.target != "":
+		return false, settled.heldKey(deps, commentID, sessionID), nil
 	}
 	return false, "", nil
 }
@@ -408,15 +406,16 @@ func decideRoleIntentCopy(
 				choose(holder, read, mentionLost)
 			}
 		}
-		if read.sessionID == nil && holder != "" && read.target == "role:"+role && read.state == model.DeliveryStateFailed {
-			read.sessionID = &holder
+		named := read.sessionID
+		if named == nil && holder != "" && read.target == "role:"+role && read.state == model.DeliveryStateFailed {
+			named = &holder
 		}
 		switch {
-		case read.sessionID == nil:
+		case named == nil:
 		case taken:
-			choose(*read.sessionID, read, mentionDelivered)
+			choose(*named, read, mentionDelivered)
 		case read.state == model.DeliveryStateFailed && read.ofEvent:
-			choose(*read.sessionID, read, mentionFailed)
+			choose(*named, read, mentionFailed)
 		}
 	}
 	if pending {

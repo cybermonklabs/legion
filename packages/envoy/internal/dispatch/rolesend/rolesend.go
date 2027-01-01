@@ -137,6 +137,9 @@ const (
 	Ended Decision = "ended"
 )
 
+// MayBeStored says that nobody knows the end of the try, so its message may have arrived.
+func (a Answer) MayBeStored() bool { return a.Reason == MaybeStored }
+
 // LacksRight says that Envoy refused a message for a right that Dispatch lacks. That is a fault of the
 // deployment, and must end no message.
 func (a Answer) LacksRight() bool {
@@ -262,7 +265,7 @@ type End struct {
 // for, and the word stands in Why alone.
 func TellAnswer(kept string, answer Answer) Account {
 	last := Words(answer.Reason)
-	if answer.Reason == MaybeStored {
+	if answer.MayBeStored() {
 		last = UnconfirmedCause
 	}
 	if answer.Outcome != EndedByEnvoy {
@@ -287,9 +290,9 @@ func TellExpiry(kept string, forwardUnconfirmed bool) Account {
 	return Tell(kept, Words(expired))
 }
 
-// EarlierCause is what is known of intent's tries before this one. A tried intent with no last error means that
-// a send began and that nothing was recorded after it, and nothing else, so its post may have arrived. Every
-// other way to that row writes the cause with the try's time.
+// EarlierCause is what is known of the tries before this one of intent, which is for a role. A tried one with no
+// last error means that a send may have begun and that nothing was recorded after it, and nothing else, so its
+// post may have arrived. Every other way to that row writes the cause with the try's time.
 func EarlierCause(intent model.DeliveryIntent) string {
 	if intent.LastError != nil && *intent.LastError != "" {
 		return *intent.LastError

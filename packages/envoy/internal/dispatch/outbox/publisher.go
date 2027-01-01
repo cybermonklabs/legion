@@ -448,7 +448,7 @@ func scanBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID) (ba
 // What an owner's own settle came to is the batch's too: its published events are counted, and
 // an event it released reports the batch blocked, so the scan stops after it (Outbox.scan,
 // batchResult.blocked). A release settled early is no different from one the final settle
-// writes - the event moved nowhere and is due again at once - so the owner it released keeps
+// writes - the event is due again at once - so the owner it released keeps
 // its lane to the batch's end, where the lanes of the final settle's owners go back as well,
 // rather than giving it back with the wake an owner settled early gives (lanes.releaseEarly).
 // A batch that kept such a release to itself, or woke the scan on it, would have that scan read
@@ -812,8 +812,8 @@ const (
 	// mention cannot run the event to its dead-letter count.
 	blocked outcomeState = "blocked"
 	// released: the event was not tried to the end, because NATS was unreachable, the
-	// connection was replaced or the process is stopping, so it is due again at once, with no
-	// attempt counted.
+	// connection was replaced or the process is stopping, so it is due again at once. It counts an
+	// attempt only where the role service's answer was lost.
 	released outcomeState = "released"
 	// owedAgain: the event was not due, and the batch read its destinations only to hold its
 	// owner's later events back (planChains); the record writes what it owes now (owed_keys) and

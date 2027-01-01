@@ -108,6 +108,10 @@ func (s *Server) tryIntent(
 	}
 	if !state.done {
 		intent.FirstTriedAt = state.firstTried
+		// relayIntent gives an unreadable intent its cause, which no row holds.
+		if !endUnreadable {
+			intent.LastError = state.lastError
+		}
 	}
 	switch {
 	case state.laterRelease:
@@ -187,13 +191,14 @@ func (s *Server) tryIntent(
 		return s.settlePastBoundIntent(ctx, intent, attempt, state, now, fence)
 	}
 	sendBy := beforeClock.Add(limit.Sub(now))
-	try, err := s.stampTry(ctx, intent, state.firstTried, outcome, prepared.throughRoleService)
+	try, err := s.stampTry(ctx, intent, outcome, prepared.throughRoleService)
 	if err != nil || try == nil {
 		if undoErr := attempt.undoStopped(ctx, fence); undoErr != nil {
 			return model.IntentOutcome{}, undoErr
 		}
 		return model.IntentOutcome{LeftToLaterRelease: err == nil}, err
 	}
+	// intent keeps what the tries before this one left, which rolesend.EarlierCause reads from it.
 	state.firstTried = &try.firstTried
 	now, err = s.relayNow(ctx)
 	if err != nil {
@@ -279,14 +284,12 @@ func (s *Server) endUnsentTry(
 ) (model.IntentOutcome, error) {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), unsentTryCleanup)
 	defer cancel()
-	if try.isFirst || try.newCause {
-		if err := s.undoStamp(cleanup, intent.ID, try, fence); err != nil {
+	if intent.FirstTriedAt == nil || try.newCause {
+		if err := s.undoStamp(cleanup, intent, try, fence); err != nil {
 			return model.IntentOutcome{}, err
 		}
 	}
-	if try.isFirst {
-		state.firstTried = nil
-	}
+	state.firstTried = intent.FirstTriedAt
 	if err := attempt.undoStopped(cleanup, fence); err != nil {
 		return model.IntentOutcome{}, err
 	}
@@ -339,6 +342,7 @@ type relayAttemptState struct {
 	refuseReason  string
 	claim         AttemptClaim
 	firstTried    *time.Time
+	lastError     *string
 	connectedOnly bool
 	anyPrivate    bool
 }
@@ -598,15 +602,13 @@ const settleIntentSQL = `
 
 type stampedTry struct {
 	firstTried time.Time
-	isFirst    bool
-	// newCause is whether the stamp changed the intent's last error, which was before.
+	// newCause is whether the stamp changed the intent's last error.
 	newCause bool
-	before   *string
 }
 
 var stampTrySQL = `
 		update delivery_intents set first_tried_at = coalesce(first_tried_at, now()),
-		    last_error = case when $3 then $4 else last_error end
+		    last_error = case when $3 then nullif($4, '') else last_error end
 		where id = $1 and state = 'pending' and first_tried_at is not distinct from $2::timestamptz
 		  and not ` + model.LaterReleaseIntentSQL("delivery_intents") + `
 		returning first_tried_at`
@@ -623,29 +625,29 @@ var stampTrySQL = `
 // the role service puts its own in the place of one of the listener, which a stop then leaves
 // (rolesend.UnconfirmedCause).
 func (s *Server) stampTry(
-	ctx context.Context, intent model.DeliveryIntent, firstTried *time.Time, outcome SendOutcome, throughRoleService bool,
+	ctx context.Context, intent model.DeliveryIntent, outcome SendOutcome, throughRoleService bool,
 ) (*stampedTry, error) {
-	try := stampedTry{isFirst: firstTried == nil, before: intent.LastError}
-	var cause *string
-	switch earlier := core.Deref(intent.LastError); {
+	earlier := core.Deref(intent.LastError)
+	cause := earlier
+	switch {
 	case routeRole(intent.Target) == "":
 	case outcome.failure != "":
-		tried := intent
-		tried.FirstTriedAt = firstTried
-		try.newCause, cause = true, new(intentFailure(tried, outcome))
+		cause = intentFailure(intent, outcome)
 	case rolesend.LastingCause(earlier) == "":
-		try.newCause = earlier != ""
+		cause = ""
 	case throughRoleService:
-		try.newCause, cause = true, new(rolesend.UnconfirmedCause)
+		cause = rolesend.UnconfirmedCause
 	}
-	err := s.Deps.Store.Pool.QueryRow(ctx, stampTrySQL, intent.ID, firstTried, try.newCause, cause).Scan(&try.firstTried)
+	try := stampedTry{newCause: cause != earlier}
+	err := s.Deps.Store.Pool.QueryRow(ctx, stampTrySQL, intent.ID, intent.FirstTriedAt, try.newCause, cause).Scan(&try.firstTried)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	return &try, err
 }
 
-func (s *Server) undoStamp(ctx context.Context, intentID string, try stampedTry, fence model.Fence) error {
+// undoStamp puts back what try's stamp changed of intent, which is as it was before the try.
+func (s *Server) undoStamp(ctx context.Context, intent model.DeliveryIntent, try stampedTry, fence model.Fence) error {
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return err
@@ -656,7 +658,7 @@ func (s *Server) undoStamp(ctx context.Context, intentID string, try stampedTry,
 		set first_tried_at = case when $3 then null else first_tried_at end,
 		    last_error = case when $4 then $5 else last_error end
 		where id = $1 and state = 'pending' and first_tried_at = $2
-	`, intentID, try.firstTried, try.isFirst, try.newCause, try.before); err != nil {
+	`, intent.ID, try.firstTried, intent.FirstTriedAt == nil, try.newCause, intent.LastError); err != nil {
 		return err
 	}
 	if err := fence.Lock(ctx, tx); err != nil {
@@ -863,9 +865,9 @@ func intentClaimMirrorSQL(table, setMore, where, columns, intentParam string) st
 			update delivery_intents
 			set claimed_at = (select claimed_at from att)
 			where id = ` + intentParam + ` and state = 'pending' and exists (select 1 from att)
-			returning first_tried_at
+			returning first_tried_at, last_error
 		)
-		select ` + columns + `, (select first_tried_at from upd) from att`
+		select ` + columns + `, first_tried_at, last_error from att left join upd on true`
 }
 
 func intentClaimHeldHere(intentParam string) string {
