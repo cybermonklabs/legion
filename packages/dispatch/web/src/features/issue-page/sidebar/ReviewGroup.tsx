@@ -1,16 +1,13 @@
 import type { Artifact, IssueDetails } from "@legion/contracts";
 import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/compositions";
 import { type ReactNode, useRef } from "react";
-import { approvalPillClassName } from "../../../components/Pill";
 import { requestedDocument, useWaitingItems } from "../../dashboard/useWaitingItems";
-import { ApprovalChip } from "../../doc/ApprovalChip";
+import { ApprovalChip, ApprovalText, approvalRequested } from "../../doc/ApprovalChip";
 import { ApprovalSteps } from "../../issue/ApprovalSteps";
 import { gatedStepEntries } from "../../issue/gated-steps";
 import { useKeymap } from "../../shell/keymap";
 import { chipOfLostAction, focusedApprovalAction } from "../approval-chip-box";
 import { useFocusKeeper } from "../focus-keeper";
-import { pageChrome } from "../page-structure";
-import { CONTROL_LABELS } from "../page-words";
 import { PROPERTY_LABELS } from "../property-labels";
 import { GROUP_TITLES, groupId, rowMarks } from "./group-parts";
 
@@ -71,7 +68,6 @@ function ReviewRows({
   const stepHoldsPrimaryDocument = entries.some(
     (entry) => entry.document?.id === issue.primary_artifact_id
   );
-  const approval = documentArtifact?.approval;
   return (
     <Property
       label={PROPERTY_LABELS.approval}
@@ -84,12 +80,9 @@ function ReviewRows({
         data-node-words=""
         data-testid="issue-review"
       >
-        {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : approval ===
-            undefined || approval.state === "draft" ? (
-          <span className={approvalPillClassName("draft", "compact")} {...pageChrome}>
-            {CONTROL_LABELS.not_requested}
-          </span>
-        ) : (
+        {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : approvalRequested(
+            documentArtifact.approval
+          ) ? (
           <ApprovalChip
             artifact={documentArtifact}
             keepActionsTogether
@@ -99,6 +92,8 @@ function ReviewRows({
             size="compact"
             variant="header"
           />
+        ) : (
+          <ApprovalText size="page" wrap />
         )}
         {entries.length === 0 ? null : (
           <ApprovalSteps

@@ -8,7 +8,7 @@ import {
   useLayoutEffect,
   useState,
 } from "react";
-import { CONTROL_FACE, CONTROL_TARGET } from "./control-size";
+import { CONTROL_FACE, CONTROL_TARGET, MD_CLEARANCE_FOR_28 } from "./control-size";
 import { usePaletteMark } from "./PaletteScope";
 
 interface ListedTab {
@@ -142,7 +142,7 @@ export function TabList({
     <div
       {...props}
       {...usePaletteMark()}
-      className={`flex min-w-0 flex-wrap items-center gap-0 ${lineBelow ? "border-b border-border" : ""} md:gap-1 md:any-pointer-coarse:gap-x-2 md:any-pointer-coarse:gap-y-4 ${className ?? ""}`}
+      className={`flex min-w-0 flex-wrap items-center gap-0 ${lineBelow ? "border-b border-border" : ""} md:gap-1 md:any-pointer-coarse:gap-x-2 ${MD_CLEARANCE_FOR_28} ${className ?? ""}`}
       onBlur={(event) => {
         onBlur?.(event);
         if (!event.currentTarget.contains(event.relatedTarget)) setStop(undefined);

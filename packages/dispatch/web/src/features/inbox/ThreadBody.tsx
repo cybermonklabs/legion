@@ -20,7 +20,7 @@ import {
 
 import { askRefusals } from "../../api/ask-refusals";
 import { api } from "../../api/client";
-import { agentMessagesQuery, issueQuery } from "../../api/queries";
+import { agentMessagesQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
 import type {
   Actor,
@@ -43,6 +43,7 @@ import { usePaintMark } from "../../components/list/paint-mark";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { QueryError } from "../../components/QueryError";
 import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { usePageIssueQuery } from "../../hooks/usePageIssueQuery";
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -770,7 +771,7 @@ function CommentThreadBody({
 }): ReactNode {
   const { sending } = useSending(threadSendKey(thread.thread_id));
   const issueKey = owner?.kind === "issue" ? owner.issueKey : undefined;
-  const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
+  const issue = useQuery({ ...usePageIssueQuery(issueKey), enabled: issueKey !== undefined });
   const commentsKey = commentQuery(thread.thread_id).queryKey;
   const timing = useInboxOpenRead(commentsKey, DISPATCH_TIMING_GET_ROUTES.comment);
   const comments = useQuery({
@@ -922,7 +923,7 @@ function MessageThreadBody({
   turnActions: TurnActions | undefined;
 }): ReactNode {
   const { sending } = useSending(threadSendKey(thread.thread_id));
-  const issue = useQuery(issueQuery(issueKey));
+  const issue = useQuery(usePageIssueQuery(issueKey));
   const messageKey = messageQuery(issueKey, thread.thread_id).queryKey;
   const timing = useInboxOpenRead(messageKey, DISPATCH_TIMING_GET_ROUTES.issueMessage);
   const messages = useQuery({

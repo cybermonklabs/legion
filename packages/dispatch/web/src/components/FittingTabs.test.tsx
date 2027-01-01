@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
 import { installResizeObserver, type ResizeControl } from "../__tests__/scroll-box";
-import { FittingTabs } from "./FittingTabs";
+import { FittingTabs, TABS_END_ATTRIBUTE } from "./FittingTabs";
 
 const NAMES = ["Alpha", "Bravo", "Charlie", "Delta", "Echo"] as const;
 type Name = (typeof NAMES)[number];
@@ -17,6 +17,7 @@ const NONE: ReadonlySet<Name> = new Set();
 const TAB = 100;
 const MORE = 40;
 const BARE_BUTTON = 30;
+const END = 100;
 
 let room = 0;
 let sizes: ResizeControl;
@@ -25,6 +26,7 @@ let rects: { mockRestore: () => void };
 function widthOf(element: Element): number {
   if (element.getAttribute("role") === "tab") return TAB;
   if (element.matches("[data-tabs-menu-more]")) return MORE;
+  if (element.matches(`[${TABS_END_ATTRIBUTE}]`)) return END;
   if (element.matches("[data-tabs-menu-words]")) {
     return element.textContent === "More" ? MORE : TAB;
   }
@@ -48,7 +50,13 @@ afterEach(() => {
   sizes.restore();
 });
 
-function Row({ asMenu = false, chosen = (_: Name) => {}, inMenu = LAST_TWO, left = () => {} }) {
+function Row({
+  asMenu = false,
+  chosen = (_: Name) => {},
+  end = false,
+  inMenu = LAST_TWO,
+  left = () => {},
+}) {
   const [active, setActive] = useState<Name>("Alpha");
   return (
     <>
@@ -64,7 +72,9 @@ function Row({ asMenu = false, chosen = (_: Name) => {}, inMenu = LAST_TWO, left
           setActive(tab);
         }}
         tabs={TABS}
-      />
+      >
+        {end ? <div {...{ [TABS_END_ATTRIBUTE]: "" }}>Keys</div> : null}
+      </FittingTabs>
       <div aria-labelledby={`view-${active}-tab`} role="tabpanel" />
     </>
   );
@@ -103,6 +113,16 @@ test("tabs that do not fit leave from the end of the row into More, and come bac
 
   resizeTo(room + 1);
   expect(tabNames()).toEqual(["Alpha", "Bravo", "Charlie 7"]);
+});
+
+test("the tabs fit in the room a control at the row's end leaves them", () => {
+  room = 3 * TAB + BARE_BUTTON + MORE + END;
+  render(<Row end inMenu={NONE} />);
+  expect(tabNames()).toEqual(["Alpha", "Bravo", "Charlie 7"]);
+  expect(menuButton()).toHaveTextContent("More");
+
+  resizeTo(room + TAB);
+  expect(tabNames()).toEqual(["Alpha", "Bravo", "Charlie 7", "Delta"]);
 });
 
 test("a row with no tab kept for the menu draws no More while every tab fits", () => {

@@ -19,7 +19,7 @@ import {
 } from "react-router-dom";
 
 import { isReadRefusal } from "../../api/client";
-import { issueCoverageQuery, issueQuery } from "../../api/queries";
+import { issueCoverageQuery, issueQuery, pageIssueRead } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
 import type { Artifact, IssueDetails } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
@@ -27,6 +27,7 @@ import { KeptPanel } from "../../components/KeptPanel";
 import { asksForDocument } from "../../components/list-pane/row-pane-keys";
 import { QueryError } from "../../components/QueryError";
 import { useKeptElement } from "../../components/useKeptElement";
+import { WholeIssueRead } from "../../hooks/usePageIssueQuery";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
 import { useNavigationState, usePageAddress } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -263,10 +264,9 @@ function SpecDocument({
   trees: boolean;
 }): ReactNode {
   const coverage = useQuery(issueCoverageQuery(issueKey, trees));
+  const failed = coverage.isError || coverage.errorUpdatedAt > coverage.dataUpdatedAt;
   const requirements =
-    coverage.isError || coverage.data === undefined
-      ? undefined
-      : (coverage.data.requirements ?? []);
+    failed || coverage.data === undefined ? undefined : (coverage.data.requirements ?? []);
   const live = documentProps.version === undefined;
   const [documentHasWords, setDocumentHasWords] = useState<boolean | undefined>(undefined);
   return (
@@ -277,8 +277,13 @@ function SpecDocument({
         onFirstText={setDocumentHasWords}
         requirementCoverage={{ requirements }}
       />
-      {live && coverage.isError ? (
-        <p className={dangerText}>Could not load the requirement coverage.</p>
+      {live && failed ? (
+        <QueryError
+          error={coverage.error}
+          message="Could not load the requirement coverage."
+          onRetry={() => coverage.refetch()}
+          retrying={coverage.isFetching}
+        />
       ) : null}
       {live && !besideTree && requirements?.length === 0 ? (
         <EmptyState
@@ -329,13 +334,16 @@ function IssueDetail({
   Frame,
   OverPanels,
   TabRow,
+  body,
   contentsInSheet,
   dashboard,
   detailsHoldHistory = false,
   inset,
   root,
   route: address,
+  threadsInset = "",
 }: Omit<IssuePageFrame, "opened"> & { readonly route: IssueRoute }): ReactNode {
+  const whole = dashboard === "new";
   const route = useBodyUnderDetails(address, detailsHoldHistory);
   const {
     artifactFailure,
@@ -352,7 +360,7 @@ function IssueDetail({
     highlightTerm,
     issue,
     state,
-  } = useIssueDetail(route);
+  } = useIssueDetail(route, whole);
   const landing = useItemLanding(route, issue.data);
   const { hash, search } = useLocation();
   const conversationPage = useConversationPage(route.key, issue.data, drawn, search);
@@ -469,12 +477,9 @@ function IssueDetail({
     setActivatedTabs({ ...activatedTabs, [activeTab]: true });
   }
   const documentsDrawn = useDocumentsDrawn(conversationPage, drawn, activatedTabs);
-  const issueRead = issueQuery(route.key);
+  const issueRead = pageIssueRead(route.key, whole, documentAddressesOf);
   const failedIssue = useFailedRead(issueRead.queryKey);
-  const documentAddresses = useQuery({
-    ...issueRead,
-    select: documentAddressesOf,
-  }).data;
+  const documentAddresses = useQuery(issueRead).data;
   const issueArtifacts = useMemo(
     () => new Map((documentAddresses ?? []).map((address) => [address.id, address])),
     [documentAddresses]
@@ -486,27 +491,34 @@ function IssueDetail({
 
   const fills = activeTab === "threads";
   const framed = (children: ReactNode, head?: IssueHead) => (
-    <section className={fills ? "flex min-h-0 flex-1 flex-col" : undefined} ref={page} {...root}>
-      <FocusedNodeProvider>
-        <div className="contents" ref={holdOver} />
-        <Frame beside={beside} head={head} over={over} route={route} />
-        <div className={`flex min-w-0 ${fills ? "min-h-0 flex-1" : "items-start"}`}>
-          <div
-            className={`min-w-0 flex-1 ${inset} ${fills ? "flex min-h-0 flex-col" : ""}`}
-            data-testid="issue-body"
-          >
-            {children}
+    <WholeIssueRead.Provider value={whole}>
+      <section className={fills ? "flex min-h-0 flex-1 flex-col" : undefined} ref={page} {...root}>
+        <FocusedNodeProvider>
+          <div className="contents" ref={holdOver} />
+          <Frame beside={beside} head={head} over={over} route={route} />
+          <div className={`flex min-w-0 ${fills ? "min-h-0 flex-1" : "items-start"}`}>
+            <div
+              className={`min-w-0 flex-1 ${inset} ${fills ? "flex min-h-0 flex-col" : (body?.className ?? "")}`}
+              data-testid="issue-body"
+              {...(fills ? {} : body?.attributes)}
+            >
+              {children}
+            </div>
+            <div className="flex shrink-0 self-stretch empty:hidden" ref={holdBeside} />
           </div>
-          <div className="flex shrink-0 self-stretch empty:hidden" ref={holdBeside} />
-        </div>
-      </FocusedNodeProvider>
-    </section>
+        </FocusedNodeProvider>
+      </section>
+    </WholeIssueRead.Provider>
   );
 
   // The head and Details read the issue with its files, under a key of its own.
-  const whole = { exact: true, queryKey: issueQuery(route.key, true).queryKey };
+  const withFiles = { exact: true, queryKey: issueQuery(route.key, true).queryKey };
   const readAgain = () =>
-    Promise.all([issue.refetch(), state.refetch(), queryClient.refetchQueries(whole)]);
+    Promise.all([
+      issue.refetch(),
+      state.refetch(),
+      ...(whole ? [] : [queryClient.refetchQueries(withFiles)]),
+    ]);
   if (hasNothingToShow(issue) || hasNothingToShow(state)) {
     return framed(
       <IssueLoadError
@@ -776,21 +788,21 @@ function IssueDetail({
               issueKey={issueKey}
             />
           ) : (
-            <React.Suspense fallback={null}>
-              <Decisions
-                besideTree={treeViews !== "today"}
-                artifacts={issue.data?.artifacts ?? []}
-                isClosed={isClosed}
-                issueKey={issueKey}
-              />
-            </React.Suspense>
+            <Decisions
+              besideTree={treeViews !== "today"}
+              artifacts={issue.data?.artifacts ?? []}
+              isClosed={isClosed}
+              issueKey={issueKey}
+            />
           )
         ) : null}
       </KeptPanel>
       {activatedTabs.threads ? (
         <KeptPanel
           aria-labelledby="issue-threads-tab"
-          className={activeTab === "threads" ? "flex min-h-0 flex-1 flex-col" : undefined}
+          className={
+            activeTab === "threads" ? `flex min-h-0 flex-1 flex-col ${threadsInset}` : undefined
+          }
           id="issue-threads-panel"
           shown={activeTab === "threads"}
         >

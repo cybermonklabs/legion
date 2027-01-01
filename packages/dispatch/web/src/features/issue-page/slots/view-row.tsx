@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { memo, type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef } from "react";
+import { memo, type ReactNode, useMemo, useRef } from "react";
 import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
@@ -12,7 +12,7 @@ import { OutlineSheet, PAGE_INSET } from "../contents-frame";
 import { standingDetailsControl } from "../DetailsControl";
 import { type FocusFallback, useFocusKeeper } from "../focus-keeper";
 import { IssuePresets } from "../IssuePresets";
-import { HEADER_SCROLLS_QUERY } from "../identity-block";
+import { useViewRowHeight } from "../identity-block";
 import { issueAddress } from "../issue-address";
 import { useOutlineReads } from "../outline-reads";
 import { type Filter, filterSignals, type PresetSignal } from "../presets";
@@ -105,30 +105,4 @@ function ViewRowControls({
 
 function threadsSignal(count: number | undefined): PresetSignal | undefined {
   return count === undefined || count === 0 ? undefined : { count, unit: "new_replies" };
-}
-
-const VIEW_ROW_HEIGHT_PROPERTY = "--issue-view-row-height";
-
-function useViewRowHeight(ref: RefObject<HTMLElement | null>): void {
-  useLayoutEffect(() => {
-    const row = ref.current;
-    if (row === null) return;
-    const narrow = window.matchMedia(HEADER_SCROLLS_QUERY);
-    const publish = () => {
-      const stays = getComputedStyle(row).position === "sticky";
-      document.documentElement.style.setProperty(
-        VIEW_ROW_HEIGHT_PROPERTY,
-        `${stays ? Math.round(row.getBoundingClientRect().height) : 0}px`
-      );
-    };
-    const sizes = new ResizeObserver(publish);
-    sizes.observe(row);
-    narrow.addEventListener("change", publish);
-    publish();
-    return () => {
-      sizes.disconnect();
-      narrow.removeEventListener("change", publish);
-      document.documentElement.style.removeProperty(VIEW_ROW_HEIGHT_PROPERTY);
-    };
-  }, [ref]);
 }

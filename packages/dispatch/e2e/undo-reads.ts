@@ -31,6 +31,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { withDetailsShut, withIssuePage } from "./issue-page-option";
+import { issueTabList } from "./issue-views";
 import { type Browser, expect, type Locator, type Page } from "./test";
 import { at } from "./undo-reading";
 import { type ClaimedRun, settled, typeWhileLanding, withinRunPause } from "./undo-timing";
@@ -254,7 +255,7 @@ export async function recordThreadRead(page: Page): Promise<ReadScene> {
   return {
     field: inboxPane(page).getByRole("textbox", { exact: true, name: "Reply" }),
     read: () => route.continue(),
-    target: row,
+    target: issueTabList(page).getByRole("tab", { exact: true, name: "Threads 1" }),
   };
 }
 

@@ -21,7 +21,7 @@ async function seed(): Promise<string> {
 function row(page: Page, line: number): Locator {
   return page
     .getByTestId("tree-tab")
-    .getByRole("treeitem")
+    .getByRole("treeitem", { includeHidden: true })
     .filter({ hasText: new RegExp(`Line ${line} of the log\\.`) });
 }
 
@@ -32,7 +32,7 @@ async function topOf(target: Locator): Promise<number> {
 /** The open tab's words, from its tab in the row or from the one control that names it. */
 async function openTab(page: Page): Promise<string> {
   const tabs = page.getByTestId("issue-tabs");
-  const selected = tabs.getByRole("tab", { selected: true });
+  const selected = tabs.getByRole("tab", { includeHidden: true, selected: true });
   const named = (await selected.isVisible()) ? selected : tabs.locator("[data-tabs-menu]");
   return (await named.innerText()).replace(/\s*\d+$/, "").trim();
 }

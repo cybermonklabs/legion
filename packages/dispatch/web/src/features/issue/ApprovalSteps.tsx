@@ -1,8 +1,7 @@
-import { CLEARANCE_FOR_28 } from "@legion/design/ui";
+import { XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { Artifact, Ask } from "../../api/types";
-import { approvalPillClassName, pageDraftPillClassName } from "../../components/Pill";
 import { type PageWords, usePageWords } from "../../components/tooltips";
 import {
   pageInkText,
@@ -11,8 +10,9 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import {
-  APPROVAL_NOT_REQUESTED_LABEL,
   ApprovalChip,
+  ApprovalText,
+  approvalRequested,
   approvalVersion,
   documentVersion,
 } from "../doc/ApprovalChip";
@@ -32,7 +32,7 @@ export interface ApprovalVersions {
 
 function approvalLinkVersion(document: Artifact, asks: readonly Ask[]): number | undefined {
   const approval = document.approval;
-  if (approval === undefined || approval.state === "draft") return undefined;
+  if (!approvalRequested(approval)) return undefined;
   if (approval.state !== "awaiting") return approvalVersion(approval);
   let named: number | undefined;
   for (const ask of asks) {
@@ -100,17 +100,8 @@ function StepState({
 }): ReactNode {
   const page = usePageWords();
   const { document } = entry;
-  if (document?.approval === undefined || document.approval.state === "draft") {
-    return (
-      <span
-        className={
-          page === null ? approvalPillClassName("draft", size) : pageDraftPillClassName(size)
-        }
-        {...page?.pageChrome}
-      >
-        {page?.CONTROL_LABELS.not_requested ?? APPROVAL_NOT_REQUESTED_LABEL}
-      </span>
-    );
+  if (document === undefined || !approvalRequested(document.approval)) {
+    return <ApprovalText size="page" wrap />;
   }
   const version =
     page === null || versions === undefined
@@ -237,8 +228,8 @@ export function ApprovalSteps({
           contents
             ? "contents"
             : size === "compact"
-              ? `flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 ${CLEARANCE_FOR_28}`
-              : `flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2 ${CLEARANCE_FOR_28}`
+              ? `flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 ${XL_CLEARANCE_FOR_28}`
+              : `flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2 ${XL_CLEARANCE_FOR_28}`
         }
         data-testid={testId}
       >
@@ -247,7 +238,7 @@ export function ApprovalSteps({
             className={
               contents
                 ? "contents"
-                : `flex min-w-0 flex-wrap items-center gap-2 ${CLEARANCE_FOR_28}`
+                : `flex min-w-0 flex-wrap items-center gap-2 ${XL_CLEARANCE_FOR_28}`
             }
             data-approval-step={entry.step}
             key={entry.step}

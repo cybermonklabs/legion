@@ -23,6 +23,8 @@ export const TREE_WORDS = {
   } satisfies Record<RowKind, string>,
   notes: {
     changed: "Someone changed this meanwhile; nothing was written.",
+    issueClosed: "This issue is closed.",
+    waitsForReopening: "Not saved: this issue is closed. It is sent when the issue is reopened.",
     hasChecks: "A check was added under it meanwhile; nothing was rejected.",
     nowhere: "This row cannot be saved here.",
     refused: "Dispatch refused this.",

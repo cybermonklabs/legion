@@ -11,6 +11,7 @@ import { answerRequests } from "../../__tests__/network";
 import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import { AuthGate } from "../../app";
+import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { samplePage } from "../conversation-tree/tree-fixtures";
 import { issueDetails } from "./decisions-filter/decisions-fixtures";
@@ -61,7 +62,7 @@ function Where(): ReactNode {
   return <output data-testid="where">{`${pathname}${search}`}</output>;
 }
 
-function drawAt(width: number, at: string): QueryClient {
+function drawAt(width: number, at: string, issue = Promise.resolve(ISSUE)): QueryClient {
   happyDOM.setViewport({ width });
   window.dispatchEvent(new Event("resize"));
   restores.push(
@@ -70,7 +71,7 @@ function drawAt(width: number, at: string): QueryClient {
     spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "getCredentialPending").mockResolvedValue(null),
     spyOn(api, "listIssues").mockResolvedValue([]),
-    spyOn(api, "getIssue").mockResolvedValue(ISSUE),
+    spyOn(api, "getIssue").mockReturnValue(issue),
     spyOn(api, "getMyState").mockResolvedValue({
       [KEY]: { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
     }),
@@ -151,6 +152,32 @@ async function collaboratorsReached(what: string): Promise<void> {
     expect(document.activeElement, `${what} did not reach the collaborators`).toBe(collaborators())
   );
 }
+
+test("a load of /collaborators leaves the focus with a reader who moved it before the issue was read", async () => {
+  window.localStorage.setItem(DRAWER, "shut");
+  const user = userEvent.setup();
+  const read = Promise.withResolvers<typeof ISSUE>();
+  drawAt(1440, `/issues/${KEY}/collaborators${NEW}`, read.promise);
+  const reader = await screen.findByRole("link", { name: "Dispatch" });
+  await waitFor(() => expect(document.querySelector("[data-issue-page]")).not.toBeNull());
+  await user.tab();
+  reader.focus();
+  const moves: (string | null)[] = [];
+  const moved = ({ target }: FocusEvent) =>
+    moves.push(target instanceof HTMLElement ? target.textContent : null);
+  document.addEventListener("focusin", moved);
+  try {
+    await act(async () => read.resolve(ISSUE));
+    await bodyOpens(/^Dashboard/);
+    await waitFor(() => expect(details()).not.toHaveAttribute("hidden"));
+    await waitFor(() => expect(collaborators()).not.toBeNull());
+    await act(() => new Promise((drawn) => setTimeout(drawn, 300)));
+  } finally {
+    document.removeEventListener("focusin", moved);
+  }
+  expect(moves, "the late address moved the reader's focus").toEqual([]);
+  expect(document.activeElement).toBe(reader);
+});
 
 test.each([
   ["/activity", `/issues/${KEY}/activity${NEW}`, wholeHistory],
@@ -247,7 +274,7 @@ test("a load of /activity at a phone's width opens the Details sheet at the hist
   drawAt(390, `/issues/${KEY}/activity${NEW}`);
   await waitFor(() => expect(history(), "no history in the Details sheet").not.toBeNull());
   await waitFor(() => expect(details()).not.toHaveAttribute("hidden"));
-  expect(screen.getByRole("tabpanel", { name: "Dashboard" })).toBeDefined();
+  expect(screen.getByRole("tabpanel", { hidden: true, name: "Dashboard" })).toBeDefined();
 });
 
 test.each([
@@ -257,3 +284,16 @@ test.each([
   drawAt(1440, `/issues/${KEY}${what}`);
   await screen.findByRole("tab", { name: tab, selected: true });
 });
+
+test.each([
+  ["the new page", `/issues/${KEY}/plan${NEW}`, true],
+  ["today's page", `/issues/${KEY}/plan`, false],
+] as const)(
+  "on %s the body column beside the docked Details holds the foot's end room",
+  async (_, at, holds) => {
+    drawAt(1440, at);
+    const body = await screen.findByTestId("issue-body");
+    expect(body.hasAttribute(DOCUMENT_SCROLL_ATTRIBUTE)).toBe(holds);
+    expect(body.classList.contains("xl:pb-6")).toBe(holds);
+  }
+);

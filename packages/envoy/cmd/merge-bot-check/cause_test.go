@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -167,6 +168,33 @@ func replayRecordedStaging(t *testing.T, stagingHead, baseHead, member string) {
 	if replay := run(t.Context(), []string{"cause", "--from-file", record}, &stdout, &stderr); replay != 0 || stdout.String() != want {
 		t.Fatalf("replay exit %d, %s%s; want the verdict %q", replay, &stdout, &stderr, want)
 	}
+	for _, tc := range []struct {
+		name  string
+		flags []string
+		code  int
+		want  string
+	}{
+		{"repo", []string{"--repo", "other/widgets"}, 3, `UNKNOWN: --repo="other/widgets" differs from recorded "cybermonklabs/legion"`},
+		{"run", []string{"--run", "100"}, 3, `UNKNOWN: --run "100" differs from the recorded run "51271110132"`},
+		{"run_zero", []string{"--run=0"}, 2, "--run must be a positive workflow run ID"},
+		{"run_negative", []string{"--run=-1"}, 2, "--run must be a positive workflow run ID"},
+		{"attempt", []string{"--attempt", "2"}, 3, `UNKNOWN: --attempt "2" differs from the recorded attempt "1"`},
+		{"attempt_zero", []string{"--attempt=0"}, 2, "--attempt must be a positive run attempt number"},
+		{"attempt_negative", []string{"--attempt=-1"}, 2, "--attempt must be a positive run attempt number"},
+		{"members", []string{"--members", "12270@" + member}, 3, `UNKNOWN: --members "12270@` + member + `" differs from the recorded members "12269@` + member + `"`},
+		{"members_zero", []string{"--members", "0@" + member}, 2, "--members must list distinct pull requests as number@full-commit-SHA with positive pull request numbers"},
+		{"members_negative", []string{"--members", "-1@" + member}, 2, "--members must list distinct pull requests as number@full-commit-SHA with positive pull request numbers"},
+		{"members_empty", []string{"--members="}, 2, "--members must list distinct pull requests as number@full-commit-SHA with positive pull request numbers"},
+		{"matching", []string{"--repo", "CYBERMONKLABS/LEGION", "--run", "51271110132", "--attempt", "1", "--members", "12269@" + member}, 0, "PASS: cause"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), append([]string{"cause", "--from-file", record}, tc.flags...), &stdout, &stderr)
+			text := stdout.String() + stderr.String()
+			t.Logf("exit %d\n%s", code, text)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, text)
+		})
+	}
 	t.Run("one-job archive names a different staging base", func(t *testing.T) {
 		var archive bytes.Buffer
 		z := zip.NewWriter(&archive)
@@ -223,6 +251,49 @@ func replayRecordedStaging(t *testing.T, stagingHead, baseHead, member string) {
 			t.Fatalf("wrong staging base: exit %d\nstdout: %s\nstderr: %s", code, &stdout, &stderr)
 		}
 	})
+}
+
+func TestCauseReplaysLegacyMembers(t *testing.T) {
+	r := causeRecord{
+		Run:      workflowRun{ID: incidentRun, Attempt: 1},
+		Changes:  []mergebot.MemberChange{{Number: 12269, Files: []string{incidentMD}}},
+		Jobs:     []causeJob{{Name: incidentLeg, File: incidentFailedTargets()}},
+		BaseRuns: []mergebot.BaseRun{{Run: incidentBaseRun, Attempt: 1}},
+		BaseEvidence: []archivedBaseFile{{
+			BaseRun: mergebot.BaseRun{Run: incidentBaseRun, Attempt: 1}, Job: incidentLeg, File: incidentFailedTargets(),
+		}},
+	}
+	record := filepath.Join(t.TempDir(), "cause.json")
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(record, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		members string
+		code    int
+		want    string
+	}{
+		{"different_number", "12270@" + incidentMember, 3, `UNKNOWN: --members "12270@` + incidentMember + `" differs from the recorded pull request numbers #12269. The record has no member heads to compare`},
+		{"extra_number", "12269@" + incidentMember + ",12270@" + incidentMember, 3, `differs from the recorded pull request numbers #12269`},
+		{"matching_number", "12269@" + incidentMember, 0, "PASS: cause"},
+		{"omitted", "", 0, "PASS: cause"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			args := []string{"cause", "--from-file", record}
+			if tc.members != "" {
+				args = append(args, "--members", tc.members)
+			}
+			code := run(t.Context(), args, &stdout, &stderr)
+			text := stdout.String() + stderr.String()
+			t.Logf("exit %d\n%s", code, text)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, text)
+		})
+	}
 }
 
 func TestCauseRefusesUnrecordedRerun(t *testing.T) {

@@ -291,7 +291,9 @@ function titleEdgeByTouch(page: Page): Promise<TitleEdge> {
   });
 }
 
-// SLOW(>=2s): the header's seed, then six loads of the issue: three widths, two titles.
+const NARROW_PHONE = 360;
+
+// SLOW(>=2s): the header's seed, then eight loads of the issue: four widths, two titles.
 test("by touch the title's top edge opens the title and each button above it works down to that edge @phone", async ({
   browser,
 }) => {
@@ -309,7 +311,7 @@ test("by touch the title's top edge opens the title and each button above it wor
       );
       expect(edge.names, `the buttons above the title, ${where}`).toEqual([
         "Open navigation",
-        expect.stringMatching(/^Copy /),
+        ...(width > 760 ? [expect.stringMatching(/^Copy /)] : []),
         "Pin issue",
         "Close issue",
         "Details",
@@ -330,11 +332,14 @@ test("by touch the title's top edge opens the title and each button above it wor
         .soft(edge.gap, `the room over the title, ${where}`)
         .toBeCloseTo(width > 760 ? 12 : 7, 0);
     };
-    for (const width of [IPHONE_13.width, 760, 761]) await readAt(width, "a short title", []);
+    for (const width of [NARROW_PHONE, IPHONE_13.width, 760, 761]) {
+      await readAt(width, "a short title", []);
+    }
     await patchIssue(seeded.key, { title: MEASURED_TITLE });
     await requestApproval(seeded.specArtifactId, { summary: "Read it back." });
-    for (const width of [IPHONE_13.width, 760, 761])
+    for (const width of [NARROW_PHONE, IPHONE_13.width, 760, 761]) {
       await readAt(width, "a long title", [MEASURED_TITLE]);
+    }
   });
 });
 

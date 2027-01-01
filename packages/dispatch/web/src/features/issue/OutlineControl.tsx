@@ -90,7 +90,7 @@ function OutlineSheet({
       ) : read.first !== undefined && entries.length === 0 ? (
         <p className="text-page-muted">{TREE_WORDS.empty}</p>
       ) : (
-        <div className="min-h-0 overflow-y-auto any-pointer-coarse:[&_a]:h-11">
+        <div className="min-h-0 overflow-y-auto any-pointer-coarse:[&_a]:h-11" tabIndex={-1}>
           <TreeMap current={addressed ?? undefined} entries={entries} onPick={open} />
         </div>
       )}

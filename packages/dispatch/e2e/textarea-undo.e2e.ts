@@ -1270,7 +1270,7 @@ test("dashboard thread item: a typed run while another session reads another ite
 
 // SLOW(>=2s): seeds an unread thread, opens it from Waiting on me in the new page's Threads view,
 // If this test fails because it is brittle, delete it.
-test("threads record reply: a typed run while its read takes its row out of Waiting on me is one undo step @webkit @firefox", async ({
+test("threads record reply: a typed run while its read takes it out of the Threads tab's count is one undo step @webkit @firefox", async ({
   browser,
   page,
 }) => {

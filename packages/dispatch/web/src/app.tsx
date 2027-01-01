@@ -673,7 +673,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
     ? "flex min-h-0 flex-col pb-6"
     : threadsTab
       ? "min-h-dvh pb-0"
-      : "min-h-dvh pb-32 xl:pb-6";
+      : "min-h-dvh";
   const { pathname } = location;
   const replaced = useNavigationType() === NavigationType.Replace;
   useLayoutEffect(() => {
