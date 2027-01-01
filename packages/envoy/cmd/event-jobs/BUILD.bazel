@@ -87,6 +87,15 @@ LEAN_TEST_PARTS = {
     "leanreader_fixtures_24_test": ["TestLeanReaderMatchesLean24"],
     "leanreader_toolchain_import_different_test": ["TestLeanReaderToolchainImportDifferent"],
     "leanreader_toolchain_import_matching_test": ["TestLeanReaderToolchainImportMatching"],
+    "leanreader_toolchain_import_measure_before_1_test": ["TestLeanReaderMeasureBefore1"],
+    "leanreader_toolchain_import_measure_before_2_test": ["TestLeanReaderMeasureBefore2"],
+    "leanreader_toolchain_import_measure_before_3_test": ["TestLeanReaderMeasureBefore3"],
+    "leanreader_toolchain_import_measure_different_1_test": ["TestLeanReaderMeasureDifferent1"],
+    "leanreader_toolchain_import_measure_different_2_test": ["TestLeanReaderMeasureDifferent2"],
+    "leanreader_toolchain_import_measure_different_3_test": ["TestLeanReaderMeasureDifferent3"],
+    "leanreader_toolchain_import_measure_matching_1_test": ["TestLeanReaderMeasureMatching1"],
+    "leanreader_toolchain_import_measure_matching_2_test": ["TestLeanReaderMeasureMatching2"],
+    "leanreader_toolchain_import_measure_matching_3_test": ["TestLeanReaderMeasureMatching3"],
     "mergeproofs_cli_changes_test": [
         "TestRenameAndReplacementGiveSameTuple",
         "TestRocqSideNotRead",
@@ -169,6 +178,7 @@ go_test(
         "leancommitplan_test.go",
         "leanenv_test.go",
         "leanread_test.go",
+        "leanreader_measure_test.go",
         "leanreader_test.go",
         "leanretained_test.go",
         "main_test.go",
@@ -228,7 +238,22 @@ go_test_part(
 # keep
 # The toolchain import parts take Helpers.olean built by r26 here, so each reads one toolchain.
 LEAN_PART_TOOLCHAIN = {
-    "leanreader_toolchain_import_matching_test": "lean_machcsl_r26",
+    "leanreader_toolchain_import_matching_test": ["lean_machcsl_r26"],
+    "leanreader_toolchain_import_measure_before_1_test": [
+        "lean_machcsl_r24",
+        "lean_machcsl_r26",
+    ],
+    "leanreader_toolchain_import_measure_before_2_test": [
+        "lean_machcsl_r24",
+        "lean_machcsl_r26",
+    ],
+    "leanreader_toolchain_import_measure_before_3_test": [
+        "lean_machcsl_r24",
+        "lean_machcsl_r26",
+    ],
+    "leanreader_toolchain_import_measure_matching_1_test": ["lean_machcsl_r26"],
+    "leanreader_toolchain_import_measure_matching_2_test": ["lean_machcsl_r26"],
+    "leanreader_toolchain_import_measure_matching_3_test": ["lean_machcsl_r26"],
 }
 
 # keep
@@ -243,7 +268,10 @@ LEAN_PART_TOOLCHAIN = {
         data = (["leanreader/Reader.lean"] if is_reader else []) +
                ([":leanreader_r26_helpers_olean"] if name.startswith("leanreader_toolchain_import_") else []),
         shared = True,
-        tools = [LEAN_PART_TOOLCHAIN.get(name, "lean_machcsl_r24")] +
+        tools = LEAN_PART_TOOLCHAIN.get(
+                    name,
+                    ["lean_machcsl_r24"],
+                ) +
                 (["git"] if not is_reader else []),
     )
     for name, cases in LEAN_TEST_PARTS.items()
