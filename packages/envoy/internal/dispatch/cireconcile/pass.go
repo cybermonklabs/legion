@@ -874,7 +874,6 @@ const dueHeadsQuery = `
 	from pull_request_heads h
 	where h.state = 'open' and h.head_sha <> '' and h.ci_gave_up_sha is distinct from h.head_sha
 	  and (h.ci_record_expires_at is not null or h.ci_read_sha = h.head_sha)
-	  and (h.ci_record_expires_at <= now() or (h.ci_read_sha = h.head_sha and h.ci_record_expires_at is null))
 	  and ` + notLeftUnread + `
 	  and ` + authoritativeRow + `
 	order by h.ci_record_expires_at nulls first, h.repo, h.number
