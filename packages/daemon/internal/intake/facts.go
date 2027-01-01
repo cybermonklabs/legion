@@ -204,7 +204,7 @@ func (i DispatchIssue) UnderParentOfItsProject() bool {
 }
 
 func (i DispatchIssue) AdmissionBound() bool {
-	return i.Status == "todo" && (i.HandedOver || i.UnderParentOfItsProject()) || i.AncestorReopened()
+	return i.Status == "todo" && (i.HandedOver || i.UnderParentOfItsProject())
 }
 
 // AncestorReopened reports whether the fact is a handed-over root that Dispatch's parent-status rule
