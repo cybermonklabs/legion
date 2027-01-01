@@ -1169,9 +1169,6 @@ func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool, again t
 
 func requestedDefinitely(ctx context.Context, owner *Client, msg *nats.Msg, reply *nats.Msg, err error) (*nats.Msg, error) {
 	if !sendsSafelyTwice(msg) {
-		if denial := probedRefusal(ctx, owner, msg, err); denial != nil {
-			return nil, denial
-		}
 		return reply, err
 	}
 	return answeredDefinitely(ctx, owner, reply, err, func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {

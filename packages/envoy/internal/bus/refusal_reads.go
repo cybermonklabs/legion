@@ -63,13 +63,6 @@ func refusalCall[T any](r refusalReads, ctx context.Context, send func(refusalRe
 func refusedVia[T any](r refusalReads, ctx context.Context, subjects []string, send func() (T, error), repeat func(servedJetStream) (T, error)) (T, error) {
 	value, err := refusedByMatch(r.owner, r.conn, subjectIn(subjects), send, nil, subjects...)
 	if repeat == nil {
-		if len(subjects) != 1 {
-			return value, err
-		}
-		if denial := probedRefusal(ctx, definiteOwner(r.owner, r.conn), &nats.Msg{Subject: subjects[0]}, err); denial != nil {
-			var none T
-			return none, denial
-		}
 		return value, err
 	}
 	return answeredDefinitely(ctx, definiteOwner(r.owner, r.conn), value, err, func(_ context.Context, nc *nats.Conn) (T, error) {
