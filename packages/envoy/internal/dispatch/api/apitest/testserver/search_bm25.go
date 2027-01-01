@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
@@ -224,8 +225,15 @@ func ExplainBM25ReadOnCurrentItems(t testing.TB, ctx context.Context, database *
 		}
 	}
 	_, names := searchkit.SearchParametersBm25ReadForTest(parameters, path)
+	arguments := searchkit.SearchBM25ReadArgumentsForTest(parameters, engine, names)
+	if *searchkit.SearchParametersListsForTest(&parameters) == core.SearchOneKeywordListForTest {
+		arguments, _, err = searchkit.KeywordListArgumentsForTest(ctx, tx, parameters, engine, path, names, nil, time.Now().Add(searchkit.SearchStatementBound))
+		if err != nil {
+			t.Fatalf("read the arguments of the one list for %q: %v", (*searchkit.SearchParametersTextForTest(&parameters)), err)
+		}
+	}
 	var raw []byte
-	if err := tx.QueryRow(ctx, explain+read, searchkit.SearchBM25ReadArgumentsForTest(parameters, engine, names)...).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, explain+read, arguments...).Scan(&raw); err != nil {
 		t.Fatalf("explain the bm25 read for %q: %v", (*searchkit.SearchParametersTextForTest(&parameters)), err)
 	}
 	if _, err := tx.Exec(ctx, searchkit.SearchBM25ReadPlanResetForTest); err != nil {

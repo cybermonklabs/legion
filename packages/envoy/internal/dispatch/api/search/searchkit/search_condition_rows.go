@@ -1,0 +1,181 @@
+package searchkit
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+const (
+	searchConditionListed         = 4000
+	searchConditionDocumentsShare = 8
+	searchConditionMetShare       = 5
+	searchConditionRowsName       = "condition_rows"
+)
+
+var searchConditionScan, searchConditionScanReset = func() (set, reset []string) {
+	set, reset = []string{"set local enable_bitmapscan = on", "set local work_mem = '64MB'"}, []string{"set local enable_bitmapscan = off", searchCountWorkMemReset}
+	for _, cost := range []string{"parallel_setup_cost = 0", "parallel_tuple_cost = 0", "seq_page_cost = 0.1", "random_page_cost = 0.1"} {
+		name, _, _ := strings.Cut(cost, " ")
+		set, reset = append(set, "set local "+cost), append(reset, "set local "+name+" to default")
+	}
+	return set, reset
+}()
+
+type searchConditionRows struct {
+	kinds, items []string
+	matched      *int64
+}
+
+func (r *searchConditionRows) add(kind, item string) {
+	r.kinds, r.items = append(r.kinds, kind), append(r.items, item)
+}
+
+func (r *searchConditionRows) scanEach(asked SearchKinds) {
+	for at, kind := range SearchIndexedKinds {
+		if asked&(1<<at) == 0 {
+			r.add(kind, "")
+		}
+	}
+}
+
+func searchReadsConditionRows(parts core.SearchQueryParts, path searchBM25Path, missing store.SearchIndexSet) bool {
+	return parts.Words && parts.Conditions && path != searchBM25Wide && !missing.Has(searchBM25CountIndex)
+}
+
+func searchConditionOf(projects searchProjectScope, p searchBM25Params) string {
+	return searchBM25CountLabel(projects, core.SearchOneKeywordList) + ` and s.search @@ ` + searchParam(p.must) + `::tsquery
+   and (s.search @@ ` + searchBM25AnyWord("$1") + `) is true`
+}
+
+func searchConditionMetSQL(projects searchProjectScope, p searchBM25Params, kinds SearchKinds) string {
+	return `select s.ctid::text
+  from search_items s
+ where ` + searchConditionOf(projects, p) + searchBM25KindFilter(kinds) + searchBM25AskedFilters(p) + `
+ limit $` + strconv.Itoa(p.seen)
+}
+
+func searchConditionReadableSQL(projects searchProjectScope, p searchBM25Params, kinds SearchKinds) string {
+	met, most := "s.ctid = any($"+strconv.Itoa(p.viewer+1)+"::text[]::tid[])", "$"+strconv.Itoa(p.viewer+2)+"::bigint"
+	filters, projected := searchBM25FiltersOn(projects, kinds, p, ""), "0"
+	if kinds&(1<<searchCommentKind) == 0 {
+		filters += "\n     and not " + searchBM25StatusItem(p)
+		projected = `(select count(*) from (select 1 ` + searchBM25ProjectedComments(projects, p, "true", searchBM25FiltersOn(projects, 0, p, "")) + `
+   where ` + searchBM25MatchesOn(p, "projected.search") + searchBM25ProjectedCondition(p) + `
+   limit ` + strconv.Itoa(searchTotalCap+1) + `) matched)`
+	}
+	counted := func(rows string) string {
+		return "(select count(*) from (select 1 from search_items s where " + rows + filters + "\n   limit " + strconv.Itoa(searchTotalCap+1) + ") matched)"
+	}
+	return fmt.Sprintf(`(select s.kind, s.ctid::text, 0 as matched
+  from search_items s
+ where %[1]s%[2]s
+ limit %[3]s)
+union all
+select '', '', %[4]s + case when %[3]s is null then 0 when %[5]s > %[6]d then %[6]d + 1 else %[7]s end`,
+		met, filters, most, projected, counted(met), searchTotalCap, counted(searchConditionOf(projects, p)))
+}
+
+func (p SearchParameters) conditionRows(ctx context.Context, tx pgx.Tx, engine searchEngine, path searchBM25Path, authored *int64, deadline time.Time) (searchConditionRows, error) {
+	found, asked := searchConditionRows{kinds: []string{}, items: []string{}}, p.Kinds.candidateKinds()
+	if path == searchBM25Author && authored != nil && *authored <= core.SearchKeywordListMatches {
+		found.scanEach(asked)
+		return found, nil
+	}
+	most := cmp.Or(p.lookedRows, searchConditionListed) * searchConditionMetShare
+	met, err := p.rowsThatMeetTheCondition(ctx, tx, engine, asked, most+1)
+	if err != nil {
+		return found, fmt.Errorf("find the rows that meet the search's condition: %w", err)
+	}
+	if err := setSearchRemainingBound(ctx, tx, p, deadline, 0); err != nil {
+		return found, err
+	}
+	rows, err := p.readableOf(ctx, tx, engine, asked, met, len(met) <= most)
+	if err != nil {
+		return found, fmt.Errorf("read which rows that meet the search's condition its reader may read: %w", err)
+	}
+	if len(met) > most {
+		rows.scanEach(asked)
+	}
+	return rows, setSearchRemainingBound(ctx, tx, p, deadline, 0)
+}
+
+func (p SearchParameters) conditionWindow() searchBM25Params {
+	if p.Until != nil {
+		return searchBM25ReadParams(searchUntil)
+	}
+	return searchBM25ReadParams(searchSince)
+}
+
+func (p SearchParameters) rowsThatMeetTheCondition(ctx context.Context, tx pgx.Tx, engine searchEngine, asked SearchKinds, most int) (items []string, err error) {
+	batch := &pgx.Batch{}
+	for _, setting := range searchConditionScan {
+		store.QueueExec(batch, "set the settings of the scan", setting)
+	}
+	batch.Queue(searchConditionMetSQL(p.projectScope(), p.conditionWindow(), asked), append(searchBM25FilterArguments(p, engine), most)...).Query(func(rows pgx.Rows) (err error) {
+		items, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	return items, tx.SendBatch(ctx, batch).Close()
+}
+
+func (p SearchParameters) readableOf(ctx context.Context, tx pgx.Tx, engine searchEngine, asked SearchKinds, met []string, whole bool) (searchConditionRows, error) {
+	found, matched := searchConditionRows{kinds: []string{}, items: []string{}}, int64(0)
+	var most *int64
+	if !whole {
+		most = new(int64)
+	}
+	batch := &pgx.Batch{}
+	batch.Queue(searchConditionReadableSQL(p.projectScope(), p.conditionWindow(), asked), append(searchBM25CountArguments(p, engine), met, most)...).Query(func(rows pgx.Rows) error {
+		var kind, item string
+		var counted int64
+		_, err := pgx.ForEachRow(rows, []any{&kind, &item, &counted}, func() error {
+			if matched += counted; kind != "" {
+				found.add(kind, item)
+			}
+			return nil
+		})
+		return err
+	})
+	for _, setting := range searchConditionScanReset {
+		store.QueueExec(batch, "set the settings back", setting)
+	}
+	err := tx.SendBatch(ctx, batch).Close()
+	found.matched = new(min(matched+int64(len(found.items)), searchTotalCap+1))
+	return found, err
+}
+
+func searchConditionRowsCTE(after int) string {
+	return fmt.Sprintf(`%s as materialized (
+  select w.kind, nullif(w.item, '')::tid as item from unnest($%d::text[], $%d::text[]) w(kind, item))`, searchConditionRowsName, after+1, after+2)
+}
+
+func searchConditionRowsOf(kind string) string {
+	return searchConditionRowsName + " c where c.kind = " + kind
+}
+
+func searchConditionRowsListed(kind string, listed int) string {
+	return fmt.Sprintf("(select count(*) = count(c.item) and count(*) <= case %s when 'document' then %d else %d end from %s)",
+		kind, listed/searchConditionDocumentsShare, listed, searchConditionRowsOf(kind))
+}
+
+func searchConditionRowsMatches(kind string, listed int) string {
+	quoted := store.QuoteLiteral(kind)
+	return fmt.Sprintf(`condition_%s as materialized (
+  select s.kind, s.id, s.written_at, s.ctid as item, s.name
+    from search_items s
+   where %s and s.ctid = any(array(select c.item from %s)))`, kind, searchConditionRowsListed(quoted, listed), searchConditionRowsOf(quoted))
+}
+
+func searchConditionRowsTests(kind, tests string) string {
+	rows := searchConditionRowsOf(store.QuoteLiteral(kind))
+	return fmt.Sprintf(`case when (select count(c.item) > 0 from %[1]s) then s.ctid in (select c.item from %[1]s) else %[2]s end`, rows, tests)
+}
