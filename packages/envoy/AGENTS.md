@@ -46,7 +46,7 @@ Run each command from `packages/envoy`, unless it names another directory.
   send the label of that group's target instead, which `packages/envoy/internal/dispatch/api/tests/parts.bzl` names.
   Most tests of the capability check in `rest` run in three such groups, because together with the package's other tests they fill `rest_test`'s limit.
   A new test in one of the files below needs its empty file in that file's group, or it runs in `rest_test`:
-  `capability_matrix_posts` for `capability_matrix_{asks,comments,documents,messages}_test.go`, `capability_matrix_issues` for every other `capability_matrix_*_test.go`, and `capability_checks` for every other `capability_*_test.go` and `unreadable_states_test.go`.
+  `capability_matrix_posts` for `capability_matrix_{asks,comments,documents}_test.go`, `capability_matrix_issues` for every other `capability_matrix_*_test.go`, and `capability_checks` for every other `capability_*_test.go` and `unreadable_states_test.go`.
 
 - An added, moved, deleted or edited Go file: `bazel run //:gazelle` from the repository root, then commit the `BUILD.bazel` files it writes.
 

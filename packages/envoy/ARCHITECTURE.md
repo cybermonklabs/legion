@@ -598,7 +598,7 @@ The four share one module, which pins their dependency versions, and one image; 
   An agent reads what it wrote itself, also to an agent whose answers it may not read, so each list, count and mark of a person's conversations with agents asks for the answers of the agent that is addressed (`access.ConversationClause`) and not for the first message.
   Each reply in it then follows the rule for messages (`inboxsql.ReplyRead`), with two exceptions.
   A new reply ends a dismissal for the person whether they may read it or not, because a trigger does that (`user_agent_thread_dismissed_clear`).
-  An answer that the daemon writes in the name of the addressed agent is in the lists, and `GET /messages/{id}` holds it back while a project is private, because it goes by the session of the daemon's credential.
+  An answer that the daemon writes in the name of the addressed agent is in the lists, and `GET /api/v1/messages/{id}` holds it back while a project is private, because it goes by the session of the daemon's credential.
   A message to an agent that its sender may not see, or that nobody knows, is stored and tried as every other, but the answer and each later read show its attempt as it was at the commit (`access.ConversationClause`) and name no recipient, because the result of the attempt can hold the agent's title.
   A stop for such an agent is not sent.
   The answer kept for a stop's idempotency key goes back only to a caller who still sees the agent.
@@ -1756,7 +1756,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Calls that carry no send limit keep the client's ordinary request window.
 
 - A post is a comment whose owner is an issue, a document or one session (`comments_one_owner_or_session`); a post owned by a session is a direct post of that session's conversation (`comments.direct_session_id`).
-  Every stored message is the comment of the same id, and the message routes are adapters over comments, so an older caller loses no write.
+  Every stored message is the comment of the same id, and the message routes of `/api/v1` are adapters over comments, so an older caller loses no write.
+  A message route of `/api/v2` answers `410 API_ROUTE_ENDED`, which names the comment route that does the same.
   A post sent as a message is has that stored on its attempts (`comment_deliveries.queues_unknown_session`): every post of a message route, and a person's comment on an issue, with no ask and no anchor, whose request gave one recipient in `mentions` and a `delivery`.
   The mark decides three things: the attempt waits for a session that the listener does not know yet, the message lists hold the post, and a reply that names nobody goes to its recipient (`addressed_to`), but not one written under it in the issue's tree.
   The request decides it, not the text, since the text of a post to one agent can name another.
