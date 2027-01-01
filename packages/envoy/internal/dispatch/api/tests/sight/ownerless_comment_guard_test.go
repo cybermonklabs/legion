@@ -338,6 +338,7 @@ func answerOn(route core.ApiRouteForTest, code apicode.Code) (int, string) {
 func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 	t.Parallel()
 	thread := newOwnerlessThread(t)
+	thread.tour.ShareCommentIssue(t)
 	walk := newOwnerlessWalk(t, thread)
 	walk.useBothTokens(t)
 	ownerlessBefore, walkFrom := thread.walkStart(t)
@@ -390,6 +391,7 @@ func TestEveryCommentRouteAnswersACommentThatHasAnOwner(t *testing.T) {
 func TestEveryCommentRouteAnswersAnOwnerlessCommentsShortIDAsMissing(t *testing.T) {
 	t.Parallel()
 	thread := newOwnerlessThread(t)
+	thread.tour.ShareCommentIssue(t)
 	walk := newOwnerlessWalk(t, thread)
 	ownerlessBefore, walkFrom := thread.walkStart(t)
 	walk.answerShortIDs(t)
@@ -436,6 +438,7 @@ func TestEveryCommentRouteAnswersAMessagesIDAsNoRowAndRefusesItsCopy(t *testing.
 		})
 	}
 	thread := newOwnerlessThread(t)
+	thread.tour.ShareCommentIssue(t)
 	walk := newOwnerlessWalk(t, thread)
 	ownerlessBefore, walkFrom := thread.walkStart(t)
 	walk.answerAsMissing(t, false)

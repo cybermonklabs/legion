@@ -710,7 +710,7 @@ func (e *openAPIEmitter) define(name string, schema jsonschema.Schema) {
 	if e.declared[name] {
 		return
 	}
-	simple, err := schema.ToSchemaOrBool().ToSimpleMap()
+	simple, err := openAPISimpleMap(&schema)
 	if err != nil {
 		e.fail("render schema %s: %v", name, err)
 		return
