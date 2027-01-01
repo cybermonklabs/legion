@@ -4,6 +4,13 @@ title: Search
 ## Search
 
 Remove ask blocks before `search_text` breaks underscore runs: removing them afterward can join runs that PostgreSQL rescans from each letter.
+`search_document_text` takes out each ask as the reader of stored documents reads it (`pmdoc.VersionSource`): from the line that opens it with three or more colons and `ask`, with or without attributes, after any quote, list or footnote markers and less than four columns of indent, to the line that closes it in the same quotes and list items, with as many colons as its opening or more.
+A fence, an opening or a quoted line of colons that the question holds does not end it, and an agent's reading inside it goes with it; an opening quoted in a sentence or standing in code is no ask.
+That reader refuses an opening with a label, such as `:::ask[Which one?]{}`, and an ask that no line closes outside any quote or list, so no stored document holds one; in an uploaded file's text such an opening takes nothing out.
+A test holds the function to that reader on its own cases and on the shared corpora of the block scanner and of fences, as written and as a write stores them.
+`search_document_text(markdown, true)` reads a text that a bound cut: it also takes out, to the end, each ask the cut leaves open and a last line that starts with three or more colons, which can be an opening whose attributes the cut ended.
+A search item, `issues.search`, the vector that each version stored and the keyword history keep the rule they were written under until their text is next written: the first two when their issue, document or file is next saved, a version or a history row never, and only a search at a past time reads a version's vector or a history row.
+The reranker calls the function itself, so it reads the new rule at once.
 Outside quoted phrases, PostgreSQL reads `or` between two terms as an operator in any letter case; Dispatch reserves that reading for uppercase `OR`, except on PostgreSQL 17 after a non-ASCII space, so that a prose question does not become an operator query.
 A bare word with a colon inside it is quoted before `websearch_to_tsquery` reads it so that the colon does not split it, and a word that starts with `--` so that its dashes do not become an operator, unless the word directly follows a closing quote or, for the colon, ends in `(` or `()`.
 PostgreSQL's query parser holds at most 32 pending operators, so a query with more than about 30 dashes outside a phrase before one word, standing apart from it, is refused.
@@ -636,8 +643,8 @@ A comment's text there is the text its reader may see, as in the snippet.
 An uploaded text file's text there is its name, its slug and its file text, as for a document, so the reranker's provider gets an opening and at most one later passage of the file's text.
 In the part of a document's, a file's or an issue's text that is sent, each plan task keeps its words and leaves out its attribute set (its id, its role and its `needs` and `issue` values), for every caller.
 The statement converts only the first 65,536 characters of a document's, a file's, an issue's or a post's text, the bound a block's rank reads, so no passage past that bound is sent.
-In a document's, a file's or an issue's text the conversion takes out each ask that opens with `:::ask{` as the indexed text does, from its opening to the next `:::`; an ask that is itself a hit sends its own text.
-Such a text longer than that bound is cut before its first `:::ask`, with three colons or more, wherever it stands, so the cut leaves no ask open, whatever its label or attributes; the text loses every word after that point, and the reranker reads less of it.
+In a document's, a file's or an issue's text the conversion takes out each ask as the indexed text does, from its opening line to the line that closes it ([Search](#search)); an ask that is itself a hit sends its own text.
+Such a text longer than that bound is read as cut, so the conversion also takes out an ask that the cut leaves open, to the end of the cut; a line that opens no ask, such as one with a label or quoted in a sentence, keeps its words, as in the indexed text.
 The name and slug or the key and title before a text do not count toward the bound.
 The length test reads at most one character past the bound, and the snippet reads each whole text of every hit the reranker is given, where a page without the reranker reads only its own hits.
 The step cuts each text at its blank lines into passages of at most 1,600 characters.
