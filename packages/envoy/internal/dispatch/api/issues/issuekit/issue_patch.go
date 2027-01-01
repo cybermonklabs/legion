@@ -1170,6 +1170,9 @@ func (s *Server) PrepareIssueWrite(
 			markParkUnchanged(&payload)
 		}
 		payload.StatusRole = statusAuthority.parkRole
+		if payload.StatusRole == "" && statusAuthority.managingAdmission && statusChanged {
+			payload.StatusRole = managingArchitectStatusRole
+		}
 		if statusAuthority.controller && statusChanged || labelController {
 			payload.StatusRole = controllerStatusRole
 		}
