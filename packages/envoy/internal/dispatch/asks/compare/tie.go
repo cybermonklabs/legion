@@ -47,37 +47,27 @@ func (c *Comparisons) TieToAsk(ctx context.Context, tx store.Tx, tie Tie) (*Tied
 	if !tie.Force && tie.Comparison == "" {
 		return nil, nil
 	}
-	if tied, err := c.tieStanding(ctx, tx, tie); tied != nil || err != nil {
-		return tied, err
-	}
 	savepoint, err := tx.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = savepoint.Rollback(ctx) }()
-	tied, err := c.tieByRow(ctx, savepoint, tie)
+	tied, err := c.tieStanding(ctx, savepoint, tie)
+	if tied == nil && err == nil {
+		tied, err = c.tieByRow(ctx, savepoint, tie)
+	}
 	if err != nil {
 		return nil, err
 	}
 	return tied, savepoint.Commit(ctx)
 }
 
-const standing = "ask_comparison_tie"
-
 func (c *Comparisons) tieStanding(ctx context.Context, tx store.Tx, tie Tie) (*Tied, error) {
 	id, valid := access.CanonicalID(tie.Comparison)
 	if tie.Force || !valid {
 		return nil, nil
 	}
-	if _, err := tx.Exec(ctx, "savepoint "+standing); err != nil {
-		return nil, err
-	}
-	tied, err := c.endStanding(ctx, tx, id, tie, "release savepoint "+standing)
-	if err != nil {
-		_, lost := tx.Exec(ctx, "rollback to savepoint "+standing+"; release savepoint "+standing)
-		return nil, errors.Join(err, lost)
-	}
-	return tied, nil
+	return c.endStanding(ctx, tx, id, tie)
 }
 
 func (c *Comparisons) tieByRow(ctx context.Context, tx store.Tx, tie Tie) (*Tied, error) {
@@ -123,29 +113,20 @@ const endStanding = `
 	where tied.id = before.id
 	returning tied.outcome, coalesce(reason, ''), $4 or before.outcome is null, coalesce(project_key, ''), search_ms, model_ms`
 
-func (c *Comparisons) endStanding(ctx context.Context, tx store.Tx, id string, tie Tie, then ...string) (*Tied, error) {
-	var tied *Tied
-	batch := &pgx.Batch{}
-	batch.Queue(endStanding, id, tie.Session, tie.Ask, tie.Unread, c.Clock.Now()).QueryRow(func(row pgx.Row) error {
-		var changed bool
-		of := line{id: id}
-		if err := row.Scan(&of.outcome, &of.reason, &changed, &of.project, &of.searchMS, &of.modelMS); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
-			return err
-		}
-		tied = &Tied{ID: id, Outcome: of.outcome, Reason: of.reason}
-		if changed {
-			tied.logged = &of
-		}
-		return nil
-	})
-	for _, statement := range then {
-		batch.Queue(statement)
+func (c *Comparisons) endStanding(ctx context.Context, tx store.Tx, id string, tie Tie) (*Tied, error) {
+	var changed bool
+	of := line{id: id}
+	err := tx.QueryRow(ctx, endStanding, id, tie.Session, tie.Ask, tie.Unread, c.Clock.Now()).
+		Scan(&of.outcome, &of.reason, &changed, &of.project, &of.searchMS, &of.modelMS)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
 	}
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err != nil {
 		return nil, fmt.Errorf("end the ask comparison %s: %w", id, err)
+	}
+	tied := &Tied{ID: id, Outcome: of.outcome, Reason: of.reason}
+	if changed {
+		tied.logged = &of
 	}
 	return tied, nil
 }
