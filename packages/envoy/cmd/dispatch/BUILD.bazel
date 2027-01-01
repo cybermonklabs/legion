@@ -177,6 +177,7 @@ go_library(
         "//packages/envoy/cievidence",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
+        "//packages/envoy/cipheroauth",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/clock",
         "//packages/envoy/envoybus",
@@ -190,6 +191,7 @@ go_library(
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/access/lossnotes",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
@@ -235,6 +237,7 @@ go_library(
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/hnswfreeze",
+        "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/issuerecords",
         "//packages/envoy/internal/dispatch/lanerepair",
@@ -268,6 +271,7 @@ go_library(
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/roles",
+        "//packages/envoy/internal/dispatch/rolesend",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/startup",
@@ -520,12 +524,14 @@ _DISPATCH_TEST_PARTS = [
         cases = [
             "TestAProcessReportsASilentNATSCutWithinSeconds",
             "TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce",
+            "TestFreezeWarmWaitsForBlockIndexAndWindowDebt",
             "TestHNSWFreezeDiscoversATableCreatedAfterItsFirstPass",
             "TestHNSWFreezeReportsTheOldSnapshotCutoffAndUnchangedXID",
             "TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses",
             "TestHNSWFreezeSkipsIndexesAndNonHNSWHeaps",
             "TestHNSWFreezeSkipsIndexesAndNonHNSWHeapsWhenACheckpointRunsBeforeThePass",
             "TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument",
+            "TestSIGTERMWithBlockedWholeAnswerDrainsBeforeStopGrace",
             "TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument",
             "TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge",
         ],
@@ -808,6 +814,30 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        cases = ["TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegistrationConnectionRecovers"],
+        rule = dict(
+            name = "dispatch_step_without_dashboard_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestTheStatusesOnlyBackfillClearsAGapPerContext"],
+        rule = dict(
+            name = "dispatch_statuses_backfill_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
         cases = ["TestTheServerStartHandsEveryConnectionTheSeedItReadOnce"],
         rule = dict(
             name = "dispatch_nats_credential_start_test",
@@ -1025,7 +1055,6 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = ["abort_bound_test.go"],
-    data = ["README.md"],  # keep
     deps = ["//packages/envoy/internal/dispatch/store"],
 )
 
@@ -1070,6 +1099,7 @@ go_test(
         "//packages/envoy/ciphertest",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/ciphertoken/ciphertokentest",
+        "//packages/envoy/cipherwire",
         "//packages/envoy/cirecord",
         "//packages/envoy/cirecord/cirecordtest",
         "//packages/envoy/clock",
@@ -1089,15 +1119,19 @@ go_test(
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/hosttool",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
+        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
+        "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apicode",  # keep
         "//packages/envoy/internal/dispatch/api/apitest",
@@ -1154,6 +1188,7 @@ go_test(
         "//packages/envoy/internal/dispatch/hnswfreeze",
         "//packages/envoy/internal/dispatch/hnswfreeze/freezetest",
         "//packages/envoy/internal/dispatch/horizontest",
+        "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/lanerepair",
@@ -1191,14 +1226,15 @@ go_test(
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/roles",
+        "//packages/envoy/internal/dispatch/rolesend",
         "//packages/envoy/internal/dispatch/routes",
-        "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/sqlstate/sqlstatetest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/aborttest",
         "//packages/envoy/internal/dispatch/store/storetest/facts",
@@ -1235,6 +1271,7 @@ go_test(
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/procgroup",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/roleservice/server",
         "//packages/envoy/internal/testbaseline",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
@@ -1244,6 +1281,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
@@ -1804,6 +1842,7 @@ dispatch_planted_migration_builds(
 _TWOBUILD_LONG_CASES = [
     "TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore",
     "TestEveryVersionThePreviousReleaseWroteReadsBackTheSame",
+    "TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone",
     "TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration",
     "TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll",
     "TestTwoBuildsPassMessagesBothWays",
@@ -1853,6 +1892,22 @@ dispatch_build_test(
 
 _BASEBUILD_HEAD_STAMP = "1150115011501150115011501150115011501150"
 
+_BASEBUILD_ENV = {
+    "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+    "ENVOY_TEST_BINARIES": json.encode({
+        "binaries": [{
+            "flags": [
+                "-tags",
+                SERVER_TAG,
+                "-ldflags",
+                "-X main.buildCommit=" + _BASEBUILD_HEAD_STAMP,
+            ],
+            "path": "$(rlocationpath :dispatch_test_basebuild_head)",
+        }],
+        "command": "envoy-dispatch",
+    }),
+}
+
 # keep
 go_binary(
     name = "dispatch_test_basebuild_head",
@@ -1870,21 +1925,7 @@ dispatch_build_test(
     base = "//packages/envoy/scripts:dispatch_base_release",
     data = [":dispatch_test_basebuild_head"],
     deadline = 60,
-    env = {
-        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
-        "ENVOY_TEST_BINARIES": json.encode({
-            "binaries": [{
-                "flags": [
-                    "-tags",
-                    SERVER_TAG,
-                    "-ldflags",
-                    "-X main.buildCommit=" + _BASEBUILD_HEAD_STAMP,
-                ],
-                "path": "$(rlocationpath :dispatch_test_basebuild_head)",
-            }],
-            "command": "envoy-dispatch",
-        }),
-    },
+    env = _BASEBUILD_ENV,
     inner = ":dispatch_basebuild_inner",
     services = ["postgres"],
     tags = [
@@ -1894,6 +1935,34 @@ dispatch_build_test(
     ],
     test = "TestNoReadReachesTheDecisionsDocument",
     tools = ["jq"],
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_attribute_removal_test",
+    size = "small",
+    base = "//packages/envoy/scripts:dispatch_base_release",
+    data = [
+        ":dispatch_test_basebuild_head",
+        "//packages/dispatch-client:dispatch_cli_bundle",
+    ],
+    deadline = 60,
+    env = dict(
+        _BASEBUILD_ENV,
+        DISPATCH_TEST_CLI = "$(rlocationpath //packages/dispatch-client:dispatch_cli_bundle)",
+    ),
+    inner = ":dispatch_basebuild_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "resources:memory:2700",
+        "x86_64",
+    ],
+    test = "TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes",
+    tools = [
+        "bun",
+        "jq",
+    ],
 )
 
 # keep

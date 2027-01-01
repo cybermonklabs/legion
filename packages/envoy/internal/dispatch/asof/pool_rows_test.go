@@ -160,3 +160,16 @@ func TestEveryPoolRowAtACut(t *testing.T) {
 		})
 	}
 }
+
+const countEvents = "select count(*) from events"
+
+func seedTheCut(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into events (seq, type, actor, payload, notify, created_at) values
+			(0, 'asof.at_the_cut', '{"kind":"user","id":"alice"}', '{}', false, '2026-11-10T00:00:00Z'),
+			(0, 'asof.after_the_cut', '{"kind":"user","id":"alice"}', '{}', false, '2026-11-10T00:00:00.000001Z')
+	`); err != nil {
+		t.Fatalf("seed the events: %v", err)
+	}
+}

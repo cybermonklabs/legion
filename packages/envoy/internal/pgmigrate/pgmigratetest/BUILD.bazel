@@ -1,8 +1,12 @@
 load("//bazel/go:defs.bzl", "go_library")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "pgmigratetest",
     srcs = [
+        "guard_hooks.go",
+        "guard_nohooks.go",
         "identity.go",
         "pgmigratetest.go",
     ],

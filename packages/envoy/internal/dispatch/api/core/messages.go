@@ -159,12 +159,8 @@ func (s *Server) CreateStoredMessage(
 		return model.Message{}, nil, err
 	}
 	message := plan.Message
-	if message.Target != nil && s.BeforeDeliveryCommit != nil {
-		if err := s.BeforeDeliveryCommit(ctx, tx, DeliveryWrite{
-			PostKind: model.IntentPostMessage, PostID: message.ID, IntentIDs: plan.intents,
-		}); err != nil {
-			return model.Message{}, nil, err
-		}
+	if err := s.Hooks.beforeMessageCommit(ctx, tx, message, plan.intents); err != nil {
+		return model.Message{}, nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return model.Message{}, nil, err
@@ -177,11 +173,11 @@ func (s *Server) CreateStoredMessage(
 		message.Deliveries = []model.MessageDelivery{plan.attempt}
 		write := DeliveryWrite{PostKind: model.IntentPostMessage, PostID: message.ID, IntentIDs: plan.intents}
 		if input.ReturnPending {
-			s.runAfterDeliveryCommit(ctx, write)
+			s.Hooks.afterDeliveryCommit(ctx, write)
 			return message, plan.advice, nil
 		}
 		s.AwaitRelayOutcome(ctx, write, plan.intents, func(ctx context.Context) (bool, error) {
-			settled, err := LoadMessageDeliveryAttempt(ctx, s.Deps.Store.Pool, message.ID, plan.attempt.Attempt)
+			settled, err := LoadReadersAttempt(ctx, s.Deps.Store.Pool, message.ID, plan.attempt.Attempt)
 			if err != nil {
 				return false, err
 			}
@@ -336,7 +332,8 @@ func (s *Server) PrepareStoredMessage(
 				messageID, *input.SendRequestKey)
 		}
 		if marksAgentRead {
-			b.Queue("mark the writer's Agent thread read", ownAgentReplyMarksRead, login, actor.ID, nil, root)
+			statement, args := HeldStatement(ctx, ownAgentReplyMarksRead, seenOwnAgentReplyMarksRead, login, actor.ID, nil, root)
+			b.Queue("mark the writer's Agent thread read", statement, args...)
 		}
 		if err := indexWrite(b); err != nil {
 			return err
@@ -481,7 +478,7 @@ var ErrReplyParentOutsideConversation = Errorf(apicode.MessageInput, "in_reply_t
 // RefuseUnreadDirectMessage answers hidden where the admitted caller may not read the direct message id. While no project is
 // private, everybody may who reaches the question.
 func RefuseUnreadDirectMessage(ctx context.Context, q Queryer, id string, hidden error) error {
-	credential, err := replyReader(ctx)
+	credential, err := CredentialArgumentIn(ctx)
 	if err != nil {
 		return err
 	}
@@ -726,7 +723,7 @@ func (s *Server) LoadMessageReplyChains(ctx context.Context, q Queryer, seedIDs 
 	if len(seedIDs) == 0 {
 		return chains, nil, nil
 	}
-	credential, err := replyReader(ctx)
+	credential, err := CredentialArgumentIn(ctx)
 	if err != nil {
 		return nil, nil, err
 	}

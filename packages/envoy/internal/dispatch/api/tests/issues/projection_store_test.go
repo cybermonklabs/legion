@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -755,7 +756,7 @@ func projectionWriters(t *testing.T, run *projectionRun) []projectionWriter {
 		write: func(ctx context.Context, tx pgx.Tx) error {
 			markdown := "# Watched\n\nA watched passage.\n"
 			blocks := []pmdoc.BlockOffset{{ID: "watched", Type: "paragraph", From: 11, To: len(markdown) - 1}}
-			_, won, written, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, run.specID, blockVersion, time.Now().UTC(), markdown, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
+			_, won, written, err := refsindex.IndexBlocks(ctx, tx, versions.HeadForm, run.specID, blockVersion, time.Now().UTC(), markdown, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 			if err != nil {
 				return err
 			}
@@ -840,7 +841,7 @@ func (r *projectionRun) runWatched(t *testing.T, ctx context.Context, writer pro
 		t.Fatalf("begin %s: %v", writer.name, err)
 	}
 	watched := &watchedTx{Tx: tx, failBefore: failBefore, abort: abort,
-		traced: &watchedWrite{}, backend: tx.Conn().PgConn().PID()}
+		traced: &watchedWrite{}, backend: store.BackendPID(tx)}
 	ctx = context.WithValue(ctx, watchedWriteKey{}, watched.traced)
 	writeErr := writer.write(ctx, watched)
 	if writeErr == nil {
@@ -1111,7 +1112,7 @@ func requireTwoWritersOverOneNodeCommitInTurn(t *testing.T, ctx context.Context,
 	if err != nil {
 		t.Fatalf("begin the second write: %v", err)
 	}
-	secondBackend := second.Conn().PgConn().PID()
+	secondBackend := store.BackendPID(second)
 	written := make(chan error, 1)
 	go func() {
 		if err := graphstore.Write(ctx, second, node(graphstore.StateLive), nil); err != nil {

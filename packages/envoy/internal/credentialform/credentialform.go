@@ -196,19 +196,31 @@ const maskCutReads = 16 << 10
 // of bytes that open a credential keeps nothing, since the mask of a line knows base64 by the whole of
 // it. The result is a copy, so keeping it keeps no other part of text in memory.
 func MaskCut(text string, limit int) (masked string, cut bool) {
+	return maskCut(text, limit, false)
+}
+
+// MaskCutAgain is MaskCut for a text that an earlier cut ended before anything masked it, such as an
+// id that was stored cut. It masks also the start of a credential that runs to the text's end.
+func MaskCutAgain(text string, limit int) string {
+	masked, _ := maskCut(text, limit, true)
+	return masked
+}
+
+func maskCut(text string, limit int, cut bool) (string, bool) {
 	read := upTo(text, maskCutReads)
+	cut = cut || len(read) < len(text)
 	whole := read
 	if MayHold(read) {
 		spans := Spans(read)
-		if len(read) < len(text) {
+		if cut {
 			if begun, ok := BegunAtEnd(read); ok {
 				spans = append(spans, begun)
 			}
 		}
 		whole = Replace(read, spans)
 	}
-	masked = upTo(whole, limit)
-	cut = len(read) < len(text) || len(masked) < len(whole)
+	masked := upTo(whole, limit)
+	cut = cut || len(masked) < len(whole)
 	if (cut || whole != read) && opensInBase64(read) {
 		return "", true
 	}

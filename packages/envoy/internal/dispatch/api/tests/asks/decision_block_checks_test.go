@@ -235,8 +235,8 @@ func TestDecisionBlockChecksEachReadTheirAskStatesAndRecord(t *testing.T) {
 	asks := map[string]string{}
 	for i, block := range blocks {
 		asks[block.id] = ids[i]
-		answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+asks[block.id]+"/answer",
-			map[string]any{"selected": []string{"Brass"}, "text": strings.Repeat("ballast ", contracts.DispatchEventBodyMax/len("ballast "))}, "alice")
+		answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+asks[block.id]+"/state",
+			map[string]any{"state": "answered", "expected_edited_at": nil, "selected": []string{"Brass"}, "text": strings.Repeat("ballast ", contracts.DispatchEventBodyMax/len("ballast "))}, "alice")
 		if answered.Code != http.StatusOK {
 			t.Fatalf("answer the %s ask: status=%d body=%s", block.id, answered.Code, answered.Body.String())
 		}

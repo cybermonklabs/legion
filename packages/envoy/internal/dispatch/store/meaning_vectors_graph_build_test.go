@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -264,6 +265,27 @@ func TestADeferredGraphBuildEndsThePassAndHidesNoFailure(t *testing.T) {
 			t.Errorf("the pass whose progress read gave way started %v, built %v and answered %v, want a_300 alone started and built, and the give-way", f.launched, built, err)
 		}
 	})
+}
+
+// TestAProgressReadThatGaveWayIsNoFailedRead: a migration cancels each read of the builds' progress
+// while the pass's one build runs. The first says that the pass starts no more builds, and no later
+// one is logged as a read that failed.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the pass's lines.
+func TestAProgressReadThatGaveWayIsNoFailedRead(t *testing.T) {
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	budget := GraphBuildBudget{MemoryBytes: 1 << 30, CPUs: 1}
+	playScheduler(t, budget, budget, []fakeGraph{
+		{partition: "a", name: "a_300", needMB: 300, build: time.Minute, progress: fmt.Errorf("read the progress: %w", ErrIndexBuildGaveWay)},
+	})
+	lines := map[string]int{}
+	for _, record := range records.Records() {
+		lines[record.Message]++
+	}
+	if lines[meaningGraphPassStopsLine] != 1 || lines[meaningGraphPhaseReadFailedLine] != 0 {
+		t.Errorf("the pass logged %v, want %q once and no failed read", lines, meaningGraphPassStopsLine)
+	}
 }
 
 func requireThePassEndsAndHidesNoFailure(t *testing.T, end error) {

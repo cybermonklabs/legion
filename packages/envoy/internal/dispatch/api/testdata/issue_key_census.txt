@@ -200,6 +200,8 @@ core.CheckResultInput excluded none
 core.CheckResultInput failed none
 core.CheckResultInput negative_control none
 core.CheckResultInput observed none
+core.CheckResultInput ran none
+core.CheckResultInput request_id none
 core.CheckResultInput role none
 core.CheckResultInput run none
 core.CheckResultInput run_branch none
@@ -659,7 +661,6 @@ access.CreateProjectInput actor.service none
 access.CreateProjectInput default_assignee none
 access.CreateProjectInput key none
 access.CreateProjectInput name none
-api.createStagedInput image_links_only none
 api.createStagedInput on none
 core.CreateVersionInput actor.act.agent none
 core.CreateVersionInput actor.act.run none
@@ -683,19 +684,22 @@ core.CreateVersionInput actor.service none
 core.CreateVersionInput summary none
 access.credentialDecisionInput code none
 access.credentialDecisionInput scopes[] none
+access.credentialRequestApproveV2Input code none
+access.credentialRequestApproveV2Input scopes[] none
+access.credentialRequestApproveV2Input state none
+access.credentialRequestDenyV2Input code none
+access.credentialRequestDenyV2Input state none
 access.credentialRequestDismissV2Input state none
-access.credentialRequestStateV2Input code none
-access.credentialRequestStateV2Input state none
 core.DefineInput ask_id none
 core.DefineInput document none
 core.DefineInput version none
 core.DefineInput words[] none
 documents.deleteMarkInput action none
 issues.deliveryRankOrderRequest issues[] issue
-issues.deliveryRankRequest holding[] issue
-issues.deliveryRankRequest returned[] issue
-issues.deliveryRankRequest starting[] issue
-issues.deliveryRankRequest waiting[] issue
+issues.DeliveryRankRequest holding[] issue
+issues.DeliveryRankRequest returned[] issue
+issues.DeliveryRankRequest starting[] issue
+issues.DeliveryRankRequest waiting[] issue
 delivery.deliverySettingsInput actor.act.agent none
 delivery.deliverySettingsInput actor.act.run none
 delivery.deliverySettingsInput actor.act.scopes[] none
@@ -794,6 +798,7 @@ conversations.EditCommentInput base_revision none
 conversations.EditCommentInput blocks[].from none
 conversations.EditCommentInput blocks[].id none
 conversations.EditCommentInput body none
+conversations.EditCommentInput words_revision none
 conversations.EditMessageInput actor.act.agent none
 conversations.EditMessageInput actor.act.run none
 conversations.EditMessageInput actor.act.scopes[] none
@@ -1379,6 +1384,7 @@ core.PlanRecordInput artifact_id none
 core.PlanRecordInput cancellations[].reason none
 core.PlanRecordInput cancellations[].task none
 core.PlanRecordInput generation none
+core.PlanRecordInput passes_over_version none
 core.PlanRecordInput plan_attempt none
 core.PlanRecordInput plan_group none
 core.PlanRecordInput previous_version none
@@ -1547,7 +1553,7 @@ checks.putArchitectureSourceInput actor.project none
 checks.putArchitectureSourceInput actor.proven none
 checks.putArchitectureSourceInput actor.service none
 checks.putArchitectureSourceInput branch none
-api.putLegionFenceInput epoch none
+core.PutLegionFenceInput epoch none
 legion.putLegionSettingInput actor.act.agent none
 legion.putLegionSettingInput actor.act.run none
 legion.putLegionSettingInput actor.act.scopes[] none
@@ -1702,6 +1708,7 @@ issues.riskInput lens issue
 issues.riskInput prevented_by issue
 issues.riskInput prevention none
 issues.riskInput visibility none
+documents.roomLimitInput full none
 issues.runReportReturnInput reason none
 documents.safeDeleteSwitchesInput capability_check_off none
 documents.safeDeleteSwitchesInput delete_count_fence_off none
@@ -1717,6 +1724,7 @@ search.searchOpenedHitInput id issue
 search.searchOpenedHitInput kind none
 search.searchOpenedHitInput rank none
 access.sessionMoveAssignInput generation none
+access.sessionMoveAssignInput legacy_source_sandbox_uid none
 access.sessionMoveAssignInput person none
 access.sessionMoveAssignInput sandbox_uid none
 access.sessionMoveAssignInput session_id none
@@ -2235,7 +2243,6 @@ routes.AnswerAskStateInput state none
 routes.AnswerAskStateInput text none
 routes.AskAskedOfInput asked_of none
 routes.AskRewriteInput instructions none
-routes.AskSnoozeInput snoozed_until none
 routes.CreateAskInput actor.act.agent none
 routes.CreateAskInput actor.act.run none
 routes.CreateAskInput actor.act.scopes[] none
@@ -2365,6 +2372,7 @@ routes.EditAskV2Input options[].id none
 routes.EditAskV2Input options[].label none
 routes.EditAskV2Input question none
 routes.EditAskV2Input urgency none
+routes.EditAskV2Input words_revision none
 routes.ResolveAskInput actor.act.agent none
 routes.ResolveAskInput actor.act.run none
 routes.ResolveAskInput actor.act.scopes[] none
@@ -2449,6 +2457,7 @@ workflowstore.TaskImportContinuation attempt.report.handoff_version none
 workflowstore.TaskImportContinuation attempt.report.id none
 workflowstore.TaskImportContinuation attempt.report.issue issue
 workflowstore.TaskImportContinuation attempt.report.launch none
+workflowstore.TaskImportContinuation attempt.report.notice none
 workflowstore.TaskImportContinuation attempt.report.pull_request.merge_commit none
 workflowstore.TaskImportContinuation attempt.report.pull_request.number none
 workflowstore.TaskImportContinuation attempt.report.pull_request.pull_id none
@@ -2514,6 +2523,7 @@ workflowstore.TaskWorkflowImport attempts[].report.handoff_version none
 workflowstore.TaskWorkflowImport attempts[].report.id none
 workflowstore.TaskWorkflowImport attempts[].report.issue issue
 workflowstore.TaskWorkflowImport attempts[].report.launch none
+workflowstore.TaskWorkflowImport attempts[].report.notice none
 workflowstore.TaskWorkflowImport attempts[].report.pull_request.merge_commit none
 workflowstore.TaskWorkflowImport attempts[].report.pull_request.number none
 workflowstore.TaskWorkflowImport attempts[].report.pull_request.pull_id none

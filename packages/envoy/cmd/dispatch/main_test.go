@@ -1170,6 +1170,7 @@ func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 	want := map[string]any{
 		"ok": false, "db": false, "nats": nil, "outbox_nats": nil, "outbox_inbox": nil, "outbox_inbox_refused": nil, "outbox_one_at_a_time": nil, "missing_streams": nil, "files": nil, "signin": nil, "service_tokens": nil, "github": nil,
 		"commit": nil, "fleet_commit": nil, "schema_version": nil, "outbox_publisher": false, "idempotency_keys": true,
+		"role_delivery": "", "role_service_replies": nil,
 	}
 	for field, value := range want {
 		if got, found := health[field]; !found || got != value {
@@ -1189,7 +1190,7 @@ func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 	database := storetest.Open(t)
 	succeededAt := time.Date(2026, 11, 18, 3, 4, 5, 678901000, time.FixedZone("UTC+2", 2*60*60))
 	failedAt := succeededAt.Add(90 * time.Second)
-	cause := "GET https://api.github.com/repos/acme/deploy/installation: status 503: unavailable"
+	cause := githubreads.Failure{Kind: githubreads.NoAnswer}.Public()
 	recorded := loadedGitHubReadCopy(t, []githubreads.Recorded{
 		{Read: githubreads.ArchitectureImport, At: succeededAt, Succeeded: true},
 		{Read: githubreads.DeliveryReconcile, At: failedAt, Cause: cause},
@@ -1238,6 +1239,26 @@ func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 		"delivery_reconcile":  entry("unknown", nil, nil),
 		"ci_reconcile":        entry("off", nil, nil),
 	})
+}
+
+// TestHealthzNamesNothingOfAPrivateProjectWhereAGitHubReadFailed: each read's stored cause holds words that
+// name an issue, as a server of an earlier release stores them. Anyone may read /healthz, so it answers
+// that the read failed, and when, and none of those words.
+func TestHealthzNamesNothingOfAPrivateProjectWhereAGitHubReadFailed(t *testing.T) {
+	t.Parallel()
+	failedAt := time.Date(2026, 12, 7, 3, 4, 5, 0, time.UTC)
+	var rows []githubreads.Recorded
+	runs, want := map[githubreads.Read]bool{}, map[string]map[string]any{}
+	for _, read := range githubreadstest.Reads() {
+		rows = append(rows, githubreads.Recorded{Read: read, At: failedAt, Cause: "read the Legion state of VAULT-1: status 503"})
+		runs[read] = true
+		want[string(read)] = map[string]any{"state": "failed", "at": failedAt.Format(time.RFC3339Nano), "cause": "The read failed."}
+	}
+	_, health := probeGitHubReads(t, storetest.Open(t), &gitHubReads{recordCopy: loadedGitHubReadCopy(t, rows), runs: runs})
+	if strings.Contains(string(health.GitHub), "VAULT") {
+		t.Errorf("healthz names VAULT's issue: %s", health.GitHub)
+	}
+	requireGitHubReads(t, "with the words of an earlier release stored", health.GitHub, want)
 }
 
 func loadedGitHubReadCopy(t *testing.T, rows []githubreads.Recorded) *githubreads.Copy {
