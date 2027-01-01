@@ -94,7 +94,7 @@ func seedContentTable(t *testing.T, ctx context.Context, conn *pgx.Conn, table *
 var contentSeedEvents = map[string]string{
 	"comment_thread_follows": `insert into events (issue_key, type, actor, payload, notify, seq)
 		select issue_key, 'thread.follower_added', '{"kind":"user","id":"carol"}', jsonb_build_object('comment_id', id, 'session_id', 'catalog-session'), false,
-			(select max(seq) + 1 from events) from comments order by id limit 1`,
+			(select max(seq) + 1 from events) from comments where id = (select id from comments order by id limit 1)`,
 }
 
 func (l RowSecurityList) fillStatement(name string) (string, error) {

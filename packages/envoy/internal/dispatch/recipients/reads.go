@@ -54,9 +54,9 @@ const SessionCreditSQL = `author->>'kind' = 'session' and coalesce(author->>'id'
 // expression of its id) or left it: each row is a session's id (session_id), whether it follows
 // (follows) and since when (since). That is the session's newest followed_by link from the
 // comment, and a leave is such a link taken back, which a read of the links that stand
-// (graphstore.CurrentOut) leaves out. A session that only wrote in the thread has no link. The
-// offset keeps a caller's condition on the session out of the lookup: with it the planner can
-// read every link to the session instead of the few links from the comment.
+// (graphstore.CurrentOut) leaves out. A session that only wrote in the thread has no link.
+// Without the offset, the planner can use a caller's condition on the session and read every link
+// to that session instead of the few links from the comment.
 func ThreadFollows(root string) string {
 	return `select distinct on (link.to_id) link.to_id as session_id, link.asserted as follows, link.at as since
 		from graph_tuples link
