@@ -77,7 +77,7 @@ func (w *TaskWorkflow) testingInputsMatchPlan(a *TaskAttempt) bool {
 		return false
 	}
 	task := w.PlanTask(slot.ID)
-	if task == nil || task.TaskKey() != a.TaskKey || !task.Testing() {
+	if task == nil || task.TaskKey() != a.TaskKey || !task.withRoleTypeFrom(a).Testing() {
 		return false
 	}
 	return w.localInputsMatchPlan(a, *task)
@@ -234,7 +234,7 @@ func (w *TaskWorkflow) protectedTestChecksStand(basis protectedTestEvidence, pul
 func (w *TaskWorkflow) RetainProtectedTestEvidence(ctx context.Context, tx pgx.Tx, keepsSet func(repo, head string) bool) error {
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
-		if !PlanTask(a.Definition).Testing() || a.Report == nil {
+		if !TaskForAttempt(a).Testing() || a.Report == nil {
 			continue
 		}
 		if saved := w.byAttempt[a.ID].protectedTestEvidence; saved != nil {
@@ -310,7 +310,7 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 			}
 		}
 		relevant := changedHead(repository, head)
-		if !relevant && PlanTask(a.Definition).Testing() {
+		if !relevant && TaskForAttempt(a).Testing() {
 			w.visitTestingCheckTargets(a, placement, head, func(repo string, _ *TaskPull, _ int) {
 				relevant = relevant || changedHead(repo, head)
 			})
@@ -323,7 +323,7 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 			return nil, nil, err
 		}
 		saved := w.byAttempt[a.ID].decision
-		if !w.Open || !a.Current || latest.Retired || !PlanTask(a.Definition).Testing() || w.testingDecisionFinal(a) {
+		if !w.Open || !a.Current || latest.Retired || !TaskForAttempt(a).Testing() || w.testingDecisionFinal(a) {
 			continue
 		}
 		decision, serial, tested := w.TestingDecision(a, placement, head)
@@ -364,7 +364,7 @@ func (w *TaskWorkflow) testedPullsClosed(a *TaskAttempt, placement *report.Place
 func (w *TaskWorkflow) testReadsClosedPulls(a *TaskAttempt) bool {
 	latest := a.LatestLaunch()
 	if a.Report == nil || latest == nil || latest.Placement == nil || uint64(latest.Number) != a.Report.Launch ||
-		!PlanTask(a.Definition).Testing() {
+		!TaskForAttempt(a).Testing() {
 		return false
 	}
 	return w.testedPullsClosed(a, latest.Placement, testedHead(a, latest.Placement))
@@ -372,7 +372,8 @@ func (w *TaskWorkflow) testReadsClosedPulls(a *TaskAttempt) bool {
 
 func (task PlanTask) ReviewsWork() bool {
 	return task.Role != "acceptance" && !task.Testing() &&
-		(task.Role == "reviewer" || task.Type == "review" || task.Type == "reviewing")
+		(task.Role == "reviewer" || task.Type == "review" || task.Type == "reviewing" ||
+			len(task.Attests) != 0 && report.IsProducerTask(task.Role, task.Type, nil))
 }
 
 func (w *TaskWorkflow) reviewPulls(a *TaskAttempt, placement *report.Placement, head string) []*TaskPull {
@@ -398,7 +399,7 @@ func (w *TaskWorkflow) reviewPulls(a *TaskAttempt, placement *report.Placement, 
 }
 
 func (w *TaskWorkflow) reviewReadyForSuccessor(a *TaskAttempt) bool {
-	if !PlanTask(a.Definition).ReviewsWork() || a.Report == nil || a.Delivered {
+	if !TaskForAttempt(a).ReviewsWork() || a.Report == nil || a.Delivered {
 		return true
 	}
 	launch := a.LatestLaunch()
@@ -490,7 +491,7 @@ func (w *TaskWorkflow) ReviewChecksPending(ctx context.Context, q store.Queryer,
 // waits for can never arrive at that head.
 func (w *TaskWorkflow) reviewPassAtALeftHead(a *TaskAttempt) bool {
 	launch := a.LatestLaunch()
-	if a.Report == nil || a.Report.Verdict != "pass" || !PlanTask(a.Definition).ReviewsWork() ||
+	if a.Report == nil || a.Report.Verdict != "pass" || !TaskForAttempt(a).ReviewsWork() ||
 		launch == nil || launch.Placement == nil || a.Report.Commit == "" || a.Report.Commit != launch.Placement.Revision {
 		return false
 	}
@@ -511,7 +512,7 @@ func (w *TaskWorkflow) ProjectReviewChecks(ctx context.Context, q store.Queryer,
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		launch := a.LatestLaunch()
-		if !a.Current || !PlanTask(a.Definition).ReviewsWork() || a.Report == nil || a.Report.Verdict != "pass" ||
+		if !a.Current || !TaskForAttempt(a).ReviewsWork() || a.Report == nil || a.Report.Verdict != "pass" ||
 			launch == nil || launch.Retired || launch.Placement == nil ||
 			!a.Report.ForLaunch(w.Issue, a.ID, uint64(launch.Number), launch.Session) {
 			continue
@@ -526,7 +527,7 @@ func (w *TaskWorkflow) ProjectReviewChecks(ctx context.Context, q store.Queryer,
 }
 
 func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a *TaskAttempt, placement *report.Placement, head string, evidence ReviewCIEvidenceReader) ([]ReviewCheckReadiness, error) {
-	if head == "" || head != placement.Revision || !PlanTask(a.Definition).ReviewsWork() {
+	if head == "" || head != placement.Revision || !TaskForAttempt(a).ReviewsWork() {
 		return nil, nil
 	}
 	pulls := w.reviewPulls(a, placement, head)
@@ -664,7 +665,7 @@ func reviewCheckReason(held ReviewCIEvidence) (string, []string) {
 
 // reviewAwaitsChecks reports whether a review passed and its decision waits only for its checks.
 func (w *TaskWorkflow) reviewAwaitsChecks(a *TaskAttempt) bool {
-	return PlanTask(a.Definition).ReviewsWork() && w.byAttempt[a.ID].decision == report.TaskWaiting &&
+	return TaskForAttempt(a).ReviewsWork() && w.byAttempt[a.ID].decision == report.TaskWaiting &&
 		a.Report != nil && a.Report.Verdict == "pass"
 }
 
@@ -685,7 +686,7 @@ func (w *TaskWorkflow) SettleReviewChecks(ctx context.Context, tx pgx.Tx, eviden
 		a := &w.Attempts[i]
 		launch := a.LatestLaunch()
 		kept := w.keptWaitingReview(a)
-		if !a.Current && !kept || !PlanTask(a.Definition).ReviewsWork() || w.byAttempt[a.ID].decision != report.TaskWaiting || a.Report == nil ||
+		if !a.Current && !kept || !TaskForAttempt(a).ReviewsWork() || w.byAttempt[a.ID].decision != report.TaskWaiting || a.Report == nil ||
 			a.Report.Verdict != "pass" || launch == nil || launch.Retired && !kept || launch.Placement == nil ||
 			a.Report.Commit != launch.Placement.Revision ||
 			!a.Report.ForLaunch(w.Issue, a.ID, uint64(launch.Number), launch.Session) || !w.InputsCurrent(a) {

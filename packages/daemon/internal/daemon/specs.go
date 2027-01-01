@@ -200,6 +200,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	task, exact := taskLaunchFrom(ctx)
 	spec := runtime.SpawnSpec{Env: map[string]string{}, Secrets: maps.Clone(s.secrets)}
 	var resolved claimRole
+	attests := exact && len(task.Definition.Attests) != 0
 	if !exact {
 		var err error
 		resolved, err = s.resolveRole(ctx, c)
@@ -241,7 +242,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		if err != nil {
 			return runtime.SpawnSpec{}, err
 		}
-		if !claim.IsBuiltin(c.Role) && task.Definition.RolePrompt == nil {
+		if attests || !claim.IsBuiltin(c.Role) && task.Definition.RolePrompt == nil {
 			spec.RoleType = string(resolved.def.Type)
 		}
 		if task.PreparePod != nil {
@@ -265,7 +266,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			spec.TaskRepositoryCredential = &runtime.TaskGitHubRole{App: string(resolved.app), Profile: profile}
 		}
 	}
-	commits := resolved.commits
+	commits := resolved.commits && !attests
 	reviews := stepplan.ReviewWorker(c.Role, commits)
 	spec.Model, spec.Backend = resolved.def.Model, runtime.Backend(resolved.def.Backend)
 	spec.PlanRole = resolved.source == stepplan.SourcePlan
@@ -274,7 +275,13 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	promptPaths, err := s.rolePromptPaths(c, resolved, repositoryRole.Mode)
+	promptRole, promptMode := resolved, repositoryRole.Mode
+	attestingProducerRole := attests && resolved.commits
+	if attestingProducerRole {
+		promptRole.def.Type = ""
+		promptMode = prompts.Replace
+	}
+	promptPaths, err := s.rolePromptPaths(c, promptRole, promptMode)
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
@@ -341,6 +348,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		reach = RepositoriesClause(s.ownersOf(resolved.app))
 	}
 	addressing := addressingFragment(s.project, c, architect, spec.Repository, spec.DefaultBranch, reach, corrected)
+	if attestingProducerRole {
+		addressing += " Check the assigned work at the revision in your task. Report the full revision and a pass or fail verdict. Do not pass work you wrote or push changes as part of this check."
+	}
 	if OwnsPlan(c) {
 		addressing += " " + DeploymentRolesFragment(s.ownersRepositoryRoles(ctx, c, spec.Repository, spec.DefaultBranch))
 		addressing += " " + ModelsFragment(s.models)

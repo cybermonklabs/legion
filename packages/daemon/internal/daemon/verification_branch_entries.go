@@ -148,7 +148,7 @@ func nonmergingIssueBranches(snapshot dispatch.WorkflowSnapshot, recorded []task
 }
 
 func verificationBranchProducer(task dispatch.WorkflowTask) bool {
-	return task.ChildIssue == "" && (task.Role == "implementer" || task.Role == "joiner" || task.Type == "implementation" || task.Type == "joining")
+	return task.ChildIssue == "" && taskbranch.ProducesWork(task)
 }
 
 func verificationTaskNonmerging(snapshot dispatch.WorkflowSnapshot, task dispatch.WorkflowTask, slotKey string) bool {

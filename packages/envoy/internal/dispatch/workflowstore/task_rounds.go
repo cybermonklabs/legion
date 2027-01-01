@@ -107,7 +107,7 @@ func (w *TaskWorkflow) UntracedTestFailures() []UntracedTestFailure {
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		latest := a.LatestLaunch()
-		if !a.Current || a.Report == nil || len(a.Report.FailedTasks) != 0 || !PlanTask(a.Definition).Testing() ||
+		if !a.Current || a.Report == nil || len(a.Report.FailedTasks) != 0 || !TaskForAttempt(a).Testing() ||
 			latest == nil || latest.Placement == nil || latest.Retired || uint64(latest.Number) != a.Report.Launch ||
 			w.HeldRetro(a) || w.testingDecisionFinal(a) || !w.testingInputsMatchPlan(a) {
 			continue
@@ -126,7 +126,7 @@ func (w *TaskWorkflow) UntracedTestFailures() []UntracedTestFailure {
 // reportFailureTargets names the attested inputs that a's failed report fails, as its decision chose them.
 func (w *TaskWorkflow) reportFailureTargets(a *TaskAttempt) ([]string, bool) {
 	launch := a.LatestLaunch()
-	if !PlanTask(a.Definition).Testing() || launch == nil || launch.Placement == nil || uint64(launch.Number) != a.Report.Launch {
+	if !TaskForAttempt(a).Testing() || launch == nil || launch.Placement == nil || uint64(launch.Number) != a.Report.Launch {
 		return TaskFailureTargets(w, a, a.Report.FailedTasks)
 	}
 	_, _, tested := w.TestingDecision(a, launch.Placement, testedHead(a, launch.Placement))

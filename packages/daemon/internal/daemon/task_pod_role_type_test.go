@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -59,5 +61,63 @@ func TestTaskPodPreparationReceivesTheResolvedRepositoryRoleType(t *testing.T) {
 	}
 	if err := spec.PrepareTaskPodStart(ctx, location); err != nil || prepared != 1 {
 		t.Fatalf("pod preflight calls = %d, error = %v, want one successful call", prepared, err)
+	}
+}
+
+func TestAttestingWithAnImplementationRolePreparesTheCheckedRevision(t *testing.T) {
+	t.Parallel()
+	const project, issue, model = "s1", "WORK-1", "test-provider/model"
+	const customPrompt = "Read the patch and report whether it preserves the contract."
+	head := strings.Repeat("a", 40)
+	for _, role := range []claim.Role{claim.RoleImplementer, "repo-checker"} {
+		t.Run(string(role), func(t *testing.T) {
+			t.Parallel()
+			composer, err := prompts.New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			builder := specs{
+				stateDir: t.TempDir(), project: project, runtimeName: "kubernetes", prompts: composer, models: []string{model},
+				repositoryRoles: func(_ context.Context, repo ghrepo.Repository, _ string) ([]stepplan.PlanRole, error) {
+					if repo.String() != "acme/source" {
+						t.Fatalf("role lookup used the wrong repository: %s", repo)
+					}
+					return []stepplan.PlanRole{{Name: string(role), Type: stepplan.TypeImplementation, Model: model, Prompt: customPrompt}}, nil
+				},
+			}
+			definition := dispatch.WorkflowTask{Role: string(role), Attests: []string{"a"}, Model: model}
+			if role == claim.RoleImplementer {
+				definition.Type = "implementation"
+			}
+			placement := report.Placement{Workspace: "worktree", PlaceKey: "a", Repository: "acme/source", Revision: head}
+			ctx := withTaskLaunch(t.Context(), taskLaunchSpec{Definition: definition, Placement: placement})
+			worker, err := claim.NewToken(project, issue, role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec, err := builder.SpawnSpec(ctx, supervise.Claim{Token: worker, Issue: issue, Tree: issue, Role: role})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if spec.RoleType != "implementation" || spec.Model != model {
+				t.Errorf("prepared role type and model = %q and %q, want implementation and %s", spec.RoleType, spec.Model, model)
+			}
+			if spec.PhaseCommits.Commits || spec.TaskWorktree == nil || spec.TaskWorktree.Revision != head {
+				t.Errorf("checker launch has commit instructions or lost the exact assigned revision: %+v / %+v", spec.PhaseCommits, spec.TaskWorktree)
+			}
+			if role == "repo-checker" {
+				var prompt string
+				for _, path := range spec.Prompt.RolePromptPaths {
+					text, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					prompt += string(text)
+				}
+				if !strings.Contains(prompt, customPrompt) {
+					t.Errorf("checker launch lost the repository role prompt")
+				}
+			}
+		})
 	}
 }

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch accepts an assigned `attests` check even when the role is implementation. An independent pass on the assigned revision can satisfy the merge.
+time: 2027-01-01T09:27:00Z
+custom:
+  Issue: INFRA-3570

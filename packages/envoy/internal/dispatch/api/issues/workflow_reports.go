@@ -1045,7 +1045,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 		}
 		joinOwed := taskReport.Decision == report.TaskPass && legionkit.HasJoinedMerge(taskReport.workflow)
 		reviewOwed := taskReport.Decision == report.TaskWaiting && receipt.Verdict == "pass" &&
-			workflowstore.PlanTask(taskReport.attempt.Definition).ReviewsWork()
+			workflowstore.TaskForAttempt(taskReport.attempt).ReviewsWork()
 		if joinOwed || reviewOwed {
 			if _, err := write.tx.Exec(ctx, `select check_states_owe($1)`, write.Issue); err != nil {
 				return nil, err
@@ -1084,7 +1084,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 }
 
 func (s *Server) noticeTestWithoutRevision(ctx context.Context, tx pgx.Tx, issue string, task *taskReportWrite, receipt report.Receipt, placement *report.Placement) ([]model.Event, error) {
-	if task.Decision != report.TaskWaiting || !workflowstore.PlanTask(task.attempt.Definition).Testing() ||
+	if task.Decision != report.TaskWaiting || !workflowstore.TaskForAttempt(task.attempt).Testing() ||
 		workflowstore.TestedHead(placement, receipt.Commit) != "" {
 		return nil, nil
 	}

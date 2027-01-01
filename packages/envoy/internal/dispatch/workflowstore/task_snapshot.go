@@ -512,13 +512,7 @@ func (w *TaskWorkflow) projectNativeSteps(plans []MadePlan, accepted map[string]
 		}
 		launch := a.LatestLaunch()
 		if a.Report != nil {
-			at := slices.IndexFunc(a.Launches, func(l AttemptLaunch) bool {
-				return uint64(l.Number) == a.Report.Launch && l.Session == a.Report.Session
-			})
-			if at < 0 {
-				continue
-			}
-			launch = &a.Launches[at]
+			launch = reportingTaskLaunch(a)
 		}
 		if launch == nil || launch.Session == "" {
 			continue
@@ -1044,6 +1038,7 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 			a.Report, a.Decision, a.CheckSerial = &r, decision, serial
 			a.TestedCommit, a.ChecksNotPassed = tested, notPassed
 			state := w.byAttempt[a.ID]
+			a.RoleType = cmp.Or(state.launchRoleTypes[launch], a.Definition.Type)
 			state.decision, state.protectedTestEvidence = decision, protectedTest
 			state.pullRepositoryID, state.pullRequestID = repositoryID, pullID
 			state.identityChecked = identityChecked
@@ -1896,7 +1891,7 @@ func (w *TaskWorkflow) deriveAttempts() {
 			a.Decision = report.TaskWaiting
 			continue
 		}
-		if a.Report == nil || !PlanTask(a.Definition).Testing() || state.decision != report.TaskPass {
+		if a.Report == nil || !TaskForAttempt(a).Testing() || state.decision != report.TaskPass {
 			continue
 		}
 		if a.CheckSerial > 0 && !w.testingInputsMatchPlan(a) {
@@ -2248,24 +2243,43 @@ func (w *TaskWorkflow) heldForNextChange(slot *TaskSlot) bool {
 }
 
 func (w *TaskWorkflow) IndependentOf(check, contribution *TaskAttempt) bool {
-	if contribution == nil || check.Report == nil {
+	if contribution == nil {
 		return false
 	}
-	launch := check.LatestLaunch()
+	launch := reportingTaskLaunch(check)
 	if launch == nil || launch.Agent == "" {
 		return false
 	}
 	agent := canonicalTaskAgent(launch.Agent)
+	contributors := w.mergeContributors(contribution, TaskForAttempt)
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
-		if a.TaskKey == contribution.TaskKey && PlanTask(a.Definition).ProducesWork() && a.Report != nil {
-			if source := a.LatestLaunch(); source == nil || source.Agent == "" ||
-				canonicalTaskAgent(source.Agent) == agent || source.Session == launch.Session {
-				return false
-			}
+		if contributors[a.TaskKey] == nil || a.Report == nil {
+			continue
+		}
+		source := reportingTaskLaunch(a)
+		roleType := a.Definition.Type
+		if source != nil {
+			roleType = cmp.Or(source.RoleType, roleType)
+		}
+		if report.IsProducerTask(a.Definition.Role, roleType, a.Definition.Attests) &&
+			(source == nil || source.Agent == "" || canonicalTaskAgent(source.Agent) == agent || source.Session == launch.Session) {
+			return false
 		}
 	}
 	return true
+}
+
+func reportingTaskLaunch(attempt *TaskAttempt) *AttemptLaunch {
+	if attempt.Report != nil {
+		for i := range attempt.Launches {
+			launch := &attempt.Launches[i]
+			if uint64(launch.Number) == attempt.Report.Launch && launch.Session == attempt.Report.Session {
+				return launch
+			}
+		}
+	}
+	return nil
 }
 
 func canonicalTaskAgent(agent string) string {
@@ -2284,10 +2298,24 @@ func (task PlanTask) Checking() bool {
 	return task.Testing() || task.Role == "reviewer" || task.Role == RoleAcceptance || task.Type == "reviewing" || len(task.Attests) > 0
 }
 
-func (task PlanTask) Joins() bool { return task.Role == "joiner" || task.Type == "joining" }
+func (task PlanTask) Joins() bool {
+	return len(task.Attests) == 0 && (task.Role == "joiner" || task.Type == "joining")
+}
 
 func (task PlanTask) ProducesWork() bool {
-	return task.Role == "implementer" || task.Type == "implementation" || task.Joins()
+	return report.IsProducerTask(task.Role, task.Type, task.Attests)
+}
+
+// TaskForAttempt fills in a role's type from its recorded launch when the plan leaves the type unset.
+func TaskForAttempt(attempt *TaskAttempt) PlanTask {
+	return PlanTask(attempt.Definition).withRoleTypeFrom(attempt)
+}
+
+func (task PlanTask) withRoleTypeFrom(attempt *TaskAttempt) PlanTask {
+	if task.Type == "" && task.Role == attempt.Definition.Role {
+		task.Type = attempt.RoleType
+	}
+	return task
 }
 
 func (w *TaskWorkflow) SeparatelyMerges(task PlanTask) bool {

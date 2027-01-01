@@ -403,3 +403,8 @@ func IsReviewTaskRole(role, roleType string) bool {
 		return role == "reviewer" || roleType == "review" || roleType == "reviewing"
 	}
 }
+
+// IsProducerTask reports whether a task is assigned to produce work.
+func IsProducerTask(role, roleType string, attests []string) bool {
+	return len(attests) == 0 && (role == "implementer" || role == "joiner" || roleType == "implementation" || roleType == "joining")
+}

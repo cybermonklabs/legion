@@ -201,9 +201,9 @@ func TestACIFailureStartsNoFixOfUnmergedWorkOnlyItsAttestingCheckersMerge(t *tes
 		{"a producer that needs it merges nowhere", []map[string]any{work,
 			{"id": "aside", "role": "implementer", "needs": []string{"work"}, "merges": false},
 			{"id": "deliver", "role": "tester", "attests": []string{"work"}, "merges": true}}, []string{"work"}, nil},
-		{"the control: a joiner that attests it merges", []map[string]any{work,
+		{"a merging checker with a joiner role", []map[string]any{work,
 			{"id": "join", "role": "joiner", "attests": []string{"work"}, "merges": true},
-			{"id": "deliver", "role": "tester", "attests": []string{"work"}, "merges": true}}, []string{"work"}, []string{"work"}},
+			{"id": "deliver", "role": "tester", "attests": []string{"work"}, "merges": true}}, []string{"work"}, nil},
 		{"the control: the merging tester only needs it", []map[string]any{work,
 			{"id": "deliver", "role": "tester", "needs": []string{"work"}, "merges": true}}, []string{"work"}, []string{"work"}},
 	} {

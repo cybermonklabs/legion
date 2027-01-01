@@ -302,6 +302,9 @@ func ValidateArchitectPlanAttestations(previous, selected *Plan, prior *TaskWork
 	var reasons []string
 	var omitted int
 	for _, task := range selected.Tasks {
+		if slices.Contains(task.Attests, task.ID) {
+			return refusal(ErrPlanInput, "task %s cannot attest itself", task.ID)
+		}
 		if task.ChildIssue != "" || !w.NeedsIndependentPass(task) || attested[task.ID] {
 			continue
 		}

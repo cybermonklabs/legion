@@ -375,22 +375,52 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 		}
 		prior = a.Previous
 	}
-	if key != "" {
-		for _, input := range attempt.Inputs {
-			a, found := taskAttemptOf(snapshot, input.Attempt)
-			if found && input.Attests && slices.ContainsFunc(a.Launches, func(l dispatch.WorkflowLaunch) bool {
-				return taskAgentIdentity(l.Agent) == key && a.Report != nil && a.Report.Launch == l.Number
-			}) {
-				key = ""
-				break
-			}
-		}
+	if key != "" && taskAgentWroteCheckedWork(snapshot, attempt, key) {
+		key = ""
 	}
 	if key != "" {
 		return key
 	}
 	sum := sha256.Sum256([]byte(attempt.TaskKey))
 	return fmt.Sprintf("task-%x", sum[:12])
+}
+
+func taskAgentWroteCheckedWork(snapshot dispatch.WorkflowSnapshot, check dispatch.WorkflowAttempt, agent string) bool {
+	contributors := make(map[string]bool)
+	var collect func(string, bool)
+	collect = func(id string, directlyAttested bool) {
+		input, found := taskAttemptOf(snapshot, id)
+		if !found || contributors[input.TaskKey] {
+			return
+		}
+		d := input.Definition
+		if !directlyAttested && (input.Delivered || d.Merges != nil && *d.Merges ||
+			!report.IsProducerTask(d.Role, cmp.Or(input.RoleType, d.Type), d.Attests)) {
+			return
+		}
+		contributors[input.TaskKey] = true
+		for _, edge := range input.Inputs {
+			collect(edge.Attempt, false)
+		}
+	}
+	for _, input := range check.Inputs {
+		if input.Attests {
+			collect(input.Attempt, true)
+		}
+	}
+	if len(contributors) == 0 {
+		return false
+	}
+	return slices.ContainsFunc(snapshot.Attempts, func(input dispatch.WorkflowAttempt) bool {
+		if !contributors[input.TaskKey] || input.Report == nil {
+			return false
+		}
+		d := input.Definition
+		return slices.ContainsFunc(input.Launches, func(launch dispatch.WorkflowLaunch) bool {
+			return launch.Number == input.Report.Launch && taskAgentIdentity(launch.Agent) == agent &&
+				report.IsProducerTask(d.Role, cmp.Or(launch.RoleType, d.Type), d.Attests)
+		})
+	})
 }
 
 func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) error {
@@ -1016,11 +1046,14 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 	}
+	d := attempt.Definition
+	attests := len(d.Attests) != 0
+	attestingProducerRole := attests && report.IsProducerTask(d.Role, cmp.Or(reuseRoleType, c.SessionRun.RoleType, d.Type), nil)
 	restartReview := readyProcess && !outside && replaceSession == "" && heldSession == "" && launch.ProcessGeneration == 0 &&
-		binding.PullRequest > 0 && reviewTask
+		(binding.PullRequest > 0 && reviewTask || binding.Revision != "" && attestingProducerRole)
 	if readyProcess && replaceSession == "" && !restartReview {
 		binding.Session = c.Session
-		if !claim.IsBuiltin(role) && attempt.Definition.RolePrompt == nil {
+		if attests || !claim.IsBuiltin(role) && d.RolePrompt == nil {
 			binding.RoleType = cmp.Or(reuseRoleType, c.SessionRun.RoleType)
 		}
 	}
@@ -1667,11 +1700,11 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 			return "", "", err
 		}
 		requestedModel, requestedBackend = resolved.def.Model, runtime.Backend(resolved.def.Backend)
-		if !claim.IsBuiltin(role) && launch.Definition.RolePrompt == nil {
+		if len(launch.Definition.Attests) != 0 || !claim.IsBuiltin(role) && launch.Definition.RolePrompt == nil {
 			roleType = string(resolved.def.Type)
 		}
 	}
-	if roleType != "" && worker.SessionRun.RoleType != roleType {
+	if roleType != "" && worker.SessionRun.RoleType != roleType && !(claim.IsBuiltin(role) && worker.SessionRun.RoleType == "") {
 		return fmt.Sprintf("the task requires repository role type %q and the previous session recorded %q", roleType, worker.SessionRun.RoleType), "", nil
 	}
 	if now := worker.SessionRun.Backend; requestedBackend != "" && now != "" && runtime.Of(now) != runtime.Of(requestedBackend) {
@@ -1927,7 +1960,7 @@ func openingPullForDefaultCheck(snapshot dispatch.WorkflowSnapshot, attempt disp
 		return nil
 	}
 	if slices.ContainsFunc(plan.Tasks, func(task dispatch.WorkflowTask) bool {
-		return task.Role == "implementer" || task.Role == "joiner" || task.Type == "implementation" || task.Type == "joining"
+		return report.IsProducerTask(task.Role, task.Type, task.Attests)
 	}) {
 		return nil
 	}

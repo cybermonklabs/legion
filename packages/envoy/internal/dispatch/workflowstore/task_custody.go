@@ -448,11 +448,11 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 	if a.PassStands {
 		return false
 	}
-	if definition := PlanTask(a.Definition); slot.Attempt == "" && slot.ReleaseID != "" && (latest == nil || latest.Retired) &&
+	if definition := TaskForAttempt(a); slot.Attempt == "" && slot.ReleaseID != "" && (latest == nil || latest.Retired) &&
 		definition.Testing() && !definition.ProducesWork() && a.CheckSerial > 0 &&
 		w.byAttempt[a.ID].decision == report.TaskPass && !w.testingInputsMatchPlan(a) {
 		_, selected := w.MatchTask(slot.Key)
-		return selected != nil && selected.Testing() && !selected.ProducesWork()
+		return selected != nil && selected.withRoleTypeFrom(a).Testing() && !selected.ProducesWork()
 	}
 	// Run again on the same inputs, the test would read the same closed pull requests and wait for ever.
 	if a.Decision == report.TaskStale && sameAttemptInputs(inputs, a.Inputs) && w.testReadsClosedPulls(a) {

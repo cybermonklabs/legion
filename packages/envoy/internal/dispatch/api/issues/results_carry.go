@@ -175,7 +175,7 @@ func refuseCarryByItsImplementer(ctx context.Context, q core.Queryer, issues []s
 		}
 		for i := range w.Attempts {
 			a := &w.Attempts[i]
-			if a.Report == nil || !(workflowstore.PlanTask{Role: a.Definition.Role, Type: a.Definition.Type}).ProducesWork() || a.Report.Session != session ||
+			if a.Report == nil || !workflowstore.PlanTask(a.Definition).ProducesWork() || a.Report.Session != session ||
 				!strings.EqualFold(a.Report.Commit, from) || workflowstore.ResultPullRequest(a) == nil {
 				continue
 			}

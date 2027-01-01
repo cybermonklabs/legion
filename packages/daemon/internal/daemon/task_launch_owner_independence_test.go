@@ -85,6 +85,35 @@ func TestTaskReviewReplacesTheArchitectWhoAuthoredItsInputUnderTheOwnerKey(t *te
 	}
 }
 
+func TestAttestingReplacesAnAgentWhoWroteAnEarlierInput(t *testing.T) {
+	t.Parallel()
+	const agent = "checker"
+	prior := dispatch.WorkflowAttempt{
+		ID: "input", TaskKey: "component",
+		Definition: dispatch.WorkflowTask{Role: "implementer", Merges: new(false)},
+		Launches:   []dispatch.WorkflowLaunch{{Number: 1, Agent: agent}},
+		Report:     &report.Receipt{Launch: 1},
+	}
+	source := dispatch.WorkflowAttempt{
+		ID: "work", TaskKey: "a", Definition: dispatch.WorkflowTask{Role: "implementer"},
+		Inputs:   []dispatch.WorkflowInput{{Attempt: prior.ID}},
+		Launches: []dispatch.WorkflowLaunch{{Number: 1, Agent: "writer"}},
+		Report:   &report.Receipt{Launch: 1},
+	}
+	check := dispatch.WorkflowAttempt{
+		ID: "check", TaskKey: "b", Definition: dispatch.WorkflowTask{Role: "repo-checker", Agent: agent, Attests: []string{"a"}},
+		Inputs: []dispatch.WorkflowInput{{Attempt: source.ID, Attests: true}},
+	}
+	snapshot := dispatch.WorkflowSnapshot{Attempts: []dispatch.WorkflowAttempt{prior, source, check}}
+	if got := taskAgentKey(snapshot, check); got == agent || got == "" {
+		t.Fatalf("an author of the checked input was not replaced: got agent %q", got)
+	}
+	snapshot.Attempts[0].Definition.Attests = []string{"unrelated"}
+	if got := taskAgentKey(snapshot, check); got != agent {
+		t.Fatalf("an independent agent was replaced: got %q, want %q", got, agent)
+	}
+}
+
 func TestAnExactOwnerReviewDoesNotReuseAnUnboundArchitect(t *testing.T) {
 	t.Parallel()
 	for _, definition := range []dispatch.WorkflowTask{

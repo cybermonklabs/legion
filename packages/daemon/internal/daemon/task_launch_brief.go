@@ -129,7 +129,11 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	}
 	writePrecedingTaskReview(&text, snapshot, attempt, confirmed)
 	if options.TaskByCommand {
-		text.WriteString("\n\n" + taskway.ReportSection)
+		if len(definition.Attests) != 0 {
+			fmt.Fprintf(&text, "\n\nSend one `%s --body` report with `summary`, `commit` set to the full revision you checked, `verdict` set to `pass` or `fail`, and `body` containing your findings as JSON text.", taskway.ReportCommand)
+		} else {
+			text.WriteString("\n\n" + taskway.ReportSection)
+		}
 		return text.String(), nil
 	}
 
@@ -142,6 +146,9 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	case claim.RoleTester:
 		at = phase.Testing
 	case claim.RoleReviewer:
+		at = phase.Reviewing
+	}
+	if at == phase.Implementing && len(definition.Attests) != 0 {
 		at = phase.Reviewing
 	}
 	identity := reportTaskIdentity{Run: launch.Attempt, Launch: launch.Launch, BindingID: launch.BindingID,
