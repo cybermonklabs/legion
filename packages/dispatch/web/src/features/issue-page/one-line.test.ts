@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { Actor, Agent } from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { act, renderHook, screen } from "@testing-library/react";
 import {
@@ -12,11 +13,9 @@ import {
   useState,
 } from "react";
 import { Route, Routes, useLocation, useNavigate } from "react-router-dom";
-
 import { tick } from "../../__tests__/fake-clock";
 import { page, session } from "../../__tests__/registry-page";
 import { seedChunk } from "../../__tests__/registry-states";
-import type { Actor, Agent } from "../../api/types";
 import { type AgentText, useAgentText } from "../refs/AgentName";
 import {
   AGENT_REGISTRY_POLL_MS,
