@@ -104,6 +104,7 @@ func TestConfigCheckIgnoresVariablesOutsideTheTable(t *testing.T) {
 		"PATH": "unrelated-path", "KUBERNETES_SERVICE_HOST": "service", "PGPORT": "free",
 		"AWS_REGION": "free", "GOMAXPROCS": "2", "TZ": "free", "ENVOY_UNRELATED": "free",
 		"ENVOY_STREAM_MAX_BYTES": "no longer a byte count", "DISPATCH_MERGE_BOT_CI": "dispatch", "DISPATCH_REVIEWER_APP_ID": "5341243",
+		"DISPATCH_SEARCH_HEDGE_AFTER": "nine",
 	}, 0, "OK")
 }
 
