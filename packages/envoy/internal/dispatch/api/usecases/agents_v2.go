@@ -55,14 +55,11 @@ type agentRow struct {
 
 type agentsPage struct {
 	core.Page[agentRow] `dispatch:"private"`
-	Unread              []string `json:"unread,omitempty" enum:"state,pod,asks"`
+	Unread              []string `json:"unread,omitempty" enum:"state,role,pod,asks"`
 }
 
 func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[agentsV2Query](r)
-	if decoded, _ := core.DecodedV2(r); query.named() && decoded.Values["limit"] == nil {
-		query.Limit = contracts.KnownSessionsMax
-	}
 	position, err := core.SessionListQuery{PageQuery: query.PageQuery, Sort: query.Sort, After: query.After}.Position()
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -90,6 +87,9 @@ func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if !roster.Answered {
 		answer.Unread = append(answer.Unread, "state")
+		if len(query.Role) > 0 {
+			answer.Unread = append(answer.Unread, "role")
+		}
 	}
 	if query.includes(agentsIncludePods) && !s.addPods(w, r, roster, visibility, answer.Items) {
 		answer.Unread = append(answer.Unread, agentsIncludePods)

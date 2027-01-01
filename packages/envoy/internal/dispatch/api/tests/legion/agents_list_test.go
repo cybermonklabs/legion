@@ -108,7 +108,7 @@ func TestTheAgentsListTellsARunningAnEndedAndAnUnknownSessionApart(t *testing.T)
 	}
 
 	alone := rig.Read(t, "/api/v2/agents?ids="+listNever, "")
-	if want := `{"items":[],"total":0,"limit":100,"offset":0}`; alone.Code != http.StatusOK || strings.TrimSpace(alone.Body.String()) != want {
+	if want := `{"items":[],"total":0,"limit":50,"offset":0}`; alone.Code != http.StatusOK || strings.TrimSpace(alone.Body.String()) != want {
 		t.Errorf("the list of a session that never was answers %d %s, want 200 %s", alone.Code, alone.Body, want)
 	}
 
@@ -320,7 +320,7 @@ func TestTheAgentsListReadsNothingOfSessionsItWasNotAskedFor(t *testing.T) {
 	}
 }
 
-func TestTheAgentsListAnswersEveryNamedSessionAndCountsWithoutRows(t *testing.T) {
+func TestTheAgentsListCutsNamedSessionsAsAnyPageAndCountsWithoutRows(t *testing.T) {
 	t.Parallel()
 	var sessions []map[string]any
 	var ids []string
@@ -335,7 +335,7 @@ func TestTheAgentsListAnswersEveryNamedSessionAndCountsWithoutRows(t *testing.T)
 		rows  int
 		limit int
 	}{
-		{byID, len(ids), 100}, {byID + "&limit=7", 7, 7}, {byID + "&limit=0", 0, 0}, {"", core.DefaultListLimit, core.DefaultListLimit}, {"limit=0", 0, 0},
+		{byID, core.DefaultListLimit, core.DefaultListLimit}, {byID + "&limit=100", len(ids), 100}, {byID + "&limit=7", 7, 7}, {byID + "&limit=0", 0, 0}, {"", core.DefaultListLimit, core.DefaultListLimit}, {"limit=0", 0, 0},
 	} {
 		answer := rig.list(t, read.query)
 		if len(answer.Items) != read.rows || answer.Total != len(ids) || answer.Limit != read.limit {
@@ -557,6 +557,9 @@ func TestTheAgentsListCallsNoSessionEndedWithoutAFreshListOfThoseThatRun(t *test
 	silent := rig.list(t, ids)
 	if !reflect.DeepEqual(states(silent), map[any]any{listRunning: "unknown", listEnded: "unknown"}) || !slices.Equal(silent.Unread, []string{"state"}) {
 		t.Errorf("with no list of those that run the states are %v and %v is unread, want unknown for both and state", states(silent), silent.Unread)
+	}
+	if silent = rig.list(t, ids+"&role="+listRole); len(silent.Items) != 2 || !slices.Equal(silent.Unread, []string{"state", "role"}) {
+		t.Errorf("with a role and no list of those that run the answer holds %d sessions and %v is unread, want the 2 that ids names, state and role", len(silent.Items), silent.Unread)
 	}
 	if silent = rig.list(t, ids+"&include=pod,asks"); !slices.Equal(silent.Unread, []string{"state", "pod"}) {
 		t.Errorf("with no list of those that run %v is unread, want state and pod", silent.Unread)

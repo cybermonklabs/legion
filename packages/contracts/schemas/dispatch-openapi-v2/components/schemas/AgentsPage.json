@@ -23,6 +23,7 @@
       "items": {
         "enum": [
           "state",
+          "role",
           "pod",
           "asks"
         ],

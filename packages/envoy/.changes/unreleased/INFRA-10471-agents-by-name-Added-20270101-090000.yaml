@@ -1,12 +1,14 @@
 kind: Added
 body: |-
   `GET /api/v2/agents` answers the sessions that `ids` names and the holders of each `role`, also a
-  session that has ended: its `state` is `gone`, or `unknown` while the listener does not answer.
-  A session that the caller may not see has no item, as one that never was. `include=pod` gives each
+  session that has ended: its `state` is `gone`, or `unknown` while the listener does not answer. A
+  session that the caller may not see has no item, as one that never was. `include=pod` gives each
   named session its pod, and `include=asks` gives a person the open asks that each session wrote.
-  Where one source fails, `unread` names it and the list still answers. `limit=0` answers the count
-  alone. Without `sort` the list is now in the order of `session_id`, so a reader of several pages
-  misses no session; `sort=-last_seen` gives the order of before, the newest heartbeat first.
+  Where one source fails, `unread` names it and the list still answers; `role` there says that the
+  holders of the named roles are missing. A page has 50 sessions without `limit`, also with `ids`
+  and `role`, and `limit=0` answers the count alone. Without `sort` the list is now in the order of
+  `session_id`, so a reader of several pages misses no session; `sort=-last_seen` gives the order of
+  before, the newest heartbeat first.
 time: 2027-01-01T09:00:00Z
 custom:
   Issue: INFRA-10471
