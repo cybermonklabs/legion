@@ -354,8 +354,8 @@ func TestAnEnvelopeOnlyOneSidePublishedIsNamedByItsLaneAndPlace(t *testing.T) {
 	}
 }
 
-// Both sides leave a rebuilt document's settlement to the resumption pass. A side that alone does has
-// forgotten to begin one.
+// A side that alone leaves a rebuilt document's settlement to the resumption pass has forgotten to
+// begin one.
 func TestASettlementOnlyOneSideHadToResumeIsADifference(t *testing.T) {
 	t.Parallel()
 	const base1, base2 = "0c5f2e5e-6f0b-4b0e-9d55-0a8f5f1f7a01", "0c5f2e5e-6f0b-4b0e-9d55-0a8f5f1f7a02"

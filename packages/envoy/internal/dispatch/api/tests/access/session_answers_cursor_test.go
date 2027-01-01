@@ -314,7 +314,13 @@ func TestAProjectGainedWhileAnAnswersReadWaitsForItsHorizonIsNotMissed(t *testin
 			release()
 			response := answerBefore(t, fake, due, answered)
 			if kind == "after" {
-				requireAnswersRefusal(t, "the after read that bob was named during", response, http.StatusConflict, "ANSWERS_CURSOR_STALE")
+				// The horizon that the read waited for can stand below the event that names bob, and its
+				// cursor then does too, so the next read is the one that is refused.
+				if response.Code == http.StatusOK {
+					cursor := requireAnswersChanged(t, "the after read that bob was named during", response)
+					response = answersReadBy(t, f, "bob@example.com", "?after="+url.QueryEscape(cursor))
+				}
+				requireAnswersRefusal(t, "the after read past the event that named bob", response, http.StatusConflict, "ANSWERS_CURSOR_STALE")
 				return
 			}
 			if response.Code != http.StatusOK {
