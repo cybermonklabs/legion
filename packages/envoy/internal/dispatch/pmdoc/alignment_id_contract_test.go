@@ -12,11 +12,15 @@ import (
 )
 
 func oracleIDInput(liveText, uploadText string, live, next *Node) (*readingIDChoiceInput, bool) {
-	liveTree, nextTree, sets, fits := oracleReadTexts(liveText, uploadText)
-	if !fits {
+	return readUploadOracle(liveText, uploadText).idInput(live, next)
+}
+
+func (o *uploadOracle) idInput(live, next *Node) (*readingIDChoiceInput, bool) {
+	if o == nil {
 		return nil, false
 	}
-	input := &readingIDChoiceInput{live: live, next: next, liveTree: liveTree, nextTree: nextTree, strict: sets.strict}
+	liveTree, nextTree := o.live, o.next
+	input := &readingIDChoiceInput{live: live, next: next, liveTree: liveTree, nextTree: nextTree, strict: o.sets.strict}
 	original := func(root *Node, tree *oracleTree) ([]*Node, bool) {
 		paths := blockPaths(root)
 		byPath := map[string]*Node{}

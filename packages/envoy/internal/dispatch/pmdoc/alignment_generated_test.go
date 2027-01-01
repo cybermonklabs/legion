@@ -1818,6 +1818,7 @@ func (c alignGenCheck) upload(upload string, edits []alignGenEdit, tree *Node, o
 	if !known {
 		t.Errorf("seed %d: the upload parses to other blocks than the tree it was rendered from, so its stand-ins cannot be held to the edits (%v)", c.seed, edits)
 	}
+	oracle := readUploadOracle(c.liveMarkdown, upload)
 	logged := false
 	for _, budget := range []struct {
 		name   string
@@ -1877,7 +1878,7 @@ func (c alignGenCheck) upload(upload string, edits []alignGenEdit, tree *Node, o
 				c.tally["uploads whose readings fell back at "+budget.name+" after parts within it"]++
 			}
 		}
-		c.atBudget(ref, got, inOrder, budget.amount, upload, edits, written, fail)
+		c.atBudget(ref, got, inOrder, budget.amount, upload, edits, written, oracle, fail)
 		if known {
 			c.heldToTheEdits(ref, got, sources, fail)
 		}
@@ -1899,7 +1900,7 @@ func alignGenDescribePair(ref *alignRef, paired alignedPair, held bool) string {
 	return fmt.Sprintf("uploaded %s, standsIn %t, carrying its id to %s", alignGenDescribe(ref, paired.next), paired.standsIn, carry)
 }
 
-func (c alignGenCheck) atBudget(ref *alignRef, got *alignedUpload, inOrder map[*Node]*Node, budget int, upload string, edits []alignGenEdit, written map[string]string, fail func(check, format string, args ...any)) {
+func (c alignGenCheck) atBudget(ref *alignRef, got *alignedUpload, inOrder map[*Node]*Node, budget int, upload string, edits []alignGenEdit, written map[string]string, oracle *uploadOracle, fail func(check, format string, args ...any)) {
 	if budget == alignBudget {
 		for _, paired := range got.pairs {
 			c.tally[fmt.Sprintf("pairs that stand in %t and carry %t", paired.standsIn, paired.carry != nil)]++
@@ -1996,7 +1997,7 @@ func (c alignGenCheck) atBudget(ref *alignRef, got *alignedUpload, inOrder map[*
 	}
 
 	var oracleWant map[string]string
-	input, oracleFits := oracleIDInput(c.liveMarkdown, upload, got.live, got.next)
+	input, oracleFits := oracle.idInput(got.live, got.next)
 	if oracleFits {
 		want, failure := oracleIDExpected(input, got.parts)
 		if failure != "" {
@@ -2131,7 +2132,7 @@ func (c alignGenCheck) atBudget(ref *alignRef, got *alignedUpload, inOrder map[*
 	}
 	asked := func(livePath, nextPath string) bool { return liveAt[livePath] != nil && resultAt[nextPath] != nil }
 	exempt := func(livePath string) bool { return got.unread[ref.liveAt[livePath]] }
-	if failure, fits := oracleStands(c.liveMarkdown, upload, gotStands, asked, exempt); fits {
+	if failure, fits := oracle.stands(gotStands, asked, exempt); fits {
 		c.tally["uploads whose stand-ins the oracle read at "+fmt.Sprint(budget == alignBudget)]++
 		if failure != "" {
 			fail("readings", "%s", failure)

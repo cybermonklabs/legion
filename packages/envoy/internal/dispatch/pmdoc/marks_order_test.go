@@ -144,11 +144,18 @@ func TestVisibleMarksKeepsTheExchangeSortsOrderOfMarksCyclingThreeKinds(t *testi
 	}
 }
 
-func scanOrderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling) ([]Mark, []Mark) {
-	spelled := spelledAs{wwwBare: wwwBare, bareEmails: spelling.bareEmails}
+func marksForScan(nodes []*Node, spelled spelledAs) [][]Mark {
+	marks := make([][]Mark, len(nodes))
+	for index, node := range nodes {
+		marks[index] = spelledMarks(node, false, spelled)
+	}
+	return marks
+}
+
+func scanOrderMarks(active, next []Mark, reference [][]Mark, index int, order markOrder) ([]Mark, []Mark) {
 	var following []Mark
-	if index+1 < len(nodes) {
-		following = spelledMarks(nodes[index+1], escapePipes, spelled)
+	if index+1 < len(reference) {
+		following = reference[index+1]
 	}
 	keepingOpen := func(active, marks, following []Mark) []Mark {
 		kept := scanSharedOpenMarks(active, marks)
@@ -175,8 +182,8 @@ func scanOrderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, 
 				rest = append(rest, reach{mark: mark, texts: 1})
 			}
 		}
-		for texts, reaching := 1, len(rest); reaching > 0 && index+texts < len(nodes); texts++ {
-			later := spelledMarks(nodes[index+texts], escapePipes, spelled)
+		for texts, reaching := 1, len(rest); reaching > 0 && index+texts < len(reference); texts++ {
+			later := reference[index+texts]
 			reaching = 0
 			for at := range rest {
 				if rest[at].texts == texts && containsSameMark(later, rest[at].mark) {
@@ -202,19 +209,19 @@ func scanOrderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, 
 		}
 		return codeInnermost(ordered)
 	}
-	switch spelling.order {
+	switch order {
 	case marksKeptOpen:
 		next = keepingOpen(active, next, following)
-		if index+1 < len(nodes) {
+		if index+1 < len(reference) {
 			var after []Mark
-			if index+2 < len(nodes) {
-				after = spelledMarks(nodes[index+2], escapePipes, spelled)
+			if index+2 < len(reference) {
+				after = reference[index+2]
 			}
 			following = keepingOpen(next, following, after)
 		}
 	case marksByReach:
 		next = byReach(active, next, index)
-		if index+1 < len(nodes) {
+		if index+1 < len(reference) {
 			following = byReach(next, following, index+1)
 		}
 	case marksReopened:
@@ -306,8 +313,9 @@ func TestOrderMarksMatchesAScanForNeighbouringTexts(t *testing.T) {
 				filed++
 			}
 		}
+		// The reference scans each order over the same read-only spelling of this run.
+		reference := marksForScan(nodes, spelledAs{wwwBare: true})
 		for _, order := range []markOrder{marksKeptOpen, marksByReach, marksReopened} {
-			spelling := runSpelling{order: order}
 			ahead := &marksAhead{nodes: nodes}
 			var active []Mark
 			for index, node := range nodes {
@@ -316,7 +324,7 @@ func TestOrderMarksMatchesAScanForNeighbouringTexts(t *testing.T) {
 					sharedFewer++
 				}
 				if index+2 < len(nodes) {
-					first, second := spelledMarks(nodes[index+1], false, spelledAs{wwwBare: true}), spelledMarks(nodes[index+2], false, spelledAs{wwwBare: true})
+					first, second := reference[index+1], reference[index+2]
 					if carried := slices.DeleteFunc(slices.Clone(next), func(mark Mark) bool {
 						return !containsSameMark(first, mark) || !containsSameMark(second, mark)
 					}); len(carried) > 1 {
@@ -324,7 +332,7 @@ func TestOrderMarksMatchesAScanForNeighbouringTexts(t *testing.T) {
 					}
 				}
 				gotNext, gotFollowing := orderMarks(active, next, ahead, index, spelledAs{wwwBare: true}, order)
-				wantNext, wantFollowing := scanOrderMarks(active, spelledMarks(node, false, spelledAs{wwwBare: true}), nodes, index, false, true, spelling)
+				wantNext, wantFollowing := scanOrderMarks(active, reference[index], reference, index, order)
 				if !reflect.DeepEqual(gotNext, wantNext) || !reflect.DeepEqual(gotFollowing, wantFollowing) {
 					t.Fatalf("trial %d, order %d, text %d: orderMarks gave %v then %v, the scan %v then %v", trial, order, index, gotNext, gotFollowing, wantNext, wantFollowing)
 				}
@@ -382,11 +390,11 @@ func TestOrderMarksByReachMatchesAScanUnderEverySpelling(t *testing.T) {
 		ahead := &marksAhead{nodes: nodes}
 		for _, wwwBare := range []bool{true, false} {
 			for _, bareEmails := range []bool{false, true} {
-				spelling := runSpelling{order: marksByReach, bareEmails: bareEmails}
+				reference := marksForScan(nodes, spelledAs{wwwBare: wwwBare, bareEmails: bareEmails})
 				for index, node := range nodes {
 					next := spelledMarks(node, false, spelledAs{wwwBare: wwwBare, bareEmails: bareEmails})
 					gotNext, gotFollowing := orderMarks(nil, next, ahead, index, spelledAs{wwwBare: wwwBare, bareEmails: bareEmails}, marksByReach)
-					wantNext, wantFollowing := scanOrderMarks(nil, next, nodes, index, false, wwwBare, spelling)
+					wantNext, wantFollowing := scanOrderMarks(nil, next, reference, index, marksByReach)
 					if !reflect.DeepEqual(gotNext, wantNext) || !reflect.DeepEqual(gotFollowing, wantFollowing) {
 						t.Fatalf("run %d, wwwBare %v, bareEmails %v, text %d: orderMarks gave %v then %v, the scan %v then %v", run, wwwBare, bareEmails, index, gotNext, gotFollowing, wantNext, wantFollowing)
 					}
