@@ -413,14 +413,14 @@ def documents_rule(commit):
         keyword.arg == 'name' and getattr(keyword.value, 'value', None) == 'api_documents' for keyword in call.keywords)]
 
 
-def operations(commit, path):
-    return json.loads(git('show', f'{commit}:{path}')).keys()
-
-
 def routes_removed(base, head):
-    fields = iter(git('diff', '--name-status', '--no-renames', '-z', base, head, '--', API_ROUTES).split('\0')[:-1])
-    return any(status == 'D' or status == 'M' and not operations(base, path) <= operations(head, path)
-               for status, path in zip(fields, fields, strict=True))
+    rows = git('diff', '--raw', '--no-abbrev', '--no-renames', '-z', base, head, '--', API_ROUTES).split('\0')[:-1:2]
+    files = [row.split()[2:] for row in rows]
+    edited = [(old, new) for old, new, status in files if status == 'M']
+    texts = blob_texts({blob for pair in edited for blob in pair})
+    operations = {blob: json.loads(text).keys() for blob, text in texts.items()}
+    return any(status == 'D' for *_, status in files) or any(
+        not operations[old] <= operations[new] for old, new in edited)
 
 
 def root_module(paths):
@@ -588,25 +588,25 @@ def vet_native_modules(modules, paths, status_pipe):
                 sys.exit(f'go list found no packages in {module}')
 
 
-def bazel_query(query, *flags, cwd=None):
-    base_bazel = os.environ.get('LEGION_TARGET_BAZEL') if cwd else None
-    return subprocess.check_output([
-        base_bazel or os.environ.get('BAZEL') or 'bazel', *([] if cwd else head_startup()), 'query',
-        '--package_path=%workspace%', '--nokeep_going', '--order_output=no', *flags, query,
-    ], cwd=cwd, text=True)
+def names_in(*nodes):
+    return [part.id for node in nodes for part in ast.walk(node) if isinstance(part, ast.Name)]
 
 
 def names_bound(text, uses):
     for statement in ast.parse(text).body:
         if not uses.search(ast.get_source_segment(text, statement)):
             continue
-        if isinstance(statement, ast.FunctionDef):
-            yield statement.name
-        elif isinstance(statement, ast.Assign):
-            yield from (node.id for target in statement.targets for node in ast.walk(target)
-                        if isinstance(node, ast.Name))
-        elif isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call):
-            yield from (word.arg for word in statement.value.keywords if uses.search(ast.unparse(word.value)))
+        match statement:
+            case ast.FunctionDef():
+                yield statement.name
+            case ast.Assign():
+                yield from names_in(*statement.targets)
+            case ast.AugAssign():
+                yield from names_in(statement.target)
+            case ast.Expr(value=ast.Call(func=ast.Name(id='load'), keywords=aliases)):
+                yield from (alias.arg for alias in aliases if uses.search(ast.unparse(alias.value)))
+            case _:
+                yield from names_in(statement)
 
 
 def document_packages(commit, definitions):
@@ -624,15 +624,14 @@ def document_packages(commit, definitions):
 
 
 def route_tests(commit, definitions):
-    # Bazel needs a minute or more to load all of //..., so the query reads only these packages.
     packages = ' '.join(f'//{package}:*' for package in sorted(document_packages(commit, definitions)))
     held = ' union '.join(rf'attr({name}, "{API_LABELS}[,\]]", $all)' for name in ('data', 'generated', 'srcs'))
-    labels = bazel_query(rf'let all = set({packages}) in let held = {held} in attr(size, "^small$", '
-                         r'kind(".*_test rule$", $held union same_pkg_direct_rdeps($held))) '
-                         r'except attr(tags, "[\[ ]manual[,\]]", $all)', '--output=label').split()
-    if not labels:
+    rows = query_rows(rf'let all = set({packages}) in let held = {held} in attr(size, "^small$", '
+                      r'kind(".*_test rule$", $held union same_pkg_direct_rdeps($held))) '
+                      r'except attr(tags, "[\[ ]manual[,\]]", $all)')
+    if not rows:
         sys.exit('No small test holds the API documents of //packages/contracts, so nothing checks a removed route.')
-    return set(labels)
+    return {entry['rule']['name'] for _, entry in rows}
 
 
 def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
