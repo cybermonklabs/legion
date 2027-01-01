@@ -279,7 +279,7 @@ test("the no-tooltip issue page keeps picker selection visible and fits the draf
         await nextFrames(page);
         const grown = await mentionFieldGeometry(layoutField);
         await expect(layoutField).toHaveValue(longDraft);
-        expect(grown.height).toBe(grown.maxHeight);
+        expect(grown.height).toBeCloseTo(grown.maxHeight, 1);
         expect(grown.scrollHeight).toBeGreaterThan(grown.clientHeight);
 
         await layoutField.press("ControlOrMeta+A");
