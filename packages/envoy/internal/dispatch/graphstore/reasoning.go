@@ -85,7 +85,7 @@ func (e pointerEnd) word() string {
 }
 
 type pointerRule struct {
-	kind       string
+	link       LinkKind
 	from, to   []pointerEnd
 	placement  bool
 	earlier    bool
@@ -96,14 +96,14 @@ type pointerRule struct {
 }
 
 var pointerRules = [...]pointerRule{
-	{kind: TupleHasKind, from: []pointerEnd{{kind: KindLens}}, to: []pointerEnd{{kind: KindLensKind}}, single: true},
-	{kind: TupleTriggeredBy, from: []pointerEnd{{kind: KindLens}}, to: []pointerEnd{{kind: KindLens}}, earlier: true},
-	{kind: TupleConstrainedBy,
+	{link: LinkHasKind, from: []pointerEnd{{kind: KindLens}}, to: []pointerEnd{{kind: KindLensKind}}, single: true},
+	{link: LinkTriggeredBy, from: []pointerEnd{{kind: KindLens}}, to: []pointerEnd{{kind: KindLens}}, earlier: true},
+	{link: LinkConstrainedBy,
 		from: []pointerEnd{{kind: blockKind, blockType: blockTypeRequirement}, {kind: KindLensKind}},
 		to:   []pointerEnd{{kind: KindConstraint}}},
-	{kind: TuplePreventedBy, from: []pointerEnd{{kind: KindRisk}}, to: []pointerEnd{{kind: blockKind, blockType: BlockTypeCheck}},
+	{link: LinkPreventedBy, from: []pointerEnd{{kind: KindRisk}}, to: []pointerEnd{{kind: blockKind, blockType: BlockTypeCheck}},
 		ownProject: true, unretired: true},
-	{kind: TuplePartOf, from: []pointerEnd{{kind: KindRisk}}, to: []pointerEnd{{kind: KindLens}},
+	{link: LinkPartOf, from: []pointerEnd{{kind: KindRisk}}, to: []pointerEnd{{kind: KindLens}},
 		placement: true, underKind: LensKindPreMortem},
 }
 
@@ -111,7 +111,7 @@ func PointerKinds() []string {
 	kinds := make([]string, 0, len(pointerRules))
 	for _, rule := range pointerRules {
 		if !rule.placement {
-			kinds = append(kinds, rule.kind)
+			kinds = append(kinds, rule.link.String())
 		}
 	}
 	return kinds
@@ -126,7 +126,7 @@ func InvokedSeqSQL(idExpr string) string {
 func pointerRuleOf(kind, fromKind string) *pointerRule {
 	for index := range pointerRules {
 		rule := &pointerRules[index]
-		if rule.kind != kind {
+		if rule.link.String() != kind {
 			continue
 		}
 		if !rule.placement || slices.ContainsFunc(rule.from, func(end pointerEnd) bool { return end.kind == fromKind }) {
@@ -144,7 +144,7 @@ func (r *pointerRule) allowed() string {
 	if r.earlier {
 		far = WithArticle(r.to[0].word()) + " invoked before it"
 	}
-	return fmt.Sprintf("%s points from %s at %s", r.kind, namedEnds(r.from), far)
+	return fmt.Sprintf("%s points from %s at %s", r.link.String(), namedEnds(r.from), far)
 }
 
 func namedEnds(ends []pointerEnd) string {
@@ -233,13 +233,13 @@ var errPointerInArms = errors.New("a pointer tuple, a part_of at a kind that tak
 
 func refusePointersInArms(tuples []Tuple, claims []Claim) error {
 	for index := range tuples {
-		if tuple := &tuples[index]; readInWritePhase(tuple.Kind, tuple.FromKind, tuple.ToKind, tuple.ToID) {
-			return fmt.Errorf("%w: %s out of %s", errPointerInArms, tuple.Kind, tuple.FromKind)
+		if tuple := &tuples[index]; readInWritePhase(tuple.Name(), tuple.FromKind, tuple.ToKind, tuple.ToID) {
+			return fmt.Errorf("%w: %s out of %s", errPointerInArms, tuple.Name(), tuple.FromKind)
 		}
 	}
 	for index := range claims {
-		if claim := &claims[index]; readInWritePhase(claim.Kind, claim.FromKind, claim.ToKind, claim.ToID) {
-			return fmt.Errorf("%w: %s out of %s", errPointerInArms, claim.Kind, claim.FromKind)
+		if claim := &claims[index]; readInWritePhase(claim.Kind.String(), claim.FromKind, claim.ToKind, claim.ToID) {
+			return fmt.Errorf("%w: %s out of %s", errPointerInArms, claim.Kind.String(), claim.FromKind)
 		}
 	}
 	return nil
@@ -279,13 +279,13 @@ func Retarget(ctx context.Context, tx pgx.Tx, pointer Tuple, toKind, toID string
 }
 
 func planRetarget(ctx context.Context, tx pgx.Tx, pointer Tuple, toKind, toID string) ([]Tuple, error) {
-	if pointer.Kind == TuplePartOf {
+	if pointer.Name() == TuplePartOf {
 		return nil, errors.New("a part_of tuple is the node's place, which its parent route moves: it is never retargeted")
 	}
 	if err := store.ExecLockWait(ctx, tx, NodeRowLockSQL, pointer.FromKind, pointer.FromID); err != nil {
-		return nil, fmt.Errorf("lock the node whose %s tuple moves: %w", pointer.Kind, err)
+		return nil, fmt.Errorf("lock the node whose %s tuple moves: %w", pointer.Name(), err)
 	}
-	held, err := CurrentOut(ctx, tx, pointer.FromKind, pointer.FromID, []string{pointer.Kind})
+	held, err := CurrentOut(ctx, tx, pointer.FromKind, pointer.FromID, []string{pointer.Name()})
 	if err != nil {
 		return nil, err
 	}

@@ -140,6 +140,7 @@ go_test(
     data = ["//bazel/tools:nats_server_2_15_4"],  # keep
     embed = [":fanouttest"],
     env = _NATS_SERVER_ENV,  # keep
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
@@ -270,7 +271,7 @@ go_control_run_test(
         message = message,
         patch = "faults/" + fault + ".patch",
         services = [],
-        test = ":fanouttest_test",
+        test = ":fanouttest_test_shard_1",
     )
     for fault, case, message in [
         ("clocks-far-apart-count-in-full", "TestOnlyALateTimeThatTheClocksCannotHaveMadeIsLate", "0 copies excused by the clocks; want a miss false and copies excused true"),
@@ -341,7 +342,7 @@ go_control_run_test(
     message = "the member does not sync each write, as the hub's servers do:",
     patch = "faults/server-without-sync.patch",
     services = [],
-    test = ":fanouttest_test",
+    test = ":fanouttest_test_shard_1",
 )
 
 # keep
