@@ -467,6 +467,35 @@ func TestADroppedMessageIsHeldUntilATurnEndsWell(t *testing.T) {
 	}
 }
 
+// A command that asks the model nothing is no work, so a message that the stop holds does not go into it: Claude Code
+// would run that message after the command.
+func TestADroppedMessageIsHeldWhileACommandThatAsksNothingRuns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.agent.Steering, r.agent.Unshown = true, true
+		r.agent.Commands, r.agent.Local = []string{"usage"}, []string{"usage"}
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			return turn.Hold()
+		}
+		first := r.viewAs(ana, "write")
+		turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+		pass(time.Second)
+		first.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+		first.stop(turn)
+		pass(10 * time.Second)
+		r.turn("m-2", "/usage").next()
+		pass(100 * time.Millisecond)
+		if r.running() == "" {
+			t.Fatal("/usage does not run")
+		}
+		again := r.viewAs(ana, "write")
+		again.steer("m-81", "Use main.", held)
+		again.saw("m-81 is dropped")
+	})
+}
+
 func TestARepeatRightAfterAStopWaitsUntilItIsCertain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := steered(t)
