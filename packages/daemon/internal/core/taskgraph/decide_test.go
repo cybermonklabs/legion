@@ -229,3 +229,56 @@ func TestCurrentCIFailureReturnsBeforeTheManualChecksSettle(t *testing.T) {
 		t.Fatalf("decisions after the CI fix is current = %+v", got)
 	}
 }
+
+func TestOverlappingFailureGroupsReturnEachNamedInputOnceAfterTheUnionSettles(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		w    FailureAttempt
+		a, b []string
+	}{
+		{name: "W passes", w: FailureAttempt{Current: true, Receipt: "w-report", Decision: "pass"},
+			a: []string{"t-report"}, b: []string{"r-report"}},
+		{name: "W fails A and B", w: FailureAttempt{Current: true, Receipt: "w-report", Decision: "fail", Failed: []string{"a", "b"}},
+			a: []string{"t-report", "w-report"}, b: []string{"r-report", "w-report"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			issue := Issue{Runnable: true, Admitted: true, Selected: true, TeamRun: "holder",
+				Slots: []Slot{
+					{Key: "A", Attempt: "a", TeamRun: "holder"},
+					{Key: "B", Attempt: "b", TeamRun: "holder"},
+					{Key: "C", Attempt: "c", TeamRun: "holder"},
+				},
+				FailureRounds: []FailureRound{{ID: "union", Members: []string{"t", "w", "r", "s"},
+					Failed: []string{"a", "b"}, Reports: []string{"t-report", "r-report"}}},
+				FailureAttempts: map[string]FailureAttempt{
+					"a": {Current: true, Receipt: "a-report", Decision: "pass"},
+					"b": {Current: true, Receipt: "b-report", Decision: "pass"},
+					"c": {Current: true, Receipt: "c-report", Decision: "pass"},
+					"t": {Current: true, Receipt: "t-report", Decision: "fail", Failed: []string{"a"}},
+					"r": {Current: true, Receipt: "r-report", Decision: "fail", Failed: []string{"b"}},
+					"w": {Current: true},
+					"s": {Current: true},
+				},
+			}
+			if got := Decide(issue); len(got) != 0 {
+				t.Fatalf("decisions after T failed A and R failed B, while W and S are open = %+v, want none", got)
+			}
+			issue.FailureAttempts["w"] = tc.w
+			issue.FailureRounds[0].Reports = append(issue.FailureRounds[0].Reports, "w-report")
+			if got := Decide(issue); len(got) != 0 {
+				t.Fatalf("decisions after W's report, while S is open = %+v, want none", got)
+			}
+			issue.FailureAttempts["s"] = FailureAttempt{Current: true, Receipt: "s-report", Decision: "pass"}
+			issue.FailureRounds[0].Reports = append(issue.FailureRounds[0].Reports, "s-report")
+			want := []Action{
+				{Kind: Return, Task: "A", Attempt: "a", Retry: &Retry{Round: "union", Findings: tc.a}},
+				{Kind: Return, Task: "B", Attempt: "b", Retry: &Retry{Round: "union", Findings: tc.b}},
+			}
+			if got := Decide(issue); !reflect.DeepEqual(got, want) {
+				t.Fatalf("decisions after S settled the union = %+v, want returns of A and B only, with findings %v and %v respectively", got, tc.a, tc.b)
+			}
+		})
+	}
+}

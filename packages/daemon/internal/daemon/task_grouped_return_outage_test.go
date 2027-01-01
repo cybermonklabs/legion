@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
@@ -22,6 +23,9 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -537,4 +541,519 @@ func groupedReturnAttempts(view dispatch.WorkflowSnapshot) int {
 		}
 	}
 	return count
+}
+
+func TestARefusedTaskReturnTellsTheExecutingArchitectWhyAndIsNotSentAgain(t *testing.T) {
+	t.Parallel()
+	const reason = "the task's saved authority or readiness is no longer current: the failed attempt's holder changed"
+	for _, row := range heldReturnHolders {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			g := newHeldReturnRig(t, row.outside, func(take dispatch.TaskTake) (int, any) {
+				if take.ReadinessRevision == 4 {
+					return http.StatusConflict, map[string]string{"code": "RUN_REPORT_CONFLICT", "error": reason}
+				}
+				return http.StatusOK, dispatch.TaskGrant{Task: "a", Attempt: heldReturnRepaired, TeamRun: take.TeamRun}
+			})
+			w := g.daemon(nil)
+			if err := g.reconcile(w, g.source); err != nil {
+				t.Fatalf("reconcile the settled failure round: %v", err)
+			}
+			sent := g.dispatch.requests()
+			if len(sent) != 1 || sent[0].status != http.StatusConflict {
+				t.Fatalf("Dispatch received %+v, want one refused return", sent)
+			}
+			g.requireReturn(sent[0], 4)
+			refused := sent[0].take.RequestID
+			if takes := g.returnTakes(); !slices.Equal(takes, []heldReturnTake{{request: refused, refused: true}}) {
+				t.Fatalf("saved returns after the refusal = %+v, want request %s refused with no attempt", takes, refused)
+			}
+			g.requireRefusalMessage(reason)
+			g.requireCustody()
+			for _, again := range []struct {
+				name string
+				w    *workflowRuntime
+			}{{name: "the next reconcile", w: w}, {name: "a restart", w: g.daemon(nil)}} {
+				if err := g.reconcile(again.w, g.source); err != nil {
+					t.Fatalf("%s returned %v", again.name, err)
+				}
+				if sent := g.dispatch.requests(); len(sent) != 1 {
+					t.Fatalf("%s sent the refused return again: %+v", again.name, sent)
+				}
+				g.requireRefusalMessage(reason)
+				g.requireCustody()
+			}
+			current := g.source
+			current.Tasks = slices.Clone(g.source.Tasks)
+			current.Tasks[0].ReadinessRevision = 5
+			if err := g.reconcile(w, current); err != nil {
+				t.Fatalf("reconcile the changed facts: %v", err)
+			}
+			sent = g.dispatch.requests()
+			if len(sent) != 2 || sent[1].take.RequestID == refused || sent[1].status != http.StatusOK {
+				t.Fatalf("Dispatch received %+v, want one new granted request after the facts changed", sent)
+			}
+			g.requireReturn(sent[1], 5)
+			if takes := g.returnTakes(); !slices.Equal(takes, []heldReturnTake{
+				{request: refused, refused: true}, {request: sent[1].take.RequestID, attempt: heldReturnRepaired},
+			}) {
+				t.Fatalf("saved returns after the fresh decision = %+v", takes)
+			}
+			g.requireRefusalMessage(reason)
+		})
+	}
+}
+
+func TestALostTaskReturnReplyIsRetriedWithTheSameRequestAfterARestart(t *testing.T) {
+	t.Parallel()
+	for _, row := range heldReturnHolders {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			g := newHeldReturnRig(t, row.outside, func(take dispatch.TaskTake) (int, any) {
+				return http.StatusOK, dispatch.TaskGrant{Task: "a", Attempt: heldReturnRepaired, TeamRun: take.TeamRun}
+			})
+			lost := &lostTakeResponse{RoundTripper: g.server.Client().Transport}
+			if err := g.reconcile(g.daemon(lost), g.source); err == nil || !lost.lost {
+				t.Fatalf("the committed return's reply reached the daemon: lost %v, error %v", lost.lost, err)
+			}
+			sent := g.dispatch.requests()
+			if len(sent) != 1 || sent[0].status != http.StatusOK {
+				t.Fatalf("Dispatch received %+v, want one committed return", sent)
+			}
+			g.requireReturn(sent[0], 4)
+			request := sent[0].take.RequestID
+			if takes := g.returnTakes(); !slices.Equal(takes, []heldReturnTake{{request: request}}) {
+				t.Fatalf("saved returns after the lost reply = %+v, want request %s still unanswered", takes, request)
+			}
+			restarted := g.daemon(nil)
+			granted := heldReturnGranted(g.source)
+			if err := g.reconcile(restarted, granted); err != nil {
+				t.Fatalf("reconcile after the restart: %v", err)
+			}
+			sent = g.dispatch.requests()
+			if len(sent) != 2 || sent[1].body != sent[0].body || sent[1].take.RequestID != request ||
+				sent[1].status != sent[0].status || sent[1].answer != sent[0].answer {
+				t.Fatalf("the restarted daemon did not resend the saved request: first %+v, then %+v", sent[0], sent[1:])
+			}
+			if takes := g.returnTakes(); !slices.Equal(takes, []heldReturnTake{{request: request, attempt: heldReturnRepaired}}) {
+				t.Fatalf("saved returns after the replay = %+v, want request %s granted %s", takes, request, heldReturnRepaired)
+			}
+			for _, snapshot := range []dispatch.WorkflowSnapshot{g.source, granted} {
+				if err := g.reconcile(restarted, snapshot); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if sent := g.dispatch.requests(); len(sent) != 2 {
+				t.Fatalf("the restarted daemon sent another return: %+v", sent[2:])
+			}
+		})
+	}
+}
+
+func TestOnlyTheOutsideHoldersDaemonReturnsATaskItsTeamHolds(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	g := newHeldReturnRig(t, true, func(take dispatch.TaskTake) (int, any) {
+		return http.StatusOK, dispatch.TaskGrant{Task: "a", Attempt: heldReturnRepaired, TeamRun: take.TeamRun}
+	})
+	sourceStore := openOutboxStore(t, isolatedOutboxPool(t))
+	if _, err := sourceStore.Pool().Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+		values ($1, 'SOURCE', $1, 'Source issue', 'implementing', 1, 'in_progress', 'A', 1)`, heldReturnSource); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sourceStore.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, heldReturnSource); err != nil {
+		t.Fatal(err)
+	}
+	checkers, err := sourceStore.ReserveTaskTake(ctx, heldReturnSource, "t", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sourceStore.RecordTaskTake(ctx, checkers, heldReturnTester); err != nil {
+		t.Fatal(err)
+	}
+	server := g.dispatch.serve(t, "source")
+	sourceDaemon := &workflowRuntime{pool: sourceStore.Pool(), bootStore: sourceStore, records: record.NewStore(),
+		dispatch: dispatch.New(server.URL, 1, server.Client().Transport), dispatchProject: "SOURCE", projectID: "source",
+		log: quietLogger(), now: time.Now}
+	sourceTeam := heldReturnCustody{run: checkers.TeamRun, project: "SOURCE"}
+	held := heldReturnSnapshot(heldReturnSource, "SOURCE", heldReturnCustody{run: g.run, project: "LEGION", issue: g.team}, sourceTeam)
+	team := g.daemon(nil)
+	for _, step := range []struct {
+		name     string
+		snapshot dispatch.WorkflowSnapshot
+	}{{name: "settled round", snapshot: held}, {name: "granted return", snapshot: heldReturnGranted(held)}} {
+		if err := reconcileHeldReturn(t, sourceDaemon, heldReturnPlans{}, step.snapshot); err != nil {
+			t.Fatalf("the source daemon reconciled the %s: %v", step.name, err)
+		}
+		if err := g.reconcile(team, step.snapshot); err != nil {
+			t.Fatalf("the executing team's daemon reconciled the %s: %v", step.name, err)
+		}
+		if sent := g.dispatch.requests(); len(sent) != 1 || sent[0].daemon != "executing" || sent[0].status != http.StatusOK {
+			t.Fatalf("after the %s Dispatch received %+v, want only the executing team daemon's one return", step.name, sent)
+		}
+	}
+	sent := g.dispatch.requests()
+	g.requireReturn(sent[0], 4)
+	var teamIssue string
+	if err := g.st.Pool().QueryRow(ctx, `select take_basis->>'team_issue' from task_take_requests where request_id = $1::uuid`,
+		sent[0].take.RequestID).Scan(&teamIssue); err != nil || teamIssue != g.team {
+		t.Fatalf("the executing daemon saved its return for team issue %q, want %s: %v", teamIssue, g.team, err)
+	}
+	if takes := g.returnTakes(); !slices.Equal(takes, []heldReturnTake{{request: sent[0].take.RequestID, attempt: heldReturnRepaired}}) {
+		t.Fatalf("the executing daemon's saved returns = %+v", takes)
+	}
+	own := heldReturnSnapshot(heldReturnSource, "SOURCE", sourceTeam, sourceTeam)
+	if err := reconcileHeldReturn(t, sourceDaemon, heldReturnPlans{}, own); err != nil {
+		t.Fatal(err)
+	}
+	if sent := g.dispatch.requests(); len(sent) != 2 || sent[1].daemon != "source" || sent[1].take.TeamRun != checkers.TeamRun ||
+		sent[1].take.Retry == nil || !slices.Equal(sent[1].take.Retry.Findings, []string{"r-report", "t-report"}) {
+		t.Fatalf("the source daemon did not return A from its own custody: %+v", sent[1:])
+	}
+}
+
+func TestAReturnedTaskBriefNamesEachFindingOnceInTheSourceIssue(t *testing.T) {
+	t.Parallel()
+	holder := heldReturnCustody{run: heldReturnTeamRun, project: "LEGION", issue: custodyTestIssue}
+	source := heldReturnCustody{run: heldReturnSourceRun, project: "SOURCE"}
+	snapshot := outsideSourceSnapshot(holder.project, heldReturnGranted(heldReturnSnapshot(heldReturnSource, source.project, holder, source)))
+	attempt, found := taskAttemptOf(snapshot, heldReturnRepaired)
+	if !found {
+		t.Fatalf("the holder's workflow lacks the returned attempt: %+v", snapshot.Attempts)
+	}
+	brief, err := renderTaskLaunchBrief(snapshot, attempt,
+		store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: snapshot.Issue, Task: "a", Attempt: attempt.ID, Launch: 1}},
+		report.Confirmation{Placement: &report.Placement{Repository: "acme/widgets", Revision: "1111111111111111111111111111111111111111"}},
+		taskTextOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, once := range []string{
+		"Report t-report from task t.", "/api/v2/issues/" + heldReturnSource + "/runs/" + heldReturnTester + "/reports/t-report",
+		"Test found that A fails the joined-input check.",
+		"Report r-report from task r.", "/api/v2/issues/" + heldReturnSource + "/runs/" + heldReturnReviewer + "/reports/r-report",
+		"Review found that A omits the required input validation.",
+	} {
+		if n := strings.Count(brief, once); n != 1 {
+			t.Errorf("the returned brief carries %q %d times, want once:\n%s", once, n, brief)
+		}
+	}
+	_, encoded, _ := strings.Cut(brief, "\n\nTask report identity: ")
+	var identity reportTaskIdentity
+	if err := json.Unmarshal([]byte(encoded), &identity); err != nil || identity.Issue != heldReturnSource ||
+		identity.Run != heldReturnRepaired || strings.Contains(brief, "/issues/"+holder.issue+"/") {
+		t.Fatalf("the outside team's brief must name the returned attempt and reports in %s: %v\n%s", heldReturnSource, err, brief)
+	}
+}
+
+const (
+	heldReturnSource    = "SOURCE-102"
+	heldReturnTeamPlan  = "4a2f5c76-9f86-4d8c-8a94-6f4c3e1b5d34"
+	heldReturnFailed    = "1d9c2f43-6c53-4a59-9d61-3c1f0b8e2a01"
+	heldReturnTester    = "2e0d3a54-7d64-4b6a-8e72-4d2a1c9f3b12"
+	heldReturnReviewer  = "3f1e4b65-8e75-4c7b-9f83-5e3b2d0a4c23"
+	heldReturnRepaired  = "5b3a6d87-a097-4e9d-9ba5-7a5d4f2c6e45"
+	heldReturnSourceRun = "6c4b7e98-b1a8-4fae-8cb6-8b6e5a3d7f56"
+	heldReturnTeamRun   = "7d5c8fa9-c2b9-4a0f-9dc7-9c7f6b4e8a67"
+	heldReturnArchitect = "ses-executing-team-architect"
+	heldReturnRound     = "round-joined-head"
+)
+
+var heldReturnHolders = []struct {
+	name    string
+	outside bool
+}{{name: "own team"}, {name: "team in another project", outside: true}}
+
+type heldReturnCustody struct{ run, project, issue string }
+
+func heldReturnSnapshot(issue, project string, holder, checkers heldReturnCustody) dispatch.WorkflowSnapshot {
+	checker := func(id, task, role, receipt, summary string) dispatch.WorkflowAttempt {
+		return dispatch.WorkflowAttempt{ID: id, Task: task, TaskKey: task, TeamRun: checkers.run, TeamProject: checkers.project,
+			TeamIssue: checkers.issue, Definition: dispatch.WorkflowTask{ID: task, Role: role, Needs: []string{"a"}, Attests: []string{"a"}},
+			Inputs:   []dispatch.WorkflowInput{{Attempt: heldReturnFailed, Attests: true}},
+			Report:   &report.Receipt{ID: receipt, Issue: issue, Run: id, Launch: 1, Facts: report.Facts{Summary: summary}},
+			Decision: "fail", RoundState: &report.TaskRoundState{Failed: []string{heldReturnFailed}}, Current: true}
+	}
+	return dispatch.WorkflowSnapshot{Issue: issue, Project: project, Revision: 12, Open: true, Status: "in_progress", Labeled: true,
+		Admission: dispatch.WorkflowAdmission{Eligible: true},
+		Plan: &dispatch.WorkflowPlan{ID: "plan", Generation: 1, Source: "plan", Tasks: []dispatch.WorkflowTask{
+			{ID: "a", Role: "implementer", Needs: []string{}},
+			{ID: "t", Role: "tester", Needs: []string{"a"}, Attests: []string{"a"}},
+			{ID: "r", Role: "reviewer", Needs: []string{"a"}, Attests: []string{"a"}},
+		}},
+		Tasks: []dispatch.WorkflowTaskSlot{
+			{ID: "a", Key: "a", Role: "implementer", ReadinessRevision: 4, Attempt: heldReturnFailed, TeamRun: holder.run},
+			{ID: "t", Key: "t", Role: "tester", ReadinessRevision: 5, Attempt: heldReturnTester, TeamRun: checkers.run},
+			{ID: "r", Key: "r", Role: "reviewer", ReadinessRevision: 5, Attempt: heldReturnReviewer, TeamRun: checkers.run},
+		},
+		Attempts: []dispatch.WorkflowAttempt{
+			{ID: heldReturnFailed, Task: "a", TaskKey: "a", TeamRun: holder.run, TeamProject: holder.project, TeamIssue: holder.issue,
+				Definition: dispatch.WorkflowTask{ID: "a", Role: "implementer", Needs: []string{}}, Inputs: []dispatch.WorkflowInput{},
+				Report:  &report.Receipt{ID: "a-report", Issue: issue, Run: heldReturnFailed, Launch: 1, Facts: report.Facts{Summary: "Implemented A."}},
+				Current: true},
+			checker(heldReturnTester, "t", "tester", "t-report", "Test found that A fails the joined-input check."),
+			checker(heldReturnReviewer, "r", "reviewer", "r-report", "Review found that A omits the required input validation."),
+		},
+		FailureRounds: []dispatch.WorkflowFailureRound{{ID: heldReturnRound, Inputs: []string{heldReturnFailed},
+			Members: []string{heldReturnTester, heldReturnReviewer}, Failed: []string{heldReturnFailed},
+			Reports: []string{"r-report", "t-report"}, Released: []string{}}},
+	}
+}
+
+func heldReturnGranted(source dispatch.WorkflowSnapshot) dispatch.WorkflowSnapshot {
+	granted := source
+	granted.Revision++
+	granted.Tasks, granted.Attempts = slices.Clone(source.Tasks), slices.Clone(source.Attempts)
+	failed := &granted.Attempts[0]
+	failed.Current = false
+	granted.Attempts = append(granted.Attempts, dispatch.WorkflowAttempt{ID: heldReturnRepaired, Task: "a", TaskKey: "a",
+		TeamRun: failed.TeamRun, TeamProject: failed.TeamProject, TeamIssue: failed.TeamIssue, Definition: failed.Definition,
+		Previous: heldReturnFailed, Inputs: []dispatch.WorkflowInput{}, FailureRound: heldReturnRound,
+		Findings: []string{"r-report", "t-report"}, Current: true})
+	granted.Tasks[0].Attempt, granted.Tasks[0].ReadinessRevision = heldReturnRepaired, 6
+	return granted
+}
+
+type heldReturnRig struct {
+	t        *testing.T
+	st       *store.Store
+	team     string
+	run      string
+	grant    string
+	source   dispatch.WorkflowSnapshot
+	plans    heldReturnPlans
+	dispatch *heldReturnDispatch
+	server   *httptest.Server
+}
+
+func newHeldReturnRig(t *testing.T, outside bool, decide func(dispatch.TaskTake) (int, any)) *heldReturnRig {
+	t.Helper()
+	ctx := t.Context()
+	g := &heldReturnRig{t: t, st: taskCustodyTestStore(t), team: custodyTestIssue,
+		dispatch: &heldReturnDispatch{t: t, decide: decide}}
+	g.server = g.dispatch.serve(t, "executing")
+	if _, err := g.st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, g.team); err != nil {
+		t.Fatal(err)
+	}
+	token, err := claim.NewToken("legion", g.team, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Issue: g.team, Tree: g.team,
+		Role: claim.RoleArchitect, Session: heldReturnArchitect, Generation: 1, State: supervise.StateReady}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.st.HoldSessions(ctx, "legion", token, supervise.RecordedHolds(heldReturnArchitect, "")); err != nil {
+		t.Fatal(err)
+	}
+	take := func(reserved store.SavedTaskTake, err error, attempt string) store.SavedTaskTake {
+		t.Helper()
+		if err == nil {
+			err = g.st.RecordTaskTake(ctx, reserved, attempt)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reserved
+	}
+	if !outside {
+		reserved, err := g.st.ReserveTaskTake(ctx, g.team, "a", 1)
+		grant := take(reserved, err, heldReturnFailed)
+		g.run, g.grant = grant.TeamRun, grant.RequestID
+		holder := heldReturnCustody{run: g.run, project: "LEGION"}
+		g.source = heldReturnSnapshot(g.team, "LEGION", holder, holder)
+		return g
+	}
+	reserved, err := g.st.ReserveTaskTake(ctx, g.team, "@plan", 1)
+	g.run = take(reserved, err, heldReturnTeamPlan).TeamRun
+	reserved, err = g.st.ReserveOutsideTaskTake(ctx, g.team, g.run, heldReturnSource, "a", 1, `{}`)
+	g.grant = take(reserved, err, heldReturnFailed).RequestID
+	g.plans.team = dispatch.WorkflowSnapshot{Issue: g.team, Project: "LEGION", Revision: 3, Open: true, Labeled: true, Status: "in_progress",
+		PlanTask: &dispatch.WorkflowTaskSlot{ID: "@plan", Key: "@plan", Attempt: heldReturnTeamPlan, TeamRun: g.run, ReadinessRevision: 1},
+		Attempts: []dispatch.WorkflowAttempt{{ID: heldReturnTeamPlan, Task: "@plan", TaskKey: "@plan", TeamRun: g.run,
+			TeamProject: "LEGION", TeamIssue: g.team, Current: true}}}
+	g.source = heldReturnSnapshot(heldReturnSource, "SOURCE", heldReturnCustody{run: g.run, project: "LEGION", issue: g.team},
+		heldReturnCustody{run: heldReturnSourceRun, project: "SOURCE"})
+	return g
+}
+
+func (g *heldReturnRig) daemon(transport http.RoundTripper) *workflowRuntime {
+	if transport == nil {
+		transport = g.server.Client().Transport
+	}
+	return &workflowRuntime{pool: g.st.Pool(), bootStore: g.st, records: record.NewStore(),
+		dispatch: dispatch.New(g.server.URL, 1, transport), dispatchProject: "LEGION", projectID: "legion",
+		log: quietLogger(), now: time.Now}
+}
+
+func (g *heldReturnRig) reconcile(w *workflowRuntime, snapshot dispatch.WorkflowSnapshot) error {
+	return reconcileHeldReturn(g.t, w, g.plans, snapshot)
+}
+
+func reconcileHeldReturn(t *testing.T, w *workflowRuntime, plans dispatch.TaskPlanClient, snapshot dispatch.WorkflowSnapshot) error {
+	t.Helper()
+	client, ok := w.dispatch.(dispatch.TaskWorkflowClient)
+	if !ok {
+		t.Fatal("the daemon's Dispatch client cannot take tasks")
+	}
+	if err := w.replayTaskReturns(t.Context(), client, snapshot.Issue); err != nil {
+		return err
+	}
+	if snapshot.Project != w.dispatchProject {
+		snapshot = outsideSourceSnapshot(w.dispatchProject, snapshot)
+	}
+	return w.applyTaskSnapshot(t.Context(), snapshot, plans, nil)
+}
+
+func (g *heldReturnRig) requireReturn(sent heldReturnRequest, revision int64) {
+	g.t.Helper()
+	teamIssue := ""
+	if g.source.Issue != g.team {
+		teamIssue = g.team
+	}
+	take, retry := sent.take, sent.take.Retry
+	if sent.path != "/api/v2/issues/"+g.source.Issue+"/tasks/a/take" || take.TeamRun != g.run || take.ReadinessRevision != revision ||
+		take.TeamIssue != teamIssue || take.ArchitectSession != heldReturnArchitect || take.HeldAttempt != "" || take.RequestID == "" ||
+		retry == nil || retry.Attempt != heldReturnFailed || retry.Receipt != "a-report" || retry.Round == nil ||
+		retry.Round.ID != heldReturnRound || !slices.Equal(retry.Findings, []string{"r-report", "t-report"}) {
+		g.t.Fatalf("the return request %s %s does not return A from team %s (%s) at readiness %d with both findings", sent.path, sent.body, teamIssue, g.run, revision)
+	}
+}
+
+type heldReturnTake struct {
+	request, attempt string
+	refused          bool
+}
+
+func (g *heldReturnRig) returnTakes() []heldReturnTake {
+	g.t.Helper()
+	rows, err := g.st.Pool().Query(g.t.Context(), `select request_id::text, coalesce(attempt::text, ''), refused from task_take_requests
+		where issue = $1 and task_key = 'a' and take_basis ? 'retry' order by reserved_outbox_row`, g.source.Issue)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	takes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (heldReturnTake, error) {
+		var take heldReturnTake
+		err := row.Scan(&take.request, &take.attempt, &take.refused)
+		return take, err
+	})
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return takes
+}
+
+func (g *heldReturnRig) requireRefusalMessage(reason string) {
+	g.t.Helper()
+	rows, err := g.st.Pool().Query(g.t.Context(), `select issue, payload from outbox where kind = $1 order by id`, string(record.OutboxKindRoleMessage))
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	type queued struct {
+		issue   string
+		message record.RoleMessage
+	}
+	messages, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (queued, error) {
+		var q queued
+		var payload []byte
+		if err := row.Scan(&q.issue, &payload); err != nil {
+			return q, err
+		}
+		return q, json.Unmarshal(payload, &q.message)
+	})
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	architect, err := claim.NewToken("legion", g.team, claim.RoleArchitect)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	if len(messages) != 1 || messages[0].issue != g.team || messages[0].message.Role != string(architect) ||
+		!strings.Contains(messages[0].message.Body, reason) || !strings.Contains(messages[0].message.Body, "task a in "+g.source.Issue) {
+		g.t.Fatalf("queued role messages %+v, want one to %s that names task a in %s and the reason %q", messages, architect, g.source.Issue, reason)
+	}
+}
+
+func (g *heldReturnRig) requireCustody() {
+	g.t.Helper()
+	ctx := g.t.Context()
+	run, err := g.st.TaskTeamRun(ctx, g.team)
+	if err != nil || run != g.run {
+		g.t.Fatalf("the executing team's run is %q, want %s: %v", run, g.run, err)
+	}
+	var attempt string
+	var refused bool
+	if err := g.st.Pool().QueryRow(ctx, `select coalesce(attempt::text, ''), refused from task_take_requests where request_id = $1::uuid`,
+		g.grant).Scan(&attempt, &refused); err != nil || attempt != heldReturnFailed || refused {
+		g.t.Fatalf("A's original grant %s holds attempt %q, refused %v, want %s: %v", g.grant, attempt, refused, heldReturnFailed, err)
+	}
+}
+
+type heldReturnPlans struct{ team dispatch.WorkflowSnapshot }
+
+func (p heldReturnPlans) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	if p.team.Issue == "" || issue != p.team.Issue {
+		return dispatch.WorkflowSnapshot{}, fmt.Errorf("unexpected workflow read of %s", issue)
+	}
+	return p.team, nil
+}
+
+func (heldReturnPlans) PutTaskPlan(context.Context, string, string, dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
+	return dispatch.WorkflowPlan{}, errors.New("a task return wrote a plan")
+}
+
+type heldReturnRequest struct {
+	daemon, path, body, answer string
+	status                     int
+	take                       dispatch.TaskTake
+}
+
+type heldReturnDispatch struct {
+	t      *testing.T
+	decide func(dispatch.TaskTake) (int, any)
+	mu     sync.Mutex
+	seen   []heldReturnRequest
+}
+
+func (d *heldReturnDispatch) serve(t *testing.T, daemon string) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/take") || r.URL.RawQuery != "return=true" {
+			d.t.Errorf("the %s daemon sent an unexpected Dispatch request: %s %s", daemon, r.Method, r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		var take dispatch.TaskTake
+		if err == nil {
+			err = json.Unmarshal(body, &take)
+		}
+		if err != nil {
+			d.t.Errorf("read the %s daemon's task take: %v", daemon, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		status, value := d.decide(take)
+		answer, err := json.Marshal(value)
+		if err != nil {
+			d.t.Errorf("encode the answer to %s: %v", take.RequestID, err)
+			http.Error(w, "encode return answer", http.StatusInternalServerError)
+			return
+		}
+		d.mu.Lock()
+		d.seen = append(d.seen, heldReturnRequest{daemon: daemon, path: r.URL.Path, body: string(body), answer: string(answer),
+			status: status, take: take})
+		d.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write(answer)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func (d *heldReturnDispatch) requests() []heldReturnRequest {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.seen)
 }
