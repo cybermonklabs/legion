@@ -1193,11 +1193,12 @@ func (m *Machine) ProxyPlaceholderGrant(ctx context.Context, presented string) (
 	return grantID, err
 }
 
-// CheckLife is how long a check of a grant stands for what comes after it, counted from the check's
-// start: a release that commits later than that (auditGrantUsed), and a request through the airlock
-// that leaves later, are checked again first. Five seconds leave the ten in which an end has to
-// reach every caller room for the check itself, and for the time a loss of access takes to reach the
-// broker.
+// CheckLife is how long a check stands for what comes after it, counted from the check's start: a
+// release that commits later than that is checked again first (auditGrantUsed), and a request through
+// the airlock that leaves later asks the hold about its person again. Five seconds leave the ten in
+// which an end has to reach every caller room for the check itself, and for the time a loss of access
+// takes to reach the broker. An open call outlives its request, so the proxy has a shorter time for
+// its grant.
 const CheckLife = 5 * time.Second
 
 // airlockProjectRule is AirlockConnection's project rule over names, the airlock names a
