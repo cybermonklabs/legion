@@ -23,7 +23,7 @@ type ClaimStore interface {
 type SessionLookup interface {
 	Holder(ctx context.Context, sessionID string) (session.SessionEntry, error)
 	EntryState(entry session.SessionEntry) session.State
-	LastSeenEntry(sessionID string) session.SessionEntry
+	LastSeenEntry(ctx context.Context, sessionID string) session.SessionEntry
 }
 
 type Windows struct {
@@ -152,7 +152,7 @@ func ResolveHolder(ctx context.Context, claims ClaimStore, sessions SessionLooku
 	}
 	lastSeen := entry
 	if lastSeen.UpdatedAt == 0 {
-		lastSeen = sessions.LastSeenEntry(holder)
+		lastSeen = sessions.LastSeenEntry(ctx, holder)
 	}
 	resolved := Resolution{
 		State:                  Lapsed,

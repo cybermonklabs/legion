@@ -38,7 +38,7 @@ func (h sightRoleHolders) Holder(_ context.Context, session string) (roleresolut
 	return roleresolution.SessionEntry{SessionID: session, UpdatedAt: time.Now().UnixMilli(), Capabilities: []string{"aside", "btw", "steer"}}, nil
 }
 
-func (h sightRoleHolders) LastSeenEntry(string) roleresolution.SessionEntry {
+func (h sightRoleHolders) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
 	return roleresolution.SessionEntry{UpdatedAt: time.Now().UnixMilli()}
 }
 

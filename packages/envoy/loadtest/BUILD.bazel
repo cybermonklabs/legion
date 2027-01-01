@@ -309,7 +309,7 @@ go_test(
 # keep
 go_test(
     name = "loadtest_measurements_test",
-    size = "medium",
+    size = "small",
     srcs = [
         "mentions_test.go",
         "metrics_test.go",
@@ -859,7 +859,7 @@ go_test_part(
 # keep
 go_test(
     name = "loadtest_ref_seed_test",
-    size = "medium",
+    size = "small",
     srcs = ["ref_seed_cases_test.go"],
     embed = [":loadtest_lib"],
 )
@@ -1129,7 +1129,7 @@ tool_harness_test(
 # keep
 go_test(
     name = "loadtest_pacing_test",
-    size = "medium",
+    size = "small",
     srcs = ["pacing_test.go"],
     embed = [":loadtest_lib"],
 )
@@ -1196,7 +1196,7 @@ go_test(
 # keep
 go_test(
     name = "loadtest_restart_test",
-    size = "medium",
+    size = "small",
     srcs = [
         "restart_test.go",
         "restartreport_test.go",

@@ -277,7 +277,7 @@ func TestALookupOfARoleOfTheServiceGivesTheServicesTimeOnlyToACallerFromWhomNoth
 					requireStatus(t, rig.call(t, http.MethodDelete, token, "/v1/sessions/"+sidesHolder, ""), http.StatusOK, "the stop of the holder")
 					testwait.Eventually(t, "the listener to remember the stopped registration", func() bool {
 						record, found := rig.deps.known.Get(sidesHolder)
-						return found && slices.Equal(record.ScopeProjects(), []string{as.project}) && rig.deps.sessions.LastSeenEntry(sidesHolder).UpdatedAt == entry.UpdatedAt
+						return found && slices.Equal(record.ScopeProjects(), []string{as.project}) && rig.deps.sessions.LastSeen(t.Context(), sidesHolder) == entry.UpdatedAt
 					})
 				}
 			}

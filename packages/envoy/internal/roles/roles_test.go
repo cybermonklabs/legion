@@ -46,7 +46,7 @@ func (s sessions) Holder(_ context.Context, sessionID string) (session.SessionEn
 	return entry, nil
 }
 
-func (s sessions) LastSeenEntry(sessionID string) session.SessionEntry {
+func (s sessions) LastSeenEntry(_ context.Context, sessionID string) session.SessionEntry {
 	return s.remembered[sessionID]
 }
 

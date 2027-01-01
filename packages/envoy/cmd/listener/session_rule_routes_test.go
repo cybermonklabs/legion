@@ -390,7 +390,7 @@ func TestASessionWithNoEntryRunsWhileItsPluginAnswersTheProbe(t *testing.T) {
 	records := map[string]session.KnownSession{}
 	for _, sessionID := range all {
 		rig.stop(t, sessionID)
-		if rig.deps.sessions.LastSeenEntry(sessionID).UpdatedAt == 0 {
+		if rig.deps.sessions.LastSeen(t.Context(), sessionID) == 0 {
 			t.Fatalf("the session registry remembers no last heartbeat of %s after its stop", sessionID)
 		}
 		records[sessionID] = rig.record(t, sessionID)

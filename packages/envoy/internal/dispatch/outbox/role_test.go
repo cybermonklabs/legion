@@ -54,7 +54,7 @@ func (r heldRoles) Holder(context.Context, string) (roleresolution.SessionEntry,
 	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: r.Now().UnixMilli()}, nil
 }
 
-func (heldRoles) LastSeenEntry(string) roleresolution.SessionEntry {
+func (heldRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
 	return roleresolution.SessionEntry{}
 }
 

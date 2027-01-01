@@ -313,7 +313,7 @@ func (d *listenerDeps) resolveAtService(ctx context.Context, caller *roleCaller,
 	case err == nil:
 		held.Entry = registration
 	case errors.Is(err, nats.ErrKeyNotFound):
-		registration = d.sessions.LastSeenEntry(held.Holder)
+		registration = d.sessions.LastSeenEntry(ctx, held.Holder)
 	default:
 		return roles.Resolution{}, fmt.Errorf("read the registration of role %s's holder: %w", role, err)
 	}

@@ -44,7 +44,7 @@ func (silentRoles) Holder(context.Context, string) (roleresolution.SessionEntry,
 	return roleresolution.SessionEntry{}, context.DeadlineExceeded
 }
 
-func (silentRoles) LastSeenEntry(string) roleresolution.SessionEntry {
+func (silentRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
 	return roleresolution.SessionEntry{}
 }
 

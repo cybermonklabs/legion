@@ -151,7 +151,7 @@ func (h orderHolders) Holder(_ context.Context, session string) (roleresolution.
 	return entry, nil
 }
 
-func (orderHolders) LastSeenEntry(string) roleresolution.SessionEntry {
+func (orderHolders) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
 	return roleresolution.SessionEntry{}
 }
 

@@ -334,7 +334,10 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
 
 4. the HTTP server shuts down within what is left of the budget, and then the endpoints for Dispatch take no further request and answer those they have begun within the same budget;
 
-5. role handovers are joined within the same 10 s budget, then the role lane drains (5 s);
+5. the work on base pushes ends after the HTTP server and, where the listener reads cloud queues, after that reader.
+   It works off the pushes that the listener still holds, for 5 s at most (`lastPushWork`), and the stop waits for it within the same 10 s budget.
+   A push it does not finish keeps its note, and the next scan of the listener that holds the delivery lease works it off.
+   Role handovers are then joined within that budget, and the role lane drains (5 s);
 
 6. the reports that the listener still keeps are tried at once, within what is left of the 10 s, and the cache watchers stop;
 

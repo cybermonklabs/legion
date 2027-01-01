@@ -1060,7 +1060,7 @@ func (r standInRoles) Holder(_ context.Context, session string) (roleresolution.
 	return entry, nil
 }
 
-func (standInRoles) LastSeenEntry(string) roleresolution.SessionEntry {
+func (standInRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
 	return roleresolution.SessionEntry{}
 }
 

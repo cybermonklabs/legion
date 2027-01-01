@@ -31,7 +31,7 @@ func (ProvedSessionHoldsTheRole) EntryState(entry roleresolution.SessionEntry) l
 	return roleresolution.Windows{}.EntryState(entry)
 }
 
-func (ProvedSessionHoldsTheRole) LastSeenEntry(string) roleresolution.SessionEntry {
+func (ProvedSessionHoldsTheRole) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
 	return roleresolution.SessionEntry{UpdatedAt: time.Now().UnixMilli()}
 }
 

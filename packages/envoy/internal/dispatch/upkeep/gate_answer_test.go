@@ -5,9 +5,11 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -40,6 +42,26 @@ func openWokenWorker(t *testing.T, f *fixture) *wokenWorker {
 func (w *wokenWorker) look(t *testing.T) {
 	t.Helper()
 	testwait.Returns(t, "the worker to rest and take a wake", func() { w.wake <- struct{}{} })
+}
+
+type silentDatabase struct{}
+
+func (silentDatabase) BeginTx(ctx context.Context, _ pgx.TxOptions) (pgx.Tx, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestTheReadOfTheGateEndsWithoutAnAnswer(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		asking, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		started := time.Now()
+		_, err := upkeep.ReadGate(asking, silentDatabase{})
+		if waited := time.Since(started); !errors.Is(err, context.DeadlineExceeded) || waited != 5*time.Second {
+			t.Errorf("the read of a gate that never answers ended after %s with %v, want %v after 5 s", waited, err, context.DeadlineExceeded)
+		}
+	})
 }
 
 func TestTheUpkeepAsksOnceASecondWhetherItMayRun(t *testing.T) {
@@ -135,12 +157,28 @@ func TestAnEmptyLookDeletesNothingOnceAnOlderProcessRegistered(t *testing.T) {
 		t.Fatalf("with no older process, an empty look left %d old enqueue records, want none", left)
 	}
 
-	w := openWokenWorker(t, openBeforeUpkeepSwitch(t))
-	registerOlder(t, w.fixture)
-	expired(w)
-	w.look(t)
-	w.look(t)
-	if number(t, w.fixture, old) == 0 {
-		t.Error("an empty look deleted an old enqueue record after an older process registered")
+	deletes := func(w *wokenWorker) int {
+		sent := 0
+		for _, sql := range w.statements.Statements() {
+			if strings.HasPrefix(sql, "delete from search_upkeep_enqueues where written_at") {
+				sent++
+			}
+		}
+		return sent
 	}
+	for range 5 {
+		w := openWokenWorker(t, openBeforeUpkeepSwitch(t))
+		registerOlder(t, w.fixture)
+		expired(w)
+		before := deletes(w)
+		w.look(t)
+		w.look(t)
+		if number(t, w.fixture, old) == 0 {
+			t.Fatal("an empty look deleted an old enqueue record after an older process registered")
+		}
+		if deletes(w) > before {
+			return
+		}
+	}
+	t.Error("no look came as far as its delete before it asked anew whether it may run")
 }

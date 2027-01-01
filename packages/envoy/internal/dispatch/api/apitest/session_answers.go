@@ -38,7 +38,7 @@ func (UnclaimedRoles) Holder(context.Context, string) (roleresolution.SessionEnt
 	return roleresolution.SessionEntry{}, natsgo.ErrKeyNotFound
 }
 
-func (UnclaimedRoles) LastSeenEntry(string) roleresolution.SessionEntry {
+func (UnclaimedRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
 	return roleresolution.SessionEntry{}
 }
 
@@ -72,7 +72,7 @@ func (*HeldRoles) Holder(_ context.Context, id string) (roleresolution.SessionEn
 	return roleresolution.SessionEntry{SessionID: id, UpdatedAt: time.Now().UnixMilli()}, nil
 }
 
-func (*HeldRoles) LastSeenEntry(string) roleresolution.SessionEntry {
+func (*HeldRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
 	return roleresolution.SessionEntry{}
 }
 
