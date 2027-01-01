@@ -267,7 +267,7 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 			add(replayKey{kind: replayStack, name: fmt.Sprintf("the stack of #%d", p.Number)}, p.UnreadCauses[UnreadStack], i)
 		}
 		offer := w.botUnread(i)
-		if offer == "" && w.s.Bot != nil && w.unreadLayer[i].Unread != "" && !staleStackFact(w.unreadLayer[i]) && w.mayLendUnreadRank(i) && !w.botLeavesOut(i) {
+		if offer == "" && w.s.Bot != nil && w.unreadLayer[i].Unread != "" && w.mayLendUnreadRank(i) && !w.botLeavesOut(i) {
 			if take, read := w.s.Bot.Takes[p.Number]; !read || take.Unread != "" {
 				offer = fmt.Sprintf("whether the merge bot takes #%d", p.Number)
 			}
