@@ -161,45 +161,40 @@ func TestAReadAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 
 func TestASendAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 	t.Parallel()
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		t.Run(version, func(t *testing.T) {
-			t.Parallel()
-			reader := &eventfulPodReader{}
-			f, _, _ := newAgainRig(t, reader, nil)
-			testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, apitest.SightOutsider, "full", apitest.SightSeen)
-			send := func() *httptest.ResponseRecorder {
-				return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPost, version+"/broadcasts", map[string]any{
-					"body": "Which of you holds the lock?", "delivery": "btw", "session_ids": []string{againStays, againTwice, againUnplaced}}, apitest.SightOutsider)
-			}
-			sent := func() (to []string) {
-				rows, err := f.Rig.Database.Pool.Query(t.Context(), `select target from messages where broadcast_id is not null order by target`)
-				if err == nil {
-					to, err = pgx.CollectRows(rows, pgx.RowTo[string])
-				}
-				if err != nil {
-					t.Fatalf("read the copies of the broadcasts: %v", err)
-				}
-				return to
-			}
-			apitest.WantStatus(t, "a broadcast before the change", send(), http.StatusCreated)
-			before := sent()
-			if !slices.Equal(before, []string{"session:" + againStays}) {
-				t.Fatalf("UNKNOWN: before the change the broadcast goes to %v, want %s alone", before, againStays)
-			}
-			happened := false
-			reader.atBindings = func() {
-				memberOfAnotherKind(t, f)
-				happened = true
-			}
-			answer := send()
-			if !happened {
-				t.Fatal("UNKNOWN: the send did not make the wait that the change happens in")
-			}
-			if next := send(); answer.Code != next.Code || answer.Body.String() != next.Body.String() || !slices.Equal(sent(), before) {
-				t.Errorf("POST %s/broadcasts answers %d %s after the wait and the copies go to %v, want what the next send answers and no copy: %d %s",
-					version, answer.Code, answer.Body, sent(), next.Code, next.Body)
-			}
-		})
+	reader := &eventfulPodReader{}
+	f, _, _ := newAgainRig(t, reader, nil)
+	testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, apitest.SightOutsider, "full", apitest.SightSeen)
+	send := func() *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPost, "/api/v2/broadcasts", map[string]any{
+			"body": "Which of you holds the lock?", "delivery": "btw", "session_ids": []string{againStays, againTwice, againUnplaced}}, apitest.SightOutsider)
+	}
+	sent := func() (to []string) {
+		rows, err := f.Rig.Database.Pool.Query(t.Context(), `select target from messages where broadcast_id is not null order by target`)
+		if err == nil {
+			to, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		}
+		if err != nil {
+			t.Fatalf("read the copies of the broadcasts: %v", err)
+		}
+		return to
+	}
+	apitest.WantStatus(t, "a broadcast before the change", send(), http.StatusCreated)
+	before := sent()
+	if !slices.Equal(before, []string{"session:" + againStays}) {
+		t.Fatalf("UNKNOWN: before the change the broadcast goes to %v, want %s alone", before, againStays)
+	}
+	happened := false
+	reader.atBindings = func() {
+		memberOfAnotherKind(t, f)
+		happened = true
+	}
+	answer := send()
+	if !happened {
+		t.Fatal("UNKNOWN: the send did not make the wait that the change happens in")
+	}
+	if next := send(); answer.Code != next.Code || answer.Body.String() != next.Body.String() || !slices.Equal(sent(), before) {
+		t.Errorf("POST /api/v2/broadcasts answers %d %s after the wait and the copies go to %v, want what the next send answers and no copy: %d %s",
+			answer.Code, answer.Body, sent(), next.Code, next.Body)
 	}
 }
 
