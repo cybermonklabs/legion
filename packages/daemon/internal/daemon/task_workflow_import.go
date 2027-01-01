@@ -379,8 +379,9 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 		id := run.ID(issue)
 		binding, serves := live[id]
 		_, waits := queued[id]
-		historical := run.Generation < stage.Generation && !serves && !waits && source.hasEarlierWorkReport(run)
-		if !run.Counted() || run.Generation != stage.Generation && !serves && !waits && !historical {
+		ranFor := source.RanFor(run, stage.Generation)
+		historical := !ranFor && run.Generation < stage.Generation && !serves && !waits && source.hasEarlierWorkReport(run)
+		if !run.Counted() || !ranFor && !serves && !waits && !historical {
 			continue
 		}
 		key := legacyTaskPlace{run.Task, run.Kind, run.Place}

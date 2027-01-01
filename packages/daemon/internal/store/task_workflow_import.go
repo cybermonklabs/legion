@@ -883,8 +883,45 @@ func (s LegacyTaskSource) uncountedPhase(task string, place int, role string) (L
 	return s.Phases[fallback], true
 }
 
+// RanFor reports whether run stands for a step of generation: a run of generation itself, or a run
+// of an earlier generation that generation carried. The release before carried its runs into a new
+// generation when it re-admitted an orphan with its run (227f7d0e admit/admit.go:1908-1917):
+// CarryPlan copied each task where it stood (record/plan.go:682-730), and step_starts, which held one
+// row for each place and was written again at each start, kept the runs (migration 20261207052831).
+// No mark of the carry reaches the import: the capture keeps no run_retros row, where CarryRunRetro
+// wrote the carry, and CarryPlan writes no column that tells it. So the rows decide it, by three
+// rules: the run's task stood running a step at the run's place or past it in the run's generation,
+// the task runs a step past the run's place in generation, and no generation after the run's, up to
+// generation, ran that place. A generation that was not carried started its plan from its start
+// (record/plan.go:705-708), and its walk moved a task past a place only after a step of its own
+// started there, which wrote that place's one row again. So a task of such a generation past the
+// place has a run of its own there, and the run of the earlier generation is not in the rows. A run
+// still open at the re-admission ended there, as a run of another generation than its issue's
+// (workflow/run_end.go:352-355), and the promotion ran its step again: the task stands at that
+// place, not past it, so the run stands for no step of generation.
+func (s LegacyTaskSource) RanFor(run LegacyTaskRun, generation int64) bool {
+	if run.Generation == generation {
+		return true
+	}
+	if run.Generation > generation || run.Kind != "step" {
+		return false
+	}
+	running := func(task LegacyTaskState, at int64) bool {
+		return task.Generation == at && task.Task == run.Task && task.State == "running" && task.RunningKind == "step"
+	}
+	return slices.ContainsFunc(s.Tasks, func(task LegacyTaskState) bool {
+		return running(task, run.Generation) && task.Position >= run.Place
+	}) && slices.ContainsFunc(s.Tasks, func(task LegacyTaskState) bool {
+		return running(task, generation) && task.Position > run.Place
+	}) && !slices.ContainsFunc(s.Runs, func(later LegacyTaskRun) bool {
+		return later.Kind == run.Kind && later.Task == run.Task && later.Place == run.Place &&
+			later.Generation > run.Generation && later.Generation <= generation
+	})
+}
+
 // WithFinishedUncountedSteps adds a passed run for each step before a running task's position that
-// the earlier release finished with no counted start: the place has no row of its own, and the phase
+// the earlier release finished with no counted start: the place has no run that stands for the
+// generation's step (RanFor), and the phase
 // row of the step's role at that task and place records the step's completion. The import gives that
 // run a finished attempt, so the task workflow does not run the step again. The run is not open, so
 // no step_starts row is written for it.
@@ -900,7 +937,7 @@ func (s LegacyTaskSource) WithFinishedUncountedSteps(issue string, generation in
 		}
 		for place := 1; place < task.Position; place++ {
 			if slices.ContainsFunc(s.Runs, func(run LegacyTaskRun) bool {
-				return run.Kind == "step" && run.Generation == generation && run.Task == task.Task && run.Place == place
+				return run.Kind == "step" && run.Task == task.Task && run.Place == place && s.RanFor(run, generation)
 			}) {
 				continue
 			}
@@ -949,9 +986,12 @@ func (s LegacyTaskSource) finishedPhase(task string, place int, role string) (Le
 }
 
 // WithPassedSteps gives the pass to each counted run of a step that ended with no recorded result
-// where four facts hold: its task runs in the run's generation, the task's position is past the
-// run's place, the run ended, and the phase row of the run's role at that place is the one the run
-// wrote (handoffRow). No release kept a run's result in step_starts: a start wrote the run's record,
+// where four facts hold: the run stands for a step of the generation (RanFor: the run's own, or one
+// the generation carried), the task's position in the generation is past the run's place, the run
+// ended, and the phase row of the run's role at that place is the one the run wrote (handoffRow). A
+// run of an earlier generation names no entry: the upgrade (migration 20261207052831) filled a run's
+// entry only for a run of its issue's generation at that time, so the row's entry is held only to a
+// run that names one. No release kept a run's result in step_starts: a start wrote the run's record,
 // and an end marked the run ended, with the commit it ended at from migration 20261208143936 on. The
 // result went only to Dispatch, in the run's step record. The walk moved a task past a step only
 // when the step passed (workflow's endOf and MoveTask), and only a tester's phase row names a
@@ -963,7 +1003,7 @@ func (s LegacyTaskSource) finishedPhase(task string, place int, role string) (Le
 func (s LegacyTaskSource) WithPassedSteps(generation int64) LegacyTaskSource {
 	var runs []LegacyTaskRun
 	for i, run := range s.Runs {
-		if run.Kind != "step" || run.State != "ended" || !run.Counted() || run.Record.Result != "" || run.Generation != generation ||
+		if run.Kind != "step" || run.State != "ended" || !run.Counted() || run.Record.Result != "" || !s.RanFor(run, generation) ||
 			!slices.ContainsFunc(s.Tasks, func(task LegacyTaskState) bool {
 				return task.Generation == generation && task.Task == run.Task && task.State == "running" &&
 					task.RunningKind == "step" && task.Position > run.Place
@@ -998,7 +1038,7 @@ func (s LegacyTaskSource) WithFinishedStepCommits(generation int64) LegacyTaskSo
 			continue
 		}
 		for i, run := range s.Runs {
-			if run.Kind != "step" || run.Generation != generation || run.Task != task.Task || run.Place >= task.Position ||
+			if run.Kind != "step" || !s.RanFor(run, generation) || run.Task != task.Task || run.Place >= task.Position ||
 				run.Record.Result != "passed" || cmp.Or(run.EndCommit, run.Record.EndCommit) != "" {
 				continue
 			}
@@ -1021,7 +1061,7 @@ func (s LegacyTaskSource) WithFinishedStepCommits(generation int64) LegacyTaskSo
 func (s LegacyTaskSource) handoffRow(run LegacyTaskRun) (LegacyTaskPhaseReport, bool) {
 	row, found := s.finishedPhase(run.Task, run.Place, run.Role)
 	if !found || row.Claim != run.Claim || run.StartedAt == nil || row.CompletedAt.Before(*run.StartedAt) ||
-		row.Entry != 0 && row.Entry != run.Entry ||
+		row.Entry != 0 && run.Entry != 0 && row.Entry != run.Entry ||
 		row.Session != "" && run.Record.Session != "" && row.Session != run.Record.Session ||
 		row.Handoff != "" && run.Record.Report != "" && row.Handoff != run.Record.Report {
 		return LegacyTaskPhaseReport{}, false
@@ -1040,7 +1080,7 @@ func (s LegacyTaskSource) handoffRow(run LegacyTaskRun) (LegacyTaskPhaseReport, 
 // WithLeftRunStarts gives each run the earlier release left open at a running task's position, counted
 // or not, that names no commit it started at, the head the earlier release gave the latest earlier
 // step of its task, of any role, that did not fail and that had started and ended when the run started
-// (EndedBy). The earlier release kept no start commit on a run (step_starts took start_commit later),
+// (EndedBy), of the run's generation or carried into it (RanFor). The earlier release kept no start commit on a run (step_starts took start_commit later),
 // and the runs WithUncountedRuns opens name none. A review then names the commit it reviews. Where
 // the earlier release kept an attestation of the check, that row decides which pass the check
 // attests (the daemon's hasAttestationInput), and the start does not. Where it kept none, the start
@@ -1058,7 +1098,7 @@ func (s LegacyTaskSource) WithLeftRunStarts() LegacyTaskSource {
 		var before *LegacyTaskRun
 		for j := range s.Runs {
 			earlier := &s.Runs[j]
-			if earlier.Kind != "step" || earlier.Generation != run.Generation || earlier.Task != run.Task || earlier.Place >= run.Place ||
+			if earlier.Kind != "step" || !s.RanFor(*earlier, run.Generation) || earlier.Task != run.Task || earlier.Place >= run.Place ||
 				earlier.Record.Result != "" && earlier.Record.Result != "passed" || cmp.Or(earlier.EndCommit, earlier.Record.EndCommit) == "" ||
 				earlier.StartedAt == nil || run.StartedAt != nil && earlier.StartedAt.After(*run.StartedAt) || !earlier.EndedBy(run) {
 				continue
