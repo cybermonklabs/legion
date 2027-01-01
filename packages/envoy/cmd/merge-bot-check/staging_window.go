@@ -455,6 +455,7 @@ func checkStagingWindow(w *stagingWindowRecord, o options) result {
 	verdicts := map[string]int{}
 	for _, s := range stagings {
 		checkWindowSettled(&out, s, w.Until)
+		checkWindowRepushes(&out, s)
 		verdicts[cmp.Or(s.Verdict, "in flight")]++
 	}
 	counts := []string{}
@@ -464,6 +465,19 @@ func checkStagingWindow(w *stagingWindowRecord, o options) result {
 	out.summary = append(out.summary, fmt.Sprintf("staging window %s to %s: %d pushes under %s in %d stagings, %d runs of %s; verdicts: %s",
 		stamp(w.Since), stamp(w.Until), len(w.Pushes), w.RefPrefix, len(stagings), ciRuns, workflow, cmp.Or(strings.Join(counts, ", "), "none")))
 	return out
+}
+
+// checkWindowRepushes leaves unread each push of staging s that another push followed: the bot
+// tested the commit again, and the journal does not record how the push ended, its cancel (the lost
+// work and when the bot stored it) and its run's completion. So whether the bot tested it again only
+// once its wait for the listed checks had ended (#20564 mergebot githubGroupTester.step), or for a
+// cause that needs no wait, is unread.
+func checkWindowRepushes(out *result, s *stagingRead) {
+	for _, p := range s.Pushes {
+		if slices.ContainsFunc(s.Pushes, func(later stagingPushRead) bool { return later.N > p.N }) {
+			out.unread("the journal does not record how push %d of staging %s ended (its cancel and its completion), so why and when the bot tested its commit again is unread", p.N, s.ID)
+		}
+	}
 }
 
 func checkWindowPush(out *result, p windowPush, at windowJournalPush, bot runActor, workflow string, actions stagingConfig, buildStep string, required bool, w *stagingWindowRecord) int {

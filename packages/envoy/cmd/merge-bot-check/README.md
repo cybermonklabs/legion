@@ -90,7 +90,11 @@ only once it waits for no listed check, so `passed` needs every listed check to 
 verdict beside an absent or running check fails. `lands`, `leaves`, `splits` and `unknown` need a
 listed check that failed: a check that ended with no result, or a list with no success, is no
 result for the bot, not a failure. The one exception is a run that ended at a job's time limit
-(cancelled, with a job `timed_out`), which the bot takes for the failure.
+(cancelled, with a job `timed_out`), which the bot takes for the failure. Where the bot pushed a
+staging again, the journal does not yet record how the earlier push ended (its cancel, with the
+lost work and its time, and its run's completion), so each push that another push followed is
+UNKNOWN: whether the bot tested the commit again only once its wait for the listed checks had
+ended is unread.
 
 New records keep their selectors.
 For older records, use the same selector flags with `--from-file`.
