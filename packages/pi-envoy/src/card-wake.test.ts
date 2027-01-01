@@ -930,6 +930,71 @@ describe("a card sent while the host sets up a prompt", () => {
   });
 });
 
+describe("a start on a conversation with cards from before", () => {
+  const exit = { type: "custom", customType: "session_exit", data: { kind: "signal" } };
+  const activation = { type: "custom", customType: "session_activation" };
+  const cutOff = {
+    type: "message",
+    message: { role: "assistant", content: [], stopReason: "aborted" },
+  };
+  const answer = { type: "message", message: { role: "assistant", stopReason: "stop" } };
+  const person = { type: "message", message: { role: "user", content: "go on" } };
+  const inert = {
+    type: "custom_message",
+    customType: "envoy-message",
+    details: { handOver: "inert" },
+  };
+  const card = (id: string) => ({
+    type: "custom_message",
+    customType: "envoy-message",
+    details: { envoyCard: id, handOver: "run-active", wake: "fold" },
+  });
+  const wokeBefore = { type: "custom_message", ...wakeMessage(oneCard).message };
+  const wakes: readonly [string, readonly unknown[], string | undefined][] = [
+    ["a card written as the program stopped", [answer, exit, card("a"), cutOff, activation], oneCard],
+    ["two such cards", [answer, exit, card("a"), card("b"), cutOff, activation], twoCards],
+    ["a card whose program was killed before its turn", [answer, card("a"), activation], oneCard],
+    [
+      "a card of a stop before the last one",
+      [answer, exit, card("a"), cutOff, activation, exit, activation],
+      oneCard,
+    ],
+    ["a card that was answered", [exit, card("a"), cutOff, activation, answer, exit], undefined],
+    ["a card whose turn the stop cut off", [answer, card("a"), exit, cutOff], undefined],
+    [
+      "a card whose turn a kill cut off",
+      [answer, exit, activation, card("a"), cutOff, activation],
+      undefined,
+    ],
+    [
+      "a card whose turn a person interrupted",
+      [exit, card("a"), cutOff, activation, person, cutOff, exit, activation],
+      undefined,
+    ],
+    ["a card that the agent was woken for", [exit, card("a"), cutOff, wokeBefore, exit], undefined],
+    ["a card that starts no turn", [answer, exit, inert, cutOff, activation], undefined],
+  ];
+  test.each(wakes)("%s", async (_, branch, line) => {
+    const host = cardWakeHarness();
+    host.branch.push(...branch);
+    host.setIdle(true);
+    host.wake.resumed(host.context);
+    await host.fire();
+    await host.fire();
+    expect(host.sent).toEqual(line === undefined ? [] : [wakeMessage(line)]);
+  });
+
+  test("a card that the first turn after the start reads gets no wake", async () => {
+    const host = cardWakeHarness();
+    host.branch.push(answer, exit, card("a"), cutOff, activation);
+    host.wake.resumed(host.context);
+    await host.fire();
+    host.startTurn();
+    await host.fire();
+    expect(host.sent).toEqual([]);
+  });
+});
+
 describe("unreadCards", () => {
   const cardEntry = (id: string) => ({
     type: "custom_message",

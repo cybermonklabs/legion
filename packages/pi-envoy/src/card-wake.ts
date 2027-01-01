@@ -97,6 +97,9 @@ function endsModelTurn(message: object): boolean {
 
 const NO_CARDS: ReadonlySet<string> = new Set();
 
+const SESSION_EXIT = "session_exit";
+const SESSION_ACTIVATION = "session_activation";
+
 export function unreadCards(
   branch: readonly unknown[],
   cards: ReadonlySet<string>,
@@ -123,6 +126,39 @@ export function unreadCards(
     }
   }
   return unread + unplaced.size;
+}
+
+export interface CardsLeft {
+  readonly unanswered: readonly string[];
+  readonly writtenAtStop: readonly string[];
+}
+
+export function cardsLeft(branch: readonly unknown[]): CardsLeft {
+  const unanswered: string[] = [];
+  const beforeCutOff: string[] = [];
+  let isCutOff = false;
+  for (let index = branch.length - 1; index >= 0; index -= 1) {
+    const entry = branch[index];
+    if (typeof entry !== "object" || entry === null || !("type" in entry)) continue;
+    if (entry.type === "custom" && "customType" in entry && isCutOff) {
+      if (entry.customType === SESSION_EXIT) return { unanswered, writtenAtStop: beforeCutOff };
+      if (entry.customType === SESSION_ACTIVATION) break;
+    } else if (entry.type === "message" && "message" in entry) {
+      const { message } = entry;
+      if (typeof message !== "object" || message === null || !("role" in message)) continue;
+      if (message.role !== "assistant") continue;
+      if (isCutOff || !("stopReason" in message) || message.stopReason !== "aborted") break;
+      isCutOff = true;
+    } else if (entry.type === "custom_message" && "customType" in entry && "details" in entry) {
+      const { customType, details } = entry;
+      if (customType !== "envoy-message" || typeof details !== "object" || details === null)
+        continue;
+      const card = envoyCardMarker(details);
+      if (card !== undefined) (isCutOff ? beforeCutOff : unanswered).push(card.envoyCard);
+      else if (!("handOver" in details)) break;
+    }
+  }
+  return { unanswered, writtenAtStop: [] };
 }
 
 export class CardWake {
@@ -202,6 +238,14 @@ export class CardWake {
     if (this.#unseenStartup.size > 0 || this.#seen.some((card) => card.startup)) {
       this.#arm(context);
     }
+  }
+
+  resumed(context: CardWakeContext): void {
+    const { unanswered, writtenAtStop } = cardsLeft(context.sessionManager.getBranch?.() ?? []);
+    for (const id of writtenAtStop) this.#owed.add(id);
+    for (const id of [...unanswered, ...writtenAtStop])
+      this.#seen.push({ id, run: this.#run, startup: true });
+    if (this.#seen.length > 0) this.#arm(context);
   }
 
   noteIfIdle(context: Pick<CardWakeContext, "isIdle">): void {

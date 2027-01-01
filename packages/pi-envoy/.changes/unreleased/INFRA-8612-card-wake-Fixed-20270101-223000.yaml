@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  An Envoy message that waited behind a busy turn when Oh My Pi was stopped now starts a turn once the
+  session runs again. Until now the message stood in the conversation, and the agent read it only when
+  something else started a turn.
+time: 2027-01-01T22:30:00Z
+custom:
+  Issue: INFRA-8612

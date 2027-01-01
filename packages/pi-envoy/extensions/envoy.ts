@@ -12251,6 +12251,7 @@ function installSessionLifecycle(
     notifyAskNudgeProblems({ notify, askNudge, askNudgeState, askNudgeEnvironmentError, context });
     if (roleTopics.error !== undefined) notify(context, `envoy: ${roleTopics.error}`, "warning");
     if (!inbound) return;
+    later.cardWake.resumed(context);
     const releasing = Promise.withResolvers<boolean>();
     const registering = registerAtStart(context, () => releasing.resolve(false));
     if (await Promise.race([registering.then(() => true), releasing.promise])) return;

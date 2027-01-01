@@ -274,6 +274,28 @@ describe("the servers of each path", () => {
   );
 
   test(
+    "a session wakes its agent for a card that the program wrote as it stopped",
+    inRow(async () => {
+      const journal = new ConfirmedJournal();
+      journal.append("custom", { customType: "session_exit", data: { kind: "signal" } });
+      journal.append("custom_message", {
+        customType: "envoy-message",
+        content: "words of the card",
+        display: true,
+        details: { envoyCard: "card-a", handOver: "run-active", wake: "fold" },
+      });
+      journal.append("message", {
+        message: { role: "assistant", content: [], stopReason: "aborted" },
+      });
+      const { host } = await start("left-at-stop", new StandInEnvoy(), {}, journal);
+      await until(
+        "the wake for the card",
+        rowProbe(() => host.shown("arrived with no turn to read it").length > 0)
+      );
+    })
+  );
+
+  test(
     "each path dials only the servers of its own setting",
     inRow(async () => {
       const native = ["nats://native-a.example.com:4222", "nats://native-b.example.com:4222"];

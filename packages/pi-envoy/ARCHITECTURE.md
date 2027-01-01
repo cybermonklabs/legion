@@ -395,6 +395,9 @@ claude-envoy is the same design for Claude Code.
 - A card reaches the session as an aside that triggers a turn, never as a steer:
   a steer joins the queue a person's typed message waits in, which releases one per step, so cards would pile up ahead of the person.
   The exceptions are a startup-phase card (`src/card-wake.ts`) and an inert card, a steer handed only to a settled host (`src/unwritten-frames.ts`).
+  Oh My Pi writes the asides that still wait into the conversation as it stops, behind its entry `session_exit`, and no turn reads them there.
+  So a start looks for the cards that stand behind that entry, or without an answer, and starts one turn for them all.
+  A card that a running turn may have read starts none, also where the stop cut that turn off.
 
 - A `task` subagent's private address is an exact subject on its parent's consumer, so broker-bound pods do not need a new token or connection.
   The plugin advertises it only after the listener confirms support and accepts the subject.
