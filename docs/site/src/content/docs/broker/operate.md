@@ -437,7 +437,17 @@ either: its connections stay until their logins end, 10 minutes at most.
 - **A server that gives no answer** keeps each end open, however long that is, since nobody knows which
   connections it holds. The connections there end within 10 seconds once it goes on. Until then a server
   that stood still can pass on what it already had. For a server that does not come back, take its name
-  out of `BROKER_NATS_SERVER_NAMES` and start every broker again: it then holds no end open.
+  out of the setting that names it and start every broker again: it then holds no end open.
+- **A second set of servers** (`BROKER_NATIVE_NATS_URLS`) has its names in `BROKER_NATIVE_NATS_SERVER_NAMES`,
+  written as those of the first. The broker then asks both sets at the same time, cuts on both within 10
+  seconds, and counts an end as done once every server of both has answered. So a set that is away holds up
+  no cut on the other one, and keeps every end open until it is back. The broker refuses to start with these
+  names where `BROKER_NATIVE_NATS_URLS` or `BROKER_NATS_SERVER_NAMES` is unset, and with a name that stands
+  in both lists. Without them it cuts nothing on the second set, logs
+  `broker: the login that cuts NATS connections asks today's servers alone, …`, and leaves each end open for
+  16 minutes, until no login from before it can be left there. So for a second set that does not come back,
+  empty the setting and start every broker again. Once you set the names, the brokers ask both sets about
+  each end that is still open.
 - **One log line for each cut**, `broker: cut a NATS connection`, names the `server`, the number of the
   `connection` there, its `user`, the `cause` (`path_changed`, `pod_ended`,
   `account_ended`, `access_lost`, `token_revoked`, `credential_revoked`, `credential_retired` or
@@ -445,6 +455,14 @@ either: its connections stay until their logins end, 10 minutes at most.
   brokers can find the same connection, and then one of them logs `outcome=not_cut`, since the server no longer had it. The line
   `broker: the login that cuts NATS connections signed in` comes each time a broker has a new connection of
   its own to a server: once for each server at a start, and again every few minutes, since that login ends too.
+- **A name that is missing from `BROKER_NATS_SERVER_NAMES` or `BROKER_NATIVE_NATS_SERVER_NAMES`** is told by
+  the WARN line `broker: the login that cuts NATS connections signed in at a server that the setting does not name, …`,
+  with the `setting` and the `server` as it names itself. It comes when a sign-in of this login lands on that
+  server, once for each such name from each broker process. A broker that reaches all the named servers
+  first makes no more sign-ins, so it can stay silent until the first end: the WARN line of an end that is
+  overdue has the name too, in `unnamed`. No connection is cut at that server, and every end stays open.
+  Where a setting names none of its set's servers, nothing is cut on that set, and each end counts as
+  overdue for `server_silent`. Put the right names in and start every broker again.
 - **The same login looks for a session that asks for another list of projects.** It then ends no
   connection, writes no such line and counts nothing as overdue. An agent that is started again with
   another list is let in once no server holds a connection of its session, and else at the end of the
@@ -5437,7 +5455,7 @@ own listing, and a profile's name only from the profiles file.
 | `broker_nats_callout_login_level` | gauge | | The login level at which this pod's NATS auth service answers its hub, or -1 while it answers at none: before the hub's first answer, while it has no connection to the hub, and while the hub refuses it. |
 | `broker_nats_callout_login_refused` | gauge | | 1 from the hub's refusal of each login level the auth service offers, or of its key, until the hub accepts one. The pod answers no NATS client in that time, so it alerts. 0 otherwise. |
 | `broker_nats_callout_reads_total` | counter | `read`, `result` | Each database read that a sign-in at the hub, or the mail path of a session's token, needs. Sign-ins at the same moment share one read of `stop_record` and one of `end`, and each of them counts. `read` is `token` (the record of a session's token, in the broker's own database) or, in the database of the login's own tables, `stop_record` (the NATS writer hold's row), `path` (the session's mail path), `project_list` (the list of projects that the session's connections hold), `label_key` (the key of the connections' labels) or `end` (whether the operator has ended a service's pod or account, read only where the broker cuts connections). `result` is `ok` (the database answered, whatever follows for the sign-in), `no_answer` (it could not be reached, was not in time or answered with an error), `no_row` (the row that has to be there is missing) or `bad_row` (the row came, and it does not read or does not pass its check). `label_key` is read once, so it has one `ok`, and each sign-in refused because the key is not read yet counts with the result of the last try. A read whose caller left before it was over is not counted. Each pair that can happen stands at 0 from the start, so the first failure is an increase. |
-| `broker_nats_cut_overdue_total` | counter | `reason` | Each ended right whose connections were not known to be gone 8 seconds after a look first found it, once in each pod. `reason` is `server_silent` (a server of `BROKER_NATS_SERVER_NAMES` gave no whole list of its connections in time), `server_unnamed` (a server of the hub answered that the setting does not name), `connection_stays` (a server still listed a connection) or `kind_unknown` (a newer release wrote the end, and this one does not know what it ends). |
+| `broker_nats_cut_overdue_total` | counter | `reason` | Each ended right whose connections were not known to be gone 8 seconds after a look first found it, once in each pod. `reason` is `server_silent` (a server of `BROKER_NATS_SERVER_NAMES` or `BROKER_NATIVE_NATS_SERVER_NAMES` gave no whole list of its connections in time), `server_unnamed` (a server answered that its set's setting does not name), `connection_stays` (a server still listed a connection) or `kind_unknown` (a newer release wrote the end, and this one does not know what it ends). |
 | `broker_nats_cut_looks_late_total` | counter | `part` | Each look that began more than 4 seconds after any pod was last done with one. `part` is `hub`: the ended rights are read and the hub's servers are asked. The first look after a time without any broker counts too. |
 | `broker_nats_cut_last_look_timestamp_seconds` | gauge | `part` | When any pod was last done with a look, by the database's clock, as this pod last read it. 0 until it has read one. |
 | `broker_nats_cut_unlabelled_total` | counter | | Each connection of a session or a service that a look found without a label. Nothing tells whose it is, so it was cut with the first right that ended. |
@@ -5488,8 +5506,8 @@ the broker.
 - **A connection that is not cut in time:** `broker_nats_cut_overdue_total`, where the broker cuts NATS
   connections. A right has ended, and 10 seconds later its connections may still receive messages.
   Take the largest increase across pods over a few minutes and alert on any, since each pod counts the
-  same end. `server_silent` says that a server of the hub is down, stands still or is not in the hub any
-  more, or that the NATS writer hold is held: the broker then gets no new login at the hub, and cuts nothing once its last one has ended, `server_unnamed` that `BROKER_NATS_SERVER_NAMES` lacks one, `connection_stays` that a server
+  same end. `server_silent` says that a server of either set is down, stands still or is not in its set any
+  more, or that the NATS writer hold is held: the broker then gets no new login at today's servers, and cuts nothing there once its last one has ended, `server_unnamed` that `BROKER_NATS_SERVER_NAMES` or `BROKER_NATIVE_NATS_SERVER_NAMES` lacks one, `connection_stays` that a server
   does not end a connection when it is asked to, and `kind_unknown` that an older release runs beside a
   newer one or after it: only the newer one can carry out such an end, so go forward to it. The WARN line `broker: the NATS connections of ended
   rights are not known to be gone 8 seconds after the find` names the servers. This alert is a page.
