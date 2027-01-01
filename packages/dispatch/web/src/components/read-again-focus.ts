@@ -1,10 +1,14 @@
 import { type FocusEvent, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { MOVING_KEYS } from "../features/conversation/held-composer";
+import { placeInView, placingRoom } from "../features/doc/readers-place";
 import { ENTRY_CONTROLS } from "../features/shell/roving";
 import { focusLost } from "./focus-place";
 
-function focusInPlace(element: HTMLElement): void {
+function focusInView(element: HTMLElement): void {
   element.focus({ preventScroll: true });
+  const { bottom, top } = element.getBoundingClientRect();
+  const room = placingRoom(element);
+  if (top < room.top || bottom > room.bottom) placeInView(element, { block: "center" });
 }
 
 interface FocusPlace {
@@ -35,7 +39,9 @@ function untilTheReaderActs(holder: HTMLElement): AbortController {
   const { signal } = acted;
   const act = () => acted.abort();
   holder.addEventListener("blur", act, { signal });
-  document.addEventListener("pointerdown", act, { capture: true, signal });
+  for (const type of ["pointerdown", "touchmove", "wheel"]) {
+    document.addEventListener(type, act, { capture: true, passive: true, signal });
+  }
   document.addEventListener(
     "keydown",
     (event) => {
@@ -49,9 +55,9 @@ function untilTheReaderActs(holder: HTMLElement): AbortController {
 export function useReadAgainFocus({
   readingAgain,
   holder,
-  rows,
+  rows = holder,
   attribute,
-  land = focusInPlace,
+  land = focusInView,
 }: ReadAgainPlaces): ReadAgainFocus {
   const focused = useRef<FocusPlace | undefined>(undefined);
   const held = useRef<HeldPlace | undefined>(undefined);
@@ -75,9 +81,10 @@ export function useReadAgainFocus({
     const { control, row: id } = kept.place;
     if (id === undefined || attribute === undefined) return;
     if (document.activeElement !== holder.current) return;
-    const row = rows?.current?.querySelector<HTMLElement>(`[${attribute}="${CSS.escape(id)}"]`);
+    const row = rows.current?.querySelector<HTMLElement>(`[${attribute}="${CSS.escape(id)}"]`);
     if (row == null) return;
     const controls = row.querySelectorAll<HTMLElement>(ENTRY_CONTROLS);
+    if (controls.length === 0 && !row.hasAttribute("tabindex")) row.setAttribute("tabindex", "-1");
     land(controls.item(control) ?? controls.item(0) ?? row);
   });
   return {

@@ -44,7 +44,6 @@ export function PinnedTab({
     attribute: "data-pinned-event",
     holder: root,
     readingAgain: eventsLoading,
-    rows: root,
   });
   return (
     <div className="pt-3 outline-none" {...focus} ref={root} tabIndex={-1}>

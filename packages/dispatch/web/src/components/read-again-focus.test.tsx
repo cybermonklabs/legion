@@ -265,7 +265,7 @@ function Landing({
       </h2>
       <ul {...focus} ref={rows}>
         {again ? null : (
-          <li data-row="b" tabIndex={-1}>
+          <li data-row="b">
             Row b
             {controls.map((name) => (
               <button key={name} type="button">
@@ -303,6 +303,10 @@ test("a row read again with no control takes the focus itself", async () => {
     view.rerender(<Landing again={false} controls={[]} />);
     await settle();
     expect(focused()).toBe("Row b");
+    expect(document.activeElement, "a row no browser would focus").toHaveAttribute(
+      "tabindex",
+      "-1"
+    );
   } finally {
     view.unmount();
   }

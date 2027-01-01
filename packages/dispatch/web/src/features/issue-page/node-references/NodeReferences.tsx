@@ -173,7 +173,6 @@ function ReferenceList({
     attribute: "data-reference-row",
     holder: panel,
     readingAgain,
-    rows: panel,
   });
   return (
     <div

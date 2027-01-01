@@ -380,12 +380,11 @@ export function ListDrawing({
     });
     groups.splice(0, groups.length, ...drawnGroups);
   }
-  const rowsMark = useId();
+  const list = useRef<HTMLElement>(null);
   const rowAt: RowAt = (index) => {
-    const marked = `[data-reference-rows="${CSS.escape(rowsMark)}"]`;
-    const row = [...document.querySelectorAll(marked)].at(index);
+    const row = [...(list.current?.querySelectorAll("[data-reference-rows]") ?? [])].at(index);
     const card = row?.closest("[data-reference-card]");
-    return card?.querySelector(marked) === row ? card : row;
+    return card?.querySelector("[data-reference-rows]") === row ? card : row;
   };
   const pressRetry = () => {
     if (retried !== undefined) retried.current = true;
@@ -394,12 +393,10 @@ export function ListDrawing({
     });
   };
   const retryPress = useReadPress(unavailable?.retrying === true, pressRetry);
-  const list = useRef<HTMLElement>(null);
   const focus = useReadAgainFocus({
     attribute: "data-reference-row",
     holder: list,
     readingAgain: filling,
-    rows: list,
   });
 
   return (
@@ -465,7 +462,7 @@ export function ListDrawing({
                   return (
                     <li
                       data-reference-row={referencedByRowKey(edge)}
-                      data-reference-rows={part === undefined ? undefined : rowsMark}
+                      data-reference-rows={part === undefined ? undefined : ""}
                       key={referencedByRowKey(edge)}
                     >
                       <div className={`flex flex-wrap items-center gap-x-1 text-xs ${tokens.line}`}>
