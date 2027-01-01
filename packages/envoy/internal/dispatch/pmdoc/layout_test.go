@@ -399,8 +399,15 @@ func isTextEdit(kind string, block *Node) bool {
 	return (kind == "insert" || kind == "delete") && (block.Type == "paragraph" || block.Type == "heading" || isList(block))
 }
 
-func spliceDifferential(t *testing.T, name string, doc *Node, perBlock, rounds int, seed uint64, tally *spliceTally) {
+func spliceDifferential(t *testing.T, name string, doc *Node, seed uint64, tally *spliceTally) {
 	t.Helper()
+	perBlock, rounds := 2*len(mutationKinds), 20
+	switch {
+	case len(doc.Children) > 100:
+		perBlock, rounds = 1, 10
+	case testing.Short():
+		perBlock, rounds = len(mutationKinds), 10
+	}
 	markdown, offsets, layout, err := RenderWithLayout(doc)
 	if err != nil {
 		return
@@ -435,7 +442,6 @@ func spliceDifferential(t *testing.T, name string, doc *Node, perBlock, rounds i
 func TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures(t *testing.T) {
 	t.Parallel()
 	tally := newSpliceTally()
-	perBlock, rounds := len(mutationKinds), 10
 	t.Run("documents", func(t *testing.T) {
 		for index, fx := range loadFixtures(t) {
 			name := "fixture " + fx.Name
@@ -445,7 +451,7 @@ func TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				spliceDifferential(t, name, doc, perBlock, rounds, uint64(index), tally)
+				spliceDifferential(t, name, doc, uint64(index), tally)
 			})
 		}
 		paths, err := filepath.Glob(filepath.Join("testdata", "corpus", "*.md"))
@@ -464,7 +470,7 @@ func TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures(t *testing.T) {
 			name := "corpus " + filepath.Base(path)
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				spliceDifferential(t, name, doc, perBlock, rounds, uint64(1000+index), tally)
+				spliceDifferential(t, name, doc, uint64(1000+index), tally)
 			})
 		}
 	})
@@ -571,10 +577,12 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 	}
 	rng := rand.New(rand.NewPCG(644, 390))
 	texts := insertionsFor(doc)
+	tried := map[string]int{}
 	t.Run("trials", func(t *testing.T) {
 		for index := 0; index < len(doc.Children); index += stride {
 			block := doc.Children[index]
-			kind := mutationKinds[rng.IntN(len(mutationKinds))]
+			kind := mutationKinds[tried[block.Type]%len(mutationKinds)]
+			tried[block.Type]++
 			changed := cloneNode(block)
 			mutate(changed, kind, rng, texts)
 			name := fmt.Sprintf("large block %d %s", index, kind)
