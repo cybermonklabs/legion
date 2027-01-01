@@ -135,6 +135,7 @@ type Request struct {
 	Now       time.Time
 	Line      map[string]agentloop.Decision
 	Routed    map[string]string
+	suggested []suggestion
 }
 
 func (r Request) selectionInto(input map[string]any) {

@@ -1,15 +1,8 @@
 import { expect, test } from "bun:test";
-import { GOING_ERROR_AGENT_UNAVAILABLE, GOING_ERROR_NO_MODEL_CONFIGURED } from "@legion/contracts";
+import { GOING_ERROR_NO_MODEL_CONFIGURED } from "@legion/contracts";
 
 import { NO_MODEL_WORDS } from "./answer-status";
-import {
-  AGENT_UNAVAILABLE_WORDS,
-  endWords,
-  providerRefused,
-  reasonCode,
-  signInEnded,
-  withdrawalOf,
-} from "./run-states";
+import { endWords, providerRefused, reasonCode, signInEnded, withdrawalOf } from "./run-states";
 
 test("a bound reads as a pause at the run's level with what it did so far, and offers Continue", () => {
   expect(
@@ -182,24 +175,6 @@ test("a run that failed because the Dispatch has no answering model says the one
     });
   }
   expect(NO_MODEL_WORDS).toBe("Answers are off on this Dispatch: it has no answering model.");
-});
-
-test("an unavailable agent says so in one sentence with one action, and shows no code or server reason", () => {
-  for (const detail of [
-    "DISPATCH_CHAT_TOKENS_PER_MINUTE is missing. Set it to the chat model's tokens a minute",
-    "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE=2000 leaves a 25% share of 500, not more than the answerer's least charge of 1000. Set it to at least 4004",
-  ]) {
-    const reason = `${GOING_ERROR_AGENT_UNAVAILABLE}: ${detail}`;
-    const words = endWords("failed", reason, "standard", "");
-    expect(words).toEqual({
-      action: "retry",
-      continueInDeep: false,
-      noModel: false,
-      text: AGENT_UNAVAILABLE_WORDS,
-    });
-    expect(words?.text, "no code").not.toContain(GOING_ERROR_AGENT_UNAVAILABLE);
-    expect(words?.text, "not the server's reason").not.toContain(detail);
-  }
 });
 
 test("a run that has not stopped or failed has no end words, and a reason's code is its first word", () => {

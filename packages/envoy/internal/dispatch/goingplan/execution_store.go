@@ -100,7 +100,9 @@ func KeepLanding(ctx context.Context, tx pgx.Tx, run string, landing Landing, st
 	if _, err = tx.Exec(ctx, `update going_plans p set state = case when exists (select from going_plan_rows w
 			where w.run_id = p.run_id and w.plan = p.plan and w.state = 'waiting') then 'waiting' else 'done' end
 		where p.run_id = $1::uuid and p.plan = $2 and p.state = 'approved'
-		and not exists (select from going_plan_rows r where r.run_id = p.run_id and r.plan = p.plan and r.state = 'approved')`, run, landing.Plan); err != nil {
+		and not exists (select from going_plan_rows r where r.run_id = p.run_id and r.plan = p.plan and (r.state = 'approved'
+			or r.state = 'unknown' and not exists (select from going_plan_landings l
+				where l.run_id = r.run_id and l.plan = r.plan and l.row = r.row)))`, run, landing.Plan); err != nil {
 		return err
 	}
 	return goingrun.RowFrame(ctx, tx, run, landing.Plan, landing.Row, state, "")

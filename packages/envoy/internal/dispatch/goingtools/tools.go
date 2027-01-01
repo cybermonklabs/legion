@@ -22,7 +22,6 @@ type Route struct {
 	Path         map[string]string
 	WhenArgument string
 	WhenValue    Guard
-	Relations    []string
 	State        State
 	Members      map[string]Member
 	// BodyArguments maps a tool argument to a differently named JSON member.
@@ -163,8 +162,7 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 	"dispatch_ask": {
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/asks",
-			Path:      map[string]string{"key": "issue"},
-			Relations: []string{"owned_by", "anchored_to", "followed_by", "mentions"},
+			Path: map[string]string{"key": "issue"},
 			Members: map[string]Member{
 				"artifact": {To: "anchor.artifact", Joins: true},
 				"project":  pathNamed, "ref": pathNamed, "images": noPictures,
@@ -172,14 +170,13 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 		},
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/asks",
-			Path:      map[string]string{"id": "artifact"},
-			Relations: []string{"owned_by", "anchored_to", "followed_by", "mentions"},
-			Members:   map[string]Member{"project": pathNamed, "ref": pathNamed, "images": noPictures},
+			Path:    map[string]string{"id": "artifact"},
+			Members: map[string]Member{"project": pathNamed, "ref": pathNamed, "images": noPictures},
 		},
 	},
 	"dispatch_edit_ask": {{
 		Method: http.MethodPatch, Pattern: "/api/v2/asks/{id}",
-		Path: map[string]string{"id": "ask"}, Relations: []string{"mentions"},
+		Path: map[string]string{"id": "ask"},
 	}},
 	"dispatch_resolve_ask": {
 		{
@@ -200,20 +197,18 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 	"dispatch_comment": {
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/comments",
-			Path:      map[string]string{"key": "issue"},
-			Relations: []string{"owned_by", "anchored_to", "answers", "replies_to", "mentions"},
-			Members:   commentMembers,
+			Path:    map[string]string{"key": "issue"},
+			Members: commentMembers,
 		},
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/comments",
-			Path:      map[string]string{"id": "artifact"},
-			Relations: []string{"owned_by", "anchored_to", "answers", "replies_to", "mentions"},
-			Members:   commentMembers,
+			Path:    map[string]string{"id": "artifact"},
+			Members: commentMembers,
 		},
 	},
 	"dispatch_edit_comment": {{
 		Method: http.MethodPatch, Pattern: "/api/v2/comments/{id}",
-		Path: map[string]string{"id": "comment"}, Relations: []string{"mentions"},
+		Path: map[string]string{"id": "comment"},
 	}},
 	"dispatch_delete_comment": {{
 		Method: http.MethodDelete, Pattern: "/api/v2/comments/{id}",
@@ -222,20 +217,18 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 	"dispatch_message": {
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/messages",
-			Path:      map[string]string{"key": "issue"},
-			Relations: []string{"replies_to", "mentions"},
-			Members:   map[string]Member{"images": noPictures},
+			Path:    map[string]string{"key": "issue"},
+			Members: map[string]Member{"images": noPictures},
 		},
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/messages/{id}/replies",
-			Path:      map[string]string{"id": "in_reply_to"},
-			Relations: []string{"replies_to", "mentions"},
-			Members:   map[string]Member{"images": noPictures},
+			Path:    map[string]string{"id": "in_reply_to"},
+			Members: map[string]Member{"images": noPictures},
 		},
 	},
 	"dispatch_edit_message": {{
 		Method: http.MethodPatch, Pattern: "/api/v2/messages/{id}",
-		Path: map[string]string{"id": "message"}, Relations: []string{"mentions"},
+		Path: map[string]string{"id": "message"},
 	}},
 	"dispatch_delete_message": {{
 		Method: http.MethodDelete, Pattern: "/api/v2/messages/{id}",
@@ -243,11 +236,11 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 	}},
 	"dispatch_send_to_agent": {{
 		Method: http.MethodPost, Pattern: "/api/v2/agents/{session_id}/messages",
-		Path: map[string]string{"session_id": "session"}, Relations: []string{"replies_to"},
+		Path: map[string]string{"session_id": "session"},
 	}},
 	"dispatch_request_approval": {{
 		Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/approval-requests",
-		Path: map[string]string{"id": "artifact"}, Relations: []string{"owned_by"},
+		Path:    map[string]string{"id": "artifact"},
 		Members: map[string]Member{"issue": pathNamed, "project": pathNamed},
 	}},
 	"dispatch_plan_approve": {{
@@ -280,13 +273,11 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 	"dispatch_artifact": {
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/artifacts",
-			Path:      map[string]string{"key": "issue"},
-			Relations: []string{"attached_to", "mentions"},
+			Path: map[string]string{"key": "issue"},
 		},
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/projects/{key}/artifacts",
-			Path:      map[string]string{"key": "project"},
-			Relations: []string{"mentions"},
+			Path: map[string]string{"key": "project"},
 		},
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/agents/{session_id}/artifacts",
@@ -308,7 +299,7 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 	}},
 	"dispatch_architecture_sync": {{
 		Method: http.MethodPost, Pattern: "/api/v2/projects/{key}/architecture-syncs",
-		Path: map[string]string{"key": "project"}, Relations: []string{"depends_on", "affects"},
+		Path:    map[string]string{"key": "project"},
 		Members: map[string]Member{"repo": {To: "repos", List: true}},
 	}},
 	// The phase is a member of the v2 body rather than a segment of the path, so the tool's own
@@ -319,8 +310,7 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 	}},
 	"dispatch_lens": {{
 		Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/lenses",
-		Path:      map[string]string{"key": "issue"},
-		Relations: []string{"part_of", "has_kind", "triggered_by", "authored_by"},
+		Path: map[string]string{"key": "issue"},
 	}},
 	"dispatch_finding":    nil,
 	"dispatch_risk":       nil,

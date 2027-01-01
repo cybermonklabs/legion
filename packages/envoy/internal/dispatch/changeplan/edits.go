@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -178,7 +179,7 @@ func (f *filler) edit() (bool, error) {
 	}
 	var raw json.RawMessage
 	found := false
-	if err := reading(f.ctx, f.writes, "Read "+at, func() (string, error) {
+	if err := reading(f.ctx, f.writes, question.ReadLabel(f.catalogue, at, f.shownOr(name, "")), func() (string, error) {
 		var err error
 		raw, found, err = f.source.Read(f.ctx, at, url.Values{"include": {"text,blocks"}})
 		return "", err

@@ -106,8 +106,8 @@ func TestAFastQuestionWritesItsAnswerWithinItsCalls(t *testing.T) {
 					t.Errorf("typed decision %d asked the line's questions %q again", at+1, asked)
 				}
 			}
-			if c.unread != "" && !strings.Contains(run.inputs[0], c.unread) {
-				t.Errorf("the writer is not told that the answer did not %s:\n%s", c.unread, run.inputs[0])
+			if c.unread != "" && (!strings.Contains(outcome.Answer, "\n\nDispatch did not ") || !strings.Contains(outcome.Answer, c.unread) || strings.Contains(run.inputs[0], c.unread)) {
+				t.Errorf("the answer does not end with what it did not %s, or the writer is told of it:\n%s\n%s", c.unread, outcome.Answer, run.inputs[0])
 			}
 		})
 	}
@@ -144,28 +144,34 @@ func TestAnAnswerBesideAPlanNamesNoStepTheRunMadeAndNoneWhenThePlanAsksThePerson
 		said     []string
 		unsaid   []string
 	}{
-		{"an answer alone", false, "", []string{"made no more model calls", "so it did not " + doLook, doChoose}, []string{"Below your answer", "plan of that change"}},
-		{"an answer beside a plan", true, "", []string{"made no more model calls", "so it did not " + doChoose, "Dispatch shows its plan of that change below your answer.",
+		{"an answer alone", false, "", []string{"\n\nDispatch did not " + doLook + ", nor " + doChoose, "as this answer's level, Fast, allows no more steps. Asking again at a deeper level reads more."},
+			[]string{"Below your answer", "plan of that change"}},
+		{"an answer beside a plan", true, "", []string{"\n\nDispatch did not " + doChoose, "allows no more steps", "Dispatch shows its plan of that change below your answer.",
 			"Never say that you cannot make the change"}, []string{doLook}},
 		{"an answer beside a plan that asks the person", true, asked, []string{fmt.Sprintf("Dispatch asks the person this before it plans that change: %q.", asked),
-			"Never ask it again, and never say that you cannot make the change"}, []string{"made no more model calls", doLook, doChoose, "Dispatch shows its plan"}},
+			"Never ask it again, and never say that you cannot make the change"}, []string{"allows no more steps", doLook, doChoose, "Dispatch shows its plan"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run := ferryRun("[FERRY-7](1) is about the winter timetable.")
 			run.yes, run.limit, run.calls = map[string]bool{aspectRecords: true}, fastCalls, fastCalls-1
 			request := Request{Words: "what is FERRY-7 about, and add a sentence to its spec", Issue: "FERRY-7", Level: levelFast, Now: noon, ThenPlan: tc.thenPlan, PlanAsks: tc.planAsks}
-			if _, err := Answer(t.Context(), run, request); err != nil || len(run.inputs) != 1 {
+			outcome, err := Answer(t.Context(), run, request)
+			if err != nil || len(run.inputs) != 1 {
 				t.Fatalf("the answer ended with %v after %d drafts, want one", err, len(run.inputs))
 			}
+			said := run.inputs[0] + outcome.Answer
 			for _, words := range tc.said {
-				if !strings.Contains(run.inputs[0], words) {
-					t.Errorf("the writer is not told %q:\n%s", words, run.inputs[0])
+				if !strings.Contains(said, words) {
+					t.Errorf("neither the writer is told nor the answer says %q:\n%s\n%s", words, run.inputs[0], outcome.Answer)
 				}
 			}
 			for _, words := range tc.unsaid {
-				if strings.Contains(run.inputs[0], words) {
-					t.Errorf("the writer is told %q:\n%s", words, run.inputs[0])
+				if strings.Contains(said, words) {
+					t.Errorf("the writer is told or the answer says %q:\n%s\n%s", words, run.inputs[0], outcome.Answer)
 				}
+			}
+			if strings.Contains(run.inputs[0], "allows no more") {
+				t.Errorf("the writer is told of the level's bound, which invites it to say what it cannot do:\n%s", run.inputs[0])
 			}
 		})
 	}

@@ -17,6 +17,9 @@ depends_on:
   envoy: build
 paths:
   - packages/envoy/going
+  - packages/envoy/agentloop
+  - packages/envoy/internal/dispatch/goingapi
+  - packages/envoy/internal/dispatch/websearch
   - packages/envoy/internal/dispatch/changeplan
   - packages/envoy/internal/dispatch/goingagent
   - packages/envoy/internal/dispatch/goingplan

@@ -10,7 +10,7 @@ import { commandBarWaitBorder, textPrimaryOnSurface } from "../../theme/classes"
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { planTitle } from "../going/plan-card/plan-rows";
 import { loadRunView, useRunView } from "../going/plan-card/run-view-store";
-import { restingModel } from "../going/plan-card/usePlanBar";
+import { restingModel, usePlanGate } from "../going/plan-card/usePlanBar";
 import { useRun, useRunRead } from "../going/plan-card/useRun";
 import {
   planSizeWords,
@@ -36,6 +36,7 @@ function OpenedPlan({
   const viewRef = useRef<HTMLDivElement>(null);
   const runView = useRunView();
   const waits = live.plan?.state === "waiting";
+  const gate = usePlanGate(live, plan.run, viewRef, true);
   useEffect(() => {
     if (!waits) void queryClient.invalidateQueries({ queryKey: waitingPlansKey });
   }, [queryClient, waits]);
@@ -43,7 +44,14 @@ function OpenedPlan({
   if (runView === undefined) return null;
   return (
     <div className="-mx-3 mt-2">
-      <runView.RunView model={restingModel(live, login, toBox, [])} viewRef={viewRef} />
+      <runView.RunView
+        model={{
+          ...restingModel(live, login, toBox, []),
+          enter: gate.enter,
+          enterApproves: gate.onPlan?.act === "approve",
+        }}
+        viewRef={viewRef}
+      />
     </div>
   );
 }

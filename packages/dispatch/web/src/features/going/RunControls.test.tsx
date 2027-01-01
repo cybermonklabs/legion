@@ -36,9 +36,9 @@ function Host({
 }
 
 test("each level says in one line what it is for, with no count of model calls and no effort", () => {
-  expect(levelLine("fast")).toBe("Fast: quick lookups");
-  expect(levelLine("standard")).toBe("Standard: most questions");
-  expect(levelLine("deep")).toBe("Deep: big changes and reports; can take minutes");
+  expect(levelLine("fast")).toBe("Fast — quick lookups");
+  expect(levelLine("standard")).toBe("Standard — most questions");
+  expect(levelLine("deep")).toBe("Deep — big changes and reports; can take minutes");
 });
 
 test("the level is one menu button that starts at Standard, one line for each choice, and a picked level becomes the run's level", async () => {
@@ -52,7 +52,7 @@ test("the level is one menu button that starts at Standard, one line for each ch
     expect(screen.queryByRole("group", { name: "Level" })).toBeNull();
     await user.click(trigger);
     const group = within(screen.getByRole("radiogroup", { name: "Level" }));
-    expect(group.getByRole("radio", { name: "Standard: most questions" })).toBeChecked();
+    expect(group.getByRole("radio", { name: "Standard — most questions" })).toBeChecked();
     const menu = screen.getByRole("dialog", { name: "Level" });
     for (const level of ["fast", "standard", "deep"] as const) {
       expect(group.getByRole("radio", { name: levelLine(level) })).toBeTruthy();

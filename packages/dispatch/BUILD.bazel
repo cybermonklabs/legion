@@ -88,6 +88,7 @@ filegroup(
         "//packages/design:srcs",
         "//packages/envoy-client:srcs",
         "//packages/envoy/going:reads_dispatch",
+        "//packages/envoy/going/question:reads_dispatch",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
         "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
         "//packages/envoy/internal/dispatch/refs:reads_dispatch",
@@ -1775,9 +1776,21 @@ _GOING_BAR_TARGETS = {
         "projects": ["chromium"],
         "specs": ["e2e/going-agent-background.e2e.ts"],
     },
+    "e2e_going_agent_documents": {
+        "projects": ["chromium"],
+        "specs": ["e2e/going-agent-documents.e2e.ts"],
+    },
     "e2e_going_agent_fast_tier": {
         "projects": ["chromium"],
         "specs": ["e2e/going-agent-fast-tier.e2e.ts"],
+    },
+    "e2e_going_agent_legion": {
+        "projects": ["chromium"],
+        "specs": ["e2e/going-agent-legion.e2e.ts"],
+    },
+    "e2e_going_agent_legion_ask": {
+        "projects": ["chromium"],
+        "specs": ["e2e/going-agent-legion-ask.e2e.ts"],
     },
     "e2e_going_agent_place": {
         "projects": ["chromium"],
@@ -1831,6 +1844,10 @@ _GOING_BAR_TARGETS = {
             "iphone",
         ],
         "specs": ["e2e/going-page-parts.e2e.ts"],
+    },
+    "e2e_going_plan_documents": {
+        "projects": ["chromium"],
+        "specs": ["e2e/going-plan-documents.e2e.ts"],
     },
     "e2e_going_plan_edits": {
         "projects": [

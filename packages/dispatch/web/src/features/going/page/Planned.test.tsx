@@ -104,7 +104,7 @@ test("a planned new issue is drawn under the parent the page shows", () => {
   );
   drawn(<PlannedChanges item="DEMO-1" />);
   const here = screen.getByTestId("going-planned-new");
-  expect(here).toHaveTextContent("new");
+  expect(here).toHaveTextContent("Planned");
   expect(here).toHaveTextContent("Parse footnotes");
 });
 

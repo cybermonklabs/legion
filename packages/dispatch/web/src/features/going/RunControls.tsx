@@ -1,4 +1,4 @@
-import { Icon } from "@legion/design/ui";
+import { Button, Icon } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
 import { DisplayMenu } from "../../components/DisplayMenu";
@@ -37,6 +37,7 @@ export function modeNow(own: ApprovalMode | undefined, saved: SavedModeRead): Mo
 
 export interface RunControlsModel {
   readonly level: RunLevel;
+  readonly locked?: boolean;
   readonly mode: ModeNow;
   readonly setLevel: (level: RunLevel) => void;
   readonly setMode: (mode: ApprovalMode | undefined) => void;
@@ -60,7 +61,7 @@ function boundOf(level: RunLevel): LevelBound {
 
 export function levelLine(level: RunLevel): string {
   const bound = boundOf(level);
-  return `${bound.label}: ${bound.says}`;
+  return `${bound.label} — ${bound.says}`;
 }
 
 export const MODE_LABELS: Readonly<Record<ApprovalMode, string>> = {
@@ -122,6 +123,12 @@ function WhatWaits(): ReactNode {
   );
 }
 
+function sentMode(mode: ModeNow): string {
+  return mode.shown === "reading" || mode.shown === "unread"
+    ? "your saved setting"
+    : MODE_LABELS[mode.shown];
+}
+
 export function RunControls({
   controls,
   end,
@@ -135,62 +142,81 @@ export function RunControls({
     <div className="mt-2" data-testid="run-controls">
       <div className="flex flex-wrap items-center gap-2">
         <span className="contents" data-run-mode="">
+          {controls.locked === true ? (
+            <Button
+              refused={`This request was sent with ${sentMode(controls.mode)}. Type new words to use another mode.`}
+              variant="secondary"
+            >
+              {`Approvals: ${SHOWN_LABELS[controls.mode.shown]}`}
+            </Button>
+          ) : (
+            <DisplayMenu
+              closeOnChoice
+              footer={<WhatWaits />}
+              label="Approvals for this conversation"
+              onOpenChange={setModeOpen}
+              open={modeOpen}
+              openOnArrow
+              sections={[
+                {
+                  id: "mode",
+                  label: "Approvals for this conversation",
+                  onChange: (value) => {
+                    const mode = MODES.find((one) => one === value);
+                    if (mode !== undefined) controls.setMode(mode);
+                  },
+                  options: MODES.map((mode) => ({
+                    detail: MODE_DETAILS[mode],
+                    label: MODE_LABELS[mode],
+                    value: mode,
+                  })),
+                  value: controls.mode.shown,
+                },
+              ]}
+              triggerClassName={TRIGGER}
+            >
+              Approvals: {SHOWN_LABELS[controls.mode.shown]}
+              <Icon name="chevron-down" />
+            </DisplayMenu>
+          )}
+        </span>
+        {controls.locked === true ? (
+          <Button
+            aria-label={`Level: ${boundOf(controls.level).label}`}
+            refused={`This request was sent at the ${boundOf(controls.level).label} level. Type new words to use another level.`}
+            variant="secondary"
+          >
+            {boundOf(controls.level).label}
+          </Button>
+        ) : (
           <DisplayMenu
             closeOnChoice
-            footer={<WhatWaits />}
-            label="Approvals for this conversation"
-            onOpenChange={setModeOpen}
-            open={modeOpen}
+            label="Level"
+            onOpenChange={setLevelOpen}
+            open={levelOpen}
             openOnArrow
             sections={[
               {
-                id: "mode",
-                label: "Approvals for this conversation",
+                id: "level",
+                label: "Level",
                 onChange: (value) => {
-                  const mode = MODES.find((one) => one === value);
-                  if (mode !== undefined) controls.setMode(mode);
+                  const level = LEVEL_BOUNDS.find((one) => one.level === value)?.level;
+                  if (level !== undefined) controls.setLevel(level);
                 },
-                options: MODES.map((mode) => ({
-                  detail: MODE_DETAILS[mode],
-                  label: MODE_LABELS[mode],
-                  value: mode,
+                options: LEVEL_BOUNDS.map((bound) => ({
+                  label: levelLine(bound.level),
+                  value: bound.level,
                 })),
-                value: controls.mode.shown,
+                value: controls.level,
               },
             ]}
             triggerClassName={TRIGGER}
           >
-            Approvals: {SHOWN_LABELS[controls.mode.shown]}
+            <span className="sr-only">Level: </span>
+            {boundOf(controls.level).label}
             <Icon name="chevron-down" />
           </DisplayMenu>
-        </span>
-        <DisplayMenu
-          closeOnChoice
-          label="Level"
-          onOpenChange={setLevelOpen}
-          open={levelOpen}
-          openOnArrow
-          sections={[
-            {
-              id: "level",
-              label: "Level",
-              onChange: (value) => {
-                const level = LEVEL_BOUNDS.find((one) => one.level === value)?.level;
-                if (level !== undefined) controls.setLevel(level);
-              },
-              options: LEVEL_BOUNDS.map((bound) => ({
-                label: levelLine(bound.level),
-                value: bound.level,
-              })),
-              value: controls.level,
-            },
-          ]}
-          triggerClassName={TRIGGER}
-        >
-          <span className="sr-only">Level: </span>
-          {boundOf(controls.level).label}
-          <Icon name="chevron-down" />
-        </DisplayMenu>
+        )}
         {end === undefined ? null : <div className="ml-auto">{end}</div>}
       </div>
     </div>

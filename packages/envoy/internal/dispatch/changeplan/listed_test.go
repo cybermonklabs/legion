@@ -29,9 +29,9 @@ const (
 	columnWritten     = `{"insert":"` + columnSentence + `","summary":"` + columnSummary + `"}`
 )
 
-func listedCatalogue(t *testing.T) goingapi.Catalogue {
+func listedCatalogue(t *testing.T, more ...goingapi.Operation) goingapi.Catalogue {
 	t.Helper()
-	catalogue, err := goingapi.New([]goingapi.Operation{
+	catalogue, err := goingapi.New(append([]goingapi.Operation{
 		{Name: editDocument, Method: "POST", Pattern: "/api/v2/artifacts/{id}/edits", Group: "artifacts", Edits: goingapi.EditOps, Row: "Edit",
 			Description: "Apply a batch of quote- and block-anchored edit ops to a document, a bearer naming its session in actor.",
 			Body: json.RawMessage(`{"type":"object","properties":{"ops":{"type":["array","null"],"items":{"$ref":"#/components/schemas/EditOp"}},` +
@@ -60,7 +60,7 @@ func listedCatalogue(t *testing.T) goingapi.Catalogue {
 			Description: "Comment on an issue, a quote of one of its documents, or an ask.", Body: json.RawMessage(`{"$ref":"#/components/schemas/CommentInput"}`)},
 		{Name: projectSuggestion, Method: "POST", Pattern: "/api/v2/artifacts/{id}/comments", Group: "artifacts", Row: "Comment on", Words: map[string]string{"body": "comment"},
 			Description: "Comment on a project document or one of its quotes.", Body: json.RawMessage(`{"$ref":"#/components/schemas/CommentInput"}`)},
-	}, nil, map[string]json.RawMessage{
+	}, more...), nil, map[string]json.RawMessage{
 		"EditOp":           json.RawMessage(`{"type":"object","properties":{"op":{"type":"string"},"find":{"type":"string"},"with":{"type":"string"},"markdown":{"type":"string"},"after":{"type":"string"},"before":{"type":"string"},"occurrence":{"type":["integer","null"]}}}`),
 		"EditPrecondition": json.RawMessage(`{"type":"object","properties":{"document":{"type":"string"},"blocks":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"token":{"type":"string"}}}}}}`),
 		"CommentInput": json.RawMessage(`{"type":"object","properties":{"body":{"type":"string"},"anchor":{"anyOf":[{"$ref":"#/components/schemas/AnchorInput"},{"type":"null"}]},` +
@@ -150,8 +150,11 @@ func TestTheDocumentTheWordsNameIsFoundAmongTheDocumentsOfTheirIssue(t *testing.
 			if want := []string{specAtEnd}; !slices.Equal(got, want) {
 				t.Fatalf("plan = %s, want %s", got, want)
 			}
-			if !slices.Contains(*source.notes, "Read "+documentPath) {
+			if !slices.Contains(*source.notes, "Read the documents of DEMO-7") {
 				t.Errorf("notes = %q; want the read of the issue's documents", *source.notes)
+			}
+			if !slices.Contains(*source.notes, "Read the spec of DEMO-7") || slices.ContainsFunc(*source.notes, func(note string) bool { return strings.Contains(note, "a-spec") }) {
+				t.Errorf("notes = %q; want the read of the spec in the words the plan shows for it, with no id", *source.notes)
 			}
 			if strings.Contains(outcome.Proposal.Summary, "a-spec") || strings.Contains(outcome.Proposal.Summary, "batch") {
 				t.Errorf("summary = %q; want words a person reads, with no id and no route words", outcome.Proposal.Summary)
@@ -272,8 +275,8 @@ func TestAnAgentSessionTheWordsNameIsFoundAmongTheSessionsThoughItsPathHasNoList
 		if got := shownCall(t, outcome.Proposal.Changes[0]); got != want {
 			t.Errorf("%q: plan = %s, want %s", words, got, want)
 		}
-		if !slices.Contains(*source.notes, "Read /api/v2/agents") {
-			t.Errorf("%q: notes = %q; want the read of the agent sessions, the list its declared word names", words, *source.notes)
+		if !slices.Contains(*source.notes, "Listed agent sessions") || slices.ContainsFunc(*source.notes, func(note string) bool { return strings.Contains(note, "/api/") }) {
+			t.Errorf("%q: notes = %q; want the read of the agent sessions, the list its declared word names, in words and with no path", words, *source.notes)
 		}
 		if strings.Contains(outcome.Proposal.Summary, "s-7") || strings.Contains(outcome.Proposal.Summary, "s-8") {
 			t.Errorf("%q: summary = %q; want the session's title, not its id", words, outcome.Proposal.Summary)

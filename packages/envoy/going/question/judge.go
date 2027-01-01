@@ -55,6 +55,7 @@ const (
 	pickScope        = "scope"
 	aspectGeneral    = "general"
 	aspectRecords    = "records"
+	aspectWeb        = "web"
 )
 
 const (
@@ -96,11 +97,14 @@ var knowledgeAspects = map[string]string{
 		"or can it be read as such a question: as words such as this, here or it can on the page of `this_issue`, or as a question about a particular person, team, place, product or thing that is not widely known and that the person's own records could hold, such as who runs one or what became of it? " +
 		"Answer yes as well when it asks for text about a particular piece of work, product or team, such as a release note, a status update or a summary of one, since that text needs what the records hold of it. " +
 		"Answer no when it asks only what general knowledge answers, such as what a term or an idea means, how something works or a fact about something widely known, or for text to read that needs nothing of Dispatch, such as a translation of words it gives.",
+	aspectWeb: "Does `request`, read with the `earlier` turns of its conversation that it follows on from, ask to search or look something up on the web, or ask for a fact outside Dispatch and GitHub that changes over time, " +
+		"such as the newest version or release of a product, a price, a rate, a score, the weather or the news? " +
+		"Answer no when knowledge that does not change answers it, such as what a term means or how something works, and when it asks only what Dispatch or GitHub holds.",
 }
 
 type firstLook struct {
 	this, children, discussion, document, asks, work, history, blockers bool
-	listing, askListing, chart, table, count, general, records          bool
+	listing, askListing, chart, table, count, general, records, web     bool
 	subject, scope                                                      string
 	listingNoul, askListingNoul                                         float64
 	readGroup                                                           agentloop.Decision
@@ -150,7 +154,7 @@ func (a *answer) lookAtSubject(ctx context.Context) func() (Settled, error) {
 	settle := a.request.Settle
 	if looked := decisions(a.request.Looked); settle == nil && looked != nil && misanswered(questions, looked) == "" {
 		return func() (Settled, error) {
-			a.look.general, a.look.records = looked.yes(aspectGeneral), looked.yes(aspectRecords)
+			a.look.general, a.look.records, a.look.web = looked.yes(aspectGeneral), looked.yes(aspectRecords), looked.yes(aspectWeb)
 			return Settled{Answers: true}, nil
 		}
 	}
@@ -192,7 +196,7 @@ func (a *answer) lookAtSubject(ctx context.Context) func() (Settled, error) {
 			if missed := misanswered(questions, got.found); missed != "" {
 				return Settled{}, fmt.Errorf("question: the decision model answered no %s", missed)
 			}
-			a.look.general, a.look.records = got.found.yes(aspectGeneral), got.found.yes(aspectRecords)
+			a.look.general, a.look.records, a.look.web = got.found.yes(aspectGeneral), got.found.yes(aspectRecords), got.found.yes(aspectWeb)
 		}
 		if settle == nil {
 			return Settled{Answers: true}, nil

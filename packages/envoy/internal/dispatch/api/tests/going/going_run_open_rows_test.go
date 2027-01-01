@@ -375,14 +375,18 @@ func requireNoPrivateRowReaches(t *testing.T, pattern string, asker openRowsAske
 	judge(stageSteps, "the saved steps and their sources", steps, secrets)
 	judge(stageSteps, "the run's sources", sources, slices.Concat(secrets, names))
 	judge(stageSteps, "the results of the saved steps", results, slices.Concat(secrets, names))
-	requireNoPrivateRowInReplay(t, w, run.RunField.ID, secrets, judge)
+	// The replay shows the paths the agent asked, which are its own words. A name of the row that
+	// stands in no asked path is judged there with the row's words and id.
+	unasked := slices.DeleteFunc(slices.Clone(names), func(name string) bool {
+		return slices.ContainsFunc(paths, func(path string) bool { return strings.Contains(path, name) })
+	})
+	requireNoPrivateRowInReplay(t, w, run.RunField.ID, slices.Concat(secrets, unasked), judge)
 }
 
-func requireNoPrivateRowInReplay(t *testing.T, w testserver.CommandWitness, run string, secrets []string, judge func(stage, place, words string, watched []string)) {
+func requireNoPrivateRowInReplay(t *testing.T, w testserver.CommandWitness, run string, watchedWords []string, judge func(stage, place, words string, watched []string)) {
 	t.Helper()
 	// The run's agent is lost and a new agent picks the run up again. The run's stream from its
-	// start, its saved conversation and what the new agent gives its models are judged. The stream
-	// shows the paths the agent asked, so the replay is judged by the row's words and id.
+	// start, its saved conversation and what the new agent gives its models are judged by watchedWords.
 	var mu sync.Mutex
 	var asked []string
 	again := &repeatingWriter{}
@@ -402,16 +406,16 @@ func requireNoPrivateRowInReplay(t *testing.T, w testserver.CommandWitness, run 
 		}}, "", testserver.AgentWrites(again))
 		barRunEnds(t, w.Bob, run)
 		mu.Lock()
-		judge(stageReplay, "the decision model's request of the agent that picks the run up again", strings.Join(asked, " "), secrets)
+		judge(stageReplay, "the decision model's request of the agent that picks the run up again", strings.Join(asked, " "), watchedWords)
 		mu.Unlock()
-		judge(stageReplay, "the chat model's request of the agent that picks the run up again", again.given(), secrets)
+		judge(stageReplay, "the chat model's request of the agent that picks the run up again", again.given(), watchedWords)
 	}
-	judge(stageReplay, "the run's stream from its start", barRunSaysAfter(t, w.Bob, run, 0), secrets)
+	judge(stageReplay, "the run's stream from its start", barRunSaysAfter(t, w.Bob, run, 0), watchedWords)
 	res := apitest.DispatchRequest(t, w.Bob, http.MethodGet, apitest.GoingConversations+"/"+run, nil, "")
 	if res.Code != http.StatusOK && res.Code != http.StatusNotFound {
 		t.Fatalf("read the run's conversation: %d %s", res.Code, res.Body)
 	}
-	judge(stageReplay, "the run's saved conversation", res.Body.String(), secrets)
+	judge(stageReplay, "the run's saved conversation", res.Body.String(), watchedWords)
 }
 
 func rowPath(pattern string, row rowValues) string {

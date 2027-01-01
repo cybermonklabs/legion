@@ -9,7 +9,6 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -21,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
 func buildWithToolRows(t *testing.T, tool string, rows ...goingtools.Route) error {
@@ -64,14 +64,18 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 // the call the tool spec carries, and refuses that call with any one required argument left out.
 func TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t *testing.T) {
 	t.Parallel()
-	for _, action := range goingCatalogueAt(t).Actions() {
+	examples := make(map[string]json.RawMessage, len(toolspec.DispatchTools))
+	for _, tool := range toolspec.DispatchTools {
+		examples[tool.Name] = tool.Example
+	}
+	for _, action := range goingCatalogueAt(t).ActionsForAPI {
 		t.Run(action.Action, func(t *testing.T) {
-			example, err := goingtools.DecodeArguments(action.Example)
+			example, err := goingtools.DecodeArguments(examples[action.Action])
 			if err != nil {
 				t.Fatalf("decode the example call: %v", err)
 			}
 			if refusal := core.CheckGoingArgumentsForTest(action.Request, example); refusal != "" {
-				t.Fatalf("the schema refused its own example %s: %s", action.Example, refusal)
+				t.Fatalf("the schema refused its own example %s: %s", examples[action.Action], refusal)
 			}
 			for _, field := range action.Request {
 				if !field.Required {
@@ -266,25 +270,6 @@ func TestAGoingCallSendsTheDeleteCountOnlyAsTheWritesOwn(t *testing.T) {
 		if _, err := testserver.GoingCallOf(catalogue, "dispatch_doc_edit", args, ""); err == nil || !strings.Contains(err.Error(), `takes no argument "delete_count"`) {
 			t.Fatalf("a call naming a count inside its precondition is refused %v, want its delete_count named as no argument", err)
 		}
-	}
-}
-
-func TestAGoingRelationOutsideBothEdgeFamiliesFails(t *testing.T) {
-	t.Parallel()
-	families := going.EdgeFamiliesForTest()
-	if slices.Contains(families, "reminds_of") {
-		t.Fatal("reminds_of is a relation one of the edge families declares; pick a name neither has")
-	}
-
-	err := buildWithToolRows(t, "dispatch_whoami", goingtools.Route{
-		Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{},
-		Relations: []string{"mentions", "reminds_of"},
-	})
-	if err == nil || !strings.Contains(err.Error(), `relation "reminds_of" is neither a structural edge kind`) {
-		t.Fatalf("the build answered %v, want the relation in neither family named", err)
-	}
-	if strings.Contains(err.Error(), `relation "mentions"`) {
-		t.Fatalf("the build refused a relation one family declares: %v", err)
 	}
 }
 

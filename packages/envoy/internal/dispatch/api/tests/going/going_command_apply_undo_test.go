@@ -333,6 +333,74 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 	})
 }
 
+// TestAnApprovedRowRunsOnlyAsItWasApproved sends, as the worker, the next approved row in its order
+// with another value, with another target and with another tool. The row is approved and its turn has
+// come, so only the comparison with the approved row can refuse these calls: each is refused for that
+// reason and writes nothing. The row as it was approved then runs.
+func TestAnApprovedRowRunsOnlyAsItWasApproved(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCookieCommandWitness(t, storetest.Open(t), false)
+	dock := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Dock timetable")
+	crew := w.NewChild(t, "Crew rota", dock)
+	bystander := w.NewChild(t, "Maintenance schedule", dock)
+	path, client := w.Propose(t, "Rename the dock timetable and the crew rota",
+		apitest.E4Rename(t, dock, "Winter timetable"), apitest.E4Rename(t, crew, "Winter rota"))
+	plan := w.ReadPlan(t, path)
+	if plan.State != "waiting" || len(plan.Rows) != 2 {
+		t.Fatalf("the plan is %+v; want its two rows waiting", plan)
+	}
+	apitest.RequireCommandStatus(t, "approve both rows", w.Review(t, path, plan,
+		apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
+	run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0, 1})
+	runAsApproved := func(row agentwire.PlanRun) {
+		t.Helper()
+		result, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+			Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+		if err != nil || result.Status < 200 || result.Status >= 300 || result.Cut {
+			t.Fatalf("approved row %d, sent as it was approved: HTTP %d %s, %v", row.Row, result.Status, result.Body, err)
+		}
+		body := apitest.CommandJSON(t, map[string]any{
+			"call":   map[string]any{"tool": row.Tool, "arguments": row.Arguments},
+			"result": fmt.Sprintf("step %d, call 1: status %d\n%s", step, result.Status, result.Body),
+		})
+		if _, err := client.Step(t.Context(), agentwire.StepRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+			Step: step, Kind: agentwire.StepTool, Body: body}); err != nil {
+			t.Fatalf("save the result of row %d: %v", row.Row, err)
+		}
+		step++
+	}
+	runAsApproved(run.Rows[0])
+	apitest.E4IssueTitle(t, w.Alice, dock, "", "Winter timetable")
+
+	next := run.Rows[1]
+	const mismatch = "the tool and arguments must match the approved row"
+	for i, sent := range []struct {
+		what      string
+		tool      string
+		arguments json.RawMessage
+	}{
+		{"another value", next.Tool, apitest.E4Rename(t, crew, "Unapproved rota").Arguments},
+		{"another target", next.Tool, apitest.E4Rename(t, bystander, "Winter rota").Arguments},
+		{"another tool", "dispatch_whoami", next.Arguments},
+	} {
+		answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+			Step: step, Call: i + 2, Kind: agentwire.KindRoute, Row: &next.PlanRow, Tool: sent.tool, Arguments: sent.arguments})
+		if err == nil || !strings.Contains(err.Error(), apicode.AgentWriteNotApproved.FrameName()) || !strings.Contains(err.Error(), mismatch) {
+			t.Errorf("approved row %d, sent in its turn with %s, is answered HTTP %d %s, %v; want %s: %s",
+				next.Row, sent.what, answer.Status, answer.Body, err, apicode.AgentWriteNotApproved.FrameName(), mismatch)
+		}
+		apitest.E4IssueTitle(t, w.Alice, crew, "", "Crew rota")
+		apitest.E4IssueTitle(t, w.Alice, bystander, "", "Maintenance schedule")
+	}
+
+	runAsApproved(next)
+	apitest.E4IssueTitle(t, w.Alice, crew, "", "Winter rota")
+	apitest.E4IssueTitle(t, w.Alice, bystander, "", "Maintenance schedule")
+	if err := client.End(t.Context(), agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: agentwire.StateDone}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func approvedSuggestions(t *testing.T, w testserver.CommandWitness, documents ...testserver.CommandDocumentFixture) (path string, client agentwire.Client, calls []agentwire.CallRequest) {
 	t.Helper()
 	var changes []agentwire.PlanChange

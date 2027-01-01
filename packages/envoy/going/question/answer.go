@@ -172,6 +172,7 @@ type answer struct {
 	listed       bool
 	missed       bool
 	missedReads  []string
+	notes        []string
 	counted      string
 	none         bool
 	answering    []string
@@ -309,7 +310,10 @@ func (a *answer) gather(ctx context.Context) error {
 		look := a.look
 		*a = *newAnswer(a.run, a.request)
 		a.look = look
-		return a.run.Release(ctx, false)
+		if err := a.run.Release(ctx, false); err != nil || !look.web {
+			return err
+		}
+		return a.searchWeb(ctx, a.generalSearchWords())
 	}
 	if err := a.run.Release(ctx, true); err != nil {
 		return err
@@ -490,6 +494,16 @@ func (a *answer) readAhead(ctx context.Context, issue issueRead, path string) er
 func threadLabel(noun, key string) string { return "Read the " + noun + " of " + key }
 
 func documentsLabel(key string) string { return "Read the documents of " + key }
+
+func documentLabel(called string) string {
+	switch {
+	case called == "":
+		return "Read one document"
+	case strings.HasPrefix(called, "the "):
+		return "Read " + called
+	}
+	return "Read the document " + called
+}
 
 func childrenOf(key string) (label, path string) {
 	return "Read the sub-issues of " + key, "/api/v2/issues?" + query(map[string]string{"parent": key, "limit": strconv.Itoa(childrenRead)})
