@@ -103,7 +103,7 @@ func TestTheV2AnswersAtACutAreTheV1AnswersAtIt(t *testing.T) {
 		"no time":                         {apitest.MalformedAsOf, true},
 		"a time with no offset":           {"2026-12-31T00:00:00", true},
 		"a time before the history began": {"2001-01-01T00:00:00Z", false},
-		"an empty time":                   {"", false},
+		"an empty time":                   {"", true},
 	} {
 		query := "?as_of=" + url.QueryEscape(named.asOf)
 		old, answer := rig.Read(t, callers[1], "/api/v1"+pastAnswers+query, false), rig.Read(t, callers[1], "/api/v2"+pastAnswers+query, false)
