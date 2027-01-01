@@ -220,6 +220,7 @@ func TestAPersonsOwnListsLeaveOutAProjectTheyDoNotRead(t *testing.T) {
 		{"/api/v1/me/reviews", "id", 1, func(rows ownRows) map[string]string { return rows.reviewed }},
 		{"/api/v2/me/reviews", "id", 1, func(rows ownRows) map[string]string { return rows.reviewed }},
 		{"/api/v1/me/agreements", "ask_id", 1, func(rows ownRows) map[string]string { return rows.agreed }},
+		{"/api/v2/me/agreements", "ask_id", 1, func(rows ownRows) map[string]string { return rows.agreed }},
 	} {
 		for _, reader := range readers {
 			projects := []string{apitest.SightSeen}

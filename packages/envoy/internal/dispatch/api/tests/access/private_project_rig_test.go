@@ -14,9 +14,11 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -1037,6 +1039,54 @@ func asksUnderAPrivateIssue(t *testing.T, asked func(f *testserver.SightFixture,
 		}
 	})
 	return f, asks
+}
+
+func TestAPersonsOwnAgreementsLeaveOutAPrivateProject(t *testing.T) {
+	t.Parallel()
+	f, asks := asksUnderAPrivateIssue(t, func(f *testserver.SightFixture, login, ask string) {
+		answered := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{"text": "This way."}, login)
+		apitest.RequireTaken(t, login+" answers", answered, http.StatusOK)
+		agreed := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPut, "/api/v2/asks/"+ask+"/agreement",
+			map[string]any{"answer_event_id": apitest.AnswerEventIDsOf(t, f.Rig.Database, ask)[0], "agreed": true}, login)
+		apitest.RequireTaken(t, login+" agrees", agreed, http.StatusOK)
+	})
+	type page struct {
+		Items []struct {
+			AskID string `json:"ask_id"`
+		}
+		Total int
+	}
+	require := func(login, query string, total int, want ...string) {
+		t.Helper()
+		target := "/api/v2/me/agreements" + query
+		response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, login)
+		apitest.RequireTaken(t, "GET "+target+" as "+login, response, http.StatusOK)
+		listed, got := apitest.DecodeBody[page](t, response), []string{}
+		for _, item := range listed.Items {
+			got = append(got, item.AskID)
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) || listed.Total != total {
+			t.Errorf("GET %s as %s: asks %v of %d, want %v of %d: %s", target, login, got, listed.Total, want, total, response.Body)
+		}
+	}
+	outsider, control := asks[apitest.SightOutsider], asks[apitest.SightControl]
+	require(apitest.SightOutsider, "", 1, outsider.Seen)
+	require(apitest.SightOutsider, "?limit=1&offset=1", 1)
+	require(apitest.SightControl, "", 2, control.Seen, control.Hidden)
+	require(apitest.SightControl, "?limit=1&offset=2", 2)
+	require(apitest.SightOutsider, "?ask="+outsider.Hidden, 0)
+	require(apitest.SightControl, "?ask="+control.Hidden, 1, control.Hidden)
+
+	apitest.AccessWrite(t, f.Rig.Database, "take "+apitest.SightControl+" off HIDDEN's list", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, f.Rig.Deps.Events, apitest.SightHidden, access.PrincipalPerson, apitest.SightControl,
+			model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	require(apitest.SightControl, "", 1, control.Seen)
+	require(apitest.SightControl, "?limit=1&offset=1", 1)
+	require(apitest.SightControl, "?ask="+control.Hidden, 0)
 }
 
 func TestAskReadsNameNoPrivateIssueThatAPriorityComesFrom(t *testing.T) {

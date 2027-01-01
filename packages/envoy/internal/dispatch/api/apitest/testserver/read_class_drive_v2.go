@@ -27,7 +27,7 @@ func init() {
 		"/handoffs/{id}", "/issues/{key}/collaborators", "/issues/{key}/coverage",
 		"/reference-reads",
 		"/issues/{key}/constraints", "/issues/{key}/decisions", "/issues/{key}/references", "/issues/{key}/steps", "/issues/{key}/subscribers", "/lenses",
-		"/me/agent-tokens", "/me/answers", "/me/asks/by-session", "/me/github-account",
+		"/me/agent-tokens", "/me/agreements", "/me/answers", "/me/asks/by-session", "/me/github-account",
 		"/priorities", "/projects/{key}/architecture", "/projects/{key}/architecture-sources",
 		"/projects/{key}/asks/waiting-count", "/projects/{key}/legion/board", "/projects/{key}/legion/daemon",
 		"/projects/{key}/plans", "/reference-targets",

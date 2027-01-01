@@ -155,6 +155,14 @@ func (r *Reads) Agreements(ctx context.Context, login string, viewer model.Viewe
 	defer found.Close()
 	made := map[int]string{}
 	for found.Next() {
+		if values := found.RawValues(); values[0] == nil {
+			dest := make([]any, len(values))
+			dest[len(values)-1] = &total
+			if err := found.Scan(dest...); err != nil {
+				return nil, 0, fmt.Errorf("scan how many my agreements are: %w", err)
+			}
+			continue
+		}
 		var row model.MyAgreementRow
 		var markedAnswer, askAnswer, nodeAnswer, changedBy []byte
 		var askState string
@@ -213,18 +221,22 @@ func (r *Reads) nameTokens(ctx context.Context, login string, marks []model.MyAg
 
 func agreementsOf(seen string) string {
 	return `
-	with page as (
-		select g.ask_id, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session, count(*) over () as total
+	with mine as (
+		select g.ask_id, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session
 		from answer_agreements g
 		where g.login = $1 and ($2::uuid[] is null or g.ask_id = any($2::uuid[]))` + seen + `
-		order by g.agreed_at desc, g.answer_event_id desc
+	), counted as (
+		select count(*) as total from mine
+	), page as (
+		select mine.* from mine
+		order by mine.agreed_at desc, mine.answer_event_id desc
 		limit $3 offset $4
 	)
 	select g.ask_id::text, g.answer_event_id, g.answer_at, g.agreed_at, marked.payload->'answer',
 	       a.state, a.answer, ` + rows.NodeAnswerColumn("a") + `,
-	       change.event_id, change.at, change.actor, g.token_id, g.session, g.total
-	from page g
-	join asks a on a.id = g.ask_id
+	       change.event_id, change.at, change.actor, g.token_id, g.session, counted.total
+	from counted
+	left join (page g join asks a on a.id = g.ask_id) on true
 	left join events marked on marked.id = g.answer_event_id
 	left join lateral (
 		select x.event_id, x.at, x.actor

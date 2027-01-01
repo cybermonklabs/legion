@@ -80,8 +80,8 @@ var (
 )
 
 var (
-	AnswerNotFound = v1Only("ANSWER_NOT_FOUND", http.StatusConflict)
+	AnswerNotFound = both("ANSWER_NOT_FOUND", http.StatusConflict, "The event that an agreement names records no answer of the ask.")
 	// AnswerNotCurrent refuses a mark on an answer the ask no longer holds: a person agrees with
 	// the answer that stands, and a changed answer is the mark of their disagreement.
-	AnswerNotCurrent = v1Only("ANSWER_NOT_CURRENT", http.StatusConflict)
+	AnswerNotCurrent = both("ANSWER_NOT_CURRENT", http.StatusConflict, "The ask no longer holds the answer that an agreement names, and a person agrees only with the answer that it holds now.")
 )

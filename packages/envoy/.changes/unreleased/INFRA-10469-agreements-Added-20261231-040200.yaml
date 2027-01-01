@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `GET /api/v2/me/agreements` lists the marks a person put on answers they agree with, and `PUT /api/v2/asks/{id}/agreement` puts or takes off one. The list and its total leave out the asks of a project that the reader may not see.
+time: 2026-12-31T04:02:00Z
+custom:
+  Issue: INFRA-10469

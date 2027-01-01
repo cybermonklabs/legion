@@ -1,0 +1,3 @@
+v1 v2 ANSWER_NOT_CURRENT 409, v1 ANSWER_NOT_CURRENT 409	409	application/json	{}	{"code":"ANSWER_NOT_CURRENT","error":"m"}
+v2 problem v2 ANSWER_NOT_CURRENT 409, v1 ANSWER_NOT_CURRENT 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#answer_not_current","title":"Conflict","status":409,"detail":"m","code":"ANSWER_NOT_CURRENT","error":"m"}
+v2 v2 ANSWER_NOT_CURRENT 409, v1 ANSWER_NOT_CURRENT 409	409	application/json	{}	{"code":"ANSWER_NOT_CURRENT","error":"m"}

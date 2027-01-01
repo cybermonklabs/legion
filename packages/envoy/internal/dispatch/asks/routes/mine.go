@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -31,7 +32,7 @@ type AnswerAgreement struct {
 	ThroughToken  *model.MyAgreementToken `json:"through_token,omitempty"`
 }
 
-// PutAgreement marks the answer of an ask for the person who asks, or takes the mark off.
+// PutAgreement marks the answer of an ask for the person who asks, or takes the mark off, on /api/v1.
 func (h *Routes) PutAgreement(w http.ResponseWriter, r *http.Request) {
 	person, ok := h.person(w, r)
 	if !ok {
@@ -45,15 +46,36 @@ func (h *Routes) PutAgreement(w http.ResponseWriter, r *http.Request) {
 	if !h.decode(w, r, &input) {
 		return
 	}
+	h.putAgreement(w, r, person, id, input, "the event_id GET /api/v1/me/answers carries on the answer's row",
+		apicode.Refuse(apicode.NotFound, "no ask %s", id))
+}
+
+// PutAgreementV2 marks the answer of an ask for the person who asks, or takes the mark off, on /api/v2.
+func (h *Routes) PutAgreementV2(w http.ResponseWriter, r *http.Request, input AnswerAgreementInput) {
+	person, ok := h.person(w, r)
+	if !ok {
+		return
+	}
+	id, ok := h.readableAsk(w, r)
+	if !ok {
+		return
+	}
+	h.putAgreement(w, r, person, id, input, "the answer_event_id GET /api/v2/me/answers carries on the answer's row", NoAsk(id))
+}
+
+func (h *Routes) putAgreement(w http.ResponseWriter, r *http.Request, person model.Actor, id string, input AnswerAgreementInput, namedBy string, missing error) {
 	if input.AnswerEventID == nil || *input.AnswerEventID <= 0 {
-		h.refuse(w, r, apicode.InvalidBody, "answer_event_id is required: the event_id GET /api/v1/me/answers carries on the answer's row")
+		h.refuse(w, r, apicode.InvalidBody, "answer_event_id is required: "+namedBy)
 		return
 	}
 	if input.Agreed == nil {
 		h.refuse(w, r, apicode.InvalidBody, "agreed is required: true marks the answer, and false takes the mark off")
 		return
 	}
-	agreement, err := h.Asks.Agree(r.Context(), id, *input.AnswerEventID, *input.Agreed, person)
+	agreement, err := h.Asks.Agree(r.Context(), id, *input.AnswerEventID, namedBy, *input.Agreed, person)
+	if errors.Is(err, asks.ErrNone) {
+		err = missing
+	}
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
@@ -102,7 +124,35 @@ func (h *Routes) ListMyAgreements(w http.ResponseWriter, r *http.Request) {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
+	if len(marks) == 0 {
+		total = 0
+	}
 	h.Kit.Answer(w, http.StatusOK, model.MyAgreementsResponse{Rows: marks, Total: total, Limit: limit, Offset: offset})
+}
+
+// MyAgreementsV2Query names a page of a person's own marks on answers.
+type MyAgreementsV2Query struct {
+	routing.PageQuery
+	Ask []string `query:"ask,comma"`
+}
+
+// ListMyAgreementsV2 lists the marks of the person who asks, on /api/v2.
+func (h *Routes) ListMyAgreementsV2(w http.ResponseWriter, r *http.Request, query MyAgreementsV2Query) {
+	person, viewer, ok := h.personAndViewer(w, r)
+	if !ok {
+		return
+	}
+	ids, err := askIDsOf(query.Ask)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	marks, total, err := h.Asks.Reads.Agreements(r.Context(), model.CanonicalLogin(person.ID), viewer, ids, asks.Page(query.PageQuery))
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	h.Kit.Answer(w, http.StatusOK, routing.NewPage(marks, total, query.PageQuery))
 }
 
 func namedAsks(r *http.Request) ([]string, error) {
@@ -113,7 +163,13 @@ func namedAsks(r *http.Request) ([]string, error) {
 	if len(values) != 1 {
 		return nil, apicode.Refuse(apicode.InvalidQuery, "ask is one comma list of ask ids")
 	}
-	items := strings.Split(values[0], ",")
+	return askIDsOf(strings.Split(values[0], ","))
+}
+
+func askIDsOf(items []string) ([]string, error) {
+	if items == nil {
+		return nil, nil
+	}
 	if len(items) > ownhistory.MaxLimit {
 		return nil, apicode.Refuse(apicode.InvalidQuery, "ask names %d asks, and a read names at most %d", len(items), ownhistory.MaxLimit)
 	}
