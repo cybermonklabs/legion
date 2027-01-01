@@ -401,7 +401,7 @@ func retreeDormantClaims(ctx context.Context, machines []*supervise.Machine, tre
 // worker from before it reads the worker's process for the confirmation until it returns, and a move's end holds
 // it while it ends the worker (settleBeforeMove). A launch that finds a move's end waits for its next pass,
 // charging nothing. An end that finds a launch waits the same way only where the worker runs no process: a launch
-// that confirms a live process binds the one it saw (BindTaskProcessSeen). The zero value holds nothing.
+// that confirms a live process binds the one it saw (BindTaskProcessAt). The zero value holds nothing.
 type launchSettle struct {
 	mu   sync.Mutex
 	held map[claim.Token]settleHolds
@@ -1412,7 +1412,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				}
 			}
 		}
-		if err := w.bootStore.BindTaskProcessSeen(ctx, launch, c.Generation, seen); err != nil {
+		if err := w.bootStore.BindTaskProcessAt(ctx, launch, c.Generation, seen); err != nil {
 			return err
 		}
 		if adopted != "" {
@@ -1511,7 +1511,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			if err := confirm(ctx, roleType); err != nil {
 				return err
 			}
-			return w.bootStore.BindTaskProcessAt(ctx, launch, loc)
+			if loc.Validate() != nil || loc.Sandbox == nil {
+				return store.ErrTaskCustodyChanged
+			}
+			return w.bootStore.BindTaskProcessAt(ctx, launch, loc.Sandbox.Generation, &loc)
 		}
 		prepare = nil
 	} else if productionInPod || podRuntime && reviewTask {

@@ -221,7 +221,7 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			return err
 		},
 		"store Store.BindTaskProcessAt": func(ctx context.Context, _ pgx.Tx) error {
-			return st.BindTaskProcessAt(ctx, launch, locator)
+			return st.BindTaskProcessAt(ctx, launch, locator.Sandbox.Generation, &locator)
 		},
 		"store Store.MarkTaskRecoveryNotice": func(ctx context.Context, _ pgx.Tx) error {
 			replacement := launch

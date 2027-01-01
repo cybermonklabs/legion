@@ -547,7 +547,7 @@ func seedSuspensionProbeTask(t *testing.T, st *store.Store, pod string, role cla
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.BindTaskProcessAt(ctx, launch, loc); err != nil {
+	if err := st.BindTaskProcessAt(ctx, launch, loc.Sandbox.Generation, &loc); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.RecordTaskSession(ctx, launch, "retry-"+task+"-session"); err != nil {

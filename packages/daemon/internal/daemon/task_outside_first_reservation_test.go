@@ -482,7 +482,7 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 	loc := runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: worker, Incarnation: runtime.SandboxIncarnation("team-pod", 1),
 		Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "team", PodUID: "team-pod",
 			Container: runtime.IssuePodContainer, Generation: 1, TaskRepository: "example/project"}}
-	if err := st.BindTaskProcessAt(ctx, launch, loc); err != nil {
+	if err := st.BindTaskProcessAt(ctx, launch, loc.Sandbox.Generation, &loc); err != nil {
 		t.Fatal(err)
 	}
 
@@ -751,7 +751,7 @@ func TestOutsideParkLeavesRetiredPredecessorToExactScopeSettlement(t *testing.T)
 	loc := runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: worker, Incarnation: runtime.SandboxIncarnation("team-pod", 1),
 		Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "team", PodUID: "team-pod",
 			Container: runtime.IssuePodContainer, Generation: 1, TaskRepository: "example/project"}}
-	if err := st.BindTaskProcessAt(ctx, prior, loc); err != nil {
+	if err := st.BindTaskProcessAt(ctx, prior, loc.Sandbox.Generation, &loc); err != nil {
 		t.Fatal(err)
 	}
 	prior, err = st.ReadTaskLaunch(ctx, prior.TaskLaunch, take.TeamRun)
