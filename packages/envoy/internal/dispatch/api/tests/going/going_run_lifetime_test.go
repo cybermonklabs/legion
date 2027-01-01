@@ -128,6 +128,17 @@ func TestStopCancelsAStreamInFlight(t *testing.T) {
 	if refusal := decide(runB, 7); refusal == nil || refusal.Code != apicode.AgentCallBudget.FrameName() {
 		t.Fatalf("B's seventh model call is answered %v, want %s", refusal, apicode.AgentCallBudget.FrameName())
 	}
+	if _, refusal := core.AgentListenerEndForTest(planner, ctx, agentwire.EndRequest{Run: b, LeaseToken: runB.LeaseToken, State: agentwire.StateDone,
+		Used: agentwire.Budget{Calls: 6}}); refusal != nil {
+		t.Fatalf("B's end after A was stopped: %v", refusal)
+	}
+	for run, want := range map[string]string{a: agentwire.StateStopped, b: agentwire.StateDone} {
+		read := apitest.DispatchRequest(t, mux, http.MethodGet, apitest.CommandBarRuns+"/"+run, nil, "alice")
+		apitest.RequireCommandStatus(t, "read a run of alice", read, http.StatusOK)
+		if got := apitest.DecodeBody[struct{ State string }](t, read).State; got != want {
+			t.Errorf("run %s ended %s after A was stopped and B finished; want %s", run, got, want)
+		}
+	}
 
 	follow := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: "And on the quay?", Level: "fast", Continues: a}, "alice")
 	apitest.RequireCommandStatus(t, "continue A's conversation after the stop", follow, http.StatusCreated)
