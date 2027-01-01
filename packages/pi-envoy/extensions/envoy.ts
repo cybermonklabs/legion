@@ -1381,7 +1381,7 @@ interface EnvoyExtensionLater {
   bindStreamRuntimeContext: (context: SessionContext) => void;
   refreshAgentStreamSettings: (session: string) => void;
   publishAgentStreamTurn: (session: string, turnId?: string) => void;
-  settleAgentStreamTurn: () => void;
+  settleAgentStreamTurn: (unseen?: string) => void;
   agentStreamWork: SessionWork;
   rereadPlanSoon: (context: SessionContext) => void;
   hostSessionID: () => string;
@@ -2817,7 +2817,7 @@ function installUnwrittenFrames(
     },
   });
   later.unwritten = unwritten;
-  const sendNotice = (content: string, onceAs?: string): "stored" | undefined => {
+  const sendNotice = (content: string, onceAs?: string) => {
     if (!vars.shuttingDown) return unwritten.sendNotice(content, onceAs);
   };
 
@@ -6154,10 +6154,11 @@ function installDelivery(
 
   const tellGapNotice = (notice: ConsumerGapNotice): "stored" | undefined => {
     logger.warn(`envoy: ${notice.message}`);
-    return sendNotice(
+    const outcome = sendNotice(
       gapNoticeText(notice),
       notice.key === undefined ? undefined : gapEvent(notice.key)
     );
+    return outcome === "stored" ? outcome : undefined;
   };
 
   const ledger: DeliveryLedger | undefined =
@@ -7507,6 +7508,9 @@ function installAgentStream(
       whole
     );
     if (replace && !announced) ring.publishReplacement(subject);
+    if (vars.agentStreamTurn?.session !== session && context.isIdle?.() === true) {
+      ring.turnEnded(subject);
+    }
   };
 
   const refreshAgentStreamBranch = (
@@ -8061,11 +8065,16 @@ function installAgentStream(
     );
   };
 
-  const settleAgentStreamTurn = (): void => {
+  const settleAgentStreamTurn = (unseen?: string): void => {
     const turn = vars.agentStreamTurn;
-    if (turn === undefined) return;
+    if (turn === undefined) {
+      if (unseen !== undefined)
+        agentStreams.get(unseen)?.turnEnded(agentStreamFramesSubject(unseen));
+      return;
+    }
     vars.agentStreamTurn = undefined;
     agentStreamWork.turnEnded();
+    agentStreams.get(turn.session)?.turnEnded(agentStreamFramesSubject(turn.session));
     if (!vars.shuttingDown) publishAgentStreamTurn(turn.session);
     if (turn.stop === undefined) return;
     turn.stop.hasEnded = true;
@@ -12745,10 +12754,10 @@ function installRunHooks(
     void setImmediate().then(() => unwritten.handNotices());
     const id = eventSessionID(context);
     if (
-      vars.agentStreamTurn?.session === id &&
+      (vars.agentStreamTurn === undefined || vars.agentStreamTurn.session === id) &&
       (event.willContinue !== true || event.awaitingAsyncWork === true)
     ) {
-      settleAgentStreamTurn();
+      settleAgentStreamTurn(id);
     }
     cardWake.agentEnd(context);
     recordStreamBranchEvents(id, context, undefined, true);

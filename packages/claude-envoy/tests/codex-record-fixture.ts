@@ -435,6 +435,11 @@ export function codexConversations() {
     const interests = new Set(options.follows)
     const unsubscribes: UnsubscribeRequest[] = []
     const unsubscribeReports: string[] = []
+    const heldReports: {
+      readonly at: number
+      readonly count: unknown
+      readonly reason: unknown
+    }[] = []
     const releases: string[] = []
     const removals: CodexFixtureRemoval[] = []
     const listed = new Map<string, Set<string>>()
@@ -557,6 +562,14 @@ export function codexConversations() {
         }
         if (pathname === `/v1/interests/${session()}`) {
           return Response.json({ ...interest, topics: [...interests] })
+        }
+        if (request.method === "PATCH" && pathname === `/api/v2/agents/${session()}`) {
+          const { held_messages: held } = (await request.json()) as {
+            readonly held_messages?: { readonly count?: unknown; readonly reason?: unknown }
+          }
+          heldReports.push({ at: Date.now(), count: held?.count, reason: held?.reason })
+          const key = request.headers.get("Idempotency-Key") ?? ""
+          return Response.json({ outcome: "changed" }, { headers: { "Idempotency-Key": key } })
         }
         if (pathname.includes("/unsubscribe-requests")) {
           const reported = /\/unsubscribe-requests\/([^/]+)\/report$/.exec(pathname)?.[1]
@@ -1335,6 +1348,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       },
       unsubscribes,
       unsubscribeReports,
+      heldReports,
       removals,
       roleClaims,
       firstRegistration: () => registrations[firstRegistration],
