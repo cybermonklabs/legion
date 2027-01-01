@@ -45,6 +45,7 @@ const (
 	projectDocumentsRead = 100
 	documentsNamedRead   = 2
 	itemChars            = 3000
+	suggestedChars       = 500
 	documentChars        = 12000
 	workIssuesKept       = 12
 	sessionWordsChars    = 600
@@ -1113,26 +1114,23 @@ func (a *answer) readThread(ctx context.Context, kind string, issue issueRead) e
 	return a.readMessages(ctx, issue, path)
 }
 
+// readComments gives the comments of an issue newest first, so that what its thread says now comes
+// before what it said earlier, and is among the items that the answer checks first.
 func (a *answer) readComments(ctx context.Context, issue issueRead, path string) error {
 	comments, err := newestOf[commentRead](ctx, a, threadLabel("comments", issue.Key), path+"/comments", "comments", issue.Key, commentsRead)
 	if err != nil {
 		return err
 	}
 	comments = slices.DeleteFunc(comments, func(comment commentRead) bool { return comment.DeletedAt != nil })
-	newest := -1
-	for at, comment := range comments {
-		if len(comments) > 1 && (newest < 0 || madeAt(comment.CreatedAt).After(madeAt(comments[newest].CreatedAt))) {
-			newest = at
-		}
-	}
+	slices.SortStableFunc(comments, func(x, y commentRead) int { return madeAt(y.CreatedAt).Compare(madeAt(x.CreatedAt)) })
 	for at, comment := range comments {
 		text := comment.whole(issue.Key, a.authorNamed(comment.Author), a.request.Now)
 		switch {
-		case newest < 0:
-		case at == newest:
+		case len(comments) < 2:
+		case at == 0:
 			text = strings.Replace(text, ":\n", " · the newest comment on "+issue.Key+" that Dispatch read:\n", 1)
 		default:
-			text = strings.Replace(text, ":\n", " · older than the newest comment on "+issue.Key+", of "+when(comments[newest].CreatedAt, a.request.Now)+":\n", 1)
+			text = strings.Replace(text, ":\n", " · older than the newest comment on "+issue.Key+", of "+when(comments[0].CreatedAt, a.request.Now)+":\n", 1)
 		}
 		a.heard(comment.Author, spoken{kind: "comment", owner: issue.Key, at: comment.CreatedAt, body: comment.Body})
 		a.cite(Item{Kind: "comment", ID: comment.ID, Title: "a comment on " + issue.Key,
