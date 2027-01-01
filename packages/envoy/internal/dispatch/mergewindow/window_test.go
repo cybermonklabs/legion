@@ -109,6 +109,19 @@ func windowAt(base string, prs ...mergewindow.PullRequest) mergewindow.Snapshot 
 			copy.Base = base
 			p.GitConflict = &copy
 		}
+		// The git worker answers an upper layer of a stack on the head of the layer under it
+		// (Below), as the window asks it: an answer set before the layer was based on that layer
+		// names no layer below.
+		if g := p.GitConflict; g != nil && g.Branch != "" && g.Branch != p.BaseRef && g.Below == "" {
+			for _, lower := range prs {
+				if lower.HeadRef == p.BaseRef {
+					copy := *g
+					copy.Below = lower.Head
+					p.GitConflict = &copy
+					break
+				}
+			}
+		}
 		o := p.GitHubReadiness
 		if o == nil || o.BaseRef != p.BaseRef {
 			continue

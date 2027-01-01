@@ -2,6 +2,7 @@ package mergebot_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -19,6 +20,8 @@ func TestAStagingStartsOnlyOnTheMainItsGroupWasJudgedAt(t *testing.T) {
 	w.bot.Stagings, w.bot.StagingGitHub = w.store, reads
 	w.bot.Builder, w.bot.Tokens = builder, &stagingTokens{}
 	w.h.Evaluator.Bot = mergebot.View{Bot: w.bot, Store: w.store}
+	// Each step claims the staging step again: the control's step is the next one.
+	w.bot.Intervals.Staging = time.Microsecond
 	judged := w.h.Origin.SHA("main")
 	moved := w.h.Commit(judged, "a sibling's squash merge", map[string]string{"q.txt": "q\n"})
 	w.h.Pass()

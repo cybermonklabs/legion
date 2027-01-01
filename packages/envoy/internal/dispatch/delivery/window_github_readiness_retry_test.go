@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 // readinessReadsOfSeven is how many times the fake GitHub has answered a read of #7.
@@ -341,11 +342,33 @@ func TestReadinessSweepWakesTheRepairForAConflictResultGitHubHadNotComputed(t *t
 
 func readinessSnapshotOfSeven(t *testing.T, ctx context.Context, r *WindowReconcile) (mergewindow.PullRequest, mergewindow.Readiness) {
 	t.Helper()
+	return readinessSnapshotOfSevenAt(t, ctx, r, gitAsGitHub)
+}
+
+// readinessSnapshotOfSevenGit is #7 and its readiness with the git worker's answer for #7's head at
+// the snapshot's base from answers, by base, whatever GitHub's own conflict result.
+func readinessSnapshotOfSevenGit(t *testing.T, ctx context.Context, r *WindowReconcile, answers map[string]conflicts.Verdict) (mergewindow.PullRequest, mergewindow.Readiness) {
+	t.Helper()
+	return readinessSnapshotOfSevenAt(t, ctx, r, func(s mergewindow.Snapshot) mergewindow.Snapshot {
+		s.PullRequests = slices.Clone(s.PullRequests)
+		for k := range s.PullRequests {
+			p := &s.PullRequests[k]
+			p.GitConflict = nil
+			if verdict, given := answers[s.BaseSHA]; given {
+				p.GitConflict = &mergewindow.GitConflict{Head: p.Head, Base: s.BaseSHA, Branch: s.DefaultBranch, Verdict: verdict}
+			}
+		}
+		return s
+	})
+}
+
+func readinessSnapshotOfSevenAt(t *testing.T, ctx context.Context, r *WindowReconcile, git func(mergewindow.Snapshot) mergewindow.Snapshot) (mergewindow.PullRequest, mergewindow.Readiness) {
+	t.Helper()
 	s, err := NewAttributor().LoadEveryWindowSnapshot(ctx, r.pool, "acme/widgets", windowSnapshotNow(t, ctx, r.pool))
 	if err != nil {
 		t.Fatal(err)
 	}
-	s = gitAsGitHub(s)
+	s = git(s)
 	i := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 7 })
 	if i < 0 {
 		t.Fatalf("the snapshot holds no #7: %+v", s.PullRequests)
@@ -353,10 +376,12 @@ func readinessSnapshotOfSeven(t *testing.T, ctx context.Context, r *WindowReconc
 	return s.PullRequests[i], mergewindow.GitHubAdmission(s.PullRequests[i], s.BaseSHA, s.Producer, mergewindow.BranchRulesAdmission)
 }
 
-// GitHub drops its conflict results at each push to the default branch. The last one still counts,
-// with the checks of its test merge, until a newer read replaces it, so a push takes no judged pull
-// request out. A member of a staging that passed is about to land: it counts only at the head it
-// lands on, so the push leaves it unread and the repair reads it there at once.
+// A push to the default branch keeps a pull request's last GitHub read, its rules, reviews and
+// checks at its head, until a newer read replaces it, so a push takes no judged pull request out.
+// A member of a staging that passed is about to land: it counts only at the head it lands on, so
+// the push leaves it unread and the repair reads it there at once. The conflict with main is the git
+// worker's answer at each base: GitHub answers CONFLICTING after the push and counts for nothing,
+// and a git conflict at the new base takes the pull request out.
 func TestAPushToTheDefaultBranchKeepsTheLastConflictResultOutsideALanding(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -366,7 +391,8 @@ func TestAPushToTheDefaultBranchKeepsTheLastConflictResultOutsideALanding(t *tes
 	fake.pulls = []map[string]any{pull}
 	fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
 	primeReadiness(t, r)
-	if _, got := readinessSnapshotOfSeven(t, ctx, r); !got.Ready {
+	clean := map[string]conflicts.Verdict{"base": conflicts.VerdictClean, "base-2": conflicts.VerdictClean}
+	if _, got := readinessSnapshotOfSevenGit(t, ctx, r, clean); !got.Ready {
 		t.Fatalf("setup: #7 is not ready before the push: %+v", got)
 	}
 	in := &Intake{pool: r.pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
@@ -375,6 +401,7 @@ func TestAPushToTheDefaultBranchKeepsTheLastConflictResultOutsideALanding(t *tes
 	fake.base = "base-2"
 	maps.Copy(pull, readinessTestPull("CONFLICTING", "base-2"))
 	pull["baseRef"] = map[string]any{"target": map[string]any{"oid": "base-2"}}
+	pull["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 1)
 	fake.mu.Unlock()
 	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "base-push", "push.branch.main", "push", windowPushBody("base", "base-2", "unrelated.txt"))); err != nil {
 		t.Fatal(err)
@@ -383,26 +410,31 @@ func TestAPushToTheDefaultBranchKeepsTheLastConflictResultOutsideALanding(t *tes
 	if _, err := r.refreshGitHubReadiness(ctx); err != nil || readinessReadsOfSeven(fake) != reads {
 		t.Fatalf("a push to the default branch owed a read of #7 outside a landing: %d reads, %v", readinessReadsOfSeven(fake)-reads, err)
 	}
-	if p, got := readinessSnapshotOfSeven(t, ctx, r); !p.ReadinessBeforePush || !got.Ready {
+	if p, got := readinessSnapshotOfSevenGit(t, ctx, r, clean); !p.ReadinessBeforePush || !got.Ready {
 		t.Fatalf("after the push #7 = %+v with its earlier read counted: %t; want it ready as before", got, p.ReadinessBeforePush)
 	}
 	if _, err := r.pool.Exec(ctx, `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits)
 		values ('acme/widgets', gen_random_uuid(), gen_random_uuid(), 'base-2', '[{"number":7,"head":"head-7"}]', '[]')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, got := readinessSnapshotOfSeven(t, ctx, r); !got.Ready {
+	if _, got := readinessSnapshotOfSevenGit(t, ctx, r, clean); !got.Ready {
 		t.Fatalf("a staging that still runs took #7's last answer away: %+v", got)
 	}
 	if _, err := r.pool.Exec(ctx, `update merge_bot_stagings set verdict = 'passed' where repo = 'acme/widgets'`); err != nil {
 		t.Fatal(err)
 	}
-	if p, got := readinessSnapshotOfSeven(t, ctx, r); p.ReadinessBeforePush || got.Ready || got.Fact != mergewindow.UnreadState {
+	if p, got := readinessSnapshotOfSevenGit(t, ctx, r, clean); p.ReadinessBeforePush || got.Ready || got.Fact != mergewindow.UnreadState {
 		t.Fatalf("a landing's member counts its read of the earlier base: %+v, %t", got, p.ReadinessBeforePush)
 	}
 	if _, err := r.refreshGitHubReadiness(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if p, got := readinessSnapshotOfSeven(t, ctx, r); got.Ready || got.Unread != "" || p.GitHubReadiness.Conflict != "CONFLICTING" {
-		t.Fatalf("the repair's read at the new base did not replace the last answer: %+v, %+v", got, p.GitHubReadiness)
+	p, got := readinessSnapshotOfSevenGit(t, ctx, r, clean)
+	if !got.Ready || p.ReadinessBeforePush || p.GitHubReadiness.Base != "base-2" || p.GitHubReadiness.Conflict != "CONFLICTING" {
+		t.Fatalf("the repair's read at the new base, where GitHub answers CONFLICTING and git merges #7 clean, is %+v, %+v; want it ready", got, p.GitHubReadiness)
+	}
+	conflict := map[string]conflicts.Verdict{"base": conflicts.VerdictClean, "base-2": conflicts.VerdictChangeConflictsBase}
+	if p, got := readinessSnapshotOfSevenGit(t, ctx, r, conflict); got.Ready || got.Unread != "" || !p.GitConflictsAt("base-2") {
+		t.Fatalf("a git conflict at the new base left #7 %+v; want it out for the conflict", got)
 	}
 }

@@ -103,7 +103,9 @@ func testGitHubReadinessConflictPullIdentity(t *testing.T, observedBase string, 
 		return p
 	}
 	fake.pulls = []map[string]any{pull("3000000017", "9007199254740993")}
-	fake.direct[7] = pull("3000000018", "9007199254740994")
+	// The census reads #7's facts as a candidate's, in a direct read too: that read answers the
+	// list's IDs, and the targeted repair's read answers new ones, which it keeps.
+	fake.direct[7] = pull("3000000017", "9007199254740993")
 	fake.readinessQueryTime = func(_ string, query string) {
 		if strings.Contains(query, "reviewRequests{totalCount}") &&
 			(strings.Count(query, "fullDatabaseId") < 2 || !strings.Contains(query, "repository{fullDatabaseId}")) {
@@ -129,6 +131,9 @@ func testGitHubReadinessConflictPullIdentity(t *testing.T, observedBase string, 
 	}
 	primeReadiness(t, r)
 	require("census", repositoryID, pullID)
+	fake.mu.Lock()
+	fake.direct[7] = pull("3000000018", "9007199254740994")
+	fake.mu.Unlock()
 	if _, err := r.pool.Exec(t.Context(), `update pull_request_window_facts set github_readiness_invalidated_at = clock_timestamp()
 		where repo = 'acme/widgets' and number = 7`); err != nil {
 		t.Fatal(err)
@@ -342,8 +347,10 @@ func TestReadinessCensusRequiresTheExactNativeTerminalPull(t *testing.T) {
 			fake.mu.Lock()
 			confirmed, reread := confirmations, direct
 			fake.mu.Unlock()
-			if confirmed != 2 || reread != 1 {
-				t.Fatalf("wanted two confirmation pages and a direct terminal read, got %d and %d", confirmed, reread)
+			// #7 is a candidate whatever GitHub's conflict result, so beside the direct terminal read the
+			// census reads its facts directly once.
+			if confirmed != 2 || reread != 2 {
+				t.Fatalf("wanted two confirmation pages, a direct read of the candidate's facts and a direct terminal read, got %d and %d", confirmed, reread)
 			}
 			if (err == nil) != tc.complete {
 				t.Errorf("census returned %v, want complete=%t", err, tc.complete)
@@ -735,7 +742,8 @@ func TestGitHubReadinessRepair(t *testing.T) {
 			if err := r.Pass(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			if err := r.sweepGitHubReadiness(t.Context()); (err != nil) != (tc.name == "stale_base") {
+			// A stale test merge counts for nothing: the checks count at the head alone.
+			if err := r.sweepGitHubReadiness(t.Context()); err != nil {
 				t.Fatalf("%s: unexpected sweep result %v", tc.name, err)
 			}
 			got := readGitHubReadinessTest(t, r)
