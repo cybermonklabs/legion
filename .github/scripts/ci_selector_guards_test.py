@@ -939,14 +939,14 @@ class KeptGraphTest(RequiredFixture):
         self.write('defs/choose.bzl', 'load("@listing//:chosen.bzl", "CHOSEN")\n')
         self.repositories = {'listing': ('provider', 'FILE:@@//listed/names 1\nDIRENTS:@@//listed 1\n')}
 
-    def read(self, chosen, *, lost=(), status=0):
+    def read(self, chosen, *, lost=(), status=0, also=()):
         """Commit a tree in which //provider:chosen reads this file, and give its graph to a selection: the tests that
         the graph selects for each changed file, and the queries that Bazel answered."""
         sources = {f'//{package}:BUILD.bazel': ('', []) for package in ('packages/dispatch', 'provider', 'defs')}
         self.write('graph.json', json.dumps({
             'targets': {**sources, '//defs:choose.bzl': ('', []), f'//provider:{chosen}': ('', []),
                         '//provider:chosen': ('filegroup', [f'//provider:{chosen}']),
-                        self.reader: ('sh_test', ['//provider:chosen']), self.other: ('sh_test', [])},
+                        self.reader: ('sh_test', ['//provider:chosen']), self.other: ('sh_test', []), **dict(also)},
             'repositories': self.repositories, 'lost': lost, 'status': status}))
         commit = self.commit()
         workspace = self.work / commit
@@ -985,6 +985,15 @@ class KeptGraphTest(RequiredFixture):
                 self.write('provider/BUILD.bazel', f'load("//defs:choose.bzl", "choose")\n# {lost}\n')
                 selected, queries = self.read('after.txt', lost=[lost])
                 self.assertEqual((['packages', 'whole'], {self.reader}), (queries, selected('provider/after.txt')))
+
+    def test_a_change_of_a_servers_list_selects_the_test_that_holds_the_dispatch_command_to_it(self):
+        package, name = 'packages/envoy/internal/dispatch/asof', 'testdata/absent-fields.json'
+        test = '//packages/envoy-client:bun_test_dispatch'
+        for path in (f'{package}/BUILD.bazel', 'packages/envoy-client/BUILD.bazel'):
+            self.write(path)
+        self.read('before.txt', also={f'//{package}:{name}': ('', []), test: ('sh_test', [f'//{package}:{name}'])})
+        graph = self.selector['kept_graph'](str(self.cache))
+        self.assertEqual({test}, self.selector['dispatch_readers'](graph, {(package, name)}))
 
     def test_a_damaged_graph_or_a_failed_query_leads_to_the_whole_graph(self):
         self.read('before.txt')

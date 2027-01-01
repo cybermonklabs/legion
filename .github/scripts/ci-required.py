@@ -122,11 +122,16 @@ DISPATCH_TEST_INPUTS = {
 }
 # Tests outside packages/dispatch that the graph also takes. legiond_test checks the modules that legiond links against
 # the daemon's go.mod and go.sum, which it reads through //:go_work, and it builds the daemon's packages, so a change in
-# any of them must select it.
+# any of them must select it. bun_test_dispatch holds the dispatch command to files of Dispatch's server: one is the list
+# of the fields that a past answer can leave out, for each of which the command needs words.
 LEGIOND_TEST = '//packages/daemon/cmd/legiond:legiond_test'
-GRAPH_TESTS = {LEGIOND_TEST}
+COMMAND_TEST = '//packages/envoy-client:bun_test_dispatch'
+GRAPH_TESTS = {LEGIOND_TEST, COMMAND_TEST}
 # Files that the graph must show as inputs of these tests, as it must hold each row of DISPATCH_TEST_INPUTS.
-GRAPH_FILE_READERS = {'//packages/daemon:go.mod': {LEGIOND_TEST}, '//packages/daemon:go.sum': {LEGIOND_TEST}}
+GRAPH_FILE_READERS = {
+    '//packages/daemon:go.mod': {LEGIOND_TEST}, '//packages/daemon:go.sum': {LEGIOND_TEST},
+    '//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json': {COMMAND_TEST},
+}
 # Narrower rows for files that a repository rule reads, each of which otherwise selects every test of the graph. A key
 # is a package and a file of it, as changed_inputs gives it, and a value names the targets of the graph that take what
 # the rule reads from the file: a change of the file selects the tests that read one of them.
@@ -243,7 +248,7 @@ RELATED_TESTS = {
     STORE_CHECK: {'legion-store-check_test'},
     DISPATCH_WEB: set().union(*DISPATCH_TEST_INPUTS.values()),
     'packages/claude-envoy': TYPECHECK,
-    'packages/envoy-client': TYPECHECK,
+    'packages/envoy-client': TYPECHECK | {'bun_test_dispatch'},
     'packages/pi-shared': TYPECHECK,
 }
 NAMED_LABELS = {f'//{package}:{name}' for package, names in (*RELATED_TESTS.items(), *MUTANT_READERS.items())
