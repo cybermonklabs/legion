@@ -10695,13 +10695,11 @@ function installRunHooks(
 
   pi.on("agent_start", async (_event, context) => {
     const session = eventSessionID(context);
-    const turn = vars.agentStreamTurn;
-    const isStopped = turn?.stop !== undefined && turn.stop.failure === undefined;
     if (
       !vars.shuttingDown &&
       vars.sessionID !== "" &&
       session !== "" &&
-      (turn?.session !== session || isStopped)
+      vars.agentStreamTurn?.session !== session
     ) {
       settleAgentStreamTurn();
       vars.agentStreamTurn = { id: crypto.randomUUID(), session };
