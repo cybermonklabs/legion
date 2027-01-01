@@ -216,6 +216,8 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h.registerFresh()
 		h.must(RequestDeliver{Claim: h.token, Task: controllerOperatorTask})
 
+		// The fresh session's run stays up for an hour, so its death starts the launch failure count over.
+		h.clock.setNow(h.clock.Now().Add(61 * time.Minute))
 		h.dies()
 		resumes, spawns := h.startsSoFar()
 		h.dies()
@@ -327,6 +329,8 @@ func TestAReplacedControllerSessionGetsNoPreface(t *testing.T) {
 		t.Fatalf("the fresh controller was prompted %q, want the operator's task alone: %q", got, controllerOperatorTask)
 	}
 
+	// The fresh session's run stays up for an hour, so its death starts the launch failure count over.
+	h.clock.setNow(h.clock.Now().Add(61 * time.Minute))
 	h.dies()
 	h.registerFresh()
 	if ready := h.records.of(freshSessionReadyLine); len(ready) != 1 {
@@ -349,6 +353,8 @@ func TestAReplacementControllerGetsTheInterruptionOfItsOwnTask(t *testing.T) {
 	}
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
+	// The fresh session's run stays up for an hour, so its death starts the launch failure count over.
+	h.clock.setNow(h.clock.Now().Add(61 * time.Minute))
 	h.dies()
 	h.registerFresh()
 	resent := h.wantPrompts(base + 2)[base+1]
