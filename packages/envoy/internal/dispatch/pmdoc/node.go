@@ -685,6 +685,12 @@ func (n *Node) EqualWithBlockIDs(o *Node) bool {
 	return equalNode(n, o, func(a, b *Node) bool { return attrsEqual(a.Attrs, b.Attrs) })
 }
 
+// RendersAs reports whether n and o differ at most in the marks that Markdown does not show and in
+// where those cut a text, so that one rendering, its block offsets and its layout hold for both.
+func (n *Node) RendersAs(o *Node) bool {
+	return writtenTree(n, false, false).EqualWithBlockIDs(writtenTree(o, false, false))
+}
+
 func (n *Node) EqualOutsideServerState(o *Node) bool {
 	return equalNode(n, o, attrsEqualOutsideServerState)
 }

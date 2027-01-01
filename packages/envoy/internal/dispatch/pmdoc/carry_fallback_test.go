@@ -23,6 +23,7 @@ func TestAFallenBackPartCarriesIDsAsTheUpdatePairsItsChildren(t *testing.T) {
 		name, live, upload string
 		kept, fresh        []string
 		ids, carried       map[string]string
+		pageIDs            []string
 		stands             map[string]string
 	}{
 		{
@@ -61,6 +62,12 @@ func TestAFallenBackPartCarriesIDsAsTheUpdatePairsItsChildren(t *testing.T) {
 			kept: []string{"0", "2", "4"},
 		},
 		{
+			name: "a repeated heading that a page named between two unique paragraphs that swap",
+			live: "## TBD\n\nX.\n\n## TBD\n\nY.\n\n## TBD\n", upload: "## TBD\n\nY.\n\n## TBD\n\nX.\n\n## TBD\n",
+			pageIDs: []string{"tbd", "tbd-2", "tbd-3"},
+			kept:    []string{"0", "2", "4"},
+		},
+		{
 			name: "a repeated paragraph whose id the store cannot hold is read in place of a gap's copy: the copy keeps the gap's id",
 			live: "P.\n\nSame.\n\nA.\n\nSame.\n\nB.\n\nZ.\n", upload: "A.\n\nSame.\n\nB.\n\nW.\n",
 			ids:     map[string]string{"1": "unstorable\x00id"},
@@ -80,6 +87,9 @@ func TestAFallenBackPartCarriesIDsAsTheUpdatePairsItsChildren(t *testing.T) {
 				t.Fatal(err)
 			}
 			EnsureBlockIDs(live)
+			if row.pageIDs != nil {
+				nameHeadings(live, row.pageIDs...)
+			}
 			for block, path := range blockPaths(live) {
 				if id, set := row.ids[path]; set {
 					block.SetID(id)
@@ -109,6 +119,9 @@ func TestAFallenBackPartCarriesIDsAsTheUpdatePairsItsChildren(t *testing.T) {
 				held, uploaded := liveAt[path], nextAt[path]
 				if uploaded.ID() != held.ID() {
 					t.Errorf("uploaded block %s holds %q, want live block %s's %q", path, uploaded.ID(), path, held.ID())
+				}
+				if got, want := pageIDOf(uploaded), pageIDOf(held); got != want {
+					t.Errorf("uploaded block %s holds the page id %q, want live block %s's %q", path, got, path, want)
 				}
 				if _, certain := row.stands[path]; !certain && stands[held] != nil {
 					t.Errorf("live block %s, which fell back, stands in as an uploaded block", path)

@@ -646,25 +646,40 @@ func TestAnUploadGivesAChangedLeafAFreshID(t *testing.T) {
 	}
 }
 
-func TestAnUploadKeepsAHeadingsOwnID(t *testing.T) {
-	t.Parallel()
-	named := func(tree *Node, ids ...string) *Node {
-		for _, block := range tree.Children {
-			if block.Type == "heading" {
-				attrs := attrsOf[HeadingAttrs](block.Attrs.Core)
-				attrs.ID, ids = Some(ids[0]), ids[1:]
-				block.Attrs.Core = attrs
-			}
+func nameHeadings(tree *Node, ids ...string) *Node {
+	Walk(tree, func(block *Node) bool {
+		if block.Type == "heading" {
+			attrs := attrsOf[HeadingAttrs](block.Attrs.Core)
+			attrs.ID, ids = Some(ids[0]), ids[1:]
+			block.Attrs.Core = attrs
 		}
-		return tree
-	}
-	doc, frag, live := writeLiveDocument(t, named(parsedDoc(t, "# Plan\n\nText.\n\n# Plan\n\nMore.\n\n## Steps\n"), "plan", "plan-2", "steps"))
+		return true
+	})
+	return tree
+}
 
-	after, _ := uploadOver(t, doc, frag, live, "# Plan\n\nText, changed.\n\n# Plan\n\nMore.\n\n## The steps\n")
+func pageIDOf(block *Node) string { return attrsOf[HeadingAttrs](block.Attrs.Core).ID.Value() }
 
-	want := named(cloneNode(after), "plan", "plan-2", "")
-	if !after.EqualWithBlockIDs(want) {
-		t.Errorf("the upload leaves the headings %v, %v and %v, want the ids of the first two", after.Children[0].Attrs.Core, after.Children[2].Attrs.Core, after.Children[4].Attrs.Core)
+func TestAnUploadKeepsBothIDsOfAHeading(t *testing.T) {
+	t.Parallel()
+	doc, frag, live := writeLiveDocument(t, nameHeadings(parsedDoc(t, "# Plan\n\nText.\n\n# Plan\n\n:::callout{}\n## Inside\n:::\n\n## Steps\n"), "plan", "plan-2", "inside", "steps"))
+
+	after, _ := uploadOver(t, doc, frag, live, "# Plan\n\nText, changed.\n\n# Plan\n\n:::callout{}\n## Inside\n:::\n\n## The steps\n")
+
+	before, uploaded := blockChildren(live), blockChildren(after)
+	before, uploaded = append(before, before[3].Children[0]), append(uploaded, uploaded[3].Children[0])
+	for at, held := range before {
+		kept := at != 1 && at != 4
+		if got := uploaded[at].ID() == held.ID(); got != kept {
+			t.Errorf("the %s %q keeps its block id: %t, want %t", held.Type, TextContent(held), got, kept)
+		}
+		want := pageIDOf(held)
+		if !kept {
+			want = ""
+		}
+		if got := pageIDOf(uploaded[at]); got != want {
+			t.Errorf("the %s %q holds the page id %q after the upload, want %q", held.Type, TextContent(held), got, want)
+		}
 	}
 }
 
