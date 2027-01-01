@@ -59,6 +59,7 @@ const (
 	workBlock    = "block"
 	workReadBack = "read-back"
 	workLoad     = "load"
+	workCopy     = "copy"
 )
 
 type editStatement struct {

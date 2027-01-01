@@ -955,6 +955,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A document larger than the limit keeps its full price beside its capped charge, so the cap cannot hide that it must close once unused.
 
 - A document stays open for 30 minutes after an agent's edit (`internal/dispatch/docs/room_idle.go`), and it is the open document itself and no copy, because a copy would have to repeat each rule by which an open one learns of another server's write.
+  Where such a document fails while a page has it open, the open document that takes its place keeps the rest of the 30 minutes.
   A rebuild closes such a document first, because an open one keeps the history that the rebuild replaces: the server that owns the document closes its own when it is asked, and the server that rebuilds closes its own.
   No other server is asked, and each closes its document at the signal that follows the rebuild.
   A read or an edit on a server that the signal has not reached reads the stored head first, so neither shows the old text, and a page does the same but waits at most one second for it.

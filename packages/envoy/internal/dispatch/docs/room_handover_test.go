@@ -408,7 +408,6 @@ func TestAFailedRoomsUpdatesEndOrMoveWithTheRecordThatReplacesIt(t *testing.T) {
 	service.addConnection(artifactID, 11, bob)
 	hold := &roomHold{}
 	browser := &struct{ name string }{"bob's browser"}
-	service.keepOpen(state)
 	dropped := []byte("the update the failure dropped")
 	droppedCredit := service.creditContentChange(artifactID, browser, hold, nil)
 	service.queueUpdateClass(artifactID, dropped,
@@ -442,11 +441,7 @@ func TestAFailedRoomsUpdatesEndOrMoveWithTheRecordThatReplacesIt(t *testing.T) {
 	}
 	successor.mu.Lock()
 	pending, appends = successor.pendingUpdates, successor.durableAppends.Load()
-	keeps := successor.keptAtLocked(service.roomIdleClock.Now())
 	successor.mu.Unlock()
-	if !keeps {
-		t.Error("the record that replaced the failed room lets its document close with its last use, want the document open for 30 minutes after the agent's edit")
-	}
 	if pending != 1 || appends != 1 {
 		t.Fatalf("the record that replaced the failed room counts %d pending updates and %d appends, want 1 and 1: the update the room's persistence never took, and no other", pending, appends)
 	}

@@ -859,7 +859,7 @@ func (s *Service) publishLiveWrite(write *liveWrite) (published publishedWrite, 
 	}
 	write.releaseFork()
 	if write.keepsOpen && len(write.updates) > 0 {
-		s.keepOpen(write.state)
+		s.keepOpen(write.artifactID)
 	}
 	held := s.roomHeld(write.artifactID)
 	if live := s.srv.GetDoc(write.artifactID); live != nil && !s.roomAtGeneration(write.artifactID, live, write.generation) {

@@ -80,6 +80,42 @@ func TestAPersonsEditDoesNotKeepItsDocumentOpen(t *testing.T) {
 	}
 }
 
+func TestADocumentThatFailsStaysOpenForTheRestOfItsTime(t *testing.T) {
+	t.Parallel()
+	for name, beforeItsPublish := range map[string]bool{
+		"after the edit": false,
+		"between the edit's commit and its publish": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const page = 7
+			database := storetest.Open(t)
+			id := createDocuments(t, database, 1)[0]
+			service, idle := newIdleClockService(t, database)
+			openByRead(t, service, id)
+			service.addConnection(id, page, model.Actor{Kind: "user", ID: "bob"})
+			fails := sync.OnceFunc(func() {
+				service.failRoom(id, errors.New("the document failed"))
+				testwait.Until(t, "the failed document to close", func() (error, bool) {
+					failure := service.roomFailure(id)
+					return failure, failure == nil
+				})
+			})
+			if beforeItsPublish {
+				service.beforePublish = func(*liveWrite) { fails() }
+			}
+			appendAs(t, service, id, editingAgent)
+			fails()
+			openByRead(t, service, id)
+			service.removeConnection(id, page)
+			idle.Advance(29 * time.Minute)
+			requireOpen(t, service, id, "29 minutes after the edit")
+			idle.Advance(2 * time.Minute)
+			requireClosed(t, service, id, "31 minutes after the edit")
+		})
+	}
+}
+
 func editWithVersion(t *testing.T, service *Service, artifactID, markdown string) {
 	t.Helper()
 	if err := joinedWrite(service, func(ctx context.Context) error {
