@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 )
 
@@ -41,6 +42,9 @@ Writes to the scratch repository.`,
 		})
 		fs.Int64Var(&o.stackTarget.AppID, "merge-bot-app-id", 0, "GitHub App ID of the bot and reviewer")
 		fs.StringVar(&o.stackTarget.CheckName, "merge-bot-check", "", "required check name posted by the bot")
+		fs.Int64Var(&o.stackTarget.CIAppID, "ci-app-id", 0, "GitHub App ID that posts ci")
+		fs.Int64Var(&o.stackTarget.WindowAppID, "window-app-id", 0, "GitHub App ID that posts the window's check, the check --window-check names")
+		fs.StringVar(&o.stackTarget.WindowCheck, "window-check", checknames.MergeWindowCheck, "the name of the window's check")
 		fs.StringVar(&o.stackTarget.MainRef, "main-ref", "", "default branch of the scratch repository")
 		fs.StringVar(&o.stackTarget.ProductionRepo, "production-repo", "", "the operator's production repository, owner/repository, which the run refuses to write to")
 		fs.Func("profile", "cutover (the default): linear history, squash alone, one approving review with a code owner's review, and the configured check from its App", func(profile string) error {
@@ -82,6 +86,9 @@ Writes to the scratch repository.`,
 		return validateReplayArguments(fs,
 			replayArgument{"merge-bot-app-id", t.AppID > 0, "be a positive GitHub App ID"},
 			replayArgument{"merge-bot-check", strings.TrimSpace(t.CheckName) != "", "name the required check"},
+			replayArgument{"ci-app-id", t.CIAppID > 0, "be a positive GitHub App ID"},
+			replayArgument{"window-app-id", t.WindowAppID > 0, "be a positive GitHub App ID"},
+			replayArgument{"window-check", strings.TrimSpace(t.WindowCheck) != "", "name the window's check"},
 			replayArgument{"main-ref", validStackMainRef(t.MainRef), "name a literal branch without refs/heads/"},
 			replayArgument{"production-repo", repoName.MatchString(t.ProductionRepo), "name the operator's production repository as owner/repository"},
 		)
@@ -101,6 +108,9 @@ Writes to the scratch repository.`,
 		}{
 			{"merge-bot-app-id", strconv.FormatInt(target.AppID, 10), strconv.FormatInt(flags.AppID, 10), target.AppID != 0},
 			{"merge-bot-check", target.CheckName, flags.CheckName, target.CheckName != ""},
+			{"ci-app-id", strconv.FormatInt(target.CIAppID, 10), strconv.FormatInt(flags.CIAppID, 10), target.CIAppID != 0},
+			{"window-app-id", strconv.FormatInt(target.WindowAppID, 10), strconv.FormatInt(flags.WindowAppID, 10), target.WindowAppID != 0},
+			{"window-check", target.WindowCheck, flags.WindowCheck, target.WindowCheck != ""},
 			{"main-ref", target.MainRef, flags.MainRef, target.MainRef != ""},
 		} {
 			if field.hasRecord && suppliedFlag(fs, field.name) && field.supplied != field.recorded {
@@ -127,6 +137,18 @@ func (t githubStackTarget) validate() error {
 		return errors.New("--main-ref must name the scratch repository's default branch")
 	case !validStackMainRef(t.MainRef):
 		return errors.New("--main-ref must name a literal branch without refs/heads/")
+	case t.CIAppID <= 0:
+		return errors.New("--ci-app-id must be a positive GitHub App ID")
+	case t.WindowAppID <= 0:
+		return errors.New("--window-app-id must be a positive GitHub App ID")
+	case strings.TrimSpace(t.WindowCheck) == "":
+		return errors.New("--window-check must name the window's check")
+	case t.WindowCheck == t.CheckName:
+		return fmt.Errorf("--window-check names %s, the check --merge-bot-check names, not the window's", t.WindowCheck)
+	case t.WindowCheck == stackCICheck:
+		return errors.New("--window-check names ci, not the window's check")
+	case t.CheckName == stackCICheck:
+		return errors.New("--merge-bot-check names ci, not the bot's check")
 	}
 	return nil
 }
@@ -158,6 +180,9 @@ func recordedStackTarget(r *githubStackRecord, o options) (githubStackTarget, er
 		t = *r.Target
 		t.AppID = cmp.Or(t.AppID, flags.AppID)
 		t.CheckName = cmp.Or(t.CheckName, flags.CheckName)
+		t.CIAppID = cmp.Or(t.CIAppID, flags.CIAppID)
+		t.WindowAppID = cmp.Or(t.WindowAppID, flags.WindowAppID)
+		t.WindowCheck = cmp.Or(t.WindowCheck, flags.WindowCheck)
 		t.MainRef = cmp.Or(t.MainRef, flags.MainRef)
 		t.ProductionRepo = cmp.Or(t.ProductionRepo, flags.ProductionRepo)
 	}

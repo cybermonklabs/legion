@@ -7,12 +7,19 @@ import (
 
 const stackProfileCutover = "cutover"
 
+// stackCICheck is the name of ci, the check whose App --ci-app-id names.
+const stackCICheck = "ci"
+
 // githubStackTarget holds the operator's settings for a run: the App whose bot user posts the
-// check and merges, the check's name, the scratch repository's default branch, and the production
-// repository that the run refuses to write to.
+// check and merges, the check's name, the App that posts ci, the App that posts the window's check
+// and that check's name, the scratch repository's default branch, and the production repository
+// that the run refuses to write to.
 type githubStackTarget struct {
 	AppID          int64  `json:"app_id"`
 	CheckName      string `json:"check_name"`
+	CIAppID        int64  `json:"ci_app_id"`
+	WindowAppID    int64  `json:"window_app_id"`
+	WindowCheck    string `json:"window_check"`
 	MainRef        string `json:"main_ref"`
 	ProductionRepo string `json:"production_repo"`
 }

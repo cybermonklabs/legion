@@ -203,13 +203,15 @@ func (s *stackStandIn) resolve(a *standAsync) {
 
 // standTarget is the operator the stand-in serves unless a test names another: legion's own
 // settings, which the recorded fixtures under testdata/github-stack were read under.
-var standTarget = githubStackTarget{AppID: 5341240, CheckName: "merge-bot", MainRef: "main", ProductionRepo: "cybermonklabs/legion"}
+var standTarget = githubStackTarget{AppID: 5341240, CheckName: "merge-bot", CIAppID: 15368, WindowAppID: 5341305, WindowCheck: "merge-window", MainRef: "main", ProductionRepo: "cybermonklabs/legion"}
 
 // standProductionID is the GitHub id the stand-in gives the production repository.
 const standProductionID = 1146927990
 
 func (t githubStackTarget) flags() []string {
-	return []string{"--merge-bot-app-id", strconv.FormatInt(t.AppID, 10), "--merge-bot-check", t.CheckName, "--main-ref", t.MainRef, "--production-repo", t.ProductionRepo}
+	return []string{"--merge-bot-app-id", strconv.FormatInt(t.AppID, 10), "--merge-bot-check", t.CheckName,
+		"--ci-app-id", strconv.FormatInt(t.CIAppID, 10), "--window-app-id", strconv.FormatInt(t.WindowAppID, 10), "--window-check", t.WindowCheck,
+		"--main-ref", t.MainRef, "--production-repo", t.ProductionRepo}
 }
 
 // probeRefusal is GitHub's refusal of a merge whose required check the configured App has not
