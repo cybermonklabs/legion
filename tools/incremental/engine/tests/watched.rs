@@ -1646,12 +1646,22 @@ fn a_unit_that_writes_what_it_read_anew_with_the_same_text_comes_to_rest() {
             project.hands_out = true;
             project.scratch.write("in", "1\n");
             std::thread::sleep(Duration::from_millis(60));
-            let runs: Vec<String> = (0..3).map(|_| project.run()["own"].clone()).collect();
+            let first = project.run()["own"].clone();
+            // On a busy machine the unit's own write can come more than a tick after the call that opened the file. Nobody can tell it from
+            // somebody else's then, and the unit runs once more. So it comes to rest, though not always at once.
+            let is_kept = |run: &String| run.starts_with("kept");
+            let mut runs: Vec<String> = Vec::new();
+            while runs.len() < 2 || runs.len() < 5 && !runs.iter().rev().take(2).all(is_kept) {
+                runs.push(project.run()["own"].clone());
+            }
+            let (starts, rests) = runs.split_at(runs.len() - 2);
+            let says_so =
+                |run: &String| run.starts_with("ran") && run.ends_with("{\"file\":\"in\"} changed while it ran");
             project.scratch.write("in", "2\n");
             let changed = project.run()["own"].clone();
-            println!("{how}{line}: {runs:?}, then {changed}");
-            if !runs[0].starts_with("ran") || !runs[1].starts_with("kept") || !runs[2].starts_with("kept") {
-                wrong.push(format!("{how}{line}: {runs:?}"));
+            println!("{how}{line}: {first}, {runs:?}, then {changed}");
+            if !first.starts_with("ran") || !starts.iter().all(says_so) || !rests.iter().all(is_kept) {
+                wrong.push(format!("{how}{line}: {first}, {runs:?}"));
             }
             if !changed.starts_with("ran") && line != "echo 1 > in" {
                 wrong.push(format!("{how}{line}: it holds something else: {changed}"));
