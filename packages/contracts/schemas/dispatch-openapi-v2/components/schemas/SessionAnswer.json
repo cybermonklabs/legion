@@ -106,6 +106,10 @@
         "type"
       ],
       "type": "object"
+    },
+    "withdrawn_at": {
+      "format": "date-time",
+      "type": "string"
     }
   },
   "required": [

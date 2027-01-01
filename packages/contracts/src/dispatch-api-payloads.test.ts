@@ -137,7 +137,8 @@ describe("an ask event reads the same with and without the document of its quest
 
   test("the written ask.opened event includes the complete withdrawn answer", () => {
     const payload = { ...opened, withdrawn_answer: answered.answer };
-    expect(WrittenAskEventPayloadSchema.parse(payload)).toEqual(payload);
+    const parsed: unknown = WrittenAskEventPayloadSchema.parse(payload);
+    expect(parsed).toEqual(payload);
   });
 
   test("the inbound ask.opened event preserves the complete withdrawn answer", () => {
