@@ -910,7 +910,7 @@ func TestReaderResendStartsFreshOnAListenerWithOldRetryState(t *testing.T) {
 	}
 	deliver(first, original, settlement{operation: "confirm"})
 	written := testwait.Receive(t, "the first listener to set aside the original", failed)
-	if written.Attributes[delivery.AttrFailure] != delivery.FailureRetryExpired {
+	if written.Attributes[delivery.AttrFailure] != "retry_time_exceeded" {
 		t.Fatalf("failed queue reason = %q, want retry_time_exceeded", written.Attributes[delivery.AttrFailure])
 	}
 	resent := testMessage("stalled", "push", start)

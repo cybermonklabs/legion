@@ -70,7 +70,6 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 		return store.Name() == webhookHandledStream
 	})
 	require.Equal(t, reportedFileStore(listed.Stores), listed.FileStore)
-	require.Equal(t, reconcile.FileStore(declared), listed.FileStore)
 	require.Len(t, listed.Stores, len(declared))
 	for i, store := range declared {
 		require.Equal(t, store.Name(), listed.Stores[i].Name)

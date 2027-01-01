@@ -2372,7 +2372,7 @@ The listener writes no mark and counts no delivery outcome before that warm-up r
 | `envoy.session_start` | listener | `session`, `how` (`registered`) |
 | `envoy.session_end` | listener | `session`, `how` (`clean_stop`, `reaped` or `lapsed`) |
 | `envoy.role_send` | listener, Dispatch | `path` (`publish`, `send`, `core_lane`, `role_service` or `outbox`), `role`, `caller_class`, `caller`; for `outbox` also `event_id`, `role_route` and `actor` |
-| `envoy.jetstream_api_error` | all four | `family`, `code`, `caller` |
+| `envoy.jetstream_api_error` | listener, Dispatch, role service, daemon | `family`, `code`, `caller` |
 
 ### Delivery outcomes
 

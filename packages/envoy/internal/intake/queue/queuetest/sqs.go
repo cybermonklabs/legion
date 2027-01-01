@@ -36,7 +36,9 @@ func NewSQS(t testing.TB, now func() time.Time, hook Hook) *Fixture {
 	}
 	f := &Fixture{queues: make(map[string][2]string), hook: hook}
 	store := &sqsFixture{now: now, queues: make(map[string][]*sqsFixtureMessage), fixture: f}
-	server := httptest.NewServer(store)
+	server := httptest.NewUnstartedServer(store)
+	server.Config.SetKeepAlivesEnabled(false)
+	server.Start()
 	t.Cleanup(server.Close)
 	f.env = []string{
 		"AWS_REGION=" + sqsRegion,
