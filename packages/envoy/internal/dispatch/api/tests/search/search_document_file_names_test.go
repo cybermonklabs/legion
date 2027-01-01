@@ -3,6 +3,7 @@
 package search_test
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -83,7 +84,9 @@ func searchHitsNamedOf(body displaymodel.SearchResponse) string {
 // themselves in their texts, so the keyword list has hits of its own. The documents' own issues
 // hold no word of their names: an issue that is a hit stands directly above the highest of its own
 // documents, a rule of its own. For each form of each name, a keyword-only search lists a document
-// whose name no other document has in its first three.
+// whose name no other document has in its first three. `Quokka .md` has a space before its ending:
+// its stored name is `quokka`, and a search reads the name so too. `pelican-tide-tables.markdown`
+// has the longer ending. Neither text holds a word of its name.
 // Of documents with the same name, the one that the keyword score ranks higher comes first, and the
 // newest comes first among equals, so a keyword-only search lists that one in its first three and
 // the others after it: of two vault-rotation-notes.md, the older one, whose text writes the name
@@ -112,9 +115,11 @@ func TestADocumentIsFoundByItsFileName(t *testing.T) {
 	oldest := create(home, "orrery-sextant-log", "# Bearings\n\nTaken at dawn.\n")
 	older := create(other, "orrery-sextant-log", "# Bearings\n\nTaken at noon.\n")
 	newest := create(third, "orrery-sextant-log", "# Bearings\n\nTaken at dusk.\n")
+	spaced := create(home, "Quokka ", "# Notes\n\nKept for the record.\n")
+	tables := testserver.CreateIssueDocument(t, handler, home, "pelican-tide-tables.markdown", "# Tables\n\nKept for the record.\n").ID
 	shared := []struct {
-		stem string
-		ids  []string
+		stem, ending string
+		ids          []string
 	}{
 		{stem: "lq73-reindex-playbook", ids: []string{runbook}},
 		{stem: "lantern-and-gate-design", ids: []string{lantern}},
@@ -123,6 +128,8 @@ func TestADocumentIsFoundByItsFileName(t *testing.T) {
 		{stem: "harbor-ideas-tern", ids: []string{ideas}},
 		{stem: "vault-rotation-notes", ids: []string{worded, unworded}},
 		{stem: "orrery-sextant-log", ids: []string{newest, older, oldest}},
+		{stem: "Quokka ", ids: []string{spaced}},
+		{stem: "pelican-tide-tables", ending: ".markdown", ids: []string{tables}},
 	}
 	for _, issue := range []struct{ title, spec string }{
 		{"Reindex the lq73 table", "Follow lq73-reindex-playbook.md and lq73_reindex_playbook.md: the lq73 reindex playbook says reindex, then check the playbook again."},
@@ -136,7 +143,7 @@ func TestADocumentIsFoundByItsFileName(t *testing.T) {
 	}
 	apitest.DrainSearchItems(t, t.Context(), database)
 	for _, name := range shared {
-		for _, q := range fileNameForms(name.stem, ".md") {
+		for _, q := range fileNameForms(name.stem, cmp.Or(name.ending, ".md")) {
 			for _, mode := range []string{"true", "false"} {
 				body := apitest.SearchResponse(t, handler, url.Values{"q": {q}, "project": {project}, "keywords_only": {mode}}.Encode())
 				hits := searchHitsOf(body)
@@ -152,34 +159,6 @@ func TestADocumentIsFoundByItsFileName(t *testing.T) {
 				case mode == "true" && !slices.IsSorted(places):
 					t.Errorf("keywords_only=%s: q=%s answers %s; want the documents in the order %v", mode, q, searchHitsNamedOf(body), name.ids)
 				}
-			}
-		}
-	}
-}
-
-// A document whose name has a space before its ending, `Quokka .md`, is stored under the name
-// `quokka`, and a search that writes the name as the document does reads it so too and finds the
-// document by that name, with quotes and without. A name that ends in `.markdown` is found by its
-// whole name, also in quotes. Neither document's text holds a word of its name, so only the names
-// can find them.
-func TestANameWithASpaceBeforeItsEndingFindsItsDocument(t *testing.T) {
-	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
-	const project = "RENDING"
-	home := apitest.CreateInteractionIssue(t, handler, project, "Desk work", "The plan for the desk.").Key
-	spaced := testserver.CreateIssueDocument(t, handler, home, "Quokka .md", "# Notes\n\nKept for the record.\n").ID
-	tables := testserver.CreateIssueDocument(t, handler, home, "pelican-tide-tables.markdown", "# Tables\n\nKept for the record.\n").ID
-	apitest.DrainSearchItems(t, t.Context(), database)
-	for _, c := range []struct{ q, id string }{
-		{"Quokka .md", spaced},
-		{`"Quokka .md"`, spaced},
-		{"pelican-tide-tables.markdown", tables},
-		{`"pelican-tide-tables.markdown"`, tables},
-	} {
-		for _, mode := range []string{"true", "false"} {
-			body := apitest.SearchResponse(t, handler, url.Values{"q": {c.q}, "project": {project}, "keywords_only": {mode}}.Encode())
-			if !slices.Contains(searchHitsOf(body), "document/"+c.id) {
-				t.Errorf("keywords_only=%s: q=%s answers %s; want document/%s", mode, c.q, searchHitsNamedOf(body), c.id)
 			}
 		}
 	}
