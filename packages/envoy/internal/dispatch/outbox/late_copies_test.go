@@ -189,9 +189,9 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		run  func(t *testing.T, scene *laneScene, holds *clocktest.Fake) (copied []model.Event)
+		run  func(t *testing.T, scene *laneScene, holds *clocktest.Fake, recorded bool) (copied []model.Event)
 	}{
-		{"fenced: the next process publishes, then the held answer goes on", func(t *testing.T, scene *laneScene, _ *clocktest.Fake) []model.Event {
+		{"fenced: the next process publishes, then the held answer goes on", func(t *testing.T, scene *laneScene, _ *clocktest.Fake, _ bool) []model.Event {
 			var run *laneScan
 			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() { run = scene.scan(t) })
 			scene.takeTheRouteAway(t)
@@ -203,7 +203,7 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			scene.recordLate(t)
 			return written
 		}},
-		{"fenced: the held answer goes on, then the next process publishes and keeps its hold", func(t *testing.T, scene *laneScene, holds *clocktest.Fake) []model.Event {
+		{"fenced: the held answer goes on, then the next process publishes and keeps its hold", func(t *testing.T, scene *laneScene, holds *clocktest.Fake, _ bool) []model.Event {
 			scene.outbox.holdClock = holds
 			atRest := restReading(t, scene.outbox)
 			scene.serveAnEmptyLane(t)
@@ -238,7 +238,7 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			}
 			return written
 		}},
-		{"fenced: the first process's pass ends by its hold's deadline with one more copy to go", func(t *testing.T, scene *laneScene, _ *clocktest.Fake) []model.Event {
+		{"fenced: the first process's pass ends by its hold's deadline with one more copy to go", func(t *testing.T, scene *laneScene, _ *clocktest.Fake, recorded bool) []model.Event {
 			scene.outbox.deps.LaneWindow = 4
 			var hold endingHold
 			run := &laneScan{done: make(chan struct{})}
@@ -258,12 +258,15 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			next, taken := scene.successorOffTheProxy(t)
 			next.publishAsTheNextHolder(t, taken, written)
 			scene.recordLate(t)
+			if recorded {
+				return written
+			}
 			if named := scene.timesNamed(t, unsent); named[0] != 0 {
 				t.Errorf("event %d names the session, though its copy never went", unsent[0].ID)
 			}
 			return copied
 		}},
-		{"lost: the first process's record fails and it keeps the hold", func(t *testing.T, scene *laneScene, _ *clocktest.Fake) []model.Event {
+		{"lost: the first process's record fails and it keeps the hold", func(t *testing.T, scene *laneScene, _ *clocktest.Fake, _ bool) []model.Event {
 			lapseHold(t, scene.database, scene.outbox.instance)
 			failing := &failingRead{fragment: "event_record_hold", failed: make(chan struct{})}
 			deps := scene.outbox.deps
@@ -282,7 +285,7 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			scene.assertPublishedWithoutAttempts(t, written)
 			return written
 		}},
-		{"refused: the database refuses the first process's record for its data and it keeps the hold", func(t *testing.T, scene *laneScene, _ *clocktest.Fake) []model.Event {
+		{"refused: the database refuses the first process's record for its data and it keeps the hold", func(t *testing.T, scene *laneScene, _ *clocktest.Fake, _ bool) []model.Event {
 			refused := scene.refuseTheFirstRecord(t)
 			scene.serveAnEmptyLane(t)
 			turn := scene.outbox.hold.Load()
@@ -301,10 +304,15 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 		for _, mode := range deliveryWriteModes() {
 			t.Run(row.name+", "+mode, func(t *testing.T) {
 				t.Parallel()
-				holds := clocktest.New(time.Now())
-				scene := newLaneSceneIn(t, mode, envoybustest.WithWindowClock(holds))
-				copied := row.run(t, scene, holds)
-				scene.requireNamedOnce(t, copied)
+				withAndWithoutRecordedRecipients(t, func(t *testing.T, recorded bool) {
+					holds := clocktest.New(time.Now())
+					scene := newLaneSceneIn(t, mode, envoybustest.WithWindowClock(holds))
+					if !recorded {
+						scene.broker.LeaveRecipients()
+					}
+					copied := row.run(t, scene, holds, recorded)
+					scene.requireNamedOnce(t, copied)
+				})
 			})
 		}
 	}
@@ -446,14 +454,19 @@ func TestALateCopyIsListedThoughTheCatchUpPassWentByItsEvent(t *testing.T) {
 	for _, mode := range deliveryWriteModes() {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
-			requireListedPastTheCatchUpPass(t, mode)
+			withAndWithoutRecordedRecipients(t, func(t *testing.T, recorded bool) {
+				requireListedPastTheCatchUpPass(t, mode, recorded)
+			})
 		})
 	}
 }
 
-func requireListedPastTheCatchUpPass(t *testing.T, mode string) {
+func requireListedPastTheCatchUpPass(t *testing.T, mode string, recorded bool) {
 	t.Helper()
 	scene := newLaneSceneIn(t, mode)
+	if !recorded {
+		scene.broker.LeaveRecipients()
+	}
 	var run *laneScan
 	written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() { run = scene.scan(t) })
 	var copied []string
@@ -465,8 +478,12 @@ func requireListedPastTheCatchUpPass(t *testing.T, mode string) {
 	next, hold := scene.successorOffTheProxy(t)
 	next.publishAsTheNextHolder(t, hold, written)
 	scene.catchUpTheRecipientsPast(t, written[len(written)-1].ID)
-	if listed := listedToTheReader(t, scene.database); len(listed) != 0 {
-		t.Fatalf("setup: before its late copies are recorded the session's answers list %v, want none", listed)
+	before := []string{}
+	if recorded {
+		before = copied
+	}
+	if listed := listedToTheReader(t, scene.database); !slices.Equal(listed, before) {
+		t.Fatalf("before its late copies are recorded the session's answers list %v, want %v", listed, before)
 	}
 	answer()
 	scene.requireFenced(t, run)
@@ -488,7 +505,7 @@ func TestALateCopyLeavesOneRowOfACommentOrAPersonsWordsWhereItsWriteRecordedNone
 
 func requireOneRowOfALateCopy(t *testing.T, mode string) {
 	t.Helper()
-	database, broker := storetest.Open(t), events.NewBroker()
+	database, broker := storetest.Open(t), events.NewBroker().LeaveRecipients()
 	deliveryWriteActivate(t, database, mode)
 	seedIssue(t, database, "T-1", nil)
 	deps := New(Deps{Store: database}).deps
@@ -736,7 +753,7 @@ func TestAFullReadListsALateCopyOnce(t *testing.T) {
 
 func requireLateCopyInAFullRead(t *testing.T, mode string) {
 	t.Helper()
-	database, broker := storetest.Open(t), events.NewBroker()
+	database, broker := storetest.Open(t), events.NewBroker().LeaveRecipients()
 	deliveryWriteActivate(t, database, mode)
 	seedIssue(t, database, "T-1", nil)
 	deps := New(Deps{Store: database}).deps

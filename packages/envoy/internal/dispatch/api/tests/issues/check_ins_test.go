@@ -549,7 +549,7 @@ func TestACheckInChangeAndRemovalReachTheSameSessionsWithRecipientsAtCommit(t *t
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			f := newCheckInFixtureServing(t, checkInStart, testserver.TestServerOptions{RecipientsAtCommit: test.stored})
+			f := newCheckInFixtureServing(t, checkInStart, testserver.TestServerOptions{RecipientsByLookup: !test.stored})
 			view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
 			target := checkInTarget(f.Issue)
 			requireStatus(t, "change the assigned session", f.send(t, http.MethodPut, target,

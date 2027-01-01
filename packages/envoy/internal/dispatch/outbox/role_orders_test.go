@@ -426,18 +426,28 @@ func TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARouteAfterALostAnswe
 
 var ordersPlayed = orderCounts{ofMessages: 1208, besideFollower: 470, besideFollowerLost: 737, besideRoute: 470, besideRouteLost: 737, beforeFollower: 568, beforeFollowerLost: 743, beforeRoute: 568, beforeRouteLost: 737, endedFollower: 569, endedFollowerLost: 738, endedRoute: 568, endedRouteLost: 737}
 
-// playEveryOrder plays the orders of part side by side in a few worlds. It fails where another number of orders
-// ran, or where a reason leaves out or a limit excuses another number than it says, so that no change of them
-// takes orders away unseen.
+// playEveryOrder plays the orders of part side by side in a few worlds, with the comment's recipients recorded by
+// its write and with them left to the outbox. It fails where another number of orders ran, or where a reason leaves
+// out or a limit excuses another number than it says, so that no change of them takes orders away unseen.
 func playEveryOrder(t *testing.T, part orderPart) {
 	t.Helper()
-	const worlds = 4
 	orders, left := everyOrder(part)
 	for index, row := range impossibleOrders {
 		if want := row.orders[part]; left[index] != want {
 			t.Errorf("%d orders are left out, want %d: %s", left[index], want, row.why)
 		}
 	}
+	for name, byLookup := range map[string]bool{"recorded": false, "looked up": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			playOrders(t, part, orders, byLookup)
+		})
+	}
+}
+
+func playOrders(t *testing.T, part orderPart, orders []order, byLookup bool) {
+	t.Helper()
+	const worlds = 4
 	var mu sync.Mutex
 	ran, limits := 0, map[string]int{}
 	began := time.Now()
@@ -445,7 +455,7 @@ func playEveryOrder(t *testing.T, part orderPart) {
 		for first := range worlds {
 			t.Run(fmt.Sprint(first+1), func(t *testing.T) {
 				t.Parallel()
-				world := newOrderWorld(t)
+				world := newOrderWorld(t, byLookup)
 				for index := first; index < len(orders); index += worlds {
 					wrong := world.run(t, orders[index])
 					mu.Lock()
