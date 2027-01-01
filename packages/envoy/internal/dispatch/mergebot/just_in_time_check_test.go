@@ -2,7 +2,10 @@ package mergebot_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func holdNewStagings(r *stagingRig) {
@@ -85,16 +90,34 @@ func TestLandingConflictExceptionKeepsAnUnreadWindowDecision(t *testing.T) {
 	s := w.readiness.Snapshot
 	s.PullRequests = []mergewindow.PullRequest{subject, peer, other}
 	s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{9: {Take: true}, 3: {Unread: peer.Rank.Unread}}}
-	answers := mergewindow.Answers{}
-	for _, q := range mergewindow.Needed(s) {
-		verdict := conflicts.VerdictClean
-		if q.Head == pr.Head {
-			verdict = conflicts.VerdictChangeConflictsBase
+	worker := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+		var request conflicts.Request
+		if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
+			t.Errorf("decode conflict request: %v", err)
+			rw.WriteHeader(http.StatusBadRequest)
+			return
 		}
-		key := mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
-		answers[key] = conflicts.Answer{Question: q, Verdict: verdict, Method: conflicts.MethodVersion}
-	}
-	window := mergewindow.Evaluate(s, answers)
+		response := conflicts.Response{}
+		for _, q := range request.Questions {
+			verdict := conflicts.VerdictClean
+			if q.Head == pr.Head {
+				verdict = conflicts.VerdictChangeConflictsBase
+			}
+			response.Answers = append(response.Answers, conflicts.Answer{Question: q, Verdict: verdict, Method: conflicts.MethodVersion})
+		}
+		if err := json.NewEncoder(rw).Encode(response); err != nil {
+			t.Errorf("encode conflict response: %v", err)
+		}
+	}))
+	t.Cleanup(worker.Close)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	s.Repo = mergewindowtest.Repo
+	h.Evaluator.Rules = nil
+	h.Evaluator.Worker = conflicts.NewClient(worker.URL, worker.Client())
+	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
+	var window mergewindow.Evaluation
+	h.Evaluator.OnEvaluation = func(_ context.Context, _ string, _ mergewindow.Snapshot, e mergewindow.Evaluation) { window = e }
+	h.Pass()
 	if !slices.ContainsFunc(window.Heads, func(h mergewindow.HeadVerdict) bool {
 		return h.Head == pr.Head && h.Conclusion == "action_required" && slices.ContainsFunc(h.PullRequests, func(v mergewindow.PullRequestVerdict) bool {
 			return v.Number == 1 && v.Kind == mergewindow.ConflictsWithBase
