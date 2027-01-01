@@ -399,6 +399,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The two spellings of a topic share the later of their two times, and each task subagent's follow has its own.
   The agent's own follow counts from its ask, also where the topic had a later time before, since the clock can have been set back.
   Where a start or a role follows the topic once more, the later of the two times counts, and one that lies ahead of the clock counts as now.
+  The native path saves no relay position, so at a start the time comes from the saved line with the name that the agent used (`lastAskAt` of `savedFollows`).
+  That line counts for each topic that the name stands for, and the time in a relay position counts where it is later.
+  A topic that only a role or Envoy's list brought has no such line, so an older request still ends it after a start.
   A move to another session, but not a fork, forgets the times of the follows (`forgetFollowTimes`), since the next session restores its own.
 
 - Handled identities stay for the conversation's lifetime without count eviction.

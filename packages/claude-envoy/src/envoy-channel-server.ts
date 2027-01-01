@@ -277,6 +277,7 @@ import {
 import {
   claudeRecordReplay,
   claudeRecordStateWriter,
+  type RestoredFollows,
   takeOverClaudeRecords,
 } from "./claude-record-takeover"
 import {
@@ -4193,7 +4194,7 @@ function installRecordRestore(
   const restoreRecords = async (
     config: NonNullable<DispatchSessionOptions["hostRecords"]>,
     sessionId: string,
-  ): Promise<ReplayStateFile | undefined> => {
+  ): Promise<RestoredFollows | undefined> => {
     const binding = { sessionId, journalId: sessionId }
     const left = vars.replayWriters.get(sessionId)
     if (openedFor !== sessionId) outages.get(sessionId)?.sessionChanged()
@@ -4346,7 +4347,7 @@ function installRecordRestore(
       ])
       if (isLate) void moving.then(() => recordDelivery?.showOwed()).catch(() => undefined)
     }
-    const replay = left?.state() ?? claudeRecordReplay(view)
+    const replay = { ...claudeRecordReplay(view), ...left?.state() }
     followRecords(active, view, replay, left?.idle())
     return replay
   }
@@ -4375,7 +4376,7 @@ function installDeliveryOpening(
     releaseAtListener,
     restoreRecords,
   } = scope
-  const restoreReplay = async (sessionId: string): Promise<ReplayStateFile> => {
+  const restoreReplay = async (sessionId: string): Promise<RestoredFollows> => {
     const unsaved = vars.replayWriters.get(sessionId)
     if (unsaved !== undefined) {
       vars.stateWriter = unsaved
@@ -4409,7 +4410,8 @@ function installDeliveryOpening(
       if (userTopics.has(topic)) continue
       userTopics.add(topic)
       followedTopics.follow(topic)
-      topicTurns.follow([topic], replay.consumer?.follows[saved] ?? 0)
+      const since = replay.consumer?.follows[saved] ?? 0
+      topicTurns.follow([topic], Math.max(since, replay.lastAskAt?.get(topic) ?? 0))
     }
     userTopics.ask(replay.state?.asked ?? [])
     vars.unopened = {
@@ -4445,12 +4447,13 @@ function installDeliveryOpening(
     if (vars.recorded === undefined) return { follow: [], unfollow: [] }
     const view = await vars.recorded.read()
     const wishes = unlistedWishes(view)
+    const { asked, lastAskAt } = savedFollows(view)
     for (const topic of wishes.follow) {
-      if (!userTopics.has(topic)) topicTurns.follow([topic], 0)
+      if (!userTopics.has(topic)) topicTurns.follow([topic], lastAskAt.get(topic) ?? 0)
       userTopics.add(topic)
       followedTopics.follow(topic)
     }
-    userTopics.ask(savedFollows(view).asked)
+    userTopics.ask(asked)
     return wishes
   }
 
