@@ -2,10 +2,25 @@
  * reason into the tree the card draws, resolves each reference's title and the live session's name,
  * and decides which closed asks the Inbox lists as Reply rows
  */
-import { answerAsk, createAsk, createComment, editAsk, resolveAsk } from "./api";
+import {
+  answerAsk,
+  createAsk,
+  createComment,
+  createIssueArtifact,
+  editAsk,
+  requestApproval,
+  resolveAsk,
+  withOpenedAsk,
+} from "./api";
 import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
-import { expectReadsReferences, readingText, seedReadingWorld } from "./reading-rows";
+import {
+  expectReadsReferences,
+  readingQuestionBlock,
+  readingText,
+  scopedTo,
+  seedReadingWorld,
+} from "./reading-rows";
 import { RENDERED_BODY } from "./reference-surfaces";
 import { expect, test } from "./test";
 
@@ -94,6 +109,43 @@ test("answered-ask: an answered ask's question and answer draw every form of a s
   await expect(bodies).toHaveCount(2);
   await expectReadsReferences(bodies.first(), world, "link");
   await expectReadsReferences(bodies.last(), world, "link");
+});
+
+// SLOW(>=2s): a database reset, the reading world, a document's approval request answered with a
+// request for changes and replied under, and the Inbox opened on the reply row.
+test("answered-ask: a request for changes draws every form of a stored reference in its question and its note through the renderer", async ({
+  page,
+}) => {
+  const seeded = await seedReadingWorld();
+  const notes = await createIssueArtifact(
+    seeded.host.key,
+    {
+      content: `# Cache notes\n\nThe cache warms before the queue drains.\n\n${readingQuestionBlock()}\n`,
+      name: "cache-notes.md",
+    },
+    asker
+  );
+  const world = await scopedTo(seeded, notes.artifact.id);
+  const { ask } = withOpenedAsk(
+    await requestApproval(notes.artifact.id, { summary: readingText(world) }, asker)
+  );
+  await answerAsk(ask.id, {
+    expected_edited_at: null,
+    selected: ["Request changes"],
+    text: readingText(world),
+  });
+  await createComment(seeded.host.key, { ask_id: ask.id, body: "Reading both now." }, asker);
+
+  await page.goto("/");
+  await selectRow(page, replyRowId(ask.id));
+  const card = inboxPane(page).getByTestId(`ask-${ask.id}`);
+  await expect(card.locator('[data-ask-result="changes_requested"]')).toHaveCount(1);
+  const question = card.locator("[data-ask-card-words][data-ask-question]");
+  const note = card.locator("[data-ask-result-note]");
+  await expect(question).toHaveCount(1);
+  await expect(note).toHaveCount(1);
+  await expectReadsReferences(question, world, "link");
+  await expectReadsReferences(note, world, "link");
 });
 
 // SLOW(>=2s): a database reset, the reading world, an ask answered twice and replied under, and

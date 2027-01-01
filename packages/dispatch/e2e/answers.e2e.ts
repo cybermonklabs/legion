@@ -159,6 +159,38 @@ test("a row Change answer puts the focus on the form it opens", async ({ page })
   await expect.poll(() => focusLabel(first, "Ship")).toBe("Ship");
 });
 
+// SLOW(>=2s): Open the same answered card twice, once for each kind of press.
+test("the card's own Change answer puts the focus on the form it opens, by key and by mouse", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Changeable answer" });
+  const ask = await createAsk(issue.key, { options: shipOrHold, question: "Ship it?" }, session);
+  await answerAsk(ask.id, { expected_edited_at: null, selected: ["Hold"] });
+
+  await openAnswered(page, ask.id);
+  const card = answerCard(page, ask.id);
+  const change = card.locator("[data-ask-result] [data-ask-change-answer]");
+  const first = card.getByRole("radio", { name: "Ship", exact: true });
+  for (const press of ["key", "mouse"] as const) {
+    await expect(change, `${press}: the band's Change answer`).toBeVisible();
+    await expect(card.getByRole("button", { name: "Save answer" })).toHaveCount(0);
+    if (press === "key") {
+      await change.focus();
+      await expect(change).toBeFocused();
+      await page.keyboard.press("Enter");
+    } else {
+      await change.click();
+    }
+
+    await expect(card.getByRole("radio", { name: "Hold", exact: true })).toBeChecked();
+    await expect
+      .poll(() => focusLabel(first, "Ship"), { message: `${press}: the focus after the press` })
+      .toBe("Ship");
+    await card.getByRole("button", { exact: true, name: "Cancel" }).click();
+  }
+});
+
 // SLOW(>=2s): Hold the ask's thread read across a Safari-shaped press. In Done the row itself
 test("a Safari pointer Change answer focuses its form when the press left focus on its row", async ({
   page,
