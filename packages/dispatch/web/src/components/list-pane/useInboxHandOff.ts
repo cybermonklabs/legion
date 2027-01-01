@@ -18,6 +18,7 @@ import {
   ARM_ON_PRESS,
   armAcceptedHandOff,
   causedByReader,
+  controlBehind,
   focusLost,
   focusNoScroll,
   holdHandOff,
@@ -33,7 +34,6 @@ import {
   useFocusPlace,
   type WritePress,
 } from "../focus-place";
-import { openerAround } from "../panel-nesting";
 import { changeEndAfterKeep, pressAfterKeep } from "./keep-start";
 import type { PaneSelection } from "./pane-selection";
 import { PANE_CONTENT_SELECTOR } from "./ReadingView";
@@ -330,9 +330,16 @@ export function useInboxHandOff<Row extends ListRow>({
     }
   });
 
+  const controlAt = (element: Element): Element => {
+    const inbox = inboxRef.current;
+    return (inbox === null ? null : controlBehind(inbox, element)) ?? element;
+  };
+
   const noteFocus = useFocusPlace(
-    (element) =>
-      paneRef.current?.contains(element) ? null : closestMatching(element, ROW_SELECTOR),
+    (element) => {
+      const control = controlAt(element);
+      return paneRef.current?.contains(control) ? null : closestMatching(control, ROW_SELECTOR);
+    },
     (container) => (container instanceof HTMLElement && container.isConnected ? container : null),
     undefined,
     (container) => {
@@ -342,8 +349,9 @@ export function useInboxHandOff<Row extends ListRow>({
   );
 
   const noteItemFocus = (event: FocusEvent) => {
-    const element = openerAround(event.target);
-    if (paneSelection.paneId !== undefined && paneRef.current?.contains(element)) {
+    const element = event.target;
+    const control = controlAt(element);
+    if (paneSelection.paneId !== undefined && paneRef.current?.contains(control)) {
       const id = paneSelection.paneId;
       const item = byId.get(id) ?? paneSelection.retainedRow(id);
       itemPlace.current = {
@@ -355,7 +363,7 @@ export function useInboxHandOff<Row extends ListRow>({
         changes: item === undefined ? undefined : changedAskOf(item),
       };
     } else {
-      const row = closestMatching(element, ROW_SELECTOR);
+      const row = closestMatching(control, ROW_SELECTOR);
       const id = row?.dataset.inboxRow;
       const index = row === null ? -1 : rows().indexOf(row);
       const listed = id === undefined ? undefined : byId.get(id);

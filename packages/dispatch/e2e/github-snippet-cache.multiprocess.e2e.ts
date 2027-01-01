@@ -465,7 +465,7 @@ test("a dead read claimant cannot publish after replacement", async ({ page }) =
       version: 1,
     });
     await expect.poll(() => claimed.arrived(), "Dispatch A's claimed read at GitHub").toBe(1);
-    await ageGithubState({ kind: "read_claim", repository: source.repo });
+    await ageGithubState({ kind: "read_claim" });
     const moved = { ".dispatch/architecture/moved.md": "main moved on" };
     await patchFakeGithubRepo(source.repo, { files: moved });
     const head = branchHeadOf(moved);

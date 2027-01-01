@@ -12,7 +12,7 @@ import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } fro
 import { flushSync } from "react-dom";
 
 import type { MoreRowProps } from "./BarAction";
-import { ARM_ON_PRESS, armHeldControl, useFocusPlace } from "./focus-place";
+import { ARM_ON_PRESS, armHeldControl, registerDialogOpener, useFocusPlace } from "./focus-place";
 import { heldPress } from "./held-press";
 import type { PanelItemProps } from "./PanelTrigger";
 import { EnclosingPanel, usePanelNesting } from "./panel-nesting";
@@ -119,6 +119,9 @@ export function MoreMenuBody({
       return items[focusedAt.current] ?? items.at(-1) ?? popup;
     }
   );
+  useLayoutEffect(() => {
+    if (popup !== null) registerDialogOpener(popup, () => anchorRef.current);
+  }, [anchorRef, popup]);
   useLayoutEffect(() => {
     itemsIn(popup).at(entry.row)?.focus({ preventScroll: true });
   }, [entry, popup]);

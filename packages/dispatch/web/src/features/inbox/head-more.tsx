@@ -179,10 +179,8 @@ export function AskMoreMenu({
         <ReviewsDialog
           artifactId={reviews.artifactId}
           issueKey={reviews.issueKey}
-          onClose={() => {
-            setReviewsOpen(false);
-            close();
-          }}
+          onClose={() => setReviewsOpen(false)}
+          restoreFocusTo={() => box.current?.querySelector<HTMLElement>("[data-ask-more]") ?? null}
         />
       )}
     </span>

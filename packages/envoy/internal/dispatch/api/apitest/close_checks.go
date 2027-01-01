@@ -5,8 +5,6 @@ package apitest
 import (
 	"fmt"
 	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -29,21 +27,6 @@ func CloseCheckStoredMerge(t *testing.T, database *store.Store, issue string) st
 		Repo: CloseCheckRepo, Number: 12, State: "merged", Issue: issue, MergedAt: &MergedHeadsAt,
 	})
 	return fmt.Sprintf("%040d", 12)
-}
-
-func CloseCheckRefusal(t *testing.T, response *httptest.ResponseRecorder, status int, code string, names ...string) string {
-	t.Helper()
-	RequireTaken(t, "close refusal", response, status)
-	answer := DecodeBody[RefusalAnswer](t, response)
-	if answer.Code != code {
-		t.Fatalf("close refusal code = %q, want %q (body: %s)", answer.Code, code, response.Body.String())
-	}
-	for _, name := range names {
-		if !strings.Contains(answer.Error, name) {
-			t.Errorf("close refusal %q does not name %q", answer.Error, name)
-		}
-	}
-	return answer.Error
 }
 
 func CloseCheckStatus(t *testing.T, database *store.Store, issue, wantStatus string, wantClosed bool) {
