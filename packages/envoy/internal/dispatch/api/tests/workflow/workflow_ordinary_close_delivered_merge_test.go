@@ -118,6 +118,7 @@ func TestAnOrdinaryCloseWithNoMergedHeadAttributedRunsTheChecksOfAMergeNotYetPro
 			f, merge := deliverMergeUnderCheck(t, tc.verification)
 			finalHead := strings.Repeat("9", 40)
 			apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, finalHead, f.Issue.Key, "main", merge)
+			apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
 			apitest.SeedExec(t, f.Database, "take the issue off the merged head", `update pull_request_heads set issue_key = null
 				where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
 			stored, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
