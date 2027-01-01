@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -42,7 +43,7 @@ func priorityBacklogTerms(stated string) string {
 		select distinct s.key
 		from ` + stated + `
 		where i.closed_at is null
-			and i.status in (` + store.QuoteLiterals(core.PriorityBacklogStatusesForTest) + `)
+			and i.status in (` + store.QuoteLiterals(apiMoveIssues.PriorityBacklogStatusesForTest) + `)
 	), backlog_stated as materialized (
 		select s.key, s.priority
 		from members_seed s
@@ -100,12 +101,12 @@ var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i
 	), ` + apiMoveIssues.PriorityBacklogListTermForTest + ` as (
 		select p.*, moved.created_at as moved_at, moved.actor as moved_by
 		from in_backlog p
-		` + core.BacklogMoveLateralForTest("p", "") + `
+		` + apiMoveIssues.BacklogMoveLateralForTest("p", "") + `
 		order by moved.created_at desc nulls last, p.key collate "C" asc
 		limit ` + strconv.Itoa(apiMoveIssues.PriorityFaultRowsForTest) + `
 	), subjects as (
 		select key from backlog_listed
-	), ` + core.IssueAdvancesTermsForTest + apiMoveIssues.PriorityReadSelectForTest(
+	), ` + issuekit.IssueAdvancesTermsForTest + apiMoveIssues.PriorityReadSelectForTest(
 	`(
 			select m.priority, i.status,
 			       count(*) filter (where i.closed_at is null) as open,

@@ -4,8 +4,9 @@ body: |-
   only people visible on items in the event's project, also on a route that reads only the caller's
   own rows, such as `PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report`. On
   such a route the answer took the caller for a full member, because nothing before it had read
-  what the caller sees: it answered `known` true and named people without that filter. The answer
-  now reads the caller's sight itself, once per request, and a read that fails counts as limited.
+  what the caller sees: it answered `known` true and skipped the filter of the people it names.
+  The answer now reads the caller's sight itself, once per request, and a read that fails counts as
+  limited.
 time: 2026-12-31T23:05:00Z
 custom:
   Issue: INFRA-10021

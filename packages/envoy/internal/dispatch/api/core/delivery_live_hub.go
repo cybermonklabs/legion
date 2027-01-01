@@ -175,7 +175,7 @@ type DeliveryHub struct {
 
 	hooks hubTestHooks
 
-	running duty.Work
+	Running duty.Work `json:"-" dispatch:"private"`
 	inbox   atomic.Pointer[hubInbox]
 
 	mu         sync.Mutex
@@ -489,9 +489,6 @@ var deliveryLivePresets = []int{7, 14, 28, 84}
 var deliveryReconciledSources = []string{"prs", "runs", "ci"}
 
 func (h *DeliveryHub) startLocked() *hubGeneration {
-	if !h.running.Begin(2) {
-		return nil
-	}
 	ctx, stop := context.WithCancel(h.Lifetime)
 	g := &hubGeneration{
 		ctx: ctx, stop: stop,
@@ -505,18 +502,13 @@ func (h *DeliveryHub) startLocked() *hubGeneration {
 		seenUnfetchable: map[deliveryLiveConn]unfetchableCount{},
 	}
 	h.inbox.Store(g.inbox)
-	go func() { defer h.running.Done(); h.intake(g) }()
-	go func() { defer h.running.Done(); h.work(g) }()
+	if !h.Running.Go(func() { h.intake(g) }, func() { h.work(g) }, func() { h.followAccess(ctx) }) {
+		h.inbox.Store(nil)
+		stop()
+		return nil
+	}
 	h.generation = g
-	h.running.Go(func() { h.followAccess(ctx) })
 	return g
-}
-
-func (h *DeliveryHub) Wait() {
-	h.mu.Lock()
-	h.running.Stop()
-	h.mu.Unlock()
-	h.running.Wait()
 }
 
 func Signal(wake chan struct{}) {
@@ -530,13 +522,6 @@ func (g *hubGeneration) readContext() context.Context {
 	return poolguard.WithTransactionTracking(g.ctx)
 }
 
-func (h *DeliveryHub) dirtyLegionProject(g *hubGeneration, project string) {
-	now := h.Clock.Now()
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.dirtyLegionProjectLocked(g, project, now, deliveryMarkLegionState)
-}
-
 func (h *DeliveryHub) dirtyLegionProjectLocked(g *hubGeneration, project string, now time.Time, mark string) {
 	for _, view := range g.views {
 		if LegionLiveView(view.spec.kind) && view.spec.project == project {
@@ -545,37 +530,19 @@ func (h *DeliveryHub) dirtyLegionProjectLocked(g *hubGeneration, project string,
 	}
 }
 
-func (h *DeliveryHub) dirtyLegionIssue(g *hubGeneration, issue string) {
-	now := h.Clock.Now()
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for _, view := range g.views {
-		if view.spec.issue != "" && view.spec.issue == issue {
-			h.markDirtyLocked(g, view, now, deliveryMarkLegionRun)
-		}
-	}
-}
-
-func (h *DeliveryHub) dirtyLegionViews(g *hubGeneration) {
+func (h *DeliveryHub) dirtyLegionViews(g *hubGeneration, mark string) {
 	now := h.Clock.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, view := range g.views {
 		if view.spec.classes().reads == viewReadsLegion {
-			h.markDirtyLocked(g, view, now, deliveryMarkConnected)
+			h.markDirtyLocked(g, view, now, mark)
 		}
 	}
 }
 
 func LiveRefusal(sub string, code apicode.Code, message string) dispatchwire.LiveError {
 	return apirefusal.LiveError(sub, code, message)
-}
-
-func timeOrZero(t *time.Time) time.Time {
-	if t == nil {
-		return time.Time{}
-	}
-	return *t
 }
 
 func EqualStringPointers(a, b *string) bool {

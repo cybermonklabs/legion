@@ -123,7 +123,6 @@ func (p *captureProxy) relayTake() []ghRelayCapturedRequest {
 	requests := p.relayRequests
 	p.relayRequests = nil
 	p.requests = nil
-	p.visibility = true
 	return requests
 }
 
@@ -272,7 +271,6 @@ func ghRelayRig(t *testing.T) (map[string]string, *captureProxy) {
 	proxy.mu.Unlock()
 	env["LEGION_GH_PATH"] = ghRelayStandInProgram(t)
 	env["HOME"] = t.TempDir()
-	env["PRIVATE_NAMES_GITLEAKS_CONFIG"] = writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "private-names.toml"), ghPrivateNamesTestRules)
 	env["XDG_CACHE_HOME"] = t.TempDir()
 	env["XDG_DATA_HOME"] = t.TempDir()
 	env["TMPDIR"] = os.Getenv("TMPDIR")

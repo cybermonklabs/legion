@@ -106,7 +106,7 @@ it, at any depth and in any project. The deployment lists those projects
 
 A parent can stay in Triage, Icebox or Backlog while its children are in work.
 
-A child runs in Legion if it or a same-project ancestor carries the `legion` label.
+Legion admits a child only when the child carries the `legion` label itself: the label of its parent or another ancestor does not carry to it, so a child in Todo without the label waits.
 In a listed project, the managing architect can use the broker credential for its current session to move an unstarted, unpaused child from Triage to Todo.
 Only a person or the project's proven controller can move a Legion root to Backlog there.
 The controller does not need permission to set priority P0 for that move.
@@ -340,7 +340,8 @@ lapsed** value (the Board's **Unclaimed** chip) lists the issue, while the sessi
 as unresponsive, because it has not ended and
 may yet answer. A session that reads `gone` is unclaimed at once: its
 [running mark](/legion/dispatch/agents/#how-dispatch-shows-an-agent) is a hollow ring and the chip
-reads **not running**.
+reads **not running**. Of an agent in a private project that you may not see, Dispatch says
+only whether the claim can be taken now.
 
 ## Creating an issue
 
@@ -468,6 +469,22 @@ longer see the issue. The first try may have been saved then, so the corner list
 **Not confirmed**, with Dispatch's last answer or what a Retry does, and not as **Not saved**. For
 some changes, such as a pin or an unfollow, Dispatch does not look for the first try at all, so every
 refusal shown after a lost answer reads that way.
+
+The place where you made the change says the same, and follows its line in the corner: a **Retry** or a
+**Discard** there changes what the page says too. If a **Retry** of a change that a reload interrupted
+is refused, both keep the reason until you choose **Discard** or a **Retry** succeeds. A new answer,
+approval, hand-on or snooze takes the place of a refused one too. A refused change of an answer that
+was saved before, or a refused request for changes on a document, stays, since its line alone still
+has its words.
+
+Both offer **Retry** after a refusal as long as Dispatch can take the same change later. For example,
+a refusal because the issue is closed keeps it, since the issue can be reopened. They offer none where
+only a different change can succeed: the question is already answered or was edited since, the time of
+a snooze has passed, the text is too large, or a spec does not have the form it needs. A change that
+replaces a version, such as an edit of a comment or an upload whose page you have left, can also be
+refused because that version is no longer the current one. Its line in the corner then has only
+**Discard**: read what is there now, then make the change again. If Dispatch could not read the
+document that an upload would replace, nothing was uploaded, and **Retry** reads the document again.
 
 A closed issue takes no upload: the Artifacts tab's **Upload** says **This issue is closed. Reopen
 it to upload.** and picks no file, no key opens a file picker there, and a file dropped on it is

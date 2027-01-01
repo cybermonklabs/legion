@@ -17,5 +17,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	},
 	Successor: core.DeletedFor(http.MethodGet, "/projects/{key}/artifacts?issue=none&slug={slug}"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
-	Shape:     core.RouteShape{Status: http.StatusOK, Response: core.DocumentSummary{}},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: DocumentSummary{}},
 })

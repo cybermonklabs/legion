@@ -23,15 +23,24 @@ func (state *startupState) connectRooms(keys auth.SigningKeys) roombus.Transport
 	return roombus.Over(rooms)
 }
 
+func (state *startupState) roomSeal(keys auth.SigningKeys) envoybus.RoomSeal {
+	seal, err := envoybus.NewRoomSeal(keys.Derive(roombus.KeysInfo))
+	if err != nil {
+		slog.Error("dispatch: make the seal of the document rooms", "error", err)
+		state.exitBoot()
+	}
+	return seal
+}
+
 func (state *startupState) closeRooms() {
 	if state.rooms == nil {
 		return
 	}
-	closeNATSOnExit(clock.Real(), "rooms", func() {
+	closeNATSOnExit(clock.Real(), natsExitClient{"rooms", func() {
 		if err := state.rooms.Close(); err != nil {
 			slog.Warn("dispatch: close the room bus", "error", err)
 		}
-	})
+	}})
 }
 
 func closeTogether(closes ...func()) {

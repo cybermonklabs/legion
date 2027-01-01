@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -29,25 +30,31 @@ type issueDesignGateInput struct {
 	Holds      *bool  `json:"holds"`
 }
 
-type issueDesignGatesInput struct {
+type IssueDesignGatesInput struct {
 	Gates *[]issueDesignGateInput `json:"gates" required:"true"`
-	Open  *bool                   `json:"open"`
+	Open  json.RawMessage         `json:"open"`
 	Actor *model.Actor            `json:"actor"`
 }
 
+func gatesOpenSent(raw json.RawMessage) (open *bool, sent bool, err error) {
+	return apiform.TriState(raw, nil, func(raw json.RawMessage) (*bool, error) {
+		var open bool
+		err := json.Unmarshal(raw, &open)
+		return &open, err
+	})
+}
+
 func (s *Server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
-	var input issueDesignGatesInput
-	body, err := core.DecodeJSONBody(r, &input)
+	var input IssueDesignGatesInput
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	open, openSent, err := gatesOpenSent(input.Open)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		core.WriteError(w, r, apicode.InvalidJSON, "invalid JSON body: open is true, false or null")
 		return
 	}
-	var fields map[string]core.JsonMember
-	if err := json.Unmarshal(body, &fields); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	_, openPresent := fields["open"]
 	writer, err := s.RequestWriter(r, input.Actor)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)
@@ -65,8 +72,8 @@ func (s *Server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	publication := core.DesignGatePublication{
-		By: writer.Actor, Daemon: provesIssueDaemon(writer.Credential, key), Open: input.Open, OpenPresent: openPresent,
+	publication := issuekit.DesignGatePublication{
+		By: writer.Actor, Daemon: provesIssueDaemon(writer.Credential, key), Open: open, OpenPresent: openSent,
 	}
 
 	tx, err := s.Begin(r.Context())
@@ -82,7 +89,7 @@ func (s *Server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var stored issueDesignGates
-	stored.PublishedAt, stored.Open, err = core.WriteDesignGates(r.Context(), tx, issue, gates, publication)
+	stored.PublishedAt, stored.Open, err = issuekit.WriteDesignGates(r.Context(), tx, issue, gates, publication)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

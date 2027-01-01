@@ -62,6 +62,7 @@ go_test(
         "order_test.go",
         "part_test.go",
         "proof_test.go",
+        "refused_beside_test.go",
         "refused_test.go",
         "restart_test.go",
         "rig_test.go",

@@ -16,5 +16,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: apiMoveServer}).listMyReviews(arg0, arg1)
 	},
 	Read:  core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
-	Shape: core.RouteShape{Status: http.StatusOK, Response: core.MyReviewsRead{}, Params: core.MyHistoryQuery{}},
+	Shape: core.RouteShape{Status: http.StatusOK, Response: MyReviewsRead{}, Params: core.MyHistoryQuery{}},
 })
