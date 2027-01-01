@@ -1662,9 +1662,13 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 	if err != nil || !parameters.rerank {
 		return page.SearchResponse, err
 	}
-	reranking := searchReranking(s.Deps.SearchReranking)
+	if page.keysAlone {
+		page.cut(parameters)
+		return page.SearchResponse, nil
+	}
+	reranking := s.Deps.SearchReranking
 	reranking.Timeout = min(reranking.Timeout, reads.left()-searchAfterPageBound)
-	if err := reranking.finishPage(ctx, parameters, &page); err != nil {
+	if err := finishRerankPage(ctx, reranking, parameters, &page); err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
 	return page.SearchResponse, nil
@@ -1848,6 +1852,9 @@ func (s *Server) runHedgedMeaningSearch(ctx context.Context, parameters SearchPa
 			}
 			if !s.Hooks.KeepsLosingKeywordRead() {
 				cancelKeyword()
+				if parameters.rerank {
+					<-read
+				}
 			}
 		}
 		return response, err
@@ -1927,6 +1934,10 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 	if parameters.ownKeys, err = parameters.leadKeys(ctx, tx); err != nil {
 		return searchPage{}, SearchEndedAt(err, bound)
 	}
+	keysAlone, err := parameters.keysAloneReadable(ctx, tx)
+	if err != nil {
+		return searchPage{}, SearchEndedAt(err, bound)
+	}
 	trace := SearchTraceOf(ctx)
 	clock := parameters.boundClock()
 	outcome := func(err error) string { return searchOutcome(ctx, SearchFailed(ctx, SearchEndedAt(err, bound))) }
@@ -1963,7 +1974,7 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 	if err != nil {
 		return searchPage{}, SearchEndedAt(err, bound)
 	}
-	response.Query.Broadened = broadened
+	response.Query.Broadened, response.keysAlone = broadened, keysAlone
 	if err := countAfterPage(ctx, tx, parameters, read, &response, outcome); err != nil {
 		return searchPage{}, SearchEndedAt(err, bound)
 	}
@@ -2021,6 +2032,10 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		return searchPage{}, SearchEndedAt(err, bound)
 	}
 	if parameters.ownKeys, err = parameters.leadKeys(ctx, tx); err != nil {
+		return searchPage{}, SearchEndedAt(err, bound)
+	}
+	keysAlone, err := parameters.keysAloneReadable(ctx, tx)
+	if err != nil {
 		return searchPage{}, SearchEndedAt(err, bound)
 	}
 	outcome := func(err error) string { return searchOutcome(ctx, SearchFailed(ctx, SearchEndedAt(err, bound))) }
@@ -2205,7 +2220,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	if err != nil {
 		return searchPage{}, SearchEndedAt(err, bound)
 	}
-	response.Query.Broadened = read.broadened
+	response.Query.Broadened, response.keysAlone = read.broadened, keysAlone
 	s.Hooks.AfterSearchScan(response.SearchResponse)
 	if err := countAfterPage(ctx, tx, parameters, read, &response, outcome); err != nil {
 		return searchPage{}, SearchEndedAt(err, bound)

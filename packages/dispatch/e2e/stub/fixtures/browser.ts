@@ -1,8 +1,7 @@
 import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import type { Page } from "@playwright/test";
-
+import { answerTo, type LiveClientFrame } from "../../fake/live";
 import { isLiveSocketUrl } from "../../live-socket-watch";
-import { answerTo, type LiveClientFrame } from "../live-frames";
 
 export async function answerTheBuildPoll(page: Page, origin = ""): Promise<void> {
   await page.route(`${origin}/api/v2/dashboard-builds`, async (route) => {
