@@ -83,8 +83,10 @@ A renamed run counts under its last name.
 Where GitHub's times do not show which name is the last, the run replaces nothing.
 A posted run or a run of another App is then replaced only by newer runs under each name that can be the last, of the same App and, for a posted run, in the same suite.
 A job is then replaced by a rerun of its own workflow run, or once the jobs of each name that can be the last are replaced by those of another workflow run.
+Where a write by an earlier listener erased a renamed run's new name, an older failure can be named as replaced until a full listing from GitHub brings that name back.
 A posted run with no recorded suite replaces nothing and is not replaced.
 A GitHub Actions run with no recorded link or attempt is `unresolved`, since it can be a job or a posted run: `failing_checks` does not name it when it failed, but its entry has the group `failed`.
+A later result of a run that has no completion time is not recorded over a result of that run that has one.
 Across workflow runs, the runs of one check name replace those of another workflow run only with the same workflow file and event, when that workflow run's newest attempt started later, every replacing run started later than every replaced one, none was skipped or neutral, the record shows no attempt of either workflow run that it does not know, and the last name of at least one replacing job is known.
 Earlier listeners send none of these fields, and earlier readers ignore them.
 
