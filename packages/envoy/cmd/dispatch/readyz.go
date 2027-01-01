@@ -158,6 +158,7 @@ func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, build readin
 	ticker := time.NewTicker(readinessPollPeriod)
 	defer ticker.Stop()
 	var handler http.Handler
+	var named []string
 	for ctx.Err() == nil {
 		readCtx, cancel := context.WithTimeout(ctx, readinessPollTimeout)
 		var report readiness.Report
@@ -178,6 +179,12 @@ func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, build readin
 		cancel()
 		if ctx.Err() != nil {
 			return
+		}
+		if err == nil && !slices.Equal(report.Missing, named) {
+			named = report.Missing
+			if !report.Ready() {
+				slog.Warn("dispatch: waiting for envoy-dispatch migrate", "missing", named)
+			}
 		}
 
 		g.mu.Lock()
