@@ -216,7 +216,7 @@ func beforePrimaryKeyRead(source RowSecurityList) RowSecurityList {
 
 // beforeOnePlan is the registry that renders the files older than 20261231060000_one_plan.
 func beforeOnePlan(source RowSecurityList) RowSecurityList {
-	classes := beforePrimaryKeyRead(source)
+	classes := beforeUnseenReaders(beforePrimaryKeyRead(source))
 	markOnePlan(classes, false)
 	return classes
 }
@@ -276,7 +276,7 @@ func RowSecurityPrimaryKeyReadDownSQL() (string, error) {
 
 func primaryKeyReadStatements(down bool) (string, error) {
 	tables := stampTables(firstOnePlanFunctions)
-	classes := maps.Clone(RowSecurityClasses)
+	classes := beforeUnseenReaders(RowSecurityClasses)
 	for _, name := range tables {
 		installed, found := contentInstalledRegistry[name]
 		if !found {

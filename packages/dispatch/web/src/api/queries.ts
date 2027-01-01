@@ -808,12 +808,6 @@ function subscribeLive<K extends keyof DeliveryLiveBodies>(
 
 export { GITHUB, LIVE, subscribeLive };
 
-export const deliverySettingsQuery = () =>
-  queryOptions({
-    queryKey: ["delivery-settings"],
-    queryFn: () => api.getDeliverySettings(),
-  });
-
 export const nextOffsetPage = (last: {
   offset: number;
   rows?: readonly unknown[] | null;
