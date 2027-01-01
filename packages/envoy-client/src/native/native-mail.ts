@@ -172,7 +172,7 @@ export class NativeMail {
     this.#roles.up = false;
     this.#roles.hasRights = false;
     this.#tellAll({ kind: "no-rights" }, { kind: "no-rights" }, true);
-    this.#tellSession({ kind: "no-rights" });
+    if (!this.#ended) this.#tellSession({ kind: "no-rights" });
   }
 
   #connected(kind: "up" | "rights", under: SessionUnder | undefined): void {
@@ -271,7 +271,11 @@ export class NativeMail {
   }
 
   get #isEndOpen(): boolean {
-    return this.#session !== undefined && isEndOpen(this.#session.session, this.#clock.now());
+    return (
+      this.#roles.hasRights &&
+      this.#session !== undefined &&
+      isEndOpen(this.#session.session, this.#clock.now())
+    );
   }
 
   /** The stop is over for the host, and only the connection stays for what is open about the ends. */
