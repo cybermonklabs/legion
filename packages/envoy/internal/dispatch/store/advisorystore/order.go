@@ -82,17 +82,11 @@ func (c Cycle) String() string {
 	return b.String()
 }
 
-// Cycles is each cycle of g that KnownCycles does not hold: one cycle through each strongly
-// connected set of two or more classes of g with the edges of skip taken out, and then each
-// elementary cycle through an edge of skip that is not a listed cycle whose exempt edges skip
-// holds. An exempt edge stays out of the sort that gives Order, but not out of this check: a
-// cycle that runs through it and is not its listed cycle is a cycle of its own.
-func (g Graph) Cycles(skip map[Edge]bool) []Cycle {
+// Cycles is one cycle through each strongly connected set of two or more classes of g.
+func (g Graph) Cycles() []Cycle {
 	next := map[string][]string{}
 	for e := range g {
-		if !skip[e] {
-			next[e.From] = append(next[e.From], e.To)
-		}
+		next[e.From] = append(next[e.From], e.To)
 	}
 	nodes := slices.Sorted(maps.Keys(next))
 	for _, from := range nodes {
@@ -140,93 +134,8 @@ func (g Graph) Cycles(skip map[Edge]bool) []Cycle {
 	for _, set := range sets {
 		cycles = append(cycles, g.cycleIn(set, next))
 	}
-	cycles = append(cycles, g.unlistedThrough(skip)...)
 	slices.SortFunc(cycles, func(a, b Cycle) int { return slices.Compare(a.Classes, b.Classes) })
 	return cycles
-}
-
-const maxCyclesThroughAnEdge = 256
-
-func (g Graph) unlistedThrough(skip map[Edge]bool) []Cycle {
-	all := map[string][]string{}
-	into := map[string][]string{}
-	for e := range g {
-		all[e.From] = append(all[e.From], e.To)
-		into[e.To] = append(into[e.To], e.From)
-	}
-	for from := range all {
-		slices.Sort(all[from])
-	}
-	var cycles []Cycle
-	seen := map[string]bool{}
-	for _, e := range slices.SortedFunc(maps.Keys(skip), func(a, b Edge) int {
-		return cmp.Or(strings.Compare(a.From, b.From), strings.Compare(a.To, b.To))
-	}) {
-		if _, recorded := g[e]; !recorded || !skip[e] {
-			continue
-		}
-		reach := map[string]bool{e.From: true}
-		for queue := []string{e.From}; len(queue) > 0; queue = queue[1:] {
-			for _, w := range into[queue[0]] {
-				if !reach[w] {
-					reach[w] = true
-					queue = append(queue, w)
-				}
-			}
-		}
-		path := []string{e.From, e.To}
-		onPath := map[string]bool{e.From: true, e.To: true}
-		walked := 0
-		var walk func(string)
-		walk = func(v string) {
-			for _, w := range all[v] {
-				if walked >= maxCyclesThroughAnEdge {
-					return
-				}
-				if w == e.From {
-					walked++
-					classes := slices.Clone(path)
-					if key := rotationKey(classes); !seen[key] && !listed(classes, skip) {
-						seen[key] = true
-						cycles = append(cycles, g.cycle(classes))
-					}
-					continue
-				}
-				if onPath[w] || !reach[w] {
-					continue
-				}
-				onPath[w], path = true, append(path, w)
-				walk(w)
-				onPath[w], path = false, path[:len(path)-1]
-			}
-		}
-		if e.To == e.From {
-			continue
-		}
-		walk(e.To)
-	}
-	return cycles
-}
-
-func listed(classes []string, skip map[Edge]bool) bool {
-	for _, c := range KnownCycles {
-		exempt := true
-		for _, e := range c.Exempt {
-			exempt = exempt && skip[e]
-		}
-		if exempt && rotationKey(c.Classes) == rotationKey(classes) {
-			return true
-		}
-	}
-	return false
-}
-
-func rotationKey(classes []string) string {
-	if len(classes) == 0 {
-		return ""
-	}
-	least := slices.Index(classes, slices.Min(classes))
-	return strings.Join(append(slices.Clone(classes[least:]), classes[:least]...), "\x00")
 }
 
 func (g Graph) cycleIn(set []string, next map[string][]string) Cycle {
@@ -273,42 +182,9 @@ func (g Graph) cycle(classes []string) Cycle {
 	return c
 }
 
-// KnownCycle is a cycle of the order that the graph finds and that a later change, which it
-// names, removes.
-type KnownCycle struct {
-	Classes   []string
-	Writes    []string
-	KeysMeet  string
-	Exempt    []Edge
-	RemovedBy string
-}
-
-// KnownCycles is every cycle of the order that a later change removes.
-var KnownCycles = []KnownCycle{{
-	Classes: []string{OwnerProject.Name, IssueRank.Name, OwnerIssue.Name},
-	Writes: []string{
-		"a create of the release before this one (api.createIssueFrom) takes owner-lock/project, then issue-rank",
-		"a board PATCH that moves an issue (api.writeIssue) takes issue-rank, then owner-lock/issue",
-		"an /api/v1 read mark (api.moveThreadReadIn) takes owner-lock/issue, then owner-lock/project",
-	},
-	KeysMeet:  "yes: one project and one issue of it meet all three writes",
-	Exempt:    []Edge{{IssueRank.Name, OwnerIssue.Name}},
-	RemovedBy: "dispatch://INFRA-7306, the child of dispatch://INFRA-7166 that gives the board PATCH one rank allocator; since its fold, dispatch://INFRA-6722/artifact/plan-md#b-w-b6 carries its R2",
-}}
-
-func exemptEdges() map[Edge]bool {
-	exempt := map[Edge]bool{}
-	for _, c := range KnownCycles {
-		for _, e := range c.Exempt {
-			exempt[e] = true
-		}
-	}
-	return exempt
-}
-
-// Inversions is each edge of g, but an exempt one, that order does not follow: a class that order
-// does not place, or one it places before the class held when it was taken.
-func (g Graph) Inversions(order []string, skip map[Edge]bool) []string {
+// Inversions is each edge of g that order does not follow: a class that order does not place, or one
+// it places before the class held when it was taken.
+func (g Graph) Inversions(order []string) []string {
 	place := map[string]int{}
 	for i, class := range order {
 		place[class] = i
@@ -317,9 +193,6 @@ func (g Graph) Inversions(order []string, skip map[Edge]bool) []string {
 	for _, e := range slices.SortedFunc(maps.Keys(g), func(a, b Edge) int {
 		return cmp.Or(cmp.Compare(a.From, b.From), cmp.Compare(a.To, b.To))
 	}) {
-		if skip[e] {
-			continue
-		}
 		from, fromPlaced := place[e.From]
 		to, toPlaced := place[e.To]
 		switch {
@@ -347,9 +220,9 @@ func sitesText(sites []EdgeSite) string {
 	return strings.Join(parts, "; ")
 }
 
-// TopologicalOrder is an order of classes that every edge of g but skip's follows, each class
-// once, ties broken by the order of classes; false where g holds a cycle without skip's edges.
-func (g Graph) TopologicalOrder(classes []string, skip map[Edge]bool) ([]string, bool) {
+// TopologicalOrder is an order of classes that every edge of g follows, each class once, ties broken
+// by the order of classes; false where g holds a cycle.
+func (g Graph) TopologicalOrder(classes []string) ([]string, bool) {
 	rank := map[string]int{}
 	for i, c := range classes {
 		rank[c] = i
@@ -366,9 +239,6 @@ func (g Graph) TopologicalOrder(classes []string, skip map[Edge]bool) ([]string,
 	indegree := map[string]int{}
 	next := map[string][]string{}
 	for e := range g {
-		if skip[e] {
-			continue
-		}
 		next[e.From] = append(next[e.From], e.To)
 		indegree[e.To]++
 	}
@@ -431,9 +301,8 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 }
 
 // Order is the published lock order, every row of the registry once each: a transaction takes a
-// row only after each row it holds that comes before it here, but for a known cycle's exempt
-// edges. The recorded edges decide where a row that they name stands; a
-// row that no recorded edge names stands where the code of its writers takes it: an access write
+// row only after each row it holds that comes before it here. The recorded edges decide where a row
+// that they name stands; a row that no recorded edge names stands where the code of its writers takes it: an access write
 // takes the approval lock of the person it removes, a group's name and then that group's owner
 // before a project's owner lock (access.LockForAccessWrite, access.PutGroup), and the session
 // owners' lock last (accessrule.RecordReachedProjects); a pull request's head write takes its
@@ -461,9 +330,9 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // the project's owner lock before it; the kept backlink counts' worker tries the expansion's key, or the
 // keys of the asks it
 // counts, with no other lock; an HNSW freeze pass tries its work guard under its duty lease, on a
-// connection of its own; a move between equal neighbours tries its issue rank keys after its owner
-// locks (boardrank.TryRankKeys), and so does a create its one (boardrank.LockLast),
-// which a try may do, since it waits for nothing; and the priority members' lock comes after every
+// connection of its own; a create and a board move only try their issue rank keys, after their
+// owner locks (boardrank.Lock), which a try may do, since it waits for nothing; and the priority
+// members' lock comes after every
 // lock a transaction takes, since the deferred triggers of priority_members and issue_resolved take
 // it at the commit and each boot fill's batch takes no other. A duty lease comes first: a pass
 // holds its duty lease on its lease connection across every lock it takes there and only ever
@@ -480,8 +349,8 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // (store.Pool.TakeGraphQLSlot). A command-bar run's claim and renewal take its worker instance's
 // lock before the lock of a person's runs, which a create takes first in a transaction of its own
 // (goingrun). A run's reversal takes its reviewed writes' lock
-// (api.lockGoingWrites, through goingRouteMutation.prepareIssueWrite) before its deploy,
-// dependency, rank and owner locks; an approved call holds it in a separate guard transaction
+// (going.LockGoingWrites, through GoingRouteMutation.PrepareIssueWrite) before its deploy,
+// dependency, owner and rank locks; an approved call holds it in a separate guard transaction
 // around its canonical write route (api.callApprovedRow). A deploy write takes its repository's
 // program set, shared, and then its program's lock, first in its own transaction
 // (delivery.RecordDeploy, delivery.RecordProductionDeploys); a close takes the program set
@@ -491,8 +360,8 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // lock, and a write of the setting takes it exclusive first in its transaction
 // (api.lockProvenSessions). An issue's create
 // and PATCH take the link lock of each GitHub issue they link, in the order of the links' keys,
-// after those and before their dependency, rank and owner locks (api.lockGitHubIssueLinks). A write
-// of the wait graph takes the deployment's dependency lock and then, before its rank and owner
+// after those and before their dependency, owner and rank locks (api.lockGitHubIssueLinks). A write
+// of the wait graph takes the deployment's dependency lock and then, before its owner and rank
 // locks, the locks of the issue trees that it reads and changes.
 // This package's README.md states it between its order markers
 // (TestTheREADMEStatesThePublishedOrder).

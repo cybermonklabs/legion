@@ -22,22 +22,28 @@ type DependencyTree struct {
 func LockDependencyGraph(ctx context.Context, tx pgx.Tx, mode advisorystore.Mode) error {
 	take := advisorystore.LockDeploymentIssueDependencies(mode)
 	lock := AdvisoryLock{Key: "hashtext($1), 0", Arg: "dispatch-issue-dependencies-deployment"}
-	return lockTimed(ctx, tx, lock, take, take, turnModeOf(mode))
+	takes := []advisorystore.Take{take}
+	return lockTimed(ctx, tx, []turnLock{{advisory: lock}}, takes, takes, turnModeOf(mode))
 }
 
-// LockAdvisoryTimed is LockAdvisory for a lock of the registry, which times and holds it: as waits
-// where it waits in Postgres, and as tries where it only tries.
-func LockAdvisoryTimed(ctx context.Context, tx pgx.Tx, lock AdvisoryLock, waits, tries advisorystore.Take) error {
-	return lockTimed(ctx, tx, lock, waits, tries, turnExclusive)
+// LockAdvisoriesLast takes the locks of LockAdvisories, each of them Last. They are locks of the
+// registry, which times and holds each one: as its take of waits where the write waits in Postgres, and
+// as its take of tries where it only tries.
+func LockAdvisoriesLast(ctx context.Context, tx pgx.Tx, key string, args []string, waits, tries []advisorystore.Take) error {
+	return lockTimed(ctx, tx, advisoriesOf(AdvisoryLock{Key: key, Last: true}, args), waits, tries, turnExclusive)
 }
 
-func lockTimed(ctx context.Context, tx pgx.Tx, lock AdvisoryLock, waits, tries advisorystore.Take, mode turnMode) error {
+func lockTimed(ctx context.Context, tx pgx.Tx, locks []turnLock, waits, tries []advisorystore.Take, mode turnMode) error {
 	turn := openingTurn(tx)
 	if turn == nil {
-		_, err := waits.Exec(ctx, tx)
-		return err
+		for _, take := range waits {
+			if _, err := take.Exec(ctx, tx); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
-	return turn.takeTimed(ctx, tx, []turnLock{{advisory: lock}}, []advisorystore.Take{tries}, mode)
+	return turn.takeTimed(ctx, tx, locks, tries, mode)
 }
 
 // LockDependencyTrees takes the lock of each of trees, which stand in the order of their numbers. It

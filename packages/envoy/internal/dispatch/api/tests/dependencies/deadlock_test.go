@@ -148,6 +148,17 @@ type lockTake func(context.Context, pgx.Tx) error
 //nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
 func TestAGraphWriteEndedAsADeadlockBeforeItsTreesCanBeSentAgain(t *testing.T) {
 	rig := newDependencyRig(t)
+	inOrder := func(number string, names ...string) []string {
+		rows, err := rig.Database.Pool.Query(t.Context(), `select name from unnest($1::text[]) name order by `+number, names)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ordered, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ordered
+	}
 	for _, row := range []struct {
 		name, project string
 		seed          dependencySeed
@@ -164,17 +175,8 @@ func TestAGraphWriteEndedAsADeadlockBeforeItsTreesCanBeSentAgain(t *testing.T) {
 				return map[string]any{"status": "done", "unlink_children": true}
 			}),
 			takes: func(roles dependencyRoles) []lockTake {
-				rows, err := rig.Database.Pool.Query(t.Context(), `select key from unnest($1::text[]) key order by hashtext('issue:' || key)`,
-					[]string{roles.key("issue"), roles.key("one"), roles.key("two")})
-				if err != nil {
-					t.Fatal(err)
-				}
-				owners, err := pgx.CollectRows(rows, pgx.RowTo[string])
-				if err != nil {
-					t.Fatal(err)
-				}
 				var takes []lockTake
-				for _, owner := range owners {
+				for _, owner := range inOrder(`hashtext('issue:' || name)`, roles.key("issue"), roles.key("one"), roles.key("two")) {
 					takes = append(takes, func(ctx context.Context, tx pgx.Tx) error { return store.LockOwner(ctx, tx, store.IssueOwner(owner)) })
 				}
 				return takes
@@ -189,7 +191,7 @@ func TestAGraphWriteEndedAsADeadlockBeforeItsTreesCanBeSentAgain(t *testing.T) {
 			}}),
 			takes: func(dependencyRoles) []lockTake {
 				var takes []lockTake
-				for _, link := range []string{"acme/reserved#1", "acme/reserved#2", "acme/reserved#3"} {
+				for _, link := range inOrder(`hashtextextended('external-link:' || name, 0)`, "acme/reserved#1", "acme/reserved#2", "acme/reserved#3") {
 					takes = append(takes, func(ctx context.Context, tx pgx.Tx) error {
 						_, err := advisorystore.LockExternalLink(link).Exec(ctx, tx)
 						return err

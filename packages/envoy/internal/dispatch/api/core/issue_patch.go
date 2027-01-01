@@ -3,6 +3,9 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
+
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -11,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type UpdateIssueInput struct {
@@ -62,7 +67,6 @@ type IssueWriteCall struct {
 	Gates          []IssueDesignGate   `json:"-" dispatch:"private"`
 	GatesOpen      *GatesOpen          `json:"-" dispatch:"private"`
 	CloseRead      *CloseCheckRead     `json:"-" dispatch:"private"`
-	CloseRetry     *CloseLockRetry     `json:"-" dispatch:"private"`
 	Outliving      context.Context     `json:"-" dispatch:"private"`
 	AdviceRoute    string              `json:"-" dispatch:"private"`
 	Comment        *IssueComment       `json:"-" dispatch:"private"`
@@ -159,4 +163,32 @@ func (read IssueWriteRead) DropsLegion(input UpdateIssueInput) bool {
 
 func (read IssueWriteRead) MayLockTrees(input UpdateIssueInput) bool {
 	return read.WritesGraph(input) || input.Status != nil || read.DropsLegion(input) || read.SetsTreeFields(input) || input.CheckAdmission
+}
+
+// The close waits for its locks as long as any write does. GitHub's answer about its branches must
+// be fresh once it holds the last one: an older answer gives the locks back, and the next try asks
+// GitHub again before it stands at its place in the queue. A write that a schema install repeats
+// takes GitHub's answer from the first try, so its age counts from there.
+func (s *Server) OpenWhileBranchesAreFresh(
+	ctx context.Context, confirmed time.Time, open func(ctx context.Context, tx pgx.Tx) error,
+) (pgx.Tx, error) {
+	left := CloseSampleAge - s.Clock().Now().Sub(confirmed)
+	if left <= 0 {
+		return nil, ErrCloseBranchesOld
+	}
+	fresh, stop := s.Clock().WithTimeout(ctx, left)
+	defer stop()
+	tx, err := s.BeginInTurnAt(store.WithAcquireBound(ctx, fresh), pgx.ReadCommitted, func(ctx context.Context, tx pgx.Tx) error {
+		if err := open(ctx, tx); err != nil {
+			return err
+		}
+		if fresh.Err() != nil {
+			return ErrCloseBranchesOld
+		}
+		return nil
+	})
+	if err != nil && ctx.Err() == nil && fresh.Err() != nil && errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, store.ErrAcquireWait) {
+		return nil, ErrCloseBranchesOld
+	}
+	return tx, err
 }
