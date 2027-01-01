@@ -94,11 +94,6 @@ func (l RowSecurityList) awaitedSessionStep(name, owner string) string {
 	return step.String()
 }
 
-// UnseenSessionOrigin is the writer_origin of a row that its writer addressed to the conversation of a session that the
-// writer may not see, on a credential that gave the row no project. The row stays the writer's own, and the readers of
-// that session do not get it as part of the conversation.
-const UnseenSessionOrigin = "unseen-session"
-
 const writerKeysText = `-- Content writers retain the writing credential's project and person without treating a session name as a person.
 -- A session gives a message its project and person only where the message's writer may read that session, and a file of
 -- its conversation its project on the same condition. A project that no broker's token gave comes from the session's one

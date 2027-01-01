@@ -68,19 +68,13 @@ func (s *Store) MisKeyedRowsForTest(ctx context.Context, tables ...string) ([]st
 	return found, nil
 }
 
-func rowSecurityExpectedKeyDifferenceSQL(metadata RowSecurityMetadata) string {
-	stored := make([]string, len(metadata.Columns))
-	expected := make([]string, len(metadata.Columns))
-	for index, column := range metadata.Columns {
-		stored[index] = "t." + pgx.Identifier{column.Name}.Sanitize()
-		expected[index] = "k." + pgx.Identifier{"key_" + column.Name}.Sanitize()
-	}
-	return "row(" + strings.Join(stored, ", ") + ") is distinct from (select row(" + strings.Join(expected, ", ") + ") from (" + metadata.ExpectedKeys + ") k)"
-}
-
 // WithoutInsertStepForTest is the statement that makes the inserts of a table pass no keys on, as a control.
 func WithoutInsertStepForTest(table string) string {
 	return `create or replace trigger zz_row_security_propagate after update on public.` + table + ` for each row
 		execute function public.` + table + `_row_security_propagate();
 		drop trigger if exists ` + insertPassTrigger + ` on public.` + table
+}
+
+func rowSecurityExpectedKeyDifferenceSQL(metadata RowSecurityMetadata) string {
+	return metadata.differenceSQL()
 }
