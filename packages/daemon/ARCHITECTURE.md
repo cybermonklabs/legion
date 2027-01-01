@@ -664,11 +664,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A lock that names no process holds while it is younger than 5 s.
   When its own build ends in any way, the warm-up removes that build's locks, since `codegraph index` leaves `rebuild.pid` and `writer.pid` at a non-zero exit (CodeGraph 1.6.4).
   The record of the last build (`.codegraph/legion-warm.build`) also names the process ID of the build and, for a role that the launcher runs, the name of the agent's run; it is written once more with the process ID when the build runs.
-  A record that still says `running` counts as a non-zero exit of its build: one more build runs after it, and a second such failure in a row holds every later warm-up of that workspace, each of which runs `status` alone.
-  A build that died with its container or its pod leaves such a record.
-  The record counts as none where it names another run under the launcher that runs now: a stop of that run's agent, at which the launcher ends the build of a task's working copy, is one cause of such a record.
-  The record cannot tell such a stop from the death of a build of another role that still runs, so that build is made once more and does not count.
-  A record that names the very run that asks counts: its agent lives, so no stop ended the build, as when the memory guard ends the build of a task's working copy.
+  A record that still says `running` adds one failure to those it already counts where it names the very run that asks, a run of an earlier launcher, or no run (`warmBuild.failures`).
+  One more build runs after a first failure, and a second failure in a row holds every later warm-up of that workspace, each of which runs `status` alone.
+  Where the record names another run under the launcher that runs now, it adds no failure and keeps the failures it already counts.
+  A stop of that run's agent, at which the launcher ends the build of a task's working copy, can explain such a record, but the record cannot tell that stop from the death of a build of another role that still runs, so that build is made once more and does not count.
   CodeGraph's own lock is no help between roles of a gVisor pod: it knows its holder by a process ID, and there each role, and each warm-up that the launcher runs beside an agent, has process IDs of its own.
   The warm-up has the same limit: it can remove the lock of a CodeGraph that runs in another role, and it can take a process of its own role for the holder of such a lock and build nothing at that start.
   The lease keeps the warm-ups of all roles apart while its holder touches it, so this concerns only a CodeGraph that a role runs by itself against its role prompt, and the build of a warm-up that itself stood still for more than 60 s.
@@ -896,8 +895,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The release logs which hold keeps the pod, an unfinished task or a turn or background work, and logs it again when that changes: a task can end while a turn goes on, and from then on the bound ends the wait.
   As each pod's wait ends, the release stops its role processes, and a pod no role held is deleted as soon as its stop is done.
   What a turn the bound cuts wrote goes with the pod.
-  Once every issue pod ended, the release lists the project's Sandboxes again, from the Kubernetes API rather than the daemon's watch of it, since a Sandbox whose create the daemon sent just as the release began can land after the first list.
-  Each issue pod that the first list did not hold is taken as above, waited for and stopped, from its claims as they stand then.
+  Once the first list's issue pods and the claims that have no pod are done with, a pod left standing after a failed stop or delete included, the release lists the project's Sandboxes again, from the Kubernetes API rather than the daemon's watch of it, since a Sandbox whose create the daemon sent just as the release began can land after the first list.
+  Each issue pod that the first list did not hold waits as above, on its issue's claims as they stand then, and the release stops in it the claims of that issue that it listed when it began.
   A list that fails here is tried again, up to four tries 10 seconds apart, as the release's first list is, and one that fails each time stops the release short.
 
 - Before an update round replaces a pod, each member's claim durably records the replacement, its old incarnation and the pod's UID.
