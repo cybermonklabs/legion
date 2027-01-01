@@ -504,6 +504,11 @@
       "name": "actor_owners",
       "sha256": "2752d5f9e48603a55a08f97ccf7ed74902a7f411066b7f5e1227d66124cac0ce",
       "effect": "adds"
+    },
+    {
+      "name": "pause_task_starts",
+      "sha256": "9785ad48c9b8f2bb363740d02381287911b662ecae57fd1b871b2d189be44ab0",
+      "effect": "adds"
     }
   ],
   "maps": {
