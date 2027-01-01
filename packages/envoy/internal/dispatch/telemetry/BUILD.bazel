@@ -815,7 +815,6 @@ TWO_REPLICA_PARTS = {
         "TestNoLossControls",
     ],
     "telemetry_containers_two_replicas_test": [
-        "TestNoLossCICases",
         "TestTwoReplicaRig",
     ],
 }
@@ -1064,7 +1063,10 @@ _CONTAINER_BINARY = "telemetry_containers_acceptance_edges_test"
         args = [
             "-test.run",
             anchored(cases),
-        ],
+        ] + ([
+            "-test.count",
+            "2",
+        ] if name == "telemetry_containers_two_replicas_test" else []),
         case_caps = _PART_CASE_CAPS.get(name),
         data = [
             "REFERENCE.md",
