@@ -1106,3 +1106,150 @@ fn a_recorder_that_is_killed_in_the_middle_leaves_no_record_and_its_work_ends() 
         fs::remove_dir_all(&d).unwrap();
     }
 }
+
+/// Runs `odd` with these words below the recorder, and gives its record. `during` runs beside it.
+fn record_of(way: &str, d: &Path, words: &[&str], error: Stdio, during: impl FnOnce()) -> serde_json::Value {
+    let mut work = Command::new(*OBSERVE)
+        .args(["run", "--by", way, "-o", "record.json", "--", *ODD])
+        .args(words)
+        .current_dir(d)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(fs::File::create(d.join("out")).unwrap())
+        .stderr(error)
+        .spawn()
+        .unwrap();
+    during();
+    assert!(work.wait().unwrap().success(), "{way}: {words:?}");
+    serde_json::from_slice(&fs::read(d.join("record.json")).unwrap()).unwrap()
+}
+
+/// The gaps of a record, and whether it says that it is whole.
+fn gaps_of(record: &serde_json::Value) -> (bool, Vec<String>) {
+    let gaps = record["gaps"].as_array().unwrap().iter().map(|gap| gap.as_str().unwrap().to_owned()).collect();
+    (record["whole"].as_bool().unwrap(), gaps)
+}
+
+/// The kernel takes a path from memory that the program itself may only write to.
+#[test]
+fn a_path_that_the_program_could_not_read_itself_is_in_the_record() {
+    let mut wrong = Vec::new();
+    for way in ways() {
+        let scratch = common::Scratch::new("by-write-only");
+        scratch.write("input", "A");
+        let record = record_of(way, &scratch.at, &["by-write-only", "input"], Stdio::null(), || {});
+        assert_eq!(fs::read_to_string(scratch.at.join("out")).unwrap(), "A\n", "{way}");
+        let is_asked = record["asked"].as_array().unwrap().iter().any(|one| one["ask"]["file"] == "input");
+        if !is_asked && gaps_of(&record).0 {
+            wrong.push(format!("{way}: {record}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A stranger takes the socket of the unit away and puts one of his own there. What he answers is not the unit's own.
+#[test]
+fn who_took_the_place_of_the_units_own_server_is_a_stranger() {
+    let mut wrong = Vec::new();
+    for way in ways() {
+        for is_taken in [false, true] {
+            let scratch = common::Scratch::new("own-server");
+            let at = scratch.at.join("sock");
+            let mut stranger = None;
+            let record = record_of(way, &scratch.at, &["unix-calls-itself", "sock"], Stdio::null(), || {
+                let until = Instant::now() + Duration::from_secs(20);
+                while !scratch.at.join("ready").exists() {
+                    assert!(Instant::now() < until, "{way}: the unit does not serve");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                if is_taken {
+                    fs::remove_file(&at).unwrap();
+                    let server = UnixListener::bind(&at).unwrap();
+                    stranger = Some(std::thread::spawn(move || server.accept().unwrap().0.write_all(b"B").unwrap()));
+                }
+                fs::write(scratch.at.join("go-on"), "").unwrap();
+            });
+            let says = fs::read_to_string(scratch.at.join("out")).unwrap();
+            assert_eq!(says, if is_taken { "B\n" } else { "A\n" }, "{way}");
+            let (_, gaps) = gaps_of(&record);
+            let is_named = gaps.iter().any(|gap| gap.starts_with("network: unix sock: "));
+            if is_named != is_taken {
+                wrong.push(format!("{way}, taken by a stranger: {is_taken}: {gaps:?}"));
+            }
+            stranger.into_iter().for_each(|one| one.join().unwrap());
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Standard error can be a socket, and then something can come in there as well. Who does not read there has no gap for it.
+#[test]
+fn what_comes_in_by_standard_error_is_a_gap() {
+    let mut wrong = Vec::new();
+    for way in ways() {
+        for words in [["from-output", "2"], ["by-write-only", "input"]] {
+            let scratch = common::Scratch::new("from-output");
+            scratch.write("input", "A");
+            let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+            ours.write_all(b"A").unwrap();
+            let record = record_of(way, &scratch.at, &words, Stdio::from(std::os::fd::OwnedFd::from(theirs)), || {});
+            let (_, gaps) = gaps_of(&record);
+            let is_named = gaps.iter().any(|gap| gap.starts_with("descriptor: descriptor 2 "));
+            if is_named != scratch.at.join("said").exists() {
+                wrong.push(format!("{way}, {words:?}: {gaps:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A program that gets something else only because it is watched leaves no record that may be used. With each is the way of watching, if any,
+/// by which it gets the same as alone.
+#[test]
+fn what_differs_only_where_it_is_watched_leaves_no_good_record() {
+    use std::os::unix::process::CommandExt;
+    let all = [
+        ("writes-to-nobody", ["notify", "trace"]),
+        ("gives-itself", ["notify", ""]),
+        ("own-filter", ["notify", ""]),
+        ("own-filter-by-prctl", ["notify", ""]),
+        ("untraced-child", ["notify", ""]),
+        ("own-listener", ["trace", ""]),
+    ];
+    let mut wrong = Vec::new();
+    for ignores in [false, true] {
+        // Without this, the test's own program says with what the work starts: that is in Rust, and ignores it.
+        let as_said = |work: &mut Command| unsafe {
+            work.pre_exec(move || {
+                libc::signal(libc::SIGPIPE, if ignores { libc::SIG_IGN } else { libc::SIG_DFL });
+                Ok(())
+            });
+        };
+        for (what, same_by) in all {
+            let scratch = common::Scratch::new("as-alone");
+            scratch.write("input", "A");
+            let run = |mut work: Command| {
+                as_said(&mut work);
+                let done = work.current_dir(&scratch.at).env_clear().stdin(Stdio::null()).output().unwrap();
+                String::from_utf8(done.stdout).unwrap()
+            };
+            let mut alone = Command::new(*ODD);
+            alone.arg(what);
+            let alone = run(alone);
+            for way in ways() {
+                let mut watched = Command::new(*OBSERVE);
+                watched.args(["run", "--by", way, "-o", "record.json", "--", *ODD, what]);
+                let said = run(watched);
+                let record = serde_json::from_slice(&fs::read(scratch.at.join("record.json")).unwrap()).unwrap();
+                let (is_whole, gaps) = gaps_of(&record);
+                let is_same = said == alone;
+                if (!is_same && is_whole) || is_same != same_by.contains(&way) {
+                    wrong.push(format!(
+                        "{way}, {what}, SIGPIPE ignored: {ignores}: {said:?}, alone {alone:?}: {gaps:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

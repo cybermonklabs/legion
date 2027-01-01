@@ -9,6 +9,16 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+/// The work gets `SIGPIPE` as this program got it.
+#[used]
+#[unsafe(link_section = ".init_array")]
+static BEFORE_MAIN: extern "C" fn() = {
+    extern "C" fn begins() {
+        observer::starts_with_pipes_as_now();
+    }
+    begins
+};
+
 const USAGE: &str = "\
 usage: incremental-observe run [options] -- <command>...
        incremental-observe check <record>

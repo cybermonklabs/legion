@@ -274,6 +274,7 @@ How a signal ends no such call (`src/guard.rs`):
   signal then came just before the call. A call that waits for something itself, such as for a lock, still ends by a signal.
 - The kernel wakes a traced thread also for a signal that its process ignores, such as the end of a child, and a wait like
   `epoll_wait` then says `EINTR`. The recorder has the kernel make that call again too, here and where it traces the whole work.
+  Such a call then waits its whole time once more, so where such signals come all the time it ends late.
 - Beside its signals and its forks nothing of such a process stops for that. A Go program sets no such handler; `dash`, `bash`,
   Python and Node do.
 - A process has one tracer. Before one of the work traces such a process, the recorder lets it go, and that is a named gap
@@ -286,6 +287,14 @@ How a signal ends no such call (`src/guard.rs`):
   something the recorder then looks whether its thread was killed. For that a thread or a process that ends by itself stops there once
   more (`exit`, `exit_group`): one that is gone and did not was killed. A process that is killed right after such a call is taken for
   one whose call was given up, and its unit runs again without need.
+
+What a program gets in another way because it is watched. In each case its record has a gap, so no result of it is kept:
+
+- **Where the recorder traces the whole work:** a seccomp filter of the program's own that stops a call for a tracer
+  (`SECCOMP_RET_TRACE`) has the recorder as that tracer, so the call is made and does not fail. A child made with `CLONE_UNTRACED` gets
+  `ENOSYS` for each call that stops. `PTRACE_TRACEME` fails. By notification all three are as without the recorder.
+- **By notification:** the kernel refuses a program a seccomp filter with a listener of its own (`SECCOMP_FILTER_FLAG_NEW_LISTENER`,
+  `EBUSY`). Where the recorder traces, it gets one.
 
 What stays: two equal calls for a lock or a connection, one right after the other and with nothing between them that the
 recorder sees. If a signal ends the second one before the recorder took it, it says `EINTR`, though it had nothing to wait for.
@@ -410,5 +419,9 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
   Say a unit runs `mv d/f d/q; cat d/q`, and somebody outside the work writes to `d/f` right before the kernel moves it. Then `cat` shows
   the new text, but the record says what `d/f` held before. Once `d/f` holds that again, the result is kept, and a new run would show the
   old text. Where the stranger puts another file at `d/f` instead, the unit runs again.
+  Where the unit makes what was not there, the recorder asks afterwards too, before the unit goes on. An empty file is what the unit
+  would have made, whoever made it. Anything else that somebody made first is a gap (`moved`).
+- **What comes in by a copy of standard output or standard error.** Either can be a socket or a terminal, and then it can be read from as
+  well. A read from descriptor 1 or 2 is a gap. One from a copy that `dup` made of it is not seen.
 - Where the work mounts something or takes another root (`mount`, `chroot`), a path does not mean to it what it means
   to the recorder, which reads paths from outside. That is a named gap, and the record is incomplete.

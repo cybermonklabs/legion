@@ -13,7 +13,7 @@
 //!
 //! Only one can trace a thread, so the guard is also the one that reads what the kernel gave for a call ([`Guard::tells`]).
 
-use crate::filter::{ARCH_X86_64, Filter, RET_USER_NOTIF};
+use crate::filter::{ARCH_X86_64, FROM_A_DESCRIPTOR, Filter, RET_USER_NOTIF};
 use crate::mem;
 use libc::*;
 use std::collections::{HashMap, HashSet};
@@ -32,7 +32,20 @@ const EVENT_STOP: i32 = 128;
 const WITHIN: Duration = Duration::from_secs(1);
 
 /// The calls that wait for something also when nobody watches, so that a signal can end them for good.
-const WAITS: [c_long; 6] = [SYS_connect, SYS_flock, SYS_fcntl, SYS_sendto, SYS_sendmsg, SYS_sendmmsg];
+const WAITS: &[c_long] = &[
+    SYS_connect,
+    SYS_flock,
+    SYS_fcntl,
+    SYS_sendto,
+    SYS_sendmsg,
+    SYS_sendmmsg,
+    SYS_mq_timedsend,
+    SYS_mq_timedreceive,
+    SYS_msgsnd,
+    SYS_msgrcv,
+    SYS_semop,
+    SYS_semtimedop,
+];
 /// Those that open a path, by the places of the directory and of the path among their arguments. They wait only for what is
 /// no file and no directory, such as a named pipe.
 const OPENS: [(c_long, Option<usize>, usize); 4] =
@@ -172,7 +185,8 @@ impl Guard {
     /// The recorder has taken this call and lets it go on. Says whether it can wait.
     pub fn takes(&self, tid: i32, nr: i32, args: [u64; 6], next: u64) -> bool {
         let nr_ = c_long::from(nr);
-        let can_wait = WAITS.contains(&nr_) || OPENS.iter().any(|(open, ..)| *open == nr_);
+        let can_wait =
+            WAITS.contains(&nr_) || FROM_A_DESCRIPTOR.contains(&nr_) || OPENS.iter().any(|(open, ..)| *open == nr_);
         let mut taken = lock(&self.shared.taken);
         if can_wait {
             taken.insert(tid, (nr, args, next));

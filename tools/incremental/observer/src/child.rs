@@ -18,6 +18,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 
@@ -222,7 +223,9 @@ unsafe fn be_the_child(
     unsafe {
         prctl(PR_SET_PDEATHSIG, SIGKILL);
         // The recorder's own program may ignore it, as each one written in Rust does.
-        signal(SIGPIPE, SIG_DFL);
+        if !IGNORES_PIPES.load(Relaxed) {
+            signal(SIGPIPE, SIG_DFL);
+        }
         let say = |answer: i32| {
             write(plan.say.as_raw_fd(), (&raw const answer).cast(), 4);
             if answer < 0 {
@@ -367,8 +370,8 @@ unsafe fn has_own_table() -> bool {
 
 /// Waits for the next number that the child says: an error, if it is below zero. At the end of the pipe nothing comes any more. It
 /// does not always end with the child, since another process that this one started at the same moment has the other end too until its
-/// program starts, and before the first number this process has it itself. So a child that is dead is asked for as well, which takes a
-/// free descriptor: without one this goes on until there is one, or until everybody else has let go of the other end.
+/// program starts, and before the first number this process has it itself. So the kernel is asked as well whether the child has ended,
+/// which takes no free descriptor.
 fn hear(said: &mut File, pid: i32) -> Result<i32> {
     loop {
         let mut poll = pollfd { fd: said.as_raw_fd(), events: POLLIN, revents: 0 };
@@ -380,11 +383,25 @@ fn hear(said: &mut File, pid: i32) -> Result<i32> {
                 Err(_) => break,
             };
         }
-        if crate::mem::is_dead(pid) {
+        // It stays there for who waits for it.
+        let mut how: siginfo_t = unsafe { std::mem::zeroed() };
+        let asked = unsafe { waitid(P_PID, pid.cast_unsigned(), &raw mut how, WEXITED | WNOHANG | WNOWAIT) };
+        if asked != 0 && errno() == ECHILD || asked == 0 && unsafe { how.si_pid() } == pid {
             break;
         }
     }
     Err(Error::other("the process ended before its program could start"))
+}
+
+/// Whether the work starts with `SIGPIPE` ignored.
+static IGNORES_PIPES: AtomicBool = AtomicBool::new(false);
+
+/// Each work that starts from now on ignores `SIGPIPE` if this process does so now. A program in Rust calls this before its `main`: the
+/// runtime ignores the signal there, and then nobody can tell with what the program was started.
+pub fn starts_with_pipes_as_now() {
+    let mut now: sigaction = unsafe { std::mem::zeroed() };
+    let is_told = unsafe { sigaction(SIGPIPE, std::ptr::null(), &raw mut now) } == 0;
+    IGNORES_PIPES.store(is_told && now.sa_sigaction == SIG_IGN, Relaxed);
 }
 
 /// Installs the filter. Gives the listener or 0, or the error as a negative number.
@@ -498,6 +515,33 @@ pub fn code(status: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The child is killed before it says anything, while this process has the other end of the pipe too and may open no file. Then the kernel
+    /// is all that says it.
+    #[test]
+    fn a_child_that_was_killed_at_once_is_no_wait_without_a_free_descriptor() {
+        if !crate::mem::tests::is_alone_in(
+            "child",
+            "a_child_that_was_killed_at_once_is_no_wait_without_a_free_descriptor",
+        ) {
+            return;
+        }
+        let (from, _other) = std::io::pipe().unwrap();
+        let mut from = File::from(OwnedFd::from(from));
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            unsafe {
+                pause();
+                _exit(0);
+            }
+        }
+        let none = rlimit { rlim_cur: 0, rlim_max: 1024 };
+        assert_eq!(unsafe { setrlimit(RLIMIT_NOFILE, &raw const none) }, 0);
+        assert_eq!(unsafe { kill(pid, SIGKILL) }, 0);
+        let (say, said) = std::sync::mpsc::channel();
+        std::thread::spawn(move || say.send(hear(&mut from, pid).is_err()));
+        assert_eq!(said.recv_timeout(std::time::Duration::from_secs(5)), Ok(true), "it waits for a child that is dead");
+    }
 
     /// A process that has closed its first three descriptors gets those numbers for what it opens next, and the child puts the ends of
     /// the work there. The harness writes to them, so it is another process that closes them.
