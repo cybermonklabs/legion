@@ -384,7 +384,6 @@ func (s *Server) ServeAgentRead(ctx context.Context, caller core.ResolvedCaller,
 	}
 	out := &goingAgentResponse{header: make(http.Header)}
 	s.AgentReads.ServeHTTP(out, req)
-	out.noteMissingScope(ctx)
 	body := out.body.Bytes()
 	out.body = bytes.Buffer{}
 	answer, err := s.withholdUnseenRows(ctx, caller.Actor, path, agentwire.CallAnswer{Status: out.status, Body: body, Cut: out.cut,
