@@ -2712,7 +2712,7 @@ func TestAVerifiedCloseReadsADefaultBranchWithoutMovingItsRevision(t *testing.T)
 	tour.BrokerSays(token, testserver.LiveDaemonTokenOf(caller.Jkt, project))
 	rig := testserver.CloseRig{RouteTour: tour, Project: project, Issue: issue.Key, Daemon: testserver.TourCaller{Token: token, Broker: caller}}
 	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
-	rig.ApproveVerification(t, apitest.CloseDocumentCheck)
+	rig.ApproveVerification(t, strings.Replace(apitest.CloseDocumentCheck, "default_branch", "after_merge", 1))
 	for _, merged := range []struct {
 		number            int
 		head, merge, base string
@@ -2794,7 +2794,7 @@ func TestAVerifiedCloseReturnsTheAnswerItsRequestGotDuringItsReadAndWritesNothin
 				record := func() {
 					if _, err := database.Pool.Exec(context.Background(), `insert into issue_close_requests
 						(issue_key, request_id, expected_revision, actor, outcome, code, reason, revision, children, request_reason)
-						select $1, $2, $3, actor, 'refused', 'CLOSE_CHECK_PENDING', $4, $3, '[]'::jsonb, request_reason
+						select $1, $2, $3, actor, outcome, code, $4, $3, '[]'::jsonb, request_reason
 						from issue_close_requests where request_id = $5`, rig.Issue, request, revision, reason, stale); err != nil {
 						t.Errorf("record another copy's answer: %v", err)
 					}
@@ -2809,7 +2809,7 @@ func TestAVerifiedCloseReturnsTheAnswerItsRequestGotDuringItsReadAndWritesNothin
 			if !compared.Load() {
 				t.Fatalf("premise: the close never compared %s with main: %d %s", apitest.MergeCommit, response.Code, response.Body.String())
 			}
-			testserver.WantCloseRefused(t, response, apicode.CloseCheckPending, reason)
+			testserver.WantCloseRefused(t, response, apicode.CloseRevisionStale, reason)
 			if got := stored(); got != 0 {
 				t.Errorf("the close returned the answer another copy of its request recorded, but stored %d branch answers of %s first", got, apitest.MergeCommit)
 			}
