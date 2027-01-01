@@ -224,7 +224,34 @@ async function byTouch(
     viewport: { height: 900, width },
   });
   try {
-    await read(await context.newPage());
+    const page = await context.newPage();
+    const name = test.info().title;
+    const checkMinimum = name.startsWith("by touch, the fold toggle of each group heading") ||
+      name.startsWith('by touch, "+N", "Show fewer" and "Start next"');
+    if (checkMinimum && width === 390) {
+      const probe = await context.newPage();
+      try {
+        await probe.setContent(`
+          <button type="button" aria-label="Planted press"
+            style="position:fixed;left:80px;top:80px;width:44px;height:44px;border:0;padding:0">
+          </button>`);
+        const press = probe.getByRole("button", { name: "Planted press", exact: true });
+        await expectClear(press, 1, "the unobstructed planted press");
+        await probe.evaluate(() => {
+          const blocker = document.createElement("div");
+          blocker.style.cssText =
+            "position:fixed;left:92.5px;top:93.5px;width:1px;height:1px;background:black;z-index:1";
+          document.body.append(blocker);
+          if (document.elementFromPoint(93, 94) !== blocker) {
+            throw new Error("the 1 px press plant did not intercept its expected lattice point");
+          }
+        });
+        await expectClear(press, 1, "the press with the occluder at 92.5×93.5 px");
+      } finally {
+        await probe.close();
+      }
+    }
+    await read(page);
   } finally {
     await context.close();
   }

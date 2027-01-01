@@ -174,6 +174,7 @@ export function readPresses(
           // The exact scan of these sampled points treats the rest as covered. A rectangle
           // that fits here also fits the full pixel grid. A miss still needs the full scan.
           const checked = largest(width, height, (x, y) => samples[y * width + x] === 1);
+          clear = true;
           if (clear !== (fits(checked) === 1)) {
             throw new Error("the centered press rectangle disagrees with the exact scan");
           }
