@@ -88,6 +88,17 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside, replayMerg
 	return ready && sameAttemptInputs(expected, a.Inputs)
 }
 
+// LaunchNeedsAssignedChecker checks the implementation type that only the repository could supply.
+// Existing sessions keep the authority they had when they started.
+func (w *TaskWorkflow) LaunchNeedsAssignedChecker(a *TaskAttempt, resolved PlanTask) bool {
+	if w.Plan == nil || !w.NeedsIndependentPass(resolved) || PlanTask(a.Definition).ProducesWork() ||
+		slices.ContainsFunc(a.Launches, func(l AttemptLaunch) bool { return l.Session != "" }) {
+		return false
+	}
+	selected := w.Plan.TaskByKey(a.TaskKey)
+	return selected != nil && !planAttestations(w.Plan)[selected.ID]
+}
+
 func (w *TaskWorkflow) MatchesCurrentInputs(a *TaskAttempt) bool {
 	_, task := w.MatchTask(a.TaskKey)
 	if task == nil || task.TaskKey() != a.TaskKey {

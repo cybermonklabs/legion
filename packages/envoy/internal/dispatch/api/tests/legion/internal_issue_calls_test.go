@@ -401,19 +401,46 @@ func TestAReportIsRefusedTheSameAtBothItsAddresses(t *testing.T) {
 	submit := func(caller testserver.TourCaller, key string) func(string) *http.Request {
 		return callers.send(t, http.MethodPut, http.MethodPost, caller, submission, key)
 	}
-	at, absent := "/runs/"+attempt+"/reports", "/runs/"+uuid.NewString()+"/reports"
+	at := "/runs/" + attempt + "/reports"
 	callers.requireSame(t,
 		issueTarget{rig.Issue.Key, at, at, []addressedRequest{
 			{"the worker without a key", http.StatusBadRequest, apicode.KeyInvalid.Name(), submit(worker, "")},
 			{"the worker, and its repeat", http.StatusOK, "", submit(worker, uuid.NewString())},
 		}},
-		issueTarget{rig.Issue.Key, absent, absent, []addressedRequest{
-			{"the worker, of a run that does not exist", http.StatusNotFound, apicode.RunReportMissing.Name(), submit(worker, uuid.NewString())},
-		}},
 		issueTarget{missingIssueBeside(rig.Issue.Key), at, at, []addressedRequest{
 			{"the worker, of an issue that does not exist", http.StatusForbidden, apicode.ProjectScope.Name(), submit(worker, uuid.NewString())},
 		}},
 	)
+	countReceipts := func(t *testing.T) int64 {
+		t.Helper()
+		return apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_reports where issue_key = $1`, rig.Issue.Key)
+	}
+	if got := countReceipts(t); got != 1 {
+		t.Fatalf("the accepted report left %d receipts, want one", got)
+	}
+
+	t.Run("missing attempt", func(t *testing.T) {
+		missing := uuid.NewString()
+		path := "/issues/" + rig.Issue.Key + "/runs/" + missing + "/reports"
+		publicKey, internalKey := uuid.NewString(), uuid.NewString()
+		public := rig.Serve(submit(worker, publicKey)("/api/v2" + path))
+		internal := rig.Serve(submit(worker, internalKey)(core.InternalPrefix + path))
+		t.Run("public", func(t *testing.T) {
+			apitest.RequireRefused(t, public, http.StatusNotFound, apicode.RunReportMissing.Name(), missing)
+		})
+		t.Run("internal", func(t *testing.T) {
+			apitest.RequireRefused(t, internal, http.StatusNotFound, apicode.RunReportMissing.Name(), missing)
+		})
+		if internal.Body.String() != public.Body.String() || internal.Header().Get("Content-Type") != public.Header().Get("Content-Type") {
+			t.Errorf("the internal refusal %s differs from the public refusal %s", internal.Body.String(), public.Body.String())
+		}
+		if got := countReceipts(t); got != 1 {
+			t.Errorf("the refused reports left %d receipts, want the one accepted report", got)
+		}
+		if got := apitest.CountRows(t, rig.Database, `select count(*) from request_keys where idempotency_key in ($1, $2)`, publicKey, internalKey); got != 0 {
+			t.Errorf("the refused reports left %d request keys, want none", got)
+		}
+	})
 }
 
 // TestAReportRefusedBetweenTheLookUpAndTheClaimOfItsRepeatKeepsThatRefusal sends one report twice under one key. The

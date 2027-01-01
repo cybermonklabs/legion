@@ -41,10 +41,10 @@ func runReportLaunchNumber(r *http.Request) (int64, error) {
 }
 
 func (s *Server) putRunLaunch(w http.ResponseWriter, r *http.Request) {
-	s.mutateRunReportPrepared(w, r, true, s.prepareRunLaunch, bindReportLaunch)
+	s.mutateRunReportPrepared(w, r, true, s.prepareRunLaunch, s.bindReportLaunch)
 }
 
-func bindReportLaunch(write *runReportWrite) (any, error) {
+func (s *Server) bindReportLaunch(write *runReportWrite) (any, error) {
 	r := write.request
 	input := core.V2Body[report.Binding](r)
 	id, err := core.RunReportUUID("binding_id", input.BindingID)
@@ -56,7 +56,7 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 		return nil, err
 	}
 	if input.TeamRun != "" {
-		return bindTaskLaunch(write, input, number, id)
+		return s.bindTaskLaunch(write, input, number, id)
 	}
 	if !write.writer.ProvesProjectDaemon(write.project) {
 		return nil, legionkit.ErrReportDaemon
