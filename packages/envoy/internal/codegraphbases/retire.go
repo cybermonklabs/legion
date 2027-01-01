@@ -427,12 +427,6 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 			}
 			return true
 		}
-		origin := record.ReceiptOrigin
-		if origin == "" {
-			origin = originalCheckout
-		}
-		witnessedHistorical := recorded && completeRetirementDirectoryIdentity(removal) &&
-			name == ".codegraph-worktree-"+checkoutHash(origin)[:24]
 		resume := record.VerificationCheckpoint
 		if !resume.valid() || resume.Directory != name || resume.DirectoryToken != removal.DirectoryToken {
 			resume = nil
@@ -463,7 +457,7 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 		err := c.retireDirectory(ctx, retirementDirectoryInput{
 			checkout: checkout, checkoutDir: checkoutDir, name: name, status: status, scope: scope,
 			removal: removal, retry: retry, targets: targets, recorded: recorded,
-			cancel: scope == nil && cancellation != nil, witnessedHistorical: witnessedHistorical,
+			cancel: scope == nil && cancellation != nil,
 			resume: resume, remember: remember, admit: admit,
 		})
 		var holder *retirementHolder

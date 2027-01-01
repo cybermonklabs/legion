@@ -16,24 +16,23 @@ import (
 )
 
 type retirementDirectoryInput struct {
-	checkout            string
-	checkoutDir         int
-	name                string
-	status              retirementStatus
-	scope               map[string]retirementRemoval
-	removal             retirementRemoval
-	retry               retirementDirectoryRetry
-	targets             retirementTargetClaims
-	recorded            bool
-	cancel              bool
-	witnessedHistorical bool
-	resume              *retirementCheckpoint
-	remember            func(retirementRemoval) error
-	admit               func(func() error) (context.Context, func(), error)
+	checkout    string
+	checkoutDir int
+	name        string
+	status      retirementStatus
+	scope       map[string]retirementRemoval
+	removal     retirementRemoval
+	retry       retirementDirectoryRetry
+	targets     retirementTargetClaims
+	recorded    bool
+	cancel      bool
+	resume      *retirementCheckpoint
+	remember    func(retirementRemoval) error
+	admit       func(func() error) (context.Context, func(), error)
 }
 
 func (c Consumer) retireDirectory(ctx context.Context, in retirementDirectoryInput) error {
-	removal, recorded, witnessedHistorical := in.removal, in.recorded, in.witnessedHistorical
+	removal, recorded := in.removal, in.recorded
 	legacy := recorded && removal.legacyFormat()
 	witnessed := len(removal.Files) != 0 && !legacy
 	started := witnessed && (removal.Staging || removal.Aliased || removal.Marker != "" || removal.Restoring || removal.Canceled || removal.Complete)
@@ -635,9 +634,6 @@ func (c Consumer) retireDirectory(ctx context.Context, in retirementDirectoryInp
 			return err
 		}
 		recorded = true
-		if retrying && in.name == ".codegraph-worktree-"+checkoutHash(in.checkout)[:24] {
-			witnessedHistorical = true
-		}
 	}
 	if in.cancel || conservative {
 		return cancelRemoval()
@@ -648,9 +644,6 @@ func (c Consumer) retireDirectory(ctx context.Context, in retirementDirectoryInp
 		if err := verifyIndependentRetirementTarget(in.checkout, in.checkoutDir, in.name, removal, in.scope); err != nil {
 			return err
 		}
-		target = path
-	}
-	if isHistoricalRetirementIndex(in.name) && !witnessedHistorical && !sameRetirementIndexPath(path, in.status.IndexPath) {
 		target = path
 	}
 	if c.retirementMode.owner() && target == "" {
