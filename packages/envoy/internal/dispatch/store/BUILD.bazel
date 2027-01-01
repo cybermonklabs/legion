@@ -49,12 +49,15 @@ _TABLE_CLASSES = [
     "TestARefusedTableIsShownTheTablesNamedLikeIt",
     "TestARestampTakesRowsInTheOrderOfTheServersStatements",
     "TestATableStatementIsRefused",
+    "TestCheckInRowSecurityHidesTheIssueFromAnOutsider",
+    "TestCheckInRowSecurityStampsInsertsFromBothRequestRoles",
     "TestEveryTableIsClassedForRowSecurity",
     "TestEveryTableStatesWhatItHolds",
     "TestEveryTableStatesWhereItsProtectionComesFrom",
     "TestEveryTriggerThatSeesAKeyAloneIsJudged",
     "TestTheKeyOfEveryTableCanBeReadFromItsParents",
     "TestTheRegistryKnowsEveryTableThatStoresSecondProjects",
+    "TestTheReleasedSwitchNamesWhatTheReleaseLeavesOpen",
 ]
 
 # keep
@@ -115,6 +118,7 @@ go_library(
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/filetext",
+        "//packages/envoy/internal/dispatch/platform/ownerrule",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/store/advisorystore",
