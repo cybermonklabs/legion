@@ -90,9 +90,9 @@ const dueEditNotices = `
 	select artifact_id::text from document_edit_notices
 	where due_at <= now() order by due_at limit $1`
 
-const dueEditNotice = `
+const scheduledEditNotice = `
 	select from_version, to_version, editors, last_editor from document_edit_notices
-	where artifact_id = $1 and due_at <= now()`
+	where artifact_id = $1 and due_at is not null`
 
 const claimEditNotice = `
 	delete from document_edit_notices where artifact_id = $1 and due_at <= now()
@@ -203,15 +203,16 @@ type editNotice struct {
 // and each write of that owner waits for the lock. Its answer stays true while the notice's row holds
 // the same two version numbers and the served block schema is the same: the text of a stored version
 // never changes, each write of the row names a newer version, and the schema decides what a text's
-// typed blocks are.
-func (s *Service) readEditNotice(ctx context.Context, q store.Queryer, artifactID string) (notice editNotice, due bool, err error) {
+// typed blocks are. It leaves to the claim whether the notice is due, because a notice can fall due
+// while the step waits for the lock.
+func (s *Service) readEditNotice(ctx context.Context, q store.Queryer, artifactID string) (notice editNotice, scheduled bool, err error) {
 	var editors, lastEditor []byte
-	err = q.QueryRow(ctx, dueEditNotice, artifactID).Scan(&notice.payload.FromVersion, &notice.payload.ToVersion, &editors, &lastEditor)
+	err = q.QueryRow(ctx, scheduledEditNotice, artifactID).Scan(&notice.payload.FromVersion, &notice.payload.ToVersion, &editors, &lastEditor)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return editNotice{}, false, nil
 	}
 	if err != nil {
-		return editNotice{}, false, fmt.Errorf("read due edit notice: %w", err)
+		return editNotice{}, false, fmt.Errorf("read edit notice: %w", err)
 	}
 	notice.payload.ArtifactID = artifactID
 	if err := json.Unmarshal(editors, &notice.payload.Editors); err != nil {
@@ -240,8 +241,8 @@ func (s *Service) readEditNotice(ctx context.Context, q store.Queryer, artifactI
 func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, error) {
 	for {
 		schema := pmdoc.ServedSchema()
-		notice, due, err := s.readEditNotice(ctx, s.store.Pool, artifactID)
-		if err != nil || !due {
+		notice, scheduled, err := s.readEditNotice(ctx, s.store.Pool, artifactID)
+		if err != nil || !scheduled {
 			return false, err
 		}
 		s.serviceSeams.runAfterEditNoticeRead(artifactID)
