@@ -4092,6 +4092,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A new connection, new rights and a sign-in that is owed keep nothing, since what the session may see can have changed.
   Another mailbox identity keeps nothing either, since the service tells of a gap for what such a mailbox lacks.
 
+- The service keeps at most 32 gaps for a session of `nativeclient` until the host has been told of them, and without room for another one it refuses the session's list and answers each read with these gaps alone (`fullrecord.go`).
+  So a refusal that says so starts one read, also while the sign-in has no answer, and the receipt for the gaps that the host has saved goes out before the first ordinary page: that page comes only once there is room.
+  Nothing else counts of such a page or goes into that receipt, since the session has no place yet that it could name.
+
 - Two copies of the service can differ for minutes, as in a rollout: one answers a call with another mailbox, and the page of the next read names the first one again.
   So a call that was sent elsewhere goes to the same mailbox again only with growing pauses.
   They are counted for each kind of call and each mailbox, and only an answer that says how such a call went ends them.
