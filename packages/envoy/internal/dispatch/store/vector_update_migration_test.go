@@ -92,9 +92,7 @@ func requireRefused(t *testing.T, err error, code, want, what string) {
 
 func runVectorUpdate(t *testing.T, s *Store) {
 	t.Helper()
-	if _, err := s.Pool.Exec(context.Background(), vectorUpdate); err != nil {
-		t.Fatalf("run the update that the baseline ends with: %v", err)
-	}
+	execScript(t, context.Background(), s, "run the update that the baseline ends with", vectorUpdate)
 }
 
 const unguardedVectorUpdate = `alter extension vector update to '` + vectorUpdateTarget + `'`

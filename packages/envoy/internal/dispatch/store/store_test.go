@@ -1106,12 +1106,13 @@ func assertRecordsEveryVersion(t *testing.T, store *Store) {
 		t.Fatalf("load migrations: %v", err)
 	}
 	recorded := recordedVersions(t, store)
-	want := make([]int, len(migrations))
-	for i, migration := range migrations {
-		want[i] = migration.Version
+	want := pgmigrate.CoveredWithoutFile(migrations)
+	for _, migration := range migrations {
+		want = append(want, migration.Version)
 	}
-	if !reflect.DeepEqual(recorded, want) {
-		t.Errorf("recorded versions = %v, want every embedded version %v", recorded, want)
+	slices.Sort(want)
+	if !slices.Equal(recorded, want) {
+		t.Errorf("recorded versions = %v, want every embedded version and every version that the baseline covers, %v", recorded, want)
 	}
 }
 

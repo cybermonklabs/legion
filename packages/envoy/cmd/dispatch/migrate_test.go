@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -159,10 +160,11 @@ func migrateEmbeddedVersions(t *testing.T, db *store.Store) {
 		t.Fatal(err)
 	}
 	got := migrateRead[[]int](t, db, `select array_agg(version order by version) from schema_migrations`)
-	want := make([]int, len(versions))
-	for i, version := range versions {
-		want[i] = version.Version
+	want := pgmigrate.CoveredWithoutFile(versions)
+	for _, version := range versions {
+		want = append(want, version.Version)
 	}
+	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("schema_migrations = %v, want %v", got, want)
 	}

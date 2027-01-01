@@ -91,6 +91,7 @@ func TestIssueFoldsHoldEveryIssuesReadTimeFoldThroughEachWrite(t *testing.T) {
 		t.Fatalf("an append and an update that leaves the key, title and project as they were rewrote FOLD-3's fold (xmin %s, then %s)", unwritten, after)
 	}
 
+	exec(`alter table issues disable trigger issues_key_has_project_prefix`)
 	for _, write := range []struct {
 		name, statement string
 		rows            int

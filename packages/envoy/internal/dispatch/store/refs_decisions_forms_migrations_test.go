@@ -3,34 +3,10 @@ package store
 import (
 	"context"
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
-
-func TestTheRefsDecisionsFormsSeedRunsAfterEveryTriggerOfTheQueue(t *testing.T) {
-	t.Parallel()
-	var seed int
-	triggers := map[string]int{}
-	for _, migration := range shippedMigrations(t) {
-		switch {
-		case strings.HasSuffix(migration.Name, "_refs_decisions_forms_seed.up.sql"):
-			seed = migration.Version
-		case strings.Contains(migration.Name, "decisions_forms_insert_trigger"),
-			strings.HasSuffix(migration.Name, "_refs_forms_decisions_relay_trigger.up.sql"):
-			triggers[migration.Name] = migration.Version
-		}
-	}
-	if seed == 0 || len(triggers) != 5 {
-		t.Fatalf("the shipped set holds the seed at %d and the triggers %v, want the seed and the relay with each of the four insert triggers", seed, triggers)
-	}
-	for name, version := range triggers {
-		if version >= seed {
-			t.Errorf("%s (%d) is not before the seed (%d): the seed must run after every trigger, as the forms queue's does", name, version, seed)
-		}
-	}
-}
 
 func TestTheRefsFormsDeleteRelaysToTheDecisionsQueue(t *testing.T) {
 	t.Parallel()

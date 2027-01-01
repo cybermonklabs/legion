@@ -616,8 +616,8 @@ var workerAloneWork = []workerAloneRow{
 		"TestAStoreWithNoSnapshotWaitsForTheMigrations",
 	}},
 	{job: jobOwedIndexBuild, seed: (*workerAloneRig).seedOwedIndex, check: workerAloneSQL(`select
-		exists (select from schema_migrations where version = 20261222175305)
-		and exists (select from pg_index where indexrelid = to_regclass('public.issue_task_progress_rules_rule')
+		exists (select from schema_migrations where version = 20261231110458)
+		and exists (select from pg_index where indexrelid = to_regclass('public.graph_tuples_person_nodes_in')
 			and indisvalid and indisready and indislive)`)},
 	{job: jobBootRepairs, seed: (*workerAloneRig).seedLegacyReview, check: workerAloneSQL(`select exists (
 		select from artifact_reviews r join artifacts a on a.id = r.artifact_id

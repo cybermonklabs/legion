@@ -93,8 +93,14 @@ func TestRetentionReadsTheTwoNewestVersionsOfALegacyPartitionThatHoldsTwo(t *tes
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	seed(t, database, `drop table text_trees_legacy`,
-		`create table text_trees_legacy partition of text_trees for values from (minvalue) to (10)`)
+	shipped, err := store.TextTreePartitions(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, partition := range shipped {
+		seed(t, database, `drop table `+partition.Name)
+	}
+	seed(t, database, `create table text_trees_legacy partition of text_trees for values from (minvalue) to (10)`)
 	for _, version := range []int{8, 9} {
 		seed(t, database, fmt.Sprintf(`insert into text_trees (sum, mode, version, tree) values (sha256('legacy/%d'), 0, %d, '\x7b7d')`, version, version),
 			fmt.Sprintf(`insert into text_tree_rebuild (version, through, done) values (%d, now(), true)`, version))

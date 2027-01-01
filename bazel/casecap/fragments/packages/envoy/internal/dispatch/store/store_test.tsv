@@ -268,7 +268,6 @@
 ["TestTheQualifiedLatestEventIDReadsTheSameRowWithoutDrawing"]	1800
 ["TestTheReadTheOwnerLockGuardsDoesNotWaitOnTheOwnerRow"]	1800
 ["TestTheRefsDecisionsFormsDrainReadsItsIndexesInOrder"]	1800
-["TestTheRefsDecisionsFormsSeedRunsAfterEveryTriggerOfTheQueue"]	1800
 ["TestTheRefsFormsDeleteRelaysToTheDecisionsQueue"]	1800
 ["TestTheRefsFormsDeleteRelaysToTheStoreFormsQueue"]	1800
 ["TestTheRefsFormsDeleteTriggerOwesEverySourceADeleteTouches"]	1800

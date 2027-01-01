@@ -477,7 +477,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 		return nil, err
 	}
 	if slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool {
-		return (m.Baseline == nil || len(recorded) == 0) && selected(m.Version) && createsTextsearch(m)
+		return selected(m.Version) && createsTextsearch(m)
 	}) {
 		if err := s.decideSearchRanking(ctx, s.inMigrationLockTx); err != nil {
 			return nil, err
