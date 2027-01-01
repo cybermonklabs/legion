@@ -64,6 +64,68 @@ type indexCheck struct {
 	EarlierTempTable bool
 }
 
+// triggerCheck is a trigger the replay judges; Record is the reason of the accepted-migration
+// record that takes it, if one does.
+type triggerCheck struct {
+	Migration string
+	SQL       string
+	Name      string
+	Schema    string
+	Table     string
+	Record    string
+}
+
+// foreignKeyCheck is a foreign key the replay judges; Record is the reason of the
+// accepted-migration record that takes it, if one does.
+type foreignKeyCheck struct {
+	Migration     string
+	SQL           string
+	Schema        string
+	Table         string
+	ParentSchema  string
+	ParentTable   string
+	ParentColumns []string
+	Record        string
+}
+
+// named is the relation an unqualified name means under the default search path.
+func named(schema, table string) relation {
+	if schema == "" {
+		schema = "public"
+	}
+	return relation{schema: schema, table: table}
+}
+
+func (trigger triggerCheck) table() column {
+	return column{relation: named(trigger.Schema, trigger.Table)}
+}
+
+func (trigger triggerCheck) refusal(problem string) error {
+	return fmt.Errorf("migration %s: trigger %s on %s: %s: %s\nrecord finding: %s", trigger.Migration, trigger.Name, trigger.table(), problem, trigger.SQL, trigger.finding())
+}
+
+// finding is how an accepted-migration record names the trigger.
+func (trigger triggerCheck) finding() string {
+	return fmt.Sprintf("CREATE TRIGGER %s ON %s", trigger.Name, trigger.table())
+}
+
+func (fk foreignKeyCheck) child() column {
+	return column{relation: named(fk.Schema, fk.Table)}
+}
+
+func (fk foreignKeyCheck) parent() column {
+	return column{relation: named(fk.ParentSchema, fk.ParentTable)}
+}
+
+func (fk foreignKeyCheck) refusal(problem string) error {
+	return fmt.Errorf("migration %s: %s adds a FOREIGN KEY referencing %s: %s: %s\nrecord finding: %s", fk.Migration, fk.child(), fk.parent(), problem, fk.SQL, fk.finding())
+}
+
+// finding is how an accepted-migration record names the foreign key.
+func (fk foreignKeyCheck) finding() string {
+	return fmt.Sprintf("FOREIGN KEY %s REFERENCES %s (%s)", fk.child(), fk.parent(), strings.Join(fk.ParentColumns, ", "))
+}
+
 func (index indexCheck) table() column {
 	schema := index.Schema
 	if schema == "" {
@@ -98,11 +160,7 @@ func (change columnChange) description() string {
 }
 
 func tableOf(node *pgquery.RangeVar) relation {
-	schema := node.GetSchemaname()
-	if schema == "" {
-		schema = "public"
-	}
-	return relation{schema: schema, table: node.GetRelname()}
+	return named(node.GetSchemaname(), node.GetRelname())
 }
 
 // classifyMigration classifies each statement of a migration. earlier names a refused statement of
@@ -207,7 +265,7 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string) (mig
 			created[name] = true
 		}
 		renameChecked(stmt, result.checked)
-		if refusal == nil && len(part.indexes) == 0 && !settle && !ownFinding {
+		if refusal == nil && len(part.indexes) == 0 && len(part.triggers) == 0 && len(part.foreignKeys) == 0 && !settle && !ownFinding {
 			continue
 		}
 		start := int(statement.GetStmtLocation())
@@ -266,6 +324,14 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string) (mig
 			index.SQL = text
 			index.EarlierTempTable = index.Schema == "" && temporaryTables[index.Table]
 			result.indexes = append(result.indexes, index)
+		}
+		for _, trigger := range part.triggers {
+			trigger.SQL = text
+			result.triggers = append(result.triggers, trigger)
+		}
+		for _, fk := range part.foreignKeys {
+			fk.SQL = text
+			result.foreignKeys = append(result.foreignKeys, fk)
 		}
 	}
 	return result, errors.Join(problems...)
@@ -753,16 +819,42 @@ func statementKind(stmt *pgquery.Node) string {
 	return strings.ToUpper(strings.ReplaceAll(name, "_", " "))
 }
 
+var errUnclassified = errors.New("cannot classify migration statement")
+
 func classifyStatement(node *pgquery.Node) (migration, error) {
-	if index := node.GetIndexStmt(); index != nil {
-		return classifyIndex(index)
+	switch typed := node.GetNode().(type) {
+	case *pgquery.Node_IndexStmt:
+		return classifyIndex(typed.IndexStmt)
+	case *pgquery.Node_CreateStmt:
+		return classifyCreatedTable(typed.CreateStmt)
+	case *pgquery.Node_CreateTrigStmt:
+		// The replay accepts the trigger only on a table the previous release's schema lacks.
+		table := typed.CreateTrigStmt.GetRelation()
+		return migration{triggers: []triggerCheck{{Name: typed.CreateTrigStmt.GetTrigname(), Schema: table.GetSchemaname(), Table: table.GetRelname()}}}, nil
+	case *pgquery.Node_CreateFunctionStmt:
+		if !createsTriggerFunction(typed.CreateFunctionStmt) {
+			return migration{}, errUnclassified
+		}
+		return migration{}, nil
 	}
 	changes, known := classifyDDL(node)
 	result := migration{changes: changes}
 	if !known {
-		return result, errors.New("cannot classify migration statement")
+		return result, errUnclassified
 	}
 	return result, nil
+}
+
+// createsTriggerFunction accepts only a plain CREATE FUNCTION ... RETURNS trigger. PostgreSQL
+// refuses it when the function exists, so it cannot change a function the previous release runs.
+func createsTriggerFunction(function *pgquery.CreateFunctionStmt) bool {
+	result := function.GetReturnType()
+	names := result.GetNames()
+	if function.GetReplace() || function.GetIsProcedure() || result.GetSetof() || len(result.GetArrayBounds()) != 0 ||
+		len(names) == 0 || len(names) > 2 || len(names) == 2 && names[0].GetString_().GetSval() != "pg_catalog" {
+		return false
+	}
+	return names[len(names)-1].GetString_().GetSval() == "trigger"
 }
 
 func classifyDDL(node *pgquery.Node) ([]columnChange, bool) {
@@ -814,8 +906,6 @@ func classifyDDL(node *pgquery.Node) ([]columnChange, bool) {
 		case pgquery.ObjectType_OBJECT_TABLE, pgquery.ObjectType_OBJECT_VIEW, pgquery.ObjectType_OBJECT_MATVIEW:
 			return []columnChange{{column: c, risk: fmt.Sprintf("renames %s to %q", c, rename.GetNewname())}}, true
 		}
-	case *pgquery.Node_CreateStmt:
-		return classifyCreatedTable(typed.CreateStmt)
 	case *pgquery.Node_ViewStmt:
 		return nil, !typed.ViewStmt.GetReplace()
 	case *pgquery.Node_CreateSchemaStmt:
@@ -861,28 +951,28 @@ func classifyIndex(index *pgquery.IndexStmt) (migration, error) {
 	return migration{indexes: []indexCheck{info}}, nil
 }
 
-func classifyCreatedTable(create *pgquery.CreateStmt) ([]columnChange, bool) {
+// classifyCreatedTable hands each foreign key to the replay, which reads the previous schema and
+// the previous release's writes of the referenced table. A self-referencing key goes there too:
+// the replay accepts it only when the previous release cannot reach the new table.
+func classifyCreatedTable(create *pgquery.CreateStmt) (migration, error) {
 	if create.GetPartbound() != nil || len(create.GetInhRelations()) != 0 {
-		return nil, false
+		return migration{}, errUnclassified
 	}
-	var changes []columnChange
-	table := column{relation: tableOf(create.GetRelation())}
+	var result migration
+	child := create.GetRelation()
 	walkSQL(create.ProtoReflect(), func(node protoreflect.ProtoMessage) {
 		constraint, ok := node.(*pgquery.Constraint)
 		if !ok || constraint.GetContype() != pgquery.ConstrType_CONSTR_FOREIGN {
 			return
 		}
-		parent := column{relation: tableOf(constraint.GetPktable())}
-		if parent != table {
-			var columns []string
-			for _, attribute := range constraint.GetPkAttrs() {
-				columns = append(columns, attribute.GetString_().GetSval())
-			}
-			changes = append(changes, columnChange{column: parent, risk: fmt.Sprintf("%s adds a FOREIGN KEY referencing %s", table, parent),
-				finding: fmt.Sprintf("FOREIGN KEY %s REFERENCES %s (%s)", table, parent, strings.Join(columns, ", "))})
+		parent := constraint.GetPktable()
+		fk := foreignKeyCheck{Schema: child.GetSchemaname(), Table: child.GetRelname(), ParentSchema: parent.GetSchemaname(), ParentTable: parent.GetRelname()}
+		for _, name := range constraint.GetPkAttrs() {
+			fk.ParentColumns = append(fk.ParentColumns, name.GetString_().GetSval())
 		}
+		result.foreignKeys = append(result.foreignKeys, fk)
 	})
-	return changes, true
+	return result, nil
 }
 
 func classifyAlter(table relation, cmd *pgquery.AlterTableCmd) ([]columnChange, bool) {
