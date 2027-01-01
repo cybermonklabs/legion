@@ -679,6 +679,7 @@ listener_variant(
 listener_variant(
     name = "listener_test_store_wait",
     program = ":listener_test_plain",
+    visibility = ["//packages/envoy/infra/core:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["store_wait"]},
 )
 
@@ -715,10 +716,10 @@ listener_variant(
     name = "listener_test_paced_relay",
     program = ":listener_test_plain",
     visibility = ["//packages/envoy/infra/core:__pkg__"],
-    x_defs = {
-        "main.relayPauseFirstBuild": "250ms",
-        "main.relayReceiptWaitBuild": "500ms",
-    },
+    x_defs = {key: value for key, value in _LISTENER_DEFS["store_wait"] + [
+        ("main.relayPauseFirstBuild", "250ms"),
+        ("main.relayReceiptWaitBuild", "500ms"),
+    ]},
 )
 
 go_binary(
@@ -1308,6 +1309,7 @@ go_test(
         "marker_gate_test.go",
         "membership_held_test.go",
         "merge_state_move_test.go",
+        "merge_state_pushes_test.go",
         "merge_state_readiness_review_test.go",
         "merge_state_rename_test.go",
         "merge_state_start_test.go",
