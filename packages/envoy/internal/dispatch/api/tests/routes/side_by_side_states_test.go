@@ -311,6 +311,24 @@ func answeredAskState(t *testing.T, w *callerWorld, mount callerMount, built cal
 	return built, "", nil
 }
 
+// copyNode gives a copy of an ask or a comment the node and the facts of the one it copies. A side replays only
+// what a statement itself wrote, so no trigger may write them. The copy of an ask stands in no block, so no fact
+// says that it does or that it quotes the block's document.
+func copyNode(t *testing.T, w *callerWorld, kind, id, twin string) {
+	t.Helper()
+	apitest.SeedExec(t, w.database, "the node of a copy of "+kind+" "+id, `
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key, parties)
+		select kind, $3, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key, parties
+		from graph_nodes where kind = $1 and id = $2`, kind, id, twin)
+	apitest.SeedExec(t, w.database, "the facts of a copy of "+kind+" "+id, `
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select from_kind, $3, kind, to_kind, to_id, at, who, source_event, asserted
+		from graph_tuples
+		where from_kind = $1 and from_id = $2 and (from_kind <> 'ask' or kind <> 'part_of'
+			and (kind <> 'anchored_to' or exists (select from asks where id::text = $2 and anchor ->> 'artifact_id' is not null)))
+		order by seq`, kind, id, twin)
+}
+
 func twinRecordState(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
 	t.Helper()
 	table, id := recordKind(mount.pattern), mount.pathValues(built.send.target)["id"]
@@ -323,6 +341,11 @@ func twinRecordState(t *testing.T, w *callerWorld, mount callerMount, built call
 	for range 2 {
 		twin := shared + uuid.NewString()[len(shared):]
 		change := map[string]any{"id": twin}
+		if table == "asks" || table == "comments" {
+			kind := strings.TrimSuffix(table, "s")
+			change["node_kind"], change["node_address"] = kind, twin
+			copyNode(t, w, kind, id, twin)
+		}
 		switch table {
 		case "artifacts":
 			change["slug"], change["name"], change["is_primary"] = "twin-"+twin, "twin-"+twin+".md", false
@@ -346,6 +369,8 @@ func twinRecordState(t *testing.T, w *callerWorld, mount callerMount, built call
 			apitest.SeedExec(t, w.database, "what the copies of "+table+" "+id+" hold taken away", held, twins)
 		}
 		apitest.SeedExec(t, w.database, "the copies of "+table+" "+id+" taken away", `delete from `+name+` where id = any($1::uuid[])`, twins)
+		apitest.SeedExec(t, w.database, "the facts of the copies of "+table+" "+id+" taken away", `delete from graph_tuples where from_id = any($1::text[])`, twins)
+		apitest.SeedExec(t, w.database, "the nodes of the copies of "+table+" "+id+" taken away", `delete from graph_nodes where id = any($1::text[])`, twins)
 	}
 }
 

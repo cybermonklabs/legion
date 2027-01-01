@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -35,6 +36,7 @@ func TestTheStepAndACallerAreServedWhileMeaningGraphsBuild(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			database := storetest.Open(t)
+			facts.LetRowsDiffer(t, database.Pool)
 			ask, _ := seedUnmarkedAsk(t, database, "OWED")
 			seedUnmarkedAsk(t, database, "OTHER")
 			if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {

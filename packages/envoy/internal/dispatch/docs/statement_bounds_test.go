@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -131,6 +132,7 @@ func TestTheBootWaitsForTheDecisionStepsLockPastTheRolesDefault(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ask, issue := seedUnmarkedAsk(t, database, "SLOW")
 	bounds := &lockWaitBounds{lock: sentStatement(stepPhasesLock.take(advisorystore.Exclusive))}
 	short := storetest.Reopened(t, database, func(config *pgxpool.Config) {

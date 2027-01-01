@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -35,6 +36,8 @@ var catchUpAlice = model.Actor{Kind: "user", ID: "alice"}
 
 const catchUpSession = "session-catch-up-follower"
 
+// seedUnmarkedAsk stores an ask without a node, as the release before left it, so the database must let
+// its rows differ from the graph (facts.LetRowsDiffer).
 func seedUnmarkedAsk(t *testing.T, database *store.Store, project string) (string, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -276,6 +279,7 @@ func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 	if owed, err := graphcensus.ObjectsOwed(ctx, issue.database); err != nil || owed {
 		t.Fatalf("phase 1 owes a row %t (%v) after it ran, want none, so the pass the tick waits in on the issue is phase 3's", owed, err)
 	}
+	facts.LetRowsDiffer(t, issue.database.Pool)
 	holder, err := issue.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the issue: %v", err)
@@ -341,6 +345,7 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	}
 	t.Logf("the boot with nothing owed answered in %s while another session held the step's lock", time.Since(started))
 
+	facts.LetRowsDiffer(t, database.Pool)
 	ask, issue := seedUnmarkedAsk(t, database, "OWED")
 	if owed, err := graphcensus.ObjectsOwed(ctx, database); err != nil || !owed {
 		t.Fatalf("phase 1 owes a row %t (%v) once the release before wrote an ask, want one owed", owed, err)
@@ -603,6 +608,7 @@ func TestABootWritesNodesPastARowWhoseNodeStandsInAnotherProject(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
+	facts.LetRowsDiffer(t, database.Pool)
 	ask, issue := seedUnmarkedAsk(t, database, "MOVED")
 	at := time.Now().UTC().Add(-time.Hour)
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
