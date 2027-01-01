@@ -3,6 +3,7 @@
 package going_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -12,6 +13,28 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+func TestAReadStillSeesWhatItsReaderSawAtTheReadAfterTheyLostIt(t *testing.T) {
+	t.Parallel()
+	ctx, w := t.Context(), testserver.NewCommandWitness(t)
+	private := w.VaultIssue(t)
+	server := going.Of(w.Server.Server)
+	alice := model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice, Credential: core.PersonCredentialForTest, Proven: true}
+	atRead, err := server.ViewerOf(ctx, alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seen, _, _, err := going.ServerNamesSeenForTest(server, ctx, alice, []string{private}); err != nil || !slices.Equal(seen, []string{private}) {
+		t.Fatalf("control: alice, a member of VAULT, sees %v of %s (%v)", seen, private, err)
+	}
+	w.LeaveVault(t, private)
+	if seen, _, _, err := going.ServerNamesSeenForTest(server, ctx, alice, []string{private}, atRead); err != nil || !slices.Equal(seen, []string{private}) {
+		t.Errorf("alice saw %s at the read and lost VAULT since, and the read sees %v (%v), want it seen", private, seen, err)
+	}
+	if seen, _, lost, err := going.ServerNamesSeenForTest(server, ctx, alice, []string{private}); err != nil || len(seen) != 0 || !slices.Equal(lost, []string{private}) {
+		t.Fatalf("control: with no viewer of the read, alice sees %v and lost %v (%v), want %s lost", seen, lost, err, private)
+	}
+}
 
 func TestAnAnswerFromThePersonsOwnReadsIsWithheldFromEveryoneElse(t *testing.T) {
 	t.Parallel()
