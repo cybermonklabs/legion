@@ -113,15 +113,18 @@ func kubePod(name, uid, ip string, ready bool, restarts int, startedAt time.Time
 
 const fixtureServiceAccountCA = "service-account-ca.crt"
 
-func fakeKubectlOpener(dir string, env ...string) routes.Opener {
-	env = append([]string{
+func fakeKubectlEnv(dir string, env ...string) []string {
+	return append([]string{
 		"FAKE_KUBECTL_DIR=" + dir,
 		"FAKE_KUBECTL_FORWARD_DELAY=",
 		"KUBERNETES_SERVICE_HOST=",
 		"KUBERNETES_SERVICE_PORT=",
 	}, env...)
+}
+
+func fakeKubectlOpener(dir string, env ...string) routes.Opener {
 	return func(target routes.Target) (routes.Source, error) {
-		return routes.OpenKubectlWithEnv(target, env, filepath.Join(dir, fixtureServiceAccountCA))
+		return routes.OpenKubectlWithEnv(target, fakeKubectlEnv(dir, env...), filepath.Join(dir, fixtureServiceAccountCA))
 	}
 }
 
@@ -138,7 +141,11 @@ func fakeKubeHub(t *testing.T, h *fakeHub, env ...string) (routes.Source, string
 	}
 	write("kubectl", []byte(fakeKubectl))
 	require.NoError(t, os.Chmod(filepath.Join(dir, "kubectl"), 0o700))
-	sts, err := json.Marshal(map[string]any{"kind": "StatefulSet", "spec": map[string]any{"replicas": len(h.pods)},
+	volumes := make([]map[string]string, 0, len(h.volumes))
+	for _, name := range h.volumes {
+		volumes = append(volumes, map[string]string{"name": name})
+	}
+	sts, err := json.Marshal(map[string]any{"kind": "StatefulSet", "spec": map[string]any{"replicas": len(h.pods), "template": map[string]any{"spec": map[string]any{"volumes": volumes}}},
 		"status": map[string]any{"replicas": len(h.pods), "updatedReplicas": len(h.pods), "currentRevision": "envoy-nats-new", "updateRevision": "envoy-nats-new"}})
 	require.NoError(t, err)
 	write("statefulset.json", sts)
@@ -362,6 +369,7 @@ func TestKubectlRefusesAReadBeforeItsCluster(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, src.Close()) })
 	require.NoError(t, os.Remove(filepath.Join(dir, "calls")))
 	reads := map[string]func() error{
+		"Volumes":       func() error { _, err := src.Volumes(ctx); return err },
 		"Pods":          func() error { _, err := src.Pods(ctx); return err },
 		"Log":           func() error { _, err := src.Log(ctx, "envoy-nats-0"); return err },
 		"Monitor":       func() error { _, err := src.Monitor(ctx, "envoy-nats-0", "/varz"); return err },
@@ -767,7 +775,15 @@ func TestKubectlKeepsAProxysPasswordOutOfItsErrors(t *testing.T) {
 }
 
 func TestOpenKubectlNeedsKubectl(t *testing.T) {
-	_, err := routes.OpenKubectl(routes.Target{Kubectl: filepath.Join(t.TempDir(), "no-kubectl")})
-	require.Error(t, err)
-	require.True(t, errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "no-kubectl"), "%v", err)
+	target := routes.Target{Kubectl: filepath.Join(t.TempDir(), "no-kubectl")}
+	notFound := func(t *testing.T, err error) {
+		t.Helper()
+		require.Error(t, err)
+		require.True(t, errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "no-kubectl"), "%v", err)
+	}
+	t.Run("source", func(t *testing.T) {
+		source, err := routes.OpenKubectl(target)
+		notFound(t, err)
+		require.True(t, source == nil, "the Source beside the error is not nil")
+	})
 }

@@ -60,7 +60,7 @@ func TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts(t *testing.T) {
 			}
 			composers := make(map[prompts.Review]*prompts.Composer, 2)
 			for _, each := range []prompts.Review{prompts.ReviewApprove, prompts.ReviewComment} {
-				if composers[each], err = prompts.NewForReview(t.TempDir(), each); err != nil {
+				if composers[each], err = prompts.NewFor(t.TempDir(), prompts.Options{Review: each}); err != nil {
 					t.Fatalf("compose the prompts for %q: %v", each, err)
 				}
 			}
@@ -69,17 +69,19 @@ func TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts(t *testing.T) {
 				for each, composer := range composers {
 					texts[each] = composedText(t, composer, role)
 				}
-				if texts[prompts.ReviewApprove] == texts[prompts.ReviewComment] {
-					t.Fatalf("the %s's compositions for approve and comment are the same, so this test cannot tell which one boot composed", role)
+				if role == claim.RoleReviewer && texts[prompts.ReviewApprove] != texts[prompts.ReviewComment] {
+					t.Fatal("the reviewer’s startup prompt contains mode-specific guidance")
 				}
-				booted, matched := composedText(t, p.prompts, role), "neither review"
-				for each, text := range texts {
-					if booted == text {
-						matched = string(each)
-					}
+				want := texts[review]
+				if want == "" {
+					t.Fatalf("the %s's composition for %q is empty", role, review)
 				}
-				if matched != string(review) {
-					t.Errorf("the %s's prompt boot composed is the composition for %s, want %q", role, matched, review)
+				startup := composedText(t, p.prompts, role)
+				if startup != want {
+					t.Errorf("the %s's prompt at boot does not match its composition for %q", role, review)
+				}
+				if role == claim.RoleReviewer && strings.Contains(startup, "/pulls/<n>/reviews") {
+					t.Error("the reviewer’s startup prompt offers a GitHub review before the task supplies its verified pull")
 				}
 			}
 		})
@@ -171,7 +173,7 @@ func openWorkflowLoggedOnLogins(t *testing.T, apps config.GitHubApps, tokens log
 		Projects:   map[string]config.Project{"demo": {}},
 		GitHubApps: apps,
 	}
-	_, err := openWorkflow(context.Background(), cfg, nil, stateTestRun, "project-id", dispatch.BearerTransport("dispatch-token", nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames), appauth.NewInstalled(), log, keyProofStops{tokens}, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, nil)
+	_, err := openWorkflow(context.Background(), cfg, nil, stateTestRun, "project-id", dispatch.BearerTransport("dispatch-token", nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames), appauth.NewInstalled(), log, keyProofStops{tokens}, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, nil, func() {})
 	return err
 }
 

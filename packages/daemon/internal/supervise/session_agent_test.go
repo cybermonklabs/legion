@@ -2,12 +2,14 @@ package supervise
 
 import (
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -105,6 +107,55 @@ func TestAStartForAnotherAgentLeavesTheClaimsSessionBehind(t *testing.T) {
 	}
 }
 
+func TestCodexReplacementAgentKeepsItsNewHomeAcrossSupervisorRestart(t *testing.T) {
+	t.Parallel()
+	const priorThread = "01991617-91b2-7000-8000-000000000007"
+	h := newBareHarness(t)
+	h.deps.Specs = codexFreshLaunchSpecs{}
+	c := queuedClaim()
+	c.Generation, c.SessionAgent = 7, stepAgentA
+	c.Session = priorThread
+	c.SessionFile = "/claim/7/sessions/rollout-" + priorThread + ".jsonl"
+	c.SessionRun.Backend = runtime.BackendCodex
+	c.SessionRun.CodexFreshGeneration, c.SessionRun.CodexHomeGeneration = 7, 7
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+
+	h.must(RequestSpawn{Claim: c.Token, Start: StartWork{Agent: keyAgentB}})
+	first := h.wantCalls("Spawn", 1)[0].Spec
+	h.wantCalls("Resume", 0)
+	h.restart()
+	held := h.claim()
+	if held.SessionAgent != keyAgentB || held.Session != "" || held.Abandoned.Session != priorThread {
+		t.Fatalf("the rebuilt supervisor holds agent %q in thread %q and abandoned %+v", held.SessionAgent, held.Session, held.Abandoned)
+	}
+	h.observe(runtime.Gone)
+	retry := h.wantCalls("Spawn", 2)[1].Spec
+	h.wantCalls("Resume", 0)
+
+	for i, spec := range []runtime.SpawnSpec{first, retry} {
+		if want := uint64(8 + i); spec.Generation != want {
+			t.Fatalf("launch generation = %d, want %d", spec.Generation, want)
+		}
+		home, err := runtime.CodexHome("/claim", spec)
+		if err != nil || home != "/claim/8" {
+			t.Fatalf("launch generation %d selected home %q (%v), want /claim/8", spec.Generation, home, err)
+		}
+		env := (runtime.CodexInstall{}).Environment(home, "/prompt", spec)
+		for _, want := range []string{
+			"LEGION_CODEX_FRESH_GENERATION=8",
+			"LEGION_CODEX_RESUME_MARKER=",
+			"LEGION_CODEX_THREAD_FILE=/claim/8/thread-" + strconv.FormatUint(spec.Generation, 10) + ".json",
+		} {
+			if !slices.Contains(env, want) {
+				t.Fatalf("launch generation %d omitted %q", spec.Generation, want)
+			}
+		}
+	}
+}
+
 func TestTheFirstTaskOfANewAgentOnAHeldNameSaysItIsNewOnTheStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -168,9 +219,9 @@ func TestANewAgentIsNotToldAnotherAgentsLostSessionAsItsOwn(t *testing.T) {
 	if err := r.handle(RequestRetry{Claim: testToken, Start: StartWork{Agent: stepAgentA}}); !errors.Is(err, errBoom) {
 		t.Fatalf("the retry of %s whose fresh spawns the runtime refused = %v; want the runtime's last refusal", stepAgentA, err)
 	}
-	r.wantState(StateFailed)
+	r.wantState(StateExhausted)
 	if got := r.claim(); got.Abandoned.Session != idSession || got.Session != "" || got.SessionAgent != stepAgentA {
-		t.Fatalf("the failed claim abandoned %q, records session %q of agent %q; want %s abandoned, no session, and %s's",
+		t.Fatalf("the exhausted claim abandoned %q, records session %q of agent %q; want %s abandoned, no session, and %s's",
 			got.Abandoned.Session, got.Session, got.SessionAgent, idSession, stepAgentA)
 	}
 	r.advance(time.Hour)
@@ -230,7 +281,7 @@ func TestARefusedAdmissionLeavesTheClaimsSessionWhereItWas(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			store := &epochStore{epoch: 1}
+			store := &lifecycleStore{}
 			c := queuedClaim()
 			c.SessionAgent = stepAgentA
 			h := lifecycleHarness(t, store, c)
@@ -254,8 +305,10 @@ func TestARefusedAdmissionLeavesTheClaimsSessionWhereItWas(t *testing.T) {
 
 			store.reserved = false
 			spawns, resumes := len(h.calls("Spawn")), len(h.calls("Resume"))
+			// A stop by a person or the controller holds against a spawn, a queued start (spec R36), so the
+			// agent's own start after the cleanup is then a retry asked after the stop, which lifts it.
 			var own Event = RequestRetry{Claim: testToken, Start: StartWork{Agent: stepAgentA}}
-			if stopped == StateQueued {
+			if stopped == StateQueued && !h.claim().StopHolds() {
 				own = RequestSpawn{Claim: testToken, Start: StartWork{Agent: stepAgentA}}
 			}
 			h.must(own)
@@ -287,7 +340,7 @@ func TestReviveLeavesAnotherAgentsSessionWhoeverCallsIt(t *testing.T) {
 			spawns, resumes := len(h.calls("Spawn")), len(h.calls("Resume"))
 
 			if err := h.insideDecision(h.m, func() error {
-				return h.m.revive(h.ctx, "a decision that runs nothing at the admission", false, true, nil, StartWork{Agent: tc.agent}, "", nil)
+				return h.m.revive(h.ctx, "a decision that runs nothing at the admission", false, true, nil, StartWork{Agent: tc.agent}, reviveSession{}, nil)
 			}); err != nil {
 				t.Fatalf("revive for %s = %v, want the claim brought back", tc.agent, err)
 			}

@@ -45,7 +45,10 @@ go_test(
         "stop_faults_test.go",
         "stop_lean_test.go",
     ],
-    data = glob(["testdata/**"]) + ["//packages/daemon/internal/core/agentsession/lean:all_files"],  # keep
+    data = glob([
+        "*_test.go",
+        "testdata/**",
+    ]) + ["//packages/daemon/internal/core/agentsession/lean:all_files"],  # keep
     visibility = [
         "//packages/daemon/internal/agentsession/auditcontrols:__pkg__",
         "//packages/daemon/internal/core/agentsession/lean:__pkg__",

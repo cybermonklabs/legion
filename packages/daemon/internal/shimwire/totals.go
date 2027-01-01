@@ -2,6 +2,7 @@ package shimwire
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/sjawhar/envoy/steprecord"
 )
@@ -33,6 +34,7 @@ type Totals struct {
 	Counts      []ModelCount `json:"counts"`
 	OutsideForm uint64       `json:"outsideForm"`
 	Overflowed  bool         `json:"overflowed"`
+	Unavailable bool         `json:"unavailable,omitempty"`
 }
 
 type ModelTotals struct {
@@ -40,10 +42,11 @@ type ModelTotals struct {
 }
 
 type ModelTotalsResult struct {
-	ID     string  `json:"id"`
-	OK     bool    `json:"ok"`
-	Error  string  `json:"error,omitempty"`
-	Totals *Totals `json:"totals,omitempty"`
+	ID        string        `json:"id"`
+	OK        bool          `json:"ok"`
+	Error     string        `json:"error,omitempty"`
+	Totals    *Totals       `json:"totals,omitempty"`
+	StableFor time.Duration `json:"stableForNanos,omitempty"`
 }
 
 type ModelTotalsFinal struct {
@@ -92,10 +95,20 @@ func (f ModelTotalsResult) Validate() error {
 }
 
 func (f ModelTotalsFinal) Validate() error {
-	return f.Totals.check(TypeModelTotalsFinal)
+	t := f.Totals
+	if !t.Unavailable {
+		return t.check(TypeModelTotalsFinal)
+	}
+	if t.Read != 0 || t.SetModel != "" || t.Counts != nil || t.OutsideForm != 0 || t.Overflowed {
+		return fmt.Errorf("%w: model_totals_final is unavailable and carries counted totals", ErrMalformedFrame)
+	}
+	return nil
 }
 
 func (t Totals) check(frameType string) error {
+	if t.Unavailable {
+		return fmt.Errorf("%w: %s must refuse unavailable totals", ErrMalformedFrame, frameType)
+	}
 	if t.Read == 0 {
 		return fmt.Errorf("%w: %s totals are numbered read 0", ErrMalformedFrame, frameType)
 	}

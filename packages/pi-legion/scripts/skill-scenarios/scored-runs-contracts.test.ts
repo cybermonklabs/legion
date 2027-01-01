@@ -11,14 +11,17 @@ import {
 } from "./owner-cases-contracts";
 import { OWNER_CASES_ROW_FIXTURE, RUN_FEATURES_FIXTURE } from "./owner-cases-fixture";
 import {
+  ambiguousJsonMemberNames,
   CellLine,
   type ClausePass,
   ControllerP0Captured,
   ControllerP0Fixture,
+  ControllerP0Judgment,
   DispatchProxyLine,
   DispatchWriteLine,
   EnvoySentLine,
   ForwardReadings,
+  goJsonMemberName,
   Judgment,
   LaunchAnswer,
   LaunchRequest,
@@ -230,6 +233,7 @@ test("the entry's request and answer files parse, and a request with an unknown 
     "world answer": [WorldAnswer, WORLD_ANSWER],
     "launch request": [LaunchRequest, LAUNCH_REQUEST],
     "launch answer": [LaunchAnswer, LAUNCH_ANSWER],
+    "launch answer of a controller": [LaunchAnswer, { ...LAUNCH_ANSWER, start: "Start." }],
     "plan request": [PlanRequest, PLAN_REQUEST],
     "plan answer": [PlanAnswer, PLAN_ANSWER],
   } as const;
@@ -432,6 +436,41 @@ test("a judgment with a verdict other than pass or fail does not parse", () => {
     })
   ).toEqual([]);
 });
+
+test.each(["browserEvidence", "credentialEvidence"] as const)(
+  "a controller judgment accepts optional %s without changing other judgment contracts",
+  (member) => {
+    expect(
+      parsing({
+        "legacy judgment": [Judgment, JUDGMENT],
+        "legacy controller judgment": [ControllerP0Judgment, JUDGMENT],
+        "bound controller judgment": [ControllerP0Judgment, { ...JUDGMENT, [member]: SHA256 }],
+        "both bindings": [
+          ControllerP0Judgment,
+          { ...JUDGMENT, browserEvidence: SHA256, credentialEvidence: "a".repeat(64) },
+        ],
+      })
+    ).toEqual([
+      "legacy judgment",
+      "legacy controller judgment",
+      "bound controller judgment",
+      "both bindings",
+    ]);
+    expect(
+      parsing({
+        "another scenario": [Judgment, { ...JUDGMENT, [member]: SHA256 }],
+        empty: [ControllerP0Judgment, { ...JUDGMENT, [member]: "" }],
+        short: [ControllerP0Judgment, { ...JUDGMENT, [member]: SHA256.slice(0, 63) }],
+        long: [ControllerP0Judgment, { ...JUDGMENT, [member]: `${SHA256}0` }],
+        uppercase: [ControllerP0Judgment, { ...JUDGMENT, [member]: SHA256.toUpperCase() }],
+        "non-hex": [ControllerP0Judgment, { ...JUDGMENT, [member]: "g".repeat(64) }],
+        null: [ControllerP0Judgment, { ...JUDGMENT, [member]: null }],
+        number: [ControllerP0Judgment, { ...JUDGMENT, [member]: 0 }],
+        "unknown field": [ControllerP0Judgment, { ...JUDGMENT, evidenceSha256: SHA256 }],
+      })
+    ).toEqual([]);
+  }
+);
 
 function clause(id: string, pass: ClausePass) {
   return {
@@ -723,8 +762,8 @@ test("each log line of a run parses, and one with an unknown field does not", ()
   const proxy = {
     at: AT,
     method: "GET",
-    path: "/api/v1/projects/DEMO/plans",
-    query: "",
+    path: "/api/v2/projects/DEMO/plans",
+    query: "planned_or_rated=true&limit=20",
     status: 200,
   };
   const pod = { at: AT, tool: "kubectl", argv: ["run", "x", "--image=busybox"], starts: true };
@@ -1391,6 +1430,110 @@ test("a writes.log line holds a write's body, answer code and credential, and re
       "no body field": [DispatchWriteLine, without(refused, "body")],
     })
   ).toEqual([]);
+});
+
+test("a writes.log line keeps parsed JSON beside a bounded ambiguity marker", () => {
+  const legacy = {
+    at: AT,
+    method: "POST",
+    path: "/api/v2/going-requests",
+    query: "",
+    status: 201,
+    credential: "own",
+    body: { words: null, new_field: "still visible to classification" },
+    code: null,
+    answerId: null,
+  } satisfies DispatchWriteLine;
+  expect(DispatchWriteLine.parse(legacy)).toEqual(legacy);
+  for (const bodyIncomplete of ["ambiguous-members", "member-inspection-limit"] as const) {
+    const marked = { ...legacy, bodyIncomplete } satisfies DispatchWriteLine;
+    expect(DispatchWriteLine.parse(marked)).toEqual(marked);
+  }
+  for (const bodyIncomplete of ["arbitrary key or value", "", true, { key: "words" }])
+    expect(DispatchWriteLine.safeParse({ ...legacy, bodyIncomplete }).success).toBe(false);
+});
+
+test("JSON member inspection budget: bounded Unicode comparisons never assert clean after the limit", () => {
+  const names = Array.from({ length: 92 }, (_, index) => `é${index.toString().padStart(2, "0")}`);
+  expect(ambiguousJsonMemberNames(names)).toBe("member-inspection-limit");
+  expect(ambiguousJsonMemberNames(names.slice(0, 91))).toBeUndefined();
+  expect(ambiguousJsonMemberNames([...names, "reason", "reaſon"])).toBe("member-inspection-limit");
+  expect(ambiguousJsonMemberNames(["x".repeat(16_384)])).toBeUndefined();
+  expect(ambiguousJsonMemberNames(["x".repeat(16_385)])).toBe("member-inspection-limit");
+  for (const pair of [
+    ["reason", "reaſon"],
+    ["kind", "Kind"],
+    ["θ", "ϑ"],
+    ["σ", "ς"],
+  ]) {
+    for (const ordered of [pair, [...pair].reverse()])
+      expect(ambiguousJsonMemberNames([...names.slice(0, 24), ...ordered])).toBe(
+        "ambiguous-members"
+      );
+    expect(ambiguousJsonMemberNames([...names, ...pair])).toBe("member-inspection-limit");
+  }
+  expect(ambiguousJsonMemberNames(["id", "ıd", "İd"])).toBeUndefined();
+});
+
+test("JSON member identity: names that Go decodes and folds to one member are one name", () => {
+  for (const [left, right, same] of [
+    ["reason", "reaſon", true],
+    ["words", "wordſ", true],
+    ["kind", "\u212aind", true],
+    ["id", "\u0131d", false],
+    ["id", "\u0130d", false],
+    ["\u00df", "\u1e9e", true],
+    ["\u00df", "ss", false],
+    ["\u03b8", "\u03d1", true],
+    ["\u0398", "\u03f4", true],
+    ["\u03c3", "\u03c2", true],
+    ["\u00b5", "\u039c", true],
+    ["\u0345", "\u03b9", true],
+    ["\u0390", "\u1fd3", true],
+    ["\u03b0", "\u1fe3", true],
+    ["\u0462", "\u1c87", true],
+    ["\u1c88", "\ua64a", true],
+    ["\u2132", "\u214e", true],
+    ["\ufb05", "\ufb06", true],
+    ["\ufb05", "st", false],
+    ["\u10d0", "\u1c90", true],
+    ["\u13a0", "\uab70", true],
+    ["\ua7cb", "\u0264", true],
+    ["\u{10400}", "\u{10428}", true],
+    ["\u{16ea0}", "\u{16ebb}", true],
+    ["\ud800s", "\ufffdS", true],
+    ["\udc00s", "\ufffdS", true],
+    ["\udc00\ud800s", "\ufffd\ufffdS", true],
+    ["\ud800\udc00s", "\u{10000}S", true],
+    ["\ud800\udc00s", "\ufffd\ufffdS", false],
+    ["\ud800s", "\ufffdT", false],
+    ["\u{10000}s", "\u{10001}S", false],
+    ["\ufffd", "", false],
+  ] as const) {
+    const pair = [left, right];
+    const expected = same ? "ambiguous-members" : undefined;
+    for (const names of [pair, [...pair].reverse()])
+      expect({ names, problem: ambiguousJsonMemberNames(names) }).toEqual({
+        names,
+        problem: expected,
+      });
+  }
+  expect(goJsonMemberName("REAſON")).toBe("reason");
+  expect(goJsonMemberName("\u212aIND")).toBe("kind");
+});
+
+test("JSON member identity: lone surrogates keep the character and comparison budgets", () => {
+  const names = Array.from({ length: 92 }, (_, index) => `é${index.toString().padStart(2, "0")}`);
+  const aliases = ["\ud800s", "\ufffdS"];
+  for (const ordered of [aliases, [...aliases].reverse()]) {
+    expect(ambiguousJsonMemberNames([...names.slice(0, 24), ...ordered])).toBe("ambiguous-members");
+    expect(ambiguousJsonMemberNames([...names, ...ordered])).toBe("member-inspection-limit");
+  }
+  for (const unit of ["\ud800", "\ud800\udc00"]) {
+    const full = unit.repeat(16_384 / unit.length);
+    expect(ambiguousJsonMemberNames([full])).toBeUndefined();
+    expect(ambiguousJsonMemberNames([`${full}x`])).toBe("member-inspection-limit");
+  }
 });
 
 test("a writes.log line takes the narrow document edit reply, not its full advice or headers", () => {

@@ -7,11 +7,11 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestTheDeliveryDurableHearsEveryGitHubKindButTheNamedOnlyKinds(t *testing.T) {
@@ -33,6 +33,7 @@ func TestTheDeliveryDurableHearsEveryGitHubKindButTheNamedOnlyKinds(t *testing.T
 		publishSubject(t, js, contracts.GithubCICopySubject("acme", "widgets", event, token))
 	}
 	publishSubject(t, js, contracts.GithubSubject("acme", "widgets", "ci.receipt"))
+	publishSubject(t, js, contracts.GithubSubject("acme", "widgets", contracts.GithubBodyKind))
 	for _, kind := range []string{"stream.7.merge_conflict", "stream.7.read", "stream.7.unwatched"} {
 		publishSubject(t, js, contracts.GithubSubject("acme", "widgets", kind))
 	}
@@ -50,7 +51,7 @@ func TestTheDeliveryDurableHearsEveryGitHubKindButTheNamedOnlyKinds(t *testing.T
 		publishSubject(t, js, subject)
 	}
 
-	probe, err := js.CreateConsumer(t.Context(), bus.Stream, jetstream.ConsumerConfig{
+	probe, err := js.CreateConsumer(t.Context(), testnatsstream.NotificationsStream, jetstream.ConsumerConfig{
 		Durable:        "probe-delivery-filters",
 		FilterSubject:  deployed.FilterSubject,
 		FilterSubjects: deployed.FilterSubjects,

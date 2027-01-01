@@ -27,18 +27,11 @@ import type {
   MessageRead,
 } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
-import { refocus } from "../issue-page/window-focus-fixture";
+import { refocus, restoreWindowFocus } from "../issue-page/window-focus-fixture";
 import { anchoredAsk, comment as commentFixture } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
-import {
-  askQuery,
-  blockQuery,
-  commentQuery,
-  issueSummaryQuery,
-  prefetchReference,
-  referencesQuery,
-  useReferenceTarget,
-} from "./reference-target";
+import { blockQuery, issueSummaryQuery, referencesQuery } from "./reference-queries";
+import { askQuery, commentQuery, prefetchReference, useReferenceTarget } from "./reference-target";
 import { type DispatchReferenceRoute, parseNodeReference } from "./routes";
 
 beforeAll(async () => {
@@ -50,7 +43,7 @@ let restore = () => {};
 afterEach(() => {
   restore();
   restore = () => {};
-  setSystemTime();
+  restoreWindowFocus();
 });
 
 interface PageRead {

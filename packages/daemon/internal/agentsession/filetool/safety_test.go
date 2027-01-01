@@ -333,7 +333,6 @@ func TestRefusedPatchMakesNoDirectories(t *testing.T) {
 	}
 }
 
-// Keep disk fuzzing focused on publication. The matcher corpora run in memory.
 func FuzzWritePublishesExactContent(f *testing.F) {
 	f.Add("")
 	f.Add("line 1\r\n\tline 2")

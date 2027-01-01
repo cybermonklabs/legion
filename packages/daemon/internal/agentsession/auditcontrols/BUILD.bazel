@@ -35,14 +35,14 @@ _CORE = "//packages/daemon/internal/core/agentsession"
         (
             "dispatch-before-commit",
             _HARNESS + "driver",
-            "driver",
+            "driver_turns",
             "TestReplyActsOnlyAfterCommit",
             "a tool started before its reply committed",
         ),
         (
             "task-skips-start-write",
             _HARNESS + "driver",
-            "driver",
+            "driver_turns_2",
             "TestDriverPlacedCallWaitsForFencedStart/task",
             "a driver-placed call took effect without its start record",
         ),
@@ -134,6 +134,13 @@ _CORE = "//packages/daemon/internal/core/agentsession"
             "turn code mismatch for context_overflow",
         ),
         (
+            "swap-wire-reason",
+            "//packages/envoy/legionacp",
+            "e2e_turns",
+            "TestEveryTurnEndCode/run/output_limit",
+            "stop reason mismatch for output_limit",
+        ),
+        (
             "refused-loop-threshold-four",
             _HARNESS + "driver",
             "e2e_turns",
@@ -150,7 +157,7 @@ _CORE = "//packages/daemon/internal/core/agentsession"
         (
             "seed-model-from-previous-turn",
             _HARNESS + "driver",
-            "driver",
+            "driver_turns_2",
             "TestReplyFreeTurnHasNoModel",
             "a reply-free turn named a model",
         ),
@@ -175,8 +182,17 @@ _CORE = "//packages/daemon/internal/core/agentsession"
             "TestStepReportComparesHarnessTime",
             "the report compared step time with tool with the target",
         ),
-        ("end-after-first-result", _CORE, "sim", "TestEndsTurnAfterTheLastResult", "the turn ended before its last result"),
-        ("extra-model-call", _CORE, "sim", "TestEndsTurnAfterTheLastResult", "a model call followed the turn's last result"),
+        ("end-after-first-result", _CORE, "sim", "TestEndsTurnAfterTheLastResult", "TestEndsTurnAfterTheLastResult/ending\tthe turn ended before its last result"),
+        (
+            "extra-model-call",
+            _CORE,
+            "sim",
+            "TestEndsTurnAfterTheLastResult",
+            [
+                "TestEndsTurnAfterTheLastResult/ending\ta model call followed the turn's last result",
+                "TestEndsTurnAfterTheLastResult/ordinary\ta model call followed the turn's last result",
+            ],
+        ),
         (
             "stop-lost-group-by-remembered-id",
             _HARNESS + "executor",
@@ -238,13 +254,52 @@ _CORE = "//packages/daemon/internal/core/agentsession"
             _HARNESS + "driver",
             "driver_executor",
             "TestHungExecutorDoesNotBlockTheLoop",
-            "a hung executor blocked the session loop",
+            [
+                "TestHungExecutorDoesNotBlockTheLoop/renewal\ta hung executor blocked the session loop",
+                "TestHungExecutorDoesNotBlockTheLoop/afterFailedRun\ta hung executor blocked the session loop",
+                "TestHungExecutorDoesNotBlockTheLoop/resume\ta hung executor blocked the session loop",
+            ],
         ),
-        ("allow-uid0-tool-user", _LEGION, "legion_harness_config", "TestHarnessToolUserRefusesRoot", "a uid-0 tool user was accepted"),
+        (
+            "allow-uid0-tool-user",
+            _HARNESS + "toolwrap",
+            "legion_harness_config",
+            "TestHarnessToolUserRefusesRoot",
+            [
+                "TestHarnessToolUserRefusesRoot/%s/%s\ta uid-0 tool user was accepted" % (mode, account)
+                for mode in [
+                    "run",
+                    "driver",
+                    "executor",
+                ]
+                for account in [
+                    "root",
+                    "legion-test-root-alias",
+                ]
+            ],
+        ),
+        (
+            "allow-root-group-tool-user",
+            _HARNESS + "toolwrap",
+            "legion_harness_config",
+            "TestHarnessToolUserRefusesRootGroup",
+            [
+                "TestHarnessToolUserRefusesRootGroup/%s/%s\ta root-group tool user was accepted" % (mode, account)
+                for mode in [
+                    "run",
+                    "driver",
+                    "executor",
+                ]
+                for account in [
+                    "legion-test-root-gid",
+                    "legion-test-root-group",
+                ]
+            ],
+        ),
         (
             "cancel-fallback-skip-on-arrival",
             _HARNESS + "driver",
-            "driver",
+            "driver_turns",
             "TestACancelDuringAModelFallbackStopsTheCall",
             "the fallback model's context did not end within two seconds of the cancel",
         ),
@@ -371,7 +426,7 @@ audit_control(
     filter = "TestInputUsedOnlyAfterCommit",
     library = "//packages/daemon/internal/agentsession/driver",
     message = "an input was used before its commit",
-    test = "driver",
+    test = "driver_turns_2",
 )
 
 audit_control(
@@ -381,6 +436,15 @@ audit_control(
     message = "the tool did not run as the tool user",
     run_line = "=== RUN   TestToolUserCannotReadRunCredentials/run\n=== RUN   TestToolUserCannotReadRunCredentials/split",
     test = "e2e_tooluser",
+)
+
+audit_control(
+    name = "control_audit_tool_keeps_executor_groups",
+    filter = "TestToolIdentity",
+    library = _HARNESS + "toolwrap",
+    message = "the tool's supplementary groups are",
+    run_line = "=== RUN   TestToolIdentity/the_tool_user",
+    test = "executor_identity",
 )
 
 audit_control(

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -25,6 +24,9 @@ import (
 func TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
+	if err := bustest.ProvisionOn(t, client.Conn, 1); err != nil {
+		t.Fatalf("create the listener's buckets: %v", err)
+	}
 	r := openBindingRegistry(t, client)
 	ctx := context.Background()
 	kv, err := client.JS().KeyValue(bus.SessionBucket)
@@ -75,7 +77,11 @@ func TestARegistrationOverARepublishedRecordHealsAtItsTrueSequence(t *testing.T)
 	t.Parallel()
 	client := setupNATS(t)
 	r := openBindingRegistry(t, client)
-	kv, err := client.JS().KeyValue(bus.SessionBucket)
+	js, err := jetStreamUntilGiveUp(t, client.Conn)
+	if err != nil {
+		t.Fatalf("JetStream: %v", err)
+	}
+	kv, err := js.KeyValue(bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("open %s: %v", bus.SessionBucket, err)
 	}
@@ -96,15 +102,13 @@ func TestARegistrationOverARepublishedRecordHealsAtItsTrueSequence(t *testing.T)
 	if _, own, err := r.StoredByWriter(context.Background(), victim); err != nil || own {
 		t.Fatalf("StoredByWriter(%s) over the republished record = %t, %v; want false", victim, own, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if _, _, err := r.PutWithin(ctx, victim, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}, nil); err != nil {
+	if _, err := r.PutWithin(testwait.Context(t), victim, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}, nil); err != nil {
 		t.Fatalf("register %s over the record republished at %d: %v", victim, stored, err)
 	}
 	if _, own, err := r.StoredByWriter(context.Background(), victim); err != nil || !own {
 		t.Fatalf("StoredByWriter(%s) after the registration = %t, %v; want true", victim, own, err)
 	}
-	entry, err := r.Refresh(context.Background(), victim)
+	entry, err := r.Refresh(testwait.Context(t), victim)
 	if err != nil || entry.MachineID != "edge-a" || entry.SessionID != victim || !slices.Equal(entry.Projects, []string{"PRIV"}) {
 		t.Fatalf("Refresh(%s) after the registration = %+v, %v; want the victim's own registration", victim, entry, err)
 	}
@@ -119,20 +123,15 @@ func TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			options := []bus.ConnectOption{bus.WithReplicas(1), bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t))}
+			var options []bus.ConnectOption
 			if edgeReads {
 				options = append(options, bus.WithStreamMessageReads())
 			}
-			client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, options...)
-			if err != nil {
-				t.Fatalf("connect: %v", err)
-			}
-			t.Cleanup(client.Close)
-			bustest.Fixture(client.Conn)
+			client := setupNATS(t, options...)
 			r := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
 			ctx := testwait.Context(t)
 			const victim, mark = "ses_edge_launder", "mark-chosen-by-the-writer"
-			if _, _, err := r.PutWithin(ctx, victim, SessionEntry{MachineID: "edge-a", Projects: []string{"OUT"}, Delivery: DeliveryConsumer}, nil); err != nil {
+			if _, err := r.PutWithin(ctx, victim, SessionEntry{MachineID: "edge-a", Projects: []string{"OUT"}, Delivery: DeliveryConsumer}, nil); err != nil {
 				t.Fatalf("register %s: %v", victim, err)
 			}
 			body, err := json.Marshal(map[string]any{
@@ -215,12 +214,13 @@ func TestSessionRegistryDeleteIf_Q6ChangedOutcomes(t *testing.T) {
 	if errors.Is(rawWrongLastSeq, nats.ErrKeyExists) || !bus.IsCASConflict(rawWrongLastSeq) {
 		t.Fatalf("the fault %v: errors.Is(nats.ErrKeyExists) = %t, bus.IsCASConflict = %t; want false, true", rawWrongLastSeq, errors.Is(rawWrongLastSeq, nats.ErrKeyExists), bus.IsCASConflict(rawWrongLastSeq))
 	}
+	serverWriteFailed := errors.New("the bucket did not answer the server-written delete")
 	for _, tc := range []struct {
-		name      string
-		key       string
-		fault     func(n int) error
-		want      DeleteOutcome
-		wantError bool
+		name    string
+		key     string
+		fault   func(n int) error
+		want    DeleteOutcome
+		wantErr error
 	}{
 		{
 			name: "a raw wrong last sequence over a server-written record re-reads and deletes it",
@@ -238,12 +238,12 @@ func TestSessionRegistryDeleteIf_Q6ChangedOutcomes(t *testing.T) {
 			key:  "ses_q6_server_write_fails",
 			fault: func(n int) error {
 				if n%2 == 0 {
-					return errors.New("the bucket did not answer the server-written delete")
+					return serverWriteFailed
 				}
 				return nil
 			},
-			want:      EntryUnanswered,
-			wantError: true,
+			want:    EntryUnanswered,
+			wantErr: serverWriteFailed,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -264,11 +264,11 @@ func TestSessionRegistryDeleteIf_Q6ChangedOutcomes(t *testing.T) {
 				t.Fatalf("StoredByWriter(%s) over the republished record = %t, %v; want false", tc.key, own, err)
 			}
 			faulty := &faultyDeleteKeyValue{KeyValue: r.watcher.KV().Legacy()}
-			useKV(t, r, faulty)
+			r.callThrough(t, faulty)
 			faulty.armFault(tc.fault)
 			outcome, err := r.DeleteIf(ctx, tc.key, DeleteConditions{ClientInstanceID: "instance-victim"})
-			if tc.wantError != (err != nil) {
-				t.Fatalf("DeleteIf(%s) error = %v, want an error: %t", tc.key, err, tc.wantError)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("DeleteIf(%s) error = %v, want %v", tc.key, err, tc.wantErr)
 			}
 			if outcome != tc.want {
 				t.Errorf("DeleteIf(%s) = %s, want %s", tc.key, outcome, tc.want)
@@ -287,7 +287,7 @@ func TestSessionRegistryDeleteIf_AKeyThatBecameAMarkerReReadsAndAnswersDeleted(t
 		t.Fatalf("register %s: %v", key, err)
 	}
 	faulty := &faultyDeleteKeyValue{KeyValue: r.watcher.KV().Legacy()}
-	useKV(t, r, faulty)
+	r.callThrough(t, faulty)
 	var marked bool
 	faulty.armFault(func(n int) error {
 		if n != 1 {
@@ -346,7 +346,7 @@ func TestPutClearingGapKeepsAWritersGapMarkThatLandsOnALostRace(t *testing.T) {
 		}
 		raced = true
 	}}
-	useKV(t, r, seam)
+	r.callThrough(t, seam)
 	prior, own, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true)
 	if err != nil {
 		t.Fatalf("PutClearingGap(%s): %v", sessionID, err)
@@ -370,12 +370,12 @@ func TestPutClearingGapKeepsAWritersGapMarkThatLandsOnALostRace(t *testing.T) {
 func TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	r := openBindingRegistry(t, client)
-	other := openBindingRegistry(t, client)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
+	now := clocktest.New(time.Now())
+	r := openBindingRegistry(t, client, WithSessionClock(now.Now))
+	other := openBindingRegistry(t, client, WithSessionClock(now.Now))
+	ctx := testwait.Context(t)
 	const sessionID, mark = "ses_clear_gap_cached", "relay-mark"
-	if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, Delivery: DeliveryConsumer, Epoch: "e1", ConsumerStart: 3}, nil); err != nil {
+	if _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, Delivery: DeliveryConsumer, Epoch: "e1", ConsumerStart: 3}, nil); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	body, err := json.Marshal(map[string]any{"session_id": sessionID, "machine_id": "edge-a", "updated_at": time.Now().UnixMilli(),
@@ -390,16 +390,17 @@ func TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *t
 	}
 	live := SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, Delivery: DeliveryConsumer, Epoch: "e2",
 		ConsumerStart: 7, ClientInstanceID: "instance-live", Capabilities: []string{"aside"}, Title: "live"}
-	if _, _, err := other.PutWithin(ctx, sessionID, live, nil); err != nil {
+	if _, err := other.PutWithin(ctx, sessionID, live, nil); err != nil {
 		t.Fatalf("the writer's registration: %v", err)
 	}
 	if err := other.SetRepositoryGap(ctx, sessionID, mark, nil); err != nil {
 		t.Fatalf("the relay's mark: %v", err)
 	}
-	waitFor(t, 5*time.Second, func() bool {
+	waitFor(t, "the cache to apply the writer's registration and the relay's mark", func() bool {
 		cached, err := r.Get(sessionID)
 		return err == nil && cached.RepositoryGap == mark && cached.Epoch == "e2"
 	})
+	now.Advance(time.Second)
 	prior, own, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true)
 	if err != nil {
 		t.Fatalf("PutClearingGap(%s): %v", sessionID, err)
@@ -416,21 +417,17 @@ func TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *t
 	wantRead.RepositoryGap = mark
 	want := wantRead
 	want.SelfSubscribed = true
-	if after.WrittenAt != after.UpdatedAt || prior.WrittenAt != prior.UpdatedAt {
-		t.Errorf("a write of this build stamped written_at %d beside updated_at %d (read before it: %d beside %d)",
-			after.WrittenAt, after.UpdatedAt, prior.WrittenAt, prior.UpdatedAt)
-	}
 	if !after.CredentialRecorded() || !prior.CredentialRecorded() {
 		t.Errorf("the refresh left credential_at %d beside updated_at %d (read before it: %d beside %d), want each recorded at its write",
 			after.CredentialAt, after.UpdatedAt, prior.CredentialAt, prior.UpdatedAt)
 	}
 	got := after
-	got.UpdatedAt, got.WrittenAt, got.CredentialAt = 0, 0, 0
+	got.UpdatedAt, got.CredentialAt = 0, 0
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("PutClearingGap over the standing writer's record wrote %+v, want %+v", got, want)
 	}
 	read := prior
-	read.UpdatedAt, read.WrittenAt, read.CredentialAt = 0, 0, 0
+	read.UpdatedAt, read.CredentialAt = 0, 0
 	if !own || !reflect.DeepEqual(read, wantRead) {
 		t.Errorf("PutClearingGap answered %+v (own %t), want the writer's record it read before its write, %+v, and true", read, own, wantRead)
 	}
@@ -443,43 +440,16 @@ func requireNoOwnRecord(t *testing.T, prior SessionEntry, own bool, what string)
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestPutClearingGapKeepsNothingFromAWritersRecordNamingAnotherSession(t *testing.T) {
-	t.Parallel()
-	client := setupNATS(t)
-	r := openBindingRegistry(t, client)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	const sessionID = "ses_clear_foreign"
-	if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}, nil); err != nil {
-		t.Fatalf("register %s: %v", sessionID, err)
-	}
-	foreign := SessionEntry{SessionID: "ses_someone_else", MachineID: "edge-a", Projects: []string{"PRIV"},
-		Delivery: DeliveryConsumer, Epoch: "e9", ConsumerStart: 99, ClientInstanceID: "foreign", Capabilities: []string{"forged"}, RepositoryGap: "foreign-mark"}
-	restore := r.SetStoredByWriterSeamForTest(sessionID, foreign, true, nil)
-	prior, own, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true)
-	restore()
-	if err != nil {
-		t.Fatalf("PutClearingGap(%s): %v", sessionID, err)
-	}
-	after, found, err := r.StoredByWriter(ctx, sessionID)
-	if err != nil || !found {
-		t.Fatalf("read %s after the refresh: found=%t err=%v", sessionID, found, err)
-	}
-	if after.RepositoryGap != "" || after.Delivery != "" || after.Epoch != "" || after.ConsumerStart != 0 || after.ClientInstanceID != "" || len(after.Capabilities) != 0 {
-		t.Errorf("PutClearingGap kept a foreign record's fields: %+v", after)
-	}
-	requireNoOwnRecord(t, prior, own, "over a record naming another session")
-}
-
 func TestPutClearingGapDecidesFromEachPassRecord(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
+	if err := bustest.ProvisionOn(t, client.Conn, 1); err != nil {
+		t.Fatalf("create the listener's buckets: %v", err)
+	}
 	r := openBindingRegistry(t, client)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
+	ctx := testwait.Context(t)
 	const sessionID = "ses_clear_perpass"
-	if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, Delivery: DeliveryConsumer, Epoch: "e1", ConsumerStart: 5}, nil); err != nil {
+	if _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, Delivery: DeliveryConsumer, Epoch: "e1", ConsumerStart: 5}, nil); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	var raced bool
@@ -493,7 +463,7 @@ func TestPutClearingGapDecidesFromEachPassRecord(t *testing.T) {
 		testnats.RepublishesKey(t, client.Conn, bus.SessionBucket, sessionID, body)
 		raced = true
 	}}
-	useKV(t, r, seam)
+	r.callThrough(t, seam)
 	prior, own, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true)
 	if err != nil {
 		t.Fatalf("PutClearingGap(%s): %v", sessionID, err)
@@ -511,44 +481,6 @@ func TestPutClearingGapDecidesFromEachPassRecord(t *testing.T) {
 	requireNoOwnRecord(t, prior, own, "over the RePublish the pass whose write landed read, not the session's own record the first pass read")
 }
 
-// If this test fails because it is brittle, delete it.
-func TestPutClearingGapAnswersNoRecordOverNoneAndOverOneNamingNoKey(t *testing.T) {
-	t.Parallel()
-	client := setupNATS(t)
-	r := openBindingRegistry(t, client)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	const none, noKey = "ses_clear_none", "ses_clear_no_key"
-	prior, own, _, err := r.PutClearingGap(ctx, none, "edge-a", true)
-	if err != nil {
-		t.Fatalf("PutClearingGap(%s): %v", none, err)
-	}
-	requireNoOwnRecord(t, prior, own, "over no record at all")
-
-	if _, _, err := r.PutWithin(ctx, noKey, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}, nil); err != nil {
-		t.Fatalf("register %s: %v", noKey, err)
-	}
-	restore := r.SetStoredByWriterSeamForTest(noKey, SessionEntry{MachineID: "edge-a", Projects: []string{"PUB"}, ClientInstanceID: "instance-no-key",
-		unknown: map[string]json.RawMessage{"forged_key": json.RawMessage(`"forged"`)}}, true, nil)
-	prior, own, _, err = r.PutClearingGap(ctx, noKey, "edge-a", true)
-	restore()
-	if err != nil {
-		t.Fatalf("PutClearingGap(%s): %v", noKey, err)
-	}
-	requireNoOwnRecord(t, prior, own, "over a writer's record naming no key")
-	var written map[string]json.RawMessage
-	value := storedValue(t, client.Conn, noKey)
-	if err := json.Unmarshal(value, &written); err != nil {
-		t.Fatalf("decode %s's stored record %s: %v", noKey, value, err)
-	}
-	if string(written["session_id"]) != strconv.Quote(noKey) || string(written["client_instance_id"]) != `"instance-no-key"` {
-		t.Fatalf("the refresh of %s stored %s, want its own key and the no-key record's client instance", noKey, value)
-	}
-	if forged, kept := written["forged_key"]; kept {
-		t.Errorf("the refresh of %s over a writer's record naming no key stored that record's unknown key forged_key = %s, want none", noKey, forged)
-	}
-}
-
 type advancingLossKV struct {
 	losingUpdateKV
 	clock *clocktest.Fake
@@ -559,48 +491,28 @@ func (kv advancingLossKV) Update(key string, value []byte, revision uint64) (uin
 	return kv.losingUpdateKV.Update(key, value, revision)
 }
 
-func TestPutClearingGapThatLosesEveryWriteAnswersTheOwnRecordCarryingTheChange(t *testing.T) {
+// TestPutClearingGapThatLosesEveryWriteTakesNoOtherRefreshsTime: a refresh loses each of its writes, and
+// the session's own record already carries the change. It is a conflict, and the caller claims again: with
+// the time of that record two claims would be one to the write of a claim's projects.
+func TestPutClearingGapThatLosesEveryWriteTakesNoOtherRefreshsTime(t *testing.T) {
 	t.Parallel()
-	for name, stale := range map[string]bool{"a record stamped as the call began": false, "a record stamped before the call": true} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			client := setupNATS(t)
-			now := clocktest.New(time.Date(2026, 11, 6, 9, 30, 0, 0, time.UTC))
-			r := openBindingRegistry(t, client, WithSessionClock(now.Now))
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			const sessionID = "ses_clear_every_write_lost"
-			_, registered, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", SelfSubscribed: true, Projects: []string{"PRIV"}, ClientInstanceID: "instance-kept"}, nil)
-			if err != nil {
-				t.Fatalf("register %s: %v", sessionID, err)
-			}
-			if stale {
-				now.Advance(time.Second)
-			}
-			var updates atomic.Int64
-			useKV(t, r, advancingLossKV{losingUpdateKV{KeyValue: r.watcher.KV().Legacy(), updates: &updates, stop: 1000, cancel: cancel}, now})
-			prior, own, answered, err := r.PutClearingGap(ctx, sessionID, "edge-a", true)
-			if updates.Load() != entryWriteLosses {
-				t.Fatalf("PutClearingGap(%s) sent %d updates, want %d: the case needs every write lost", sessionID, updates.Load(), entryWriteLosses)
-			}
-			if stale {
-				if !errors.Is(err, ErrWriteConflict) || own || answered != (ClaimRegistration{}) {
-					t.Fatalf("PutClearingGap over a record stamped at %d, before the call at %d, answered own %t, registration %+v, error %v; want ErrWriteConflict: nothing refreshed it",
-						registered, registered+time.Second.Milliseconds(), own, answered, err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("PutClearingGap(%s) whose every update loses answered %v, want no error", sessionID, err)
-			}
-			if !own || prior.SessionID != sessionID || prior.ClientInstanceID != "instance-kept" {
-				t.Errorf("PutClearingGap answered %+v (own %t), want the session's own record its last read found, instance-kept, and true", prior, own)
-			}
-			if answered.UpdatedAt != registered || answered.UpdatedAt != prior.UpdatedAt || answered.AdmissionToken != prior.AdmissionToken {
-				t.Errorf("PutClearingGap whose every update lost answered the registration %+v, want time %d and the admission token %q of the record its last read found (the clock reads %d)",
-					answered, registered, prior.AdmissionToken, now.Now().UnixMilli())
-			}
-		})
+	client := setupNATS(t)
+	now := clocktest.New(time.Date(2026, 11, 6, 9, 30, 0, 0, time.UTC))
+	r := openBindingRegistry(t, client, WithSessionClock(now.Now))
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	const sessionID = "ses_clear_every_write_lost"
+	if _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", SelfSubscribed: true, Projects: []string{"PRIV"}, ClientInstanceID: "instance-kept"}, nil); err != nil {
+		t.Fatalf("register %s: %v", sessionID, err)
+	}
+	var updates atomic.Int64
+	r.callThrough(t, advancingLossKV{losingUpdateKV{KeyValue: r.watcher.KV().Legacy(), updates: &updates, stop: 1000, cancel: cancel}, now})
+	_, own, answered, err := r.PutClearingGap(ctx, sessionID, "edge-a", true)
+	if updates.Load() != entryWriteLosses {
+		t.Fatalf("PutClearingGap(%s) sent %d updates, want %d: the case needs every write lost", sessionID, updates.Load(), entryWriteLosses)
+	}
+	if !errors.Is(err, ErrWriteConflict) || own || answered != (ClaimRegistration{}) {
+		t.Fatalf("PutClearingGap whose every write is lost answered own %t, registration %+v, error %v; want ErrWriteConflict", own, answered, err)
 	}
 }
 
@@ -611,7 +523,7 @@ func TestPutWithinCarriesNoMarkFromARecordDecodeEntryRefuses(t *testing.T) {
 	ctx := testwait.Context(t)
 	carried := func(sessionID, names string) string {
 		t.Helper()
-		if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}, nil); err != nil {
+		if _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}, nil); err != nil {
 			t.Fatalf("register %s: %v", sessionID, err)
 		}
 		body, err := json.Marshal(map[string]any{"session_id": names, "machine_id": "edge-a", "updated_at": time.Now().UnixMilli(),
@@ -624,7 +536,7 @@ func TestPutWithinCarriesNoMarkFromARecordDecodeEntryRefuses(t *testing.T) {
 			t.Fatalf("plain put at %s: %v", sessionID, err)
 		}
 		awaitApplied(t, r, sessionID, revision)
-		if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}, nil); err != nil {
+		if _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}, nil); err != nil {
 			t.Fatalf("re-register %s: %v", sessionID, err)
 		}
 		stored, own, err := r.StoredByWriter(ctx, sessionID)

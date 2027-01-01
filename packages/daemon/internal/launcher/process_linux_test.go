@@ -3,12 +3,70 @@
 package launcher
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
+
+// requireNamespaceParents skips where the kernel cannot name a user namespace's parent. gVisor answers
+// NS_GET_PARENT with ENOTTY, and each case that calls this walks a user namespace's parents: through
+// the launcher's sweep of the processes left in a user namespace it holds, or through its own reading
+// of its roles' user namespaces. Any other answer, an error such as EPERM included, lets the case run
+// and judge that itself, as does a /proc/self/ns/user this cannot open. In GitHub Actions the ENOTTY
+// answer fails the case instead (skipOutsideCI).
+func requireNamespaceParents(t *testing.T) {
+	t.Helper()
+	own, err := os.Open("/proc/self/ns/user")
+	if err != nil {
+		return
+	}
+	defer func() { _ = own.Close() }()
+	parent, err := namespaceParent(own)
+	if parent != nil {
+		_ = parent.Close()
+	}
+	if errors.Is(err, unix.ENOTTY) {
+		skipOutsideCI(t, "this kernel cannot name a user namespace's parent (NS_GET_PARENT: %v), as under gVisor, and this case walks a user namespace's parents", err)
+	}
+}
+
+func TestARoleInitsDescendantsAreListedEveryProcessAfterItsAncestors(t *testing.T) {
+	t.Parallel()
+	const self = 10
+	read := map[int]descendant{}
+	for _, process := range []descendant{
+		{pid: self, parent: 1, live: true},
+		{pid: 40, parent: self, live: true},
+		{pid: 12, parent: 40, live: true},
+		{pid: 11, parent: 12, live: true},
+		{pid: 50, parent: self, live: true},
+		{pid: 60, parent: self},
+		{pid: 61, parent: 60, live: true},
+		{pid: 20, parent: 1, live: true},
+		{pid: 21, parent: 20, live: true},
+		{pid: 30, parent: 31, live: true},
+		{pid: 31, parent: 30, live: true},
+	} {
+		read[process.pid] = process
+	}
+	want := []descendant{
+		{pid: 40, parent: self, depth: 1, live: true},
+		{pid: 50, parent: self, depth: 1, live: true},
+		{pid: 60, parent: self, depth: 1},
+		{pid: 12, parent: 40, depth: 2, live: true},
+		{pid: 61, parent: 60, depth: 2, live: true},
+		{pid: 11, parent: 12, depth: 3, live: true},
+	}
+	if got := descendantsIn(read, self); !slices.Equal(got, want) {
+		t.Errorf("descendantsIn = %+v, want %+v", got, want)
+	}
+}
 
 func TestAProcessLivesWhileAnyOfItsThreadsDoes(t *testing.T) {
 	t.Parallel()

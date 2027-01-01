@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The merge window's attempt to apply a repository's owed force pushes now locks each owed branch's row on its own and waits at most two seconds for it, so a row that another session holds longer keeps only its own branch owed, and the attempt records the others. Before, the attempt locked every owed row of the repository at once, and one held row kept every branch owed. An attempt whose commit fails now names each branch whose record failed before it. Where a pass's comparison finds that a repository's new tip does not contain the stored one, the record of that now waits at most two seconds for the repository's base lock; where it gives up, that repository's read fails and keeps the stored tip, so the next pass asks again, and the pass goes on to the other repositories. Before, the record waited until the pass's deadline.
+time: 2027-01-01T00:09:41Z
+custom:
+  Issue: INFRA-10216

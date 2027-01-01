@@ -8,7 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/fold"
 )
 
 func steppedBlockAsks(is *replayIssue, a *replayArtifact) []*replayAsk {
@@ -45,11 +46,11 @@ func answerDigest(state, user string, selected []string, text *string) string {
 	if text != nil {
 		words += "\x01" + *text
 	}
-	return fmt.Sprintf("answered by %s, %d selected, %s", model.CanonicalLogin(user), len(selected), textDigest(words))
+	return fmt.Sprintf("answered by %s, %d selected, %s", fold.Login(user), len(selected), textDigest(words))
 }
 
 var servedAnswersQuery = `
-select a.block_id, a.state, a.answer, ` + asks.NodeAnswerColumnIn(`public.graph_tuples`, `a`) + `
+select a.block_id, a.state, a.answer, ` + askrows.NodeAnswerColumnIn(`public.graph_tuples`, `a`) + `
   from public.asks a
  where a.block_artifact_id = $1 and a.block_id is not null`
 

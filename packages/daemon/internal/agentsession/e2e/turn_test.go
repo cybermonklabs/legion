@@ -180,6 +180,8 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
     models:
       mock-model:
         price: {input: 0.01, output: 0.01}
+      fallback-model:
+        price: {input: 0.01, output: 0.01}
       costly:
         price: {input: 1000000, output: 1}
       tiny:
@@ -188,6 +190,19 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 `, r.model.url, filepath.Join(r.dir, "model-token")))
 	for _, name := range []string{"costly", "tiny"} {
 		r.file("agents/"+name+".md", fmt.Sprintf("---\nname: %s\nmodel: mock/%s\ncompaction: []\n---\nTest turn outcomes.\n", name, name))
+	}
+	r.file("agents/pair.md", "---\nname: pair\nmodel: mock/mock-model\nfallback_models: [mock/fallback-model]\n---\nTest turn outcomes.\n")
+	wantStop := map[event.TurnCode]acp.StopReason{
+		"done":             acp.StopReasonEndTurn,
+		"cancelled":        acp.StopReasonCancelled,
+		"cost_limit":       acp.StopReasonMaxTurnRequests,
+		"context_overflow": acp.StopReasonMaxTokens,
+		"output_limit":     acp.StopReasonMaxTokens,
+		"step_limit":       acp.StopReasonMaxTurnRequests,
+		"model_refused":    acp.StopReasonRefusal,
+		"provider_error":   acp.StopReasonEndTurn,
+		"refused_loop":     acp.StopReasonMaxTurnRequests,
+		"history_refused":  acp.StopReasonEndTurn,
 	}
 	r.startAll()
 	c := r.dial()
@@ -222,6 +237,9 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 		if end.Code != want || clientEnd.Code != string(want) || end.Turn != 1 {
 			t.Fatalf("turn code mismatch for %s: committed %+v, client code %s", want, end, clientEnd.Code)
 		}
+		if got := pending.stopReason(t); got != wantStop[want] {
+			t.Fatalf("stop reason mismatch for %s: got %s", want, got)
+		}
 		return sid
 	}
 
@@ -239,6 +257,22 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 			t.Fatalf("committed %d patch refusals, want %d", len(results), want)
 		}
 	}
+	sentTo := func(t *testing.T, model, rule string) []modelRequest {
+		t.Helper()
+		var out []modelRequest
+		for _, req := range r.model.forModel(t, model) {
+			if req.Rule == rule {
+				out = append(out, req)
+			}
+		}
+		return out
+	}
+	checkNoFallback := func(t *testing.T, code event.TurnCode) {
+		t.Helper()
+		if n := len(r.model.forModel(t, "fallback-model")); n != 0 {
+			t.Fatalf("the %s case sent %d requests to fallback-model, want none", code, n)
+		}
+	}
 	checkStoppedAfter := func(t *testing.T, evs []event.Event, rule string, want int) {
 		t.Helper()
 		if n := len(ofKind(evs, event.KindModelReply)); n != want {
@@ -254,11 +288,11 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 		"cancelled":        {"worker", "e2e-actors"},
 		"cost_limit":       {"costly", "e2e-idle"},
 		"context_overflow": {"tiny", strings.Repeat("oversized context window ", 512)},
-		"output_limit":     {"worker", "e2e-turn-output-limit"},
-		"step_limit":       {"worker", "e2e-turn-step-limit"},
+		"output_limit":     {"pair", "e2e-turn-output-limit"},
+		"step_limit":       {"pair", "e2e-turn-step-limit"},
 		"model_refused":    {"worker", "e2e-turn-refusal"},
 		"provider_error":   {"worker", "e2e-turn-provider-error"},
-		"history_refused":  {"worker", "e2e-turn-history-refused"},
+		"history_refused":  {"pair", "e2e-turn-history-refused"},
 		"refused_loop":     {"worker", "e2e-turn-refused-loop"},
 	}
 	if len(cases) != len(event.TurnCodes()) {
@@ -272,9 +306,23 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 			}
 			sid := do(t, tc.agent, tc.prompt, code)
 			if code == event.CodeHistoryRefused {
-				checkStoppedAfter(t, r.events(sid), "turn-history-refused", 1)
+				checkNoFallback(t, code)
+				if n := len(ofKind(r.events(sid), event.KindModelReply)); n != 1 {
+					t.Fatalf("the refused turn committed %d model replies, want 1", n)
+				}
+				sent, want := sentTo(t, "mock-model", "turn-history-refused"), 1
+				if len(sent) > 0 && sent[0].carriesReasoning() {
+					want = 2
+				}
+				if len(sent) != want {
+					t.Fatalf("the history_refused case sent %d requests to mock-model, want %d", len(sent), want)
+				}
 			}
 			if code == event.CodeOutputLimit {
+				checkNoFallback(t, code)
+				if n := len(sentTo(t, "mock-model", "turn-output-limit")); n != 1 {
+					t.Fatalf("the output_limit case sent %d requests to mock-model, want 1", n)
+				}
 				evs := r.events(sid)
 				replies := ofKind(evs, event.KindModelReply)
 				if len(replies) != 1 {
@@ -286,8 +334,11 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 					t.Fatalf("cut response was not retained as a partial reply: %+v", reply)
 				}
 			}
-			if code == event.CodeStepLimit && len(r.model.forRule(t, "turn-step-limit")) != modelStepLimit {
-				t.Fatalf("the harness did not stop the provider after %d model steps", modelStepLimit)
+			if code == event.CodeStepLimit {
+				checkNoFallback(t, code)
+				if n := len(sentTo(t, "mock-model", "turn-step-limit")); n != modelStepLimit {
+					t.Fatalf("the step_limit case sent %d requests to mock-model, want %d", n, modelStepLimit)
+				}
 			}
 			if code == "refused_loop" {
 				evs := r.events(sid)
@@ -527,26 +578,61 @@ func TestUnsupportedPromptContentLeavesSessionUsable(t *testing.T) {
 	})
 }
 
+type inputsRig struct {
+	*rig
+	client *client
+}
+
+func newInputsRig(t *testing.T, m mode) *inputsRig {
+	t.Helper()
+	r := newConfiguredRig(t, m, rigOptions{untilTeardown: true})
+	r.startAll()
+	return &inputsRig{rig: r, client: r.dial()}
+}
+
+func (r *inputsRig) openSession(t *testing.T, model, frontmatter string) uuid.UUID {
+	t.Helper()
+	req := acp.NewSessionRequest{Cwd: r.workDir, McpServers: []acp.McpServer{}}
+	definition := legionacp.AgentDefinition{Name: "replay", Body: "---\nname: replay\nmodel: " + model + "\n" + frontmatter + "---\nAnswer briefly.\n"}
+	if err := req.Meta.Set(legionacp.KeyAgentDefinition, definition); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := r.client.conn.NewSession(r.ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := uuid.MustParse(string(resp.SessionId))
+	r.sessions = append(r.sessions, sid)
+	return sid
+}
+
+func (r *inputsRig) send(t *testing.T, sid uuid.UUID, content ...acp.ContentBlock) (legionacp.TurnEnded, error) {
+	t.Helper()
+	resp, err := r.client.conn.Prompt(r.ctx, acp.PromptRequest{SessionId: acp.SessionId(sid.String()), Prompt: content})
+	var end legionacp.TurnEnded
+	if err == nil {
+		if err := resp.Meta.Get(legionacp.KeyTurnEnded, &end); err != nil || end.Turn == 0 {
+			t.Fatalf("prompt has no turn end: %+v (%v)", resp, err)
+		}
+	}
+	return end, err
+}
+
+func (r *inputsRig) follow(t *testing.T, sid uuid.UUID, wantTurn int) {
+	t.Helper()
+	for i := range 2 {
+		got, err := r.send(t, sid, acp.TextBlock("An ordinary follow-up prompt."))
+		if err != nil || got.Code != string(event.CodeDone) || got.Turn != wantTurn+i {
+			t.Errorf("follow-up %d ended %+v (%v), want done on turn %d", i+1, got, err, wantTurn+i)
+		}
+	}
+}
+
 func TestAcceptedInputsStaySendable(t *testing.T) {
 	forEachMode(t, func(t *testing.T, m mode) {
-		r := newRig(t, m)
-		r.startAll()
-		c := r.dial()
-		openSession := func(t *testing.T, model, frontmatter string) uuid.UUID {
-			t.Helper()
-			req := acp.NewSessionRequest{Cwd: r.workDir, McpServers: []acp.McpServer{}}
-			definition := legionacp.AgentDefinition{Name: "replay", Body: "---\nname: replay\nmodel: " + model + "\n" + frontmatter + "---\nAnswer briefly.\n"}
-			if err := req.Meta.Set(legionacp.KeyAgentDefinition, definition); err != nil {
-				t.Fatal(err)
-			}
-			resp, err := c.conn.NewSession(r.ctx, req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			sid := uuid.MustParse(string(resp.SessionId))
-			r.sessions = append(r.sessions, sid)
-			return sid
-		}
+		in := newInputsRig(t, m)
+		r, c := in.rig, in.client
+		openSession, send, follow := in.openSession, in.send, in.follow
 		session := func(t *testing.T, model string, order ...string) uuid.UUID {
 			t.Helper()
 			compaction := "compaction: [shake]\n"
@@ -554,26 +640,6 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 				compaction = order[0]
 			}
 			return openSession(t, model, "tools: []\n"+compaction)
-		}
-		send := func(t *testing.T, sid uuid.UUID, content ...acp.ContentBlock) (legionacp.TurnEnded, error) {
-			t.Helper()
-			resp, err := c.conn.Prompt(r.ctx, acp.PromptRequest{SessionId: acp.SessionId(sid.String()), Prompt: content})
-			var end legionacp.TurnEnded
-			if err == nil {
-				if err := resp.Meta.Get(legionacp.KeyTurnEnded, &end); err != nil || end.Turn == 0 {
-					t.Fatalf("prompt has no turn end: %+v (%v)", resp, err)
-				}
-			}
-			return end, err
-		}
-		follow := func(t *testing.T, sid uuid.UUID, wantTurn int) {
-			t.Helper()
-			for i := range 2 {
-				got, err := send(t, sid, acp.TextBlock("An ordinary follow-up prompt."))
-				if err != nil || got.Code != string(event.CodeDone) || got.Turn != wantTurn+i {
-					t.Errorf("follow-up %d ended %+v (%v), want done on turn %d", i+1, got, err, wantTurn+i)
-				}
-			}
 		}
 		smallPNG := base64.StdEncoding.EncodeToString(pngFixture(t, 2, 1))
 		t.Run("unshrinkable text", func(t *testing.T) {
@@ -854,37 +920,43 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 				t.Errorf("the 21st small-image request carried %d images; want 21 images and no marker", n)
 			}
 		})
-		t.Run("provider request bytes across turns", func(t *testing.T) {
-			sid := session(t, "azure/claude-byte-budget")
-			data := base64.StdEncoding.EncodeToString(pngFixture(t, 2500, 2500))
-			for i := range 4 {
-				end, err := send(t, sid, acp.TextBlock(fmt.Sprintf("Read large picture %d.", i+1)), acp.ImageBlock(data, "image/png"))
-				if err != nil || end.Code != string(event.CodeDone) {
-					t.Errorf("large image %d ended %s (%v), want done", i+1, end.Code, err)
-					if end.InputSeq > 0 {
-						evs, readErr := r.log.Range(r.ctx, sid, end.InputSeq+1, end.Seq)
-						if readErr == nil {
-							for _, ev := range ofKind(evs, event.KindModelReply) {
-								t.Logf("large image %d provider fault: %+v", i+1, decode[event.ModelReply](t, ev).Fault)
-							}
+	})
+}
+
+// Sending these pictures takes longer than all the cases of TestAcceptedInputsStaySendable together,
+// and the cases of one test share its deadline, so this test runs as a target of its own.
+func TestProviderRequestBytesAcrossTurns(t *testing.T) {
+	forEachMode(t, func(t *testing.T, m mode) {
+		r := newInputsRig(t, m)
+		sid := r.openSession(t, "azure/claude-byte-budget", "tools: []\ncompaction: [shake]\n")
+		data := base64.StdEncoding.EncodeToString(pngFixture(t, 2500, 2500))
+		for i := range 4 {
+			end, err := r.send(t, sid, acp.TextBlock(fmt.Sprintf("Read large picture %d.", i+1)), acp.ImageBlock(data, "image/png"))
+			if err != nil || end.Code != string(event.CodeDone) {
+				t.Errorf("large image %d ended %s (%v), want done", i+1, end.Code, err)
+				if end.InputSeq > 0 {
+					evs, readErr := r.log.Range(r.ctx, sid, end.InputSeq+1, end.Seq)
+					if readErr == nil {
+						for _, ev := range ofKind(evs, event.KindModelReply) {
+							t.Logf("large image %d provider fault: %+v", i+1, decode[event.ModelReply](t, ev).Fault)
 						}
 					}
 				}
 			}
-			follow(t, sid, 5)
-			marked := false
-			for _, ev := range ofKind(r.events(sid), event.KindModelReply) {
-				reply := decode[event.ModelReply](t, ev)
-				for _, item := range reply.Items {
-					for _, part := range item.Content {
-						marked = marked || strings.Contains(part.Text, "provider's request size limit")
-					}
+		}
+		r.follow(t, sid, 5)
+		marked := false
+		for _, ev := range ofKind(r.events(sid), event.KindModelReply) {
+			reply := decode[event.ModelReply](t, ev)
+			for _, item := range reply.Items {
+				for _, part := range item.Content {
+					marked = marked || strings.Contains(part.Text, "provider's request size limit")
 				}
 			}
-			if !marked {
-				t.Error("the provider did not read a request size marker")
-			}
-		})
+		}
+		if !marked {
+			t.Error("the provider did not read a request size marker")
+		}
 	})
 }
 
@@ -899,14 +971,17 @@ func assertNoProviderContextRefusals(t *testing.T, r *rig, start int) {
 
 func inputModelRequest(t *testing.T, r *rig, model, prompt string) json.RawMessage {
 	t.Helper()
-	return testwait.Until(t, "the model to record the prompt", func() (json.RawMessage, bool) {
+	var request json.RawMessage
+	testwait.WithinPolling(t, testwait.Bounded(t, testwait.DefaultSpan, rigTeardown), testwait.Poll, "the model to record the prompt", func() bool {
 		for _, req := range r.model.requests(t) {
 			if req.Model == model && strings.HasPrefix(req.Prompt, prompt) {
-				return req.Request, true
+				request = req.Request
+				return true
 			}
 		}
-		return nil, false
+		return false
 	})
+	return request
 }
 
 func pngFixture(t *testing.T, width, height int) []byte {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -92,7 +93,7 @@ func (l *keptLaneUnderClaim) keep(t *testing.T, role, prefix string, count int) 
 
 func (l *keptLaneUnderClaim) deliver(t *testing.T, item contracts.Envelope) {
 	t.Helper()
-	coreNATSDeliveryHandler(*l.deps.delivery)(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+	coreNATSDeliveryHandler(*l.deps.delivery)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
 }
 
 func (l *keptLaneUnderClaim) register(t *testing.T, sessionID string) {
@@ -135,7 +136,11 @@ func passHandoverPause(t *testing.T, clk *clocktest.Fake, pause time.Duration) {
 
 func startDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time) <-chan error {
 	ended := make(chan error, 1)
-	go func() { ended <- drainKeptRole(ctx, cfg, role, now) }()
+	go func() {
+		if err := drainKeptRole(ctx, cfg, role, now); !testwait.PastGiveUp(ctx) {
+			ended <- err
+		}
+	}()
 	return ended
 }
 
@@ -162,39 +167,22 @@ func endedOrPaused(t *testing.T, clk *clocktest.Fake, pause time.Duration, ended
 	})
 }
 
-type claimPauseClock struct {
-	*clocktest.Fake
-	paused chan struct{}
-}
-
-func newClaimPauseClock() *claimPauseClock {
-	return &claimPauseClock{Fake: clocktest.New(time.Now()), paused: make(chan struct{})}
-}
-
-func (c *claimPauseClock) Sleep(ctx context.Context, pause time.Duration) error {
-	if pause != bus.KeptRoleClaimWindow {
-		return c.Fake.Sleep(ctx, pause)
-	}
-	select {
-	case c.paused <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	return c.Fake.Sleep(ctx, pause)
-}
-
-func endedOrClaimPaused(t *testing.T, clk *claimPauseClock, ended <-chan error) handoverEnd {
+func endedOrAsleep(t *testing.T, sleeps *clocktest.Fake, ended <-chan error) (wakes time.Time, end handoverEnd) {
 	t.Helper()
-	return testwait.Until(t, "the handover to end or begin its busy-claim pause", func() (handoverEnd, bool) {
+	testwait.Eventually(t, "the handover to end or to sleep before it looks again", func() bool {
 		select {
 		case err := <-ended:
-			return handoverEnd{err: err}, true
-		case <-clk.paused:
-			return handoverEnd{paused: true}, true
+			end = handoverEnd{err: err}
+			return true
 		default:
-			return handoverEnd{}, false
 		}
+		armed := sleeps.Armed()
+		if end.paused = len(armed) != 0; end.paused {
+			wakes = slices.MinFunc(armed, time.Time.Compare)
+		}
+		return end.paused
 	})
+	return wakes, end
 }
 
 func (l *keptLaneUnderClaim) keys() []string {
@@ -391,10 +379,15 @@ func TestAHandoverResolvesTheHolderOfAWalkAfterThePauseBeforeIt(t *testing.T) {
 		copies = 2
 	)
 	ctx := testwait.Context(t)
+	var first uint64
 	for i := range copies {
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, fmt.Sprintf("kept-handover-released-%02d", i))
-		if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
+		kept, err := keepRoleMessage(harness.config, role, item, bus.Keep{})
+		if err != nil {
 			t.Fatalf("keep copy %d; the listener log says why:\n%s", i, harness.logs.String())
+		}
+		if i == 0 {
+			first = kept.sequence
 		}
 	}
 	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
@@ -432,10 +425,21 @@ func TestAHandoverResolvesTheHolderOfAWalkAfterThePauseBeforeIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read role %s's drain cursor: %v", role, err)
 	}
-	if stored.Sequence == 0 || stored.Cursor != (bus.KeptRoleCursor{}) {
-		t.Fatalf("role %s's drain cursor is %+v at %d; want its first walk's claim released with no copy passed, so its first walk no longer ends on a forward that failed",
-			role, stored.Cursor, stored.Sequence)
+	if want := (bus.KeptRoleCursor{ForwardUnconfirmed: first}); stored.Sequence == 0 || !reflect.DeepEqual(stored.Cursor, want) {
+		t.Fatalf("role %s's drain cursor is %+v at %d; want %+v: its first walk's claim released with no copy passed, and the first copy named as one whose forward may have reached the holder, since the forward's error does not say that nothing was stored",
+			role, stored.Cursor, stored.Sequence, want)
 	}
+}
+
+func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
+	if walk, walked := walkKeptRoles(ctx, cfg, sweep); walk != nil {
+		sweepWalkedRoles(ctx, cfg, sweep, walk, walked)
+	}
+}
+
+func startSweepingWalks(ctx context.Context, cfg listenerDeliveryHandlerConfig, interval, phase time.Duration) <-chan struct{} {
+	startKeptRoleSweep(ctx, cfg)
+	return startKeptRoleWalks(ctx, cfg, interval, phase)
 }
 
 func sweepOnce(ctx context.Context, cfg listenerDeliveryHandlerConfig) {
@@ -686,6 +690,7 @@ func claimRoleBeyondTheSessionCacheOn(t *testing.T, harness listenerDeliveryHarn
 	if err != nil {
 		t.Fatalf("open the registry that registers the holder: %v", err)
 	}
+	t.Cleanup(writer.StopWatch)
 	if err := writer.Put(holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register %s: %v", holder, err)
 	}

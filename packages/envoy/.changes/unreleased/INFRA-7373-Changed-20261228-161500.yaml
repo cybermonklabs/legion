@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The rollback floor of Dispatch is now `legion-envoy-v51.5.9`: do not roll back to an earlier
+  release. Fix forward instead.
+time: 2026-12-28T16:15:00Z
+custom:
+    Issue: INFRA-7373

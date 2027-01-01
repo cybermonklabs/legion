@@ -1,0 +1,19 @@
+# nats-ecs-refuses-protected-subjects: the shared builder skips the protected-subject refusal when the AWS adapter enables pending users.
+# package: ./infra/aws/
+# must fail: TestTheNatsServiceRefusesAProtectedSubjectBeforeRegistration/hold-barrier
+# must fail: TestTheNatsServiceRefusesAProtectedSubjectBeforeRegistration/mailbox-hold-barrier
+# must fail: TestTheNatsServiceRefusesAProtectedSubjectBeforeRegistration/first-form
+# must fail: TestTheNatsServiceRefusesAProtectedSubjectBeforeRegistration/second-form
+# must fail: TestTheNatsServiceRefusesAProtectedSubjectBeforeRegistration/every-subject
+--- a/packages/envoy/infra/core/hub_users.go
++++ b/packages/envoy/infra/core/hub_users.go
+@@ -97,6 +97,9 @@
+ 	if args.Listener != nil {
+ 		listenerPath = args.Listener.Path
+ 	}
++	if args.AllowPendingUsers {
++		return auth, nil
++	}
+ 	if err := auth.RefuseProtectedSubjects(listenerPath); err != nil {
+ 		return Authorization{}, err
+ 	}

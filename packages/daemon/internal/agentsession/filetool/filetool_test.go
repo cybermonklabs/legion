@@ -14,7 +14,6 @@ import (
 )
 
 func TestWritesRespectWorkspaceModes(t *testing.T) {
-	// Not parallel: syscall.Umask changes permissions for the whole process.
 	previous := syscall.Umask(0o077)
 	defer syscall.Umask(previous)
 	path := filepath.Join(t.TempDir(), "file")
@@ -47,8 +46,6 @@ func TestWritesRespectWorkspaceModes(t *testing.T) {
 	}
 }
 
-// TestTheFileToolsChangeTheWorkspace writes, reads, edits and patches files of a workspace through
-// the tools' process entry, and checks each refusal leaves the files as they were.
 func TestTheFileToolsChangeTheWorkspace(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

@@ -56,7 +56,7 @@ go_test_part(
     of = "reqctx_test",
     args = [
         "-test.run",
-        "^$$",
+        "^FuzzWindowBuildsValidRequests$$",
         "-test.fuzz",
         "^FuzzWindowBuildsValidRequests$$",
         "-test.fuzztime",

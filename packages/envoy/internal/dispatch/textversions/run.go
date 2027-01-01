@@ -8,15 +8,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -31,20 +27,9 @@ const holdRenew = 5 * time.Second
 // it at boot; releaseBound cuts any longer Config.ReleaseTimeout to it.
 const MaxReleaseTimeout = holdRenew
 
-// holdOptions match the delivery intakes (delivery.intakeHoldTTL, delivery.intakeHoldRenew and
-// delivery.intakeHoldMargin). TTL is measured on the database's clock from the last renewal.
-// The holder stops writing at the loss margin before the row expires; Renew also bounds the
-// take and release statements.
 var holdOptions = duty.HoldOptions{TTL: 15 * time.Second, Renew: holdRenew, Margin: 2 * time.Second}
 
-// ShortTestHoldRenewal is the interval used by subprocess failover tests with ShortTestHold.
-// Those tests can observe several renewals without waiting for the deployment's schedule.
-const ShortTestHoldRenewal = 2 * time.Second
-
 const (
-	// standbyRetry is the interval between attempts without a wake. A dead holder is replaced
-	// within holdOptions.TTL plus standbyRetry of its last renewal, assuming the store responds.
-	// A missed release notification costs at most one standbyRetry before the next attempt.
 	standbyRetry = 10 * time.Second
 	// failRetryMax bounds the wait after a pass that failed: 1 s after the first failure, doubling
 	// to a minute (failRetryBackoff), so a failure that stays, an event whose payload the rules
@@ -62,41 +47,40 @@ var failRetryBackoff = retry.Backoff{Base: rereadFirst, Cap: failRetryMax}
 // for a caller that bounds Config.StandbyRetry by it: a test shortens the retry, never lengthens it.
 const StandbyRetryBound = standbyRetry
 
-// The lease pool's callers the fill reserves (ReserveLeases): its own goroutine, which takes and
-// releases its hold and runs its batches and its reads one at a time, and the hold's renewal
-// goroutine, which renews the hold beside them.
+// The fill's goroutine takes and releases its hold and runs its batches and reads one at a time.
+// The renewal goroutine renews the hold while the fill runs.
 const (
 	fillCaller        = "search text versions fill"
 	fillRenewalCaller = "search text versions fill hold renewal"
 )
 
-// ReserveLeases reserves the fill's two connections of the lease pool, its own goroutine's and its
-// hold's renewal's (store.LeaseCallers.ForAll), and answers the pool they are taken from, which is
-// the Config.Leases Run takes. The server reserves them while it wires itself, as every caller of
-// the lease pool does, so the count it checks against store.LeasePoolSize is the one the pool is
-// sized for.
-func ReserveLeases(callers *store.LeaseCallers) (*pgxpool.Pool, error) {
-	return callers.ForAll(fillCaller, fillRenewalCaller)
+// LeaseCallers returns the names boot reserves for the fill and its hold renewal.
+func LeaseCallers() []string { return []string{fillCaller, fillRenewalCaller} }
+
+// Leases is the pool surface used to hold, renew, and write fill batches.
+type Leases interface {
+	duty.Holds
+	txBeginner
 }
 
 // Config is what a serving process runs the fill with (Run).
 type Config struct {
 	// Leases is the lease pool the fill takes its hold on, renews it on and writes its batches
-	// through (ReserveLeases): on a pool of its own, a batch waits for no request and a renewal
-	// waits for no batch.
-	Leases *pgxpool.Pool
+	// through. A batch waits for no request and a renewal waits for no batch.
+	Leases Leases
 	// Horizon is the process's one event horizon, which every pass reads the log up to.
 	Horizon *events.Horizon
-	// Latency is the statistic of the answers reads this process serves, which the server
-	// records and the fill pauses on before each batch (sessionanswers.Pause).
-	Latency *sessionanswers.Latency
+	// Pause is the wait the fill makes before each batch while the database is busy (NewPause).
+	Pause func(ctx context.Context) error
 	// Serving is closed once this process serves: it listens and the registry of live server
 	// processes admitted it (cmd/dispatch). Run takes nothing and writes nothing before, and
 	// nothing at all in a process the registry refuses.
 	Serving <-chan struct{}
-	// Events is signalled after each commit that wrote an event (the listener hub's wake on the
-	// events channel, api.EventsChannel): the holder's passes run on it. Nil wakes no pass but the
-	// first of each hold and the horizon's own re-reads.
+	// Events is signalled after each commit that wrote an event, and every 250 ms while an open write
+	// holds the horizon below the newest id (the listener hub's wake on the events channel,
+	// events.EventsChannel): the holder's passes run on it, but while the horizon holds events back
+	// only on a signal that finds it moved (runner.horizonMoved). Nil wakes no pass but the first of each hold and the horizon's own
+	// re-reads.
 	Events <-chan struct{}
 	// Released is signalled after a hold is released (the listener hub's wake on
 	// duty.HoldReleasedChannel): a standby tries for the hold on it, as well as on its retry
@@ -105,9 +89,7 @@ type Config struct {
 	// StandbyRetry sets the interval between a standby's tries for the hold, the ticker standBy
 	// runs on the fill's clock. Zero keeps standbyRetry (10 s).
 	StandbyRetry time.Duration
-	// ShortTestHold shortens the test's renewal interval and expiry, not the loss margin or
-	// the SQL that takes, renews, and fences the hold. Deployment callers leave it false.
-	ShortTestHold bool
+	TestHooks    TestHooks
 	// Logger is where the fill logs; nil is slog.Default.
 	Logger *slog.Logger
 	// ReleaseTimeout bounds the holder's release of its hold as Run stops (runner.end): zero, as
@@ -123,37 +105,21 @@ type Config struct {
 	// renewals and its loss deadline (duty.HoldOptions.Clock), the passes' waits (await), the check
 	// of the hold's loss deadline (lost), the caught-up line's pace, the filler's re-reads of the
 	// horizon and its rest after a batch, the spec vector pass's rest after a batch and the pace of
-	// its lines, and the pause before each batch: the times it asks whether the answers reads are
-	// slow at and its waits between asks (sessionanswers.Pause), so any read Latency records must
-	// be timed on this clock too. Nil is the wall clock (clock.Real), and no deployment sets it:
+	// its lines. Nil is the wall clock (clock.Real), and no deployment sets it:
 	// cmd/dispatch passes none, as it passes no Logger. A test sets a clocktest.Fake, so the waits
 	// it asserts come at the moments it moves the fake to.
 	Clock clock.Clock
-	// waiting, when set, is called in await before it waits for the next pass, with the wait due
-	// then, zero for none, on the fill's own goroutine. awaitingServing, when set, is called in run
-	// before it waits for Serving. sweepRows, sweepBytes and staleMarks, when set, bound a batch of
-	// the spec vector pass to that many rows and that many bytes of the vectors it reads, and its
-	// delete of the marks of a table a reset emptied to that many marks, in place of sweepRows,
-	// sweepBytes and sweepStaleMarks, and sweepWritten is called in each batch of the pass once it
-	// has written, before it commits (filler.sweepWritten). Nil and zero, as every serving process
-	// leaves them, call nothing and keep the production bounds; a test of this package reads the
-	// fill's state and the pass's batches through them.
-	waiting         func(due time.Duration)
-	awaitingServing func()
-	sweepRows       int
-	sweepBytes      int64
-	staleMarks      int
-	sweepWritten    func(ctx context.Context, tx pgx.Tx, result sweepResult)
+
+	EndsRest func(elapsed time.Duration, walBytes int64) time.Duration
+
+	endsVersions int
+	sweepRows    int
+	sweepBytes   int64
+	staleMarks   int
+	fillHooks
 }
 
-func (c Config) holdOptions() duty.HoldOptions {
-	opts := holdOptions
-	if c.ShortTestHold {
-		opts.Renew = ShortTestHoldRenewal
-		opts.TTL = 3 * ShortTestHoldRenewal
-	}
-	return opts
-}
+func (c Config) holdOptions() duty.HoldOptions { return c.TestHooks.holdOptions(holdOptions) }
 
 // releaseBound is how long the holder's release of its hold may take (runner.end): one renewal
 // interval, or c.ReleaseTimeout where that is set and shorter.
@@ -165,40 +131,6 @@ func (c Config) releaseBound() time.Duration {
 	return renew
 }
 
-// Run fills search_text_versions under fillHoldName until ctx ends. It waits for cfg.Serving
-// (the server is listening and cmd/dispatch's joinRegistry admitted it); it neither writes
-// during migrations nor takes a hold in a refused process. A hold rather than a pass lease
-// keeps the writing process the same one whose answer reads the fill watches.
-//
-// A standby tries immediately, on cfg.Released (dispatch_duty_holds) and at standbyRetry
-// by default. The holder runs a pass immediately and on cfg.Events (dispatch_events). Each pass
-// reads the safe horizon and processes IDs above the cursor up to it. If events remain above
-// the horizon, it checks again after rereadFirst, doubling to rereadMax: a rolled-back write
-// sends no wake. At rest it sends nothing but hold renewals. A failed pass logs the error
-// and retries after rereadFirst, doubling up to failRetryMax.
-// After a caught-up pass the spec vector pass (runner.specVectors) first sweeps the hold,
-// then processes issue versions the fill replaced. With neither owed it arms no timer.
-// It checks the hold in each batch (filler.batch, filler.sweep); losing the hold stops writes.
-// A failed spec-vector batch is logged and retried after the next fill pass.
-//
-// Before each batch it consults sessionanswers.Latency for the answer routes this process
-// serves, timed from the handler chain's start. A batch already in flight is not paused;
-// sessionanswers.Pause defers the next one using sessionanswers.SlowRead,
-// sessionanswers.SlowWithin and sessionanswers.PauseAskEvery.
-// In one transaction filler.batch locks or creates search_text_versions_fill, checks the live
-// duty_holds row, writes versions, stores reach and advances event_id. A new holder resumes from
-// that cursor. A lost hold writes no further batches. A reset clears both tables and the
-// spec-vector marks, then starts at event zero with a new token and no reach (events.EventLogWasReset).
-// An unreadable event leaves the cursor before it. The bounds are batchEvents, batchBytes and batchBoundsQuery, with
-// statementTimeout adjusted for the counted bytes. After a batch the fill rests as long as it ran.
-//
-// The fill logs hold changes, pauses, log resets and cut bodies; it reports catch-up progress
-// at most every progressEvery and reports reach, lag and events behind at most every
-// caughtUpEvery. ReserveLeases names its work connection (fillCaller) and distinct renewal
-// connection (fillRenewalCaller).
-//
-// On cancellation the batch in flight commits or rolls back, then the holder releases its hold
-// before Run returns. Run returns an error only for invalid configuration.
 func Run(ctx context.Context, cfg Config) error {
 	r, err := newRunner(cfg)
 	if err != nil {
@@ -223,8 +155,8 @@ func newRunner(cfg Config) (*runner, error) {
 		return nil, errors.New("keyword fill: no lease pool to take the hold on")
 	case cfg.Horizon == nil:
 		return nil, errors.New("keyword fill: no event horizon to read the log up to")
-	case cfg.Latency == nil:
-		return nil, errors.New("keyword fill: no answers read latency to pause on")
+	case cfg.Pause == nil:
+		return nil, errors.New("keyword fill: no pause to make before a batch")
 	case cfg.Serving == nil:
 		return nil, errors.New("keyword fill: no channel that says the process serves")
 	}
@@ -236,21 +168,24 @@ func newRunner(cfg Config) (*runner, error) {
 	if c == nil {
 		c = clock.Real()
 	}
+	if cfg.EndsRest == nil {
+		cfg.EndsRest = func(elapsed time.Duration, _ int64) time.Duration { return elapsed }
+	}
 	// Zero is the reach's margin of every serving process, the store's 1 s (textVersionsReachMargin,
-	// through store.ComputeTextVersionsReach). A test sets a shorter one on a filler of its own:
-	// testFiller passes the store's TextVersionsReachMargin to newFiller. The fill reads document
-	// versions in the head schema's form (versions.HeadForm): only a serving process runs it, and a
-	// serving process serves a migrated database.
-	fill := newFiller(cfg.Leases, cfg.Horizon, c, 0, versions.HeadForm)
+	// through store.ComputeTextVersionsReach). The fill reads document versions in the head
+	// schema's form (versions.HeadForm): only a serving process runs it, and a serving process
+	// serves a migrated database.
+	fill := NewFiller(cfg.Leases, cfg.Horizon, c, c.Sleep, 0, versions.HeadForm)
 	fill.logger = logger
 	fill.holder = uuid.New()
-	fill.pause = sessionanswers.Pause(cfg.Latency, c.Now, c.Sleep, logger, keywordPauseLines)
+	fill.pause = cfg.Pause
 	// The fill runs the spec vector pass, so it keeps the keys of the issues it writes for it.
 	fill.kept = map[string]struct{}{}
+	fill.maxEndsVersions = cmp.Or(cfg.endsVersions, endsVersions)
 	fill.maxSweepRows = cmp.Or(cfg.sweepRows, sweepRows)
 	fill.maxSweepBytes = cmp.Or(cfg.sweepBytes, sweepBytes)
 	fill.maxStaleMarks = cmp.Or(cfg.staleMarks, sweepStaleMarks)
-	fill.sweepWritten = cfg.sweepWritten
+	fill.fillHooks = cfg.fillHooks
 	return &runner{cfg: cfg, fill: fill}, nil
 }
 
@@ -258,15 +193,14 @@ func newRunner(cfg Config) (*runner, error) {
 const (
 	tookHoldMessage     = "dispatch: the keyword fill took its hold; this process fills the keyword table"
 	standingByMessage   = "dispatch: another process holds the keyword fill's hold; standing by"
+	tryFailedMessage    = "dispatch: the keyword fill could not try for its hold"
 	lostHoldMessage     = "dispatch: the keyword fill's hold is lost; it writes nothing more and stands by"
 	releasedHoldMessage = "dispatch: the keyword fill released its hold"
 	caughtUpMessage     = "dispatch: the keyword fill is caught up"
 )
 
 func (r *runner) run(ctx context.Context) {
-	if r.cfg.awaitingServing != nil {
-		r.cfg.awaitingServing()
-	}
+	r.cfg.runBeforeServing()
 	select {
 	case <-ctx.Done():
 		return
@@ -309,7 +243,7 @@ func (r *runner) standBy(ctx context.Context) *duty.Hold {
 			return hold
 		case err != nil:
 			if ctx.Err() == nil {
-				r.fill.logger.Error("dispatch: the keyword fill could not try for its hold", "holder", r.fill.holder, "error", err)
+				r.fill.logger.Error(tryFailedMessage, "holder", r.fill.holder, "error", err)
 			}
 		case !said:
 			r.fill.logger.Info(standingByMessage, "holder", r.fill.holder)
@@ -338,20 +272,22 @@ func (r *runner) tryHold(ctx context.Context) (*duty.Hold, error) {
 	bounded, cancel := r.fill.clock.WithTimeout(ctx, opts.Renew)
 	defer cancel()
 	opts.Clock = r.fill.clock
-	return duty.TryHold(bounded, r.cfg.Leases, fillHoldName, r.fill.holder, opts)
+	return duty.TryHold(bounded, r.cfg.Leases, HoldName, r.fill.holder, opts)
 }
 
 // fillUnder runs the fill's passes under hold until ctx ends or the hold is lost: a pass at once,
 // then one each time cfg.Events is signalled, and while the horizon stands below an id a read of
-// it saw (filler.heldBelow) one 1 s later, doubling to 8 s, as FillToHorizon reads it
-// (rereadBackoff). A pass that fails is followed by another 1 s later, doubling to failRetryMax
-// (failRetryBackoff), and the events do not hurry it. A pass that succeeds starts the failure's
-// doubling again from its base, and one that leaves the horizon held below nothing the re-read's.
-// After each pass that caught up the spec vector pass runs (specVectors), on a state of this
-// hold's own, whose first sweep's first batch forgets the keys the fill kept before it, an earlier
-// hold's among them (runner.specVectors): it yields to a fill pass once cfg.Events is signalled
-// or the read of the horizon again is due, and a batch of it that fails is tried again after the
-// next pass. Everything runs on a context the hold's loss ends, so a batch in flight as the hold
+// it saw (filler.HeldBelow) one 1 s later, doubling to 8 s (rereadBackoff), or at a signal that
+// finds the horizon moved (horizonMoved). A pass that fails is followed by another 1 s later,
+// doubling to failRetryMax (failRetryBackoff), and the events do not hurry it. A pass that succeeds
+// starts the failure's doubling again from its base, and one that leaves the horizon held below
+// nothing the re-read's.
+// After each pass that caught up runs the pass of the versions' ends (ends), until every version
+// has its end. The spec vector pass (specVectors) follows it, also where a batch of the ends failed,
+// on a state of this hold's own, whose first sweep's first batch forgets the keys the fill kept
+// before it, an earlier hold's among them (runner.specVectors). Each of the two yields to a fill
+// pass once such a signal comes or the read of the horizon again is due, and a batch of it that
+// fails is tried again after the next pass. Everything runs on a context the hold's loss ends, so a batch in flight as the hold
 // is lost rolls back, and a pause or a rest ends there.
 func (r *runner) fillUnder(ctx context.Context, hold *duty.Hold) {
 	held, stop := context.WithCancel(ctx)
@@ -368,16 +304,17 @@ func (r *runner) fillUnder(ctx context.Context, hold *duty.Hold) {
 	case <-r.cfg.Events:
 	default:
 	}
-	pass := &specVectorPass{}
+	ends, pass := newEndsPass(), &specVectorPass{}
 	// reread and failWait are the waits last used after a held horizon and after a failed pass;
 	// zero starts each from its base (Next).
 	var reread, failWait time.Duration
 	for {
-		safe, err := r.fill.pass(held)
+		safe, err := r.fill.Pass(held)
 		if ctx.Err() != nil || r.lost(held, hold, err) {
 			return
 		}
 		var due time.Duration
+		var until time.Time
 		woken := true
 		if err != nil {
 			failWait = failRetryBackoff.Next(failWait)
@@ -386,17 +323,26 @@ func (r *runner) fillUnder(ctx context.Context, hold *duty.Hold) {
 		} else {
 			failWait = 0
 			r.caughtUp(held)
-			if r.fill.heldBelow(safe) {
+			if r.fill.HeldBelow(safe) {
 				reread = rereadBackoff.Next(reread)
 				due = reread
 			} else {
 				reread = 0
 			}
-			var until time.Time
 			if due > 0 {
 				until = r.fill.clock.Now().Add(due)
 			}
-			fillFirst, err := r.specVectors(held, pass, until)
+			fillFirst, err := r.ends(held, ends, safe, until)
+			if ctx.Err() != nil || r.lost(held, hold, err) {
+				return
+			}
+			if err != nil {
+				r.fill.logger.Error("dispatch: a batch of the keyword versions' ends failed; it tries again after the fill's next pass", "error", err)
+			}
+			if fillFirst {
+				continue
+			}
+			fillFirst, err = r.specVectors(held, pass, safe, until)
 			if ctx.Err() != nil || r.lost(held, hold, err) {
 				return
 			}
@@ -413,7 +359,7 @@ func (r *runner) fillUnder(ctx context.Context, hold *duty.Hold) {
 				}
 			}
 		}
-		if !r.await(held, due, woken) {
+		if live, _ := r.await(held, safe, due, until, woken); !live {
 			return
 		}
 	}
@@ -429,7 +375,25 @@ func (r *runner) lost(held context.Context, hold *duty.Hold, err error) bool {
 		(err != nil && !r.fill.clock.Now().Before(hold.Deadline()))
 }
 
-func (r *runner) await(held context.Context, due time.Duration, woken bool) bool {
+func (r *runner) horizonMoved(held context.Context, safe int64) bool {
+	now, err := r.cfg.Horizon.Safe(held)
+	return err != nil || now != safe
+}
+
+func (r *runner) eventEnds(held context.Context, safe int64, until time.Time) bool {
+	return until.IsZero() || r.horizonMoved(held, safe)
+}
+
+func (r *runner) signalled(held context.Context, safe int64, until time.Time) bool {
+	select {
+	case <-r.cfg.Events:
+		return r.eventEnds(held, safe, until)
+	default:
+		return false
+	}
+}
+
+func (r *runner) await(held context.Context, safe int64, due time.Duration, until time.Time, woken bool) (live, event bool) {
 	var timer <-chan time.Time
 	if due > 0 {
 		t := r.fill.clock.NewTimer(due)
@@ -440,16 +404,19 @@ func (r *runner) await(held context.Context, due time.Duration, woken bool) bool
 	if woken {
 		events = r.cfg.Events
 	}
-	if r.cfg.waiting != nil {
-		r.cfg.waiting(due)
+	r.cfg.runBeforeWait(due)
+	for {
+		select {
+		case <-held.Done():
+			return false, false
+		case <-timer:
+			return true, false
+		case <-events:
+			if r.eventEnds(held, safe, until) {
+				return true, true
+			}
+		}
 	}
-	select {
-	case <-held.Done():
-		return false
-	case <-timer:
-	case <-events:
-	}
-	return true
 }
 
 const caughtUpQuery = `select f.event_id, f.reach, (extract(epoch from now() - f.reach) * 1000)::bigint,
@@ -472,7 +439,7 @@ func (r *runner) caughtUp(ctx context.Context) {
 		return
 	}
 	r.caughtUpAt = now
-	attributes := []any{"cursor", cursor, "newest_event", newest, "events_behind", newest - cursor}
+	attributes := []any{"cursor", cursor, "newest_event", newest, "lag_ids", newest - cursor}
 	if reach != nil && lagMillis != nil {
 		attributes = append(attributes, "reach", *reach, "lag", time.Duration(*lagMillis)*time.Millisecond)
 	}

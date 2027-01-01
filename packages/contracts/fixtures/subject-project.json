@@ -1,13 +1,120 @@
 {
+  "privateSubjects": [
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
+      "project": "PRIV",
+      "public": "notifications.dispatch.record.PRIV.PRIV-7.plan.recorded"
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.OTHER-7.step.recorded",
+      "project": "PRIV",
+      "public": "notifications.dispatch.record.PRIV.OTHER-7.step.recorded"
+    },
+    {
+      "subject": "private.*.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
+      "project": "",
+      "public": ""
+    },
+    {
+      "subject": "private.priv.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
+      "project": "",
+      "public": ""
+    },
+    { "subject": "private.PRIV.other.PRIV", "project": "", "public": "" },
+    {
+      "subject": "notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
+      "project": "",
+      "public": ""
+    }
+  ],
+  "recordSubjects": [
+    {
+      "subject": "notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
+      "project": "PRIV",
+      "issue": "PRIV-7",
+      "type": "plan.recorded"
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.OTHER-7.step.recorded",
+      "project": "PRIV",
+      "issue": "OTHER-7",
+      "type": "step.recorded"
+    },
+    {
+      "subject": "private.INFRA.notifications.dispatch.record.PRIV.PRIV-7.step.recorded",
+      "project": "",
+      "issue": "",
+      "type": ""
+    },
+    {
+      "subject": "private.*.notifications.dispatch.record.PRIV.PRIV-7.step.recorded",
+      "project": "",
+      "issue": "",
+      "type": ""
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.step.recorded.extra",
+      "project": "",
+      "issue": "",
+      "type": ""
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.*.step.recorded",
+      "project": "",
+      "issue": "",
+      "type": ""
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.unknown.recorded",
+      "project": "",
+      "issue": "",
+      "type": ""
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.priv.PRIV-7.plan.recorded",
+      "project": "",
+      "issue": "",
+      "type": ""
+    }
+  ],
+  "privateRecordFilters": [
+    {
+      "topic": "notifications.dispatch.record.>",
+      "filter": "private.*.notifications.dispatch.record.>"
+    },
+    {
+      "topic": "notifications.dispatch.record.PRIV.>",
+      "filter": "private.PRIV.notifications.dispatch.record.PRIV.>"
+    },
+    {
+      "topic": "notifications.dispatch.record.*.*.step.recorded",
+      "filter": "private.*.notifications.dispatch.record.*.*.step.recorded"
+    },
+    {
+      "topic": "notifications.dispatch.record.PRIV.OTHER-7.plan.recorded",
+      "filter": "private.PRIV.notifications.dispatch.record.PRIV.OTHER-7.plan.recorded"
+    },
+    { "topic": "notifications.dispatch.>", "filter": "private.*.notifications.dispatch.record.>" },
+    {
+      "topic": "notifications.*.record.PRIV.>",
+      "filter": "private.PRIV.notifications.dispatch.record.PRIV.>"
+    },
+    { "topic": "notifications.dispatch.issue.>", "filter": "" },
+    { "topic": "notifications.dispatch.record._.>", "filter": "" },
+    { "topic": "notifications.dispatch.record.priv.>", "filter": "" },
+    { "topic": "notifications.dispatch.record.PRIV.>.bad", "filter": "" }
+  ],
   "families": [
     "notifications.dispatch.issue.>",
     "notifications.dispatch.document.>",
     "notifications.dispatch.project.>",
     "notifications.dispatch.record.>",
+    "notifications.dispatch.agent.>",
     "notifications.dispatch.server.>",
     "notifications.agent.>",
     "notifications.role.>",
     "notifications.legion.>",
+    "notifications.github._._.merge_state.>",
     "notifications.github.>",
     "notifications.slack.>",
     "notifications.ghostwispr.>",
@@ -15,6 +122,8 @@
     "notifications.team.>",
     "notifications.envoy.exceptions.>",
     "notifications.envoy.kept.>",
+    "notifications.envoy.notice.>",
+    "notifications.envoy.brokerwake.>",
     "notifications.envoy.resume.>",
     "notifications.envoy.github_rate.>",
     "envoy.private.direct_send.>",
@@ -38,6 +147,66 @@
       "fn": "dispatchIssueSubject",
       "args": ["INFRA", "INFRA-12", "comment.created"],
       "want": "notifications.dispatch.issue.INFRA.INFRA-12.comment.created"
+    },
+    {
+      "fn": "dispatchDocumentSubject",
+      "args": ["ACME", "spec", "artifact.version"],
+      "want": "notifications.dispatch.document.ACME.spec.artifact.version"
+    },
+    {
+      "fn": "dispatchProjectSubject",
+      "args": ["ACME", "project.updated"],
+      "want": "notifications.dispatch.project.ACME.project.updated"
+    },
+    {
+      "fn": "roleTopic",
+      "args": ["legion-acme-controller"],
+      "want": "notifications.role.legion-acme-controller"
+    },
+    {
+      "fn": "roleTopic",
+      "args": ["ACME.release-manager"],
+      "want": "notifications.role.ACME.release-manager"
+    },
+    {
+      "fn": "keptRoleSubject",
+      "args": ["ACME.release-manager"],
+      "want": "notifications.envoy.kept.role.ACME.release-manager"
+    },
+    {
+      "fn": "githubCIRepairSubject",
+      "args": ["acme", "widgets.js"],
+      "want": "notifications.github.acme.widgets_js.ci.repair"
+    },
+    {
+      "fn": "githubFilter",
+      "args": ["*.*"],
+      "want": "notifications.github.*.*"
+    },
+    {
+      "fn": "githubFilter",
+      "args": ["*.*.stream.*.merge_conflict"],
+      "want": "notifications.github.*.*.stream.*.merge_conflict"
+    },
+    {
+      "fn": "githubFilter",
+      "args": ["*.*.readiness"],
+      "want": "notifications.github.*.*.readiness"
+    },
+    {
+      "fn": "githubFilter",
+      "args": ["*.*.job.>"],
+      "want": "notifications.github.*.*.job.>"
+    },
+    {
+      "fn": "githubFilter",
+      "args": [">"],
+      "want": "notifications.github.>"
+    },
+    {
+      "fn": "legionStateSubject",
+      "args": ["*"],
+      "want": "notifications.legion.*.state"
     },
     {
       "fn": "dispatchRecordSubject",
@@ -82,6 +251,14 @@
   "issueProject": [
     { "key": "INFRA-12", "project": "INFRA", "ok": true },
     { "key": "PRIV-1", "project": "PRIV", "ok": true },
+    { "key": "CORE-0", "project": "CORE", "ok": true },
+    { "key": "INFRA-007", "project": "INFRA", "ok": true },
+    { "key": "A1-00", "project": "A1", "ok": true },
+    { "key": "A1A1A1A1A1-010101010101010101010", "project": "A1A1A1A1A1", "ok": true },
+    { "key": "A1A1A1A1A1A-1", "project": "", "ok": false },
+    { "key": "INFRA-", "project": "", "ok": false },
+    { "key": "INFRA-\u0660", "project": "", "ok": false },
+    { "key": "INFRA--1", "project": "", "ok": false },
     { "key": "INFRA", "project": "", "ok": false },
     { "key": "infra-12", "project": "", "ok": false },
     { "key": "A-1", "project": "", "ok": false },
@@ -151,6 +328,20 @@
       "ok": true
     },
     { "subject": "notifications.dispatch.server.started", "project": "_", "repo": "", "ok": true },
+    {
+      "subject": "notifications.dispatch.agent.PRIV.ses_a",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    { "subject": "notifications.dispatch.agent._.ses_a", "project": "_", "repo": "", "ok": true },
+    {
+      "subject": "notifications.dispatch.agent.priv.ses_a",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    { "subject": "notifications.dispatch.agent.PRIV", "project": "PRIV", "repo": "", "ok": true },
     { "subject": "notifications.dispatch.unknown.PRIV.x", "project": "_", "repo": "", "ok": true },
     { "subject": "notifications.agent.PRIV.ses_a", "project": "PRIV", "repo": "", "ok": true },
     { "subject": "notifications.agent._.ses_a", "project": "_", "repo": "", "ok": true },
@@ -199,6 +390,37 @@
       "repo": "acme/site_io",
       "ok": true
     },
+    {
+      "subject": "notifications.github._._.merge_state.ses_a.acme.site_io.7",
+      "project": "",
+      "repo": "acme/site_io",
+      "ok": true
+    },
+    {
+      "subject": "notifications.github._._.merge_state.ci.acme.widgets.7",
+      "project": "",
+      "repo": "acme/widgets",
+      "ok": true
+    },
+    {
+      "subject": "notifications.github._._.merge_state.stream.acme.widgets.7",
+      "project": "",
+      "repo": "acme/widgets",
+      "ok": true
+    },
+    {
+      "subject": "notifications.github._._.merge_state.pr.acme.widgets.7",
+      "project": "",
+      "repo": "acme/widgets",
+      "ok": true
+    },
+    {
+      "subject": "notifications.github._._.merge_state.ses_a.acme",
+      "project": "",
+      "repo": "",
+      "ok": true
+    },
+    { "subject": "notifications.github._._.push", "project": "", "repo": "", "ok": true },
     { "subject": "notifications.slack.T1.C1.message", "project": "_", "repo": "", "ok": true },
     { "subject": "notifications.ghostwispr.rec1.ended", "project": "_", "repo": "", "ok": true },
     {
@@ -224,6 +446,48 @@
       "subject": "notifications.envoy.exceptions.notifications.team.deploy-squad",
       "project": "_",
       "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.exceptions.notifications.envoy.exceptions.notifications.agent.PRIV.ses_a",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.exceptions.notifications.envoy.exceptions.notifications.github.sjawhar.legion.pull.1",
+      "project": "",
+      "repo": "sjawhar/legion",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.exceptions.private.PRIV.notifications.envoy.exceptions.notifications.agent.INFRA.ses_a",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.bad.recorded",
+      "project": "",
+      "repo": "",
+      "ok": false
+    },
+    {
+      "subject": "notifications.envoy.exceptions.private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.bad.recorded",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.ACME.notifications.envoy.exceptions.private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.bad.recorded",
+      "project": "ACME",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "private.ACME.notifications.envoy.exceptions.private.PRIV.notifications.github.sjawhar.legion.pull.1",
+      "project": "ACME",
+      "repo": "sjawhar/legion",
       "ok": true
     },
     {
@@ -292,6 +556,54 @@
       "repo": "",
       "ok": true
     },
+    {
+      "subject": "notifications.envoy.kept.daemon.INFRA.legion-infra-controller",
+      "project": "INFRA",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.daemon.PRIV.legion-infra-controller",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.daemon.INFRA.>",
+      "project": "INFRA",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.daemon.legion-infra-controller",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.daemon._.legion-infra-controller",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.daemon.*.legion-infra-controller",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.daemon.",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.kept.daemon.>",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
     { "subject": "notifications.envoy.resume.ses_a", "project": "_", "repo": "", "ok": true },
     {
       "subject": "envoy.private.direct_send.origin.ses_a.6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a.1",
@@ -356,6 +668,17 @@
     { "subject": "notifications.envoy.catchup.visibility", "project": "_", "repo": "", "ok": true },
     { "subject": "notifications.envoy.context.sync", "project": "_", "repo": "", "ok": true },
     { "subject": "notifications.envoy.retire.17", "project": "_", "repo": "", "ok": true },
+    { "subject": "notifications.envoy.brokerwake.ses_a", "project": "_", "repo": "", "ok": true },
+    { "subject": "notifications.envoy.brokerwake.PRIV", "project": "_", "repo": "", "ok": true },
+    {
+      "subject": "notifications.envoy.notice.PRIV.ses_a",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    { "subject": "notifications.envoy.notice._.ses_a", "project": "_", "repo": "", "ok": true },
+    { "subject": "notifications.envoy.notice.priv.ses_a", "project": "_", "repo": "", "ok": true },
+    { "subject": "notifications.envoy.notice.PRIV", "project": "_", "repo": "", "ok": true },
     { "subject": "$KV.envoy_transfers.ses_a", "project": "_", "repo": "", "ok": true },
     { "subject": "$KV.envoy_presence.ses_a._", "project": "", "repo": "", "ok": false },
     {
@@ -367,6 +690,138 @@
     { "subject": "notifications.somethingnew.PRIV.x", "project": "_", "repo": "", "ok": true },
     { "subject": "agent.stream.ses_a.frames", "project": "", "repo": "", "ok": false },
     { "subject": "", "project": "", "repo": "", "ok": false }
+  ],
+  "perSessionForm": [
+    {
+      "subject": "notifications.dispatch.agent.PRIV.ses_a",
+      "prefix": true,
+      "kind": "dispatch",
+      "session": "ses_a"
+    },
+    {
+      "subject": "notifications.dispatch.agent._.ses_a",
+      "prefix": true,
+      "kind": "dispatch",
+      "session": "ses_a"
+    },
+    {
+      "subject": "notifications.github._._.merge_state.ses_a.acme.site_io.7",
+      "prefix": true,
+      "kind": "merge_state",
+      "session": "ses_a"
+    },
+    {
+      "subject": "notifications.github._._.merge_state.ci.acme.widgets.7",
+      "prefix": true,
+      "kind": "merge_state",
+      "session": "ci"
+    },
+    {
+      "subject": "notifications.github._._.merge_state.stream.acme.widgets.7",
+      "prefix": true,
+      "kind": "merge_state",
+      "session": "stream"
+    },
+    {
+      "subject": "notifications.github._._.merge_state.pr.acme.widgets.7",
+      "prefix": true,
+      "kind": "merge_state",
+      "session": "pr"
+    },
+    {
+      "subject": "notifications.envoy.brokerwake.ses_a",
+      "prefix": true,
+      "kind": "broker_wake",
+      "session": "ses_a"
+    },
+    {
+      "subject": "notifications.envoy.notice.PRIV.ses_a",
+      "prefix": true,
+      "kind": "notice",
+      "session": "ses_a"
+    },
+    {
+      "subject": "notifications.envoy.notice._.ses_a",
+      "prefix": true,
+      "kind": "notice",
+      "session": "ses_a"
+    },
+    { "subject": "notifications.dispatch.agent.PRIV", "prefix": true },
+    { "subject": "notifications.dispatch.agent.PRIV.ses_a.x", "prefix": true },
+    { "subject": "notifications.dispatch.agent.PRIV.*", "prefix": true },
+    { "subject": "notifications.dispatch.agent.PRIV.>", "prefix": true },
+    { "subject": "notifications.dispatch.agent.PRIV.", "prefix": true },
+    { "subject": "notifications.dispatch.agent.*.ses_a", "prefix": true },
+    { "subject": "notifications.dispatch.agent.priv.ses_a", "prefix": true },
+    { "subject": "notifications.dispatch.agent._.ses~a", "prefix": true },
+    { "subject": "notifications.github._._.merge_state.ses_a.acme.widgets", "prefix": true },
+    { "subject": "notifications.github._._.merge_state.ses_a.acme.widgets.7.x", "prefix": true },
+    { "subject": "notifications.github._._.merge_state.*.acme.widgets.7", "prefix": true },
+    { "subject": "notifications.github._._.merge_state.>.acme.widgets.7", "prefix": true },
+    { "subject": "notifications.github._._.merge_state..acme.widgets.7", "prefix": true },
+    { "subject": "notifications.github._._.merge_state.ses_a.*.widgets.7", "prefix": true },
+    { "subject": "notifications.github._._.merge_state.ses_a.acme..7", "prefix": true },
+    { "subject": "notifications.github._._.merge_state.ses_a.acme.widgets.07", "prefix": true },
+    { "subject": "notifications.envoy.brokerwake.", "prefix": true },
+    { "subject": "notifications.envoy.brokerwake.ses_a.x", "prefix": true },
+    { "subject": "notifications.envoy.brokerwake.*", "prefix": true },
+    { "subject": "notifications.envoy.brokerwake.>", "prefix": true },
+    { "subject": "notifications.envoy.notice.PRIV", "prefix": true },
+    { "subject": "notifications.envoy.notice.PRIV.ses_a.x", "prefix": true },
+    { "subject": "notifications.envoy.notice.PRIV.*", "prefix": true },
+    { "subject": "notifications.envoy.notice.PRIV.>", "prefix": true },
+    { "subject": "notifications.envoy.notice.PRIV.", "prefix": true },
+    { "subject": "notifications.envoy.notice.priv.ses_a", "prefix": true },
+    { "subject": "notifications.dispatch.agents.P.s", "prefix": false },
+    { "subject": "notifications.github._.merge_state.s.o.r.1", "prefix": false },
+    { "subject": "notifications.envoy.brokerwakes.ses_a", "prefix": false },
+    { "subject": "notifications.envoy.notices.PRIV.ses_a", "prefix": false },
+    { "subject": "notifications.github.acme.widgets.pr.7.merge_state.ses_a", "prefix": false },
+    { "subject": "notifications.dispatch.issue.PRIV.PRIV-1.comment.created", "prefix": false },
+    { "subject": "notifications.agent.ses_a", "prefix": false },
+    { "subject": "notifications.agent.PRIV.ses_a", "prefix": false }
+  ],
+  "perSessionFormBoundDescription": "Each row puts fill repeated repeat times in the repository token of notifications.github._._.merge_state.ses_a.acme.<repo>.7. bytes measures the whole subject in UTF-8. The subject stays under its form's prefix, but names a session only where kind and session are present.",
+  "perSessionFormBound": [
+    { "fill": "x", "repeat": 3982, "bytes": 4032, "kind": "merge_state", "session": "ses_a" },
+    { "fill": "x", "repeat": 3983, "bytes": 4033 },
+    { "fill": "é", "repeat": 1991, "bytes": 4032, "kind": "merge_state", "session": "ses_a" },
+    { "fill": "é", "repeat": 1992, "bytes": 4034 }
+  ],
+  "perSessionFormSessionBoundDescription": "Each row puts fill repeated repeat times, a session id of repeat bytes, in place of {sid} in subject, which stays well within the subject bound of 4,032 bytes. The subject names that session, as kind, only where kind is present: a session id of at most 1,905 bytes (ENVOY_NATIVE_SESSION_ID_MAX_BYTES), and none a byte past it.",
+  "perSessionFormSessionBound": [
+    {
+      "subject": "notifications.dispatch.agent.PRIV.{sid}",
+      "fill": "s",
+      "repeat": 1905,
+      "kind": "dispatch"
+    },
+    { "subject": "notifications.dispatch.agent.PRIV.{sid}", "fill": "s", "repeat": 1906 },
+    {
+      "subject": "notifications.github._._.merge_state.{sid}.acme.widgets.7",
+      "fill": "s",
+      "repeat": 1905,
+      "kind": "merge_state"
+    },
+    {
+      "subject": "notifications.github._._.merge_state.{sid}.acme.widgets.7",
+      "fill": "s",
+      "repeat": 1906
+    },
+    {
+      "subject": "notifications.envoy.brokerwake.{sid}",
+      "fill": "s",
+      "repeat": 1905,
+      "kind": "broker_wake"
+    },
+    { "subject": "notifications.envoy.brokerwake.{sid}", "fill": "s", "repeat": 1906 },
+    {
+      "subject": "notifications.envoy.notice.PRIV.{sid}",
+      "fill": "s",
+      "repeat": 1905,
+      "kind": "notice"
+    },
+    { "subject": "notifications.envoy.notice.PRIV.{sid}", "fill": "s", "repeat": 1906 }
   ],
   "canonicalTopic": [
     {
@@ -440,6 +895,11 @@
     {
       "topic": "notifications.envoy.exceptions.notifications.role.lead-reviewer",
       "canonical": "notifications.envoy.exceptions.notifications.role._.lead-reviewer",
+      "legacy": true
+    },
+    {
+      "topic": "notifications.envoy.exceptions.notifications.envoy.exceptions.notifications.agent.ses_a",
+      "canonical": "notifications.envoy.exceptions.notifications.envoy.exceptions.notifications.agent.*.ses_a",
       "legacy": true
     },
     {
@@ -536,6 +996,10 @@
     {
       "canonical": "notifications.envoy.exceptions.notifications.agent.*.ses_a",
       "twin": "notifications.envoy.exceptions.notifications.agent.ses_a"
+    },
+    {
+      "canonical": "notifications.envoy.exceptions.notifications.envoy.exceptions.notifications.agent.*.ses_a",
+      "twin": "notifications.envoy.exceptions.notifications.envoy.exceptions.notifications.agent.ses_a"
     },
     {
       "canonical": "notifications.envoy.kept.role.PRIV.lead-reviewer",

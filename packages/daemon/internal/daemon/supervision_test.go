@@ -121,6 +121,10 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 		{"NATS_DAEMON_SERVICE_TOKEN_FILE set but empty", func(_ *config.Config, o *overrides) {
 			o.environ = []string{"NATS_DAEMON_SERVICE_TOKEN_FILE="}
 		}, "NATS_DAEMON_SERVICE_TOKEN_FILE is set but empty"},
+		{"the role service without the daemon's service token", func(c *config.Config, _ *overrides) {
+			c.RoleService = true
+			c.NatsDaemonNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
+		}, "role_service: true needs the daemon's own service token, by nats_daemon_service_token_file or NATS_DAEMON_SERVICE_TOKEN_FILE"},
 		{"a service token file that is not there", func(c *config.Config, _ *overrides) {
 			c.NatsDaemonServiceTokenFile = filepath.Join(c.StateDir, "absent")
 		}, "nats_daemon_service_token_file names a service token file that could not be read: open: no such file or directory"},
@@ -199,8 +203,8 @@ func TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven(t *testing.T) 
 	if err != nil {
 		t.Fatalf("boot wrote no deployment instructions: %v", err)
 	}
-	if want := "# Deployment instructions (" + cfg.Project + ")\n\nNever push to main.\n"; string(written) != want {
-		t.Fatalf("deployment instructions = %q, want %q", written, want)
+	if _, body, found := strings.Cut(string(written), "\n\n"); !found || body != "Never push to main.\n" {
+		t.Fatalf("deployment instructions = %q, want a heading before the supplied instructions", written)
 	}
 
 	token := d.spawn(architect())
@@ -209,14 +213,22 @@ func TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven(t *testing.T) 
 	if spec.Prompt.DeploymentInstructionsPath != materialized {
 		t.Errorf("the launch reads instructions from %q, want %q", spec.Prompt.DeploymentInstructionsPath, materialized)
 	}
-	if len(spec.Prompt.RolePromptPaths) != 1 {
-		t.Fatalf("role prompts = %v, want one", spec.Prompt.RolePromptPaths)
+	if want := composedRootArchitect(t, cfg.StateDir); !slices.Equal(spec.Prompt.RolePromptPaths, want) {
+		t.Errorf("role prompts = %q, want the root architect's composed parts, %q", spec.Prompt.RolePromptPaths, want)
 	}
-	if prompt, err := os.ReadFile(spec.Prompt.RolePromptPaths[0]); err != nil || string(prompt) != "Reply ready and wait." {
-		t.Errorf("the role prompt file holds %q (%v), want the operator's prompt", prompt, err)
+	shipped := t.TempDir()
+	if _, err := prompts.New(shipped); err != nil {
+		t.Fatalf("write the shipped prompts: %v", err)
 	}
-	if !strings.HasPrefix(spec.Prompt.RolePromptPaths[0], cfg.StateDir+string(filepath.Separator)) {
-		t.Errorf("the role prompt %s is outside the state directory", spec.Prompt.RolePromptPaths[0])
+	for _, path := range spec.Prompt.RolePromptPaths {
+		part := strings.TrimPrefix(path, cfg.StateDir)
+		want, err := os.ReadFile(filepath.Join(shipped, part))
+		if err != nil {
+			t.Fatalf("read the shipped prompt part %s: %v", part, err)
+		}
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("the launched role prompt %s holds %q (%v), want the shipped part's %q", part, got, err, want)
+		}
 	}
 	project, _ := claim.ProjectToken(cfg.Project)
 	if want := "`notifications.role." + string(token) + "`"; !strings.Contains(spec.Prompt.Addressing, want) {
@@ -1138,7 +1150,7 @@ func TestRunKnowsEverySuspendedClaimToTheOrphanSweep(t *testing.T) {
 		t.Fatalf("stop = %d; body %s", status, body)
 	}
 	for token, want := range map[claim.Token]supervise.ClaimState{
-		root: supervise.StateQueued, failed: supervise.StateFailed,
+		root: supervise.StateQueued, failed: supervise.StateExhausted,
 		retired: supervise.StateQueued,
 	} {
 		if c := d.claim(token); !claimHeldIn(c, want, nil) || c.Locator != nil {
@@ -1238,8 +1250,8 @@ func TestRunSupervisesWithTheConfiguredLimitsAndTimeouts(t *testing.T) {
 	}
 	project, _ := claim.ProjectToken(cfg.Project)
 	failed, _ := claim.NewToken(project, "LEGION-1", claim.RoleArchitect)
-	if c := d.claim(failed); !claimHeldIn(c, supervise.StateFailed, nil) || c.Budgets.LaunchFailures != 2 {
-		t.Fatalf("the claim is %s after %d launch failures, want failed after the configured 2", c.State, c.Budgets.LaunchFailures)
+	if c := d.claim(failed); !claimHeldIn(c, supervise.StateLaunching, nil) || c.Budgets.LaunchFailures != 2 {
+		t.Fatalf("the claim is %s after %d launch failures, want its next launch held after the configured 2", c.State, c.Budgets.LaunchFailures)
 	}
 	if spawns := rt.CallsOf("Spawn"); len(spawns) != 2 {
 		t.Fatalf("spawns = %d, want the configured 2", len(spawns))
@@ -1254,8 +1266,11 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 		want supervise.Event
 	}{
 		{stream.Hello{Claim: token, Generation: 3}, supervise.StreamHello{Claim: token, Generation: 3}},
+		{stream.Hello{Claim: token, Generation: 3, TurnEnds: true}, supervise.StreamHello{Claim: token, Generation: 3, TurnEnds: true}},
 		{stream.TurnStart{Claim: token, DeliveryID: "d1"}, supervise.StreamTurnStart{Claim: token, DeliveryID: "d1"}},
 		{stream.TurnEnd{Claim: token}, supervise.StreamTurnEnd{Claim: token}},
+		{stream.TurnEnd{Claim: token, Number: 3}, supervise.StreamTurnEnd{Claim: token, Number: 3}},
+		{stream.TurnEnd{Claim: token, Number: 3, Generation: 5}, supervise.StreamTurnEnd{Claim: token, Number: 3, Generation: 5}},
 		{stream.ToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0",
 			ArgsBytes: 21, ArgsHash: "1eab1ef18bb109ae", ConnSequence: 4},
 			supervise.StreamToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0",
@@ -1327,6 +1342,11 @@ func putClaim(t *testing.T, cfg config.Config, c supervise.Claim) {
 	}
 	if _, err := st.AdmitClaim(ctx, c); err != nil {
 		t.Fatalf("put %s: %v", c.Token, err)
+	}
+	if c.Pending != nil {
+		if err := st.PutDelivery(ctx, c.Token, *c.Pending); err != nil {
+			t.Fatalf("put the pending delivery of %s: %v", c.Token, err)
+		}
 	}
 }
 
@@ -1410,11 +1430,11 @@ func TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrder(t *testing.T) {
 	}
 
 	root := addressing([]string{"m-one", "m-two"}, "S1-1", claim.RoleArchitect)
-	if want := " " + ModelsFragment([]string{"m-one", "m-two"}) + " " + gate + " " + ProductionCheckFragment(""); !strings.HasSuffix(root, want) {
-		t.Errorf("the root architect's addressing = %q, want it to end with %q: the models, then the design gate's line and the production check", root, want)
+	if want := " " + ModelsFragment([]string{"m-one", "m-two"}) + " " + gate; !strings.HasSuffix(root, want) {
+		t.Errorf("the root architect's addressing = %q, want it to end with %q: the models, then the design gate's line", root, want)
 	}
 	reversed := addressing([]string{"m-two", "m-one"}, "S1-2", claim.RoleArchitect)
-	if want := " " + ModelsFragment([]string{"m-two", "m-one"}) + " " + ProductionCheckFragment(""); !strings.HasSuffix(reversed, want) {
+	if want := " " + ModelsFragment([]string{"m-two", "m-one"}); !strings.HasSuffix(reversed, want) {
 		t.Errorf("a sub-architect's addressing under models [m-two m-one] = %q, want it to end with %q", reversed, want)
 	}
 	if two, one := strings.Index(reversed, "m-two"), strings.Index(reversed, "m-one"); two < 0 || one < two {

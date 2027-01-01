@@ -5,8 +5,8 @@ package legion
 // answered fails all the same (ReadReason, ReadRetryAfter, the Err values); the read as it is
 // fetched and judged (wholeRead, fetchWhole); its record and its log line (finishWhole,
 // recordWhole, wholeReadLine); and the read made on a project's runner (Intake.readWhole,
-// Intake.makeRead, Intake.reads) and made for a caller outside the intake (ReadWhole). What a
-// read's record leaves on the cursor is in cursor.go (cursor.afterRead, owedSince).
+// Intake.makeRead, Intake.reads). What a read's record leaves on the cursor is in cursor.go
+// (cursor.afterRead, owedSince).
 
 import (
 	"context"
@@ -18,6 +18,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -228,8 +231,8 @@ func boundTo(urls map[string]string, setting Settings) error {
 
 // tokenNotBound is the failure of a read whose project's token is bound to no URL ("" bound) by
 // DISPATCH_LEGION_STATE_TOKEN_URLS, or to another URL than the setting names. Its text is the read's
-// stored failure, which legion_reads.error keeps and the board serves as read_error to every
-// reader of the board, so it names the project and the setting and no URL, as client.go keeps
+// stored failure, which legion_reads.error keeps and the board serves as read_error to a reader of
+// every project, so it names the project and the setting and no URL, as client.go keeps
 // daemon addresses out of a read's stored failure; the read's log line adds both URLs
 // (wholeReadAttributes). It is ErrUnavailable, and it never names the bearer.
 type tokenNotBound struct {
@@ -272,30 +275,6 @@ func stateToken(dir, project string) (string, error) {
 	return token, nil
 }
 
-// ReadWhole is the intake's whole read (Intake.readWhole) of setting's daemon for reason, made once
-// and on Dispatch's wall clock, for a caller that is not on the project's runner. It is the test
-// seam of the read's record: the record's tests outside this package (api/legion_board_test.go,
-// api/legion_issue_capture_test.go) and this package's own tests drive the intake's own read
-// through it, and the intake itself calls readWhole. Its intake is built as NewIntake builds one,
-// with every map, but for the durable and with no directory of read-only bearers (newIntake), so
-// its read presents no bearer: a daemon that has daemon API contract entry 20261130025255 refuses
-// it with 403, which the read records as a failed read. Its record clears every reason the
-// project's cursor owes as it begins, as the record of a read the read rule makes does
-// (owedRead.clears). It answers readWhole's error, or the error of the cursor it could not read
-// (position).
-func ReadWhole(ctx context.Context, pool *store.Pool, setting Settings, reason string) error {
-	in := newIntake(pool, nil, StateReaders{})
-	_, current, _, err := in.position(ctx, setting.Project)
-	if err != nil {
-		return err
-	}
-	owed := readOf(setting, reason)
-	owed.clears = current.readReasons
-	var pending *wholeRead
-	_, err = in.readWhole(ctx, owed, &pending)
-	return err
-}
-
 // readWhole reads the daemon of owed's setting whole and records it (D9's whole read, made for a
 // reason and never on a timer), for owed's reasons, which name the one legion_reads records
 // (owedRead): the state through Client.State (fetchWhole), its observations at one moment, the
@@ -318,8 +297,9 @@ func ReadWhole(ctx context.Context, pool *store.Pool, setting Settings, reason s
 // refused record records that read rather than reading the daemon again. It answers the read as it
 // was recorded, failed or good, and nil where it was not recorded: when the setting moved or went
 // meanwhile (recordWhole). It answers an error only for a write the database refused, the record
-// or the write of the read's start, which empties the skipped sequences, and for a stop that cut
-// the read short.
+// or the write of the read's start, which empties the skipped sequences, for either write refused
+// because the hold's generation has moved past this subscription's (duty.ErrFenced), and for a stop
+// that cut the read short.
 func (in *Intake) readWhole(ctx context.Context, owed owedRead, pending **wholeRead) (*wholeRead, error) {
 	read := *pending
 	if read == nil || read.stateURL != owed.setting.StateURL {
@@ -357,17 +337,6 @@ func (in *Intake) reads(project string, started *time.Time) {
 	in.reading[project] = readInFlight{started: *started}
 }
 
-// finishWhole records read, announces it on StateChannel, then logs wholeReadLine at INFO with
-// project, reason, joined reasons, ok, started (the start kept in last_read_started_at), and
-// error if it failed. A read the stop cuts short keeps only its start and does not reach this log.
-// If the setting no longer names the read's daemon, only the start is retained; the function
-// logs "legion intake: the Legion setting changed during a whole read; it is not recorded"
-// and returns no read.
-// A record Postgres refused is recorded as a failed read instead, its failure
-// `record: <why>` and none of its observations, so the last good observations stand and the read
-// is owed rather than its project's runner held on a value the database will never take. An error
-// is answered only when that record is refused too: the database itself is failing, and the caller
-// tries the record again in place.
 func (in *Intake) finishWhole(ctx context.Context, owed owedRead, read *wholeRead) (*wholeRead, error) {
 	project := owed.setting.Project
 	recorded, written, err := recordWhole(ctx, in.pool, owed, read)
@@ -392,7 +361,7 @@ func (in *Intake) finishWhole(ctx context.Context, owed owedRead, read *wholeRea
 // wholeReadAttributes are the attributes of the whole read line (wholeReadLine) of read, made for
 // owed, which wrote written rows. A read whose bearer is not bound to the URL its setting names
 // (tokenNotBound) also carries both URLs, through redact.URL: the line is the one place they are
-// written, since the read's stored failure, which every reader of the board reads, names none.
+// written, since the read's stored failure, which the board serves, names none.
 func wholeReadAttributes(owed owedRead, read *wholeRead, written int64) []any {
 	attributes := []any{"project", owed.setting.Project, "reason", owed.reason, "reasons", strings.Join(owed.joined, ","),
 		"stateSeq", logValue(read.stateSeq), "stateId", logValue(read.stateID), "stateRun", logValue(read.stateRun),
@@ -429,7 +398,7 @@ func wholeReadAttributes(owed owedRead, read *wholeRead, written int64) []any {
 // ReadRetryAfter after it.
 func recordWhole(ctx context.Context, pool *store.Pool, owed owedRead, read *wholeRead) (recorded bool, written int64, err error) {
 	project := owed.setting.Project
-	tx, err := pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return false, 0, fmt.Errorf("open the transaction of the Legion state read of %s: %w", project, err)
 	}

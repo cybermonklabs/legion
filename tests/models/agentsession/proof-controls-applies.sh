@@ -5,18 +5,20 @@ model=tests/models/agentsession
 control_dir=$model/proof-controls
 entry=$(jq -ce '.models[] | select(.id == "agentsession")' tests/models/manifest.json)
 preserve=$(jq -er '[.depths.ci.legs[] | select(.part == "inductive" and .obligation == "preserve") | .name] | select(length > 0)[]' <<<"$entry")
+implies=$(jq -er '[.depths.ci.legs[] | select(.part == "inductive" and .obligation == "implies") | .name] | select(length > 0)[]' <<<"$entry")
 registered=$(jq -er '[.faults[].patch] | select(length > 0)[]' <<<"$entry")
 mapfile -t preservation <<<"$preserve"
+mapfile -t implication <<<"$implies"
 mapfile -t faults <<<"$registered"
 shopt -s nullglob
 patches=("$control_dir"/*.patch)
-(( ${#patches[@]} == ${#preservation[@]} + 1 )) || {
-  echo 'proof-controls: expected one patch per preservation part and one implication control' >&2
+(( ${#patches[@]} == ${#preservation[@]} + ${#implication[@]} )) || {
+  echo 'proof-controls: expected one patch per preservation part and one per implication part' >&2
   exit 1
 }
-for name in "${preservation[@]}"; do
+for name in "${preservation[@]}" "${implication[@]}"; do
   if [[ ! -f $control_dir/$name.patch ]]; then
-    printf 'proof-controls: missing preservation mutation %s\n' "$name" >&2
+    printf 'proof-controls: missing mutation %s\n' "$name" >&2
     exit 1
   fi
 done

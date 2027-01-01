@@ -1,6 +1,0 @@
-["TestAJoinedStepWordIsEachOfItsStepsOnThePlansLine"]	300
-["TestAWaitInVerifyingReadsAlikeOnBothSides"]	300
-["TestEveryFactEqualsTheIndependentReadingOfTheRequirement"]	300
-["TestIndependentReadAsOfSnapshotAndTitleTieBreak"]	300
-["TestIndependentReadLeavesOutTheEventsAndObservationsAfterTo"]	300
-["TestTheIndependentReadingFollowsEachPlanRuleAsTheComputationDoes"]	300

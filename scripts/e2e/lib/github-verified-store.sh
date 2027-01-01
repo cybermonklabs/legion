@@ -23,7 +23,7 @@ file_store_start() {
     -master.port="$dgv_master_port" -master.port.grpc="$dgv_master_grpc_port" \
     -filer.port="$dgv_filer_port" -filer.port.grpc="$dgv_filer_grpc_port" \
     -volume.port="$dgv_volume_port" -volume.port.grpc="$dgv_volume_grpc_port" \
-    -volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 \
+    -volume.max=0 -master.volumeSizeLimitMB=128 \
     -master.raftHashicorp -master.raftBootstrap -filer.collection="$dgv_filer_collection" \
     >"$dgv_store_dir/weed.log" 2>&1 </dev/null &
   echo "$!" >"$dgv_work/weed.pid"

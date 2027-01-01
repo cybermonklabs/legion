@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "reviewclonereplay_lib",
@@ -8,6 +8,7 @@ go_library(
         "launch.go",
         "main.go",
         "report.go",
+        "rolearg.go",
         "state.go",
         "tools.go",
     ],
@@ -27,4 +28,26 @@ go_binary(
     name = "reviewclonereplay",
     embed = [":reviewclonereplay_lib"],
     visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "reviewclonereplay_test",
+    size = "small",  # keep
+    srcs = [
+        "rolearg_fork_test.go",
+        "rolearg_test.go",
+    ],
+    embed = [":reviewclonereplay_lib"],
+    deps = [
+        "//packages/daemon/internal/execfile",
+        "//packages/daemon/internal/launcher",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/testexec",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/testexec",
+        ],
+        "//conditions:default": [],
+    }),
 )

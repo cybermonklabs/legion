@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -65,6 +66,31 @@ func dispatchMergeWindowQueueCaps(caps map[string]int) string {
 	return strings.Join(entries, ",")
 }
 
+func refuseDispatchMergeWindowRunningHolderLimits(limits map[string]string, repos []string) error {
+	named := map[string]bool{}
+	for _, repo := range slices.Sorted(maps.Keys(limits)) {
+		lower := strings.ToLower(repo)
+		limit, err := time.ParseDuration(strings.TrimSpace(limits[repo]))
+		switch {
+		case !slices.ContainsFunc(repos, func(r string) bool { return strings.ToLower(r) == lower }):
+			return core.InputErrorf("mergeWindowRunningHolderLimits", "mergeWindowRunningHolderLimits[%q]: %s is not a repository mergeWindowRepos names", repo, repo)
+		case err != nil || limit < time.Minute:
+			return core.InputErrorf("mergeWindowRunningHolderLimits", "mergeWindowRunningHolderLimits[%q] must be a Go duration of at least 1m", repo)
+		case named[lower]:
+			return core.InputErrorf("mergeWindowRunningHolderLimits", "mergeWindowRunningHolderLimits names %s twice", lower)
+		}
+		named[lower] = true
+	}
+	return nil
+}
+
+func dispatchMergeWindowRunningHolderLimits(limits map[string]string) string {
+	entries := make([]string, 0, len(limits))
+	for _, repo := range slices.Sorted(maps.Keys(limits)) {
+		entries = append(entries, repo+"="+strings.TrimSpace(limits[repo]))
+	}
+	return strings.Join(entries, ",")
+}
 func refuseDispatchMergeBotModes(modes map[string]string, repos []string) error {
 	named := map[string]bool{}
 	for _, repo := range slices.Sorted(maps.Keys(modes)) {
@@ -72,14 +98,31 @@ func refuseDispatchMergeBotModes(modes map[string]string, repos []string) error 
 		switch {
 		case !slices.ContainsFunc(repos, func(r string) bool { return strings.ToLower(r) == lower }):
 			return core.InputErrorf("mergeBotModes", "mergeBotModes[%q]: %s is not a repository mergeWindowRepos names", repo, repo)
-		case modes[repo] != "off" && modes[repo] != "print" && modes[repo] != "stage" && modes[repo] != "drain" && modes[repo] != "land":
-			return core.InputErrorf("mergeBotModes", "mergeBotModes[%q] must be off, print, stage, drain or land", repo)
+		case dispatchMergeBotMode(modes[repo]) == "":
+			return core.InputErrorf("mergeBotModes", "mergeBotModes[%q] must be off, print, stage, land or drain:<id>, a drain with its own drain id of 1 to 64 letters, digits, '.', '_' or '-'", repo)
 		case named[lower]:
 			return core.InputErrorf("mergeBotModes", "mergeBotModes names %s twice", lower)
 		}
 		named[lower] = true
 	}
 	return nil
+}
+
+func dispatchMergeBotMode(value string) string {
+	switch value {
+	case "off", "print", "stage", "land":
+		return value
+	}
+	id, drain := strings.CutPrefix(value, "drain:")
+	if !drain || id == "" || len(id) > 64 {
+		return ""
+	}
+	for _, c := range id {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-') {
+			return ""
+		}
+	}
+	return "drain"
 }
 
 func dispatchMergeBotModes(modes map[string]string) string {
@@ -107,7 +150,7 @@ func refuseDispatchMergeBotGroupSizes(sizes map[string]int, modes map[string]str
 		named[lower] = sizes[repo]
 	}
 	for _, repo := range slices.Sorted(maps.Keys(modes)) {
-		mode, n := modes[repo], named[strings.ToLower(repo)]
+		mode, n := dispatchMergeBotMode(modes[repo]), named[strings.ToLower(repo)]
 		if mode != "off" && n == 0 {
 			return core.InputErrorf("mergeBotGroupSizes", "%s is in %s mode but has no group size N", repo, mode)
 		}

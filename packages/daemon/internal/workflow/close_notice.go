@@ -17,14 +17,14 @@ import (
 
 const closedTurnStops = "The phase work of this turn stops: do no more work for its phase, complete no phase, and end this turn."
 
-const closedTurnSparesRetroAndLook = "This notice does not stop a task of this issue's retro or of a look of its production check: if you hold one, in this turn or a later one, do it and report it."
+const closedTurnSparesRetro = "This notice does not stop a task of this issue's retro: if you hold one, in this turn or a later one, do it and report it."
 
 func closedTurnNotice(key, status, by string, at time.Time, retro bool) string {
 	body := fmt.Sprintf("%s left the workflow: %s moved it to %s at %s. %s", key, by, status, at.UTC().Format(time.RFC3339), closedTurnStops)
 	if retro {
 		body += fmt.Sprintf(" The retro of %s follows as a task of its own: Legion keeps this role's claim for it.", key)
 	}
-	return body + " " + closedTurnSparesRetroAndLook
+	return body + " " + closedTurnSparesRetro
 }
 
 func phaseTurn(held *record.RoleClaim, openLooks []supervise.CheckLook) bool {
@@ -84,12 +84,27 @@ func (e *Engine) tellKeptTurns(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return nil
 }
 
+func (e *Engine) keepClosed(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
+	if err := e.keepStatus(ctx, tx, issue, fact); err != nil || stopSeq(fact) == 0 {
+		return err
+	}
+	retro, err := e.keptRetroAgents(ctx, tx, issue, retroClosePlan{})
+	if err != nil {
+		return err
+	}
+	return e.tellKeptTurns(ctx, tx, issue, fact.Status, movedBy(fact), retro, "", "")
+}
+
 func movedBy(fact intake.DispatchIssue) string {
 	switch {
 	case fact.PersonActor != "":
 		return "the person " + fact.PersonActor
+	case fact.Requester != "" && fact.ActorSession != "":
+		return "the " + string(fact.Requester) + " through session " + fact.ActorSession
 	case fact.Requester != "":
 		return "the " + string(fact.Requester) + " (through Legion)"
+	case fact.StatusRole != "":
+		return "the " + string(fact.StatusRole) + " (session " + fact.ActorSession + ")"
 	case fact.ActorSession != "":
 		return "session " + fact.ActorSession
 	case fact.DaemonActor:

@@ -1,3 +1,4 @@
+import { COMMIT_ID_RULE_WORDS } from "@legion/contracts/dispatch-tools-constants";
 import { POD_SESSION_NOT_REGISTERED, SESSION_NAME_NOT_THIS_REGISTRARS } from "./wire";
 
 export const KNOWN_BROKER_REFUSALS: ReadonlySet<string> = new Set([
@@ -12,6 +13,10 @@ const PROJECT_SLOT = "[A-Z][A-Z0-9]{1,15}";
 const SESSION_SLOT = "(?<session>[^'\\s]{1,128})";
 
 const EMAIL = "[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\\.[A-Za-z0-9-]{1,63}){1,3}";
+/** One whole email address of the shape the broker's sentences name a person by: what a text this
+ *  package writes may name a signed-in person as. A sign-in record's `person` that is not one is
+ *  file content of unknown kind, which a text must not quote (`personNamed` in `signins.ts`). */
+export const PERSON_ADDRESS = new RegExp(`^${EMAIL}$`);
 const K8S_ACCOUNT = "system:serviceaccount:[a-z0-9][a-z0-9.-]{0,62}:[a-z0-9][a-z0-9.-]{0,252}";
 const REPOSITORY = "[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}";
 const WORKFLOW_PATH = "[A-Za-z0-9_./-]{1,200}";
@@ -19,10 +24,10 @@ const GIT_REF = "refs/[A-Za-z0-9_./-]{1,200}";
 const WORKFLOW_REF = "[A-Za-z0-9_./@-]{1,400}";
 const REF_PATTERN = "refs/[A-Za-z0-9_./*?\\[\\]-]{1,200}";
 const REF_PATTERN_LIST = `${REF_PATTERN}(?:, ${REF_PATTERN}){0,31}`;
-const CLAIM_FORM =
-  "(?:40 lowercase hex digits|40 lowercase hex characters, or 64 for a SHA-256 repository|a positive decimal number a signed 64-bit integer holds)";
+const CLAIM_FORM = `(?:${escapeRegExp(COMMIT_ID_RULE_WORDS)}|a positive decimal number a signed 64-bit integer holds)`;
 const IDENTITY = `(?:${K8S_ACCOUNT}|${REPOSITORY}/${WORKFLOW_PATH}|${EMAIL})`;
-const FIXED_SESSION = "[A-Za-z0-9._:@/+-]{1,200}";
+const FIXED_SESSION = "[A-Za-z0-9._:@/+=,-]{1,200}";
+const FIXED_SESSIONS = `${FIXED_SESSION}(?: or ${FIXED_SESSION}){0,31}`;
 const PROJECT_LIST = `${PROJECT_SLOT}(?: ${PROJECT_SLOT}){0,31}`;
 const JOB_LIST = `(?:public(?:,${PROJECT_SLOT}){0,16}|${PROJECT_SLOT})`;
 const SERVICE = "[A-Za-z0-9._-]{1,100}";
@@ -59,6 +64,7 @@ const POLICY_SENTINELS = {
   noPodBinding: "exchange: the subject token is bound to no pod",
   sessionMismatch: "exchange: the request names a session the entry does not fix",
   sessionRequired: "exchange: the request names no session and the entry fixes none",
+  sessionNotChosen: "exchange: the request names no session and the entry fixes several",
   sessionInvalid: "exchange: the request names an unusable session",
   claimMissing: "exchange: the subject token carries no such claim",
   emailNotVerified: "exchange: the subject token's email address is not verified",
@@ -98,7 +104,7 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     "sessionFixed",
     "%s's tokens all name the session %s, which every pod of it may use, so its pods are registered for no name",
     K8S_ACCOUNT,
-    FIXED_SESSION
+    FIXED_SESSIONS
   ),
   policy(
     "sessionInvalid",
@@ -244,7 +250,8 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     "the subject token names no machine credential id, so it is not a machine login's token"
   ),
   policy("claimMissing", "the machine credential records no approver to act for"),
-  policy("sessionMismatch", "%s's tokens name the session %s", IDENTITY, FIXED_SESSION),
+  policy("sessionMismatch", "%s's tokens name the session %s", IDENTITY, FIXED_SESSIONS),
+  policy("sessionNotChosen", "%s's tokens name the session %s", IDENTITY, FIXED_SESSIONS),
   policy(
     "sessionRequired",
     "%s is listed with no session of its own, so the request names one",
@@ -312,6 +319,10 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   `The subject token was refused: its entry names the project ${PROJECT_SLOT}, which its person ${PERSON_SLOT} cannot see\\.`,
   `The subject token was refused: its entry names no project, and its person ${PERSON_SLOT} is a restricted member, who sees only the projects that name them\\.`,
   "Dispatch could not be asked whether the token's person sees the projects it names; try again\\.",
+  "Dispatch could not be asked whether the token's person sees every public project; try again\\.",
+  "Send envoy_member=true exactly once to ask for the word member of the token's rights\\.",
+  "Access to a project was lost while this request was decided; try again\\.",
+  `The sign-in names no project, and its person ${PERSON_SLOT} is a restricted member, who sees only the projects that name them: set AGENT_SECRETS_PROJECTS to those that this session works on, or send them as 'projects'\\.`,
   "Claim 'iss' from token names no issuer this broker's exchange takes\\.",
   "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again\\.",
   `The subject token was refused: the pod acts for ${PERSON_SLOT}, a restricted member, and a person's pod's token acts as its person, which a restricted member's token never does; run the restricted member's agents on their own machine login, held to one project\\.`,

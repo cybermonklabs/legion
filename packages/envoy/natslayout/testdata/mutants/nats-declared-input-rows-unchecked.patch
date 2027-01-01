@@ -1,0 +1,26 @@
+# nats-declared-input-rows-unchecked: Declared accepts a fan-out reader of a stream that is neither the notification stream nor fan-out's bucket, and one with a dotted durable name.
+# package: ./natslayout/
+# must fail: TestDeclaredRefusesAMalformedReaderItIsHanded/reader-other-stream/first-hold
+# must fail: TestDeclaredRefusesAMalformedReaderItIsHanded/reader-other-stream/containment
+# must fail: TestDeclaredRefusesAMalformedReaderItIsHanded/reader-durable-dotted/first-hold
+# must fail: TestDeclaredRefusesAMalformedReaderItIsHanded/reader-durable-dotted/containment
+# must fail: TestDeclaredRefusesAMalformedReaderItIsHanded/reader-presence/first-hold
+# must fail: TestDeclaredRefusesAMalformedReaderItIsHanded/reader-presence/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -682,15 +682,6 @@
+ 	if err := CheckEdgeMachines(in.EdgeMachines); err != nil {
+ 		return err
+ 	}
+-	streams := fanoutReaderStreams()
+-	for _, reader := range in.FanoutReaders {
+-		if !slices.Contains(streams, reader.Stream) {
+-			return fmt.Errorf("natslayout: fan-out's reader %q reads %q, which is neither the notification stream nor fan-out's bucket", reader.Durable, reader.Stream)
+-		}
+-		if err := checkReader(reader); err != nil {
+-			return err
+-		}
+-	}
+ 	return checkCatchupStorage(in)
+ }
+ 

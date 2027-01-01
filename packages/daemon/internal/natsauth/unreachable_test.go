@@ -15,9 +15,11 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/natsversion"
+	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestUnreachableClassifiesEachErrorShape(t *testing.T) {
@@ -100,5 +102,18 @@ func TestConnectAgainstAClosedPortReturnsAnErrorUnreachableAccepts(t *testing.T)
 	}
 	if !natsauth.Unreachable(err) {
 		t.Fatalf("Unreachable(%v) = false; a closed port is exactly the shape the boot gate must wait out", err)
+	}
+}
+
+func TestAServerThatNeverAnswersTheTLSHandshakeIsUnreachable(t *testing.T) {
+	t.Parallel()
+	silent := tlstimeouttest.Silent(t)
+	ended := make(chan error, 1)
+	go func() {
+		_, err := natsauth.Connect([]string{"wss://" + silent}, "", t.Name(), nats.Timeout(time.Second))
+		ended <- err
+	}()
+	if err := testwait.Receive(t, "the connect to end at its timeout", ended); !natsauth.Unreachable(err) {
+		t.Fatalf("the connect ended with %v, want a server it could not reach", err)
 	}
 }

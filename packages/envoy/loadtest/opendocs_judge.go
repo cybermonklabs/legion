@@ -87,18 +87,35 @@ type openDocsJudgeSeries struct {
 	warmupEnd time.Time
 	docs      []openDocsJudgeDoc
 	processes []openDocsJudgeProcess
+	markers   bool
 }
+
+const openDocsJudgeHelp = `open-docs-judge.json holds verdict (pass or fail) and clauses, each with id, value, unit (count or
+ratio), limit, comparison and state (pass, fail or not_judged). By id, the value and what passes:
+  open_docs.cadence              the cadences that are not 15 s: 0 in a run; a day's always passes
+  open_docs.processes.ended      the processes whose ended is not running or rollout: 0
+  open_docs.limits.missing       the readings with a working set and no limit: 0
+  open_docs.readings.missing     the memory readings missing: 0
+  open_docs.memory.<process>     its highest working set over its limit: below 0.8
+  open_docs.drive.lines_missing  the drive's sockets with no access line: 0
+  open_docs.reached              the highest count by the end of the warm-up, over the target: at
+                                 least 0.95
+  open_docs.documents.min_share  the lowest count in the measured window, over the target: at
+                                 least 0.95
+  open_docs.documents.absent     the document readings absent from that window: 0
+documents.min_share is not_judged for a drive with -markers, since a roll lowers single readings.
+Without a drive (a day), drive.lines_missing and reached are not_judged, and so is the memory of a
+process that has no reading with a limit. Any other null value fails: there was nothing to judge.
+A day's running and rollout are inferred from its samples (loadgen open-docs-series --help), so a
+pass does not confirm a rollout. A day's readings stop at its process's last sample, so
+readings.missing does not count the ones lost after it.`
 
 func openDocsJudgeRun(args []string) error {
 	return openDocsJudgeRunWith(args, os.Stdout)
 }
 
 func openDocsJudgeRunWith(args []string, stdout io.Writer) error {
-	fs := flag.NewFlagSet("open-docs-judge", flag.ExitOnError)
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen open-docs-judge -series F [-target N] [-measured-from t -measured-to t] [-count drive|all] [-out DIR]")
-		fs.PrintDefaults()
-	}
+	fs := newCommandFlagSet("open-docs-judge", flag.ExitOnError)
 	seriesPath := fs.String("series", "", "the series.json to judge, of open-docs-series (a run) or open-docs-day (a day) (required)")
 	target := fs.Int("target", 0, "the target of documents, 1 or more (default: the series' target)")
 	fromText := fs.String("measured-from", "", "the measured window's start, RFC 3339, with -measured-to (default: the series' measured.from)")
@@ -106,7 +123,9 @@ func openDocsJudgeRunWith(args []string, stdout io.Writer) error {
 	count := fs.String("count", "", "the documents count judged: drive (the drive's own) or all (every document) "+
 		"(default: drive when the series has a drive, else all)")
 	outDir := fs.String("out", "", "directory to write judge.txt and open-docs-judge.json in")
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	given := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	switch {
@@ -222,6 +241,7 @@ func openDocsJudgeParse(s openDocsSeries, count string) (openDocsJudgeSeries, er
 			return openDocsJudgeSeries{}, err
 		}
 		in.warmupEnd = started.Add(time.Duration(s.Drive.WarmupS * float64(time.Second)))
+		in.markers = s.Drive.Markers
 	}
 	for i, d := range s.Documents {
 		at, err := openDocsJudgeTime(fmt.Sprintf("documents[%d].at", i), d.At)
@@ -363,10 +383,6 @@ func (in *openDocsJudgeSeries) cadenceClause() openDocsJudgeClause {
 	return openDocsJudgeClauseOf("cadence", reading+", a run's", false, m)
 }
 
-func (in *openDocsJudgeSeries) endPasses(ended string) bool {
-	return ended == openDocsEndedRunning || (in.kind == openDocsKindDay && ended == openDocsEndedRollout)
-}
-
 func (in *openDocsJudgeSeries) processesClause() openDocsJudgeClause {
 	if len(in.processes) == 0 {
 		return openDocsJudgeClauseOf("processes", "no Dispatch process in the series", true, openDocsJudgeCountMeasure("open_docs.processes.ended", nil))
@@ -375,7 +391,7 @@ func (in *openDocsJudgeSeries) processesClause() openDocsJudgeClause {
 	ends := map[string]int{}
 	for _, p := range in.processes {
 		ends[p.ended]++
-		if !in.endPasses(p.ended) {
+		if p.ended != openDocsEndedRunning && p.ended != openDocsEndedRollout {
 			sample := "with no good sample"
 			if p.last != nil {
 				sample = "its last sample at " + openDocsJudgeStamp(*p.last)
@@ -632,6 +648,9 @@ func (in *openDocsJudgeSeries) documentsClause() openDocsJudgeClause {
 	}
 	m.Value = new(float64(low.n) / float64(in.target))
 	m.State = openDocsJudgeState(below > 0)
+	if in.markers {
+		m.State = openDocsJudgeNotJudged
+	}
 	a.Value = new(float64(absent))
 	a.State = openDocsJudgeState(absent > 0)
 	of := openDocsJudgeN(readings, "reading", "readings") + " " + window
@@ -648,13 +667,16 @@ func (in *openDocsJudgeSeries) documentsClause() openDocsJudgeClause {
 		if below > 1 {
 			reading += fmt.Sprintf(", and %d more of the %s", below-1, of)
 		}
+		if in.markers {
+			reading += "; share reported only for a marker run"
+		}
 		named = append(named, reading)
 	}
 	if len(named) > 0 {
-		return openDocsJudgeClause{name: "documents", reading: strings.Join(named, "; "), fail: true, measures: []openDocsJudgeMeasure{m, a}}
+		return openDocsJudgeClause{name: "documents", reading: strings.Join(named, "; "), fail: absent > 0 || (below > 0 && !in.markers), measures: []openDocsJudgeMeasure{m, a}}
 	}
-	return openDocsJudgeClauseOf("documents", fmt.Sprintf("%s: lowest %s at %s, of the %s",
-		in.countName(), in.ofTarget(low.n), openDocsJudgeStamp(low.at), of), false, m, a)
+	return openDocsJudgeClause{name: "documents", reading: fmt.Sprintf("%s: lowest %s at %s, of the %s",
+		in.countName(), in.ofTarget(low.n), openDocsJudgeStamp(low.at), of), measures: []openDocsJudgeMeasure{m, a}}
 }
 
 func (in *openDocsJudgeSeries) peakLines() []string {

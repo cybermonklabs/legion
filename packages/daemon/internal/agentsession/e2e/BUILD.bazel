@@ -30,6 +30,7 @@ E2E_PARTS = {
         "TestNotesBelongToTheirSession",
         "TestUnsupportedPromptContentLeavesSessionUsable",
     ],
+    "e2e_request_bytes_test": ["TestProviderRequestBytesAcrossTurns"],
     "e2e_sendable_inputs_test": ["TestAcceptedInputsStaySendable"],
     "e2e_steps_test": [
         "TestStepClocksChargeTheRightIntervals",
@@ -151,8 +152,8 @@ E2E_WITNESSES = {
     "ignore-provider-image-budgets": [
         "TestAcceptedInputsStaySendable/run/provider_image_count_across_turns\tthird request had 101 images",
         "TestAcceptedInputsStaySendable/split/provider_image_count_across_turns\tthird request had 101 images",
-        "TestAcceptedInputsStaySendable/run/provider_request_bytes_across_turns\tlarge image 4 ended provider_error\tprovider request byte limit exceeded",
-        "TestAcceptedInputsStaySendable/split/provider_request_bytes_across_turns\tlarge image 4 ended provider_error\tprovider request byte limit exceeded",
+        "TestProviderRequestBytesAcrossTurns/run\tlarge image 4 ended provider_error\tprovider request byte limit exceeded",
+        "TestProviderRequestBytesAcrossTurns/split\tlarge image 4 ended provider_error\tprovider request byte limit exceeded",
     ],
     "ignore-route-image-limits": [
         "TestAcceptedInputsStaySendable/run/plain\tmodel received 2 images, want 0",
@@ -382,6 +383,7 @@ MEMORY_TAGS = [
             anchored([test]),
         ],
         deadline = E2E_DEADLINE,
+        shared = True,
         tags = MEMORY_TAGS,
         visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
     )
@@ -735,6 +737,14 @@ _RUN_CONTROLS = [
         "^TestAnExecutorThatIsGoneEndsItsCalls$/^records_removed_while_running$",
     ),
     (
+        "ignore_provider_image_budgets_bytes",
+        "ignore-provider-image-budgets",
+        "modelcall",
+        "e2e_request_bytes_test",
+        "TestProviderRequestBytesAcrossTurns/run",
+        "^TestProviderRequestBytesAcrossTurns$",
+    ),
+    (
         "loader_reads_and_discards_older",
         "loader-reads-and-discards-older",
         "sessionlog",
@@ -806,7 +816,7 @@ _A18_CONTROLS = [
     ("stop-at-ineffective-shake", "driver", "shake_leaves_the_request_too_large", "^shake_leaves_the_request_too_large$"),
     ("ignore-summary-size", "driver", "summary_fits_the_larger_fallback", "^summary_fits_the_larger_fallback$"),
     ("unbound-summary-transcript", "reqctx", "summary_bounds_the_covered_transcript", "^summary_bounds_the_covered_transcript$"),
-    ("ignore-provider-image-budgets", "modelcall", "provider_image_count_across_turns", "^provider_(image_count|request_bytes)_across_turns$"),
+    ("ignore-provider-image-budgets", "modelcall", "provider_image_count_across_turns", "^provider_image_count_across_turns$"),
     ("ignore-tool-tokens", "modelcall", "tools_count_toward_the_model_window", "^tools_count_toward_(the_model_window|compaction)$"),
     ("fail-when-no-compaction-fits", "driver", "no_compaction_fits_the_first_route", "^no_compaction_fits_the_first_route$"),
     ("treat-all-images-as-wide", "modelcall", "Anthropic_small_images_past_twenty", "^Anthropic_small_images_past_twenty$"),
@@ -823,7 +833,7 @@ _A18_CONTROLS = [
         env = E2E_ENV,
         filter = "TestAcceptedInputsStaySendable/run/" + witness,
         library = "//packages/daemon/internal/agentsession/" + library,
-        message = E2E_WITNESSES[patch],
+        message = [line for line in E2E_WITNESSES[patch] if line.split("\t")[0].split("/")[0] == "TestAcceptedInputsStaySendable"],
         patch = "controls/" + patch + ".patch",
         run_line = "=== RUN   TestAcceptedInputsStaySendable",
         services = ["postgres"],
@@ -852,7 +862,7 @@ go_control_run_test(
     message = "the metering-gap request went to \"small\", want big",
     patch = "controls/measure-tail-by-index.patch",
     services = ["postgres"],
-    test = "//packages/daemon/internal/agentsession/driver:driver_test",
+    test = "//packages/daemon/internal/agentsession/driver:driver_turns_test",
 )
 
 # keep
@@ -866,7 +876,7 @@ go_control_run_test(
     message = "want soft, after a shake that left the request too large",
     patch = "controls/accept-ineffective-shake.patch",
     services = ["postgres"],
-    test = "//packages/daemon/internal/agentsession/driver:driver_test",
+    test = "//packages/daemon/internal/agentsession/driver:driver_state_test",
 )
 
 # keep

@@ -794,7 +794,7 @@ func TestTheGatewayClassLaneTakesNoRowOnceItsStopReturns(t *testing.T) {
 	rt := fake.NewRuntime()
 	w := &workflowRuntime{pool: pool, dispatchProject: "LEGION", projectID: "legion", log: log, bootRecord: 41, outboxSweep: time.Hour}
 	w.records = projectRecords{Store: record.NewStore(), project: "LEGION", wake: w.wakeOutbox, log: log}
-	if err := w.startGatewayClassLane(t.Context(), rt); err != nil {
+	if err := w.startGatewayClassLane(t.Context(), rt, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.enqueueGatewayClass(t.Context(), runtime.GatewayClassTarget{Controller: true, SandboxUID: "uid-controller"}); err != nil {
@@ -808,11 +808,15 @@ func TestTheGatewayClassLaneTakesNoRowOnceItsStopReturns(t *testing.T) {
 	if err := w.enqueueGatewayClass(t.Context(), runtime.GatewayClassTarget{Issue: "LEGION-208", SandboxUID: "uid-issue"}); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(time.Second)
-	if calls := rt.CallsOf("WriteGatewayClass"); len(calls) != 1 {
+	calls, rows := rt.CallsOf("WriteGatewayClass"), gatewayRows(t, pool)
+	testwait.Holds(time.Second, testwait.Poll, func() bool {
+		calls, rows = rt.CallsOf("WriteGatewayClass"), gatewayRows(t, pool)
+		return len(calls) != 1 || len(rows) != 1
+	})
+	if len(calls) != 1 {
 		t.Fatalf("the runtime was asked %d writes, want only the one before the stop: %+v", len(calls), calls)
 	}
-	if rows := gatewayRows(t, pool); len(rows) != 1 {
+	if len(rows) != 1 {
 		t.Fatalf("the outbox holds %+v after the stop, want the row queued after it, untaken", rows)
 	}
 }

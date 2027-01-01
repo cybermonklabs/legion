@@ -4,17 +4,23 @@ import {
   type QueryClient,
   QueryClientProvider,
   QueryObserver,
+  useQuery,
 } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
-import { realClock, settle, tick } from "../../__tests__/fake-clock";
+import { onFakeClock, realClock, settle, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keptTab } from "../../__tests__/kept-sends-harness";
+import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { renderOnQueue } from "../../__tests__/query-provider";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskAnswers } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import { userOnFakeClock } from "../../__tests__/user";
 import {
   ApiError,
   answerAskRequest,
@@ -25,8 +31,10 @@ import {
 } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask } from "../../api/types";
+import { heldPress } from "../../components/held-press";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
+import { endedWithoutVerdict, SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
 import { type KeyedWriteResult, useKeyedWrite } from "./useKeyedWrite";
 import { KEPT_SEND_RESUME_MS } from "./write-storage";
 import { defineWriteKind, plainWrite, type Writes, writesOf } from "./write-store";
@@ -36,7 +44,7 @@ beforeAll(async () => {
 });
 
 const refusal = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
-const verdict = new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" });
+const verdict = new ApiError(400, { code: "INVALID_INPUT", error: "the text is empty" });
 
 interface AnswerWriteSettled {
   readonly onError?: () => void;
@@ -208,7 +216,7 @@ test("a stopped press the store's Retry lands is the hook's stopped press no lon
 const overList: WriteRequest = {
   body: { expected: { title: ["Old", "Mine"] }, title: "Mine, more" },
   method: "PATCH",
-  path: "/api/v1/priorities/p1",
+  path: "/api/v2/priorities/p1",
 };
 const overOne: WriteRequest = {
   ...overList,
@@ -590,6 +598,182 @@ function renderHeldWrite() {
   return { answer, client, hook, reads, server, stopReading };
 }
 
+function drawSave(
+  callback: "onError" | "onSettled" | "onSuccess" | "reread",
+  client: DispatchQueryClient,
+  queryFn: () => Promise<string>,
+  holding = false
+) {
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  client.setQueryData(["things"], "before");
+  const attempts: (Error | undefined)[] =
+    callback === "onError"
+      ? [
+          new NetworkError("/", new Error("the answer was lost")),
+          new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" }),
+        ]
+      : [undefined];
+  const write = jest.fn(async (_variables: unknown, bounds: WriteBounds) => {
+    bounds.sent?.({ method: "POST", path: "/" });
+    const error = attempts.shift();
+    if (error !== undefined) throw error;
+    return "done";
+  });
+  const sent = attempts.length;
+  function Things() {
+    const things = useQuery({ queryFn, queryKey: ["things"] });
+    const save = useKeyedWrite<string>({
+      [callback]: () => client.invalidateQueries({ queryKey: ["things"] }),
+      ...(holding ? { holds: () => ({ keys: [["things"]] }) } : {}),
+      inline: true,
+      label: () => "A thing",
+      method: "POST",
+      write,
+    });
+    return (
+      <main>
+        {things.data === "after" ? null : (
+          <button type="button" {...heldPress(save.isPending, () => save.mutate())}>
+            Save
+          </button>
+        )}
+        <button type="button">Next</button>
+      </main>
+    );
+  }
+  const stopFixup = emulateChromiumFocusFixup();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <Things />
+    </QueryClientProvider>
+  );
+  const save = view.getByRole("button", { name: "Save" });
+  act(() => save.focus());
+  return {
+    done: () => {
+      view.unmount();
+      client.clear();
+      stopFixup();
+    },
+    next: view.getByRole("button", { name: "Next" }),
+    save,
+    written: () => write.mock.calls.length === sent && client.isMutating() === 0,
+  };
+}
+
+const freshThings = () =>
+  new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+
+test.each(["onSuccess", "onSettled", "reread", "onError"] as const)(
+  "a write ends though an earlier read of what its %s reads again is paused, and its press hands the focus on at its own read's answer",
+  async (callback) => {
+    const user = userEvent.setup();
+    const answers = ["before", "after"];
+    const own = Promise.withResolvers<void>();
+    const queryFn = jest.fn(async () => {
+      const answer = answers.shift();
+      if (answer === undefined) throw new Error("a third read");
+      if (answer === "after") await own.promise;
+      return answer;
+    });
+    const client = freshThings();
+    const page = drawSave(callback, client, queryFn);
+    try {
+      await pauseRead(client, ["things"]);
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(page.written()).toBe(true), { timeout: 5_000 });
+      await afterFrameAndTasks();
+      expect(page.save).not.toHaveAttribute("aria-disabled");
+
+      resumeReads();
+      await waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
+      await afterFrameAndTasks();
+      await afterFrameAndTasks();
+      expect(page.save).toHaveFocus();
+      await act(async () => own.resolve());
+      await waitFor(() => expect(page.save).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      expect(page.next).toHaveFocus();
+    } finally {
+      resumeReads();
+      own.resolve();
+      page.done();
+    }
+  }
+);
+
+test.each([
+  ["onSuccess", "a write", "the reader stays", "Next"],
+  ["onError", "a write", "the reader stays", "Next"],
+  ["onSuccess", "a write that holds its query", "the reader stays", "Next"],
+  ["onError", "a write that holds its query", "the reader stays", "Next"],
+  ["onSuccess", "a write", "the reader has moved the focus and come back", "the page"],
+] as const)(
+  "a press whose %s read got no answer, in %s, waits past a minute for the next answer, and when %s the focus is then on %s",
+  async (callback, write, reader, landing) => {
+    await onFakeClock(async () => {
+      const user = userOnFakeClock();
+      let answer: () => Promise<string> = () => Promise.reject(refusal);
+      const client = freshThings();
+      const page = drawSave(callback, client, () => answer(), write !== "a write");
+      try {
+        await user.keyboard("{Enter}");
+        await tick(90_000, 5_000);
+        expect(page.written()).toBe(true);
+        expect(client.getQueryState(["things"])?.status).toBe("error");
+        expect(page.save).not.toHaveAttribute("aria-disabled");
+        if (reader !== "the reader stays") {
+          await user.tab();
+          await user.tab({ shift: true });
+        }
+        expect(page.save).toHaveFocus();
+
+        answer = async () => "after";
+        await act(async () => client.invalidateQueries({ queryKey: ["things"] }));
+        await tick(1_000, 100);
+        expect(page.save).not.toBeInTheDocument();
+        expect(document.activeElement).toBe(landing === "Next" ? page.next : document.body);
+      } finally {
+        page.done();
+      }
+    });
+  }
+);
+
+test("a write that Dispatch refused says so at once, though an earlier read of what it reads again is paused", async () => {
+  const client = freshThings();
+  const hook = renderHook(
+    () => {
+      useQuery({ queryFn: async () => "before", queryKey: ["things"] });
+      return useKeyedWrite<string>({
+        inline: true,
+        label: () => "A thing",
+        method: "POST",
+        onSettled: () => client.invalidateQueries({ queryKey: ["things"] }),
+        write: () => Promise.reject(verdict),
+      });
+    },
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
+  try {
+    await waitFor(() => expect(client.getQueryData<string>(["things"])).toBe("before"));
+    await pauseRead(client, ["things"]);
+    act(() => hook.result.current.mutate());
+    await waitFor(() => expect(hook.result.current.error).toBe(verdict));
+    expect(hook.result.current.isPending).toBe(false);
+  } finally {
+    resumeReads();
+    hook.unmount();
+    client.clear();
+  }
+});
+
 test("a write that holds its query keeps a read asked while it is out until its answer is in", async () => {
   const tab = keptTab();
   const { answer, client, hook, reads, server, stopReading } = renderHeldWrite();
@@ -792,7 +976,7 @@ test("a surface shows a kept stopped write of its subject without claiming it, a
       first.rerender({ drawnFor: "answer:ask-1" });
       await waitFor(() => expect(first.result.current.kept).toBeDefined());
       answerAsk.mockResolvedValueOnce({ id: "ask-1", state: "answered" } as never);
-      act(() => first.result.current.kept?.retry());
+      act(() => first.result.current.kept?.retry?.());
       await tick(0);
 
       await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
@@ -949,8 +1133,9 @@ test("switching drawnFor while a kept retry is in flight hides the earlier subje
           inline: true,
           label: () => "Answer",
           made: "saved",
-          onKeptError: (_error, write) => {
-            keptErrors.push({ drawnFor, subject: write.subject });
+          onKeptRefusal: (_error, id) => {
+            const refused = afterWrites.rows().find((row) => row.id === id);
+            keptErrors.push({ drawnFor, subject: refused?.subject });
           },
           onKeptSuccess: (_data, write) => {
             keptSuccesses.push({ drawnFor, subject: write.subject });
@@ -967,7 +1152,7 @@ test("switching drawnFor while a kept retry is in flight hides the earlier subje
       await waitFor(() => expect(hook.result.current.kept).toBeDefined());
       const firstRetry = Promise.withResolvers<unknown>();
       answerAsk.mockImplementationOnce(() => firstRetry.promise as never);
-      act(() => hook.result.current.kept?.retry());
+      act(() => hook.result.current.kept?.retry?.());
       await tick(0);
       await tick(SEND_DEADLINE_MS);
       expect(hook.result.current.late).toEqual({ live: true, stopping: false });
@@ -986,7 +1171,7 @@ test("switching drawnFor while a kept retry is in flight hides the earlier subje
       await waitFor(() => expect(hook.result.current.kept).toBeDefined());
       const secondRetry = Promise.withResolvers<never>();
       answerAsk.mockImplementationOnce(() => secondRetry.promise);
-      act(() => hook.result.current.kept?.retry());
+      act(() => hook.result.current.kept?.retry?.());
       await tick(0);
       await tick(SEND_DEADLINE_MS);
       expect(hook.result.current.late).toEqual({ live: true, stopping: false });
@@ -1005,7 +1190,7 @@ test("switching drawnFor while a kept retry is in flight hides the earlier subje
       await waitFor(() => expect(hook.result.current.kept).toBeDefined());
       const thirdRetry = Promise.withResolvers<unknown>();
       answerAsk.mockImplementationOnce(() => thirdRetry.promise as never);
-      act(() => hook.result.current.kept?.retry());
+      act(() => hook.result.current.kept?.retry?.());
       await tick(0);
       hook.rerender({ drawnFor: undefined });
       await tick(0);
@@ -1019,7 +1204,7 @@ test("switching drawnFor while a kept retry is in flight hides the earlier subje
       await waitFor(() => expect(hook.result.current.kept).toBeDefined());
       const fourthRetry = Promise.withResolvers<never>();
       answerAsk.mockImplementationOnce(() => fourthRetry.promise);
-      act(() => hook.result.current.kept?.retry());
+      act(() => hook.result.current.kept?.retry?.());
       await tick(0);
       hook.rerender({ drawnFor: undefined });
       await tick(0);
@@ -1140,7 +1325,7 @@ test("a surface is told of a kept write of its subject that a reload made again 
   }
 });
 
-test("a surface's Retry whose request cannot be built leaves the stopped write on the shell's line and in sessionStorage", async () => {
+test("a surface's Retry whose request cannot be built leaves the refused write on the shell's line and in sessionStorage, and the next Retry takes its place", async () => {
   jest.useFakeTimers();
   const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -1148,7 +1333,9 @@ test("a surface's Retry whose request cannot be built leaves the stopped write o
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const writes = writesOf(client);
   const first = Promise.withResolvers<never>();
-  const answerAsk = answerAskAnswers().mockImplementation(() => first.promise);
+  const answerAsk = answerAskAnswers()
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValue({ id: "ask-1" } as Ask);
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
@@ -1173,11 +1360,7 @@ test("a surface's Retry whose request cannot be built leaves the stopped write o
     act(() => hook.result.current.mutate("Ship"));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     const firstKey = answerAsk.mock.calls[0]?.[2].key ?? "";
-    await tick(SEND_DEADLINE_MS);
-    act(() => hook.result.current.stop());
-    await act(async () => {
-      first.reject(new NetworkError("/api/v1/asks/ask-1/answer", new TypeError("Failed to fetch")));
-    });
+    await act(async () => first.reject(verdict));
     await tick(0);
 
     expect(writes.rows()).toMatchObject([{ claimed: false, key: firstKey, status: "refused" }]);
@@ -1194,6 +1377,334 @@ test("a surface's Retry whose request cannot be built leaves the stopped write o
       expect(writes.rows()).toMatchObject([{ claimed: false, key: firstKey, status: "refused" }])
     );
     expect(window.sessionStorage.getItem(`dispatch.write:${firstKey}`)).not.toBeNull();
+
+    failRequest = false;
+    act(() => hook.result.current.retry());
+    await tick(0);
+    expect(answerAsk).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.isSuccess).toBe(true);
+    expect(writes.rows()).toEqual([]);
+  } finally {
+    hook.unmount();
+    writes.clear();
+    answerAsk.mockRestore();
+    realClock();
+  }
+});
+
+function renderRequestWrite(drawnFor?: string) {
+  const client = signedInClient();
+  const hook = renderHook(
+    () =>
+      useKeyedWrite({
+        drawnFor,
+        label: () => "Answer to “Ship?”",
+        made: "saved",
+        request: (choice: string) =>
+          answerAskRequest("ask-1", { expected_edited_at: null, selected: [choice] }),
+        subject: () => "answer:ask-1",
+        target: () => undefined,
+      }),
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
+  return { hook, writes: writesOf(client) };
+}
+
+const lostAnswer = () =>
+  new NetworkError("/api/v1/asks/ask-1/answer", new TypeError("Failed to fetch"));
+
+test.each(["the surface", "Pending changes"] as const)(
+  "after a lost answer and a refusal, a Retry in %s that lands leaves no row and no failure to retry again",
+  async (place) => {
+    jest.useFakeTimers();
+    const answerAsk = answerAskAnswers()
+      .mockRejectedValueOnce(lostAnswer())
+      .mockRejectedValueOnce(refusedBeforeKey())
+      .mockResolvedValue({ id: "ask-1" } as Ask);
+    const { hook, writes } = renderRequestWrite();
+
+    try {
+      act(() => hook.result.current.mutate("Ship"));
+      await tick(2_000);
+      expect(answerAsk).toHaveBeenCalledTimes(2);
+      const firstKey = answerAsk.mock.calls[0]?.[2].key ?? "";
+      expect(endedWithoutVerdict(hook.result.current.error)).toBe(true);
+      expect(writes.rows()).toMatchObject([{ key: firstKey, status: "refused" }]);
+      expect(window.sessionStorage.getItem(`dispatch.write:${firstKey}`)).not.toBeNull();
+
+      const [row] = writes.rows();
+      act(() =>
+        place === "the surface" ? hook.result.current.retry() : writes.retry(row?.id ?? 0)
+      );
+      await tick(0);
+
+      expect(answerAsk).toHaveBeenCalledTimes(3);
+      expect(answerAsk.mock.calls[2]?.[2].key).not.toBe(firstKey);
+      expect(writes.rows()).toEqual([]);
+      expect(window.sessionStorage.getItem(`dispatch.write:${firstKey}`)).toBeNull();
+      expect(hook.result.current.error).toBeNull();
+    } finally {
+      hook.unmount();
+      writes.clear();
+      answerAsk.mockRestore();
+      realClock();
+    }
+  }
+);
+
+test("a Retry that takes the place of a row keeps the doubt that a Retry in Pending changes left on it", async () => {
+  jest.useFakeTimers();
+  const answerAsk = answerAskAnswers()
+    .mockRejectedValueOnce(refusedBeforeKey())
+    .mockRejectedValueOnce(lostAnswer())
+    .mockRejectedValueOnce(refusedBeforeKey())
+    .mockRejectedValueOnce(refusedBeforeKey());
+  const { hook, writes } = renderRequestWrite();
+
+  try {
+    act(() => hook.result.current.mutate("Ship"));
+    await tick(0);
+    expect(endedWithoutVerdict(hook.result.current.error)).toBe(false);
+
+    act(() => writes.retry(writes.rows()[0]?.id ?? 0));
+    await tick(2_000);
+    expect(answerAsk).toHaveBeenCalledTimes(3);
+
+    act(() => hook.result.current.retry());
+    await tick(0);
+    expect(answerAsk).toHaveBeenCalledTimes(4);
+    expect(endedWithoutVerdict(hook.result.current.error)).toBe(true);
+    expect(writes.rows()).toHaveLength(1);
+  } finally {
+    hook.unmount();
+    writes.clear();
+    answerAsk.mockRestore();
+    realClock();
+  }
+});
+
+test.each(["the page", "Pending changes"] as const)(
+  "a Retry in %s keeps the time of the first press with the write",
+  async (place) => {
+    jest.useFakeTimers();
+    const answerAsk = answerAskAnswers().mockImplementation(() =>
+      Promise.reject(refusedBeforeKey())
+    );
+    const { hook, writes } = renderRequestWrite();
+
+    try {
+      act(() => hook.result.current.mutate("Ship"));
+      await tick(0);
+      const [row] = writes.rows();
+      const firstPressedAt = row?.pressedAt ?? 0;
+      for (const presses of [2, 3]) {
+        await tick(1_000);
+        act(() =>
+          place === "the page"
+            ? hook.result.current.retry()
+            : writes.retry(writes.rows()[0]?.id ?? 0)
+        );
+        await tick(0);
+        expect(answerAsk).toHaveBeenCalledTimes(presses);
+        expect(writes.rows()).toMatchObject([{ firstPressedAt, status: "refused" }]);
+        expect(writes.rows()[0]?.pressedAt).toBeGreaterThan(firstPressedAt);
+      }
+    } finally {
+      hook.unmount();
+      writes.clear();
+      answerAsk.mockRestore();
+      realClock();
+    }
+  }
+);
+
+test("a final refusal of a Retry in Pending changes is the page's answer too, and the page's Retry takes that row's place", async () => {
+  jest.useFakeTimers();
+  const answerAsk = answerAskAnswers()
+    .mockRejectedValueOnce(lostAnswer())
+    .mockRejectedValueOnce(refusedBeforeKey())
+    .mockRejectedValueOnce(new ApiError(409, { code: "ASK_EDITED", error: "question changed" }))
+    .mockResolvedValue({ id: "ask-1" } as Ask);
+  const { hook, writes } = renderRequestWrite("answer:ask-1");
+
+  try {
+    act(() => hook.result.current.mutate("Ship"));
+    await tick(2_000);
+    expect(hook.result.current.error).toMatchObject({ code: "FORBIDDEN" });
+
+    act(() => writes.retry(writes.rows()[0]?.id ?? 0));
+    await tick(0);
+    expect(writes.rows()).toMatchObject([{ refusal: { code: "ASK_EDITED" }, status: "refused" }]);
+    expect(hook.result.current.error).toMatchObject({ code: "ASK_EDITED" });
+    expect(endedWithoutVerdict(hook.result.current.error)).toBe(true);
+    expect(hook.result.current.method).toBe("POST");
+    expect(hook.result.current.kept).toBeUndefined();
+
+    act(() => hook.result.current.retry());
+    await tick(0);
+    expect(keysOf(answerAsk)).toEqual(["A", "A", "B", "C"]);
+    expect(hook.result.current.error).toBeNull();
+    expect(writes.rows()).toEqual([]);
+  } finally {
+    hook.unmount();
+    writes.clear();
+    answerAsk.mockRestore();
+    realClock();
+  }
+});
+
+test("a Retry in Pending changes that is stopped leaves the page one alert, which says how that Retry ended", async () => {
+  jest.useFakeTimers();
+  const lost = Promise.withResolvers<never>();
+  const answerAsk = answerAskAnswers()
+    .mockRejectedValueOnce(lostAnswer())
+    .mockRejectedValueOnce(refusedBeforeKey())
+    .mockReturnValueOnce(lost.promise);
+  const { hook, writes } = renderRequestWrite("answer:ask-1");
+
+  try {
+    act(() => hook.result.current.mutate("Ship"));
+    await tick(2_000);
+    act(() => writes.retry(writes.rows()[0]?.id ?? 0));
+    await stopTryingOf(writes, lost);
+    expect(keysOf(answerAsk)).toEqual(["A", "A", "B"]);
+
+    expect(hook.result.current.error).toBeInstanceOf(SendStoppedError);
+    expect(hook.result.current.kept).toBeUndefined();
+  } finally {
+    hook.unmount();
+    writes.clear();
+    answerAsk.mockRestore();
+    realClock();
+  }
+});
+
+function keysOf(answerAsk: ReturnType<typeof answerAskAnswers>): readonly string[] {
+  const names = new Map<string, string>();
+  return answerAsk.mock.calls.map(([, , bounds]) => {
+    const name = names.get(bounds.key) ?? String.fromCharCode(65 + names.size);
+    names.set(bounds.key, name);
+    return name;
+  });
+}
+
+async function stopTryingOf(
+  writes: Writes,
+  sent: ReturnType<typeof Promise.withResolvers<never>>
+): Promise<void> {
+  await tick(SEND_DEADLINE_MS + 1_000);
+  const [row] = writes.rows();
+  expect(row?.status).toBe("late");
+  act(() => {
+    writes.stop(row?.id ?? 0);
+  });
+  await act(async () => sent.reject(lostAnswer()));
+  await tick(0);
+  expect(writes.rows()).toMatchObject([{ id: row?.id, status: "refused" }]);
+}
+
+test("a Retry on the page goes under the key that a Retry in Pending changes was stopped under", async () => {
+  jest.useFakeTimers();
+  const landed = Promise.withResolvers<never>();
+  const recorded = new Set<string>();
+  const answerAsk = answerAskAnswers()
+    .mockRejectedValueOnce(lostAnswer())
+    .mockRejectedValueOnce(refusedBeforeKey())
+    .mockImplementationOnce((_id, _input, { key }) => {
+      recorded.add(key);
+      return landed.promise;
+    })
+    .mockImplementation(async (_id, _input, { key }) => {
+      recorded.add(key);
+      return { id: "ask-1" } as Ask;
+    });
+  const { hook, writes } = renderRequestWrite();
+
+  try {
+    act(() => hook.result.current.mutate("Ship"));
+    await tick(2_000);
+    expect(keysOf(answerAsk)).toEqual(["A", "A"]);
+
+    act(() => writes.retry(writes.rows()[0]?.id ?? 0));
+    await stopTryingOf(writes, landed);
+    expect(keysOf(answerAsk)).toEqual(["A", "A", "B"]);
+
+    act(() => hook.result.current.retry());
+    await tick(0);
+    expect(keysOf(answerAsk)).toEqual(["A", "A", "B", "B"]);
+    expect(recorded.size).toBe(1);
+    expect(hook.result.current.isSuccess).toBe(true);
+    expect(writes.rows()).toEqual([]);
+  } finally {
+    hook.unmount();
+    writes.clear();
+    answerAsk.mockRestore();
+    realClock();
+  }
+});
+
+test("a stopped press that Pending changes tried twice more leaves no row once the page's Retry lands", async () => {
+  jest.useFakeTimers();
+  const lost = Promise.withResolvers<never>();
+  const answerAsk = answerAskAnswers()
+    .mockReturnValueOnce(lost.promise)
+    .mockRejectedValueOnce(refusedBeforeKey())
+    .mockRejectedValueOnce(refusedBeforeKey())
+    .mockResolvedValue({ id: "ask-1" } as Ask);
+  const { hook, writes } = renderRequestWrite();
+
+  try {
+    act(() => hook.result.current.mutate("Ship"));
+    await stopTryingOf(writes, lost);
+    const id = writes.rows()[0]?.id ?? 0;
+    act(() => writes.retry(id));
+    await tick(0);
+    act(() => writes.retry(id));
+    await tick(0);
+    expect(keysOf(answerAsk)).toEqual(["A", "A", "B"]);
+
+    act(() => hook.result.current.retry());
+    await tick(0);
+    expect(keysOf(answerAsk)).toEqual(["A", "A", "B", "C"]);
+    expect(hook.result.current.isSuccess).toBe(true);
+    expect(writes.rows()).toEqual([]);
+  } finally {
+    hook.unmount();
+    writes.clear();
+    answerAsk.mockRestore();
+    realClock();
+  }
+});
+
+test("a Retry on the page while a Retry in Pending changes is out sends nothing, and takes that one's answer", async () => {
+  jest.useFakeTimers();
+  const sent = Promise.withResolvers<Ask>();
+  const answerAsk = answerAskAnswers()
+    .mockRejectedValueOnce(lostAnswer())
+    .mockRejectedValueOnce(refusedBeforeKey())
+    .mockReturnValueOnce(sent.promise)
+    .mockResolvedValue({ id: "ask-1" } as Ask);
+  const { hook, writes } = renderRequestWrite();
+
+  try {
+    act(() => hook.result.current.mutate("Ship"));
+    await tick(2_000);
+    act(() => writes.retry(writes.rows()[0]?.id ?? 0));
+    await tick(0);
+    act(() => hook.result.current.retry());
+    await tick(0);
+    expect(keysOf(answerAsk)).toEqual(["A", "A", "B"]);
+    expect(hook.result.current.isPending).toBe(true);
+    expect(writes.rows()).toHaveLength(1);
+
+    await act(async () => sent.resolve({ id: "ask-1" } as Ask));
+    await tick(0);
+    expect(hook.result.current.data).toEqual({ id: "ask-1" } as Ask);
+    expect(writes.rows()).toEqual([]);
   } finally {
     hook.unmount();
     writes.clear();
@@ -1339,7 +1850,7 @@ test("keptPending holds while a kept write the surface made again is out, and no
 
       const landing = Promise.withResolvers<unknown>();
       answerAsk.mockImplementationOnce(() => landing.promise as never);
-      act(() => hook.result.current.kept?.retry());
+      act(() => hook.result.current.kept?.retry?.());
       await tick(0);
       expect(hook.result.current.keptPending).toBe(true);
 
@@ -1358,7 +1869,7 @@ test("keptPending holds while a kept write the surface made again is out, and no
       await waitFor(() => expect(hook.result.current.kept).toBeDefined());
       const refused = Promise.withResolvers<never>();
       answerAsk.mockImplementationOnce(() => refused.promise);
-      act(() => hook.result.current.kept?.retry());
+      act(() => hook.result.current.kept?.retry?.());
       await tick(0);
       expect(hook.result.current.keptPending).toBe(true);
       await act(async () => {
@@ -1395,7 +1906,7 @@ test("of two surfaces drawn for one subject after a reload, both show the kept w
 
       const retried = Promise.withResolvers<never>();
       answerAsk.mockImplementationOnce(() => retried.promise);
-      act(() => drawn.get("turn")?.kept?.retry());
+      act(() => drawn.get("turn")?.kept?.retry?.());
       await tick(0);
       await tick(SEND_DEADLINE_MS);
       expect(drawn.get("turn")?.late).toEqual({ live: true, stopping: false });
@@ -1471,7 +1982,7 @@ test("keptPending holds on every surface drawn for a subject while any non-own w
 
       const retried = Promise.withResolvers<never>();
       answerAsk.mockImplementationOnce(() => retried.promise);
-      act(() => drawn.get("turn")?.kept?.retry());
+      act(() => drawn.get("turn")?.kept?.retry?.());
       await tick(0);
       expect(pending()).toEqual([true, true]);
       await tick(SEND_DEADLINE_MS);
@@ -1652,67 +2163,130 @@ test("a kept stopped write the store holds no request of is no kept write of the
   }
 });
 
-test("a kept write's Retry that Dispatch refuses leaves the store where the surface names `onKeptError`, and stays there refused where it names none", async () => {
-  jest.useFakeTimers();
-  const answerAsk = answerAskAnswers().mockImplementation(
-    () => Promise.withResolvers<never>().promise
-  );
-  try {
-    const { client, writes } = await reloadedAnswers(["ask-1", "ask-3"]);
-    const told: Error[] = [];
-    const saying = renderHook(
-      () =>
-        useKeyedWrite({
-          ...ANSWER_OF_ASK_1,
-          onKeptError: (error) => {
-            told.push(error);
-          },
-        }),
-      { wrapper: providerOf(client) }
-    );
-    const leaving = renderHook(
-      () =>
-        useKeyedWrite({
-          ...ANSWER_OF_ASK_1,
-          drawnFor: "answer:ask-3",
-          subject: () => "answer:ask-3",
-        }),
-      { wrapper: providerOf(client) }
+test.each([
+  { ends: "goes", replaces: true, statuses: ["sending"], unsure: false },
+  {
+    ends: "stays, since it may have been saved",
+    replaces: true,
+    statuses: ["refused", "sending"],
+    unsure: true,
+  },
+  {
+    ends: "stays where the surface does not replace it",
+    replaces: false,
+    statuses: ["refused", "sending"],
+    unsure: false,
+  },
+])(
+  "a new press beside a kept write that Dispatch refused: the refused one $ends",
+  async ({ replaces, statuses, unsure }) => {
+    jest.useFakeTimers();
+    const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+    try {
+      const { client, writes } = await reloadedAnswers(["ask-1"]);
+      const surface = renderHook(
+        () => useKeyedWrite({ ...ANSWER_OF_ASK_1, replacesRefused: () => replaces }),
+        { wrapper: providerOf(client) }
+      );
+      try {
+        await waitFor(() => expect(surface.result.current.kept).toBeDefined());
+        const refusal = unsure
+          ? refusedBeforeKey()
+          : new ApiError(403, { code: "FORBIDDEN", error: "You may not do this" });
+        answerAsk.mockImplementationOnce(() => Promise.reject(refusal));
+        await act(async () => surface.result.current.kept?.retry?.());
+        await tick(0);
+        expect(surface.result.current.kept?.refusal).toBe(refusal);
+
+        await act(async () => surface.result.current.mutate());
+        await tick(0);
+        expect(writes.rows().map((row) => row.status)).toEqual(statuses as never);
+      } finally {
+        surface.unmount();
+        writes.clear();
+      }
+    } finally {
+      answerAsk.mockRestore();
+      realClock();
+    }
+  }
+);
+
+test.each([
+  { code: "ASK_CLOSED", error: "ask is already answered", refused: "an answered question" },
+  { code: "REVIEW_VERSION_MOVED", error: "read version 4", refused: "a conflict" },
+])(
+  "a kept write's Retry that Dispatch refuses for $refused stays in the store refused, and is told once to the surface that names `onKeptRefusal`",
+  async ({ code, error }) => {
+    jest.useFakeTimers();
+    const answerAsk = answerAskAnswers().mockImplementation(
+      () => Promise.withResolvers<never>().promise
     );
     try {
-      await waitFor(() => expect(saying.result.current.kept).toBeDefined());
-      await waitFor(() => expect(leaving.result.current.kept).toBeDefined());
-      expect(writes.rows()).toHaveLength(2);
+      const { client, writes } = await reloadedAnswers(["ask-1", "ask-3"]);
+      const decided = new ApiError(409, { code, error });
+      const told: Error[] = [];
+      const saying = renderHook(
+        () =>
+          useKeyedWrite({
+            ...ANSWER_OF_ASK_1,
+            onKeptRefusal: (error) => {
+              told.push(error);
+            },
+          }),
+        { wrapper: providerOf(client) }
+      );
+      const leaving = renderHook(
+        () =>
+          useKeyedWrite({
+            ...ANSWER_OF_ASK_1,
+            drawnFor: "answer:ask-3",
+            subject: () => "answer:ask-3",
+          }),
+        { wrapper: providerOf(client) }
+      );
+      try {
+        await waitFor(() => expect(saying.result.current.kept).toBeDefined());
+        await waitFor(() => expect(leaving.result.current.kept).toBeDefined());
+        expect(writes.rows()).toHaveLength(2);
 
-      const sayingRefused = Promise.withResolvers<never>();
-      answerAsk.mockImplementationOnce(() => sayingRefused.promise);
-      act(() => saying.result.current.kept?.retry());
-      await tick(0);
-      await act(async () => {
-        sayingRefused.reject(verdict);
-      });
-      await tick(0);
-      expect(told).toEqual([verdict]);
-      expect(writes.rows().filter((row) => row.subject === "answer:ask-1")).toEqual([]);
+        const sayingRefused = Promise.withResolvers<never>();
+        answerAsk.mockImplementationOnce(() => sayingRefused.promise);
+        act(() => saying.result.current.kept?.retry?.());
+        await tick(0);
+        await act(async () => {
+          sayingRefused.reject(decided);
+        });
+        await tick(0);
+        expect(told).toEqual([decided]);
+        saying.rerender();
+        await tick(0);
+        expect(told).toEqual([decided]);
 
-      const leavingRefused = Promise.withResolvers<never>();
-      answerAsk.mockImplementationOnce(() => leavingRefused.promise);
-      act(() => leaving.result.current.kept?.retry());
-      await tick(0);
-      await act(async () => {
-        leavingRefused.reject(verdict);
-      });
-      await tick(0);
-      expect(writes.rows()).toMatchObject([
-        { claimed: false, refusal: verdict, status: "refused", subject: "answer:ask-3" },
-      ]);
+        const leavingRefused = Promise.withResolvers<never>();
+        answerAsk.mockImplementationOnce(() => leavingRefused.promise);
+        act(() => leaving.result.current.kept?.retry?.());
+        await tick(0);
+        await act(async () => {
+          leavingRefused.reject(decided);
+        });
+        await tick(0);
+        expect(writes.rows()).toMatchObject(
+          ["answer:ask-1", "answer:ask-3"].map((subject) => ({
+            claimed: false,
+            refusal: decided,
+            status: "refused",
+            subject,
+          }))
+        );
+      } finally {
+        saying.unmount();
+        leaving.unmount();
+        writes.clear();
+      }
     } finally {
-      saying.unmount();
-      leaving.unmount();
-      writes.clear();
+      answerAsk.mockRestore();
+      realClock();
     }
-  } finally {
-    answerAsk.mockRestore();
-    realClock();
   }
-});
+);

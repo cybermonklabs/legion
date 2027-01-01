@@ -29,16 +29,16 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/infra/provider"
 )
 
 const (
 	prodRenderOutEnv     = "PRODUCTION_RENDER_OUT"
 	prodRenderGolden     = "production-render.golden"
-	prodRenderRegenerate = prodRenderOutEnv + "=$PWD/gcp/testdata/" + prodRenderGolden + " go test ./gcp -run '^TestProductionRender$'"
+	prodRenderRegenerate = prodRenderOutEnv + "=$PWD/gcp/testdata/" + prodRenderGolden + " go test $(../scripts/nats-server-stamp.sh) ./gcp -run '^TestProductionRender$'"
 )
 
 const prodRenderConsumer = "urn:pulumi:s::p::"
@@ -269,7 +269,11 @@ func prodRenderClusteredInputs() map[string]property.Value {
 		"natsCpu":           prodRenderString("1"),
 		"natsMemory":        prodRenderString("5Gi"),
 		"users":             prodRenderUsers(prodRenderMoveDestination),
-		"sessionUser":       prodRenderSessionUser(),
+		"protectedConsumers": prodRenderObject(map[string]property.Value{
+			"projects":           prodRenderStrings("INFRA"),
+			"listenerMachineIds": prodRenderStrings("example-hub", "example-dispatch", "example-listener"),
+		}),
+		"sessionUser": prodRenderSessionUser(),
 	}
 }
 
@@ -300,6 +304,10 @@ func prodRenderClusteredTailnetInputs() map[string]property.Value {
 func prodRenderVMHubInputs() map[string]property.Value {
 	return map[string]property.Value{
 		"users": prodRenderUsers(prodRenderMoveSource),
+		"protectedConsumers": prodRenderObject(map[string]property.Value{
+			"projects":           prodRenderStrings("INFRA"),
+			"listenerMachineIds": prodRenderStrings("example-hub", "example-dispatch", "example-listener"),
+		}),
 		"tailnetAuthKey": property.New("example-tailnet-auth-key").WithSecret(true).
 			WithDependencies([]resource.URN{prodRenderFromConsumer("tailscale:index/tailnetKey:TailnetKey", "example-hub")}),
 		"hostname":       prodRenderString("example-hub"),
@@ -387,10 +395,11 @@ type prodRenderEngine struct {
 	mocks   *pulumitest.Mocks
 	mu      sync.Mutex
 	invokes []pulumi.MockCallArgs
+	hooks   chan *pulumirpc.RegisterResourceHookRequest
 }
 
 func newProdRenderEngine() *prodRenderEngine {
-	e := &prodRenderEngine{}
+	e := &prodRenderEngine{hooks: make(chan *pulumirpc.RegisterResourceHookRequest, 1)}
 	e.mocks = &pulumitest.Mocks{Computed: prodRenderComputed, CallResult: e.call}
 	return e
 }
@@ -456,7 +465,7 @@ func prodRenderConstruct(t *testing.T, engine *prodRenderEngine, shape prodRende
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	envoyInfra, err := provider.New()
+	envoyInfra, err := pulumitest.Provider()
 	require.NoError(t, err, "provider.New")
 	engineAddr, _, err := fake.StartEngineServer(ctx, fake.NewEngineServer())
 	require.NoError(t, err, "serve the fake engine")
@@ -467,7 +476,7 @@ func prodRenderConstruct(t *testing.T, engine *prodRenderEngine, shape prodRende
 			t.Errorf("close the fake engine's client: %v", err)
 		}
 	}()
-	monitor := &prodRenderMonitor{ResourceMonitorServer: fake.NewResourceMonitorServer(engine.mocks), mocks: engine.mocks}
+	monitor := &prodRenderMonitor{ResourceMonitorServer: fake.NewResourceMonitorServer(engine.mocks), mocks: engine.mocks, hooks: engine.hooks}
 	monitorAddr, _, err := fake.StartMonitorServer(ctx, monitor)
 	require.NoError(t, err, "serve the monitor")
 	server, err := p.RawServer("envoy-infra", "0.0.1", envoyInfra)(host)
@@ -499,6 +508,12 @@ func prodRenderConstruct(t *testing.T, engine *prodRenderEngine, shape prodRende
 type prodRenderMonitor struct {
 	*fake.ResourceMonitorServer
 	mocks pulumi.MockResourceMonitor
+	hooks chan<- *pulumirpc.RegisterResourceHookRequest
+}
+
+func (m *prodRenderMonitor) RegisterResourceHook(_ context.Context, in *pulumirpc.RegisterResourceHookRequest) (*emptypb.Empty, error) {
+	m.hooks <- in
+	return &emptypb.Empty{}, nil
 }
 
 func (m *prodRenderMonitor) ReadResource(_ context.Context, in *pulumirpc.ReadResourceRequest) (*pulumirpc.ReadResourceResponse, error) {
@@ -745,4 +760,64 @@ func TestProductionRender(t *testing.T) {
 
 func prodRenderCompare(t assert.TestingT, golden string, want, got []byte) bool {
 	return assert.Equal(t, string(want), string(got), "production's render differs from %s; if the change is meant to move it, run %s from packages/envoy/infra and commit the golden it writes", golden, prodRenderRegenerate)
+}
+
+// Production runs the clustered hub with no nats-server feature flag, so js_ack_fc_v2 is off and a
+// flow-control reply takes the first form. The VM hub stands in this render too, because the
+// component is offered. No hub shape of the production render names
+// feature_flags in an object key or a string, in any letter case, since nats-server reads its
+// option keys in any letter case: neither a clustered hub's chart values, from which the chart
+// renders nats.conf, nor the auth.conf they carry, which nats.conf includes, nor the VM hub's
+// nats-server.conf sets one. The same walk reaches what it reads: each hub's authorization block,
+// and each clustered hub's chart config.merge, whose $include of auth.conf a merged option would
+// sit beside.
+func TestProductionRenderSetsNoFeatureFlag(t *testing.T) {
+	t.Parallel()
+	var doc struct {
+		Components []map[string]any `json:"components"`
+	}
+	require.NoError(t, json.Unmarshal(prodRenderDocument(t, prodRenderShapes()), &doc))
+	var hubs []string
+	for _, component := range doc.Components {
+		typ, shape := component["type"].(string), component["shape"].(string)
+		if typ != clusteredHubType && typ != hubType {
+			continue
+		}
+		hubs = append(hubs, shape)
+		t.Run(shape, func(t *testing.T) {
+			texts := prodRenderTexts(nil, component)
+			lines := make([]string, len(texts))
+			for i, text := range texts {
+				lines[i] = strings.TrimSpace(text)
+			}
+			require.Contains(t, lines, "authorization {", "the walk reaches no authorization block of %s", shape)
+			if typ == clusteredHubType {
+				require.Contains(t, texts, "$include", "the walk reaches no chart config.merge of %s", shape)
+			}
+			var flags []string
+			for _, text := range texts {
+				if strings.Contains(strings.ToLower(text), "feature_flags") {
+					flags = append(flags, text)
+				}
+			}
+			require.Empty(t, flags, "%s's render sets a nats-server feature flag", shape)
+		})
+	}
+	require.Equal(t, []string{"clustered-hub", "clustered-hub-with-tailnet", "vm-hub", "clustered-hub-with-tailnet-identity"}, hubs)
+}
+
+func prodRenderTexts(texts []string, v any) []string {
+	switch v := v.(type) {
+	case string:
+		return append(texts, v)
+	case []any:
+		for _, e := range v {
+			texts = prodRenderTexts(texts, e)
+		}
+	case map[string]any:
+		for key, value := range v {
+			texts = prodRenderTexts(append(texts, key), value)
+		}
+	}
+	return texts
 }

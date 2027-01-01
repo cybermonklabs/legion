@@ -52,7 +52,11 @@ func TestSessionConsumerFiltersOnATopicOnlyTheDeployedStreamCaptures(t *testing.
 	if !slices.Contains(answer.Topics, captured) || !slices.Contains(answer.Topics, uncaptured) {
 		t.Fatalf("answered topics = %v, want %s and %s among them", answer.Topics, captured, uncaptured)
 	}
-	want := []string{"notifications.agent.*." + sessionID, contracts.LegacyAgentSubject(sessionID), uncaptured, captured}
+	want := []string{
+		"notifications.agent.*." + sessionID, contracts.LegacyAgentSubject(sessionID), "notifications.dispatch.agent.*." + sessionID,
+		"notifications.envoy.brokerwake." + sessionID, "notifications.envoy.notice.*." + sessionID,
+		"notifications.github._._.merge_state." + sessionID + ".>", uncaptured, captured,
+	}
 	if got := rig.filters(t, sessionID); !slices.Equal(got, want) {
 		t.Fatalf("consumer filters %v, want %v: the filter must carry every topic the registration stored", got, want)
 	}
@@ -110,6 +114,11 @@ func connectToNewerBuildsStream(t *testing.T, extra ...string) *bus.Client {
 
 func deployNewerBuildsStream(t *testing.T, url string, extra ...string) {
 	t.Helper()
+	deployNewerBuildsStreamOf(t, url, append(bus.StreamCarriedSubjects(), extra...))
+}
+
+func deployNewerBuildsStreamOf(t *testing.T, url string, subjects []string) {
+	t.Helper()
 	conn := testnats.Connect(t, url)
 	defer conn.Close()
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -118,7 +127,7 @@ func deployNewerBuildsStream(t *testing.T, url string, extra ...string) {
 	}
 	if _, err := js.AddStream(&natsgo.StreamConfig{
 		Name:      bus.Stream,
-		Subjects:  append(bus.StreamCarriedSubjects(), extra...),
+		Subjects:  subjects,
 		Retention: natsgo.LimitsPolicy,
 		Discard:   natsgo.DiscardNew,
 		Storage:   natsgo.FileStorage,

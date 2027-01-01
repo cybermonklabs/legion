@@ -1,0 +1,17 @@
+# nats-role-pass-no-queue: a listener's grant subscribes the hand-over without its queue, so a plain subscription takes a second copy of each.
+# package: ./natsgrant/
+# must fail: TestOnlyRolePassListenerTakesTheHandOverAndOnlyInItsQueue
+# package: ./internal/cipher/natscallout/
+# must fail: TestAListenerTakesNoSecondCopyOfAHandOver/as-answered/plain
+# must fail: TestAListenerTakesNoSecondCopyOfAHandOver/as-answered/another-queue
+--- a/packages/envoy/natsgrant/role.go
++++ b/packages/envoy/natsgrant/role.go
+@@ -144,7 +144,7 @@
+ 	return built(Permissions{
+ 		Publish: []string{RoleServiceInbox + ".>"},
+ 		Subscribe: []string{
+-			native.RolePassSubject + " " + native.RolePassQueue,
++			native.RolePassSubject,
+ 			native.RolePassReadSubject + " " + native.RolePassQueue,
+ 		},
+ 	})

@@ -103,7 +103,7 @@ func (m *Machine) claimAssignee(ctx context.Context, principal SessionPrincipal,
 		m.logger().Warn(AssigneeUnreadMessage, "issue", key, "enrollment", e.ID, "error", err.Error(), "bound_reached", boundReached)
 		return ""
 	}
-	requester, err := m.requesterFor(ctx, m.Store.Pool, principal, e, facts)
+	requester, err := m.requesterForNames(ctx, m.Store.Pool, principal, e, facts, set, names)
 	if err != nil {
 		return unread(fmt.Errorf("read the pod's requester: %w", err), false)
 	}

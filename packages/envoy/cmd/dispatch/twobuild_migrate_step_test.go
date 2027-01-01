@@ -4,9 +4,9 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -17,13 +17,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T) {
@@ -57,6 +58,9 @@ func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `set local idle_in_transaction_session_timeout = 0`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := holder.Exec(ctx, `lock table projects in access share mode`); err != nil {
 		t.Fatal(err)
 	}
@@ -67,8 +71,7 @@ func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T
 		stream.waitForAnswer(t)
 		reads = append(reads, stream)
 	}
-	step := startLaneMigrate(t, binary, b.databaseURL(t), lanePage(t),
-		"DISPATCH_TEST_HOOKS=1", migrateTestRetryBudgetSetting+"=6s")
+	step := startLaneMigrate(t, binary, b.databaseURL(t), lanePage(t), map[string]string{migrateTestRetryBudgetSetting: "6s"})
 	testwait.Eventually(t, "the planted migration waiting for ACCESS EXCLUSIVE on projects", func() bool {
 		select {
 		case <-step.Exited:
@@ -111,427 +114,6 @@ func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T
 			t.Errorf("registry no longer names instance %s of PID %d: %v", instance, pids[i], registered)
 		}
 	}
-}
-
-func TestAnOlderBuildGivenTheStepSettingBootsAsItDidBefore(t *testing.T) {
-	t.Parallel()
-	build := openPreviousBuild(t)
-	if hasLaneMigrate(t, build.path("envoy-dispatch")) {
-		build = openRollbackFloorBuild(t)
-	}
-	for _, mode := range []string{"unset", "on"} {
-		t.Run(mode, func(t *testing.T) {
-			b := unmigratedPair(t, build)
-			var env map[string]string
-			if mode == "on" {
-				env = map[string]string{"DISPATCH_MIGRATE_STEP": "on"}
-			}
-			old := b.startPrevious(t, env)
-			old.createProject(t, "OLD", "The earlier build wrote this")
-			if got := getJSON(t, old, laneReadProjects, nil); !strings.Contains(string(got), "The earlier build wrote this") {
-				t.Fatalf("the earlier build did not read its project: %s", got)
-			}
-			if count := migrateRead[int](t, b.database, `select count(*) from schema_migrations`); count == 0 {
-				t.Fatal("the earlier build did not migrate the empty database")
-			}
-		})
-	}
-}
-
-const candidateTickApplication = "twobuild-candidate-tick"
-
-//nolint:paralleltest // it starts the candidate while the earlier build's process runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone; and it holds the stating tick's start to one docs.BlockIndexReconcileInterval after the earlier build's 201 (requireStatedWithinInterval), a wall-clock bound load could break.
-func TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick(t *testing.T) {
-	b, old, issue := mixedDecisionPair(t)
-	b.b = b.launchCurrent(t, releaseDSN(t, b.databaseURL(t), "application_name", candidateTickApplication), nil)
-	waitTwoBuildReady(t, b.b)
-	ready := startLaneReadStream(t, b.b, "/readyz", 25*time.Millisecond)
-	ready.waitForAnswer(t)
-	ask, answered := openEarlierAsk(t, old, issue)
-	requireStatedWithinInterval(t, ask, requireAskTick(t, b, ask, answered), answered)
-	ready.finish(t, 0)
-	requireReadyz(t, b.b.url(""), time.Second)
-}
-
-//nolint:paralleltest // it starts the candidate while the earlier build's process runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone.
-func TestTheFirstCandidateIsReadyThoughAnOlderBuildWroteAnAskAfterTheStep(t *testing.T) {
-	b, old, issue := mixedDecisionPair(t)
-	reads := startLaneReadStream(t, old, laneReadProjects, 25*time.Millisecond)
-	reads.waitForAnswer(t)
-	unlock := holdServingRegistry(t, b.database)
-	ask, answered := openEarlierAsk(t, old, issue)
-	b.b = b.launchCurrent(t, releaseDSN(t, b.databaseURL(t), "application_name", candidateTickApplication), nil)
-	testwait.Eventually(t, "the candidate's registration waiting on the held registry", func() bool {
-		return migrateRead[bool](t, b.database, `select exists (select from pg_stat_activity
-			where datname = current_database() and application_name = $1
-			and query like '%pg_advisory_xact_lock($1)%' and `+lockwaittest.WaitingOn("advisory")+`)`, candidateTickApplication)
-	})
-	waitReadyz(t, b.b, "registry")
-	if migrateRead[bool](t, b.database, `select node_kind is not null or node_address is not null
-		from asks a where a.id = $1::uuid`, ask) {
-		t.Fatalf("ask %s's row names a node while the candidate is still waiting to register", ask)
-	}
-	unlock()
-	waitTwoBuildReady(t, b.b)
-	requireAskTick(t, b, ask, answered)
-	reads.finish(t, 0)
-}
-
-func mixedDecisionPair(t *testing.T) (*twoBuilds, *dispatchProcess, string) {
-	t.Helper()
-	b := unmigratedPair(t, openRollbackFloorBuild(t))
-	old := b.startPrevious(t, nil)
-	b.migrateLane(t, b.executable)
-	old.createProject(t, "TICK", "The earlier build writes asks")
-	issue, _ := old.createIssueIn(t, "TICK", "The decisions step", "# Decisions\n")
-	migrateSQL(t, b.database, `
-		create schema twobuild_harness;
-		create table twobuild_harness.ask_writes (
-			ask_id uuid not null, action text not null, marked boolean not null, writer text not null,
-			written_at timestamptz not null, backend_pid integer not null, transaction_id text not null,
-			primary key (ask_id, action)
-		);
-		create table twobuild_harness.ask_facts (
-			ask_id uuid not null, tuple_seq bigint primary key, kind text not null,
-			to_kind text not null, to_id text not null, asserted boolean not null, source_event bigint not null,
-			writer text not null, written_at timestamptz not null, backend_pid integer not null, transaction_id text not null
-		);
-		create function twobuild_harness.witness_ask() returns trigger language plpgsql as $$
-		begin
-			insert into twobuild_harness.ask_writes
-			values (new.id, tg_op, new.node_kind is not null or new.node_address is not null,
-				current_setting('application_name'), clock_timestamp(), pg_backend_pid(), pg_current_xact_id()::text);
-			return new;
-		end $$;
-		create function twobuild_harness.witness_ask_node() returns trigger language plpgsql as $$
-		begin
-			insert into twobuild_harness.ask_writes
-			values (new.id::uuid, 'NODE',
-				exists (select from asks a where a.id = new.id::uuid and a.node_kind is not null),
-				current_setting('application_name'), clock_timestamp(), pg_backend_pid(), pg_current_xact_id()::text);
-			return new;
-		end $$;
-		create function twobuild_harness.witness_ask_fact() returns trigger language plpgsql as $$
-		begin
-			insert into twobuild_harness.ask_facts
-			values (new.from_id::uuid, new.seq, new.kind, new.to_kind, new.to_id, new.asserted, new.source_event,
-				current_setting('application_name'), clock_timestamp(), pg_backend_pid(), pg_current_xact_id()::text);
-			return new;
-		end $$;
-		create trigger lane_open_ask after insert on asks for each row execute function twobuild_harness.witness_ask();
-		create trigger lane_mark_ask after update on asks for each row
-			when (old.node_kind is null and new.node_kind is not null) execute function twobuild_harness.witness_ask();
-		create trigger lane_ask_node after insert on graph_nodes for each row
-			when (new.kind = 'ask') execute function twobuild_harness.witness_ask_node();
-		create trigger lane_ask_fact after insert on graph_tuples for each row
-			when (new.from_kind = 'ask' and new.kind in ('authored_by', 'answer_state', 'anchored_to', 'owned_by', 'part_of'))
-			execute function twobuild_harness.witness_ask_fact();`)
-	return b, old, issue
-}
-
-func openEarlierAsk(t *testing.T, old *dispatchProcess, issue string) (string, time.Time) {
-	t.Helper()
-	body := old.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", `{"question":"When should this be stated?"}`, http.StatusCreated)
-	answered := time.Now()
-	var ask struct{ ID string }
-	if err := json.Unmarshal(body, &ask); err != nil || ask.ID == "" {
-		t.Fatalf("earlier build's create ask: %v: %s", err, body)
-	}
-	return ask.ID, answered
-}
-
-func markedAsk(t *testing.T, db *store.Store, ask string) bool {
-	t.Helper()
-	return migrateRead[bool](t, db, `select coalesce(a.node_kind = 'ask' and a.node_address = a.id::text, false)
-		and exists (select from graph_nodes n where n.kind = 'ask' and n.id = a.id::text)
-		from asks a where a.id = $1::uuid`, ask)
-}
-
-type askStated struct {
-	opened, marked, started time.Time
-}
-
-func requireAskTick(t *testing.T, b *twoBuilds, ask string, answered time.Time) askStated {
-	t.Helper()
-	opened := readAskWrite(t, b.database, ask, "INSERT")
-	if opened.Marked {
-		t.Fatalf("the floor opened ask %s with its row already naming a node", ask)
-	}
-	node := readAskWrite(t, b.database, ask, "NODE")
-	if node.Backend != opened.Backend || node.Transaction != opened.Transaction {
-		t.Fatalf("ask %s's node was not written in the floor's open of the ask: node=%+v opened=%+v", ask, node, opened)
-	}
-	const backfill = `msg="dispatch: decisions step stated rows written before this release on the store" kind=asks rows=1 `
-	testwait.WithinPolling(t, 2*docs.BlockIndexReconcileInterval, 25*time.Millisecond, "the candidate's decisions tick to state ask "+ask, func() bool {
-		output := b.b.Output.String()
-		return len(completeLines(output, backfill)) > 0 &&
-			len(askBatchWriteLines(output, ask, "writeAskBatch")) > 0 && markedAsk(t, b.database, ask)
-	})
-	marked := readAskWrite(t, b.database, ask, "UPDATE")
-	if marked.Writer != candidateTickApplication {
-		t.Fatalf("ask %s's marker writer is %q, want candidate %q", ask, marked.Writer, candidateTickApplication)
-	}
-	output := b.b.Output.String()
-	factsSource := requireAskWriteSource(t, output, ask, "writeAskBatch", marked)
-	started := decisionStepLogTime(t, factsSource, "tick_started")
-	if aggregate := requireStatingTick(t, output, backfill, ask); !aggregate.Equal(started) {
-		t.Errorf("ask %s's facts were written by tick %s, but the asks report names tick %s", ask, started, aggregate)
-	}
-	output = waitForAskTickFinished(t, b.b, started)
-	requireAskFactWitnesses(t, b.database, ask, marked)
-	t.Logf("ask %s committed SQL writes: %s", ask, migrateRead[string](t, b.database,
-		`select jsonb_agg(to_jsonb(w) order by written_at)::text from twobuild_harness.ask_writes w where ask_id = $1`, ask))
-	t.Logf("ask %s committed SQL facts: %s", ask, migrateRead[string](t, b.database,
-		`select jsonb_agg(to_jsonb(f) order by tuple_seq)::text from twobuild_harness.ask_facts f where ask_id = $1`, ask))
-	t.Logf("ask %s facts and marking source: %s", ask, factsSource)
-
-	firstTick := requireFirstAskTick(t, output, ask, opened.At, answered, started)
-	if !firstTick.Equal(started) {
-		t.Errorf("the first eligible tick did not state ask %s: first read it on tick %s, facts and marking were written by tick %s", ask, firstTick, started)
-	}
-	for line := range strings.Lines(output) {
-		if strings.Contains(line, "decisions step backfill; the next tick tries again") ||
-			strings.Contains(line, "decisions step tick; the next tick tries again") {
-			t.Errorf("the candidate had a decisions step failure while ask %s was owed: %s", ask, line)
-		}
-	}
-	t.Logf("the candidate's decisions tick stated ask %s", ask)
-	return askStated{opened: opened.At, marked: marked.At, started: started}
-}
-
-func requireStatedWithinInterval(t *testing.T, ask string, stated askStated, answered time.Time) {
-	t.Helper()
-	t.Logf("ask %s was stated %.1f ms after the earlier build opened it", ask, float64(stated.marked.Sub(stated.opened).Microseconds())/1000)
-	t.Logf("the tick that stated ask %s started %.1f ms after the earlier build opened it", ask, float64(stated.started.Sub(stated.opened).Microseconds())/1000)
-	t.Logf("the tick that stated ask %s started %s after the earlier build's 201; the 201 was %s after its insert trigger", ask, stated.started.Sub(answered), answered.Sub(stated.opened))
-	if stated.started.Sub(answered) > docs.BlockIndexReconcileInterval {
-		t.Errorf("the tick that stated ask %s started %s after the earlier build's 201, want at most one %s tick interval", ask, stated.started.Sub(answered), docs.BlockIndexReconcileInterval)
-	}
-}
-
-type askWriteWitness struct {
-	Marked      bool
-	Writer      string
-	At          time.Time
-	Backend     string
-	Transaction string
-}
-
-func readAskWrite(t *testing.T, db *store.Store, ask, action string) askWriteWitness {
-	t.Helper()
-	var witness askWriteWitness
-	if err := db.Pool.QueryRow(testwait.Context(t), `
-		select marked, writer, written_at, backend_pid::text, transaction_id
-		from twobuild_harness.ask_writes where ask_id = $1 and action = $2
-	`, ask, action).Scan(&witness.Marked, &witness.Writer, &witness.At, &witness.Backend, &witness.Transaction); err != nil {
-		t.Fatalf("read ask %s's %s witness: %v", ask, action, err)
-	}
-	return witness
-}
-
-func requireAskFactWitnesses(t *testing.T, db *store.Store, ask string, marked askWriteWitness) {
-	t.Helper()
-	var author model.Actor
-	if err := json.Unmarshal(migrateRead[[]byte](t, db, `select author from asks where id = $1`, ask), &author); err != nil {
-		t.Fatalf("read ask %s's author: %v", ask, err)
-	}
-	kind, id, named := graphstore.AuthorOf(author)
-	if !named {
-		t.Fatalf("the earlier build's ask %s names no author: %+v", ask, author)
-	}
-	if !migrateRead[bool](t, db, `
-		select count(*) = 2
-		  and bool_and(f.writer = $2 and f.backend_pid::text = $3 and f.transaction_id = $4
-		               and f.written_at <= $5 and f.asserted and f.source_event = e.id)
-		  and bool_or(f.kind = 'authored_by' and f.to_kind = $6 and f.to_id = $7)
-		  and bool_or(f.kind = 'answer_state' and f.to_kind = 'value' and f.to_id = a.state)
-		from twobuild_harness.ask_facts f
-		join asks a on a.id = f.ask_id
-		join events e on e.type = 'ask.opened' and e.payload->>'id' = a.id::text
-		where f.ask_id = $1
-	`, ask, marked.Writer, marked.Backend, marked.Transaction, marked.At, kind, id) {
-		t.Errorf("ask %s's author and answer-state facts do not match its opening event and marking transaction %+v", ask, marked)
-	}
-}
-
-const askBatchReadLine = `msg="dispatch: ask backfill read a batch"`
-const askBatchWriteLine = `msg="dispatch: ask backfill committed a batch"`
-const finishedDecisionTickLine = `msg="dispatch: decisions step finished tick"`
-
-func askIDsOf(line string) []string {
-	ids := logAttributes(line)["ask_ids"]
-	if ids == "" {
-		return nil
-	}
-	return strings.Split(ids, ",")
-}
-
-func askBatchWriteLines(output, ask, writer string) []string {
-	var found []string
-	for _, line := range completeLines(output, askBatchWriteLine, "writer="+writer+" ") {
-		if slices.Contains(askIDsOf(line), ask) {
-			found = append(found, line)
-		}
-	}
-	return found
-}
-
-func requireAskWriteSource(t *testing.T, output, ask, writer string, witness askWriteWitness) string {
-	t.Helper()
-	written := witness.At.Truncate(time.Millisecond)
-	var matches []string
-	for _, line := range askBatchWriteLines(output, ask, writer) {
-		if decisionStepLogAttr(t, line, "backend_pid") != witness.Backend {
-			continue
-		}
-		transaction, named := logAttributes(line)["transaction_id"]
-		if named && transaction == witness.Transaction ||
-			!named && !decisionStepLogTime(t, line, "committed_at").Before(written) {
-			matches = append(matches, line)
-		}
-	}
-	if len(matches) != 1 {
-		t.Fatalf("ask %s's committed %s witness %+v matches %d source writes, want one:\n%s", ask, writer, witness, len(matches), output)
-	}
-	if committed := decisionStepLogTime(t, matches[0], "committed_at"); committed.Before(written) {
-		t.Errorf("ask %s's source claims commit at %s before its SQL write at %s", ask, committed, witness.At)
-	}
-	return matches[0]
-}
-
-func requireFirstAskTick(t *testing.T, output, ask string, opened, answered, stating time.Time) time.Time {
-	t.Helper()
-	type reads struct{ objects, asks int }
-	byTick := map[time.Time]reads{}
-	var first time.Time
-	for _, line := range completeLines(output, askBatchReadLine) {
-		if _, fromTick := logAttributes(line)["tick_started"]; !fromTick {
-			continue
-		}
-		tick := decisionStepLogTime(t, line, "tick_started")
-		if tick.After(stating) {
-			continue
-		}
-		at, done := decisionStepLogTime(t, line, "read_at"), decisionStepLogTime(t, line, "read_done")
-		if at.IsZero() || at.Before(tick) || done.Before(at) {
-			t.Errorf("ask batch read has invalid times: %s", line)
-		}
-		succeeded := decisionStepLogAttr(t, line, "succeeded") == "true"
-		if !succeeded {
-			t.Errorf("the candidate failed to read an ask batch: %s", line)
-		}
-		read := byTick[tick]
-		pass := decisionStepLogAttr(t, line, "pass")
-		switch pass {
-		case "objects":
-			read.objects++
-		case "asks":
-			read.asks++
-		default:
-			t.Errorf("unknown ask read pass %q: %s", pass, line)
-		}
-		byTick[tick] = read
-		decisionStepLogAttr(t, line, "ask_ids")
-		members := askIDsOf(line)
-		if rows, err := strconv.Atoi(decisionStepLogAttr(t, line, "rows")); err != nil || rows != len(members) {
-			t.Errorf("ask batch read count does not match its own membership: %s", line)
-		}
-		if slices.Contains(members, ask) {
-			if pass != "asks" {
-				t.Errorf("a %s-pass read holds ask %s, whose node the floor wrote with its row: %s", pass, ask, line)
-			} else {
-				if done.Before(opened.Truncate(time.Millisecond)) {
-					t.Errorf("ask %s was read before its insert trigger: %s", ask, line)
-				}
-				if first.IsZero() || tick.Before(first) {
-					first = tick
-				}
-			}
-		} else if pass == "asks" && tick.Before(stating) && succeeded && at.After(answered) &&
-			decisionStepLogAttr(t, line, "after") < ask {
-			t.Errorf("tick %s read the asks owed after ask %s was written and missed it: %s", tick, ask, line)
-		}
-		t.Logf("ask %s per-read evidence: %s", ask, line)
-	}
-	for _, line := range completeLines(output, finishedDecisionTickLine) {
-		tick := decisionStepLogTime(t, line, "tick_started")
-		if tick.After(stating) {
-			continue
-		}
-		if decisionStepLogAttr(t, line, "succeeded") != "true" {
-			t.Errorf("the candidate's decisions tick failed: %s", line)
-		}
-		read := byTick[tick]
-		switch status := decisionStepLogAttr(t, line, "backfill_status"); status {
-		case "complete":
-			if read.objects == 0 || read.asks == 0 {
-				t.Errorf("tick %s finished backfill without both ask read paths: objects=%d asks=%d", tick, read.objects, read.asks)
-			}
-		case "not_run":
-			if read.objects != 0 || read.asks != 0 {
-				t.Errorf("tick %s logged ask reads but says backfill did not run: %s", tick, line)
-			}
-		default:
-			t.Errorf("tick %s did not complete its backfill: %s", tick, line)
-		}
-	}
-	if first.IsZero() {
-		t.Fatalf("no decisions tick recorded reading ask %s:\n%s", ask, output)
-	}
-	return first
-}
-
-func completeLines(output string, parts ...string) []string {
-	var lines []string
-	for line := range strings.Lines(output) {
-		if body, ok := strings.CutSuffix(line, "\n"); ok && holdsAll(body, parts...) {
-			lines = append(lines, body)
-		}
-	}
-	return lines
-}
-
-func requireStatingTick(t *testing.T, output, backfill, ask string) time.Time {
-	t.Helper()
-	lines := completeLines(output, backfill)
-	if len(lines) != 1 {
-		t.Fatalf("the candidate logged %d lines stating ask %s, want exactly one holding %q:\n%s", len(lines), ask, backfill, output)
-	}
-	return decisionStepLogTime(t, lines[0], "tick_started")
-}
-
-func waitForAskTickFinished(t *testing.T, p *dispatchProcess, started time.Time) string {
-	t.Helper()
-	var output string
-	testwait.WithinPolling(t, docs.BlockIndexReconcileInterval, 25*time.Millisecond, "the stating tick's complete evidence", func() bool {
-		output = p.Output.String()
-		for _, line := range completeLines(output, finishedDecisionTickLine) {
-			if decisionStepLogTime(t, line, "tick_started").Equal(started) {
-				return true
-			}
-		}
-		return false
-	})
-	return output
-}
-
-func decisionStepLogTime(t *testing.T, line, key string) time.Time {
-	t.Helper()
-	value := decisionStepLogAttr(t, line, key)
-	parsed, err := time.Parse(time.RFC3339Nano, value)
-	if err != nil {
-		t.Fatalf("parse the %s of the candidate's line %q: %v", key, line, err)
-	}
-	return parsed
-}
-
-func decisionStepLogAttr(t *testing.T, line, key string) string {
-	t.Helper()
-	value, ok := logAttributes(line)[key]
-	if !ok {
-		t.Fatalf("the candidate's line has no %s: %q", key, line)
-	}
-	return value
 }
 
 func laneRead(ctx context.Context, p *dispatchProcess, path string) (time.Duration, error) {
@@ -627,5 +209,232 @@ func (s *laneReadStream) finish(t *testing.T, bound time.Duration) {
 	}
 	if bound > 0 && longest > bound {
 		t.Errorf("%s: longest read %s exceeded %s", s.p.url(s.path), longest, bound)
+	}
+}
+
+// The previous release serves an open document while this tree's migrations run. It reads the block
+// schema again at each change of the store and closes every document connection where what it serves
+// has changed, so a migration that changes that cuts off whoever types.
+//
+// The connection is judged once that server has read the store that the migrations left and has
+// finished with it. Its installer makes one pass after another, so a second read that has begun shows
+// that the pass of the first has ended, and a held lock on graph_nodes shows each read as it begins.
+func TestThisTreesMigrationsLeaveThePreviousReleasesDocumentConnectionsOpen(t *testing.T) {
+	t.Parallel()
+	b := unmigratedPair(t, openPreviousBuild(t))
+	dispatchSlots.reserve(t, 1)
+	previous := b.startPrevious(t, nil)
+	project := uniqueProjectKey(t, "OPEN")
+	previous.createProject(t, project, "Typing while a release migrates")
+	_, artifactID := createDocument(t, previous, project, "A document open while a release migrates", transitionRender)
+	editor := openPageEditor(t, previous, artifactID, b.previousPage(t), transitionRender)
+	before := servedSchemaMembers(t, previous)
+	requireOpen := func(when string) {
+		t.Helper()
+		select {
+		case <-editor.Ended:
+			t.Fatalf("%s, the %s has closed the document connection with code %d, and it serves the block schema that it served before the migrations",
+				when, b.previousName(), editor.CloseCode())
+		default:
+		}
+	}
+
+	b.migrateLane(t, b.executable)
+	b.awaitSchemaPass(t)
+	if changed := changedMembers(before, servedSchemaMembers(t, previous)); len(changed) > 0 {
+		testwait.Receive(t, "the "+b.previousName()+" to close the document connection for a block schema that changed: "+strings.Join(changed, "; "), editor.Ended)
+		t.Fatalf("this tree's migrations made the %s, still running, close the open document connection (code %d), and whoever types loses the cursor. "+
+			"It now serves these members of its block schema otherwise: %s. "+
+			"Let the migration raise `version` alone and leave each number that a running release serves: a build creates an element from the later of the store's number and its own in pmdoc/schema/blocks.json (pmdoc.Install), so a creation is put off there.",
+			b.previousName(), editor.CloseCode(), strings.Join(changed, "; "))
+	}
+	requireOpen("after this tree's migrations")
+	const typed = "typed while the release migrates"
+	replaceText(t, editor, transitionSeed, typed)
+	requireEditLands(t, previous, artifactID, typed+"\n", "after this tree's migrations")
+	requireOpen("after an edit that followed this tree's migrations")
+
+	const control = "types.callout.attributes.kind.creatable_since"
+	migrateSQL(t, b.database, `
+		with moved as (
+			update graph_nodes set attributes = jsonb_set(attributes, '{creatable_since}', to_jsonb($1::int))
+			where kind = 'attribute' and id = 'callout/kind' returning id
+		)
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select 'attribute', id, 'creatable_since', 'value', $1::int::text, now(), '{"kind":"system","id":"twobuild-control"}'::jsonb, 0, true from moved`,
+		b.previousManifest(t).Version+1)
+	testwait.Receive(t, "the control, a moved number that the "+b.previousName()+" serves, to close the document connection", editor.Ended)
+	if code := editor.CloseCode(); code != contracts.DocumentSchemaCloseCode {
+		t.Errorf("the control closed the document connection with code %d, want %d", code, contracts.DocumentSchemaCloseCode)
+	}
+	if changed := changedMembers(before, servedSchemaMembers(t, previous)); len(changed) != 1 || !strings.HasPrefix(changed[0], control+" ") {
+		t.Errorf("the control moved %s alone, and the %s serves these members otherwise: %q", control, b.previousName(), changed)
+	}
+}
+
+func (b *twoBuilds) awaitSchemaPass(t *testing.T) {
+	t.Helper()
+	b.awaitSchemaRead(t, "a read of the migrated block schema to begin")
+	b.awaitSchemaRead(t, "the pass of that read to end and the next read to begin")
+}
+
+func (b *twoBuilds) awaitSchemaRead(t *testing.T, what string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	holder, err := b.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `set local idle_in_transaction_session_timeout = 0`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.Exec(ctx, `lock table graph_nodes in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	migrateSQL(t, b.database, `select pg_notify($1, '')`, schemanodes.Channel)
+	testwait.Eventually(t, what+": the "+b.previousName()+"'s select of the highest attributes->>'version' of the block types, waiting for graph_nodes (schemanodes.Read at that release; where it reads them by another statement, this wait looks for the wrong one)", func() bool {
+		return migrateRead[bool](t, b.database, `select exists (
+			select from pg_locks held join pg_stat_activity reader on reader.pid = held.pid
+			where held.relation = 'public.graph_nodes'::regclass and not held.granted
+			and reader.datname = current_database()
+			and reader.query like '%attributes->>''version''%' and reader.query like '%block_type%'
+		)`)
+	})
+}
+
+func servedSchemaMembers(t *testing.T, p *dispatchProcess) map[string]string {
+	t.Helper()
+	var schema struct {
+		Version any `json:"version"`
+		Nodes   any `json:"nodes"`
+		Marks   any `json:"marks"`
+		Types   any `json:"types"`
+	}
+	getJSON(t, p, "/api/v2/block-schema", &schema)
+	members := map[string]string{}
+	var add func(path string, value any)
+	add = func(path string, value any) {
+		switch value := value.(type) {
+		case map[string]any:
+			for name, member := range value {
+				add(path+"."+name, member)
+			}
+		case []any:
+			for index, member := range value {
+				name := strconv.Itoa(index)
+				if object, ok := member.(map[string]any); ok && object["name"] != nil {
+					name = fmt.Sprint(object["name"])
+				}
+				add(path+"."+name, member)
+			}
+		default:
+			members[path] = fmt.Sprint(value)
+		}
+	}
+	add("version", schema.Version)
+	add("nodes", schema.Nodes)
+	add("marks", schema.Marks)
+	add("types", schema.Types)
+	if len(members) == 0 {
+		t.Fatal("the served block schema has no member to compare")
+	}
+	return members
+}
+
+func changedMembers(before, after map[string]string) []string {
+	var changed []string
+	for _, path := range slices.Sorted(maps.Keys(before)) {
+		if now, held := after[path]; !held {
+			changed = append(changed, path+" "+before[path]+" -> none")
+		} else if now != before[path] {
+			changed = append(changed, path+" "+before[path]+" -> "+now)
+		}
+	}
+	for _, path := range slices.Sorted(maps.Keys(after)) {
+		if _, held := before[path]; !held {
+			changed = append(changed, path+" none -> "+after[path])
+		}
+	}
+	return changed
+}
+
+// Two servers of the previous release serve an open document while this tree's migrations run, and
+// beside a server of this build after them. Such a server reads the block types again where a
+// change of one is announced and closes the document where what it serves has changed, so the
+// migrations announce none. Every server closes a page that may drop what a live server creates.
+func TestAnOpenPageOfThePreviousReleaseWritesThroughTheMigrationsAndBesideThisBuild(t *testing.T) {
+	t.Parallel()
+	b := unmigratedPair(t, openPreviousBuild(t))
+	b.heartbeat = quickFleetHeartbeat
+	dispatchSlots.reserve(t, 3)
+	old := [2]*dispatchProcess{b.startPrevious(t, nil), b.startPrevious(t, nil)}
+	project := uniqueProjectKey(t, "OPEN")
+	old[0].createProject(t, project, "Typing while a release rolls out")
+	page := b.documentSides(t)[0].page
+	var documents, texts [len(old)]string
+	var editors [len(old)]*docstest.Peer
+	for i, server := range old {
+		_, documents[i] = createDocument(t, server, project, fmt.Sprintf("Document %d, open while a release rolls out", i+1), transitionRender)
+		editors[i], texts[i] = openPageEditor(t, server, documents[i], page, transitionRender), transitionSeed
+	}
+	typed := func(when string) {
+		t.Helper()
+		for i, server := range old {
+			select {
+			case <-editors[i].Ended:
+				t.Fatalf("%s, server %d of the %s has closed its open document (code %d), and whoever types loses the cursor", when, i+1, b.previousName(), editors[i].CloseCode())
+			default:
+			}
+			next := "typed " + when
+			replaceText(t, editors[i], texts[i], next)
+			requireEditLands(t, server, documents[i], next+"\n", when)
+			texts[i] = next
+		}
+	}
+
+	announced := listenForChangedTypes(t, b.database)
+	b.migrateLane(t, b.executable)
+	if changes := announced(); changes > 0 {
+		for i := range old {
+			testwait.Receive(t, fmt.Sprintf("server %d of the %s to read the changed block types and close its open document", i+1, b.previousName()), editors[i].Ended)
+		}
+		t.Fatalf("this tree's migrations announced %d changes of the block types, and both servers of the %s closed their open documents (codes %d and %d): whoever types loses the cursor",
+			changes, b.previousName(), editors[0].CloseCode(), editors[1].CloseCode())
+	}
+	typed("after the migrations")
+
+	b.startCurrent(t, nil)
+	awaitAdmissionRecheck(t, old[:]...)
+	typed("beside a server of this build")
+}
+
+// listenForChangedTypes answers how many changes of the block types were announced since it began.
+func listenForChangedTypes(t *testing.T, db *store.Store) func() int {
+	t.Helper()
+	const mark = "twobuild_types_mark"
+	ctx := testwait.Context(t)
+	conn, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatalf("connect a listener: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	for _, channel := range []string{schemanodes.Channel, mark} {
+		if _, err := conn.Exec(ctx, "listen "+channel); err != nil {
+			t.Fatalf("listen on %s: %v", channel, err)
+		}
+	}
+	return func() int {
+		t.Helper()
+		migrateSQL(t, db, `select pg_notify($1, '')`, mark)
+		for heard := 0; ; heard++ {
+			notification, err := conn.WaitForNotification(ctx)
+			if err != nil {
+				t.Fatalf("wait for the mark after the migrations: %v", err)
+			}
+			if notification.Channel == mark {
+				return heard
+			}
+		}
 	}
 }

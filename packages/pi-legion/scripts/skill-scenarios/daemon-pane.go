@@ -145,9 +145,6 @@ func guidedPrompt(stateDir string, c supervise.Claim, repository ghrepo.Reposito
 func printPrompt(role claim.Role, root bool, repo, defaultBranch, guidanceFile string) error {
 	var guidance []byte
 	if guidanceFile != "" {
-		if !daemonHasKey("plan_guidance") {
-			return errors.New("this checkout's daemon has no key plan_guidance, so no launch of it carries a plan guidance")
-		}
 		var err error
 		if guidance, err = readPlanGuidance(guidanceFile); err != nil {
 			return err
@@ -179,30 +176,6 @@ func printPrompt(role claim.Role, root bool, repo, defaultBranch, guidanceFile s
 
 func deploymentRolesLine() string {
 	return "Legion's built-in step roles and their types: planner (planning), implementer (implementation), tester (testing), reviewer (review), acceptance (review); and a file .legion/roles/<role>.md of the issue's repository defines a role of its own."
-}
-
-const rigProductionCheck = claim.RoleTester
-
-func checksProduction() bool {
-	for _, key := range config.ConfigReference() {
-		if key.Name != "projects" {
-			continue
-		}
-		for _, nested := range key.Nested {
-			if nested.Path == "projects.<KEY>" && nested.Name == "production_check" {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func productionCheckLine(check claim.Role) string {
-	word := string(check)
-	if word == "" {
-		word = "off"
-	}
-	return "Production check: " + word + "."
 }
 
 type paneRequest struct {
@@ -381,9 +354,6 @@ func promptAddressing(project string, c supervise.Claim, repository ghrepo.Repos
 	}
 	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 		addressing += " " + daemon.DesignGateFragment(gates.Steps())
-	}
-	if c.Role == claim.RoleArchitect && checksProduction() {
-		addressing += " " + productionCheckLine(rigProductionCheck)
 	}
 	return addressing, nil
 }

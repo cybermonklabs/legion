@@ -1,0 +1,36 @@
+# nats-dispatch-ci-crossing-dropped: the reviewed rows of Dispatch's dispatch-ci durable say none of its four operations crosses out of CLIENTS, though CLIENTS' imports carry each at both steps.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/first-hold
+# must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/containment
+--- a/packages/envoy/natslayout/reviewed/supported-operations.json
++++ b/packages/envoy/natslayout/reviewed/supported-operations.json
+@@ -718,25 +718,25 @@
+     "kind": "dispatch",
+     "operation": "request",
+     "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.dispatch-ci",
+-    "crosses": true
++    "crosses": false
+   },
+   {
+     "kind": "dispatch",
+     "operation": "request",
+     "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci",
+-    "crosses": true
++    "crosses": false
+   },
+   {
+     "kind": "dispatch",
+     "operation": "request",
+     "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.dispatch-ci",
+-    "crosses": true
++    "crosses": false
+   },
+   {
+     "kind": "dispatch",
+     "operation": "ack",
+     "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.dispatch-ci.1.1.1.1.0",
+-    "crosses": true
++    "crosses": false
+   },
+   {
+     "kind": "dispatch",

@@ -71,13 +71,15 @@ func applyPatches(ctx context.Context, r *gitx.Repo, tree string, m manifest.Man
 			}
 			declared, err := r.ApplyPatch(ctx, preimage.tree, data)
 			if err != nil || !declared.Clean {
-				reason := fmt.Sprintf("the patch does not apply cleanly to its declared kind-transformed patches_base: %v", err)
-				if err == nil {
-					reason = "the patch does not apply cleanly to its declared kind-transformed patches_base: it conflicts at " + refuse.Paths(declared.Conflicted)
+				reason := "the patch does not apply cleanly to its declared kind-transformed patches_base: "
+				if err != nil {
+					reason += err.Error()
+				} else {
+					reason += "it conflicts at " + refuse.Paths(declared.Conflicted)
 				}
 				return "", &refuse.Refusal{Kind: "bad-move-map", Subject: m.ID + "/" + p,
 					Reason: reason,
-					Next:   "recreate the patch with git diff --full-index against the kind-transformed patches_base"}
+					Next:   "recreate the patch with git diff --full-index --binary against the kind-transformed patches_base"}
 			}
 			preimage.data, preimage.patched = data, declared.Tree
 			if i+1 < len(preimages) {
@@ -109,7 +111,7 @@ func applyPatches(ctx context.Context, r *gitx.Repo, tree string, m manifest.Man
 			renames, err = patchRenames(ctx, r, preimage, merged)
 			if err != nil {
 				return "", &refuse.Refusal{Kind: "bad-move-map", Subject: m.ID + "/" + p, Reason: err.Error(),
-					Next: "recreate the patch with git diff --full-index against the kind-transformed patches_base"}
+					Next: "recreate the patch with git diff --full-index --binary against the kind-transformed patches_base"}
 			}
 			for k := range side.state.Conflicts {
 				c := &side.state.Conflicts[k]

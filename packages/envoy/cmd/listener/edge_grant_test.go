@@ -57,7 +57,7 @@ func TestAnEdgeListenerLeavesTheAgentWakeToTheSharedListeners(t *testing.T) {
 	absent := "ses_edge_absent_" + id.New()
 	item := listenerTestEnvelope(contracts.LegacyAgentSubject(absent), "edge-wake-"+id.New())
 
-	coreNATSDeliveryHandler(edge)(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+	coreNATSDeliveryHandler(edge)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
 	nothingHeardBefore(t, wakes, "a wake report from the edge, whose grant may not publish "+bus.LegionWakeTopic)
 	body := metricsBody(t, harness)
 	if got := counterValue(t, body, deliveredSeries("wake_left_to_shared")); got != 1 {
@@ -122,10 +122,15 @@ func TestAnEdgeListenerKeepsNoRoleMessageAndHandsNoKeptLaneOver(t *testing.T) {
 	if cursor, err := harness.client.ReadKeptRoleCursor(ctx, role); err != nil || cursor.Sequence != 0 {
 		t.Fatalf("role %s's drain cursor after the handover of the edge's claim is %+v (%v), want none written", role, cursor, err)
 	}
-	select {
-	case <-startKeptRoleSweep(ctx, edge, time.Hour, 0):
-	default:
-		t.Fatal("the edge started a sweep of the kept role lanes")
+	for what, done := range map[string]<-chan struct{}{
+		"a sweep of the kept role lanes":           startKeptRoleSweep(ctx, edge),
+		"a loop of walks over the kept role lanes": startKeptRoleWalks(ctx, edge, time.Hour, 0),
+	} {
+		select {
+		case <-done:
+		default:
+			t.Fatalf("the edge started %s", what)
+		}
 	}
 	otherItem := listenerTestEnvelope(contracts.RoleTopicPrefix+other, "edge-kept-keep-"+id.New())
 	if _, err := keepForNextHolder(edge, other, otherItem, bus.Keep{}); !errors.Is(err, errEdgeKeepsNothing) {

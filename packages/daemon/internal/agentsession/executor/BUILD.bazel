@@ -106,6 +106,7 @@ go_test(
     services = ["postgres"],
     shared_inner = True,
     deps = [
+        "//packages/daemon/internal/agentsession/credentialtest/identityprobe",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/reaper",
         "//packages/daemon/internal/agentsession/sessionlog",

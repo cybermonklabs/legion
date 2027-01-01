@@ -1,6 +1,9 @@
+//go:build testhooks
+
 package pmdoc
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -137,4 +140,48 @@ func TestWaitingOpenersFindTheBlockAsItsMarkdownIsWrittenAndRendered(t *testing.
 		check(t, "ask", "")
 		check(t, "poll", "")
 	})
+}
+
+// A scan that installs overtake reads every line under one schema, so it finds each block that
+// waits on a person under that schema and none that waits under the other.
+func TestAQuestionBlockScanReadsItsLinesUnderOneSchema(t *testing.T) {
+	poll, err := WaitingCopySchemaForTest("poll")
+	if err != nil {
+		t.Fatalf("make poll the waiting type: %v", err)
+	}
+	askAndPoll, err := BothWaitingSchemaForTest("poll")
+	if err != nil {
+		t.Fatalf("make ask and poll the waiting types: %v", err)
+	}
+	useTestBlockSchema(t, poll)
+	pollWaits := active.Load()
+	useTestBlockSchema(t, askAndPoll)
+	bothWait := active.Load()
+	const each = 4000
+	var markdown strings.Builder
+	for index := range each {
+		fmt.Fprintf(&markdown, ":::ask{#a%d}\nShip it?\n:::\n\n:::poll{#p%d}\nShip it?\n:::\n\n", index, index)
+	}
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				pollWaits.install()
+				bothWait.install()
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-stopped
+	}()
+	for range 20 {
+		if found := len(QuestionBlocks(markdown.String())); found != each && found != 2*each {
+			t.Fatalf("a scan that installs overtook found %d blocks that wait on a person, want the %d polls or all %d blocks", found, each, 2*each)
+		}
+	}
 }

@@ -139,6 +139,7 @@ func TestTheControllerStopsAnAgentAndRetriesIt(t *testing.T) {
 }
 
 func TestTheControllerStopsTheArchitectOfABacklogOrDoneRoot(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		at     phase.Phase
@@ -202,6 +203,7 @@ var agentDoorActions = []agentDoorAction{
 	{"retry", "/legion/v1/agents/retry", retryOp},
 	{"compact", "/legion/v1/claims/compact", compactOp},
 	{"fresh_session", "/legion/v1/claims/fresh-session", freshSessionOp},
+	{"cancel_turn", cancelTurnPath, cancelTurnOp},
 }
 
 func treeArchitect(t *testing.T, h *harness) liveClaim {
@@ -231,6 +233,7 @@ func TestAnArchitectsGrantIsRefusedAtEveryAgentDoor(t *testing.T) {
 		"retry":         stopped,
 		"compact":       readyImplementer,
 		"fresh_session": readyImplementer,
+		"cancel_turn":   readyImplementer,
 	}
 	if len(agents) != len(agentDoorActions) {
 		t.Fatalf("the test names an agent for %d actions, want one for each of the door's %d", len(agents), len(agentDoorActions))

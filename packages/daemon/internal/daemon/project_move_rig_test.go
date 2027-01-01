@@ -145,7 +145,19 @@ func (r *idleWakeRig) releaseArgs(flags ...string) []string {
 func (r *idleWakeRig) projectRelease(binary string, flags ...string) (idleRigCommand, api.ProjectReleaseResponse) {
 	r.t.Helper()
 	r.awaitReportsSinceLastTurn()
-	ran := r.legion(binary, r.releaseArgs(flags...)...)
+	args := r.releaseArgs(flags...)
+	var ran idleRigCommand
+	if slices.Contains(flags, "--dry-run") {
+		ran = r.legion(binary, args...)
+	} else {
+		before, _ := r.releaseNow()
+		done := make(chan idleRigCommand, 1)
+		go func() { done <- legionRun(binary, args...) }()
+		r.reportOnceRecorded(before.ID, func() bool { return len(done) > 0 })
+		if ran = <-done; ran.err != nil {
+			r.t.Fatalf("run legion %s: %v", strings.Join(args, " "), ran.err)
+		}
+	}
 	var release api.ProjectReleaseResponse
 	if err := json.Unmarshal([]byte(ran.stdout), &release); err != nil {
 		r.t.Fatalf("legion project release %s exited %d printing %q (stderr %q), which is no release: %v",
@@ -176,14 +188,24 @@ func (r *idleWakeRig) claimsByToken() map[claim.Token]api.OperatorClaim {
 type idleRigStart struct {
 	id      int64
 	issue   string
+	launch  *idleRigTaskLaunch
 	request record.SuperviseRequest
+}
+
+type idleRigTaskLaunch struct {
+	task    string
+	attempt string
+	number  int64
 }
 
 const idleRigStartsTable = "idle_rig_outbox_starts"
 
+const idleRigLaunchesTable = "idle_rig_task_launches"
+
 type startWatcher struct {
-	pool  *store.Pool
-	floor int64
+	pool   *store.Pool
+	floor  int64
+	bottom int64
 }
 
 func (r *idleWakeRig) watchStarts() *startWatcher {
@@ -200,6 +222,14 @@ func (r *idleWakeRig) watchStarts() *startWatcher {
 				begin insert into ` + idleRigStartsTable + ` (id, issue, payload) values (new.id, new.issue, new.payload); return null; end $$`,
 			`create trigger idle_rig_record_start after insert on outbox for each row
 				when (new.kind = 'supervise' and new.payload->>'op' = 'start') execute function idle_rig_record_start()`,
+			`create table ` + idleRigLaunchesTable + ` (id bigint not null, issue text not null, claim_token text not null,
+				task_key text not null, attempt uuid not null, launch bigint not null)`,
+			`create function idle_rig_record_task_launch() returns trigger language plpgsql as $$
+				begin insert into ` + idleRigLaunchesTable + ` (id, issue, claim_token, task_key, attempt, launch)
+					values (nextval(pg_get_serial_sequence('outbox', 'id')::regclass), new.issue, new.claim_token, new.task_key, new.attempt, new.launch);
+					return null; end $$`,
+			`create trigger idle_rig_record_task_launch after insert on task_agent_launches for each row
+				execute function idle_rig_record_task_launch()`,
 		} {
 			if _, err := tx.Exec(ctx, statement); err != nil {
 				return err
@@ -208,13 +238,40 @@ func (r *idleWakeRig) watchStarts() *startWatcher {
 		return nil
 	})
 	if err != nil {
-		r.t.Fatalf("make the record of the outbox's start rows: %v", err)
+		r.t.Fatalf("make the record of the outbox's start rows and the task launches: %v", err)
 	}
 	w := &startWatcher{pool: r.pool}
 	if err := r.pool.QueryRow(ctx, `select coalesce(max(id), 0) from `+idleRigStartsTable).Scan(&w.floor); err != nil {
 		r.t.Fatalf("read the newest start row recorded: %v", err)
 	}
+	if err := r.pool.QueryRow(ctx, `select coalesce(max(id), 0) from `+idleRigLaunchesTable).Scan(&w.bottom); err != nil {
+		r.t.Fatalf("read the newest task launch recorded: %v", err)
+	}
 	return w
+}
+
+func (w *startWatcher) launched() (map[string][]idleRigStart, error) {
+	rows, err := w.pool.Query(context.Background(),
+		`select id, issue, claim_token, task_key, attempt::text, launch from `+idleRigLaunchesTable+` where id > $1 order by id`, w.bottom)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byRole := map[string][]idleRigStart{}
+	for rows.Next() {
+		start := idleRigStart{launch: &idleRigTaskLaunch{}}
+		var token string
+		if err := rows.Scan(&start.id, &start.issue, &token, &start.launch.task, &start.launch.attempt, &start.launch.number); err != nil {
+			return nil, err
+		}
+		_, agent, named := claim.Token(token).Cut()
+		if !named {
+			return nil, fmt.Errorf("the task launch %d names the claim %q, which is no role's", start.id, token)
+		}
+		start.request.Role = claim.Role(agent)
+		byRole[idleRigKey(start.issue, string(agent))] = append(byRole[idleRigKey(start.issue, string(agent))], start)
+	}
+	return byRole, rows.Err()
 }
 
 func (w *startWatcher) seen() (map[string][]idleRigStart, error) {
@@ -269,6 +326,32 @@ func (r *idleWakeRig) deleteEverySandboxByHand(cluster *issueSandboxAPI) []strin
 type idleRigOutboxRow struct {
 	attempts  int
 	lastError string
+}
+
+func (r *idleWakeRig) superviseRows(issue string) []idleRigStart {
+	r.t.Helper()
+	listed, err := r.pool.Query(context.Background(),
+		`select id, payload::text from outbox where issue = $1 and kind = $2 order by id`, issue, string(record.OutboxKindSupervise))
+	if err != nil {
+		r.t.Fatalf("read the supervise rows of %s: %v", issue, err)
+	}
+	defer listed.Close()
+	var rows []idleRigStart
+	for listed.Next() {
+		row := idleRigStart{issue: issue}
+		var payload string
+		if err := listed.Scan(&row.id, &payload); err != nil {
+			r.t.Fatalf("read a supervise row of %s: %v", issue, err)
+		}
+		if err := json.Unmarshal([]byte(payload), &row.request); err != nil {
+			r.t.Fatalf("decode the supervise row %d of %s: %v", row.id, issue, err)
+		}
+		rows = append(rows, row)
+	}
+	if err := listed.Err(); err != nil {
+		r.t.Fatalf("read the supervise rows of %s: %v", issue, err)
+	}
+	return rows
 }
 
 func (r *idleWakeRig) outboxRowsOf(issue string, kind record.OutboxKind) []idleRigOutboxRow {

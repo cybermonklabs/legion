@@ -15,6 +15,7 @@ import {
   issueFieldWrite,
   newerWriteOf,
   pickLabel,
+  pickPresses,
   pickRequest,
   sameField,
   waitingMoveOf,
@@ -22,6 +23,7 @@ import {
 
 export interface IssueFieldWrite<Value> {
   code: string | undefined;
+  discard: (() => void) | undefined;
   error: string | undefined;
   failed: boolean;
   pending: boolean;
@@ -57,8 +59,6 @@ function picksOf(writes: Writes, of: Pick<IssueFieldPick, "field" | "issueKey">)
     return pick !== undefined && sameField(pick.detail, of) ? [pick] : [];
   });
 }
-
-const pickPresses = new WeakMap<IssueFieldPick, WritePress>();
 
 export function pickPressesOf(
   writes: Writes,
@@ -240,6 +240,7 @@ export function useIssueFieldWrite<F extends IssueField>(
       : undefined;
   return {
     code: shownRefusal?.refusal instanceof ApiError ? shownRefusal.refusal.code : undefined,
+    discard: shownRefusal === undefined ? undefined : () => report(undefined),
     error: stoppedText ?? shownRefusal?.refusal.message,
     failed: shownRefusal !== undefined,
     pending: out > 0,

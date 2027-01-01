@@ -1,0 +1,15 @@
+# nats-visible-event-of-no-project-not-cut: a direct message goes out with the names of agents and sessions that its reader may not see.
+# package: ./internal/visible/
+# must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/direct-message-by-a-hidden-agent
+# must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/direct-message-through-another-session
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -271,7 +271,7 @@
+ 		worst = max(worst, reader.seesEvery(private))
+ 	}
+ 	var event *eventFacts
+-	if text.Event != nil {
++	if text.Event != nil && !ofNone {
+ 		event = &eventFacts{owner: text.Owner, undelivered: text.UndeliveredProjects(frameprojects.Reader{Session: reader.Session, Replaced: reader.Replaced}), cut: func(by frameprojects.Reader) ([]byte, bool, error) {
+ 			shown, err := copyrules.Cut(text, by)
+ 			if shown == nil {

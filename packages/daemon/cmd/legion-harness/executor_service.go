@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/driver"
@@ -68,7 +69,8 @@ func serveExecutor(ctx context.Context, log *sessionlog.PG, ex *executor.Executo
 		return executorRegistration{}, err
 	}
 	logger.Info("legion-harness executor: serving", "id", id, "url", url, "incarnation", incarnation)
-	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	var unused unusedConns
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, ConnState: unused.track}
 	failed := make(chan error, 2)
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -120,6 +122,9 @@ func serveExecutor(ctx context.Context, log *sessionlog.PG, ex *executor.Executo
 	}()
 	return executorRegistration{url: url, failed: failed, stop: func() {
 		finish()
+		if ex.Err() != nil {
+			unused.close()
+		}
 		<-renewed
 		<-stopped
 		bound, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -156,5 +161,36 @@ func stopExecutorCalls(ctx context.Context, log *sessionlog.PG, client executor.
 		if err != nil && ctx.Err() == nil {
 			logger.Warn("executor still owes a tool stop", "id", id, "session", stop.Session, "call", stop.Call, "error", err)
 		}
+	}
+}
+
+type unusedConns struct {
+	mu     sync.Mutex
+	conns  map[net.Conn]struct{}
+	closed bool
+}
+
+func (u *unusedConns) track(conn net.Conn, state http.ConnState) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	switch {
+	case state != http.StateNew:
+		delete(u.conns, conn)
+	case u.closed:
+		_ = conn.Close()
+	default:
+		if u.conns == nil {
+			u.conns = make(map[net.Conn]struct{})
+		}
+		u.conns[conn] = struct{}{}
+	}
+}
+
+func (u *unusedConns) close() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.closed = true
+	for conn := range u.conns {
+		_ = conn.Close()
 	}
 }

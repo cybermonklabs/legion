@@ -1,0 +1,30 @@
+# nats-session-path-link-read-before-the-lock: the path and its link are read before the session's row is held, so a move and a new link at once are both made.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAMoveAndANewLinkAtOnceMeetAtTheSessionsRow/the-move-first
+# must fail: TestAMoveAndANewLinkAtOnceMeetAtTheSessionsRow/the-new-link-first
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -126,15 +126,15 @@
+ }
+ 
+ func (s Store) judge(ctx context.Context, tx pgx.Tx, rules Rules, r ChangeRequest) (verdict, error) {
+-	now, err := s.lockAndTakeTheTime(ctx, tx, r.Session)
+-	if err != nil {
+-		return verdict{}, err
+-	}
+-	newest, err := s.newestChange(ctx, tx, r.Session)
+-	if err != nil {
+-		return verdict{}, err
+-	}
+ 	row, found, err := s.storedPath(ctx, tx, r.Session, "")
++	now, lockErr := s.lockAndTakeTheTime(ctx, tx, r.Session)
++	if lockErr != nil {
++		return verdict{}, lockErr
++	}
++	newest, newestErr := s.newestChange(ctx, tx, r.Session)
++	if newestErr != nil {
++		return verdict{}, newestErr
++	}
+ 	path, link := row.path, row.link
+ 	if err == nil && !found {
+ 		path, link, err = withoutARow(newest)

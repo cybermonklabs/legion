@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -237,7 +238,11 @@ func (rev revisions) applyPatch(text string, out io.Writer) error {
 			report = append(report, "R "+op.path+" -> "+op.moveTo)
 		}
 	}
-	order := sortedKeys(files)
+	order := make([]string, 0, len(files))
+	for path := range files {
+		order = append(order, path)
+	}
+	slices.Sort(order)
 	changes := make([]fileChange, 0, len(files))
 	for _, path := range order {
 		if f := files[path]; f.touched && !f.remove {

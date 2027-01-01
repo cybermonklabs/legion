@@ -35,7 +35,7 @@ import { withIssuePage } from "./issue-page-option";
 import { issueHeader } from "./issue-page-p";
 import { answerTo, outage, pendingWrites, watchWrites } from "./keyed-writes";
 import { stopTrying } from "./pick-writes";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { safariPress } from "./safari-press";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, type Route, test } from "./test";
@@ -57,7 +57,7 @@ const changesReason = [
 ].join("\n");
 const approvalRefusal =
   "Dispatch refused this approval, because 1 text breaks the form of The Spec.";
-const CARD_WIDTH = READING_PANE_WIDTH - 180;
+const CARD_WIDTH = PHONE_LAYOUT_WIDTH;
 const agent = { actor: { id: cliSession, kind: "session" as const }, as: "agent" as const };
 
 function spec(statement: string): string {
@@ -356,15 +356,17 @@ test("the person's Approve in the Inbox's reading column of a broken statement u
     await expect(alert).toHaveCount(1);
     await expect(alert).toContainText(approvalRefusal);
     await expect(alert).toContainText(findingLine);
-    await expect(approve).toBeFocused();
-    await pane.getByRole("button", { exact: true, name: "Request changes" }).click();
-    const dialog = page.getByRole("dialog", { name: "Request changes" });
-    await expect(dialog.getByLabel("Reason")).toHaveValue(changesReason);
+    const sendChanges = pane.getByRole("button", {
+      exact: true,
+      name: "Send request for changes",
+    });
+    await expect(sendChanges).toBeFocused();
+    await expect(pane.getByLabel("Reason (required)")).toHaveValue(changesReason);
     expect(sent.map(({ input }) => input)).toEqual([
       expect.objectContaining({ selected: ["Approve"] }),
     ]);
 
-    await dialog.getByRole("button", { exact: true, name: "Request changes" }).click();
+    await sendChanges.click();
     await expect
       .poll(async () => (await getAsk(askId, { login: "alice" })).ask)
       .toMatchObject({
@@ -837,7 +839,7 @@ test("header kept Approve refused after the reader moved: body keeps the focus @
     const spec = await getArtifact(tree.header.primary_artifact_id);
     const review = {
       label: `Approval on ${spec.name}`,
-      path: `/api/v1/artifacts/${tree.header.primary_artifact_id}/reviews`,
+      path: `/api/v1/artifacts/${spec.id}/versions/${spec.approval?.latest_version}/reviews`,
     };
     await page.setViewportSize({ height: 900, width: 1440 });
     await withIssuePage(page.context(), "alice");
@@ -876,7 +878,7 @@ test("header kept Approve refused as the reader stays: Approve takes the focus @
     const spec = await getArtifact(tree.header.primary_artifact_id);
     const review = {
       label: `Approval on ${spec.name}`,
-      path: `/api/v1/artifacts/${tree.header.primary_artifact_id}/reviews`,
+      path: `/api/v1/artifacts/${spec.id}/versions/${spec.approval?.latest_version}/reviews`,
     };
     await page.setViewportSize({ height: 900, width: 1440 });
     await withIssuePage(page.context(), "alice");
@@ -1090,7 +1092,7 @@ test("the person's note survives a refused Approve: the field holds Dispatch's r
 });
 
 // SLOW(>=2s): three cold `bun` starts of the real `dispatch` command around the Inbox and two refused answers.
-test("the Inbox card's reason field at 390 px shows a refusal of three findings whole, and stops a refusal of twenty-five at half the window", async ({
+test("the Inbox card's reason field at 390 px shows a refusal of three findings whole, and stops a refusal of twenty-five at 40% of the window", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -1118,12 +1120,12 @@ test("the Inbox card's reason field at 390 px shows a refusal of three findings 
         const shape =
           fit.held <= fit.shown
             ? "whole"
-            : Math.abs(fit.tall - fit.window / 2) <= 1
-              ? "stops at half the window"
-              : "scrolls under half the window";
+            : Math.abs(fit.tall - fit.window * 0.4) <= 1
+              ? "stops at 40% of the window"
+              : "scrolls at another height";
         return `${shape}: ${fit.held} px of text, a field of ${fit.shown} px, a window of ${fit.window} px`;
       };
-      await expect.poll(measured).toMatch(whole ? /^whole:/ : /^stops at half the window:/);
+      await expect.poll(measured).toMatch(whole ? /^whole:/ : /^stops at 40% of the window:/);
     }
   });
 });

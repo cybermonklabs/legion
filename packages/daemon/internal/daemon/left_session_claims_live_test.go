@@ -207,17 +207,15 @@ func (r *leftSessionClaimsLive) personsClaimStays() {
 	}
 	r.note("read back: GET /legion/v1/issues/%s/record answers %s", root.Key, read)
 
-	deadline := time.Now().Add(liveSettle)
-	for {
-		if holds := r.dispatchHolder(root.Key); holds == nil || *holds != leftClaimsPerson {
+	var holds *scratchActor
+	var releases []string
+	if testwait.Holds(liveSettle, 250*time.Millisecond, func() bool {
+		holds, releases = r.dispatchHolder(root.Key), r.claimEvents(root.Key, "issue.released")
+		return holds == nil || *holds != leftClaimsPerson || len(releases) != 0
+	}) {
+		if holds == nil || *holds != leftClaimsPerson {
 			r.fails("claim-stays", "Dispatch shows %s's claim held by %+v once the release ran, want the person's %s to stay", root.Key, holds, holder)
 		}
-		if !time.Now().Before(deadline) {
-			break
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
-	if releases := r.claimEvents(root.Key, "issue.released"); len(releases) != 0 {
 		r.fails("claim-stays", "Dispatch's events of %s hold %v, want no issue.released of the person's claim", root.Key, releases)
 	}
 	line := r.claimedBy(root.Key)
@@ -255,13 +253,10 @@ func (r *leftSessionClaimsLive) rootInPlanning(root scratchIssue, session string
 	settled(t, r.d, "admit "+root.Key+" into a slot", func(s api.State) bool { return slices.Contains(s.Admission.Active, root.Key) })
 	architect := r.architectToken(root.Key)
 	testwait.Eventually(t, "the daemon to launch the architect of "+root.Key, func() bool { return r.launches(string(architect)) > 0 })
-	secret := r.bringUp(lastLaunch(t, r.rt, architect), session)
+	r.bringUp(lastLaunch(t, r.rt, architect), session)
 	awaitDispatchStatus(t, r.baseURL, root.Key, "in_progress")
-	grant := sessionGrants(t, r.d, session, secret, root.Key)
-	if status, answer := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: grant(), Issue: root.Key, ArtifactID: root.PrimaryArtifactID, Version: 1,
-	}, false); status != http.StatusOK {
-		t.Fatalf("the architect's design-gate registration on %s = %d; body %s", root.Key, status, answer)
+	if err := registerGateFact(t.Context(), r.apply, r.baseURL, r.scratch.token, root.Key, record.DesignStepSpec, root.PrimaryArtifactID, 1); err != nil {
+		t.Fatalf("the design-gate registration on %s: %v", root.Key, err)
 	}
 	settled(t, r.d, "start the planning of "+root.Key+" once its architect registered its design", func(s api.State) bool {
 		return s.Issues[root.Key].Phase == phase.Planning

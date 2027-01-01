@@ -24,7 +24,7 @@ const (
 	planted2 = "--output=x"
 )
 
-//nolint:paralleltest // t.Setenv puts the stand-in git first on the test process's PATH, where execute's exec.CommandContext looks git up, and two rows move the process's working directory (t.Chdir).
+//nolint:paralleltest // t.Setenv puts the stand-in git first on the test process's PATH, where GitCommand.Run's exec.CommandContext looks git up, and two rows move the process's working directory (t.Chdir).
 func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 	git := newStandInGit(t)
 	sha := strings.Repeat("a", 40)
@@ -52,6 +52,17 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 		name string
 		run  func(t *testing.T)
 	}{
+		{"ancestry.go/storedAncestry/merge-base --is-ancestor", func(t *testing.T) {
+			git.refusedBeforeGit(t,
+				refusal{path: "/v1/ancestry", body: AncestryRequest{Repo: planted + "/r", Ancestor: sha, Commit: sha}},
+				refusal{path: "/v1/ancestry", body: AncestryRequest{Repo: "o/r", Ancestor: planted, Commit: sha}},
+				refusal{path: "/v1/ancestry", body: AncestryRequest{Repo: "o/r", Ancestor: sha, Commit: planted}},
+			)
+			r := argvClone(t)
+			git.plant(t)
+			_ = r.storedAncestry(t.Context(), planted, planted2)
+			afterMarker(t, git.calls(t), "merge-base", planted, planted2)
+		}},
 		{"gitrepo.go/execute/-c remote.origin.url", func(t *testing.T) {
 			git.refusedBeforeGit(t, slices.Concat(atBase(planted+"/r", sha), atBase("o/"+planted, sha))...)
 		}},

@@ -117,7 +117,10 @@ func wantClaimView(t *testing.T, where string, view map[string]any, stored super
 }
 
 func TestEveryClaimSurfaceServesTheClaimWordsFromTheEntryAndTheStoredStateBelowIt(t *testing.T) {
-	states := claimStates(t)
+	t.Parallel()
+	// A later entry's state is served by that entry's own test: exhausted by claims-exhausted
+	// (contract_20261231051937_claims-exhausted_test.go), which no architect reaches.
+	states := slices.DeleteFunc(claimStates(t), func(state supervise.ClaimState) bool { return state == supervise.StateExhausted })
 	if len(states) != len(wordOfStoredState) {
 		t.Fatalf("read the claim states %q from the supervise package, want the %d this test names a word for", states, len(wordOfStoredState))
 	}
@@ -188,6 +191,7 @@ func jsonBytes(t *testing.T, value any) []byte {
 }
 
 func TestTheStateLaneServesAClaimsWordAndInTurnFromTheEntryAndTheStoredStateBelowIt(t *testing.T) {
+	t.Parallel()
 	claimMove := func(old, moved string) stateevent.FieldChange {
 		return stateevent.FieldChange{Field: stateevent.FieldClaim, Role: claim.RoleImplementer, Old: json.RawMessage(old), New: json.RawMessage(moved)}
 	}

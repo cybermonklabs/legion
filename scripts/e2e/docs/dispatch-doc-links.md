@@ -17,6 +17,9 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
 
 `<P>` is the commit production's `/healthz` names, and `<B>` the commit of `main` the change started from.
 For the check, the checkout the script runs from is at `<P>` too, so the driver is the one read at `<P>`, and both runs take its bytes.
+Head runs require native link destinations.
+The driver accepts the legacy form when complete Git history places the built head before native links and neither run draws native destinations.
+Generate the base ledger with the same driver version as the head.
 The script reaches no deployed server: the stack, its fixtures and every write the steps make are the run's own.
 
 ## What a run does
@@ -32,6 +35,7 @@ Each item names a step of the run, then what it does.
 - The run
 
   `bun install --frozen-lockfile` in the tree, then, from the tree's `packages/dispatch`, `bun run build:contracts`, `bun --bun run build:web` and `bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 --output=<out>/playwright e2e/doc-links.e2e.ts`, with `DOC_LINKS_MODE`, `DOC_LINKS_OUT`, `DOC_LINKS_COMMIT` (the resolved commit) and, in head mode, `DOC_LINKS_BASE`.
+  The script sets `DOC_LINKS_LEGACY_HEAD` for the driver from the built head's Git history.
   The explicit `--bun` builds even an older tree's dashboard on Bun, while Playwright keeps its Node runtime.
   That builds the contracts, the SPA and the Dispatch server of the tree, and starts one stack with a Postgres of its own from `DISPATCH_E2E_PG_BIN`.
   Before it, the script drops every other `DISPATCH_E2E_*`, `PLAYWRIGHT_BASE_URL`, `DATABASE_URL` and `DOC_LINKS_*` the shell exports, and prints each name it drops: each would point the suite at a server, a database or a harness the run did not start.
@@ -60,7 +64,7 @@ A clone made with `--depth 1` lacks the base commit; `git fetch --depth=1 origin
 
 ## Where it runs
 
-Run it in a `builds-linux` Job that requests at least 4 CPU, never in an issue pod.
+Run it in a Linux build Job that requests at least 4 CPU, never in an issue pod.
 Step (4) bounds each title at 5 s after the held reads are released, and on 1 CPU that bound measures the machine more than the build.
 Run both modes in the same Job, the base first.
 The script records the CPU the run had (`nproc` and the cgroup's `cpu.max`), not the Job's request: record the Job and its CPU request beside `summary.json`.
@@ -80,6 +84,7 @@ Everything goes in `--out`.
 - `run.stdout` and `run.stderr`
 
   the e2e run's output; `run.stderr` holds the stack's server log, with each request's access-log line.
+  The summary reads that line by its members' names in either form the built tree's server writes it: the JSON object whose `message` is `dispatch: request`, or, for a tree older than that form, slog's text line whose `msg` is.
 
 - `install.log`
 

@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -74,7 +75,7 @@ func newLivenessRig(t *testing.T, capacity int, latency, longest time.Duration, 
 	a.UseOwedPassTimer(r.w.owedPasses)
 	r.w.useRankWake()
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := a.Reconcile(ctx, tx, nil, 0, intake.DispatchConsumerPosition{})
+		_, err := a.Reconcile(ctx, tx, nil, intake.NoBarrier(), intake.DispatchConsumerPosition{})
 		return err
 	}); err != nil {
 		t.Fatalf("boot the liveness rig: %v", err)
@@ -128,9 +129,14 @@ func (r *livenessRig) apply(source, id string, fact intake.Fact) {
 
 func (r *livenessRig) publish(key, typ string, changed ...string) {
 	r.t.Helper()
+	r.publishBy(key, typ, busPerson, changed...)
+}
+
+func (r *livenessRig) publishBy(key, typ string, actor map[string]any, changed ...string) {
+	r.t.Helper()
 	issue := r.board.issue(key)
 	r.eventID++
-	raw := busEvent{ID: r.eventID, Key: key, Type: typ, Seq: issue.seq, Actor: busPerson, At: r.clock.Now(), Payload: map[string]any{
+	raw := busEvent{ID: r.eventID, Key: key, Type: typ, Seq: issue.seq, Actor: actor, At: r.clock.Now(), Payload: map[string]any{
 		"key": key, "status": issue.status, "title": issue.title, "rank": issue.rank, "labels": []string{"legion"}, "parent": nil,
 		"resolved_repo": liveRepo, "changed": changed, "last_seq": issue.seq, "blocked_by": []string{}, "claim": nil,
 		"rank_revision": issue.revision,
@@ -181,14 +187,15 @@ func (r *livenessRig) rerank(key, rank string) {
 
 func (r *livenessRig) finish(key string) {
 	r.t.Helper()
+	r.closed[key] = true
+	r.logf("%s finishes", key)
+	r.apply("api", "close-"+key, intake.CloseRoot{Issue: key, Reason: "finished"})
 	r.board.change(key, func(i *livenessIssue) {
 		i.seq++
 		i.revision++
 		i.status = "done"
 	})
-	r.closed[key] = true
-	r.logf("%s finishes", key)
-	r.apply("api", "close-"+key, intake.CloseRoot{Issue: key, Reason: "finished"})
+	r.publishBy(key, "issue.closed", map[string]any{"kind": "session", "id": dispatch.DaemonSession(key)}, "status")
 	r.quiet()
 	r.check()
 }
@@ -414,7 +421,7 @@ func (b *livenessBoard) DeliveryRank(ctx context.Context, project string, return
 	return answer, err
 }
 
-func (b *livenessBoard) decide(project string, returned, starting, holding, waiting []string) *dispatch.RankDecision {
+func (b *livenessBoard) decide(project string, returned, starting, holding, waiting []string) *issues.DeliveryRankDecision {
 	ask := intake.RankAsk{Project: project, Returned: returned, Starting: starting, Holding: holding, Waiting: waiting}
 	d := testrank.Decision(ask, record.PriorityFirst, b.clock.Now(), func(key string) testrank.Issue {
 		return testrank.Issue{Rank: b.issues[key].rank, Seq: b.issues[key].seq}
@@ -435,7 +442,7 @@ func (b *livenessBoard) decide(project string, returned, starting, holding, wait
 	if err != nil {
 		panic(err)
 	}
-	var decision dispatch.RankDecision
+	var decision issues.DeliveryRankDecision
 	if err := json.Unmarshal(wire, &decision); err != nil {
 		panic(err)
 	}

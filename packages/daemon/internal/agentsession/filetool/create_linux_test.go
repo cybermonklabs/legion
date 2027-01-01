@@ -39,8 +39,6 @@ func failUnlinkIn(t target) syscallFault {
 
 const faultChildDeadline = 10 * time.Second
 
-// TestNewFileCreationCall logs the call that creates a new file here, so a run
-// in a sandbox shows whether it needs the link fallback.
 func TestNewFileCreationCall(t *testing.T) {
 	dir := t.TempDir()
 	d, err := os.Open(dir)
@@ -335,6 +333,8 @@ func injectFaults(t *testing.T, faults ...syscallFault) {
 		)
 	}
 	prog = append(prog, unix.SockFilter{Code: ret, K: unix.SECCOMP_RET_ALLOW})
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		t.Fatal(err)
 	}

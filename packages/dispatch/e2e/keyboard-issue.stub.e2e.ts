@@ -13,7 +13,15 @@ import { expect, type Page } from "@playwright/test";
 import { createIssue, createProject, patchIssue } from "./api";
 import { focusThePage } from "./issue-page-g";
 import { onBody, openIssue } from "./keyboard-issue";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
+
+const abortsUnanswered = knownMisses({
+  project: "stub",
+  request:
+    "PUT //stub/api/v1/me/documents/d0211aac-c2ce-4310-9e07-35c3c3d421ee/read body:2430f1a2ad2982d0067885488a4c89e21ad1d7c83b115ba8f1b20acc88dfaea8",
+  row: "the project List view roves with j/k and opens the focused row with Enter and o",
+});
 
 const listTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
@@ -27,6 +35,8 @@ const listTest = stubbed(async () => {
   await seed("Charlie");
   return { alpha: alpha.key, bravo: bravo.key, project: "CORE" };
 });
+
+listTest.use({ abortsUnanswered });
 
 const bandsTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });

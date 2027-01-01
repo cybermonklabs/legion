@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -82,6 +83,13 @@ func (st *stamper) read() {
 	}
 }
 
+func (st *stamper) first() time.Time {
+	st.read()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.stamps[0]
+}
+
 func (st *stamper) log() []byte {
 	st.read()
 	st.mu.Lock()
@@ -116,9 +124,11 @@ func startStagedHub(t *testing.T, prepare func() *stagedHub) *stagedHub {
 		h = prepare()
 		started := make([]*cmdtest.Process, 0, len(h.servers))
 		for _, s := range h.servers {
-			err := h.tryStart(t, s)
+			h.launch(t, s)
 			started = append(started, s.proc)
-			if err != nil {
+		}
+		for _, s := range h.servers {
+			if err := h.awaitStarted(t, s); err != nil {
 				return started, err
 			}
 		}
@@ -162,23 +172,21 @@ func (h *stagedHub) writeConf(t *testing.T, s *stagedServer, stage string) {
 	writeRouteServerConf(t, h.renders[stage], s.dir, "127.0.0.1", s.route, local)
 }
 
-func (h *stagedHub) start(t *testing.T, s *stagedServer) {
-	t.Helper()
-	require.NoError(t, h.tryStart(t, s))
-}
-
-func (h *stagedHub) tryStart(t *testing.T, s *stagedServer) error {
+func (h *stagedHub) launch(t *testing.T, s *stagedServer) {
 	t.Helper()
 	cmd := exec.Command(h.natsServer, s.args...)
 	cmd.Env = append(withoutRouteVars(os.Environ()), append(s.vars, "TZ=UTC")...)
-	s.startedAt = time.Now().UTC().Truncate(time.Second)
-	p := startLogged(t, s.name, cmd)
-	s.proc = p
-	s.stamps = stampOutput(p)
-	if err := awaitReady(t, s.name, p, listeningForRoutes(s.route)); err != nil {
-		return fmt.Errorf("%s did not start: %w\n%s", s.name, err, p.Output.String())
+	s.proc = startLogged(t, s.name, cmd)
+	s.stamps = stampOutput(s.proc)
+}
+
+func (h *stagedHub) awaitStarted(t *testing.T, s *stagedServer) error {
+	t.Helper()
+	if err := awaitReady(t, s.name, s.proc, listeningForRoutes(s.route)); err != nil {
+		return fmt.Errorf("%s did not start: %w\n%s", s.name, err, s.proc.Output.String())
 	}
-	out := p.Output.String()
+	s.startedAt = s.stamps.first().Truncate(time.Second)
+	out := s.proc.Output.String()
 	s.client = natsListenPort(t, out, "Listening for client connections on "+s.host+":")
 	s.monitor = natsListenPort(t, out, "Starting http monitor on "+s.host+":")
 	return nil
@@ -245,7 +253,8 @@ func (h *stagedHub) restart(t *testing.T, s *stagedServer) {
 	s.proc.WaitExit(t, "SIGKILL")
 	s.restarts++
 	time.Sleep(time.Second)
-	h.start(t, s)
+	h.launch(t, s)
+	require.NoError(t, h.awaitStarted(t, s))
 	h.awaitMesh(t)
 }
 
@@ -323,6 +332,8 @@ func (h *stagedHub) server(name string) *stagedServer {
 func (h *stagedHub) Cluster(context.Context) (routes.Cluster, error) {
 	return routes.Cluster{Context: "local", Server: "https://127.0.0.1"}, nil
 }
+
+func (h *stagedHub) Volumes(context.Context) ([]string, error) { return []string{"config"}, nil }
 
 func (h *stagedHub) Pods(context.Context) ([]routes.Pod, error) {
 	var pods []routes.Pod
@@ -662,6 +673,11 @@ func requireNoStrayReaches(t *testing.T, name, host string, port int) {
 	awaitAnswers(t, conn)
 	reader := bufio.NewReader(conn)
 	prefix, err := reader.Peek(1)
+	if errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) {
+		require.Contains(t, firstLine(t, own), named, "control: %s still greets a client at %s first", name, own)
+		t.Logf("a client at %s reaches a listener that closes without a greeting, not %s, which listens at %s", stray, name, own)
+		return
+	}
 	require.NoError(t, err, "the listener at %s sent no first byte. Whether it is %s is unknown", stray, name)
 	if prefix[0] == 0 {
 		frame, err := http2.NewFramer(nil, reader).ReadFrame()

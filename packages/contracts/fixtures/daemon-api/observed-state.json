@@ -131,7 +131,6 @@
     ],
     "instructions": "/etc/legion/deployment-instructions.md",
     "plan_guidance": "/etc/legion/plan-guidance.md",
-    "private_name_rules_file": "/etc/legion/private-names.toml",
     "worker_boot_timeout_seconds": 180,
     "worker_rpc_timeout_seconds": 8,
     "worker_stop_timeout_seconds": 30,
@@ -154,10 +153,6 @@
     "dispatch_token_broker": true,
     "projects": {
       "LEGION": {
-        "slack_channels": [
-          "C0123ABCD",
-          "C0123ABCE"
-        ],
         "memory": {
           "config_files": []
         },
@@ -173,7 +168,6 @@
         "deploys": []
       },
       "WIDGETS": {
-        "slack_channels": [],
         "memory": {
           "config_files": []
         },
@@ -207,18 +201,14 @@
       }
     },
     "linger_hours": 1.5,
-    "production_check_hours": 240,
+    "production_check_hours": 336,
     "pod_update_grace_minutes": 30,
-    "stalled_tree_notice_hours": 6,
     "goal_check_interval_minutes": 60,
-    "worker_silence_minutes": 45,
-    "worker_background_hours": 6,
     "pod_update_max_open_rounds": 6,
     "pod_update_rounds_per_minute": 2,
     "controller": "daemon",
-    "controller_turn_bound_minutes": 90,
     "controller_session_max_age_hours": 72,
-    "consumer_names": "fresh",
+    "consumer_names": "fixed",
     "capabilities": {
       "decided": {
         "pool-capacity": "the pool is sized by hand for the admission cap"

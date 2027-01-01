@@ -1,0 +1,3 @@
+v1 v2 GITHUB_UNREADABLE 502, v1 GITHUB_UNREADABLE 502	502	application/json	{}	{"code":"GITHUB_UNREADABLE","error":"m"}
+v2 problem v2 GITHUB_UNREADABLE 502, v1 GITHUB_UNREADABLE 502	502	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#github_unreadable","title":"Bad Gateway","status":502,"detail":"m","code":"GITHUB_UNREADABLE","error":"m"}
+v2 v2 GITHUB_UNREADABLE 502, v1 GITHUB_UNREADABLE 502	502	application/json	{}	{"code":"GITHUB_UNREADABLE","error":"m"}

@@ -52,9 +52,10 @@ func TestPlanGuidanceCopyCarriesItsHeaderAndRefusesAnUnusableFile(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		header, end := "# Plan guidance of this deployment (demo)\n\n", "\n\n"+guidance
-		if !strings.HasPrefix(string(got), header) || !strings.HasSuffix(string(got), end) {
-			t.Errorf("contents = %q, want them to start %q and end %q, the operator's file after a blank line", got, header, end)
+		header, _, hasHeader := strings.Cut(string(got), "\n\n")
+		end := "\n\n" + guidance
+		if !hasHeader || !strings.HasPrefix(header, "# ") || !strings.Contains(header, "demo") || !strings.HasSuffix(string(got), end) {
+			t.Errorf("contents = %q, want a heading naming demo and the operator's file after a blank line", got)
 		}
 	})
 

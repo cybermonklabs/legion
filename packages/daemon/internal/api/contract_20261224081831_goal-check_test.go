@@ -40,6 +40,7 @@ func goalCheckState() State {
 }
 
 func TestGoalCheckContractNarrowsStateAndRecord(t *testing.T) {
+	t.Parallel()
 	const operator = "192.0.2.1:41000"
 	const goal = `{"openedAt":"2026-11-28T08:00:00Z","nextCheckAt":"2026-11-28T09:00:00Z"}`
 	const root = "LEGION-208"
@@ -55,7 +56,7 @@ func TestGoalCheckContractNarrowsStateAndRecord(t *testing.T) {
 		wantInterval string
 	}{
 		{"stated older contract", operator, entry - 1, entry, "", ""},
-		{"inferred legacy contract", statePodAddr + ":41000", 0, shapedAnswersContract - 1, "", ""},
+		{"unstated caller from a pod with a pre-floor claim", statePodAddr + ":41000", 0, shapedAnswersContract - 1, goal, "60"},
 		{"entry contract", operator, entry, entry - 1, goal, "60"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

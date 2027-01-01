@@ -169,8 +169,9 @@ func TestAClaimWhoseIdIsHeldTwiceFailsAtBoot(t *testing.T) {
 
 	launches := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume"))
 	status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: "LEGION-904", Issue: "LEGION-904", Role: claim.RoleArchitect}, true)
-	if got := d.claim(queued); !claimHeldIn(got, supervise.StateFailed, nil) {
-		t.Errorf("%s, launched with its session held for no claim, is %s (the spawn answered %d %s); want it failed at its launch budget", queued, got.State, status, body)
+	if got := d.claim(queued); !claimHeldIn(got, supervise.StateLaunching, nil) || got.Budgets.LaunchFailures != 1 {
+		t.Errorf("%s, launched with its session held for no claim, is %s after %d launch failures (the spawn answered %d %s); want its next launch held after one",
+			queued, got.State, got.Budgets.LaunchFailures, status, body)
 	}
 	if got := d.claim(queued).LastStartFailure; !strings.Contains(got, "is recorded for another claim of this daemon") {
 		t.Errorf("%s's last start failure is %q, want the hold's refusal", queued, got)
@@ -329,9 +330,6 @@ func TestARestoredClaimTakesNoSessionBeforeTheBootHoldsIt(t *testing.T) {
 	if _, err := st.Pool().Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, 'LEGION-911', 1, 'workflow')`, project); err != nil {
 		t.Fatalf("open the registered claim's tree: %v", err)
 	}
-	if _, err := st.Pool().Exec(ctx, `update claims set tree_epoch = 1 where token = $1`, string(registered)); err != nil {
-		t.Fatalf("bind the registered claim to its tree's epoch: %v", err)
-	}
 	row, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -360,16 +358,16 @@ func TestARestoredClaimTakesNoSessionBeforeTheBootHoldsIt(t *testing.T) {
 	result := make(chan waited, 1)
 	go func() {
 		var w waited
-		for until := time.Now().Add(time.Minute); !w.blocked && time.Now().Before(until); time.Sleep(10 * time.Millisecond) {
+		w.blocked = testwait.Holds(time.Minute, testwait.Poll, func() bool {
 			var waiting int
 			w.probe = st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity where $1 = any(pg_blocking_pids(pid))`, holderPID).Scan(&waiting)
-			w.blocked = w.probe == nil && waiting > 0
-		}
+			return w.probe == nil && waiting > 0
+		})
 		if w.blocked {
 			_, w.armed = clock.armed(deadline)
 			w.fired = clock.fire(deadline)
-			for until := time.Now().Add(3 * time.Second); w.fired > 0 && len(rt.CallsOf("Resume")) == 0 && time.Now().Before(until); {
-				time.Sleep(10 * time.Millisecond)
+			if w.fired > 0 {
+				testwait.Holds(3*time.Second, testwait.Poll, func() bool { return len(rt.CallsOf("Resume")) > 0 })
 			}
 		}
 		_ = row.Rollback(ctx)

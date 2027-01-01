@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -17,16 +18,7 @@ type firstPlanChoice struct {
 	plan    *record.StoredPlan
 	group   record.Assignment
 	passed  []record.PlanVersion
-	refused []record.PlanVersion
 	kept    []plan.Refusal
-}
-
-func (c *firstPlanChoice) refuses(stored *record.StoredPlan, generation uint64) bool {
-	if stored == nil || stored.Version.Generation == generation || record.CanCarryPlan(stored, false) {
-		return false
-	}
-	c.refused = append(c.refused, stored.Version)
-	return true
 }
 
 func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.Issue, pending bool, work *issueWork) (firstPlanChoice, error) {
@@ -47,7 +39,7 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 	if choice.plan != nil && slices.ContainsFunc(choice.passed, func(v record.PlanVersion) bool { return v.Generation == choice.plan.Version.Generation }) {
 		choice.plan = nil
 	}
-	defaultGroup := takesNoPlan(choice.group)
+	defaultGroup := experiment.TakesNoPlan(choice.group)
 	if defaultGroup {
 		owners, err := record.PlansOfOwners(ctx, e.store, tx, *issue)
 		if err != nil {
@@ -60,9 +52,6 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 	} else if choice.plan == nil {
 		if choice.plan, err = e.ownersPlanForFirstStep(ctx, tx, *issue); err != nil {
 			return firstPlanChoice{}, err
-		}
-		if choice.refuses(choice.plan, issue.Generation) {
-			choice.plan = nil
 		}
 	}
 	if record.OnNextChange(*issue) || !slices.ContainsFunc(choice.passed, func(v record.PlanVersion) bool { return v.Generation != 0 }) {
@@ -105,9 +94,6 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 			if _, keeps := choice.plan.TaskOf(task.Task); defaultGroup || !keeps && (choice.plan != nil || task.Task != plan.DefaultTask) {
 				omitted = append(omitted, reason)
 			}
-		}
-		if len(omitted) != 0 && choice.refuses(stored, issue.Generation) {
-			continue
 		}
 		if len(omitted) == 0 {
 			pass = append(pass, version)
@@ -201,7 +187,7 @@ func (e *Engine) removalRefusal(ctx context.Context, tx pgx.Tx, issue *record.Is
 		return nil, reason, err
 	}
 	if task.State.RunningOrHeld() || task.State == record.TaskPassed {
-		return nil, plan.RunningTaskChanged(task.Task), nil
+		return nil, plan.Refusal{Task: task.Task, Reason: fmt.Sprintf("task %s has started, so a later version cannot remove it.", task.Task)}, nil
 	}
 	return nil, plan.Refusal{}, nil
 }

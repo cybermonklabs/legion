@@ -1,0 +1,19 @@
+# nats-session-path-no-hub-entry-with-the-hub-refused: a copy without a hub refuses to start with nats in an entry of BROKER_EXCHANGE_INTROSPECTORS, so its entries leave the hub out and its sessions are told legacy.
+# package: ./internal/cipher/config/
+# must fail: TestBrokerExchangeIntrospectorsNamesTheNATSAuthService/a_copy_without_a_hub
+# package: ./cmd/cipherd/
+# must fail: TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells
+--- a/packages/envoy/internal/cipher/config/config.go
++++ b/packages/envoy/internal/cipher/config/config.go
+@@ -3340,6 +3340,11 @@
+ 		}
+ 		callerKinds[reader.Kind] = true
+ 	}
++	for account, readers := range cfg.Introspectors {
++		if !cfg.NATS.Enabled() && slices.Contains(readers, NATSAuthReader()) {
++			return Config{}, fmt.Errorf("BROKER_EXCHANGE_INTROSPECTORS binds the tokens of %s to nats, and BROKER_NATS_URLS is unset", account.Address)
++		}
++	}
+ 	for _, edge := range cfg.NATS.edgeEntries() {
+ 		callerKinds[edge.Account.Kind] = true
+ 		if err := cfg.Identity.Serves(edge.Account.Kind, identity.UseAPI, identity.Site{Setting: NATSServicesVariable, Entry: edge.Text, Edge: true}); err != nil {

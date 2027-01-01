@@ -178,6 +178,7 @@ for pair in "${annotations[@]}"; do
 done
 
 command -v kubectl > /dev/null 2>&1 || refuse "no kubectl on PATH"
+export KUBECONFIG=/dev/null
 command -v go > /dev/null 2>&1 || refuse "no go on PATH: the role's git block is built from this checkout with go run"
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -303,7 +304,7 @@ $(map_yaml "      " annotations "${annotations[@]}")
       runtimeClassName: gvisor               # the cause measured is gVisor's
       nodeSelector:
 ${selector_yaml}      securityContext:
-        # The worker container's own, as leak-guard-image-job.sh's Job on this image has it.
+        # The worker container's own.
         runAsNonRoot: true
         runAsUser: 1000
         runAsGroup: 1000

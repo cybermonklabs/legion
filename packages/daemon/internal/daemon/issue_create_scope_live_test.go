@@ -25,6 +25,7 @@ const (
 	scopeFreshSessionAge = time.Second
 )
 
+//nolint:paralleltest // each arm gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestIssueCreateScopeKind(t *testing.T) {
 	in := readIssueCreateInputs(t)
 	bundle := os.Getenv("LEGION_E2E_ISSUE_CREATE_SCOPE_BUNDLE")
@@ -51,7 +52,7 @@ func TestIssueCreateScopeKind(t *testing.T) {
 	t.Run("setting-on", func(t *testing.T) {
 		runIssueCreate(t, in, issueCreateArm{name: "scope-a", dispatch: in.candidateDispatch, namespace: "legion", modelFiles: modelFiles}, func(a *issueCreateLive) {
 			base := a.r.scratch.base
-			dispatchCall(t, base, http.MethodPost, "/api/v1/projects", map[string]string{"key": scopeOtherProject, "name": "Second scope proof project"}, nil)
+			dispatchCall(t, base, http.MethodPost, "/api/v2/projects", map[string]string{"key": scopeOtherProject, "name": "Second scope proof project"}, nil)
 			a.scopeProjects(t, in.project, scopeOtherProject)
 			a.scopeCredential(t, a.architect, in.project, "")
 			a.scopeCreates(t, "1", a.architect, in.project, scopeOtherProject, "", http.StatusForbidden)
@@ -97,7 +98,7 @@ func TestIssueCreateScopeKind(t *testing.T) {
 	}
 	t.Run("setting-off", func(t *testing.T) {
 		runIssueCreate(t, in, issueCreateArm{name: "scope-off", setting: "off", dispatch: in.candidateDispatch, namespace: "legion", modelFiles: modelFiles}, func(f *issueCreateLive) {
-			dispatchCall(t, f.r.scratch.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": scopeOtherProject, "name": "Second scope proof project"}, nil)
+			dispatchCall(t, f.r.scratch.base, http.MethodPost, "/api/v2/projects", map[string]string{"key": scopeOtherProject, "name": "Second scope proof project"}, nil)
 			f.scopeCredential(t, f.architect, in.project, "")
 			f.scopeCreates(t, "off-1", f.architect, in.project, scopeOtherProject, "", http.StatusCreated)
 		})

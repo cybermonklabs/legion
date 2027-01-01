@@ -21,7 +21,7 @@ declare -A runs=(
 	[fail-when-no-compaction-fits]='^TestAcceptedInputsStaySendable$/^(run|split)$/^no_compaction_fits_the_first_route$'
 	[ignore-anthropic-many-image-limit]='^TestAcceptedInputsStaySendable$/^(run|split)$/^Anthropic_many-image_history$'
 	[ignore-fallback-image-tokens]='^TestAcceptedInputsStaySendable$/^(run|split)$/^fallback_uses_its_own_image_token_cost$'
-	[ignore-provider-image-budgets]='^TestAcceptedInputsStaySendable$/^(run|split)$/^provider_(image_count|request_bytes)_across_turns$'
+	[ignore-provider-image-budgets]='^TestAcceptedInputsStaySendable$/^(run|split)$/^provider_image_count_across_turns$|^TestProviderRequestBytesAcrossTurns$/^(run|split)$'
 	[ignore-route-image-limits]='^TestAcceptedInputsStaySendable$/^(run|split)$/^(plain|limited)$'
 	[ignore-summary-output-tokens]='^TestAcceptedInputsStaySendable$/^(run|split)$/^summary_leaves_room_for_output$'
 	[ignore-summary-size]='^TestAcceptedInputsStaySendable$/^(run|split)$/^summary_fits_the_larger_fallback$'
@@ -115,7 +115,7 @@ witnesses() {
 		ignore-provider-image-budgets)
 			sendable provider_image_count_across_turns 'third request had 101 images'
 			for layout in run split; do
-				printf '%s\t%s\t%s\n' "TestAcceptedInputsStaySendable/$layout/provider_request_bytes_across_turns" \
+				printf '%s\t%s\t%s\n' "TestProviderRequestBytesAcrossTurns/$layout" \
 					'large image 4 ended provider_error' 'provider request byte limit exceeded'
 			done ;;
 		ignore-route-image-limits)

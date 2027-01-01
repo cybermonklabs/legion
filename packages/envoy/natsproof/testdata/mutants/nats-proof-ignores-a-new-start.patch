@@ -1,0 +1,14 @@
+# nats-proof-ignores-a-new-start: a server that started anew between two of its answers is compared.
+# package: ./natsproof/
+# must fail: TestLiveAccountsOfAServerThatIsAMomentLateAreReadAgain
+# must fail: TestLiveAccountsStandAfterEverySequenceOfReadings
+--- a/packages/envoy/natsproof/readings.go
++++ b/packages/envoy/natsproof/readings.go
+@@ -159,7 +159,6 @@
+ 			r.files[name] = fmt.Sprintf("%s runs another file: it named %s, then %s, and the hub's file is %s", versioned(server), fileNamed(before), fileNamed(after), fileNamed(d.entry))
+ 		}
+ 		if server.Before.ID != server.After.ID {
+-			missing(name, "started anew between two of its answers")
+ 		} else if after == d.entry && before != d.entry {
+ 			missing(name, "took the hub's file while it was read: before its first answer it named "+fileNamed(before))
+ 		} else if after == d.entry && !server.Before.Equal(server.After) {

@@ -1,6 +1,8 @@
 ---
 name: legion-goal-check
 description: "Use when a goal-check notice arrives for the root issue you own."
+metadata:
+  plugins: pi-legion
 ---
 
 # Goal check
@@ -15,8 +17,8 @@ The council studies the plan Legion runs, not a draft.
 1. **Read the records.**
    Read the notice's links.
    Use `dispatch doc-read --issue <ROOT>` to find the version in the `Approval: approved v<N>` line.
-   If there is no standing approval on that line, read `primary_artifact_id` with `dispatch api --path /api/v1/issues/<ROOT>`.
-   Use `dispatch api --path /api/v1/artifacts/<ID>/reviews` for its approval history.
+   If there is no standing approval on that line, read `primary_artifact_id` with `dispatch api --path '/api/v2/issues/<ROOT>?exclude=artifacts'`.
+   Use `dispatch api --path '/api/v2/artifacts/<ID>/reviews?limit=200'` for its approval history: `items` holds the verdicts, newest first. While you hold fewer than `total`, read the next page with `&offset=<verdicts held>`.
    For each version, use the latest person verdict (`actor.kind` is `user`, `kind` is `person` or absent).
    Choose the highest version with an approving verdict.
    Read that version with `dispatch doc-read --issue <ROOT> --version <N>`.

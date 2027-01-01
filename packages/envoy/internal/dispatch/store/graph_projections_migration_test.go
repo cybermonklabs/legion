@@ -11,6 +11,8 @@ import (
 const graphProjectionsVersion = 20261109022248
 
 //nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault) to read the line pgmigrate logs when 20261109022248 gives up its first attempt.
+const graphStoreVersion = 20261109013400
+
 func TestMigrateGraphProjectionsGivesUpBeforeACommentWriteThatWritesBlocksDeadlocks(t *testing.T) {
 	ctx := context.Background()
 	store := openMigratedTestStore(t, graphStoreVersion)
@@ -50,7 +52,7 @@ func TestMigrateGraphProjectionsGivesUpBeforeACommentWriteThatWritesBlocksDeadlo
 	through := migrationsThrough(t, graphProjectionsVersion)
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.migrate(ctx, through) }()
-	waitForQueuedLock(t, store, "comments", "AccessExclusiveLock")
+	waitForQueuedLock(t, store, migrationLockKey, "comments", "AccessExclusiveLock")
 	if _, err := writer.Exec(ctx, `
 		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
 		values ($1::uuid, 'b1', 'CORE-1/spec#b1', 'paragraph', '', 'Accepted.', 1, now())

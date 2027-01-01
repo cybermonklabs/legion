@@ -2,16 +2,16 @@ import { expect, test } from "bun:test"
 import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { settled } from "@legion/test-fixtures/wait"
-import { nkeys } from "nats"
+import { nkeys } from "@nats-io/nats-core"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines"
 import { waitFor } from "./channel-session-harness"
 import {
   codexSession,
   count,
-  PROCESS_WAIT_MS,
   type ReopenServer,
   type ReopenServerOptions,
   ROW_TIMEOUT_MS,
+  serverExit,
   startReopenServer,
 } from "./reopen-server"
 import { rowReleases } from "./row-release"
@@ -193,11 +193,8 @@ for (const host of HOSTS) {
       })
 
       server.kill("SIGTERM")
-      const exited = await Promise.race([
-        server.exited,
-        Bun.sleep(PROCESS_WAIT_MS).then(() => "still running" as const),
-      ])
-      if (exited !== "still running") await run.stderrEnded
+      const exited = await serverExit(run, "the server's exit after SIGTERM")
+      await run.stderrEnded
       expect({ exited, stderr: stderr() }).toMatchObject({ exited: 0 })
       expect(stderr()).not.toContain("channel server failed")
       expect(run.sessions).toEqual([])
