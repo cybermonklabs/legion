@@ -9,10 +9,13 @@ depends_on:
   daemon-identity: build
   daemon-state: build
   daemon-supervision: build
+  dispatch-documents: build
   dispatch-github: build
+  dispatch-issues: build
   dispatch-legion: build
   dispatch-lib: build
   dispatch-posts: build
+  dispatch-projects: build
   envoy: build
   envoy-eventline: build
   envoy-role-service: runtime

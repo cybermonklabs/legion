@@ -176,7 +176,8 @@ type Claims struct {
 	// machine held it, the person that machine acted for: the one its exchange entry named, or the
 	// one of the pane registration under which it took the name. The token names no person, and
 	// introspection holds every use of it to this person's Dispatch hold, as it holds that person's
-	// own tokens, so a token minted before a hold is refused from the hold on. The word Member of a
+	// own tokens, so a token minted before a hold is refused from the hold on. A loss that limits the
+	// person ends the token, and the word with it (oauthstore.Store.EndLost). The word Member of a
 	// token that has it is this person's. Nothing else reads it: it gives the token none of the
 	// person's authority.
 	// "" for every other token, one under the name of a machine that acts for nobody among them.

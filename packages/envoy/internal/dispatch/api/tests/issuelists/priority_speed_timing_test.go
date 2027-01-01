@@ -134,12 +134,17 @@ func speedPlanRuns(t *testing.T, corpus speedCorpusShape) map[speedPrepared]spee
 	t.Helper()
 	ctx := context.Background()
 	prepared := map[speedPrepared]speedPreparedRuns{}
-	for _, connection := range api.ServerDepsForTest(corpus.server).Store.Pool.AcquireAllIdle(ctx) {
+	pool := api.ServerDepsForTest(corpus.server).Store.Pool
+	for range pool.Stat().IdleConns() {
+		connection, err := pool.AcquireJudged(ctx)
+		if err != nil {
+			t.Fatalf("take an idle connection: %v", err)
+		}
+		defer connection.Release()
 		rows, err := connection.Query(ctx,
 			`select pg_backend_pid(), name, generic_plans + custom_plans, left(regexp_replace(statement, '\s+', ' ', 'g'), 100) from pg_prepared_statements`,
-			pgx.QueryExecModeSimpleProtocol)
+			pgx.QueryExecModeExec)
 		if err != nil {
-			connection.Release()
 			t.Fatalf("read the plans prepared on a connection: %v", err)
 		}
 		for rows.Next() {
@@ -147,15 +152,12 @@ func speedPlanRuns(t *testing.T, corpus speedCorpusShape) map[speedPrepared]spee
 			var runs speedPreparedRuns
 			if err := rows.Scan(&key.backend, &key.name, &runs.runs, &runs.statement); err != nil {
 				rows.Close()
-				connection.Release()
 				t.Fatalf("read a prepared statement's plans: %v", err)
 			}
 			prepared[key] = runs
 		}
 		rows.Close()
-		err = rows.Err()
-		connection.Release()
-		if err != nil {
+		if err := rows.Err(); err != nil {
 			t.Fatalf("read the plans prepared on a connection: %v", err)
 		}
 	}
