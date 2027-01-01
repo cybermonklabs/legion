@@ -454,7 +454,7 @@ func isClosed(ch <-chan struct{}) bool {
 
 func closePool(c clock.Clock, pool *store.Pool, by time.Time, bounds silenceBounds) {
 	if now := c.Now(); !now.Before(by) {
-		by = now.Add(poolClosePastExit)
+		by = now.Add(time.Hour)
 	}
 	closed := make(chan struct{})
 	go func() {
