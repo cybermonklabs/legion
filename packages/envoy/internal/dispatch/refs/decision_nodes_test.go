@@ -527,6 +527,107 @@ func TestARetypeOfADecisionPastTheBoundToAnAskNamesItsShapedRowOnTheAsksNode(t *
 	}
 }
 
+func TestATypedPassMovesOnlyTheDecisionsTheStorePlacesInTheDocument(t *testing.T) {
+	t.Parallel()
+	database := parentDatabase(t)
+	ctx := context.Background()
+	document := newParentDocument(t, database, "HOLD", "notes")
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	decisions := []struct {
+		id                 string
+		row, link, current bool
+	}{{id: "d1", row: true}, {id: "d2"}, {id: "d3", link: true}, {id: "d4", current: true}}
+	var markdown strings.Builder
+	for _, decision := range decisions {
+		fmt.Fprintf(&markdown, ":::decision{#%s}\nWe chose %s.\n:::\n\n", decision.id, decision.id)
+	}
+	placed := renderTypedVersion(t, markdown.String())
+	first := document.writeVersion(t, 1, placed.markdown, alice)
+	indexWhole(t, database, document, 1, placed, first)
+	inTransaction(t, database, "take the facts that place the decisions", func(tx pgx.Tx) error {
+		for _, decision := range decisions {
+			for table, keeps := range map[string]bool{"document_blocks": decision.row, "block_refs": decision.link} {
+				if keeps {
+					continue
+				}
+				taken, err := tx.Exec(ctx, `delete from `+table+` where artifact_id = $1::uuid and block_id = $2`, document.artifact, decision.id)
+				if err != nil {
+					return err
+				}
+				if taken.RowsAffected() == 0 {
+					return fmt.Errorf("%s held no row of %s", table, decision.id)
+				}
+			}
+			if decision.current {
+				continue
+			}
+			retraction := parentTuple(document.address(decision.id), "artifact", document.refKey, first.at, alice, false).Tuple
+			if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{retraction}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+
+	const paragraphs = "One.\n\nTwo.\n\nThree.\n\nFour.\n"
+	second := document.writeVersion(t, 2, paragraphs, alice)
+	retyped, err := pmdoc.Parse(paragraphs)
+	if err != nil {
+		t.Fatalf("parse the paragraphs: %v", err)
+	}
+	for position, decision := range decisions {
+		retyped.Children[position].SetID(decision.id)
+	}
+	for _, test := range []struct {
+		name    string
+		version typedVersion
+		want    string
+	}{
+		{name: "a version without them", version: renderTypedVersion(t, paragraphs), want: graphstore.StateGone + " " + DecisionSupertag},
+		{name: "a version that holds them as paragraphs", version: renderTypedTree(t, retyped), want: graphstore.StateLive + " " + BlockSupertag},
+	} {
+		for _, index := range []struct{ name, drop string }{
+			{name: "through the index"},
+			{name: "while the index is not built", drop: "drop index graph_nodes_typed_address"},
+		} {
+			t.Run(test.name+", "+index.name, func(t *testing.T) {
+				tx, err := database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin the plan: %v", err)
+				}
+				defer tx.Rollback(ctx)
+				if index.drop != "" {
+					if _, err := tx.Exec(ctx, index.drop); err != nil {
+						t.Fatalf("take the index: %v", err)
+					}
+				}
+				facts, err := versionFacts(ctx, tx, document.artifact, 2, test.version, writerSources(tx, document.artifact, alice))
+				if err != nil {
+					t.Fatalf("read the facts: %v", err)
+				}
+				links, err := ReadBlockIndex(ctx, tx, document.artifact)
+				if err != nil {
+					t.Fatalf("read the index: %v", err)
+				}
+				plan, err := PlanDecisionNodes(ctx, tx, links, document.artifact, 2, second.at, facts, graphstore.Uncaused{})
+				if err != nil {
+					t.Fatalf("plan the typed blocks: %v", err)
+				}
+				got := map[string]string{}
+				for _, node := range plan.Stated().Nodes {
+					if node.Kind == BlockNodeKind {
+						got[node.ID] = node.State + " " + node.Supertag
+					}
+				}
+				want := map[string]string{document.address("d1"): test.want, document.address("d3"): test.want, document.address("d4"): test.want}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("the plan writes the nodes %v, want %v: nothing places d2, and one fact places each of the others", got, want)
+				}
+			})
+		}
+	}
+}
+
 func TestADeferredVersionDropsTheTiesOfTheTypedBlocksItRemoved(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
