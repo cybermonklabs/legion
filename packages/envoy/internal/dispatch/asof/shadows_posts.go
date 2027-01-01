@@ -74,12 +74,13 @@ var CommentBodiesNotGivenStatement = `select c.id::text from public.comments c
 // orphaned, and whose orphaned flag at the cut no record gives (reason E). The shadow gives the
 // anchor of the comment's newest state event at the cut. An anchor refresh that finds the mark
 // gone writes orphaned true and appends comment.anchor_refreshed, which carries the comment, in
-// its own transaction, and a refresh that changes nothing appends no event. Two writes set the
+// its own transaction, and a refresh that changes nothing appends no event. Three writes set the
 // flag true with no event that dates the change: an accept or a reject of a suggestion that found
 // its mark gone, before such a 409 appended a comment.anchor_refreshed of its own (api's
-// recordOrphanedCommentAnchor), and the delete of a suggestion that finds its mark gone, whose
-// comment.deleted carries the flag as true whether the delete set it or a 409 before it did. No
-// write sets the flag false with no event.
+// recordOrphanedCommentAnchor), the delete of a suggestion that finds its mark gone, whose
+// comment.deleted carries the flag as true whether the delete set it or a 409 before it did, and a
+// refresh that changes nothing but the flag of a resolved comment whose text is gone. No write sets
+// the flag false with no event.
 //
 // So the flag just before n, the comment's first state event after the cut, is, by the record:
 //   - with no n, the present row's flag;
@@ -309,9 +310,9 @@ func commentsShadow(cut string) string {
 
 // messagesShadow is decision 2's messages: each message whose creating event (message.created, or
 // message.answered for a reply) began at or before the cut. A message's created_at is the
-// creating transaction's now(), read before its insert (api/messages.go, message_delivery.go) or
-// its column's default (api/broadcasts.go), the very value that transaction's event takes, so
-// the row's created_at is that event's.
+// creating transaction's now(), read before its insert (api/core/messages.go,
+// api/conversations/message_delivery.go) or its column's default (api/conversations/broadcasts.go),
+// the very value that transaction's event takes, so the row's created_at is that event's.
 //   - body: the body at the cut by the one-clock rule (postBodyAtCut). Only an issue message is
 //     edited or deleted (beginMessageCorrection). Its events are read by the message's id in
 //     their payload, through events_message_state, as a comment's are through events_comment_state
@@ -365,7 +366,7 @@ func messagesShadow(cut string) string {
 // dates. An attempt's state is dated by its newest comment.delivery receipt at the cut
 // (model.CommentDeliveryEventPayload: its state, error, duplicate, mode, session and reply), read
 // by the comment's id through events_comment_receipts, or by the creating event of the reply that
-// answered it at the cut (state sent, as the callback writes it, api/comment_delivery.go). The
+// answered it at the cut (state sent, as the callback writes it, api/conversations/comment_delivery.go). The
 // receipt of a mention kept for a role with no holder names no session, and the reply that answers
 // it writes its author's on the row with no receipt, so from the reply on, the session is the
 // row's where the receipt names none. The columns its send wrote with that state (envelope_id,
@@ -435,7 +436,7 @@ func PostsAttemptedTo(deliveries, post, session, since, cut string) string {
 //     wrote; null for one no event dates (reason E).
 //   - accepted_at and accepted_as: the row's when the accept is at or before the cut. The accept
 //     writes accepted_at as its transaction's now(), the time its message.accepted takes
-//     (acceptDelivery, api/message_delivery.go).
+//     (acceptDelivery, api/conversations/message_delivery.go).
 //   - command_outcome and command_outcome_at: the row's, once the transaction that recorded
 //     the terminal reply or failed receipt is at or before the cut, including a follow-up.
 //   - withdrawn_at: the row's only from the transaction that recorded the withdrawal onward.
