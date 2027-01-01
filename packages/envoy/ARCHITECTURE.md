@@ -1555,9 +1555,10 @@ The four share one module, which pins their dependency versions, and one image; 
   It runs again only before it made anything durable or sent a byte of its answer, so no repeat stores a write twice.
   The attempts of one request share the claim of its `Idempotency-Key`, the facts of its admission and the bytes of a prepared upload that a handler has read, and nothing else that a handler or a callback sets.
 
-- A commit that is not proven to have stored nothing (`store.CommitStoredNothing`) fails each document room that it wrote or flushed.
+- For a request's write and for a document's settlement, a commit that is not proven to have stored nothing (`store.CommitStoredNothing`) fails each document room that it wrote or flushed.
   A repair that was put into the open room and then not stored fails or closes that room, also where its transaction rolled back before the commit.
-  Any other commit that stored nothing, and any other rollback before the commit, gives back the rooms' writer slots and fails no room.
+  Any other commit of theirs that stored nothing, and any other rollback of theirs before the commit, gives back the rooms' writer slots and fails no room.
+  A room's own append of a browser's updates fails or closes its room whenever its commit fails, also when that commit stored nothing.
   A failed room is evicted, and the next access loads the stored state.
   A new attempt waits, with no transaction open, for the rooms that the last one failed.
 
