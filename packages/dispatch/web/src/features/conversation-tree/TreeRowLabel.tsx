@@ -35,10 +35,6 @@ const LABEL_PLACE: RowLabelPlace = {
   state: "flex items-center justify-end font-semibold",
 };
 
-/**
- * A narrow tree draws the Answer button at the right end of the label, over the kind: a question's
- * kind stands last there and is as wide as the button, so the state beside it stays in sight.
- */
 const QUESTION_PLACE: RowLabelPlace = {
   ...LABEL_PLACE,
   box: `${LABEL_PLACE.box} @max-[600px]/tree:flex-row-reverse @max-[600px]/tree:justify-start`,
@@ -63,7 +59,6 @@ const KIND_GLYPHS: Readonly<Partial<Record<RowKind, string>>> = {
   requirement: GLYPH_TOKENS.types.requirement,
 };
 
-/** The acts' box: a settled or rejected row keeps the room they took, so nothing moves. */
 export const ACT_BOX =
   "shrink-0 rounded-md border px-[9px] py-px text-xs leading-5 font-medium whitespace-nowrap";
 
@@ -164,15 +159,10 @@ function rowStateOf(row: Row): RowLabelState | undefined {
   return { tone, value: row.state, word: sentenceCase(word) };
 }
 
-/** While the reader may settle a proposed row, the tree draws its acts where its state stands (TreeRow's `waits`). */
 function actsStand(row: Row, maySettle: boolean): boolean {
   return isProposalKind(row.kind) && row.state === "proposed" && maySettle;
 }
 
-/**
- * A proposed row's state in a view, which draws no acts: "waits for you" where the tree draws its
- * acts for this reader, the tree's own state word for every other reader; both in the tree's form.
- */
 export function ProposedStateWord({
   row,
   maySettle,
@@ -196,11 +186,6 @@ function RoomWord({ word, glyph }: { readonly word: string; readonly glyph: bool
   );
 }
 
-/**
- * Room for every state an act of the reader's own can put the row in: the acts themselves while
- * the row waits for the reader, and each word that can take their place. It is drawn invisible
- * under the state, and its words are generated content, so no reader and no search finds them.
- */
 function stateRoom(kind: LineKind | RowKind, acts: boolean): ReactNode {
   const question = kind === "question";
   if (!question && !(acts && isProposalKind(kind))) return undefined;
@@ -227,12 +212,6 @@ function stateRoom(kind: LineKind | RowKind, acts: boolean): ReactNode {
 const ANSWER_ROOM =
   "invisible col-start-4 row-start-1 hidden h-0 self-start overflow-hidden pl-3 text-right text-xs @min-[600px]/tree:block";
 
-/**
- * An answer draws no label, but where the label stands at the right it keeps the width of its
- * question's label, drawn invisible and no higher than nothing: its words then end where its
- * question's choices end, so the answer field and the answer it becomes are cut at the same
- * right edge.
- */
 function AnswerRoom(): ReactNode {
   return (
     <div aria-hidden className={ANSWER_ROOM} data-tree-label-room="">
@@ -246,11 +225,6 @@ function AnswerRoom(): ReactNode {
   );
 }
 
-/**
- * The tree's label of a row or of the line being written: the kind on its first line and, under
- * it, what `children` hold (the state, or the acts while they wait for the reader), in front of
- * the room every state an act can bring needs.
- */
 function TreeLabel({
   kind,
   maySettle,
@@ -259,7 +233,6 @@ function TreeLabel({
 }: {
   readonly kind: LineKind | RowKind;
   readonly maySettle: boolean;
-  /** The Answer button stands over the kind in a narrow tree. */
   readonly covered?: boolean;
   readonly children?: ReactNode;
 }): ReactNode {
@@ -285,7 +258,6 @@ function TreeLabel({
   );
 }
 
-/** A row's label. `children` are the acts, which stand where the state stands while they wait. */
 export function TreeRowLabel({
   row,
   issueKey,
@@ -296,7 +268,6 @@ export function TreeRowLabel({
   readonly row: Row;
   readonly issueKey: string;
   readonly maySettle: boolean;
-  /** The person answers the row's question, and its Answer button stands over a narrow label's kind. */
   readonly answering?: boolean;
   readonly children?: ReactNode;
 }): ReactNode {

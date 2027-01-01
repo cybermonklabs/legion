@@ -28,7 +28,6 @@ export function NodeGlyph({
 }: {
   className?: string;
   token: string;
-  /** The glyph's meaning is printed beside it, and it gets no name of its own. */
   unnamed?: boolean | undefined;
 }): ReactNode {
   const named = token === "ask" ? "question" : token;

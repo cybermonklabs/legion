@@ -124,8 +124,7 @@ async function frames(page: Page): Promise<readonly string[]> {
   return page.evaluate(() => window.__viewFrames ?? []);
 }
 
-// SLOW(>=2s): one issue with three statements and three checks, read at three widths, each with a
-// press into Verification, a filter, a press for earlier results and Back.
+// SLOW(>=2s): one issue read at three widths, each with presses into Verification and Back.
 test("Spec's check count opens Verification at its statement, Verification draws states, results, gaps and a filter, and nothing moves", async ({
   page,
 }) => {
@@ -229,21 +228,22 @@ test("Spec's check count opens Verification at its statement, Verification draws
     await page.goto(`/issues/${key}/spec?conversation=tree`);
     const count = (row: string) =>
       spec.locator(`[data-view-requirement="${row}"] [data-view-check-count]`);
-    await soft(count(draft), `${width}: the count and state of a met statement`).toHaveText(
-      "1 check · Met"
+    await soft(count(draft), `${width}: the count, state and wait of a met statement`).toHaveText(
+      "1 check · Met · waits for you"
     );
-    await soft(count(tabs), `${width}: the count and state of a statement not met`).toHaveText(
-      "1 check · Not met"
-    );
+    await soft(
+      count(tabs),
+      `${width}: the count, state and wait of a statement not met`
+    ).toHaveText("1 check · Not met · waits for you");
     await soft(count(offline), `${width}: a statement whose check has no result`).toHaveText(
-      "1 check · Unknown"
+      "1 check · Unknown · waits for you"
     );
     await soft(count(quiet), `${width}: a statement with no check`).toHaveText(
-      "No check · Unknown"
+      "No check · Unknown · waits for you"
     );
     await soft(
       spec.locator("[data-view-requirement] [data-view-waits]"),
-      `${width}: each proposed statement says it waits for the person`
+      `${width}: each proposed statement says it waits for the person once, on its count line`
     ).toHaveText(Array(4).fill("waits for you"));
     if (width < 960) {
       const left = (part: string) =>

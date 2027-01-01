@@ -273,7 +273,6 @@ export function Words({
   );
 }
 
-/** A proposed row says so in every view, in the form of the tree's state word. */
 export function WaitMark({ row }: { readonly row: TreeRow }): ReactNode {
   const { maySettle } = useView();
   if (row.state !== "proposed") return null;

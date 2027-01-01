@@ -13,7 +13,6 @@ import {
   SaidWords,
   STRUCK,
   useView,
-  WaitLine,
   Words,
 } from "./view-parts";
 import { VIEW_WORDS } from "./view-words";
@@ -69,7 +68,6 @@ function Requirement({ id }: { readonly id: string }): ReactNode {
   return (
     <Item data-view-requirement={id} row={row}>
       <Words row={row} tone="text-page-ink" />
-      <WaitLine row={row} />
       <CheckCount row={row} />
       {further.length === 0 ? null : (
         <div className="mt-1 flex flex-col gap-1">

@@ -199,8 +199,6 @@ const tabChords: readonly { keys: KeyBinding["keys"]; label: string; tab: IssueT
 ];
 
 const PANEL_CONTENT = "issue-panel-content";
-// The panels of the four documents drawn from the conversation: their first line stands 8 px
-// below the tab row, the room the row's second line gave before the row became one.
 const DOCUMENT_PANEL = "space-y-6 pt-2";
 const PAGE_ERROR = "issue-page-error";
 

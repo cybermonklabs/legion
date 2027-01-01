@@ -11,7 +11,7 @@ import { AgentName } from "../../refs/AgentName";
 import type { TreeRow } from "../assemble";
 import { type CheckReading, servingChecks, statementReadingOf } from "./tree-views";
 import { useVerificationHands } from "./verification-hands";
-import { INLINE_LINK, PressLink, useView } from "./view-parts";
+import { INLINE_LINK, PressLink, useView, WaitMark } from "./view-parts";
 import { VIEW_WORDS } from "./view-words";
 
 type DataPart = Readonly<Record<`data-view-${string}`, string>>;
@@ -83,11 +83,6 @@ export function CheckMark({ state }: { readonly state: CheckState }): ReactNode 
   );
 }
 
-/**
- * One result. The newest result stands under the check's state word, which already says its
- * verdict, so only an earlier result says its own verdict, with its author and time; and the
- * newest says its commit only where the head names another.
- */
 function ResultLine({
   result,
   earlier,
@@ -256,6 +251,12 @@ export function CheckCount({ row }: { readonly row: TreeRow }): ReactNode {
           <StatementMark checked={count > 0} state={reading.state} />
         </>
       )}
+      {row.state === "proposed" ? (
+        <>
+          {" · "}
+          <WaitMark row={row} />
+        </>
+      ) : null}
     </div>
   );
 }
