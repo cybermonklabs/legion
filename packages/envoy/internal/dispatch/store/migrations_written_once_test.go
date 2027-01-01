@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const unpauseKeyFill = `update key_fill_control set paused = false`
@@ -74,7 +75,13 @@ func TestARowWrittenBetweenTwoFilesOfTheReleaseEndsWithTheLastKeys(t *testing.T)
 func TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys(t *testing.T) {
 	t.Parallel()
 	const others = 20261229080211
+	var cleanupStarted time.Time
+	t.Cleanup(func() { stampCasePhase(t, others, "case-cleanup", cleanupStarted) })
+	defer func() { cleanupStarted = time.Now() }()
+	started := time.Now()
 	database := openMigratedTestStore(t, others)
+	stampCasePhase(t, others, "case-fixture", started)
+	started = time.Now()
 	stamped := readNames(t, database.Pool, `select tgrelid::regclass::text from pg_catalog.pg_trigger where tgname = 'zz_row_security_stamp'`)
 	var followers []string
 	for name, table := range RowSecurityClasses {
@@ -93,8 +100,12 @@ func TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys(t *testing.T) {
 		t.Fatalf("the tables that take keys from %v are %v, want %v: write a row of each new one below", contentStampedAlone, followers, want)
 	}
 	tables := slices.Concat(contentStampedAlone, followers)
+	stampCasePhase(t, others, "case-stamp-inventory", started)
+	started = time.Now()
 	seedContentProjects(t, database)
 	seedContentCatalog(t, database, tables)
+	stampCasePhase(t, others, "case-seed", started)
+	started = time.Now()
 	for _, statement := range []string{
 		`insert into artifacts (id, project_key, slug, name, kind, created_by)
 			values ('7c000000-0000-4000-8000-000000000001', 'SEEDA', 'gap', 'gap', 'file', '{"kind":"user","id":"carol"}')`,
@@ -116,13 +127,20 @@ func TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys(t *testing.T) {
 			t.Errorf("every row of %s has its keys at migration %d, so the fill has nothing to do", name, others)
 		}
 	}
+	stampCasePhase(t, others, "case-write-before-stamp", started)
+	started = time.Now()
 	migrateAbove(t, database, others, latestVersion)
+	stampCasePhase(t, others, "case-migrate-remainder", started)
+	started = time.Now()
 	changeRow(t, database, unpauseKeyFill)
 	fillRowSecurityKeys(t, database)
+	stampCasePhase(t, others, "case-fill", started)
+	started = time.Now()
 	requireRowSecurityExpectedKeys(t, database, tables)
 	contentWant(t, database, `select string_agg(coalesce(subject_project, array_to_string(target_project_keys, ',')), ' ' order by seq) from events where seq in (900001, 900002)`, "SEEDB *")
 	contentWant(t, database, `select concat_ws(' ', c.project_key, x.project_key, w.subject_project) from events e join project_access_changes c on c.event_id = e.id
 		join outbox_role_copy_expiries x on x.event_id = e.id join word_questions w on w.event_id = e.id where e.seq = 900001`, "SEEDB SEEDB SEEDB")
+	stampCasePhase(t, others, "case-check-keys", started)
 }
 
 // firstOfRequestRoles begins the migrations that put requests under row policies.

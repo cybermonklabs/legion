@@ -1431,6 +1431,13 @@ func requireNoOwableIndexStands(t *testing.T, database *Store, template string) 
 	}
 }
 
+func stampCasePhase(t *testing.T, version int, phase string, started time.Time) {
+	t.Helper()
+	if version == 20261229080211 {
+		t.Logf("stamp-phase case=%q phase=%s ns=%d", t.Name(), phase, time.Since(started).Nanoseconds())
+	}
+}
+
 // openMigratedTestStore returns a store on a database of the test's own, dropped when the test
 // ends, carrying exactly the shipped migrations numbered up to version: what an empty database
 // and migrateThrough(t, store, version) would give it, as a clone of a template rather than by
@@ -1438,9 +1445,13 @@ func requireNoOwableIndexStands(t *testing.T, database *Store, template string) 
 func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
+	stampTemplate := time.Now()
 	template := migratedTemplates.template(t, admin, version)
+	stampCasePhase(t, version, "get-template", stampTemplate)
+	stampClone := time.Now()
 	store := openTemplateCopy(t, admin, template)
 	requireNoOwableIndexStands(t, store, template)
+	stampCasePhase(t, version, "clone-and-open", stampClone)
 	return store
 }
 
@@ -1501,7 +1512,9 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 	l.mu.Lock()
 	if rung, ok := l.rungs[version]; ok {
 		l.mu.Unlock()
+		stampWait := time.Now()
 		testwait.Receive(t, fmt.Sprintf("the build of the template migrated through version %d", version), rung.built)
+		stampCasePhase(t, version, "wait-for-rung", stampWait)
 		if rung.failed {
 			t.Fatalf("the build of the template migrated through version %d failed in the test that started it", version)
 		}
@@ -1516,9 +1529,11 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 		}
 	}
 	l.mu.Unlock()
+	stampBuild := time.Now()
 	if err := l.build(t, admin, rung, base, baseline != 0); err != nil {
 		t.Fatal(err)
 	}
+	stampCasePhase(t, version, "build-rung", stampBuild)
 	return name
 }
 
@@ -1540,13 +1555,19 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	from := 0
 	statement := "create database " + rung.name + " strategy file_copy"
 	if base != nil {
+		stampWait := time.Now()
 		testwait.Receive(t, fmt.Sprintf("the build of the template migrated through version %d, which the build through version %d starts from", base.version, rung.version), base.built)
+		stampCasePhase(t, rung.version, "wait-for-base", stampWait)
 		if base.failed {
 			return fmt.Errorf("build the template migrated through version %d: the build through version %d, which it starts from, failed", rung.version, base.version)
 		}
 		from = base.version
 		statement = "create database " + rung.name + " template " + base.name + " strategy file_copy"
 	}
+	if rung.version == 20261229080211 {
+		t.Logf("stamp-phase-rung case=%q version=%d from=%d baseline=%t", t.Name(), rung.version, from, base == nil && useBaseline)
+	}
+	stampCreate := time.Now()
 	if err := execOnAdmin(context.Background(), admin, statement); err != nil {
 		return fmt.Errorf("%s: %w", statement, err)
 	}
@@ -1556,6 +1577,8 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	if err := execOnAdmin(context.Background(), admin, testdb.WithoutJIT(rung.name)); err != nil {
 		return fmt.Errorf("%s: %w", testdb.WithoutJIT(rung.name), err)
 	}
+	stampCasePhase(t, rung.version, "create-template", stampCreate)
+	stampOpen := time.Now()
 	ctx := context.Background()
 	database, err := Open(ctx, databaseOn(admin, rung.name))
 	if err != nil {
@@ -1567,6 +1590,8 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	if l.opened != nil {
 		l.opened(t, database)
 	}
+	stampCasePhase(t, rung.version, "open-template", stampOpen)
+	stampReplay := time.Now()
 	if l.migrateHead != nil && rung.version == latestVersion {
 		if err := l.migrateHead(migrationCtx, database); err != nil {
 			return err
@@ -1595,6 +1620,8 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 			return err
 		}
 	}
+	stampCasePhase(t, rung.version, "replay-template-migrations", stampReplay)
+	stampSeal := time.Now()
 	if l.atEach != nil {
 		l.atEach(t, database)
 	}
@@ -1605,6 +1632,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	if err := execOnAdmin(context.Background(), admin, disallow); err != nil {
 		return fmt.Errorf("%s: %w", disallow, err)
 	}
+	stampCasePhase(t, rung.version, "seal-template", stampSeal)
 	published = true
 	return nil
 }
