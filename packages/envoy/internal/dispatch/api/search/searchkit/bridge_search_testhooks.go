@@ -677,6 +677,8 @@ var (
 	RelatedRawStatusCommentExclusionForTest  = relatedRawStatusCommentExclusion
 	RelatedTermCountsSQLForTest              = relatedTermCountsSQL
 	RelatedTermSetSQLForTest                 = relatedTermSetSQL
+	RelatedTermShownCountsSQLForTest         = relatedTermShownCountsSQL
+	RelatedTermShownSetSQLForTest            = relatedTermShownSetSQL
 	SearchAsOfMeaningQueryForTest            = searchAsOfMeaningQuery
 	SearchAsOfMeaningScopedQueryForTest      = searchAsOfMeaningScopedQuery
 	SearchAsOfWordsArgumentsForTest          = searchAsOfWordsArguments
