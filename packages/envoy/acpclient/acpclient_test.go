@@ -20,21 +20,18 @@ var (
 	_ acp.ExtensionMethodHandler = (*Conn)(nil)
 )
 
-// resumeAndLoad offers both ways to reopen a session.
-var resumeAndLoad = acp.AgentCapabilities{
-	LoadSession:         true,
-	SessionCapabilities: acp.SessionCapabilities{Resume: &acp.SessionResumeCapabilities{}},
-}
+// loads offers to open a stored session again.
+var loads = acp.AgentCapabilities{LoadSession: true}
 
-// Rule 1. After a lost connection the caller connects again and calls Resume or Load. A failure of
-// either is an error. It never becomes the other call or a new session.
+// Rule 1. After a lost connection the caller connects again and calls Load. A failure is an error,
+// and never becomes another call or a new session.
 func TestRule1ReopenNeverBecomesAnythingElse(t *testing.T) {
 	t.Parallel()
 
 	t.Run("a lost connection ends the client, and a new one reopens the session", func(t *testing.T) {
 		t.Parallel()
 		h := newRecorder()
-		a, clientEnd := startAgent(t, resumeAndLoad, nil)
+		a, clientEnd := startAgent(t, loads, nil)
 		ctx := t.Context()
 		c, err := Connect(ctx, clientEnd, Options{Handler: h})
 		if err != nil {
@@ -50,7 +47,7 @@ func TestRule1ReopenNeverBecomesAnythingElse(t *testing.T) {
 			t.Error("Err = nil after the connection was lost, want a cause")
 		}
 
-		second, againsAgent := startAgent(t, resumeAndLoad, nil)
+		second, againsAgent := startAgent(t, loads, nil)
 		_ = second
 		c2, err := Connect(ctx, againsAgent, Options{Handler: newRecorder()})
 		if err != nil {
@@ -60,51 +57,51 @@ func TestRule1ReopenNeverBecomesAnythingElse(t *testing.T) {
 
 		done := make(chan error, 1)
 		go func() {
-			_, err := c2.Resume(ctx, "ses-1", ReopenRequest{Cwd: "/w"})
+			_, err := c2.Load(ctx, "ses-1", ReopenRequest{Cwd: "/w"})
 			done <- err
 		}()
-		m := second.next(acp.AgentMethodSessionResume)
-		second.reply(m.ID, acp.ResumeSessionResponse{})
+		m := second.next(acp.AgentMethodSessionLoad)
+		second.reply(m.ID, acp.LoadSessionResponse{})
 		if err := <-done; err != nil {
-			t.Fatalf("Resume = %v", err)
+			t.Fatalf("Load = %v", err)
 		}
 		if second.sent(acp.AgentMethodSessionNew) {
-			t.Error("the client sent session/new, and a resume may never become one")
+			t.Error("the client sent session/new, and a load may never become one")
 		}
 	})
 
-	t.Run("a refused resume is an error and sends nothing else", func(t *testing.T) {
+	t.Run("a refused load is an error and sends nothing else", func(t *testing.T) {
 		t.Parallel()
-		c, a := connect(t, resumeAndLoad, nil, newRecorder())
+		c, a := connect(t, loads, nil, newRecorder())
 		done := make(chan error, 1)
 		go func() {
-			_, err := c.Resume(t.Context(), "gone", ReopenRequest{Cwd: "/w"})
+			_, err := c.Load(t.Context(), "gone", ReopenRequest{Cwd: "/w"})
 			done <- err
 		}()
-		m := a.next(acp.AgentMethodSessionResume)
+		m := a.next(acp.AgentMethodSessionLoad)
 		// The shape claude-agent-acp, codex-acp and Oh My Pi all answer. The code is written
 		// out, because the agent's wire is what this holds the package to, not its own constant.
 		a.replyError(m.ID, -32002, "Session not found: gone", `{"sessionId":"gone"}`)
 
 		err := <-done
 		if !errors.Is(err, ErrNoSession) {
-			t.Fatalf("Resume of a session the agent does not hold = %v, want ErrNoSession", err)
+			t.Fatalf("Load of a session the agent does not hold = %v, want ErrNoSession", err)
 		}
 		var re *acp.RequestError
 		if !errors.As(err, &re) || re.Code != -32002 {
 			t.Fatalf("the agent's own answer did not survive: %v", err)
 		}
 		a.quiet(200 * time.Millisecond)
-		for _, method := range []string{acp.AgentMethodSessionLoad, acp.AgentMethodSessionNew} {
+		for _, method := range []string{acp.AgentMethodSessionResume, acp.AgentMethodSessionNew} {
 			if a.sent(method) {
-				t.Errorf("a failed resume sent %s", method)
+				t.Errorf("a failed load sent %s", method)
 			}
 		}
 	})
 
 	t.Run("pi-acp states the reason in Data instead of the code", func(t *testing.T) {
 		t.Parallel()
-		c, a := connect(t, resumeAndLoad, nil, newRecorder())
+		c, a := connect(t, loads, nil, newRecorder())
 		done := make(chan error, 1)
 		go func() {
 			_, err := c.Load(t.Context(), "gone", ReopenRequest{Cwd: "/w"})
@@ -120,9 +117,6 @@ func TestRule1ReopenNeverBecomesAnythingElse(t *testing.T) {
 	t.Run("an agent that does not offer the method is refused before anything is sent", func(t *testing.T) {
 		t.Parallel()
 		c, a := connect(t, acp.AgentCapabilities{}, nil, newRecorder())
-		if _, err := c.Resume(t.Context(), "ses", ReopenRequest{Cwd: "/w"}); !errors.Is(err, ErrNotOffered) {
-			t.Errorf("Resume with no resume capability = %v, want ErrNotOffered", err)
-		}
 		if _, err := c.Load(t.Context(), "ses", ReopenRequest{Cwd: "/w"}); !errors.Is(err, ErrNotOffered) {
 			t.Errorf("Load with loadSession false = %v, want ErrNotOffered", err)
 		}
@@ -131,17 +125,17 @@ func TestRule1ReopenNeverBecomesAnythingElse(t *testing.T) {
 
 	t.Run("a method-not-found answer is ErrNotOffered", func(t *testing.T) {
 		t.Parallel()
-		c, a := connect(t, resumeAndLoad, nil, newRecorder())
+		c, a := connect(t, loads, nil, newRecorder())
 		done := make(chan error, 1)
 		go func() {
-			_, err := c.Resume(t.Context(), "ses", ReopenRequest{Cwd: "/w"})
+			_, err := c.Load(t.Context(), "ses", ReopenRequest{Cwd: "/w"})
 			done <- err
 		}()
-		m := a.next(acp.AgentMethodSessionResume)
-		// pi-acp 0.0.36 answered this to session/resume.
-		a.replyError(m.ID, -32601, `"Method not found": session/resume`, `{"method":"session/resume"}`)
+		m := a.next(acp.AgentMethodSessionLoad)
+		// pi-acp 0.0.36 answered so to a method that it does not serve.
+		a.replyError(m.ID, -32601, `"Method not found": session/load`, `{"method":"session/load"}`)
 		if err := <-done; !errors.Is(err, ErrNotOffered) {
-			t.Fatalf("Resume = %v, want ErrNotOffered", err)
+			t.Fatalf("Load = %v, want ErrNotOffered", err)
 		}
 	})
 }
@@ -150,7 +144,7 @@ func TestRule1ReopenNeverBecomesAnythingElse(t *testing.T) {
 // same message with Prompt.
 func TestRule2SteerIdleConsumesNothing(t *testing.T) {
 	t.Parallel()
-	c, a := connect(t, resumeAndLoad, steeringMeta(t), newRecorder())
+	c, a := connect(t, loads, steeringMeta(t), newRecorder())
 	s := newSession(t, c, a, "ses-1", "")
 
 	blocks := []acp.ContentBlock{acp.TextBlock("take this")}
@@ -195,7 +189,7 @@ func TestRule2SteerIdleConsumesNothing(t *testing.T) {
 
 func TestSteerWithoutTheConvention(t *testing.T) {
 	t.Parallel()
-	c, a := connect(t, resumeAndLoad, nil, newRecorder())
+	c, a := connect(t, loads, nil, newRecorder())
 	s := newSession(t, c, a, "ses-1", "")
 	if err := s.Steer(t.Context(), []acp.ContentBlock{acp.TextBlock("x")}, nil); !errors.Is(err, ErrNoSteering) {
 		t.Fatalf("Steer on an agent that does not offer it = %v, want ErrNoSteering", err)
@@ -205,7 +199,7 @@ func TestSteerWithoutTheConvention(t *testing.T) {
 
 func TestSteerRefusedAsAnUnknownMethod(t *testing.T) {
 	t.Parallel()
-	c, a := connect(t, resumeAndLoad, steeringMeta(t), newRecorder())
+	c, a := connect(t, loads, steeringMeta(t), newRecorder())
 	s := newSession(t, c, a, "ses-1", "")
 	done := make(chan error, 1)
 	go func() { done <- s.Steer(t.Context(), []acp.ContentBlock{acp.TextBlock("x")}, nil) }()
@@ -221,7 +215,7 @@ func TestSteerRefusedAsAnUnknownMethod(t *testing.T) {
 func TestRule3UpdatesOfSeveralSessionsOverlapAPrompt(t *testing.T) {
 	t.Parallel()
 	h := newRecorder()
-	c, a := connect(t, resumeAndLoad, nil, h)
+	c, a := connect(t, loads, nil, h)
 	first := newSession(t, c, a, "ses-1", "")
 	second := newSession(t, c, a, "ses-2", "")
 
@@ -258,7 +252,7 @@ func TestRule3UpdatesOfSeveralSessionsOverlapAPrompt(t *testing.T) {
 func TestRule4CancelledContextDoesNotStopTheTurn(t *testing.T) {
 	t.Parallel()
 	h := newRecorder()
-	c, a := connect(t, resumeAndLoad, nil, h)
+	c, a := connect(t, loads, nil, h)
 	s := newSession(t, c, a, "ses-1", "")
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -304,7 +298,7 @@ func TestRule5AnAnswerArrivesWhileTheHandlerIsBlocked(t *testing.T) {
 	t.Parallel()
 	h := newRecorder()
 	h.holdAt(1)
-	c, a := connect(t, resumeAndLoad, nil, h)
+	c, a := connect(t, loads, nil, h)
 
 	a.update(`{"sessionId":"ses-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"one"}}}`)
 	select {
@@ -335,7 +329,7 @@ func TestRule5AnAnswerArrivesWhileTheHandlerIsBlocked(t *testing.T) {
 // Rule 6. An unknown field in Data or _meta reaches the caller unchanged.
 func TestRule6UnknownFieldsReachTheCallerUnchanged(t *testing.T) {
 	t.Parallel()
-	c, a := connect(t, resumeAndLoad, nil, newRecorder())
+	c, a := connect(t, loads, nil, newRecorder())
 
 	const meta = `{"vendor.example/thing":{"deep":[1,{"on":true}]},"count":9007199254740993}`
 	s := newSession(t, c, a, "ses-1", meta)
@@ -359,10 +353,10 @@ func TestRule6UnknownFieldsReachTheCallerUnchanged(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := c.Resume(t.Context(), "gone", ReopenRequest{Cwd: "/w"})
+		_, err := c.Load(t.Context(), "gone", ReopenRequest{Cwd: "/w"})
 		done <- err
 	}()
-	m := a.next(acp.AgentMethodSessionResume)
+	m := a.next(acp.AgentMethodSessionLoad)
 	const data = `{"sessionId":"gone","vendor.example/why":{"tries":2},"big":9007199254740993}`
 	a.replyError(m.ID, -32002, "Session not found: gone", data)
 
@@ -385,7 +379,7 @@ func TestRule6UnknownFieldsReachTheCallerUnchanged(t *testing.T) {
 func TestRule7AnUnlistedKindReachesTheHandler(t *testing.T) {
 	t.Parallel()
 	h := newRecorder()
-	_, a := connect(t, resumeAndLoad, nil, h)
+	_, a := connect(t, loads, nil, h)
 
 	a.update(`{"sessionId":"ses-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"before"}}}`)
 	// codex-acp 2.18.0 sends this on ACP version 1, and Codex's wake after a background command
@@ -519,7 +513,7 @@ func (s *sdkOnlyClient) WaitForTerminalExit(context.Context, acp.WaitForTerminal
 func TestTheThreeFaults(t *testing.T) {
 	t.Parallel()
 	h := newRecorder()
-	_, a := connect(t, resumeAndLoad, nil, h)
+	_, a := connect(t, loads, nil, h)
 
 	a.update(`"not an object"`)
 	a.update(`{"sessionId":"ses-1","update":{"sessionUpdate":"tool_call","toolCallId":7}}`)
@@ -548,7 +542,7 @@ func TestQueuedUpdatesKeepTheirOwnBytes(t *testing.T) {
 	t.Parallel()
 	h := newRecorder()
 	h.holdAt(1)
-	_, a := connect(t, resumeAndLoad, nil, h)
+	_, a := connect(t, loads, nil, h)
 
 	a.update(`{"sessionId":"ses-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"first"}}}`)
 	select {
@@ -576,7 +570,7 @@ func TestAnAgentThatIsFasterThanTheHandlerWaits(t *testing.T) {
 	t.Parallel()
 	h := newRecorder()
 	h.holdAt(1)
-	c, a := connect(t, resumeAndLoad, nil, h)
+	c, a := connect(t, loads, nil, h)
 	const all = backlogSize + 5000
 	wrote := make(chan struct{})
 	go func() {
@@ -619,7 +613,7 @@ func TestWhatWasReadBeforeCloseComes(t *testing.T) {
 	for i := range 200 {
 		fmt.Fprintf(&last, `{"jsonrpc":"2.0","method":"session/update","params":`+chunk+"}\n", fmt.Sprint(i))
 	}
-	_, clientEnd := startAgent(t, resumeAndLoad, nil)
+	_, clientEnd := startAgent(t, loads, nil)
 	h := newRecorder()
 	c, err := Connect(t.Context(), saysAtTheEnd{clientEnd, strings.NewReader(last.String())}, Options{Handler: h})
 	if err != nil {
@@ -638,7 +632,7 @@ func TestWhatWasReadBeforeCloseComes(t *testing.T) {
 
 func TestTheAgentsLinesComeAlsoAfterAFailedWrite(t *testing.T) {
 	t.Parallel()
-	a, clientEnd := startAgent(t, resumeAndLoad, nil)
+	a, clientEnd := startAgent(t, loads, nil)
 	rw := &brokenInput{Conn: clientEnd}
 	h := newRecorder()
 	h.holdAt(1)
@@ -675,7 +669,7 @@ func TestCloseEndsAConnectionWhoseHandlerIsStuck(t *testing.T) {
 	t.Parallel()
 	h := newRecorder()
 	h.holdAt(1)
-	c, a := connect(t, resumeAndLoad, nil, h)
+	c, a := connect(t, loads, nil, h)
 	defer h.release()
 	go func() {
 		for i := range backlogSize + 8 {
@@ -716,7 +710,7 @@ func TestPromptBusy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			c, a := connect(t, resumeAndLoad, nil, newRecorder())
+			c, a := connect(t, loads, nil, newRecorder())
 			s := newSession(t, c, a, "ses-1", "")
 			done := make(chan error, 1)
 			go func() {
@@ -741,7 +735,7 @@ func TestPromptBusy(t *testing.T) {
 // A refusal that is not about a running turn stays as the agent answered it.
 func TestControlAnotherRefusalIsNotBusy(t *testing.T) {
 	t.Parallel()
-	c, a := connect(t, resumeAndLoad, nil, newRecorder())
+	c, a := connect(t, loads, nil, newRecorder())
 	s := newSession(t, c, a, "ses-1", "")
 	done := make(chan error, 1)
 	go func() {
@@ -779,7 +773,7 @@ func TestConnectRefusesAnotherProtocolVersion(t *testing.T) {
 // agent answers here, so a Connect that goes on succeeds.
 func TestConnectRefusesANilHandler(t *testing.T) {
 	t.Parallel()
-	_, clientEnd := startAgent(t, resumeAndLoad, nil)
+	_, clientEnd := startAgent(t, loads, nil)
 	defer clientEnd.Close()
 	if _, err := Connect(t.Context(), clientEnd, Options{}); err == nil {
 		t.Fatal("Connect took no Handler")

@@ -409,14 +409,12 @@ func (s *Server) WriteBroadcast(
 	if err := core.BindRequestKeyRecovery(ctx, tx, core.BroadcastRecovery{BroadcastID: sent.ID, Excluded: excluded}); err != nil {
 		return BroadcastRead{}, nil, err
 	}
-	if s.BeforeDeliveryCommit != nil {
-		if err := s.BeforeDeliveryCommit(ctx, tx, core.DeliveryWrite{
-			PostKind:  model.IntentPostBroadcast,
-			PostID:    sent.ID,
-			IntentIDs: intentIDs,
-		}); err != nil {
-			return BroadcastRead{}, nil, err
-		}
+	if err := s.Hooks.RunBeforeDeliveryCommit(ctx, tx, core.DeliveryWrite{
+		PostKind:  model.IntentPostBroadcast,
+		PostID:    sent.ID,
+		IntentIDs: intentIDs,
+	}); err != nil {
+		return BroadcastRead{}, nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return BroadcastRead{}, nil, err

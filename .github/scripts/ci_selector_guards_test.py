@@ -50,6 +50,34 @@ class RequiredFixture(unittest.TestCase):
         self.git('config', 'user.name', 'test')
         self.write('bazel', r'''#!/bin/sh
 set -eu
+for argument; do
+    case "$argument" in --query_file=*) set -- "$@" "$(cat "${argument#*=}")" ;; esac
+done
+if [ -n "${BAZEL_REJECT_PACKAGE:-}" ]; then
+    for argument; do
+        if [ "$argument" = "--client_cwd=$PWD/$BAZEL_REJECT_PACKAGE" ]; then
+            printf '%s\n' "$@" > rejected-query
+            printf '%s\n' 'ERROR: invalid package reported by Bazel' >&2
+            exit 7
+        fi
+    done
+fi
+case " $* " in
+    *" info output_base "*) printf '%s\n' "$PWD/.git/bazel-output"; exit 0 ;;
+esac
+config=ci
+case " $* " in *" --config=remote "*) config=remote ;; esac
+case " $* " in
+    *" --output=transitions "*)
+        if [ -n "${BAZEL_RC_PROBE_LOG:-}" ]; then printf '%s\n' "$@" > "$BAZEL_RC_PROBE_LOG"; fi
+        fixture=$(git rev-parse --git-common-dir)
+        if [ -f "$fixture/$config-launcher" ]; then
+            printf '  :run_under_target_config#%s#(TestTrimmingTransition) -> fixture\n' \
+                "$(cat "$fixture/$config-launcher")"
+        fi
+        exit 0
+        ;;
+esac
 if [ "$1" = --client_debug ]; then
     if [ -n "${BAZEL_RC_PROBE_LOG:-}" ]; then printf '%s\n' "$@" > "$BAZEL_RC_PROBE_LOG"; fi
     fixture=$(git rev-parse --git-common-dir)
@@ -177,23 +205,45 @@ case "$*" in
             *) emit present ;;
         esac
         ;;
-    *'set(//pkg:ci_runner)'*'//pkg:launcher\.sh'*|*'set("//pkg:ci_runner")'*'//pkg:launcher\.sh'*)
-        printf '%s\n' '//pkg:ci_runner'
-        ;;
-    *'set(//pkg:ci_runner)'*|*'set("//pkg:ci_runner")'*)
-        ;;
     *'rdeps($graph,'*)
-        if [ -f proof-results ]; then cat proof-results
-        elif [ -f .git/proof-results ]; then cat .git/proof-results
-        fi
+        fixture=$(git rev-parse --git-common-dir)
+        launcher=''
+        if [ -f "$fixture/$config-launcher" ]; then launcher=$(cat "$fixture/$config-launcher"); fi
+        case "$launcher $*" in
+            '//pkg:ci_runner '*'//pkg:launcher\.sh'*|'//pkg:other_runner '*'//pkg:other\.sh'*|\
+            '@launcher_repo//pkg:remote '*'\+//pkg:remote\-input\.txt'*)
+                for proof in child_adoption_test composed_workflows_test; do
+                    case "$*" in *"//scripts:$proof"*) printf '%s\n' "//scripts:$proof" ;; esac
+                done
+                ;;
+            *'//pkg:configured_active\.txt'*|*' query '*'//pkg:configured_inactive\.txt'*)
+                case "$*" in *'//scripts:child_adoption_test'*) printf '%s\n' '//scripts:child_adoption_test' ;; esac
+                ;;
+            *)
+                if [ -f proof-results ]; then cat proof-results
+                elif [ -f .git/proof-results ]; then cat .git/proof-results
+                fi
+                ;;
+        esac
         ;;
     *'loadfiles(deps(//scripts:child_adoption_test))'*|*'loadfiles(deps(set("//scripts:child_adoption_test")))'*)
         if [ -f proof-loads ]; then cat proof-loads; fi
         if [ -f .git/proof-loads ]; then cat .git/proof-loads; fi
+        if [ -f .git/unconfigured-proof-loads ]; then cat .git/unconfigured-proof-loads; fi
         ;;
     *'loadfiles(deps(//scripts:'*|*'loadfiles(deps(set("//scripts:'*)
         ;;
-    *'loadfiles(deps(//pkg:ci_runner))'*|*'loadfiles(deps(set("//pkg:ci_runner")))'*)
+    *'loadfiles(set("//scripts:child_adoption_test"))'*)
+        if [ -f proof-loads ]; then cat proof-loads; fi
+        if [ -f .git/proof-loads ]; then cat .git/proof-loads; fi
+        ;;
+    *'loadfiles(set("//scripts:composed_workflows_test"))'*)
+        ;;
+    *'deps(set("//scripts:child_adoption_test"))'*)
+        printf '%s\n' '//scripts:child_adoption_test'
+        ;;
+    *'deps(set("//scripts:composed_workflows_test"))'*)
+        printf '%s\n' '//scripts:composed_workflows_test'
         ;;
     *) exit 2 ;;
 esac
@@ -455,6 +505,7 @@ class RequiredTest(RequiredFixture):
         probe = self.root / 'rc-probe'
         comparison_probe = workspace / probe.name
         self.env['BAZEL_RC_PROBE_LOG'] = probe.name
+        self.write('impacted.txt', '//pkg:a_test\n')
         for tested, plan, oidc_url, oidc_token, startup in (
                 ('true', 'true', url, token, ['--host_jvm_args=-Xmx8g']),
                 ('true', 'false', url, token, ['--host_jvm_args=-Xmx8g']),
@@ -466,7 +517,7 @@ class RequiredTest(RequiredFixture):
                 self.select(head, rows)
                 self.assertEqual(startup + ['query'], (self.root / 'query').read_text().splitlines()[:len(startup) + 1])
                 self.assertEqual('query', (workspace / 'query').read_text().splitlines()[0])
-                for entry in ('larger', 'run-under'):
+                for entry in ('larger', 'launcher-change'):
                     with self.subTest(entry=entry):
                         probe.unlink(missing_ok=True)
                         if entry == 'larger':
@@ -475,12 +526,47 @@ class RequiredTest(RequiredFixture):
                             self.assertNotIn('--host_jvm_args=-Xmx8g', comparison_probe.read_text().splitlines())
                         else:
                             result = subprocess.run(
-                                [sys.executable, '-I', workspace / '.github/scripts/ci-selection-inputs.py', entry, head],
+                                [sys.executable, '-I', workspace / '.github/scripts/ci-selection-inputs.py',
+                                 entry, head, 'impacted.txt'],
                                 env=self.env, cwd=self.root, capture_output=True, text=True,
                             )
                             self.assertEqual((0, ''), (result.returncode, result.stdout), result.stderr)
                         startup_args = [arg for arg in probe.read_text().splitlines() if arg.startswith('--host_jvm_args=')]
                         self.assertEqual(startup, startup_args)
+
+    def test_a_change_of_the_agent_session_step_selects_its_lean_comparison_and_rejects_its_demotion(self):
+        step = 'packages/daemon/internal/core/agentsession'
+        lean = step + '/lean'
+        for package in (step, lean):
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(step + '/step.go')
+        head = self.commit()
+        compared = [f'//{lean}:step_agentsession_fixed_seed_test', f'//{lean}:step_agentsession_test']
+        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (step, lean))
+        rows += ''.join(f'sh_test rule {label}\n' for label in (*compared, f'//{lean}:entry_test_test'))
+        self.comparison(rows)
+        self.assertEqual(sorted(['//:gazelle_test', '//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e', *compared]),
+                         self.select(head, rows).stdout.splitlines())
+        self.results(''.join(row + '\n' for row in rows.splitlines() if f'//{lean}:' in row), path='present')
+        for label in compared:
+            with self.subTest(label=label):
+                result = self.select(head, rows, tags={label: ['manual']}, fails=True)
+                self.assertIn('no longer small and nonmanual: ' + label, result.stderr)
+
+    def test_the_lean_comparison_follows_each_package_of_the_agent_session_step(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        step = 'packages/daemon/internal/core/agentsession'
+        lean = step + '/lean'
+        compared = {f'//{lean}:step_agentsession_fixed_seed_test', f'//{lean}:step_agentsession_test'}
+        for package, expected in (
+            (step, compared), (lean, compared), (lean + '/leancores', compared), (step + '/leancopy', compared),
+            (step + '/leancopy/leancodec', compared), (step + '/leancopy/leanlink', compared),
+            (step + '-old', set()), ('packages/daemon/internal/core', set()),
+            ('packages/daemon/internal/agentsession/driver', set()),
+        ):
+            with self.subTest(package=package):
+                self.assertEqual(expected, related({package}, {lean: '100644'}, set()))
 
     def test_a_change_of_the_server_selects_the_dead_code_and_import_checks(self):
         server = 'packages/envoy/cmd/dispatch'
@@ -547,6 +633,26 @@ class SelectionGuardTest(RequiredFixture):
         query = (self.root / 'query').read_text()
         self.assertIn('attr("size", "^medium$"', query)
         self.assertIn(f'set("//{package}:*")', query)
+
+    def test_medium_filters_daemon_proofs_by_configured_inputs(self):
+        child = '//scripts:child_adoption_test'
+        composed = '//scripts:composed_workflows_test'
+        proof_rows = f'source file //scripts:BUILD\nsh_test rule {child}\nsh_test rule {composed}\n'
+        self.comparison('')
+        self.results(proof_rows, path='.git/proof-targets')
+        for path, rows, expected in (
+                ('packages/daemon/sub/BUILD.bazel', 'source file //packages/daemon/sub:BUILD.bazel\n',
+                 [child, composed]),
+                ('scripts/e2e/child-adoption.sh', proof_rows, [child]),
+                ('pkg/unrelated.txt', 'source file //pkg:BUILD.bazel\n', [])):
+            with self.subTest(path=path):
+                self.git('reset', '--hard', self.base)
+                self.write(path, '# changed\n')
+                self.write('.git/proof-results', '\n'.join(expected))
+                result = self.select(self.commit(path), rows, mode=('medium',))
+                self.assertEqual(expected, result.stdout.splitlines())
+                if expected:
+                    self.assertEqual('cquery', (self.root / 'proof-query').read_text().splitlines()[0])
 
     def test_medium_reports_each_target_the_train_pod_cannot_run(self):
         self.write('pkg/changed.go')
@@ -635,20 +741,23 @@ go_test rule //pkg:userns_test
             self.assertEqual({ordinary, test}, query_labels(packages, 'test rules', cwd=self.root))
             self.assertEqual({ordinary, test, group}, query_labels(packages, 'rules', cwd=self.root))
 
-    def test_untrusted_package_name_or_build_file_never_reaches_query(self):
+    def test_invalid_package_names_stop_with_bazels_error(self):
+        self.comparison('source file //pkg:BUILD.bazel\n')
+        for package in ('pkg/bad:package', 'pkg/...'):
+            path = package + '/BUILD'
+            self.write(path)
+            head = self.commit(path)
+            with patch.dict(self.env, BAZEL_REJECT_PACKAGE=package):
+                for mode in ('required', 'larger'):
+                    with self.subTest(package=package, mode=mode):
+                        (self.root / 'rejected-query').unlink(missing_ok=True)
+                        result = self.select(head, fails=True, mode=(mode,))
+                        self.assertIn('ERROR: invalid package reported by Bazel', result.stderr)
+                        self.assertIn('set(":*")', (self.root / 'rejected-query').read_text())
+            self.git('reset', '--hard', self.base)
+
+    def test_symlink_build_file_never_reaches_query(self):
         workspace = self.comparison('')
-        for path in ('pkg/bad:package/BUILD', 'pkg/.../BUILD'):
-            with self.subTest(path=path):
-                self.write(path)
-                try:
-                    result = self.select(self.commit(path), fails=True)
-                    self.assertIn('Cannot query package', result.stderr)
-                    self.assertFalse((self.root / 'query').exists())
-                    self.assertFalse((workspace / 'query').exists())
-                finally:
-                    self.git('reset', '--hard', self.base)
-                    (self.root / 'query').unlink(missing_ok=True)
-                    (workspace / 'query').unlink(missing_ok=True)
         (self.root / 'pkg/BUILD.bazel').unlink()
         (self.root / 'pkg/BUILD.bazel').symlink_to('../BUILD.bazel')
         result = self.select(self.commit('pkg/BUILD.bazel'), fails=True)
@@ -724,6 +833,21 @@ sh_test rule //scripts:stage1_skeleton_test
         result = self.select(self.git('rev-parse', 'HEAD'), rows, mode=('larger',))
         self.assertEqual(['//scripts:child_adoption_test', '//scripts:stage1_skeleton_test'],
                          result.stdout.splitlines())
+
+    def test_larger_uses_only_the_configured_select_branch(self):
+        child = '//scripts:child_adoption_test'
+        active, inactive = ('pkg/configured_active.txt', 'pkg/configured_inactive.txt')
+        for path in (active, inactive):
+            self.write(path)
+        self.base = self.commit()
+        self.comparison('source file //pkg:BUILD.bazel\n')
+        self.results(f'source file //scripts:BUILD\nsh_test rule {child}\n', path='.git/proof-targets')
+        for path, expected in ((active, [child]), (inactive, [])):
+            with self.subTest(path=path):
+                self.git('reset', '--hard', self.base)
+                self.write(path, 'changed\n')
+                result = self.select(self.commit(path), 'source file //pkg:BUILD.bazel\n', mode=('larger',))
+                self.assertEqual(expected, result.stdout.splitlines())
 
     def test_larger_follows_the_root_bazel_version_pin(self):
         composed = '//scripts:composed_workflows_test'
@@ -854,7 +978,7 @@ sh_test rule //scripts:stage1_skeleton_test
                 self.assertEqual(expected, result.stdout.splitlines())
 
     def test_queries_quote_punctuation_in_package_patterns(self):
-        names = ('plus+name', 'at@name', 'version...name')
+        names = ('plus+name', 'at@name', 'version...name', 'é')
         rows = ''
         for name in names:
             self.write(f'fixtures/{name}/BUILD.bazel')
@@ -868,10 +992,11 @@ sh_test rule //scripts:stage1_skeleton_test
             with self.subTest(mode=mode):
                 result = self.select(head, rows, mode=(mode,))
                 self.assertEqual(['//fixtures/at@name:local_test', '//fixtures/plus+name:local_test',
-                                  '//fixtures/version...name:local_test'], result.stdout.splitlines())
+                                  '//fixtures/version...name:local_test', '//fixtures/é:local_test'],
+                                 result.stdout.splitlines())
                 query = (self.root / 'query').read_text()
-                self.assertIn('set("//fixtures/at@name:*" "//fixtures/plus+name:*" "//fixtures/version...name:*")',
-                              query)
+                self.assertIn('set("//fixtures/at@name:*" "//fixtures/plus+name:*" '
+                              '"//fixtures/version...name:*" "//fixtures/é:*")', query)
         base_query = comparison / 'query'
         self.assertTrue(base_query.is_file(), 'Required selection never queried the comparison base')
         self.assertIn('"//fixtures/plus+name:*"', base_query.read_text())
@@ -928,12 +1053,36 @@ sh_test rule //scripts:stage1_skeleton_test
             self.write(path, '# original\n')
         self.base = self.commit('.bazelrc', 'pkg/BUILD.bazel', 'pkg/launcher.sh', 'pkg/other.sh')
         self.write('.git/ci-canonical-options', '[{"optionName":"run_under","optionValue":"//pkg:ci_runner"}]')
+        self.write('.git/ci-launcher', '//pkg:ci_runner\n')
         self.write('pkg/launcher.sh', '# edited\n')
         self.assert_larger_keeps_both_proofs(self.commit('pkg/launcher.sh'), 'source file //pkg:BUILD.bazel\n')
         self.git('reset', '--hard', self.base)
         self.write('pkg/other.sh', '# edited\n')
         self.assertEqual('', self.select(self.commit('pkg/other.sh'), 'source file //pkg:BUILD.bazel\n',
                                          mode=('larger',)).stdout)
+
+    def test_larger_follows_a_launcher_in_a_local_repo_only_for_its_inputs(self):
+        package = 'launcher-repository/pkg'
+        self.write('MODULE.bazel', 'module(name = "fixture")\n'
+                   'bazel_dep(name = "launcher_repo", version = "1.0")\n'
+                   'local_path_override(module_name = "launcher_repo", path = "launcher-repository")\n')
+        self.write('launcher-repository/MODULE.bazel', 'module(name = "launcher_repo", version = "1.0")\n')
+        self.write(package + '/BUILD.bazel')
+        self.write(package + '/remote-input.txt')
+        self.write(package + '/unrelated.txt')
+        self.base = self.commit()
+        external = self.root / '.git/bazel-output/external'
+        external.mkdir(parents=True)
+        (external / 'launcher_repo+').symlink_to(self.root / 'launcher-repository', target_is_directory=True)
+        self.write('.git/ci-launcher', '@launcher_repo//pkg:remote\n')
+        self.write('.git/ci-canonical-options', '[{"optionName":"run_under","optionValue":"@launcher_repo//pkg:remote"}]')
+        rows = f'source file //{package}:BUILD.bazel\n'
+        self.write(package + '/remote-input.txt', 'changed launcher input\n')
+        self.assert_larger_keeps_both_proofs(self.commit(package + '/remote-input.txt'), rows)
+        self.assertIn(r'@@launcher_repo\+//pkg:remote\-input\.txt', (self.root / 'proof-query').read_text())
+        self.git('reset', '--hard', self.base)
+        self.write(package + '/unrelated.txt', 'an unrelated edit\n')
+        self.assertEqual('', self.select(self.commit(package + '/unrelated.txt'), rows, mode=('larger',)).stdout)
 
     def test_larger_uses_bazels_normalized_rc_paths(self):
         leaf, unrelated = 'pkg/leaf.rc', 'pkg/unrelated.rc'
@@ -987,6 +1136,7 @@ sh_test rule //scripts:stage1_skeleton_test
         if not separate_option:
             options.append({'optionName': 'define', 'optionValue': override})
         self.write('.git/ci-canonical-options', json.dumps(options))
+        self.write('.git/ci-launcher', selected + '\n')
         return launcher, other
 
     def test_larger_uses_bazels_effective_launcher_after_option_value_parsing(self):
@@ -998,7 +1148,8 @@ sh_test rule //scripts:stage1_skeleton_test
         self.write('pkg/launcher.sh', '# edited\n')
         self.assert_larger_keeps_both_proofs(self.commit('pkg/launcher.sh'), rows)
         query = (self.root / 'proof-query').read_text()
-        self.assertIn('set("//pkg:ci_runner")', query)
+        self.assertTrue(query.startswith('cquery\n'))
+        self.assertIn('set("//scripts:child_adoption_test" "//scripts:composed_workflows_test")', query)
         self.assertIn('--config=ci\n', query)
 
     def test_larger_uses_the_active_remote_test_launcher(self):
@@ -1007,14 +1158,16 @@ sh_test rule //scripts:stage1_skeleton_test
             rc.write('test:remote --run_under=//pkg:ci_runner\n')
         self.base = self.commit('.bazelrc')
         self.write('.git/remote-canonical-options', '[{"optionName":"run_under","optionValue":"//pkg:ci_runner"}]')
+        self.write('.git/remote-launcher', '//pkg:ci_runner\n')
         self.write('pkg/launcher.sh', '# edited\n')
         head = self.commit('pkg/launcher.sh')
         rows = 'source file //pkg:BUILD.bazel'
         self.env['LEGION_BUILD_SERVICE'] = 'true'
         self.assertEqual('', self.select(head, rows, mode=('larger',)).stdout)
-        self.env['ACTIONS_ID_TOKEN_REQUEST_URL'] = 'https://oidc.example.test'
+        self.env.update(LEGION_TESTED_BUILD_SERVICE='true', ACTIONS_ID_TOKEN_REQUEST_URL='https://oidc.example.test',
+                        ACTIONS_ID_TOKEN_REQUEST_TOKEN='token')
         self.assert_larger_keeps_both_proofs(head, rows)
-        self.assertIn('set("//pkg:ci_runner")', (self.root / 'proof-query').read_text())
+        self.assertIn('--config=remote\n', (self.root / 'proof-query').read_text())
 
     def test_ordinary_uses_bazels_effective_launcher_after_option_value_parsing(self):
         initial = self.base
@@ -1214,6 +1367,18 @@ esac
         self.git('commit', '-qm', 'change the loaded macro')
         result = self.select(self.git('rev-parse', 'HEAD'), 'source file //pkg:BUILD.bazel\n', mode=('larger',))
         self.assertEqual([proof], result.stdout.splitlines())
+
+    def test_larger_ignores_starlark_loaded_only_by_an_inactive_input(self):
+        self.write('pkg/defs.bzl', 'driver_data = []\n')
+        self.base = self.commit()
+        self.comparison('')
+        self.write('.git/unconfigured-proof-loads', '//pkg:defs.bzl\n')
+        self.results('source file //scripts:BUILD\nsh_test rule //scripts:child_adoption_test\n',
+                     path='.git/proof-targets')
+        self.write('pkg/defs.bzl', 'driver_data = ["input"]\n')
+        head = self.commit('pkg/defs.bzl')
+        result = self.select(head, 'source file //pkg:BUILD.bazel\n', mode=('larger',))
+        self.assertEqual([], result.stdout.splitlines())
 
     def test_larger_selects_a_proof_that_loses_a_globbed_input(self):
         fixture = 'pkg/nested/removed'

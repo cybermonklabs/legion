@@ -91,7 +91,50 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When the adapter answers that the program behind it has ended, the runner ends the run, also when no turn runs.
   An agent has the same user as the launcher, so the mode of the socket does not protect it: it is in the roles directory, over which each role's mount namespace has an empty file system.
   A launcher without `--roles-dir` has no such place, so nobody can join its agent, and its log says so.
-  The commands in `beside` of the agent order run outside the role's namespaces, get the path of the socket, start again when they end, and end with the run.
+  The commands in `beside` of the agent order run outside the role's namespaces, get the path of the socket, and start again when they end.
+  After the end of the run they have up to 5 seconds to finish their work and exit, then the launcher kills them.
+
+- The messages of people and of other agents come through the same socket (`internal/agentrun/messages.go`).
+  One lock decides for each message whether it goes into the turn that runs or starts a turn, so two clients that send the same message at once put it in once.
+  The sender names each message, and the journal has that name before the program gets the message, so a repeat gets the same answer and does not go in again, also after a restart.
+  The launcher takes a message during a turn for each program: for a program that takes none itself, the answer comes when the turn is over.
+  When no message can go in, the answer says why: no turn runs, a person's stop holds the message, or the message is a command of the program.
+  A message is saved when the program's own conversation on the disk shows it, and from then on its name never goes in again, however old it is.
+  The good end of a turn that a client's message started proves it too, in the same save as the end, whatever the conversation shows.
+  The launcher remembers a name for seven days when it did not find the row in the conversation; a later repeat can go in again.
+  For an order of the daemon and for the result of a job, only the conversation counts.
+  A picture counts by its place and not by its data, because a program can make it smaller, and Codex writes a text in the place of one that it cannot use.
+  When a message went into a turn that ended well or died, and left no trace there, it goes in again only as a prompt.
+  After a stopped or failed turn it can also go into a turn that runs.
+  The journal counts the turns of its own that the program or the launcher did not survive; after the third one the message is refused, and stays so.
+
+- When a message went into a turn that ran and the conversation has it, it is unread until the model answers a request that had it.
+  No start or end of a turn, no failure, no compaction and no new launcher changes that: the journal keeps the mark, and only `readUnread` takes it away.
+  Codex can write a message into the conversation at the very end of a turn and ask the model nothing more, so when no turn runs and nothing else starts one, the launcher starts one turn that points to all unread messages.
+  The count of the failed tries goes on in that turn, so after a last new try it has one try.
+  No message gets a second such turn: when it fails for good, the next turn has the messages.
+  Only a message that the launcher found in the conversation after that turn began gets one of its own.
+  After a person's stop, a full context or a refusal of the model no such turn starts before the turn of another prompt has ended.
+  The end of a job that went into a turn that ran follows the same rule, and the journal has it before the program gets it.
+  The launcher can send it before the program began the turn, and the program then answers that no turn runs; so the launcher sends it into that turn again, at most five times.
+  When the launcher dies before it finds that end in the conversation, the next one cannot tell whether the agent has the result.
+  So its one turn says both: that something is unread, and that the result may be lost.
+
+- A command of the program, such as `/compact`, never stands in the conversation as a message, and a program runs it only as a prompt.
+  So it does not go into a turn that runs, and it is saved when its own turn ended, unless the program died in that turn.
+  A program also runs commands that its list does not name: an order that is one is saved when the conversation still does not show it a few looks after its turn completed.
+  Claude Code can write several waiting messages into one row, so the search looks for the message as a part of a row (`proof.go`).
+  A row, or a part of one, proves one message: the launcher saves which message has it before it says that the message is saved, so a second message with the same words needs a row of its own.
+  When several messages in flight fit a row, the row goes to the one that the program itself named, else to the one of the newest turn, the longest first.
+  When a person stops a turn and the conversation does not show a message that went into it, every client sees that the message is dropped, and nothing starts by itself with it until a later turn completes.
+  A prompt with it before that is refused and starts nothing.
+  Its sender can still send it into a turn that runs, and when that turn fails without it, the stop holds it as before.
+  A message whose own turn failed is dropped too, once that turn gets no new try and the conversation does not show the message.
+  After a full context or a refusal of the model no turn starts by itself, because the next one would end in the same way.
+  A command that would put the agent into a mode of its own, such as Codex's `/plan`, is refused and is not among the commands that clients see.
+  The writer of each message is in the journal while the message is in flight, and then in a file beside it (`writers.jsonl`), under the ID that the program gives the message, because `session/load` sends the conversation again without the writer.
+  Where that file does not tell, or another message could be the one in that row, the clients see no writer, and never a guessed one.
+  So the journal also has a hash of the words of each client's message: when a launcher starts, messages with the same words and without a proof lose their writers, because nobody can tell which row is whose.
 
 - The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
   The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.

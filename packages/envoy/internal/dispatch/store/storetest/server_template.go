@@ -502,7 +502,7 @@ func resolveOpenTiming(end time.Time, bounded, record bool) (string, error) {
 		fmt.Fprintf(os.Stderr, "storetest: Open's template %s on %s found in %s\n", name, host, took)
 	}
 	if record && made && err == nil {
-		err = testservicetiming.Template(elapsed, testdb.Endpoint(os.Getenv(serverVariable())))
+		err = testservicetiming.Template(elapsed, testdb.Endpoint(os.Getenv(DatabaseURLEnv)))
 	}
 	return name, err
 }
@@ -532,7 +532,7 @@ func connectionAndDigest(digestOf func() (string, error), end time.Time, bounded
 		return nil, "", "", err
 	}
 	if !set {
-		return nil, "", "", errors.New(serverVariable() + " is unset")
+		return nil, "", "", errors.New(DatabaseURLEnv + " is unset")
 	}
 	server, _ := url.Parse(raw)
 	if c, err = templateConnection(*server, end, bounded); err != nil {

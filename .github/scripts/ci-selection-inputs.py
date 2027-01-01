@@ -3,7 +3,7 @@
 
 Usage:
   ci-selection-inputs.py shared BASE HEAD
-  ci-selection-inputs.py run-under HEAD
+  ci-selection-inputs.py launcher-change HEAD AFFECTED_TARGETS
 
 shared prints each path changed between BASE and HEAD that shapes how every test builds or runs
 while no target declares it, so a change to it must select every target: the rc files used by CI,
@@ -22,9 +22,8 @@ toolchain a test resolves, and a registered toolchain's implementation can read 
 a new definition of one repository can change a test that names no label of it.
 Imports and includes are followed at both commits, so a path that either commit reads counts.
 
-run-under prints the label of the launcher selected by HEAD's Bazel test configuration with
---config=ci. No test's declared dependency edges reach it. A change to the launcher's sources,
-BUILD file or loaded Starlark affects every test.
+launcher-change prints //... when Bazel-diff already selected the shared test launcher.
+It reads the late-bound edge from the configured graph that the tests use.
 
 Each prints one path or label a line, sorted, and nothing when there is none. If configuration
 cannot be followed, the mode prints //... to select every target.
@@ -35,7 +34,6 @@ import collections
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -341,22 +339,41 @@ def rc_configuration(revision):
             return loaded_rc_paths(result.stderr, workspace, ci_rc, roots[:1]), canonical_test_options(events)
 
 
-def run_under(head):
-    """Return the effective launcher for the CI test invocation."""
-    _, options = rc_configuration(head)
-    value = dict(options).get('run_under')
-    if value is None:
+def configured_test_query(bazel, startup, workspace, mode, *arguments):
+    config = ['--config=ci']
+    oidc = ('ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN')
+    if mode != 'medium' and os.environ.get('LEGION_TESTED_BUILD_SERVICE') == 'true' and all(
+            os.environ.get(name) for name in oidc):
+        config.append('--config=remote')
+    names = ('LEGION_BASE_SHA', 'LEGION_BASE_KIND')
+    if mode == 'medium':
+        names += ('LEGION_BASE_SNAPSHOTS',)
+    else:
+        names += ('REGISTRY_MODE', 'REGISTRY_BASE_SHA', 'REGISTRY_HEAD_SHA')
+    config.extend(f'--repo_env={name}={os.environ[name]}' for name in names if name in os.environ)
+    env = os.environ.copy()
+    for name in ('BUILD_SERVICE', *oidc):
+        env.pop(name, None)
+    return subprocess.check_output([
+        bazel, *startup, 'cquery', *config, '--package_path=%workspace%', '--nokeep_going', *arguments,
+    ], cwd=workspace, env=env, text=True)
+
+
+def launcher_change(head, affected_targets):
+    affected = {re.sub(r'^@@?(?=//)', '', label) for label in Path(affected_targets).read_text().splitlines()}
+    if not affected or '//...' in affected:
         return []
-    # The structured command line carries the final value, including launcher arguments.
-    words = shlex.shlex(value, posix=True)
-    words.whitespace = ' \t'
-    words.whitespace_split = True
-    words.commenters = ''
-    launcher = words.get_token()
-    if launcher is None:
-        raise ValueError('Bazel reported an empty test launcher')
-    package, target = label_parts(launcher.removeprefix('@@').removeprefix('@'))
-    return [f'//{package}:{target}']
+    commit = git('rev-parse', '--verify', '--end-of-options', f'{head}^{{commit}}').decode().strip()
+    with tempfile.TemporaryDirectory(prefix='ci-launcher-') as directory:
+        with configuration_checkout(commit, Path(directory)) as (workspace, bazel, startup):
+            graph = configured_test_query(bazel, startup, workspace, 'larger',
+                                          '--output=transitions', '--transitions=lite',
+                                          'deps(//:ci_required_guards_test, 1)')
+    for line in graph.splitlines():
+        edge = re.match(r'\s+:run_under_(?:target|exec)_config#(.+)#\(', line)
+        if edge and re.sub(r'^@@?(?=//)', '', edge[1]) in affected:
+            return ['//...']
+    return []
 
 
 def shell_scripts(path, text):
@@ -465,7 +482,7 @@ def shared(base, head, *, whole_module=False):
 
 
 def main():
-    modes = {'shared': (shared, 2), 'run-under': (run_under, 1)}
+    modes = {'shared': (shared, 2), 'launcher-change': (launcher_change, 2)}
     if len(sys.argv) < 2 or sys.argv[1] not in modes or len(sys.argv) != 2 + modes[sys.argv[1]][1]:
         sys.exit(__doc__.split('\n\n')[1])
     function, _ = modes[sys.argv[1]]

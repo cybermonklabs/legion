@@ -938,6 +938,8 @@ filegroup(
     srcs = [
         "go.work",
         "go.work.sum",
+        "//packages/atefake:go.mod",
+        "//packages/atefake:go.sum",
         "//packages/daemon:go.mod",
         "//packages/daemon:go.sum",
         "//packages/daemon/stockgit:go.mod",

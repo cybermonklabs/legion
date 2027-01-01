@@ -8,7 +8,7 @@
       "notifications.envoy.authority.>",
       "notifications.envoy.retire.>",
       "notifications.legion.*.wake",
-      "private.*.notifications.legion.*.wake",
+      "private.*.notifications.legion.wake",
       "$JS.API.DIRECT.GET.KV_envoy_fanout",
       "$JS.API.STREAM.INFO.KV_envoy_presence"
     ],
@@ -29,7 +29,8 @@
       "notifications.envoy.deadletter.*.*",
       "notifications.envoy.catchup.visibility",
       "notifications.envoy.catchup.witness",
-      "notifications.envoy.list.*"
+      "notifications.envoy.list.*",
+      "$KV.envoy_session_records.>"
     ],
     "subscribe": ["_INBOX_envoy._catchup_store_fixture.>"],
     "publish_deny": [],

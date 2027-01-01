@@ -54,15 +54,15 @@ func LeadingBlockMarker(markdown string) (BlockMarker, int) {
 	return BlockMarker{}, 0
 }
 
-func MarkerAt(doc *Node, position int) (BlockMarker, bool) {
+func (d ValidDocument) MarkerAt(position int) (BlockMarker, bool) {
 	var marker BlockMarker
 	found := false
-	walk(doc, func(node *Node, path []int, pos, _ int) bool {
+	d.near(Range{From: position, To: position})(func(node *Node, path []int, pos, _ int) bool {
 		if !isTextblock(node.Type) || pos+1 != position {
 			return true
 		}
 		found = true
-		marker = textblockMarker(doc, node, path)
+		marker = textblockMarker(d.doc, node, path)
 		return false
 	})
 	return marker, found
@@ -105,9 +105,17 @@ type TextblockAt struct {
 }
 
 func ContainingTextblock(doc *Node, position int) (TextblockAt, bool) {
+	return containingTextblock(doc, position, walkOf(doc))
+}
+
+func (d ValidDocument) ContainingTextblock(position int) (TextblockAt, bool) {
+	return containingTextblock(d.doc, position, d.near(Range{From: position, To: position}))
+}
+
+func containingTextblock(doc *Node, position int, walk treeWalk) (TextblockAt, bool) {
 	var at TextblockAt
 	found := false
-	walk(doc, func(node *Node, path []int, pos, end int) bool {
+	walk(func(node *Node, path []int, pos, end int) bool {
 		if !isTextblock(node.Type) || position < pos+1 || position > end-1 {
 			return true
 		}
@@ -194,9 +202,9 @@ func (at TextblockAt) OneLine() bool {
 	return at.Node.Type == "heading" || parent.Type == "table_cell" || parent.Type == "table_header"
 }
 
-func SetHeadingLevel(doc *Node, position, level int) (*Node, error) {
+func (d ValidDocument) SetHeadingLevel(position, level int) (*Node, error) {
 	var target []int
-	walk(doc, func(node *Node, path []int, pos, _ int) bool {
+	d.near(Range{From: position, To: position})(func(node *Node, path []int, pos, _ int) bool {
 		if node.Type != "heading" || pos+1 != position {
 			return true
 		}
@@ -206,13 +214,12 @@ func SetHeadingLevel(doc *Node, position, level int) (*Node, error) {
 	if target == nil {
 		return nil, fmt.Errorf("%w: heading at position %d", ErrTargetNotFound, position)
 	}
-	out := cloneNode(doc)
-	heading := nodeAtPath(out, target)
+	out, heading := pathCopy(d.doc, target)
 	attrs := attrsOf[HeadingAttrs](heading.Attrs.Core)
 	attrs.Level = Some(float64(level))
 	heading.Attrs.Core = attrs
 	heading.Attrs = heading.Attrs.withoutCarried("level")
-	if err := out.Validate(); err != nil {
+	if err := d.validateChanged(out); err != nil {
 		return nil, err
 	}
 	return out, nil
