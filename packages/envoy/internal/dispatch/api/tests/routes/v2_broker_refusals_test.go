@@ -28,7 +28,7 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-var operatorRefusalsDispatchNeverGets = map[string][]string{
+var refusalsDispatchNeverGets = map[string][]string{
 	"GET /v1/person-signins":                                {"403 service_ended", "503 DATABASE_UNAVAILABLE"},
 	"POST /v1/person-signins/{id}/revoke":                   {"403 service_ended", "503 DATABASE_UNAVAILABLE"},
 	"GET /v1/launcher-credentials":                          {"403 service_ended", "503 DATABASE_UNAVAILABLE"},
@@ -37,10 +37,10 @@ var operatorRefusalsDispatchNeverGets = map[string][]string{
 
 func (r brokerReference) leaveOutWhatDispatchNeverGets(t *testing.T) {
 	t.Helper()
-	for route, refusals := range operatorRefusalsDispatchNeverGets {
+	for route, refusals := range refusalsDispatchNeverGets {
 		for _, refusal := range refusals {
 			if !r.Refusals[route][refusal] {
-				t.Errorf("%s no longer answers %s, which only the broker's operator got and Dispatch's documents leave out: take it out of operatorRefusalsDispatchNeverGets", route, refusal)
+				t.Errorf("%s no longer answers %s, which Dispatch never gets and its documents leave out: take it out of refusalsDispatchNeverGets", route, refusal)
 			}
 			delete(r.Refusals[route], refusal)
 			_, code, _ := strings.Cut(refusal, " ")
