@@ -104,8 +104,9 @@ func clusteredHubSelector(release string) map[string]string {
 // AccountLayout is the account layout step the hub's auth.conf declares, as natslayout.ParseStep
 // reads it: unset or "", the single-account text with no step tag; first-hold or containment,
 // that step's accounts block, its callout account and its server tag, which need AuthCallout; native,
-// the same for servers that start with it, whose one user is the auth service's. Any other value is
-// refused. With a step, auth.conf stands in an immutable ConfigMap of its own whose
+// the same for servers that start with it, whose one user is the auth service's, and which refuse each
+// input that starts a program without a place there: Listener, Tailnet.Listener, BucketProvisioning and
+// WaitingItemsMetricsImage. Any other value is refused. With a step, auth.conf stands in an immutable ConfigMap of its own whose
 // name holds its hash, and nats.conf in the pod template, so each change of either rolls the pods
 // and no server reloads it. An auth.conf with a step or a LoginLevel also names itself to the
 // servers, by natslayout.FileEntryKey; without a step that entry rolls no pod.
@@ -569,6 +570,11 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if auth.Layout, err = natslayout.ParseStep(args.AccountLayout); err != nil {
 		return clusteredHubSettings{}, core.InputErrorf("accountLayout", "accountLayout: %w", err)
 	}
+	if auth.Layout == natslayout.StepNative {
+		if err := refuseProgramsWithoutAPlace(args); err != nil {
+			return clusteredHubSettings{}, err
+		}
+	}
 	auth.EdgeMachines = args.AccountLayoutEdgeMachines
 	auth.Held = args.HeldRender
 	auth.LoginLevel = args.LoginLevel
@@ -600,6 +606,22 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	}
 	s.waitingItemsAccount = natslayout.HolderAt(auth.Layout, "KV_"+bus.WaitingItemsBucket)
 	return s, nil
+}
+
+func refuseProgramsWithoutAPlace(args *ClusteredNatsHubArgs) error {
+	for _, program := range []struct {
+		input string
+		given bool
+	}{
+		{"listener", args.Listener != nil},
+		{"tailnet.listener", args.Tailnet != nil && args.Tailnet.Listener != nil},
+		{"waitingItemsMetricsImage", args.WaitingItemsMetricsImage != ""},
+	} {
+		if program.given {
+			return core.InputErrorf(program.input, "%s cannot be used with accountLayout %q: the program that it starts has no place on those servers", program.input, natslayout.StepNative)
+		}
+	}
+	return nil
 }
 
 func monitorBesidePrivateProjects(namespaces []string) error {

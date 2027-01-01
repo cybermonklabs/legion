@@ -827,6 +827,81 @@
       "pattern": "$KV.envoy_privacy_answer.>",
       "writer_accounts": ["CLIENTS", "TOPOLOGY"],
       "capture_account": ""
+    },
+    {
+      "pattern": "notifications.envoy.brokerwake.>",
+      "writer_accounts": [],
+      "capture_account": ""
+    },
+    {
+      "pattern": "notifications.envoy.kept.session.>",
+      "writer_accounts": [],
+      "capture_account": ""
+    },
+    {
+      "pattern": "notifications.envoy.resume.>",
+      "writer_accounts": [],
+      "capture_account": ""
+    },
+    {
+      "pattern": "notifications.envoy.relayreply.>",
+      "writer_accounts": [],
+      "capture_account": ""
+    },
+    {
+      "pattern": "notifications.envoy.refused_message_end.>",
+      "writer_accounts": [],
+      "capture_account": ""
+    },
+    {
+      "pattern": "notifications.envoy.deadletter.r.*.*",
+      "writer_accounts": [],
+      "capture_account": ""
+    },
+    {
+      "pattern": "notifications.envoy.agentinput.cut",
+      "writer_accounts": [],
+      "capture_account": ""
+    },
+    {
+      "pattern": "notifications.envoy.hold.barrier",
+      "writer_accounts": [],
+      "capture_account": ""
+    },
+    {
+      "pattern": "notifications.envoy.context.>",
+      "writer_accounts": [],
+      "capture_account": ""
+    },
+    {
+      "pattern": "notifications.legion.*.input.v1.>",
+      "writer_accounts": [],
+      "capture_account": ""
+    },
+    {
+      "pattern": "envoy.intake.deliveries.>",
+      "writer_accounts": [],
+      "capture_account": ""
+    },
+    {
+      "pattern": "envoy.intake.deliveries.fence",
+      "writer_accounts": [],
+      "capture_account": ""
+    },
+    {
+      "pattern": "$KV.envoy_waiting_items.>",
+      "writer_accounts": [],
+      "capture_account": ""
+    },
+    {
+      "pattern": "$KV.envoy_role_groups.proof.pod_logins",
+      "writer_accounts": [],
+      "capture_account": ""
+    },
+    {
+      "pattern": "$O.envoy_intake_bodies.>",
+      "writer_accounts": [],
+      "capture_account": ""
     }
   ]
 }

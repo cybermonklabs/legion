@@ -3,6 +3,7 @@ package reviewed
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/natsgrant"
@@ -42,10 +43,39 @@ func TestTheFamiliesAtNativeFollowItsStoresAndPlaces(t *testing.T) {
 	if kept == 0 {
 		t.Error("no family is kept at native")
 	}
-	for _, row := range nativeFamilyRows(t) {
-		if _, ok := familyOf(Families(), row.Pattern); !ok {
-			t.Errorf("native.json names the family %s, which families.json does not", row.Pattern)
-		}
+}
+
+func TestEachFamilyHasItsRowAtNative(t *testing.T) {
+	t.Parallel()
+	const unknown = "notifications.envoy.zz.>"
+	first := Families()[0].Pattern
+	for _, row := range []struct {
+		name, pattern string
+		edit          func(*nativeFile)
+	}{
+		{"a-family-without-a-row", first, func(f *nativeFile) {
+			f.Families = slices.DeleteFunc(f.Families, func(r nativeFamilyRow) bool { return r.Pattern == first })
+		}},
+		{"a-row-of-no-family", unknown, func(f *nativeFile) { f.Families = append(f.Families, nativeFamilyRow{Pattern: unknown}) }},
+		{"exceptions-of-no-family", unknown, func(f *nativeFile) {
+			f.ExceptionsHereAlone = append(f.ExceptionsHereAlone, nativeExceptionsRow{Pattern: unknown})
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			file := readNativeFile(t)
+			var accounts []string
+			for _, account := range file.Accounts {
+				accounts = append(accounts, account.Name)
+			}
+			if err := addNativeFamilies(file, accounts, &reviewedData{families: Families()}); err != nil {
+				t.Fatal(err)
+			}
+			row.edit(&file)
+			if err := addNativeFamilies(file, accounts, &reviewedData{families: Families()}); err == nil || !strings.Contains(err.Error(), row.pattern) {
+				t.Errorf("the file was read with %v, want a refusal that names %s", err, row.pattern)
+			}
+		})
 	}
 }
 
@@ -64,7 +94,7 @@ func TestTheNumberedBarriersOfRoleMailHaveTheirRowAtNativeAlone(t *testing.T) {
 	}
 }
 
-func nativeFamilyRows(t *testing.T) []nativeFamilyRow {
+func readNativeFile(t *testing.T) nativeFile {
 	t.Helper()
 	raw, err := files.ReadFile("native.json")
 	if err != nil {
@@ -74,5 +104,5 @@ func nativeFamilyRows(t *testing.T) []nativeFamilyRow {
 	if err := decodeStrict(raw, &file); err != nil {
 		t.Fatal(err)
 	}
-	return file.Families
+	return file
 }

@@ -120,7 +120,7 @@ accounts {
       {"stream": {"account": "CLIENTS", "subject": "envoy.acp.*.down.*"}}
     ]
   }
-  # The programs that answer sessions, Dispatch, the administrator's reads and the audit reader. What they send a session goes through the services that the sessions' account offers, which carry no answer of the server.
+  # The programs that answer sessions, Dispatch, the administrator's reads and the audit reader. What the read service and the role service send a session goes through the services that the sessions' account offers, which carry no answer of the server. What Dispatch sends for the live view crosses as streams, which can carry one.
   CLIENTS {
     exports: [
       {"accounts": ["SESSION"], "stream": "agentstream.*.control"}

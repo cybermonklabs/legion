@@ -285,7 +285,7 @@ func requireHeard(t *testing.T, sender *rigClient, heard *natsgo.Subscription, s
 }
 
 // A session of the new servers hears the copies of its stored mail and what the role service sends it, once.
-// Every other login that stands in CLIENTS tries to send it something: by itself, and with the answer of the
+// The read service and the role service take its calls, and it hears their answers, once. Every other login that stands in CLIENTS tries to send it something: by itself, and with the answer of the
 // server to a question whose reply address is the session's. The session and who sends are on each of three
 // servers.
 func TestASessionHearsOnlyItsMailAtNative(t *testing.T) {
@@ -309,6 +309,7 @@ func TestASessionHearsOnlyItsMailAtNative(t *testing.T) {
 		nativeLogin(l, natsgrant.KindAuditRead, natscred.ServiceUser, natsgrant.AuditRead()),
 		nativeLogin(l, natsgrant.KindCatchupAnswer, natscred.CatchupAnswerUser, natsgrant.CatchupAnswer()),
 	}
+	reads := others[len(others)-1]
 	placed := 0
 	for _, p := range l.Placements {
 		if p.Account == natslayout.ClientsAccount {
@@ -329,11 +330,19 @@ func TestASessionHearsOnlyItsMailAtNative(t *testing.T) {
 
 	answers := native.SessionInboxPrefix + id + "." + contextID + "."
 	addresses := []string{live, answers + native.CatchupReplyToken + ".r1", answers + native.RoleReplyToken + ".r1"}
-	type listening struct{ hears, taps []*natsgo.Subscription }
+	readCall, err := native.SessionServiceSubject("list", id, contextID)
+	require.NoError(t, err)
+	roleCall, err := native.RoleServiceSubject(native.RoleSendVerb, native.RoleCallerSession, id, contextID)
+	require.NoError(t, err)
+	type listening struct {
+		asks        *rigClient
+		hears, taps []*natsgo.Subscription
+	}
 	sessions := make([]listening, len(c.servers))
 	var conns []*rigClient
 	for i, s := range c.servers {
 		hearing, tapping := static(t, s.url, session.name, session.seed), static(t, s.url, tap.name, tap.seed)
+		sessions[i].asks = hearing
 		for _, address := range addresses {
 			heard, err := hearing.SubscribeSync(address)
 			require.NoError(t, err)
@@ -375,6 +384,31 @@ func TestASessionHearsOnlyItsMailAtNative(t *testing.T) {
 		testwait.Span(t, noAnswer, "a second copy comes as fast as the first")
 		for to := range sessions {
 			require.ElementsMatch(t, []string{"role " + once, "mail " + once}, drain(sessions[to].hears[0]), "the session on %s", c.names[to])
+		}
+		asker := sessions[(from+1)%len(sessions)]
+		for i, service := range []struct {
+			login       *rigStatic
+			call, queue string
+		}{{reads, readCall, natsgrant.CatchupQueue}, {roles, roleCall, native.RoleServiceName}} {
+			serving := service.login.connect(t, s.url)
+			calls, err := serving.QueueSubscribeSync(service.call, service.queue)
+			require.NoError(t, err)
+			require.NoError(t, serving.Flush())
+			question := testwait.Until(t, service.login.name+" hears the session's call", func() (*natsgo.Msg, bool) {
+				require.NoError(t, asker.asks.PublishRequest(service.call, addresses[i+1], nil))
+				m, err := calls.NextMsg(noAnswer)
+				return m, err == nil
+			})
+			require.NoError(t, asker.asks.Flush())
+			drain(asker.hears[i+1])
+			require.NoError(t, question.Respond([]byte(once)))
+			require.NoError(t, serving.Flush())
+			testwait.Span(t, noAnswer, "a second copy comes as fast as the first")
+			for to := range sessions {
+				require.Equal(t, []string{once}, drain(sessions[to].hears[i+1]), "the answer of %s at the session on %s", service.login.name, c.names[to])
+			}
+			require.NoError(t, calls.Unsubscribe())
+			require.NoError(t, serving.Flush())
 		}
 	}
 	for to := range sessions {

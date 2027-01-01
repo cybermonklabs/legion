@@ -98,6 +98,9 @@ func nativeHoles() []nativeHole {
 		sessionsMail                         = "notifications.envoy.mailbox.session.>"
 		sessionsAnswers                      = "_INBOX_envoy.session.*.*.catchup.>"
 		sessionsList                         = "envoy.catchup.v1.*.session.>"
+		fanoutDirectGet                      = "$JS.API.DIRECT.GET.KV_envoy_fanout"
+		sessionsRoleCalls                    = "envoy.roles.v1.*.session.>"
+		sessionsRoleAnswers                  = "_INBOX_envoy.session.*.*.roles.>"
 		outcomesPurge                        = "$JS.API.STREAM.PURGE.KV_envoy_role_outcomes"
 		leasesCreate                         = "$JS.API.STREAM.CREATE.KV_envoy_role_leases"
 		mailCreate                           = "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.>"
@@ -190,6 +193,9 @@ func nativeHoles() []nativeHole {
 		{"clients-stream-answers-under-another-name", sessionAnswer, stream(sessions, clients, "ordinary.x", natslayout.MapTo("_INBOX_envoy.session.ses_a.c.catchup.x")), RuleSessionAnswer, "_INBOX_envoy.session.ses_a.c.catchup.x"},
 		{"another-account-answers", sessionAnswer, service(fanout, sessions, sessionsAnswers, ""), RuleSessionAnswer, sessionsAnswers},
 		{"an-answer-by-its-exact-name", sessionAnswer, service(clients, sessions, "_INBOX_envoy.session.ses_a.c.catchup.x", ""), RuleSessionAnswer, "_INBOX_envoy.session.ses_a.c.catchup.x"},
+		{"a-program-sends-a-sessions-call", sessionService, also(auditRead, one("envoy.roles.v1.send.session.>"), nil), RuleSessionService, sessionsRoleCalls},
+		{"a-program-hears-a-sessions-call", sessionService, also(auditRead, nil, one(sessionsRoleCalls)), RuleSessionService, sessionsRoleCalls},
+		{"a-program-answers-a-session", sessionService, also(auditRead, one(sessionsRoleAnswers), nil), RuleSessionService, sessionsRoleAnswers},
 		{"clients-stream-a-name-of-catch-up", catchupLiveExport, stream(sessions, clients, "envoy.catchup.v1.ses_a.live.x", natslayout.SameName()), RuleCatchupLiveExport, "envoy.catchup.v1.ses_a.live.x"},
 		{"a-sessions-call-as-a-service", catchupSessionImport, service(sessions, clients, sessionsList, ""), RuleCatchupSessionImport, sessionsList},
 		{"a-sessions-call-into-another-account", catchupSessionImport, stream(readService, sessions, sessionsList, natslayout.SameName()), RuleCatchupSessionImport, sessionsList},
@@ -207,6 +213,7 @@ func nativeHoles() []nativeHole {
 		{"mail-that-names-who-sends", callerShared, func(t *testing.T, in *Input) { serviceImport(t, &in.Layout, fanout, sessionsMail).Share = true }, RuleCallerShared, sessionsMail},
 		{"one-login-writes-and-answers", writesAndAnswers, also(roleStorage, one(sessionsAnswers), nil), RuleWritesAndAnswers, sessionsAnswers},
 		{"one-login-writes-and-answers-everybody", writesAndAnswers, also(roleStorage, one("*.ses_a.>"), nil), RuleWritesAndAnswers, "*.ses_a.>"},
+		{"one-login-writes-and-answers-where-it-hears", writesAndAnswers, also(roleStorage, one("_INBOX.>"), one("_INBOX.>")), RuleWritesAndAnswers, "_INBOX.>"},
 
 		{"another-login-sends-live-mail", liveMailSender, also(catchupAnswer, one("envoy.live.session.ses_a.c"), nil), RuleLiveMailSender, "catchup-answer/catchup-answer"},
 		{"another-login-hears-a-daemons-answers", daemonAnswers, also(releasedOperator, nil, one(daemonsAnswers)), RuleDaemonAnswers, "operator/service"},
@@ -232,6 +239,10 @@ func nativeHoles() []nativeHole {
 			i := slices.IndexFunc(a.StreamImports, func(i natslayout.StreamImport) bool { return i.Subject == natsgrant.AuditSubject })
 			a.StreamImports[i].Local = natslayout.MapTo("envoy.audit.elsewhere")
 		}, RuleReviewedCrossing, natsgrant.AuditSubject},
+		{"a-crossing-that-is-missing", reviewedCrossing, func(t *testing.T, in *Input) { dropServiceImport(t, &in.Layout, clients, sessionsRoleAnswers) }, RuleReviewedCrossing, sessionsRoleAnswers},
+		{"a-call-that-gets-one-answer-of-many", reviewedCrossing, func(t *testing.T, in *Input) {
+			serviceExport(t, &in.Layout, store, fanoutDirectGet).Response = natslayout.Response{}
+		}, RuleReviewedCrossing, fanoutDirectGet},
 		{"a-right-that-nothing-carries", rightWithoutCrossing, func(t *testing.T, in *Input) {
 			dropServiceImport(t, &in.Layout, readService, "$JS.API.STREAM.INFO.ENVOY_MAILBOXES")
 		}, RuleRightWithoutCrossing, "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"},
