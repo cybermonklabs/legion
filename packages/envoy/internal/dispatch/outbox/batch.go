@@ -105,7 +105,10 @@ func (d destination) key() string {
 type batchEvent struct {
 	pendingEvent
 	copyForm subjectnames.SessionCopyForm
-	item     contracts.Envelope
+	// asksSessions is that a copy of the event for a session goes out only once Envoy has said that the
+	// session may have it (Deps.PrivateCopyRefusal).
+	asksSessions bool
+	item         contracts.Envelope
 	// delivered is the set of the event's published_destinations and of its refused_destinations
 	// (recordedSet): every subject the event sends nothing to again.
 	// destinationsOf are every destination the event has; resolveErr is why the list ends short,
@@ -168,7 +171,8 @@ const (
 	unsent sendState = iota
 	reached
 	// refused: NATS refused the envelope in a way no retry changes (bus.ErrRefused), and then
-	// refused its stand-in too. The chain goes on past it, and the event records the subject in
+	// refused its stand-in too, or Envoy said that the session may not have the copy
+	// (privateCopyRefused). The chain goes on past it, and the event records the subject in
 	// refused_destinations, not in published_destinations, so it never sends it again
 	// (settleEvent, recordBatch).
 	refused
@@ -529,7 +533,12 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		case send.dest.unjudged != nil:
 			send.answer = failedAnswer(send.dest.unjudged)
 		case forward == nil:
-			send.answer, send.published = publishCopy(sender, send.dest.subject, routed), plainSendKind(send.dest.subject)
+			send.published = plainSendKind(send.dest.subject)
+			if session := send.askedSession(); session != "" && send.standIn == nil {
+				send.answer = askThenPublish(ctx, deps, sender, session, send.event.project(), send.dest.subject, routed)
+			} else {
+				send.answer = publishCopy(sender, send.dest.subject, routed)
+			}
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)
 		default:
@@ -637,6 +646,10 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 					"event_id", send.event.event.ID, "topic", send.dest.subject)
 			}
 			send.state = reached
+		case errors.As(err, new(privateCopyRefused)):
+			deps.log().Info("dispatch outbox: a session gets no copy of a private project's event",
+				"event_id", send.event.event.ID, "topic", send.dest.subject, "reason", err)
+			send.state = refused
 		case errors.Is(err, bus.ErrRefused):
 			// Refused the same way however often it is retried (the envelope is past the server's
 			// max payload, or its subject past NATS's limit or holding whitespace, as an unbounded
