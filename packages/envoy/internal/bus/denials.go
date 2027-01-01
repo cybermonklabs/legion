@@ -577,7 +577,7 @@ func definiteRepeat[T any](ctx context.Context, owner *Client, err error, repeat
 		return none, false, nil
 	}
 	answer, verdict := definiteCall(ctx, owner, repeat)
-	if errors.Is(verdict, errNoDefiniteAnswer) || onlyRepliesRefused(verdict) {
+	if errors.Is(verdict, errNoDefiniteAnswer) {
 		return none, false, nil
 	}
 	if errors.Is(verdict, nats.ErrNoResponders) {
