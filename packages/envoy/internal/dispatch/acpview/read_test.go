@@ -806,7 +806,7 @@ func TestEarlierRowsOfAnAgentThatDoesNotAnswer(t *testing.T) {
 		_, err := source.History(context.Background(), dispatchSession, place{log: "log-1", line: 5, picture: noPicture}.cursor())
 		answer <- err
 	}()
-	held.AwaitArmed(t, "the limit of the join", 1)
+	held.AwaitArmedAt(t, "the limit of the join", held.Now().Add(joinTimeout))
 	held.Advance(joinTimeout)
 	if err := testwait.Receive(t, "the end of the request", answer); err == nil {
 		t.Error("an agent that does not answer gave earlier rows")
