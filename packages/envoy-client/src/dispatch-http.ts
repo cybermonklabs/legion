@@ -3,7 +3,6 @@ import type {
   AcceptedMessageDelivery,
   AcceptSuggestionResponse,
   Actor,
-  ActorInput,
   Advised,
   Agent,
   ApprovalRequestResponse,
@@ -26,8 +25,6 @@ import type {
   CommentRead,
   CommentThreadFollowers,
   CommentWriteResponse,
-  ConstraintInput,
-  ConstraintRead,
   CreateAgentMessageInput,
   CreateArtifactInput,
   CreateAskInput,
@@ -42,8 +39,6 @@ import type {
   DeliveryRankRequest,
   DeliveryRankUnread,
   Deploy,
-  DeployInput,
-  DeployResponse,
   DeploysResponse,
   DispatchApiMethod,
   DispatchEvent,
@@ -61,41 +56,26 @@ import type {
   HandoffSummary,
   Issue,
   IssueCheckResults,
-  IssueConstraints,
   IssueCoverage,
   IssueDetails,
   IssuePriority,
-  IssueProposed,
   IssueRead,
   IssueReferencesAnswer,
   IssueRouteStatus,
   IssueSummary,
   IssueSummaryPage,
   ItemBlocks,
-  LensFinding,
-  LensFindingInput,
-  LensInvocationInput,
-  LensInvoked,
   MarkdownRoundTripInput,
   MarkdownRoundTripResponse,
   Message,
   MessageRead,
   MessageReplyInput,
   MessageReplyResult,
-  NodeLenses,
-  NodeStateInput,
-  NodeStateWritten,
   OpenAsksResponse,
-  PointerInput,
-  PointerWritten,
   PostHistoryRead,
-  PremortemConvertInput,
-  PremortemReport,
   RecordCheckResultInput,
   RelatedCheckInput,
   RequestKeyReceived,
-  RiskInput,
-  RiskWritten,
   SearchResponse,
   SearchResultKind,
   SessionAnswersResponse,
@@ -151,6 +131,7 @@ import {
   TEXT_REFUSAL_HEADER,
   TRANSACTION_OUTCOME_UNKNOWN,
   TRANSACTION_TIMEOUT,
+  WRITE_CONFLICT,
 } from "@legion/contracts";
 import {
   type AnswerAskStateInput,
@@ -160,8 +141,11 @@ import {
   type AskCreatedV2,
   type AskFollower,
   type AskWriteV2,
+  type CheckInReminderRecord,
   type CredentialPendingRow,
+  type DeployInput,
   type FinishedIssue,
+  type IssueListItemV2,
   type IssueTreeRead,
   type MeInbox,
   type MergeBotShadowV2,
@@ -173,10 +157,18 @@ import {
   type PageOfArtifactV2,
   type PageOfFinishedIssue,
   type PageOfHandoffV2,
+  type PageOfReferenceRowV2,
   type PrioritiesV2,
   type ProjectV2,
+  type RecordCheckInReminderInput,
+  type RecordedCheckInReminder,
+  type ReferenceSummaryV2,
   type ResolveAskStateInput,
+  type SessionCheckInsView,
+  type SessionCheckInView,
   type StepTask,
+  type VerifiedCloseRecord,
+  type VerifiedCloseRequest,
   type WorkflowRunReportInput,
   type WorkflowRunReportReceipt,
   WorkflowRunReportReceiptSchema,
@@ -196,10 +188,16 @@ import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/cont
 import { canonicalRepo } from "@legion/contracts/repo";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { everyRow, type ListPage } from "@legion/contracts/whole-list";
-import { type ZodType, z } from "zod";
+import { z } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
-import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
+import {
+  type IssueNeedsAnswer,
+  rowStores,
+  UNREAD_ANSWER,
+  WRITE_ROWS,
+  type WriteRow,
+} from "./dispatch-write-rows";
 import { fetchFailed, LoggableError, messageFor, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
@@ -287,7 +285,12 @@ type RefusalMembers = { readonly [Member in RefusalMember]: DispatchServiceError
   readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"];
   readonly deleteCount: DispatchServiceErrorShape["delete_count"];
   readonly queryKey: string | undefined;
+  readonly dueAt: string | undefined;
+  readonly now: string | undefined;
 };
+
+export type StatusChangeOfTree = StatusChangeInput &
+  ({ readonly include_children: true } | { readonly unlink_children: true });
 
 export class DispatchServiceError extends Error {
   override readonly name = "DispatchServiceError";
@@ -300,6 +303,8 @@ export class DispatchServiceError extends Error {
   readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"] | undefined;
   readonly deleteCount: DispatchServiceErrorShape["delete_count"] | undefined;
   readonly queryKey: string | undefined;
+  readonly dueAt: string | undefined;
+  readonly now: string | undefined;
   readonly textRefusal: boolean;
   readonly hint: string | undefined;
 
@@ -323,6 +328,8 @@ export class DispatchServiceError extends Error {
     this.unguardedBlocks = details.unguardedBlocks;
     this.deleteCount = details.deleteCount;
     this.queryKey = details.queryKey;
+    this.dueAt = details.dueAt;
+    this.now = details.now;
     this.textRefusal = details.textRefusal ?? false;
     this.hint = details.hint;
   }
@@ -451,6 +458,8 @@ function boundEnding(code: string, attempts: number, key: string | undefined): s
       return `Dispatch stopped ${attempts === 1 ? "the write" : "that attempt"} before its commit, so it wrote nothing, and ${again}.`;
     case TRANSACTION_OUTCOME_UNKNOWN:
       return `Dispatch's bound of one server transaction ended while its commit ran, so its outcome is unknown, and ${again}.`;
+    case WRITE_CONFLICT:
+      return `another write stopped ${attempts === 1 ? "this one" : "that attempt"} before it finished, and ${again}.`;
     default:
       return undefined;
   }
@@ -520,7 +529,11 @@ export class DispatchAnswerNotKeptError extends Error {
   }
 }
 
-function asErrorShape(value: unknown): DispatchServiceErrorShape & { readonly key?: unknown } {
+function asErrorShape(value: unknown): DispatchServiceErrorShape & {
+  readonly key?: unknown;
+  readonly due_at?: unknown;
+  readonly now?: unknown;
+} {
   return typeof value === "object" && value !== null ? value : {};
 }
 
@@ -572,6 +585,10 @@ export class DispatchNoRouteError extends DispatchServiceError {
 
 export function answeredByOlderBuild(error: unknown): boolean {
   return error instanceof DispatchNoRouteError || isNoRoute(error);
+}
+
+export function referencesTimedOut(error: unknown): boolean {
+  return error instanceof DispatchServiceError && error.code === "REFERENCES_TIMEOUT";
 }
 
 export function refusedForGood(error: unknown): boolean {
@@ -681,6 +698,10 @@ export interface DocumentRead extends AsOfRead {
   retired?(): void;
 }
 
+interface RequestRead extends DocumentRead {
+  readonly noRouteStands?: boolean;
+}
+
 export type CutlessRead = Omit<AsOfRead, "asOf"> & { readonly asOf?: never };
 
 export interface ArtifactListOptions {
@@ -781,17 +802,6 @@ function resultDryRunNoRouteRefusal(baseUrl: string, route: string): DispatchSer
   );
 }
 
-function statusChangeNoRouteRefusal(baseUrl: string, route: string): DispatchServiceError {
-  return new DispatchServiceError(
-    "NOT_FOUND",
-    404,
-    `Dispatch at ${urlForText(baseUrl, DISPATCH_URL_SETTING)} answered no route for ${route} each ` +
-      "time the status change was sent. This build is older than that route, so it takes no " +
-      "include_children or unlink_children, and nothing changed. No PATCH was sent in its " +
-      "place, since a PATCH would write the status without the option."
-  );
-}
-
 export interface ListIssuesOptions {
   readonly order?: "rank";
   readonly project?: string;
@@ -821,12 +831,41 @@ export type GraphReferencesQuery = ({ readonly to: string } | { readonly from: s
   readonly since?: number;
 };
 
+export interface IssueMentionsQuery {
+  readonly relation: "mentions_in" | "mentions_out";
+  readonly limit: number;
+  readonly offset: number;
+}
+
 export interface IssueReadOptions {
   readonly events?: number | "all" | undefined;
 }
 
 export const LIST_KEPT_CHANGING =
   "The list kept changing while it was read. Run the command again.";
+
+export type SessionCheckIn = Readonly<SessionCheckInView>;
+export type SessionCheckIns = Readonly<SessionCheckInsView>;
+export type CheckInReminder = Readonly<CheckInReminderRecord>;
+
+export type RecordReminderResult =
+  | ({ readonly kind: "recorded" } & Readonly<RecordedCheckInReminder>)
+  | { readonly kind: "not_due"; readonly due_at: string; readonly now: string }
+  | { readonly kind: "answer_unavailable" }
+  | { readonly kind: "refused"; readonly code: string };
+
+const CHECK_IN_NOT_DUE = "CHECK_IN_NOT_DUE";
+
+// Each refusal says that this check-in takes no reminder until a person changes it; a caller that
+// tries again sooner gets the same answer.
+const CHECK_IN_RECORD_REFUSALS: ReadonlySet<string> = new Set([
+  "CHECK_IN_OTHER_SESSION",
+  "CHECK_IN_REMOVED",
+  "ISSUE_CLOSED",
+  "CHECK_IN_PAUSED",
+  "CHECK_IN_NOT_FOUND",
+  "ISSUE_NOT_FOUND",
+]);
 
 const ISSUE_EVENTS_PAGE_MAX = 200;
 
@@ -879,6 +918,8 @@ export const DISPATCH_WRITE_RETRY: DispatchWriteRetry = {
   runPauseMs: 10_000,
   runWithinMs: IDEMPOTENCY_RUN_LIMIT_MS + IDEMPOTENCY_LEASE_MS,
 };
+
+const LAST_ASKS_PAUSE_MIN_MS = 100;
 
 export interface DispatchRunWait {
   readonly key: string;
@@ -1011,6 +1052,7 @@ interface WriteCall {
   readonly commitsStepsFirst: boolean;
   readonly refusals: readonly RefusalWording[];
   readonly prefer: string | undefined;
+  readonly saysWait: boolean;
 }
 
 interface ProxyTransport {
@@ -1125,6 +1167,8 @@ function refusalIn(json: ParsedJson): DispatchRefusal | undefined {
     unguardedBlocks: shape.unguarded_blocks,
     deleteCount: typeof shape.delete_count === "number" ? shape.delete_count : undefined,
     queryKey: typeof shape.key === "string" ? shape.key : undefined,
+    dueAt: typeof shape.due_at === "string" ? shape.due_at : undefined,
+    now: typeof shape.now === "string" ? shape.now : undefined,
   };
 }
 
@@ -1473,8 +1517,6 @@ type JsonRequest = Exclude<keyof typeof UNKEYED_REQUESTS, "POST" | "PATCH">;
 
 type WriteMethod = DispatchApiMethod;
 
-type WriteRow = ZodType;
-
 interface WriteOptions {
   readonly query?: object | undefined;
   readonly key?: string | undefined;
@@ -1484,6 +1526,7 @@ interface WriteOptions {
   readonly refusals?: readonly RefusalWording[] | undefined;
   readonly signal?: AbortSignal | undefined;
   readonly prefer?: string | undefined;
+  readonly saysWait?: boolean | undefined;
 }
 
 export const DISPATCH_ANSWER_LOST = "ANSWER_LOST";
@@ -1671,6 +1714,8 @@ export interface DispatchClientOptions {
 
 export type IssueNeedsMember = "needs_add" | "needs_remove";
 
+export type HeldReason = "record_unsaved";
+
 export class DispatchClient {
   readonly #baseUrl: string;
   readonly #resolvedIssues = new Map<string, Promise<string>>();
@@ -1741,7 +1786,7 @@ export class DispatchClient {
   ): Promise<WithWriteRecipients<Advised<Issue>> & { created: boolean }> {
     const answer = await this.#writeAnswer<Advised<Issue>>(
       "POST",
-      ["api", "v1", "issues"],
+      ["api", "v2", "issues"],
       WRITE_ROWS.issue,
       input
     );
@@ -1823,6 +1868,7 @@ export class DispatchClient {
     newDocument: boolean
   ): Promise<string> {
     const answer: MarkdownRoundTripResponse = await this.#writingNothing(
+      "POST",
       path,
       row,
       newDocument ? { ...body, new_document: true } : body,
@@ -1902,6 +1948,14 @@ export class DispatchClient {
     throw new ProjectDocumentsMovedError(project);
   }
 
+  async projectIssues(project: string, status: string): Promise<readonly IssueListItemV2[]> {
+    return this.#everyRow<IssueListItemV2>(
+      ["api", "v2", "projects", project, "issues"],
+      ({ key }) => key,
+      { status }
+    );
+  }
+
   async projectArtifact(
     project: string,
     input: CreateArtifactInput,
@@ -1960,6 +2014,7 @@ export class DispatchClient {
 
   async related(project: string, input: RelatedCheckInput): Promise<Suggestions> {
     return this.#writingNothing(
+      "POST",
       ["api", "v1", "projects", project, "related"],
       WRITE_ROWS.related,
       input
@@ -1993,7 +2048,7 @@ export class DispatchClient {
   ): Promise<WithWriteRecipients<Advised<Issue>> & IssueNeedsAnswer> {
     return this.#write(
       "PATCH",
-      ["api", "v1", "issues", await this.#resolveIssue(issue)],
+      ["api", "v2", "issues", await this.#resolveIssue(issue)],
       input.components === undefined ? WRITE_ROWS.updateIssue : WRITE_ROWS.updateIssueComponents,
       input
     );
@@ -2001,29 +2056,35 @@ export class DispatchClient {
 
   async changeIssueStatus(
     issue: string,
-    input: StatusChangeInput
+    input: StatusChangeOfTree
   ): Promise<WithWriteRecipients<StatusChangeAnswer>> {
-    const path = ["api", "v1", "issues", await this.#resolveIssue(issue), "status-change"];
-    try {
-      return await this.#write("POST", path, WRITE_ROWS.changeIssueStatus, input, {
-        commitsStepsFirst: input.include_children === true || input.unlink_children === true,
-      });
-    } catch (error) {
-      throw this.#refusalOfNoRoute(error, path, (route) =>
-        statusChangeNoRouteRefusal(this.#baseUrl, route)
-      );
-    }
+    return this.#write(
+      "PATCH",
+      ["api", "v2", "issues", await this.#resolveIssue(issue)],
+      WRITE_ROWS.changeIssueStatus,
+      input,
+      { commitsStepsFirst: input.include_children === true || input.unlink_children === true }
+    );
   }
 
   async dryRunStatusChange(issue: string, input: StatusChangeInput): Promise<void> {
-    const path = ["api", "v1", "issues", await this.#resolveIssue(issue), "status-change"];
-    try {
-      await this.#writingNothing(path, WRITE_ROWS.dryRunStatusChange, { ...input, dry_run: true });
-    } catch (error) {
-      throw this.#refusalOfNoRoute(error, path, (route) =>
-        statusChangeNoRouteRefusal(this.#baseUrl, route)
+    await this.#writingNothing(
+      "PATCH",
+      ["api", "v2", "issues", await this.#resolveIssue(issue)],
+      WRITE_ROWS.dryRunStatusChange,
+      { ...input, dry_run: true }
+    );
+  }
+
+  async closeIssue(issue: string, input: VerifiedCloseRequest): Promise<VerifiedCloseRecord> {
+    const key = encodeURIComponent(await this.#resolveIssue(issue));
+    const answer = await this.#route("POST", `/api/v2/issues/${key}/close`, JSON.stringify(input));
+    if ("body" in answer) {
+      throw new Error(
+        `Dispatch answered the close of ${issue} with ${answer.body.byteLength} bytes that are not its JSON close record`
       );
     }
+    return answer.payload as VerifiedCloseRecord;
   }
 
   async claimIssue(
@@ -2031,8 +2092,8 @@ export class DispatchClient {
     input: { readonly actor?: Actor } = {}
   ): Promise<WithWriteRecipients<ClaimedIssue>> {
     return this.#write(
-      "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "claim"],
+      "PUT",
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "claim"],
       WRITE_ROWS.claimIssue,
       input
     );
@@ -2042,9 +2103,10 @@ export class DispatchClient {
     issue: string,
     input: { readonly actor?: Actor } = {}
   ): Promise<WithWriteRecipients<ClaimedIssue>> {
-    return this.#json(
+    return this.#write(
       "DELETE",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "claim"],
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "claim"],
+      WRITE_ROWS.releaseIssueClaim,
       input
     );
   }
@@ -2327,7 +2389,12 @@ export class DispatchClient {
   async dryRunResult(issue: string, input: RecordCheckResultInput): Promise<CheckResultDryRun> {
     const path = ["api", "v2", "issues", await this.#resolveIssue(issue), "results", "dry-run"];
     try {
-      return await this.#writingNothing<CheckResultDryRun>(path, WRITE_ROWS.dryRunResult, input);
+      return await this.#writingNothing<CheckResultDryRun>(
+        "POST",
+        path,
+        WRITE_ROWS.dryRunResult,
+        input
+      );
     } catch (error) {
       throw this.#refusalOfNoRoute(error, path, (route) =>
         resultDryRunNoRouteRefusal(this.#baseUrl, route)
@@ -2352,7 +2419,7 @@ export class DispatchClient {
       "result-carries",
       "dry-run",
     ];
-    return this.#writingNothing(path, WRITE_ROWS.dryRunCarryResult, input);
+    return this.#writingNothing("POST", path, WRITE_ROWS.dryRunCarryResult, input);
   }
 
   async issueResults(issue: string, at?: string, read: AsOfRead = {}): Promise<IssueCheckResults> {
@@ -2363,7 +2430,7 @@ export class DispatchClient {
     );
   }
 
-  async recordDeploy(input: DeployInput): Promise<WithWriteRecipients<DeployResponse>> {
+  async recordDeploy(input: DeployInput): Promise<WithWriteRecipients<{ deploy: Deploy }>> {
     const { write_recipients, ...deploy } = await this.#write<WithWriteRecipients<Deploy>>(
       "POST",
       ["api", "v2", "deploys"],
@@ -2672,7 +2739,7 @@ export class DispatchClient {
       ["api", "v1", "messages", id, "deliveries", String(attempt), "accept"],
       WRITE_ROWS.acceptMessageDelivery,
       timing === undefined ? body : { ...body, ...timing },
-      { beforeSend, key: proof?.key ?? retainedKey }
+      { beforeSend, key: proof?.key ?? retainedKey, saysWait: proof !== undefined }
     );
   }
 
@@ -2701,7 +2768,7 @@ export class DispatchClient {
         ...timing,
         ...(proof === undefined ? {} : { first_handling: proof.token }),
       },
-      { beforeSend, key: proof?.key ?? retainedKey }
+      { beforeSend, key: proof?.key ?? retainedKey, saysWait: proof !== undefined }
     );
   }
 
@@ -2849,6 +2916,45 @@ export class DispatchClient {
 
   async issueCoverage(key: string): Promise<IssueCoverage> {
     return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(key), "coverage"]);
+  }
+
+  async sessionCheckIns(session: string): Promise<SessionCheckIns> {
+    return this.#json("GET", ["api", "v2", "agents", session, "check-ins"]);
+  }
+
+  async recordCheckInReminder(
+    session: string,
+    issueKey: string,
+    checkInId: string,
+    key: string = crypto.randomUUID()
+  ): Promise<RecordReminderResult> {
+    try {
+      const input: RecordCheckInReminderInput = {
+        check_in_id: checkInId,
+        actor: { kind: "session", id: session },
+      };
+      const recorded = await this.#write<RecordedCheckInReminder>(
+        "POST",
+        ["api", "v2", "issues", issueKey, "check-in", "reminders"],
+        WRITE_ROWS.recordCheckInReminder,
+        input,
+        { key }
+      );
+      return { kind: "recorded", ...recorded };
+    } catch (error) {
+      if (
+        error instanceof DispatchWriteLandedError &&
+        (error.code === IDEMPOTENCY_KEY_COMMITTED || error.code === IDEMPOTENCY_ANSWER_NOT_KEPT)
+      ) {
+        return { kind: "answer_unavailable" };
+      }
+      if (!(error instanceof DispatchServiceError) || !error.fromDispatch) throw error;
+      if (error.code === CHECK_IN_NOT_DUE && error.dueAt !== undefined && error.now !== undefined) {
+        return { kind: "not_due", due_at: error.dueAt, now: error.now };
+      }
+      if (CHECK_IN_RECORD_REFUSALS.has(error.code)) return { kind: "refused", code: error.code };
+      throw error;
+    }
   }
 
   async commentBlocks(id: string): Promise<ItemBlocks> {
@@ -3085,8 +3191,15 @@ export class DispatchClient {
 
   async reportUnsubscribeRequest(sessionID: string, eventID: string): Promise<void> {
     const path = ["api", "v2", "agents", sessionID, "unsubscribe-requests", eventID, "report"];
-    await this.#write("PUT", path, WRITE_ROWS.reportUnsubscribeRequest, {
+    await this.#write("PUT", path, UNREAD_ANSWER, {
       actor: { kind: "session", id: sessionID },
+    });
+  }
+
+  async reportHeldMessages(sessionID: string, count: number, reason: HeldReason): Promise<void> {
+    await this.#write("PATCH", ["api", "v2", "agents", sessionID], UNREAD_ANSWER, {
+      actor: { kind: "session", id: sessionID },
+      held_messages: count > 0 ? { count, reason } : { count },
     });
   }
 
@@ -3263,54 +3376,6 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v2", "handoffs", id]);
   }
 
-  async invokeLens(
-    issue: string,
-    input: LensInvocationInput
-  ): Promise<WithWriteRecipients<LensInvoked>> {
-    const key = await this.#resolveIssue(issue);
-    return this.#write(
-      "POST",
-      ["api", "v2", "issues", key, "lenses"],
-      WRITE_ROWS.invokeLens,
-      input,
-      { refusals: [missingIssueRefusal(key, `no node ${JSON.stringify(input.on)} under ${key}`)] }
-    );
-  }
-
-  async addLensFinding(
-    issue: string,
-    lens: string,
-    input: LensFindingInput
-  ): Promise<WithWriteRecipients<LensFinding>> {
-    return this.#write(
-      "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "nodes", lens, "findings"],
-      WRITE_ROWS.addLensFinding,
-      input
-    );
-  }
-
-  async writeRisk(issue: string, input: RiskInput): Promise<WithWriteRecipients<RiskWritten>> {
-    return this.#write(
-      "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "risks"],
-      WRITE_ROWS.writeRisk,
-      input
-    );
-  }
-
-  async writeConstraint(
-    issue: string,
-    input: ConstraintInput
-  ): Promise<WithWriteRecipients<ConstraintRead>> {
-    return this.#write(
-      "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "constraints"],
-      WRITE_ROWS.writeConstraint,
-      input
-    );
-  }
-
   async applyConversationNodes(
     issue: string,
     input: NodeOperationsInput
@@ -3319,90 +3384,6 @@ export class DispatchClient {
       "POST",
       ["api", "v2", "issues", await this.#resolveIssue(issue), "node-operations"],
       WRITE_ROWS.conversationNodes,
-      input
-    );
-  }
-
-  async issueConstraints(issue: string): Promise<IssueConstraints> {
-    return this.#json("GET", [
-      "api",
-      "v1",
-      "issues",
-      await this.#resolveIssue(issue),
-      "constraints",
-    ]);
-  }
-
-  async writePointer(
-    issue: string,
-    node: string,
-    input: PointerInput
-  ): Promise<WithWriteRecipients<PointerWritten>> {
-    return this.#write(
-      "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "nodes", node, "pointers"],
-      WRITE_ROWS.writePointer,
-      input
-    );
-  }
-
-  async lenses(on: string): Promise<NodeLenses> {
-    if (on.trim() === "")
-      throw new DispatchServiceError(
-        "INVALID_QUERY",
-        400,
-        "on is required: the dispatch:// address of the node whose lenses are read"
-      );
-    return this.#json("GET", ["api", "v2", "lenses"], undefined, { on });
-  }
-
-  async writeNodeState(
-    issue: string,
-    node: string,
-    input: NodeStateInput
-  ): Promise<WithWriteRecipients<NodeStateWritten>> {
-    return this.#write(
-      "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "nodes", node, "state"],
-      WRITE_ROWS.writeNodeState,
-      input
-    );
-  }
-
-  async settleNode(
-    issue: string,
-    node: string,
-    input: ActorInput
-  ): Promise<WithWriteRecipients<NodeStateWritten>> {
-    return this.#write(
-      "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "nodes", node, "settle"],
-      WRITE_ROWS.settleNode,
-      input
-    );
-  }
-
-  async issueProposed(issue: string): Promise<IssueProposed> {
-    return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(issue), "proposed"]);
-  }
-
-  async convertPremortem(
-    issue: string,
-    slug: string,
-    input: PremortemConvertInput
-  ): Promise<WithWriteRecipients<PremortemReport>> {
-    return this.#write(
-      "POST",
-      [
-        "api",
-        "v1",
-        "issues",
-        await this.#resolveIssue(issue),
-        "artifacts",
-        slug,
-        "premortem-convert",
-      ],
-      WRITE_ROWS.convertPremortem,
       input
     );
   }
@@ -3445,6 +3426,26 @@ export class DispatchClient {
       ["api", "v1", "issues", await this.#resolveIssue(issue), "references"],
       undefined,
       { versions: "latest" }
+    );
+  }
+
+  async getIssueReferenceSummary(
+    issue: string,
+    query?: { readonly mentions: false }
+  ): Promise<ReferenceSummaryV2> {
+    return this.#read(
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "reference-summary"],
+      query,
+      { noRouteStands: true }
+    );
+  }
+
+  async getIssueMentions(issue: string, query: IssueMentionsQuery): Promise<PageOfReferenceRowV2> {
+    return this.#json(
+      "GET",
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "references"],
+      undefined,
+      query
     );
   }
 
@@ -3652,7 +3653,7 @@ export class DispatchClient {
     body?: unknown,
     query?: object,
     signal?: AbortSignal,
-    read: DocumentRead = {},
+    read: RequestRead = {},
     headers?: Readonly<Record<string, string>>
   ): Promise<T> {
     const { method, writes } = UNKEYED_REQUESTS[request];
@@ -3660,7 +3661,7 @@ export class DispatchClient {
     const encoded: EncodedBody | undefined =
       body === undefined ? undefined : { content: JSON.stringify(body), type: "application/json" };
     const repeat: ReadRepeat | undefined = writes ? undefined : { spent: false };
-    return this.#noRoute(async () => {
+    const attempt = async (): Promise<T> => {
       const { answer: response } = await this.#send(
         method,
         url,
@@ -3674,13 +3675,14 @@ export class DispatchClient {
       return this.#answerAtCut(url, response, read, () =>
         this.#response<T>(method, url, response, writes)
       );
-    }, signal);
+    };
+    return read.noRouteStands ? attempt() : this.#noRoute(attempt, signal);
   }
 
   async #read<T>(
     path: readonly string[],
     query: object | undefined,
-    read: DocumentRead,
+    read: RequestRead,
     signal?: AbortSignal,
     headers?: Readonly<Record<string, string>>
   ): Promise<T> {
@@ -3765,7 +3767,8 @@ export class DispatchClient {
       refusals = [],
       prefer,
       commitsStepsFirst = false,
-    }: Pick<WriteOptions, "key" | "refusals" | "prefer" | "commitsStepsFirst">
+      saysWait = false,
+    }: Pick<WriteOptions, "key" | "refusals" | "prefer" | "commitsStepsFirst" | "saysWait">
   ): WriteCall {
     return {
       key: key ?? crypto.randomUUID(),
@@ -3775,6 +3778,7 @@ export class DispatchClient {
       progress: { sent: 0, running: false, toldRunning: false },
       prefer,
       commitsStepsFirst,
+      saysWait,
     };
   }
 
@@ -3815,6 +3819,7 @@ export class DispatchClient {
   }
 
   async #writingNothing<T>(
+    method: WriteMethod,
     path: readonly string[],
     row: WriteRow,
     body: unknown,
@@ -3822,7 +3827,7 @@ export class DispatchClient {
   ): Promise<T> {
     for (let keys = 1; ; keys++) {
       try {
-        return await this.#write<T>("POST", path, row, body, { refusals });
+        return await this.#write<T>(method, path, row, body, { refusals });
       } catch (error) {
         if (!(error instanceof DispatchAnswerNotKeptError) || keys === 2) throw error;
       }
@@ -4234,7 +4239,13 @@ export class DispatchClient {
         response = await this.#attempt(
           url,
           method,
-          requestHeaders(headers, presented, this.#userAgent),
+          requestHeaders(
+            write.saysWait
+              ? { ...headers, Prefer: `wait=${Math.floor(this.#msLeft() / 1000)}` }
+              : headers,
+            presented,
+            this.#userAgent
+          ),
           body,
           silenceMs,
           limit,
@@ -4391,7 +4402,15 @@ export class DispatchClient {
             scheduled = pausesMs[paced - 1];
             latest = Math.min(started + withinMs, lastAsk);
           }
-          const wait = Math.max(scheduled ?? 0, last.heard?.retryAfterMs ?? 0);
+          let retryAfter = last.heard?.retryAfterMs ?? 0;
+          if (write.saysWait && scheduled !== undefined) {
+            const lastPause = Math.max(LAST_ASKS_PAUSE_MIN_MS, this.#msLeft() / 2);
+            scheduled = Math.min(scheduled, lastPause);
+            if (last.event === "in-flight") {
+              retryAfter = Math.min(retryAfter, lastPause);
+            }
+          }
+          const wait = Math.max(scheduled ?? 0, retryAfter);
           const again = scheduled !== undefined && now + wait <= latest;
           if (!again) {
             event = "exhausted";
@@ -4435,6 +4454,10 @@ export class DispatchClient {
     const now = performance.now();
     this.#deadlineAt = Math.max(this.#deadlineAt, now + spanMs);
     this.#signal = requestSignal(this.#stop, Math.max(0, this.#deadlineAt - now));
+  }
+
+  #msLeft(): number {
+    return Math.max(0, this.#deadlineAt - performance.now());
   }
 
   #now(): number {
@@ -4496,7 +4519,7 @@ export class DispatchClient {
     const stop = new AbortController();
     const asking = AbortSignal.any([attempt, stop.signal]);
     const everyMs = silenceMs / 4;
-    const url = this.#url(["api", "v1", "request-keys", key, "received"]);
+    const url = this.#url(["api", "v2", "request-keys", key, "received"]);
     void (async () => {
       let earlier: { readonly received: number; readonly at: number } | undefined;
       for (;;) {

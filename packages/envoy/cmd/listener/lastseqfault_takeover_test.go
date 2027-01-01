@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/roleholder"
 )
 
-// The named outcomes of rows A1 and A2, and where their owner names them.
+// The named outcomes of rows A1 and A2, and where their issue names them.
 const (
 	lsfTakeoverOutcome = "duplicates and a delay (inferred), as the inventory gives them"
 	lsfHandoverOutcome = "a skipped role message with no gap told, through the pass's drop of a message stored before the record's base less its keep window (runTakeoverPass, cmd/listener/role_takeover.go) (inferred)"
@@ -83,7 +83,7 @@ func inFlightNoControl(fault lastseqfault.Fault) string {
 	return why + ", so the planted reader held nothing; and the second copy is a fresh " +
 		"record like the first, no pass having run between them, so a pass of either starts at the previous session's " +
 		"floor or first message (runTakeoverPass, takeoverStart) with bases seconds apart, inside every role " +
-		"message's keep window (runTakeoverPass's keptCopyWindow): no plausible change reading two fresh records reaches a skip"
+		"message's keep window (takenMessage's bus.KeptCopyWindow): no plausible change reading two fresh records reaches a skip"
 }
 
 // errLastSeqCopyFailed is the failure of the copy that ends the record's first pass (the
@@ -129,7 +129,7 @@ func TestLastSeqFaultTheTakeoverRecord(t *testing.T) {
 		Row:                "A1",
 		Writer:             asks.WriterListener,
 		Record:             "a role's takeover record (bus.Client.WriteTakeoverRecord, internal/bus/takeover.go)",
-		Owner:              "INFRA-7052",
+		Issue:              "INFRA-7052",
 		NamedOutcome:       lsfTakeoverOutcome,
 		NamedOutcomeSource: lsfOutcomeSource,
 		ControlsShow:       "skipped",
@@ -208,7 +208,7 @@ func TestLastSeqFaultTheHandoverRecord(t *testing.T) {
 		Row:                "A2",
 		Writer:             asks.WriterListener,
 		Record:             "a claim's handover record (bus.Client.WriteHandoverRecord, internal/bus/takeover.go)",
-		Owner:              "INFRA-7052",
+		Issue:              "INFRA-7052",
 		NamedOutcome:       lsfHandoverOutcome,
 		NamedOutcomeSource: lsfOutcomeSource,
 		ControlsShow:       "skipped",
@@ -289,7 +289,7 @@ func TestLastSeqFaultTheTakeoverRecordInFlight(t *testing.T) {
 		Row:                "A1",
 		Writer:             asks.WriterListener,
 		Record:             "a role's takeover record, the in-flight shape: a resend sent while the first send is unanswered (bus.Client.WriteTakeoverRecord, internal/bus/takeover.go)",
-		Owner:              "INFRA-7052",
+		Issue:              "INFRA-7052",
 		NamedOutcome:       lsfTakeoverOutcome,
 		NamedOutcomeSource: lsfOutcomeSource,
 		NoRead:             lsfNoRead,
@@ -357,7 +357,7 @@ func TestLastSeqFaultTheHandoverRecordInFlight(t *testing.T) {
 		Row:                "A2",
 		Writer:             asks.WriterListener,
 		Record:             "a claim's handover record, the in-flight shape: two claims' writes at once from two listeners (bus.Client.WriteHandoverRecord, internal/bus/takeover.go)",
-		Owner:              "INFRA-7052",
+		Issue:              "INFRA-7052",
 		NamedOutcome:       lsfHandoverOutcome,
 		NamedOutcomeSource: lsfOutcomeSource,
 		NoRead:             lastseqfault.NoReadBeforeLanding,

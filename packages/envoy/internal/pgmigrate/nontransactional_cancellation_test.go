@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -130,7 +131,7 @@ func TestAConcurrentCancellationUsesTheEffectiveStatementBound(t *testing.T) {
 			}
 			err = testwait.Receive(t, "the concurrent cancellation's answer", done)
 			var pgErr *pgconn.PgError
-			if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
+			if !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.QueryCanceled {
 				t.Fatalf("concurrent statement = %v, want the original SQLSTATE 57014", err)
 			}
 			var evidence interface {

@@ -44,7 +44,7 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 	{name: "the result record route held on the recording issue", route: "POST /api/v1/issues/{key}/results (recordResultUnderOwnerLocks)", ready: readyResultHeldOnTheRecordingIssue},
 	{name: "the result record route held on the check's issue", route: "POST /api/v1/issues/{key}/results (recordResultUnderOwnerLocks)", ready: readyResultHeldOnTheChecksIssue},
 	{name: "the design gates route", route: "PUT /api/v1/issues/{key}/design-gates (putIssueDesignGates)", ready: readyDesignGates},
-	{name: "the role holders route", route: "PUT /api/v1/issues/{key}/role-holders (putIssueRoleHolders)", ready: readyRoleHolders},
+	{name: "the role holders route", route: "PUT /api/v2/issues/{key}/role-holder-set (putIssueRoleHoldersV2)", ready: readyRoleHolders},
 	{name: "the project default assignee route", route: "PUT /api/v1/projects/{key}/default-assignee (putProjectDefaultAssignee)", ready: readyProjectDefaultAssignee},
 	{name: "the project gated steps route", route: "PUT /api/v1/projects/{key}/gated-steps (putProjectGatedSteps)", ready: readyProjectGatedSteps},
 	{name: "the project proven sessions on route", route: "PATCH /api/v2/projects/{key} of proven_sessions (patchProjectV2)", ready: readyProjectProvenSessionsOn},
@@ -53,13 +53,19 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 	{name: "the project file upload route", route: "POST /api/v1/projects/{key}/artifacts on a file it has (storeArtifact)", ready: readyProjectFileUpload},
 	{name: "the ask follow route", route: "PUT /api/v1/asks/{id}/followers/{session_id}", ready: readyAskFollow},
 	{name: "the comment thread follow route", route: "PUT /api/v2/comments/{id}/followers/{session_id}", ready: readyThreadFollow},
+	{name: "the architecture source route on a new repository", route: "PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo} (putArchitectureSourceV2)", ready: withSeparateRouteFixture(architectureSourceWindow.adds)},
+	{name: "the architecture source route on a repository it has", route: "PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo} (putArchitectureSourceV2)", ready: withSeparateRouteFixture(architectureSourceWindow.moves)},
+	{name: "the architecture source removal route", route: "DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo} (deleteArchitectureSourceV2)", ready: withSeparateRouteFixture(architectureSourceWindow.removes)},
+	{name: "the spec source route on a new repository", route: "PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo} (putSpecSourceV2)", ready: withSeparateRouteFixture(specSourceWindow.adds)},
+	{name: "the spec source route on a repository it has", route: "PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo} (putSpecSourceV2)", ready: withSeparateRouteFixture(specSourceWindow.moves)},
+	{name: "the spec source removal route", route: "DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo} (deleteSpecSourceV2)", ready: withSeparateRouteFixture(specSourceWindow.removes)},
+	{name: "the decision keep route", route: "POST /api/v1/artifacts/{id}/blocks/{block_id}/keep (WriteDecisionKeep)", ready: withSeparateRouteFixture(readyDecisionKeep)},
 }
 
 // TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID holds the owner lock
 // of each route of routeOwnerLockTable and requires the route to wait for it having written
-// nothing, then to finish once the lock is given back (holdWriterBehindOwnerLock). The rows share
-// one server (ownerLockServer), and each row starts once the detached work of the rows before it
-// has ended.
+// nothing, then to finish once the lock is given back (holdWriterBehindOwnerLock). The shared
+// server waits for earlier detached work before the next row starts.
 // If this test fails because it is brittle, delete it.
 func TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID(t *testing.T) {
 	t.Parallel()
@@ -73,13 +79,17 @@ func TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID(t *
 	}
 }
 
-// ownerLockServer is the one server of the rows of routeOwnerLockTable. Each row writes on an issue
-// of a project of its own (Issue), so no row's owner is another row's, and the table builds one
-// server and database, not one for each row. The rows whose server takes options of its own (a
-// session listener, a file store) still build their own.
+// ownerLockServer gives each row that uses the shared server a project and issue of its own.
 type ownerLockServer struct {
 	testserver.ItemRowFixture
 	projects int
+}
+
+func withSeparateRouteFixture(ready func(*testing.T, testserver.RouteFixture) apitest.LockedItemWrite) func(*testing.T, *ownerLockServer) apitest.LockedItemWrite {
+	return func(t *testing.T, _ *ownerLockServer) apitest.LockedItemWrite {
+		t.Helper()
+		return ready(t, testserver.RouteFixture{})
+	}
 }
 
 func (s *ownerLockServer) Issue(t *testing.T, title string) testserver.ItemRowFixture {
@@ -399,7 +409,7 @@ func roleHolderRouteWrite(t *testing.T, base *ownerLockServer, path string, hold
 				t.Fatalf("publish the role holders once the lock was released: status=%d body=%s",
 					answer.Code, answer.Body.String())
 			}
-			if holders := fixture.RowCount(t, `select count(*) from issue_role_holders where issue_key = $1`, fixture.IssueKey); holders != 1 {
+			if holders := fixture.RowCount(t, `select count(*) from issue_role_session_holders where issue_key = $1`, fixture.IssueKey); holders != 1 {
 				t.Fatalf("the issue holds %d role holders, want the one the route published", holders)
 			}
 			testserver.RequireHeldRole(t, fixture.Database, fixture.IssueKey, "ses-b", "tester")
@@ -408,7 +418,7 @@ func roleHolderRouteWrite(t *testing.T, base *ownerLockServer, path string, hold
 
 func readyRoleHolders(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
 	t.Helper()
-	return roleHolderRouteWrite(t, base, "/api/v1/issues/{key}/role-holders",
+	return roleHolderRouteWrite(t, base, "/api/v2/issues/{key}/role-holder-set",
 		func(session string) any { return map[string]any{"role": "tester", "session": session} })
 }
 
@@ -507,6 +517,8 @@ func readyProjectGatedSteps(t *testing.T, base *ownerLockServer) apitest.LockedI
 	t.Helper()
 	fixture := base.Issue(t, "Gated steps")
 	project := ownerLockProject(fixture)
+	testserver.AwaitSettledDocuments(t, fixture.Database)
+	after := apitest.LastEventID(t, fixture.Database)
 	write := fixture.RouteWrite(t, "the project's gated steps",
 		func(handler http.Handler) *httptest.ResponseRecorder {
 			return apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/gated-steps",
@@ -520,6 +532,8 @@ func readyProjectGatedSteps(t *testing.T, base *ownerLockServer) apitest.LockedI
 			if set := fixture.RowCount(t, `select count(*) from projects where key = $1 and gated_steps = array['spec']`, project); set != 1 {
 				t.Fatal("the project gates nothing after the route answered 200")
 			}
+			apitest.RequireOnlyEvent(t, fixture.Database, after, "project.updated", store.ProjectOwner(project),
+				map[string]any{"key": project, "gated_steps": []string{"spec"}})
 		})
 	write.Owner = store.ProjectOwner(project)
 	return write

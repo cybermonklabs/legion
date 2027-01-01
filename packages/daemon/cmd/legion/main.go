@@ -157,9 +157,13 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 		return 1
 	}
 
+	return printState(c.name(), address, body, asJSON, stdout, stderr)
+}
+
+func printState(name, address string, body []byte, asJSON bool, stdout, stderr io.Writer) int {
 	if asJSON {
 		if _, err := stdout.Write(body); err != nil {
-			fmt.Fprintf(stderr, "legion state: %v\n", err)
+			fmt.Fprintf(stderr, "%s: %v\n", name, err)
 			return 1
 		}
 		return 0
@@ -167,7 +171,7 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 
 	var state api.State
 	if err := json.Unmarshal(body, &state); err != nil {
-		fmt.Fprintf(stderr, "legion state: read the state %s served: %v\n", redact.URL(address), err)
+		fmt.Fprintf(stderr, "%s: read the state %s served: %v\n", name, redact.URL(address), err)
 		return 1
 	}
 	fmt.Fprintf(stdout, "legion %s on %s — schema %d, boot %d started %s (first boot %s)\n",
@@ -222,6 +226,9 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	for _, line := range webhookAppLines(state.Repositories.WithoutWebhookApp) {
 		fmt.Fprintln(stdout, line)
 	}
+	if line := keptVolumesLine(state.KeptVolumes); line != "" {
+		fmt.Fprintln(stdout, line)
+	}
 	fmt.Fprintln(stdout, consumerNamesLine(state.Settings))
 	for _, line := range consumerLines(state.Consumers, state.Daemon.StartedAt, time.Now()) {
 		fmt.Fprintln(stdout, line)
@@ -230,6 +237,16 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 		fmt.Fprintln(stdout, line)
 	}
 	return 0
+}
+
+func keptVolumesLine(kept *api.KeptVolumesView) string {
+	if kept == nil {
+		return ""
+	}
+	if kept.Limit == nil {
+		return fmt.Sprintf("kept claims %d, no limit", kept.Claims)
+	}
+	return fmt.Sprintf("kept claims %d of limit %d; %d kept volumes refused at the limit since the daemon started", kept.Claims, *kept.Limit, kept.Refusals)
 }
 
 func blockedSummary(blocked []api.BlockedIssue) string {
@@ -1012,7 +1029,7 @@ func main() {
 		_, _ = fmt.Fprintf(redact.Writer(os.Stderr), "legion %s: %v\n", route, err)
 		os.Exit(1)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), stopSignals(os.Args[1:])...)
 	defer stop()
 	os.Exit(run(ctx, os.Args, os.Stdout, os.Stderr))
 }

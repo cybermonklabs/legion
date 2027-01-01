@@ -32,6 +32,7 @@ import {
   publishAgentStreamFrame,
   rebuildThroughResubscribe,
   replyToMessageDelivery,
+  reportHeldMessages,
   setAgentStreamResponder,
 } from "./api";
 import { pickFromList } from "./filters";
@@ -936,6 +937,8 @@ test("a Send no row carries stands below the session's later rows until Dispatch
 const QUEUED_FOR_THIS_SESSION =
   "Queued: this session is stopped; it gets the message if it runs again within 72 hours";
 
+const NOT_YET_ACCEPTED = "Sent to this session (Send), not yet accepted";
+
 const ACCEPTED_BY_THIS_SESSION =
   "Accepted by this session (Send), not yet confirmed in its conversation";
 
@@ -968,6 +971,102 @@ test("the live view says a message that waits for a stopped session is queued", 
     await expect(row.getByRole("button", { name: "Send again" })).toHaveCount(0);
   } finally {
     await context.close();
+  }
+});
+
+test("the page that sent a Send says after 30 seconds that the live session has not accepted it, offers no second Send, and says accepted once it does", async ({
+  browser,
+}) => {
+  await publishAgentStreamFrame(planner.session_id, replay, "replay");
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const body = `Start an agent on the cache costs ${crypto.randomUUID()}`;
+  try {
+    await page.clock.install();
+    await page.goto(`/agents/${planner.session_id}/live`);
+    const view = frontLiveView(page);
+    await expect(view.getByTestId("agent-message-assistant").first()).toContainText(
+      "Checking the notes."
+    );
+    await view.getByTestId("agent-composer").locator("textarea").fill(body);
+    await view.getByRole("button", { exact: true, name: "Send" }).click();
+    await expect.poll(async () => (await attemptOf(planner.session_id, body))?.state).toBe("sent");
+    const stored = (await listAgentMessages(planner.session_id))
+      .map((read) => read.message)
+      .find((message) => message.body === body);
+    if (stored === undefined) throw new Error("Dispatch stored the Send");
+    const row = sendRow(page, body);
+    await expect(row).toHaveAttribute("data-dispatch-turn", `dispatch:${stored.id}`);
+    await expect(row).not.toContainText(NOT_YET_ACCEPTED);
+
+    await page.clock.runFor(31_000);
+    await expect(row).toContainText(NOT_YET_ACCEPTED);
+    await expect(row.getByRole("button", { name: "Send again" })).toHaveCount(0);
+
+    await acceptAgentDelivery(stored.id, 1, { id: planner.session_id, kind: "session" });
+    await expect(row).toContainText(ACCEPTED_BY_THIS_SESSION);
+    await expect(row).not.toContainText(NOT_YET_ACCEPTED);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a Send that waits in a running turn, at a desktop and a phone width
+test("a Send that waits 10 seconds while the session's turn runs says the agent is busy, and after 30 seconds says it waits without the reason once the turn ended", async ({
+  browser,
+}) => {
+  const busy = `${NOT_YET_ACCEPTED}. The agent is busy in a turn`;
+  for (const viewport of [
+    { height: 800, width: 1280 },
+    { height: 844, width: 390 },
+  ]) {
+    await publishAgentStreamFrame(planner.session_id, replay, "replay");
+    const context = await asUser(browser, "alice");
+    const page = await context.newPage();
+    const body = `Start an agent on the cache costs ${crypto.randomUUID()}`;
+    try {
+      await page.setViewportSize(viewport);
+      await page.clock.install();
+      await page.goto(`/agents/${planner.session_id}/live`);
+      const view = frontLiveView(page);
+      await expect(view.getByTestId("agent-message-assistant").first()).toContainText(
+        "Checking the notes."
+      );
+      await publishAgentStreamFrame(planner.session_id, {
+        kind: "turn",
+        running: true,
+        seq: 50,
+        stoppable: true,
+        turnId: "turn-busy",
+        v: 1,
+      });
+      await expect(view.getByRole("button", { exact: true, name: "Stop" })).toBeVisible();
+      await view.getByTestId("agent-composer").locator("textarea").fill(body);
+      await view.getByRole("button", { exact: true, name: "Send" }).click();
+      await expect
+        .poll(async () => (await attemptOf(planner.session_id, body))?.state)
+        .toBe("sent");
+      const row = sendRow(page, body);
+      await expect(row).not.toContainText(NOT_YET_ACCEPTED);
+
+      await page.clock.runFor(10_000);
+      await expect(row).toContainText(busy);
+      await expect(row.getByRole("button", { name: "Send again" })).toHaveCount(0);
+
+      await publishAgentStreamFrame(planner.session_id, {
+        kind: "turn",
+        running: false,
+        seq: 51,
+        stoppable: true,
+        v: 1,
+      });
+      await expect(row).not.toContainText(NOT_YET_ACCEPTED);
+      await page.clock.runFor(20_000);
+      await expect(row).toContainText(NOT_YET_ACCEPTED);
+      await expect(row).not.toContainText(busy);
+    } finally {
+      await context.close();
+    }
   }
 });
 
@@ -1351,7 +1450,11 @@ test("a session that has published nothing renders as empty, not as a conversati
   browser,
 }) => {
   const sessionID = "01a0e0c1-0000-7000-8000-00000000beef";
-  await setAgentStreamResponder(sessionID, true);
+  await publishAgentStreamFrame(
+    sessionID,
+    { earlier: null, frames: [], session_id: sessionID, v: 1 },
+    "replay"
+  );
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
@@ -1425,6 +1528,35 @@ const CLIENT_EXCUSES = [/Claude Code/i, /Envoy channel/i, /--channels/];
 
 const CLAUDE_THINKING_HIDDEN_TEXT =
   "Claude Code hides what the model thought here: it sends the thinking text only when the terminal session turns on the showThinkingSummaries setting.";
+
+test("the live view says how many messages the session reports as held and why, and drops the line once it holds none", async ({
+  browser,
+}) => {
+  await publishAgentStreamFrame(planner.session_id, replay, "replay");
+  const session = { id: planner.session_id, kind: "session" } as const;
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.clock.install();
+    await page.goto(`/agents/${planner.session_id}/live`);
+    const view = frontLiveView(page);
+    await expect(view.getByTestId("agent-message-assistant").first()).toContainText(
+      "Checking the notes."
+    );
+    const line = view.getByTestId("agent-holds-messages");
+    await expect(line).toHaveCount(0);
+
+    await reportHeldMessages(session, 2, "record_unsaved");
+    await nextRegistryPoll(page);
+    await expect(line).toHaveText("2 messages held: the session's record cannot be saved");
+
+    await reportHeldMessages(session, 0);
+    await nextRegistryPoll(page);
+    await expect(line).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
 
 test("a session that answers nothing is told what is true of the session, and the view names no client", async ({
   browser,
@@ -1855,7 +1987,7 @@ test("on a phone the live view keeps the empty composer from scrolling and shows
   await setLiveSessions([planner, phone]);
   await publishAgentStreamFrame(
     phone.session_id,
-    { frames: [], session_id: phone.session_id, v: 1 },
+    { earlier: null, frames: [], session_id: phone.session_id, v: 1 },
     "replay"
   );
   const context = await asUser(browser, "alice");

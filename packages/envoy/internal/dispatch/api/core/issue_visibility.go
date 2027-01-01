@@ -5,15 +5,9 @@ import (
 	"log/slog"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-func visibleIssueKeyColumn(key, viewerParam string) string {
-	return "case when not " + access.IssueKeyHiddenClause(key, viewerParam) + " then " + key + " end"
-}
 
 type IssueKeyProjection struct {
 	Fields   []**string          `json:"-" dispatch:"private"`
@@ -24,6 +18,14 @@ type IssueKeyProjection struct {
 func (p *IssueKeyProjection) Issue(issue *model.Issue) {
 	p.Fields = append(p.Fields, &issue.Parent, &issue.PriorityFrom)
 	p.Lists = append(p.Lists, &issue.BlockedBy, &issue.Needs, &issue.UnmetBlockers)
+}
+
+// WithholdPriorities empties the strategic priorities of an issue for a limited member: a priority belongs to no project, so no project
+// of theirs shows it. The revision goes too, since it would tell that there is a priority.
+func WithholdPriorities(ctx context.Context, advances *[]model.IssueAdvance, revision *int64) {
+	if _, limited := RestrictedPersonViewer(ctx); limited {
+		*advances, *revision = []model.IssueAdvance{}, 0
+	}
 }
 
 func (p IssueKeyProjection) Keys() []string {
@@ -87,10 +89,4 @@ func (p IssueKeyProjection) Withhold(withheld func(key string) bool) {
 		child.Needs = slices.DeleteFunc(child.Needs, withheld)
 		child.Blockers = slices.DeleteFunc(child.Blockers, func(blocker model.IssueBlocker) bool { return withheld(blocker.Key) })
 	}
-}
-
-func ProjectWrittenIssue(ctx context.Context, q store.Queryer, issue *model.Issue) {
-	var projection IssueKeyProjection
-	projection.Issue(issue)
-	_ = projection.Apply(ctx, q, true)
 }

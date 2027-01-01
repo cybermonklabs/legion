@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -85,7 +84,7 @@ func testControllerClaimWakesPendingFeed(t *testing.T, replacing bool) {
 	t.Helper()
 	const holder, previous = "ses_claim_wakes_feed", "ses_claim_wakes_previous"
 	seed, public := testnats.User(t)
-	grant := natsgrant.FamilyDeny(natsgrant.Dispatch("claim-wake-test", natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
+	grant := natsgrant.FamilyDeny(natsgrant.Dispatch("claim-wake-test", natslayout.StoreAccountWords()), natsgrant.FamilyGrantDispatch)
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
@@ -113,7 +112,7 @@ func testControllerClaimWakesPendingFeed(t *testing.T, replacing bool) {
 	event, other := addFeed("TT"), addFeed("OTHER")
 	deps := rig.deps()
 	deps.WatchControllerClaims = func(ctx context.Context, wake func(project string)) error {
-		return roles.WatchControllerClaims(ctx, rig.client, wake)
+		return roleresolution.WatchControllerClaims(ctx, rig.client, wake)
 	}
 	var releaseScan func()
 	if replacing {

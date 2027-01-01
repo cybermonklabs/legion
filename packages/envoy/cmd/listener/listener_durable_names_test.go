@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -190,8 +191,8 @@ func TestListenerDurableBindsWhileFreshSessionSelectionRefuses(t *testing.T) {
 			fresh := []bus.ConnectOption{bus.WithConsumerNames(consumernames.ModeFresh)}
 			rig := newSessionConsumerRigWithConnections(t, client, conn.ConnectedUrl(), conn.ConnectedUrl(), fresh, fresh)
 			body := consumerRegistration("ses_refused_selection", "epoch-1")
-			refusal := rig.refusedSubscribe(t, body)
-			refusal.requireRefused(t, 503, string(refusedConsumerError))
+			refused := rig.refusedSubscribe(t, body)
+			refused.requireRefused(t, 503, refusal.ConsumerError.String())
 			rig.requireNothingWritten(t, "ses_refused_selection")
 			healthRig := newHealthzRepairRig(t, "healthz-refused-"+id.New())
 			healthRig.deps.consumers = rig.deps.consumers
@@ -436,7 +437,7 @@ func TestEachBindWithFreshSessionsWritesItsFixedDurableJudgment(t *testing.T) {
 				handle:    func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() },
 				refused:   func(err error) { t.Errorf("the receiver refused the fixed durable: %v", err) },
 				logger:    listenerRigLogger(t, "fixed bind with fresh sessions"), timing: testReceiveTiming(), bindings: holder,
-			})
+			}, nil)
 			receiver.Start(nil)
 			t.Cleanup(func() { receiver.Stop(testwait.Context(t)) })
 			branch, source := bindBranchNone, bindReadConsumerInfo

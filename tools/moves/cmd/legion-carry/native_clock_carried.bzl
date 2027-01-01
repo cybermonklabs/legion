@@ -10,25 +10,29 @@ The tree resolves an apparent repository name through main's MODULE.bazel, which
 modules that main's own packages import. So the rule writes the canonical name of each Go module that
 the tree's MODULE.bazel names into the tree's BUILD files: go_deps makes a repository for each module
 that a go.mod of main requires, whether or not MODULE.bazel names it. A module that none requires any
-more gets a package that fails, naming the module and the way to pin the tree again, so only a build
-that needs the module fails.
+more gets a package that fails, naming the module and the way to pin the tree again, and a line of
+.native-clock-pin/absent.txt, which //tools/moves/cmd/legion-carry:native_clock_absent_test reports.
+While a module is missing, every native_clock_build filegroup is empty, so nothing that the build or
+the tests ask for loads that package, and only native_clock_absent_test fails.
 """
 
 load(":native_clock_targets.bzl", "NATIVE_CLOCK_LEFT_OUT", "NATIVE_CLOCK_TARGETS")
 
-_CARRIED_COMMIT = "06f89965696d51632c898aab68b27afde1503cd6"
-_CARRIED_TREE = "5a89685e78dc3b0c2e44ab9eeca4b18075ef4d27"
-_CARRIED_BASE_TREE = "08584a351dd2aedb6dcf90b0a0d10b9a31056664"
-_CARRIED_SHA256 = "ce13f2b069e61200aeeffc5ae1dec698666beb7fff8fc481b1408eb12c29343e"
+_CARRIED_COMMIT = "d21ffe427b552d314871b0fbbd41f17ae9b45ccd"
+_CARRIED_TREE = "b0b9e9dfc7f8505ea2fdbe8772a9b5d981f997f4"
+_CARRIED_BASE_TREE = "8a61d869a8779d21ac64f85f15e7445e0ff81091"
+_CARRIED_SHA256 = "2adc7d4df262de27ae2b68fe3252a0da839f90afc573ab3b6fa518da945647ab"
 
 NATIVE_CLOCK_BUILD = "native_clock_build"
 
 _ABSENT = ".native-clock-pin/absent"
 
 _ABSENT_MESSAGE = (
-    "The native clock proof builds a pinned older tree that imports the Go module @%s, and no go.mod of this repository requires that module any more. " +
-    "Take the import out of the tree in tools/moves/cmd/legion-carry/native_clock_compatibility.diff, then pin it again: " +
-    "tools/moves/cmd/legion-carry/native-clock-pin.sh fixtures/native-clock-carried-<next n> (tools/moves/sealed-bazel.md, \"Native clock proof\")."
+    "The native clock proof builds a pinned older tree that imports the Go module of repository @%s, and no go.mod of this repository requires that module any more. " +
+    "In the same pull request, take the import out of the tree in tools/moves/cmd/legion-carry/native_clock_compatibility.diff, " +
+    "then move the pin in tools/moves/cmd/legion-carry/native_clock_carried.bzl (now commit %s) with " +
+    "tools/moves/cmd/legion-carry/native-clock-pin.sh fixtures/native-clock-carried-<n>, where <n> is one more than the highest n that " +
+    "git ls-remote origin 'refs/tags/fixtures/native-clock-carried-*' lists (tools/moves/sealed-bazel.md, \"Native clock proof\")."
 )
 
 def go_module_repos(module_bazel):
@@ -94,11 +98,12 @@ def _native_clock_carried_tree_impl(rctx):
     rctx.delete(".native-clock-pin.git")
     rctx.file(".native-clock-pin/files.txt", listing, executable = False)
     rctx.file(".native-clock-pin/pin.txt", "commit %s\nbase_tree %s\nhead_tree %s\n" % (_CARRIED_COMMIT, _CARRIED_BASE_TREE, _CARRIED_TREE), executable = False)
-    rctx.file(".native-clock-pin/BUILD.bazel", 'exports_files(["files.txt", "pin.txt"], visibility = ["//visibility:public"])\n', executable = False)
+    rctx.file(".native-clock-pin/BUILD.bazel", 'exports_files(["absent.txt", "files.txt", "pin.txt"], visibility = ["//visibility:public"])\n', executable = False)
 
     go_deps = Label("@gazelle//:extensions.bzl").repo_name + "+go_deps+"
     supplied = rctx.read(Label("@@%sbazel_gazelle_go_repository_config//:WORKSPACE" % go_deps)).split('"')
     repos = go_module_repos(rctx.read("MODULE.bazel"))
+    missing = {}
     for path in [line.partition("\t")[2] for line in listing.splitlines()]:
         if path.rpartition("/")[2] != "BUILD.bazel":
             continue
@@ -107,7 +112,10 @@ def _native_clock_carried_tree_impl(rctx):
         if named != build:
             rctx.file(path, named, executable = False)
         for repo in absent:
-            rctx.file("%s/%s/BUILD.bazel" % (_ABSENT, repo), "fail(%r)\n" % (_ABSENT_MESSAGE % repo), executable = False)
+            missing[repo] = _ABSENT_MESSAGE % (repo, _CARRIED_COMMIT)
+    for repo in sorted(missing):
+        rctx.file("%s/%s/BUILD.bazel" % (_ABSENT, repo), "fail(%r)\n" % missing[repo], executable = False)
+    rctx.file(".native-clock-pin/absent.txt", "".join([missing[repo] + "\n" for repo in sorted(missing)]), executable = False)
 
     by_package = {}
     for label in NATIVE_CLOCK_TARGETS:
@@ -119,11 +127,11 @@ def _native_clock_carried_tree_impl(rctx):
         build = rctx.path(package + "/BUILD.bazel" if package else "BUILD.bazel")
         if not build.exists:
             fail("%s: the derived targets name package //%s, which has no BUILD.bazel" % (what, package))
-        srcs = "".join(['        ":%s",\n' % name for name in sorted(names)])
+        srcs = "" if missing else "".join(['        ":%s",\n' % name for name in sorted(names)])
         rctx.file(build, rctx.read(build) + '\nfilegroup(\n    name = "%s",\n    testonly = True,\n    srcs = [\n%s    ],\n    output_group = "compilation_outputs",\n    visibility = ["//visibility:public"],\n)\n' % (NATIVE_CLOCK_BUILD, srcs), executable = False)
     return rctx.repo_metadata(reproducible = True)
 
 native_clock_carried_tree = repository_rule(
     implementation = _native_clock_carried_tree_impl,
-    doc = "The pinned carried tree: the clock move's output commit of tag fixtures/native-clock-carried-<n> (tools/moves/cmd/legion-carry/native-clock-pin.sh), fetched as GitHub's archive of that commit, held to its SHA-256 and its tree. Its packages are main's graph's: main's toolchain and dependencies build them. Each package of a derived target gets a native_clock_build filegroup of their compiled archives, less the parts NATIVE_CLOCK_LEFT_OUT names, which compile their base's archive again. .native-clock-pin/ holds the pins and each file's mode and blob.",
+    doc = "The pinned carried tree: the clock move's output commit of tag fixtures/native-clock-carried-<n> (tools/moves/cmd/legion-carry/native-clock-pin.sh), fetched as GitHub's archive of that commit, held to its SHA-256 and its tree. Its packages are main's graph's: main's toolchain and dependencies build them. Each package of a derived target gets a native_clock_build filegroup of their compiled archives, less the parts NATIVE_CLOCK_LEFT_OUT names, which compile their base's archive again; each filegroup is empty while absent.txt names a missing module. .native-clock-pin/ holds the pins, each file's mode and blob, and absent.txt, one line for each Go module that the tree imports and no go.mod of main requires.",
 )

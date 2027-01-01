@@ -7,7 +7,7 @@ import type {
   DecisionLink,
   IssueDecisions,
   IssueDetails,
-} from "../../../api/types";
+} from "@legion/contracts";
 import { decision, KEY, type MadeDecision } from "../../decision-card/decision-fixture";
 import type { TreeNode } from "../issue-tree";
 import type { NodeType } from "../page-words";

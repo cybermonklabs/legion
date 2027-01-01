@@ -2,120 +2,28 @@
 
 package core
 
-import (
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-)
-
 // What the tests of documents alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
 var AgentOwnerKeyForTest = agentOwnerKey
 
-const AgentOwnsFilesOnlyForTest = agentOwnsFilesOnly
-
-var ApiRouteKeyedForTest = ApiRoute.Keyed
-
-const ApprovedCheckHistorySQLForTest = ApprovedCheckHistorySQL
-
 var ArtifactDeletedErrorForTest = ArtifactDeletedError
 
 type ArtifactTargetForTest = ArtifactTarget
 
-func ArtifactUploadInputSuppliedForTest(v *artifactUploadInput) *model.Actor { return v.Supplied }
-
-var ArtifactUploadMediaTypeForTest = ArtifactUploadMediaType
-
-var BlockDigestsAtTheCutStatementForTest = blockDigestsAtTheCutStatement
-
-func BlockPlacementAmbiguousForTest(v *BlockPlacement) bool { return v.Ambiguous }
-
-type BlockPlacementForTest = BlockPlacement
-
-func BlockPlacementPrefixForTest(v *BlockPlacement) string { return v.Prefix }
-
-func BlockPlacementUnplacedForTest(v *BlockPlacement) bool { return v.Unplaced }
-
-var BlockTextContentForTest = blockTextContent
-
-var BodyTypesForTest = BodyTypes
-
-var CheckTextsAtTheCutStatementForTest = checkTextsAtTheCutStatement
-
-type CommentEventThreadForTest = CommentEventThread
-
-var ContainerIndexPlaceForTest = (*containerIndex).place
-
-var ContainerPlacementsForTest = ContainerPlacements
-
-var ContainerPrefixForTest = containerPrefix
-
-var DocumentsNearestForTest = documentsNearest
+var BlockTextContentForTest = BlockTextContent
 
 type EditLostErrorForTest = EditLostError
 
-var FallbackMarkedVersionsSQLForTest = fallbackMarkedVersionsSQL
-
-type GraphNodeReadForTest = GraphNodeRead
-
 var HeldRequestKeyStateForTest = HeldRequestKey.State
-
-var IsArtifactNotFoundForTest = IsArtifactNotFound
 
 const IssueStatusReadForTest = issueStatusRead
 
 const KeyAnsweredForTest = KeyAnswered
 
-const KeyedBodyMaxForTest = keyedBodyMax
+const KeyedBodyMaxForTest = KeyedBodyMax
 
-var LineStartForTest = lineStart
-
-const MaxArtifactBlobSizeForTest = maxArtifactBlobSize
-
-var NewContainerIndexForTest = newContainerIndex
-
-type OutsideSchemaTextForTest = OutsideSchemaText
-
-var ParseIssueAssigneeForTest = parseIssueAssignee
-
-var ParseIssueComponentsForTest = parseIssueComponents
-
-var ParseIssueParentForTest = parseIssueParent
-
-const PlacementWorkMaxForTest = PlacementWorkMax
-
-func PremortemFirstSliceForTest(v *Premortem) string { return v.FirstSlice }
-
-func PremortemRiskNumberForTest(v *PremortemRisk) int { return v.Number }
-
-func PremortemVerdictForTest(v *Premortem) string { return v.Verdict }
-
-func PremortemWorldClassForTest(v *Premortem) string { return v.WorldClass }
-
-var RangedPrefixForTest = rangedPrefix
-
-var RelatedExcludedOwnersForTest = relatedExcludedOwners
-
-const RelatedFusedSQLForTest = relatedFusedSQL
-
-var RelatedKeywordLegsForTest = relatedKeywordLegs
-
-var SearchKindsExclusionForTest = SearchKinds.exclusion
-
-var SearchMeaningArmsForTest = searchMeaningArms
-
-const SearchMeaningSimilarityForTest = searchMeaningSimilarity
-
-var SearchPresentTextsForTest = searchPresentTexts
-
-var ServerNextArtifactSlugForTest = (*Server).nextArtifactSlug
-
-type SuggestionSourceForTest = suggestionSource
-
-const TextRefusalMarkForTest = TextRefusalMark
-
-const UnguardedFileReplacementMessageForTest = unguardedFileReplacementMessage
-
-var VersionAnswerTypeForTest = versionAnswerType
+const MaxArtifactBlobSizeForTest = MaxArtifactBlobSize
 
 var WithoutPrefixForTest = WithoutPrefix
 

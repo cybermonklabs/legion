@@ -7,13 +7,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func (s *Server) newIssueOverride() (core.NewIssueSettings, bool) {
-	if set := s.Hooks.NewIssueOverride.Load(); set != nil {
-		return *set, true
+func (s *Server) aroundNewIssueSettings(read func(*http.Request) (core.NewIssueSettings, error)) func(*http.Request) (core.NewIssueSettings, error) {
+	set := s.Hooks.NewIssueOverride.Load()
+	if set == nil {
+		return read
 	}
-	return core.NewIssueSettings{}, false
+	return func(*http.Request) (core.NewIssueSettings, error) { return *set, nil }
 }
 
 type newIssueSettingsInput struct {
@@ -39,5 +41,5 @@ func (s *Server) setNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Hooks.NewIssueOverride.Store(&set)
-	core.WriteJSON(w, http.StatusOK, set)
+	routing.WriteJSON(w, http.StatusOK, set)
 }

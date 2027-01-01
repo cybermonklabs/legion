@@ -9,8 +9,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 func TestResultEventsConcealThePrivateRecordingIssue(t *testing.T) {
@@ -21,7 +23,7 @@ func TestResultEventsConcealThePrivateRecordingIssue(t *testing.T) {
 	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+parent, "verification.md", siblingChecks)
 	record := func(issue string) string {
 		t.Helper()
-		body := apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)
+		body := apitest.ResultBody("k1", "fail", apitest.HeadCommit, map[string]any{"request_id": "step/one", "ran": false})
 		delete(body, "role")
 		response := rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/results", body)
 		apitest.RequireTaken(t, "record a result against the visible issue's check", response, http.StatusCreated)
@@ -71,7 +73,7 @@ func TestResultEventsConcealThePrivateRecordingIssue(t *testing.T) {
 			if fields.Result == hiddenResult {
 				seen[event.Type] = true
 				for _, said := range map[string][]string{
-					"result.recorded": {`"verdict"`, apitest.HeadCommit}, "result.retracted": {"mistaken", apitest.HeadCommit},
+					"result.recorded": {`"verdict"`, apitest.HeadCommit, `"request_id"`, `"attempt_id"`, `"ran"`}, "result.retracted": {"mistaken", apitest.HeadCommit},
 				}[event.Type] {
 					if bytes.Contains(event.Payload, []byte(said)) != authorized {
 						t.Errorf("%s for authorized=%t holds %q: %t: %s", event.Type, authorized, said, !authorized, event.Payload)
@@ -160,4 +162,40 @@ func TestAHiddenResultAnswersAsOneThatDoesNotExist(t *testing.T) {
 	apitest.RequireTaken(t, "the owner explains the pair", explained, http.StatusOK)
 	taken := rig.AsPerson(t, http.MethodPost, "/api/v1/results/"+hidden+"/retract", map[string]any{"reason": "The reported result was mistaken."})
 	apitest.RequireTaken(t, "the owner takes the result back", taken, http.StatusCreated)
+}
+
+// A session may not explain a result of its own project whose check stands on an issue of a private
+// project outside its list. The refusal is a problem that the row declares, and no explanation is
+// stored.
+//
+// Control: a row that does not declare the code records the refusal as a violation.
+func TestASupersessionOnACheckInAnUncoveredPrivateProjectIsADeclaredProjectScope(t *testing.T) {
+	t.Parallel()
+	const route = "PUT /api/v2/results/{id}/supersession"
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	parent := rig.Issue(t, apitest.PrivateTestProject, "Private issue with verification", nil)
+	child := rig.Issue(t, apitest.BrokerTestProject, "Visible recording issue", map[string]any{"parent": parent})
+	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+parent, "verification.md", siblingChecks)
+	record := func(issue string) string {
+		t.Helper()
+		return apitest.RecordBranchResultAsPerson(t, rig.Handler, issue, "bob@example.com",
+			apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{"run_branch": "main"})).ID
+	}
+	earlier, later := record(parent), record(child)
+	rig.MakePrivate(t)
+	response := rig.Send(t, apitest.ScopedToken, http.MethodPut, "/api/v2/results/"+later+"/supersession",
+		apitest.SupersessionBody(earlier, "The second measurement repeats the check in a repaired environment."))
+	code, _ := testserver.RefusalOf(t, response)
+	if response.Code != http.StatusForbidden || code != apicode.ProjectScope.Name() ||
+		response.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+		t.Errorf("answered %d %s under %q, want 403 PROJECT_SCOPE as a problem",
+			response.Code, response.Body.String(), response.Header().Get("Content-Type"))
+	}
+	if violations := apitest.TakeRoutePolicyViolations(route); len(violations) != 0 {
+		t.Errorf("%s recorded %s", route, apitest.FormatRoutePolicyViolations(violations))
+	}
+	var stored int
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from check_result_supersessions`).Scan(&stored); err != nil || stored != 0 {
+		t.Errorf("%d explanations are stored after the refusal: %v", stored, err)
+	}
 }

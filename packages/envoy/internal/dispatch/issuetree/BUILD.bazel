@@ -16,6 +16,7 @@ go_library(
         "page.go",
         "plan.go",
         "source.go",
+        "supersession.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/issuetree",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -60,6 +61,7 @@ go_test(
     deadline = 55,  # keep
     embed = [":issuetree"],
     services = ["postgres_dispatch"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = [
         "cpu:16",
@@ -72,6 +74,7 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/refs/refsindex",
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",

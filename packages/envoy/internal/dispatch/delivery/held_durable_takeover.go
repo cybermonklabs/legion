@@ -39,6 +39,9 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 	}
 	info, err := d.readDurable(ctx)
 	found := err == nil
+	if d.reportPullGrantDenial(err) {
+		return
+	}
 	if err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
 		d.tuning.log.Error("dispatch delivery: look up NATS consumer", "name", d.name, "error", err)
 		return
@@ -53,6 +56,8 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 	plan := createStart(d.recorded.start, stream.LastSeq)
 	if found {
 		plan = takeOverStart(info, d.recorded.start, stream.LastSeq)
+	} else if d.startAtFirstRetained && d.recorded.start == 0 {
+		plan = createStart(max(stream.FirstSeq, 1), stream.LastSeq)
 	}
 	start, wentBack, settled := d.settleStart(ctx, plan, stream)
 	if !settled {
@@ -208,6 +213,7 @@ func (d *heldDurable) recordBound(finish context.Context, config natsgo.Consumer
 		return
 	}
 	d.recorded, d.subject, d.resumeAt = bound, config.DeliverSubject, resumeAt
+	d.reportedGrantDenial = false
 	d.onFallback = d.fallback != nil && isFallbackConfig(config)
 	d.tuning.log.Info("dispatch delivery: NATS consumer bound", append(append([]any{"name", d.name, "subject", filterOf(config)}, attributes...),
 		"generation", bus.MetadataGeneration(config.Metadata, consumerGenerationKey))...)
@@ -283,6 +289,20 @@ func (d *heldDurable) reconnected(finish context.Context, lost error) bool {
 }
 
 func (d *heldDurable) failedStep(doing string, err error, attributes []any) error {
+	if d.reportPullGrantDenial(err) {
+		return err
+	}
 	d.tuning.log.Error("dispatch delivery: "+doing, append(append([]any{"name", d.name}, attributes...), "error", err)...)
 	return err
+}
+
+func (d *heldDurable) reportPullGrantDenial(err error) bool {
+	if d.name != bus.DispatchPullRequestDurable || !errors.Is(err, bus.ErrPublishDenied) {
+		return false
+	}
+	if !d.reportedGrantDenial {
+		d.tuning.log.Warn("dispatch delivery: the pull request intake is waiting for the NATS grant", "name", d.name, "error", err)
+		d.reportedGrantDenial = true
+	}
+	return true
 }

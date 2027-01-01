@@ -16,13 +16,16 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -72,12 +75,16 @@ func isKeptAnswer(answer *httptest.ResponseRecorder, status int) bool {
 }
 
 var stepsSentByAToken = []string{
+	"PATCH /api/v2/agents/{session_id}",
 	"PATCH /api/v2/projects/{key}: its gated steps, by the deployment's daemon",
 	"POST /api/v2/comments/{id}/replies",
 	"POST /api/v2/going-runs",
+	"POST /api/v2/issues/{key}/check-in/reminders",
 	"POST /api/v2/issues/{key}/handoffs",
 	"POST /api/v2/issues/{key}/notice-comments",
 	"POST /api/v2/issues/{key}/parent-approvals",
+	"POST /api/v2/issues/{key}/role-failures",
+	"POST /api/v2/issues/{key}/role-failures: a failure the issue holds",
 	"POST /api/v2/issues/{key}/tasks/{task}/release/open",
 	"POST /api/v2/messages/{id}/replies",
 	"POST /api/v2/messages/{id}/replies: a follow-up",
@@ -113,45 +120,64 @@ var stepsStillTaken = []string{
 	"PUT /api/v2/projects/{key}/access/persons/{email}",
 }
 
-var patternsThatRefuseARepeat = []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrites",
+// stepsKeepingTheirAnswer answer their repeat as before once the project is hidden, each for its reason.
+var stepsKeepingTheirAnswer = map[string]string{
+	"DELETE /api/v2/artifacts/{id}": "the write removed the row of its own path; the kept 204 holds no word, and goes only to who removed it",
+}
+
+var patternsThatRefuseARepeat = []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrite", "/api/v2/asks/{id}/rewrites",
 	"/api/v2/issues/{key}/tasks/{task}/release/open"}
 
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden1(t *testing.T) {
 	t.Parallel()
-	repeatHiddenPart(t, 0)
+	repeatHiddenPart(t)
 }
 
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden2(t *testing.T) {
 	t.Parallel()
-	repeatHiddenPart(t, 1)
+	repeatHiddenPart(t)
 }
 
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden3(t *testing.T) {
 	t.Parallel()
-	repeatHiddenPart(t, 2)
+	repeatHiddenPart(t)
 }
 
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden4(t *testing.T) {
 	t.Parallel()
-	repeatHiddenPart(t, 3)
+	repeatHiddenPart(t)
 }
 
-func repeatHiddenPart(t *testing.T, part int) {
+func repeatHiddenParts() []func(*testing.T) {
+	return []func(*testing.T){
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden1,
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden2,
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden3,
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden4,
+	}
+}
+
+func repeatHiddenPart(t *testing.T) {
 	t.Helper()
+	parts := repeatHiddenParts()
+	part := slices.IndexFunc(parts, func(test func(*testing.T)) bool { return apitest.TestName(test) == t.Name() })
+	if part < 0 {
+		t.Fatalf("repeatHiddenParts does not list %s, so nothing says which steps it walks", t.Name())
+	}
 	tour, names, patterns := witnessedTour(t), map[string]bool{}, map[string]bool{}
 	var walked []testserver.TourStep
 	ownNames, ownPatterns := map[string]bool{}, map[string]bool{}
 	for index, step := range testserver.TourSteps() {
 		route := tour.StepRoute(t, step)
-		if !core.KeyedMethodForTest(route) {
+		if !usecases.KeyedMethodForTest(route) {
 			continue
 		}
 		names[step.NameMethod()] = true
 		if !slices.Contains(stepsSentByAToken, step.NameMethod()) {
 			patterns[route.Pattern] = true
-			ownPatterns[route.Pattern] = ownPatterns[route.Pattern] || index%4 == part
+			ownPatterns[route.Pattern] = ownPatterns[route.Pattern] || index%len(parts) == part
 		}
-		if index%4 == part {
+		if index%len(parts) == part {
 			ownNames[step.NameMethod()] = true
 			walked = append(walked, step)
 		}
@@ -170,11 +196,15 @@ func repeatHiddenPart(t *testing.T, part int) {
 	}
 	slices.Sort(found.sentByAToken)
 	slices.Sort(found.stillTaken)
+	slices.Sort(found.kept)
 	if want := ofPart(stepsSentByAToken); !slices.Equal(found.sentByAToken, want) {
 		t.Errorf("a token sends the steps %q, which this test leaves out, want %q", found.sentByAToken, want)
 	}
 	if want := ofPart(stepsStillTaken); !slices.Equal(found.stillTaken, want) {
 		t.Errorf("a fresh write of the steps %q is still taken, so that their repeats aren't compared, want %q", found.stillTaken, want)
+	}
+	if want := ofPart(slices.Sorted(maps.Keys(stepsKeepingTheirAnswer))); !slices.Equal(found.kept, want) {
+		t.Errorf("the steps %q keep their answer, want %q", found.kept, want)
 	}
 	for _, pattern := range patternsThatRefuseARepeat {
 		if !patterns[pattern] || ownPatterns[pattern] && !slices.Contains(found.refused, pattern) {
@@ -184,7 +214,7 @@ func repeatHiddenPart(t *testing.T, part int) {
 }
 
 type hiddenRepeats struct {
-	sentByAToken, stillTaken, refused []string
+	sentByAToken, stillTaken, kept, refused []string
 }
 
 func repeatHidden(t *testing.T, tour *testserver.RouteTour, steps []testserver.TourStep) (found hiddenRepeats) {
@@ -203,7 +233,7 @@ func repeatHidden(t *testing.T, tour *testserver.RouteTour, steps []testserver.T
 			settleWrites(t, tour.Served)
 			var before []byte
 			if err := tour.Database.Pool.QueryRow(t.Context(),
-				`select jsonb_object_agg(key, jsonb_build_array(owner, visibility)) from projects`).Scan(&before); err != nil {
+				`select coalesce(jsonb_object_agg(key, jsonb_build_array(owner, visibility)), '{}') from projects`).Scan(&before); err != nil {
 				t.Fatal(err)
 			}
 			restore := func() {
@@ -233,7 +263,13 @@ func repeatHidden(t *testing.T, tour *testserver.RouteTour, steps []testserver.T
 			}
 			if fresh != again || takesAProject {
 				found.refused = append(found.refused, route.Pattern)
-				if !takesAProject && (again.Code < http.StatusBadRequest || again.Code != fresh.Code || again.Body.String() != fresh.Body.String()) {
+				if reason, keeps := stepsKeepingTheirAnswer[step.NameMethod()]; keeps {
+					found.kept = append(found.kept, step.NameMethod())
+					if !isKeptAnswer(again, step.Status) || again.Body.Len() != 0 || fresh.Code != http.StatusNotFound {
+						t.Errorf("the repeat answers %d %s, and a fresh write %d %s, want the kept answer without a word, and 404: %s",
+							again.Code, again.Body.String(), fresh.Code, fresh.Body.String(), reason)
+					}
+				} else if !takesAProject && (again.Code < http.StatusBadRequest || again.Code != fresh.Code || again.Body.String() != fresh.Body.String()) {
 					t.Errorf("the repeat answers %d %s\nwant what a fresh write answers its caller now: %d %s",
 						again.Code, again.Body.String(), fresh.Code, fresh.Body.String())
 				}
@@ -516,27 +552,26 @@ func TestAnAnswerThatNamesNoProjectGoesBackToItsWriterAlone(t *testing.T) {
 			t.Errorf("a session repeats what was refused to the person: %d %s, want ANSWER_NOT_KEPT", again.Code, again.Body.String())
 		}
 	})
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		t.Run("a session that the token names on "+version, func(t *testing.T) {
-			session, target := "ses-"+uuid.NewString(), version+"/priorities"
-			named := agentHolding(t, rig, "the named session", func(says *ciphertoken.Introspection) { says.Session = session })
-			requireWritten(t, "the session itself asks", named.send(t, path, question, uuid.NewString()), http.StatusCreated)
-			priority := map[string]any{"title": "What HIDDEN needs first, " + session, "actor": map[string]any{"kind": "session", "id": session}}
-			token, key := holderOfAPersonalToken(t, rig, "the personal token"), uuid.NewString()
-			first := token.send(t, target, priority, key)
-			requireWritten(t, "the token writes for a session", first, http.StatusCreated)
-			var charged string
-			if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(charged_session, '') from request_keys where idempotency_key like '%' || $1`, key).Scan(&charged); err != nil || charged != session {
-				t.Fatalf("the key is charged to %q (%v), want the session that the token named, or this proves nothing", charged, err)
-			}
-			if again := token.send(t, target, priority, key); !isKeptAnswer(again, http.StatusCreated) || again.Body.String() != first.Body.String() {
-				t.Errorf("the token repeats: %d %s, want the first answer %s", again.Code, again.Body.String(), first.Body.String())
-			}
-			if refused := named.send(t, target, priority, key).Body.String(); !strings.Contains(refused, contracts.IdempotencyAnswerNotKept) || strings.Contains(refused, repeatsHidden) {
-				t.Errorf("the session that the token named repeats: %s, want ANSWER_NOT_KEPT without the words", refused)
-			}
-		})
-	}
+	t.Run("a session that the token names", func(t *testing.T) {
+		const target = "/api/v2/priorities"
+		session := "ses-" + uuid.NewString()
+		named := agentHolding(t, rig, "the named session", func(says *ciphertoken.Introspection) { says.Session = session })
+		requireWritten(t, "the session itself asks", named.send(t, path, question, uuid.NewString()), http.StatusCreated)
+		priority := map[string]any{"title": "What HIDDEN needs first, " + session, "actor": map[string]any{"kind": "session", "id": session}}
+		token, key := holderOfAPersonalToken(t, rig, "the personal token"), uuid.NewString()
+		first := token.send(t, target, priority, key)
+		requireWritten(t, "the token writes for a session", first, http.StatusCreated)
+		var charged string
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(charged_session, '') from request_keys where idempotency_key like '%' || $1`, key).Scan(&charged); err != nil || charged != session {
+			t.Fatalf("the key is charged to %q (%v), want the session that the token named, or this proves nothing", charged, err)
+		}
+		if again := token.send(t, target, priority, key); !isKeptAnswer(again, http.StatusCreated) || again.Body.String() != first.Body.String() {
+			t.Errorf("the token repeats: %d %s, want the first answer %s", again.Code, again.Body.String(), first.Body.String())
+		}
+		if refused := named.send(t, target, priority, key).Body.String(); !strings.Contains(refused, contracts.IdempotencyAnswerNotKept) || strings.Contains(refused, repeatsHidden) {
+			t.Errorf("the session that the token named repeats: %s, want ANSWER_NOT_KEPT without the words", refused)
+		}
+	})
 	t.Run("an answer that an earlier release kept", func(t *testing.T) {
 		session := "ses-" + uuid.NewString()
 		writer := agentHolding(t, rig, "the session", func(says *ciphertoken.Introspection) { says.Session = session })
@@ -563,7 +598,7 @@ func TestAnAgentWithANamedTokenRepeatsOnlyWhatItsProjectHolds(t *testing.T) {
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
 	named := func(name, project string) repeatSender {
 		return agentHolding(t, rig, name, func(says *ciphertoken.Introspection) {
-			says.ProjectScope, says.Projects = ciphertoken.ProjectScopeNamed, []string{project}
+			says.ProjectScope, says.Projects = cipheroauth.ProjectScopeNamed, []string{project}
 		})
 	}
 	own, other := named("the named token of the project", repeatsHidden), named("the named token of another project", repeatsOpen)
@@ -647,7 +682,7 @@ func TestAKeptRefusalOfAHiddenItemAnswersAsForAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		Register:      apptest.RegisterModules,
-		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(modeltest.New(t).URL), Rules: reviewer.DefaultRules}),
+		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(modeltest.New(t).URL), Rules: reviewer.DefaultRules}),
 	})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
 	hidden, open := testserver.SeedProject(t, rig, repeatsHidden, "Hidden"), testserver.SeedProject(t, rig, repeatsOpen, "Open")

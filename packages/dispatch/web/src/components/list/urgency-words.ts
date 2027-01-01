@@ -1,4 +1,4 @@
-import type { AskUrgency } from "../../api/types";
+import type { AskUrgency } from "@legion/contracts";
 import { askBlockTint, askUrgencyAccent } from "../../theme/classes";
 
 export const URGENCY_LABELS: Record<AskUrgency, string> = {

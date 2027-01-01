@@ -1879,7 +1879,16 @@ func (s *shim) send(frame shimwire.Frame) {
 
 func (s *shim) next() shimwire.Frame {
 	s.t.Helper()
-	if err := s.conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+	deadline, bounded := s.t.Deadline()
+	if bounded {
+		deadline = deadline.Add(-testwait.Margin())
+	}
+	return s.nextBefore(deadline)
+}
+
+func (s *shim) nextBefore(deadline time.Time) shimwire.Frame {
+	s.t.Helper()
+	if err := s.conn.SetReadDeadline(deadline); err != nil {
 		s.t.Fatalf("set the read deadline: %v", err)
 	}
 	line, err := s.lines.ReadBytes('\n')
@@ -2183,13 +2192,13 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 				board.answerWorkflow(key, r, w)
 				return
 			}
-			if r.Method == http.MethodPatch && r.URL.Path == "/api/v1/issues/"+key {
+			if r.Method == http.MethodPatch && r.URL.Path == "/api/v2/issues/"+key {
 				w.Header().Set("Content-Type", "application/json")
 				board.takeStatusWrite(key, r, w)
 				return
 			}
 			if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues" {
-				if !strings.HasPrefix(r.URL.Path, "/api/v1/issues/"+project+"-") && !strings.HasPrefix(r.URL.Path, "/api/v2/issues/"+project+"-") {
+				if !strings.HasPrefix(r.URL.Path, "/api/v2/issues/"+project+"-") {
 					t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 				}
 				http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -2502,8 +2511,7 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 	if serveFixtureRank(t, w, r, project, nil) {
 		return true
 	}
-	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/projects/") &&
-		strings.HasSuffix(r.URL.Path, "/gated-steps") {
+	if r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v2/projects/") {
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}
@@ -2515,6 +2523,11 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v2/issues/") &&
 		strings.HasSuffix(r.URL.Path, "/role-holder-session-set") {
 		w.WriteHeader(http.StatusNoContent)
+		return true
+	}
+	if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v2/issues/") &&
+		strings.HasSuffix(r.URL.Path, "/role-failures") {
+		w.WriteHeader(http.StatusCreated)
 		return true
 	}
 	if r.Method != http.MethodGet {
@@ -2626,10 +2639,9 @@ func TestTheConfigCheckUnderTheDispatchBrokerRefusesABrokerPaneVariable(t *testi
 func TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{EnvoyTokenFile: "/var/run/legion/ENVOY_TOKEN", NatsNkeySeedFile: "/var/run/legion/NATS_NKEY_SEED",
-		PrivateNameRulesFile: "/etc/legion/private-names.toml", PrivateNameRulesNamedBy: "private_name_rules_file",
 		GitOrigin: workspace.GitOrigin{Base: "https://git.example.test", CAFile: "/etc/legion/git-ca.pem"}}
 	names := launchSecretNames(cfg, lookup(nil))
-	if want := []string{"ENVOY_TOKEN", workspace.GitOriginCASecret, leakguard.RulesSecret, "NATS_NKEY_SEED"}; !slices.Equal(names, want) {
+	if want := []string{"ENVOY_TOKEN", workspace.GitOriginCASecret, "NATS_NKEY_SEED"}; !slices.Equal(names, want) {
 		t.Fatalf("launchSecretNames = %v, want %v, every launch secret of a daemon configured with each, in name order", names, want)
 	}
 	for _, name := range names {

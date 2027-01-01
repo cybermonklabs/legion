@@ -1,0 +1,2556 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
+package cievents
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"math"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
+)
+
+const reconcileInterval = 5 * time.Minute
+
+const gitHubLimit = 15000
+
+const ceilingUsed = 8250
+
+const gitHubGraphQLLimit = 12500
+
+const removedRepo = "aaa-removed"
+
+const flakyRepo = "flaky"
+
+const lateRepo = "late"
+
+const movedAccount = "acme"
+
+// The drain of the worst outage Dispatch repairs, as a model whose inputs GitHub's and Dispatch's own
+// records measured. Dispatch repairs after an outage of up to 24 hours; with the reader 1 hour behind
+// when it starts, 13 hours of copies expire, and a receipt's 72 hours count from its storage, so the
+// oldest missed object has 72 - 25 = 47 hours left when Dispatch resumes and the newest 60.
+//
+// Objects: all that GitHub made in 13 hours in the repositories of two installations, A and B, run by
+// run (testdata/repair_outage.txt). A run that was started again owes each of its attempts, those after
+// the outage too. Each object is stored when GitHub made its run.
+//
+// Requests: the needs take NeedReadsPerPass places in each pass. A list takes the measured times of its
+// kind in turn (measuredTimes), and a single read 300 ms. GitHub redirects 21 of 390,055 requests.
+// An installation also spends a token mint an hour and a
+// lookup for each repository that it reads every 10 minutes, the cache's life. Every other caller spends
+// what the callers that run while the CI lane serves spend in their busiest hour (servingLoad), evenly,
+// and a program outside Dispatch sends up to 3,000 requests an hour on A's REST limit (beyondDispatch).
+// The passes run when production's delivery reconcile ran them in seven days
+// (testdata/repair_passes.txt). Dispatch resumes at the start of those days and two days in, at each
+// quarter of the hour of each window.
+//
+// Which process runs a pass decides which lists of runs it still knows (listedRuns). The order is
+// production's, counted from the log line of each repair pass in 24 hours: 318 passes, which moved to
+// another of 7 processes 68 times, over 4 releases (processOfEachPass). It repeats, and on top of it all
+// processes are new every passesOfAProcess passes, the first time near the middle of the drain. The first
+// job of each run has its first receipt after its run's last change, so that only a list of runs can prove
+// its attempt.
+//
+// The rule is the repair's own (theRule), asked before each request against the count that the pass
+// knows then (testdata/repair_counts.txt). An object counts at its answer, and each must be answered
+// before its own receipt expires, 47 hours after the resume plus its storage's offset. The budget, in
+// numbers of its own: each request of the repair goes while the count that the pass knows is under 55%
+// of its limit, and every window's total at its reset, every caller's requests and the repair's, is
+// under 70%. The control runs one hundred requests a pass, shared by both installations, one for each
+// object, through the same model, which must leave an object owed past its deadline, and the test names
+// that object.
+func TestAPeakOutageDrainsInsideTheReceiptsLifeAndTheOldCapDoesNot(t *testing.T) {
+	t.Parallel()
+	recorded, outage := productionPasses(t), outageOf(t, 1)
+	inside := func(rule recoveryRule) (drained, underStop, underLine bool, late []string) {
+		drained, underStop, underLine = true, true, true
+		starts := outageStarts(0, 15*time.Minute, 30*time.Minute, 45*time.Minute)
+		_, drains := drainFrom(outage, []recoveryRule{rule}, recorded, servingLoad, starts)
+		for i, got := range drains[0] {
+			when := fmt.Sprintf("%s, resumed %s into the passes and %s into each window", rule, starts[i].resume, starts[i].into)
+			t.Logf("%s: drained %t over %d passes, %.1f h for A and %.1f h for B, the least time a receipt had left when its object was answered %s;"+
+				" passes that ended with places left: %d; the most used at a request of the repair: %d of A's 15,000 and %d of B's; busiest window at"+
+				" its reset, every caller: %d of A's 15,000 and %d of B's; a request at or past 55%% of a limit by the count that its pass knew: %t; a window at or past 70%% at its reset: %t",
+				when, got.done, got.passes, got.all[0].Hours(), got.all[1].Hours(), got.leastLeft, got.counts.unfinished,
+				got.counts.mostUsed[0][restReads], got.counts.mostUsed[1][restReads], got.fullest[0], got.fullest[1], got.counts.atTheStop, got.pastLine)
+			if got.late != "" {
+				late = append(late, when+": "+got.late)
+			}
+			drained = drained && got.done && got.late == ""
+			underStop = underStop && !got.counts.atTheStop
+			underLine = underLine && !got.pastLine
+		}
+		return drained, underStop, underLine, late
+	}
+	drained, underStop, underLine, late := inside(theRule())
+	if !underStop || !underLine {
+		t.Errorf("the repair's rule sent every request under 55%% of its limit by the count that its pass knew: %t; left every window under 70%% at its reset: %t",
+			underStop, underLine)
+	}
+	if !drained {
+		t.Errorf("the repair's rule left objects owed when their receipts expired: %s", strings.Join(late, "; "))
+	}
+	if drained, _, _, late := inside(mainRule()); drained || len(late) == 0 {
+		t.Errorf("control: one hundred requests a pass for both installations answered every object before its receipt expired," +
+			" so the check cannot tell the limits apart")
+	}
+}
+
+type budgetAccount struct {
+	name           string
+	id             int64
+	objects        int
+	removed        int
+	flaky          int
+	late           int
+	statuses       int
+	isStatus       func(n int) bool
+	used           int
+	graphQLUsed    int
+	reset          time.Time
+	burstAfter     int
+	burstTo        int
+	holdFirst      int
+	held           chan struct{}
+	graphQLBurstTo int
+	placeOf        func(n int) (repo, sha string)
+}
+
+type budgetCounts struct {
+	reads, queries, mints, lookups, lists, redirects, drops, limits, mostInFlight, rateLimits int
+}
+
+type budgetGitHub struct {
+	t              *testing.T
+	latency        time.Duration
+	mu             sync.Mutex
+	accounts       map[string]*budgetAccount
+	byID           map[int64]*budgetAccount
+	counts         map[string]*budgetCounts
+	inFlight       map[string]int
+	objects        map[string]int
+	arrivals       map[string][]time.Time
+	failing        bool
+	limitedLookup  string
+	moved          map[string]bool
+	dropped        map[string]bool
+	mismatched     map[string]bool
+	serverError    map[string]bool
+	stalled        string
+	stallOver      chan struct{}
+	onRedirect     func()
+	limited        map[string]bool
+	altRepo        string
+	altID          int64
+	refuse         func(http.ResponseWriter)
+	readingsToFail int
+	cutAt          func(id string) bool
+	failQuery      func(ids []string) bool
+	noStatus       map[string]bool
+	statusError    map[string]bool
+	queried        [][]string
+	deleted        map[string]bool
+	beforeLookup   func(repo string)
+	uncovered      func(repo string) bool
+	appLists       int
+	failAppLists   bool
+}
+
+func (g *budgetGitHub) coveredRepositories(w http.ResponseWriter, r *http.Request) {
+	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ghs_")
+	id, _ := strconv.ParseInt(token, 10, 64)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	a, ok := g.byID[id]
+	if !ok {
+		http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
+		return
+	}
+	g.counts[a.name].lists++
+	a.used++
+	fmt.Fprintf(w, `{"total_count":1,"repositories":[{"full_name":"%s/App"}]}`, a.name)
+}
+
+func (g *budgetGitHub) installations(w http.ResponseWriter) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.appLists++
+	if g.failAppLists {
+		http.Error(w, `{"message":"Server Error"}`, http.StatusInternalServerError)
+		return
+	}
+	var listed []string
+	for _, a := range g.accounts {
+		listed = append(listed, fmt.Sprintf(`{"id":%d,"account":{"login":%q},"permissions":{"checks":"read","metadata":"read"}}`, a.id, a.name))
+	}
+	fmt.Fprintf(w, "[%s]", strings.Join(listed, ","))
+}
+
+func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
+	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	switch {
+	case r.Method == http.MethodGet && len(parts) == 4 && parts[0] == "repos" && parts[3] == "installation":
+		g.mu.Lock()
+		a, ok := g.accounts[strings.ToLower(parts[1])]
+		if ok {
+			g.counts[a.name].lookups++
+		}
+		before, uncovered := g.beforeLookup, g.uncovered != nil && g.uncovered(strings.ToLower(parts[1]+"/"+parts[2]))
+		g.mu.Unlock()
+		if before != nil {
+			before(parts[1] + "/" + parts[2])
+		}
+		if !ok || uncovered || parts[2] == removedRepo {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		g.mu.Lock()
+		stalled, over := parts[1] == g.stalled || parts[1]+"/"+parts[2] == g.stalled, g.stallOver
+		g.mu.Unlock()
+		if stalled {
+			select {
+			case <-r.Context().Done():
+			case <-over:
+			}
+			http.Error(w, `{"message":"Service Unavailable"}`, http.StatusServiceUnavailable)
+			return
+		}
+		g.mu.Lock()
+		failing, limitedLookup := g.failing, g.limitedLookup == parts[1]+"/"+parts[2]
+		named := a.id
+		if g.altRepo == parts[1]+"/"+parts[2] {
+			named = g.altID
+		}
+		g.mu.Unlock()
+		if parts[2] == flakyRepo && failing {
+			http.Error(w, `{"message":"Server Error"}`, http.StatusInternalServerError)
+			return
+		}
+		if limitedLookup {
+			githubtest.WriteSecondaryLimit(w, "1")
+			return
+		}
+		fmt.Fprintf(w, `{"id":%d,"app_slug":"cievents","permissions":{"checks":"read","metadata":"read"}}`, named)
+	case r.Method == http.MethodGet && r.URL.Path == "/app/installations":
+		g.installations(w)
+	case r.Method == http.MethodGet && r.URL.Path == "/installation/repositories":
+		g.coveredRepositories(w, r)
+	case r.Method == http.MethodGet && len(parts) == 3 && parts[0] == "app" && parts[1] == "installations":
+		id, _ := strconv.ParseInt(parts[2], 10, 64)
+		g.mu.Lock()
+		a, ok := g.byID[id]
+		if ok {
+			g.counts[a.name].lookups++
+		}
+		g.mu.Unlock()
+		if !ok {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		fmt.Fprintf(w, `{"id":%d,"app_slug":"cievents","permissions":{"checks":"read","metadata":"read"}}`, id)
+	case r.Method == http.MethodPost && len(parts) == 4 && parts[0] == "app" && parts[3] == "access_tokens":
+		id, _ := strconv.ParseInt(parts[2], 10, 64)
+		g.mu.Lock()
+		a, ok := g.byID[id]
+		if ok {
+			g.counts[a.name].mints++
+		}
+		g.mu.Unlock()
+		if !ok {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, `{"token":"ghs_%d","expires_at":%q,"permissions":{"checks":"read","metadata":"read"}}`,
+			id, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+	case r.Method == http.MethodGet && (len(parts) == 5 && parts[0] == "repos" && parts[3] == "check-runs" ||
+		len(parts) == 4 && parts[0] == "repositories" && parts[2] == "check-runs"):
+		arrived := time.Now()
+		account, repo, id := movedAccount, "app", parts[len(parts)-1]
+		g.mu.Lock()
+		redirects := false
+		if parts[0] == "repos" {
+			account, repo = parts[1], parts[2]
+			if redirects = g.moved[id]; redirects {
+				g.counts[account].redirects++
+			}
+		}
+		hook := g.onRedirect
+		g.mu.Unlock()
+		if redirects {
+			if hook != nil {
+				hook()
+			}
+			http.Redirect(w, r, githubtest.URL(r, "/repositories/1/check-runs/"+id), http.StatusMovedPermanently)
+			return
+		}
+		g.mu.Lock()
+		dropped := g.dropped[id]
+		if dropped {
+			g.counts[account].drops++
+			if a, ok := g.accounts[account]; ok {
+				a.used++
+			}
+		}
+		limited := g.limited[id]
+		if limited {
+			delete(g.limited, id)
+			g.counts[account].limits++
+		}
+		refuse := g.refuse
+		g.mu.Unlock()
+		if dropped {
+			w.Header().Set("Content-Length", "1000")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":`))
+			return
+		}
+		if limited {
+			if refuse != nil {
+				refuse(w)
+			} else {
+				githubtest.WriteSecondaryLimit(w, "1")
+			}
+			return
+		}
+		g.mu.Lock()
+		a, ok := g.accounts[account]
+		mine := 0
+		if ok {
+			g.inFlight[account]++
+			g.counts[account].mostInFlight = max(g.counts[account].mostInFlight, g.inFlight[account])
+			g.arrivals[account] = append(g.arrivals[account], arrived)
+			a.used++
+			if a.burstAfter > 0 && len(g.arrivals[account]) == a.burstAfter {
+				a.used = max(a.used, a.burstTo)
+			}
+			mine = a.used
+			if a.holdFirst > 0 && len(g.arrivals[account]) == a.holdFirst {
+				close(a.held)
+			}
+		}
+		cut := g.cutAt != nil && g.cutAt(id)
+		g.mu.Unlock()
+		if !ok || repo == removedRepo {
+			g.t.Errorf("a read of %s, whose repository the App cannot read", r.URL.Path)
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		if cut {
+			g.mu.Lock()
+			g.inFlight[account]--
+			g.counts[account].reads++
+			g.objects[id]++
+			g.mu.Unlock()
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
+			return
+		}
+		if a.holdFirst > 0 {
+			select {
+			case <-a.held:
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
+		}
+		answerLate(r, g.latency)
+		g.mu.Lock()
+		g.inFlight[account]--
+		g.counts[account].reads++
+		g.objects[id]++
+		used := mine
+		answerID := id
+		if g.mismatched[id] {
+			answerID = "1" + id
+		}
+		failed, deleted := g.serverError[id], g.deleted[id]
+		g.mu.Unlock()
+		h := w.Header()
+		h.Set("X-RateLimit-Resource", githubrate.Core)
+		h.Set("X-RateLimit-Limit", strconv.Itoa(gitHubLimit))
+		h.Set("X-RateLimit-Used", strconv.Itoa(used))
+		h.Set("X-RateLimit-Remaining", strconv.Itoa(max(gitHubLimit-used, 0)))
+		h.Set("X-RateLimit-Reset", strconv.FormatInt(a.reset.Unix(), 10))
+		if failed {
+			http.Error(w, `{"message":"Server Error"}`, http.StatusBadGateway)
+			return
+		}
+		if deleted {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		ended, head := time.Now().UTC().Format(time.RFC3339), needsSHA
+		if n, err := strconv.Atoi(id); err == nil && n < firstNeed {
+			head = headSHA(n)
+		}
+		fmt.Fprintf(w, `{"id":%s,"name":"job %s","head_sha":%q,"status":"completed","conclusion":"success","started_at":%q,"completed_at":%q,`+
+			`"html_url":"https://github.com/acme/app/runs/%s","app":{"id":%d,"slug":"app"},"check_suite":{"id":1}}`,
+			answerID, answerID, head, ended, ended, answerID, otherApp)
+	case r.Method == http.MethodPost && len(parts) == 1 && parts[0] == "graphql":
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			g.t.Errorf("read a GraphQL query: %v", err)
+		}
+		asked := askedStatuses(g.t, body)
+		owner, _, _ := strings.Cut(asked[0].repo, "/")
+		ids := make([]string, len(asked))
+		g.mu.Lock()
+		a, ok := g.accounts[owner]
+		for i, of := range asked {
+			ids[i] = strings.TrimPrefix(of.context, "ci/")
+			g.objects[ids[i]]++
+		}
+		g.queried = append(g.queried, ids)
+		if ok {
+			g.counts[a.name].queries++
+			a.graphQLUsed++
+			a.graphQLUsed = max(a.graphQLUsed, a.graphQLBurstTo)
+		}
+		failed, cut := g.failQuery != nil && g.failQuery(ids), g.cutAt != nil && g.cutAt(ids[0])
+		g.mu.Unlock()
+		if !ok {
+			g.t.Errorf("a status query of %q, whose account the App is not on", owner)
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		if cut {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
+			return
+		}
+		g.mu.Lock()
+		used := a.graphQLUsed
+		answer := statusesAnswer(asked, func(of askedStatus) string {
+			switch id := strings.TrimPrefix(of.context, "ci/"); {
+			case g.statusError[id]:
+				return "SERVICE_UNAVAILABLE"
+			case g.noStatus[id]:
+				return noStatusHeld
+			default:
+				return ""
+			}
+		})
+		g.mu.Unlock()
+		h := w.Header()
+		h.Set("X-RateLimit-Resource", githubrate.GraphQL)
+		h.Set("X-RateLimit-Limit", strconv.Itoa(gitHubGraphQLLimit))
+		h.Set("X-RateLimit-Used", strconv.Itoa(used))
+		h.Set("X-RateLimit-Remaining", strconv.Itoa(max(gitHubGraphQLLimit-used, 0)))
+		h.Set("X-RateLimit-Reset", strconv.FormatInt(a.reset.Unix(), 10))
+		if failed {
+			http.Error(w, `{"message":"Server Error"}`, http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write(answer)
+	case r.Method == http.MethodGet && len(parts) == 1 && parts[0] == "rate_limit":
+		token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ghs_")
+		id, _ := strconv.ParseInt(token, 10, 64)
+		g.mu.Lock()
+		a, ok := g.byID[id]
+		var core, graphQL int
+		if ok {
+			g.counts[a.name].rateLimits++
+			core, graphQL = a.used, a.graphQLUsed
+		}
+		fail := g.readingsToFail > 0
+		g.readingsToFail = max(g.readingsToFail-1, 0)
+		g.mu.Unlock()
+		if !ok {
+			g.t.Errorf("GET /rate_limit with a token of no installation: %q", r.Header.Get("Authorization"))
+			http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
+			return
+		}
+		if fail {
+			http.Error(w, `{"message":"Server Error"}`, http.StatusInternalServerError)
+			return
+		}
+		reset := a.reset.Unix()
+		fmt.Fprintf(w, `{"resources":{"core":{"limit":%d,"used":%d,"remaining":%d,"reset":%d},"graphql":{"limit":%d,"used":%d,"remaining":%d,"reset":%d}}}`,
+			gitHubLimit, core, max(gitHubLimit-core, 0), reset, gitHubGraphQLLimit, graphQL, max(gitHubGraphQLLimit-graphQL, 0), reset)
+	default:
+		g.t.Errorf("unexpected GitHub request: %s %s", r.Method, r.URL.Path)
+		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+	}
+}
+
+func answerLate(r *http.Request, d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-r.Context().Done():
+	}
+}
+
+func (g *budgetGitHub) taken() map[string]budgetCounts {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := map[string]budgetCounts{}
+	for name, c := range g.counts {
+		out[name] = *c
+	}
+	return out
+}
+
+func (g *budgetGitHub) reads() map[string]int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := map[string]int{}
+	for id, n := range g.objects {
+		out[id] = n
+	}
+	return out
+}
+
+func (g *budgetGitHub) arrived(account string) []time.Time {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.SortedFunc(slices.Values(g.arrivals[account]), time.Time.Compare)
+}
+
+type budgetSetup struct {
+	latency time.Duration
+	cuts    []int
+	order   []string
+	limits  githubapp.Limits
+	store   *store.Store
+}
+
+type budgetRig struct {
+	t         *testing.T
+	epoch     int64
+	pool      *store.Pool
+	github    *budgetGitHub
+	client    *githubapp.Client
+	step      *RepairStep
+	logs      *logtest.Buffer
+	owedLines int
+	metrics   *metrics.Registry
+	bus       *envoybustest.Client
+	githubURL string
+	limits    githubapp.Limits
+
+	appliedThrough uint64
+}
+
+func newBudgetRig(t *testing.T, setup budgetSetup, accounts ...*budgetAccount) *budgetRig {
+	t.Helper()
+	ctx := t.Context()
+	database := setup.store
+	if database == nil {
+		database = storetest.Open(t)
+	}
+	rig := &budgetRig{t: t, pool: database.Pool, logs: &logtest.Buffer{}, limits: setup.limits}
+	_, url := testnats.Start(t)
+	busClient := envoybustest.TestClient(t, url, envoybustest.Answered(t, envoybustest.WithEnvironment(testnats.SeedOnly("")))...)
+	rig.bus = busClient
+	js, err := busClient.Connection().JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
+		t.Fatal(err)
+	}
+	cfg := envoybustest.StreamConfig()
+	cfg.Replicas, cfg.MaxBytes = 1, 256<<20
+	if _, err := js.AddStream(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.AddConsumer(cievidence.ReceiptsStream, &natsgo.ConsumerConfig{
+		Durable: cievidence.ReceiptsDurable, FilterSubject: cievidence.ReceiptsSubjects, AckPolicy: natsgo.AckExplicitPolicy,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	receipts, err := busClient.CIStreamInfo(ctx, cievidence.ReceiptsStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var repos, shas, kinds, contexts []string
+	var ids, seqs []int64
+	left := map[string]int{}
+	total := 0
+	for _, a := range accounts {
+		left[a.name] = a.removed + a.flaky + a.objects + a.late + a.statuses
+		total += a.removed + a.flaky + a.objects + a.late + a.statuses
+		if a.holdFirst > 0 {
+			a.held = make(chan struct{})
+		}
+	}
+	add := func(a *budgetAccount) {
+		repo, kind, id := a.name+"/app", "check_run", int64(70000+len(seqs))
+		statusName, sha := "", headSHA(int(id))
+		if a.placeOf != nil {
+			repo, sha = a.placeOf(a.removed + a.flaky + a.objects + a.late + a.statuses - left[a.name])
+		}
+		switch n := left[a.name]; {
+		case n > a.objects+a.flaky+a.late+a.statuses:
+			repo = a.name + "/" + removedRepo
+		case n > a.objects+a.late+a.statuses:
+			repo = a.name + "/" + flakyRepo
+		case n <= a.statuses:
+			kind, statusName = contracts.GithubStatusKind, "ci/"+strconv.FormatInt(id, 10)
+		case n <= a.late+a.statuses:
+			repo = a.name + "/" + lateRepo
+		case a.isStatus != nil && a.isStatus(a.objects+a.late+a.statuses-n):
+			kind, statusName = contracts.GithubStatusKind, "ci/"+strconv.FormatInt(id, 10)
+		}
+		left[a.name]--
+		repos, shas, kinds, contexts = append(repos, repo), append(shas, sha), append(kinds, kind), append(contexts, statusName)
+		ids, seqs = append(ids, id), append(seqs, int64(len(seqs)+1))
+	}
+	if setup.order != nil {
+		byName := map[string]*budgetAccount{}
+		for _, a := range accounts {
+			byName[a.name] = a
+		}
+		for _, name := range setup.order {
+			add(byName[name])
+		}
+		if len(seqs) != total {
+			t.Fatalf("the rig's order lays out %d receipts, want the accounts' %d", len(seqs), total)
+		}
+	}
+	for len(seqs) < total {
+		for _, a := range accounts {
+			if left[a.name] > 0 {
+				add(a)
+			}
+		}
+	}
+	copyTopic := cievidence.CopiesSubjectPrefix + "acme.app.check_run.completed"
+	for range total + 1 {
+		if _, err := js.PublishAsync(copyTopic, []byte("copy")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case <-js.PublishAsyncComplete():
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: uint64(total + 1)}); err != nil {
+		t.Fatal(err)
+	}
+	copies, err := busClient.CIStreamInfo(ctx, cievidence.CopiesStream)
+	if err != nil || copies.FirstSeq != uint64(total+1) || copies.LastSeq != uint64(total+1) {
+		t.Fatalf("the copy stream after the purge: %+v, %v; want sequence %d alone", copies, err, total+1)
+	}
+	rig.epoch = copies.Epoch
+	consumer, err := busClient.CIConsumerInfoOn(ctx, cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.pool.Exec(ctx, `insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context,
+		attempt, delivery_guid, stream_epoch, raw_seq, received_at, receipt_seq, raw_stream)
+		select t.repo, 1, t.sha, t.kind, t.id, t.context, 0, 'budget-' || t.seq, $1, t.seq, now(), t.seq, $2
+		from unnest($3::text[], $4::text[], $5::text[], $6::bigint[], $7::bigint[], $8::text[]) as t(repo, sha, kind, id, seq, context)`,
+		copies.Epoch, cievidence.CopiesStream, repos, shas, kinds, ids, seqs, contexts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at,consumer_created)
+		values ($1,0,$2,0,now(),now(),0), ($3,0,$4,0,now(),now(),$5)`,
+		envoybustest.DispatchCICopiesPosition, copies.Epoch, cievidence.ReceiptsDurable, receipts.Epoch, consumer.Created); err != nil {
+		t.Fatal(err)
+	}
+	var unknown string
+	if err := pgx.BeginFunc(ctx, rig.pool, func(tx pgx.Tx) error {
+		unknown, err = CaptureCILoss(ctx, tx, envoybustest.DispatchCIDurable, copies.Epoch, 0, receipts.Now, copies)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var waiting int
+	if err := rig.pool.QueryRow(ctx, `select count(*) from ci_loss_recovery where phase = 'waiting' and first_seq = 1 and last_seq = $1`,
+		total).Scan(&waiting); err != nil || unknown != "" || waiting != 1 {
+		t.Fatalf("the rig's loss of copies 1 to %d: %d waiting ranges, unknown %q, %v; want one proved range", total, waiting, unknown, err)
+	}
+	for _, cut := range setup.cuts {
+		if _, err := rig.pool.Exec(ctx, `with last as (update ci_loss_recovery set last_seq = $1 where last_seq = $2 returning *)
+			insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase)
+			select stream_epoch, $1 + 1, $2, retained_through, earliest_at, observed_at, phase from last`, cut, total); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rig.github = &budgetGitHub{t: t, latency: setup.latency, accounts: map[string]*budgetAccount{}, byID: map[int64]*budgetAccount{},
+		counts: map[string]*budgetCounts{}, inFlight: map[string]int{}, objects: map[string]int{}, arrivals: map[string][]time.Time{},
+		moved: map[string]bool{}, dropped: map[string]bool{}, mismatched: map[string]bool{},
+		limited: map[string]bool{}}
+	for _, a := range accounts {
+		rig.github.accounts[a.name], rig.github.byID[a.id], rig.github.counts[a.name] = a, a, &budgetCounts{}
+	}
+	rig.githubURL = githubtest.Server(t, githubtest.Spec{Handle: rig.github.serve})
+	rig.startProcess()
+	return rig
+}
+
+func ackCopies(t *testing.T, js natsgo.JetStreamContext) {
+	t.Helper()
+	ackPending(t, js, cievidence.CopiesStream, envoybustest.DispatchCIDurable)
+}
+
+func ackPending(t *testing.T, js natsgo.JetStreamContext, stream, durable string) {
+	t.Helper()
+	info, err := js.ConsumerInfo(stream, durable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := js.GetLastMsg(stream, info.Config.FilterSubject)
+	if errors.Is(err, natsgo.ErrMsgNotFound) {
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := js.PullSubscribe(info.Config.FilterSubject, "", natsgo.Bind(stream, durable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for delivered := info.Delivered.Stream; delivered < stored.Sequence; {
+		msgs, err := sub.Fetch(1, natsgo.Context(t.Context()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := msgs[0].AckSync(natsgo.Context(t.Context())); err != nil {
+			t.Fatal(err)
+		}
+		meta, err := msgs[0].Metadata()
+		if err != nil {
+			t.Fatal(err)
+		}
+		delivered = meta.Sequence.Stream
+	}
+	testwait.Until(t, fmt.Sprintf("the floor of %s at message %d", durable, stored.Sequence), func() (error, bool) {
+		info, err := js.ConsumerInfo(stream, durable)
+		return err, err == nil && info.AckFloor.Stream >= stored.Sequence
+	})
+}
+
+func answersAfter(t *testing.T, js natsgo.JetStreamContext, after uint64) (last uint64, answers []Message) {
+	t.Helper()
+	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for seq := after + 1; seq <= info.State.LastSeq; seq++ {
+		stored, err := js.GetMsg(testnatsstream.NotificationsStream, seq)
+		if err != nil {
+			t.Fatalf("read message %d: %v", seq, err)
+		}
+		msg, err := Decode(Raw{Subject: stored.Subject, Data: stored.Data, StreamEpoch: envoybustest.StreamEpoch(info.Created), StreamSeq: seq,
+			PublishedAt: stored.Time})
+		if err != nil {
+			t.Fatalf("decode message %d: %v", seq, err)
+		}
+		msg.PublishedAt = msg.Repair.ReadAt
+		answers = append(answers, msg)
+	}
+	return info.State.LastSeq, answers
+}
+
+func (rig *budgetRig) passBehindAStalledLookup(stalled, account string, answers int) {
+	rig.t.Helper()
+	over := make(chan struct{})
+	defer close(over)
+	rig.github.mu.Lock()
+	rig.github.stalled, rig.github.stallOver = stalled, over
+	rig.github.mu.Unlock()
+	ctx, cancel := context.WithCancel(rig.t.Context())
+	defer cancel()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		rig.step.Run(ctx, time.Now().Add(time.Minute))
+	}()
+	testwait.Until(rig.t, fmt.Sprintf("%d stored answers of %s", answers, account), func() (int, bool) {
+		stored := rig.storedAnswers(account)
+		return stored, stored == answers
+	})
+	cancel()
+	<-ended
+}
+
+func (rig *budgetRig) startProcess() {
+	t := rig.t
+	t.Helper()
+	_, key := githubtest.Key(t)
+	counter := githubrate.NewCounter()
+	if holds, ok := rig.limits.(*budgetHolds); ok {
+		counter = githubrate.NewCounterWithClock(func() time.Time {
+			holds.mu.Lock()
+			defer holds.mu.Unlock()
+			return holds.now()
+		})
+	}
+	options := []githubapp.Option{githubapp.WithRateCounter(counter),
+		githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t))}
+	if rig.limits != nil {
+		options = append(options, githubapp.WithLimits(rig.limits))
+	}
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cievents", PEM: key}, rig.githubURL, options...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.client, rig.metrics = client, metrics.New()
+	rig.step = NewRepairStep(rig.pool, &lanerepair.Publisher{Bus: rig.bus, GitHub: rig.client, Readers: Readers()},
+		DefaultWaits, slog.New(slog.NewJSONHandler(rig.logs, nil)), rig.metrics)
+}
+
+func (rig *budgetRig) seen(a *budgetAccount) {
+	rig.t.Helper()
+	if _, err := rig.client.RepositoryToken(githubrate.WithCaller(rig.t.Context(), "test"), a.name, "app"); err != nil {
+		rig.t.Fatalf("mint %s's token: %v", a.name, err)
+	}
+	rig.github.mu.Lock()
+	*rig.github.counts[a.name] = budgetCounts{}
+	rig.github.mu.Unlock()
+	rig.window(a)
+}
+
+func (rig *budgetRig) window(a *budgetAccount) {
+	rig.t.Helper()
+	rig.github.mu.Lock()
+	used := a.used
+	rig.github.mu.Unlock()
+	if _, err := rig.client.RateBucket(a.id, githubrate.Core, githubrate.Bucket{Used: used, Limit: gitHubLimit, Reset: a.reset}); err != nil {
+		rig.t.Fatalf("seed %s's window: %v", a.name, err)
+	}
+}
+
+func (rig *budgetRig) owed(account string, after int) int {
+	rig.t.Helper()
+	var n int
+	if err := rig.pool.QueryRow(rig.t.Context(), `select count(*) from ci_receipt_debts
+		where split_part(repo, '/', 1) = $1 and raw_seq > claimed_through and raw_seq > $2`, account, after).Scan(&n); err != nil {
+		rig.t.Fatal(err)
+	}
+	return n
+}
+
+func (rig *budgetRig) newOwedLines(t *testing.T) []map[string]any {
+	t.Helper()
+	var lines []map[string]any
+	for line := range strings.Lines(rig.logs.Lines(`"msg":"dispatch ci loss recovery: owed"`)) {
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("an owed line is no JSON: %q: %v", line, err)
+		}
+		lines = append(lines, entry)
+	}
+	fresh := lines[rig.owedLines:]
+	rig.owedLines = len(lines)
+	return fresh
+}
+
+func (rig *budgetRig) gauge(name, account string, id int64) (string, bool) {
+	series := fmt.Sprintf(`%s{account=%q,installation="%d"} `, name, account, id)
+	for _, line := range strings.Split(string(rig.metrics.Text(name)), "\n") {
+		if value, ok := strings.CutPrefix(line, series); ok {
+			return value, true
+		}
+	}
+	return "", false
+}
+
+func requests(c budgetCounts) int {
+	return c.reads + c.queries + c.mints + c.lookups + c.lists + c.redirects + c.limits
+}
+
+// Two installations' reads, against a fake GitHub that answers every read with the installation's
+// X-RateLimit-Limit, -Remaining, -Used and -Reset. A pass that has seen no answer of either sends
+// each CIRepairReadsPerPass requests, its installation lookup and the token mint the scan makes before
+// its first read among them. A pass whose process has seen each window checks each installation against
+// its own: acme, with 7,250 under the 8,250 ceiling, sends as many; widgets, whose window is 2 requests
+// under the ceiling, sends those 2. Each installation's requests are its own whatever the other's. The
+// control: a step that shares one installation's requests of a pass between both sends each fewer.
+func TestEachInstallationsRepairReadsFollowItsOwnRateWindow(t *testing.T) {
+	t.Parallel()
+	reset := time.Now().Add(10 * time.Minute).Truncate(time.Second)
+	rigOf := func(t *testing.T, widgetsUsed int) (*budgetRig, *budgetAccount, *budgetAccount) {
+		acme := &budgetAccount{name: "acme", id: 101, objects: 300, used: 1000, reset: reset}
+		widgets := &budgetAccount{name: "widgets", id: 202, objects: 300, used: widgetsUsed, reset: reset}
+		return newBudgetRig(t, budgetSetup{}, acme, widgets), acme, widgets
+	}
+
+	t.Run("no window seen", func(t *testing.T) {
+		rig, _, _ := rigOf(t, ceilingUsed-CIRepairReadsPerPass)
+		rig.step.ReadPace = time.Millisecond
+		rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+		sent := rig.github.taken()
+		for _, a := range []string{"acme", "widgets"} {
+			if got := requests(sent[a]); got != CIRepairReadsPerPass || sent[a].mints != 1 {
+				t.Errorf("%s's pass, with no window seen, sent %d requests (%+v), want %d with one mint", a, got,
+					sent[a], CIRepairReadsPerPass)
+			}
+		}
+	})
+
+	t.Run("each window seen", func(t *testing.T) {
+		rig, acme, widgets := rigOf(t, ceilingUsed-2)
+		rig.seen(acme)
+		rig.seen(widgets)
+		rig.step.ReadPace = time.Millisecond
+		rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+		sent := rig.github.taken()
+		if got := requests(sent["acme"]); got != CIRepairReadsPerPass {
+			t.Errorf("acme's pass, with 7,250 under the ceiling two passes before its reset, sent %d requests, want %d",
+				got, CIRepairReadsPerPass)
+		}
+		if got := requests(sent["widgets"]); got != 2 {
+			t.Errorf("widgets' pass, with its window 2 requests under the ceiling, sent %d requests (%+v), want those 2",
+				got, sent["widgets"])
+		}
+		if got, want := rig.owed("acme", 0), acme.objects-sent["acme"].reads; got != want {
+			t.Errorf("acme owes %d receipts after its reads, want %d: its objects less the ones GitHub answered", got, want)
+		}
+		if got, want := rig.owed("widgets", 0), widgets.objects-sent["widgets"].reads; got != want {
+			t.Errorf("widgets owes %d receipts after its reads, want %d", got, want)
+		}
+	})
+}
+
+// A pass at its bound reports, for each installation, what waits: one log line and the two gauges,
+// the distinct objects still owed and the seconds they take at the pass's allowance, a pass spacing
+// for each allowance's worth, where the spacing is at least the 5-minute interval. widgets' window has
+// room under the 8,250 ceiling for all its objects, and it owes two and a half passes' worth, its token
+// already minted: one and a half are owed and take two spacings after the first pass, half of one is
+// owed and takes one after the second, and after the third nothing is owed and there is no series.
+// Every unread receipt stays owed: the count the line names is the database's unclaimed receipts. The
+// control: the old step logs no such line.
+func TestAPassAtItsBoundReportsWhatEachInstallationStillOwes(t *testing.T) {
+	t.Parallel()
+	const half = CIRepairReadsPerPass / 2
+	widgets := &budgetAccount{name: "widgets", id: 202, objects: 2*CIRepairReadsPerPass + half,
+		used: ceilingUsed - 5*CIRepairReadsPerPass, reset: time.Now().Add(20 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, widgets)
+	rig.step.ReadPace = time.Millisecond
+	rig.seen(widgets)
+	for _, want := range []struct{ owed, passes int }{{CIRepairReadsPerPass + half, 2}, {half, 1}, {0, 0}} {
+		rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+		if got := rig.owed("widgets", 0); got != want.owed {
+			t.Fatalf("widgets owes %d unclaimed receipts after the pass, want %d", got, want.owed)
+		}
+		lines := rig.newOwedLines(t)
+		objects, objectsShown := rig.gauge("envoy_dispatch_ci_repair_owed_objects", "widgets", widgets.id)
+		drain, drainShown := rig.gauge("envoy_dispatch_ci_repair_drain_seconds_estimate", "widgets", widgets.id)
+		if want.owed == 0 {
+			if len(lines) != 0 || objectsShown || drainShown {
+				t.Errorf("with nothing owed the pass logged %v and the gauges read %q, %q; want no line and no series", lines, objects, drain)
+			}
+			continue
+		}
+		if len(lines) != 1 {
+			t.Fatalf("the pass logged %d owed lines, want 1 for widgets: %v", len(lines), lines)
+		}
+		line := lines[0]
+		seconds, _ := line["drain_seconds_estimate"].(float64)
+		spacing, _ := line["pass_spacing_seconds"].(float64)
+		if line["account"] != "widgets" || line["installation"] != float64(widgets.id) || line["owed_objects"] != float64(want.owed) ||
+			line["allowance"] != float64(CIRepairReadsPerPass) || line["read"] != float64(CIRepairReadsPerPass) ||
+			spacing < reconcileInterval.Seconds() || seconds < float64(want.passes)*reconcileInterval.Seconds() || seconds > float64(want.passes)*spacing {
+			t.Errorf("the owed line %v, want widgets, installation %d, %d owed, allowance and reads %d, and %d spacings of at least %s",
+				line, widgets.id, want.owed, CIRepairReadsPerPass, want.passes, reconcileInterval)
+		}
+		if objects != strconv.Itoa(want.owed) || drain != strconv.Itoa(int(seconds)) {
+			t.Errorf("the gauges read %q owed objects and %q drain seconds, want %d and the line's %v", objects, drain, want.owed, seconds)
+		}
+	}
+}
+
+// The count of what is owed outlasts the pass's deadline and ends at the server's stop. A stopping
+// server waits for each connection in use, so a count that ran on would hold it past its grace. A
+// lock on the loss rows holds the count here.
+func TestTheOwedCountOutlastsThePassAndEndsAtAStop(t *testing.T) {
+	t.Parallel()
+	acme := &budgetAccount{name: "acme", id: 101, objects: 5, used: 14990, reset: time.Now().Add(20 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	rig.step.Run(t.Context(), time.Now().Add(-time.Second))
+	if lines := rig.newOwedLines(t); len(lines) != 1 || lines[0]["owed_objects"] != float64(acme.objects) {
+		t.Fatalf("a pass past its deadline logged the owed lines %v, want one with %d objects", lines, acme.objects)
+	}
+	lock, err := rig.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(context.WithoutCancel(t.Context()))
+	if _, err := lock.Exec(t.Context(), `lock table ci_loss_recovery in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		rig.step.reportOwed(ctx, newRepairPass(time.Now(), reconcileInterval))
+	}()
+	lockWaitIn(t.Context(), rig.pool, owedReportTimeout/3)
+	select {
+	case <-ended:
+		t.Fatal("the count ended before the stop, so the lock did not hold it")
+	default:
+	}
+	stop()
+	select {
+	case <-ended:
+	case <-time.After(owedReportTimeout / 3):
+		t.Fatalf("the count runs on %s after the stop", owedReportTimeout/3)
+	}
+	if logs := rig.logs.String(); strings.Contains(logs, "count owed objects") {
+		t.Errorf("a count that a stop ended logged an error:\n%s", logs)
+	}
+}
+
+// A pass of CIRepairReadsPerPass reads for each of two installations ends inside the reconcile's deadline, against a
+// fake GitHub that holds each read for its latency. Time runs at a fifth: 50 ms for GitHub's 250, a 20
+// ms pace for CIRepairReadPace's 100 and a 60 s deadline for the 5-minute pass; each read's own
+// Postgres claim and NATS publish run at full time, so the scaled pass is the slower of the two against
+// its deadline. Both windows are seen and both tokens are minted before the pass, so each request is a
+// read. The pool control: at most CIRepairReadsAtOnce of one installation are at GitHub at once. The
+// pace control, where GitHub answers at once: the transport admits an installation's requests after its
+// first CIRepairReadsAtOnce at least a pace apart, so any 10 of its reads after those, 9 paces apart at
+// admission, span at least 8 paces from the first to the last to arrive, which leaves 1 pace for the
+// time from admission to arrival to vary by.
+func TestAFullPassEndsInsideTheReconcileDeadline(t *testing.T) {
+	t.Parallel()
+	const scale = 5
+	for _, latency := range []time.Duration{250 * time.Millisecond, 0} {
+		t.Run("GitHub answers in "+latency.String(), func(t *testing.T) {
+			t.Parallel()
+			reset := time.Now().Add(20 * time.Minute).Truncate(time.Second)
+			acme := &budgetAccount{name: "acme", id: 101, objects: 150, used: 1, reset: reset}
+			widgets := &budgetAccount{name: "widgets", id: 202, objects: 150, used: 1, reset: reset}
+			rig := newBudgetRig(t, budgetSetup{latency: latency / scale}, acme, widgets)
+			rig.step.ReadPace = CIRepairReadPace / scale
+			rig.seen(acme)
+			rig.seen(widgets)
+			deadline := reconcileInterval / scale
+			began := time.Now()
+			rig.step.Run(t.Context(), began.Add(deadline))
+			took := time.Since(began)
+			t.Logf("the pass read %+v in %s of its %s deadline, %s at full time", rig.github.taken(), took, deadline, took*scale)
+			if took >= deadline {
+				t.Errorf("the pass took %s, past its %s deadline", took, deadline)
+			}
+			for _, a := range []*budgetAccount{acme, widgets} {
+				got := rig.github.taken()[a.name]
+				if got.reads != CIRepairReadsPerPass || got.mints != 0 || got.lookups != 0 {
+					t.Errorf("%s: the pass sent %d reads, %d mints and %d lookups, want %d reads and nothing else", a.name, got.reads, got.mints,
+						got.lookups, CIRepairReadsPerPass)
+				}
+				if got.mostInFlight != CIRepairReadsAtOnce {
+					t.Errorf("pool control: %s had at most %d reads in flight, want %d", a.name, got.mostInFlight, CIRepairReadsAtOnce)
+				}
+				arrived := rig.github.arrived(a.name)
+				const window = 10
+				for i := CIRepairReadsAtOnce + window - 1; i < len(arrived); i++ {
+					if span, least := arrived[i].Sub(arrived[i-(window-1)]), (window-2)*rig.step.ReadPace; span < least {
+						t.Errorf("pace control: %s's reads %d to %d arrived within %s, under the %s their pace allows", a.name, i-window+2,
+							i+1, span, least)
+						break
+					}
+				}
+				if owed := rig.owed(a.name, 0); owed != a.objects-CIRepairReadsPerPass {
+					t.Errorf("%s owes %d receipts after the pass, want %d", a.name, owed, a.objects-CIRepairReadsPerPass)
+				}
+			}
+		})
+	}
+}
+
+// A read whose start the pass's deadline would pass is not started, and its receipt waits for the
+// next pass. acme may read 20 objects a pass at one read a second, and the pass ends 2.5 s after it
+// starts, so it reads one at once, one at 1 s and one at 2 s, and leaves the rest owed. The next pass,
+// paced at a millisecond, reads every object the first left, and no object is read twice. The control:
+// a pass that started its reads past the deadline would read more than 4.
+func TestAReadWhoseStartWouldPassTheDeadlineWaitsForTheNextPass(t *testing.T) {
+	t.Parallel()
+	acme := &budgetAccount{name: "acme", id: 101, objects: 20, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	rig.step.ReadsPerPass, rig.step.ReadPace = acme.objects, time.Second
+	rig.step.Run(t.Context(), time.Now().Add(2500*time.Millisecond))
+	first := rig.github.taken()["acme"].reads
+	if first < CIRepairReadsAtOnce || first > CIRepairReadsAtOnce+3 {
+		t.Errorf("the deadline-bound pass read %d objects, want the first %d and the ones its pace starts in 2.5 s", first, CIRepairReadsAtOnce)
+	}
+	if owed := rig.owed("acme", 0); owed != acme.objects-first {
+		t.Errorf("acme owes %d receipts after the first pass, want %d: the objects it did not read", owed, acme.objects-first)
+	}
+	rig.step.ReadPace = time.Millisecond
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	reads := rig.github.reads()
+	if len(reads) != acme.objects || rig.owed("acme", 0) != 0 {
+		t.Errorf("after the second pass %d objects were read and %d receipts are owed, want all %d read", len(reads), rig.owed("acme", 0), acme.objects)
+	}
+	for id, n := range reads {
+		if n != 1 {
+			t.Errorf("object %s was read %d times, want once", id, n)
+		}
+	}
+}
+
+// The oldest range goes first in each pass until nothing in it is left to read. acme may read 10 objects
+// a pass, and its loss is two ranges, the first of 30 objects and the second of 10. Three passes read the
+// first range, and the fourth reads the second. Control: the youngest range goes first.
+func TestTheOldestRangeGoesFirstUntilItIsRead(t *testing.T) {
+	t.Parallel()
+	const first = 30
+	acme := &budgetAccount{name: "acme", id: 101, objects: 40, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{cuts: []int{first}}, acme)
+	rig.seen(acme)
+	rig.step.ReadsPerPass, rig.step.ReadPace = 10, time.Millisecond
+	for n := range 4 {
+		if read, want := rig.pass(t.Context()), budgetIDs(10*n, 10); !slices.Equal(read, want) {
+			t.Errorf("pass %d read %v, want %v", n+1, read, want)
+		}
+	}
+}
+
+// A repository the App is not installed on does not name its installation's window and costs it
+// one lookup and no reads. acme's 5 receipts of a removed repository, alphabetically first of its
+// repositories, come before 150 of a live one. The pass looks the removed repository up once, sends it
+// no read, and reads a live object with each other request. The control: a pass that looked it up for
+// each of its receipts reads four fewer.
+func TestARepositoryTheAppIsNotOnCostsOneLookupAndNoReads(t *testing.T) {
+	t.Parallel()
+	acme := &budgetAccount{name: "acme", id: 101, objects: 150, removed: 5, used: 1, reset: time.Now().Add(10 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	rig.step.ReadPace = time.Millisecond
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	got := rig.github.taken()["acme"]
+	if want := CIRepairReadsPerPass - 1; got.lookups != 1 || got.reads != want || requests(got) != want+1 {
+		t.Errorf("the pass sent %d lookups, %d reads and %d mints, want one lookup of the removed repository and %d reads of the live one",
+			got.lookups, got.reads, got.mints, want)
+	}
+	if owed := rig.owed("acme", acme.removed); owed != acme.objects-got.reads {
+		t.Errorf("acme owes %d live receipts after the pass, want %d", owed, acme.objects-got.reads)
+	}
+	if owed := rig.owed("acme", 0) - rig.owed("acme", acme.removed); owed != acme.removed {
+		t.Errorf("acme owes %d receipts of the removed repository, want all %d: nothing read them", owed, acme.removed)
+	}
+}
+
+// A repository whose installation lookup fails for another reason than an absent installation
+// costs one lookup a pass, and its receipts stay owed for the range's next round, as any receipt
+// whose read failed does, while the installation's other repositories read. acme may read 10
+// objects a pass, so a pass scans at most 40 rows; its 50 receipts of a repository whose lookup
+// GitHub answers 500 come ahead of 30 of a live one. The first pass scans 40
+// failing receipts; the second, with the lookup still failing, passes the last 10 and reads live
+// objects. Once the lookup answers, later passes read every object once. The control: a pass that
+// held the cursor at the first failing receipt would read no live object while the lookup fails.
+func TestARepositoryWhoseLookupFailsLeavesItsReceiptsOwedWhileTheRestRead(t *testing.T) {
+	t.Parallel()
+	acme := &budgetAccount{name: "acme", id: 101, objects: 30, flaky: 50, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	rig.step.ReadsPerPass, rig.step.ReadPace = 10, time.Millisecond
+	rig.github.mu.Lock()
+	rig.github.failing = true
+	rig.github.mu.Unlock()
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	failing := rig.github.taken()["acme"]
+	if failing.reads == 0 || failing.lookups == 0 {
+		t.Fatalf("two passes with the lookup failing sent %d reads and %d lookups, want the live repository's reads past the failing receipts",
+			failing.reads, failing.lookups)
+	}
+	if owed := rig.owed("acme", 0) - rig.owed("acme", acme.flaky); owed != acme.flaky {
+		t.Fatalf("after two passes %d of the failing repository's %d receipts are owed, want all", owed, acme.flaky)
+	}
+	rig.github.mu.Lock()
+	rig.github.failing = false
+	rig.github.mu.Unlock()
+	for pass := 0; pass < 15 && rig.owed("acme", 0) > 0; pass++ {
+		rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	}
+	reads := rig.github.reads()
+	if owed := rig.owed("acme", 0); owed != 0 || len(reads) != acme.objects+acme.flaky {
+		t.Errorf("after the lookup answered, %d receipts are owed and %d objects read, want none owed and all %d read", owed, len(reads),
+			acme.objects+acme.flaky)
+	}
+	for id, n := range reads {
+		if n != 1 {
+			t.Errorf("object %s was read %d times, want once", id, n)
+		}
+	}
+}
+
+// A redirect's follow-up waits its turn like every other request, so GitHub's secondary limit sees
+// no burst of follow-ups, and one whose turn would pass the deadline is not sent: its read's object
+// stays unrequested, its claim is released, and the next pass reads it. acme sends one request a
+// second, and the pass ends 3.6 s after it starts; GitHub redirects the read of the last of its four
+// objects. That read's first request takes its turn at 3 s, and its follow-up's turn, 4 s, comes after
+// the deadline, so the first pass reads the other 3 and the next pass reads the fourth, once. The
+// control: a follow-up that went without waiting its turn would read the fourth in the first pass.
+func TestARedirectFollowUpWaitsItsTurn(t *testing.T) {
+	t.Parallel()
+	acme := &budgetAccount{name: movedAccount, id: 101, objects: 4, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	rig.github.mu.Lock()
+	rig.github.moved["70003"] = true
+	rig.github.mu.Unlock()
+	rig.step.ReadPace = time.Second
+	began := time.Now()
+	rig.step.Run(t.Context(), began.Add(3600*time.Millisecond))
+	got := rig.github.taken()[acme.name]
+	if reads := rig.github.reads(); got.redirects != 1 || reads["70003"] != 0 || len(reads) != acme.objects-1 {
+		t.Fatalf("the first pass sent %d redirected requests and read %v, want the redirect alone for the fourth and the other 3 read",
+			got.redirects, reads)
+	}
+	if owed := rig.owed(acme.name, 0); owed != 1 {
+		t.Fatalf("acme owes %d receipts after the first pass, want the fourth", owed)
+	}
+	rig.step.ReadPace = time.Millisecond
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	if reads, owed := rig.github.reads(), rig.owed(acme.name, 0); reads["70003"] != 1 || owed != 0 {
+		t.Errorf("after the second pass the fourth was read %d times and %d receipts are owed, want one read and none owed",
+			reads["70003"], owed)
+	}
+}
+
+// An installation with 10 requests left of its window sends GitHub nothing: 14,990 used is past
+// the 8,250 ceiling, so the pass's allowance is 0, and the check before each request finds the
+// window past it. acme's window, seen through its warm token, has 14,990 of 15,000 used; the pass
+// sends no read, no mint and no lookup, its 5 receipts stay owed, and its owed line names the
+// allowance of 0 and a drain counted from the window's reset. The control: the old step, whose
+// floor overrode the window, reads all 5.
+func TestAnInstallationWithTenRequestsLeftSendsNothing(t *testing.T) {
+	t.Parallel()
+	acme := &budgetAccount{name: "acme", id: 101, objects: 5, used: 14990, reset: time.Now().Add(20 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	rig.step.ReadPace = time.Millisecond
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	if got := rig.github.taken()[acme.name]; requests(got) != 0 {
+		t.Errorf("with 10 requests left the pass sent %d requests (%+v), want none", requests(got), got)
+	}
+	if owed := rig.owed(acme.name, 0); owed != acme.objects {
+		t.Errorf("acme owes %d receipts after the pass, want all %d", owed, acme.objects)
+	}
+	lines := rig.newOwedLines(t)
+	if len(lines) != 1 {
+		t.Fatalf("the pass logged %d owed lines, want 1 for acme: %v", len(lines), lines)
+	}
+	seconds, _ := lines[0]["drain_seconds_estimate"].(float64)
+	if lines[0]["allowance"] != float64(0) || seconds < time.Until(acme.reset).Seconds() {
+		t.Errorf("the owed line %v, want an allowance of 0 and a drain of at least the %s to the window's reset", lines[0],
+			time.Until(acme.reset).Round(time.Second))
+	}
+}
+
+// Another caller's burst during a pass stops the repair at the 8,250 ceiling: before each request the
+// repair reads its installation's window again, from the newest GitHub answer any caller of the process
+// got. acme's window has nearly all of 15,000 left when the pass begins, and another caller's burst at
+// its first read takes the window to 8,249 used, one request under the 8,250 ceiling. The pass sends at
+// most that one more, so GitHub's count of the window ends at or under 8,250, and every receipt it did
+// not read stays owed. The control: a repair that judged the window its pass began with reads all 30
+// objects and takes the window past 8,250.
+func TestAnotherCallersBurstStopsTheRepairAtTheCeiling(t *testing.T) {
+	t.Parallel()
+	line := ceilingUsed
+	acme := &budgetAccount{name: "acme", id: 101, objects: 30, used: 1, reset: time.Now().Add(10 * time.Minute).Truncate(time.Second),
+		burstAfter: 1, burstTo: line - CIRepairReadsAtOnce, holdFirst: CIRepairReadsAtOnce}
+	rig := newBudgetRig(t, budgetSetup{latency: 300 * time.Millisecond}, acme)
+	rig.seen(acme)
+	rig.step.ReadPace = 20 * time.Millisecond
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	got := rig.github.taken()[acme.name]
+	rig.github.mu.Lock()
+	used := acme.used
+	rig.github.mu.Unlock()
+	if used > line || got.reads < CIRepairReadsAtOnce {
+		t.Errorf("the pass read %d objects and took acme's window to %d used, want the %d sent before the burst and at most %d used",
+			got.reads, used, CIRepairReadsAtOnce, line)
+	}
+	if owed := rig.owed(acme.name, 0); owed != acme.objects-got.reads {
+		t.Errorf("acme owes %d receipts after the pass, want %d: every object it did not read", owed, acme.objects-got.reads)
+	}
+}
+
+// Two requests GitHub charged whose answers report the same used count are one rise between them,
+// so only the first of them is paid by it and the second stays charged: with 8,248 of 15,000 used,
+// two requests go out and both answers report 8,249 used, as GitHub's count of the second may reach
+// the answer of the first. The count and the charge left reach the 8,250 ceiling, so the third
+// request is refused. The control: a repair that paid each request with any answer that names a
+// count pays both and admits the third.
+func TestTwoRequestsDoNotSettleOnOneAnswersCount(t *testing.T) {
+	t.Parallel()
+	line := ceilingUsed
+	reset := time.Now().Add(30 * time.Minute).Truncate(time.Second)
+	counter := githubrate.NewCounter()
+	if _, err := counter.Observe("101", githubrate.Core, githubrate.Bucket{Used: line - 2, Limit: gitHubLimit, Reset: reset}); err != nil {
+		t.Fatal(err)
+	}
+	r := counterGroup("acme", time.Now(), counter, nil, nil)
+	attempt := githubapp.RequestAttempt{Installation: 101, Resource: githubrate.Core}
+	none := func() error { return nil }
+	type admitted struct {
+		done   func(bool)
+		ticket *githubrate.Ticket
+	}
+	var sent []admitted
+	for i := range 2 {
+		done, ticket, err := r.permit(t.Context(), attempt, none)
+		if err != nil {
+			t.Fatalf("request %d with 8,248 used was refused: %v", i+1, err)
+		}
+		sent = append(sent, admitted{done, ticket})
+	}
+	for _, request := range sent {
+		answerThrough(t, counter, request.ticket, line-1, reset)
+		request.done(true)
+	}
+	if _, _, err := r.permit(t.Context(), attempt, none); !errors.Is(err, errAtCeiling) {
+		t.Errorf("the request after two answers of one count returned %v, want the ceiling's refusal", err)
+	}
+}
+
+// A request whose answer is lost stays charged until an hour after it ended, whichever counter of
+// the installation GitHub names after it. With 8,249 of 15,000 used at reset R, one request goes
+// out and its answer is lost, so the next request is refused. An older answer of R, at 8,050, takes
+// nothing from the count or the charge. Past R, GitHub names 8,249 at a reset an hour later: the
+// request is still refused, with the lost request's charge counted. An hour after the lost request
+// ended, the same fresh 8,249 admits it, with no charge counted. The controls: a repair that dropped
+// the charge once R passed admits the request past R; one that kept it past the hour refuses it
+// then.
+func TestALostRequestStaysChargedForAnHourAfterItEnded(t *testing.T) {
+	t.Parallel()
+	line := ceilingUsed
+	start := time.Now()
+	clock := start
+	counter := githubrate.NewCounterWithClock(func() time.Time { return clock })
+	observe := func(used int, reset time.Time) {
+		_, _ = counter.Observe("101", githubrate.Core, githubrate.Bucket{Used: used, Limit: gitHubLimit, Reset: reset})
+	}
+	charged := func() (githubrate.Window, int64) {
+		w, charges, _ := counter.RepairCount("101", githubrate.Core)
+		return w, charges
+	}
+	reset := start.Add(30 * time.Minute).Truncate(time.Second)
+	observe(line-1, reset)
+	attempt := githubapp.RequestAttempt{Installation: 101, Resource: githubrate.Core}
+	none := func() error { return nil }
+	first := counterGroup("acme", time.Now(), counter, nil, nil)
+	done, _, err := first.permit(t.Context(), attempt, none)
+	if err != nil {
+		t.Fatalf("the first request with 8,249 used was refused: %v", err)
+	}
+	done(true)
+	if _, _, err := first.permit(t.Context(), attempt, none); !errors.Is(err, errAtCeiling) {
+		t.Fatalf("the request after a lost answer returned %v, want the ceiling's refusal", err)
+	}
+	observe(line-200, reset)
+	if w, charges := charged(); w.Used != line-1 || charges != 1 {
+		t.Errorf("after an older answer of 8,050 at the same reset the count is %d with %d charges, want 8,249 and the 1 lost"+
+			" request", w.Used, charges)
+	}
+	clock = reset.Add(time.Second)
+	later := reset.Add(gitHubRateWindow)
+	observe(line-1, later)
+	if err := permitOnce(t.Context(), counterGroup("acme", time.Now(), counter, nil, nil)); !errors.Is(err, errAtCeiling) {
+		t.Errorf("past R, with 8,249 named at a reset an hour later, the request returned %v, want the ceiling's refusal", err)
+	}
+	if _, charges := charged(); charges != 1 {
+		t.Errorf("past R the repair holds %d charges, want the 1 lost request", charges)
+	}
+	clock = start.Add(githubrate.PendingChargeLife + time.Second)
+	observe(line-1, later)
+	if _, charges := charged(); charges != 0 {
+		t.Errorf("an hour after the lost request ended the repair holds %d charges, want none", charges)
+	}
+	if err := permitOnce(t.Context(), counterGroup("acme", time.Now(), counter, nil, nil)); err != nil {
+		t.Errorf("an hour after the lost request ended, with 8,249 named, the request returned %v, want it admitted", err)
+	}
+}
+
+// The Counter stops counting a lost request's charge an hour after the request ended, and not
+// before, so the charges of installations GitHub replaced stop holding anything. GitHub replaces
+// acme's installation 50 times, an hour and a half apart; each installation's counter is at 8,249 of
+// 15,000 and holds one request whose answer was lost. Each charge counts 59 minutes after its
+// request ended and not 90 minutes after. A request still in flight counts however long it takes,
+// and once its answer is lost, until an hour after it ended. The controls: a Counter that never
+// dropped a lost request's charge counts each replaced installation's 90 minutes on; one that
+// dropped a charge in flight, or counted the hour from the admission, drops what it still owes.
+func TestTheCounterForgetsTheChargesOfAReplacedInstallation(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	clock := start
+	counter := githubrate.NewCounterWithClock(func() time.Time { return clock })
+	admit := func(id string, used int) *githubrate.Ticket {
+		t.Helper()
+		_, _ = counter.Observe(id, githubrate.Core, githubrate.Bucket{Used: used, Limit: gitHubLimit, Reset: clock.Add(30 * time.Minute)})
+		ticket, res := counter.Admit(id, githubrate.Core, repairCeiling, CIRepairQuotaFresh, false)
+		if res.Verdict != githubrate.Admitted {
+			t.Fatalf("installation %s's request at %d was answered %v, want it admitted", id, used, res.Verdict)
+		}
+		return ticket
+	}
+	charges := func(id string) int64 {
+		_, n, _ := counter.RepairCount(id, githubrate.Core)
+		return n
+	}
+	for i := range 50 {
+		clock = start.Add(time.Duration(i) * 90 * time.Minute)
+		if i > 0 {
+			if n := charges(strconv.Itoa(1000 + i - 1)); n != 0 {
+				t.Fatalf("90 minutes after its lost request ended, replaced installation %d holds %d charges, want none", 1000+i-1, n)
+			}
+		}
+		id := strconv.Itoa(1000 + i)
+		admit(id, ceilingUsed-1).End(true)
+		clock = clock.Add(59 * time.Minute)
+		if n := charges(id); n != 1 {
+			t.Fatalf("59 minutes after its lost request ended, installation %s holds %d charges, want 1", id, n)
+		}
+	}
+	clock = start
+	flying := admit("101", ceilingUsed-10)
+	clock = start.Add(3 * time.Hour)
+	if n := charges("101"); n != 1 {
+		t.Errorf("a request in flight for three hours holds %d charges, want 1", n)
+	}
+	flying.End(true)
+	clock = start.Add(3*time.Hour + 59*time.Minute)
+	if n := charges("101"); n != 1 {
+		t.Errorf("59 minutes after the request in flight lost its answer, it holds %d charges, want 1", n)
+	}
+	clock = start.Add(4*time.Hour + time.Second)
+	if n := charges("101"); n != 0 {
+		t.Errorf("an hour after the request in flight lost its answer, it holds %d charges, want none", n)
+	}
+}
+
+// A repository whose installation the pass learns is at the ceiling costs its lookup and no token:
+// another caller's answer put the installation's window at the 8,250 ceiling, the lookup names
+// that installation, the pass takes its allowance, and the ceiling leaves it none, so the pass
+// mints no token, reads nothing and every receipt stays owed. The control: a repair that minted
+// the token before it took the allowance sends the mint.
+func TestAColdTokenIsNotMintedAtTheCeiling(t *testing.T) {
+	t.Parallel()
+	acme := &budgetAccount{name: "acme", id: 101, objects: 4, used: ceilingUsed,
+		reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.window(acme)
+	rig.step.ReadPace = time.Millisecond
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	if got := rig.github.taken()[acme.name]; got.lookups != 1 || got.mints != 0 || got.reads != 0 {
+		t.Errorf("the pass sent %d lookups, %d mints and %d reads, want the lookup alone", got.lookups, got.mints, got.reads)
+	}
+	if owed := rig.owed(acme.name, 0); owed != acme.objects {
+		t.Errorf("acme owes %d receipts after the pass, want all %d", owed, acme.objects)
+	}
+}
+
+// A repository whose installation is not the pass's stops the account for the pass: the pass takes
+// its allowance from the installation of the first repository its receipts name, so a receipt of a
+// repository the App was reinstalled on, under another installation with a budget of its own, waits
+// for the next pass, which names that installation first. acme's first 6 receipts are of a
+// repository of installation 101, and its last 4 of one GitHub names installation 999; the pass
+// reads the 6 and leaves the 4 owed. The control: a repair that read on past the second
+// installation reads all 10 under the first installation's allowance.
+func TestARepositoryOfAnotherInstallationStopsTheAccountForThePass(t *testing.T) {
+	t.Parallel()
+	acme := &budgetAccount{name: "acme", id: 101, objects: 6, late: 4, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	rig.github.mu.Lock()
+	rig.github.altRepo, rig.github.altID = acme.name+"/"+lateRepo, 999
+	rig.github.byID[999] = acme
+	rig.github.mu.Unlock()
+	rig.step.ReadPace = time.Millisecond
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	if got := rig.github.taken()[acme.name]; got.reads != acme.objects {
+		t.Errorf("the pass read %d objects, want the %d of the installation it named", got.reads, acme.objects)
+	}
+	if owed := rig.owed(acme.name, 0); owed != acme.late {
+		t.Errorf("acme owes %d receipts after the pass, want the %d of the other installation", owed, acme.late)
+	}
+}
+
+// A pass names the installation of the earliest receipt it reads, not of the repository whose name
+// sorts first: acme's first 4 receipts are of a repository GitHub names installation 999, and its
+// last 6 of one of installation 101, whose name sorts first and whose installation the process
+// already holds. The pass reads the 4 under 999 and leaves the 6, and the next pass, naming 101
+// from its earliest receipt, reads those. The control: a pass that named the installation of the
+// repository sorting first meets a mismatch at its earliest receipt, reads nothing, and leaves
+// every later pass to meet it again.
+func TestAPassNamesTheInstallationOfItsEarliestReceipt(t *testing.T) {
+	t.Parallel()
+	acme := &budgetAccount{name: "acme", id: 101, objects: 6, late: 4, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	if _, err := rig.pool.Exec(t.Context(), `update ci_receipt_debts
+		set repo = case when raw_seq <= $1 then $2 else $3 end where split_part(repo, '/', 1) = $4`,
+		acme.late, acme.name+"/"+lateRepo, acme.name+"/app", acme.name); err != nil {
+		t.Fatal(err)
+	}
+	rig.github.mu.Lock()
+	rig.github.altRepo, rig.github.altID = acme.name+"/"+lateRepo, 999
+	rig.github.byID[999] = acme
+	rig.github.mu.Unlock()
+	rig.step.ReadPace = time.Millisecond
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	if got := rig.github.taken()[acme.name]; got.reads != acme.late {
+		t.Fatalf("the pass read %d objects, want the %d its earliest receipt's installation holds", got.reads, acme.late)
+	}
+	if owed := rig.owed(acme.name, 0); owed != acme.objects {
+		t.Fatalf("acme owes %d receipts after the first pass, want the %d of the other installation", owed, acme.objects)
+	}
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	if got := rig.github.taken()[acme.name]; got.reads != acme.late+acme.objects {
+		t.Errorf("after the second pass %d objects were read, want all %d", got.reads, acme.late+acme.objects)
+	}
+	if owed := rig.owed(acme.name, 0); owed != 0 {
+		t.Errorf("acme owes %d receipts after the second pass, want none", owed)
+	}
+}
+
+// Each request is checked against the count of the installation whose token signs it. The pass's
+// first installation, 101, is at 1 of 15,000, and installation 202 is at the 8,250 ceiling; a
+// request signed by 202 is refused. The control: a check that read the pass's first installation's
+// count admits it.
+func TestEachRequestIsCheckedAgainstTheCountOfItsOwnInstallation(t *testing.T) {
+	t.Parallel()
+	reset := time.Now().Add(30 * time.Minute).Truncate(time.Second)
+	counter := githubrate.NewCounter()
+	for id, used := range map[string]int{"101": 1, "202": ceilingUsed} {
+		if _, err := counter.Observe(id, githubrate.Core, githubrate.Bucket{Used: used, Limit: gitHubLimit, Reset: reset}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := counterGroup("acme", time.Now(), counter, nil, nil)
+	r.installation = 101
+	_, _, err := r.permit(t.Context(), githubapp.RequestAttempt{Installation: 202, Resource: githubrate.Core}, func() error { return nil })
+	if !errors.Is(err, errAtCeiling) {
+		t.Errorf("a request signed by installation 202, at its ceiling, returned %v, want the ceiling's refusal", err)
+	}
+}
+
+// A read whose answer is lost at the ceiling stays counted in the next pass, with no other caller:
+// acme's window has 8,249 of 15,000 used, so each pass may send 1 request. GitHub counts the first
+// pass's read and cuts its answer off, so the process never sees the window's count move. The next
+// pass, reading the same window, counts that read too and sends nothing, so GitHub's count ends at
+// the 8,250 ceiling. The control: a repair that forgot an unsettled request when its pass ended
+// sends a second read and takes the window to 8,251.
+func TestALostAnswerAtTheCeilingStaysCountedInTheNextPass(t *testing.T) {
+	t.Parallel()
+	line := ceilingUsed
+	acme := &budgetAccount{name: "acme", id: 101, objects: 3, used: line - 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	rig.github.mu.Lock()
+	rig.github.dropped["70000"] = true
+	rig.github.mu.Unlock()
+	rig.step.ReadPace = time.Millisecond
+	for range 2 {
+		rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	}
+	got := rig.github.taken()[acme.name]
+	rig.github.mu.Lock()
+	used := acme.used
+	rig.github.mu.Unlock()
+	if got.drops != 1 || used > line {
+		t.Errorf("after two passes GitHub lost %d answers, read %d objects and counted %d used, want the 1 lost and at most %d used",
+			got.drops, got.reads, used, line)
+	}
+}
+
+// A repair that starts after a second conflicting answer stops at the first one's count while the
+// first one's reset has not passed. acme has 3 objects owed and its REST window is at 8,150 with a
+// reset 20 minutes off. Answers of 8,250 with a reset 40 minutes off and of 8,251 with a reset 5
+// minutes off each conflict with the window. 6 minutes later, past the 8,251's reset, an answer of
+// 8,150 names the window again, and a pass runs: it reads nothing, since the 8,250 answer is live
+// until its reset. The control row: the same pass with the 8,150 window alone reads all 3 objects,
+// so a pass that stops whatever it reads does not pass the first row. The control of the first
+// row: a Counter that keeps one conflict, the last, lets the pass read all 3 into 8,153.
+func TestARepairStartedAfterASecondConflictStopsAtTheFirstConflictsCount(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		conflicts bool
+		reads     int
+		says      string
+		want      string
+	}{
+		{"a_8250_answer_live_until_40m", true, 0, "with a 8,250 answer live until +40m", "none"},
+		{"control_the_8150_window_alone", false, 3, "with the 8,150 window alone live", "all 3"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			now := time.Now()
+			acme := &budgetAccount{name: "acme", id: 101, objects: 3, used: 8150, reset: now.Add(20 * time.Minute).Truncate(time.Second)}
+			holds := &budgetHolds{}
+			rig := newBudgetRig(t, budgetSetup{limits: holds}, acme)
+			rig.seen(acme)
+			rig.step.ReadPace = time.Millisecond
+			if row.conflicts {
+				for _, conflict := range []githubrate.Bucket{
+					{Used: 8250, Limit: gitHubLimit, Reset: now.Add(40 * time.Minute).Truncate(time.Second)},
+					{Used: 8251, Limit: gitHubLimit, Reset: now.Add(5 * time.Minute).Truncate(time.Second)},
+				} {
+					_, _ = rig.client.RateBucket(acme.id, githubrate.Core, conflict)
+				}
+			}
+			holds.mu.Lock()
+			holds.ahead = 6 * time.Minute
+			holds.mu.Unlock()
+			if _, err := rig.client.RateBucket(acme.id, githubrate.Core, githubrate.Bucket{Used: 8150, Limit: gitHubLimit, Reset: acme.reset}); err != nil {
+				t.Fatalf("the 8,150 answer 6 minutes later: %v", err)
+			}
+			rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+			read := 0
+			for _, n := range rig.github.reads() {
+				read += n
+			}
+			if owed := rig.owed(acme.name, 0); read != row.reads || owed != acme.objects-row.reads {
+				t.Errorf("%s the pass read %d objects, want %s (%d of %d receipts left owed)", row.says, read, row.want, owed,
+					acme.objects)
+			}
+		})
+	}
+}
+
+// Ranges whose cursors a pass cannot move do not take its turns from a range it can: a pass scans
+// at most 8 ranges that move. acme's receipts fill the 8 oldest ranges, 2 to a range, and widgets'
+// 2 receipts are in a ninth, newer range. In each case one pass reads both of widgets' objects and
+// none of acme's, and acme's receipts stay owed with their ranges' turns kept: where acme's window
+// has 10 of 15,000 left, so it has no allowance; where each range also holds a receipt of bravo,
+// whose repository the App is not on, so the range is scanned and still does not move; and where
+// acme's receipts are status reads and its GraphQL window is past its 6,875 ceiling, so the first
+// stops acme's reads for the pass. The controls: a pass that counted every range it scanned
+// against the 8, or that took only the 8 oldest ranges, never reaches widgets' range.
+func TestBlockedRangesLeaveTheirTurnsToARangeThatCanMove(t *testing.T) {
+	t.Parallel()
+	cuts := []int{2, 4, 6, 8, 10, 12, 14, 16}
+	repeat := func(names ...string) []string {
+		var order []string
+		for range 8 {
+			order = append(order, names...)
+		}
+		return order
+	}
+	for _, row := range []struct {
+		name    string
+		acme    budgetAccount
+		bravo   bool
+		order   []string
+		prepare func(*budgetRig, *budgetAccount)
+	}{
+		{name: "no allowance", acme: budgetAccount{objects: 16, used: gitHubLimit - 10}, order: repeat("acme", "acme")},
+		{name: "a cursor held by no allowance", acme: budgetAccount{objects: 8, used: gitHubLimit - 10}, bravo: true, order: repeat("acme", "bravo")},
+		{name: "stopped at the GraphQL window", acme: budgetAccount{statuses: 16, used: 1, graphQLUsed: 9000}, order: repeat("acme", "acme"),
+			prepare: func(rig *budgetRig, acme *budgetAccount) {
+				if _, err := rig.client.RateBucket(acme.id, githubrate.GraphQL,
+					githubrate.Bucket{Used: acme.graphQLUsed, Limit: gitHubGraphQLLimit, Reset: acme.reset}); err != nil {
+					t.Fatalf("seed acme's GraphQL window: %v", err)
+				}
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reset := time.Now().Add(30 * time.Minute).Truncate(time.Second)
+			acme := row.acme
+			acme.name, acme.id, acme.reset = "acme", 101, reset
+			widgets := &budgetAccount{name: "widgets", id: 202, objects: 2, used: 1, reset: reset}
+			accounts := []*budgetAccount{&acme, widgets}
+			if row.bravo {
+				accounts = append(accounts, &budgetAccount{name: "bravo", id: 303, removed: 8, used: 1, reset: reset})
+			}
+			rig := newBudgetRig(t, budgetSetup{cuts: cuts, order: append(row.order, "widgets", "widgets")}, accounts...)
+			rig.seen(&acme)
+			rig.seen(widgets)
+			if row.prepare != nil {
+				row.prepare(rig, &acme)
+			}
+			rig.step.ReadPace = time.Millisecond
+			rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+			taken := rig.github.taken()
+			if taken[widgets.name].reads != widgets.objects || taken[acme.name].reads+taken[acme.name].queries != 0 {
+				t.Errorf("the pass read %d of widgets' %d objects and %d of acme's, want all of widgets' and none of acme's",
+					taken[widgets.name].reads, widgets.objects, taken[acme.name].reads+taken[acme.name].queries)
+			}
+			if owed, want := rig.owed(acme.name, 0), acme.objects+acme.statuses; owed != want {
+				t.Errorf("acme owes %d receipts after the pass, want all %d", owed, want)
+			}
+		})
+	}
+}
+
+type budgetHolds struct {
+	tick  time.Duration
+	mu    sync.Mutex
+	until map[string]time.Time
+	ahead time.Duration
+}
+
+func (h *budgetHolds) now() time.Time { return time.Now().Add(h.ahead) }
+
+func (h *budgetHolds) Wait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	if h.tick > 0 {
+		timer := time.NewTimer(time.Until(time.Now().Truncate(h.tick).Add(h.tick)))
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return 0, time.Time{}, ctx.Err()
+		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return max(h.until[scope].Sub(h.now()), 0), time.Time{}, nil
+}
+
+func (h *budgetHolds) SharedWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	return h.Wait(ctx, scope)
+}
+
+func (h *budgetHolds) Record(_ context.Context, scope string, wait time.Duration, _ ratelimit.Cause) (ratelimit.Limit, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.until == nil {
+		h.until = map[string]time.Time{}
+	}
+	h.until[scope] = h.now().Add(wait)
+	return ratelimit.Limit{Scope: scope, Wait: wait}, nil
+}
+
+func (h *budgetHolds) left() time.Duration {
+	last := h.latest()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return last.Sub(h.now())
+}
+
+func (h *budgetHolds) pass() {
+	left := h.left()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.ahead += max(left, 0) + time.Millisecond
+}
+
+func (h *budgetHolds) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration, cause ratelimit.Cause) (ratelimit.Limit, error) {
+	return h.Record(ctx, scope, wait, cause)
+}
+
+func (h *budgetHolds) Strike(ctx context.Context, scope string, wait time.Duration, cause ratelimit.Cause) (ratelimit.Limit, error) {
+	return h.Record(ctx, scope, wait, cause)
+}
+
+func (h *budgetHolds) recorded() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.until)
+}
+
+func (h *budgetHolds) latest() time.Time {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var last time.Time
+	for _, until := range h.until {
+		if until.After(last) {
+			last = until
+		}
+	}
+	return last
+}
+
+// A slow check of the recorded holds keeps the pace between an installation's requests: the repair
+// checks the holds inside the request's turn and paces the next turn from when the check returned,
+// so after its first no two of acme's reads reach GitHub less than half a pace apart, however
+// long each check takes. The holds store answers each check on a 200 ms tick of the clock, 2 paces
+// of 100 ms. The control: a repair that checked the holds once the turn was given lets two turns
+// 100 ms apart finish their checks on the same tick and reach GitHub together.
+func TestASlowHoldCheckKeepsThePaceBetweenRequests(t *testing.T) {
+	t.Parallel()
+	acme := &budgetAccount{name: "acme", id: 101, objects: 20, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{limits: &budgetHolds{tick: 200 * time.Millisecond}}, acme)
+	rig.seen(acme)
+	rig.step.ReadPace = 100 * time.Millisecond
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	arrived := rig.github.arrived(acme.name)
+	if len(arrived) != acme.objects {
+		t.Fatalf("the pass read %d of acme's %d objects, want all", len(arrived), acme.objects)
+	}
+	for i := CIRepairReadsAtOnce + 1; i < len(arrived); i++ {
+		if gap := arrived[i].Sub(arrived[i-1]); gap < rig.step.ReadPace/2 {
+			t.Errorf("reads %d and %d reached GitHub %s apart, want at least half the %s pace", i, i+1, gap, rig.step.ReadPace)
+		}
+	}
+}
+
+// A status read is a GraphQL query, so it draws on the installation's GraphQL window, and the check
+// before each request reads the window of the budget that request draws on. acme's REST core window
+// has nearly all of 15,000 left, but its GraphQL window has 8,000 of 12,500 used, past the 6,875
+// ceiling, 55% of 12,500, so the pass sends none of its 5 status queries and their receipts stay
+// owed. The control: a check that read the REST core window for every request sends the queries.
+func TestAStatusReadStopsAtTheGraphQLWindowsCeiling(t *testing.T) {
+	t.Parallel()
+	acme := &budgetAccount{name: "acme", id: 101, statuses: 5, used: 1, graphQLUsed: 8000, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	if _, err := rig.client.RateBucket(acme.id, githubrate.GraphQL,
+		githubrate.Bucket{Used: acme.graphQLUsed, Limit: gitHubGraphQLLimit, Reset: acme.reset}); err != nil {
+		t.Fatalf("seed acme's GraphQL window: %v", err)
+	}
+	rig.step.ReadPace = time.Millisecond
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	if got := rig.github.taken()[acme.name]; got.queries != 0 {
+		t.Errorf("with the GraphQL window past its ceiling the pass sent %d status queries, want none", got.queries)
+	}
+	if owed := rig.owed(acme.name, 0); owed != acme.statuses {
+		t.Errorf("acme owes %d receipts after the pass, want all %d", owed, acme.statuses)
+	}
+}
+
+// A status query GitHub answers with its data and no GraphQL points left is read: the pass reads
+// acme's GraphQL count at 1 before the query, other callers spend the rest while the query is on
+// its way, and GitHub answers it 200 with the status and X-RateLimit-Remaining 0, which the client
+// records as a wait for the next query. The repair publishes the answer, so the receipt's read ends
+// with no error and its object is read once. The control: a reader that took that answer for
+// GitHub's refusal of the query fails the read and leaves its receipt unread.
+func TestAStatusQueryThatSpendsTheLastPointIsRead(t *testing.T) {
+	t.Parallel()
+	acme := &budgetAccount{name: "acme", id: 101, statuses: 1, used: 1, graphQLUsed: 1, graphQLBurstTo: gitHubGraphQLLimit,
+		reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	holds := &budgetHolds{}
+	rig := newBudgetRig(t, budgetSetup{limits: holds}, acme)
+	rig.seen(acme)
+	rig.step.ReadPace = time.Millisecond
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	if got := rig.github.taken()[acme.name]; got.queries != 1 {
+		t.Fatalf("the pass sent %d status queries, want 1", got.queries)
+	}
+	if unread := rig.logs.Lines("receipt remains unread"); unread != "" {
+		t.Errorf("the read of the answered status failed: %s", unread)
+	}
+	if owed := rig.owed(acme.name, 0); owed != 0 {
+		t.Errorf("acme owes %d receipts after the pass, want none", owed)
+	}
+	if holds.recorded() == 0 {
+		t.Error("the client recorded no wait for the next query")
+	}
+}
+
+// A lookup GitHub refuses with a rate limit stops the installation's reads for the pass and holds
+// the range's cursor at the receipt that needed it, so the receipts behind it wait their turn:
+// acme's first 5 receipts are of a repository whose installation Dispatch does not know, and GitHub
+// refuses its lookup with a secondary limit. The pass reads nothing and every receipt stays owed.
+// With the limit passed, the next pass looks the repository up and reads each of the 35 objects
+// once. The control: a repair that marked the repository unreadable reads the 30 objects behind it
+// in the first pass and leaves the 5 behind the cursor.
+func TestARateLimitedLookupHoldsTheCursorAtItsReceipt(t *testing.T) {
+	t.Parallel()
+	acme := &budgetAccount{name: "acme", id: 101, objects: 30, flaky: 5, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	rig.github.mu.Lock()
+	rig.github.limitedLookup = acme.name + "/" + flakyRepo
+	rig.github.mu.Unlock()
+	rig.step.ReadPace = time.Millisecond
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	if got := rig.github.taken()[acme.name]; got.reads != 0 || got.lookups != 1 {
+		t.Fatalf("after the limited lookup the pass sent %d lookups and %d reads, want the lookup alone", got.lookups, got.reads)
+	}
+	if owed := rig.owed(acme.name, 0); owed != acme.flaky+acme.objects {
+		t.Fatalf("after the limited lookup acme owes %d receipts, want all %d", owed, acme.flaky+acme.objects)
+	}
+	rig.github.mu.Lock()
+	rig.github.limitedLookup = ""
+	rig.github.mu.Unlock()
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	reads := rig.github.reads()
+	if owed := rig.owed(acme.name, 0); len(reads) != acme.flaky+acme.objects || owed != 0 {
+		t.Errorf("after the second pass %d objects were read and %d receipts are owed, want all %d read", len(reads), owed, acme.flaky+acme.objects)
+	}
+	for id, n := range reads {
+		if n != 1 {
+			t.Errorf("object %s was read %d times, want once", id, n)
+		}
+	}
+}
+
+// A read GitHub refuses with its secondary limit stops its installation's reads for the pass and
+// releases its claim, so its receipt stays owed and visible: GitHub asks a client that meets the
+// limit to send nothing until it passes. acme's third read is refused, so the pass reads the two
+// before it and admits no later read. Every unread receipt, the refused one's included, stays owed, and
+// the next pass reads each of the 12 objects once. The controls: a repair that kept the refused read's
+// claim would leave that receipt claimed and unread, and one that went on after the refusal would read
+// the 9 objects behind it.
+func TestASecondaryLimitStopsTheInstallationAndLeavesTheReceiptOwed(t *testing.T) {
+	t.Parallel()
+	acme := &budgetAccount{name: "acme", id: 101, objects: 12, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	rig.github.mu.Lock()
+	rig.github.limited["70002"] = true
+	rig.github.mu.Unlock()
+	rig.step.ReadPace = time.Millisecond
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	first := rig.github.reads()
+	if got := rig.github.taken()[acme.name]; got.limits != 1 || len(first) != 2 || first["70002"] != 0 {
+		t.Fatalf("the first pass met %d limits and read %v, want one limit and only the 2 reads before it", got.limits, first)
+	}
+	if owed := rig.owed(acme.name, 0); owed != acme.objects-len(first) {
+		t.Fatalf("after the limit acme owes %d receipts, want %d: every object not read, the refused one's included", owed,
+			acme.objects-len(first))
+	}
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	reads := rig.github.reads()
+	if owed := rig.owed(acme.name, 0); len(reads) != acme.objects || owed != 0 {
+		t.Errorf("after the second pass %d objects were read and %d receipts are owed, want all %d read", len(reads), owed, acme.objects)
+	}
+	for id, n := range reads {
+		if n != 1 {
+			t.Errorf("object %s was read %d times, want once", id, n)
+		}
+	}
+}
+
+// A redirect's follow-up that the allowance refuses leaves the object it would read unrequested, so
+// the read's claim is released and its receipt stays owed for the next pass, every request counted.
+// acme may send 1 request a pass and GitHub redirects the read of its one object, so the pass sends
+// the first request and the allowance refuses the follow-up. The receipt stays owed; the next pass,
+// allowed 2, reads the object at its new place, once. The control: a read whose first request went
+// out counted as sent though GitHub answered only a redirect would keep the claim, and the object
+// would never be read.
+func TestARefusedRedirectFollowUpLeavesItsReceiptOwed(t *testing.T) {
+	t.Parallel()
+	acme := &budgetAccount{name: movedAccount, id: 101, objects: 1, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	rig.github.mu.Lock()
+	rig.github.moved["70000"] = true
+	rig.github.mu.Unlock()
+	rig.step.ReadsPerPass, rig.step.ReadPace = 1, time.Millisecond
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	if got := rig.github.taken()[acme.name]; got.redirects != 1 || got.reads != 0 {
+		t.Fatalf("the 1-request pass sent %d redirected requests and %d reads, want the redirect alone", got.redirects, got.reads)
+	}
+	if owed := rig.owed(acme.name, 0); owed != 1 {
+		t.Fatalf("after the refused follow-up %d receipts are owed, want the unread one", owed)
+	}
+	rig.step.ReadsPerPass = 2
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	if reads, owed := rig.github.reads(), rig.owed(acme.name, 0); reads["70000"] != 1 || owed != 0 {
+		t.Errorf("after the second pass object 70000 was read %d times and %d receipts are owed, want one read and none owed",
+			reads["70000"], owed)
+	}
+}
+
+// A receipt that arrives while a refused read's claim is released does not keep the claim: a
+// receipt that inherits an object's claim takes the object's lock, which the release takes too, and
+// copies the claim again under it. GitHub holds acme's redirect while a second receipt of the same
+// object, of the copy after the lost one, is applied in a transaction that inherits the claim and
+// commits once the release waits on that lock; the follow-up is refused, as the pass may send 1
+// request. The release waits for that commit and clears both receipts, so the next pass reads the
+// object once. The control: a receipt that inherited the claim without the lock would commit holding
+// it after the release cleared only the first receipt, and the object would never be read.
+func TestAReleasedClaimIsNotKeptByAReceiptArrivingAcrossTheRelease(t *testing.T) {
+	t.Parallel()
+	acme := &budgetAccount{name: movedAccount, id: 101, objects: 1, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	committed := make(chan error, 1)
+	rig.github.mu.Lock()
+	rig.github.moved["70000"] = true
+	rig.github.onRedirect = func() {
+		tx, err := rig.pool.Begin(t.Context())
+		if err != nil {
+			committed <- err
+			return
+		}
+		late := Message{PublishedAt: time.Now(), StreamSeq: 1000, Receipt: &contracts.GitHubCIReceipt{
+			Repository: contracts.GitHubCIReceiptRepository{FullName: movedAccount + "/app", ID: 1}, HeadSHA: headSHA(70000),
+			Kind: contracts.GithubCheckRun, ObjectID: 70000, DeliveryGUID: "late-1", RawStream: cievidence.CopiesStream,
+			RawSequence: 2, RawEpoch: rig.epoch,
+		}}
+		if _, err := applyReceipt(t.Context(), tx, late); err != nil {
+			_ = tx.Rollback(t.Context())
+			committed <- err
+			return
+		}
+		go func() {
+			lockWaitIn(context.WithoutCancel(t.Context()), rig.pool, 5*time.Second)
+			committed <- tx.Commit(context.WithoutCancel(t.Context()))
+		}()
+	}
+	rig.github.mu.Unlock()
+	rig.step.ReadsPerPass, rig.step.ReadPace = 1, time.Millisecond
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	if err := <-committed; err != nil {
+		t.Fatalf("apply the late receipt: %v", err)
+	}
+	if owed := rig.owed(acme.name, 0); owed != 2 {
+		t.Fatalf("after the release %d receipts of the object are owed, want both, the late one included", owed)
+	}
+	rig.github.mu.Lock()
+	rig.github.onRedirect = nil
+	rig.github.mu.Unlock()
+	rig.step.ReadsPerPass = 2
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	if reads := rig.github.reads(); reads["70000"] != 1 {
+		t.Errorf("the next pass read object 70000 %d times, want once", reads["70000"])
+	}
+}
+
+// An installation's reads that are ready go while a later lookup of the same installation waits.
+// acme's 5 receipts of a repository whose installation Dispatch knows come before 5 of a repository
+// whose lookup GitHub holds until the pass ends. The pass reads the 5 known objects while the lookup
+// waits, and the other 5 receipts stay owed. The control: a pass that looked up every repository of
+// the installation before its first read would wait for the lookup and read nothing.
+func TestReadyReadsDoNotWaitForALaterLookup(t *testing.T) {
+	t.Parallel()
+	acme := &budgetAccount{name: "acme", id: 101, objects: 5, late: 5, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	rig.step.ReadPace = time.Millisecond
+	rig.passBehindAStalledLookup(acme.name+"/"+lateRepo, acme.name, acme.objects)
+	if got := rig.github.taken()[acme.name].reads; got != acme.objects {
+		t.Errorf("with the later lookup stalled the pass read %d of the %d ready objects, want all", got, acme.objects)
+	}
+	if owed := rig.owed(acme.name, 0); owed != acme.late {
+		t.Errorf("acme owes %d receipts after the pass, want the %d behind the stalled lookup", owed, acme.late)
+	}
+}
+
+// A read GitHub may have served keeps its claim when its answer is lost, so a later pass inside the
+// claim's lease does not read the object again. GitHub starts answering acme's one object and drops
+// the connection before the body ends; the pass's read fails after its request went out. The
+// receipt stays claimed, and the next pass sends no request for it. The control: a pass that
+// released the claim of every read that failed would leave the receipt owed and read it again.
+func TestAReadWhoseAnswerIsLostKeepsItsClaim(t *testing.T) {
+	t.Parallel()
+	acme := &budgetAccount{name: "acme", id: 101, objects: 1, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	rig.github.mu.Lock()
+	rig.github.dropped["70000"] = true
+	rig.github.mu.Unlock()
+	rig.step.ReadPace = time.Millisecond
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	first := rig.github.taken()[acme.name].drops
+	if first == 0 {
+		t.Fatal("the pass sent no read of the object whose answer GitHub drops")
+	}
+	if owed := rig.owed(acme.name, 0); owed != 0 {
+		t.Fatalf("after a read whose answer was lost %d receipts are owed, want none: the read may have reached GitHub", owed)
+	}
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	if again := rig.github.taken()[acme.name].drops; again != first {
+		t.Errorf("the next pass sent %d more reads of the object, want none", again-first)
+	}
+}
+
+// A claim whose read did not end is released once CIRepairClaimLease has passed, so its receipt is
+// owed again and its object read: a process that stops after its claim commits, before the request
+// goes out or before the answer is published, leaves its claim as a read whose answer is lost
+// leaves it. GitHub cuts off the answer to acme's read of its one object, so the read keeps its
+// claim. A pass with the claim 29 minutes old leaves it; a pass with the claim 31 minutes old
+// releases it and reads the object again, publishes the answer and ends the claim's lease, so the
+// claim stays and no later pass reads the object. The control: a repair that kept every claim it
+// did not release reads the object once.
+func TestALapsedClaimIsReleasedAndItsObjectReadAgain(t *testing.T) {
+	t.Parallel()
+	acme := &budgetAccount{name: "acme", id: 101, objects: 1, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	rig.github.mu.Lock()
+	rig.github.dropped["70000"] = true
+	rig.github.mu.Unlock()
+	rig.step.ReadPace = time.Millisecond
+	age := func(by time.Duration) {
+		t.Helper()
+		if _, err := rig.pool.Exec(t.Context(), `update ci_receipt_debts
+			set claimed_at = claimed_at - $1::bigint * interval '1 microsecond' where claimed_at is not null`,
+			by.Microseconds()); err != nil {
+			t.Fatalf("age the claim: %v", err)
+		}
+	}
+	sent := func() int {
+		got := rig.github.taken()[acme.name]
+		return got.reads + got.drops
+	}
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	first := sent()
+	if first == 0 || rig.owed(acme.name, 0) != 0 {
+		t.Fatalf("the first pass sent %d reads and left %d receipts owed, want the read whose answer GitHub cut off and its claim kept",
+			first, rig.owed(acme.name, 0))
+	}
+	rig.github.mu.Lock()
+	delete(rig.github.dropped, "70000")
+	rig.github.mu.Unlock()
+	age(29 * time.Minute)
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	if got := sent(); got != first || rig.owed(acme.name, 0) != 0 {
+		t.Fatalf("with the claim 29 minutes old the pass sent %d more reads and left %d receipts owed, want none: the lease holds",
+			got-first, rig.owed(acme.name, 0))
+	}
+	age(2 * time.Minute)
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	if got := sent(); got != first+1 || rig.github.reads()["70000"] != 1 || rig.owed(acme.name, 0) != 0 {
+		t.Fatalf("with the claim 31 minutes old the pass sent %d more reads, read the object %d times and left %d receipts"+
+			" owed, want the one read that answers and none owed", got-first, rig.github.reads()["70000"], rig.owed(acme.name, 0))
+	}
+	var leased int
+	if err := rig.pool.QueryRow(t.Context(), `select count(*) from ci_receipt_debts where claimed_at < 'infinity'`).Scan(&leased); err != nil {
+		t.Fatal(err)
+	}
+	if leased != 0 {
+		t.Errorf("after the published read %d receipts hold a claim on a lease, want none: the read ended", leased)
+	}
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	if got := sent(); got != first+1 {
+		t.Errorf("the pass after the published read sent %d more reads, want none", got-first-1)
+	}
+}
+
+// A claim an older release took carries no time, and the first pass of this release gives it one,
+// so it lapses 30 minutes later and its object is read once more, as a claim this release took
+// would. GitHub cuts off the answer to acme's read, so the read keeps its claim; the claim's time is
+// then cleared, as an older release writes it. A pass leaves it; a pass 29 minutes later leaves it;
+// a pass 31 minutes after the first reads the object once more. The control: a repair that releases
+// only claims with a time never reads the object again.
+func TestAClaimAnOlderReleaseTookLapsesAndItsObjectIsReadAgain(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	acme := &budgetAccount{name: "acme", id: 101, objects: 1, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	rig.step.ReadPace = time.Millisecond
+	rig.github.mu.Lock()
+	rig.github.dropped["70000"] = true
+	rig.github.mu.Unlock()
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if _, err := rig.pool.Exec(ctx, `update ci_receipt_debts set claimed_at = null where claimed_through > 0`); err != nil {
+		t.Fatalf("clear the claim's time: %v", err)
+	}
+	rig.github.mu.Lock()
+	delete(rig.github.dropped, "70000")
+	rig.github.mu.Unlock()
+	reads := func() int { return rig.github.reads()["70000"] }
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if reads() != 0 || rig.owed(acme.name, 0) != 0 {
+		t.Fatalf("the pass that found the claim with no time answered the object %d times and left %d receipts owed,"+
+			" want none: the claim's lease starts there", reads(), rig.owed(acme.name, 0))
+	}
+	rig.ageClaims(29 * time.Minute)
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if reads() != 0 {
+		t.Fatalf("with the claim's lease 29 minutes old the pass read the object %d times, want none", reads())
+	}
+	rig.ageClaims(2 * time.Minute)
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if reads() != 1 || rig.owed(acme.name, 0) != 0 {
+		t.Errorf("with the claim's lease 31 minutes old the pass answered the object %d times and left %d receipts"+
+			" owed, want one read and none owed", reads(), rig.owed(acme.name, 0))
+	}
+}
+
+// A read GitHub answers with 200 and another object's body keeps its claim's lease, so the claim
+// lapses and the object is read again: no answer of the object was stored. acme's object is
+// answered with another object's body; a pass 31 minutes later reads it again, GitHub answers it,
+// and the answer is stored. The control: a read that ends its lease on the mismatch never reads the
+// object again.
+func TestAMismatchingAnswerKeepsItsLeaseAndTheObjectIsReadAgain(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	acme := &budgetAccount{name: "acme", id: 101, objects: 1, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	rig.step.ReadPace = time.Millisecond
+	rig.github.mu.Lock()
+	rig.github.mismatched["70000"] = true
+	rig.github.mu.Unlock()
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if reads := rig.github.reads()["70000"]; reads != 1 || rig.storedAnswers(acme.name) != 0 {
+		t.Fatalf("the first pass read the object %d times and stored %d answers, want one read and none stored",
+			reads, rig.storedAnswers(acme.name))
+	}
+	rig.github.mu.Lock()
+	delete(rig.github.mismatched, "70000")
+	rig.github.mu.Unlock()
+	rig.ageClaims(CIRepairClaimLease + time.Minute)
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if reads := rig.github.reads()["70000"]; reads != 2 || rig.storedAnswers(acme.name) != 1 {
+		t.Errorf("31 minutes after the mismatching answer the pass had read the object %d times in all and stored %d"+
+			" answers, want the second read and its answer", reads, rig.storedAnswers(acme.name))
+	}
+}
+
+// A claim's time is when its write ran, not when its transaction began: a claim that waited on the
+// object's lock starts its lease when it took the lock. Another transaction holds acme's object's
+// lock while the pass's claim waits on it; the database's clock is read while the claim waits, and
+// the lock is then let go. GitHub cuts off the read's answer, so the claim keeps its time. The
+// claim's time is at or after that reading, and its answer_after, the earliest time its read's
+// answer can be stored, is that same time. The controls: a claim that takes its transaction's start
+// time is before it, and one that reads the clock apart for answer_after, or writes none, gives the
+// claim's answer another time.
+func TestAClaimsTimeIsWhenItsWriteRan(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	acme := &budgetAccount{name: "acme", id: 101, objects: 1, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	rig.step.ReadPace = time.Millisecond
+	rig.github.mu.Lock()
+	rig.github.dropped["70000"] = true
+	rig.github.mu.Unlock()
+	var o lanerepair.Object
+	if err := rig.pool.QueryRow(ctx, `select repo, head_sha, kind, object_id, context, attempt from ci_receipt_debts`).
+		Scan(&o.Repo, &o.HeadSHA, &o.Kind, &o.ID, &o.Name, &o.Attempt); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := rig.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(context.WithoutCancel(ctx))
+	if err := lockReceiptObject(ctx, holder, receiptLockKey(cievidence.CopiesStream, rig.epoch, o)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	}()
+	lockWaitIn(ctx, rig.pool, 30*time.Second)
+	var waited time.Time
+	if err := rig.pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&waited); err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the pass that waited on the object's lock", done)
+	var claimed time.Time
+	var after *time.Time
+	if err := rig.pool.QueryRow(ctx, `select claimed_at, answer_after from ci_receipt_debts where claimed_through > 0`).
+		Scan(&claimed, &after); err != nil {
+		t.Fatalf("read the claim's time: %v", err)
+	}
+	if claimed.Before(waited) {
+		t.Errorf("the claim's time is %s, before %s, when the claim was still waiting on the object's lock",
+			claimed.Format(time.RFC3339Nano), waited.Format(time.RFC3339Nano))
+	}
+	if after == nil || !after.Equal(claimed) {
+		t.Errorf("the claim's answer_after is %v, want its time %s: one reading of the clock times both",
+			after, claimed.Format(time.RFC3339Nano))
+	}
+}
+
+func (rig *budgetRig) ageClaims(d time.Duration) {
+	rig.t.Helper()
+	if _, err := rig.pool.Exec(rig.t.Context(), `update ci_receipt_debts
+		set claimed_at = case when claimed_at < 'infinity' then claimed_at - $1::bigint * interval '1 microsecond' else claimed_at end,
+			answer_after = answer_after - $1::bigint * interval '1 microsecond'
+		where claimed_at < 'infinity' or answer_after is not null`, d.Microseconds()); err != nil {
+		rig.t.Fatalf("age the claims: %v", err)
+	}
+}
+
+func (rig *budgetRig) storedAnswers(account string) int {
+	rig.t.Helper()
+	js, err := rig.step.Publisher.Bus.Connection().JetStream()
+	if err != nil {
+		rig.t.Fatal(err)
+	}
+	info, err := js.StreamInfo(testnatsstream.NotificationsStream, &natsgo.StreamInfoRequest{SubjectsFilter: contracts.GithubCIRepairSubject(account, "app")})
+	if err != nil {
+		rig.t.Fatal(err)
+	}
+	n := 0
+	for _, count := range info.State.Subjects {
+		n += int(count)
+	}
+	return n
+}
+
+func (rig *budgetRig) applyStoredAnswer(account string) int {
+	t, ctx := rig.t, rig.t.Context()
+	t.Helper()
+	js, err := rig.step.Publisher.Bus.Connection().JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := js.GetLastMsg(testnatsstream.NotificationsStream, contracts.GithubCIRepairSubject(account, "app"))
+	if err != nil {
+		t.Fatalf("read the stored answer: %v", err)
+	}
+	var envelope contracts.Envelope
+	if err := json.Unmarshal(stored.Data, &envelope); err != nil {
+		t.Fatalf("the stored answer is no envelope: %s: %v", stored.Data, err)
+	}
+	msg, err := Decode(envelopeRaw(t, envelope, rig.epoch+100, stored.Sequence))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pgx.BeginFunc(ctx, rig.pool, func(tx pgx.Tx) error {
+		return finishReceipt(ctx, tx, msg, []Applied{{Repo: account + "/app", SHA: msg.Repair.HeadSHA}})
+	}); err != nil {
+		t.Fatalf("apply the stored answer: %v", err)
+	}
+	var settled int
+	if err := rig.pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where answered_through >= raw_seq`).Scan(&settled); err != nil {
+		t.Fatal(err)
+	}
+	return settled
+}
+
+// A read GitHub refuses with a rate limit is not sent again before the moment the refusal names:
+// the client records the refusal's wait, its Retry-After or, with no request left, the time to its
+// X-RateLimit-Reset, as a hold of the installation, which each later request of the repair checks
+// before it goes. GitHub refuses acme's first read with a wait of about 5 s. The pass after the
+// refusal's, inside the wait, sends GitHub nothing and leaves every unread receipt owed; the first
+// pass after the wait reads each object the first pass left, once. The control: a client that
+// checked no recorded hold sends the second pass's reads into the wait of the secondary limit,
+// whose answer names no rate window.
+func TestARefusedReadIsNotSentAgainBeforeTheWaitItNames(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		refuse func(w http.ResponseWriter, until time.Time)
+	}{
+		{"a secondary limit's Retry-After", func(w http.ResponseWriter, until time.Time) {
+			githubtest.WriteSecondaryLimit(w, strconv.Itoa(int(math.Ceil(time.Until(until).Seconds()))))
+		}},
+		{"a primary limit's reset", func(w http.ResponseWriter, until time.Time) {
+			h := w.Header()
+			h.Set("Content-Type", "application/json")
+			h.Set("X-RateLimit-Resource", githubrate.Core)
+			h.Set("X-RateLimit-Limit", strconv.Itoa(gitHubLimit))
+			h.Set("X-RateLimit-Used", strconv.Itoa(gitHubLimit))
+			h.Set("X-RateLimit-Remaining", "0")
+			h.Set("X-RateLimit-Reset", strconv.FormatInt(until.Unix(), 10))
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"message":"API rate limit exceeded for installation ID 101."}`)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			acme := &budgetAccount{name: "acme", id: 101, objects: 12, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+			holds := &budgetHolds{}
+			rig := newBudgetRig(t, budgetSetup{limits: holds}, acme)
+			rig.seen(acme)
+			until := time.Now().Add(6 * time.Second).Truncate(time.Second)
+			rig.github.mu.Lock()
+			rig.github.limited["70000"] = true
+			rig.github.refuse = func(w http.ResponseWriter) { row.refuse(w, until) }
+			rig.github.mu.Unlock()
+			rig.step.ReadPace = time.Millisecond
+			rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+			first, owed := rig.github.taken()[acme.name], rig.owed(acme.name, 0)
+			if first.limits != 1 || owed == 0 || holds.latest().IsZero() {
+				t.Fatalf("the first pass met %d limits, left %d receipts owed and recorded a hold until %s, want the one limit,"+
+					" the refused read's receipt owed and a hold", first.limits, owed, holds.latest())
+			}
+			rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+			if left := holds.left(); left <= 0 {
+				t.Fatalf("the second pass ended %s past the hold's end, so it says nothing of the wait", -left)
+			}
+			if second := rig.github.taken()[acme.name]; requests(second) != requests(first) || rig.owed(acme.name, 0) != owed {
+				t.Errorf("the pass inside the wait sent %d requests (%+v) and left %d receipts owed, want none sent and %d owed",
+					requests(second)-requests(first), second, rig.owed(acme.name, 0), owed)
+			}
+			holds.pass()
+			rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+			reads := rig.github.reads()
+			if owed := rig.owed(acme.name, 0); len(reads) != acme.objects || owed != 0 {
+				t.Errorf("after the wait %d objects were read and %d receipts are owed, want all %d read", len(reads), owed, acme.objects)
+			}
+			for id, n := range reads {
+				if n != 1 {
+					t.Errorf("object %s was read %d times, want once", id, n)
+				}
+			}
+		})
+	}
+}
+
+func lockWaitIn(ctx context.Context, pool *store.Pool, bound time.Duration) {
+	end := time.NewTimer(bound)
+	defer end.Stop()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		var waiting bool
+		err := pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity
+			where datname = current_database() and wait_event_type = 'Lock')`).Scan(&waiting)
+		if err == nil && waiting {
+			return
+		}
+		select {
+		case <-end.C:
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// One installation whose lookup stalls does not hold up another's reads in the same proven range.
+// aardvark's repository is not in the installation cache and GitHub holds its lookup until the
+// pass ends; widgets' window is seen. The pass reads widgets' objects while aardvark's lookup
+// waits, and aardvark's receipts stay owed. The control: a pass that named every installation
+// before any read would wait for aardvark's lookup and read nothing.
+func TestAStalledLookupDoesNotHoldUpAnotherInstallationsReads(t *testing.T) {
+	t.Parallel()
+	reset := time.Now().Add(30 * time.Minute).Truncate(time.Second)
+	aardvark := &budgetAccount{name: "aardvark", id: 303, objects: 20, used: 1, reset: reset}
+	widgets := &budgetAccount{name: "widgets", id: 202, objects: 20, used: 1, reset: reset}
+	rig := newBudgetRig(t, budgetSetup{}, aardvark, widgets)
+	rig.seen(widgets)
+	rig.step.ReadPace = time.Millisecond
+	rig.passBehindAStalledLookup(aardvark.name, widgets.name, widgets.objects)
+	if got := rig.github.taken()[widgets.name].reads; got != widgets.objects {
+		t.Errorf("with aardvark's lookup stalled, widgets read %d of its %d objects, want all", got, widgets.objects)
+	}
+	if owed := rig.owed(aardvark.name, 0); owed != aardvark.objects {
+		t.Errorf("aardvark owes %d receipts after its stalled pass, want all %d", owed, aardvark.objects)
+	}
+}
+
+// A status query goes out only under a GraphQL window the pass has read: with GitHub's GraphQL
+// count at 12,499 of 12,500 and no answer naming it, the pass asks GitHub the installation's counts
+// (GET /rate_limit, which costs no point) once, before its first query, finds the window past the
+// ceiling the repair stops at, and sends no query. The control: a permit that checks only a window
+// an earlier answer named sends the query.
+func TestAStatusQueryWaitsForAGraphQLWindowThePassRead(t *testing.T) {
+	t.Parallel()
+	acme := &budgetAccount{name: "acme", id: 101, statuses: 1, used: 1, graphQLUsed: gitHubGraphQLLimit - 1,
+		reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	rig.step.ReadPace = time.Millisecond
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	got := rig.github.taken()[acme.name]
+	if got.queries != 0 || got.rateLimits != 1 {
+		t.Errorf("with GitHub's GraphQL count at %d of %d and none seen, the pass sent %d status queries and asked GET /rate_limit %d times, want none and once",
+			gitHubGraphQLLimit-1, gitHubGraphQLLimit, got.queries, got.rateLimits)
+	}
+	if owed := rig.owed(acme.name, 0); owed != acme.statuses {
+		t.Errorf("acme owes %d receipts after the pass, want all %d", owed, acme.statuses)
+	}
+}
+
+// An object read goes out only under a REST window the pass has read: with GitHub's REST count at
+// 8,250 of 15,000, the ceiling the repair stops at, and no answer naming it, the pass reads the
+// installation's counts once and sends no read. The control: a permit that sends while it knows no
+// window sends the first read, and learns the count only from its answer.
+func TestAnObjectReadWaitsForARESTWindowThePassRead(t *testing.T) {
+	t.Parallel()
+	acme := &budgetAccount{name: "acme", id: 101, objects: 3, used: usedCeiling(gitHubLimit),
+		reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.step.ReadPace = time.Millisecond
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	got := rig.github.taken()[acme.name]
+	if got.reads != 0 || got.rateLimits != 1 {
+		t.Errorf("with GitHub's REST count at %d of %d and none seen, the pass sent %d object reads and asked GET /rate_limit %d times, want none and once",
+			usedCeiling(gitHubLimit), gitHubLimit, got.reads, got.rateLimits)
+	}
+	if owed := rig.owed(acme.name, 0); owed != acme.objects {
+		t.Errorf("acme owes %d receipts after the pass, want all %d", owed, acme.objects)
+	}
+}
+
+// Owner groups whose repositories one installation signs share that installation's requests in
+// flight. "acme" and "ACME" are two owner groups of the pass, both signed by installation 101,
+// whose REST count is 8,249, one under the 8,250 the repair stops at. acme's permit admits one
+// read, which is still in flight (its answer not in), when ACME's permit asks for another: ACME's
+// is refused at the ceiling. The control: an in-flight count kept per owner group admits ACME's
+// read too, the second into the full ceiling.
+func TestOwnerGroupsOfOneInstallationShareItsRequestsInFlight(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	used := usedCeiling(gitHubLimit) - 1
+	counter := githubrate.NewCounter()
+	if _, err := counter.Observe("101", githubrate.Core, githubrate.Bucket{Used: used, Limit: gitHubLimit,
+		Reset: now.Add(30 * time.Minute).Truncate(time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	attempt := githubapp.RequestAttempt{Installation: 101, Resource: githubrate.Core}
+	held := func() error { return nil }
+	done, _, err := counterGroup("acme", now, counter, nil, nil).permit(t.Context(), attempt, held)
+	if err != nil {
+		t.Fatalf("acme's first read at %d of %d was refused: %v", used, gitHubLimit, err)
+	}
+	defer done(false)
+	if _, _, err := counterGroup("ACME", now, counter, nil, nil).permit(t.Context(), attempt, held); !errors.Is(err, errAtCeiling) {
+		t.Errorf("with acme's read of installation 101 in flight at %d of %d, ACME's permit answered %v, want the ceiling",
+			used, gitHubLimit, err)
+	}
+}
+
+func TestAWaitForATurnEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		began := time.Now()
+		r := &installationReads{pass: &repairPass{}, last: began, pace: time.Hour, deadline: began.Add(2 * time.Hour)}
+		ctx, cancel := context.WithTimeoutCause(t.Context(), time.Minute, errors.New("the cause of the end"))
+		defer cancel()
+		err := r.awaitTurn(ctx, func() error { return nil }, false, githubrate.Core)
+		if waited := time.Since(began); !errors.Is(err, context.DeadlineExceeded) || waited != time.Minute {
+			t.Errorf("a turn an hour away answered %v after %v, want the context's end after a minute", err, waited)
+		}
+	})
+}
+
+func TestAWaitToReadTheCountAgainEndsWithItsContextAndGivesTheLastFailure(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		asked := 0
+		unnamedAtFirst := func(int64, string, func(githubrate.Window) int, time.Duration, bool) (*githubrate.Ticket, githubrate.AdmitResult) {
+			if asked++; asked > 1 {
+				return nil, githubrate.AdmitResult{Verdict: githubrate.AtCeiling}
+			}
+			return nil, githubrate.AdmitResult{Verdict: githubrate.NeedProbe}
+		}
+		step := &RepairStep{Publisher: &lanerepair.Publisher{}, CountRetryPace: time.Hour, CountRetryFor: 2 * time.Hour}
+		began := time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		_, err := step.readCountInTime(ctx, &installationReads{admit: unnamedAtFirst}, 101)
+		if waited := time.Since(began); asked != 1 || !errors.Is(err, githubapp.ErrNoAppKey) || waited != time.Minute {
+			t.Errorf("a count to be read again in an hour answered %v after %v, with its limits looked up %d times, want the first try's failure after a minute and one lookup", err, waited, asked)
+		}
+	})
+}

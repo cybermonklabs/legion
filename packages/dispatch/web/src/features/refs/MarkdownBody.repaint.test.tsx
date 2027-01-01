@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { IssueReferenceSummary } from "@legion/contracts";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 // biome-ignore lint/style/noRestrictedImports: the hover-intent site below needs a pointer event user-event cannot send (a pointerType and a relatedTarget).
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
@@ -8,7 +9,6 @@ import { createPortal } from "react-dom";
 import { MemoryRouter } from "react-router-dom";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
-import type { IssueReferenceSummary } from "../../api/types";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import * as readersPlace from "../doc/readers-place";
 import type { AskBlockHost } from "../doc/typed-block-drawing";
@@ -22,6 +22,7 @@ import { closeRefPreview, RefPreviewHost } from "./RefPreview";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 import {
+  MarkdownPortals,
   type PaintMarkdown,
   type PaintMarkdownInSlices,
   useRenderedMarkdown,
@@ -1295,7 +1296,7 @@ function GatedBody({
       <div data-gated-root ref={root} />
       <span data-paint={isPending ? "pending" : "settled"} hidden />
       <span data-shows={isSource ? "source" : "drawing"} hidden />
-      {portals}
+      <MarkdownPortals {...portals} />
     </>
   );
 }

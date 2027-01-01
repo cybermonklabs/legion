@@ -1,10 +1,11 @@
 import { beforeAll, expect, test } from "bun:test";
 import { bindRemoteMarks } from "@legion/proof-editor/roots";
-import { Y } from "@legion/proof-editor/testing";
+import { TextSelection, Y } from "@legion/proof-editor/testing";
 import { settled } from "@legion/test-fixtures/wait";
 import { within } from "@testing-library/react";
+import { artifactVersionUrl } from "../artifacts/version-address";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { createEditor, type StoredMark } from "./editor";
+import { createEditor, type EditorHandle, type StoredMark } from "./editor";
 import { compiledBlockSchema } from "./schema";
 
 beforeAll(async () => {
@@ -201,4 +202,95 @@ test("a document keeps an inline HTML comment byte for byte when another block i
     await handle.destroy();
     root.remove();
   }
+});
+
+const STORED_FILE_ID = "3f0c6f3e-6f0a-4f43-9d7c-0d5c6f1c2b7a";
+
+const OLD_ADDRESSES = [
+  "![by slug](/api/v1/issues/CORE-1/artifacts/shot-png/versions/1)",
+  `![by id](/api/v2/artifacts/${STORED_FILE_ID}/versions/2)`,
+  "[the page](/api/v1/issues/CORE-1/artifacts/shot-png/versions/1)",
+  `[the bytes](/api/v2/artifacts/${STORED_FILE_ID}/versions/2?download=true)`,
+  "[![in a link](https://ci.example.test/run.png)](/api/v1/projects/CORE/artifacts/log/versions/4)",
+  "`/api/v1/issues/CORE-1/artifacts/shot-png/versions/1`",
+];
+
+const OLD_ADDRESS_DOCUMENT = `${OLD_ADDRESSES.join(" ")} end\n`;
+
+async function withOldAddresses(use: (handle: EditorHandle) => void): Promise<void> {
+  const root = document.body.appendChild(document.createElement("div"));
+  const handle = await createEditor(root, {
+    awareness: null,
+    blockSchema: compiledBlockSchema,
+    onAskBlockHosts: () => {},
+    watchPicture: () => () => {},
+    user: { color: "#f59e0b", name: "alice" },
+    ydoc: new Y.Doc(),
+  });
+  try {
+    handle.setMarkdown(OLD_ADDRESS_DOCUMENT);
+    use(handle);
+  } finally {
+    await handle.destroy();
+    root.remove();
+  }
+}
+
+test("a document draws a picture and a link at an old file address by the page's own address", async () => {
+  await withOldAddresses(({ view }) => {
+    const drawn = within(view.dom);
+    expect(drawn.getByAltText("by slug").parentElement).toHaveAttribute(
+      "data-dispatch-doc-picture",
+      "dispatch://CORE-1/artifact/shot-png@v1"
+    );
+    expect(drawn.getByAltText("by id")).toHaveAttribute(
+      "src",
+      artifactVersionUrl(STORED_FILE_ID, 2)
+    );
+    for (const [words, href] of [
+      [drawn.getByText("the page"), "/issues/CORE-1/artifacts/shot-png?v=1"],
+      [drawn.getByText("the bytes"), artifactVersionUrl(STORED_FILE_ID, 2, { download: true })],
+      [drawn.getByAltText("in a link"), "/projects/CORE/documents/log?version=4"],
+    ] as const) {
+      expect(words.closest("a")).toHaveAttribute("href", href);
+    }
+    expect(view.dom.querySelector("code")?.textContent).toBe(
+      "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1"
+    );
+  });
+});
+
+test("an edit beside a picture and a link at an old file address leaves both addresses as stored", async () => {
+  await withOldAddresses((handle) => {
+    const { state } = handle.view;
+    handle.view.dispatch(state.tr.insertText("Now ", 1));
+    handle.view.dispatch(
+      handle.view.state.tr.insertText(" today", handle.view.state.doc.content.size - 1)
+    );
+    expect(handle.getMarkdown()).toBe(`Now ${OLD_ADDRESSES.join(" ")} end today\n`);
+  });
+});
+
+test("a copy of a picture and a link at an old file address pastes the addresses as stored", async () => {
+  await withOldAddresses((handle) => {
+    const { view } = handle;
+    const all = TextSelection.create(view.state.doc, 1, view.state.doc.content.size - 1);
+    const { dom } = view.serializeForClipboard(all.content());
+    view.dispatch(view.state.tr.setSelection(all));
+    view.pasteHTML(dom.innerHTML);
+    const addresses = (markdown: string) => markdown.match(/\/api\/v[^)\s`]+/gu);
+    expect(addresses(handle.getMarkdown())).toEqual(addresses(OLD_ADDRESS_DOCUMENT));
+  });
+});
+
+test("a download link copied out of a comment pastes its address as stored", async () => {
+  const stored = "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1?download=true";
+  const drawn = `${window.location.origin}/issues/CORE-1/artifacts/shot-png?v=1`;
+  await withOldAddresses((handle) => {
+    const { view } = handle;
+    const all = TextSelection.create(view.state.doc, 1, view.state.doc.content.size - 1);
+    view.dispatch(view.state.tr.setSelection(all));
+    view.pasteHTML(`<p>see <a href="${drawn}" data-dispatch-href="${stored}">the file</a> end</p>`);
+    expect(handle.getMarkdown()).toBe(`see [the file](${stored}) end\n`);
+  });
 });

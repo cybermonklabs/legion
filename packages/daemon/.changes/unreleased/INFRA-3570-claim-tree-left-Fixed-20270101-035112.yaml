@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A worker whose issue moved to another tree is launched again after its process died, also when its
+  earlier tree was closed and opened again. The launch check refused it at every try before.
+time: 2027-01-01T03:51:12Z
+custom:
+    Issue: INFRA-3570

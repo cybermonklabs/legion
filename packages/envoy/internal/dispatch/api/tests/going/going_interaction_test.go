@@ -14,11 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func runWritesSeen(t *testing.T, database *store.Store) {
@@ -77,11 +78,11 @@ func TestARunIsAnInteractionNodeWrittenBeforeItsRowInOneTransaction(t *testing.T
 		t.Fatalf("record the run: %v", err)
 	}
 	for _, event := range []going.Event{going.Text("Somebody "), going.Text("did.")} {
-		if _, err := apiMoveGoing.AppendGoingEventForTest(ctx, rig.Database.Pool, run.ID, event); err != nil {
+		if _, err := apigoing.AppendGoingEventForTest(ctx, rig.Database.Pool, run.ID, event); err != nil {
 			t.Fatalf("append %s: %v", event.Name, err)
 		}
 	}
-	if _, err := apiMoveGoing.EndGoingRunForTest(ctx, rig.Database.Pool, run.ID, going.End(2, 0)); err != nil {
+	if _, err := apigoing.EndGoingRunForTest(ctx, rig.Database.Pool, run.ID, going.End(2, 0)); err != nil {
 		t.Fatalf("end the run: %v", err)
 	}
 
@@ -175,7 +176,7 @@ func TestTwoWritersAppendingFramesOfOneRunTakeGaplessSequences(t *testing.T) {
 			defer wait.Done()
 			<-start
 			for frame := range each {
-				sequence, err := apiMoveGoing.AppendGoingEventForTest(ctx, rig.Database.Pool, run.ID, going.Text(fmt.Sprintf("writer %d frame %d ", writer, frame)))
+				sequence, err := apigoing.AppendGoingEventForTest(ctx, rig.Database.Pool, run.ID, going.Text(fmt.Sprintf("writer %d frame %d ", writer, frame)))
 				if err != nil {
 					failed <- fmt.Errorf("writer %d frame %d: %w", writer, frame, err)
 					return
@@ -277,14 +278,12 @@ func TestAFrameOfARunWithNoNodeWritesTheNodeFirst(t *testing.T) {
 	ctx := context.Background()
 	pool := rig.Database.Pool
 	var id string
-	if err := pool.QueryRow(ctx, `
+	facts.RowWithoutFacts(t, pool, &id, `
 		insert into going_requests (author, project, words, ends_at)
 		values ('{"kind":"user","id":"older-pod-asker@example.com"}'::jsonb, 'TEST', 'what did the older pod record?',
 		        now() + make_interval(secs => $1))
 		returning id::text
-	`, contracts.GoingRunWindow.Seconds()).Scan(&id); err != nil {
-		t.Fatalf("record the run as a pod of the release before: %v", err)
-	}
+	`, contracts.GoingRunWindow.Seconds())
 	if _, err := pool.Exec(ctx, `
 		insert into going_events (request_id, sequence, name, data) values ($1::uuid, 1, 'text', '{"text":"First "}'::jsonb)
 	`, id); err != nil {
@@ -294,7 +293,7 @@ func TestAFrameOfARunWithNoNodeWritesTheNodeFirst(t *testing.T) {
 		t.Fatalf("the older pod's run holds a node %t (%v) before this build writes a frame of it", held, err)
 	}
 
-	sequence, err := apiMoveGoing.AppendGoingEventForTest(ctx, pool, id, going.Text("second."))
+	sequence, err := apigoing.AppendGoingEventForTest(ctx, pool, id, going.Text("second."))
 	if err != nil {
 		t.Fatalf("append this build's frame: %v", err)
 	}

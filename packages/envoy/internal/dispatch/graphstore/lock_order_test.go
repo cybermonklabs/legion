@@ -77,6 +77,7 @@ func TestEveryStoreWriteTakesOneLockOrder(t *testing.T) {
 
 type lockOrderFixture struct {
 	database *store.Store
+	writers  *pgxpool.Pool
 	broker   *events.Broker
 	comment  string
 }
@@ -86,7 +87,8 @@ func newLockOrderFixture(t *testing.T) *lockOrderFixture {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	facts.LetRowsDiffer(t, database.Pool)
-	fixture := &lockOrderFixture{database: database, broker: events.NewBroker()}
+	_, writers := storetest.ReopenedWithPool(t, database, func(*pgxpool.Config) {})
+	fixture := &lockOrderFixture{database: database, writers: writers, broker: events.NewBroker()}
 	actor := `{"kind":"user","id":"alice"}`
 	if _, err := database.Pool.Exec(ctx,
 		`insert into projects (key, name, default_assignee) values ($1, 'Graph store', 'alice')`, lockOrderProj); err != nil {
@@ -111,7 +113,7 @@ func newLockOrderFixture(t *testing.T) *lockOrderFixture {
 
 func lockOrderNode(kind, id string) Node {
 	return Node{
-		Kind: kind, ID: id, Supertag: kind,
+		Type: NodeType{kind: kind, supertag: kind}, ID: id,
 		Visibility: VisibilityProject, State: StateLive, Project: lockOrderProj,
 		MadeAt: time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC),
 		MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: NoEvent,
@@ -136,7 +138,7 @@ func (f *lockOrderFixture) storeWrite(ctx context.Context, conn *pgxpool.Conn, n
 	tuples := make([]Tuple, 0, len(nodes))
 	for _, node := range nodes {
 		tuples = append(tuples, Tuple{
-			FromKind: node.Kind, FromID: node.ID, Kind: "part_of", ToKind: "issue", ToID: lockOrderIssue,
+			FromKind: node.Type.Kind(), FromID: node.ID, Kind: LinkPartOf, ToKind: "issue", ToID: lockOrderIssue,
 			At: event.CreatedAt, Who: model.Actor{Kind: "user", ID: "alice"},
 			SourceEvent: event.ID, Asserted: true,
 		})
@@ -149,7 +151,7 @@ func (f *lockOrderFixture) storeWrite(ctx context.Context, conn *pgxpool.Conn, n
 	if err := Write(ctx, tx, written, tuples); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, projectionStatement, f.comment, nodeProjected.Kind, nodeProjected.ID); err != nil {
+	if _, err := tx.Exec(ctx, projectionStatement, f.comment, nodeProjected.Type.Kind(), nodeProjected.ID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -209,7 +211,7 @@ func requireTheLowestNodeIsTakenFirst(t *testing.T, ctx context.Context, f *lock
 		behindLower, behindUpper := waitForTheHolderItWaitsOn(t, ctx, lower, upper, conn, done, "the write given "+given.name)
 		if behindUpper || !behindLower {
 			t.Errorf("the write given %s waits on the upper node %s/%s (%v) rather than on the lower one %s/%s (%v): a write over several nodes takes them in ascending (kind, id)",
-				given.name, pair.upper.Kind, pair.upper.ID, behindUpper, pair.lower.Kind, pair.lower.ID, behindLower)
+				given.name, pair.upper.Type.Kind(), pair.upper.ID, behindUpper, pair.lower.Type.Kind(), pair.lower.ID, behindLower)
 		}
 		releaseLower()
 		releaseUpper()
@@ -355,8 +357,8 @@ func requireEachStepIsWaitedAt(t *testing.T, ctx context.Context, f *lockOrderFi
 		`select node_kind, node_address from comments where id = $1::uuid`, f.comment).Scan(&kind, &address); err != nil {
 		t.Fatalf("read the projection row back: %v", err)
 	}
-	if kind != nodeProjected.Kind || address != nodeProjected.ID {
-		t.Errorf("the comment projects %s/%s, want %s/%s", kind, address, nodeProjected.Kind, nodeProjected.ID)
+	if kind != nodeProjected.Type.Kind() || address != nodeProjected.ID {
+		t.Errorf("the comment projects %s/%s, want %s/%s", kind, address, nodeProjected.Type.Kind(), nodeProjected.ID)
 	}
 }
 
@@ -367,7 +369,7 @@ func holdTheTupleAppend(t *testing.T, ctx context.Context, holder pgx.Tx) {
 		t.Fatalf("fix the id of the write's event: %v", err)
 	}
 	insertTupleRow(t, ctx, holder, Tuple{
-		FromKind: nodeProjected.Kind, FromID: nodeProjected.ID, Kind: "part_of", ToKind: "issue", ToID: lockOrderIssue,
+		FromKind: nodeProjected.Type.Kind(), FromID: nodeProjected.ID, Kind: LinkPartOf, ToKind: "issue", ToID: lockOrderIssue,
 		At: time.Now(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: drawn + 1, Asserted: true,
 	})
 }
@@ -413,7 +415,7 @@ func requireTheNodesBeforeTheTuples(t *testing.T, ctx context.Context, f *lockOr
 		node := lockOrderNode("block", "GRAPH/plan#made-by-"+strings.ToLower(writer.name))
 		node.SourceEvent = event
 		tuple := Tuple{
-			FromKind: node.Kind, FromID: node.ID, Kind: "part_of", ToKind: "issue", ToID: lockOrderIssue,
+			FromKind: node.Type.Kind(), FromID: node.ID, Kind: LinkPartOf, ToKind: "issue", ToID: lockOrderIssue,
 			At: node.MadeAt, Who: node.MadeBy, SourceEvent: event, Asserted: true,
 		}
 		nodeHolder, releaseNode := beginHolder(t, ctx, f.database)
@@ -433,7 +435,7 @@ func requireTheNodesBeforeTheTuples(t *testing.T, ctx context.Context, f *lockOr
 		behindNode, behindTuple := waitForTheHolderItWaitsOn(t, ctx, nodeHolder, tupleHolder, conn, done, writer.name)
 		if behindTuple || !behindNode {
 			t.Errorf("%s waits on the transaction holding its tuple's repeat key (%v) rather than on the one holding its node %s/%s (%v): it appended a tuple before it wrote the node the tuple is about",
-				writer.name, behindTuple, node.Kind, node.ID, behindNode)
+				writer.name, behindTuple, node.Type.Kind(), node.ID, behindNode)
 		}
 		releaseNode()
 		requireQueued(t, tupleHolder, conn, done, writer.name+" past its node row")
@@ -444,11 +446,11 @@ func requireTheNodesBeforeTheTuples(t *testing.T, ctx context.Context, f *lockOr
 		if err := f.database.Pool.QueryRow(ctx, `
 			select (select count(*) from graph_nodes where kind = $1 and id = $2),
 			       (select count(*) from graph_tuples where from_kind = $1 and from_id = $2 and kind = 'part_of' and source_event = $3)`,
-			node.Kind, node.ID, event).Scan(&nodes, &tuples); err != nil {
+			node.Type.Kind(), node.ID, event).Scan(&nodes, &tuples); err != nil {
 			t.Fatalf("read back what %s wrote: %v", writer.name, err)
 		}
 		if nodes != 1 || tuples != 1 {
-			t.Errorf("%s wrote %d rows of node %s/%s and %d of its tuple, want one of each", writer.name, nodes, node.Kind, node.ID, tuples)
+			t.Errorf("%s wrote %d rows of node %s/%s and %d of its tuple, want one of each", writer.name, nodes, node.Type.Kind(), node.ID, tuples)
 		}
 	}
 }
@@ -457,13 +459,13 @@ func insertNodeRow(t *testing.T, ctx context.Context, holder pgx.Tx, node Node) 
 	t.Helper()
 	madeBy, err := json.Marshal(node.MadeBy)
 	if err != nil {
-		t.Fatalf("encode the maker of node %s/%s: %v", node.Kind, node.ID, err)
+		t.Fatalf("encode the maker of node %s/%s: %v", node.Type.Kind(), node.ID, err)
 	}
 	if _, err := holder.Exec(ctx, `
 		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 		values ($1, $2, $3, $4, $5, '{}'::jsonb, $6, $7::jsonb, $8)`,
-		node.Kind, node.ID, node.Supertag, node.Visibility, node.State, node.MadeAt, string(madeBy), node.SourceEvent); err != nil {
-		t.Fatalf("hold the row of node %s/%s: %v", node.Kind, node.ID, err)
+		node.Type.Kind(), node.ID, node.Type.Supertag(), node.Visibility, node.State, node.MadeAt, string(madeBy), node.SourceEvent); err != nil {
+		t.Fatalf("hold the row of node %s/%s: %v", node.Type.Kind(), node.ID, err)
 	}
 }
 
@@ -476,7 +478,7 @@ func insertTupleRow(t *testing.T, ctx context.Context, holder pgx.Tx, tuple Tupl
 	if _, err := holder.Exec(ctx, `
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)`,
-		tuple.FromKind, tuple.FromID, tuple.Kind, tuple.ToKind, tuple.ToID, tuple.At, string(who),
+		tuple.FromKind, tuple.FromID, tuple.Name(), tuple.ToKind, tuple.ToID, tuple.At, string(who),
 		tuple.SourceEvent, tuple.Asserted); err != nil {
 		t.Fatalf("hold the tuple the write appends under event %d: %v", tuple.SourceEvent, err)
 	}
@@ -489,7 +491,7 @@ func requireTheForeignKeyTakesNoRowLock(t *testing.T, ctx context.Context, f *lo
 	lockNodeRow(t, ctx, holder, nodeProjected)
 
 	_, pid, wrote := startPeopleWrite(t, ctx, f.database, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, projectionStatement, f.comment, nodeProjected.Kind, nodeProjected.ID)
+		_, err := tx.Exec(ctx, projectionStatement, f.comment, nodeProjected.Type.Kind(), nodeProjected.ID)
 		return err
 	})
 	requireUnblockedBy(t, ctx, f.database, holder, pid, wrote, "the projection row's write while another transaction holds its node",
@@ -529,12 +531,12 @@ func requireOneChangedByRunBehindTheNodeRow(t *testing.T, ctx context.Context, f
 	if err := f.database.Pool.QueryRow(ctx, `
 		select count(*) from graph_tuples
 		where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = $4 and to_id = $5 and asserted
-	`, marked.Kind, marked.ID, TupleChangedByRun, KindInteraction, run).Scan(&named); err != nil {
+	`, marked.Type.Kind(), marked.ID, TupleChangedByRun, KindInteraction, run).Scan(&named); err != nil {
 		t.Fatalf("count the node's changed_by_run tuples: %v", err)
 	}
 	if named != 1 {
 		t.Fatalf("two writes of %s/%s for run %s appended %d changed_by_run tuples, want 1: the second reads what the node holds once it holds the node's row",
-			marked.Kind, marked.ID, run, named)
+			marked.Type.Kind(), marked.ID, run, named)
 	}
 }
 
@@ -560,14 +562,14 @@ func lockNodeRow(t *testing.T, ctx context.Context, holder pgx.Tx, node Node) {
 	t.Helper()
 	var id string
 	if err := holder.QueryRow(ctx,
-		`select id from graph_nodes where kind = $1 and id = $2 for no key update`, node.Kind, node.ID).Scan(&id); err != nil {
-		t.Fatalf("hold the row of node %s/%s: %v", node.Kind, node.ID, err)
+		`select id from graph_nodes where kind = $1 and id = $2 for no key update`, node.Type.Kind(), node.ID).Scan(&id); err != nil {
+		t.Fatalf("hold the row of node %s/%s: %v", node.Type.Kind(), node.ID, err)
 	}
 }
 
 func startStoreWrite(t *testing.T, ctx context.Context, f *lockOrderFixture, nodes []Node) (*pgxpool.Conn, chan error) {
 	t.Helper()
-	conn, err := f.database.Pool.Acquire(ctx)
+	conn, err := f.writers.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the write: %v", err)
 	}

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll } from "bun:test";
+import { act } from "@testing-library/react";
 
 const APART_PX = 1_000;
 
@@ -18,4 +19,8 @@ export function pressEachControlAtItsOwnPlace(): void {
   };
   beforeAll(() => window.addEventListener("pointerdown", place, true));
   afterAll(() => window.removeEventListener("pointerdown", place, true));
+}
+
+export async function waitOutTheSecondOfANewVersion(): Promise<void> {
+  await act(() => new Promise<void>((resolve) => setTimeout(resolve, 1_050)));
 }

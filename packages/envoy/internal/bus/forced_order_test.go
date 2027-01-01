@@ -469,14 +469,6 @@ func (r *forcedRig) heldSession(t *testing.T, id string) *heldSession {
 	return s
 }
 
-func awaitWaiting(t *testing.T, consumers *SessionConsumers, id string, want int) {
-	t.Helper()
-	waitUntil(t, fmt.Sprintf("the consumer of %s to hold %d waiting pull requests", id, want), func() (bool, string) {
-		waiting := consumerInfo(t, consumers, id).NumWaiting
-		return waiting == want, fmt.Sprintf("it holds %d", waiting)
-	})
-}
-
 // leavePullWaiting leaves a pull request waiting on the session's consumer until the test ends:
 // RestartAtFloor keeps no consumer that has one while messages are unconfirmed. The request names
 // that consumer alone, so it takes nothing that the consumer made in its place delivers.

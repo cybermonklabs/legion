@@ -135,13 +135,14 @@ type SandboxConfig struct {
 }
 
 type MicroVMConfig struct {
-	ComputeClass  string
-	RuntimeClass  string
-	DefaultMemory int
-	StorageClass  string
-	KeepVolume    bool
-	BlockWork     *BlockWorkConfig
-	Metadata      *MetadataConfig
+	ComputeClass    string
+	RuntimeClass    string
+	DefaultMemory   int
+	StorageClass    string
+	KeepVolume      bool
+	KeepVolumeLimit *int
+	BlockWork       *BlockWorkConfig
+	Metadata        *MetadataConfig
 }
 
 type BlockWorkConfig struct {
@@ -178,6 +179,10 @@ func (c SandboxConfig) VirtualWorkspace(issue, repo string) bool {
 	}
 	return slices.Contains(v.Issues, issue) ||
 		slices.ContainsFunc(v.Repositories, func(named string) bool { return strings.EqualFold(named, repo) })
+}
+
+func (c SandboxConfig) selectsVirtual() bool {
+	return c.Virtual != nil && len(c.Virtual.Issues)+len(c.Virtual.Repositories) > 0
 }
 
 func (c SandboxConfig) runsInMicroVM(issue string) bool {
@@ -477,10 +482,10 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 		return nil, errors.New("unknown key runtime.kubernetes.role_profiles: an issue pod's reservation is runtime.kubernetes.resources.issue, its cpu and memory limits with optional lower cpu_request and memory_request, and a field absent there takes the daemon's default")
 	}
 	if fields["gateway"] != nil {
-		return nil, errors.New("runtime.kubernetes.gateway was removed (LEGION-270): configure pods with runtime.kubernetes.pod (docs/kubernetes/operator-configuration.md, Operator configuration)")
+		return nil, errors.New("runtime.kubernetes.gateway was removed (LEGION-270): configure pods with runtime.kubernetes.pod")
 	}
 	if namesKey(value, "skills_repository") {
-		return nil, errors.New("runtime.kubernetes.skills_repository was removed: a role installs its skills with Oh My Pi's own commands in runtime.kubernetes.setup (docs/kubernetes/configuration.md, Configuration); delete the key")
+		return nil, errors.New("runtime.kubernetes.skills_repository was removed: a role installs its skills with Oh My Pi's own commands in runtime.kubernetes.setup; delete the key")
 	}
 	block := &Kubernetes{IssueVolume: defaultIssueVolume}
 	if block.Namespace, err = requiredString(fields["namespace"], kubernetesKey+".namespace", ""); err != nil {
@@ -1057,6 +1062,9 @@ func readMicroVM(value *yaml.Node, storageClass string) (*MicroVMConfig, error) 
 			return nil, fmt.Errorf("%s.keep_volume must be true or false", microVMKey)
 		}
 	}
+	if block.KeepVolumeLimit, err = readKeepVolumeLimit(fields["keep_volume_limit"], block.KeepVolume); err != nil {
+		return nil, err
+	}
 	if work := fields["block_work"]; work != nil {
 		const key = microVMKey + ".block_work"
 		if work.Kind != yaml.MappingNode {
@@ -1096,6 +1104,21 @@ func readMicroVM(value *yaml.Node, storageClass string) (*MicroVMConfig, error) 
 		return nil, err
 	}
 	return block, nil
+}
+
+func readKeepVolumeLimit(value *yaml.Node, keep bool) (*int, error) {
+	const key = microVMKey + ".keep_volume_limit"
+	limit, err := readInt(value, key)
+	if err != nil || limit == nil {
+		return nil, err
+	}
+	if *limit < 0 {
+		return nil, fmt.Errorf("%s must be a non-negative integer", key)
+	}
+	if !keep {
+		return nil, fmt.Errorf("%s limits kept volumes and needs %s.keep_volume: true", key, microVMKey)
+	}
+	return limit, nil
 }
 
 func readMetadata(value *yaml.Node) (*MetadataConfig, error) {
@@ -2348,6 +2371,9 @@ func checkPodReachable(cfg Config) error {
 	}
 	for _, raw := range cfg.NatsURLs {
 		addresses = append(addresses, struct{ key, value string }{"nats_urls", raw})
+	}
+	for _, raw := range cfg.NativeNatsURLs {
+		addresses = append(addresses, struct{ key, value string }{"native_nats_urls", raw})
 	}
 	for _, address := range addresses {
 		parsed, err := url.Parse(address.value)

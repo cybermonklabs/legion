@@ -432,8 +432,8 @@ function lastIndexBy(samples: readonly Sample[], until: number): number {
 async function pressRewrite(page: Page, askId: string): Promise<void> {
   const answered = page.waitForResponse(
     (response) =>
-      response.request().method() === "POST" &&
-      new URL(response.url()).pathname === `/api/v2/asks/${askId}/rewrites`
+      response.request().method() === "PUT" &&
+      new URL(response.url()).pathname === `/api/v2/asks/${askId}/rewrite`
   );
   await page.keyboard.press("r");
   expect((await answered).status()).toBe(202);
@@ -444,7 +444,7 @@ function countStreams(page: Page, askId: string): () => number {
   page.on("request", (request) => {
     if (
       request.method() === "GET" &&
-      new URL(request.url()).pathname === `/api/v2/asks/${askId}/rewrites/stream`
+      new URL(request.url()).pathname === `/api/v2/asks/${askId}/rewrite`
     )
       reads += 1;
   });
@@ -521,6 +521,12 @@ test("the per-frame rule passes a smooth draft and fails a shrink or a jump", ()
   });
   expect(stationaryWindow(boundary.slice(0, -1), 2)).toEqual({ lo: 1, hi: 3 });
   expect(stationaryWindow(boundary, 2)).toEqual({ lo: 1, hi: 3 });
+  const short = boundary
+    .slice(0, 4)
+    .map((sample, index) => (index === 3 ? { ...sample, t: 8_291.3 } : sample));
+  expect(() => stationaryWindow(short, 2)).toThrow(
+    /the interval after the saved wording spans at least 300 ms/
+  );
 });
 
 test("one change of the drawing's height starts one ease, not two", () => {

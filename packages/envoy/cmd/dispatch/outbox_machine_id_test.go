@@ -134,7 +134,7 @@ func TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID(t *testin
 			}
 			proxy := testnats.StartProxy(t, server.URL())
 			inbox, window := outboxReplies(row.machine, row.window)
-			path, err := dialOutbox([]string{proxy.URL()}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)), inbox, nil)
+			path, err := dialOutbox([]string{proxy.URL()}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)), inbox, nil, envoybustest.WithLogger(envoybustest.Logger(t)))
 			if err != nil {
 				t.Fatalf("dial the outbox's reply path: %v", err)
 			}
@@ -158,20 +158,27 @@ func TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID(t *testin
 			sent("the lane of 20 events sent")
 			replies := repliesOf(t, admin, sends, lane)
 			batches := fastBatchesOf(t, inbox, replies)
-			response := httptest.NewRecorder()
-			startup.met.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-			handed := strings.Contains(response.Body.String(), "envoy_dispatch_outbox_windows_total{")
+			counted := func() (bool, bool) {
+				response := httptest.NewRecorder()
+				startup.met.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+				found := strings.Contains(response.Body.String(), "envoy_dispatch_outbox_windows_total{")
+				return found, found
+			}
+			handed, _ := counted()
+			if row.batched {
+				testwait.Until(t, "the run handed to the bus as a batch counted, which follows the mark of its last event", counted)
+			}
 			switch {
-			case len(replies) != 40:
-				t.Fatalf("the lane went in %d sends, want 40", len(replies))
+			case len(replies) != 20:
+				t.Fatalf("the lane went in %d sends, want 20", len(replies))
 			case !row.batched && (len(batches) != 0 || handed):
 				t.Fatalf("the lane went in batches %v, a run handed to the bus as a batch %t; want each publish alone", batches, handed)
-			case row.batched && (!slices.Equal(slices.Collect(maps.Values(batches)), []int{40}) || !handed):
-				t.Fatalf("the lane went in batches %v, want one fast batch of 40", batches)
+			case row.batched && !slices.Equal(slices.Collect(maps.Values(batches)), []int{20}):
+				t.Fatalf("the lane went in batches %v, want one fast batch of 20", batches)
 			}
 			body := httptest.NewRecorder()
 			dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{outbox: path},
-				startup.outboxPublisher, nil, "", nil, nil, issuers{}, nil).ServeHTTP(body, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+				startup.outboxPublisher, nil, "", nil, issuers{}, nil).ServeHTTP(body, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 			if want := fmt.Sprintf(`"outbox_one_at_a_time":%t`, !row.batched); !strings.Contains(body.Body.String(), want) {
 				t.Fatalf("/healthz %s = %s, want %s", row.name, body.Body, want)
 			}
@@ -193,7 +200,7 @@ func TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID(t *testin
 		}
 		stored := streamBySubject(t, server.AdminURL)
 		held, after := fmt.Sprint(written[len(written)-2].ID), fmt.Sprint(written[len(written)-1].ID)
-		if first := stored[issueSubjectsOf("T-1")[0]]; !slices.Contains(first, held) {
+		if first := stored[issueSubjectOf("T-1")]; !slices.Contains(first, held) {
 			t.Fatalf("setup: the process %s did not send event %s, whose answer it was to lose", row.name, held)
 		}
 		for subject, ids := range stored {
@@ -242,9 +249,9 @@ func TestADispatchWithoutAMachineIDServesUnderAGrantWithoutItsInbox(t *testing.T
 	sent("the lane of 20 events sent")
 	requireStoredOnceInOrder(t, server.AdminURL, "T-1", append(written, lane...))
 	replies := repliesOf(t, admin, sends, lane)
-	if len(replies) != 40 || slices.ContainsFunc(replies, func(reply string) bool {
+	if len(replies) != 20 || slices.ContainsFunc(replies, func(reply string) bool {
 		return !strings.HasPrefix(reply, natsgo.InboxPrefix) || strings.HasSuffix(reply, fastBatchReplySuffix)
 	}) {
-		t.Fatalf("the lane was answered on %v, want 40 publishes answered one by one under %s", replies, natsgo.InboxPrefix)
+		t.Fatalf("the lane was answered on %v, want 20 publishes answered one by one under %s", replies, natsgo.InboxPrefix)
 	}
 }

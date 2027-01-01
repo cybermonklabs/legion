@@ -241,8 +241,8 @@ func TestScopedAdmissionMismatchStillReportsAConfirmedGonePodsStorage(t *testing
 				t.Fatalf("fixture identity pod=%q read=%t absent=%t failed=%t terminating=%t", pod, read, tc.gone, tc.failed, tc.terminating)
 			}
 			_, groups := rig.sup.podUpdateGroups(rig.snapshot())
-			if lost := unansweredRoundWorkers(groups[podUpdateIssue], podUpdateRound); len(lost) != 1 || lost[0].Token != token {
-				t.Fatalf("fixture has no unanswered pod work to report: %+v", lost)
+			if lost := roundWorkers(groups[podUpdateIssue], podUpdateRound); len(lost) != 1 || lost[0].Token != token {
+				t.Fatalf("fixture has no role in the pod to report: %+v", lost)
 			}
 			if tc.foreign {
 				rig.s.plan.enqueue = (&workflowRuntime{pool: rig.pool, records: rig.records, dispatchProject: "EXAMPLE", log: rig.log}).enqueueOutbox
@@ -264,9 +264,9 @@ func TestScopedAdmissionMismatchStillReportsAConfirmedGonePodsStorage(t *testing
 						found, held.UpdateRound, held.UpdateOpenedAt, held.UpdateSignalledAt, err)
 				}
 				_, groups := rig.sup.podUpdateGroups(rig.snapshot())
-				lost := unansweredRoundWorkers(groups[podUpdateIssue], podUpdateRound)
+				lost := roundWorkers(groups[podUpdateIssue], podUpdateRound)
 				if len(lost) != 1 || lost[0].Token != token {
-					t.Errorf("the failed enqueue erased the unanswered work evidence: %+v", lost)
+					t.Errorf("the failed enqueue erased the role in the pod: %+v", lost)
 				}
 			}
 
@@ -1321,7 +1321,13 @@ func TestScopedUnavailableRoundReportsStorageAndOriginalCheckoutBeforeSettling(t
 		t.Run(tc.name, func(t *testing.T) {
 			unanswered := readyWorker(role)
 			unanswered.round, unanswered.reasons, unanswered.repository = podUpdateRound, podUpdateDrift, podUpdateRepo
-			rig := newPodUpdateRig(t, unanswered).restart()
+			held := newHeldRoundPost(mustClaimToken(t, podUpdateIssue, role))
+			var opts podUpdateRigOptions
+			if tc.unread {
+				opts.beforeDecision = held.before
+			}
+			rig := newPodUpdateRigWith(t, opts, unanswered).restart()
+			t.Cleanup(held.let)
 			token := rig.tokens[role]
 			keepPodUpdateCodexAdmission(t, rig.s, podUpdateIssue)
 			setPodUpdateCodexIssues(t, rig.s, podUpdateIssue)
@@ -1389,6 +1395,10 @@ func TestScopedUnavailableRoundReportsStorageAndOriginalCheckoutBeforeSettling(t
 				}
 				newPodUpdateRoute(t, rig.s, rig.sup, rig.log).refused(podUpdateIssue, http.StatusConflict, wantCode)
 				rig.settleAll()
+			} else if tc.unread {
+				rig.tick()
+				held.let()
+				rig.awaitPostedOf(token, "the machine of "+string(token))
 			} else {
 				rig.sweepsSettled(1)
 			}
@@ -1429,7 +1439,8 @@ func TestScopedUnavailableRoundReportsStorageAndOriginalCheckoutBeforeSettling(t
 			}
 			seen, found := cluster.controllerSandboxPodOf(name)
 			if !found || seen.uid != podUpdatePod || cluster.diskID(name) != disk || rt.due || rt.err != nil || len(rig.replacements()) != 0 || rig.replacementRecords() != 0 {
-				t.Fatal("the recovery reconciliation affected the original pod or disk, or attempted a replacement")
+				t.Fatalf("the recovery reconciliation affected the original pod or disk, or attempted a replacement: pod found=%t uid=%q (want %q), disk %q (want %q), replacement due=%t error=%v, fake replacements=%d, replacement records=%d",
+					found, seen.uid, podUpdatePod, cluster.diskID(name), disk, rt.due, rt.err, len(rig.replacements()), rig.replacementRecords())
 			}
 			cluster.requireServed(t)
 		})

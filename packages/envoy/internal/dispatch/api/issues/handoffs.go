@@ -12,10 +12,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -72,7 +74,7 @@ func (s *Server) recordHandoffInput(w http.ResponseWriter, r *http.Request, call
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, handoff)
+	routing.WriteJSON(w, http.StatusCreated, handoff)
 }
 
 func HandoffBodyText(body *string) (string, error) {
@@ -111,14 +113,13 @@ func (s *Server) recordHandoff(ctx context.Context, issueKey, phase, body string
 	if err := s.RefuseMissingIssueOnPool(ctx, issueKey); err != nil {
 		return model.HandoffSummary{}, err
 	}
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return s.RequireOpenOwner(ctx, tx, core.IssueOwner(issueKey))
+	})
 	if err != nil {
 		return model.HandoffSummary{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := s.RequireOpenOwner(ctx, tx, core.IssueOwner(issueKey)); err != nil {
-		return model.HandoffSummary{}, err
-	}
 	handoff, err := insertHandoff(ctx, tx, issueKey, phase, body, actor, stepSession)
 	if err != nil {
 		return model.HandoffSummary{}, err
@@ -145,11 +146,11 @@ func insertHandoff(ctx context.Context, tx pgx.Tx, issueKey, phase, body string,
 	if err != nil {
 		return model.HandoffSummary{}, err
 	}
-	return core.ScanHandoff(tx.QueryRow(ctx, `
+	return legionkit.ScanHandoff(tx.QueryRow(ctx, `
 		insert into handoffs (issue_key, phase, version, body, author, step_session)
 		select $1::text, $2::text, coalesce(max(version), 0) + 1, $3::text, $4::jsonb, $5::text
 		from handoffs where issue_key = $1::text and phase = $2::text
-		returning `+core.HandoffColumns, issueKey, phase, body, author, stepSession))
+		returning `+legionkit.HandoffColumns, issueKey, phase, body, author, stepSession))
 }
 
 func (s *Server) listHandoffs(w http.ResponseWriter, r *http.Request) {
@@ -159,18 +160,18 @@ func (s *Server) listHandoffs(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, handoffs)
+	routing.WriteJSON(w, http.StatusOK, handoffs)
 }
 
 func (s *Server) readHandoffSummaries(ctx context.Context, key string) ([]model.HandoffSummary, error) {
 	var handoffs []model.HandoffSummary
-	err := s.InReadSnapshot(ctx, func(tx pgx.Tx) error {
+	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		ctx, _, err := core.SnapshotViewerOf(ctx, tx)
 		if err != nil {
 			return err
 		}
 		rows, err := tx.Query(ctx, `
-			select `+core.HandoffColumns+`
+			select `+legionkit.HandoffColumns+`
 			from handoffs
 			where issue_key = $1
 			order by created_at desc, phase, version desc
@@ -179,7 +180,7 @@ func (s *Server) readHandoffSummaries(ctx context.Context, key string) ([]model.
 			return err
 		}
 		handoffs, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.HandoffSummary, error) {
-			return core.ScanHandoff(row)
+			return legionkit.ScanHandoff(row)
 		})
 		if err != nil {
 			return err
@@ -199,8 +200,8 @@ func (s *Server) getLatestHandoff(w http.ResponseWriter, r *http.Request) {
 		writeHandoffPhaseError(w, r, phase)
 		return
 	}
-	s.WriteHandoff(w, r, fmt.Sprintf("issue %s has no %s handoff", issueKey, phase), `
-		select `+core.HandoffColumns+`, body
+	legionkit.Of(s.Server).WriteHandoff(w, r, fmt.Sprintf("issue %s has no %s handoff", issueKey, phase), `
+		select `+legionkit.HandoffColumns+`, body
 		from handoffs
 		where issue_key = $1 and phase = $2
 		order by version desc

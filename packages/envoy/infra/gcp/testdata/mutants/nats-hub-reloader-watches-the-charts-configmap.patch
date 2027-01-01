@@ -1,0 +1,41 @@
+# nats-hub-reloader-watches-the-charts-configmap: the reloader of a server with accounts also watches the chart's nats.conf, which every deploy writes, so each roll reloads the servers that it has not reached, with the same file.
+# package: ./infra/gcp/
+# must fail: TestHubFileCertificate
+# must fail: TestHubFileAccounts
+--- a/packages/envoy/infra/gcp/clusteredhub_file.go
++++ b/packages/envoy/infra/gcp/clusteredhub_file.go
+@@ -99,6 +99,10 @@
+ 					"name":  pulumi.String(s.fileConfigMap),
+ 					"items": pulumi.Array{pulumi.Map{"key": pulumi.String(clusteredHubAuthConf), "path": pulumi.String(clusteredHubAuthConf)}},
+ 				}},
++				pulumi.Map{"configMap": pulumi.Map{
++					"name":  pulumi.String(hubfile.SharedConfigMapName(s.name)),
++					"items": pulumi.Array{pulumi.Map{"key": pulumi.String(clusteredHubNatsConf), "path": pulumi.String("chart")}},
++				}},
+ 				pulumi.Map{"downwardAPI": pulumi.Map{"items": pulumi.Array{pulumi.Map{
+ 					"path":     pulumi.String(clusteredHubNatsConf),
+ 					"fieldRef": pulumi.Map{"fieldPath": pulumi.String("metadata.annotations['" + clusteredHubNatsConfAnnotation + "']")},
+--- a/packages/envoy/infra/gcp/clusteredhub_kube.go
++++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
+@@ -487,6 +487,13 @@
+ 	if websocket != nil {
+ 		config["websocket"] = websocket
+ 	}
++	watched := pulumi.Array{}
++	if s.fileConfigMap != "" {
++		watched = pulumi.Array{
++			pulumi.Map{"op": pulumi.String("add"), "path": pulumi.String("/args/-"), "value": pulumi.String("-config")},
++			pulumi.Map{"op": pulumi.String("add"), "path": pulumi.String("/args/-"), "value": pulumi.String("/etc/nats-config/chart")},
++		}
++	}
+ 	maps.Copy(container, pulumi.Map{
+ 		"startupProbe": pulumi.Map{
+ 			"periodSeconds": pulumi.Int(10), "failureThreshold": pulumi.Int(int(core.NATSStoreStartup / (10 * time.Second))),
+@@ -504,6 +511,7 @@
+ 		"reloader": pulumi.Map{
+ 			"image": pulumi.Map{"fullImageName": pulumi.String(s.images.reloader)},
+ 			"merge": pulumi.Map{"resources": chartResources(clusteredHubReloaderCPU, clusteredHubReloaderMemory)},
++			"patch": watched,
+ 		},
+ 		"promExporter": pulumi.Map{
+ 			"enabled":    pulumi.Bool(true),

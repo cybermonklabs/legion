@@ -12,12 +12,14 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -26,12 +28,15 @@ import (
 
 func TestAnOpenSocketClosesOnceItsWorkflowsTokenLostItsProject(t *testing.T) {
 	t.Parallel()
-	holdOpenSocketsToALoss(t, lossNamed(t, "a workflow's named token"))
+	holdOpenSocketsToALoss(t, lossNamed(t, "a workflow's named token").of(apitest.PrivateTestProject))
 }
 
-func TestAnOpenSocketClosesOnceItsClusterAccountsTokenLostItsProject(t *testing.T) {
+func TestAnOpenSocketClosesOnceItsPersonsTokenLostOneOfTwoProjects(t *testing.T) {
 	t.Parallel()
-	holdOpenSocketsToALoss(t, lossNamed(t, "a cluster account's named token"))
+	holdOpenSocketsToALoss(t, projectLoss{
+		answer: personsToken(apitest.ListedPerson, cipheroauth.ProjectScopePerson),
+		listed: []string{apitest.BrokerTestProject, apitest.PrivateTestProject}, lost: []string{apitest.PrivateTestProject},
+	})
 }
 
 type lossSockets struct {
@@ -64,7 +69,7 @@ func roomText(peer *docstest.Peer) string {
 
 func holdOpenSocketsToALoss(t *testing.T, loss projectLoss) {
 	t.Helper()
-	const check = api.RoomReadIntervalForTest / 3
+	const check = requestkit.RoomReadIntervalForTest / 3
 	const losing, keeping = "a-token-that-loses-its-project", "a-token-that-keeps-its-project"
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
@@ -75,7 +80,6 @@ func holdOpenSocketsToALoss(t *testing.T, loss projectLoss) {
 	server := httptest.NewServer(rig.Handler)
 	testcleanup.Add(t, server.Close)
 
-	loss = loss.of(apitest.PrivateTestProject)
 	answer := loss.answer(rig.Caller.Jkt)
 	answer.ValidFor = new(int64(check / time.Second))
 	document := rig.Private.Document
@@ -130,7 +134,7 @@ func holdOpenSocketsToALoss(t *testing.T, loss projectLoss) {
 			t.Errorf("the live socket brought a private event after the loss: %s", frame)
 		}
 	}
-	if text := roomText(sockets[losing].room); strings.Contains(text, "Written after the loss") {
+	if text := apitest.RenderDocument(t, sockets[losing].room.Doc); strings.Contains(text, "Written after the loss") {
 		t.Errorf("the document socket brought an update of the private document after the loss: %s", text)
 	}
 }

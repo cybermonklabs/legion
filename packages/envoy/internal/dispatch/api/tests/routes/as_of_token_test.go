@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -166,11 +167,11 @@ func cutClassOf(credential *model.Credential, route core.ApiRouteForTest) string
 		return cutLacksAScope
 	case entry.AsOf == core.AsOfAnswersForTest:
 		return cutAnswersAsOf
-	case name == api.AsOfMemberReadsRowForTest || name == api.AsOfMemberReadsV2RowForTest:
+	case name == requestkit.AsOfMemberReadsRowForTest || name == requestkit.AsOfMemberReadsV2RowForTest:
 		return cutReadsOfAMember
 	case route.CallerIntrospection:
 		return cutAnswersThePresent
-	case name == access.AsOfCallerRowForTest || name == api.AsOfCallerV2RowForTest:
+	case name == access.AsOfCallerRowForTest || name == requestkit.AsOfCallerV2RowForTest:
 		return cutNamesTheCaller
 	default:
 		return cutHoldsNoPast
@@ -178,7 +179,7 @@ func cutClassOf(credential *model.Credential, route core.ApiRouteForTest) string
 }
 
 func missingCallerScope(credential *model.Credential, route core.ApiRouteForTest) string {
-	for _, scope := range api.CallerRuleScopesForTest(route.Caller) {
+	for _, scope := range requestkit.CallerRuleScopesForTest(route.Caller) {
 		if !credential.Holds(scope) {
 			return scope
 		}
@@ -195,7 +196,10 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 	const token = "a-cut-token-walking-the-table"
 	credential := testserver.SayCutToken(t, rig, caller, token, cut)
 	table := apptest.ReadOnlyTable()
-	mounted := len(api.ServerRouteIndexForTest(rig.Served)) + len(api.ServerRouteIndexV2ForTest(rig.Served))
+	if mounted := api.ServerMountedRoutesForTest(rig.Served); len(table) != mounted {
+		t.Fatalf("the table holds %d routes, want every one of the %d the server mounts", len(table), mounted)
+	}
+	table = core.RoutesAndEntries(table)
 	// The chain that every row shares answers a cut token, so one row of each class and API version
 	// stands for its class under each as_of that the token may send.
 	samples := map[string]core.ApiRouteForTest{}
@@ -213,7 +217,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 		{name: "an as_of that is no time", asOf: apitest.MalformedAsOf},
 	} {
 		t.Run(pass.name, func(t *testing.T) {
-			query, rows, want := "", table, mounted
+			query, rows, want := "", table, len(table)
 			if pass.asOf != "" {
 				query = "?" + url.Values{core.AsOfParameterForTest: {pass.asOf}}.Encode()
 				rows, want = slices.Collect(maps.Values(samples)), len(samples)
@@ -223,9 +227,9 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 				name := route.Method + " " + route.Pattern
 				recorder := &apitest.CutRecorder{}
 				route.Handler = recorder.Handler
-				if name == access.AsOfCallerRowForTest || name == api.AsOfCallerV2RowForTest {
+				if name == access.AsOfCallerRowForTest || name == requestkit.AsOfCallerV2RowForTest {
 					own := api.ServerWhoamiFuncForTest(rig.Served)
-					if name == api.AsOfCallerV2RowForTest {
+					if name == requestkit.AsOfCallerV2RowForTest {
 						own = api.ServerGetMeV2FuncForTest(rig.Served)
 					}
 					route.Handler = func(w http.ResponseWriter, r *http.Request) {
@@ -265,7 +269,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 						t.Errorf("%s answers as_of, and its %s header is %q, want the token's cut %s", name, contracts.DispatchAsOfHeader, named, cut)
 					}
 					answered++
-				case pass.asOf != "" && (class == cutAnswersThePresent || class == cutReadsOfAMember || name == api.AsOfCallerV2RowForTest):
+				case pass.asOf != "" && (class == cutAnswersThePresent || class == cutReadsOfAMember || name == requestkit.AsOfCallerV2RowForTest):
 					unknownKey := apicode.QueryKeyUnknown.Name()
 					if refusal := apitest.GateRefusalOf(response); len(recorder.Runs) != 0 || response.Code != http.StatusBadRequest || refusal.Code != unknownKey {
 						t.Errorf("%s declares no as_of, and answered %d %s with %d handler runs, want 400 %s and none",
@@ -302,7 +306,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 				walked++
 			}
 			if walked == 0 || walked != want {
-				t.Fatalf("walked %d rows, want %d: every row the server mounts, or one of each class", walked, want)
+				t.Fatalf("walked %d rows, want %d: every row of the table, or one of each class", walked, want)
 			}
 			t.Logf("walked %d of the table's rows (test hooks in): %d answered at the token's cut %s or named it, %d answered with no cut, %d refused %s, %d refused %s, %d refused by their scopes, %d refused as_of as a key they do not declare",
 				walked, answered, cut, present, refused, contracts.DispatchAsOfTokenNotServed, readOnly, contracts.DispatchReadOnlyToken, scopes, undeclared)
@@ -314,7 +318,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 // read-only token that carries a cut are each 403 AS_OF_TOKEN_NOT_SERVED naming the cut and the
 // socket, and no socket opens: a socket delivers the present as it changes, so it holds no past
 // answer. The token is sent through each socket's own chain (liveSocketHandler,
-// documentSocketHandler), with the socket replaced by a counter, which shows the socket never
+// DocumentSocketHandler), with the socket replaced by a counter, which shows the socket never
 // opens, and through the mounted server, which shows the refusal is what a client is answered. The
 // control is the same broker-issued token with no cut: both sockets then answer 403
 // READ_ONLY_TOKEN instead, so the cut decides which refusal the caller receives.

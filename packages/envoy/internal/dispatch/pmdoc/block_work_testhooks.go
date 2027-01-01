@@ -7,6 +7,7 @@ import "sync/atomic"
 var (
 	blockWork atomic.Pointer[func(bytes int)]
 	readBacks atomic.Pointer[func(bytes int)]
+	partReads atomic.Pointer[func(bytes int)]
 )
 
 func countBlockWork(bytes int) { countWork(&blockWork, bytes) }
@@ -23,6 +24,8 @@ func (c *renderCounts) countRendered(bytes int) {
 }
 
 func countReadBack(bytes int) { countWork(&readBacks, bytes) }
+
+func countPartRead(bytes int) { countWork(&partReads, bytes) }
 
 func countWork(counter *atomic.Pointer[func(bytes int)], bytes int) {
 	if report := counter.Load(); report != nil {
@@ -42,9 +45,18 @@ func CountBlockWorkForTest(report func(bytes int)) (stop func()) {
 }
 
 // CountReadBacksForTest calls report with the bytes of Markdown of each whole document that this
-// process parses to compare it with the document it was written from, until stop is called. It
-// counts for the whole process, as CountBlockWorkForTest does.
+// process parses to compare it with the document it was written from, or to measure it, until stop
+// is called. It counts for the whole process, as CountBlockWorkForTest does.
 func CountReadBacksForTest(report func(bytes int)) (stop func()) {
 	previous := readBacks.Swap(&report)
 	return func() { readBacks.Store(previous) }
+}
+
+// CountPartReadsForTest calls report with the bytes of Markdown of each part of a document that this
+// process parses in place of the whole, to compare the blocks that an edit changed with what they
+// were written from or to count them, until stop is called. It counts for the whole process, as
+// CountBlockWorkForTest does.
+func CountPartReadsForTest(report func(bytes int)) (stop func()) {
+	previous := partReads.Swap(&report)
+	return func() { partReads.Store(previous) }
 }

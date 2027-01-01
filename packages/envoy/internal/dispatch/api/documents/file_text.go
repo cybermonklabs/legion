@@ -9,7 +9,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -18,7 +19,7 @@ import (
 
 const (
 	fileTextFreshGap   = 250 * time.Millisecond
-	fileTextBacklogGap = core.SearchItemsWorkerGap
+	fileTextBacklogGap = searchkit.SearchItemsWorkerGap
 
 	fileTextBacklogItemWait = 2 * time.Minute
 
@@ -55,9 +56,10 @@ type FileTextWakes struct {
 // of its own last file's items, for two minutes at most, since an item that cannot be written stays
 // queued, and ends the turn every process's backlog lane shares a pause
 // ahead, 30 s for each MiB of text it wrote (store.RunFileTextBacklogTurn). The worker writes a
-// file's item under the lock every search write waits for and holds it in proportion to the text,
-// about 1.3 s for 1 MiB of a service log on a quiet pod of two CPUs and 3 s on a busy one, so the
-// pause keeps thousands of old files to under a tenth of that lock's time.
+// file's item under the lock every search write waits for and holds it in proportion to the text:
+// one to three seconds for each MiB of prose or of a log (about 1.3 s for 1 MiB of a service log
+// on a quiet pod of two CPUs and 3 s on a busy one), and longer where no two words are alike. So
+// the pause keeps thousands of old files to under a tenth of that lock's time.
 //
 // The backlog lane runs only while every live process serves commit (processes.EveryLiveServes),
 // and at its start and after each change of the registry's members it first owes, with
@@ -75,7 +77,7 @@ type FileTextWakes struct {
 func RunFileTextExtractor(ctx context.Context, database *store.Store, objects files.Store, commit string, wakes FileTextWakes) { // kept for one release: file-search-roll-repair
 	// kept for one release: file-search-roll-repair
 	extractor := &fileTextExtractor{database: database, open: fileObjectOpener(objects), commit: commit, clock: clock.Real()}
-	var lanes sync.WaitGroup
+	var lanes duty.Work
 	// kept for one release: file-search-roll-repair
 	for _, lane := range []duty.WokenLoop{extractor.fresh(wakes.Fresh), extractor.backlog(ctx, wakes.Backlog, wakes.Membership)} {
 		lanes.Go(func() { duty.RunWoken(ctx, lane) })
@@ -108,7 +110,7 @@ func (e *fileTextExtractor) lanesSince(ctx context.Context) (time.Time, error) {
 }
 
 func (e *fileTextExtractor) loop(lane string, wake <-chan struct{}, gap time.Duration, pass func(context.Context) (time.Time, error)) duty.WokenLoop {
-	retry := duty.Backoff{First: core.SearchItemsWorkerRetry, Max: core.SearchItemsWorkerRetryMax}
+	retry := duty.Backoff{First: searchkit.SearchItemsWorkerRetry, Max: searchkit.SearchItemsWorkerRetryMax}
 	return duty.WokenLoop{Wake: wake, MinGap: gap, Clock: e.clock, Pass: func(ctx context.Context) time.Time {
 		next, err := pass(ctx)
 		if err == nil || ctx.Err() != nil {

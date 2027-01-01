@@ -386,6 +386,55 @@ func TestK3OutageWithholdsOnlyTaggedSecrets(t *testing.T) {
 	}
 }
 
+func TestASecretReadOfANamedProjectKeepsItsHourDuringADispatchOutage(t *testing.T) {
+	t.Parallel()
+	m, enr, key, dispatch := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
+	dispatch.SetMemberKind(fixtureOperator, projectaccess.MemberFull)
+	nameProjects(t, m, enr, teamProject)
+	answered := time.Now().UTC().Truncate(time.Microsecond)
+	processAt := func(age time.Duration) *projectaccess.Client {
+		client := newKeptProcess(dispatch, m.Store).client
+		now := answered.Add(age)
+		client.UseClock(func() time.Time { return now })
+		return client
+	}
+
+	m.Projects = processAt(0)
+	_, grantID := grantOf(t, m, enr, key, "read it", "TEAM_TOKEN")
+	if release, err := m.Values(t.Context(), grantID, enr, ReleaseCall{}); err != nil || release.Values["TEAM_TOKEN"] != "team-v1" {
+		t.Fatalf("Values(TEAM_TOKEN) while Dispatch answers = %v, %v; want team-v1", release.Values, err)
+	}
+	awaitKept(t, m)
+	if state, found, err := m.Store.KeptProjectStanding(t.Context(), "", teamProject); err != nil || !found || state.Visibility != projectaccess.VisibilityPublic || !state.Visible || !state.AskedAt.Equal(answered) {
+		t.Fatalf("TEAM's kept state while Dispatch answers = %+v (found %t), %v; want public and visible, asked at %v", state, found, err, answered)
+	}
+	if member, found, err := m.Store.KeptMemberKind(t.Context(), fixtureOperator); err != nil || !found || member.Kind != projectaccess.MemberFull || member.AsOf.IsZero() {
+		t.Fatalf("%s's kept member kind while Dispatch answers = %+v (found %t), %v; want full, with its date", fixtureOperator, member, found, err)
+	}
+	dispatch.SetDown(true)
+	t.Cleanup(func() { dispatch.SetDown(false) })
+
+	m.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
+	if release, err := m.Values(t.Context(), grantID, enr, ReleaseCall{}); err == nil || len(release.Values) != 0 {
+		t.Fatalf("a client with no keeper released %v, %v while Dispatch is down: the outage is not real", release.Values, err)
+	}
+
+	m.Projects = processAt(59 * time.Minute)
+	if release, err := m.Values(t.Context(), grantID, enr, ReleaseCall{}); err != nil || release.Values["TEAM_TOKEN"] != "team-v1" {
+		t.Errorf("Values(TEAM_TOKEN) while Dispatch is down, 59 minutes after the kept answer = %v, %v; want team-v1", release.Values, err)
+	}
+
+	m.Projects = processAt(61 * time.Minute)
+	release, err := m.Values(t.Context(), grantID, enr, ReleaseCall{})
+	var uncheckable *projectaccess.MemberKindUncheckable
+	if !errors.Is(err, ErrProjectAccessUnavailable) || errors.As(err, &uncheckable) || len(release.Values) != 0 {
+		t.Errorf("Values(TEAM_TOKEN) while Dispatch is down, 61 minutes after the kept answer = %v, %v; want no value and ErrProjectAccessUnavailable for the project answer's age", release.Values, err)
+	}
+	if by, _ := endedForGood(t, m, grantID); by != "" {
+		t.Errorf("the outage ended grant %s (revoked by %q); want it live", grantID, by)
+	}
+}
+
 // TestOnlyAPersonWhoSeesTheProjectDecidesItsRequest: anyone may approve PRIV_HUMAN by owner and
 // tier, but a person outside PRIV, approving or denying it, is refused pgx.ErrNoRows alone, the
 // answer every read of the record gives them and the one an id no record has, and never
@@ -559,7 +608,7 @@ func TestADispatchOutageLeavesOutOnlyTheRowsItCannotAnswerFor(t *testing.T) {
 			t.Errorf("the log names %s %d times after two readings of its list; want once:\n%s", id, n, logged)
 		}
 	}
-	if !strings.Contains(logged, "dispatch answered /api/v1/projects/INFRA/membership 503") {
+	if !strings.Contains(logged, "dispatch answered /api/v2/projects/INFRA/membership 503") {
 		t.Errorf("the log does not carry Dispatch's error:\n%s", logged)
 	}
 

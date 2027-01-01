@@ -50,17 +50,12 @@ func (p *paneRuns) Ordered(_ context.Context, token claim.Token, podUID string, 
 	return nil
 }
 
-func (p *paneRuns) StartTask(context.Context, claim.Token, string, shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer {
-	return shimwire.LauncherStartTaskAnswer{State: shimwire.StartTaskNone}
-}
-
 func (p *paneRuns) TurnEnded(context.Context, claim.Token, string, shimwire.LauncherTurnEnded) error {
 	return nil
 }
 
-func (p *paneRuns) SendReport(context.Context, claim.Token, json.RawMessage) (int, string, error) {
-	return 0, "", errors.New("no report in this test")
-}
+func (p *paneRuns) CallLimits() shimwire.LauncherCallLimits                { return shimwire.LauncherCallLimits{} }
+func (p *paneRuns) ReportsLate(claim.Token, []shimwire.LauncherLateReport) {}
 
 func (p *paneRuns) AgentStateTold(token claim.Token, _ string, _ uint64, child shimwire.LauncherChild) {
 	p.mu.Lock()
@@ -97,6 +92,8 @@ type launcherPaneRig struct {
 	launch ClaudeLaunch
 	socket string
 	hangUp context.CancelFunc
+
+	dispatchURL, dispatchTokenFile string
 }
 
 // newLauncherPaneRig is a tmux runtime that serves the launchers of its panes on a socket of its
@@ -148,6 +145,7 @@ func (l *launcherPaneRig) restart(t *testing.T) {
 	})
 	l.rt = l.newRuntime(func(o *Options) {
 		o.StreamAddress, o.Conns, o.AgentRuns = "unix://"+l.socket, listener, l.runs
+		o.DispatchURL, o.DispatchTokenFile = l.dispatchURL, l.dispatchTokenFile
 		o.Launchers = map[runtime.Backend]Launcher{runtime.BackendClaude: NewClaudeLauncher(l.launch)}
 		o.ProvisionTask = func(_ context.Context, _ string, _ ghrepo.Repository, _ string, task runtime.TaskWorktree) (string, error) {
 			return l.taskDir(task.Name), os.MkdirAll(l.taskDir(task.Name), 0o700)
@@ -362,6 +360,44 @@ func TestRealTmuxTheAgentOfAPanesLauncherTakesItsModelKeyFromTheCommand(t *testi
 }
 
 // The two agents work in one working copy.
+func TestRealTmuxTheLauncherOfAPaneHasTheOneDispatchLoginOfItsAgent(t *testing.T) {
+	t.Parallel()
+	l := newLauncherPaneRig(t)
+	seen, program := filepath.Join(l.dir, "environment"), filepath.Join(l.dir, "program")
+	script := "#!/bin/sh\nenv >" + shellprefix.Word(seen+".new") + " && mv " + shellprefix.Word(seen+".new") + " " + shellprefix.Word(seen) +
+		"\nexec " + shellprefix.Word(l.launch.Adapter[0]) + "\n"
+	if err := execfile.Write(program, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	l.launch.Adapter = []string{program}
+	l.dispatchURL, l.dispatchTokenFile = "http://127.0.0.1:18766", filepath.Join(l.dir, "dispatch-token")
+	l.restart(t)
+	loc, err := l.rt.Spawn(testwait.Context(t), l.agentSpec("LEGION-31"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	launcher := procEnviron(t, panePid(t, loc))
+	agent := map[string]string{}
+	for _, line := range testwait.Until(t, "the environment of the agent", func() ([]string, bool) {
+		raw, err := os.ReadFile(seen)
+		return strings.Split(string(raw), "\n"), err == nil
+	}) {
+		if name, value, ok := strings.Cut(line, "="); ok {
+			agent[name] = value
+		}
+	}
+	for name, want := range map[string]string{
+		"DISPATCH_URL": l.dispatchURL, "DISPATCH_TOKEN_FILE": l.dispatchTokenFile, "DISPATCH_TOKEN": "", shimwire.DispatchTokenBrokerVariable: "",
+	} {
+		if launcher[name] != want || agent[name] != want {
+			t.Errorf("%s is %q for the launcher and %q for the agent, want %q for both: they must take one login", name, launcher[name], agent[name], want)
+		}
+	}
+	if err := l.rt.Stop(testwait.Context(t), loc); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRealTmuxAStopEndsNoOtherAgentOfTheIssue(t *testing.T) {
 	t.Parallel()
 	l := newLauncherPaneRig(t)
@@ -642,6 +678,138 @@ func TestRealTmuxALauncherGoesOnWithAConversationOfTheWorkerShim(t *testing.T) {
 	if err := l.rt.Stop(ctx, loc); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func (l *launcherPaneRig) opened() func() []string {
+	var mu sync.Mutex
+	var commands []string
+	base := l.rt.run
+	l.rt.run = func(ctx context.Context, argv []string) (result, error) {
+		if verb(argv) == "new-window" {
+			mu.Lock()
+			commands = append(commands, argv[len(argv)-1])
+			mu.Unlock()
+		}
+		return base(ctx, argv)
+	}
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(commands)
+	}
+}
+
+func (l *launcherPaneRig) nextRun(spec runtime.SpawnSpec, generation uint64, program string) runtime.SpawnSpec {
+	next := l.agentSpecOf(spec.Issue, spec.Role)
+	next.AgentProgram, next.Generation = program, generation
+	l.daemon.mu.Lock()
+	l.daemon.claims[next.BootToken] = bootClaim{token: next.Claim, tree: spec.Tree, issue: spec.Issue, role: spec.Role, generation: generation}
+	l.daemon.mu.Unlock()
+	return next
+}
+
+func valueOf(command, flag string) string {
+	fields := strings.Fields(command)
+	if at := slices.Index(fields, flag); at >= 0 && at+1 < len(fields) {
+		return fields[at+1]
+	}
+	return ""
+}
+
+func (l *launcherPaneRig) conversationOf(t *testing.T, spec runtime.SpawnSpec, loc runtime.Locator) string {
+	t.Helper()
+	return testwait.Until(t, "the conversation, or the end of its launcher", func() (string, bool) {
+		if id, told := l.runs.conversation(spec.Claim); told {
+			return id, true
+		}
+		_, alive, err := l.rt.startTicks(panePid(t, loc))
+		return "", err == nil && !alive
+	})
+}
+
+// A role that is taken out of acp_roles goes on in the worker shim with the conversation that Claude Code
+// had under the launcher.
+func TestRealTmuxTheWorkerShimGoesOnWithAConversationOfTheLauncher(t *testing.T) {
+	t.Parallel()
+	l := newLauncherPaneRig(t)
+	ctx := testwait.Context(t)
+	opened := l.opened()
+	spec := l.agentSpec("LEGION-32")
+	loc, err := l.rt.Spawn(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversation := testwait.Until(t, "the agent's conversation", func() (string, bool) { return l.runs.conversation(spec.Claim) })
+	(&agentruntest.Agent{ConfigDir: ClaudeConfigDir(l.rt.stateDir, spec.Claim)}).Put(conversation, "a message")
+	if err := l.rt.Stop(ctx, loc); err != nil {
+		t.Fatal(err)
+	}
+	next := l.nextRun(spec, 2, "")
+	next.ResumeSession = conversation
+	before := len(opened())
+	resumed, err := l.rt.Resume(ctx, &loc, next)
+	if err != nil {
+		t.Fatalf("the worker shim's start of the launcher's conversation %s = %v", conversation, err)
+	}
+	if commands := opened()[before:]; len(commands) != 1 || valueOf(commands[0], "--resume") != conversation || strings.Contains(commands[0], "--session-id") {
+		t.Errorf("the worker shim's start opened the windows %q, want one that resumes %s", commands, conversation)
+	}
+	_ = l.rt.Stop(ctx, resumed)
+}
+
+// A Claude Code conversation keeps its ID from the worker shim to the launcher and back.
+func TestRealTmuxAClaudeCodeConversationGoesFromTheWorkerShimToTheLauncherAndBack(t *testing.T) {
+	t.Parallel()
+	l := newLauncherPaneRig(t)
+	ctx := testwait.Context(t)
+	opened := l.opened()
+	spec := l.agentSpec("LEGION-33")
+	spec.AgentProgram = ""
+	first, err := l.rt.Spawn(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commands := opened()
+	conversation := ""
+	if len(commands) == 1 {
+		conversation = valueOf(commands[0], "--session-id")
+	}
+	if !claudelaunch.IsSessionID(conversation) {
+		t.Fatalf("the worker shim's start opened the windows %q, want one that names its Claude Code session", commands)
+	}
+	_ = l.rt.Stop(ctx, first)
+	configDir := ClaudeConfigDir(l.rt.stateDir, spec.Claim)
+	agent := &agentruntest.Agent{ConfigDir: configDir}
+	agent.Put(conversation, "a message of the worker shim's run")
+	written, err := filepath.Glob(filepath.Join(configDir, "projects", "*", conversation+".jsonl"))
+	if err != nil || len(written) != 1 {
+		t.Fatalf("the conversation has the files %q: %v", written, err)
+	}
+	second := l.nextRun(spec, 2, shimwire.AgentProgramClaudeCode)
+	second.ResumeSessionFile, second.ResumeSessionID = written[0], conversation
+	l.runs.forget()
+	loc, err := l.rt.Resume(ctx, &first, second)
+	if err != nil {
+		t.Fatalf("the launcher's start of the worker shim's conversation %s = %v", conversation, err)
+	}
+	if got := l.conversationOf(t, spec, loc); got != conversation {
+		t.Fatalf("the launcher has the conversation %q, want %s", got, conversation)
+	}
+	if err := l.rt.Stop(ctx, loc); err != nil {
+		t.Fatal(err)
+	}
+
+	third := l.nextRun(spec, 3, "")
+	third.ResumeSession = conversation
+	before := len(opened())
+	resumed, err := l.rt.Resume(ctx, &loc, third)
+	if err != nil {
+		t.Fatalf("the worker shim's start of the conversation %s after the launcher's run = %v", conversation, err)
+	}
+	if commands := opened()[before:]; len(commands) != 1 || valueOf(commands[0], "--resume") != conversation || strings.Contains(commands[0], "--session-id") {
+		t.Errorf("the worker shim's start opened the windows %q, want one that resumes %s", commands, conversation)
+	}
+	_ = l.rt.Stop(ctx, resumed)
 }
 
 func TestRealTmuxAPaneWhoseRecordWasLostIsFoundWithItsLauncher(t *testing.T) {

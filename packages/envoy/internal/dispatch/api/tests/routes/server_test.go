@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -1285,8 +1285,9 @@ func TestConcurrentPartialUserStateUpdatesPreserveFields(t *testing.T) {
 		}, "alice")
 	}()
 	apitest.WaitForDatabaseLocks(t, lock, 1)
+	elsewhere := testserver.AnotherProcess(t, database)
 	go func() {
-		responses <- apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/me/issues/"+issue.Key+"/state", map[string]any{
+		responses <- apitest.DispatchRequest(t, elsewhere, http.MethodPut, "/api/v1/me/issues/"+issue.Key+"/state", map[string]any{
 			"last_read_seq": 7,
 		}, "alice")
 	}()
@@ -1301,7 +1302,7 @@ func TestConcurrentPartialUserStateUpdatesPreserveFields(t *testing.T) {
 		}
 	}
 	stateResponse := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/state", nil, "alice")
-	state := apitest.DecodeBody[apiMoveInbox.UserStateForTest](t, stateResponse)
+	state := apitest.DecodeBody[apiinbox.UserStateForTest](t, stateResponse)
 	if !state[issue.Key].Pinned || state[issue.Key].LastReadSeq != 7 {
 		t.Fatalf("user state: got %#v, want pinned with last_read_seq 7", state[issue.Key])
 	}
@@ -1606,8 +1607,4 @@ func TestUnauthenticatedLargeIssueBodyIsRejectedBeforeDecoding(t *testing.T) {
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated large body status = %d body=%s, want %d", response.Code, response.Body.String(), http.StatusUnauthorized)
 	}
-}
-
-func watchQuietDocuments(atEnd func(func()), database *store.Store, served *api.ServerForTest, documents *docs.Service) {
-	testserver.AddQuietServer(atEnd, database, &testserver.QuietServer{Served: served, Documents: documents})
 }

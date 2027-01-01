@@ -1,4 +1,5 @@
 import * as copy from "../src/envoy-native-copy";
+import { LOGIN_PROJECTS_PREFIX } from "../src/envoy-native-forms";
 import {
   goImports,
   goPlainText,
@@ -14,6 +15,8 @@ import { checkListed, goConstBlock } from "./gen-go-words";
 const BOUNDS: Readonly<Record<string, readonly [string, number]>> = {
   COPY_TEXT_MAX_BYTES: ["CopyTextMaxBytes", copy.COPY_TEXT_MAX_BYTES],
   COPY_MENTION_KEYS_MAX_BYTES: ["CopyMentionKeysMaxBytes", copy.COPY_MENTION_KEYS_MAX_BYTES],
+  COPY_PROTECTED_PROJECTS_MAX: ["CopyProtectedProjectsMax", copy.COPY_PROTECTED_PROJECTS_MAX],
+  COPY_SOURCE_PROJECTS_MAX: ["CopySourceProjectsMax", copy.COPY_SOURCE_PROJECTS_MAX],
   COPY_BODY_MAX_BYTES: ["CopyBodyMaxBytes", copy.COPY_BODY_MAX_BYTES],
   REMOVAL_BODY_MAX_BYTES: ["RemovalBodyMaxBytes", copy.REMOVAL_BODY_MAX_BYTES],
   COPY_HEADER_BLOCK_MAX_BYTES: ["CopyHeaderBlockMaxBytes", copy.COPY_HEADER_BLOCK_MAX_BYTES],
@@ -31,7 +34,7 @@ const HEADER_FORMS = { CopyHeader: copy.COPY_HEADER_FIELDS };
 
 const DOCS = {
   CopyBody:
-    "CopyBody is the body of a stored copy of a message or of fan-out's too_large word: the fields of a page's copy that no header carries. A project_removed word's body is a RemovalBody, and a gap entry's a FanoutGap (DecodeCopyBody).",
+    "CopyBody is the body of a stored copy of a message or of fan-out's too_large word: the fields of a page's copy that no header carries, and two lists of projects that no page shows: those that protect the message's item, and those that the text speaks of without their names. A project_removed word's body is a RemovalBody, and a gap entry's a FanoutGap (DecodeCopyBody).",
   RemovalBody:
     "RemovalBody is the body of a project_removed word: the project that the session lost.",
   FanoutGap:
@@ -39,18 +42,30 @@ const DOCS = {
 };
 
 export function renderEnvoyNativeCopyGo(): string {
-  checkListed("src/envoy-native-copy.ts", copy, [...Object.keys(BOUNDS), ...TABLES]);
+  checkListed("src/envoy-native-copy.ts", copy, [
+    ...Object.keys(BOUNDS),
+    ...TABLES,
+    "FIRST_SUBJECT_UNKNOWN",
+  ]);
   const headers = copy.COPY_HEADER_FIELDS;
   const live: Readonly<Record<string, string>> = SESSION_HEADER_NAMES;
   const constant = (field: (typeof headers)[number]) => live[field.name] ?? `Header${field.go}`;
   const sources = headers.filter((field) => "absentWith" in field).map((field) => field.go);
   const body = `${goConstBlock(
-    "// The bounds of a stored copy's text, its mention keys and body, of a project_removed word's body,\n// and of a copy's and a gap entry's header block and a gap entry's body, each derived in\n// src/envoy-native-copy.ts.",
+    "// The bounds of a stored copy's text, its mention keys, the number of its protecting projects and of\n// those that its text speaks of without their names, its body, of a project_removed word's body, and of a copy's and a gap entry's header block and a gap\n// entry's body, each derived in src/envoy-native-copy.ts.",
     Object.values(BOUNDS)
   )}
 ${goConstBlock(
+  "// CopyLoginProjectsPrefix begins the entry of protected_projects that asks for projects of the\n// receiver's login.",
+  [["CopyLoginProjectsPrefix", LOGIN_PROJECTS_PREFIX]]
+)}
+${goConstBlock(
   "// The headers of a stored copy beside those of a live copy (HeaderMailboxID and the names after it).\n// Generated from COPY_HEADER_FIELDS.",
   headers.filter((field) => !(field.name in live)).map((field) => [constant(field), field.header])
+)}
+${goConstBlock(
+  "// FirstSubjectUnknown stands in Envoy-First-Subject where a message was handed over and its first\n// subject is not known.",
+  [["FirstSubjectUnknown", copy.FIRST_SUBJECT_UNKNOWN]]
 )}
 // copyKindWords is every kind that fan-out writes, in COPY_KINDS's order.
 var copyKindWords = []string{${copy.COPY_KINDS.map((kind) => JSON.stringify(kind)).join(", ")}}

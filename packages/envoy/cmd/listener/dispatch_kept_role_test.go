@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -23,31 +22,32 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-const dispatchKeptCopiesFile = "testdata/dispatch-kept-copies.json"
+func dispatchKeptCopiesFile(t *testing.T) string {
+	return "testdata/dispatch-kept-copies/" + strings.ReplaceAll(t.Name(), "/", ".") + ".json"
+}
 
 type dispatchKeptCopies struct {
 	Copies []contracts.Envelope `json:"copies"`
 	Keys   map[string]string    `json:"keys"`
 }
 
-var readDispatchKeptCopies = sync.OnceValues(func() (map[string]dispatchKeptCopies, error) {
-	var kept map[string]dispatchKeptCopies
-	data, err := os.ReadFile(dispatchKeptCopiesFile)
-	if err != nil {
-		return nil, err
-	}
-	return kept, json.Unmarshal(data, &kept)
-})
-
 func dispatchKeptCopiesOf(t *testing.T, count int) dispatchKeptCopies {
 	t.Helper()
-	all, err := readDispatchKeptCopies()
-	if err != nil {
-		t.Fatalf("read %s: %v", dispatchKeptCopiesFile, err)
+	return readDispatchKeptCopies(t, dispatchKeptCopiesFile(t), count)
+}
+
+func readDispatchKeptCopies(t *testing.T, file string, count int) dispatchKeptCopies {
+	t.Helper()
+	var kept dispatchKeptCopies
+	data, err := os.ReadFile(file)
+	if err == nil {
+		err = json.Unmarshal(data, &kept)
 	}
-	kept, ok := all[t.Name()]
-	if !ok || len(kept.Copies) != count {
-		t.Fatalf("%s holds %+v under %s, want %d copies", dispatchKeptCopiesFile, kept, t.Name(), count)
+	if err != nil {
+		t.Fatalf("read %s: %v", file, err)
+	}
+	if len(kept.Copies) != count {
+		t.Fatalf("%s holds %+v, want %d copies", file, kept, count)
 	}
 	return kept
 }
@@ -75,7 +75,7 @@ func TestDispatchReadsAndIsWokenByAControllerClaimMadeOnTheRoleRoute(t *testing.
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			seed, public := testnats.User(t)
-			grant := natsgrant.FamilyDeny(natsgrant.Dispatch("role-route-test", storeWords), natsgrant.FamilyGrantListener)
+			grant := natsgrant.FamilyDeny(natsgrant.Dispatch("role-route-test", storeWords), natsgrant.FamilyGrantDispatch)
 			server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 				Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
 				Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
@@ -175,7 +175,7 @@ func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testi
 	kept := dispatchKeptCopiesOf(t, 1)
 	item, mentionKey := kept.Copies[0], kept.Keys["mention"]
 	if item.Topic != roleTopic || item.MentionDedupeKeys[holder] != mentionKey || !strings.Contains(mentionKey, holder) {
-		t.Fatalf("%s holds a copy on %q with the mention keys %v and the key %q, want the role topic with %s's own key", dispatchKeptCopiesFile, item.Topic, item.MentionDedupeKeys, mentionKey, holder)
+		t.Fatalf("%s holds a copy on %q with the mention keys %v and the key %q, want the role topic with %s's own key", dispatchKeptCopiesFile(t), item.Topic, item.MentionDedupeKeys, mentionKey, holder)
 	}
 	keepAsTheOutbox(t, harness.client, role, item)
 	waitForKeptRoleMessage(t, harness.client, role, item.EventID)

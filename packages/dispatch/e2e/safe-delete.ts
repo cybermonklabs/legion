@@ -110,7 +110,7 @@ export async function seedUnknownIssueEvent(
   return eventId;
 }
 
-function documentText(doc: Y.Doc): string {
+export function documentText(doc: Y.Doc): string {
   const textOf = (node: unknown): string => {
     if (node instanceof Y.XmlText) {
       const runs: { readonly insert: unknown }[] = node.toDelta();

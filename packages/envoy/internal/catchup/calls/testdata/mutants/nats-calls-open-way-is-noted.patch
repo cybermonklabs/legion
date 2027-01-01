@@ -1,0 +1,14 @@
+# nats-calls-open-way-is-noted: a receipt notes a way whose list is being written over.
+# package: ./internal/catchup/calls/
+# must fail: TestAReceiptLeavesANameWhoseWayIsBeingWritten
+--- a/packages/envoy/internal/catchup/calls/replaced.go
++++ b/packages/envoy/internal/catchup/calls/replaced.go
+@@ -39,7 +39,7 @@
+ 
+ func leadingHere(read []replaced) (names []string) {
+ 	for _, each := range read {
+-		if each.Here && !each.turning {
++		if each.Here {
+ 			names = append(names, each.Session)
+ 		}
+ 	}
