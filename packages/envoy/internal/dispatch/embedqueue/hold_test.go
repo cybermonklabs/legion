@@ -510,8 +510,6 @@ func (c *commitAnswerLoser) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// An error of the write that records a failure does not say whether the write stands. Without its record the text goes to
-// the model again at once. With a second record it would wait longer, and reach the dead letter sooner, than it should.
 func TestAFailureIsRecordedWhenTheWriteOfAnotherTextFails(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -535,6 +533,8 @@ func TestAFailureIsRecordedWhenTheWriteOfAnotherTextFails(t *testing.T) {
 	}
 }
 
+// An error of the write that records a failure does not say whether the write stands. Without its record the text goes to
+// the model again at once. With a second record it would wait longer, and reach the dead letter sooner, than it should.
 func TestAFailureWhoseWriteFailsIsCountedOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
