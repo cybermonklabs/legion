@@ -302,10 +302,15 @@ The four share one module, which pins their dependency versions, and one image; 
   It is ready once it has opened its stores and NATS has its subscriptions, with or without a listener, since the two can start in any order.
   `cmd/role-service/README.md` holds its settings, the order of a move to it and back, its answers, metrics, logs and stop.
 
-- `internal/fanout` holds the pure recipient route, ordered log reader, conditional mailbox writer and checkpoint store.
+- `internal/fanout` holds the parts of fan-out, which copies each message of the notification log into the mailboxes of the sessions that it is for.
+  `route` decides the recipients, `internal/visible` what each of them may see, and `internal/copyform` the copy's id and body.
+  A message that a listener handed over is judged by the name that it was first published on too, and one that does not tell that name goes only to a session that may see every project.
+  `logread` reads the log in order, `copywrite` writes the conditional copies, and `state` keeps the rows, marks, places, claims, notes and loss values and says what a list entry changes in a row.
+  `owner` claims the slices of one process and ends those of a dead one, and `followers` answers who follows a topic.
+  No program runs these packages yet.
   Copies of one session stay ordered while unrelated sessions proceed independently.
-  A copy that stands in a mailbox proves that each message up to its number was handled, within its own stay and log alone; a gap proves this up to its last lost number.
-  A `project_removed` word at the same number is proved by its own id alone, since one list entry can owe a word for each of several projects.
+  A higher number in a mailbox never proves that a message was served: only the message's own copy for that stay does, under whatever log identity it stands, or a gap of the same stay and log that covers it.
+  A `project_removed` word is proved by its own id alone, and one that is missing is written behind whatever stands, so the newest entry of a mailbox can name a lower number than an earlier one.
   A copy that the server refuses for good, or whose mailbox cannot be read, holds its session: nothing more is written for it until the caller has established its state again.
   Once an entry of another log stands in a mailbox, a process writes behind it only while the session is still its own, because two log identities do not say which log is the later one.
   Its test harness replays eight slices, each under its own owner claim, without a service shell; the full-day pace proof runs separately under measured CPU and memory limits.
@@ -483,6 +488,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Two changed neighbours can each stand in the other's place, so such readings never agree, and past its bound the comparison decides nothing for the blocks that are left.
   Where a comment's mark lies inside one block and no block stands for that one, for whatever reason, a second comparison looks for it by its words, and no block id moves with what it finds.
   The one uploaded block left that holds the comment's quote stands in if the two share more than half of their words and neither has another block as alike that can hold the mark.
+  A live block that is as alike and has its own block in the upload refuses nothing where the comment's block keeps its position: in both texts the next unchanged block above it is the same one, with as many blocks between, and so is the next one below.
   An old block that has its own uploaded block, unchanged or with more than half of the words in common, is in the way only if it also shares at least three quarters as many words with the block that would stand in as the commented one does.
   A second such block that holds the quote leaves the comment an orphan, and so does the end of that comparison's own budget.
   A changed block that stands by its place alone, with half of the words or less, keeps the comment only if no other uploaded block with the quote shares more than half of them; a block that stands unchanged for another live one, or reads exactly as one, does not count.
@@ -498,7 +504,7 @@ The four share one module, which pins their dependency versions, and one image; 
   An unfinished comparison can orphan a comment whose place is not certain and that a complete comparison would keep; each upload logs that count separately from anchors whose text it deleted.
 
 - A peer can write a copy of marked text with its mark, so one mark can cover several places.
-  `pmdoc.PlaceFinder` gives the one place of a comment, a suggestion or an ask, or none, from the marked text, the row's quote and the block that the row names.
+  `pmdoc.PlaceFinder` gives the one place of a comment, a suggestion or an ask, or none, from the marked text, the row's quote, the block that the row names and the row's record of torn words.
   Where only other blocks hold the quote, the marked text of the named block is the place if it and the quote share more than half of the words of each.
   A comment's own words can also stand in several places, as after a paragraph is written between two commented ones, and a stored quote can hold the first of them alone.
   So only marked text that is the quote, letter by letter, is a copy: a mark taken off wrongly does not come back, and one left on a copy can still be taken off later.
@@ -514,6 +520,7 @@ The four share one module, which pins their dependency versions, and one image; 
   No answer of the API and no event shows it, and a change of the record alone is told in no event.
   A comment can stand on several table cells, and then it names the block that holds them all, the row or the table.
   A stretch of text never crosses the border of a table cell and holds nothing of the front matter.
+  A mark on front matter counts for no comment, since no page and no write of the API puts one there.
   A stretch over several paragraphs begins and ends in one that holds marked words of the comment.
   Where its last word has no mark, nothing but closing punctuation stands between that word and the next white space, before a first word nothing but opening punctuation, and no hard line break stands between such a word and the marked ones.
   Otherwise the "sky" of "skyline" or "sky-high", or one on the next line, would be read for the deleted "sky" of a comment on "blue sky", and an accept would remove it.
@@ -522,10 +529,14 @@ The four share one module, which pins their dependency versions, and one image; 
 - A settlement, an upload, an accept, and an issue's close all ask `pmdoc.PlaceFinder`, so they agree on the place of a comment.
   An upload asks it for all but an inserted suggestion, which has no single place.
   It takes a marked piece of the quote for the whole quote around it, because the browser editor takes the mark off words that are cut and pasted back into a comment.
-  A settlement decides once, on the text before it repairs the block ids: it takes the mark off each copy, and where there is no place it takes off every mark and the row becomes an orphan.
+  A settlement decides on the text before it repairs the block ids: it takes the mark off each copy, and where there is no place it takes off every mark and the row becomes an orphan.
   It leaves an inserted suggestion on all its marks, because a reject finds the parts to remove by them.
   It leaves the row of a decided suggestion where the decision left it, but for the id of a block that is gone, and takes off a mark of it that comes back.
+  A resolved comment or an answered ask becomes an orphan only where no mark of it is left and the block that its row names is gone or no longer holds its quote, because an upload takes the marks of closed rows off text that still stands.
+  No event tells that where nothing but the flag changes: else the first settlement of each old document would write a line of activity for each of its closed rows.
+  So an answer for a past time leaves the flag of such a comment out until the comment's next event, and gives an ask as no orphan.
   A direct call of the API can put two rows on one mark.
+  A row whose own words are gone takes no words of another row of the mark, also where its quote holds them or is a part of them, so each row ends on its own words or as an orphan.
   While one of them has no place, a settlement takes that mark off no text, and an accept leaves the places of all of its rows undecided, so neither moves a row to the other's paragraph.
   The accept of a replace or a delete is always refused where something stands between the marked words that no quote shows: a picture, a footnote reference, HTML, a divider or a typed block without text.
   Where text without the mark stands there, it is refused unless all the text from the first marked word to the last is the quote.
@@ -534,21 +545,23 @@ The four share one module, which pins their dependency versions, and one image; 
   The text that an accept writes takes each other mark that stands on all the words with the suggestion's mark, so a word of the quote that lost its marks drops no comment.
   The reject of an insert leaves the same things in the document.
   A settlement that writes no version leaves every quote as it is, so words that lost their mark and stand in the text again are still part of it.
-  An upload asks once, in the live document, before it looks for the block that stands in, and it marks the whole quote again.
+  A document that is stored with a mark on several places is settled before the first edit that a page sends to its room, and an agent's edit takes such marks off in its own transaction.
+  The tokens that a caller names are compared with the document as the caller could read it, before those marks come off.
+  A refusal and the answer of an edit that changes nothing name tokens of that same document, because both put the marks back, and any other token would refuse the next edit.
+  A read, and a page that only opens the document, changes nothing.
+  Where an agent's open write keeps that settlement from a page's edit, the page's next edit asks for it again.
+
+- An upload asks `pmdoc.PlaceFinder` once for the place of each row, in the live document, before it looks for the block that stands in, and it marks the whole quote again.
   Words without the mark that stand inside the place get none, unless they are in the quote too: an accept would else remove words that the suggestion never showed.
   An upload looks for the text beside the place by the words of that text alone.
   Where the whole place is not found, and unmarked words stand inside it or text beside it, it looks for each marked piece of it in its own block, so a comment around a code block keeps the pieces that the upload left alone.
   Where no piece of the place stands any more, the text beside it loses the mark too, unless it is the quote: the comment would else move to its far words, and an accept would replace those alone.
   A suggestion to replace or to delete loses every mark where the first run of its marked words does not stand whole, for the same reason: the next settlement would make the rest its quote.
+  It loses them too where one of its own words is now a part of a longer word, in any of its paragraphs.
   Where the text to mark again stands in several textblocks, or is not the live text, the upload leaves the mark off each textblock that cannot carry it, as a question's mark in a code block.
-  An upload that makes such a block of the live text of one textblock is refused.
+  An upload that makes such a block of the live text of one textblock is refused, also where text beside the place has the mark.
   For an inserted suggestion it never looks for the quote.
   In each paragraph that it changes, it looks for all the text from the first marked piece to the last, and where that text has no certain place, the pieces lose their mark: a mark on words of somebody else would let a reject remove them.
-
-- A document that is stored with a mark on several places is settled before the first edit that a page sends to its room, and an agent's edit takes such marks off in its own transaction.
-  The tokens that a caller names are compared with the document as the caller could read it, before those marks come off.
-  A refusal names tokens of that same document, because it puts the marks back, and any other token would refuse the next try as well.
-  A read, and a page that only opens the document, changes nothing.
 
 - Request-time diagnostic writes and access lines never wait for the log pipe.
   Their bounded queues keep separate accounting, so diagnostic loss cannot appear as a lost access line.
@@ -675,8 +688,9 @@ The four share one module, which pins their dependency versions, and one image; 
   `asks.SettleAtOnce`, through which a seed of a test database writes, takes no such proof.
   A write leaves its result with the transaction (`asks.Unsent`), and the next write of the same ask starts from it and not from the table.
   Who follows an ask, and whom it waits on, are read from the tables.
-  It hands its caller the event to append, and a commit that misses one of those events fails, so no ask changes without an open page hearing of it.
+  It hands its caller the event to append, and a commit that misses one of those events fails, so no ask changes without an open page hearing of it, but for the two changes below.
   `asks.RespellAnchor` hands out none: it writes the id of the document in its canonical spelling, and the ask quotes the same text of the same document as before.
+  `asks.RefreshAnchors` hands out none for a refresh that changes only the record of an ask's torn words, which no page shows, or that only says of an answered ask that its text is gone.
   Asks know no document: `docs` calls them for the asks a document holds, and what touches an ask and a document at once is a use case.
   `docs` decides what a new version leaves of an ask's anchor; `asks` writes the row and hands out the event.
 
@@ -748,8 +762,16 @@ The four share one module, which pins their dependency versions, and one image; 
   The line is not `store.Pool.BeginInTurn`: that serves writers in the order in which they came, so a write would wait for every settlement armed before it.
   A settlement learns its issue from one short read, and these reads run one at a time in the process too.
   Where that read fails or takes too long, the document is armed again, because a settlement outside its issue's line would bring the connections back.
-  Settlements that no timer starts run outside the line: those of a close that settles what is owed first, the one after the last browser leaves a document, and those of a shutdown.
+  Settlements that no timer starts run outside the line: those of a close that settles what is owed first, the one before an accept or a reject of a suggestion, the one after the last browser leaves a document, and those of a shutdown.
   A shutdown does not open a document that still waits in the line: it refuses the write into the room that most of them need, so opening them would only use up the time of the other documents, and the next process settles them.
+
+- Before an accept or a reject of a suggestion opens its transaction, the API runs the settlement that the document owes (`Service.SettleDocument`).
+  It does so before the step that a block schema install repeats, because a repeat keeps its place in the line of writers, and an edit that the settlement waits for would stand behind that place.
+  The text that the decision takes out then stands in a version by those who typed it, with its event and its approval, as if the person had decided after the document's timer.
+  A version written inside the decision's transaction could not do this: a transaction carries one document's approval at most once.
+  It tries once, because each attempt while somebody types can save one more version.
+  Where it fails, the log says so and the decision goes on, so an edit that no settlement can store blocks no decision.
+  An edit stored between this settlement and the decision stands in no version of its own.
 
 - A close, a reopen and the ask repair find the documents to open by those rows and that index, so a writer that leaves neither hides its document from them.
   Of the documents that only copy a question that it withdraws, a close opens those that its transaction changed.
@@ -1034,6 +1056,7 @@ The four share one module, which pins their dependency versions, and one image; 
   It still writes the block of a row whose block id stood twice, and makes a closed row in doubt an orphan: its stamp took the marks off all other places, so no later run can tell them.
 
 - A settlement decides the places of the comments before the decided words come back, so the refresh of the rows looks once more for a comment that was in doubt, with the block that its row names: its mark can be back with its option.
+  The write that brings the words back decides once more on the text it leaves: a changed word that somebody moved out of an option has no place once the option holds the quote again, and loses its mark in the same settlement.
 
 - A page that holds part of a document gets everything it missed in one message, however long, and a page that holds nothing gets the document in messages of about 64 KiB.
   An editor reads the document after each message: with a change cut in two it deletes a block whose content is still to come, and the deletion is stored as the reader's edit.
@@ -1151,6 +1174,12 @@ The four share one module, which pins their dependency versions, and one image; 
   It also stores the author it chose for each question it would have opened, with or without new ids and in place of another author stored before, because the next settlement would credit the question to whoever edited last, or to whoever typed an earlier question under the same id.
   The resumption of owed settlements leaves a document that had no room alone for ten minutes, because each try opens the document's room, and an edit that must rebuild the history is refused while a room is open.
 
+- An edit that adds a question which the document did not hold under that block id replaces the author stored for the id, in the append of a browser's edit and in the transaction of an agent's.
+  Rewording a question, or making an unreadable one readable, leaves the author.
+  An edit that removes a question leaves the stored author too, until the next settlement, which can put the question back together with an answered question's option that held it.
+  A settlement, a close and a write that gives a question a new id take the author from the edits that the room has not stored yet, and then from the store.
+  They take another author from the room's memory only for an id that the store cannot hold, because another process can have written the question anew since the room last saw it.
+
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
   A module's part of the boot configuration, its fields and the reading of its settings, is `cmd/dispatch/boot_config_<module>.go`; `boot_config_core.go` and `boot_config_features.go` call the parts in their order.
   A boot stops at the first setting that it refuses, and only `config check` names every faulty one.
@@ -1180,15 +1209,17 @@ The four share one module, which pins their dependency versions, and one image; 
   For this answer and that of an ended `/api/v2` route, a request that names a page build gets those words in `hint`, and in `error` words for the person at the page, which hold for a page that was open during a deploy and for one that still keeps a write of an earlier build after a reload.
   `routes.AwaitedAPIV1Routes` names the addresses that a released client calls before their route is deployed: they keep the `404` on which that client tries again.
 
-- `/api/internal` holds the calls that only Dispatch's own programs make: the Legion daemon, the secrets broker and the other servers that are deployed beside it.
+- `/api/internal` holds the calls that only Dispatch's own programs make: the Legion daemon, the plugins' `legion` tool, the web page and the stores that hold a copy of a project's rows.
   An internal address is a second address of a row (`RouteRow.Internal`), or the only one of a row whose `Versions` is `OnlyInternal`, and never a copy of a row.
+  `POST /api/internal/rum/forward` alone is no row: `internal/dispatch/routes/mounted_paths.go` mounts it, as it mounts its public address, since no caller rule of a row answers an agent's token with the forward's `401 NO_IDENTITY`.
+  `internal/dispatch/api/internal_mounts.go` states its programs, its callers and its refusals, from which the document describes it.
   The same handler stands at each address, so the caller rule, the sight class, the project, the Legion fence, the request key, the types and the refusals are one.
   The internal address can have another method and other words than the row, and a rule that finds a route by its method or its path asks `ApiRoute.RowAddress`, which is the same at each address.
   One rule compares the public address instead: whoever removed a document gets its kept answer again at `DELETE /api/v2/artifacts/{id}` alone (`ownRemovalFirst`), so that row takes no internal address while the rule stands so.
   The digest of a keyed write covers the public address at both (`ApiRoute.KeyedAddress`), so a write sent again at the row's other address gets its first answer.
   The `Link` to the document stays the one of the address in hand, also on a kept answer.
-  The row names each program that the call is for; the names are shown in the document and give no right.
-  The index `GET /api/v2`, the public OpenAPI documents, the capability check and the going catalogue leave these addresses out, and `GET /api/internal/openapi` describes them alone.
+  The row, or the facts of the mount, name each program that the call is for; the names are shown in the document and give no right.
+  The index `GET /api/v2`, the public OpenAPI documents, the capability check and the going catalogue leave these addresses out, and `GET /api/internal/openapi` describes them alone, each of them: `TestTheInternalCallsStandInTheirOwnDocumentAlone` compares it with every address that is served there.
   They change together with the program that calls them, so they carry no promise to another client.
   `internal/dispatch/api/testdata/internal-routes/` holds one empty file for each of these addresses, and `TestTheInternalCallsAreListedAndFew` holds their number down: a call that a public one can answer belongs there.
   The server does not start with such an address that names no program, or whose path values are not those of its row.
@@ -3426,6 +3457,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The live view of an agent and each page of its history ask `session_content_visible` before anything goes to the agent (`internal/dispatch/api/access/live_agent.go`, `agent_stream_history.go`).
   A refused reader gets what an agent that does not exist gives: `responding: false` in a view that stays open, and the history's `AGENT_HISTORY_NO_ANSWER` or unsupported probe.
   Access can end while the agent answers, so a page of history that arrived, and each outcome of a stop that reached the agent, its timeout included, first asks once more with the caller's projects read again (`ViewerAfterWait`).
+  A broadcast asks again in the same way after the listener has answered for its sessions, and leaves out one that the sender lost as it leaves out one that is not live; the stop and the broadcast share one function for that (`SeesAgentsAfterWait`, `internal/dispatch/api/core/agents.go`).
   A caller who lost the agent gets `AGENT_HISTORY_NO_ANSWER` for the page and `AGENT_NO_ANSWER` with the cause `no_responder` for the stop, and what the stop took back stays recorded.
   That question reads nothing while the caller saw every row and the access epoch of that read still stands, so a failed read of access withholds no answer while nothing is restricted.
   A token sees a private project only where its list names it, so it is refused its own person's agent that worked in another one, which the person's browser opens.
@@ -3904,7 +3936,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It imports no NATS and nothing of fan-out, and judges no reader: its caller says which text the reader may see.
 
 - A lane naming one role compares by its full canonical claim key, so genuine aliases share one claim without joining roles of different projects.
-  Outside tests, only the listener, `bus` and `internal/copyform` import `internal/copyrules`.
+  Outside tests, the listener, `bus`, `internal/visible`, `internal/copyform` and fan-out's `route` and `logread` import `internal/copyrules`.
   Every listener path that delivers a stored frame, wakes a session for it, records its loss or takes a role from it reads it through `copyrules.ReadStoredFrame` first.
   The session reaper (`internal/session/reaper.go`) counts a gone session's stored messages without that door, because its count says what the stream held.
   A reader that delivers nothing may decode a stored message without the door, by its exact keys (`roleframe.DecodeEnvelope`).
@@ -4202,6 +4234,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   One that the present reading has not reached takes no such place, since no receipt can cover it yet and the mail before it would wait for good: after a lost receipt and a new connection, 32 can come again.
   Where a mailbox goes, what the host has not been given of it is dropped, and its open calls, its gaps and its refusals stay, since the same mailbox can come back.
   A dropped message that the own mailbox has too is read again there.
+
+- Where the program of a `nativeclient` session goes on in a new one, the old session says what it has handled and no answered receipt covers (`handover.go`).
+  The service knows only what receipts say, so without these ids the new session would show such a message once more.
+  The new session counts them as finished and not as handled by itself: a later session of the same agent would else compare its conversation with a message that this one was never shown.
+  Its first list waits for them, since that list brings the mail to it, and for the two ends of the old session, which would else take the mail back.
+  A sign-in of the old session that the service stores after the new one's first list takes the mail back too, and no library can call it back.
+  So the old connection stays for up to 30 seconds while such a sign-in or an end has no answer, and ends the list that it makes.
 
 - A list of a session of `nativeclient` that others always overtake goes again at once after the first `changed` and then with growing pauses.
   The count and its pause belong to what those lists carried: they end once all of it is stored or nothing is left to send, not at a sign-in that is stored in between, else two programs with different rights would store against each other without a pause.

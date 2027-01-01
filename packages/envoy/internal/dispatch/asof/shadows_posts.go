@@ -74,12 +74,13 @@ var CommentBodiesNotGivenStatement = `select c.id::text from public.comments c
 // orphaned, and whose orphaned flag at the cut no record gives (reason E). The shadow gives the
 // anchor of the comment's newest state event at the cut. An anchor refresh that finds the mark
 // gone writes orphaned true and appends comment.anchor_refreshed, which carries the comment, in
-// its own transaction, and a refresh that changes nothing appends no event. Two writes set the
+// its own transaction, and a refresh that changes nothing appends no event. Three writes set the
 // flag true with no event that dates the change: an accept or a reject of a suggestion that found
 // its mark gone, before such a 409 appended a comment.anchor_refreshed of its own (api's
-// recordOrphanedCommentAnchor), and the delete of a suggestion that finds its mark gone, whose
-// comment.deleted carries the flag as true whether the delete set it or a 409 before it did. No
-// write sets the flag false with no event.
+// recordOrphanedCommentAnchor), the delete of a suggestion that finds its mark gone, whose
+// comment.deleted carries the flag as true whether the delete set it or a 409 before it did, and a
+// refresh that changes nothing but the flag of a resolved comment whose text is gone. No write sets
+// the flag false with no event.
 //
 // So the flag just before n, the comment's first state event after the cut, is, by the record:
 //   - with no n, the present row's flag;

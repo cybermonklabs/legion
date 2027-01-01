@@ -82,8 +82,9 @@ The existing send and close keys do not change.
 
 ## Versions
 
-When the text settles, about two seconds after a change, Dispatch records a new version. The
-controls above the text on the Spec tab work with them:
+When the text settles, about two seconds after a change, Dispatch records a new version. It records
+unsaved changes at once when somebody accepts or rejects a suggestion, before the suggestion changes
+the text. The controls above the text on the Spec tab work with them:
 
 - **Version** picks a version to read. An older version is read-only.
 - **Name version** records the current text as a version and asks **What changed?** for a short
