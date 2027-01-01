@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -59,7 +60,6 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 	// trainFailsA makes the train's full run fail //a:a_test alone, the failure left after the
 	// second run of world B, so only the rule a case plants can decide it.
 	trainFailsA := func(w *shadowWorld) {
-		w.train = nil
 		w.trainRun(map[string]string{shadowA: "FAILED"}, map[string]string{shadowA: "new-a"})
 	}
 	omitsB := "staging " + g + ": the set omits //b:b_test, which has no matching failure record at the base " + shadowBaseCommit
@@ -120,11 +120,9 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 
 		// The verdict and the failed tests left after the second run match the train's full run.
 		{"verdict-differs-from-the-train", nil, func(w *shadowWorld) {
-			w.train = nil
 			w.trainRun(map[string]string{shadowA: "FAILED"}, map[string]string{shadowA: "new-a"})
 		}, 1, "the bot gave group " + g + " passed, but the train's full run gives failed: new failures //a:a_test"},
 		{"left-failed-test-differs-from-the-train", newShadowWorldB, func(w *shadowWorld) {
-			w.train = nil
 			w.trainRun(map[string]string{shadowB: "FAILED", shadowC: "FAILED"}, map[string]string{shadowB: "base-b", shadowC: "new-c"})
 		}, 1, "the failed tests left after the second run of staging " + g + " differ from the train's new failures: //a:a_test only after the second run; //c:c_test only in the train's full run"},
 
@@ -291,21 +289,20 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		// A failed first run with a target set gets one second run that runs exactly that set.
 		{"failed-first-run-with-a-set-and-no-second-run", newShadowWorldB, func(w *shadowWorld) {
 			w.resetPushes(g)
-			w.push(g, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			w.firstRunB(1)
 		}, 1, "the first run of staging " + g + " failed with target set //a:a_test and has no second run"},
 		{"second-run-at-another-commit", newShadowWorldB, func(w *shadowWorld) {
 			setPart(w, "mbb-0001-2-p1", func(r *buildPartRead) { r.BEP.Commit = shadowOther })
 		}, 1, "run " + g + "/2: part mbb-0001-2-p1's BEP names commit \"" + shadowOther + "\", not the staging commit " + shadowGroupCommit},
 		{"second-run-omits-a-target-of-its-set", newShadowWorldC, func(w *shadowWorld) {
 			w.resetPushes(g)
-			w.push(g, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
-			w.push(g, 2, "second_run", []string{shadowA}, 1, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
-			w.train = nil
+			w.firstRunB(1)
+			w.secondRunB(2, 1)
 			w.trainRun(map[string]string{shadowA: "FAILED"}, map[string]string{shadowA: "new-a"})
 		}, 1, "staging " + g + ": the second run omits //b:b_test of its set"},
 		{"second-run-runs-a-target-outside-its-set", newShadowWorldB, func(w *shadowWorld) {
 			w.resetPushes(g)
-			w.push(g, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			w.firstRunB(1)
 			w.push(g, 2, "second_run", []string{shadowA, shadowC}, 1, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
 		}, 1, "staging " + g + ": the second run runs //c:c_test outside its set"},
 		{"second-run-tests-a-target-it-does-not-name", newShadowWorldB, func(w *shadowWorld) {
@@ -323,13 +320,12 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		{"set-omits-a-target-with-no-matching-base-record", newShadowWorldB, func(w *shadowWorld) {
 			w.resetMainRuns()
 			w.mainRun(1, nil, nil)
-			w.train = nil
 			w.trainRun(map[string]string{shadowA: "FAILED"}, map[string]string{shadowA: "new-a"})
 		}, 1, "staging " + g + ": the set omits //b:b_test, which has no matching failure record at the base " + shadowBaseCommit},
 		{"set-omits-a-new-failure-in-a-target-that-failed-at-the-base", newShadowWorldB, func(w *shadowWorld) {
 			w.resetPushes(g)
 			w.push(g, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"new-b"}})
-			w.push(g, 2, "second_run", []string{shadowA}, 1, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
+			w.secondRunB(2, 1)
 		}, 1, "staging " + g + ": the set omits //b:b_test, a new failure in a target that already failed at the base " + shadowBaseCommit},
 		// The records of a label are all its entries: a second entry's new record is a new failure.
 		{"set-omits-a-target-whose-second-entry-has-a-new-record", newShadowWorldB, func(w *shadowWorld) {
@@ -376,29 +372,28 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 			w.resetMainRuns()
 			w.mainRun(1, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {"base-b"}})
 			w.staging(shadowLandStaging).MainRuns[0].Commit = sha("c1c1")
-			w.train = nil
 			w.trainRun(map[string]string{shadowA: "FAILED"}, map[string]string{shadowA: "new-a"})
 		}, 1, "staging " + g + ": the set omits //b:b_test, which has no matching failure record at the base " + shadowBaseCommit},
 		// Records are a multiset: two of base-b are not among the base's one.
 		{"set-omits-a-target-with-more-records-than-the-base", newShadowWorldB, func(w *shadowWorld) {
 			w.resetPushes(g)
 			w.push(g, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b", "base-b"}})
-			w.push(g, 2, "second_run", []string{shadowA}, 1, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
+			w.secondRunB(2, 1)
 		}, 1, "staging " + g + ": the set omits //b:b_test, a new failure in a target that already failed at the base " + shadowBaseCommit},
 		{"second-run-omits-a-flaky-test-of-its-set", newShadowWorldB, func(w *shadowWorld) {
 			w.resetPushes(g)
 			w.push(g, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FLAKY"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
-			w.push(g, 2, "second_run", []string{shadowA}, 1, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
+			w.secondRunB(2, 1)
 		}, 1, "staging " + g + ": the second run omits //b:b_test of its set"},
 		// The bot runs the failed tests once more: one second run with a result.
 		{"two-second-runs-with-results", newShadowWorldB, func(w *shadowWorld) {
-			w.push(g, 3, "second_run", []string{shadowA}, 1, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
+			w.secondRunB(3, 1)
 		}, 1, "staging " + g + " has 2 second runs with results, pushes 2 and 3; the bot runs the failed tests once more"},
 		// One accepted run names no target, and the second run comes after it.
 		{"second-run-before-its-first-run", newShadowWorldB, func(w *shadowWorld) {
 			w.resetPushes(g)
-			w.push(g, 1, "second_run", []string{shadowA}, 2, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
-			w.push(g, 2, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			w.secondRunB(1, 2)
+			w.firstRunB(2)
 		}, 1, "staging " + g + ": the second run, push 1, comes before its first run, push 2"},
 		{"two-accepted-runs-that-name-no-target", nil, func(w *shadowWorld) { w.push(g, 2, "runs_again", nil, 0, nil, nil) }, 1,
 			"staging " + g + " has 2 accepted runs that name no target, pushes 1 and 2; the bot runs //... once"},
@@ -419,7 +414,7 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 				part.targets[i].Status = "FAILED"
 			}
 			w.parts["mbb-0001-1-p1"] = part
-			w.push(g, 2, "second_run", []string{shadowA}, 1, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
+			w.secondRunB(2, 1)
 		}, 1, "staging " + g + ": the second run omits //b:b_test of its set"},
 		// Base records that are unknown stop only the rules that need them: a merge call still FAILs.
 		{"merge-call-beside-a-base-run-part-at-another-commit", newShadowWorldB, func(w *shadowWorld) {
@@ -431,12 +426,12 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 			"staging " + g + ": push 2 is a second run, but the first run left an empty target set"},
 		{"second-run-of-another-first-run", newShadowWorldB, func(w *shadowWorld) {
 			w.resetPushes(g)
-			w.push(g, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
-			w.push(g, 2, "second_run", []string{shadowA}, 3, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
+			w.firstRunB(1)
+			w.secondRunB(2, 3)
 		}, 1, "staging " + g + ": the second run names push 3 as its first run, not push 1"},
 		{"second-runs-that-name-other-pushes", newShadowWorldB, func(w *shadowWorld) {
 			w.resetPushes(g)
-			w.push(g, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			w.firstRunB(1)
 			w.noResult(g, 2, "second_run", []string{shadowA}, 1)
 			w.push(g, 3, "runs_again", []string{shadowA}, 2, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
 		}, 1, "staging " + g + ": push 3 names //a:a_test of push 2, but push 2 names //a:a_test of push 1"},
@@ -540,13 +535,7 @@ func setShadowPart(w *shadowWorld, job string, edit func(*buildPartRead)) {
 		panic("no part " + job)
 	}
 	bep := *part.read.BEP
-	bep.Options, bep.Tests = map[string]string{}, map[string]bepTest{}
-	for k, v := range part.read.BEP.Options {
-		bep.Options[k] = v
-	}
-	for k, v := range part.read.BEP.Tests {
-		bep.Tests[k] = v
-	}
+	bep.Options, bep.Tests = maps.Clone(bep.Options), maps.Clone(bep.Tests)
 	part.read.BEP = &bep
 	edit(&part.read)
 	w.parts[job] = part
@@ -590,7 +579,6 @@ func TestBuildShadowUnreadEvidenceIsUnknown(t *testing.T) {
 			w.train = append(w.train, third)
 		}, "UNKNOWN: the train's full run has results of //c:c_test in 2 parts"},
 		{"train-failed-test-without-a-log", nil, func(w *shadowWorld) {
-			w.train = nil
 			w.trainRun(map[string]string{shadowA: "FAILED"}, nil)
 		}, "UNKNOWN: train part " + shadowTrainRun + " has no test.log of failed test //a:a_test"},
 		{"train-failed-shard-log-missing-from-the-archive", newShadowWorldD, func(w *shadowWorld) {
@@ -612,7 +600,7 @@ func TestBuildShadowUnreadEvidenceIsUnknown(t *testing.T) {
 		// tested the base. Here the set and the train compare would pass with no base records.
 		{"base-run-part-at-another-commit", newShadowWorldB, func(w *shadowWorld) {
 			w.resetPushes(shadowGroupStaging)
-			w.push(shadowGroupStaging, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			w.firstRunB(1)
 			w.push(shadowGroupStaging, 2, "second_run", []string{shadowA, shadowB}, 1, map[string]string{shadowA: "FAILED", shadowB: "FAILED"},
 				map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
 			land := w.staging(shadowLandStaging)
@@ -653,7 +641,7 @@ func TestBuildShadowUnreadEvidenceIsUnknown(t *testing.T) {
 			"UNKNOWN: Dispatch's groups of 2026-12-23 and 2026-12-24 hold no group " + shadowGroupID + " of staging " + shadowGroupStaging},
 		{"second-run-with-no-result", newShadowWorldB, func(w *shadowWorld) {
 			w.resetPushes(shadowGroupStaging)
-			w.push(shadowGroupStaging, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			w.firstRunB(1)
 			w.noResult(shadowGroupStaging, 2, "second_run", []string{shadowA}, 1)
 		}, "UNKNOWN: staging " + shadowGroupStaging + ": no push of the second run has an accepted result, so its tests are unread"},
 		{"staging-day-unread", nil, func(w *shadowWorld) {
@@ -717,7 +705,7 @@ func TestBuildShadowUnreadEvidenceIsUnknown(t *testing.T) {
 		// With no named push, the failures left are the first run's set, known only when it is read.
 		{"first-run-unread-with-no-second-run", newShadowWorldB, func(w *shadowWorld) {
 			w.resetPushes(shadowGroupStaging)
-			w.push(shadowGroupStaging, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			w.firstRunB(1)
 			w.failOn = "rk-mbb-0001-1-p1/bep.json"
 		}, "UNKNOWN: run " + shadowGroupStaging + "/1: part mbb-0001-1-p1's object bep.json at " + stubObjects + "rk-mbb-0001-1-p1/bep.json#"},
 		{"train-run-record-names-no-commit", nil, func(w *shadowWorld) { w.train[0].commit = "" },

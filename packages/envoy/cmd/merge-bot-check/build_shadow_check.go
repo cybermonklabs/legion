@@ -280,14 +280,14 @@ func checkShadowRuns(out *result, r *buildShadowRecord, stagings []shadowStaging
 	case r.RefPrefix == "":
 		out.summary = append(out.summary, fmt.Sprintf("the test-branch prefix %s comes from the push refs", prefix))
 	}
-	reads, repeated := uniqueBy("pushes", r.Pushes, func(g shadowPushRead) string { return fmt.Sprintf("%s/%d", g.Staging, g.Push) })
+	reads, repeated := uniqueBy("pushes", r.Pushes, func(g shadowPushRead) string { return pushRun(g.Staging, g.Push) })
 	j := &shadowRunJudge{prefix: prefix, prefixRead: err == nil, judged: map[int64]bool{}, caches: map[string]bool{}, queries: queries}
 	for _, s := range stagings {
 		for _, p := range s.Pushes {
 			if p.Build == nil {
 				continue
 			}
-			run := fmt.Sprintf("%s/%d", s.ID, p.N)
+			run := pushRun(s.ID, p.N)
 			g, read := reads[run]
 			switch {
 			case len(repeated.about(run)) != 0:
@@ -359,7 +359,7 @@ func underRun(out *result, what string, sub result) {
 // run, each named test for a second run. Only a run that names no target owes the coverage of
 // //.... A push at a base that is no full commit is judged by its audit rows and Actions runs alone.
 func checkShadowPush(out *result, r *buildShadowRecord, s shadowStaging, p buildPush, g shadowPushRead, j *shadowRunJudge) {
-	run := fmt.Sprintf("%s/%d", s.ID, p.N)
+	run := pushRun(s.ID, p.N)
 	what := "run " + run
 	switch {
 	case len(p.Build.Jobs) == 0:
@@ -377,7 +377,7 @@ func checkShadowPush(out *result, r *buildShadowRecord, s shadowStaging, p build
 			j.judged[a.ID] = true
 		}
 	}
-	if !acceptedResult(p) {
+	if !acceptedBuild(p.Build) {
 		return
 	}
 	if g.ReadError != "" {
@@ -447,6 +447,9 @@ func checkShadowPush(out *result, r *buildShadowRecord, s shadowStaging, p build
 	checkTargetBatches(&sub, run, &s.buildStaging, tests, g.Evidence.Parts, batches)
 	checkReportsHaveResults(&sub, run, tests, batches)
 }
+
+// pushRun names push n of a staging as the bot names its run: <staging>/<n>.
+func pushRun(staging string, n int) string { return staging + "/" + strconv.Itoa(n) }
 
 // shadowQueryJudge judges the list of //... at each commit once, for every run and train part that
 // reads it, and keeps whether the list can judge what was tested.
@@ -771,7 +774,7 @@ func agreedBase(entries []shadowFailedTarget) bool {
 		return false
 	}
 	for _, e := range entries {
-		if e.Status != "FAILED" || !shadowSubMultiset(e.Records, entries[0].Records) || !shadowSubMultiset(entries[0].Records, e.Records) {
+		if e.Status != "FAILED" || len(e.Records) != len(entries[0].Records) || !shadowSubMultiset(e.Records, entries[0].Records) {
 			return false
 		}
 	}
@@ -860,21 +863,28 @@ func bepStatus(bep *bepRead, label string) string {
 	return ""
 }
 
+// bepStatuses gives the status of each label a BEP gives one (bepStatus).
+func bepStatuses(bep *bepRead) map[string]string {
+	statuses := map[string]string{}
+	if bep == nil {
+		return statuses
+	}
+	for label := range bep.Tests {
+		if status := bepStatus(bep, label); status != "" {
+			statuses[label] = status
+		}
+	}
+	for label := range bep.Failed {
+		statuses[label] = bepStatus(bep, label)
+	}
+	return statuses
+}
+
 // runStatuses gives the status of each label the parts' BEPs give one.
 func runStatuses(parts []buildPartRead) map[string]string {
 	statuses := map[string]string{}
 	for _, part := range parts {
-		if part.BEP == nil {
-			continue
-		}
-		for label := range part.BEP.Tests {
-			if status := bepStatus(part.BEP, label); status != "" {
-				statuses[label] = status
-			}
-		}
-		for label := range part.BEP.Failed {
-			statuses[label] = bepStatus(part.BEP, label)
-		}
+		maps.Copy(statuses, bepStatuses(part.BEP))
 	}
 	return statuses
 }
@@ -893,15 +903,7 @@ func botFailedLabels(parts []buildPartRead) (labels []string, contradiction stri
 		if bep := part.BEP.Exit; bep != nil && *bep != *part.Exit {
 			return nil, fmt.Sprintf("part %s's group.exit gives %d, but its BEP ends with exit %d", part.Job, *part.Exit, *bep), false
 		}
-		var notPassed []string
-		for label := range part.BEP.Tests {
-			if status := bepStatus(part.BEP, label); status != "" && status != "PASSED" {
-				notPassed = append(notPassed, label)
-			}
-		}
-		notPassed = append(notPassed, slices.Collect(maps.Keys(part.BEP.Failed))...)
-		slices.Sort(notPassed)
-		notPassed = slices.Compact(notPassed)
+		notPassed := notPassedLabels(part.BEP)
 		switch *part.Exit {
 		case 1, 3:
 			for _, label := range notPassed {
@@ -927,16 +929,20 @@ func trainFailedLabels(part shadowTrainPart) []string {
 	if part.BEP == nil || part.Exit == nil || *part.Exit != 1 && *part.Exit != 3 {
 		return bepFailedLabels(part.BEP)
 	}
-	failed := map[string]bool{}
-	for label, test := range part.BEP.Tests {
-		if test.Status != "" && test.Status != "PASSED" {
-			failed[label] = true
+	return notPassedLabels(part.BEP)
+}
+
+// notPassedLabels are the labels of a BEP that did not pass, in order: each test whose status is
+// not PASSED, FLAKY too, and each target Bazel did not build.
+func notPassedLabels(bep *bepRead) []string {
+	var labels []string
+	for label, status := range bepStatuses(bep) {
+		if _, unbuilt := bep.Failed[label]; unbuilt || status != "PASSED" {
+			labels = append(labels, label)
 		}
 	}
-	for label := range part.BEP.Failed {
-		failed[label] = true
-	}
-	return slices.Sorted(maps.Keys(failed))
+	slices.Sort(labels)
+	return labels
 }
 
 // shadowResults names a count of test results.
@@ -1008,7 +1014,7 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 		case p.Reason == "second_run":
 			unnamed = append(unnamed, p)
 		}
-		if !acceptedResult(p) {
+		if !acceptedBuild(p.Build) {
 			continue
 		}
 		accepted = append(accepted, p)
@@ -1085,10 +1091,13 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 		}
 	}
 	sortedNamed := func(p buildPush) []string { return slices.Compact(slices.Sorted(slices.Values(p.Named))) }
-	for _, p := range named[min(1, len(named)):] {
-		if !slices.Equal(sortedNamed(p), sortedNamed(named[0])) || p.NamedOf != named[0].NamedOf {
-			out.fail("staging %s: push %d names %s of push %d, but push %d names %s of push %d", s.ID, p.N, strings.Join(sortedNamed(p), ", "), p.NamedOf,
-				named[0].N, strings.Join(sortedNamed(named[0]), ", "), named[0].NamedOf)
+	if len(named) > 1 {
+		want := sortedNamed(named[0])
+		for _, p := range named[1:] {
+			if got := sortedNamed(p); !slices.Equal(got, want) || p.NamedOf != named[0].NamedOf {
+				out.fail("staging %s: push %d names %s of push %d, but push %d names %s of push %d", s.ID, p.N, strings.Join(got, ", "), p.NamedOf,
+					named[0].N, strings.Join(want, ", "), named[0].NamedOf)
+			}
 		}
 	}
 	for _, p := range seconds {
@@ -1141,7 +1150,7 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 				}
 			}
 		}
-		checkFailedTargetStatuses(out, fmt.Sprintf("run %s/%d", s.ID, first.N), firstRead.Evidence.Parts, firstRead.FailedTargets)
+		checkFailedTargetStatuses(out, "run "+pushRun(s.ID, first.N), firstRead.Evidence.Parts, firstRead.FailedTargets)
 		var entries map[string][]shadowEntry
 		entries, uncompared = firstRunEntries(firstRead.FailedTargets)
 		for _, label := range a.firstFailed {
@@ -1336,15 +1345,7 @@ func checkShadowTrain(out *result, r *buildShadowRecord, a *shadowAnalysis, base
 			// The exit rules say such a part has no result.
 			continue
 		}
-		results := map[string]bool{}
-		for label := range part.BEP.Tests {
-			if bepStatus(part.BEP, label) != "" {
-				results[label] = true
-			}
-		}
-		for label := range part.BEP.Failed {
-			results[label] = true
-		}
+		results := bepStatuses(part.BEP)
 		for _, label := range slices.Sorted(maps.Keys(results)) {
 			if !slices.Contains(part.Labels, label) {
 				out.fail("train part %s has a result for %s, which it does not declare", part.URL, label)
@@ -1352,7 +1353,7 @@ func checkShadowTrain(out *result, r *buildShadowRecord, a *shadowAnalysis, base
 			}
 		}
 		for _, label := range part.Labels {
-			if isTest[label] && !results[label] {
+			if _, result := results[label]; isTest[label] && !result {
 				out.fail("train part %s has no result for its %s", part.URL, label)
 				undeclared = true
 			}
@@ -1387,18 +1388,9 @@ func checkShadowTrain(out *result, r *buildShadowRecord, a *shadowAnalysis, base
 	where := map[string][]string{}
 	status := map[string]string{}
 	for _, part := range r.Train {
-		labels := map[string]bool{}
-		for label := range part.BEP.Tests {
-			labels[label] = true
-		}
-		for label := range part.BEP.Failed {
-			labels[label] = true
-		}
-		for label := range labels {
-			if s := bepStatus(part.BEP, label); s != "" {
-				where[label] = append(where[label], part.URL)
-				status[label] = s
-			}
+		for label, s := range bepStatuses(part.BEP) {
+			where[label] = append(where[label], part.URL)
+			status[label] = s
 		}
 	}
 	duplicate := false

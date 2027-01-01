@@ -88,7 +88,6 @@ func (c *apiClient) shadowStagingDay(ctx context.Context, repo, date string) ([]
 // list, each staging once. A read that fails is recorded with its error, and the check reads that
 // base's runs as unread.
 func (c *apiClient) shadowMainRuns(ctx context.Context, r *buildShadowRecord, listed []shadowStaging) {
-	r.BaseCommits, r.MainRuns = []shadowBaseCommitRead{}, []shadowMainRun{}
 	listed = slices.Clone(listed)
 	seen, bases := map[string]bool{}, map[string]bool{}
 	for _, s := range listed {
@@ -282,8 +281,9 @@ func (c *apiClient) windowActionsRuns(ctx context.Context, repo string, since, u
 	return runs, nil
 }
 
-func acceptedResult(p buildPush) bool {
-	return p.Build != nil && p.Build.Result != nil && (p.Build.Result.Outcome == "passed" || p.Build.Result.Outcome == "failed")
+// acceptedBuild reports whether Dispatch accepted a run's result: passed or failed.
+func acceptedBuild(b *buildService) bool {
+	return b != nil && b.Result != nil && (b.Result.Outcome == "passed" || b.Result.Outcome == "failed")
 }
 
 // bepFailedLabels are the labels a BEP gives as failed: a test whose status is not PASSED or
@@ -292,16 +292,14 @@ func bepFailedLabels(bep *bepRead) []string {
 	if bep == nil {
 		return nil
 	}
-	failed := map[string]bool{}
-	for label, test := range bep.Tests {
-		if test.Status != "" && test.Status != "PASSED" && test.Status != "FLAKY" {
-			failed[label] = true
+	var failed []string
+	for label, status := range bepStatuses(bep) {
+		if _, unbuilt := bep.Failed[label]; unbuilt || status != "PASSED" && status != "FLAKY" {
+			failed = append(failed, label)
 		}
 	}
-	for label := range bep.Failed {
-		failed[label] = true
-	}
-	return slices.Sorted(maps.Keys(failed))
+	slices.Sort(failed)
+	return failed
 }
 
 // partFailed reports whether a part failed: a Bazel exit other than 0, save a passed part that
@@ -344,7 +342,7 @@ func readFailedTargets(ctx context.Context, cmd commandRunner, root string, buil
 // audit rows of its Jobs and, with an accepted result, its parts with their failed-targets.json
 // files and the base files they staged, the list of //... at the staging commit, and Dispatch's
 // target reports there. A read that fails is recorded with its error, and the others still run.
-func (c *apiClient) readShadowPush(ctx context.Context, cmd commandRunner, o options, s shadowStaging, p buildPush, reports map[string][]targetReportBatch) shadowPushRead {
+func (c *apiClient) readShadowPush(ctx context.Context, cmd commandRunner, o options, s shadowStaging, p buildPush, queries shadowQueries, reports map[string][]targetReportBatch) shadowPushRead {
 	read := shadowPushRead{Staging: s.ID, Push: p.N, Evidence: &buildEvidence{}}
 	var err error
 	if read.Actions, err = c.refRuns(ctx, o.repo, strings.TrimPrefix(p.Ref, "refs/heads/")); err != nil {
@@ -361,13 +359,13 @@ func (c *apiClient) readShadowPush(ctx context.Context, cmd commandRunner, o opt
 			read.Evidence.Audit, read.AuditError = nil, err.Error()
 		}
 	}
-	if !acceptedResult(p) {
+	if !acceptedBuild(p.Build) {
 		return read
 	}
 	if err := readShadowParts(ctx, cmd, o, s, p, &read); err != nil {
 		read.ReadError = err.Error()
 	}
-	if read.Query, read.QueryRun, err = readShadowQuery(o.queryDir, s.SHA); err != nil {
+	if read.Query, read.QueryRun, err = queries.read(o.queryDir, s.SHA); err != nil {
 		read.Query, read.QueryRun, read.QueryError = nil, nil, err.Error()
 	}
 	batches, done := reports[s.SHA]
@@ -402,6 +400,24 @@ func readShadowParts(ctx context.Context, cmd commandRunner, o options, s shadow
 	return err
 }
 
+// shadowQueries holds the read of the list of //... at each commit, so that each is read once.
+type shadowQueries map[string]shadowQueryRead
+
+type shadowQueryRead struct {
+	query []queryTarget
+	run   *queryRun
+	err   error
+}
+
+func (q shadowQueries) read(dir, commit string) ([]queryTarget, *queryRun, error) {
+	read, done := q[commit]
+	if !done {
+		read.query, read.run, read.err = readShadowQuery(dir, commit)
+		q[commit] = read
+	}
+	return read.query, read.run, read.err
+}
+
 // readShadowQuery reads the independent list of //... at a staging commit. A commit with no files in
 // the directory has no list, and the run's coverage reads UNKNOWN.
 func readShadowQuery(dir, commit string) ([]queryTarget, *queryRun, error) {
@@ -426,9 +442,8 @@ func readShadowQuery(dir, commit string) ([]queryTarget, *queryRun, error) {
 func acceptedMainRuns(runs []shadowMainRun, commit string) []buildMainRead {
 	var accepted []buildMainRead
 	for _, m := range runs {
-		run := m.Run
-		if run.Commit == commit && run.Build != nil && run.Build.Result != nil && (run.Build.Result.Outcome == "passed" || run.Build.Result.Outcome == "failed") {
-			accepted = append(accepted, run)
+		if m.Run.Commit == commit && acceptedBuild(m.Run.Build) {
+			accepted = append(accepted, m.Run)
 		}
 	}
 	return accepted

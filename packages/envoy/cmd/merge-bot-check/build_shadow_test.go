@@ -51,12 +51,11 @@ func TestBuildShadowPasses(t *testing.T) {
 		{"e-a-second-run-with-no-result-then-a-run-again-that-passes", func(t *testing.T) *shadowWorld {
 			w := newShadowWorldB(t)
 			w.resetPushes(shadowGroupStaging)
-			w.push(shadowGroupStaging, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			w.firstRunB(1)
 			w.noResult(shadowGroupStaging, 2, "second_run", []string{shadowA}, 1)
 			w.push(shadowGroupStaging, 3, "runs_again", []string{shadowA}, 1, nil, nil)
 			s := w.staging(shadowGroupStaging)
 			s.Verdict, s.Left = "passed", []dispatchStagingLeft{}
-			w.train = nil
 			w.trainRun(map[string]string{shadowB: "FAILED"}, map[string]string{shadowB: "base-b"})
 			return w
 		}, []string{
@@ -67,12 +66,11 @@ func TestBuildShadowPasses(t *testing.T) {
 		{"f-a-second-run-with-no-result-then-an-outside-cancel-push-that-passes", func(t *testing.T) *shadowWorld {
 			w := newShadowWorldB(t)
 			w.resetPushes(shadowGroupStaging)
-			w.push(shadowGroupStaging, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			w.firstRunB(1)
 			w.noResult(shadowGroupStaging, 2, "second_run", []string{shadowA}, 1)
 			w.push(shadowGroupStaging, 3, "outside_cancel", []string{shadowA}, 1, nil, nil)
 			s := w.staging(shadowGroupStaging)
 			s.Verdict, s.Left = "passed", []dispatchStagingLeft{}
-			w.train = nil
 			w.trainRun(map[string]string{shadowB: "FAILED"}, map[string]string{shadowB: "base-b"})
 			return w
 		}, []string{
@@ -247,10 +245,9 @@ func TestBuildShadowPasses(t *testing.T) {
 		{"a-flaky-test-in-a-failed-second-run-and-train-part", func(t *testing.T) *shadowWorld {
 			w := newShadowWorldC(t)
 			w.resetPushes(shadowGroupStaging)
-			w.push(shadowGroupStaging, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			w.firstRunB(1)
 			w.push(shadowGroupStaging, 2, "second_run", []string{shadowA, shadowB}, 1, map[string]string{shadowA: "FAILED", shadowB: "FLAKY"},
 				map[string][]string{shadowA: {"new-a"}, shadowB: {"flaky-b"}})
-			w.train = nil
 			w.trainRun(map[string]string{shadowA: "FAILED", shadowB: "FLAKY"}, map[string]string{shadowA: "new-a"})
 			w.train[0].logs[shadowB] = []shadowTrainLog{
 				{path: "test_attempts/attempt_1.log", text: "flaky-b", status: "FAILED", run: 1, shard: 1, attempt: 1},
@@ -521,7 +518,6 @@ func TestBuildShadowUnreadableRecordIsUnknown(t *testing.T) {
 func TestBuildShadowReplaySelectors(t *testing.T) {
 	t.Parallel()
 	_, _, record, _ := newShadowWorld(t).live(t)
-	const other = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
 	for _, tc := range []struct {
 		name  string
 		flags []string
@@ -529,8 +525,8 @@ func TestBuildShadowReplaySelectors(t *testing.T) {
 		want  string
 	}{
 		{"same group", []string{"--group", shadowGroupCommit}, 0, "PASS: build-shadow"},
-		{"another group", []string{"--group", other}, 3, `--group "` + other + `" differs from the recorded group`},
-		{"another planted group", []string{"--planted", other}, 3, `--planted "` + other + `" differs from the recorded planted`},
+		{"another group", []string{"--group", shadowOther}, 3, `--group "` + shadowOther + `" differs from the recorded group`},
+		{"another planted group", []string{"--planted", shadowOther}, 3, `--planted "` + shadowOther + `" differs from the recorded planted`},
 		{"another repository", []string{"--repo", "other/repo"}, 3, `--repo="other/repo" differs from recorded "acme/widgets"`},
 		{"another principal", []string{"--principal", "other@example.com"}, 3, `--principal "other@example.com" differs from the recorded principal`},
 		{"another objects source", []string{"--objects", "gs://other-bucket/out/legion/"}, 3, `--objects "gs://other-bucket/out/legion/" differs from the recorded objects`},
@@ -554,7 +550,6 @@ func TestBuildShadowReplaySelectors(t *testing.T) {
 
 func TestBuildShadowLiveArguments(t *testing.T) {
 	t.Parallel()
-	const other = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
 	manager := []string{"--cluster", "build-cluster", "--project", "build-project", "--namespace", "builds-ns", "--principal", shadowPrincipal}
 	line := func(drop string, extra ...string) []string {
 		args := []string{"build-shadow", "--repo", "acme/widgets"}
@@ -587,7 +582,7 @@ func TestBuildShadowLiveArguments(t *testing.T) {
 		{"an invalid issue", line("", "--issue", "infra 7964"), "--issue must name a Dispatch issue, such as INFRA-7964"},
 		{"an invalid prefix", line("", "--ref-prefix", "refs/heads/x/"), "--ref-prefix must name the build tester branch prefix"},
 		{"another group that is not hex", line("--group", "--group", strings.Repeat("g", 40)), "--group must be a 40-hex staging commit"},
-		{"a planted commit in capitals", line("--planted", "--planted", strings.ToUpper(other)), "--planted must be a 40-hex staging commit"},
+		{"a planted commit in capitals", line("--planted", "--planted", strings.ToUpper(shadowOther)), "--planted must be a 40-hex staging commit"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

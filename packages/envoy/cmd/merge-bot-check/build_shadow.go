@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -350,10 +351,7 @@ func (r *buildShadowRecord) stagingsAt(commit string) []shadowStaging {
 // beside what was read, and the check judges each rule on the evidence it needs.
 func collectBuildShadow(ctx context.Context, c *apiClient, o options, r *buildShadowRecord) error {
 	cmd := o.runner()
-	now := clock.Real().Now()
-	if c.clock != nil {
-		now = c.clock.Now()
-	}
+	now := cmp.Or(c.clock, clock.Real()).Now()
 	r.Repo, r.Group, r.Planted, r.Issue, r.ReadAt = o.repo, o.shadowGroup, o.shadowPlanted, o.shadowIssue, now.UTC()
 	r.Objects, r.Principal, r.RefPrefix = o.objects, o.principal, o.refPrefix
 	r.Cluster, r.Project, r.Namespace = o.cluster, o.project, o.namespace
@@ -379,7 +377,7 @@ func collectBuildShadow(ctx context.Context, c *apiClient, o options, r *buildSh
 		r.Journal, r.JournalError = nil, err.Error()
 	}
 	r.Checks, r.ChecksErrors, r.Pushes = map[string][]shadowCheckRun{}, map[string]string{}, []shadowPushRead{}
-	reports := map[string][]targetReportBatch{}
+	queries, reports := shadowQueries{}, map[string][]targetReportBatch{}
 	for _, s := range stagings {
 		for _, m := range s.Members {
 			if _, read := r.Checks[m.Head]; read || r.ChecksErrors[m.Head] != "" {
@@ -397,7 +395,7 @@ func collectBuildShadow(ctx context.Context, c *apiClient, o options, r *buildSh
 		}
 		for _, p := range s.Pushes {
 			if p.Build != nil {
-				r.Pushes = append(r.Pushes, c.readShadowPush(ctx, cmd, o, s, p, reports))
+				r.Pushes = append(r.Pushes, c.readShadowPush(ctx, cmd, o, s, p, queries, reports))
 			}
 		}
 	}
@@ -407,7 +405,7 @@ func collectBuildShadow(ctx context.Context, c *apiClient, o options, r *buildSh
 	} else if r.WindowActionsRuns == nil {
 		r.WindowActionsRuns = []shadowWindowRun{}
 	}
-	if r.GroupQuery, r.GroupQueryRun, err = readShadowQuery(o.queryDir, r.Group); err != nil {
+	if r.GroupQuery, r.GroupQueryRun, err = queries.read(o.queryDir, r.Group); err != nil {
 		r.GroupQuery, r.GroupQueryRun, r.GroupQueryError = nil, nil, err.Error()
 	}
 	r.Train = []shadowTrainPart{}

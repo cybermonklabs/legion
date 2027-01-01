@@ -215,14 +215,25 @@ func newShadowWorldB(t *testing.T) *shadowWorld {
 	w.resetMainRuns()
 	w.mainRun(1, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {"base-b"}})
 	w.resetPushes(shadowGroupStaging)
-	w.push(shadowGroupStaging, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
-	w.push(shadowGroupStaging, 2, "second_run", []string{shadowA}, 1, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
+	w.firstRunB(1)
+	w.secondRunB(2, 1)
 	s := w.staging(shadowGroupStaging)
 	s.Verdict = "leaves"
 	s.Left = []dispatchStagingLeft{{Number: 101, Head: sha("a1a1"), Reason: mergebot.LeftOwnFailure, Test: shadowA, Told: true}}
-	w.train = nil
 	w.trainRun(map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string]string{shadowA: "new-a", shadowB: "base-b"})
 	return w
+}
+
+// firstRunB adds push n of the first group as world B's first run: //a:a_test fails with new-a, a
+// new failure, and //b:b_test with the base's record base-b.
+func (w *shadowWorld) firstRunB(n int) {
+	w.push(shadowGroupStaging, n, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+}
+
+// secondRunB adds push n of the first group as world B's second run of push namedOf: it names
+// //a:a_test, which fails again with new-a.
+func (w *shadowWorld) secondRunB(n, namedOf int) {
+	w.push(shadowGroupStaging, n, "second_run", []string{shadowA}, namedOf, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
 }
 
 // newShadowWorldC is passing control (c): Dispatch lists two accepted runs of main at the base,
@@ -233,7 +244,7 @@ func newShadowWorldC(t *testing.T) *shadowWorld {
 	w := newShadowWorldB(t)
 	w.mainRun(2, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {"base-b"}})
 	w.resetPushes(shadowGroupStaging)
-	w.push(shadowGroupStaging, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+	w.firstRunB(1)
 	w.push(shadowGroupStaging, 2, "second_run", []string{shadowA, shadowB}, 1, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
 	return w
 }
@@ -248,7 +259,6 @@ func newShadowWorldD(t *testing.T) *shadowWorld {
 	w.push(shadowGroupStaging, 1, "first", nil, 0, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {"base-b"}})
 	s := w.staging(shadowGroupStaging)
 	s.Verdict, s.Left = "lands", []dispatchStagingLeft{}
-	w.train = nil
 	w.trainRun(map[string]string{shadowB: "FAILED"}, map[string]string{shadowB: "base-b"})
 	return w
 }
@@ -439,6 +449,7 @@ func failedLog(text string) shadowTrainLog {
 // test labels, run-1 with //a:a_test and //b:b_test and run-2 with //c:c_test, each test with the
 // status results gives it, and the target's own test.log of each test logs names.
 func (w *shadowWorld) trainRun(results map[string]string, logs map[string]string) {
+	w.train = nil
 	for n, labels := range [][]string{{shadowA, shadowB}, {shadowC}} {
 		bep := &bepRead{Complete: true, Command: "test", Commit: shadowGroupCommit, Options: map[string]string{}, Built: []string{}, Failed: map[string]string{}, Tests: map[string]bepTest{}}
 		partLogs := map[string][]shadowTrainLog{}
