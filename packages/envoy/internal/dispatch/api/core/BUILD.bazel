@@ -252,6 +252,7 @@ go_library(
         "results_visibility.go",
         "reviews.go",
         "rewrite_define.go",
+        "roster_sight.go",
         "route_api_v2_issues_{key}_close+post.go",
         "route_api_v2_issues_{key}_node-operations+post.go",
         "route_api_v2_issues_{key}_status-writes+post.go",

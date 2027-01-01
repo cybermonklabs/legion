@@ -363,7 +363,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	var claimRoster *core.RouteRoster
 	var blockingClaimHolders []string
 	if takeable {
-		roster, ok := s.boardClaimRoster(w, r)
+		roster, ok := s.boardClaimRoster(w, r, routeStatus)
 		if !ok {
 			return
 		}

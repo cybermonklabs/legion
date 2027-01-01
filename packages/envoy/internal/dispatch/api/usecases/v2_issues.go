@@ -99,7 +99,7 @@ func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if wants("reach") {
 		reach := apiissues.IssueReachV2{}
 		if parts.Issue.Route != nil || apiissues.IssueClaimSession(parts.Issue.Claim) != "" {
-			roster := s.RouteRosterOrUnknown(r.Context())
+			roster := s.RouteRosterOrUnknown(r.Context(), core.RouteAndClaim{Route: parts.Issue.Route, Claim: parts.Issue.Claim})
 			reach.IssueRouteReach = roster.Reach(parts.Issue.Route)
 			reach.IssueClaimLiveness = roster.ClaimLiveness(parts.Issue.Claim, time.Now())
 		}
