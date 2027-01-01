@@ -15,7 +15,9 @@ import { act, type RenderResult, render, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { displayTree } from "../../../__tests__/display-trees";
 import { jump, onFakeClock } from "../../../__tests__/fake-clock";
+import { graphNode } from "../../../__tests__/graph-fixture";
 import { ApiError, api } from "../../../api/client";
 import { noteDispatchTime } from "../../../api/dispatch-clock";
 import { lostConnectionReads } from "../../../api/event-refresh";
@@ -23,6 +25,7 @@ import { issueTimelineQuery } from "../../../api/queries";
 import { refreshQueries } from "../../../api/query-refresh";
 import { PAGE_COLORS, pageFocusedRow, pageTimelineMeter } from "../../../theme/classes";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { installFakeParseWorker, restoreParseWorker } from "../../refs/parse-worker-fixture";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../../shell/keymap";
 import { PLAN_WORDS } from "../page-words";
@@ -3771,4 +3774,222 @@ test("a started child whose read left some runs out draws no quiet line, and one
     }
   };
   expect([drawn(1), drawn(0)]).toEqual([0, 2]);
+});
+
+test("under a words filter the one row drawn keeps the forecast the whole plan gives it, after a need that is not drawn, and draws no arrow", () => {
+  const rects = trackRects(["a", "b"]);
+  const read = timelineRead([
+    timelineTask("a", { estimate_minutes: 120 }),
+    timelineTask("b", { needs: ["a"] }),
+  ]);
+  const drawn = (only?: ReadonlySet<string>) => {
+    const view = renderTimeline(read, only === undefined ? {} : { only });
+    try {
+      const bar = view.container.querySelector('[data-timeline-task="b"] [data-plan-bar]');
+      return {
+        arrows: view.container.querySelectorAll("svg [data-plan-link]").length,
+        bar: [bar?.getAttribute("data-from"), bar?.getAttribute("data-to")],
+        rows: [...view.container.querySelectorAll("[data-timeline-task]")].map((row) =>
+          row.getAttribute("data-timeline-task")
+        ),
+      };
+    } finally {
+      view.unmount();
+    }
+  };
+  try {
+    const bar = [iso(TIMELINE_NOW + 2 * HOUR), iso(TIMELINE_NOW + 3 * HOUR)];
+    expect(drawn()).toEqual({ arrows: 1, bar, rows: ["a", "b"] });
+    expect(drawn(new Set(["b"]))).toEqual({ arrows: 0, bar, rows: ["b"] });
+  } finally {
+    rects.mockRestore();
+  }
+});
+
+test("a task's name reads a Dispatch reference in its line by the name of what it points to", async () => {
+  const block = "dispatch://CORE-2/spec#b-r1";
+  const text = "Drain the queue";
+  const references = spyOn(api, "getReferences").mockResolvedValue({
+    edges: [],
+    node: graphNode({
+      block_id: "r1",
+      document: "dispatch://CORE-2/spec",
+      id: "CORE-2/spec#r1",
+      issue_key: "CORE-2",
+      kind: "block",
+      project: "CORE",
+      ref: block,
+      text,
+      text_tree: displayTree(text),
+    }),
+  });
+  const view = renderTimeline(
+    timelineRead([timelineTask("a", { label: `Ship after ${block} lands` })])
+  );
+  try {
+    await waitFor(() =>
+      expect(rowOf(view, "a").querySelector("[data-timeline-name]")?.textContent).toBe(
+        `Ship after ${text} lands`
+      )
+    );
+  } finally {
+    view.unmount();
+    references.mockRestore();
+  }
+});
+
+test("a row lets go of its highlight and its heavier arrows at once when the focus leaves the timeline, and after a press on another control only once the press ends", async () => {
+  const user = userEvent.setup();
+  const rects = trackRects(["a", "b"]);
+  const elsewhere = document.body.appendChild(document.createElement("button"));
+  elsewhere.textContent = "Elsewhere";
+  const view = renderTimeline(
+    timelineRead([timelineTask("a"), timelineTask("b", { needs: ["a"] })])
+  );
+  try {
+    const marked = () => ({
+      arrows: [...view.container.querySelectorAll("svg [data-plan-link]")].map((arrow) =>
+        arrow.getAttribute("stroke-width")
+      ),
+      highlighted: ["a", "b"].filter((key) => rowOf(view, key).className.includes(pageFocusedRow)),
+    });
+    const resting = { arrows: ["1.4"], highlighted: [] };
+    const onB = { arrows: ["2"], highlighted: ["b"] };
+    expect(marked()).toEqual(resting);
+    act(() => rowOf(view, "b").focus());
+    expect(marked()).toEqual(onB);
+    await user.pointer({ keys: "[MouseLeft>]", target: elsewhere });
+    expect(document.activeElement).toBe(elsewhere);
+    expect(marked(), "the row let go while the press was held").toEqual(onB);
+    await user.pointer({ keys: "[/MouseLeft]", target: elsewhere });
+    expect(marked(), "the row kept its look once the press ended").toEqual(resting);
+    act(() => rowOf(view, "b").focus());
+    expect(marked()).toEqual(onB);
+    act(() => elsewhere.focus());
+    expect(marked(), "the row kept its look after the focus left").toEqual(resting);
+  } finally {
+    view.unmount();
+    elsewhere.remove();
+    rects.mockRestore();
+  }
+});
+
+test("a waiting task draws no need and no waits for line while its need has no name, and draws both once the need is named", async () => {
+  const worker = installFakeParseWorker();
+  const long = `Index the words. ${"Every word of every document goes in. ".repeat(60)}`;
+  const view = renderTimeline(
+    timelineRead([
+      timelineTask("a", { label: long }),
+      timelineTask("b", { label: "Rank", needs: ["a"] }),
+    ])
+  );
+  try {
+    const said = () => ({
+      needs: [...rowOf(view, "b").querySelectorAll("[data-timeline-detail] li")].map(
+        (line) => line.textContent
+      ),
+      waits: rowOf(view, "b").querySelector("[data-timeline-waits]")?.textContent ?? null,
+      waitsForAll: rowOf(view, "b").textContent?.includes(TIMELINE_WORDS.waits_for_all),
+    });
+    await act(() => worker.waitForRequests(1));
+    expect(said()).toEqual({ needs: [], waits: null, waitsForAll: false });
+    await act(() => worker.answer(0));
+    await waitFor(() =>
+      expect(said()).toEqual({
+        needs: [TIMELINE_WORDS.need("Index the words.")],
+        waits: TIMELINE_WORDS.waits_for("Index the words.", 0),
+        waitsForAll: true,
+      })
+    );
+  } finally {
+    view.unmount();
+    restoreParseWorker();
+  }
+});
+
+test("in the reader's zone the head's ticks stand on the reader's clock across a local midnight, which names its date", () => {
+  const zone = process.env.TZ;
+  process.env.TZ = "America/Los_Angeles";
+  try {
+    const view = renderTimeline(
+      timelineRead([
+        timelineTask("a", {
+          done_at: hoursFromNow(-2),
+          runs: [timelineRun("implement", -14, -2)],
+        }),
+      ])
+    );
+    try {
+      const ticks = [...view.container.querySelectorAll("[data-plan-head] [data-plan-tick]")].map(
+        (tick) => [tick.getAttribute("data-at"), tick.textContent]
+      );
+      expect(ticks).toEqual([
+        ["2026-11-23T23:00:00.000Z", "15:00"],
+        ["2026-11-24T02:00:00.000Z", "18:00"],
+        ["2026-11-24T05:00:00.000Z", "21:00"],
+        ["2026-11-24T08:00:00.000Z", "Nov 24"],
+        ["2026-11-24T11:00:00.000Z", "03:00"],
+        ["2026-11-24T14:00:00.000Z", "06:00"],
+        ["2026-11-24T17:00:00.000Z", "09:00"],
+      ]);
+    } finally {
+      view.unmount();
+    }
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
+});
+
+test("in a larger root font the head row draws at most one tick for each 3 rem of its axis column, and never more than 12", () => {
+  let width = 0;
+  const canvas = spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation((() => ({
+    font: "",
+    measureText: (text: string) => ({ width: text.length }),
+  })) as unknown as HTMLCanvasElement["getContext"]);
+  const rects = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return DOMRect.fromRect({
+      height: 24,
+      width: this.parentElement?.hasAttribute("data-plan-head") ? width : 0,
+      x: 0,
+      y: 0,
+    });
+  });
+  const rootFont = document.documentElement.style.fontSize;
+  const read = timelineRead([
+    timelineTask("a", { done_at: hoursFromNow(-2), runs: [timelineRun("implement", -60, -2)] }),
+  ]);
+  const ticksAt = (font: string, column: number) => {
+    document.documentElement.style.fontSize = font;
+    width = column;
+    const view = renderTimeline(read);
+    try {
+      return view.container.querySelectorAll("[data-plan-head] [data-plan-tick]").length;
+    } finally {
+      view.unmount();
+    }
+  };
+  try {
+    expect([
+      ["16px at 1800px", ticksAt("16px", 1800)],
+      ["16px at 576px", ticksAt("16px", 576)],
+      ["20px at 576px", ticksAt("20px", 576)],
+      ["32px at 1800px", ticksAt("32px", 1800)],
+      ["32px at 576px", ticksAt("32px", 576)],
+      ["32px at 300px", ticksAt("32px", 300)],
+    ]).toEqual([
+      ["16px at 1800px", 12],
+      ["16px at 576px", 12],
+      ["20px at 576px", 6],
+      ["32px at 1800px", 12],
+      ["32px at 576px", 6],
+      ["32px at 300px", 3],
+    ]);
+  } finally {
+    document.documentElement.style.fontSize = rootFont;
+    rects.mockRestore();
+    canvas.mockRestore();
+  }
 });

@@ -1,11 +1,13 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import type { ArtifactBlock, BlockAttributeValue, IssueDetails } from "@legion/contracts";
 
 import { artifact, issueDetails, node } from "../decisions-filter/decisions-fixtures";
 import type { NodeChip, TreeNode } from "../issue-tree";
 import { BLOCK_ATTRIBUTE_LABELS } from "../page-words";
 import { blockNodeId } from "../statement-rules";
-import { estimateMinutes, estimateWords, planTaskRows } from "./gantt-rows";
+import { childIssue, TIMELINE_NOW, timelineRun, timelineTask } from "../timeline/timeline-fixture";
+import { SHAPE_MIN_WIDTH, spanStyle } from "./GanttTimeMarks";
+import { childTask, estimateMinutes, estimateWords, planTaskRows } from "./gantt-rows";
 
 const PLAN_SLUG = "plan-md";
 
@@ -149,4 +151,41 @@ test("an estimate is a whole number of minutes from 1 to 10,000, as the blocks r
   expect(estimateMinutes(1)).toBe(1);
   expect(estimateMinutes(10_000)).toBe(10_000);
   expect(estimateWords(10_000)).toBe("166h40m");
+});
+
+test("each row adapter given the same input twice, an hour apart on the clock, answers equal rows", () => {
+  const reads = {
+    blocks: blocks({ t2: 45 }),
+    issue: theIssue(),
+    tasks: [task("t1"), task("t2", { chips: needs("t1") })],
+  };
+  const child = childIssue("CORE-2", "in_progress");
+  const childTasks = [
+    timelineTask("c1", { issue_key: "CORE-2", runs: [timelineRun("implement", -2, null)] }),
+    timelineTask("c2", { issue_key: "CORE-2", runs: [timelineRun("test", -4, -3)] }),
+  ];
+  const answers = () => ({ child: childTask(child, childTasks), plan: planTaskRows(reads) });
+  try {
+    setSystemTime(TIMELINE_NOW);
+    const first = answers();
+    setSystemTime(TIMELINE_NOW + 3_600_000);
+    expect(answers()).toEqual(first);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a shape of no length at the axis's end is placed by its end, so it grows to the left inside its column, and one at its start by its start", () => {
+  const axis = { from: 0, step: 0, ticks: [], to: 100 };
+  expect(
+    [0, 50, 99, 100].map((at) => {
+      const style = spanStyle(axis, { from: at, to: at });
+      return [style?.left, style?.right, style?.width, style?.minWidth];
+    })
+  ).toEqual([
+    ["0%", undefined, "0%", SHAPE_MIN_WIDTH],
+    ["50%", undefined, "0%", SHAPE_MIN_WIDTH],
+    [undefined, "1%", "0%", SHAPE_MIN_WIDTH],
+    [undefined, "0%", "0%", SHAPE_MIN_WIDTH],
+  ]);
 });

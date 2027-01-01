@@ -1217,3 +1217,16 @@ test("the agents at once give what the count of every moment against every run g
     );
   }
 });
+
+test("a task with a bar whose need names a key no row has draws no arrow, though the plan holds a bar for that key, and plans as if the need were absent", () => {
+  const waiting = timelineTask("b", { needs: ["gone"] });
+  const planned = forecasts([waiting], NOW);
+  expect(planned).toEqual(forecasts([timelineTask("b")], NOW));
+  expect(planned.get("b")).toEqual({ from: NOW, to: at(1) });
+  const wider = new Map(planned);
+  wider.set("gone", { from: at(-2), to: at(-1) });
+  expect(needArrows([waiting], wider)).toEqual([]);
+  expect(needArrows([waiting, timelineTask("gone")], wider)).toEqual([
+    { at: at(-1), from: "gone", last: true, start: NOW, to: "b" },
+  ]);
+});

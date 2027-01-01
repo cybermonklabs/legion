@@ -312,4 +312,20 @@ test("dependencies place each row after what it needs and group a cycle, and dup
   ]);
 });
 
+test("a task with two needs chips for one task, one of them pinned to a version, depends on that task once", () => {
+  const pinned: NodeChip = { ...need("t1"), ref: `${taskRef("t1")}@v1` };
+  const needing: TreeNode = { ...task("t2"), chips: [need("t1"), pinned] };
+  const plan = artifact("artifact-plan", PLAN);
+  expect(
+    planTaskRows({
+      blocks: [],
+      issue: { ...issueDetails(), artifacts: [plan], plan_artifact_id: plan.id },
+      tasks: [task("t1"), needing],
+    }).map((row) => [blockOf(row.key), row.dependsOn.map(blockOf)])
+  ).toEqual([
+    ["t1", []],
+    ["t2", ["t1"]],
+  ]);
+});
+
 // Each task holds its 1h block estimate on the wall clock, from now or from its needs' ends.
