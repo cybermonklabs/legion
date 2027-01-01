@@ -11140,6 +11140,10 @@ function installSubagentRelays(
     saves?: FollowSaves
   ) => {
     if (directSubagents.get(topic) !== route || !sessionOpen(parentID) || vars.shuttingDown) return;
+    if (scope.admission.closed) {
+      void scope.admission.wait().then(() => releaseInTurn(parentID, topic, route));
+      return;
+    }
     if (subagentMail.endsWithMail(topic)) return;
     directSubagents.delete(topic);
     pendingSubagentRemovals.add(topic);
