@@ -929,7 +929,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Where a line is stored like that already, the writer changes the words and leaves the empty text, since a page that types there can move the whole line into it at that moment.
   The writer puts words into an empty text only where the line holds nothing else, and otherwise into a text of their own in front of it.
   A page can delete an empty text that stands beside other parts of a line at its next key there, and the words that it holds with it.
-  The server makes no empty text itself while a server that takes one for a difference can run beside it or be its way back.
+  Neither the server nor a page writes an empty text into a new empty line, so the words of two who begin to type there at once can stand twice.
+  With one text for both, an edit of the line, such as deleting a picture beside that text, takes away the words that are still on their way into it.
 
 - The stored history decides what a document room holds, and a message between processes is only a hint to read it.
   Each process stores the updates of its own browsers and offers the stored rows to the other processes on the room bus once the commit has returned.
