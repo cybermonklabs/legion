@@ -438,7 +438,9 @@ tool_harness_test(
 # keep
 tool_harness_test(
     name = "ci_daemon_rollback_test",
-    size = "small",
+    # ReplayClosureTest lists and dry-runs Go builds: the module took 38.6 to 58.9 s remotely, too close to
+    # the 60 s limit of a small test.
+    size = "medium",
     src = "//bazel/sh:python-unittest.sh",
     args = [
         ".github/scripts",
