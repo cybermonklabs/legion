@@ -20,7 +20,7 @@ import { withIssuePage } from "./issue-page-option";
 import { SELECTORS, threadsPath, threadsView } from "./issue-page-threads";
 import { expectView, viewRow } from "./issue-views";
 import { besideTouchTest } from "./mouse-beside-touch";
-import { readPresses } from "./press-areas";
+import { readPresses, TOUCH_PRESS } from "./press-areas";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -28,6 +28,7 @@ const TWELVE = Array.from({ length: 12 }, (_unused, index) => index);
 const MORE = "button[data-layout-more], [data-layout-more] > button";
 const TOGGLE = "[data-list-group-toggle]";
 const PINNED_CELL = "[data-issue-row] > td.sticky";
+const LEFT_BESIDE_THE_PINNED = { height: 44, width: 46 };
 const WIDTHS = [390, 1280];
 const CHILD_TITLE =
   "A child whose title is so long that on a wide screen it stands right over the button that shows its other links";
@@ -147,20 +148,21 @@ function placesOf(key: string): readonly Place[] {
 
 async function expectClear(controls: Locator, count: number, where: string, cover?: string) {
   await expect(controls, `the controls of ${where}`).toHaveCount(count);
-  const read = await readPresses(controls, cover);
+  const least = cover === undefined ? TOUCH_PRESS : LEFT_BESIDE_THE_PINNED;
+  const read = await readPresses(controls, { cover, least });
   expect(
     read.map(({ name }) => name),
     `the controls read in ${where}`
   ).toHaveLength(count);
-  for (const { face, faults, name, press, under } of read) {
+  for (const { face, faults, free, name, press } of read) {
     const size = `"${name}" is ${face.width}x${face.height} px in ${where}`;
     expect
       .soft(Math.min(press.height, press.width), `the press of ${size}`)
       .toBeGreaterThanOrEqual(44);
     expect.soft(faults, `what the press of ${size} lies over`).toEqual([]);
-    expect
-      .soft(under > 0 && under < 9, `${size} is partly under ${cover}, at ${under} points of nine`)
-      .toBe(cover !== undefined);
+    const hit = `a finger hits "${name}" on ${free.width}x${free.height} px in ${where}`;
+    expect.soft(free.width, hit).toBeGreaterThanOrEqual(least.width);
+    expect.soft(free.height, hit).toBeGreaterThanOrEqual(least.height);
   }
 }
 
