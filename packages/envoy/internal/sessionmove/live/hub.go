@@ -100,7 +100,9 @@ func asked[T any](ctx context.Context, h *Hub, subject string, send func(ctx con
 func (h *Hub) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 	var again func(context.Context, *nats.Conn) (*nats.Msg, error)
 	if sendsTwice(msg) {
-		again = func(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) { return bus.AskDefinitely(ctx, conn, msg) }
+		again = func(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) {
+			return bus.AskDefinitely(ctx, conn, msg)
+		}
 	}
 	return asked(ctx, h, msg.Subject, func(ctx context.Context) (*nats.Msg, error) { return h.conn.RequestMsgWithContext(ctx, msg) }, again)
 }
