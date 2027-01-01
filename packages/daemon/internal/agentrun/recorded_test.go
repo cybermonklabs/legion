@@ -51,7 +51,7 @@ func readRecorded(t *testing.T, name string) (lines []recorded) {
 	return lines
 }
 
-func play(t *testing.T, lines []recorded, cancel func(r *rig, turn string), after ...func(r *rig, line int)) (*rig, *viewer) {
+func playRecorded(t *testing.T, lines []recorded, cancel func(r *rig, turn string), after ...func(r *rig, line int)) (*rig, *viewer) {
 	t.Helper()
 	r := newRig(t)
 	r.agent.Steering, r.agent.Commands, r.agent.Local = true, []string{"compact", "context", "usage"}, []string{"context", "usage"}
@@ -252,7 +252,7 @@ func TestWhatAStopEndsStaysEnded(t *testing.T) {
 				t.Parallel()
 				synctest.Test(t, func(t *testing.T) {
 					lines := readRecorded(t, name)
-					r, v := play(t, lines, cancel)
+					r, v := playRecorded(t, lines, cancel)
 					pass(time.Hour)
 					sent := 1 + len(slices.DeleteFunc(slices.Clone(lines), func(l recorded) bool { return l.Launcher != "prompt" }))
 					if got := r.prompts(); len(got) != sent {
@@ -297,7 +297,7 @@ func TestWhatAStopEndsStaysEndedAfterADeath(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				var deaths []left
-				r, _ := play(t, lines[:next], byAPerson, func(r *rig, line int) {
+				r, _ := playRecorded(t, lines[:next], byAPerson, func(r *rig, line int) {
 					if line <= stop {
 						return
 					}
@@ -332,7 +332,7 @@ func TestACompactionAfterAStopStartsNothing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
-				r, _ := play(t, readRecorded(t, name), byAPerson)
+				r, _ := playRecorded(t, readRecorded(t, name), byAPerson)
 				pass(time.Minute)
 				before := len(r.prompts())
 				r.compact()
@@ -363,7 +363,7 @@ func TestACommandWithoutTheModelAfterAStopStartsNothing(t *testing.T) {
 				t.Parallel()
 				synctest.Test(t, func(t *testing.T) {
 					lines := readRecorded(t, name)
-					r, v := play(t, lines, byAPerson)
+					r, v := playRecorded(t, lines, byAPerson)
 					pass(time.Minute)
 					if dies {
 						r.comesBack(r.leaves(len(lines)))
@@ -401,7 +401,7 @@ func TestACommandWithoutTheModelThatDiesAfterAStopStartsNothing(t *testing.T) {
 			t.Run(name+", "+who+" dies in the command", func(t *testing.T) {
 				t.Parallel()
 				synctest.Test(t, func(t *testing.T) {
-					r, v := play(t, readRecorded(t, name), byAPerson)
+					r, v := playRecorded(t, readRecorded(t, name), byAPerson)
 					pass(time.Minute)
 					before := len(r.prompts())
 					v.prompt("m-command", "/usage")
