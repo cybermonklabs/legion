@@ -119,6 +119,7 @@ go_test(
         "retire_restart_test.go",
         "retire_route_test.go",
         "retire_s7l7_census_test.go",
+        "retire_s7l7_proofs_test.go",
         "retire_steps_test.go",
         "retire_test.go",
         "retire_verdict_test.go",
