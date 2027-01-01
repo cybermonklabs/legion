@@ -22,7 +22,7 @@ const (
 	GoingWriteLeftOutToolCall = "the write of a tool goingToolsLeftOut names"
 )
 
-// GoingRoute is one row of the server's table an action writes, as the catalogue serves it.
+// GoingRoute is one row of the server's table an action writes.
 type GoingRoute struct {
 	Method  string `json:"method"`
 	Pattern string `json:"pattern"`
@@ -45,8 +45,7 @@ type GoingAction struct {
 	Example     json.RawMessage      `json:"example"`
 }
 
-// GoingCatalogue is every action an agent may propose, read whole, at the rows of one version of
-// the API.
+// GoingCatalogue is every action an agent may propose, read whole, at its /api/v2 rows.
 type GoingCatalogue struct {
 	ActionsForAPI []GoingAction   `json:"-" dispatch:"private"`
 	ByAction      map[string]int  `json:"-" dispatch:"private"`

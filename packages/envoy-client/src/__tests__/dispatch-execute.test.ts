@@ -7034,6 +7034,165 @@ describe("executeDispatchTool", () => {
     );
   });
 
+  const endedCall = (fetchImpl: typeof fetch, extra: Record<string, unknown> = {}) =>
+    executeDispatchTool({
+      tool: "dispatch_issue_update",
+      args: {
+        issue: "ACME-175",
+        status: "done",
+        reason: "The work ended without delivery.",
+        ended: true,
+        expected_sequence: 31,
+        ...extra,
+      },
+      cwd: "/workspace",
+      host: "omp",
+      sessionId: "session-42",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl,
+      writeRetry,
+    });
+
+  function closeServer(answer: () => Response) {
+    const requests: Array<{ method: string; pathname: string; body?: unknown }> = [];
+    const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const method = init?.method ?? "GET";
+      const pathname = new URL(String(url)).pathname;
+      requests.push({
+        method,
+        pathname,
+        ...(init?.body === undefined ? {} : { body: JSON.parse(String(init.body)) }),
+      });
+      if (method === "POST" && pathname === "/api/v2/issues/ACME-175/close") return answer();
+      throw new Error(`unexpected request: ${method} ${pathname}`);
+    }) as typeof fetch;
+    return { requests, fetchImpl };
+  }
+
+  const closeRecord = (outcome: string, reason: string) => ({
+    issue: "ACME-175",
+    request_id: "01234567-0000-4000-8000-000000000175",
+    expected_revision: 31,
+    actor: { kind: "session", id: "session-42" },
+    outcome,
+    code: null,
+    reason,
+    revision: 32,
+    answered_at: "2026-12-31T08:00:00Z",
+  });
+
+  test("an ended close posts one close request with a new request_id, the reason and the revision, and no message", async () => {
+    const server = closeServer(() =>
+      response(closeRecord("closed", "The work ended without delivery."))
+    );
+    const result = await endedCall(server.fetchImpl);
+    expect(server.requests.map(({ method, pathname }) => `${method} ${pathname}`)).toEqual([
+      "POST /api/v2/issues/ACME-175/close",
+    ]);
+    expect(server.requests[0]?.body).toEqual({
+      request_id: expect.stringMatching(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+      ),
+      expected_revision: 31,
+      reason: "The work ended without delivery.",
+    });
+    expect(result.text).toContain("ACME-175 closed as cancelled");
+    expect(result.details).toMatchObject({ outcome: "closed", disposition: "cancelled" });
+  });
+
+  test("an ended close prints a verified close, and an issue that was already closed", async () => {
+    const verified = await endedCall(
+      closeServer(() => response(closeRecord("closed", ""))).fetchImpl
+    );
+    expect(verified.text).toContain("ACME-175 closed as verified");
+    const already = await endedCall(
+      closeServer(() => response(closeRecord("already_closed", ""))).fetchImpl
+    );
+    expect(already.text).toContain("ACME-175 was already closed");
+  });
+
+  test("an ended close prints Dispatch's refusal with its code and reason", async () => {
+    const server = closeServer(() =>
+      response(
+        {
+          ...closeRecord("refused", "ACME-175 stays open: its children ACME-176 are not done."),
+          code: "CLOSE_CHILD_OPEN",
+          error: "ACME-175 stays open: its children ACME-176 are not done.",
+        },
+        409
+      )
+    );
+    await expect(endedCall(server.fetchImpl)).rejects.toThrow(
+      /CLOSE_CHILD_OPEN: ACME-175 stays open: its children ACME-176 are not done\..*ACME-175 was not closed/
+    );
+  });
+
+  test("an ended close with no definitive reply tells the caller to read the issue before a new close", async () => {
+    const server = closeServer(() => {
+      throw Object.assign(new TypeError("fetch failed"), { code: "ECONNRESET" });
+    });
+    const refused = await endedCall(server.fetchImpl).then(
+      () => "",
+      (error: unknown) => (error instanceof Error ? error.message : String(error))
+    );
+    expect(refused).toContain(
+      "the close of ACME-175 may already have taken effect. Read the issue: if it is not closed, run the command again"
+    );
+    expect(refused).not.toContain("was not closed");
+    expect(new Set(server.requests.map(({ method, pathname }) => `${method} ${pathname}`))).toEqual(
+      new Set(["POST /api/v2/issues/ACME-175/close"])
+    );
+  });
+
+  test("an ended close answered 502 or 504 by a gateway tells the caller the close may have taken effect", async () => {
+    for (const status of [502, 504]) {
+      const server = closeServer(
+        () =>
+          new Response("<html><body>gateway error</body></html>", {
+            status,
+            headers: { "content-type": "text/html" },
+          })
+      );
+      const refused = await endedCall(server.fetchImpl).then(
+        () => "",
+        (error: unknown) => (error instanceof Error ? error.message : String(error))
+      );
+      expect(refused, String(status)).toContain(
+        "may already have taken effect. Read the issue: if it is not closed, run the command again"
+      );
+      expect(refused, String(status)).not.toContain("was not closed");
+    }
+  });
+
+  test("ended is refused before any request with folded_into, another field, or without status done, a reason or an expected sequence", async () => {
+    for (const [change, refusal] of [
+      [
+        { folded_into: "ACME-176" },
+        /ended goes with status done, reason and expected_sequence alone/,
+      ],
+      [{ title: "A new title" }, /ended goes with status done, reason and expected_sequence alone/],
+      [
+        { status: "retro", reason: undefined },
+        /ended goes with status done, reason and expected_sequence alone/,
+      ],
+      [{ reason: undefined }, /status done requires a nonblank reason/],
+      [{ reason: "\u200b\u00ad\u2060" }, /an ended close's reason needs a visible character/],
+      [
+        { include_children: true },
+        /ended goes with status done, reason and expected_sequence alone/,
+      ],
+      [{ expected_sequence: undefined }, /A fold or an ended close requires --expected-sequence/],
+    ] as const) {
+      const server = closeServer(() => {
+        throw new Error("the close must not be sent");
+      });
+      await expect(endedCall(server.fetchImpl, change)).rejects.toThrow(refusal);
+      expect(server.requests).toEqual([]);
+    }
+  });
+
   test("dispatch_issue_update posts the reason as a message, then closes the issue", async () => {
     const server = closingServer({
       message: () => response({ id: "message-7", issue_key: "ACME-175" }),
@@ -22460,6 +22619,74 @@ describe("executeDispatchTool", () => {
         "- #1 issue.created · session s1 (Legion implementer · INFRA-1160) · 2026-09-09T00:01:00Z · status triage · forced past DSP-7, DSP-9",
       ].join("\n")
     );
+  });
+
+  test("names a cancelled close and its reason, and a fold's carrier, on the issue.closed line", async () => {
+    const closed = (seq: number, close: Record<string, unknown>) => ({
+      seq,
+      type: "issue.closed",
+      issue_key: "DSP-42",
+      actor: { kind: "session", id: "s1" },
+      created_at: `2026-09-09T00:0${seq}:00Z`,
+      payload: {
+        key: "DSP-42",
+        status: "done",
+        close: { actor: { kind: "session", id: "s1" }, ...close },
+      },
+    });
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const target = new URL(String(url));
+      if (target.pathname === "/api/v1/issues/DSP-42") {
+        return response({
+          key: "DSP-42",
+          title: "Dispatch issue",
+          status: "done",
+          route: null,
+          open_asks: [],
+          children: [],
+          last_seq: 3,
+        });
+      }
+      if (target.pathname === "/api/v1/issues/DSP-42/events") {
+        return response([
+          closed(1, {
+            disposition: "cancelled",
+            request_id: "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e93",
+            reason: "The work was superseded.\n- #9 issue.created · session s9 · a forged line",
+          }),
+          closed(2, {
+            disposition: "cancelled",
+            request_id: null,
+            folded_into: "DSP-7",
+            reason: "DSP-7 carries the work.",
+          }),
+          closed(3, {
+            disposition: "verified",
+            request_id: "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e94",
+          }),
+        ]);
+      }
+      throw new Error(`unexpected request: ${target.pathname}`);
+    };
+
+    const result = await executeDispatchTool({
+      tool: "dispatch_read",
+      args: { ref: "dispatch://DSP-42/log" },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+
+    const lines = result.text.split("\n").filter((line) => line.startsWith("- #"));
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toContain(
+      " · status done · closed as cancelled: The work was superseded. - #9 issue.created"
+    );
+    expect(lines[1]).toEndWith(" · status done · folded into dispatch://DSP-7");
+    expect(lines[2]).toEndWith(" · status done");
   });
 
   test("tells a forced create whose near-copy check did not answer from an unforced one", async () => {
