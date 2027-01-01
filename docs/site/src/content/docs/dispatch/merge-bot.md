@@ -188,15 +188,19 @@ with no staging in flight, under the merge-window lease, with the checks of step
 below: each layer open at the head the window judged, on the branch and commit of the layer below.
 It makes a stack of at most 30 layers, and stops below a layer that fails another fact. It starts
 no staging from the judgment that made the stack, so the window's next judgment reads the stack
-and GitHub's decision under the trunk's rules, and the chain is then one unit. In stage, drain and
-print mode the bot makes no stack, and the group leaves each such layer out as `fact_not_read`,
-with the fact `reviews`. A chain the bot made a stack of that does not land stays a GitHub stack:
-its layers' readiness, review decision and checks read as those of any GitHub stack, and a person
-can merge it or unstack it. The bot records each chain it made a stack of, with the head of each
-layer, in the database. After a person unstacks such a chain, the bot makes no stack of it again,
+and GitHub's decision under the trunk's rules, and the chain is then one unit. Where another
+process holds the lease, or the window's input changed since the judgment, the bot makes no stack
+and starts no staging in that step. In stage, drain and print mode the bot makes no stack, and the
+group leaves each such layer out as `fact_not_read`, with the fact `reviews`. A chain the bot made
+a stack of that does not land stays a GitHub stack: its layers' readiness, review decision and
+checks read as those of any GitHub stack, and a person can merge it or unstack it. The bot records
+each chain it made a stack of, with the head of each layer, in the database; a chain GitHub already
+holds whole when the bot would make the stack, as after a stack call whose record was lost, it
+records the same way. After a person unstacks such a chain, the bot makes no stack of it again,
 also after a restart, until the head of one of its layers changes: a layer added above the chain
-or taken off its top is no such change. Where GitHub refuses the stack, the bot asks again only at
-other heads, or after a restart.
+or taken off its top is no such change, and where the bot recorded a longer chain over the same
+layers, a changed head in that longer chain is one. Where GitHub refuses the stack, the bot asks
+again only at other heads, or after a restart.
 
 Each required context must pass with the producer GitHub's rules identify. A check run passes
 with each conclusion GitHub accepts for a required check, `success`, `neutral` or `skipped`, and a
@@ -659,6 +663,9 @@ regardless of unit count, without splitting it or assigning failure blame.
 Each member read not ready leaves with a `not_ready` departure naming the staging's run and the
 fact that held it. The departure does not exclude the member from another group once it is ready.
 A member the window holds, or that its tree made a draft again, leaves the same way.
+In land mode a layer of a chain made by hand that, at the end, waits only for the review decision of
+a GitHub stack that is gone, as after a person unstacked it, is no such failure: the landing makes
+the stack again and waits for the window to read it (step 3 of the landing).
 
 For any departure, including an unknown or stalled ending, the bot uses the evaluated issue
 claim only if it is known at the staged head. Otherwise it keeps the claim recorded at staging.

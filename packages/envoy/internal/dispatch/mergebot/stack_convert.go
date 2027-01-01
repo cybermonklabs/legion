@@ -39,8 +39,15 @@ func (b *Bot) convertChains(ctx context.Context, repo string) (bool, error) {
 	for _, p := range snapshot.PullRequests {
 		prs[p.Number] = p
 	}
-	wrote := false
-	_, err = b.WindowLease(ctx, func(ctx context.Context) error {
+	wrote, stale := false, false
+	took, err := b.WindowLease(ctx, func(ctx context.Context) error {
+		input, err := b.Stagings.StagingWindowInput(ctx, repo)
+		if err != nil {
+			return err
+		}
+		if stale = input != seen.evaluation.InputFingerprint; stale {
+			return nil
+		}
 		for _, chain := range pending.chains {
 			made, err := b.convertChain(ctx, store, reads, writes, repo, prs[chain[0].Number].BaseRef, prs, chain)
 			wrote = wrote || made
@@ -56,7 +63,7 @@ func (b *Bot) convertChains(ctx context.Context, repo string) (bool, error) {
 		}
 		b.converted[repo] = seen.evaluation.Judgement
 	}
-	return wrote, err
+	return wrote || stale || !took, err
 }
 
 func (b *Bot) waitsForConvertedRead(repo string) bool {
@@ -90,12 +97,17 @@ func (b *Bot) convertChain(ctx context.Context, store LandStore, reads LandReads
 			"stack", stack.Number, "trunk", stack.Trunk, "open", stack.Open)
 		return false, nil
 	}
-	if len(stack.Open) == len(numbers) {
-		return false, nil
-	}
 	recorded, err := store.StackConversions(ctx, repo, chain[0])
 	if err != nil {
 		return false, err
+	}
+	if len(stack.Open) == len(numbers) {
+		if slices.ContainsFunc(recorded, func(made []Member) bool { return slices.EqualFunc(made, chain, sameMember) }) {
+			return false, nil
+		}
+		log.Info("dispatch: merge bot: GitHub holds the chain in a stack that the bot has no record of making, as after a stack call whose record was lost; the bot records it",
+			"stack", stack.Number)
+		return false, store.RecordStackConversion(ctx, repo, chain)
 	}
 	if unstackedChain(recorded, chain, stack.Open) {
 		log.Info("dispatch: merge bot: the bot made a GitHub stack of this chain at these heads before, and GitHub no longer holds it: a person unstacked it, so the bot makes none again until a head of the chain changes",
@@ -171,11 +183,17 @@ func conversionKey(repo string, chain []Member) string {
 	return key.String()
 }
 
+func sameMember(a, b Member) bool { return a.Number == b.Number && a.Head == b.Head }
+
 func unstackedChain(recorded [][]Member, chain []Member, open []int) bool {
-	sameLayer := func(a, b Member) bool { return a.Number == b.Number && a.Head == b.Head }
 	for _, made := range recorded {
+		if slices.ContainsFunc(recorded, func(longer []Member) bool {
+			return len(longer) > len(made) && slices.EqualFunc(longer[:len(made)], made, sameMember)
+		}) {
+			continue
+		}
 		n := min(len(made), len(chain))
-		if n < 2 || !slices.EqualFunc(made[:n], chain[:n], sameLayer) {
+		if n < 2 || !slices.EqualFunc(made[:n], chain[:n], sameMember) {
 			continue
 		}
 		held := make([]int, n)

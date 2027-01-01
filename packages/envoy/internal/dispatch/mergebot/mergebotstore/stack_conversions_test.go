@@ -105,8 +105,8 @@ func TestLandingStacksAnswersOnlyTheChainsThatLandingRecordedAndGoWithItsStaging
 	staging := func() uuid.UUID {
 		t.Helper()
 		id := uuid.New()
-		if _, err := pool.Exec(ctx, `insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits)
-			values('acme/widgets',$1,$1,'base','[{"number":1,"head":"a"},{"number":2,"head":"b"}]','[]')`, id); err != nil {
+		if _, err := pool.Exec(ctx, `insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,verdict,ended_at)
+			values('acme/widgets',$1,$1,'base','[{"number":1,"head":"a"},{"number":2,"head":"b"}]','[]','passed',now())`, id); err != nil {
 			t.Fatal(err)
 		}
 		return id

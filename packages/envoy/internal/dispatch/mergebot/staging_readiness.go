@@ -81,6 +81,7 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 		case err != nil:
 			b.log().Warn("dispatch: merge bot: read readiness at staging conclusion", "repo", s.Repo, "number", member.Number, "head", member.Head, "error", err)
 			leaves("issue facts unreadable", []int{})
+		case !r.Ready && r.awaitsStack && b.Modes.Of(s.Repo) == ModeLand:
 		case !r.Ready:
 			fact, named := readinessFact(r)
 			leaves(fact, named)
