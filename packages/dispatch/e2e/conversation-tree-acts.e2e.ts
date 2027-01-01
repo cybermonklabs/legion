@@ -21,6 +21,7 @@ import {
 import { withIssuePage } from "./issue-page-option";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
+import { stillFaults, takeFrames, watchRow } from "./tree-still";
 import { FIELD_STATES, topOf, wordsPlace, writeUntilTwoLines } from "./tree-words-place";
 import { asUser } from "./users";
 
@@ -125,25 +126,6 @@ function rowOf(page: Page, id: string): Locator {
 
 function nodeRow(address: string): string {
   return address.replace(/^dispatch:\/\//, "");
-}
-
-async function watchTops(row: Locator): Promise<void> {
-  await row.evaluate((element) => {
-    const tops: number[] = [];
-    const read = () => {
-      tops.push(element.getBoundingClientRect().top);
-      requestAnimationFrame(() => setTimeout(read, 0));
-    };
-    read();
-    Object.assign(window, { belowTops: tops });
-  });
-}
-
-function takeTops(page: Page): Promise<number[]> {
-  return page.evaluate(() => {
-    const seen = (window as unknown as { belowTops: number[] }).belowTops;
-    return seen.splice(0, seen.length);
-  });
 }
 
 interface TabWrap {
@@ -309,7 +291,7 @@ test("tree-answer-still: an open question draws its answer field at load, so pre
     await expect(field, "the field is drawn before any press").toBeVisible();
     await expect(field, "the field takes no focus at load").not.toBeFocused();
   }
-  await watchTops(below);
+  await watchRow(page, `[data-tree-row="comment/${after}"]`);
   for (const [index, { option, shape, words }] of SHAPES.entries()) {
     const id = ids[index] ?? "";
     const question = rowOf(page, `ask/${id}`);
@@ -317,7 +299,7 @@ test("tree-answer-still: an open question draws its answer field at load, so pre
     await question.evaluate((element) => element.scrollIntoView({ block: "nearest" }));
     await page.waitForTimeout(100);
     const before = await topOf(below);
-    await takeTops(page);
+    await takeFrames(page);
     if (option !== undefined) {
       const line = question.locator("label:has(> [data-ask-option])").filter({ hasText: option });
       await expect(line, "the option's description stands on its line").toContainText(
@@ -351,9 +333,10 @@ test("tree-answer-still: an open question draws its answer field at load, so pre
     }
     await expect(field).toHaveCount(0);
     await page.waitForTimeout(300);
-    const tops = await takeTops(page);
-    const moved = tops.filter((top) => Math.abs(top - before) >= 1).map((top) => top - before);
-    expect(moved, `no painted frame drew the row below anywhere else (${shape})`).toEqual([]);
+    expect(
+      stillFaults(await takeFrames(page), before),
+      `the row below stood still in every frame from the press until the answer row stood (${shape})`
+    ).toEqual([]);
   }
 });
 
@@ -498,7 +481,7 @@ test("tree-answer-tabs: an answer that takes the Threads count away pulls a tab 
   const field = question.locator("[data-ask-answer]");
   await expect(field, "the field is on screen, so no press scrolls to it").toBeInViewport();
   const before = await topOf(below);
-  await watchTops(below);
+  await watchRow(page, `[data-tree-row="comment/${after}"]`);
   await question.getByRole("radio", { name: "Other" }).click();
   await expect(field).toBeFocused();
   await field.fill("Neither; at noon.");
@@ -508,10 +491,10 @@ test("tree-answer-tabs: an answer that takes the Threads count away pulls a tab 
   await expect(field).toHaveCount(0);
   await page.waitForTimeout(300);
   expect((await tabWrap(bar)).rows[0], `the answer pulled ${pulled} up`).toContain(pulled);
-  const moved = (await takeTops(page))
-    .filter((top) => Math.abs(top - before) >= 1)
-    .map((top) => top - before);
-  expect(moved, "no painted frame drew the row below anywhere else").toEqual([]);
+  expect(
+    stillFaults(await takeFrames(page), before),
+    "the row below stood still in every frame from the press until the answer row stood"
+  ).toEqual([]);
 });
 
 // SLOW(>=2s): one page load, answered with keys only.

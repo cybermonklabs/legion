@@ -26,13 +26,14 @@ import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { QueryError } from "../../components/QueryError";
 import { tabButtonId } from "../../components/Tabs";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
-import { usePageAddress } from "../../lib/page-address";
+import { useNavigationState, usePageAddress } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import type { IssueDocumentAddress } from "../conversation/ConversationCards";
 import { ConversationTab } from "../conversation/ConversationTab";
+import { opensIssueDocumentQuote } from "../conversation/composer-model";
 import { holdsSpecDocument } from "../conversation-tree/tree-here";
 import type { TreeViewName, ViewPlan } from "../conversation-tree/views/TreeView";
 import type { EditorHandle } from "../doc/editor";
@@ -192,6 +193,9 @@ const tabChords: readonly { keys: KeyBinding["keys"]; label: string; tab: IssueT
 ];
 
 const PANEL_CONTENT = "issue-panel-content";
+// The panels of the four documents drawn from the conversation: their first line stands 8 px
+// below the tab row, the room the row's second line gave before the row became one.
+const DOCUMENT_PANEL = "space-y-6 pt-2";
 const PAGE_ERROR = "issue-page-error";
 
 function RoleDocumentPanel({
@@ -224,7 +228,7 @@ function RoleDocumentPanel({
   return (
     <KeptPanel
       aria-labelledby={`issue-${tab}-tab`}
-      className="space-y-6"
+      className={DOCUMENT_PANEL}
       id={`issue-${tab}-panel`}
       shown={active && !waits}
     >
@@ -338,7 +342,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     conversationPage.threads === undefined &&
     (route.kind === "threads" || route.kind === "handoff" || isItemRoute(route));
   const { pathname } = usePageAddress();
-  const conversationTree = conversationPage.tree;
+  const navigation = useNavigationState();
+  const conversationTree =
+    route.kind === "conversation" && opensIssueDocumentQuote(navigation)
+      ? false
+      : conversationPage.tree;
   const treeViews = conversationPage.views;
   const pushed = useNavigationType() === NavigationType.Push;
   const loadTrigger = useRef<FirstLoadTrigger | undefined>(undefined);
@@ -698,7 +706,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       </KeptPanel>
       <KeptPanel
         aria-labelledby="issue-spec-tab"
-        className="space-y-6"
+        className={DOCUMENT_PANEL}
         id="issue-spec-panel"
         shown={activeTab === "spec"}
       >
@@ -788,7 +796,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       </RoleDocumentPanel>
       <KeptPanel
         aria-labelledby="issue-decisions-tab"
-        className="space-y-6"
+        className={DOCUMENT_PANEL}
         id="issue-decisions-panel"
         shown={activeTab === "decisions"}
       >
