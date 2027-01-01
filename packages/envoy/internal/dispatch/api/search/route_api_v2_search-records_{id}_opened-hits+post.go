@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/search-records/{id}/opened-hits", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Method: http.MethodPost, Pattern: "/search-records/{id}/opened-hits", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightFilteredForAPI,
 		Description: "Record a hit the caller opened from one of its own searches, the search whose answer carried " +
 			"search_id {id}: kind and id name the hit as the answer named it, and rank is its 1-based place in the " +

@@ -291,8 +291,6 @@ var notIndexedPositions = func() map[string]int {
 
 const coverageDeltaBound = 100000
 
-func CoverageDeltaBound() int { return coverageDeltaBound }
-
 var ErrCoverageNotFilled = errors.New("the search coverage counts are not filled yet")
 
 var ErrCoverageFoldBehind = fmt.Errorf(

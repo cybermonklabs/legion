@@ -533,7 +533,7 @@ const TABLE: readonly TableRow[] = [
     kind: "no history",
     calledAtThePresentBy: ["inbox: the person's Inbox"],
   },
-  { routes: ["GET /api/v1/search/coverage", "GET /api/v1/me/inbox"], kind: "no history" },
+  { routes: ["GET /api/v1/me/inbox"], kind: "no history" },
 ];
 
 interface Row {
