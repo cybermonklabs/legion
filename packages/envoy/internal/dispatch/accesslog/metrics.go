@@ -196,7 +196,7 @@ func observerOf(ctx context.Context) *Observer {
 
 func (o *Observer) observe(method, route string, status int, took time.Duration) {
 	key := seriesKey{method: o.methodLabel(method), route: route, code: statusClass(status)}
-	if key.code == statusClasses[5] {
+	if key.code == statusClasses[4] {
 		o.serverErrors.Inc([2]string{"method", key.method}, [2]string{"route", key.route})
 	}
 	series := (*o.series.Load())[key]

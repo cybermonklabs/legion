@@ -55,7 +55,7 @@ func (b *Broker) Count(registry *metrics.Registry, pool *store.Pool) (stop func(
 	lifetime, end := context.WithCancel(context.Background())
 	count := &committedCount{pool: pool, clock: clock.Real(), lifetime: lifetime, counter: registry.NewFixedCounter(CommittedMetric,
 		"Events this process committed to the event log, by type; other for a type Dispatch does not write",
-		metrics.Label{Name: "type", Values: contracts.DispatchEventTypes})}
+		metrics.Label{Name: "type", Values: contracts.DispatchEventTypes[1:]})}
 	b.committed.Store(count)
 	return func() {
 		end()

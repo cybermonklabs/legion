@@ -49,7 +49,6 @@ func (t poolTracing) named(pool string) pgx.QueryTracer {
 			label = pool
 		}
 		timer.waits = t.waits.Series([2]string{"pool", label})
-		t.waits.Declare([2]string{"pool", label})
 	}
 	return multitracer.New(withFailedPreparationCleanup(withArgumentRelease(withRequestTime(t.base, timer))), searchWriteStamps{})
 }
