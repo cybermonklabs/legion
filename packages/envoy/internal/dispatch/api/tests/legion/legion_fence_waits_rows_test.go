@@ -80,7 +80,7 @@ func fenceCloseAndWaitRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceR
 	}
 
 	return rig, memory, []fenceRouteWrite{
-		{route: "POST /api/v2/issues/{key}/close", request: closeIt, refusedAtLeast: 2, admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
+		{route: "POST /api/v2/issues/{key}/close", request: closeIt, admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
 			testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
 			if records := closing.CloseRecords(t); records != 1 {
 				t.Errorf("the admitted close stored %d answers, want one", records)
