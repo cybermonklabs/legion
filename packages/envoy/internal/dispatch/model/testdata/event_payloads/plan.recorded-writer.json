@@ -34,16 +34,11 @@
       {
         "id": "review",
         "block_id": "b-review",
-        "needs": [
-          "dispatch://ACME-2/spec#b-library",
-          "dispatch://ACME-3"
-        ],
+        "needs": ["dispatch://ACME-2/spec#b-library", "dispatch://ACME-3"],
         "attesters": null,
         "role": "reviewer",
         "type": "code",
-        "attests": [
-          "build"
-        ],
+        "attests": ["build"],
         "workspace": "issue",
         "merges": false,
         "qualified_needs": [

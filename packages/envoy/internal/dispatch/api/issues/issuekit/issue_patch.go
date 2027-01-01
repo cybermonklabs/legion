@@ -335,9 +335,12 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call core.IssueWriteCall
 		readingClose = true
 		var verifiedRead *verifiedCloseCheckRead
 		if readsChecks {
-			readCtx := requestCtx
-			if call.CloseRetry != nil && call.CloseRetry.Ctx != nil {
-				readCtx = call.CloseRetry.Ctx
+			readCtx := schemaCtx
+			if call.Close != nil {
+				readCtx = requestCtx
+				if call.CloseRetry.Ctx != nil {
+					readCtx = call.CloseRetry.Ctx
+				}
 			}
 			var err error
 			if verifiedRead, err = s.readChecksOfClose(checkkit.WithGitHubFacts(readCtx, facts), &call, read); err != nil {

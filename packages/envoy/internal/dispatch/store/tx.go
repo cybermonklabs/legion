@@ -57,7 +57,8 @@ func (e *CommitNotSentError) Unwrap() error { return e.Err }
 // error once PostgreSQL has answered COMMIT, since PostgreSQL can raise one after that answer. Every
 // other error leaves the outcome unknown, since this list names only errors that are known to come
 // before the commit's record: a session ended while it waits for a synchronous standby has committed
-// already, and a cancellation without PostgreSQL's answer says nothing.
+// already, and a cancellation without PostgreSQL's answer says nothing. In the class of the rollbacks
+// (40), 40003 says that the outcome is unknown.
 // Use it only on an error of Commit, or of a COMMIT whose tag was read the same way (AnsweredCommit),
 // not on an arbitrary statement error, whose transaction can still commit. The proof does not
 // authorize a retry.
@@ -70,7 +71,7 @@ func CommitStoredNothing(err error) bool {
 	state := ReadSQLState(err)
 	refused := state.PgError()
 	return refused != nil && refused.SeverityUnlocalized == "ERROR" &&
-		(state.IntegrityConstraintViolation() || state.TransactionRollback() || state.ObjectNotInPrerequisiteState() ||
+		(state.IntegrityConstraintViolation() || state.TransactionRollback() && !state.Is(pgerrcode.StatementCompletionUnknown) || state.ObjectNotInPrerequisiteState() ||
 			state.PLpgSQLError() || state.Is(pgerrcode.QueryCanceled))
 }
 
@@ -319,6 +320,8 @@ func (t *classedTx) Commit(ctx context.Context) error {
 			_ = t.Rollback(ctx)
 			return &BeforeCommitError{Err: err}
 		}
+	} else {
+		watchUnchecked(t.inner)
 	}
 	var stored bool
 	err := t.inner.Commit(context.WithValue(ctx, commitStoredKey{}, &stored))
