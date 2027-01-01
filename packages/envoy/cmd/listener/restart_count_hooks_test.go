@@ -726,8 +726,8 @@ type failedRestartRow struct {
 // this process or of another, still delivers every message. With fresh names it does so also where the
 // other process confirmed all that it took, since the failed restart had saved its start. The test reads
 // the old consumer by its name, since a read of the session's consumer gives the open one up. A delete
-// that gets no answer has no row: it loses the first message (docs/architecture.md). Control: a
-// correction after every failed restart.
+// that gets no answer has no row here: it loses the first message, and the session is told of a gap
+// (TestAFilterThatLostATopicTellsAGap). Control: a correction after every failed restart.
 func TestTheRestartAfterAFailedOneLosesNoMessage(t *testing.T) {
 	t.Parallel()
 	fixed, fresh := consumernames.ModeFixed, consumernames.ModeFresh
