@@ -1,8 +1,9 @@
 import { actorActText } from "@legion/contracts/actor-label";
+import { Badge } from "@legion/design/ui";
 import { Fragment, type ReactNode, useLayoutEffect, useMemo, useState } from "react";
 import type { DisplayTree, SearchAsk } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
-import { badgeLow, textPrimaryOnSurface } from "../../theme/classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import { textMutedOnSurfaceMuted, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { AskResolutionLine } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -74,11 +75,7 @@ export function AskHitStatus({
       className={`mt-1 min-w-0 text-xs ${muted ? textMutedOnSurfaceMuted : textSecondaryOnSurface}`}
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-        <span
-          className={`inline-flex min-h-5 items-center rounded-full px-2 font-medium ${badgeLow.bg} ${badgeLow.text}`}
-        >
-          {askStateLabel(ask)}
-        </span>
+        <Badge>{askStateLabel(ask)}</Badge>
         {ask.state === "resolved" && resolution !== undefined ? (
           <span className="min-w-0 [overflow-wrap:anywhere]">
             <AskResolutionLine agent="static" resolution={resolution} /> ·{" "}

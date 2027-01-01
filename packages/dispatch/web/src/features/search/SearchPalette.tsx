@@ -6,7 +6,7 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { Field, Input, Kbd, Listbox, ListboxGroup, ListboxRow } from "@legion/design/ui";
+import { Badge, Field, Input, Kbd, Listbox, ListboxGroup, ListboxRow } from "@legion/design/ui";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Fragment,
@@ -32,7 +32,6 @@ import { QueryError } from "../../components/QueryError";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
-  badgeLow,
   searchHitBg,
   searchHitText,
   textPrimaryOnSurface,
@@ -204,11 +203,7 @@ function ResultOption({
           }`}
         >
           {kind === undefined ? null : <RefKindIcon kind={kind} />}
-          <span
-            className={`inline-flex min-h-5 items-center rounded-full px-2 font-medium ${badgeLow.bg} ${badgeLow.text}`}
-          >
-            {kind === undefined ? result.kind : kindLabel(kind)}
-          </span>
+          <Badge>{kind === undefined ? result.kind : kindLabel(kind)}</Badge>
           {result.artifact === undefined ? null : (
             <span className="truncate">{result.artifact.name}</span>
           )}
