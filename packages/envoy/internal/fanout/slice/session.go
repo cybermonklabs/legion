@@ -159,7 +159,7 @@ func (s *session) takeRow(stored native.FanoutRow) {
 }
 
 func (c *core) maySend(s *session) bool {
-	return !s.settling && (s.behind == nil || s.behind.stored) && len(c.short) == 0 && !c.signed
+	return !s.settling && (s.behind == nil || s.behind.stored) && !c.holdsBack()
 }
 
 func (c *core) send(s *session) {
@@ -221,7 +221,7 @@ func (c *core) copied(s *session, o *openCopy, r copywrite.Result) {
 		if r.Damaged != 0 {
 			c.entries.judgedMissing(c.ctx, r.Damaged, nil)
 			if o.gap().Reason != native.FanoutGapRowLost {
-				c.tellDamaged(s)
+				c.tellDamaged(s, due{work: o.work, owed: o.owed})
 			}
 		}
 		switch {
@@ -308,7 +308,7 @@ func (c *core) settle(s *session) {
 		return func() {
 			s.settling = false
 			if newest.damaged {
-				c.tellDamaged(s)
+				c.tellDamaged(s, due{})
 			}
 			if newest.Answer.Seq > s.row.Copy {
 				c.landed(s, newest)
@@ -450,6 +450,7 @@ func (c *core) storeRow(w *rowWrite) {
 func (c *core) rowHasNoForm(w *rowWrite, err error) {
 	slog.ErrorContext(c.ctx, "fanout: a row does not fit its stored form, so it waits for the session's next change and holds its slice's place",
 		"slice", c.cfg.Slice, "session", w.s.name, "copy", w.row.Copy, "error", err)
+	c.r.count.formsRefused.Add(1)
 	w.s.waiting, w.s.writing = append(w.dues, w.s.waiting...), false
 	c.rowsOpen--
 	c.writeQueued()
@@ -528,9 +529,6 @@ func (c *core) rowStored(w *rowWrite, revision uint64) {
 	c.r.count.rows.Add(1)
 	for _, d := range w.dues {
 		c.complete(s, d)
-	}
-	if newer && c.d.Stored != nil {
-		c.d.Stored(s.name, cloneRow(w.row))
 	}
 	if newer {
 		c.wakes.copied(s.name, w.row)
