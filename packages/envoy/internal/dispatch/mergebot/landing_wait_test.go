@@ -827,10 +827,11 @@ func TestOneUnansweredReadAfterALongWaitTakesNobodyOut(t *testing.T) {
 			t.Parallel()
 			w := newWaitingLanding(t, 3)
 			hold(w, true)
-			w.nextGroup(t, 2, 3)
 			w.step(t)
 			w.stepAfter(t, mergebot.LandingWaitLimit+time.Minute)
+			w.requireOpen(t, "after the earlier wait")
 			hold(w, false)
+			w.nextGroup(t, 2, 3)
 			pull := w.g.pulls[1]
 			delete(w.g.pulls, 1)
 			w.stepAfter(t, time.Second)
