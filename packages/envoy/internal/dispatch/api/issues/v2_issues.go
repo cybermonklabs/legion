@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
@@ -176,18 +177,21 @@ var (
 )
 
 type issueListV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	IssueFiltersV2 `dispatch:"private"`
 	Project        []string `query:"project"`
 	Ref            *string  `query:"ref"`
 }
 
 type projectIssuesV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	IssueFiltersV2 `dispatch:"private"`
 }
 
 type IssueReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes"`
-	Exclude []string `query:"exclude,comma" enum:"artifacts"`
+	core.AsOfQuery `dispatch:"private"`
+	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes"`
+	Exclude        []string `query:"exclude,comma" enum:"artifacts"`
 }
 
 type IssueReadV2 struct {
@@ -500,12 +504,13 @@ type issueStepTasksV2Query struct {
 }
 
 func (s *Server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
+	core.DeclareReadBoundAtCut(w, r, issueListingAtCutReadBound)
 	caller, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
 	query := core.V2Query[issueListV2Query](r)
-	if issueListContinuationRefused(w, r, query.IssueFiltersV2) {
+	if RefuseIssueListAtCut(w, r, query.IssueFiltersV2) || issueListContinuationRefused(w, r, query.IssueFiltersV2) {
 		return
 	}
 	projects := make([]string, 0, len(query.Project))
@@ -521,6 +526,7 @@ func (s *Server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
+	core.DeclareReadBoundAtCut(w, r, issueListingAtCutReadBound)
 	caller, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
@@ -536,7 +542,7 @@ func (s *Server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filters := core.V2Query[projectIssuesV2Query](r).IssueFiltersV2
-	if issueListContinuationRefused(w, r, filters) {
+	if RefuseIssueListAtCut(w, r, filters) || issueListContinuationRefused(w, r, filters) {
 		return
 	}
 	s.AnswerIssueListV2(w, r, viewer, []string{key}, nil, filters, core.RequestKeyLogin(caller, human))
@@ -1131,9 +1137,7 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	issuekit.IssuePriorityFields, core.MaxListLimitForAPI, core.MaxListLimitForAPI, core.MaxListLimitForAPI, core.MaxListLimitForAPI, core.MaxListLimitForAPI, 2*core.MaxListLimitForAPI,
 	core.MaxListLimitForAPI, DefaultListLimitForAPI)
 
-const IssueListTotalText = " total counting every readable issue the filters match (null under changed_after). This " +
-	"route does not read at a past cut: it refuses an undeclared query key, as_of among them, with 400 " +
-	"QUERY_KEY_UNKNOWN, and a read-only token that carries a cut with 403 " + contracts.DispatchAsOfTokenNotServed + "."
+const IssueListTotalText = " total counting every readable issue the filters match (null under changed_after)."
 
 const IssueListContinuationText = " continuation=true on a first page keeps the keys of the whole filtered list in its order for 15 minutes and " +
 	`answers Link: <...>; rel="next" where rows stay after the page; a first page without it, or one that holds ` +
@@ -1327,6 +1331,22 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		core.WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.PageQuery))
 		return
 	}
+	shared := func() []any {
+		return []any{
+			projects, statuses, parent,
+			store.MicrosecondCeiling(filters.UpdatedFrom), labels, open,
+			priorities, unsetPriority,
+			store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo),
+			advances, noAdvances, anyAdvances,
+			filters.Moved, filters.Own, labelsFrom, labelsTo,
+			store.MicrosecondCeiling(filters.UpdatedTo),
+			viewerArg,
+		}
+	}
+	if cut, atCut := asof.CutFrom(r.Context()); atCut {
+		s.answerIssueListV2AtCut(w, r, cut, order, shared(), keySet, filters.PageQuery)
+		return
+	}
 	noProjectSeen := false
 	if filterSet.ChangedAfter && len(projects) > 0 && !viewer.All {
 		projects = slices.DeleteFunc(projects, func(project string) bool { return !slices.Contains(viewer.Sees, project) })
@@ -1340,17 +1360,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			priorities, unsetPriority = []int16{}, false
 		}
 	}
-	common := []any{
-		projects, statuses, parent,
-		store.MicrosecondCeiling(filters.UpdatedFrom), labels, open,
-		priorities, unsetPriority,
-		store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo),
-		advances, noAdvances, anyAdvances,
-		filters.Moved, filters.Own, labelsFrom, labelsTo,
-		store.MicrosecondCeiling(filters.UpdatedTo),
-		viewerArg,
-		q, filters.OpenAsks, unreadLogin, filters.Roots, blockingClaimHolders, unclaimed,
-	}
+	common := append(shared(), q, filters.OpenAsks, unreadLogin, filters.Roots, blockingClaimHolders, unclaimed)
 	namesAdvances := len(advances) > 0 || noAdvances || anyAdvances
 	namesPriority := len(priorities) > 0 || unsetPriority
 	boardIndex := board && !filters.OpenAsks && !order.rank()
