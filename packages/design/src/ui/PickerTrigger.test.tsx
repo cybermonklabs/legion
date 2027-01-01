@@ -15,13 +15,13 @@ test("a trigger cuts a long value and keeps the whole of it in a tooltip, and wh
   const cut = screen.getByText("Version 2 - the plan after review");
   expect(cut.id).toBe("shown");
   expect(cut.title).toBe("Version 2 - the plan after review");
-  expect(cut).toHaveClass("truncate");
+  expect(cut.classList.contains("truncate")).toBe(true);
   view.unmount();
 
   render(<TooltipsOff>{trigger}</TooltipsOff>);
   const whole = screen.getByText("Version 2 - the plan after review");
   expect(whole.hasAttribute("title")).toBe(false);
-  expect(whole).not.toHaveClass("truncate");
+  expect(whole.classList.contains("truncate")).toBe(false);
 });
 
 test.each(["field", "compact"] as const)(
@@ -34,7 +34,7 @@ test.each(["field", "compact"] as const)(
       </PickerTrigger>
     );
     const trigger = screen.getByRole("button", { name: "Labels" });
-    expect(trigger).toBeDisabled();
+    expect(trigger.hasAttribute("disabled")).toBe(true);
     expect(trigger.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(trigger);
     expect(presses).toBe(0);
@@ -49,7 +49,7 @@ test("a held trigger stays a Tab stop, and the key that is held down on it press
     </PickerTrigger>
   );
   const trigger = screen.getByRole("button", { name: "Labels" });
-  expect(trigger).toBeEnabled();
+  expect(trigger.hasAttribute("disabled")).toBe(false);
   expect(trigger.getAttribute("aria-disabled")).toBe("true");
   expect(fireEvent.keyDown(trigger, { key: "Enter" })).toBe(true);
   expect(fireEvent.keyDown(trigger, { key: "Enter", repeat: true })).toBe(false);
