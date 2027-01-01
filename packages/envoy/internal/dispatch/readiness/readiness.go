@@ -13,9 +13,6 @@ import (
 )
 
 const (
-	PassIssueLastEventFill          = "issue-last-event-fill"
-	PassVersionCountsFill           = "version-counts-fill"
-	PassPersonAnswersFill           = "person-answers-fill"
 	PassPersonNodesFill             = "person-nodes-fill"
 	PassWorkflowStepOrderFill       = "workflow-step-order-fill"
 	PassWorkflowTaskAttemptKeysFill = "workflow-task-attempt-keys-fill"
@@ -131,17 +128,8 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 		args               []any
 		skip               bool
 	}{
-		{name: PassIssueLastEventFill, table: "release_pass_receipts",
-			query: releasePassReceiptQuery,
-			args:  []any{PassIssueLastEventFill, build.ReleaseBuild}},
-		{name: PassVersionCountsFill, table: "release_pass_receipts",
-			query: releasePassReceiptQuery,
-			args:  []any{PassVersionCountsFill, build.ReleaseBuild}},
-		{name: PassPersonAnswersFill, table: "release_pass_receipts",
-			query: releasePassReceiptQuery,
-			args:  []any{PassPersonAnswersFill, build.ReleaseBuild}},
 		{name: PassPersonNodesFill, table: "release_pass_receipts",
-			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
+			query: releasePassReceiptQuery,
 			args:  []any{PassPersonNodesFill, build.ReleaseBuild}},
 		{name: PassWorkflowStepOrderFill, table: "workflow_step_fill",
 			query: `select exists (select 1 from public.workflow_step_fill where singleton and done)`},

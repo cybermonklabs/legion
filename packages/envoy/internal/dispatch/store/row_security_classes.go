@@ -305,6 +305,7 @@ type RowSecurityTable struct {
 	GenericPlanStamp                bool
 	PlainStamp                      bool
 	onePlan                         bool
+	reachesUnseen                   bool
 	primaryKeyRead                  bool
 	OneArtifactSearch               bool
 	PlainWhen                       string
@@ -1198,8 +1199,8 @@ var RowSecurityClasses = RowSecurityList{
 	"document_block_history":             {Class: RowSecurityOwned, View: true},
 	"document_block_text_store":          {Class: RowSecurityOwned, View: true},
 	"event_delivery":                     {Class: RowSecurityLink, View: true},
-	"event_delivery_outstanding":         {Class: RowSecurityServer, View: true},
-	"event_delivery_published":           {Class: RowSecurityServer, View: true},
+	"event_delivery_outstanding":         {Class: RowSecurityServer, Requests: true, View: true},
+	"event_delivery_published":           {Class: RowSecurityServer, Requests: true, View: true},
 	"going_request_facts":                {Class: RowSecurityLink, View: true},
 	"going_request_nodes":                {Class: RowSecurityLink, View: true},
 	"going_request_parts":                {Class: RowSecurityLink, View: true},

@@ -313,12 +313,7 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the database of %s: %v", of.Name, err)
 	}
-	filled, err := store.FillPersonAnswers(ctx, database.Pool)
-	if err != nil {
-		t.Fatalf("fill the person answers of %s: %v", of.Name, err)
-	}
-	t.Logf("person_answers fill completed: world=%s rows=%d", of.Name, filled)
-	filled, err = store.FillPersonNodes(ctx, database.Pool)
+	filled, err := store.FillPersonNodes(ctx, database.Pool)
 	if err != nil {
 		t.Fatalf("fill the person nodes of %s: %v", of.Name, err)
 	}
