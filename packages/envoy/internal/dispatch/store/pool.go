@@ -489,11 +489,6 @@ func (p *Pool) SharedParts() (request, system int) {
 	return divideShared(p.roles, p.poolSizes[sharedPool])
 }
 
-// SharedPartsFor is SharedParts of a process that runs set with the pool sizes sizes.
-func SharedPartsFor(set roles.Set, sizes PoolSizes) (request, system int) {
-	return divideShared(set, sizes.effective(set)[sharedPool])
-}
-
 // Dispatch's github_rate_reading logs show three active installations of its GitHub App.
 // Each lane reserves a connection for each of those installations, plus one spare, from the
 // existing shared budget. Local waiters for the same installation use no connection.

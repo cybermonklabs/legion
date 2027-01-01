@@ -25,7 +25,7 @@ Add its entry to `RowSecurityClasses` in [`row_security_classes.go`](row_securit
 `TestEveryTableIsClassedForRowSecurity` compares the list with the tables, partitions and views that a migrated database holds in `public` and no extension owns, and plans a join of each keyed table that is not a view to each parent and target that its entry names.
 `TestTheDatabaseHoldsWhatTheGeneratorRenders` compares each generated function, and each generated `create or replace trigger`, with the one that a migrated database holds.
 The triggers of a table are made from its entry.
-After a change of an entry, write them with `go test ./internal/dispatch/store -run '^TestContentRowSecurityMigrationMatchesRegistry$' -update-content-row-security`.
+After a change of an entry, write them with `go test -tags testhooks ./internal/dispatch/store -run '^TestContentRowSecurityMigrationMatchesRegistry$' -update-content-row-security`.
 A file that `main` holds stays as it is: the changed function goes into a new migration.
 When a pull request that changes this package is ready for review, the required `ci` runs these three tests and the other checks on two lists in [`BUILD.bazel`](BUILD.bazel), each list in its own small target.
 A check of the entries on neither list runs only in the medium `store_test`, which the required `ci` does not run.
@@ -897,6 +897,7 @@ Row security on `issues` is enabled without `FORCE`, and a second policy gives e
 `dispatch_request_role()` also reads `session_user`, because a function that runs as its owner sees neither `current_user` nor the `role` setting of a connection that logged in as `dispatch_app`.
 `20261225194950_issue_row_security` sets a `lock_timeout` of three seconds, because its exclusive lock on `issues` waits for each open read and later reads wait behind it.
 
+Only a build with the tag `testhooks` can open a request pool, set its viewer or queue a statement as the owner (`request_role_testhooks.go`).
 Each connection of a request pool starts as `dispatch_app`, and each transaction sets the role again, so a reset of a connection gives no request the owner's rights.
 A transaction takes the role that `dispatch_role_for_build()` names for the step of its build (`buildStep` in `viewer.go`), so that a later release can take a right from `dispatch_app` while servers of an earlier step still answer.
 The request pool hands out no connection, copy or separate pool, because a statement on one would run outside the viewer.
@@ -1033,7 +1034,7 @@ A batch that begins a transaction (`pgx.Batch.BeginTx`) is refused as well, on t
 A test sends a script that begins or ends a transaction with `storetest.RunScript`.
 The pool and a transaction send a batch as copies of its items, so set each callback before the send: one set later is never called.
 An argument that calls its own transaction, or the `JudgedConn` that sends it, while `pgx` encodes it is refused: the statement is judged and recorded by then, and a savepoint rolled back in between would take its write out of the record.
-Use `BackendPID`, `TxStatus` and `ConnClosed` for what a caller reads from the connection, and `Begin`, `Commit`, `Rollback` and `RollbackAndRelease` for a savepoint.
+Use `BackendPID` and `TxStatus` for what a caller reads from the connection, and `Begin`, `Commit`, `Rollback` and `RollbackAndRelease` for a savepoint.
 A statement on the pool itself, or on a connection that `Acquire` or a separate pool gives, reaches no record and marks no key.
 
 ### Where Postgres reads the text otherwise
@@ -1048,7 +1049,7 @@ In `cache_describe`, `describe_exec` and `exec` Postgres parses a text after it 
 The store refuses such a batch there, and `PoolConfig` and `ConnConfig` refuse a database URL that sets another mode.
 A mode that is an argument of one statement stays allowed, since that statement is a send of its own, but in `simple_protocol` only without other arguments: `pgx` writes those into the text, and its reader of the text can take a string's end for an escape.
 In a batch `pgx` reads such a mode as the first value and not as an option, so on a connection in `simple_protocol` a batch takes no argument at all.
-Write a value that has to stand in the text with `WithLiterals`: it finds the parameters with PostgreSQL's lexer, and the text that it gives is judged whole.
+A test writes a value that has to stand in the text with `WithLiterals`, which only a build with the tag `testhooks` has: it finds the parameters with PostgreSQL's lexer, and the text that it gives is judged whole.
 Send such a text in `simple_protocol`: it seldom comes twice, and in the pool's mode `Query` would prepare it, which takes one more round trip and pushes a statement that does come again out of the connection's cache.
 
 `pgx` looks each text up among the names of the connection's prepared statements, its own cache's among them.
@@ -1407,7 +1408,7 @@ Beside a limited member the worker goes at once and without the pace, also while
 A session change counts up to 201 naming tuples under its row lock, then makes or resets its mark before it touches other tables, including its node.
 Up to 200 tuples are stamped in that commit when no mark exists; a session's node leaves those tuples to the session once the session has a row.
 Before the tuple fill starts, an existing unfilled session's first keys may pass over tuples, but a session-row insert never does.
-`StepSessionTuples` locks the mark and advances a committed cursor over `graph_tuples_as_of_in`, then `graph_tuples_as_of_out` excluding values.
+`stepSessionTuples` locks the mark and advances a committed cursor over `graph_tuples_as_of_in`, then `graph_tuples_as_of_out` excluding values.
 Both lists order by `kind, at desc, seq desc` after their fixed session address.
 The step updates by `seq`, waits for concurrent tuple versions, and sets the fill's lock and transaction timeouts so it gives way before a deadlock check.
 A step whose tuples take longer than that tries half as many on the same connection after one second, down to one tuple, which it tries eight times.

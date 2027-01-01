@@ -377,12 +377,6 @@ func LockMigrationRun() Take {
 	return take(&MigrationRun, Shared, Session, "", MigrationRunKey)
 }
 
-// LockPullRequestLinkRead takes the link-read lock of pull request number of repo, as its head
-// write does before it reads the head's row.
-func LockPullRequestLinkRead(repo string, number int) Take {
-	return take(&PullRequestLinkRead, Exclusive, Transaction, linkReadIdentity(repo, int64(number)), repo, number)
-}
-
 func linkReadIdentity(repo string, number int64) string {
 	return strings.ToLower(repo) + "#" + strconv.FormatInt(number, 10)
 }
@@ -400,39 +394,6 @@ func LockPullRequestLinkReads(repo string, numbers []int64) Take {
 	t.keys = make([]string, 0, len(numbers))
 	for _, number := range numbers {
 		t.keys = append(t.keys, linkReadIdentity(repo, number))
-	}
-	t.keys = distinctKeys(t.keys)
-	return t
-}
-
-// LockPullRequestLinkReadPairs takes the link-read locks of the pull requests numbers[i] of
-// repos[i] in one statement, each key once and in the order of the keys, as the walk of stored
-// merged pull requests does before it locks their head rows.
-func LockPullRequestLinkReadPairs(repos []string, numbers []int) Take {
-	t := Take{row: &PullRequestLinkRead, statement: PullRequestLinkRead.Statements[2], args: []any{repos, numbers}}
-	t.keys = make([]string, 0, len(numbers))
-	for i, number := range numbers {
-		t.keys = append(t.keys, linkReadIdentity(repos[i], int64(number)))
-	}
-	t.keys = distinctKeys(t.keys)
-	return t
-}
-
-// LockRepositoryDefaultBranch takes the default-branch lock of repo exclusive, as a write of the
-// repository's default branch does before it records the branch.
-func LockRepositoryDefaultBranch(repo string) Take {
-	return take(&RepositoryDefaultBranch, Exclusive, Transaction, strings.ToLower(repo), repo)
-}
-
-// LockRepositoryHeadWrites takes the default-branch lock of each of repos shared, in one
-// statement that takes each repository's key once, its name in lower case, as a pull request's
-// head write does for its repository and the walk of stored merged pull requests does for the
-// repositories it writes, before their link-read locks.
-func LockRepositoryHeadWrites(repos []string) Take {
-	t := take(&RepositoryDefaultBranch, Shared, Transaction, "", repos)
-	t.keys = make([]string, 0, len(repos))
-	for _, repo := range repos {
-		t.keys = append(t.keys, strings.ToLower(repo))
 	}
 	t.keys = distinctKeys(t.keys)
 	return t

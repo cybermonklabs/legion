@@ -324,9 +324,9 @@ func TestTheHoldTable(t *testing.T) {
 			recorded := recordTakes(r.t)
 			tx := r.tx()
 			for _, lock := range []Take{
-				LockPullRequestLinkRead("Example/Wait", 7),
-				LockPullRequestLinkRead("example/wait", 7),
-				LockPullRequestLinkReadPairs([]string{"EXAMPLE/WAIT", "example/Wait"}, []int{7, 7}),
+				linkReadTake("Example/Wait", 7),
+				linkReadTake("example/wait", 7),
+				linkReadPairsTake([]string{"EXAMPLE/WAIT", "example/Wait"}, []int{7, 7}),
 			} {
 				_, err := lock.Exec(r.ctx, tx)
 				must(r.t, err)

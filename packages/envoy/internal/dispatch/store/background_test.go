@@ -716,14 +716,9 @@ func (s stepStore) stored(t *testing.T, what string) int {
 	return rows
 }
 
-const notRead = -1
-
 func (s stepStore) requireCounts(t *testing.T, ended, again, passed int) {
 	t.Helper()
 	for name, want := range map[string]int{"holds_ended_total": ended, "holds_ended_again_total": again, "holds_passed_total": passed} {
-		if want == notRead {
-			continue
-		}
 		metric := "envoy_dispatch_background_" + name
 		line := fmt.Sprintf("%s{step=\"stored-attribution\"} %d\n", metric, want)
 		if served := string(s.registry.Text(metric)); !strings.Contains(served, line) {
@@ -773,47 +768,13 @@ func TestAStepThatKeepsItsLocksTooLongEndsAndSavesNothing(t *testing.T) {
 	s.process.requireNobodyLeft()
 }
 
-func TestAStepThatLiftedItsLimitGoesOnAndOneThatCameTooLateDoesNot(t *testing.T) {
+func TestAStepGoesOnToTheLimitOfItsOwn(t *testing.T) {
 	t.Parallel()
-	s := newStepStore(t, "step-lift")
-	s.process.pool.turns.limits.Hold = 100 * time.Millisecond
+	s := newStepStore(t, "step-longer")
 	sleeps := func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `select pg_sleep(0.2)`)
 		return err
 	}
-	lifts := s.step("lifts", 0, func(ctx context.Context, tx pgx.Tx) error {
-		if err := LiftHold(tx); err != nil {
-			return err
-		}
-		return sleeps(ctx, tx)
-	})
-	if err := s.process.pool.InBackground(turnBackground(t), lifts); err != nil {
-		t.Errorf("a step that lifted its limit: %v", err)
-	}
-	if rows := s.stored(t, "lifts"); rows != 1 {
-		t.Errorf("a step that lifted its limit stored %d rows, want 1", rows)
-	}
-	s.requireCounts(t, 0, 0, 1)
-
-	changed := false
-	tooLate := s.step("too late", 0, func(ctx context.Context, tx pgx.Tx) error {
-		<-ctx.Done()
-		if err := LiftHold(tx); err != nil {
-			return err
-		}
-		changed = true
-		return nil
-	})
-	var ended *HoldEndedError
-	if err := s.process.pool.InBackground(turnBackground(t), tooLate); !errors.As(err, &ended) {
-		t.Errorf("a step that states no limit and lifts the usual one too late: %v, want a HoldEndedError", err)
-	}
-	if changed {
-		t.Error("LiftHold answered nil after the limit had ended the step")
-	}
-	s.requireCounts(t, 1, 0, notRead)
-
-	s = newStepStore(t, "step-longer")
 	s.process.pool.turns.limits.Hold = 100 * time.Millisecond
 	for what, hold := range map[string]time.Duration{"longer": time.Minute, "without a limit": -1} {
 		if err := s.process.pool.InBackground(turnBackground(t), s.step(what, hold, sleeps)); err != nil || s.stored(t, what) != 1 {
@@ -821,6 +782,7 @@ func TestAStepThatLiftedItsLimitGoesOnAndOneThatCameTooLateDoesNot(t *testing.T)
 		}
 	}
 	s.requireCounts(t, 0, 0, 2)
+	var ended *HoldEndedError
 	if err := s.process.pool.InBackground(turnBackground(t), s.step("longer", 300*time.Millisecond, untilItsLimit)); !errors.As(err, &ended) {
 		t.Errorf("a step past its own longer limit: %v, want a HoldEndedError", err)
 	}

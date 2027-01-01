@@ -173,8 +173,7 @@ func TestARepeatThatFindsARowBusyStillGoesBeforeTheWriterBehindItsPlace(t *testi
 	waiter := process.start(turnRequestContext(t), "the writer behind the place", lockEach(issues[0]))
 	process.awaitCounts("the place and the writer behind it", turnCounts{inMemory: 1, kept: 1})
 	lockRow := func(ctx context.Context, tx pgx.Tx) error {
-		_, err := LockRows(ctx, tx, `select id from repeat_rows for update`)
-		return err
+		return ReadLockedRows(ctx, tx, func(pgx.CollectableRow) error { return nil }, `select id from repeat_rows for update`)
 	}
 	releaseRow := holdLockedOutside(t, database, lockRow)
 	var tries atomic.Int64

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -5,8 +7,6 @@ import (
 	"strings"
 	"testing"
 )
-
-const unpauseKeyFill = `update key_fill_control set paused = false`
 
 // TestARowWrittenBetweenTwoFilesOfTheReleaseEndsWithTheLastKeys writes as a server of the release before does while the
 // files run, and looks at the rows after the key fill.

@@ -264,14 +264,14 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		case pullRequestLinkReadsSQL:
 			return LockPullRequestLinkReads(in["repo"], []int64{int64(number)})
 		case pullRequestLinkReadPairsSQL:
-			return LockPullRequestLinkReadPairs([]string{in["repo"]}, []int{number})
+			return linkReadPairsTake([]string{in["repo"]}, []int{number})
 		}
-		return LockPullRequestLinkRead(in["repo"], number)
+		return linkReadTake(in["repo"], number)
 	case &RepositoryDefaultBranch:
 		if mode == Shared {
-			return LockRepositoryHeadWrites([]string{in["repo"]})
+			return take(&RepositoryDefaultBranch, Shared, Transaction, strings.ToLower(in["repo"]), []string{in["repo"]})
 		}
-		return LockRepositoryDefaultBranch(in["repo"])
+		return take(&RepositoryDefaultBranch, Exclusive, Transaction, strings.ToLower(in["repo"]), in["repo"])
 	case &MergeWindowPostBudget:
 		return LockMergeWindowPostBudget(in["installation"])
 	case &GitHubGraphQLSlot:
@@ -598,4 +598,17 @@ func TestTheKeyCheckNamesAPlantedDuplicate(t *testing.T) {
 	if len(problems) != 1 || !strings.Contains(problems[0], "issue-rank and planted-rank give one key") {
 		t.Fatalf("duplicate check returned %v, want one problem naming issue-rank and planted-rank", problems)
 	}
+}
+
+func linkReadTake(repo string, number int) Take {
+	return take(&PullRequestLinkRead, Exclusive, Transaction, linkReadIdentity(repo, int64(number)), repo, number)
+}
+
+func linkReadPairsTake(repos []string, numbers []int) Take {
+	t := Take{row: &PullRequestLinkRead, statement: PullRequestLinkRead.Statements[2], args: []any{repos, numbers}}
+	for i, number := range numbers {
+		t.keys = append(t.keys, linkReadIdentity(repos[i], int64(number)))
+	}
+	t.keys = distinctKeys(t.keys)
+	return t
 }

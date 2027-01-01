@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -192,16 +194,6 @@ func (l RowSecurityList) stampSessionPlan(name string) ([]stampSessionSource, er
 	}
 	return sessions, nil
 }
-
-type stampFactKind uint8
-
-const (
-	stampHome stampFactKind = iota
-	stampProjects
-	stampPeople
-	stampParties
-	stampExists
-)
 
 type stampFact struct {
 	kind                  stampFactKind

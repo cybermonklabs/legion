@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -5,10 +7,6 @@ import (
 	"slices"
 	"strings"
 )
-
-// AgentRootLockNamespace is the first key of the advisory lock on the root of an Agent thread. A dismissal takes it alone, and
-// the trigger user_agent_thread_dismissed_clear takes it shared for a session's reply.
-const AgentRootLockNamespace int32 = 0x44534D53
 
 // ConversationFileLockNamespace is the first key of the advisory lock that the new versions of all conversation files share.
 const ConversationFileLockNamespace int32 = 0x434F4E56

@@ -117,9 +117,6 @@ func stateOf(tx pgx.Tx) *transactionState {
 	return &transactionState{}
 }
 
-// TransactionContext returns the context returned by this transaction's viewer source, and nil when no source ran.
-func TransactionContext(tx pgx.Tx) context.Context { return stateOf(tx).viewerContext }
-
 func requestRoleOf(tx pgx.Tx) *txRole {
 	role := stateOf(tx).role
 	if role == nil || role.asOwner {
@@ -208,24 +205,6 @@ func (o ownerStatements) QueryRow(ctx context.Context, sql string, args ...any) 
 }
 
 type ownerSwitches struct{ to, back int }
-
-// QueueAsOwner confines a write phase's derived effects to a declared owner operation.
-// It returns no protected row to the request's caller.
-func QueueAsOwner(b *WriteBatch, rule OwnerRule, queue func(*WriteBatch)) {
-	b.ownerRules = append(b.ownerRules, rule)
-	if b.asOwner {
-		queue(b)
-		return
-	}
-	switches := ownerSwitches{to: b.batch.Len()}
-	b.Queue("run as the owner", switchToOwnerSQL)
-	b.asOwner = true
-	queue(b)
-	b.asOwner = false
-	switches.back = b.batch.Len()
-	b.Queue("give the transaction back to "+RequestRole, switchBackSQL)
-	b.switches = append(b.switches, switches)
-}
 
 func withoutSwitches(queued []*pgx.QueuedQuery, builds []func() ([]any, error), switches []ownerSwitches) ([]*pgx.QueuedQuery, []func() ([]any, error)) {
 	kept, keptBuilds := queued[:0], builds[:0]

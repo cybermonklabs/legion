@@ -14,9 +14,6 @@ import (
 // RequestRole owns no relation and cannot bypass row security.
 const RequestRole = "dispatch_app"
 
-// LimitedReaderRole identifies the read login without granting it additional privileges.
-const LimitedReaderRole = "dispatch_row_limited"
-
 // ErrNoViewer refuses request SQL without a viewer or an explicit system-work context.
 var ErrNoViewer = errors.New("store: a statement on the request pool needs its request's viewer (store.WithViewer), or the mark of the server's own work (store.WithSystemWork)")
 
@@ -81,34 +78,9 @@ type scope struct {
 	viewer ViewerSource
 }
 
-// WithViewerSource installs an ordinary viewer source, replacing any system-work mark.
-func WithViewerSource(ctx context.Context, source ViewerSource) context.Context {
-	return context.WithValue(ctx, scopeKey{}, &scope{viewer: source})
-}
-
-// WithTransactionViewerSource installs the resolver called at every explicit request transaction boundary.
-func WithTransactionViewerSource(ctx context.Context, source TransactionViewerSource) context.Context {
-	return context.WithValue(ctx, transactionViewerSourceKey{}, source)
-}
-
-// WithViewer installs a fixed viewer, including for standalone callers with no authoritative grant source.
-func WithViewer(ctx context.Context, viewer Viewer) context.Context {
-	prepared, err := Prepare(viewer)
-	return context.WithValue(ctx, scopeKey{}, &scope{fixed: true, viewer: func(context.Context) (*PreparedViewer, error) { return prepared, err }})
-}
-
 // WithSystemWork routes SQL given to a request pool through its owner-authorized system pool.
 func WithSystemWork(ctx context.Context) context.Context {
 	return context.WithValue(ctx, scopeKey{}, &scope{system: true})
-}
-
-// SetViewer replaces all five transaction-local settings without changing the transaction's role.
-func SetViewer(ctx context.Context, tx pgx.Tx, viewer Viewer) error {
-	prepared, err := Prepare(viewer)
-	if err != nil {
-		return err
-	}
-	return installViewer(ctx, tx, &viewerSettings{PreparedViewer: prepared, form: keepingRole})
 }
 
 func installViewer(ctx context.Context, tx pgx.Tx, settings *viewerSettings) error {

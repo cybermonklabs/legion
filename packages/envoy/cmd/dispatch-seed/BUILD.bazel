@@ -84,6 +84,7 @@ go_test(
         "answered_questions_test.go",
         "ask_nodes_test.go",
         "ask_rebuild_test.go",
+        "database_settings_test.go",
         "decision_step_tick_test.go",
         "embeddings_test.go",
         "expert_press_test.go",

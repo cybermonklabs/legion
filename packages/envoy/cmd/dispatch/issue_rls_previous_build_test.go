@@ -1,4 +1,4 @@
-//go:build issuerls_previous
+//go:build issuerls_previous && testhooks
 
 package main
 

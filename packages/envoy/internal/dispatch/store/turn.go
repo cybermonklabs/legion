@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
@@ -201,7 +200,7 @@ func (p *Pool) TurnLimits() TurnLimits {
 // opening is what the write does up to its last owner's lock. It reads what tells the owner, and
 // takes locks through this package's functions (LockOwner, LockOwners, LockOwnerAndRead,
 // LockOwnersAndRead, LockOwnersShared, LockAdvisory, LockAdvisories, LockAdvisoriesShared,
-// LockRows). On the transaction it gets, each of these tries and never waits. When a lock is busy,
+// ReadLockedRows). On the transaction it gets, each of these tries and never waits. When a lock is busy,
 // BeginInTurn rolls the transaction back, waits with no connection, and runs opening again in a new
 // one. So opening does nothing outside its transaction, and returns the error of a lock as it got
 // it, wrapped or not.
@@ -656,24 +655,10 @@ func lockAdvisories(ctx context.Context, tx pgx.Tx, locks []turnLock, mode turnM
 	return ExecLockWait(ctx, tx, statement, args...)
 }
 
-// LockRows runs sql, a statement that ends with the clause of its row lock (for update, for share),
-// and answers its command tag. It waits as ExecLockWaitTag does. While BeginInTurn opens the
-// transaction it only tries, so a row that another transaction has ends the opening, which runs again
-// some milliseconds later.
-func LockRows(ctx context.Context, tx pgx.Tx, sql string, args ...any) (pgconn.CommandTag, error) {
-	turn := openingTurn(tx)
-	if turn == nil {
-		return ExecLockWaitTag(ctx, tx, sql, args...)
-	}
-	var tag pgconn.CommandTag
-	err := turn.tryRows(func() (err error) {
-		tag, err = tx.Exec(ctx, sql+onlyTried, args...)
-		return err
-	})
-	return tag, err
-}
-
-// ReadLockedRows is LockRows for a statement that reads the rows it locks. It calls read for each.
+// ReadLockedRows runs sql, a statement that reads rows and ends with the clause of their row lock (for
+// update, for share), and calls read for each. It waits as ExecLockWait does. While BeginInTurn opens
+// the transaction it only tries, so a row that another transaction has ends the opening, which runs
+// again some milliseconds later.
 func ReadLockedRows(ctx context.Context, tx pgx.Tx, read func(pgx.CollectableRow) error, sql string, args ...any) error {
 	collect := func(rows pgx.Rows) error {
 		_, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (struct{}, error) { return struct{}{}, read(row) })
@@ -707,7 +692,7 @@ func (t *turnTx) tryRows(try func() error) error {
 	return err
 }
 
-// LockRow is LockRows for one row that sql reads into dest, for duty.CheckFence: this package
+// LockRow is ReadLockedRows for one row that sql reads into dest, for duty.CheckFence: this package
 // imports duty, which finds the method on its transaction.
 func (t *turnTx) LockRow(ctx context.Context, sql string, args []any, dest ...any) error {
 	return t.lockRow(ctx, t.Tx, sql, args, dest)

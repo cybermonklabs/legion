@@ -20,7 +20,6 @@ type WriteBatch struct {
 
 	ownerRules []OwnerRule
 	switches   []ownerSwitches
-	asOwner    bool
 }
 
 type lastStatement struct {
@@ -80,7 +79,7 @@ func (b *WriteBatch) Queue(what, sql string, args ...any) Queued {
 }
 
 // QueueLockRows queues sql, a statement that ends with the clause of its row lock (for update, for
-// share). Sent while BeginInTurn opens its transaction, the statement only tries, as LockRows does.
+// share). Sent while BeginInTurn opens its transaction, the statement only tries, as ReadLockedRows does.
 func (b *WriteBatch) QueueLockRows(what, sql string, args ...any) Queued {
 	queued := b.Queue(what, sql, args...)
 	b.rows = append(b.rows, queued.query)

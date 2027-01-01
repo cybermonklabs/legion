@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -41,11 +43,6 @@ func openMessageRecipientStore(t *testing.T) (*Store, *Pool) {
 		t.Fatal(err)
 	}
 	return database, request
-}
-
-func requireRecipientMessage(t *testing.T, database *Store, id, want string) {
-	t.Helper()
-	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from messages t where id = $1::uuid`, id), want)
 }
 
 func TestMessageRecipientAdmissionUsesSessionPolicy(t *testing.T) {

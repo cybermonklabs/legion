@@ -36,9 +36,9 @@
 // figures are production's own, per issue Legion worked: they are sized so that the admission page
 // of the project at --scale 1 is at least production INFRA's (sizes.admissionPage).
 //
-// The seed opens every connection with statement_timeout=0: openSeedStore opens its store with
-// store.WithNoStatementTimeout, which sends that startup parameter in place of the role's
-// default, and every pool the store opens copies it. The role that migrates
+// The seed opens every connection with statement_timeout=0: openSeedStore puts that setting in the
+// database URL, so each connection sends it at its start in place of the role's default, and every
+// pool the store opens copies it. The role that migrates
 // the database gets a 30 s default (migration 20261224031500_role_statement_timeout), which bounds
 // a server's statements, while the seed is a one-off bulk load of a database it alone writes, whose
 // statements grow with --scale.
@@ -66,8 +66,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -219,11 +221,11 @@ func Seed(ctx context.Context, options Options) error {
 	if out == nil {
 		out = io.Discard
 	}
-	var opts []store.OpenOption
+	databaseURL := options.DatabaseURL
 	if options.ApplicationName != nil {
-		opts = append(opts, store.WithApplicationName(*options.ApplicationName))
+		databaseURL = withSetting(databaseURL, "application_name", *options.ApplicationName)
 	}
-	database, err := openSeedStore(ctx, options.DatabaseURL, opts...)
+	database, err := openSeedStore(ctx, databaseURL)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -360,8 +362,29 @@ func seed(ctx context.Context, database *store.Store, sizes sizes, out io.Writer
 
 var seedTables = []string{"projects", "issues"}
 
-func openSeedStore(ctx context.Context, databaseURL string, opts ...store.OpenOption) (*store.Store, error) {
-	return store.Open(ctx, databaseURL, append(opts, store.WithNoStatementTimeout())...)
+func openSeedStore(ctx context.Context, databaseURL string) (*store.Store, error) {
+	return store.Open(ctx, withSetting(databaseURL, "statement_timeout", "0"))
+}
+
+// withSetting is databaseURL, a URL or keyword=value pairs, with the server's setting name at value,
+// in place of a value that it gives the setting itself. A connection reads the setting there before
+// the environment and the service file.
+func withSetting(databaseURL, name, value string) string {
+	if !strings.HasPrefix(databaseURL, "postgres://") && !strings.HasPrefix(databaseURL, "postgresql://") {
+		return databaseURL + " " + name + "='" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(value) + "'"
+	}
+	parsed, err := url.Parse(databaseURL)
+	if err != nil {
+		// store.Open refuses such a URL too, in words that print no part of it.
+		return databaseURL
+	}
+	pairs := slices.DeleteFunc(strings.Split(parsed.RawQuery, "&"), func(pair string) bool {
+		key, _, _ := strings.Cut(pair, "=")
+		given, err := url.QueryUnescape(key)
+		return pair == "" || err == nil && strings.EqualFold(given, name)
+	})
+	parsed.RawQuery = strings.Join(append(pairs, name+"="+strings.ReplaceAll(url.QueryEscape(value), "+", "%20")), "&")
+	return parsed.String()
 }
 
 func refuseFilledDatabase(ctx context.Context, database *store.Store) error {
