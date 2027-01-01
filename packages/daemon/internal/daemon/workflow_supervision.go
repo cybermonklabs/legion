@@ -50,7 +50,7 @@ func (w *workflowRuntime) terminalUnapplied(ctx context.Context, c supervise.Cla
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
 	if w.agentRuns != nil && (supervise.ClaimOver(&c) || !c.ProcessEndedAt().IsZero() ||
 		c.Locator == nil && c.State == supervise.StateQueued) {
-		w.agentRuns.Forgot(c.Token)
+		w.agentRuns.Forgot(c.Token, !supervise.ClaimOver(&c) && c.Locator != nil && !supervise.IsGone(state))
 	}
 	if w.agentRuns != nil {
 		w.agentRuns.registered(c)
@@ -249,36 +249,16 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 	}()
 }
 
-func (w *workflowRuntime) architectLaunchesFailing(c supervise.Claim) {
-	if c.Issue == "" || c.Role != claim.RoleArchitect {
-		return
-	}
+func (w *workflowRuntime) queueArchitectFailure(ctx context.Context, tx pgx.Tx, c supervise.Claim, deaths bool) error {
 	notice := architectFailingNotice(c, w.limits)
-	go func() {
-		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
-		defer cancel()
-		var queued bool
-		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-			if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2
-				and payload->>'kind' = $3 and payload->>'role' = $4 and payload->'failure'->>'detail' = $5
-				and (payload->'failure'->'launchFailures'->>'count')::int = $6)`,
-				c.Issue, string(record.OutboxKindNotice), notice.Kind, string(notice.Role), record.ArchitectLaunchesFailing,
-				notice.Failure.LaunchFailures.Count).Scan(&queued); err != nil || queued {
-				return err
-			}
-			row, err := record.NewOutboxRow(c.Issue, notice, w.clockNow())
-			if err != nil {
-				return err
-			}
-			return w.records.Enqueue(ctx, tx, row)
-		}); err != nil {
-			w.log.Warn("queue the notice of an architect whose launches keep failing", "claim", c.Token, "error", err)
-			return
-		}
-		if !queued {
-			w.wakeOutbox(c.Issue, record.OutboxKindNotice)
-		}
-	}()
+	if deaths {
+		notice = architectDyingNotice(c, w.limits)
+	}
+	row, err := record.NewOutboxRow(c.Issue, notice, w.clockNow())
+	if err != nil {
+		return err
+	}
+	return w.records.Enqueue(ctx, tx, row)
 }
 
 func architectFailingNotice(c supervise.Claim, limits supervise.Limits) record.Notice {
@@ -293,6 +273,17 @@ func architectFailingNotice(c supervise.Claim, limits supervise.Limits) record.N
 			Cause: cause, Detail: record.ArchitectLaunchesFailing,
 			StartFailure: c.LastStartFailure, Death: c.LastDeathCause,
 			LaunchFailures: record.FailureBudget{Count: c.Budgets.LaunchFailures, Limit: limits.LaunchFailures},
+		},
+	}
+}
+
+func architectDyingNotice(c supervise.Claim, limits supervise.Limits) record.Notice {
+	return record.Notice{Kind: "worker-died", Role: claim.RoleArchitect,
+		Reason: fmt.Sprintf("The architect of %s died with work outstanding %d times with no turn ended between. The daemon keeps launching it until a turn ends or a stop ends it.",
+			c.Issue, c.Budgets.Deaths),
+		Failure: &record.NoticeFailure{
+			Cause: string(supervise.CauseDied), Detail: record.ArchitectDiesWithWork, Death: c.LastDeathCause,
+			Deaths: record.FailureBudget{Count: c.Budgets.Deaths, Limit: limits.LaunchFailures},
 		},
 	}
 }
