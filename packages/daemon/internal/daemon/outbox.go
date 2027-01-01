@@ -3155,7 +3155,17 @@ func (r *outbox) taskCheckFailureDelivery(ctx context.Context, row record.Outbox
 		}
 		var fallback claim.Role
 		fallback, launch, err = selectTaskCheckFailureRecipient(ctx, r.pool, r.notices, snapshot, pull, check.Check)
-		if err == nil && launch.Attempt == "" && launch.Claim == "" {
+		if err == nil && launch.Attempt == "" {
+			if launch.Claim != "" {
+				holder, err := r.notices.RoleHolder(ctx, string(launch.Claim))
+				if err != nil {
+					return "", store.SavedTaskLaunch{}, err
+				}
+				if holder.Session != "" && !holder.Gone && (holder.State == notify.StateLive || holder.State == notify.StateUnresponsive) {
+					return string(launch.Claim), launch, nil
+				}
+				launch.Claim = ""
+			}
 			role, err = r.taskCheckFailureRoleDelivery(ctx, row.Issue, fallback)
 		}
 	case !legacy && taskCheckAttemptCurrent(snapshot, check):

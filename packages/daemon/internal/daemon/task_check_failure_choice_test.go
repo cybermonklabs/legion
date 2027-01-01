@@ -57,6 +57,7 @@ type ciFailureChoiceCase struct {
 	briefMarkFault, briefWriteFault, briefWithoutCheck               bool
 	handover                                                         bool
 	readAfterCrash, staleRetry                                       bool
+	reportedProducer                                                 string
 }
 
 func TestACIFailureChoosesTheNamedCheckerBeforeItsFirstSend(t *testing.T) {
@@ -108,6 +109,14 @@ func TestACIFailureAlreadyReceivedIsNotRepeatedWhenItsHeadReturns(t *testing.T) 
 	testCIFailureChoice(t, ciFailureChoiceCase{lost: true, staleRetry: true})
 }
 
+func TestACIFailureReachesTheRoleOfAReportedProducerOnlyWhileItCanReceive(t *testing.T) {
+	for _, state := range []string{"live", "launch ended", "execution ended", "role vacant"} {
+		t.Run(state, func(t *testing.T) {
+			testCIFailureChoice(t, ciFailureChoiceCase{reportedProducer: state})
+		})
+	}
+}
+
 func TestACIFailureRollsBackItsChosenRecipientWhenPublicationCannotBeStored(t *testing.T) {
 	testCIFailureChoice(t, ciFailureChoiceCase{storeFault: true})
 }
@@ -152,7 +161,7 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 		t.Fatal(err)
 	}
 	workerRole := claim.RoleTester
-	if tc.runningRetro {
+	if tc.runningRetro || tc.reportedProducer != "" {
 		workerRole = claim.RoleImplementer
 	}
 	generic, err := claim.NewToken(project, issue, workerRole)
@@ -579,6 +588,40 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 	attempt := dispatch.WorkflowAttempt{ID: key.Attempt, Task: definition.ID, TaskKey: key.Task, Definition: definition, Current: true, TeamRun: take.TeamRun,
 		Launches: []dispatch.WorkflowLaunch{{Number: key.Launch, Session: namedSession.session, Placement: placement}}}
 	board.snapshot.Attempts, board.snapshot.Tasks[0].Attempt = []dispatch.WorkflowAttempt{attempt}, key.Attempt
+	if tc.reportedProducer != "" {
+		board.snapshot.Attempts[0].Report = &report.Receipt{Facts: report.Facts{
+			Commit: pull.Head, PullRequest: &report.ResultPullRequest{Repository: pull.Repository, Number: pull.Number},
+		}}
+		switch tc.reportedProducer {
+		case "launch ended":
+			tag, err := st.Pool().Exec(ctx, `update task_agent_launches set ended_at = now() where binding_id = $1::uuid`, launch.BindingID)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("end the reported launch: %v (%v)", tag, err)
+			}
+		case "execution ended":
+			tag, err := st.Pool().Exec(ctx, `update task_agent_launches set execution_ended_at = now() where binding_id = $1::uuid`, launch.BindingID)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("record the end of the reported execution: %v (%v)", tag, err)
+			}
+			releaseCIFailureClaim(t, sessions, namedSession)
+		case "role vacant":
+			releaseCIFailureClaim(t, sessions, namedSession)
+		}
+		row := claimedRow(t, runner, rowID)
+		answer := runner.execute(ctx, row)
+		runner.settle(ctx, row, answer)
+		_, pending := outboxRowOf(t, st.Pool(), rowID)
+		t.Logf("reported producer: pending=%t, answer=%v", pending, answer)
+		want := []int{1, 0}
+		if tc.reportedProducer == "live" {
+			want = []int{0, 1}
+		}
+		assertCIFailureChoiceReceipts(t, publisher, summary, []*idleRigController{genericSession, namedSession}, want)
+		if pending || answer != nil {
+			t.Fatalf("the reported producer's notice did not settle: pending=%t, answer=%v", pending, answer)
+		}
+		return
+	}
 	briefSnapshot := board.snapshot
 	if tc.storeFault || tc.briefWithoutCheck {
 		briefSnapshot.Checks = nil

@@ -3653,6 +3653,9 @@ func taskCheckFailureLaunch(ctx context.Context, pool *store.Pool, snapshot disp
 		}
 		if found && launch.Claim != "" {
 			if attempt.Report != nil {
+				if launch.EndedAt != nil || launch.ExecutionEndedAt != nil || launch.Session == "" {
+					continue
+				}
 				return store.SavedTaskLaunch{Claim: launch.Claim}, nil
 			}
 			return launch, nil
