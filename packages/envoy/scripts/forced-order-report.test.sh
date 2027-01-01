@@ -129,7 +129,7 @@ grep -qF '(FORCED_ORDER_CASE names TestForcedOrderThree, which no package of the
   echo "FAIL: forced-order-run.sh: a-case-that-names-no-listed-test: its failure does not name the case" >&2
 }
 COUNT=3 check forced-order-run.sh a-count-without-a-case '' 2 ''
-for count in 0 three '' 03 1000001 99999999999999999999; do
+for count in 0 three '' 03 1000001 9999999999999999999 18446744073709551617 99999999999999999999; do
   CASE=TestForcedOrderTwo/sub COUNT=$count check forced-order-run.sh "a-count-of-${count:-nothing}" '' 2 ''
 done
 CASE=TestForcedOrderTwo COUNT=1000000 check forced-order-run.sh a-count-at-the-limit-reaches-the-binary '' 1 ''
