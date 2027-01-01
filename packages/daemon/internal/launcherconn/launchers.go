@@ -56,6 +56,7 @@ type Session struct {
 	CredentialWait   bool
 	NestedFiles      bool
 	agentPrograms    []string
+	sendsReports     bool
 	orders           []string
 	sequence         uint64
 
@@ -87,7 +88,7 @@ func (d *Launchers) Accept(token claim.Token, issue string, keptSince time.Time,
 		connectionID: rand.Text(), ready: make(chan struct{}), waiters: map[string]chan launcherReply{},
 		LeakCheckTag: hello.LeakCheckTag, resumesBySession: hello.ResumesBySession,
 		ReadsWorkspace: hello.ReadsWorkspace, TaskWorktrees: hello.TaskWorktrees, CredentialWait: hello.CredentialWait,
-		NestedFiles: hello.NestedFiles, agentPrograms: hello.AgentPrograms,
+		NestedFiles: hello.NestedFiles, agentPrograms: hello.AgentPrograms, sendsReports: hello.SendsReports,
 		orders: hello.Orders}
 	s.LeakCheckInstalled.Store(hello.LeakCheckInstalled)
 	d.mu.Lock()
@@ -184,6 +185,9 @@ func (s *Session) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shi
 			go s.startTask(serving, value)
 		case shimwire.LauncherTurnEnded:
 			go s.turnEnded(serving, value)
+		case shimwire.LauncherSavedReport:
+			// A launcher of an earlier release: an unknown frame would end the connection, and every request on it.
+			go s.refuseSavedReport(serving, value)
 		default:
 			return
 		}
@@ -601,6 +605,13 @@ func (d *Launchers) StopAwaiting(awaiting, ctx context.Context, token claim.Toke
 		session.mu.Unlock()
 	}
 	return nil
+}
+
+// TakesAgentRun says whether this launcher can take a start through ACP (shimwire.LauncherStart.Agent) of program:
+// its hello names the program and says that it sends the reports of its agent to Dispatch itself. A launcher from
+// v41.31.0 to v49.2.0 names the program too, but it would give each report to the daemon, which takes none.
+func (s *Session) TakesAgentRun(program string) bool {
+	return s.sendsReports && slices.Contains(s.agentPrograms, program)
 }
 
 func (d *Launchers) CheckAgentRun(token claim.Token, session *Session, command shimwire.LauncherStart) error {

@@ -13,11 +13,13 @@ import {
   signInForRead,
   withoutTry,
 } from "./follows";
+import { confirmGiven } from "./given-again";
 import { takeAnswer, withNamed } from "./list-answer";
 import { isQuestion, NO_LIST_ROW, rowAnswered, rowTooLarge, withOwnStart } from "./list-row";
 import { acknowledge, complete, giveUpRead, isReadHeard, outdateReads } from "./mailbox";
 import { acknowledgeOthers, allOf, inEach, nowRead, storeOf } from "./other-mailboxes";
 import { endAnswered, lateSignIn } from "./session-ends";
+import { confirmRoom, hearRoom } from "./session-full-record";
 import { holdOwnMail, leaveMailboxes, restore } from "./session-moves";
 import { pageAnswered } from "./session-page";
 import { answer as refusalAnswered } from "./session-refusals";
@@ -193,6 +195,7 @@ function hearPast(turn: Turn, call: number, answer: SessionAnswer): void {
 }
 
 export function answer(turn: Turn, call: number, answer: SessionAnswer): void {
+  hearRoom(turn, call, answer);
   const attempt = attemptOf(turn, call);
   if (attempt === undefined) {
     hearPast(turn, call, answer);
@@ -287,6 +290,7 @@ function listAnswered(
   }
   if (isLost && !list.start) update(turn, { lost: { tries: turn.state.lost.tries + 1 } });
   if (result.status !== "stored") return;
+  if (list.start || list.debts.rights !== undefined) update(turn, { hasSignedIn: true });
   if ([...(result.replaced?.values() ?? [])].some(({ status }) => status === "taken"))
     holdOwnMail(turn);
   const { topics: put = [] } = result.later ?? {};
@@ -323,12 +327,14 @@ function receiptAnswered(
   const spot = result.places.get(turn.state.name) ??
     turn.state.mailbox.answered ?? { seq: 0n, log_seq: 0n, log_id: result.log_id };
   const before = new Map(allOf(turn.state).map((one) => [one.session, one.answered?.seq ?? 0n]));
-  const mailbox = acknowledge(turn.state.mailbox, request, spot, turn.now);
+  const mailbox = acknowledge(confirmRoom(turn.state, request), request, spot, turn.now);
   const isOfPresent = mailbox.store === result.mailbox_id;
   const known = { mailbox, others: turn.state.others };
   const next = isOfPresent ? acknowledgeOthers(known, request, result.places, turn.now) : known;
+  const { again, calls } = turn.state;
   update(turn, {
     ...next,
+    ...(isOfPresent ? { again: confirmGiven(again, request.given_again, calls) } : {}),
     handledAnswered: request.handled ?? turn.state.handledAnswered,
     receipts: turn.state.receipts + 1,
     movedAt: allOf(next).some((one) => (one.answered?.seq ?? 0n) > (before.get(one.session) ?? 0n))
