@@ -1,15 +1,8 @@
 import { DEAD_LETTER_FORMS } from "../src/envoy-native-dead-letter";
 import {
   ENVOY_CAPABILITY_PATTERN,
-  ENVOY_LEGACY_POSITION_TOKEN,
   ENVOY_LISTED_TOPICS_MAX_BYTES,
   ENVOY_MAILBOX_ID_PATTERN,
-  ENVOY_NATIVE_POSITION_KEY_TOKEN,
-  ENVOY_POSITION_KEY_TAG,
-  ENVOY_POSITION_OUTCOMES,
-  ENVOY_POSITION_PROTOCOL,
-  ENVOY_PREDECESSOR_PROGRESS_KEY_TAG,
-  ENVOY_PREDECESSOR_PROGRESS_KEY_TOKEN,
   ENVOY_PRESENCE_LIMITS,
   ENVOY_PRESENCE_MAX_BYTES,
   ENVOY_PRESENCE_MISSING_INSTANCE,
@@ -108,41 +101,18 @@ type DeadLetterSenderRouting struct {
 	Subject string \`json:"subject"\`
 }
 
-// The protocol version a presence, a position and a role push carry, and the version a transfer
-// record carries in v; a decoder refuses any other. Generated from ENVOY_PRESENCE_PROTOCOL,
-// ENVOY_POSITION_PROTOCOL, ROLE_PUSH_PROTOCOL and ENVOY_TRANSFER_VERSION.
+// The protocol version a presence and a role push carry, and the version a transfer record carries
+// in v; a decoder refuses any other. Generated from ENVOY_PRESENCE_PROTOCOL, ROLE_PUSH_PROTOCOL and
+// ENVOY_TRANSFER_VERSION.
 const (
 	PresenceProtocol = ${ENVOY_PRESENCE_PROTOCOL}
-	PositionProtocol = ${ENVOY_POSITION_PROTOCOL}
 	RolePushProtocol = ${ROLE_PUSH_PROTOCOL}
 	TransferVersion = ${ENVOY_TRANSFER_VERSION}
 )
 
 // PresenceMissingInstance is the presence key's instance token for a client that sent no instance
-// id, and LegacyPositionToken the position key's token for a session's legacy path. Generated
-// from ENVOY_PRESENCE_MISSING_INSTANCE and ENVOY_LEGACY_POSITION_TOKEN.
-const (
-	PresenceMissingInstance = ${JSON.stringify(ENVOY_PRESENCE_MISSING_INSTANCE)}
-	LegacyPositionToken = ${JSON.stringify(ENVOY_LEGACY_POSITION_TOKEN)}
-)
-
-// NativePositionKeyToken opens a native context's position key, n.<pkey>, and
-// PredecessorProgressKeyToken a predecessor-progress key, p.<pred>, each before a digest whose
-// domain tag is PositionKeyTag or PredecessorProgressKeyTag. Generated from
-// ENVOY_NATIVE_POSITION_KEY_TOKEN, ENVOY_PREDECESSOR_PROGRESS_KEY_TOKEN, ENVOY_POSITION_KEY_TAG and
-// ENVOY_PREDECESSOR_PROGRESS_KEY_TAG.
-const (
-	NativePositionKeyToken = ${JSON.stringify(ENVOY_NATIVE_POSITION_KEY_TOKEN)}
-	PredecessorProgressKeyToken = ${JSON.stringify(ENVOY_PREDECESSOR_PROGRESS_KEY_TOKEN)}
-	PositionKeyTag = ${JSON.stringify(ENVOY_POSITION_KEY_TAG)}
-	PredecessorProgressKeyTag = ${JSON.stringify(ENVOY_PREDECESSOR_PROGRESS_KEY_TAG)}
-)
-
-// PositionOutcome is why the last write of a native position advanced it. Generated from
-// ENVOY_POSITION_OUTCOMES.
-type PositionOutcome string
-
-${goWordList("Outcome", "positionOutcomes", "outcome", "ENVOY_POSITION_OUTCOMES", ENVOY_POSITION_OUTCOMES, "PositionOutcome")}
+// id. Generated from ENVOY_PRESENCE_MISSING_INSTANCE.
+const PresenceMissingInstance = ${JSON.stringify(ENVOY_PRESENCE_MISSING_INSTANCE)}
 
 // TransferState is the state of a session's transfer record. Generated from ENVOY_TRANSFER_STATES.
 type TransferState string

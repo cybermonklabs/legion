@@ -1018,7 +1018,6 @@
 //packages/envoy/loadtest:loadtest_restart_test	medium	moderate	-
 //packages/envoy/modelreplay/roleepoch:formal_model_role-epoch	medium	eternal	1500
 //packages/envoy/natscred:natscred_test	medium	moderate	300
-//packages/envoy/positions:positions_test	medium	moderate	-
 //packages/envoy/presence:presence_test	medium	moderate	-
 //packages/envoy/scripts:e2e_local	medium	moderate	-
 //packages/envoy/scripts:e2e_refill	small	short	-
