@@ -265,6 +265,21 @@ describe("New thread to an agent", () => {
     }
   });
 
+  test("a party known by its record alone, with no capabilities: New thread warns of nothing", async () => {
+    const at = drawWithParties(
+      plannerAgent({ capabilities: [], from_record: true, state: "unresponsive" })
+    );
+    const user = userEvent.setup();
+    try {
+      await partiesDrawn();
+      await user.click(option(PLANNER_SESSION) as HTMLElement);
+      await user.type(messageField(), WORDS);
+      expect(panel()?.textContent).not.toContain(MESSAGE_WORDS.no_delivery);
+    } finally {
+      at.done();
+    }
+  });
+
   test("sending: a live party's message goes as its session takes a plain message, and the box holds the words with Send busy", async () => {
     const at = drawWithParties();
     const user = userEvent.setup();

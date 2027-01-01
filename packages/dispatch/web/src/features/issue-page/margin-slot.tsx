@@ -8,9 +8,8 @@ import {
   useRef,
   useState,
 } from "react";
-
+import { useUserPreference } from "../../hooks/userPreference";
 import { useMediaQuery } from "../shell/useDialog";
-import { useUserPreference } from "../shell/userPreference";
 import { useFollowing } from "./slots/following";
 
 export type MarginFill = (content: ReactNode, recoveredReply: boolean) => ReactNode;

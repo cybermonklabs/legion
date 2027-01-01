@@ -23,7 +23,7 @@ import {
   quoteReplyKey,
   quoteSelection,
 } from "../../features/threads/quote-reply";
-import { TO_DOCUMENT, useAddressNavigate } from "../../lib/page-address";
+import { useAddressNavigate } from "../../lib/page-address";
 import type { PaneSelection } from "./pane-selection";
 import { INBOX_REPLY_BOX, type ReadingViewTarget } from "./ReadingView";
 import { rowPaneKeys } from "./row-pane-keys";
@@ -350,7 +350,7 @@ export function useListKeys<Row extends ListRow>({
     focusedRow,
     hand,
     hasRows: () => listRef.current?.querySelector(ROW_SELECTOR) != null,
-    navigate: (address) => navigate(address, { replace: false, state: TO_DOCUMENT }),
+    navigate: (address, state) => navigate(address, { replace: false, state }),
     noteScroll: (scroller) => scroller.dispatchEvent(new Event(PANE_READER_MOVE)),
     openRow: (event, target) => {
       if (target !== undefined) openFocused({ kind: target }, event);

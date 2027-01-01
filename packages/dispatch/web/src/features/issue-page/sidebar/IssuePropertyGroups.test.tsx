@@ -41,6 +41,7 @@ import type {
   UserState,
 } from "../../../api/types";
 import { LAYOUT_GROUP_MAX } from "../../../components/CappedGroup";
+import { userPreferenceStorageKey } from "../../../hooks/userPreference";
 import { pageFailedText } from "../../../theme/classes";
 import { dueDateControlName, dueDateTextControlName } from "../../issue/DueDateControl";
 import { COMPONENT_CHIP, componentsControlName } from "../../issue/IssueComponentsLine";
@@ -61,7 +62,6 @@ import { ReferenceNamesProvider } from "../../refs/reference-names";
 import { buildDispatchReference } from "../../refs/routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../../shell/keymap";
-import { userPreferenceStorageKey } from "../../shell/userPreference";
 import { SendStoppedError, stoppedWriteNote } from "../../writes/keyed-write";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import { blockedByControlName } from "../details-names";

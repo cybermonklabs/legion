@@ -18,7 +18,6 @@ import { liveSocketFor } from "./api/live-socket";
 import { readContext } from "./api/read-purpose";
 import type { AuthenticatedUser } from "./api/types";
 import { AuthGate } from "./app";
-import { CREDENTIALS_PATH, INBOX_PATH } from "./app-route-paths";
 import {
   actionWriteBegins,
   endPressOnLeaving,
@@ -27,6 +26,7 @@ import {
   pressWriteOut,
 } from "./components/focus-place";
 import { heldPress } from "./components/held-press";
+import { CREDENTIALS_PATH, INBOX_PATH } from "./lib/app-route-paths";
 import "./features/document/DocumentPage";
 import "./features/issue-page/IssuePage";
 import "./features/issue-page/NewIssueFrame";
@@ -34,9 +34,9 @@ import "./features/margin/Margin";
 import "./features/project/ProjectPage";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { MD_VIEWPORT_QUERY } from "./features/shell/useDialog";
-import { userPreferenceStorageKey } from "./features/shell/userPreference";
 import { SendStoppedError } from "./features/writes/keyed-write";
 import { plainWrite, writesOf } from "./features/writes/write-store";
+import { userPreferenceStorageKey } from "./hooks/userPreference";
 import * as browserTimings from "./lib/browser-timings";
 import * as rum from "./lib/rum";
 

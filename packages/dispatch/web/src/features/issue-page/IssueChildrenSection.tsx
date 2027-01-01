@@ -15,6 +15,7 @@ import type { IssueChild } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { useDelayedFocus } from "../../components/reader-acts";
 import { ListMoreControl } from "../../components/ShowMore";
+import { useUserPreference } from "../../hooks/userPreference";
 import { pageKindTag } from "../../theme/classes";
 import {
   pageInkText,
@@ -30,7 +31,6 @@ import { buildIssuePath, type IssueTab, parseIssuePath } from "../refs/page-rout
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { useKeymap } from "../shell/keymap";
 import { isPageMainFocus } from "../shell/roving";
-import { useUserPreference } from "../shell/userPreference";
 import { useListPages } from "./details-leaves";
 import { ChildIssueFacts } from "./IssueChildren";
 import { NoTooltips } from "./NoTooltips";

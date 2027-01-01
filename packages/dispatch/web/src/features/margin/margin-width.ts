@@ -1,4 +1,4 @@
-import { useUserPreference } from "../shell/userPreference";
+import { useUserPreference } from "../../hooks/userPreference";
 
 export const DEFAULT_MARGIN_WIDTH = 384;
 export const MIN_MARGIN_WIDTH = 280;

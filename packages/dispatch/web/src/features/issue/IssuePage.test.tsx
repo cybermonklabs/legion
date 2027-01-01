@@ -64,7 +64,6 @@ import type {
   UserIssueState,
   Version,
 } from "../../api/types";
-import { TO_DOCUMENT } from "../../lib/page-address";
 import * as conversationCards from "../conversation/ConversationCards";
 import * as conversationTurns from "../conversation/ConversationTurns";
 import { conversationPage, IDS, treeNode } from "../conversation-tree/tree-fixtures";
@@ -2513,7 +2512,7 @@ test.each([
   },
   {
     named: "a move to its document",
-    state: TO_DOCUMENT,
+    state: { inDocument: true },
     to: `/issues/CORE-1/spec?comment=${itemComment.id}`,
   },
 ])("$named at the address of a comment on a document's words opens $to", async ({ state, to }) => {

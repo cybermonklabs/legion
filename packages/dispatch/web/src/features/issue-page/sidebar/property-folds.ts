@@ -2,7 +2,7 @@ import type { PropertyGroupFold } from "@legion/design/compositions";
 import { useEffect, useRef } from "react";
 import { flushSync } from "react-dom";
 
-import { useUserPreference } from "../../shell/userPreference";
+import { useUserPreference } from "../../../hooks/userPreference";
 import { DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "../details-rows";
 import type { PropertyGroupName } from "../page-structure";
 

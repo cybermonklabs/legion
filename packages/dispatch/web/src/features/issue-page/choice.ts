@@ -3,7 +3,7 @@ import { useCallback } from "react";
 import { useLocation } from "react-router-dom";
 
 import { whoAmIQuery } from "../../api/queries";
-import { useUserPreference } from "../shell/userPreference";
+import { useUserPreference } from "../../hooks/userPreference";
 import { newPageIssue } from "./new-page-parameter";
 import type { IssuePageChoice } from "./stored-choice";
 

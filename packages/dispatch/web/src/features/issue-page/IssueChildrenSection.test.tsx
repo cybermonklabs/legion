@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import type { IssueChild, IssueDetails } from "../../api/types";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { KEY } from "../decision-card/decision-fixture";
 import { ChildrenTab } from "../issue/ChildrenTab";
 import {
@@ -16,7 +17,6 @@ import {
   parseIssuePath,
 } from "../refs/page-routes";
 import { useKeymapScope } from "../shell/keymap";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 import { issueDetails } from "./decisions-filter/decisions-fixtures";
 import { ChildrenSection } from "./IssueChildrenSection";
 import { SHOW_MORE, showMoreName } from "./show-more-fixture";

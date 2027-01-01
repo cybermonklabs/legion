@@ -22,10 +22,11 @@ import { isReadRefusal } from "../../api/client";
 import { issueCoverageQuery, issueQuery } from "../../api/queries";
 import type { Artifact, IssueDetails } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { asksForDocument } from "../../components/list-pane/row-pane-keys";
 import { QueryError } from "../../components/QueryError";
 import { useKeptElement } from "../../components/useKeptElement";
 import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
-import { goesToDocument, useNavigationState, usePageAddress } from "../../lib/page-address";
+import { useNavigationState, usePageAddress } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
@@ -331,12 +332,12 @@ function IssueDetail({
   const { hash, search } = useLocation();
   const conversationPage = useConversationPage(route.key, issue.data, drawn, search);
   const navigation = useNavigationState();
-  const toDocument = landing?.kind === "redirect" && goesToDocument(navigation);
   const threadsLanding = useThreadsLanding(
     route,
     landing,
-    conversationPage.threads === true && !toDocument,
-    search
+    conversationPage.threads === true,
+    search,
+    asksForDocument(navigation)
   );
   const waitsOnThreads =
     conversationPage.threads === undefined &&

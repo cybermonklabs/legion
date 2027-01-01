@@ -1490,7 +1490,7 @@ async function openRequestChanges(
 function reviewActions(review: HTMLElement): HTMLElement[] {
   const patterns = Object.values(ACTION_WORDS);
   return within(review)
-    .queryAllByRole("button")
+    .queryAllByRole("button", { hidden: true })
     .filter(
       (button) =>
         patterns.some((pattern) => pattern.test(button.textContent ?? "")) &&

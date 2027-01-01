@@ -9,7 +9,14 @@ import { buildIssuePath, type IssueTab } from "../refs/page-routes";
 import { IssueTabs } from "./IssueTabs";
 import { issueTabs } from "./issue-tab-list";
 
-const PAGE = { threads: false, tree: false, views: "today", works: false, written: true } as const;
+const PAGE = {
+  asked: undefined,
+  threads: false,
+  tree: false,
+  views: "today",
+  works: false,
+  written: true,
+} as const;
 
 function TabsHarness() {
   const location = useLocation();

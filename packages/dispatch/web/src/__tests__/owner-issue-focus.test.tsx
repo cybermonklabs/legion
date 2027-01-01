@@ -25,7 +25,7 @@ import "../features/issue-page/NewIssueFrame";
 import "../features/margin/Margin";
 import type { IssuePageChoice } from "../features/issue-page/stored-choice";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
-import { userPreferenceStorageKey } from "../features/shell/userPreference";
+import { userPreferenceStorageKey } from "../hooks/userPreference";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
