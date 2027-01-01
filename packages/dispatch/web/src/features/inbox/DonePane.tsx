@@ -294,7 +294,18 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
   );
 }
 
+function saysOnlyTheResult(answered: AnsweredAsk): boolean {
+  const [only, ...more] = answered.entries;
+  return (
+    more.length === 0 &&
+    only.kind === "answer" &&
+    only.current &&
+    !(only.through_token !== undefined && answeredThroughApproveToken(only))
+  );
+}
+
 function DoneRecord({ answered }: { answered: AnsweredAsk }): ReactNode {
+  if (saysOnlyTheResult(answered)) return null;
   return (
     <section aria-label={WORDS.label} className="mt-4" data-done-record={answered.id}>
       <h3 className={`text-xs font-semibold ${textMutedOnCanvas}`}>

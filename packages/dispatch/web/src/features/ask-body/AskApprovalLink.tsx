@@ -42,7 +42,7 @@ function DocumentLink({
   const words = (
     <>
       {authored(marks, document.name)}
-      {look === "record" ? " v" : `, ${ASK_APPROVAL_WORDS.version} `}
+      {look === "record" ? "\u00a0v" : `, ${ASK_APPROVAL_WORDS.version} `}
       {authored(marks, document.version)}
     </>
   );

@@ -417,7 +417,12 @@ function AnsweredAsk({
             renderText={renderText}
           />
           {framed ? (
-            <AskAnswerResult ask={ask} palette={palette} renderText={renderText} />
+            <AskAnswerResult
+              ask={ask}
+              onChangeAnswer={onChangeAnswer}
+              palette={palette}
+              renderText={renderText}
+            />
           ) : (
             <>
               <AskOptionList
@@ -461,7 +466,7 @@ function AnsweredAsk({
           palette={palette}
           renderText={renderText}
         />
-        {onChangeAnswer === undefined ? null : (
+        {framed || onChangeAnswer === undefined ? null : (
           <div className={`pt-2 ${pressClearanceAbove}`}>
             <PaletteScope name={palette === "page" ? "page" : null}>
               <Button data-ask-change-answer="" onClick={onChangeAnswer} variant="link">

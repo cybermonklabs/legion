@@ -1,5 +1,5 @@
 import { actorActText } from "@legion/contracts/actor-label";
-import { DisclosureButton, Icon, type IconName } from "@legion/design/ui";
+import { DisclosureButton, Icon, type IconName, PaletteScope, TextButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useState } from "react";
 
@@ -71,10 +71,12 @@ function Answerer({
 
 export function AskAnswerResult({
   ask,
+  onChangeAnswer,
   palette,
   renderText,
 }: {
   ask: AskWithTrees;
+  onChangeAnswer: (() => void) | undefined;
   palette: AskPalette;
   renderText: AskTextRenderer;
 }): ReactNode {
@@ -148,6 +150,18 @@ export function AskAnswerResult({
         <p className={`text-xs ${tones.quiet}`}>
           <Answerer answer={answer} askId={ask.id} /> {ASK_RECORD_WORDS.answered}
           {when}
+          {onChangeAnswer === undefined ? null : (
+            <>
+              {" · "}
+              <span className="inline-flex">
+                <PaletteScope name={palette === "page" ? "page" : null}>
+                  <TextButton data-ask-change-answer="" onClick={onChangeAnswer} tone="inherit">
+                    {ASK_RECORD_WORDS.change_answer}
+                  </TextButton>
+                </PaletteScope>
+              </span>
+            </>
+          )}
         </p>
       </ResultRow>
       {others.length === 0 ? null : (
