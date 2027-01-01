@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -25,41 +26,42 @@ import (
 )
 
 type routeOwnerLockCase struct {
-	name  string
-	route string
-	ready func(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite
+	name   string
+	route  string
+	ready  func(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite
+	events []string
 }
 
 var routeOwnerLockTable = []routeOwnerLockCase{
-	{name: "the review route", route: "POST /api/v1/artifacts/{id}/reviews (createArtifactReview)", ready: readyArtifactReview},
-	{name: "the version review route", route: "POST /api/v1/artifacts/{id}/versions/{number}/reviews (createArtifactVersionReview)", ready: readyArtifactVersionReview},
-	{name: "the plan review route", route: "POST /api/v1/artifacts/{id}/plan-reviews (createArtifactPlanReview)", ready: readyPlanReview},
-	{name: "the title correction route", route: "PATCH /api/v1/artifacts/{id} (renameArtifact)", ready: readyArtifactRename},
-	{name: "the title correction route on a project document", route: "PATCH /api/v1/artifacts/{id} on a project document (renameArtifact)", ready: readyProjectDocumentRename},
-	{name: "the document removal route", route: "DELETE /api/v1/artifacts/{id} (removeArtifact)", ready: readyArtifactRemoval},
-	{name: "the named version route", route: "POST /api/v1/artifacts/{id}/versions (createNamedVersion)", ready: readyNamedVersion},
-	{name: "the document edit route", route: "POST /api/v1/artifacts/{id}/edits (editArtifact)", ready: readyDocumentEdit},
+	{name: "the review route", route: "POST /api/v1/artifacts/{id}/reviews (createArtifactReview)", ready: readyArtifactReview, events: []string{"artifact.approved"}},
+	{name: "the version review route", route: "POST /api/v1/artifacts/{id}/versions/{number}/reviews (createArtifactVersionReview)", ready: readyArtifactVersionReview, events: []string{"artifact.approved"}},
+	{name: "the plan review route", route: "POST /api/v1/artifacts/{id}/plan-reviews (createArtifactPlanReview)", ready: readyPlanReview, events: []string{"artifact.approved"}},
+	{name: "the title correction route", route: "PATCH /api/v1/artifacts/{id} (renameArtifact)", ready: readyArtifactRename, events: []string{"artifact.renamed"}},
+	{name: "the title correction route on a project document", route: "PATCH /api/v1/artifacts/{id} on a project document (renameArtifact)", ready: readyProjectDocumentRename, events: []string{"artifact.renamed"}},
+	{name: "the document removal route", route: "DELETE /api/v1/artifacts/{id} (removeArtifact)", ready: readyArtifactRemoval, events: []string{"artifact.removed"}},
+	{name: "the named version route", route: "POST /api/v1/artifacts/{id}/versions (createNamedVersion)", ready: readyNamedVersion, events: []string{"artifact.version"}},
+	{name: "the document edit route", route: "POST /api/v1/artifacts/{id}/edits (editArtifact)", ready: readyDocumentEdit, events: []string{"artifact.version"}},
 	{name: "the mention retry route", route: "POST /api/v1/comments/{id}/deliveries (claimCommentDeliveryAttempt)", ready: readyMentionRetry},
-	{name: "the message retry route", route: "POST /api/v1/messages/{id}/deliveries (recordPendingMessageDelivery)", ready: readyMessageRetry},
-	{name: "the result record route held on the recording issue", route: "POST /api/v1/issues/{key}/results (recordResultUnderOwnerLocks)", ready: readyResultHeldOnTheRecordingIssue},
-	{name: "the result record route held on the check's issue", route: "POST /api/v1/issues/{key}/results (recordResultUnderOwnerLocks)", ready: readyResultHeldOnTheChecksIssue},
+	{name: "the message retry route", route: "POST /api/v1/messages/{id}/deliveries (recordPendingMessageDelivery)", ready: readyMessageRetry, events: []string{"message.delivery"}},
+	{name: "the result record route held on the recording issue", route: "POST /api/v1/issues/{key}/results (recordResultUnderOwnerLocks)", ready: readyResultHeldOnTheRecordingIssue, events: []string{"issue.role_holders_changed", "result.recorded"}},
+	{name: "the result record route held on the check's issue", route: "POST /api/v1/issues/{key}/results (recordResultUnderOwnerLocks)", ready: readyResultHeldOnTheChecksIssue, events: []string{"issue.role_holders_changed", "result.recorded"}},
 	{name: "the design gates route", route: "PUT /api/v1/issues/{key}/design-gates (putIssueDesignGates)", ready: readyDesignGates},
-	{name: "the role holders route", route: "PUT /api/v2/issues/{key}/role-holder-set (putIssueRoleHoldersV2)", ready: readyRoleHolders},
-	{name: "the project default assignee route", route: "PUT /api/v1/projects/{key}/default-assignee (putProjectDefaultAssignee)", ready: readyProjectDefaultAssignee},
-	{name: "the project gated steps route", route: "PUT /api/v1/projects/{key}/gated-steps (putProjectGatedSteps)", ready: readyProjectGatedSteps},
-	{name: "the project proven sessions on route", route: "PATCH /api/v2/projects/{key} of proven_sessions (patchProjectV2)", ready: readyProjectProvenSessionsOn},
-	{name: "the project proven sessions off route", route: "PATCH /api/v2/projects/{key} of proven_sessions (patchProjectV2)", ready: readyProjectProvenSessionsOff},
-	{name: "the project default repository route", route: "PATCH /api/v2/projects/{key} of default_repository (patchProjectV2)", ready: readyProjectDefaultRepository},
-	{name: "the project file upload route", route: "POST /api/v1/projects/{key}/artifacts on a file it has (storeArtifact)", ready: readyProjectFileUpload},
-	{name: "the ask follow route", route: "PUT /api/v1/asks/{id}/followers/{session_id}", ready: readyAskFollow},
-	{name: "the comment thread follow route", route: "PUT /api/v2/comments/{id}/followers/{session_id}", ready: readyThreadFollow},
-	{name: "the architecture source route on a new repository", route: "PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo} (putArchitectureSourceV2)", ready: withSeparateRouteFixture(architectureSourceWindow.adds)},
-	{name: "the architecture source route on a repository it has", route: "PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo} (putArchitectureSourceV2)", ready: withSeparateRouteFixture(architectureSourceWindow.moves)},
-	{name: "the architecture source removal route", route: "DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo} (deleteArchitectureSourceV2)", ready: withSeparateRouteFixture(architectureSourceWindow.removes)},
-	{name: "the spec source route on a new repository", route: "PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo} (putSpecSourceV2)", ready: withSeparateRouteFixture(specSourceWindow.adds)},
-	{name: "the spec source route on a repository it has", route: "PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo} (putSpecSourceV2)", ready: withSeparateRouteFixture(specSourceWindow.moves)},
-	{name: "the spec source removal route", route: "DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo} (deleteSpecSourceV2)", ready: withSeparateRouteFixture(specSourceWindow.removes)},
-	{name: "the decision keep route", route: "POST /api/v1/artifacts/{id}/blocks/{block_id}/keep (WriteDecisionKeep)", ready: withSeparateRouteFixture(readyDecisionKeep)},
+	{name: "the role holders route", route: "PUT /api/v2/issues/{key}/role-holder-set (putIssueRoleHoldersV2)", ready: readyRoleHolders, events: []string{"issue.role_holders_changed"}},
+	{name: "the project default assignee route", route: "PUT /api/v1/projects/{key}/default-assignee (putProjectDefaultAssignee)", ready: readyProjectDefaultAssignee, events: []string{"settings.project_default_assignee.updated"}},
+	{name: "the project gated steps route", route: "PUT /api/v1/projects/{key}/gated-steps (putProjectGatedSteps)", ready: readyProjectGatedSteps, events: []string{"project.updated"}},
+	{name: "the project proven sessions on route", route: "PATCH /api/v2/projects/{key} of proven_sessions (patchProjectV2)", ready: readyProjectProvenSessionsOn, events: []string{"project.updated"}},
+	{name: "the project proven sessions off route", route: "PATCH /api/v2/projects/{key} of proven_sessions (patchProjectV2)", ready: readyProjectProvenSessionsOff, events: []string{"project.updated"}},
+	{name: "the project default repository route", route: "PATCH /api/v2/projects/{key} of default_repository (patchProjectV2)", ready: readyProjectDefaultRepository, events: []string{"project.updated"}},
+	{name: "the project file upload route", route: "POST /api/v1/projects/{key}/artifacts on a file it has (storeArtifact)", ready: readyProjectFileUpload, events: []string{"artifact.version"}},
+	{name: "the ask follow route", route: "PUT /api/v1/asks/{id}/followers/{session_id}", ready: readyAskFollow, events: []string{"ask.follower_added"}},
+	{name: "the comment thread follow route", route: "PUT /api/v2/comments/{id}/followers/{session_id}", ready: readyThreadFollow, events: []string{"thread.follower_added"}},
+	{name: "the architecture source route on a new repository", route: "PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo} (putArchitectureSourceV2)", ready: withSeparateRouteFixture(architectureSourceWindow.adds), events: []string{"settings.architecture_source.updated"}},
+	{name: "the architecture source route on a repository it has", route: "PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo} (putArchitectureSourceV2)", ready: withSeparateRouteFixture(architectureSourceWindow.moves), events: []string{"settings.architecture_source.updated"}},
+	{name: "the architecture source removal route", route: "DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo} (deleteArchitectureSourceV2)", ready: withSeparateRouteFixture(architectureSourceWindow.removes), events: []string{"settings.architecture_source.updated"}},
+	{name: "the spec source route on a new repository", route: "PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo} (putSpecSourceV2)", ready: withSeparateRouteFixture(specSourceWindow.adds), events: []string{"settings.spec_source.updated"}},
+	{name: "the spec source route on a repository it has", route: "PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo} (putSpecSourceV2)", ready: withSeparateRouteFixture(specSourceWindow.moves), events: []string{"settings.spec_source.updated"}},
+	{name: "the spec source removal route", route: "DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo} (deleteSpecSourceV2)", ready: withSeparateRouteFixture(specSourceWindow.removes), events: []string{"settings.spec_source.updated"}},
+	{name: "the decision keep route", route: "POST /api/v1/artifacts/{id}/blocks/{block_id}/keep (WriteDecisionKeep)", ready: withSeparateRouteFixture(readyDecisionKeep), events: []string{"decision.kept"}},
 }
 
 // TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID holds the owner lock
@@ -74,9 +76,30 @@ func TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID(t *
 	for _, row := range routeOwnerLockTable {
 		t.Run(row.name, func(t *testing.T) {
 			testserver.AwaitBackgroundWrites(t, served)
-			apitest.HoldWriterBehindOwnerLock(t, row.route, row.ready(t, server))
+			write := row.ready(t, server)
+			testserver.AwaitSettledDocuments(t, write.Database)
+			after := apitest.LastEventID(t, write.Database)
+			apitest.HoldWriterBehindOwnerLock(t, row.route, write)
+			// The message retry can append its event after the route answers.
+			testserver.AwaitSettledDocuments(t, write.Database)
+			if got := eventsAfter(t, write.Database, after); !slices.Equal(got, row.events) {
+				t.Errorf("%s appended the events %q, want %q", row.route, got, row.events)
+			}
 		})
 	}
+}
+
+func eventsAfter(t *testing.T, database *store.Store, after int64) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `select type from events where id > $1 order by id`, after)
+	if err != nil {
+		t.Fatalf("read the route's events: %v", err)
+	}
+	events, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the route's events: %v", err)
+	}
+	return events
 }
 
 // ownerLockServer gives each row that uses the shared server a project and issue of its own.
