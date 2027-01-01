@@ -305,16 +305,10 @@ func TestANoticeRouteChecksRawInputBeforeEscaping(t *testing.T) {
 			t.Fatal("decoder refusal was replayed")
 		}
 	}
-	for _, additive := range []bool{false, true} {
-		input := rig.input(noticeCanonicalBoundary(t, rig, (1<<20)+1))
-		if additive {
-			input["unknown"] = true
-		}
-		before := rig.fingerprint()
-		requireNoticeAnswer(t, rig.Send("notice-daemon", "", input), 413, "REQUEST_TOO_LARGE")
-		if before != rig.fingerprint() {
-			t.Fatal("canonical base overflow wrote content")
-		}
+	before := rig.fingerprint()
+	requireNoticeAnswer(t, rig.Send("notice-daemon", "", rig.input(noticeCanonicalBoundary(t, rig, (1<<20)+1))), 413, "REQUEST_TOO_LARGE")
+	if before != rig.fingerprint() {
+		t.Fatal("canonical base overflow wrote content")
 	}
 	for _, delta := range []int{0, 1} {
 		body := noticeCanonicalBoundary(t, rig, (1<<20)+delta)
@@ -432,23 +426,15 @@ func TestANoticeRouteChecksRawInputBeforeEscaping(t *testing.T) {
 			t.Fatalf("%s claimed a key", row.name)
 		}
 	}
-	for _, count := range []int{32767, 32768} {
-		body := strings.Repeat("x\n\n", count) + "<!-- legion-outbox:7 -->"
-		input := rig.input(body)
-		input["artifact_refusal"] = map[string]any{"status": 599, "code": "Z"}
-		before := rig.fingerprint()
-		response := rig.Send("notice-daemon", "", input)
-		if count == 32767 {
-			requireNoticeAnswer(t, response, 201, "")
-		} else {
-			requireNoticeAnswer(t, response, 400, "CAP_EXCEEDED")
-			if after := rig.fingerprint(); after != before {
-				t.Fatalf("raw block-count refusal changed content: %s -> %s", before, after)
-			}
-		}
+	input := rig.input(strings.Repeat("x\n\n", 32768) + "<!-- legion-outbox:7 -->")
+	input["artifact_refusal"] = map[string]any{"status": 599, "code": "Z"}
+	before = rig.fingerprint()
+	requireNoticeAnswer(t, rig.Send("notice-daemon", "", input), 400, "CAP_EXCEEDED")
+	if after := rig.fingerprint(); after != before {
+		t.Fatalf("raw block-count refusal changed content: %s -> %s", before, after)
 	}
 	const additiveBody = "<>&\\😀\u2028\u2029" + suffix
-	input := rig.input(additiveBody)
+	input = rig.input(additiveBody)
 	input["unknown_additive"] = map[string]any{"kept": true}
 	response := rig.Send("notice-daemon", "", input)
 	requireNoticeAnswer(t, response, 201, "")

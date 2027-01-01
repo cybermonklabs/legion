@@ -13,6 +13,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/graph/graphkit"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/documents"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 )
@@ -89,7 +90,7 @@ func (r PremortemRig) Convert(entries []documents.PremortemEntry, dryRun bool) (
 		r.t.Fatalf("begin the conversion: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	report, events, err := documents.ConvertPremortem(ctx, tx, documents.PremortemConverter, documents.PremortemConverter, model.ServerReader, r.Issue, r.Slug, entries, dryRun)
+	report, events, err := documents.ConvertPremortem(ctx, tx, events.NewBroker(), documents.PremortemConverter, documents.PremortemConverter, model.ServerReader, r.Issue, r.Slug, entries, dryRun)
 	if err != nil {
 		return documents.PremortemReport{}, err
 	}

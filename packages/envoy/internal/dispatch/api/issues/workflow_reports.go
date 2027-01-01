@@ -1106,7 +1106,7 @@ func (s *Server) retainAssignedSideReview(write *runReportWrite, launch workflow
 	ctx := write.request.Context()
 	var imported bool
 	err := write.tx.QueryRow(ctx, `select exists (
-		select 1 from workflow_task_imports i cross join lateral jsonb_array_elements(i.contents->'attempts') a
+		select 1 from workflow_task_imports i cross join lateral jsonb_array_elements(nullif(i.contents->'attempts', 'null'::jsonb)) a
 		join lateral jsonb_array_elements(a->'launches') l on true
 		where i.issue_key = $1 and a->>'id' = $2 and a->>'legacy_task' <> ''
 		  and a->>'legacy_place' <> '0' and coalesce(a->>'role', '') in ('', 'reviewer')

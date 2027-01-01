@@ -3311,6 +3311,38 @@ func TestHealthzConsumerLag(t *testing.T) {
 	}
 }
 
+func TestHealthzLeavesOutTheLagWhileTheServerCounts(t *testing.T) {
+	const machine, counted = "healthz-lag-counting", "answers.counted"
+	natsURI := testnats.URL(t)
+	relay := testnats.StartUnansweredRelayOn(t, natsURI, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.ListenerDurable(machine))
+	rig := startReceiverRigOnHeldLeaseClock(t, relay.URL(), machine, "pod-a", func(context.Context, *natsgo.Msg) {}, testReceiveTiming(), productionLeaseConfig())
+	rig.awaitState(t, receiveActive, 10*time.Second)
+	var state atomic.Pointer[listenerDeps]
+	state.Store(openHealthzDeps(t, rig.client, rig.receiver))
+	handler := healthzHandler(&state, nil, nil, nil)
+	testnats.CountOn(t, testnats.Connect(t, natsURI), counted, relay.Subject())
+	for _, counting := range []bool{true, false} {
+		relay.Arm(0)
+		if counting {
+			relay.Misdirect(0, 1<<10, counted)
+		}
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		var body map[string]any
+		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+			t.Fatalf("/healthz answered %d %q, not a JSON object: %v", recorder.Code, recorder.Body.String(), err)
+		}
+		if recorder.Code != http.StatusOK || body["status"] != "healthy" {
+			t.Fatalf("/healthz with the server counting %t = %d %v, want 200 healthy", counting, recorder.Code, body)
+		}
+		for _, field := range []string{"num_ack_pending", "num_pending"} {
+			if value, present := body[field]; present == counting {
+				t.Errorf("/healthz with the server counting %t has %s = %v, present %t; want the field only once the server has counted", counting, field, value, present)
+			}
+		}
+	}
+}
+
 func TestMetrics(t *testing.T) {
 	t.Parallel()
 	met := metrics.New()

@@ -324,18 +324,4 @@ func ScanFollower(row pgx.Row) (string, model.AskFollower, error) {
 	return askID, follower, nil
 }
 
-// FollowersOfEachUnchecked are the sessions that follow each of the asks, the first to follow first.
-func FollowersOfEachUnchecked(ctx context.Context, q store.Queryer, ids []string) (map[string][]model.AskFollower, error) {
-	followers := make(map[string][]model.AskFollower, len(ids))
-	if len(ids) == 0 {
-		return followers, nil
-	}
-	found, err := q.Query(ctx, followersOfEachStatement, ids)
-	if err != nil {
-		return nil, fmt.Errorf("load ask followers: %w", err)
-	}
-	defer found.Close()
-	return followers, giveEach(found, "ask followers", ScanFollower, followers)
-}
-
 var followersOfEachStatement = rows.FollowersOfUnchecked(`$1::text[]::uuid[]`)

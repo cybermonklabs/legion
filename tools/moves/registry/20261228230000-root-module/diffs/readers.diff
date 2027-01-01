@@ -1,8 +1,8 @@
 diff --git a/.gitattributes b/.gitattributes
-index c4d4a21b7d21ce773eb2b4f92d1ef712483850af..1e746745bdc7f53784b8407fd9bdddfe913f512b 100644
+index 07baa3ca6c0e99e96233e1d05c458e63f2f229dc..d952c536f3f88bce649f7a595ce91019b064f5ac 100644
 --- a/.gitattributes
 +++ b/.gitattributes
-@@ -8,8 +8,6 @@ packages/envoy/internal/dispatch/api/tests/*/test_membership/** quality-class=co
+@@ -9,8 +9,6 @@ packages/envoy/internal/dispatch/routes/v2/** quality-class=config
  *.go           quality-class=go
  go.mod         quality-class=go-module
  go.sum         quality-class=go-module
@@ -140,10 +140,10 @@ index f300f1872571d20536b6a638b95918fe8b118e6f..7ed8cb75c68173ef2869fbb9f6a0a364
                GOOS: undefined,
                GOARCH: undefined,
 diff --git a/packages/contracts/scripts/gen-go-tools.ts b/packages/contracts/scripts/gen-go-tools.ts
-index 52f72c945100376b92266be7ca56f41a8a97f228..66d86edd591fae5c84631a44294c277bab03fdf9 100644
+index a25a6591e96e9cd7a8a62b7e5d6f76d728793afe..edb03a2d47d7b23be330e94ffacc5fb2e11b1dc7 100644
 --- a/packages/contracts/scripts/gen-go-tools.ts
 +++ b/packages/contracts/scripts/gen-go-tools.ts
-@@ -106,7 +106,9 @@ function renderImports(packages: ReadonlySet<string>): string {
+@@ -108,7 +108,9 @@ function renderImports(packages: ReadonlySet<string>): string {
    if (packages.size === 0) return 'import "encoding/json"';
    const paths = [...packages]
      .sort()
@@ -402,7 +402,7 @@ index 2fadab27cde9489fee16ed56702201c9ad7cf3f4..1839ee1149cb76ee718af3b338cf0615
  metadata stub
  rm "$work/res/gocover/c/server/both~row1.files"
 diff --git a/packages/envoy/alerts/test-rules.sh b/packages/envoy/alerts/test-rules.sh
-index a27df42ebbdbcedbefd3d63bfb2b42674cc770e3..151ab108077b321854bf77876252a087e60bb6e8 100755
+index df57f1b7145085186604b83f9ca58ceb7f5823f2..35499d8beffa9288ef47e82e26f8c1c118dd4f03 100755
 --- a/packages/envoy/alerts/test-rules.sh
 +++ b/packages/envoy/alerts/test-rules.sh
 @@ -65,14 +65,14 @@ first=${answered%%$'\n'*}
@@ -1868,3 +1868,10 @@ index 1628712b080a0ffb05f992236b09654993fd85a5..9019b2be74e3fdb85849d4405ba10004
          self.assertEqual(client["configuration"], ["BROKER_TEST_RELEASED_CLIENT"])
  
      def test_missing_assignment_is_unknown(self):
+diff --git a/tools/moves/internal/registryinputs/testdata/fold/map/go.sum b/tools/moves/internal/registryinputs/testdata/fold/map/go.sum
+new file mode 100644
+index 0000000000000000000000000000000000000000..daba6c6b5e6daa15c8aea0ced207c4d1d0181b56
+--- /dev/null
++++ b/tools/moves/internal/registryinputs/testdata/fold/map/go.sum
+@@ -0,0 +1 @@
++golang.org/x/text v0.23.0/go.mod h1:/BLNzu4aZCJ1+kcD0DNRotWKage4q2rGVAg4o22unh4=

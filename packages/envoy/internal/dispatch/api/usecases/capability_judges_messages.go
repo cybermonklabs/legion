@@ -42,7 +42,7 @@ func (s *Server) judgeMessageReply(ctx context.Context, q core.Queryer, caller c
 		return nil, err
 	}
 	actor := writer.Actor
-	body := input.Body != nil || !step.MemberSent("body")
+	body := input.Body != nil || input.Error == nil && !step.MemberSent("body")
 	if err := conversations.DeliveryReplyRefusal(actor, input.Attempt, body, input.Error != nil); err != nil {
 		return nil, err
 	}

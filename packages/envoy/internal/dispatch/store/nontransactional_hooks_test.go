@@ -23,9 +23,9 @@ import (
 // A runner frees the migration key before it returns, whatever its last step: a set whose last
 // migration is transactional or a concurrent build, a concurrent build that gives up at its lock
 // timeout on every attempt, and a migration that fails, transactional or a concurrent build. Each
-// step frees the key with pg_advisory_unlock before it returns (unlockSessionKey,
-// freeKeyThenClose). A close alone frees it only once Postgres has ended the connection's backend,
-// which pgx's Close does not wait for. Where a build frees the key by its close alone, the
+// step frees the key with pg_advisory_unlock before it returns (withSessionKey, unlockSessionKey). A
+// close alone frees it only once Postgres has ended the connection's backend, which pgx's Close
+// does not wait for. Where a build frees the key by its close alone, the
 // concurrent-build row finds the key still held at migrate's return in 13 of 300 runs in the pod
 // (-count=300, no -race), so one green run does not show that the unlock is there.
 //
@@ -126,8 +126,6 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 				t.Errorf("migrate = %v, want nil", err)
 			case row.wantErr != "" && (err == nil || !strings.Contains(err.Error(), row.wantErr)):
 				t.Errorf("migrate = %v, want an error holding %q", err, row.wantErr)
-			case err != nil && strings.Contains(err.Error(), "was not freed"):
-				t.Errorf("migrate = %v: the runner's unlock did not free the key it held", err)
 			}
 			var lockTimeout *pgmigrate.LockTimeoutError
 			if row.giveUp && !errors.As(err, &lockTimeout) {
@@ -163,5 +161,42 @@ func TestAnUnlockThatFailsAfterARecordedBuildKeepsTheVersion(t *testing.T) {
 	waitForGoneBackend(t, store, built, "the connection whose unlock answered false went back to the pool")
 	if got := recordedVersions(t, store); !slices.Equal(got, []int{1, 2, 3}) {
 		t.Errorf("versions %v are recorded, want 1, 2 and 3", got)
+	}
+}
+
+// TestAFailedBuildWhoseUnlockDoesNotLandReturnsItsOwnErrorAndLogsTheKey checks where a key error goes
+// when a concurrent build fails and the unlock after it does not land: as for every holder of a
+// session key (withSessionKey), the runner logs at ERROR that the key was not released and ends the
+// build's connection, and migrate returns the build's own error, with nothing about the key.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the ERROR the runner logs about the key.
+func TestAFailedBuildWhoseUnlockDoesNotLandReturnsItsOwnErrorAndLogsTheKey(t *testing.T) {
+	ctx := t.Context()
+	store, _ := migratedToOne(t)
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	var built int32
+	store.afterNonTransactionalStatement = func(ctx context.Context, conn *pgx.Conn) error {
+		var freed bool
+		if err := conn.QueryRow(ctx, "select pg_backend_pid(), pg_advisory_unlock($1)", migrationLockKey).Scan(&built, &freed); err != nil {
+			return err
+		}
+		return errors.New("the build failed after its statement")
+	}
+	set := fstest.MapFS{
+		"migrations/0001_things.up.sql": thingsBase["migrations/0001_things.up.sql"],
+		"migrations/0002_things_kind.up.sql": {Data: []byte(
+			"-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);")},
+	}
+	err := store.migrate(ctx, set)
+	if err == nil || !strings.Contains(err.Error(), "the build failed after its statement") || strings.Contains(err.Error(), "was not freed") {
+		t.Errorf("migrate = %v; want the build's own error, with nothing about the key", err)
+	}
+	if keyErrors := migrationKeyErrorMessages(records.Records()); len(keyErrors) != 1 || !strings.Contains(keyErrors[0], "was not released") {
+		t.Errorf("the records about the key at ERROR are %v; want the one saying the key was not released", keyErrors)
+	}
+	waitForGoneBackend(t, store, built, "the connection whose unlock answered false went back to the pool")
+	if got := recordedVersions(t, store); !slices.Equal(got, []int{1}) {
+		t.Errorf("versions %v are recorded, want 1 alone", got)
 	}
 }

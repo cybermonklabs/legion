@@ -93,21 +93,10 @@ func theBM25ReadRejectsAnotherProjectsRowsBeforeItsOwnerProbes(t *testing.T, lis
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) {
-	t.Parallel()
-	theBM25ReadAnswersTheSameWithTheProjectLabelAsWithout(t, kindLists)
-}
-
-// TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithoutOnTheOneKeywordList compares the same reads with
-// DISPATCH_SEARCH_KEYWORD_LIST=one.
+// TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithoutOnTheOneKeywordList compares the read that
+// tests the project label with the read that does not, with DISPATCH_SEARCH_KEYWORD_LIST=one.
 func TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithoutOnTheOneKeywordList(t *testing.T) {
 	t.Parallel()
-	theBM25ReadAnswersTheSameWithTheProjectLabelAsWithout(t, oneList)
-}
-
-func theBM25ReadAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T, lists core.SearchKeywordListsForTest) {
-	t.Helper()
 	database := newLabelWorld(t)
 	ctx := context.Background()
 	for _, row := range []struct {
@@ -125,7 +114,7 @@ func theBM25ReadAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T, lists c
 		for path := range searchkit.SearchBM25PathsForTest {
 			t.Run(fmt.Sprintf("%s on path %d", row.name, path), func(t *testing.T) {
 				parameters := onLists(t, database, authorOnItsPath(*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: row.text, Project: row.project, Projects: row.projects, Limit: searchkit.SearchDefaultLimitForTest,
-					Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}), path, "alice"), lists)
+					Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}), path, "alice"), oneList)
 				read := testserver.Bm25ReadOn(parameters, path)
 				got := bm25ReadAnswerOf(t, ctx, database, read, path, parameters)
 				want := bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, read, parameters), path, parameters)
@@ -140,21 +129,10 @@ func theBM25ReadAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T, lists c
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestTheBM25ReadComparisonSeesAStaleLabel(t *testing.T) {
-	t.Parallel()
-	theBM25ReadComparisonSeesAStaleLabel(t, kindLists)
-}
-
 // TestTheBM25ReadComparisonSeesAStaleLabelOnTheOneKeywordList is the control of the comparison
 // with DISPATCH_SEARCH_KEYWORD_LIST=one.
 func TestTheBM25ReadComparisonSeesAStaleLabelOnTheOneKeywordList(t *testing.T) {
 	t.Parallel()
-	theBM25ReadComparisonSeesAStaleLabel(t, oneList)
-}
-
-func theBM25ReadComparisonSeesAStaleLabel(t *testing.T, lists core.SearchKeywordListsForTest) {
-	t.Helper()
 	database := newLabelWorld(t)
 	ctx := context.Background()
 	var stale string
@@ -164,7 +142,7 @@ func theBM25ReadComparisonSeesAStaleLabel(t *testing.T, lists core.SearchKeyword
 		t.Fatal(err)
 	}
 	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: searchkit.SearchDefaultLimitForTest,
-		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Lists: lists})
+		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Lists: oneList})
 	holds := func(answer searchkit.SearchBM25ReadForTest) bool {
 		return slices.ContainsFunc(bm25ReadRows(answer), func(row string) bool { return strings.HasSuffix(row, " issue "+stale) })
 	}

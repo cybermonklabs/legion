@@ -526,3 +526,44 @@ func TestAQuestionMapReadBegunBeforeClearKeepsNoBlocks(t *testing.T) {
 		t.Errorf("control: a read begun after Clear kept %d versions' blocks, want 1", entries)
 	}
 }
+
+func TestTheQuestionBlocksCacheDropsTheVersionReadLongestAgo(t *testing.T) {
+	t.Parallel()
+	markdown := ":::ask{#q1}\nWhich region goes first?\n:::\n"
+	read := func(cache *QuestionBlocksCache, doc string, number int32) (parsed uint64) {
+		t.Helper()
+		before := cache.BlockParses()
+		_, _, held, generation := cache.snapshot(doc, pmdoc.ServedSchema())
+		text := &markdown
+		if _, ok := held[number]; ok {
+			text = nil
+		}
+		if blocks, err := cache.versionBlocks(doc, number, 1, text, true, held, generation); err != nil || len(blocks) != 1 {
+			t.Fatalf("read version %d of %s: %d blocks (%v), want 1", number, doc, len(blocks), err)
+		}
+		return cache.BlockParses() - before
+	}
+	cache := NewQuestionBlocksCache()
+	read(cache, "often", 1)
+	_, one := cache.Stats()
+	cache.bound = 10 * one
+	for number := range int32(500) {
+		read(cache, "edited", number)
+		read(cache, fmt.Sprintf("document %d", number), 1)
+		if parsed := read(cache, "often", 1); parsed != 0 {
+			t.Fatalf("after %d other versions, the version read after each of them was parsed again", 2*number+2)
+		}
+		if entries, bytes := cache.Stats(); bytes > cache.bound || int64(entries)*one != bytes {
+			t.Fatalf("after %d versions the cache holds %d versions and %d bytes, want at most %d bytes", 2*number+3, entries, bytes, cache.bound)
+		}
+	}
+	if entries, _ := cache.Stats(); entries != 10 {
+		t.Errorf("the cache holds %d versions, want the 10 that fit", entries)
+	}
+	if len(cache.docs) != 7 || len(cache.docs["edited"]) != 4 {
+		t.Errorf("the cache holds %d documents and %d versions of the edited one, want 7 and 4", len(cache.docs), len(cache.docs["edited"]))
+	}
+	if parsed := read(cache, "edited", 0); parsed != 1 {
+		t.Errorf("a version dropped long ago was parsed %d times, want once", parsed)
+	}
+}

@@ -531,6 +531,7 @@ func TestASessionUseThatGivesUpOnALockKeepsTheRequestsConnection(t *testing.T) {
 	issue := testserver.CreateProjectIssue(t, rig.Handler, apitest.BrokerTestProject, "An issue that a session writes on", "")
 	const session = "ses_held"
 	handler, pid := testserver.OneConnectionHandler(t, rig.Deps)
+	before := pid()
 	holdSessionUse(t, rig.Database, session)
 	request := apitest.BrokerRequest(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 		map[string]any{"body": "A note.", "actor": model.Actor{Kind: "session", ID: session}}, "Bearer agent-token", "")
@@ -545,7 +546,7 @@ func TestASessionUseThatGivesUpOnALockKeepsTheRequestsConnection(t *testing.T) {
 	if comments := apitest.CountRows(t, rig.Database, `select count(*) from comments where author ->> 'id' = $1`, session); comments != 1 {
 		t.Errorf("the request committed %d comments, want 1", comments)
 	}
-	if open := apitest.CountRows(t, rig.Database, `select count(*) from pg_stat_activity where datname = current_database() and pid = $1`, pid); open != 1 {
+	if open := apitest.CountRows(t, rig.Database, `select count(*) from pg_stat_activity where datname = current_database() and pid = $1`, before); open != 1 {
 		t.Error("the use that gave up closed the connection that the request runs on")
 	}
 }

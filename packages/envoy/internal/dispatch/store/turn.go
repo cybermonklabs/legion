@@ -327,6 +327,10 @@ func turnOutcome(granted bool, err error) string {
 	return turnExpired
 }
 
+// elsewherePause is how long a write waits before it asks again for a lock held outside its line. The
+// random part keeps writes that met one lock from asking together.
+func elsewherePause() time.Duration { return 10*time.Millisecond + rand.N(20*time.Millisecond) }
+
 func (w *turnWriter) await(ctx context.Context, elsewhere turnLock) (inLine bool, err error) {
 	if w.step != nil {
 		return w.awaitStep(ctx, elsewhere)
@@ -356,7 +360,7 @@ func (w *turnWriter) await(ctx context.Context, elsewhere turnLock) (inLine bool
 	if !elsewhere.rows && w.queue.claimKnown(w.turn, true) {
 		return true, nil
 	}
-	pause := time.NewTimer(10*time.Millisecond + rand.N(20*time.Millisecond))
+	pause := time.NewTimer(elsewherePause())
 	defer pause.Stop()
 	select {
 	case <-pause.C:

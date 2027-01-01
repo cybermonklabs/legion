@@ -104,8 +104,19 @@ func randomKeywordRows(draw *rand.Rand, counts map[string]int) []keywordRow {
 	return rows
 }
 
+func withoutListsAndThreads(t testing.TB, database *store.Store) {
+	t.Helper()
+	// These triggers keep the lists and the threads of a reader, which no search reads, and cost more
+	// for thousands of rows than everything that the search takes from them.
+	apitest.SeedExec(t, database, "comments without their lists and threads", `alter table comments
+		disable trigger comments_scope_marks, disable trigger comments_watermark, disable trigger user_threads_comment`)
+	apitest.SeedExec(t, database, "messages without their lists and threads", `alter table messages
+		disable trigger messages_scope_marks, disable trigger user_threads_message, disable trigger user_agent_thread_dismissed_clear`)
+}
+
 func seedKeywordRows(t testing.TB, database *store.Store, rows []keywordRow) {
 	t.Helper()
+	withoutListsAndThreads(t, database)
 	statements := map[string]string{
 		"issue": `insert into issues (key, project_key, number, title, created_by, rank, created_at, updated_at)
 			select s.project || '-' || (1000 + s.n), s.project, 1000 + s.n, s.text, '{"kind":"user","id":"alice"}', 'L' || lpad(s.n::text, 6, '0'), s.at, s.at`,

@@ -363,10 +363,10 @@ func (d *listenerDeps) tellExpiry(ctx context.Context, ends time.Time, body list
 		return nil
 	}
 	gone := frontGone(answer.Delivery, registered.streamFirst)
-	creating := d.consumers.inFlight(body.SessionID)
+	start, creating := d.consumers.consumerCreating(body.SessionID)
 	var notice *expiryNotice
 	var err error
-	if creating == nil {
+	if !creating {
 		noticeCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, min(ends.Sub(d.clk().Now()), knownRecordWriteBound()))
 		defer cancel()
 		if relays.beforeExpiryNotice != nil {
@@ -382,8 +382,8 @@ func (d *listenerDeps) tellExpiry(ctx context.Context, ends time.Time, body list
 	delivery := *answer.Delivery
 	waits := notice != nil && notice.waits
 	if gone != nil && subscribeDelivery(body).ConfirmsGap {
-		neverNoticed := creating != nil && creating.start.Clamped && relays.gapConfirmed(body.SessionID, *gone)
-		if err != nil || waits || creating != nil && !neverNoticed {
+		neverNoticed := creating && start.Clamped && relays.gapConfirmed(body.SessionID, *gone)
+		if err != nil || waits || creating && !neverNoticed {
 			delivery.Gap = new(false)
 			answer.Delivery = &delivery
 		}

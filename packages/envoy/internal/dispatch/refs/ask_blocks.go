@@ -234,13 +234,18 @@ func (t AskText) Before(previous string) string {
 // pairs the links of the answer's written words. The part rows, their ids, texts and hashes are
 // the same either way (AskParts).
 func askPartPairs(parts []itemblocks.Block, ids []string, indexed AskText, r, answered *Reader) []blockPair {
+	texts := make([]string, len(parts))
+	for index, part := range parts {
+		texts[index] = indexed.PartLinks(part)
+	}
+	r.readIssuesAhead(texts)
 	var pairs []blockPair
 	for index, part := range parts {
 		reader := r
 		if part.Type == AskAnswerPart {
 			reader = answered
 		}
-		located := reader.Mentions(indexed.PartLinks(part))
+		located := reader.Mentions(texts[index])
 		if len(located) == 0 {
 			continue
 		}

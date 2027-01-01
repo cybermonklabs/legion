@@ -13,7 +13,8 @@ import (
 // EventsChannel is the channel on which every process's readers of the event log are woken. In a
 // server a LogWaker wakes them for a commit and no notification does, so that one commit wakes a
 // reader once; each new connection of the process's listener hub wakes them too. The insert triggers
-// of events and search_items_queue notify the channel, for a process that listens on it.
+// of events and search_items_queue notify the channel for a server of the previous release, whose
+// event stream relay listens on it.
 const EventsChannel = "dispatch_events"
 
 // SearchQueueChannel is the channel on which a process's LogWaker wakes the loops that read

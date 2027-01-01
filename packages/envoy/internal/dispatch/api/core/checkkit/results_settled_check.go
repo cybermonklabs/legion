@@ -367,11 +367,18 @@ func readVerificationChecks(ctx context.Context, q core.Queryer, documents docs.
 	if requireApproval && required && version == 0 {
 		return nil, nil
 	}
+	return CheckBlocksAt(ctx, q, documents, artifact, version, trees)
+}
+
+// CheckBlocksAt reads the checks of a Verification document's approved version, or of its live text
+// where approved is 0.
+func CheckBlocksAt(ctx context.Context, q core.Queryer, documents docs.API, artifact model.Artifact, approved int, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
 	var checks []displaymodel.CheckBlock
-	if version == 0 {
+	var err error
+	if approved == 0 {
 		checks, err = LiveCheckBlocks(ctx, q, documents, artifact.ID, trees)
 	} else {
-		checks, err = ApprovedCheckBlocks(ctx, q, artifact.ID, version, "", trees)
+		checks, err = ApprovedCheckBlocks(ctx, q, artifact.ID, approved, "", trees)
 	}
 	if err != nil {
 		return nil, err

@@ -1124,7 +1124,7 @@ func TestADismissThatWaitedForAnotherDismissOfItsRowNamesNoDismissal(t *testing.
 	}
 }
 
-func heldDismissalHandler(t *testing.T, deps core.Deps) (http.Handler, uint32) {
+func heldDismissalHandler(t *testing.T, deps core.Deps) (http.Handler, storetest.CurrentPID) {
 	t.Helper()
 	callStore, pid := testserver.OneConnectionStore(t, deps)
 	deps.Store = callStore

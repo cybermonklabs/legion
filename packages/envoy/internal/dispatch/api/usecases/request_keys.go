@@ -22,7 +22,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"log/slog"
-	"maps"
 	"sync/atomic"
 )
 
@@ -517,7 +516,7 @@ func (s *Server) replayAnswer(w http.ResponseWriter, r *http.Request, route core
 		if id := requestkit.KeyedAnswerPost(held.StoredSuccess()); id != "" {
 			w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 			core.RecordStoredSuccessorValues(r, held.LinkValues)
-			maps.Copy(w.Header(), held.Headers)
+			core.CopyAnswerHeaders(w.Header(), held.Headers)
 			route.Reread(s.Server, w, r, id, *held.Status, held.Response)
 			return
 		}

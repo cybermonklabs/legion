@@ -345,7 +345,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 		"kind:" + natsgrant.KindRoleStorage: {
 			"notifications.envoy.mailbox.role.EXAMPLE.architect.c1", "notifications.envoy.kept.daemon.a.b", notice,
 			"notifications.legion.INFRA.wake", "private.INFRA.notifications.legion.wake",
-			"$KV.envoy_role_leases.example", "$KV.envoy_role_succession.example", "$KV.envoy_role_groups.group.small", "$KV.envoy_role_outcomes.example",
+			"$KV.envoy_role_leases.example", "$KV.envoy_role_succession.example", "$KV.envoy_role_groups.group.small", "$KV.envoy_role_groups_copy.group.small", "$KV.envoy_role_outcomes.example",
 		},
 	} {
 		for _, subject := range written {

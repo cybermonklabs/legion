@@ -20,7 +20,6 @@ func TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest(t *te
 	called := len(rig.rt.Calls())
 	reopenTheRoot(rig, token)
 	resumeTheChild(rig)
-	registerTheRootsGateAgain(rig)
 	wantAdmittedChild(rig)
 	wantSlot(rig, doorChild, true)
 	wantOneStartOfTheChildsRun(rig)

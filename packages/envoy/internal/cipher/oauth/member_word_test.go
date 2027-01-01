@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -68,14 +69,9 @@ func underAPersonsName(t *testing.T, adjust func(*oauth.Config)) memberTrade {
 }
 
 func underTheNameOfAMachineThatIsListedNoMore(t *testing.T, adjust func(*oauth.Config)) memberTrade {
-	own := google.GoogleEntry{Account: signInMachine, Service: signInFleet}
-	f, key := newSignInFixtureWith(t, adjust, listing(nil, nil, own, adasMachine)), newKey(t)
+	f, key := newSignInFixtureWith(t, adjust, machinesBeside(adasMachine)), newKey(t)
 	f.machineEnrols(t, adasMachine, key, "machine-session")
-	later := f.replicaWith(t, func(c *oauth.Config) {
-		c.Exchange.MachineCredentials, c.Exchange.PersonSignIns = recordCredential, f.record
-		adjust(c)
-	}, listing(nil, nil, own))
-	return memberTrade{exchangeFixture: later, narrowingTrade: narrowingTrade{form: f.boxTrade(t, signInMachine, "machine-session"), key: key, session: "machine-session"}}
+	return memberTrade{exchangeFixture: f.restartedWith(t, adjust), narrowingTrade: narrowingTrade{form: f.boxTrade(t, signInMachine, "machine-session"), key: key, session: "machine-session"}}
 }
 
 var memberRows = []memberRow{
@@ -119,8 +115,6 @@ var memberRows = []memberRow{
 		noWord: "it is an actor's token, whose renewal cannot ask for the word"},
 	{name: "no-dispatch", noDispatch: true, trade: podOfPerson(person),
 		rights: authorityRow{scope: "named", projects: oneProject, connects: true, onBehalfOf: itsPerson, principal: namedPrincipal}, member: "full"},
-	{name: "no-dispatch-elsewhere", noDispatch: true, trade: podOfPerson(outsider),
-		rights: authorityRow{scope: "named", projects: oneProject, connects: true, onBehalfOf: "person:" + outsider, principal: "named:" + project + ":" + outsider}, member: "limited"},
 	{name: "no-dispatch-and-no-domain", noDispatch: true, noDomain: true, trade: podOfPerson(person),
 		rights: authorityRow{scope: "named", projects: oneProject, connects: true, onBehalfOf: itsPerson, principal: namedPrincipal},
 		noWord: "this broker has neither Dispatch to ask for the member kind of a person nor a Workspace domain to go by (BROKER_PROJECT_ACCESS_URL, BROKER_SIGNIN_DOMAIN)"},
@@ -191,6 +185,9 @@ func TestTheRightsSayWhoIsLimited(t *testing.T) {
 func TestARequestThatGetsNoWordIsLoggedWithTheReason(t *testing.T) {
 	const line = "broker: a token request asked for the word member and gets none, so its session counts as limited"
 	for _, row := range memberRows {
+		if row.noWord == "" {
+			continue
+		}
 		t.Run(row.name, func(t *testing.T) {
 			made, _ := row.made(t)
 			logs := &lockedBuffer{}
@@ -200,16 +197,17 @@ func TestARequestThatGetsNoWordIsLoggedWithTheReason(t *testing.T) {
 				t.Fatalf("a request that does not ask wrote %q, want no line", lines)
 			}
 			made.form.Set(oauthwire.FormMember, "true")
+			refusedLater := maps.Clone(made.form)
+			refusedLater.Set(oauthwire.FormLauncherCredential, "no")
+			status, body := made.exchange(t, refusedLater, made.key)
+			refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "parameter takes 'true' or 'false'")
+			if lines := logs.lines(line); len(lines) != 0 {
+				t.Fatalf("a trade that is refused after the word is decided wrote %q, want no line", lines)
+			}
 			made.tradeAnswer(t, made.narrowingTrade, "")
-			lines, want := logs.lines(line), 0
-			if row.member == "" {
-				want = 1
-			}
-			if len(lines) != want {
-				t.Fatalf("the request that asks wrote %q, want %d lines", lines, want)
-			}
-			if want == 1 && !strings.HasSuffix(lines[0], fmt.Sprintf("level=INFO msg=%q session=%s reason=%q", line, made.session, row.noWord)) {
-				t.Errorf("the line is %q, want the session %s and the reason %q alone", lines[0], made.session, row.noWord)
+			lines := logs.lines(line)
+			if len(lines) != 1 || !strings.HasSuffix(lines[0], fmt.Sprintf("level=INFO msg=%q session=%s reason=%q", line, made.session, row.noWord)) {
+				t.Fatalf("the request that asks wrote %q, want one line with the session %s and the reason %q alone", lines, made.session, row.noWord)
 			}
 		})
 	}

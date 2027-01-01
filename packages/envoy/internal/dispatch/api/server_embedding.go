@@ -4,5 +4,6 @@ import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/cor
 
 type server struct {
 	*core.Server
-	openAPI ServedOpenAPI
+	openAPI         ServedOpenAPI
+	openAPIInternal ServedOpenAPI
 }

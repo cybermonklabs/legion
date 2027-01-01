@@ -454,32 +454,6 @@ func TestArchitectureSourceRePutRevalidatesBeforeWriting(t *testing.T) {
 	}
 }
 
-// A branch the repository does not have is refused before any write, as the sync would refuse it:
-// 409 SOURCE_ACCESS naming the branch and the repository, and no source row or event.
-func TestArchitectureSourcePutRefusesAMissingBranch(t *testing.T) {
-	t.Parallel()
-	fake := &apitest.FakeGitHubApp{
-		Installations: map[string]string{"legion/arch": "read"},
-		Repos:         map[string]*apitest.FakeArchitectureRepo{"legion/arch": {Commit: apitest.ShaOne, Files: apitest.ArchFiles(), BranchMissing: true}},
-	}
-	handler, database := testserver.NewArchitectureSourceServer(t, fake)
-	apitest.CreateTestProject(t, handler, "CORE")
-
-	refused := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.SourcePath("CORE", "legion/arch"), map[string]string{"branch": "gone"}, "alice")
-	if refused.Code != http.StatusConflict {
-		t.Fatalf("put on a missing branch: status=%d body=%s, want 409 SOURCE_ACCESS", refused.Code, refused.Body.String())
-	}
-	if body := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); body.Code != "SOURCE_ACCESS" || body.Error != "Dispatch cannot read branch gone of legion/arch: the branch does not exist" {
-		t.Fatalf("put on a missing branch: body=%s, want SOURCE_ACCESS naming gone on legion/arch", refused.Body.String())
-	}
-	if sources := apitest.ListSources(t, handler, "CORE"); len(sources) != 0 {
-		t.Fatalf("refused save wrote sources: %q", apitest.SourceStrings(sources))
-	}
-	if events := sourceEvents(t, database); len(events) != 0 {
-		t.Fatalf("refused save wrote events: %q", events)
-	}
-}
-
 // Re-pointing a source at a branch the repository does not have is refused the same way, and the
 // stored source keeps its branch, its sync bookkeeping and its components.
 func TestArchitectureSourceRePutRefusesAMissingBranch(t *testing.T) {

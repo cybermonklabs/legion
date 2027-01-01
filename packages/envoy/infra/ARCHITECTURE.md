@@ -154,7 +154,6 @@
 - The [infrastructure release workflow](../../../.github/workflows/release-envoy-infra.yaml) publishes the plugin and command under `envoy-infra-v<version>`, which `provider/provider.go` uses to advertise Pulumi's download URL.
   The URL and archive names form the installation contract.
   The Envoy image also carries `envoy-infra` so a deployment's Kubernetes Jobs can use the image they already pin, including for `envoy-infra buckets create`.
-  A clustered hub's pods run it from that image as well, as the collector of the waiting-items metrics (`waitingmetrics/`).
 
 - `aws-provider/` builds the corrected Pulumi AWS provider from pinned upstream sources.
   The infrastructure release workflow publishes its platform archives and corresponding source with checksums and provenance under `envoy-infra-aws-v<version>`, separately from the component.

@@ -52,7 +52,6 @@ func wakesOn(t *testing.T, database *store.Store, hub *pglisten.Hub) (readers lo
 	return logReaders{
 		events: map[string]<-chan struct{}{
 			"the suggestion sweep":       state.wakes.events,
-			"the Legion facts":           state.wakes.factsEvents,
 			"the private projects":       state.wakes.privateProjects,
 			"the event store's projects": state.wakes.eventStore,
 			"the merge window":           state.wakes.mergeWindow[1],

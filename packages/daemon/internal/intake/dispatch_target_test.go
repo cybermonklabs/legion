@@ -158,8 +158,9 @@ func TestADispatchTargetThatIsNotReadIsAnError(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	js, _ := testJetStream(t)
-	masked := &lagStandIn{JetStream: js}
-	consumers := openLagConsumers(t, masked, migratedPool(t), consumerSpec(&lockedBuffer{}))
+	consumers := openLagConsumers(t, js, migratedPool(t), consumerSpec(&lockedBuffer{}))
+	masked := &lagStandIn{JetStream: consumers.js}
+	consumers.js = masked
 	issue := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
 	publish(t, js, anotherRepositorysSubject, []byte(`{}`))
 	if target, err := consumers.DispatchTarget(ctx); err != nil || target.sequence != int64(issue.Sequence) {
@@ -291,6 +292,26 @@ func TestADispatchTargetThatMissesAWaitingEventIsAnError(t *testing.T) {
 	consumers.js = empty
 	if target, err := consumers.DispatchTarget(ctx); err == nil {
 		t.Errorf("DispatchTarget = %s with an empty probe and one message waiting, want an error", target)
+	}
+}
+
+func TestADispatchTargetIsReadWhileNATSCountsWhatWaits(t *testing.T) {
+	t.Parallel()
+	for _, counting := range []bool{true, false} {
+		t.Run(fmt.Sprintf("counting %t", counting), func(t *testing.T) {
+			t.Parallel()
+			js, _ := testJetStream(t)
+			consumers := openLagConsumers(t, js, migratedPool(t), consumerSpec(&lockedBuffer{}))
+			publish(t, js, anotherRepositorysSubject, []byte(`{}`))
+			answersPending(t, consumers, 3, counting)
+			target, err := consumers.DispatchTarget(testwait.Context(t))
+			if counting && (err != nil || target.sequence != 0) {
+				t.Errorf("DispatchTarget = %s, %v with no Dispatch event stored and 3 answered as waiting before the count's end, want 0", target, err)
+			}
+			if !counting && (err == nil || !strings.Contains(err.Error(), "3 wait for delivery")) {
+				t.Errorf("DispatchTarget = %s, %v with no Dispatch event stored and 3 counted as waiting, want an error that names them", target, err)
+			}
+		})
 	}
 }
 

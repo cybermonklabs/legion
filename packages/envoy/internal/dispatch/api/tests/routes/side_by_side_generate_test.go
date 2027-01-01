@@ -911,7 +911,7 @@ func recordInMemory(t *testing.T, w *callerWorld) (*sideBySideRecording, *bytes.
 	if _, err := rec.logged.Next(t.Context(), rec.database); err != nil {
 		t.Fatal(err)
 	}
-	w.handler = rec.Handler(w.handler, "")
+	w.handler, w.socketServed = rec.Handler(w.handler, ""), rec.socketServed
 	if w.tour != nil {
 		w.tour.Handler = w.handler
 	}

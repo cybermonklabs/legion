@@ -47,10 +47,10 @@ index c8c179f56df6325d5854ad381e982131ed2d8342..50d65a390ae4588ea82e95c375da3aff
  		build.Dir = testcheckout.Dir(t)
  		if out, err := build.CombinedOutput(); err != nil {
 diff --git a/packages/daemon/cmd/migration-rollback-check/replay.go b/packages/daemon/cmd/migration-rollback-check/replay.go
-index 6f110e1d427035f4cca8003f6bddfb13a1cb9463..92fccf0bd3a1d2b736093c4b1cdb14fa0c74a694 100644
+index 1a05a24b298854b7b64d237162c21fe3735e0356..28033752742ab8a5c7045f7d4c87313cb90ca36f 100644
 --- a/packages/daemon/cmd/migration-rollback-check/replay.go
 +++ b/packages/daemon/cmd/migration-rollback-check/replay.go
-@@ -554,7 +554,7 @@ func rollbackReplayClone(t testing.TB) {
+@@ -555,7 +555,7 @@ func rollbackReplayClone(t testing.TB) {
  var replayCloneLine = "    " + replayCloneHook + ":" +
  	strconv.Itoa(strings.Count(replayCloneSource[:strings.Index(replayCloneSource, "t.Log(")], "\n")+1) + ": " + replayClone
  
@@ -59,7 +59,7 @@ index 6f110e1d427035f4cca8003f6bddfb13a1cb9463..92fccf0bd3a1d2b736093c4b1cdb14fa
  
  var replayPackages = []string{
  	replayModule + "internal/store",
-@@ -576,6 +576,7 @@ type replayPiece struct {
+@@ -577,6 +577,7 @@ type replayPiece struct {
  type replayCase struct {
  	name      string
  	pkg       string
@@ -67,7 +67,7 @@ index 6f110e1d427035f4cca8003f6bddfb13a1cb9463..92fccf0bd3a1d2b736093c4b1cdb14fa
  	result    string
  	elapsed   string
  	lines     []string
-@@ -711,7 +712,7 @@ func (test *replayCase) classify(line, kind string) {
+@@ -712,7 +713,7 @@ func (test *replayCase) classify(line, kind string) {
  		if line == "PASS" || line == "FAIL" {
  			return
  		}
@@ -76,7 +76,7 @@ index 6f110e1d427035f4cca8003f6bddfb13a1cb9463..92fccf0bd3a1d2b736093c4b1cdb14fa
  			return
  		}
  	case kind == "frame":
-@@ -979,6 +980,11 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
+@@ -980,6 +981,11 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
  			continue
  		}
  		fmt.Fprint(out, event.Output)
@@ -88,7 +88,7 @@ index 6f110e1d427035f4cca8003f6bddfb13a1cb9463..92fccf0bd3a1d2b736093c4b1cdb14fa
  		cases, key := suite.cases, event.Package+"/"+event.Test
  		if event.Test == "" {
  			cases, key = suite.packages, event.Package
-@@ -988,7 +994,7 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
+@@ -989,7 +995,7 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
  		}
  		test := cases[key]
  		if test == nil {
@@ -98,7 +98,7 @@ index 6f110e1d427035f4cca8003f6bddfb13a1cb9463..92fccf0bd3a1d2b736093c4b1cdb14fa
  		}
  		switch event.Action {
 diff --git a/packages/daemon/cmd/migration-rollback-check/rollback_test.go b/packages/daemon/cmd/migration-rollback-check/rollback_test.go
-index 0f4b71f45d170ed99de4ac9cee3604aadf56d030..ef0647e4256b16451a0166cbe89687a4dcaba853 100644
+index d7416312914cb0fbd4c3a427a332048c7bac8a8b..77b2f87cb3e96edd069c512b7edc8502ab9d6fb9 100644
 --- a/packages/daemon/cmd/migration-rollback-check/rollback_test.go
 +++ b/packages/daemon/cmd/migration-rollback-check/rollback_test.go
 @@ -369,8 +369,8 @@ func TestIndexesRespectTemporaryTablesCreatedEarlierInTheMigration(t *testing.T)
@@ -132,7 +132,7 @@ index 0f4b71f45d170ed99de4ac9cee3604aadf56d030..ef0647e4256b16451a0166cbe89687a4
  		{"new failure", base, clone + writeFailure + recordClone + recordPass + failure + packages, store + "/TestOldWrite", ""},
  		{"a test that fails on the untouched schema and passes after the migrations", pass + recordPass + failure + flaky("fail") + failedStorePackages, good + flaky("pass"), "", ""},
  		{"a test that skips on the untouched schema and passes after the migrations", base + flaky("skip"), good + flaky("pass"), "", ""},
-@@ -484,8 +490,8 @@ func TestComparePublishedReplayRuns(t *testing.T) {
+@@ -488,8 +494,8 @@ func TestComparePublishedReplayRuns(t *testing.T) {
  
  func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
  	t.Parallel()
@@ -143,7 +143,7 @@ index 0f4b71f45d170ed99de4ac9cee3604aadf56d030..ef0647e4256b16451a0166cbe89687a4
  	const test = "TestOutboxProjectReadsUseTheProjectIndex"
  	event := func(pkg, name, action, output string) string {
  		line, err := json.Marshal(map[string]string{"Package": pkg, "Test": name, "Action": action, "Output": output})
-@@ -700,7 +706,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
+@@ -704,7 +710,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
  			"\t\t"+test+" (10m0s)",
  			"",
  			"goroutine 77 ["+state+"]:",
@@ -152,7 +152,7 @@ index 0f4b71f45d170ed99de4ac9cee3604aadf56d030..ef0647e4256b16451a0166cbe89687a4
  		) + result(test, "fail")
  	}
  	timeout := func(state string) string {
-@@ -711,7 +717,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
+@@ -715,7 +721,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
  			"\t\t" + test + " (10m0s)",
  			"",
  			"goroutine 77 [" + state + "]:",
@@ -161,7 +161,7 @@ index 0f4b71f45d170ed99de4ac9cee3604aadf56d030..ef0647e4256b16451a0166cbe89687a4
  		}, "\n")
  	}
  	const parent = "TestEveryProjectReadOfTreeStateRefusesUnderATreeScope"
-@@ -1524,8 +1530,8 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
+@@ -1528,8 +1534,8 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
  // or ERROR record, an outbox notice at another level, or a last line without a newline. Each still refuses.
  func TestGapAFailureStillComparesLinesTheRuleDoesNotName(t *testing.T) {
  	t.Parallel()
@@ -296,7 +296,7 @@ index a5f3f58f4adaadb0a7813d0b4a869c57a7f00465..241910a410f30d4a6be9c5ab2eb28215
  	}
  	settings := make(map[string]string, len(info.Settings))
 diff --git a/packages/daemon/internal/dispatch/api_coverage_test.go b/packages/daemon/internal/dispatch/api_coverage_test.go
-index 9727ade58ba36987126ae0da5d40f40d956527f0..2b50cf4cd2071be046221c53409a0040cbaacfe3 100644
+index cf56ae4ca4adec3573e194d367c8fadce2afd3f9..160fa337575b3702426e41e543dd65f6ff359de0 100644
 --- a/packages/daemon/internal/dispatch/api_coverage_test.go
 +++ b/packages/daemon/internal/dispatch/api_coverage_test.go
 @@ -21,8 +21,8 @@ import (
@@ -466,7 +466,7 @@ index baac7b1d70e0eab3a20b3a4a39fd5a79c91098d4..e69eaf4c2fca3b36e9a862d1ccd09346
  			}
  			if !reflect.DeepEqual(result, Result{}) {
 diff --git a/packages/envoy/alerts/check/rules_test.go b/packages/envoy/alerts/check/rules_test.go
-index aa6b14b108df776dfb6c5b13cddf3c4915c1c55f..fc65d9c3058a8c99285bbd8a073eb4480e1e268f 100644
+index 95ba0589603c95c4fe95c04a6f56b7de5473ea75..184e2fcbe64f2ed12ba4d0273640883bf7730d2a 100644
 --- a/packages/envoy/alerts/check/rules_test.go
 +++ b/packages/envoy/alerts/check/rules_test.go
 @@ -1,8 +1,7 @@
@@ -480,7 +480,7 @@ index aa6b14b108df776dfb6c5b13cddf3c4915c1c55f..fc65d9c3058a8c99285bbd8a073eb448
  package check
  
  import (
-@@ -390,7 +389,7 @@ func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
+@@ -378,7 +377,7 @@ func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
  	}
  }
  
@@ -489,7 +489,7 @@ index aa6b14b108df776dfb6c5b13cddf3c4915c1c55f..fc65d9c3058a8c99285bbd8a073eb448
  // .github/ci-tools.yaml installs: Prometheus tags its library v0.<minor+300>.<patch> for the
  // release v3.<minor>.<patch>, so the tests parse as the rule tests' promtool evaluates.
  func TestThePromQLParserIsTheReleaseOfThePromtoolRow(t *testing.T) {
-@@ -422,7 +421,7 @@ func TestThePromQLParserIsTheReleaseOfThePromtoolRow(t *testing.T) {
+@@ -410,7 +409,7 @@ func TestThePromQLParserIsTheReleaseOfThePromtoolRow(t *testing.T) {
  		t.Fatalf("%s is replaced by %s %s, which is no release's parser", prometheusModule, linked.Replace.Path, linked.Replace.Version)
  	}
  	if linked.Version != want {
@@ -863,7 +863,7 @@ index 1a91942b679e4feb7376d9e3a0adddd8e2f6743f..4cdc0758fc7743d6bb885662e12f5178
  func createGoroutines() []uint64 { return goroutinetest.Running(createInBus) }
  
 diff --git a/packages/envoy/infra/gcp/clusteredhub_live_test.go b/packages/envoy/infra/gcp/clusteredhub_live_test.go
-index 2acccaa64c95a4ca5ddb870c6c0c7d525c68d930..8267a1ec80b163e764a4226afa462c7373274bfe 100644
+index 0d86622647f7a1645e346e33ce63405d49504731..884da49197c74d9f62f285382031b58ce75a445b 100644
 --- a/packages/envoy/infra/gcp/clusteredhub_live_test.go
 +++ b/packages/envoy/infra/gcp/clusteredhub_live_test.go
 @@ -55,7 +55,7 @@ import (
@@ -1162,10 +1162,10 @@ index 3f089bc093e1487ae2e9800dd4f1f53809d1f629..9299427073e4070508449a47d2e4d592
  
  func (p *PoolStatements) Settle(t *testing.T, what string) {
 diff --git a/packages/envoy/internal/dispatch/api/tests/access/identity_cache_test.go b/packages/envoy/internal/dispatch/api/tests/access/identity_cache_test.go
-index 0cde1ef443dac52ae33e9675bd4cc8d019c83d02..7ded72e2eec225f2746028191024b7f53abf8fd4 100644
+index 500198a7829228bb91712f1e726ef082f7278088..f669bf740fdccfc7bb7ce51c0ea46a334940ab3a 100644
 --- a/packages/envoy/internal/dispatch/api/tests/access/identity_cache_test.go
 +++ b/packages/envoy/internal/dispatch/api/tests/access/identity_cache_test.go
-@@ -869,7 +869,7 @@ func (s *heldConfirmation) ConfirmJudged(ctx context.Context, email string, judg
+@@ -844,7 +844,7 @@ func (s *heldConfirmation) ConfirmJudged(ctx context.Context, email string, judg
  var refreshWait = []string{
  	"sync.(*WaitGroup).Wait",
  	"golang.org/x/sync/singleflight.(*Group).Do",
@@ -1371,7 +1371,7 @@ index cbea0f48c919379d3933f5619b8ccaf8d6236cb2..adcd1ca74f0829c9380fbfeb32b9f344
  		if test := turnTestCode.MatchString(frame.File); test || ours && !passed.MatchString(name) {
  			return name, test
 diff --git a/packages/envoy/internal/dispatch/workflowstore/write.go b/packages/envoy/internal/dispatch/workflowstore/write.go
-index 7f2a944f41afad3b53f9f7200f7cd097f3c25fbd..43dd3dd5631248c6d13aa8222236a0bfa0bca206 100644
+index c326928d353d2e07855b0e3ac7c2c299748bb319..27de108dd973352039b78b9c9fafef0b48f9a806 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/write.go
 +++ b/packages/envoy/internal/dispatch/workflowstore/write.go
 @@ -25,7 +25,7 @@ import (
@@ -2986,7 +2986,7 @@ index e9cc99f48c02f9b31273d39b2117fd40d0a658be..614b2accaf70dca87101782b93a95a63
  
  func TestNATSASilentServerIsGivenUpWithinAMinute(t *testing.T) {
 diff --git a/packages/envoy/natslayout/verify/native_buckets_test.go b/packages/envoy/natslayout/verify/native_buckets_test.go
-index 377ac9d05d2ffed8b3bb098ee2b803d4166199d1..d41b061d280cc38f949d56069947933b257d6eb7 100644
+index e089388f3d4d25df1f29d2951e3c645fcbb6b84e..946e6a4ce0cc5bdea737f18af2397ddca0ccfb95 100644
 --- a/packages/envoy/natslayout/verify/native_buckets_test.go
 +++ b/packages/envoy/natslayout/verify/native_buckets_test.go
 @@ -19,7 +19,7 @@ import (
@@ -3129,6 +3129,81 @@ index 3b8dc4b999ce813aafb8c8867b5da51059198d8f..0c9bae7ea8194aaca7139d2c1496c967
  package staticcensus
  
  import (
+diff --git a/tools/moves/internal/registryinputs/main.go b/tools/moves/internal/registryinputs/main.go
+index 87fd8bf15826c35d106b3b1e540ff6a69421342f..04ae895aae7974f126de60102f805da2a3d9145c 100644
+--- a/tools/moves/internal/registryinputs/main.go
++++ b/tools/moves/internal/registryinputs/main.go
+@@ -76,6 +76,7 @@ type addedMap struct {
+ 	Kind        string   `json:"kind"`
+ 	PatchesBase string   `json:"patches_base"`
+ 	Sources     []string `json:"sources"`
++	dir         string
+ }
+ 
+ type gitRepo struct {
+@@ -147,6 +148,7 @@ func (r gitRepo) readAdded(head string, added map[string]bool) ([]addedMap, erro
+ 		}
+ 		var m addedMap
+ 		if present && json.Unmarshal(raw, &m) == nil {
++			m.dir = registry + id
+ 			out = append(out, m)
+ 		}
+ 	}
+@@ -174,7 +176,7 @@ func (r gitRepo) patchesBase(m addedMap, main string) (string, error) {
+ type fileAt struct{ rev, path string }
+ 
+ func (r gitRepo) moduleMergeSums(m addedMap, span endpoints, patchesBase string, sums map[string][]byte) error {
+-	files := []fileAt{{span.after, "go.sum"}, {span.before, "go.work.sum"}}
++	files := []fileAt{{span.after, "go.sum"}, {span.after, path.Join(m.dir, "merge.sum")}, {span.before, "go.work.sum"}}
+ 	if patchesBase != "" {
+ 		files = append(files, fileAt{patchesBase, "go.work.sum"})
+ 	}
+diff --git a/tools/moves/registry/declared_maps_test.go b/tools/moves/registry/declared_maps_test.go
+index 87adda637970e7d8a08e78888da9dce1d0c16379..04d64cac1028443900eb57d17ccb08e14c422df7 100644
+--- a/tools/moves/registry/declared_maps_test.go
++++ b/tools/moves/registry/declared_maps_test.go
+@@ -23,6 +23,7 @@ var foldTestdata = filepath.Join("..", "internal", "registryinputs", "testdata",
+ var (
+ 	foldHeadSum            = "go.sum"
+ 	foldBaseSum            = filepath.Join("base", "go.sum")
++	foldMapSum             = filepath.Join("map", "go.sum")
+ 	foldPatchesBaseSum     = filepath.Join("patches-base", "go.sum")
+ 	foldBaseWorkSum        = filepath.Join("workspace", "go.work.sum")
+ 	foldPatchesBaseWorkSum = filepath.Join("patches-base", "go.work.sum")
+@@ -322,7 +323,7 @@ func TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules(t *testing.T) {
+ 	diff := testrepo.Git(t, dir, "diff", "--full-index", "--no-ext-diff", "--", "a/doc.txt") + "\n"
+ 	testrepo.Git(t, dir, "checkout", "-q", "--force", "--detach", mainTip)
+ 	m.Patches, m.PatchesBase = []string{"diffs/doc.diff"}, patchesBase
+-	head := mapAndMove(t, r, dir, m, map[string]string{"diffs/doc.diff": diff})
++	head := mapAndMove(t, r, dir, m, map[string]string{"diffs/doc.diff": diff, "merge.sum": foldSum(t, foldMapSum)})
+ 
+ 	out, err := projectInputs(t, projector, dir, "head", mainTip, head)
+ 	if err != nil {
+@@ -341,13 +342,13 @@ func TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules(t *testing.T) {
+ 		got = append(got, string(raw))
+ 	}
+ 	var want []string
+-	for _, name := range []string{foldHeadSum, foldBaseSum, foldPatchesBaseSum, foldBaseWorkSum, foldPatchesBaseWorkSum} {
++	for _, name := range []string{foldHeadSum, foldBaseSum, foldMapSum, foldPatchesBaseSum, foldBaseWorkSum, foldPatchesBaseWorkSum} {
+ 		want = append(want, foldSum(t, name))
+ 	}
+ 	if slices.Sort(want); !slices.Equal(slices.Sorted(slices.Values(got)), want) {
+ 		t.Fatalf("the projector wrote the go.sum files\n%q\nwant those the fixture's module tree is made from,\n%q", got, want)
+ 	}
+-	for _, version := range []string{"v0.20.0", "v0.21.0", "v0.22.0"} {
++	for _, version := range []string{"v0.20.0", "v0.21.0", "v0.22.0", "v0.23.0"} {
+ 		at := filepath.Join(modules, "golang.org", "x", "text", "@v", version)
+ 		if _, err := os.Stat(at + ".mod"); err != nil {
+ 			t.Errorf("the module tree holds no go.mod of golang.org/x/text %s: %v", version, err)
+@@ -463,7 +464,7 @@ func fixtureModules(t *testing.T) string {
+ 		return runfile(t, "LEGION_REGISTRY_FIXTURE_MODULES")
+ 	}
+ 	var sums string
+-	for _, name := range []string{foldHeadSum, foldBaseSum, foldPatchesBaseSum, foldBaseWorkSum, foldPatchesBaseWorkSum} {
++	for _, name := range []string{foldHeadSum, foldBaseSum, foldMapSum, foldPatchesBaseSum, foldBaseWorkSum, foldPatchesBaseWorkSum} {
+ 		sums += foldSum(t, name)
+ 	}
+ 	zips, mods := []string{"mod", "download", "--"}, []string{"list", "-mod=mod", "-m", "--"}
 diff --git a/tools/quality/internal/tools/golangci.go b/tools/quality/internal/tools/golangci.go
 index e63b21a55708790324c9f58cf98b309a14480eaa..acee21ef2bc62d25c11cb2f5e64c0f4b97b22f1e 100644
 --- a/tools/quality/internal/tools/golangci.go

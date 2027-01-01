@@ -15,7 +15,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubreads"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/goingrun"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legionfacts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -49,13 +48,6 @@ func (state *startupState) configureWakes() {
 	editNoticesWake := wakeFor(jobEditNotices, docs.EditNoticesChannel)
 	eventsWake := wakeFor(jobSuggestionOutcomeSweep, events.EventsChannel)
 	checkStatesWake := wakeFor(jobCheckStates, apiMoveDelivery.CheckStatesOwedChannel)
-	factsEventsWake := wakeFor(jobLegionFacts, events.EventsChannel)
-	factsStateWake := wakeFor(jobLegionFacts, legion.StateChannel)
-	factsChangesWake := wakeFor(jobLegionFacts, delivery.ChangesChannel)
-	var factsWorkflow *legionfacts.WorkflowSignals
-	if runner.allows(jobLegionFacts) {
-		factsWorkflow = legionfacts.ListenForWorkflow(listenerHub)
-	}
 	var schemaWake <-chan struct{}
 	if runner.allows(jobSchemaInstaller) {
 		schemaWake = schemanodes.RegisterWake(listenerHub)
@@ -131,10 +123,6 @@ func (state *startupState) configureWakes() {
 		blockIndexTest:         blockIndexTestWakeOf(boot, wakeFor),
 		events:                 eventsWake,
 		checkStates:            checkStatesWake,
-		factsEvents:            factsEventsWake,
-		factsState:             factsStateWake,
-		factsChanges:           factsChangesWake,
-		factsWorkflow:          factsWorkflow,
 		schema:                 schemaWake,
 		windowRefresh:          windowRefreshWake,
 		mergeWindow:            mergeWindowWakes,

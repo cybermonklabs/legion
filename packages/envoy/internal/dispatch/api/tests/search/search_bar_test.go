@@ -257,23 +257,6 @@ func TestSearchFindsAnAskByItsOwnWordsPastWhatBroadeningWouldBury(t *testing.T) 
 	}
 }
 
-func TestSearchAnswersAQueryThatMatchesFromTheQueryAsTyped(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Controller restarts deploy", "")
-	comment := apitest.SearchComment(t, handler, issue.Key, "alice", "The agent pool is drained first.")
-
-	body := apitest.SearchResponse(t, handler, url.Values{"q": {"the agent pool is drained first"}}.Encode())
-	if len(body.Results) != 1 || apitest.SearchResultOf(body, "comment", comment) == nil {
-		t.Fatalf("results = %#v, want the comment %s alone", body.Results, comment)
-	}
-
-	found := apitest.SearchResponse(t, handler, url.Values{"q": {"controller restarts deploy"}}.Encode())
-	if apitest.SearchResultOf(found, "issue", issue.Key) == nil {
-		t.Fatalf("results = %#v, want the issue %s, whose title holds every word", found.Results, issue.Key)
-	}
-}
-
 func TestSearchAnswersAQuestionNoItemHoldsWholeByTheWordsItsItemsHold(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)

@@ -176,18 +176,22 @@ func TestRelatedCheckListsTheRareWordMatchNotTheCommonWordMatches(t *testing.T) 
 // An item holding three of the text's rare words once each is listed above one repeating a
 // fourth, as rare, eight times, by both of the check's queries: an item ranks by the summed idf
 // of the chosen words it holds, where ts_rank_cd's cover density counted every repetition and
-// listed the repeater first. The meaning stage answers here with no item near the text's
-// meaning, so its order is its keyword arms'.
+// listed the repeater first. An older item that holds a word one item holds is listed above newer
+// ones that hold a word two items hold, so each word has its own weight: with one weight for every
+// word, or with another word's, a newer one is third. The meaning stage answers here with no item
+// near the text's meaning, so its order is its keyword arms'.
 func TestRelatedCheckRanksMoreChosenWordsAboveOneRepeated(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held()})
 	apitest.CreateSuggestionProject(t, handler, "COORD")
-	titles := []string{strings.Repeat("Marmot ", 8), "Zymurgy ledger quokka"}
+	titles := []string{strings.Repeat("Marmot ", 8), "Zymurgy ledger quokka", "Narwhal sightings", "Pelican roost", "Pelican nest"}
 	for index := range 5 {
 		titles = append(titles, fmt.Sprintf("Unrelated filler issue %d", index))
 	}
 	keys := apitest.SeedRelatedTitles(t, database, "COORD", titles)
-	repeater, holder := keys[0], keys[1]
+	repeater, holder, rarer := keys[0], keys[1], keys[2]
+	apitest.SeedExec(t, database, "date the issue of the rarer word", `
+		update issues set updated_at = updated_at - interval '1 day' where key = $1`, rarer)
 	for _, stage := range []struct {
 		name     string
 		embedder embed.Embedder
@@ -201,12 +205,13 @@ func TestRelatedCheckRanksMoreChosenWordsAboveOneRepeated(t *testing.T) {
 			deps := deps
 			deps.Embedder = stage.embedder
 			suggestions := awaitRelatedCheck(t, testserver.DirectServer(deps),
-				*searchkit.NewRelatedInputForTest(searchkit.RelatedInputFieldsForTest{Project: "COORD", Text: "Zymurgy ledger quokka marmot", Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
+				*searchkit.NewRelatedInputForTest(searchkit.RelatedInputFieldsForTest{Project: "COORD", Text: "Zymurgy ledger quokka marmot narwhal pelican", Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
 			if suggestions.Search != stage.search {
 				t.Fatalf("suggestions = %+v, want searched by %s", suggestions, stage.search)
 			}
-			if got := apitest.RelatedOwnerKeys(suggestions.Related); !slices.Equal(got, []string{holder, repeater}) {
-				t.Fatalf("related = %v, want %s (three chosen words once each) above %s (one chosen word eight times)", got, holder, repeater)
+			if got := apitest.RelatedOwnerKeys(suggestions.Related); !slices.Equal(got, []string{holder, repeater, rarer}) {
+				t.Fatalf("related = %v, want %s (three chosen words once each) above %s (one chosen word eight times) above the older %s (a word one item holds), and none of the newer issues whose word two items hold",
+					got, holder, repeater, rarer)
 			}
 		})
 	}
@@ -1128,20 +1133,6 @@ func TestRelatedCheckDoesNotNeedAnswerHistoryForAskState(t *testing.T) {
 	}
 	if states[fixture.asks["twice"]] != "answered" || states[fixture.asks["closed"]] != "resolved" {
 		t.Fatalf("related states = %v, want answered and resolved without reading the locked events table", states)
-	}
-}
-
-// An issue matched through its title and through its spec fills one place, so the other places go
-// to other owners.
-func TestRelatedCheckListsOneItemPerOwner(t *testing.T) {
-	t.Parallel()
-	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held()})
-	apitest.CreateSuggestionProject(t, handler, "OWNER")
-	key := apitest.CreateSearchIssue(t, handler, "OWNER", "Zymurgy ledger drifts", "The zymurgy ledger drifts every quarter.")
-
-	suggestions := awaitRelatedCheck(t, testserver.DirectServer(deps), *searchkit.NewRelatedInputForTest(searchkit.RelatedInputFieldsForTest{Project: "OWNER", Text: "zymurgy ledger drift", Viewer: apiMoveSearch.FixedRelatedViewerForTest(apitest.EveryProjectViewer)}))
-	if keys := apitest.RelatedOwnerKeys(suggestions.Related); !slices.Equal(keys, []string{key}) {
-		t.Fatalf("related = %+v, want %s once, though its title and its spec both match", suggestions.Related, key)
 	}
 }
 

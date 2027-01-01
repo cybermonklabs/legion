@@ -126,6 +126,8 @@ var (
 	SessionMoveNonPerson = v2Only("SESSION_MOVE_NON_PERSON", http.StatusForbidden, "The session's confirmed registration names a service, not a person, so the session does not move.")
 
 	SessionMoveNotFound = v2Only("SESSION_MOVE_NOT_FOUND", http.StatusNotFound, "No live reservation or assignment names the Sandbox: none was made, or the reservation expired before it was consumed.")
+
+	SessionMoveSourceRegistered = v2Only("SESSION_MOVE_SOURCE_REGISTERED", http.StatusConflict, "The legacy move's source session still has an Envoy registration: its registry entry may be live, unresponsive, or gone but not yet removed. The same assignment can succeed once the listener removes it.")
 )
 
 var (

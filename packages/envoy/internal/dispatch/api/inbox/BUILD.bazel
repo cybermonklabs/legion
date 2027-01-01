@@ -6,7 +6,6 @@ go_library(
         "agent_states_seen.go",
         "ask_as_of.go",
         "bridge_access_testhooks.go",
-        "bridge_asks_testhooks.go",
         "bridge_conversations_testhooks.go",
         "bridge_inbox_testhooks.go",
         "bridge_issues_testhooks.go",

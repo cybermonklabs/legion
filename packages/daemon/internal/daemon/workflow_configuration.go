@@ -10,7 +10,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/admit"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
-	"github.com/cybermonklabs/legion/packages/daemon/internal/core/taskgraph"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/prompts"
@@ -20,16 +19,7 @@ import (
 )
 
 func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispatch.HTTPClient) error {
-	deployment := cfg.Deployment()
-	project := cfg.Projects[cfg.Project]
-	var defaults []taskgraph.Role
-	for _, step := range project.RunsByDefault() {
-		role := deployment.Roles[step.Role]
-		together := step.Together || project.DefaultSteps == nil && step.Role == "reviewer"
-		defaults = append(defaults, taskgraph.Role{
-			Name: step.Role, Agent: step.Key, Type: string(role.Type), Model: role.Model, Together: together,
-		})
-	}
+	defaults := cfg.Projects[cfg.Project].DefaultTaskRoles(cfg.Deployment())
 	w.taskReady = make(chan struct{})
 	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return w.applyTaskSnapshot(ctx, snapshot, client, defaults)

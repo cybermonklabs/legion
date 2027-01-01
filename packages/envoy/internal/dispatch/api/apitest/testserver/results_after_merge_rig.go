@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,7 +24,7 @@ type AfterMergeRig struct {
 	Database *store.Store
 	Served   *api.ServerForTest
 	Github   *apitest.AfterMergeGitHub
-	issues   int
+	linked   sync.Once
 }
 
 func NewAfterMergeRig(t *testing.T) *AfterMergeRig {
@@ -89,9 +90,9 @@ func AfterMergeGitHubOptions(t *testing.T, source githubapp.RepositoryTokenSourc
 
 func (r *AfterMergeRig) Issue(t *testing.T, title, verification string) string {
 	t.Helper()
-	r.issues++
-	if r.issues == 1 {
-		key := IssueInRepository(t, r.Handler, apitest.AfterMergeProject, "acme/widgets", title).Key
+	var key string
+	r.linked.Do(func() { key = IssueInRepository(t, r.Handler, apitest.AfterMergeProject, "acme/widgets", title).Key })
+	if key != "" {
 		apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+key, "verification.md", verification)
 		return key
 	}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
@@ -94,7 +95,7 @@ func TestARetirementRetractsThePreventedByOfItsChecks(t *testing.T) {
 	var retirement Retirement
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		var err error
-		retirement, err = RetireDocument(ctx, tx, retiredID, alice, "The test retires the document that holds the check.")
+		retirement, err = RetireDocument(ctx, tx, events.NewBroker(), retiredID, alice, "The test retires the document that holds the check.")
 		return err
 	}); err != nil {
 		t.Fatalf("retire the document: %v", err)

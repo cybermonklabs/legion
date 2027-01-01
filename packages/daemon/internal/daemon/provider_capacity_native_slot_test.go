@@ -166,13 +166,7 @@ func TestNativeParentResumesBothWaitsInItsOriginalSlot(t *testing.T) {
 	testwait.Eventually(t, "the admitted parent's architect to launch", func() bool {
 		return slices.ContainsFunc(rt.CallsOf("Spawn"), func(call fake.Call) bool { return call.Spec.Claim == architect })
 	})
-	grant := architectGrants(t, d, lastLaunch(t, rt, architect), parent)
-	status, body = d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: grant(), Issue: parent, ArtifactID: dispatchPrimaryArtifact(t, board.base, parent), Version: 1,
-	}, false)
-	if status != http.StatusOK {
-		t.Fatalf("register the admitted parent's spec = %d %s", status, body)
-	}
+	registerLaunch(t, d, lastLaunch(t, rt, architect))
 	initialGrants := grants.of(parent)
 	if len(initialGrants) == 0 || !strings.HasPrefix(initialGrants[0], "legion:admission:") ||
 		slices.ContainsFunc(initialGrants, func(key string) bool { return key != initialGrants[0] }) {

@@ -1,5 +1,5 @@
 diff --git a/BUILD.bazel b/BUILD.bazel
-index b2b89d2f9ba632b280ee53083490601f2314ce0a..0c5d24317cb83968949239817ba2bed2b21892e9 100644
+index 9d71b5faa44dc525b708b44c36f50b5b7c761df9..cc244a1425656ec4397d1dd2a551ef5c699c173c 100644
 --- a/BUILD.bazel
 +++ b/BUILD.bazel
 @@ -400,6 +400,39 @@ tool_harness_test(
@@ -77,7 +77,7 @@ index b2b89d2f9ba632b280ee53083490601f2314ce0a..0c5d24317cb83968949239817ba2bed2
      visibility = ["//visibility:public"],
  )
 diff --git a/MODULE.bazel b/MODULE.bazel
-index fd8f253efa2b138d20019388a176dceaba219cb8..98084b62003a24c0c3f57335e3c96bd7ae718dc6 100644
+index 33189db72378d60866b151cd729e923c206c81e8..06db30254ff4404cde2b37fb8ff4b3b9071868b5 100644
 --- a/MODULE.bazel
 +++ b/MODULE.bazel
 @@ -6,6 +6,7 @@ bazel_dep(name = "rules_shell", version = "0.10.0")
@@ -206,7 +206,15 @@ index fd8f253efa2b138d20019388a176dceaba219cb8..98084b62003a24c0c3f57335e3c96bd7
      "com_github_pulumi_pulumi_aws_sdk_v7",
      "com_github_pulumi_pulumi_command_sdk",
      "com_github_pulumi_pulumi_docker_sdk_v5",
-@@ -550,6 +530,8 @@ change_base(
+@@ -386,7 +366,6 @@ bun_install(
+ )
+ 
+ include("//bazel:archives.MODULE.bazel")
+-
+ include("//bazel/moto:moto.MODULE.bazel")
+ 
+ wget_deb = use_repo_rule("//bazel/clickhouse:wget.bzl", "wget_deb")
+@@ -552,6 +531,8 @@ change_base(
      name = "pmdoc_base",
      archive = True,
      paths = [
@@ -215,7 +223,7 @@ index fd8f253efa2b138d20019388a176dceaba219cb8..98084b62003a24c0c3f57335e3c96bd7
          "packages/envoy/checknames/",
          "packages/envoy/cievidence/",
          "packages/envoy/clock/",
-@@ -584,6 +566,8 @@ change_base(
+@@ -586,6 +567,8 @@ change_base(
  change_base(
      name = "pmdoc_base_modules",
      paths = [
@@ -224,7 +232,7 @@ index fd8f253efa2b138d20019388a176dceaba219cb8..98084b62003a24c0c3f57335e3c96bd7
          "packages/envoy/go.mod",
          "packages/envoy/go.sum",
      ],
-@@ -698,8 +682,8 @@ use_repo(
+@@ -705,8 +688,8 @@ use_repo(
      "dispatch_previous_release_source",
      "dispatch_release_recipes",
      "dispatch_rollback_floor_release_source",
@@ -2287,7 +2295,7 @@ index 48f9c1243b5d8f0f70e1f0258c33754da7f74bf8..50f9abdce93a8f064368c277513333f2
  The skew test reads these trees and not @go_module_proxy, which holds the modules of main's module
  files: a module bump on main drops the versions that a pack's commit pins.
 diff --git a/bazel/test-inventory.sh b/bazel/test-inventory.sh
-index d89017aef8ec9608f35f857df5103b27aadeaf3e..244d7c03ee2d37f6cb965fafac4debcd66402b0b 100755
+index 68e4a0b7ee3276200c7be86dd1c54345b1b6cb9d..cf1ae98df6310cf2ee3f4c1b6b068e1b248f58f3 100755
 --- a/bazel/test-inventory.sh
 +++ b/bazel/test-inventory.sh
 @@ -31,10 +31,10 @@ while read -r pattern _; do
@@ -2302,7 +2310,7 @@ index d89017aef8ec9608f35f857df5103b27aadeaf3e..244d7c03ee2d37f6cb965fafac4debcd
 +packages/envoy/infra/frontdoor-tailscale/servetest/*_test.go a Go module of its own, on the Go of Tailscale, that requires tailscale.com, which no Bazel repository holds: the front-door image build runs it (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile, .github/workflows/frontdoor-tailscale-image.yaml)
  packages/envoy/infra/gcp/clusteredhub_file_kind_test.go no CI job runs it: scripts/e2e/hub-file-restart-kind.sh builds it with go test -c -tags gcpautomation,hubkind and runs it on a kind cluster; //packages/envoy/infra/gcp:gcp_hubkind_build_test compiles it
  packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go //packages/pi-legion:bun_test runs these tests through daemon-pane.test.ts: go test -c -overlay compiles this file as packages/daemon/cmd/daemon-pane/main_test.go, then the Bun row runs that real test binary; no standalone Go package lives at this path
- packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm && testhooks, which r7.sh builds with go test -c -tags farm,testhooks by hand
+ packages/envoy/agentloop/gateway_live_test.go no job runs it today: packages/envoy/agentloop/prove-live-gateway.sh runs its live calls to the model gateway by hand
 diff --git a/bazel/tools/BUILD.bazel b/bazel/tools/BUILD.bazel
 index 2ffcae3d609cb6ddd999d6ca47947cc0acbaf4b9..e8d59c59ce2a13f2ec771ee663e15d39bd6ff665 100644
 --- a/bazel/tools/BUILD.bazel
@@ -2822,7 +2830,7 @@ index 44d19147a6a5f809d45a96af90e90f5695447d03..953a81ef79d59e7644b17fa9b4ee1b2f
  def _hooked_test_binaries_resources(_os, _inputs_size):
      return {"cpu": 1, "memory": 3300}
 diff --git a/packages/pi-legion/BUILD.bazel b/packages/pi-legion/BUILD.bazel
-index a9b8b894f78dd4a05c91239f5a91faed801b18c4..867ebc2fcc37b0a12f5b91b529ab1d45ae3ce008 100644
+index b668f6f6caeda2be6f944cf96399675760d35e72..2f54e77b03f3cf1c71aceb6b8abac5f64ca4b51f 100644
 --- a/packages/pi-legion/BUILD.bazel
 +++ b/packages/pi-legion/BUILD.bazel
 @@ -155,8 +155,8 @@ _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES +
@@ -2960,3 +2968,48 @@ index 911a9c761392f469482cdc82c297e2cee1dbd327..4d085f3d5ef60ec616fbca26019b1c89
  sh_binary(
      name = "gofmt_command",
      srcs = ["//bazel/go:gofmt-check.sh"],
+diff --git a/tools/moves/internal/registryinputs/BUILD.bazel b/tools/moves/internal/registryinputs/BUILD.bazel
+index 545afbc480216d2aaeeac2beb2727d869e11d1a4..28b305baccbda029b4d98fb4cb7952d835b43adc 100644
+--- a/tools/moves/internal/registryinputs/BUILD.bazel
++++ b/tools/moves/internal/registryinputs/BUILD.bazel
+@@ -6,6 +6,7 @@ exports_files(
+         "main.go",
+         "testdata/fold/base/go.sum",
+         "testdata/fold/go.sum",
++        "testdata/fold/map/go.sum",
+         "testdata/fold/patches-base/go.sum",
+         "testdata/fold/patches-base/go.work.sum",
+         "testdata/fold/workspace/go.work.sum",
+@@ -31,6 +32,7 @@ go_module_proxy(
+     srcs = [
+         "testdata/fold/base/go.sum",
+         "testdata/fold/go.sum",
++        "testdata/fold/map/go.sum",
+         "testdata/fold/patches-base/go.sum",
+         "testdata/fold/patches-base/go.work.sum",
+         "testdata/fold/workspace/go.work.sum",
+diff --git a/tools/moves/registry/BUILD.bazel b/tools/moves/registry/BUILD.bazel
+index f7101f6fb1c4fce2ca9c49b147f28fa17835e1f5..55258ca0862dc53582e8210c4aad7042e0152133 100644
+--- a/tools/moves/registry/BUILD.bazel
++++ b/tools/moves/registry/BUILD.bazel
+@@ -180,6 +180,7 @@ go_test_part(
+         "//tools/moves/internal/registryinputs:fixture_modules",
+         "//tools/moves/internal/registryinputs:testdata/fold/base/go.sum",
+         "//tools/moves/internal/registryinputs:testdata/fold/go.sum",
++        "//tools/moves/internal/registryinputs:testdata/fold/map/go.sum",
+         "//tools/moves/internal/registryinputs:testdata/fold/patches-base/go.sum",
+         "//tools/moves/internal/registryinputs:testdata/fold/patches-base/go.work.sum",
+         "//tools/moves/internal/registryinputs:testdata/fold/workspace/go.work.sum",
+diff --git a/tools/moves/registry/inputs.bzl b/tools/moves/registry/inputs.bzl
+index 8b52651e629729615330d4ff9716856f0526aa3e..ccd11c7429760ab4babef922978c1b2842dff992 100644
+--- a/tools/moves/registry/inputs.bzl
++++ b/tools/moves/registry/inputs.bzl
+@@ -102,7 +102,7 @@ registry_inputs = repository_rule(
+         "_source": attr.label(default = "//tools/moves/internal/registryinputs:main.go", allow_single_file = True),
+         "_typescript": attr.label(default = "//bazel/bun:typescript"),
+     },
+-    doc = "Registry directory facts and, for new maps, complete base/head trees, patches_base commits, ordering logs and the go.sum and go.work.sum files naming the versions their module_merge folds can read.",
++    doc = "Registry directory facts and, for new maps, complete base/head trees, patches_base commits, ordering logs and the go.sum, go.work.sum and merge.sum files naming the versions their module_merge folds can read.",
+ )
+ 
+ def _gazelle_cache_resources(_os, _inputs):

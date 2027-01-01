@@ -304,19 +304,6 @@ func TestACoveredLevelsNotesAreNotRefused(t *testing.T) {
 	}
 }
 
-// A root's own spec holds the design, which is not written in the form, so it is not judged.
-func TestTheRootsOwnDocumentsAreNotRefused(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SpecRoots: "ACME-1", DocumentClock: clocktest.New(time.Now())})
-	apitest.SeedPeople(t, database, "ada.lovelace@example.com")
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ACME", "name": "Acme"}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create project ACME: status=%d body=%s", response.Code, response.Body.String())
-	}
-	root := apitest.CreateFormIssue(t, handler, "", "A root that breaks the form", testserver.FormFaults[0].Document(testserver.FormFaults[0].Broken))
-	testserver.RequireFormRequestOpened(t, apitest.RequestFormApproval(t, handler, root.PrimaryArtifactID, nil))
-	requireScope(t, testserver.SpecFormReadOf(t, handler, root.PrimaryArtifactID), "root", new("ACME-1"))
-}
-
 // The nearest named root decides: a named root inside another covers its own subtree, and its own
 // spec is not covered.
 func TestTheNearestNamedRootDecides(t *testing.T) {

@@ -16,6 +16,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/docstest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/roombus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
@@ -334,7 +335,7 @@ func TestAReplacedHistorySendsOnlyCommittedBusSignals(t *testing.T) {
 		}, []outcome{{none, []roombus.Change{roombus.ChangeHead}}, {first, nil}}},
 		{"retirement", func(artifactID string) error {
 			return joinedWrite(service, func(ctx context.Context) error {
-				_, err := RetireDocument(ctx, ledgerFrom(ctx).tx, artifactID, alice, "The test retires it.")
+				_, err := RetireDocument(ctx, ledgerFrom(ctx).tx, events.NewBroker(), artifactID, alice, "The test retires it.")
 				return err
 			})
 		}, []outcome{{none, []roombus.Change{roombus.ChangeRetired}}, {first, nil}}},

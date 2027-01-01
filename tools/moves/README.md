@@ -74,6 +74,11 @@ A carry or a move that reads TypeScript or JavaScript files needs Bun on `PATH`.
 
 - `kind` is `file_rename`, `file_split`, `go_decl_extract` or `module_merge`; anything else is refused.
 
+- `merge.sum`, beside a `module_merge`'s `manifest.json`, is needed only where the merge reads a module version that no checksum file names.
+  CI applies the map without network, from the versions named in the `go.sum` of each folded module, the `go.work.sum` and the head's root `go.sum`.
+  One `go.mod` can select a version that none of the separate ones selected, and CI then fails with `module lookup disabled by GOPROXY=off`.
+  Name each such version on a `<module> <version>/go.mod h1:<hash>` line, as `go.sum` does; `go mod download -json <module>@<version>` prints the hash as `GoModSum`.
+
 ### Patches after a kind transform
 
 To recover, resolve any other conflicted paths, and reconcile the choices and the clean hunks of the companion's conflict (and the real path's conflict, if it was not settled) into the real file.

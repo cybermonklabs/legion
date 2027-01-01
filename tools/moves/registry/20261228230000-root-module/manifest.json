@@ -299,6 +299,6 @@
     "diffs/readers.diff",
     "diffs/documents.diff"
   ],
-  "patches_base": "919693407c42859f753714d6252c8d1727baccf6",
+  "patches_base": "f37fc62403514c8db9633ee6ee8bf4795644a51e",
   "bazel_format": true
 }

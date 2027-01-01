@@ -13,7 +13,8 @@ import (
 
 // A session that a comment named and that no mention of it reached still gets the comment's edit
 // where a rule would otherwise leave it out: it left the thread, or a document alone credits it on
-// an issue that another session claims. A session whose mention arrived has no such exemption.
+// an issue that another session claims. A session whose mention arrived has no such exemption. The
+// edit's write records its recipients, and the batch reads those of an edit an older build wrote.
 func TestAnEditReachesASessionWhoseMentionFailed(t *testing.T) {
 	t.Parallel()
 	const failed, arrived, claimant = "s-edit-failed", "s-edit-arrived", "s-edit-claimant"
@@ -51,38 +52,45 @@ func TestAnEditReachesASessionWhoseMentionFailed(t *testing.T) {
 			want: []string{claimant, failed},
 		},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			listener := newStandInListener(t, map[string]string{failed: answersModeRefused, arrived: answersStored}, nil)
-			rig := newRelayRig(t, listener)
-			input, settled := row.seed(t, rig)
-			comment := rig.mention(t, "Which order holds?", input, "session:"+failed, "session:"+arrived)
-			intents := requireCommittedIntents(t, rig.database, comment, 2)
-			rig.runRelay(t, nil)
-			for _, intent := range intents {
-				ended := awaitIntentSettled(t, rig.database, intent.ID)
-				if want := map[string]string{failed: model.IntentFailed, arrived: model.IntentSent}[ended.Addressee]; ended.State != want {
-					t.Fatalf("the intent of %s settled %s, want %s", ended.Addressee, ended.State, want)
+		for reading, unmarked := range map[string]bool{"as its write recorded": false, "with no recorded rows": true} {
+			t.Run(row.name+", "+reading, func(t *testing.T) {
+				t.Parallel()
+				listener := newStandInListener(t, map[string]string{failed: answersModeRefused, arrived: answersStored}, nil)
+				rig := newRelayRig(t, listener)
+				if !unmarked {
+					rig.broker.RecordRecipients()
 				}
-			}
-			settled()
+				input, settled := row.seed(t, rig)
+				comment := rig.mention(t, "Which order holds?", input, "session:"+failed, "session:"+arrived)
+				intents := requireCommittedIntents(t, rig.database, comment, 2)
+				stop := runOn(t, New(rig.deps(t)))
+				for _, intent := range intents {
+					ended := awaitIntentSettled(t, rig.database, intent.ID)
+					if want := map[string]string{failed: model.IntentFailed, arrived: model.IntentSent}[ended.Addressee]; ended.State != want {
+						t.Fatalf("the intent of %s settled %s, want %s", ended.Addressee, ended.State, want)
+					}
+				}
+				stop()
+				settled()
 
-			edit := dispatchAs(t, rig.handler, http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": "Which order holds now?"})
-			if edit.Code != http.StatusOK {
-				t.Fatalf("edit the comment: status=%d body=%s", edit.Code, edit.Body.String())
-			}
-			edited := eventOfPost(t, rig.database, "comment.edited", comment)
-			waitFor(t, "the comment's edit published", func() bool { return publishedAt(t, rig.database, edited) != nil })
+				edit := dispatchAs(t, rig.handler, http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": "Which order holds now?"})
+				if edit.Code != http.StatusOK {
+					t.Fatalf("edit the comment: status=%d body=%s", edit.Code, edit.Body.String())
+				}
+				edited := eventOfPost(t, rig.database, "comment.edited", comment)
+				t.Cleanup(runOn(t, New(rig.deps(t))))
+				waitFor(t, "the comment's edit published", func() bool { return publishedAt(t, rig.database, edited) != nil })
 
-			var want []string
-			for _, session := range row.want {
-				want = append(want, contracts.LegacyAgentSubject(session))
-			}
-			destinations, _ := publishedDestinations(t, rig.database, edited)
-			if got := agentTopics(destinations); !slices.Equal(got, want) {
-				t.Fatalf("the edit reached %v, want %v: the session whose mention failed and not the one whose mention arrived", got, want)
-			}
-		})
+				var want []string
+				for _, session := range row.want {
+					want = append(want, contracts.LegacyAgentSubject(session))
+				}
+				destinations, _ := publishedDestinations(t, rig.database, edited)
+				if got := agentTopics(destinations); !slices.Equal(got, want) {
+					t.Fatalf("the edit reached %v, want %v: the session whose mention failed and not the one whose mention arrived", got, want)
+				}
+			})
+		}
 	}
 }
 

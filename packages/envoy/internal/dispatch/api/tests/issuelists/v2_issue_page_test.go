@@ -1330,7 +1330,7 @@ func (cmpr v2GatheringComparison) pages(t *testing.T) {
 func (cmpr v2GatheringComparison) changedPages(t *testing.T) {
 	t.Helper()
 	ctx := t.Context()
-	horizon, err := api.ServerSinceHorizonForTest(cmpr.corpus.served, ctx, issues.ChangedAfterSinceWaitForTest)
+	horizon, _, err := api.ServerSinceHorizonForTest(cmpr.corpus.served, ctx, issues.ChangedAfterSinceWaitForTest)
 	if err != nil {
 		t.Fatalf("read the horizon: %v", err)
 	}

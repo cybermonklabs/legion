@@ -29,7 +29,7 @@ func (s *Server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	through, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
+	through, _, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

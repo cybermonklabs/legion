@@ -35,6 +35,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/fixturegit"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/githubtest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/shellprefix"
@@ -717,6 +718,7 @@ type stepModelsLive struct {
 	sessions                                        map[claim.Token][]stepModelsSession
 	captures                                        map[string]*stepModelsCapture
 	failedAt                                        string
+	apply                                           func(context.Context, string, string, intake.Fact) (intake.Result, error)
 	stops                                           []stepModelsStop
 	watches                                         map[string]*stepModelsStopWatch
 	watching                                        bool
@@ -1380,6 +1382,9 @@ func (r *stepModelsLive) overrides() overrides {
 	o.environ = append(os.Environ(),
 		toolEnv("claude")+"="+r.claude, toolEnv("bun")+"="+r.bun, claudePluginDirEnv+"="+r.pluginDir)
 	o.environ = append(o.environ, tmuxBootEnviron(r.cfg.StateDir)...)
+	o.supervising = func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		r.apply = apply
+	}
 	return o
 }
 

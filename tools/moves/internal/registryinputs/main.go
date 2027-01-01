@@ -76,6 +76,7 @@ type addedMap struct {
 	Kind        string   `json:"kind"`
 	PatchesBase string   `json:"patches_base"`
 	Sources     []string `json:"sources"`
+	dir         string
 }
 
 type gitRepo struct {
@@ -147,6 +148,7 @@ func (r gitRepo) readAdded(head string, added map[string]bool) ([]addedMap, erro
 		}
 		var m addedMap
 		if present && json.Unmarshal(raw, &m) == nil {
+			m.dir = registry + id
 			out = append(out, m)
 		}
 	}
@@ -174,7 +176,7 @@ func (r gitRepo) patchesBase(m addedMap, main string) (string, error) {
 type fileAt struct{ rev, path string }
 
 func (r gitRepo) moduleMergeSums(m addedMap, span endpoints, patchesBase string, sums map[string][]byte) error {
-	files := []fileAt{{span.after, "go.sum"}, {span.before, "go.work.sum"}}
+	files := []fileAt{{span.after, "go.sum"}, {span.after, path.Join(m.dir, "merge.sum")}, {span.before, "go.work.sum"}}
 	if patchesBase != "" {
 		files = append(files, fileAt{patchesBase, "go.work.sum"})
 	}

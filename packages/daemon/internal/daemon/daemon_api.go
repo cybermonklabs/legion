@@ -191,7 +191,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		ClaimActivity:        st,
 		ProjectReleaseHolds:  p.release.held,
 		ProjectRelease:       newProjectReleaser(s, st, workflow),
-		GateRegistrationRead: p.gateRegistrationRead,
 		WakeTaskIssue:        wakeTaskIssue,
 		TaskRetryIssues:      taskRetryIssues,
 		ReconcilesTaskIssue:  reconcilesTaskIssue,

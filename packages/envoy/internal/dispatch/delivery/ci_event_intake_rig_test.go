@@ -121,8 +121,6 @@ func (r *ciRig) makeStream() {
 	}
 }
 
-// setMaxAge lets a test say when its messages expire: a stall of the machine is then no loss while
-// the test still needs them.
 func (r *ciRig) setMaxAge(age time.Duration) {
 	r.t.Helper()
 	info, err := r.js.StreamInfo(ciRigStream)

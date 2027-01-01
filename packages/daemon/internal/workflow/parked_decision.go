@@ -146,9 +146,8 @@ func KeptDecisionsTask(gates KeptGates, steps []record.DesignStep, tree string, 
 			latest = max(latest, gate.LatestVersion)
 		}
 		parts = append(parts, fmt.Sprintf("A person approved version %d of the %s, and the %s is now at version %d. "+
-			"Request approval of version %d with `dispatch request-approval`. "+
-			"The other way is to write %s as a view on an approved ancestor and register the step on that ancestor's approval.",
-			kept.Approved, document, document, latest, latest, tree))
+			"Request approval of version %d with `dispatch request-approval`.",
+			kept.Approved, document, document, latest, latest))
 	}
 	return strings.Join(parts, " "), kept
 }

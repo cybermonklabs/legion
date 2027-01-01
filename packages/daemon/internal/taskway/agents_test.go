@@ -150,19 +150,6 @@ func TestATurnWhoseEndTheLauncherHoldsBackIsOwedUntilTheEndComes(t *testing.T) {
 			a.Took(agentToken, idle)
 			a.Forget(agentToken)
 		}},
-		{name: "a report with no final answer, after a restart that lost the turn's end, is owed", owes: true, steps: func(a *Agents) {
-			a.Took(agentToken, idle)
-			a.Undelivered(agentToken, 7)
-		}},
-		{name: "the end of the turn of a report with no final answer pays it", steps: func(a *Agents) {
-			a.Took(agentToken, idle)
-			a.Undelivered(agentToken, 7)
-			a.Ended(agentToken, 7, "turn-1")
-		}},
-		{name: "a report of an earlier run with no final answer owes nothing", steps: func(a *Agents) {
-			a.Took(agentToken, idle)
-			a.Undelivered(agentToken, 6)
-		}},
 		{name: "a restarted daemon learns from the launcher's state that it holds an end not sent", owes: true, steps: func(a *Agents) {
 			a.Took(agentToken, unsent(idle))
 		}},

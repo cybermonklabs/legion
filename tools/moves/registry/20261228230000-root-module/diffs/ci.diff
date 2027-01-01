@@ -271,7 +271,7 @@ index 98cefd940b1494c2736f30f5c7c7131dd1a5275e..87da385ac2caa39b3ee7a6c098e64d50
        ".github/go-release-targets.json",
        ".github/agent-secrets-client-targets.json"
 diff --git a/.github/scripts/ci-required.py b/.github/scripts/ci-required.py
-index 26c8e2e4568f00e8664100505bff67c8bf4272fe..3c5b387408c091477501f63fd599f7027f78bedf 100755
+index 037178e4b1617f7305484b1648552dd734adc767..29455f2456731bd4bb10c7ed34652ce1ca9008bb 100755
 --- a/.github/scripts/ci-required.py
 +++ b/.github/scripts/ci-required.py
 @@ -30,7 +30,7 @@ VETS = {
@@ -322,7 +322,7 @@ index 26c8e2e4568f00e8664100505bff67c8bf4272fe..3c5b387408c091477501f63fd599f702
  # Narrower rows for files that a repository rule reads, each of which otherwise selects every test of the graph. A key
  # is a package and a file of it, as changed_inputs gives it, and a value names the targets of the graph that take what
  # the rule reads from the file: a change of the file selects the tests that read one of them.
-@@ -388,10 +388,10 @@ def changed_inputs(base, head, *, exclude_docs=False):
+@@ -389,10 +389,10 @@ def changed_inputs(base, head, *, exclude_docs=False):
                  script_tests.add('bun_test_semantic_line_breaks_guides')
          if module := next((parent for parent in parents if parent in VETS), None):
              modules.add(module)
@@ -335,7 +335,7 @@ index 26c8e2e4568f00e8664100505bff67c8bf4272fe..3c5b387408c091477501f63fd599f702
              native.update(tree for tree, go in NATIVE_VETS.items() if go is None and f'{tree}/go.mod' in paths)
          tree = old_paths if status == 'D' else paths
          for parent in parents:
-@@ -402,16 +402,6 @@ def changed_inputs(base, head, *, exclude_docs=False):
+@@ -403,16 +403,6 @@ def changed_inputs(base, head, *, exclude_docs=False):
              entries, build_changed, notes_changed, documents_changed, dispatch_inputs, script_tests)
  
  
@@ -349,10 +349,10 @@ index 26c8e2e4568f00e8664100505bff67c8bf4272fe..3c5b387408c091477501f63fd599f702
 -    return 'go.mod' if root_module(paths) else 'go.work'
 -
 -
- def owners(base, head):
-     return changed_inputs(base, head)[:5]
- 
-@@ -496,9 +486,8 @@ def vet_status_pipe():
+ def reads_dispatch_graph(changed, old_tree, dispatch_inputs):
+     """Whether a required selection reads the comparison base's graph of the small tests of packages/dispatch: the
+     change has an input of the graph and does not already select each package whose tests the graph serves."""
+@@ -507,9 +497,8 @@ def vet_status_pipe():
      return descriptor
  
  
@@ -364,7 +364,7 @@ index 26c8e2e4568f00e8664100505bff67c8bf4272fe..3c5b387408c091477501f63fd599f702
      for parent in PurePosixPath(path).parents[:-1]:
          tree = parent.as_posix()
          if (tree in VETS or tree in NATIVE_VETS or tree in ROOT_WITHOUT_VETS or parent.name == 'testdata'
-@@ -511,9 +500,9 @@ def is_go_file(path, mode):
+@@ -522,9 +511,9 @@ def is_go_file(path, mode):
      return path.endswith('.go') and mode not in ('040000', '160000')
  
  
@@ -377,7 +377,7 @@ index 26c8e2e4568f00e8664100505bff67c8bf4272fe..3c5b387408c091477501f63fd599f702
      if paths.get(manifest) not in ('100644', '100755'):
          sys.exit(f'Expected a regular tracked {manifest}, which names the Go of the native vets')
      text = Path(manifest).read_bytes().decode()  # Go ends a line at a newline alone
-@@ -527,19 +516,18 @@ def workspace_go(paths):
+@@ -538,19 +527,18 @@ def workspace_go(paths):
  def vet_native_modules(modules, paths, status_pipe):
      for module in sorted(modules):
          directory = Path(module)
@@ -403,7 +403,7 @@ index 26c8e2e4568f00e8664100505bff67c8bf4272fe..3c5b387408c091477501f63fd599f702
          for part in (*reversed(directory.parents), directory, manifest, manifest.with_name('go.sum')):
              if part.is_symlink():
                  sys.exit(f'Symlink in native vet path: {part}')
-@@ -548,7 +536,7 @@ def vet_native_modules(modules, paths, status_pipe):
+@@ -559,7 +547,7 @@ def vet_native_modules(modules, paths, status_pipe):
              continue
          if paths.get(str(manifest)) not in ('100644', '100755') or not manifest.is_file():
              sys.exit(f'Expected a regular tracked {manifest} for native vet')
@@ -412,7 +412,7 @@ index 26c8e2e4568f00e8664100505bff67c8bf4272fe..3c5b387408c091477501f63fd599f702
          env = dict(os.environ, GOWORK='off', GOENV='off', GOTOOLCHAIN=toolchain)
          for action in ('list', 'vet'):
              command = ['go', action, '-mod=readonly', './...']
-@@ -1004,15 +992,6 @@ def check_kept(omitted, packages):
+@@ -1016,15 +1004,6 @@ def check_kept(omitted, packages):
                   'request.')
  
  
@@ -428,7 +428,7 @@ index 26c8e2e4568f00e8664100505bff67c8bf4272fe..3c5b387408c091477501f63fd599f702
  def macros_changed(base, head):
      return bool(git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--',
                      ':(glob)**/*.bzl'))
-@@ -1045,6 +1024,9 @@ def gazelle_changed(base, head):
+@@ -1057,6 +1036,9 @@ def gazelle_changed(base, head):
      return False
  
  
@@ -438,7 +438,7 @@ index 26c8e2e4568f00e8664100505bff67c8bf4272fe..3c5b387408c091477501f63fd599f702
  def select(base, head, mode='required'):
      status_pipe = vet_status_pipe() if mode != 'medium' else None
      (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
-@@ -1084,11 +1066,13 @@ def select(base, head, mode='required'):
+@@ -1095,11 +1077,13 @@ def select(base, head, mode='required'):
                         if label[2:].partition(':')[0] not in packages | whole}
          previous = base_tests(base, before | whole | (order & old_tree.keys()), compared, extra_tests,
                                triggered.keys())
@@ -457,7 +457,7 @@ index 26c8e2e4568f00e8664100505bff67c8bf4272fe..3c5b387408c091477501f63fd599f702
          print(f'Changed package: //{package}', file=sys.stderr)
      if mode == 'required':
 diff --git a/.github/scripts/ci-selection-inputs.py b/.github/scripts/ci-selection-inputs.py
-index 3ab3c3a35b521e7069c2b553bb4cae905e5933bb..bfa8cad045a084522fe8558c0167f0a1bc3f7eee 100755
+index adbd33f1ef0a76094a36e14a40a417241ed84582..56a0e7416965d64dacd05f70cfcbf56c1db3330d 100755
 --- a/.github/scripts/ci-selection-inputs.py
 +++ b/.github/scripts/ci-selection-inputs.py
 @@ -8,13 +8,14 @@ Usage:
@@ -494,7 +494,7 @@ index 3ab3c3a35b521e7069c2b553bb4cae905e5933bb..bfa8cad045a084522fe8558c0167f0a1
      '.github/workflows/ci.yaml',
      '.github/workflows/ci-full.yaml',
      '.github/workflows/main-cache.yaml',
-@@ -369,8 +371,19 @@ def ci_tools_step_pins(commit, names):
+@@ -370,8 +372,19 @@ def ci_tools_step_pins(commit, names):
      return repr((manifest, [row for row in tools if row['name'] in names]))
  
  
@@ -537,7 +537,7 @@ index 8279d256935d2dedc481ca5a89a7f052c778649a..e70326ca065e6f0c343ce5689650538e
      --finalHashes "$scratch/head.json" --targetType Rule --output "$selected"
    # Every test runs under .bazelrc's --run_under program, and no test's graph edge reaches
 diff --git a/.github/scripts/ci_selector_guards_test.py b/.github/scripts/ci_selector_guards_test.py
-index cb4b349d801b6b44b757c8112967eba06b764f79..f824cba964fae61c7ef1d02c13a0ca6a30a01984 100644
+index ad7f542e218568725060834eaf41990a417d8b89..b19eeab9c9feefb13294b5e68e8b7137abc8b831 100644
 --- a/.github/scripts/ci_selector_guards_test.py
 +++ b/.github/scripts/ci_selector_guards_test.py
 @@ -79,7 +79,7 @@ case "$*" in
@@ -549,7 +549,7 @@ index cb4b349d801b6b44b757c8112967eba06b764f79..f824cba964fae61c7ef1d02c13a0ca6a
                          case "$*" in *"//bazel/go:$guard"*) printf '{"type":"RULE","rule":{"name":"//bazel/go:%s","ruleClass":"sh_test"}}\n' "$guard" ;; esac
                      done
                  fi
-@@ -795,7 +795,7 @@ class DroppedRequiredTest(RequiredFixture):
+@@ -802,7 +802,7 @@ class DroppedRequiredTest(RequiredFixture):
  class NativeVetTest(RequiredFixture):
      def setUp(self):
          super().setUp()
@@ -819,10 +819,10 @@ index 9fe9d3052c94df2f431b43f296362c6fcf54d754..1fb94d3594dfdfd1d6b6719685288808
              "packages/envoy/docker/merge-proofs.Dockerfile",
              "packages/envoy/docker/intake-receiver.Dockerfile", "packages/envoy/docker/loadtest.Dockerfile",
 diff --git a/.github/workflows/ci.yaml b/.github/workflows/ci.yaml
-index e7391bed2dc225ee134bfc3e060de78a88b62997..6e2ebb2beb419d319e5bac0311d9ebfdd0165c92 100644
+index 1d0fcd248f728e29297089d6672b53877c2aaca5..63ef366fdc3db45c1e731c5e1796a9e66d4a0aa8 100644
 --- a/.github/workflows/ci.yaml
 +++ b/.github/workflows/ci.yaml
-@@ -412,7 +412,7 @@ jobs:
+@@ -411,7 +411,7 @@ jobs:
            fi
            [[ -x "$target_bazel" && -x "$binary" ]]
            printf 'BAZEL=%s\nLEGION_TARGET_BAZEL=%s\n' "$binary" "$target_bazel" >> "$GITHUB_ENV"
@@ -874,10 +874,10 @@ index 8d4eb41989e64a17355514a2b3d3869b679ad622..cf315de4733f3e4a1555c34203ecd6f9
        - packages/envoy/infra/internal/natschart/**
        - scripts/e2e/hub-file-restart-kind.sh
 diff --git a/.github/workflows/main-cache.yaml b/.github/workflows/main-cache.yaml
-index 4d5a9f9eb373a7c9f74476110f969f957670bb19..d372aed88f1e5e366128428b02dd72122fc78408 100644
+index 4a9c43f1bedbc05e0fbad7496207a2e98dcf0ad1..856c6f4216a250d8ed1d49f0c1f42b2309dfa3cb 100644
 --- a/.github/workflows/main-cache.yaml
 +++ b/.github/workflows/main-cache.yaml
-@@ -276,7 +276,7 @@ jobs:
+@@ -282,7 +282,7 @@ jobs:
            fi
            [[ -x "$target_bazel" && -x "$binary" ]]
            printf 'BAZEL=%s\nLEGION_TARGET_BAZEL=%s\n' "$binary" "$target_bazel" >> "$GITHUB_ENV"

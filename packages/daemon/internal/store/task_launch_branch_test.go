@@ -25,7 +25,6 @@ func TestALaunchFromBeforeTheUpgradeIsMarkedAndTheFirstRecordedBranchStands(t *t
 		worker.Token, worker.Project, worker.Tree, worker.Issue, worker.Role, worker.Generation, worker.Session, worker.SessionFile, worker.State); err != nil {
 		t.Fatal(err)
 	}
-	// ReserveTaskLaunch reads the launch back with the column that migration 20261231224926 adds.
 	if _, err := st.Pool().Exec(ctx, `alter table task_agent_launches add column settled boolean not null default false`); err != nil {
 		t.Fatal(err)
 	}

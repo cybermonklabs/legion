@@ -197,6 +197,22 @@ func TestTheLoginOfARunCarriesTheKeyOfTheRoleAndThePodsToken(t *testing.T) {
 	}
 }
 
+func TestARunWritesWhereItsLoginIsForBeforeItsKeyIsMade(t *testing.T) {
+	t.Parallel()
+	r := newLoginRig(t, dispatchURLVariable+"=http://dispatch.test")
+	if err := execfile.Write(r.binary, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now().Truncate(time.Millisecond)
+	if _, err := r.login.Open(t.Context(), r.env); err == nil {
+		t.Fatal("the run started without a key")
+	}
+	got, err := r.commands.m.dispatchLogin()
+	if err != nil || got.Dispatch != "http://dispatch.test" || got.AgentSecrets != "http://broker.test" || got.Made.Before(before) || got.Made.After(time.Now()) {
+		t.Errorf("the next launcher reads the login %+v, %v, want the two addresses of the run and the time of its start", got, err)
+	}
+}
+
 func TestTheProgramOfARunWhoseKeygenIsCutShortNeverStarts(t *testing.T) {
 	t.Parallel()
 	r := newLoginRig(t, "LOGIN_TEST_KEYGEN_SLEEP=30")

@@ -326,7 +326,8 @@ func TestOutboxMessageCrashRecoveryPostsOnceAgainstScratchDispatch(t *testing.T)
 
 func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
-	baseURL, token := startScratchDispatch(t)
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{})
+	baseURL, token := scratch.base, scratch.token
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	issue := createScratchDispatchIssue(t, baseURL)
@@ -338,15 +339,19 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 		t.Fatalf("read the queued row: %v", err)
 	}
 
+	firstWrites := &dispatchWriteLog{rowID: id}
+	firstCrash := &leasedOutboxCrash{crashAfterPostStore: crashAfterPostStore{Store: records}, rowID: id}
 	first := &outbox{
 		dispatchProject: "LEGION", log: quietLogger(),
-		pool: pool, records: crashAfterPostStore{Store: records}, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil)),
+		pool: pool, records: firstCrash, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", firstWrites)),
 		now:           func() time.Time { return now },
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 	}
+	logStart := scratch.output.Len()
 	if err := first.RunOnce(context.Background()); err != nil {
 		t.Fatalf("first delivery = %v; a failed finish leaves the row leased and is not the tick's error", err)
 	}
+	waitForFirstDispatchWrites(t, scratch.output, logStart, firstCrash.claimedAt, firstWrites.requests())
 	restarted := &outbox{
 		dispatchProject: "LEGION", log: quietLogger(),
 		pool: pool, records: records, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil)),
@@ -460,33 +465,51 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 			if err := pool.QueryRow(context.Background(), "select payload::text from outbox where id=$1", legacyID).Scan(&original); err != nil {
 				t.Fatal(err)
 			}
-			requests := &requestLog{base: signedScratchDaemonTransport(t, "LEGION", nil)}
-			runner := &outbox{dispatchProject: "LEGION", pool: pool, records: crashAfterPostStore{Store: records}, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), requests), log: quietLogger(), now: func() time.Time { return now }, coreNow: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+			writes := &dispatchWriteLog{rowID: legacyID}
+			requests := &requestLog{base: signedScratchDaemonTransport(t, "LEGION", writes)}
+			crash := &leasedOutboxCrash{crashAfterPostStore: crashAfterPostStore{Store: records}, rowID: legacyID}
+			runner := &outbox{dispatchProject: "LEGION", pool: pool, records: crash, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), requests), log: quietLogger(), now: func() time.Time { return now }, coreNow: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 			var statusBefore dispatch.Issue
-			if row.name == "193 CRLF pairs at the canonical base" && kind == "status" {
-				var err error
-				statusBefore, err = runner.dispatch.IssueRow(context.Background(), created.Key)
+			checkCRLFStatus := row.name == "193 CRLF pairs at the canonical base" && kind == "status"
+			readStatus := func() dispatch.Issue {
+				t.Helper()
+				issue, err := runner.dispatch.IssueRow(t.Context(), created.Key)
 				if err != nil {
 					t.Fatal(err)
 				}
+				return issue
+			}
+			checkStatusMoved := func(after dispatch.Issue) {
+				t.Helper()
+				if after.Status != "in_progress" || after.LastSeq <= statusBefore.LastSeq {
+					t.Fatalf("CRLF status moved from %s/%d to %s/%d, want in_progress past its first reading", statusBefore.Status, statusBefore.LastSeq, after.Status, after.LastSeq)
+				}
+			}
+			if checkCRLFStatus {
+				statusBefore = readStatus()
 				if statusBefore.Status != "todo" {
 					t.Fatalf("CRLF status starts at %s, want todo", statusBefore.Status)
 				}
 			}
+			logStart := scratch.output.Len()
 			if err := runner.RunOnce(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			if keys := requests.noticeKeys(); !slices.Equal(keys, []string{messageKey("LEGION", legacyID)}) {
 				t.Fatalf("%s/%s sent keys %q, want the original legacy row's key", row.name, kind, keys)
 			}
-			var retained string
+			firstCalls := requests.all()
+			waitForFirstDispatchWrites(t, scratch.output, logStart, crash.claimedAt, writes.requests())
+			var retained, lastError string
 			var retainedAt time.Time
-			if err := pool.QueryRow(context.Background(), "select payload::text,created_at from outbox where id=$1", legacyID).Scan(&retained, &retainedAt); err != nil {
+			if err := pool.QueryRow(context.Background(), "select payload::text,created_at,last_error from outbox where id=$1", legacyID).Scan(&retained, &retainedAt, &lastError); err != nil {
 				t.Fatal(err)
 			}
 			if retained != original || !retainedAt.Equal(createdAt) {
 				t.Fatal("the first attempt changed the legacy row's identity or raw intent")
 			}
+			statusDeferred, wantPatches := false, 1
+			statusPatch := http.MethodPatch + " /api/v2/issues/" + created.Key
 			if row.name == "193 CRLF pairs at the canonical base" {
 				var payload struct {
 					Body   string `json:"body"`
@@ -498,12 +521,20 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 				retainedBody := payload.Body
 				if kind == "status" {
 					retainedBody = payload.Reason
-					after, err := runner.dispatch.IssueRow(context.Background(), created.Key)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if after.Status != "in_progress" || after.LastSeq <= statusBefore.LastSeq {
-						t.Fatalf("CRLF status moved from %s/%d to %s/%d, want in_progress past its first reading", statusBefore.Status, statusBefore.LastSeq, after.Status, after.LastSeq)
+					statusAfter := readStatus()
+					statusDeferred = !slices.Contains(firstCalls, statusPatch)
+					if !statusDeferred && statusAfter.Status == statusBefore.Status &&
+						strings.Contains(lastError, "set Dispatch issue "+created.Key+" to in_progress") &&
+						strings.Contains(lastError, "context deadline exceeded") {
+						statusDeferred, wantPatches = true, 2
+					} else if !statusDeferred {
+						checkStatusMoved(statusAfter)
+					} else if statusAfter.Status != statusBefore.Status ||
+						!strings.Contains(lastError, "context deadline exceeded") ||
+						(!strings.Contains(lastError, "post Dispatch comment for "+created.Key) &&
+							!strings.Contains(lastError, "read Dispatch issue "+created.Key+" after posting the reason of its status write")) {
+						t.Fatalf("first CRLF reason sent no status PATCH: status is %s, row error %q, want %s and a timeout posting the reason or reading the issue afterward",
+							statusAfter.Status, lastError, statusBefore.Status)
 					}
 				}
 				if retainedBody != body || strings.Count(retainedBody, "\r\n") != 193 {
@@ -517,6 +548,20 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 			}
 			if keys := requests.noticeKeys(); !slices.Equal(keys, []string{messageKey("LEGION", legacyID)}) {
 				t.Fatalf("%s/%s recovery sent keys %q, want only the original attempt under its row's key", row.name, kind, keys)
+			}
+			if checkCRLFStatus {
+				if statusDeferred {
+					checkStatusMoved(readStatus())
+				}
+				var patches int
+				for _, request := range requests.all() {
+					if request == statusPatch {
+						patches++
+					}
+				}
+				if patches != wantPatches {
+					t.Fatalf("CRLF status sent %d PATCH requests, want %d across delivery and recovery", patches, wantPatches)
+				}
 			}
 			var comments []struct {
 				ID   string `json:"id"`
@@ -547,6 +592,109 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 			}
 		}
 	}
+}
+
+type leasedOutboxCrash struct {
+	crashAfterPostStore
+	rowID     int64
+	claimedAt time.Time
+}
+
+func (s *leasedOutboxCrash) ClaimRow(ctx context.Context, tx pgx.Tx, id int64, now time.Time, lease time.Duration) (record.OutboxRow, bool, error) {
+	asked := time.Now()
+	row, claimed, err := s.crashAfterPostStore.ClaimRow(ctx, tx, id, now, lease)
+	if err == nil && claimed && id == s.rowID {
+		s.claimedAt = asked
+	}
+	return row, claimed, err
+}
+
+type dispatchWrite struct {
+	method, path, userAgent string
+}
+
+type dispatchWriteLog struct {
+	rowID int64
+	mu    sync.Mutex
+	sent  []dispatchWrite
+}
+
+func (l *dispatchWriteLog) RoundTrip(req *http.Request) (*http.Response, error) {
+	switch req.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return http.DefaultTransport.RoundTrip(req)
+	}
+	req = req.Clone(req.Context())
+	l.mu.Lock()
+	agent := fmt.Sprintf("legion-outbox-test/%d/%d", l.rowID, len(l.sent)+1)
+	req.Header.Set("User-Agent", agent)
+	l.sent = append(l.sent, dispatchWrite{req.Method, req.URL.EscapedPath(), agent})
+	l.mu.Unlock()
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+func (l *dispatchWriteLog) requests() []dispatchWrite {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.sent)
+}
+
+func waitForFirstDispatchWrites(t *testing.T, served *syncBuffer, logStart int, claimedAt time.Time, requests []dispatchWrite) {
+	t.Helper()
+	if claimedAt.IsZero() {
+		t.Fatal("the first outbox delivery did not acquire its row")
+	}
+	if len(requests) == 0 {
+		t.Fatal("the first outbox delivery sent no Dispatch writes")
+	}
+	deadline := claimedAt.Add(outboxLease)
+	waitStarted := time.Now()
+	var pending []dispatchWrite
+	var observed []string
+	ended := func() bool {
+		pending = slices.Clone(requests)
+		observed = observed[:0]
+		for _, line := range dispatchlog.ServerLines(served.String()[logStart:]) {
+			if line.Message != "dispatch: request" {
+				continue
+			}
+			method, _ := line.Field("method")
+			if method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions {
+				continue
+			}
+			path, _ := line.Field("path")
+			agent, _ := line.Field("user_agent")
+			status, _ := line.Field("status")
+			elapsed, _ := line.Field("elapsed_ms")
+			stamp, _ := line.Field("time")
+			observed = append(observed, fmt.Sprintf("%s %s agent=%s status=%s elapsed_ms=%s at %s", method, path, agent, status, elapsed, stamp))
+			request := dispatchWrite{method, path, agent}
+			index := slices.Index(pending, request)
+			if index < 0 {
+				continue
+			}
+			loggedAt, err := time.Parse(time.RFC3339Nano, stamp)
+			if err != nil {
+				t.Fatalf("Dispatch logged an invalid completion time for %q: %v\n%s", request, err, line.Raw)
+			}
+			if loggedAt.Before(claimedAt) || !loggedAt.Before(deadline) {
+				t.Fatalf("Dispatch logged %q at %s outside its row lease [%s, %s)\n%s",
+					request, stamp, claimedAt.UTC().Format(time.RFC3339Nano), deadline.UTC().Format(time.RFC3339Nano), line.Raw)
+			}
+			pending = slices.Delete(pending, index, index+1)
+		}
+		return len(pending) == 0
+	}
+	waitDeadline := waitStarted.Add(testwait.Bounded(t, deadline.Sub(waitStarted), testwait.Margin()))
+	for !ended() {
+		left := time.Until(waitDeadline)
+		if left <= 0 {
+			t.Fatalf("waited %s from the row's acquisition for Dispatch to end %q by the original %s lease at %s; acquired at %s; polling cutoff was %s; still waiting for %q; Dispatch logged %q",
+				time.Since(claimedAt), requests, outboxLease, deadline.UTC().Format(time.RFC3339Nano), claimedAt.UTC().Format(time.RFC3339Nano), waitDeadline.UTC().Format(time.RFC3339Nano), pending, observed)
+		}
+		<-time.After(min(testwait.Poll, left))
+	}
+	t.Logf("Dispatch ended first-delivery writes %q after waiting %s: %q", requests, time.Since(waitStarted), observed)
 }
 
 func TestANoticeAStatusReasonAndAFenceAreCommentsAgainstScratchDispatch(t *testing.T) {

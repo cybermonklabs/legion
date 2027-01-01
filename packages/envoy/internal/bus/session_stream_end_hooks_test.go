@@ -5,6 +5,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -69,5 +70,30 @@ func TestAConsumerMadeAfterALossWhoseCreateHadNoAnswerIsKeptAndToldOnce(t *testi
 				}
 			})
 		})
+	}
+}
+
+func TestADeleteThatBroughtNoAnswerIsRepeatedWithWhatWasKnownOfTheLoss(t *testing.T) {
+	t.Parallel()
+	r := newOldEndRig(t, consumernames.ModeFixed, 5)
+	ctx := testwait.Context(t)
+	first := streamStateOf(t, r.consumers).firstSeq
+	r.copies.NameEnd(r.stored[1], 0)
+	r.requireKept(t, r.restart(t), true)
+	r.copies.StoreLaterFrom(r.stored[2])
+	r.copies.NameTrueEnd()
+	publishStored(t, r.owner, r.filters[0], "stored after the loss")
+	waitUntil(t, "the consumer to count the message that waits", func() (bool, string) {
+		waits := consumerInfo(t, r.consumers, r.session).NumPending
+		return waits == 1, fmt.Sprintf("it counts %d", waits)
+	})
+	r.consumers.SetDeleteSendFault(func(string) error { return errors.New("the delete's request was lost") })
+	deleted, err := r.consumers.Delete(ctx, r.session, nil)
+	r.consumers.SetDeleteSendFault(nil)
+	if !errors.Is(err, errDeleteUnanswered) || deleted.Deleted || deleted.Floor != first-1 || deleted.Owed != 1 {
+		t.Fatalf("Delete whose request was lost = %+v, %v; want %v, the floor %d, before the stream's first message, and the message that waits owed", deleted, err, errDeleteUnanswered, first-1)
+	}
+	if deleted, err := r.consumers.Delete(ctx, r.session, nil); err != nil || !deleted.Deleted || deleted.Floor != first-1 {
+		t.Fatalf("the repeat of the delete = %+v, %v; want the consumer deleted and the floor %d again, since the stream lost messages that the consumer was past", deleted, err, first-1)
 	}
 }

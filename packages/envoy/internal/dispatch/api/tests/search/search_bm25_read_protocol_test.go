@@ -362,9 +362,11 @@ func TestASearchAnswersAsWhenItsReadWentByTheSimpleProtocol(t *testing.T) {
 		var err error
 		held := core.WithHeldViewer(ctx, one.parameters.Viewer)
 		if one.meaning {
-			response, err = api.ServerRunMeaningSearchForTest(served, held, one.parameters, searchkit.ReadyEmbeddingForTest(apitest.QueryVector()))
+			page, ran := api.ServerRunMeaningSearchForTest(served, held, one.parameters, searchkit.ReadyEmbeddingForTest(apitest.QueryVector()))
+			response, err = page.SearchResponse, ran
 		} else {
-			response, err = api.ServerRunKeywordSearchForTest(served, held, one.parameters, searchkit.SearchStatementBound)
+			page, ran := api.ServerRunKeywordSearchForTest(served, held, one.parameters, searchkit.SearchStatementBound)
+			response, err = page.SearchResponse, ran
 		}
 		if err != nil {
 			return "error: " + err.Error()
