@@ -526,6 +526,43 @@ func TestTaskTesterSettlesWhenOnlyVerificationBasisClears(t *testing.T) {
 	}
 }
 
+func TestAClearedScopeSettlesEveryWaitingTaskAndTellsItsIssueOnce(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"})
+	attempt := f.Take(t, "test", f.Team)
+	worker := f.Worker(t, "session-tester")
+	binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
+	var heads []apidelivery.HeadStatesForTest
+	for _, head := range []struct {
+		sha  string
+		pull int
+	}{{strings.Repeat("a1", 20), apitest.SettlementPull + 1}, {apitest.TaskWorkflowHead, apitest.SettlementPull}, {strings.Repeat("b2", 20), apitest.SettlementPull + 2}} {
+		heads = append(heads, *apidelivery.NewHeadStatesForTest(apidelivery.HeadStatesFieldsForTest{
+			Repo: apitest.SettlementRepo, Head: head.sha, PullRequests: []int{head.pull}, Checks: []string{"functional-proof"},
+			States: []apidelivery.CheckStateAtForTest{*apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "functional-proof", State: "yes", Version: 1})},
+		}))
+	}
+	settle := func() (events int) {
+		t.Helper()
+		settled, err := apidelivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,
+			*apidelivery.NewCheckStatesComputedForTest(apidelivery.CheckStatesComputedFieldsForTest{
+				Artifact: &f.Issue.Document, PullScopeOwed: f.ScopeMarks(t), Heads: heads,
+			}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return apidelivery.CheckStatesSettledEventsForTest(&settled)
+	}
+	settle()
+	apitest.SeedExec(t, f.Database, "mark the scope of one pull request changed", `select check_scope_owe_issue($1)`, f.Issue.Key)
+	receipt := f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Test recorded", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	f.RequireStoredDecision(t, receipt.ID, "waiting")
+	if events := settle(); events != 1 {
+		t.Errorf("the settle of a changed scope wrote %d events for three heads that did not change, want one for the issue", events)
+	}
+	f.RequireStoredDecision(t, receipt.ID, "pass")
+}
+
 // TestTaskTesterSettlesAsStaleAfterReleaseOfItsExactInput releases the exact input of a waiting
 // tester. A release ends the stopped launch but keeps the input's accepted pass standing (spec.md:213:
 // a release waives no evidence; TestTaskStopKeepsItsSelectedPassButRefusesItsLaunchUntilRelease), so
