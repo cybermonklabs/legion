@@ -193,7 +193,7 @@ func TestDropFencesPreservesProseAndCode(t *testing.T) {
 			if strings.HasPrefix(c.answer, ByteOrderMark) && !strings.HasPrefix(got, ByteOrderMark) {
 				t.Errorf("lost the byte order mark: %q", got)
 			}
-			if c.rules > 0 && (strings.Count(got, "---") != c.rules || FrontMatterEnd(got) != 0) {
+			if c.rules > 0 && (strings.Count(got, "---") != c.rules || frontMatterOf(got) != 0) {
 				t.Errorf("want %d thematic breaks and no front matter: %q", c.rules, got)
 			}
 		})
@@ -345,6 +345,12 @@ func TestDropFencesPreservesOriginalSourceBoundaries(t *testing.T) {
 	}
 }
 
+func frontMatterOf(markdown string) int {
+	unmarked, _ := WithoutLeadingMark(markdown)
+	past, _ := FrontMatterEnd(unmarked)
+	return past
+}
+
 func TestDropFencesDoesNotExposeFrontMatter(t *testing.T) {
 	t.Parallel()
 	for _, mark := range []string{"", ByteOrderMark} {
@@ -353,7 +359,7 @@ func TestDropFencesDoesNotExposeFrontMatter(t *testing.T) {
 		if want := mark + "\n---\nKept\n---\n"; got != want {
 			t.Errorf("DropFences = %q, want %q", got, want)
 		}
-		if FrontMatterEnd(got) != 0 || InCode(CodeRanges(got), strings.Index(got, "Kept")) {
+		if frontMatterOf(got) != 0 || InCode(CodeRanges(got), strings.Index(got, "Kept")) {
 			t.Errorf("retained prose became front matter or code: %q", got)
 		}
 	}

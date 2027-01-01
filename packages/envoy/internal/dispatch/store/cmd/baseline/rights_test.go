@@ -17,8 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-func rightsSet(reader, app string) (set crafted, repeated, dumped []guard) {
-	set = editedFixtureFile().with(crafted{
+func rightsSet(reader, app string) (crafted, declarations) {
+	set := editedFixtureFile().with(crafted{
 		"0001_objects.up.sql": "create table t (id integer primary key, c text, note text, secret text);\n" +
 			"create function f() returns integer language sql as $$ select 1 $$;\n" +
 			"create sequence q;\n" +
@@ -65,14 +65,17 @@ func rightsSet(reader, app string) (set crafted, repeated, dumped []guard) {
 			"create policy seen on t to " + app + " using (id > 0) with check (id > 0);\n" +
 			"create policy others on t to public using (current_user <> '" + app + "');\n",
 	})
-	return set, []guard{
-		{file: "0003_role.up.sql", statements: []string{"do $$", "alter default privileges"}, role: reader},
-		{file: "0003_role.up.sql", statements: []string{"revoke all on all tables", "revoke all on all sequences"}},
-		{file: "0004_setting.up.sql", statements: []string{"do $$"}},
-		{file: "0006_second_role.up.sql", statements: []string{"do $$", "grant select, insert on all tables", "grant usage on all sequences"}, role: app},
-		{file: "0006_second_role.up.sql", statements: []string{"alter default privileges in schema public grant select", "alter default privileges in schema public grant usage"}},
-		{file: "0007_rights_of_the_second_role.up.sql", statements: []string{"do $judged$"}, afterRights: true},
-	}, []guard{{file: "0005_blocks.up.sql", statements: []string{"do $closed$"}}}
+	return set, declarations{
+		guards: []guard{
+			{file: "0003_role.up.sql", statements: []string{"do $$", "alter default privileges"}, role: reader},
+			{file: "0003_role.up.sql", statements: []string{"revoke all on all tables", "revoke all on all sequences"}},
+			{file: "0004_setting.up.sql", statements: []string{"do $$"}},
+			{file: "0006_second_role.up.sql", statements: []string{"do $$", "grant select, insert on all tables", "grant usage on all sequences"}, role: app},
+			{file: "0006_second_role.up.sql", statements: []string{"alter default privileges in schema public grant select", "alter default privileges in schema public grant usage"}},
+			{file: "0007_rights_of_the_second_role.up.sql", statements: []string{"do $judged$"}, afterRights: true},
+		},
+		dumped: []guard{{file: "0005_blocks.up.sql", statements: []string{"do $closed$"}}},
+	}
 }
 
 var changedStatement = regexp.MustCompile(`(?m)^[-+][A-Z].*$`)
@@ -91,12 +94,12 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 	reader := "baseline_reader_" + strings.ToLower(rand.Text()[:12])
 	app := "baseline_app_" + strings.ToLower(rand.Text()[:12])
 	t.Cleanup(func() { execOn(t, server, "drop role if exists "+reader+", "+app) })
-	set, declared, dumped := rightsSet(reader, app)
+	set, lists := rightsSet(reader, app)
 	const cut = 7
 	repo := newScratchRepo(t)
 	commit := repo.commit(set)
 	repo.setMain(commit)
-	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: cut, version: cutVersion, guards: declared, dumped: dumped})
+	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: cut, version: cutVersion, lists: lists})
 	if err != nil {
 		t.Fatalf("cut: %v", err)
 	}
@@ -106,7 +109,7 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 	hidden := repo.commit(set.with(crafted{"0007_rights_of_the_second_role.up.sql": set["0007_rights_of_the_second_role.up.sql"] +
 		"do $$ begin execute 'alter default priv' || 'ileges in schema public gr' || 'ant update on tables to " + app + "'; end $$;\n"}))
 	repo.setMain(hidden)
-	if _, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: hidden, release: hidden, cut: cut, version: cutVersion, guards: declared, dumped: dumped}); !errors.As(err, new(undecided)) ||
+	if _, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: hidden, release: hidden, cut: cut, version: cutVersion, lists: lists}); !errors.As(err, new(undecided)) ||
 		!strings.Contains(err.Error(), app+"=arw/") || !strings.Contains(err.Error(), app+"=ar/") {
 		t.Errorf("a cut whose files give a default right that no declared statement gives answers %v; want a refusal that names both", err)
 	}
@@ -124,7 +127,7 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 	}
 	history := func(t *testing.T, b testdb.Scratch, baseline string) []finding {
 		t.Helper()
-		o, err := compareHistory(ctx, &testLog{t: t}, a1.URL(), migrated(t, server, set).URL(), b.URL(), nil, source, migration(t, set.with(crafted{name: baseline}).load(t), name))
+		o, err := compareHistory(ctx, &testLog{t: t}, a1.URL(), migrated(t, server, set).URL(), b.URL(), b.URL(), nil, source, migration(t, set.with(crafted{name: baseline}).load(t), name), lists)
 		if err != nil {
 			t.Fatalf("the history half has no answer: %v", err)
 		}
@@ -136,7 +139,7 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 	upgrade := func(t *testing.T, fresh testdb.Scratch, baseline string) []finding {
 		t.Helper()
 		head := set.with(crafted{name: baseline})
-		o, err := compareUpgrade(ctx, &testLog{t: t}, a2.URL(), released, nil, fresh.URL(), migrated(t, server, head).URL(), source, migration(t, head.load(t), name), head.load(t))
+		o, err := compareUpgrade(ctx, &testLog{t: t}, a2.URL(), released, nil, fresh.URL(), migrated(t, server, head).URL(), source, migration(t, head.load(t), name), head.load(t), lists)
 		if err != nil {
 			t.Fatalf("the upgrade half has no answer: %v", err)
 		}
@@ -160,7 +163,8 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 	}{{text, false}, {strings.Replace(text, onAllTables, "", 1), true}} {
 		head := set.with(crafted{name: row.baseline})
 		var log bytes.Buffer
-		o, err := compareHistory(ctx, &log, olderRunner.URL(), a1.URL(), migrated(t, server, head).URL(), nil, source, migration(t, head.load(t), name))
+		b := migrated(t, server, head)
+		o, err := compareHistory(ctx, &log, olderRunner.URL(), a1.URL(), b.URL(), b.URL(), nil, source, migration(t, head.load(t), name), lists)
 		if err != nil {
 			t.Fatalf("the history half has no answer for a source whose runner makes no index_build_declarations: %v", err)
 		}
@@ -208,7 +212,7 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 		}
 	}
 
-	repeated, err := guardStatements(source, cut, declared)
+	repeated, err := guardStatements(source, cut, lists.guards)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +228,7 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 		if statement == "" {
 			held = text
 		}
-		findings := checkCoverage(source, migration(t, set.with(crafted{name: held}).load(t), name), declared)
+		findings := checkCoverage(&testLog{t: t}, source, migration(t, set.with(crafted{name: held}).load(t), name), lists)
 		if statement == "" && len(findings) > 0 {
 			t.Errorf("the proof refuses a baseline that repeats each declared statement:%s", findingsOf(findings))
 		}
@@ -233,7 +237,7 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 		}
 	}
 
-	setting, err := guardStatements(source, cut, declared[2:3])
+	setting, err := guardStatements(source, cut, lists.guards[2:3])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -431,30 +435,42 @@ func TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	held := slices.DeleteFunc(slices.Clone(set), func(m pgmigrate.Migration) bool { return !slices.Contains(files, m.Name) })
-	if len(held) != len(files) {
-		t.Fatalf("the shipped set holds %d of the %d files", len(held), len(files))
-	}
-	declared := slices.Concat(guards, dumpedBlocks)
+	newest, _ := pgmigrate.NewestBaseline(set)
+	declared := shipped.all()
+	var roles []string
 	for _, g := range declared {
 		if !slices.Contains(files, g.file) {
 			t.Errorf("%s declares a statement and this test does not list it", g.file)
 		}
+		if g.role != "" {
+			roles = append(roles, g.role)
+		}
 	}
-	if _, err := guardStatements(held, math.MaxInt, declared); err != nil {
-		t.Fatal(err)
-	}
-	_, _, last, roles := byPlace(held, math.MaxInt, guards)
+	_, _, last, _ := byPlace(set, math.MaxInt, guards)
 	for _, judge := range judgesOfRights {
 		if !slices.ContainsFunc(last, func(g guard) bool { return g.file == judge }) {
 			t.Errorf("no baseline repeats the block of %s after its rights", judge)
 		}
 	}
-	if err := refuseUnknownKinds(held, math.MaxInt, declared, roles); err != nil {
-		t.Errorf("the cut refuses a file whose statements are declared: %v", err)
-	}
-	for _, needless := range declaredForNothing(held, declared, roles, databaseGuard) {
-		t.Errorf("the cut refuses nothing without the declaration of %s", needless)
+	for name, migrations := range map[string][]pgmigrate.Migration{"the shipped set": set, "the shipped set without its covered files": withoutCoveredFiles(set)} {
+		held := slices.DeleteFunc(slices.Clone(migrations), func(m pgmigrate.Migration) bool { return !slices.Contains(files, m.Name) })
+		gone := slices.DeleteFunc(slices.Clone(files), func(file string) bool {
+			return slices.ContainsFunc(held, func(m pgmigrate.Migration) bool { return m.Name == file })
+		})
+		for _, file := range gone {
+			if !slices.ContainsFunc(newest.Baseline.Covers, func(c pgmigrate.Covered) bool { return c.Identity.Name == file }) {
+				t.Errorf("%s does not hold %s, and its newest baseline does not name it", name, file)
+			}
+		}
+		if _, err := guardStatements(held, math.MaxInt, declared); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if err := refuseUnknownKinds(held, math.MaxInt, declared, roles); err != nil {
+			t.Errorf("%s: the cut refuses a file whose statements are declared: %v", name, err)
+		}
+		for _, needless := range declaredForNothing(held, declared, roles, append(gone, databaseGuard)...) {
+			t.Errorf("%s: the cut refuses nothing without the declaration of %s", name, needless)
+		}
 	}
 }
 

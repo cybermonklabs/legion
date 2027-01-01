@@ -18,6 +18,12 @@ type givenAgain struct {
 	GivenAt   int64  `json:"given_at"`
 }
 
+type lastGivenAgain struct {
+	Result struct {
+		GivenAt int64 `json:"given_at"`
+	} `json:"result"`
+}
+
 type maybeUpTo struct {
 	MailboxID string `json:"mailbox_id"`
 	Seq       uint64 `json:"seq"`
@@ -62,6 +68,13 @@ func Numbers(session string, record stores.Session) (mailrules.MailboxNumbers, e
 			return fail("given_again", err)
 		}
 		numbers.GivenAgain = &mailrules.ReplayStretch{Session: session, MailboxID: stored.MailboxID, Next: stored.Next, To: stored.To, Since: stored.Since, GivenAt: stored.GivenAt}
+	}
+	if record.LastGivenAgain != nil {
+		var stored lastGivenAgain
+		if _, err := jsonobject.DecodeInto(record.LastGivenAgain, &stored); err != nil {
+			return fail("last_given_again", err)
+		}
+		numbers.LastGivenAt = stored.Result.GivenAt
 	}
 	gaps, err := stores.DecodeGaps(record.Gaps)
 	if err != nil {

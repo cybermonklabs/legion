@@ -23,10 +23,21 @@ source "$root/scripts/e2e/lib/loopback-dsn.sh"
 db_host=''
 require_loopback_env db_host pg_dsn "this run creates and drops databases there, its own and dev-stack.sh's" --reject-sslpassword ||
   refuse "LEGION_TEST_PG_DSN or DATABASE_URL: ${db_host#pg_dsn }"
-for tool in docker go psql curl jq python3; do
+for tool in go psql curl jq python3; do
   command -v "$tool" >/dev/null || refuse "$tool is not on PATH"
 done
-docker compose version >/dev/null 2>&1 || refuse "docker compose cannot run"
+source "$root/scripts/e2e/lib/docker-call.sh" || refuse "could not load the bounded Docker runner"
+credential_docker() {
+  local bound=$1 operation=$2
+  shift 2
+  docker_call "$bound" "dispatch-compose-credential: $operation exceeded $bound s" docker "$@"
+}
+docker_client_on_path || refuse "docker is not on PATH"
+if ! version=$(credential_docker 30 "Docker server version" version --format '{{.Server.Version}}' 2>/dev/null &&
+  [ "$rig_docker_complete" = yes ]) || ! docker_version_reported "$version"; then
+  refuse "the Docker daemon did not report its server version"
+fi
+credential_docker 30 "docker compose version" compose version >/dev/null 2>&1 || refuse "docker compose cannot run"
 # shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
 source "$root/packages/envoy/scripts/lib/rig-banner.sh"
 # shellcheck source=packages/envoy/deploy/scripts/compose-refusal.sh
@@ -49,17 +60,28 @@ stack_pid=""
 database_made=false
 image_built=false
 compose() {
-  docker compose -p "$project" --env-file "$work/compose.env" -f "$compose_file" -f "$work/limits.compose.yml" "$@"
+  local operation=$1 bound=30
+  if [[ $operation == build ]]; then bound=1200; fi
+  credential_docker "$bound" "docker compose $operation" compose -p "$project" --env-file "$work/compose.env" -f "$compose_file" -f "$work/limits.compose.yml" "$@"
 }
 teardown() {
+  local compose_status=0 image_status=0
   trap - EXIT
   trap '' INT TERM
   set +e
   if [ -s "$work/compose.env" ]; then
     compose logs --no-color >"$evidence/dispatch-container-last.log" 2>&1
-    compose down -v --remove-orphans >"$evidence/compose-down.log" 2>&1
+    compose down -v --remove-orphans >"$evidence/compose-down.log" 2>&1 || {
+      compose_status=$?
+      echo "dispatch-compose-credential: Docker did not confirm removal of Compose project $project; see $evidence/compose-down.log" >&2
+    }
   fi
-  [ "$image_built" = false ] || docker image rm "ghcr.io/cybermonklabs/legion/envoy:$image_tag" >/dev/null 2>&1
+  if [ "$image_built" != false ]; then
+    credential_docker 30 "removing the Envoy image" image rm "ghcr.io/cybermonklabs/legion/envoy:$image_tag" >"$evidence/image-remove.log" 2>&1 || {
+      image_status=$?
+      echo "dispatch-compose-credential: Docker did not confirm removal of the Envoy image $image_tag; see $evidence/image-remove.log" >&2
+    }
+  fi
   [ "$database_made" = false ] || psql_env pg_dsn -Xq -c "drop database if exists $database with (force)" >/dev/null 2>&1
   if [ -n "$stack_pid" ] && kill -0 "$stack_pid" 2>/dev/null; then
     kill -TERM "$stack_pid"
@@ -69,10 +91,12 @@ teardown() {
   case $work in /tmp/dcc-work.*) rm -rf -- "$work" ;; esac
   case ${stack_tmp:-} in /tmp/dcc-stack.*) rm -rf -- "$stack_tmp" ;; esac
   echo "dispatch-compose-credential: evidence kept in $evidence"
+  return "$((compose_status != 0 ? compose_status : image_status))"
 }
 cleanup() {
-  teardown
-  exit "$1"
+  local status=$1 cleanup_status=0
+  teardown || cleanup_status=$?
+  exit "$((status != 0 ? status : cleanup_status))"
 }
 trap 'cleanup "$?"' EXIT
 trap 'cleanup 130' INT
@@ -168,8 +192,10 @@ failed() {
 }
 
 render() {
-  env -i PATH="$PATH" HOME="$work" ${1:+DISPATCH_NATS_TOKEN_DIR=$1} ENVOY_IMAGE_TAG=placeholder DATABASE_URL=postgres://placeholder \
+  env -i PATH="$PATH" HOME="$work" LEGION_E2E_DOCKER_GUARD="$LEGION_E2E_DOCKER_GUARD" \
+    ${1:+DISPATCH_NATS_TOKEN_DIR=$1} ENVOY_IMAGE_TAG=placeholder DATABASE_URL=postgres://placeholder \
     DISPATCH_AGENT_TOKEN=placeholder DISPATCH_SERVER_URL=http://placeholder NATS_URLS=nats://placeholder:4222 \
+    python3 -S "$docker_call_program" 30 - "dispatch-compose-credential: docker compose config exceeded 30 s" \
     docker compose --env-file /dev/null -f "$compose_file" -f "$work/limits.compose.yml" config --format json
 }
 render_holds() {
@@ -212,7 +238,12 @@ healthz() {
   curl -s --max-time 5 "http://$listen_host:$port/healthz" >"$work/healthz" 2>/dev/null && jq -e 'has("nats")' "$work/healthz" >/dev/null
 }
 nats_is() { healthz && jq -e --argjson want "$1" '.nats == $want' "$work/healthz" >/dev/null; }
-running() { [ "$(docker inspect -f '{{.State.Running}}' "$(compose ps -q dispatch)" 2>/dev/null)" = true ]; }
+running() {
+  local container state
+  container=$(compose ps -q dispatch) && [ -n "$container" ] &&
+    state=$(credential_docker 30 "checking the Dispatch container state" inspect -f '{{.State.Running}}' "$container" 2>/dev/null) &&
+    [ "$state" = true ]
+}
 dispatch_connections() {
   curl -sf --max-time 10 "$DEV_STACK_NATS_MONITOR_URL/connz?auth=true&limit=1024" |
     jq '[.connections[]? | select((.authorized_user // "") | startswith("dispatch/"))] | length'
@@ -235,17 +266,17 @@ check_runtime() {
     failed "runtime-$name" "docker compose could not name Dispatch's container"
     return 0
   }
-  if ! docker inspect --format '{"nano_cpus":{{.HostConfig.NanoCpus}},"cpu_quota":{{.HostConfig.CpuQuota}},"cpu_period":{{.HostConfig.CpuPeriod}},"memory":{{.HostConfig.Memory}}}' \
+  if ! credential_docker 30 "reading the Dispatch container limits" inspect --format '{"nano_cpus":{{.HostConfig.NanoCpus}},"cpu_quota":{{.HostConfig.CpuQuota}},"cpu_period":{{.HostConfig.CpuPeriod}},"memory":{{.HostConfig.Memory}}}' \
     "$container" >"$evidence/resources-$name.json" ||
     ! jq -e '.memory == 2147483648 and (.nano_cpus == 2000000000 or (.cpu_period > 0 and .cpu_quota / .cpu_period == 2))' \
       "$evidence/resources-$name.json" >/dev/null; then
     failed "runtime-$name" "Docker did not apply 2 CPUs and 2147483648 memory bytes"
   fi
-  answer=$(docker exec "$container" /bin/true 2>&1) || {
+  answer=$(credential_docker 30 "running a command in Dispatch's container" exec "$container" /bin/true 2>&1) || {
     failed "runtime-$name" "Docker cannot run a command in Dispatch's container: ${answer%$'\r'}"
     return 0
   }
-  if ! docker exec "$container" cat /proc/1/environ |
+  if ! credential_docker 30 "reading Dispatch's environment" exec "$container" cat /proc/1/environ |
     EXPECTED_DSN=$database_url EXPECTED_APPLICATION_NAME=$application_name LOOPBACK_DSN_HELPER=$root/scripts/e2e/lib/loopback-dsn.py python3 -B -c '
 import os, runpy, sys
 values = dict(item.split(b"=", 1) for item in sys.stdin.buffer.read().split(b"\0") if b"=" in item)
@@ -266,8 +297,12 @@ sys.exit(0 if matches and marker_matches else 1)
   fi
 }
 check_token_file() {
-  local name=$1 want=$2 record=$evidence/process-env-$1.txt
-  if ! docker exec "$(compose ps -q dispatch)" sh -c "tr '\\0' '\\n' </proc/1/environ | grep '^NATS_SERVICE_TOKEN_FILE=' || echo 'no NATS_SERVICE_TOKEN_FILE'" >"$record" 2>&1; then
+  local name=$1 want=$2 record=$evidence/process-env-$1.txt container
+  container=$(compose ps -q dispatch) && [ -n "$container" ] || {
+    failed "$name-process" "docker compose could not name Dispatch's container"
+    return 0
+  }
+  if ! credential_docker 30 "reading Dispatch's token-file setting" exec "$container" sh -c "tr '\\0' '\\n' </proc/1/environ | grep '^NATS_SERVICE_TOKEN_FILE=' || echo 'no NATS_SERVICE_TOKEN_FILE'" >"$record" 2>&1; then
     failed "$name-process" "the token-file setting of Dispatch's process could not be read: $(tr -d '\r' <"$record")"
   elif [ "$(<"$record")" != "$want" ]; then
     failed "$name-process" "Dispatch's process reads $(<"$record")"
