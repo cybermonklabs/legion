@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -103,6 +104,7 @@ var mergeBotShadowAnswers = []core.RouteAnswer{
 }
 
 func (s *Server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
+	httpanswer.DeclareReadBound(w, mergeBotShadowReadBound)
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return

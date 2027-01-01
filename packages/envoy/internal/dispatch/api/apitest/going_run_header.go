@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func RequestForRun(t *testing.T, handler http.Handler, method, target string, body any, login, run string) *httptest.ResponseRecorder {
@@ -35,10 +36,7 @@ func RequestForRun(t *testing.T, handler http.Handler, method, target string, bo
 
 func RunWindowAhead(t *testing.T, database *store.Store, run string) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(),
-		`update going_requests set ends_at = now() + interval '1 hour' where id = $1::uuid`, run); err != nil {
-		t.Fatalf("move run %s's window ahead: %v", run, err)
-	}
+	facts.Exec(t, database.Pool, `update going_requests set ends_at = now() + interval '1 hour' where id = $1::uuid`, run)
 }
 
 func ChangedByRunCount(t *testing.T, database *store.Store, kind, id, run string) int {

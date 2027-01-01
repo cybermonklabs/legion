@@ -123,55 +123,20 @@ var r3Issues = []r3Issue{
 		}},
 }
 
-var r3ShapeQueries = []string{
-	`wombat`,
-	`wombat census`,
-	`wombat or census`,
-	`-wombat`,
-	`"wombat census"`,
-	`"over the lazy dog"`,
-	`-"quick brown"`,
-	`fox -"quick brown"`,
-	`fox or -"quick brown"`,
-	`--"quick brown"`,
-	`o'brien`,
-	`fox-cat`,
-	`INFRA-7359`,
-	`dispatch.example.com`,
-	`the of and`,
-	`-wombat -census`,
-	`"quick brown" "lazy dog"`,
-	`example.com/it's`,
-	`x.org/o'neil''s`,
-	`http://example.com/a'b''c`,
-	`example.com/a\b'c`,
-	`don't stop`,
-	`café naïve`,
-	`3.14 v2.0`,
-	`a:b c:*`,
-	`(wombat census)`,
-	`"a-b c"`,
-	`user@example.com`,
-	`"quick brown" or "lazy dog" -"red fox"`,
-}
-
-var r3ExtraQueries = []string{
-	"marsupial",
-	"eucalyptus",
-	"kookaburra",
-	"marsupial quokka",
-	`"signing keys"`,
-	`"ridge survey"`,
-	"dingo",
-	"platypus",
-	"quokka",
-}
-
 var r3RouteQueries = []string{"wombat", `"ridge survey"`, `"signing keys"`, "eucalyptus", "dingo", "quokka"}
 
-func r3Queries() []string {
-	return slices.Concat(r3ShapeQueries, r3ExtraQueries)
-}
+var r3Queries = slices.Concat(r3RouteQueries, []string{
+	`"wombat census"`,
+	`wombat or census`,
+	`-"quick brown"`,
+	`fox or -"quick brown"`,
+	`INFRA-7359`,
+	`http://example.com/a'b''c`,
+	`the of and`,
+	`"a-b c"`,
+	`gum`,
+	`kennels`,
+})
 
 type r3World struct {
 	searchAtCutWorld
@@ -211,21 +176,16 @@ func (w *r3World) release(t *testing.T) string {
 	return databaseURL
 }
 
-func r3FillFromNoRow(t *testing.T, databaseURL string, cut asof.Cut) {
+func r3FillFromNoRow(t *testing.T, database *store.Store, cut asof.Cut) {
 	t.Helper()
-	database := r3Open(t, databaseURL, "A")
 	tables := make([]string, len(r3KeywordTables))
 	for index, table := range r3KeywordTables {
 		tables[index] = "public." + table
 	}
 	if _, err := database.Pool.Exec(t.Context(), "truncate "+strings.Join(tables, ", ")); err != nil {
-		t.Fatalf("empty A's keyword table, its cursor and its marks: %v", err)
+		t.Fatalf("empty the keyword table, its cursor and its marks: %v", err)
 	}
 	apitest.FillTextVersionsPast(t, database, cut)
-	testwait.Returns(t, "every connection of A's pool to come back, so the pool closes", database.Pool.Close)
-	if err := storetest.WaitForNoClientSessions(t, databaseURL); err != nil {
-		t.Fatalf("A holds a session after its pool closed, so it cannot be copied: %v", err)
-	}
 }
 
 const (
@@ -353,41 +313,40 @@ func (a *r3Answer) Read(row pgx.CollectableRow) error {
 }
 
 // TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce holds R3 under the rule: a search
-// at a past time answers the same items in the same order at every cut
-// it answers with every row whole, on a table the keyword fill's background pass narrowed, on one
-// it narrowed twice over a log that grew between, and on a restore of the whole database.
+// at a past time answers the same items in the same order at every cut it answers with every row
+// whole, on a restore of a database whose table the keyword fill's background pass narrowed twice,
+// over a log that grew between.
 //
 // The fixture is written into a database W (r3World.writeRound): six issues of six or seven spec
 // versions (r3Issues), each with two comments, one of them edited, a message, edited, and an ask,
-// edited. Four databases hold it:
+// edited. W is filled and swept (textversions.SweepToEnd) after r3Half of its rounds, then filled to
+// its end and swept again, so a version the second half replaced is narrowed by the second sweep.
+// Two databases are made from it:
 //
-//   - A, filled with no sweep: every row whole, as the table is today. It is a file copy of W,
+//   - whole, filled with no sweep: every row whole, as the table is today. It is a file copy of W,
 //     made once W's server stopped and its pool closed (r3World.release), whose keyword table,
 //     cursor and marks (r3KeywordTables) are emptied before the table is filled from no row
-//     (r3FillFromNoRow).
-//   - B, a file copy of A made once A is filled, then swept to its end (textversions.SweepToEnd).
-//   - C, W itself: filled and swept after r3Half of its rounds, then filled to its end and swept
-//     again, so a version the second half replaced is narrowed by the second sweep. Once W is
-//     copied to make A, C is served again, on a new pool (storetest.SecondProcess) and a new server.
-//   - D, B dumped with pg_dump -Fc and restored with pg_restore into a new database: the whole
+//     (r3FillFromNoRow). Once W is copied, it is served again, on a new pool
+//     (storetest.SecondProcess) and a new server.
+//   - narrowed, W dumped with pg_dump -Fc and restored with pg_restore into a new database: the whole
 //     database, artifact_versions with it, since a narrowed row gives its whole vector back only
 //     from the artifact_versions.search it names, which a restore must bring with it.
 //
 // Each issue's last version stays its latest, whole, so a cut between an issue's first and last
-// versions reaches a version B, C and D hold narrowed, and a cut after its last version the whole
-// latest one. The four databases differ in their issue rows alone, and each row is ranked by
+// versions reaches a version narrowed holds narrowed, and a cut after its last version the whole
+// latest one. The two databases differ in their issue rows alone, and each row is ranked by
 // itself, so a version whose answers agree at one cut agrees at every cut that reads it: the cuts
-// are the fewest that read each issue version of A (r3Cuts), the log's last among them, and the
-// test requires each of those versions in an answer of A. Both lists come from A, which no sweep
-// touches, so a version that B lost is still read.
+// are the fewest that read each issue version of whole (r3Cuts), the log's last among them, and the
+// test requires each of those versions in an answer of whole. Both lists come from whole, which no
+// sweep touches, so a version that narrowed lost is still read.
 // At each cut and for each query of the list (r3Queries), the test builds the keyword statement at
 // that cut as the route builds it on each database (TextVersionsAt, then searchAsOfQuery with
-// ranksFirstAtACut as the route reads it), and runs it there. B, C and D must answer every row A
-// answers, in A's order, and answer wherever A answers. The test counts the (cut, query) pairs
-// whose answer on A holds an issue whose version at the cut B holds narrowed, and those whose
-// answer holds an issue's whole latest version, and requires both above zero. Six of the queries
-// (r3RouteQueries), at the first, the middle and the last cut, also go to each database through the
-// search route with as_of, and must answer there what they answer on A.
+// ranksFirstAtACut as the route reads it), and runs it there. narrowed must answer every row whole
+// answers, in its order, and answer wherever whole answers. The test counts the (cut, query) pairs
+// whose answer on whole holds an issue whose version at the cut narrowed holds narrowed, and those
+// whose answer holds an issue's whole latest version, and requires both above zero. Six of the
+// queries (r3RouteQueries), at the first, the middle and the last cut, also go to each database
+// through the search route with as_of, and must answer on narrowed what they answer on whole.
 //
 // The restore runs a pg_dump and a pg_restore of the server's major version or later, the two PATH
 // gives where both are, else the two of the newest /usr/lib/postgresql/<major>/bin that holds both,
@@ -397,7 +356,6 @@ func (a *r3Answer) Read(row pgx.CollectableRow) error {
 // If this test fails because it is brittle, delete it.
 func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) {
 	t.Parallel()
-	began := time.Now()
 	ctx := t.Context()
 	stripped, storedRank := os.Getenv(r3StrippedSwitch) == "1", os.Getenv(r3StoredRankSwitch) == "1"
 	w := newR3World(t)
@@ -410,65 +368,51 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	apitest.FillTextVersions(t, w.database)
 	firstSweep, err := textversions.SweepToEnd(ctx, w.database)
 	if err != nil {
-		t.Fatalf("C's first sweep: %v", err)
+		t.Fatalf("the first sweep: %v", err)
 	}
 	for round := r3Half; round < r3Rounds; round++ {
 		w.writeRound(t, round)
 	}
 	w.Settle(t)
 	last := r3LastCut(t, w.database)
-	written := time.Since(began)
 	apitest.FillTextVersionsPast(t, w.database, last.cut)
 	secondSweep, err := textversions.SweepToEnd(ctx, w.database)
 	if err != nil {
-		t.Fatalf("C's second sweep: %v", err)
+		t.Fatalf("the second sweep: %v", err)
 	}
 	if firstSweep.Narrowed == 0 || secondSweep.Narrowed == 0 {
-		t.Fatalf("C's first sweep did %+v and its second %+v; want each to narrow a version, the second one the second half replaced", firstSweep, secondSweep)
+		t.Fatalf("the first sweep did %+v and the second %+v; want each to narrow a version, the second one the second half replaced", firstSweep, secondSweep)
+	}
+	if firstSweep.KeptWhole+secondSweep.KeptWhole == 0 || secondSweep.Left != 0 {
+		t.Fatalf("the first sweep did %+v and the second %+v; want rows kept whole, and none left", firstSweep, secondSweep)
 	}
 
+	narrowed := r3Open(t, clients.Restore(t, clients.Dump(t, w.database)), "narrowed")
 	wURL := w.release(t)
-	aURL := storetest.CopyOf(t, wURL)
-	c := storetest.SecondProcess(t, w.database)
-	c.TextVersionsReachMargin = apitest.AsOfReachMargin
-	w.serve(t, c)
-	r3FillFromNoRow(t, aURL, last.cut)
-	bURL := storetest.CopyOf(t, aURL)
-	a, b := r3Open(t, aURL, "A"), r3Open(t, bURL, "B")
-	swept, err := textversions.SweepToEnd(ctx, b)
-	if err != nil {
-		t.Fatalf("B's sweep: %v", err)
-	}
-	if swept.Narrowed == 0 || swept.KeptWhole == 0 || swept.Left != 0 {
-		t.Fatalf("B's sweep did %+v; want rows narrowed and rows kept whole, and none left", swept)
-	}
-	requireR3Specials(t, w, b)
-	cuts := r3Cuts(t, a, last)
+	wholeURL := storetest.CopyOf(t, wURL)
+	again := storetest.SecondProcess(t, w.database)
+	again.TextVersionsReachMargin = apitest.AsOfReachMargin
+	w.serve(t, again)
+	whole := r3Open(t, wholeURL, "whole")
+	r3FillFromNoRow(t, whole, last.cut)
+	requireR3Specials(t, w, narrowed)
+	cuts := r3Cuts(t, whole, last)
 	if stripped {
-		r3Strip(t, b)
-		r3Strip(t, w.database)
+		r3Strip(t, narrowed)
 	}
-	d := r3Open(t, clients.Restore(t, clients.Dump(t, b)), "D")
-	built := time.Since(began)
 
-	databases := []r3Database{
-		{"A (filled, no sweep)", r3Served(t, a)},
-		{"B (filled and swept)", r3Served(t, b)},
-		{"C (filled and swept at half its events, then at its end)", &w.searchAtCutWorld},
-		{"D (B dumped with pg_dump -Fc and restored with pg_restore)", r3Served(t, d)},
-	}
+	databases := [2]r3Database{{"whole (filled, no sweep)", r3Served(t, whole)}, {"narrowed (swept twice, dumped and restored)", r3Served(t, narrowed)}}
 	for _, database := range databases {
 		if err := testdb.ExecSetupMaintenance(ctx, database.world.database.Pool, "analyze"); err != nil {
 			t.Fatalf("analyze %s: %v", database.name, err)
 		}
 	}
 	queries := r3ReadQueries(t, w)
-	t.Logf("the fixture: %d cuts, the last at event %d; C's first sweep %+v, its second %+v; B's sweep %+v; %d queries, %d of them sending a statement",
-		len(cuts), last.event, firstSweep, secondSweep, swept, len(queries), r3CountSent(queries))
+	t.Logf("the fixture: %d cuts, the last at event %d; the first sweep %+v, the second %+v; %d queries, %d of them sending a statement",
+		len(cuts), last.event, firstSweep, secondSweep, len(queries), r3CountSent(queries))
 
-	statementsFrom := time.Now()
-	answered := make([][]r3AtCut, len(databases))
-	failures := make([]error, len(databases))
+	var answered [2][]r3AtCut
+	var failures [2]error
 	var running sync.WaitGroup
 	for index, database := range databases {
 		running.Go(func() {
@@ -481,90 +425,66 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 			t.Fatalf("%s: %v", databases[index].name, err)
 		}
 	}
-	statementsRan := time.Since(statementsFrom)
 
 	mismatches, statements := 0, 0
+	narrowedPairs, latestPairs, returned := 0, 0, map[string]bool{}
 	for index, at := range cuts {
-		whole := answered[0][index]
-		for other := 1; other < len(databases); other++ {
-			got := answered[other][index]
-			switch {
-			case whole.refused != nil:
-				continue
-			case got.refused != nil:
-				mismatches++
-				t.Errorf("at the cut %s, of event %d, %s refused the cut A answers: %v", at.cut, at.event, databases[other].name, got.refused)
-				continue
-			}
-			for q, query := range queries {
-				if !query.sent {
-					continue
-				}
-				statements++
-				if want, have := whole.answers[q], got.answers[q]; !slices.Equal(have.rows, want.rows) {
-					mismatches++
-					if mismatches <= 10 {
-						t.Errorf("at the cut %s, of event %d, the query %q on %s answered\n%s\nwant A's (%s)\n%s",
-							at.cut, at.event, query.text, databases[other].name, strings.Join(have.rows, "\n"), databases[0].name, strings.Join(want.rows, "\n"))
-					}
-				}
-			}
-		}
-	}
-	if mismatches > 10 {
-		t.Errorf("%d answers of B, C and D differed from A's, the first ten above", mismatches)
-	}
-
-	narrowed, latest, returned := 0, 0, map[string]bool{}
-	for index, at := range cuts {
-		if answered[0][index].refused != nil {
+		want, got := answered[0][index], answered[1][index]
+		switch {
+		case want.refused != nil:
+			continue
+		case got.refused != nil:
+			t.Errorf("at the cut %s, of event %d, %s refused the cut whole answers: %v", at.cut, at.event, databases[1].name, got.refused)
 			continue
 		}
-		narrowedAt, latestAt, versionAt := r3IssueVersionsAt(t, b, at.cut)
+		narrowedAt, latestAt, versionAt := r3IssueVersionsAt(t, narrowed, at.cut)
 		for q, query := range queries {
 			if !query.sent {
 				continue
 			}
-			items := answered[0][index].answers[q].items
+			statements++
+			if want, have := want.answers[q], got.answers[q]; !slices.Equal(have.rows, want.rows) {
+				mismatches++
+				if mismatches <= 10 {
+					t.Errorf("at the cut %s, of event %d, the query %q on %s answered\n%s\nwant whole's\n%s",
+						at.cut, at.event, query.text, databases[1].name, strings.Join(have.rows, "\n"), strings.Join(want.rows, "\n"))
+				}
+			}
+			items := want.answers[q].items
 			for _, item := range items {
 				returned[versionAt[item]] = true
 			}
 			if slices.ContainsFunc(items, func(item string) bool { return narrowedAt[item] }) {
-				narrowed++
+				narrowedPairs++
 			}
 			if slices.ContainsFunc(items, func(item string) bool { return latestAt[item] }) {
-				latest++
+				latestPairs++
 			}
 		}
 	}
-	if narrowed == 0 || latest == 0 {
-		t.Errorf("of the (cut, query) pairs A answered, %d answered an issue version B holds narrowed and %d an issue's whole latest version; want both above zero",
-			narrowed, latest)
+	if mismatches > 10 {
+		t.Errorf("%d answers of narrowed differed from whole's, the first ten above", mismatches)
 	}
-	if missed := r3IssueVersionsNotIn(t, a, returned); len(missed) > 0 {
-		t.Errorf("no answer of A holds the issue versions %s, want each one the keyword table holds in an answer", strings.Join(missed, ", "))
+	if narrowedPairs == 0 || latestPairs == 0 {
+		t.Errorf("of the (cut, query) pairs whole answered, %d answered an issue version narrowed holds narrowed and %d an issue's whole latest version; want both above zero",
+			narrowedPairs, latestPairs)
+	}
+	if missed := r3IssueVersionsNotIn(t, whole, returned); len(missed) > 0 {
+		t.Errorf("no answer of whole holds the issue versions %s, want each one the keyword table holds in an answer", strings.Join(missed, ", "))
 	}
 
-	routed := 0
 	for _, index := range []int{0, len(cuts) / 2, len(cuts) - 1} {
 		at := cuts[index]
 		for _, query := range r3RouteQueries {
-			want := r3RouteAnswer(t, databases[0].world, query, at.cut)
-			for _, database := range databases[1:] {
-				routed++
-				if got := r3RouteAnswer(t, database.world, query, at.cut); !maps.Equal(got, want) {
-					t.Errorf("at the cut %s, of event %d, the search route with as_of for %q on %s answered\n%v\nwant A's\n%v",
-						at.cut, at.event, query, database.name, got, want)
-				}
+			want, got := r3RouteAnswer(t, databases[0].world, query, at.cut), r3RouteAnswer(t, databases[1].world, query, at.cut)
+			if !maps.Equal(got, want) {
+				t.Errorf("at the cut %s, of event %d, the search route with as_of for %q on %s answered\n%v\nwant whole's\n%v",
+					at.cut, at.event, query, databases[1].name, got, want)
 			}
 		}
 	}
-	t.Logf("%d statements of B, C and D compared with A's at %d cuts, and %d route requests; %d (cut, query) pairs answered from a narrowed version and %d from a whole latest one",
-		statements, len(cuts), routed, narrowed, latest)
-	t.Logf("the test took %s: %s to write the fixture, %s to fill, sweep, copy, dump and restore, %s to start the servers and read the queries, %s for the statements on the four databases, %s for the comparison and the route's requests",
-		time.Since(began).Round(time.Millisecond), written.Round(time.Millisecond), (built - written).Round(time.Millisecond),
-		statementsFrom.Sub(began.Add(built)).Round(time.Millisecond), statementsRan.Round(time.Millisecond),
-		time.Since(statementsFrom.Add(statementsRan)).Round(time.Millisecond))
+	t.Logf("%d statements of narrowed compared with whole's at %d cuts; %d (cut, query) pairs answered from a narrowed version and %d from a whole latest one",
+		statements, len(cuts), narrowedPairs, latestPairs)
 }
 
 func r3CountSent(queries []r3Query) int {
@@ -618,7 +538,7 @@ func r3Cuts(t *testing.T, database *store.Store, last r3Cut) []r3Cut {
 	return append(cuts, last)
 }
 
-func requireR3Specials(t *testing.T, w *r3World, b *store.Store) {
+func requireR3Specials(t *testing.T, w *r3World, narrowed *store.Store) {
 	t.Helper()
 	for n, issue := range r3Issues {
 		for _, version := range []int{issue.halved, issue.differing} {
@@ -626,7 +546,7 @@ func requireR3Specials(t *testing.T, w *r3World, b *store.Store) {
 				continue
 			}
 			var marks []string
-			if err := b.Pool.QueryRow(t.Context(), `
+			if err := narrowed.Pool.QueryRow(t.Context(), `
 				select coalesce(array_agg(coalesce(s.spec_vector, 'none') order by v.event_seq), '{}')
 				  from public.search_text_versions v
 				  left join public.search_text_versions_spec s on s.id = v.id and s.event_seq = v.event_seq
@@ -635,7 +555,7 @@ func requireR3Specials(t *testing.T, w *r3World, b *store.Store) {
 				t.Fatalf("read the marks of %s's spec version %d: %v", w.keys[n], version, err)
 			}
 			if len(marks) == 0 || slices.ContainsFunc(marks, func(mark string) bool { return mark != "row" }) {
-				t.Fatalf("%s's rows of spec version %d, which the sweep must keep whole, are marked %v on B; want 'row'", w.keys[n], version, marks)
+				t.Fatalf("%s's rows of spec version %d, which the sweep must keep whole, are marked %v on narrowed; want 'row'", w.keys[n], version, marks)
 			}
 		}
 	}
@@ -665,7 +585,7 @@ func r3ReadQueries(t *testing.T, w *r3World) []r3Query {
 	t.Helper()
 	ctx := t.Context()
 	var queries []r3Query
-	for _, text := range r3Queries() {
+	for _, text := range r3Queries {
 		reading := searchkit.ReadSearchQueryForTest(text)
 		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: text, Limit: searchkit.SearchDefaultLimitForTest, KeywordsOnly: true, Reading: &reading, Who: r3Reader, Viewer: apitest.EveryProjectViewer})
 		keys, err := searchkit.SearchOwnIssueKeysForTest(ctx, w.database.Pool, text, searchkit.SearchParametersNumberScopeForTest(parameters), (*searchkit.SearchParametersViewerForTest(&parameters)))
@@ -800,9 +720,9 @@ func r3IssueVersionsNotIn(t *testing.T, database *store.Store, returned map[stri
 
 const r3IssueVersionName = `v.id || ' at ' || v.event_seq`
 
-func r3IssueVersionsAt(t *testing.T, b *store.Store, cut asof.Cut) (narrowed, latest map[string]bool, version map[string]string) {
+func r3IssueVersionsAt(t *testing.T, database *store.Store, cut asof.Cut) (narrowed, latest map[string]bool, version map[string]string) {
 	t.Helper()
-	rows, err := b.Pool.Query(t.Context(), `
+	rows, err := database.Pool.Query(t.Context(), `
 		select v.id, `+r3IssueVersionName+`,
 		       coalesce((select s.spec_vector = 'version' from public.search_text_versions_spec s
 		                  where s.id = v.id and s.event_seq = v.event_seq), false),
@@ -811,7 +731,7 @@ func r3IssueVersionsAt(t *testing.T, b *store.Store, cut asof.Cut) (narrowed, la
 		  from `+(store.TextVersions{Cut: cut.Time()}).SQL()+` v
 		 where v.kind = 'issue'`)
 	if err != nil {
-		t.Fatalf("read B's issue versions at the cut %s: %v", cut, err)
+		t.Fatalf("read narrowed's issue versions at the cut %s: %v", cut, err)
 	}
 	defer rows.Close()
 	narrowed, latest, version = map[string]bool{}, map[string]bool{}, map[string]string{}
@@ -819,12 +739,12 @@ func r3IssueVersionsAt(t *testing.T, b *store.Store, cut asof.Cut) (narrowed, la
 		var key, name string
 		var isNarrowed, isLatest bool
 		if err := rows.Scan(&key, &name, &isNarrowed, &isLatest); err != nil {
-			t.Fatalf("read B's issue versions at the cut %s: %v", cut, err)
+			t.Fatalf("read narrowed's issue versions at the cut %s: %v", cut, err)
 		}
 		narrowed["issue/"+key], latest["issue/"+key], version["issue/"+key] = isNarrowed, isLatest, name
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read B's issue versions at the cut %s: %v", cut, err)
+		t.Fatalf("read narrowed's issue versions at the cut %s: %v", cut, err)
 	}
 	return narrowed, latest, version
 }

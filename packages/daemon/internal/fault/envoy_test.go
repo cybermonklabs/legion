@@ -46,6 +46,8 @@ func TestTheEnvoyPolicySortsEachListenerAnswer(t *testing.T) {
 		{"bearer refused", fault.EnvoyPublish, 403, `{"error":"forbidden"}`, 0, fault.Transient, "unknown"},
 		{"bad message", fault.EnvoyPublish, 400, `{"error":"bad topic"}`, 0, fault.Permanent, "message_refused"},
 		{"oversize message", fault.EnvoyPublish, 413, `{"error":"too large"}`, 0, fault.Permanent, "message_refused"},
+		{"ended unread at the role service", fault.EnvoyPublishKept, 410, `{"error":"the message has ended unread (expired)"}`, 0, fault.Gone, "message_ended"},
+		{"proxy says gone", fault.EnvoyPublishKept, 410, `<html>gone</html>`, 0, fault.Transient, "unknown"},
 		{"proxy size limit", fault.EnvoyPublish, 413, `<html>too large</html>`, 0, fault.Transient, "unknown"},
 		{"no message error", fault.EnvoyPublish, 400, `{}`, 0, fault.Transient, "unknown"},
 		{"bus unavailable to publish", fault.EnvoyPublish, 503, `{"error":"bus failed"}`, 0, fault.Transient, "unknown"},
@@ -121,6 +123,8 @@ func TestTheEnvoyPolicySortsEachListenerAnswer(t *testing.T) {
 					} else {
 						message = "too large"
 					}
+				case "message_ended":
+					message = "the message has ended unread (expired)"
 				}
 				if delivery.Holder != holder || delivery.EventID != eventID || delivery.Message != message {
 					t.Errorf("delivery fields = (%q, %q, %q), want (%q, %q, %q)", delivery.Holder, delivery.EventID, delivery.Message, holder, eventID, message)

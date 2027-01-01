@@ -59,6 +59,9 @@ build:remote --remote_timeout=120s
 build:remote --remote_retries=3
 build:remote --build_event_publish_all_actions
 build:remote --jobs=256
+# By default, one action for each CPU prepares and uploads its inputs at a time. That work waits for
+# the network, not for the CPU.
+build:remote --noexperimental_throttle_remote_action_building
 
 build:race --@rules_go//go/config:race
 

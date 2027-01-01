@@ -149,7 +149,26 @@ func OpenAPIEmitterFailuresForTest(v *openAPIEmitter) []string { return v.failur
 
 var ReadClassRefusalsForTest = readClassRefusals
 
-var RegisterForTest = register
+// RegisterForTest is register. The relay of a server with no Deps.Notices, whose hub wakes it in a
+// process, is woken by an events.LogWaker of its own while it runs.
+func RegisterForTest(mux RouteMux, lifetime context.Context, deps core.Deps) *ServerForTest {
+	served := register(mux, lifetime, deps)
+	if deps.Notices != nil {
+		return served
+	}
+	relay := served.EventRelay
+	relay.WakesForTest(func(ctx context.Context) {
+		pool, err := deps.Store.Pool.EventWakes()
+		if err != nil {
+			slog.Error("dispatch: open the pool that wakes a test server's event stream relay", "error", err)
+			return
+		}
+		waker := events.NewLogWaker(pool)
+		waker.Readers = relay.Wake
+		waker.Run(ctx)
+	})
+	return served
+}
 
 var RegisterWithForTest = registerWith
 
@@ -419,8 +438,8 @@ var ServerReadIssueWorkflowForTest = func(apiMoveServer *server, arg0 apiMoveCon
 	return (&apidelivery.Server{Server: apiMoveServer.Server}).ReadIssueWorkflow(arg0, arg1)
 }
 
-var ServerReadPrioritiesForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 []string, arg2 bool) (displaymodel.Priorities, int, error) {
-	return (&apiissues.Server{Server: apiMoveServer.Server}).ReadPriorities(arg0, arg1, arg2)
+var ServerReadPrioritiesForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 apiMoveHttp.ResponseWriter, arg2 []string, arg3 bool) (displaymodel.Priorities, int, error) {
+	return (&apiissues.Server{Server: apiMoveServer.Server}).ReadPriorities(arg0, arg1, arg2, arg3)
 }
 
 func ServerReadWorkersForTest(v *server) *duty.Work { return &v.ReadWorkers }
@@ -493,7 +512,7 @@ var ServerRouteRowsForTest = (*server).routeRows
 
 var ServerRoutesForTest = (*server).routes
 
-var ServerRunKeywordSearchForTest = func(s *server, ctx context.Context, parameters searchkit.SearchParameters, bound apiMoveTime.Duration) (displaymodel.SearchResponse, error) {
+var ServerRunKeywordSearchForTest = func(s *server, ctx context.Context, parameters searchkit.SearchParameters, bound apiMoveTime.Duration) (searchkit.SearchPageForTest, error) {
 	return searchkit.Of(s.Server).RunKeywordSearch(ctx, parameters, bound)
 }
 

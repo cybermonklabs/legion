@@ -112,10 +112,6 @@ var DeliveryTimelineComputeForTest = deliveryTimelineCompute
 
 type DeliveryTimelineWithMeasuresForTest = deliveryTimelineWithMeasures
 
-func DeliveryViewBodyForTest(v *deliveryView) *deliveryLiveEncoded { return v.body }
-
-func DeliveryViewExpiryForTest(v *deliveryView) time.Time { return v.expiry }
-
 type DeliveryViewFieldsForTest struct {
 	Issues map[string]struct{}
 	Spec   deliveryLiveSpec
@@ -142,8 +138,6 @@ func HubEventLogTakenForTest(v *hubEventLog) *events.Taken { return &v.taken }
 func HubGenerationEpochForTest(v *hubGeneration) int64 { return v.epoch }
 
 func HubGenerationKnownForTest(v *hubGeneration) bool { return v.known }
-
-func HubGenerationReadsForTest(v *hubGeneration) int { return v.reads }
 
 func HubGenerationReadyForTest(v *hubGeneration) chan struct{} { return v.ready }
 
