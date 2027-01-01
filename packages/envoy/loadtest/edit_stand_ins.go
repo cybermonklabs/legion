@@ -258,19 +258,18 @@ func (kinds mixKindDraw) sentShare(name string) float64 {
 	return float64(of) / float64(max(total, 1))
 }
 
-func loadMixEditPlan(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup) error {
+func readMixEditPlan(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup) (*mixEditPlan, error) {
 	in := s.opt.editDocuments
-	edits := s.acceptedPerSecond(mixDocumentEditRoute)
-	if in == nil || edits == 0 {
-		return nil
+	if in == nil || s.acceptedPerSecond(mixDocumentEditRoute) == 0 {
+		return nil, nil
 	}
 	held, err := readEditCandidates(ctx, conn, p, s)
 	if err != nil {
-		return fmt.Errorf("the documents that the load may edit: %w", err)
+		return nil, fmt.Errorf("the documents that the load may edit: %w", err)
 	}
 	form, err := versions.ReadForm(ctx, conn)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	units := in.File.later()
 	chosen, missing, err := chooseStandIns(units, held, func(c editCandidate) (bool, error) {
@@ -281,20 +280,15 @@ func loadMixEditPlan(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSet
 		return changes(vs), nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(missing) > 0 {
-		return missingStandIns(units, missing)
+		return nil, missingStandIns(units, missing)
 	}
 	if err := readEditPlaces(ctx, conn, p, s, chosen); err != nil {
-		return fmt.Errorf("the replicas of the documents to edit: %w", err)
+		return nil, fmt.Errorf("the replicas of the documents to edit: %w", err)
 	}
-	plan := &mixEditPlan{input: in, standIns: chosen}
-	if err := plan.schedule(p, s, edits); err != nil {
-		return err
-	}
-	p.edits = plan
-	return nil
+	return &mixEditPlan{input: in, standIns: chosen}, nil
 }
 
 func changes(newestFirst []mixEditVersion) bool {
