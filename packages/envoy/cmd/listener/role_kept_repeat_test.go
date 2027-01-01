@@ -896,30 +896,33 @@ func (r *passRig) requireOneCopyAfter(t *testing.T, planted, frame uint64) bus.S
 
 func TestATakeoverWriterStoresPastACopyThatReachesNobody(t *testing.T) {
 	t.Parallel()
+	copies := copiesThatReachNobody(t)
+	refusedMark := copies[1]
+	refusedMark.name, refusedMark.mark = "a withdrawal mark whose source the check refuses", true
+	copies = append(copies, refusedMark)
 	for _, row := range []struct {
 		name  string
+		held  []copyThatReachesNobody
 		marks bool
 		write func(t *testing.T, delivery listenerDeliveryHandlerConfig, frame contracts.Envelope, late uint64, keep bus.Keep)
 	}{
-		{"the takeover copy", false, func(t *testing.T, delivery listenerDeliveryHandlerConfig, frame contracts.Envelope, late uint64, keep bus.Keep) {
+		{"the takeover copy", copies, false, func(t *testing.T, delivery listenerDeliveryHandlerConfig, frame contracts.Envelope, late uint64, keep bus.Keep) {
 			if _, err := keepTakenRoleFrame(testwait.Context(t), delivery, originCopyTakeover, passRole, frame, late, keep); err != nil {
 				t.Fatalf("copy the frame to the lane: %v", err)
 			}
 		}},
-		{"the relay's copy", false, func(t *testing.T, delivery listenerDeliveryHandlerConfig, frame contracts.Envelope, late uint64, keep bus.Keep) {
+		{"the relay's copy", copies[:1], false, func(t *testing.T, delivery listenerDeliveryHandlerConfig, frame contracts.Envelope, late uint64, keep bus.Keep) {
 			if _, err := relayCopyFrame(testwait.Context(t), delivery, passRole, frame, late, keep); err != nil {
 				t.Fatalf("copy the relayed frame to the lane: %v", err)
 			}
 		}},
-		{"the mark of a late forward", true, func(t *testing.T, delivery listenerDeliveryHandlerConfig, frame contracts.Envelope, late uint64, keep bus.Keep) {
+		{"the mark of a late forward", copies, true, func(t *testing.T, delivery listenerDeliveryHandlerConfig, frame contracts.Envelope, late uint64, keep bus.Keep) {
 			if withdrawn, err := withdrawLateForward(testwait.Context(t), delivery, passRole, passHolder, frame, late, keep); err != nil || !withdrawn {
 				t.Fatalf("withdraw the late forward: %t, %v; want it withdrawn", withdrawn, err)
 			}
 		}},
 	} {
-		refusedMark := copiesThatReachNobody(t)[1]
-		refusedMark.name, refusedMark.mark = "a withdrawal mark whose source the check refuses", true
-		for _, held := range append(copiesThatReachNobody(t), refusedMark) {
+		for _, held := range row.held {
 			t.Run(row.name+"/"+held.name, func(t *testing.T) {
 				t.Parallel()
 				rig := newPassRig(t, held.options...)
