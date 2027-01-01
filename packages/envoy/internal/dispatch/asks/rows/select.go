@@ -63,6 +63,9 @@ const (
 	// pieces that it is joined from.
 	FoundText   Column = "found_text"
 	FoundPieces Column = "found_pieces"
+	// PresentText is FoundText for a read at a past time that compares each of many asks with its text
+	// of the present. It stands under Now alone: the graph has no fact at a past time.
+	PresentText Column = "present_text"
 
 	// Resolution is the ask's resolution as the graph holds it.
 	Resolution Column = "resolution"
@@ -282,6 +285,7 @@ var definitions = map[Column]definition{
 	Named:               {sql: `a.node_kind is not null and a.node_address is not null`},
 	FoundText:           {sql: foundText},
 	FoundPieces:         {sql: foundPieces},
+	PresentText:         {sql: presentText},
 	Restorable:          {sql: RestorableOf(`a`)},
 	RowOpen:             {sql: RowOpenOf(`a`)},
 	NodeOpen:            {sql: nodeOpenOf(`a`)},

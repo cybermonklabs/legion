@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const parcelsDocument = "Context\n\n" +
@@ -869,9 +870,7 @@ func TestAnAnsweredAskThatAnOlderReleaseRetractedGetsItsWordsBackAtOnce(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.store.Pool.Exec(context.Background(), `update asks set state = 'resolved', answer = null, resolution = $2 where id = $1`, ask, resolution); err != nil {
-		t.Fatalf("retract the ask as an older release did: %v", err)
-	}
+	facts.Settle(t, service.store.Pool, ask, asks.StateResolved, nil, string(resolution))
 	typeWord(newRoomPeer(t, service, document, 1, typist, nil), "Evening: Leaves at six.", "six", "seven")
 	settleCurrentGeneration(t, service, document)
 	requireAskContent(t, "the ask that is answered again", storedAsk(t, service, document), want)

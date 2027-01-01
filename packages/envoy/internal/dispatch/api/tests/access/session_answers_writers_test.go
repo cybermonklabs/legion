@@ -1725,13 +1725,10 @@ func otherWriterRows() []answersWriterRow {
 			rig.editDocument(t, "alice", map[string]string{"op": "delete", "block": "decision"})
 			apitest.SettleDocument(t, rig.Handler, rig.document, rig.Issue, "after-delete")
 			rig.checkListing(t, "the removal of the answered block, which keeps its answer", answer, true)
-			apitest.SeedExec(t, rig.Database, "retract the answer as a settlement before 5858c165d5 did", `
-				update asks
-				set state = 'resolved', answer = null,
-				    resolution = jsonb_build_object(
-				      'kind', 'retracted', 'reason', 'removed from the document in version 3',
-				      'actor', jsonb_build_object('kind', 'system', 'id', 'document-settlement'), 'at', now())
-				where id = $1`, askID)
+			facts.Settle(t, rig.Database.Pool, askID, "resolved", nil, map[string]any{
+				"kind": "retracted", "reason": "removed from the document in version 3",
+				"actor": map[string]string{"kind": "system", "id": "document-settlement"}, "at": time.Now().UTC(),
+			})
 			after := answersReader{session: apitest.AnswersSession, sinceAt: answered.Answer.At.Add(time.Microsecond).UTC().Format(time.RFC3339Nano)}
 			rig.readers = []answersReader{after}
 			rig.rebase(t)

@@ -2,6 +2,8 @@ package rows
 
 var foundText = `a.question || ' ' || ask_search_suffix(a.options, ` + AnswerOf(`a`) + `)`
 
+var presentText = `a.question || ' ' || ask_search_suffix(a.options, ` + answerWordsOf(`a`) + `)`
+
 var foundPieces = `(with answer as (select ` + AnswerOf(`a`) + ` as value),
 	options as (
 	  select value, ord from jsonb_array_elements(case when jsonb_typeof(a.options) = 'array' then a.options else '[]'::jsonb end) with ordinality as o(value, ord)
