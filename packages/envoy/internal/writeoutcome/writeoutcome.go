@@ -6,12 +6,14 @@ package writeoutcome
 // Refusal is the write permit's refusal of one attempt, made before any byte of the attempt went
 // out: the attempt sent nothing, it is not tried again, and when an earlier attempt of the same
 // write ended unknown the write stays unknown. Code is the refusal's stable code (for example
-// SESSION_CHANGED or turn_over), which the caller's problem carries; Err is the permit's own
+// SESSION_CHANGED or turn_over), which the caller's problem carries; Status is the HTTP status of
+// the socket's refusal (409 for turn_over), or 0 when the refusal has none; Err is the permit's own
 // error, which Unwrap gives. A transport returns it from RoundTrip, and the client finds it with
 // errors.As through the errors that wrap it.
 type Refusal struct {
-	Code string
-	Err  error
+	Code   string
+	Status int
+	Err    error
 }
 
 func (r *Refusal) Error() string {
