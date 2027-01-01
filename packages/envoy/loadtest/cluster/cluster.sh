@@ -598,7 +598,7 @@
 #                 [--rollback-after-ddl SHA [--to-image REF@sha256]]
 #                 [--mix-change 'move F <METHOD> <route> -> <METHOD> <route>' | 'add ...' | 'redraw ...']...
 #                 [--mix-top-up FILE]
-#                 --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D [--embed-query-delays FILE] [--production-answers FILE]
+#                 --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D [--embed-query-delays FILE] [--production-answers FILE] [--production-tables FILE]
 #                 --stub-embed-documents-latency D [--webhook-rates FILE | --webhook-no-record WHY]
 #                 [--background-multiple M --phase-duration T --embed-pending N [--phase-mix FILE]
 #                  [--background-base FILE --phase-pending P]]
@@ -1093,7 +1093,7 @@
 #                  [--db-reading NAME:EDGES:LIMIT=FILE]... [--pod-clocks on|off]
 #                  [--schedule FILE [--schedule-start-minute N]]
 #                  [--merges-per-day N [--merge-views N]] --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D
-#                  [--embed-query-delays FILE] [--production-answers FILE] --stub-embed-documents-latency D
+#                  [--embed-query-delays FILE] [--production-answers FILE] [--production-tables FILE] --stub-embed-documents-latency D
 #                  [--webhook-rates FILE | --webhook-no-record WHY]
 #                  [--background-multiple M --phase-duration T --embed-pending N [--phase-mix FILE]
 #                   [--background-base FILE --phase-pending P]]
@@ -2068,7 +2068,7 @@
 #       --broker-sample, --merge-window-sample, --embed-sample, --identity-sample, --legion-sample,
 #       --file-store-sample), --github-fake-graphql-costs,
 #       --webhook-rates, --background-base, --production-peak, --hot-set-relations, --graph-kinds,
-#       --embed-query-delays, --production-answers, --neighbour-profile, prepare's and calibrate's --neighbour-schema, derive's and shape's
+#       --embed-query-delays, --production-answers, --production-tables, --neighbour-profile, prepare's and calibrate's --neighbour-schema, derive's and shape's
 #       --prepare-record, --production-flags, --public-projects, --accept-private-projects, --mark-sql,
 #       --guard-sql and --before-multiply-sql
 #       (each of them, under keys
@@ -8959,7 +8959,7 @@ UP_LAYOUT_FLAGS="layout dispatch-replicas api-replicas api-cpu api-memory api-po
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
 UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-cpu runner-memory runner-compute-class ${LISTENER_SIZE_FLAGS[*]} listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds outbox-lane-window migrate-deadline file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched db-empty attribute-spend"
-REPLAY_MIX_VALUE_FLAGS="public-projects mix mix-top-up search-profile hot-set-relations graph-kinds rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record embed-query-delays production-answers stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record production-peak ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note db-reading tree-fill-wait goroutine-interval"
+REPLAY_MIX_VALUE_FLAGS="public-projects mix mix-top-up search-profile hot-set-relations graph-kinds rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record embed-query-delays production-answers production-tables stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record production-peak ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note db-reading tree-fill-wait goroutine-interval"
 REPLAY_MIX_VALUE_FLAGS+=" pod-clocks phase-mix share plan warmup"
 
 layout_opts() {
@@ -9758,6 +9758,8 @@ replay_mix_check_opts() {
     die "$cmd: --embed-query-delays '${OPT[embed-query-delays]}' is not a file: the stub embedder's delays by query, for loadgen stub-embed -query-delays"
   [ -z "${OPT[production-answers]:-}" ] || [ -f "${OPT[production-answers]}" ] ||
     die "$cmd: --production-answers '${OPT[production-answers]}' is not a file: production's median answer by route, for loadgen judge-input -production-answers"
+  [ -z "${OPT[production-tables]:-}" ] || [ -f "${OPT[production-tables]}" ] ||
+    die "$cmd: --production-tables '${OPT[production-tables]}' is not a file: the rows production wrote in each table, for loadgen judge-input -production-tables"
   if [ -n "${OPT[graph-kinds]:-}" ]; then
     [ -f "${OPT[graph-kinds]}" ] ||
       die "$cmd: --graph-kinds '${OPT[graph-kinds]}' is not a file: loadgen meaning-bounds -out's JSON record of each kind's key, column, predicate and bound"
@@ -10879,6 +10881,10 @@ replay_judge() {
   if [ -n "${OPT[production-answers]:-}" ]; then
     runner_put "${OPT[production-answers]}" "$step/production-answers.json"
     args+=(-production-answers "$step/production-answers.json")
+  fi
+  if [ -n "${OPT[production-tables]:-}" ]; then
+    runner_put "${OPT[production-tables]}" "$step/production-tables.json"
+    args+=(-production-tables "$step/production-tables.json")
   fi
   [ -z "$REPLAY_BASE_BUILD" ] || args+=(-base-build)
   ! state_is '.sql_proxy != null' || args+=(-sql-proxy)
@@ -12362,7 +12368,7 @@ cmd_run_job() {
         die "run-job: recall's --check-binary is a test binary, over the 1 MiB one ConfigMap holds, so no Job of run-job carries it; run cluster.sh recall --check-binary where the binary is"
         ;;
       --mix | --schedule | --plan | --phase-mix | --headroom-mix | --mix-top-up | --search-profile | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | --production-peak | \
-        --hot-set-relations | --graph-kinds | --embed-query-delays | --production-answers | --before-multiply-sql | --neighbour-profile | --neighbour-schema | --instance-file | --command-file | --check-input | \
+        --hot-set-relations | --graph-kinds | --embed-query-delays | --production-answers | --production-tables | --before-multiply-sql | --neighbour-profile | --neighbour-schema | --instance-file | --command-file | --check-input | \
         --mark-sql | --guard-sql | --seed-manifest | --prepare-record | --production-flags | --public-projects | --accept-private-projects | --ci-backfill-check)
         flag=${inner[i]#--}
         ((i + 1 < ${#inner[@]})) || die "run-job: ${inner[i]} at the end of the cluster.sh args names no file"

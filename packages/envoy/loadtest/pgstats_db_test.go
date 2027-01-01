@@ -194,6 +194,12 @@ func TestPGStatsReadsTheLogAndItsCheckpoints(t *testing.T) {
 	for _, statement := range []string{
 		"create table pg_stat_statements (dbid oid, toplevel bool, wal_bytes numeric)",
 		"create table logged as select repeat('x', 1000) from generate_series(1, 1000)",
+		"create table parted (n int) partition by range (n)",
+		"create table parted_low partition of parted for values from (0) to (10)",
+		"create table parted_high partition of parted for values from (10) to (20)",
+		"insert into parted select generate_series(0, 19)",
+		"delete from parted where n in (3, 4, 15)",
+		"select pg_stat_force_next_flush()",
 	} {
 		if _, err := conn.Exec(ctx, statement); err != nil {
 			t.Fatal(err)
@@ -206,6 +212,10 @@ func TestPGStatsReadsTheLogAndItsCheckpoints(t *testing.T) {
 	}
 	if w := pgWritesBetween(&readings[0], &readings[1]); w.InstanceWALBytes < 1_000_000 || w.CheckpointsTimed < 0 || w.CheckpointsRequested < 0 {
 		t.Errorf("a table of 1 MB gives %+v, want its bytes and no checkpoint taken back", w)
+	}
+	last := pgWritesBetween(&readings[0], &readings[len(readings)-1])
+	if got, want := last.Tables["parted"], (pgTableWrites{Inserted: 20, Deleted: 3}); got != want {
+		t.Errorf("a table in two partitions gives %+v, want %+v in its parent's name: %+v", got, want, last.Tables)
 	}
 }
 

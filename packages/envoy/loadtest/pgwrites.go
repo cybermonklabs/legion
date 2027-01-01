@@ -9,6 +9,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const searchRecordsFile = "search-records.csv"
@@ -17,6 +21,8 @@ var searchRecordsColumns = []string{"searched_at", "source", "shape", "status", 
 
 type pgWritesReading struct {
 	inserted, updated, deleted, walBytes, statementsWALBytes, checkpointsTimed, checkpointsRequested int64
+
+	tables map[string]pgTableWrites
 }
 
 type pgWritesWindow struct {
@@ -29,6 +35,8 @@ type pgWritesWindow struct {
 	// checkpoint_timeout did.
 	CheckpointsTimed     int64 `json:"checkpoints_timed"`
 	CheckpointsRequested int64 `json:"checkpoints_requested"`
+
+	Tables map[string]pgTableWrites `json:"tables,omitempty"`
 }
 
 func (d *pgxStatsDB) writes(ctx context.Context) (pgWritesReading, error) {
@@ -37,7 +45,40 @@ func (d *pgxStatsDB) writes(ctx context.Context) (pgWritesReading, error) {
 	(select coalesce(sum(wal_bytes), 0)::bigint from pg_stat_statements where dbid = datid and toplevel), num_timed, num_requested
 from pg_catalog.pg_stat_database, pg_catalog.pg_stat_checkpointer where datname = current_database()`).
 		Scan(&r.inserted, &r.updated, &r.deleted, &r.walBytes, &r.statementsWALBytes, &r.checkpointsTimed, &r.checkpointsRequested)
+	if err != nil {
+		return r, err
+	}
+	r.tables, err = tableWrites(ctx, d.conn)
 	return r, err
+}
+
+func tableWrites(ctx context.Context, db store.Queryer) (map[string]pgTableWrites, error) {
+	rows, err := db.Query(ctx, `select c.relname::text, sum(s.n_tup_ins)::bigint, sum(s.n_tup_upd)::bigint, sum(s.n_tup_del)::bigint
+from pg_catalog.pg_stat_user_tables s join pg_catalog.pg_class c on c.oid = coalesce(pg_partition_root(s.relid), s.relid)
+where s.schemaname = 'public' group by 1`)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]pgTableWrites{}
+	var name string
+	var w pgTableWrites
+	_, err = pgx.ForEachRow(rows, []any{&name, &w.Inserted, &w.Updated, &w.Deleted}, func() error { out[name] = w; return nil })
+	return out, err
+}
+
+func tablesBetween(start, end map[string]pgTableWrites) map[string]pgTableWrites {
+	if start == nil || end == nil {
+		return nil
+	}
+	out := map[string]pgTableWrites{}
+	for name, e := range end {
+		s := start[name]
+		w := pgTableWrites{Inserted: e.Inserted - s.Inserted, Updated: e.Updated - s.Updated, Deleted: e.Deleted - s.Deleted}
+		if w != (pgTableWrites{}) {
+			out[name] = w
+		}
+	}
+	return out
 }
 
 func (d *pgxStatsDB) searchRecords(ctx context.Context, from, to time.Time, row func([]string) error) error {
@@ -80,7 +121,8 @@ func pgWritesBetween(start, end *pgWritesReading) *pgWritesWindow {
 	}
 	return &pgWritesWindow{RowsInserted: end.inserted - start.inserted, RowsUpdated: end.updated - start.updated, RowsDeleted: end.deleted - start.deleted,
 		InstanceWALBytes: end.walBytes - start.walBytes, StatementsWALBytes: end.statementsWALBytes - start.statementsWALBytes,
-		CheckpointsTimed: end.checkpointsTimed - start.checkpointsTimed, CheckpointsRequested: end.checkpointsRequested - start.checkpointsRequested}
+		CheckpointsTimed: end.checkpointsTimed - start.checkpointsTimed, CheckpointsRequested: end.checkpointsRequested - start.checkpointsRequested,
+		Tables: tablesBetween(start.tables, end.tables)}
 }
 
 func writeSearchRecords(ctx context.Context, db pgStatsDB, step string, from, to time.Time) (int, error) {
