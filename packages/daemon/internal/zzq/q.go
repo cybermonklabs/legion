@@ -1,0 +1,3 @@
+package zzq
+
+func Q() {}
