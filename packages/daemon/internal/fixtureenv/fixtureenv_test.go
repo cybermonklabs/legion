@@ -102,9 +102,9 @@ func TestGuardKeepsTheTwoVariablesOfTheRunsDeadlineByTheirExactNames(t *testing.
 	t.Setenv("GIT_ALLOW_PROTOCOL", "https")
 	t.Setenv("TEST_TIMEOUT", "3")
 	end, budget := time.Unix(4102444800, 0), 25*time.Second
-	kept := [][2]string{{"LEGION_DEADLINE_END", strconv.FormatInt(end.Unix(), 10)}, {"LEGION_DEADLINE_BUDGET", strconv.Itoa(int(budget.Seconds()))}}
-	for _, variable := range kept {
-		t.Setenv(variable[0], variable[1])
+	kept := map[string]string{"LEGION_DEADLINE_END": strconv.FormatInt(end.Unix(), 10), "LEGION_DEADLINE_BUDGET": strconv.Itoa(int(budget.Seconds()))}
+	for name, value := range kept {
+		t.Setenv(name, value)
 	}
 	cleared := []string{"LEGION_ACTION_DEADLINE_MS", "LEGION_DEADLINE_OTHER", "LEGION_DEADLINE_ENDS", "LEGION_DEADLINE_BUDGETS"}
 	for _, name := range cleared {
@@ -113,9 +113,9 @@ func TestGuardKeepsTheTwoVariablesOfTheRunsDeadlineByTheirExactNames(t *testing.
 	if err := fixtureenv.Guard(); err != nil {
 		t.Fatal(err)
 	}
-	for _, variable := range kept {
-		if got, set := os.LookupEnv(variable[0]); !set || got != variable[1] {
-			t.Errorf("after Guard, %s is %q (set %t); want %q kept: testwait reads it", variable[0], got, set, variable[1])
+	for name, want := range kept {
+		if got, set := os.LookupEnv(name); !set || got != want {
+			t.Errorf("after Guard, %s is %q (set %t); want %q kept: testwait reads it", name, got, set, want)
 		}
 	}
 	if got, bounded := shared.OuterDeadline(); !bounded || !got.Equal(end) {
@@ -126,19 +126,20 @@ func TestGuardKeepsTheTwoVariablesOfTheRunsDeadlineByTheirExactNames(t *testing.
 	}
 	for _, name := range cleared {
 		if got, set := os.LookupEnv(name); set {
-			t.Errorf("after Guard, %s is %q; want it unset: of the LEGION_ variables, Guard keeps the run's deadline by the exact names LEGION_DEADLINE_END and LEGION_DEADLINE_BUDGET", name, got)
+			t.Errorf("after Guard, %s is %q; want it unset: Guard keeps only the two variables of the run's deadline, by their exact names", name, got)
 		}
 	}
 	fixtureenv.RequireGuarded(t)
 }
 
-// TestAGuardedBinaryReadsTheDeadlineThatDeadlineShSet stops when the -test.timeout that TestMain
-// records ends no later than allowancePastTheDeadline plus guardMargin past LEGION_DEADLINE_END,
-// counted from the time that TestMain reads before flag.Parse. guardMargin is in that sum because
-// testwait.Run sets -test.timeout again after TestMain records it, and rules_go can cut it once more
-// then. That count is safe because the target passes -test.timeout, so flag.Parse sets the flag after
-// that read; without that argument, rules_go's test main sets the flag from TEST_TIMEOUT before
-// TestMain runs, and the margin covers only 100 ms of the time from that set to the read.
+// TestAGuardedBinaryReadsTheDeadlineThatDeadlineShSet fails at once when the -test.timeout that
+// TestMain records ends no later than allowancePastTheDeadline plus guardMargin past
+// LEGION_DEADLINE_END, counted from the time that TestMain reads before flag.Parse. guardMargin is in
+// that sum because testwait.Run sets -test.timeout again after TestMain records it, and rules_go can
+// cut it once more then. That count is safe because the target passes -test.timeout, so flag.Parse
+// sets the flag after that read; without that argument, rules_go's test main sets the flag from
+// TEST_TIMEOUT before TestMain runs, and the margin covers only 100 ms of the time from that set to
+// the read.
 func TestAGuardedBinaryReadsTheDeadlineThatDeadlineShSet(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("TEST_SRCDIR") == "" {
