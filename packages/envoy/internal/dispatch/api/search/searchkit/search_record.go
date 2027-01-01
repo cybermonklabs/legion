@@ -212,6 +212,7 @@ type SearchTrace struct {
 	resultKinds             []string
 	resultIDs               []string
 	total                   *int
+	uncounted               bool
 	broadened               bool
 	status                  string
 	TotalUS                 int64             `json:"-" dispatch:"private"`
@@ -250,6 +251,7 @@ func (t *SearchTrace) take(origin searchorigin.Origin, parameters SearchParamete
 	t.words, t.wordsCut = searchRecordWords(parameters.Text)
 	t.filters = searchRecordFiltersOf(parameters)
 	t.keywordsOnly, t.limit, t.offset = parameters.KeywordsOnly, parameters.Limit, parameters.Offset
+	t.uncounted = parameters.Uncounted
 	t.ownLine, t.vectorArms = parameters.LogKey != "", parameters.VectorArms && parameters.Versions == nil
 }
 
@@ -449,8 +451,10 @@ func (t *SearchTrace) settle(ctx context.Context, response displaymodel.SearchRe
 	}
 	t.status = searchOutcome(ctx, err)
 	if err == nil {
-		total := response.Total
-		t.total, t.broadened = &total, response.Query.Broadened
+		if total := response.Total; !t.uncounted {
+			t.total = &total
+		}
+		t.broadened = response.Query.Broadened
 		t.resultKinds, t.resultIDs = make([]string, len(response.Results)), make([]string, len(response.Results))
 		for index, result := range response.Results {
 			t.resultKinds[index], t.resultIDs[index] = result.Kind, result.ID

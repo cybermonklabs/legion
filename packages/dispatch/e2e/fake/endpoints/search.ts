@@ -73,8 +73,9 @@ export const searchResults = getEndpoint(
     return searchResponse(
       heldTexts(world)
         .filter(({ words }) => typed.some((word) => words.includes(word)))
-        .map(({ result }) => result)
+        .map(({ result }) => result),
+      singleQuery(ask, "count") === "none" ? { reachable: null, total: null } : {}
     );
   },
-  ["keywords_only", "number_project", "q"]
+  ["count", "keywords_only", "number_project", "q"]
 );

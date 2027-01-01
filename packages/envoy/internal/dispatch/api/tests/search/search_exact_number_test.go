@@ -104,7 +104,7 @@ func (w runIDWorld) searchV2(t *testing.T, query url.Values) displaymodel.Search
 	if answer.Degraded != "" {
 		t.Fatalf("%v answered degraded %q, so its meaning list decides nothing", query, answer.Degraded)
 	}
-	return displaymodel.SearchResponse{Results: answer.Items, Total: answer.Total, Reachable: answer.Reachable, TotalCapped: answer.TotalCapped}
+	return displaymodel.SearchResponse{Results: answer.Items, Total: *answer.Total, Reachable: *answer.Reachable, TotalCapped: answer.TotalCapped}
 }
 
 func (w runIDWorld) named(answer displaymodel.SearchResponse) []string {

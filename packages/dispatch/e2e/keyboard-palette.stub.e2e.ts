@@ -30,7 +30,8 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v2/search-results?keywords_only=true&number_project=CORE&q=operations",
+    request:
+      "GET //stub/api/v2/search-results?count=none&keywords_only=true&number_project=CORE&q=operations",
     row: "Keyboard shortcuts is a row that opens its own dialog, and a project is a row of the bar itself",
   },
   {
@@ -45,7 +46,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v2/search-results?keywords_only=true&q=open+the+row",
+    request: "GET //stub/api/v2/search-results?count=none&keywords_only=true&q=open+the+row",
     row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
   },
   {
@@ -60,7 +61,8 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v2/search-results?keywords_only=true&number_project=CORE&q=operations",
+    request:
+      "GET //stub/api/v2/search-results?count=none&keywords_only=true&number_project=CORE&q=operations",
     row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
   },
   {

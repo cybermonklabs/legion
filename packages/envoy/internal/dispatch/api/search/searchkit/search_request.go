@@ -37,6 +37,7 @@ type SearchParameters struct {
 	Limit          int         `json:"-" dispatch:"private"`
 	Offset         int         `json:"-" dispatch:"private"`
 	KeywordsOnly   bool        `json:"-" dispatch:"private"`
+	Uncounted      bool        `json:"-" dispatch:"private"`
 	WaitForMeaning bool        `json:"-" dispatch:"private"`
 	Trees          bool        `json:"-" dispatch:"private"`
 	VectorArms     bool        `json:"-" dispatch:"private"`

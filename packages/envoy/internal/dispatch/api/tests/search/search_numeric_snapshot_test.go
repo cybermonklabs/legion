@@ -281,7 +281,7 @@ func numericSnapshotAnswer(t *testing.T, target string, response *httptest.Respo
 	var results []displaymodel.SearchResult
 	if strings.HasPrefix(target, "/api/v2/") {
 		page := apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, response)
-		results, answer.Total, answer.Reachable, answer.Degraded = page.Items, page.Total, page.Reachable, page.Degraded
+		results, answer.Total, answer.Reachable, answer.Degraded = page.Items, *page.Total, *page.Reachable, page.Degraded
 	} else {
 		page := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 		results, answer.Total, answer.Reachable, answer.Degraded = page.Results, page.Total, page.Reachable, page.Degraded

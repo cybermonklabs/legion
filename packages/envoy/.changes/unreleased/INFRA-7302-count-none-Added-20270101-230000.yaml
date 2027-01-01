@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `GET /api/v1/search`, `GET /api/v1/search/results` and `GET /api/v2/search-results` take `count`.
+  With `none`, no count of the matches runs for the answer: `total` and `reachable` are null, and the
+  hits and their order are the same. `capped` is the default and changes nothing. The search bar and
+  the reference picker ask with `none` while a person types, so each keystroke costs the database
+  less. The line under a full page then reads "Showing the best 20 matches", and the full search
+  after the pause brings the number. The record of a search without its count holds no total.
+time: 2027-01-01T23:00:00Z
+custom:
+  Issue: INFRA-7302

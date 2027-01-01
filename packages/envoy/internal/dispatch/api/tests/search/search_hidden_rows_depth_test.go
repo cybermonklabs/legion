@@ -217,7 +217,7 @@ func (w *depthWorld) search(t *testing.T, target depthTarget) depthAnswer {
 	var results []displaymodel.SearchResult
 	if strings.HasPrefix(target.target, "/api/v2/") {
 		page := apitest.DecodeBody[search.SearchResultsV2ForTest](t, response)
-		results, answer.total, answer.reachable, answer.capped, answer.degraded = page.Items, page.Total, page.Reachable, page.TotalCapped, page.Degraded
+		results, answer.total, answer.reachable, answer.capped, answer.degraded = page.Items, *page.Total, *page.Reachable, page.TotalCapped, page.Degraded
 	} else {
 		found := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 		results, answer.total, answer.reachable, answer.capped, answer.degraded = found.Results, found.Total, found.Reachable, found.TotalCapped, found.Degraded
